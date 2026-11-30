@@ -1,6 +1,6 @@
 [package]
 name = "agent-workbench"
-version = "0.0.7"
+version = "0.0.8"
 description = "个人 Agent 工作台"
 authors = ["Agent Workbench"]
 edition = "2021"
@@ -36,14 +36,20 @@ encoding_rs = "0.8"
 ureq = { version = "2", features = ["json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 sha2 = "0.10"
+hmac = "0.12.1"
+tiny_http = "0.12.0"
 flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+cfb = "0.14"
 async-trait = "0.1"
 tantivy = "=0.26.0"
 # CR-089：本地中文语义嵌入（ort 运行时动态加载 onnxruntime.dll，不污染构建产物）
 ort = { version = "=2.0.0-rc.15", features = ["ndarray", "load-dynamic"] }
 tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 ndarray = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security"] }
 
 [dev-dependencies]
 # Existing transitive log package; only explicit measurement diagnostics use this API.

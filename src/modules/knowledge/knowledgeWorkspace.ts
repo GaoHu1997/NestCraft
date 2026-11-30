@@ -1,10 +1,17 @@
 import type { KnowledgeFileData, KnowledgeFileInfo, NoteNode } from "@/api";
 import { renderMarkdown } from "@/components/ui";
 import { ByteLru, DirectoryModel, domRetentionBytes, draftRetentionBytes, planRetentionAdmission } from './performanceModel';
+import { diagramKind } from './diagramModel';
 
 /** UI-CR045-v1：仅当前进程的库/文档草稿与阅读偏好；不是数据库或自动保存。 */
 export interface KnowledgeDraft {
   editorKey?: string;
+  kind?: 'html' | 'markdown';
+  relativeUri?: string;
+  nameConfirmed?: boolean;
+  composing?: boolean;
+  recovered?: boolean;
+  recoveryError?: string;
   key: string;
   noteId: string | null;
   parent: string;
@@ -31,6 +38,7 @@ export interface KnowledgeSession {
   current: string | null;
   selectedFolder: string;
   drafts: Map<string, KnowledgeDraft>;
+  diagramDrafts: Map<string, { base: KnowledgeFileInfo; original: string; source: string }>;
   files: Map<string, KnowledgeFileData>;
   collapsed: Set<string>;
   scroll: Map<string, number>;
@@ -49,6 +57,7 @@ const cacheKey = (session: KnowledgeSession, id: string) => JSON.stringify([sess
 /** Current document and dirty/unsaved drafts are not reclaimable, so their cached source stays pinned. */
 function protectedClean(session: KnowledgeSession, id: string): boolean {
   if (session.visible && session.current === id) return true;
+  if (session.diagramDrafts.has(id)) return true;
   for (const draft of session.drafts.values()) {
     if (draft.noteId === id && (draft.key === session.current || dirty(draft))) return true;
   }
@@ -65,6 +74,7 @@ const cleanCache = new ByteLru<KnowledgeFileData>(cacheBudget, key => {
 export function draftBytesOf(session: KnowledgeSession): number {
   let total = 0;
   for (const draft of session.drafts.values()) total += draftRetentionBytes(draft.title, draft.body);
+  for (const draft of session.diagramDrafts.values()) total += 2 * (draft.original.length + draft.source.length) + 1024;
   return total;
 }
 /** Saved drafts without unsaved edits may be released; unsaved or dirty drafts never are. */
@@ -153,12 +163,11 @@ export function configureKnowledgeCacheBudget(bytes: number): number {
   cleanCache.trimTo(cacheBudget);
   return cacheBudget;
 }
-let serial = 0;
-export function nextDraftKey(): string { return `local-draft:${++serial}`; }
+export function nextDraftKey(): string { return `local-draft:${crypto.randomUUID()}`; }
 export function knowledgeSession(id: string): KnowledgeSession {
   let session = sessions.get(id);
   if (!session) {
-    session = { id, visible: false, directory: new DirectoryModel(), current: null, selectedFolder: "", drafts: new Map(), files: new Map(), collapsed: new Set(), scroll: new Map(), folderInput: null, notice: "", cachePressure: false, documentRetention: null };
+    session = { id, visible: false, directory: new DirectoryModel(), current: null, selectedFolder: "", drafts: new Map(), diagramDrafts: new Map(), files: new Map(), collapsed: new Set(), scroll: new Map(), folderInput: null, notice: "", cachePressure: false, documentRetention: null };
     sessions.set(id, session);
   }
   return session;
@@ -221,7 +230,8 @@ export function readableKind(info: KnowledgeFileInfo): boolean {
   if (!info.previewSupported) return false;
   if (info.kind === "markdown") return isMarkdown(info.relativeUri);
   if (info.kind === "html") return /\.html?$/i.test(info.relativeUri);
-  if (info.kind === "text") return /\.(txt|text|json|csv|log|yaml|yml)$/i.test(info.relativeUri);
+  if (info.kind === "diagram") return diagramKind(info.relativeUri) !== null;
+  if (info.kind === "text") return /\.(txt|text|json|csv|tsv|log|yaml|yml)$/i.test(info.relativeUri);
   return info.kind === "image" && /\.(png|jpe?g|gif|webp)$/i.test(info.relativeUri);
 }
 /** 仅允许受检光栅图的真实字节；不接受 SVG、URL 或 MIME/文件头不匹配。 */

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>知识库阅读区精简 · UI-CR097-HEAD-v1</title>
+<link rel="stylesheet" href="../workbench-v4/tokens.css"><link rel="stylesheet" href="../workbench-v4/base.css">
+<style>
+body{display:flex;flex-direction:column;height:100dvh}.review{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:8px 14px;background:var(--warning-soft);color:var(--warning);font-size:12px}.review select{max-width:125px}.review a{margin-left:auto}
+.workspace{display:flex;flex:1;min-height:0;position:relative}.tree,.outline{width:220px;flex:none;padding:16px 12px;overflow:auto;background:var(--surface)}.tree{border-right:1px solid var(--line)}.outline{border-left:1px solid var(--line)}.tree b,.outline b{display:block;margin-bottom:12px}.tree button,.outline button{display:block;width:100%;text-align:left;padding:8px;border-radius:5px;overflow-wrap:anywhere}.tree button[aria-current=true]{background:var(--primary-soft);color:var(--primary)}
+.main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--surface)}.head{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--line)}.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.mark{color:var(--primary);font-size:14px}.crumb{color:var(--muted);white-space:nowrap}.type{font-size:11px;padding:1px 5px;background:var(--surface-3);color:var(--muted);border-radius:3px}.spacer{flex:1}.icon{width:28px;height:28px;border:1px solid var(--line);border-radius:5px;flex:none}.icon[aria-expanded=true]{background:var(--primary-soft);color:var(--primary)}.btn,select,input{padding:4px 8px;background:var(--surface);border:1px solid var(--line-strong);border-radius:5px}.btn:disabled{opacity:.45;cursor:default}.editing{display:flex;align-items:center;gap:8px;flex:none}.editing span{color:var(--muted);font-size:11px}.menu-anchor{position:relative}.menu{position:absolute;right:0;top:35px;z-index:8;padding:5px;width:165px;border:1px solid var(--line);border-radius:7px;background:var(--surface);box-shadow:var(--shadow-pop)}.menu button{display:block;width:100%;text-align:left;padding:7px}.menu button:hover{background:var(--surface-2)}.menu button:disabled{opacity:.4;cursor:default}
+.tools{padding:8px 18px;flex:none;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);background:var(--surface-2)}.tools input{width:48px;text-align:center}.stage{flex:1;min-height:0;overflow:auto;background:var(--bg);padding:26px}.paper{max-width:760px;padding:42px;margin:auto;background:var(--surface);border:1px solid var(--line);min-height:1000px;line-height:1.9;overflow-wrap:anywhere}.paper h1{font-size:26px;margin-bottom:20px}.paper h2{font-size:19px;margin:24px 0 10px}.paper p{margin:10px 0}.slide{aspect-ratio:16/9;min-height:0;display:flex;flex-direction:column;justify-content:center;text-align:center}.slide h1{color:var(--primary);font-size:36px}.slide p{color:var(--muted)}.source{white-space:pre-wrap;font:13px/1.8 var(--mono);margin:0 auto;max-width:900px;padding:22px;background:var(--surface)}.sheet{border-collapse:collapse;width:850px;background:var(--surface)}.sheet th,.sheet td{border:1px solid var(--line);padding:9px 14px;text-align:left}.photo{max-width:760px;aspect-ratio:4/3;margin:0 auto;display:grid;place-items:center;background:linear-gradient(160deg,#d7efe5,#81b8cf);font-size:30px;color:#19475b}.state{max-width:600px;margin:50px auto;padding:24px;background:var(--surface);border:1px solid var(--line);border-radius:8px}.state h2{margin-bottom:10px}.state p{margin:10px 0 16px;color:var(--muted)}.graph{min-width:560px;height:440px;background:var(--surface);display:block;margin:auto}.graph text{font-family:var(--font);fill:var(--ink);font-size:15px}.graph rect{fill:var(--primary-soft);stroke:var(--primary)}.graph path{stroke:var(--primary);stroke-width:2;fill:none}.editor{display:block;min-height:1000px;width:100%;padding:24px;border:1px solid var(--line);resize:vertical;background:var(--surface);font:14px/1.8 var(--mono)}.feedback{font-size:12px;color:var(--primary);padding:5px 16px}.info{font-size:12px;color:var(--muted);overflow-wrap:anywhere}.info dt{margin-top:16px}.info dd{color:var(--ink-2)}
+@media(max-width:760px){.tree,.outline{position:absolute;top:44px;bottom:0;z-index:5;box-shadow:var(--shadow-pop);width:220px}.tree{left:0}.outline{right:0}.head{gap:6px;padding:0 8px}.crumb{display:none}.stage{padding:12px}.paper{padding:24px}.slide h1{font-size:26px}.tools{gap:5px;padding:8px;font-size:12px}.tools .btn{padding:4px 6px}.editing span{display:none}.review{gap:7px}.review a{display:none}.type{display:none}}
+</style>
+<script defer src="../workbench-v4/scrollbar.js"></script>
+</head>
+<body data-design-version="UI-CR097-HEAD-v1">
+<div class="review"><b>阅读区精简 · 设计稿</b><span>合成样例</span><select id="format" aria-label="样例格式"></select><select id="state" aria-label="样例状态"><option value="ready">阅读</option><option value="edit">编辑</option><option value="loading">加载</option><option value="empty">空文件</option><option value="failed">失败</option><option value="denied">无权限</option><option value="conflict">保存冲突</option></select><button id="theme">切换主题</button><a href="../仿真原型UI.html">返回工作台</a></div>
+<div class="workspace">
+<aside id="tree" class="tree" hidden aria-label="知识文件树"><b>空间目录</b><div id="files"></div></aside>
+<main class="main">
+<header class="head" aria-label="文档导航"><button class="icon" id="treeToggle" aria-label="文件树" aria-expanded="false">◫</button><span class="mark" aria-hidden="true">▤</span><span class="crumb">知识库 /</span><span id="name" class="name"></span><span id="type" class="type"></span><span class="spacer"></span><div id="editing" class="editing" hidden><span id="saveState">未保存</span><button class="btn" id="save">保存</button><button class="btn" id="cancelEdit">取消</button></div><div class="menu-anchor"><button class="icon" id="moreToggle" aria-label="更多" aria-expanded="false">⋯</button><div id="more" class="menu" role="menu" hidden><button id="download" role="menuitem">下载原件</button><button id="reference" role="menuitem">引用</button><button id="information" role="menuitem">文件信息</button></div></div><button class="icon" id="outlineToggle" aria-label="目录" aria-expanded="false">◧</button></header>
+<div id="tools" class="tools" hidden><button class="btn" id="prev">上一页</button><label>第 <input id="page" aria-label="页码" type="number" min="1" value="1"> / <span id="pages">9</span> 页</label><button class="btn" id="next">下一页</button><select id="zoom" aria-label="缩放"><option value="fit">适合宽度</option><option value="100">100%</option><option value="125">125%</option></select></div>
+<div id="stage" class="stage" tabindex="0" aria-label="文档内容"></div><div id="feedback" class="feedback" role="status" hidden></div>
+</main>
+<aside id="outline" class="outline" hidden aria-label="目录与文件信息"><b id="outlineTitle">目录</b><div id="navigation"></div></aside>
+</div>
+<script>
+(() => {
+'use strict';
+const $=id=>document.getElementById(id), escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const samples=[['pptx','32 Slides.pptx','page'],['docx','产品说明.docx','page'],['pdf','阅读手册.pdf','page'],['rtf','摘要.rtf','page'],['xlsx','项目表.xlsx','page'],['md','使用说明.md','prose'],['html','在线文档.html','prose'],['txt','记录.txt','text'],['json','配置.json','text'],['csv','清单.csv','text'],['image','示意图.png','image'],['mind','产品规划.mind.json','mind'],['flow','审批流程.flow.json','flow'],['legacy','旧格式.doc','attachment'],['zip','资料.zip','attachment'],['unknown','附件.bin','attachment']];
+let current=samples[0],page=1,mode='ready',draft='# 使用说明\n\n编辑样例内容。',infoOpen=false;
+$('format').innerHTML=samples.map(([id,name])=>`<option value="${id}">${escape(name)}</option>`).join('');
+$('files').innerHTML=samples.map(([id,name])=>`<button data-file="${id}">${escape(name)}</button>`).join('');
+function feedback(text){$('feedback').textContent=text;$('feedback').hidden=false;}
+function panel(id,open){$(id).hidden=!open;$(id+'Toggle').setAttribute('aria-expanded',String(open));if(open&&innerWidth<=760){const other=id==='tree'?'outline':'tree';$(other).hidden=true;$(other+'Toggle').setAttribute('aria-expanded','false');}}
+function closeMenu(){$('more').hidden=true;$('moreToggle').setAttribute('aria-expanded','false');}
+function navigation(){
+ $('outlineTitle').textContent=infoOpen?'文件信息':'目录';
+ $('navigation').innerHTML=infoOpen?`<dl class="info"><dt>文件名</dt><dd>${escape(current[1])}</dd><dt>类型</dt><dd>${escape(current[0].toUpperCase())}</dd><dt>位置</dt><dd>产品资料/${escape(current[1])}</dd></dl>`:current[2]==='page'?Array.from({length:9},(_,i)=>`<button data-page="${i+1}">第 ${i+1} 页</button>`).join(''):'<button>阅读目标</button><button>使用方式</button><button>内容示例</button>';
+}
+function render(){
+ $('name').textContent=current[1];$('type').textContent=current[0].toUpperCase();
+ $('files').querySelectorAll('button').forEach(el=>el.setAttribute('aria-current',String(el.dataset.file===current[0])));
+ $('tools').hidden=!(mode==='ready'&&current[2]==='page');$('editing').hidden=mode!=='edit'&&mode!=='conflict';
+ $('save').disabled=mode==='conflict';$('saveState').textContent=mode==='conflict'?'保存冲突':'未保存';
+ $('reference').disabled=current[0]!=='md';$('download').disabled=mode==='denied';
+ $('prev').disabled=page===1;$('next').disabled=page===9;$('page').value=page;
+ if(mode==='edit')$('stage').innerHTML=`<textarea class="editor" aria-label="编辑正文">${escape(draft)}</textarea>`;
+ else if(mode==='conflict')$('stage').innerHTML='<section class="state" role="alert"><h2>原件已变化</h2><p>当前草稿已保留，请核对最新原件后再保存。</p><button class="btn">查看差异</button></section>';
+ else if(mode!=='ready'){
+ const state={loading:['正在读取…',''],empty:['文件为空',''],failed:['无法读取文档','请重试或下载原件查看。'],denied:['没有读取权限','恢复权限后重试。']}[mode];
+ $('stage').innerHTML=`<section class="state" role="${mode==='failed'||mode==='denied'?'alert':'status'}"><h2>${state[0]}</h2>${state[1]?`<p>${state[1]}</p>`:''}${mode==='failed'?'<button class="btn" id="retry">重试</button>':''}</section>`;
+ } else if(current[0]==='pptx')$('stage').innerHTML=`<article class="paper slide"><h1>${page===1?'栖造 NestCraft':'产品能力'}</h1><p>以项目为中心的个人 AI 工作台</p><p>版本 0.0.1 ｜ 2026-11-21</p></article>`;
+ else if(current[0]==='xlsx')$('stage').innerHTML=`<table class="sheet"><thead><tr><th>序号</th><th>事项</th><th>负责人</th><th>阶段</th><th>备注</th></tr></thead><tbody>${Array.from({length:80},(_,i)=>`<tr><td>${i+1}</td><td>知识资料整理 ${i+1}</td><td>本人</td><td>规划</td><td>表格内容样例</td></tr>`).join('')}</tbody></table>`;
+ else if(current[2]==='text')$('stage').innerHTML=`<pre class="source">${escape(current[0]==='json'?' {\n  "name": "NestCraft",\n  "enabled": true\n}':current[0]==='csv'?'事项,阶段,说明\n知识资料整理,规划,"多行\n内容"':Array.from({length:70},(_,i)=>`第 ${i+1} 行：本地资料内容。`).join('\n'))}</pre>`;
+ else if(current[2]==='image')$('stage').innerHTML='<figure class="photo" aria-label="合成图片样例">山水示意</figure>';
+ else if(current[2]==='mind'||current[2]==='flow')$('stage').innerHTML=`<svg class="graph" viewBox="0 0 700 440" aria-label="${current[2]==='mind'?'脑图':'流程图'}画布"><path d="M260 210 C310 210 330 100 410 100 M260 210 C310 210 330 320 410 320"/><rect x="100" y="185" width="160" height="50" rx="8"/><rect x="410" y="75" width="180" height="50" rx="8"/><rect x="410" y="295" width="180" height="50" rx="8"/><text x="135" y="217">${current[2]==='mind'?'产品规划':'提交申请'}</text><text x="448" y="107">${current[2]==='mind'?'阅读资料':'审批通过'}</text><text x="448" y="327">${current[2]==='mind'?'组织知识':'退回修改'}</text></svg>`;
+ else if(current[2]==='attachment')$('stage').innerHTML='<section class="state"><h2>此格式暂不支持预览</h2><p>可从“更多”下载原件查看。</p></section>';
+ else $('stage').innerHTML=`<article class="paper"><h1>${current[2]==='page'?'产品说明':'使用说明'}</h1>${Array.from({length:10},(_,i)=>`<h2>第 ${i+1} 节 · 内容示例</h2><p>资料按原有结构连续阅读。正文中的标题属于文档内容。</p><p>在知识库中组织资料，通过目录定位内容，在需要时编辑文档。</p>`).join('')}</article>`;
+ navigation();
+}
+$('format').onchange=()=>{current=samples.find(s=>s[0]===$('format').value);page=1;mode='ready';$('state').value=mode;infoOpen=false;closeMenu();$('feedback').hidden=true;render();$('stage').scrollTop=0;};
+$('files').onclick=e=>{const b=e.target.closest('[data-file]');if(b){$('format').value=b.dataset.file;$('format').dispatchEvent(new Event('change'));}};
+$('state').onchange=()=>{mode=$('state').value;render();};
+$('theme').onclick=()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark';
+['tree','outline'].forEach(id=>$(id+'Toggle').onclick=()=>{if(id==='outline'){infoOpen=false;navigation();}panel(id,$(id).hidden);});
+$('moreToggle').onclick=()=>{$('more').hidden=!$('more').hidden;$('moreToggle').setAttribute('aria-expanded',String(!$('more').hidden));};
+$('information').onclick=()=>{infoOpen=true;navigation();panel('outline',true);closeMenu();};
+$('download').onclick=()=>{feedback('设计演示：下载原件入口。未读取或导出实际文件。');closeMenu();};
+$('reference').onclick=()=>{feedback('设计演示：引用当前文档。');closeMenu();};
+$('stage').oninput=e=>{if(e.target.matches('textarea'))draft=e.target.value;};
+$('save').onclick=()=>{$('saveState').textContent='已保存（演示）';};
+$('cancelEdit').onclick=()=>{mode='ready';$('state').value=mode;render();};
+function setPage(n){page=Math.max(1,Math.min(9,n));render();$('stage').scrollTop=0;}
+$('prev').onclick=()=>setPage(page-1);$('next').onclick=()=>setPage(page+1);$('page').onchange=()=>setPage(Number($('page').value)||1);
+$('zoom').onchange=()=>{$('stage').style.fontSize=$('zoom').value==='125'?'16px':'';};
+$('navigation').onclick=e=>{const b=e.target.closest('[data-page]');if(b)setPage(Number(b.dataset.page));};
+document.addEventListener('click',e=>{if(!e.target.closest('.menu-anchor'))closeMenu();if(e.target.id==='retry'){mode='ready';$('state').value=mode;render();}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!$('more').hidden){closeMenu();$('moreToggle').focus();}else if(!$('outline').hidden){panel('outline',false);$('outlineToggle').focus();}else if(!$('tree').hidden){panel('tree',false);$('treeToggle').focus();}}});
+window.addEventListener('resize',()=>{if(innerWidth<=760){panel('tree',false);panel('outline',false);}});
+render();
+})();
+</script>
+</body>
+</html>

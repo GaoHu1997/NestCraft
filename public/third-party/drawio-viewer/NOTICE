@@ -1,0 +1,5 @@
+Source: https://github.com/jgraph/drawio, commit 44dc33fb1e.
+viewer-static.min.js is copied unchanged. Apache-2.0 (LICENSE).
+Icon/stencil/template resources retain the additional source README conditions:
+They may not be distributed in Atlassian products or the Atlassian marketplace without permission.
+NestCraft is not an Atlassian product. This integration uses an isolated local viewer with no network requests.

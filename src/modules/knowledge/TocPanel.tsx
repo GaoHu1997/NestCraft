@@ -42,7 +42,7 @@ export function TocPanel({ toc, onJump }: { toc: TocEntry[]; onJump: (id: string
     focusWanted.current = false;
     button.focus();
   }, [active, top, identity, toc.length]);
-  if (!toc.length) return <div className="kb-toc-panel"><div className="kb-toc-head">正文目录</div><div className="muted small kb-toc-empty">暂无目录</div></div>;
+  if (!toc.length) return <p className="muted small kb-toc-empty" role="status">此文件没有可用目录。</p>;
 
   /** Moves the lead and keeps it inside the virtual window, so unmounted headings stay reachable. */
   const move = (index: number) => {
@@ -63,16 +63,18 @@ export function TocPanel({ toc, onJump }: { toc: TocEntry[]; onJump: (id: string
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onJump(toc[active]?.id ?? ''); }
   };
   const item = (entry: TocEntry, index: number, virtual: boolean) => <button key={entry.id} data-toc-index={index} className={`kb-toc-item ellipsis${index === active ? ' kb-toc-lead' : ''}`}
-    style={{ paddingLeft: 8 + (entry.level - 1) * 14, ...(virtual ? { top: index * ROW } : {}) }} title={entry.text}
+    style={virtual ? { top: index * ROW } : undefined} title={entry.text}
     tabIndex={index === active ? 0 : -1} aria-current={index === active ? 'true' : undefined}
     onFocus={() => { focusInside.current = true; setLead(index); }} onClick={() => onJump(entry.id)}>{entry.text}</button>;
 
-  if (toc.length <= 100) return <div className="kb-toc-panel"><div className="kb-toc-head">正文目录</div>
-    <nav ref={list} className="kb-toc-list" aria-label="正文标题目录" onKeyDown={keyDown}>{toc.map((entry, index) => item(entry, index, false))}</nav></div>;
+  if (toc.length <= 100) return <div className="kb-toc-panel">
+    <nav ref={list} className="kb-toc-list" aria-label="正文标题目录" onKeyDown={keyDown}>{toc.map((entry, index) => item(entry, index, false))}</nav>
+    <p className="muted small kb-toc-empty">目录随正文标题更新。</p>
+  </div>;
 
   const start = Math.max(0, Math.floor(top / ROW) - 5), end = Math.min(toc.length, Math.ceil((top + height) / ROW) + 5);
-  return <div className="kb-toc-panel"><div className="kb-toc-head">正文目录 · {toc.length} 个标题</div>
-    <div className="kp-toc-viewport" ref={viewport} tabIndex={0} role="listbox" aria-label="正文标题目录"
+  return <div className="kb-toc-panel">
+    <div className="kp-toc-viewport" ref={viewport} tabIndex={0} role="listbox" aria-label={`正文标题目录，${toc.length} 个标题`}
       aria-activedescendant={active >= start && active < end ? `kp-toc-${active}` : undefined}
       onScroll={event => setTop(event.currentTarget.scrollTop)}
       onKeyDown={keyDown}>
@@ -81,5 +83,7 @@ export function TocPanel({ toc, onJump }: { toc: TocEntry[]; onJump: (id: string
           {item(entry, start + index, true)}
         </span>)}
       </nav>
-    </div></div>;
+    </div>
+    <p className="muted small kb-toc-empty">目录随正文标题更新。</p>
+  </div>;
 }

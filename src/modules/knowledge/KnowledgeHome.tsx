@@ -196,12 +196,14 @@ function HomeView() {
 }
 
 /** 逐项目 IPC 不是事务：失败保留未保存勾选，仅将成功项推进到新基线。 */
-export function GrantDialog({ library, onClose, onSaved, visible = true }: { library: KnowledgeLibrary; onClose: () => void; onSaved?: () => void; visible?: boolean }) {
+export function GrantPanel({ library, onSaved, visible = true, disabled = false, onCancel, onCompleted, onBusyChange }: { library: KnowledgeLibrary; onSaved?: () => void; visible?: boolean; disabled?: boolean; onCancel?: () => void; onCompleted?: () => void; onBusyChange?: (busy: boolean) => void }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [baseline, setBaseline] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [cancelled, setCancelled] = useState(false);
   const busy = useRef(false);
   const visibility = useRef(visible);
   visibility.current = visible;
@@ -227,15 +229,22 @@ export function GrantDialog({ library, onClose, onSaved, visible = true }: { lib
   }, [library.id]);
   useEffect(() => {
     loaded.current = false;
+    busy.current = false;
+    setSaving(false);
+    setSaved(false);
+    setCancelled(false);
     return () => { generation.current += 1; };
   }, [library.id]);
   useEffect(() => { if (visible && !loaded.current) void load(); }, [load, visible]);
 
   const save = async () => {
-    if (busy.current || !projects || !visibility.current) return;
+    if (busy.current || !projects || !visibility.current || disabled || !library.enabled) return;
     busy.current = true;
     setSaving(true);
+    onBusyChange?.(true);
     setError(null);
+    setSaved(false);
+    setCancelled(false);
     const seq = generation.current;
     const next = new Set(baseline);
     const failures: string[] = [];
@@ -254,30 +263,37 @@ export function GrantDialog({ library, onClose, onSaved, visible = true }: { lib
     setBaseline(next);
     setSaving(false);
     busy.current = false;
+    onBusyChange?.(false);
     onSaved?.();
     if (failures.length) setError("部分项目保存失败；成功项已生效，失败项保留勾选，可重试：\n" + failures.join("\n"));
-    else onClose();
+    else { setSaved(true); onCompleted?.(); }
   };
 
+  const unavailable = disabled || !library.enabled;
+  const dirty = !!projects?.some((p) => selected.has(p.id) !== baseline.has(p.id));
+  const inline = !onCancel;
+  const cancel = () => { if (!busy.current) { setSelected(new Set(baseline)); setError(null); setSaved(false); setCancelled(true); onCancel?.(); } };
   if (!visible) return null;
   return (
-    <div className="kb-dialog kb-dialog-fit">
-      <Modal title="授权知识库" width={620} onClose={() => { if (!busy.current) onClose(); }} footer={<><button className="btn" disabled={saving} onClick={onClose}>取消</button><button className="btn primary" disabled={saving || projects === null} onClick={() => void save()}>{saving ? "保存中…" : "保存授权"}</button></>}>
-        <div className="kb-grant-box">
-          <b>{library.name}</b>
-          <p className="muted small">选择可以访问该知识库的项目，可多选。未选中的项目保持默认拒绝。</p>
-          {projects === null ? (error ? <button className="btn" onClick={() => void load()}>重新加载授权</button> : <p className="muted small">授权状态加载中…</p>) : projects.length === 0 ? <Empty title="暂无项目" desc="先创建项目，再为其授权知识库。" /> : (
+        <section className="kb-grant-box kw-tool-info-card" aria-label="项目授权">
+          <h2>项目授权</h2>
+          {!inline && <p className="muted small">仅授权所选项目以只读方式检索和引用已提交内容；未授权项目默认拒绝。</p>}
+          {unavailable && <p role="status">当前无管理权限，可查看授权，无法修改。</p>}
+          {projects === null ? (error ? <><p className="kb-form-error" role="alert">{error}</p><button className="btn sm" onClick={() => void load()}>重试</button></> : <p className="muted small" role="status">正在读取项目与授权…</p>) : projects.length === 0 ? <p className="kb-grant-empty">还没有可授权的项目。</p> : (
             <div className="kb-grant-list" role="group" aria-label="可授权的项目列表">
-              {projects.map((p) => <label key={p.id} className="kb-grant-row"><input type="checkbox" checked={selected.has(p.id)} disabled={saving} onChange={(e) => { const checked = e.target.checked; setSelected((prev) => { const next = new Set(prev); if (checked) next.add(p.id); else next.delete(p.id); return next; }); }} /><ProjectIconTile project={p} size={26} /><span className="kb-grant-main"><b>{p.name}</b><span>{p.id} · {p.kind === "work" ? "办公" : "编码"}</span></span></label>)}
+              {projects.map((p) => <label key={p.id} className="kb-grant-row"><input type="checkbox" checked={selected.has(p.id)} disabled={saving || unavailable} onChange={(e) => { const checked = e.target.checked; setSaved(false); setCancelled(false); setSelected((prev) => { const next = new Set(prev); if (checked) next.add(p.id); else next.delete(p.id); return next; }); }} />{!inline && <ProjectIconTile project={p} size={26} />}<span className="kb-grant-main"><b>{p.name}</b><span>{p.kind === "work" ? "办公" : "编码"}项目</span></span><span className="muted small">{baseline.has(p.id) ? "已授权只读" : "未授权"}</span></label>)}
             </div>
           )}
-          <div className="kb-grant-all"><div><b>所有项目开放</b><span className="muted small">暂不可用：当前接口不支持持久的全项目权限，新建项目不会自动获得访问权。</span></div><button className="switch" role="switch" aria-label="所有项目开放（当前接口不支持）" aria-checked={false} disabled /></div>
-          <div className="kb-grant-note">授权仅用于只读检索与引用，不授予写入、命令执行或未授权目录访问；现有接口返回整篇 Markdown，尚无有界切片读取。</div>
-          {error && <p className="kb-form-error" role="alert">{error}</p>}
-        </div>
-      </Modal>
-    </div>
+          {(!!projects?.length || !inline) && <div className={inline ? "kw-cr111-actions" : "row"}><button className="btn primary" disabled={saving || unavailable || !projects?.length || (!inline && !dirty)} onClick={() => void save()}>{saving ? "正在保存…" : "保存授权"}</button><button className="btn" disabled={saving || (inline && unavailable)} onClick={cancel}>取消修改</button></div>}
+          {error && projects !== null ? <p className="kb-form-error kb-grant-feedback" role="alert">{error}</p> : <p role="status" className="muted small kb-grant-feedback">{saved ? "授权已保存" : cancelled ? "已取消修改，原授权保持。" : dirty && !saving ? "有未保存的授权修改" : ""}</p>}
+        </section>
   );
+}
+/** 首页入口复用同一表单；管理主区直接挂载 GrantPanel。 */
+export function GrantDialog({ library, onClose, onSaved, visible = true }: { library: KnowledgeLibrary; onClose: () => void; onSaved?: () => void; visible?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  if (!visible) return null;
+  return <div className="kb-dialog kb-dialog-fit"><Modal title="授权知识库" width={620} onClose={() => { if (!busy) onClose(); }}><GrantPanel library={library} onSaved={onSaved} onCancel={onClose} onCompleted={onClose} onBusyChange={setBusy} /></Modal></div>;
 }
 /* CR-070：知识库图标选择改由卡片图标悬浮层（icon-tiles.tsx IconPopover）承接；
    旧 LibraryIconDialog 独立弹窗移除，保存语义不变（kbSetAppearance 成对写入）。 */

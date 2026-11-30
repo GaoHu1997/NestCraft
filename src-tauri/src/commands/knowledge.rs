@@ -24,10 +24,18 @@ pub mod tools;
 pub mod semantic;
 #[path = "kb_snapshot.rs"]
 pub mod snapshot;
+#[path = "kb_entities.rs"]
+pub mod entities;
 #[path = "kb_transfers.rs"]
 pub mod transfers;
 #[path = "kb_preview.rs"]
 pub mod preview;
+#[path = "kb_edit.rs"]
+pub mod edit;
+#[path = "kb_plugins.rs"]
+pub mod plugins;
+#[path = "kb_onlyoffice.rs"]
+pub mod onlyoffice;
 #[path = "memory_sync.rs"]
 pub(crate) mod memory_sync;
 pub use files::{ExportResult, ImportOutcome, KnowledgeFileData, KnowledgeFileInfo, RecycleItem, UploadItem, UploadResult};
@@ -311,9 +319,11 @@ pub fn kb_update_meta(id: String, name: Option<String>, owner: Option<String>, d
 }
 #[tauri::command]
 pub fn kb_create_library(name: String) -> Result<String, String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let root = crate::commands::general::knowledge_root(conn)?;
+    let root = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        crate::commands::general::knowledge_root(conn)?
+    };
     let dir = provision_library_dir(&root, name.trim())?;
     kb_save_inner(name.trim(), &dir.to_string_lossy())
 }
@@ -490,6 +500,36 @@ pub fn kb_save_markdown(id: String, note_id: String, expected_hash: String, cont
 }
 fn rich_note(rel: &str, content: String, hash: String) -> NoteContent {
     NoteContent { note_id: files::file_id(rel), title: filename(rel), relative_uri: rel.into(), hash: Some(hash), content, index_error: None }
+}
+
+fn writable_diagram_root(conn: &Connection, id: &str) -> Result<files::SafeRoot, String> {
+    let source: String = conn.query_row(
+        "SELECT sourceRef FROM knowledge_library WHERE id=?1 AND enabled=1 AND sourceKind='managed-directory'",
+        [id], |row| row.get(0),
+    ).map_err(|_| "图文件只能写入已启用的受管知识库".to_string())?;
+    files::SafeRoot::new(Path::new(&source))
+}
+
+#[tauri::command]
+pub fn kb_create_diagram(id: String, parent_relative_uri: String, name: String, content: String) -> Result<NoteContent, String> {
+    let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    let rel = files::create_diagram(&mut writable_diagram_root(conn, &id)?, &parent_relative_uri, &name, &content)?;
+    let hash = files::hash(content.as_bytes());
+    Ok(rich_note(&rel, content, hash))
+}
+
+#[tauri::command]
+pub fn kb_save_diagram(id: String, note_id: String, relative_uri: String, expected_hash: String, content: String) -> Result<NoteContent, String> {
+    let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    let mut root = writable_diagram_root(conn, &id)?;
+    let (rel, _) = resolve(conn, &mut root, &id, &note_id)?;
+    if rel != relative_uri || files::file_id(&rel) != note_id { return Err(identity_error(&note_id, "绘图原件路径已改变")); }
+    let hash = files::save_diagram(&mut root, &rel, &expected_hash, &content)?;
+    Ok(rich_note(&rel, content, hash))
 }
 /// 富文本只落盘，不调用索引发布。AI 网关仍只读 Markdown。
 #[tauri::command]
@@ -967,6 +1007,38 @@ mod tests {
         fn root(&self) -> files::SafeRoot { enabled_root(&self.conn,"kb").unwrap() }
     }
     impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.path); } }
+
+    #[test]
+    fn diagram_local_roundtrip_conflict_and_source_boundaries() {
+        let f = Fixture::new();
+        let mind = r#"{"version":1,"kind":"mind","data":{"root":{"data":{"uid":"root","text":"中文中心","expand":true},"children":[]},"layout":"mindMap","color":"blue"}}"#;
+        let flow = r#"{"version":1,"kind":"flow","data":{"nodes":[{"id":"start","type":"ellipse","x":150,"y":140,"text":"开始"}],"edges":[]}}"#;
+        for (name, source) in [("方案.mind.json", mind), ("流程.flow.json", flow)] {
+            let mut root = writable_diagram_root(&f.conn, "kb").unwrap();
+            let rel = files::create_diagram(&mut root, "", name, source).unwrap();
+            assert!(files::create_diagram(&mut root, "", name, source).is_err());
+            assert!(!files::indexable_text(Path::new(name)));
+            let copied = files::copy_entry(&mut root, &rel, "").unwrap();
+            assert_eq!(files::diagram_kind(Path::new(&copied.relative_uri)), files::diagram_kind(Path::new(name)));
+            let (content, token) = files::read_text(&mut root, &rel).unwrap();
+            assert_eq!(content, source);
+            #[cfg(windows)] {
+                let changed = source.replace("中文中心", "修改后的中文中心").replace("开始", "准备");
+                assert!(files::save_diagram(&mut root, &rel, "wrong-hash", &changed).is_err());
+                assert_eq!(fs::read_to_string(f.path.join(&rel)).unwrap(), source);
+                files::save_diagram(&mut root, &rel, &token, &changed).unwrap();
+                assert_eq!(files::read_text(&mut root, &rel).unwrap().0, changed);
+                assert!(files::save_diagram(&mut root, &rel, &token, source).is_err());
+                fs::remove_file(f.path.join(&rel)).unwrap();
+                assert!(files::save_diagram(&mut root, &rel, &token, source).is_err());
+                assert!(!f.path.join(&rel).exists());
+            }
+        }
+        f.conn.execute("UPDATE knowledge_library SET enabled=0 WHERE id='kb'", []).unwrap();
+        assert!(writable_diagram_root(&f.conn, "kb").is_err());
+        f.conn.execute("UPDATE knowledge_library SET enabled=1, sourceKind='directory' WHERE id='kb'", []).unwrap();
+        assert!(writable_diagram_root(&f.conn, "kb").is_err());
+    }
 
     #[test]
     fn kb_appearance_preserves_null_and_rolls_back_pair() {

@@ -188,14 +188,27 @@ export function TreeRow({
   );
 }
 
+/**
+ * 允许的 URI 协议白名单（DOMPurify `ALLOWED_URI_REGEXP`）。
+ *
+ * DOMPurify 默认不认 Windows 盘符（`D:\…` / `D:/…`），会把 `src`／`href`
+ * 当作未知协议整条丢弃；本机生成图片（`data/generated-images`）等以绝对
+ * 路径嵌入 Markdown 时就会静默丢失图片地址（BUG-007）。
+ *
+ * 放行的额外形态仅限「盘符 + 路径分隔符」，不含任何脚本协议：
+ * `javascript:`、`vbscript:`、`data:text/html` 仍由默认分支拒绝。
+ */
+const ALLOWED_URI_REGEXP =
+  /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$)|[a-zA-Z]:(?:%5[Cc]|[\\/]))/i;
+
 /** Markdown -> 安全 HTML（知识库/预览用；marked + DOMPurify，不执行脚本） */
 export async function renderMarkdown(md: string, options: { restrictResources?: boolean } = {}): Promise<string> {
   const [{ marked }, DOMPurifyMod] = await Promise.all([import("marked"), import("dompurify")]);
   const raw = await marked.parse(md, { async: true });
   const purify =
-    (DOMPurifyMod as unknown as { default: { sanitize: (s: string) => string } }).default ??
-    (DOMPurifyMod as unknown as { sanitize: (s: string) => string });
-  const doc = new DOMParser().parseFromString(purify.sanitize(raw), "text/html");
+    (DOMPurifyMod as unknown as { default: { sanitize: (s: string, cfg?: { ALLOWED_URI_REGEXP?: RegExp }) => string } }).default ??
+    (DOMPurifyMod as unknown as { sanitize: (s: string, cfg?: { ALLOWED_URI_REGEXP?: RegExp }) => string });
+  const doc = new DOMParser().parseFromString(purify.sanitize(raw, { ALLOWED_URI_REGEXP: ALLOWED_URI_REGEXP }), "text/html");
   const counts = new Map<string, number>();
   doc.querySelectorAll("h1,h2,h3,h4,h5,h6").forEach((heading, index) => {
     const stem = "h-" + (heading.textContent ?? "").trim().replace(/\s+/g, "-").replace(/[^\p{L}\p{N}-]/gu, "").slice(0, 60);

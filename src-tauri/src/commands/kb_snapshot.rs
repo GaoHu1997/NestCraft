@@ -11,11 +11,12 @@ mod formal_bench;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
-use super::{files, performance};
+use super::{files, performance, links};
 use crate::{db, models::{new_id, now_ms}};
 use crate::commands::kb_index::{self, ChunkView, ParsedQuery, RawHit};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use tauri::Manager;
 use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, UNIX_EPOCH}};
 
 const PARSER_VERSION: &str = "stream-text-v1";
@@ -52,7 +53,16 @@ pub struct IndexTask {
     pub processed_files: i64, pub processed_bytes: String, pub total_bytes: Option<String>,
     pub cancel_requested: bool, pub error: Option<String>, pub coverage: String,
     pub snapshot_epoch: Option<String>, pub updated_at: i64,
+    pub coordinated: bool, pub link_count: Option<i64>, pub last_phase: String,
 }
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexPublication {
+    library_id: String, snapshot_epoch: String, processed_files: i64, link_count: i64,
+}
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum IndexStatusView { Task(IndexTask), Publication(IndexPublication) }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotInfo {
@@ -132,6 +142,13 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
       error TEXT, coverage TEXT NOT NULL DEFAULT 'none', snapshotEpoch TEXT, updatedAt INTEGER NOT NULL,
       UNIQUE(owner,libraryId,requestId)
     );
+    CREATE TABLE IF NOT EXISTS kb_snap_link (
+      libraryId TEXT NOT NULL, generation INTEGER NOT NULL, sourceNoteId TEXT NOT NULL,
+      sourcePath TEXT NOT NULL, sourceRevision TEXT NOT NULL, ordinal INTEGER NOT NULL,
+      rawTarget TEXT NOT NULL, name TEXT NOT NULL, targetPath TEXT, targetNoteId TEXT,
+      heading TEXT, state TEXT NOT NULL, snippet TEXT NOT NULL,
+      PRIMARY KEY(libraryId,generation,sourceNoteId,ordinal)
+    );
     "#).map_err(db_error)?;
     for (name,ddl) in [
         ("engineKind","TEXT NOT NULL DEFAULT 'sqlite'"),
@@ -145,10 +162,14 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
     if !exists{conn.execute_batch("ALTER TABLE kb_snap_managed_entity ADD COLUMN deleteComplete INTEGER NOT NULL DEFAULT 0").map_err(db_error)?;}
     let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('kb_snap_managed_entity') WHERE name='cleanupStage')",[],|r|r.get(0)).map_err(db_error)?;
     if !exists{conn.execute_batch("ALTER TABLE kb_snap_managed_entity ADD COLUMN cleanupStage TEXT NOT NULL DEFAULT 'pending'").map_err(db_error)?;}
+    for (name,ddl) in [("coordinated","INTEGER NOT NULL DEFAULT 0"),("linkCount","INTEGER"),("lastPhase","TEXT NOT NULL DEFAULT 'queued'")] {
+        let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('kb_snap_job') WHERE name=?1)",[name],|r|r.get(0)).map_err(db_error)?;
+        if !exists {conn.execute_batch(&format!("ALTER TABLE kb_snap_job ADD COLUMN {name} {ddl}")).map_err(db_error)?;}
+    }
     Ok(())
 }
 pub fn recover_interrupted(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch("UPDATE kb_snap_job SET phase='interrupted',error='构建被进程重启中断，旧索引快照保持可用',coverage='none' WHERE phase IN ('queued','discovering','hashing','parsing','building','validating','publishing','cancelling'); UPDATE kb_snap_generation SET state='interrupted' WHERE state IN ('building','sealed');").map_err(db_error)
+    conn.execute_batch("UPDATE kb_snap_job SET phase='interrupted',error='构建被进程重启中断，旧知识库版本保持可用',coverage='none' WHERE phase IN ('queued','discovering','hashing','parsing','building','links','entities','validating','publishing','cancelling'); UPDATE kb_snap_generation SET state='interrupted' WHERE state IN ('building','sealed');").map_err(db_error)
 }
 pub fn invalidate_source_tx(conn: &Connection, library_id: &str) -> Result<(), String> {
     conn.execute("INSERT INTO kb_snap_control(libraryId,sourceFence) VALUES(?1,1) ON CONFLICT(libraryId) DO UPDATE SET sourceFence=sourceFence+1", [library_id]).map_err(db_error)?;
@@ -167,8 +188,8 @@ pub fn snapshot_epoch(conn: &Connection, library_id: &str) -> Result<Option<i64>
 
 fn task_row(conn: &Connection, owner: &str, lib: &str, id: &str) -> Result<IndexTask, String> {
     // Task metadata stays owner-scoped and queryable after disable/root failure; no source is opened.
-    conn.prepare_cached("SELECT id,libraryId,phase,processedFiles,processedBytes,cancelRequested,error,coverage,snapshotEpoch,updatedAt FROM kb_snap_job WHERE id=?1 AND owner=?2 AND libraryId=?3").map_err(db_error)?.query_row(params![id,owner,lib],|r| Ok(IndexTask {
-        id:r.get(0)?,library_id:r.get(1)?,kind:"index".into(),phase:r.get(2)?,processed_files:r.get(3)?,processed_bytes:r.get(4)?,total_bytes:None,cancel_requested:r.get::<_,i64>(5)?!=0,error:r.get(6)?,coverage:r.get(7)?,snapshot_epoch:r.get(8)?,updated_at:r.get(9)?,
+    conn.prepare_cached("SELECT id,libraryId,phase,processedFiles,processedBytes,cancelRequested,error,coverage,snapshotEpoch,updatedAt,coordinated,linkCount,lastPhase FROM kb_snap_job WHERE id=?1 AND owner=?2 AND libraryId=?3").map_err(db_error)?.query_row(params![id,owner,lib],|r| Ok(IndexTask {
+        id:r.get(0)?,library_id:r.get(1)?,kind:"index".into(),phase:r.get(2)?,processed_files:r.get(3)?,processed_bytes:r.get(4)?,total_bytes:None,cancel_requested:r.get::<_,i64>(5)?!=0,error:r.get(6)?,coverage:r.get(7)?,snapshot_epoch:r.get(8)?,updated_at:r.get(9)?,coordinated:r.get::<_,i64>(10)?!=0,link_count:r.get(11)?,last_phase:r.get(12)?,
     })).map_err(|_|"TASK_NOT_FOUND: 索引任务不属于当前窗口和库".into())
 }
 fn owner_for(window: &tauri::WebviewWindow) -> Result<String, String> {
@@ -416,6 +437,7 @@ pub async fn kb_index_rebuild_sqlite(window:tauri::WebviewWindow,library_id:Stri
 }
 async fn start_index_task(window:tauri::WebviewWindow,library_id:String,request_id:String,engine:Engine)->Result<IndexTask,String>{
     let owner=owner_for(&window)?;
+    let app=window.app_handle().clone();
     if request_id.is_empty()||request_id.len()>128 {return Err("INVALID_REQUEST_ID".into());}
     performance::blocking(move |conn| {
         performance::source_ref(&conn,&library_id)?;
@@ -444,14 +466,15 @@ async fn start_index_task(window:tauri::WebviewWindow,library_id:String,request_
             return Err(e);
         }};
         if let Some(active)=lock_runtime()?.build.as_mut(){active.id=spec.id.clone();}
+        if let Err(error)=conn.execute("UPDATE kb_snap_job SET coordinated=1 WHERE id=?1",[&spec.id]){lock_runtime()?.build=None;let error=db_error(error);let _=terminal(&conn,&spec,"failed",&error);return Err(error);}
         let initial=match task_row(&conn,&owner,&library_id,&spec.id){Ok(task)=>task,Err(e)=>{lock_runtime()?.build=None;let _=terminal(&conn,&spec,"failed",&e);return Err(e);}};
         let spawned_spec=spec.clone();
         let spawned=std::thread::Builder::new().name("kb-fulltext-snapshot".into()).spawn(move || {
             let _permit=permit;
             let _reservation=BuildReservation{cancel:cancel.clone()};
-            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||db::knowledge_connection().and_then(|conn| build_snapshot(&conn,&spawned_spec,&cancel,&Limits::default())))).unwrap_or_else(|_|Err("INDEX_WORKER_PANIC: 后台构建异常退出，旧快照保留".into()));
+            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||db::knowledge_connection().and_then(|conn| build_snapshot_with_app(&conn,&spawned_spec,&cancel,&Limits::default(),Some(&app))))).unwrap_or_else(|_|Err("INDEX_WORKER_PANIC: 后台构建异常退出，旧快照保留".into()));
             if let Err(e)=result {
-                if let Ok(conn)=db::knowledge_connection(){let _=terminal(&conn,&spawned_spec,if e=="CANCELLED"{"cancelled"}else{"failed"},&e);}
+                if let Ok(conn)=db::knowledge_connection(){let _=terminal(&conn,&spawned_spec,if e=="CANCELLED"||e=="KB_ENTITY_CANCELLED"{"cancelled"}else{"failed"},&e);}
             }
             if let Ok(conn)=db::knowledge_connection(){let _=gc_background(&conn,&spawned_spec.library,&AtomicBool::new(false));}
             if let Ok(mut rt)=runtime().lock(){if rt.build.as_ref().map(|b|b.id.as_str())==Some(spawned_spec.id.as_str()){rt.build=None;}}
@@ -460,10 +483,19 @@ async fn start_index_task(window:tauri::WebviewWindow,library_id:String,request_
         Ok(initial)
     }).await
 }
+fn current_joint_publication(conn:&Connection, library:&str)->Result<Option<IndexPublication>,String>{
+    performance::source_ref(conn,library)?;
+    conn.prepare_cached("SELECT c.epoch,j.processedFiles,j.linkCount FROM kb_snap_control c JOIN kb_snap_job j ON j.libraryId=c.libraryId AND j.generation=c.activeGeneration WHERE c.libraryId=?1 AND j.coordinated=1 AND j.phase='completed' AND j.coverage='metadata_and_text' AND j.linkCount IS NOT NULL")
+        .map_err(db_error)?.query_row([library],|r|Ok(IndexPublication{library_id:library.into(),snapshot_epoch:r.get::<_,i64>(0)?.to_string(),processed_files:r.get(1)?,link_count:r.get(2)?})).optional().map_err(db_error)
+}
 #[tauri::command]
-pub async fn kb_index_status(window:tauri::WebviewWindow,library_id:String,task_id:String)->Result<IndexTask,String>{
-    let owner=owner_for(&window)?;
-    performance::blocking(move |conn|task_row(&conn,&owner,&library_id,&task_id)).await
+pub async fn kb_index_status(window:tauri::WebviewWindow,library_id:String,task_id:Option<String>)->Result<Option<IndexStatusView>,String>{
+    if let Some(task_id)=task_id {
+        let owner=owner_for(&window)?;
+        return performance::blocking(move |conn|task_row(&conn,&owner,&library_id,&task_id).map(|task|Some(IndexStatusView::Task(task)))).await;
+    }
+    // Library-level read exposes only current publication, not other windows' task identities.
+    performance::blocking(move |conn|current_joint_publication(&conn,&library_id).map(|p|p.map(IndexStatusView::Publication))).await
 }
 #[tauri::command]
 pub async fn kb_index_cancel(window:tauri::WebviewWindow,library_id:String,task_id:String)->Result<IndexTask,String>{
@@ -603,7 +635,7 @@ impl<'a> Builder<'a>{
         self.disk.check(self.conn,self.limits,0,false)
     }
     fn write_progress(&self,conn:&Connection,phase:&str,files:i64)->Result<(),String>{
-        conn.prepare_cached("UPDATE kb_snap_job SET phase=?2,processedFiles=?3,processedBytes=?4,updatedAt=?5 WHERE id=?1").map_err(db_error)?
+        conn.prepare_cached("UPDATE kb_snap_job SET phase=?2,lastPhase=?2,processedFiles=?3,processedBytes=?4,updatedAt=?5 WHERE id=?1").map_err(db_error)?
             .execute(params![self.spec.id,phase,files,self.processed.to_string(),now_ms()]).map_err(db_error)?;
         Ok(())
     }
@@ -809,12 +841,70 @@ fn validate_manifest(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool)->Resul
     }
     Ok((format!("sha256:{:x}",digest.finalize()),count))
 }
-fn publish(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,digest:&str,files:i64,chunks:i64,logical:u64,seal_hash:Option<&str>)->Result<(),String>{
+fn coordinated(conn:&Connection,spec:&BuildSpec)->Result<bool,String>{
+    conn.query_row("SELECT coordinated<>0 FROM kb_snap_job WHERE id=?1",[&spec.id],|r|r.get(0)).map_err(db_error)
+}
+
+/// Build the document-link projection only from staged chunks, never from a later
+/// re-read of live files. A long line is rejected explicitly rather than truncated.
+fn prepare_links(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,ready:Option<&tantivy_engine::Ready>)->Result<(),String>{
+    let docs={let mut stmt=conn.prepare("SELECT noteId,relativeUri,legacyHash,parseGeneration FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 AND (lower(relativeUri) LIKE '%.md' OR lower(relativeUri) LIKE '%.markdown') ORDER BY relativeUri").map_err(db_error)?;
+        let rows=stmt.query_map(params![spec.library,spec.generation],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).map_err(db_error)?;rows.collect::<Result<Vec<_>,_>>().map_err(db_error)?};
+    let paths:Vec<String>=docs.iter().map(|d|d.1.clone()).collect();
+    let ids:HashMap<&str,&str>=docs.iter().map(|d|(d.1.as_str(),d.0.as_str())).collect();
+    conn.execute("DELETE FROM kb_snap_link WHERE libraryId=?1 AND generation=?2",params![spec.library,spec.generation]).map_err(db_error)?;
+    let mut total=0i64;
+    for(note,path,revision,parse)in &docs{
+        ensure_build(conn,spec,cancel)?;
+        let mut ordinal=0i64;let mut fence=String::new();let mut line=String::new();
+        let mut consume=|line:&str|->Result<(),String>{
+            let trimmed=line.trim_start();
+            if trimmed.starts_with("```")||trimmed.starts_with("~~~"){
+                let marker=&trimmed[..3];if fence.is_empty(){fence=marker.into();}else if fence==marker{fence.clear();}return Ok(());
+            }
+            if !fence.is_empty(){return Ok(());}
+            for link in links::extract_links(line){
+                let(state,target)=links::resolve_target(&link.name,path,&paths);
+                let target_id=target.as_deref().and_then(|p|ids.get(p).copied());
+                let state=match state{links::LinkState::Resolved=>"resolved",links::LinkState::Unresolved=>"unresolved",links::LinkState::Ambiguous=>"ambiguous"};
+                conn.execute("INSERT INTO kb_snap_link(libraryId,generation,sourceNoteId,sourcePath,sourceRevision,ordinal,rawTarget,name,targetPath,targetNoteId,heading,state,snippet) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![spec.library,spec.generation,note,path,revision,ordinal,link.raw,link.name,target,target_id,link.heading,state,link.snippet]).map_err(db_error)?;ordinal+=1;total+=1;
+            }Ok(())
+        };
+        let mut stmt=conn.prepare("SELECT chunkKey,text FROM kb_snap_chunk WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 AND kind='body' ORDER BY ordinal").map_err(db_error)?;
+        let rows=stmt.query_map(params![spec.library,note,parse],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).map_err(db_error)?;
+        for row in rows{ensure_build(conn,spec,cancel)?;let(key,text)=row.map_err(db_error)?;let text=if let Some(ready)=ready{ready.candidate_primary(conn,spec,key,cancel)?}else{text};for part in text.split_inclusive('\n'){
+            line.push_str(part);if line.len()>1024*1024{return Err("KB_LINK_LINE_LIMIT: 引用解析单行超过1MiB，本轮未发布".into());}
+            if part.ends_with('\n'){consume(&line)?;line.clear();}
+        }}
+        if !line.is_empty(){consume(&line)?;}
+        conn.execute("UPDATE kb_snap_job SET updatedAt=?2 WHERE id=?1",params![spec.id,now_ms()]).map_err(db_error)?;
+    }
+    conn.execute("UPDATE kb_snap_job SET linkCount=?2 WHERE id=?1",params![spec.id,total]).map_err(db_error)?;Ok(())
+}
+
+fn entity_sources(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,ready:Option<&tantivy_engine::Ready>)->Result<Vec<super::entities::SourceChunk>,String>{
+    let mut stmt=conn.prepare("SELECT m.noteId,m.relativeUri,m.title,c.heading,c.chunkKey,m.sourceHash,c.text FROM kb_snap_member m JOIN kb_snap_chunk c ON c.libraryId=m.libraryId AND c.noteId=m.noteId AND c.parseGeneration=m.parseGeneration WHERE m.libraryId=?1 AND m.generation=?2 AND c.kind='body' ORDER BY m.noteId,c.ordinal").map_err(db_error)?;
+    let rows=stmt.query_map(params![spec.library,spec.generation],|r|Ok(super::entities::SourceChunk{note_id:r.get(0)?,relative_uri:r.get(1)?,title:r.get(2)?,heading:r.get(3)?,chunk_id:r.get::<_,i64>(4)?.to_string(),source_hash:r.get(5)?,text:r.get(6)?})).map_err(db_error)?;
+    let mut sources=Vec::new();let mut bytes=0usize;
+    for row in rows{ensure_build(conn,spec,cancel)?;let mut row=row.map_err(db_error)?;if let Some(ready)=ready{row.text=ready.candidate_primary(conn,spec,row.chunk_id.parse().map_err(|_|"KB_ENTITY_CHUNK_KEY")?,cancel)?;}bytes=bytes.saturating_add(row.text.len());if bytes>64*1024*1024{return Err("KB_ENTITY_SOURCE_LIMIT: 本轮抽取正文工作集超过64MiB，未发布；请缩小知识库后重试".into());}sources.push(row);}
+    Ok(sources)
+}
+
+fn publish(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,digest:&str,files:i64,chunks:i64,logical:u64,seal_hash:Option<&str>,entities:Option<&super::entities::PreparedGraph>)->Result<(),String>{
     #[cfg(test)] let _timer=StageTimer::new(Stage::Publish);
     ensure_build(conn,spec,cancel)?;
     if spec.engine==Engine::Tantivy && !seal_hash.is_some_and(|h|h.strip_prefix("sha256:").is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))){return Err("INDEX_SEAL_UNTRUSTED: 发布缺可信封存SHA".into());}
     let tx=conn.unchecked_transaction().map_err(db_error)?;
     ensure_build(&tx,spec,cancel)?;
+    if coordinated(&tx,spec)?{
+        tx.execute("DELETE FROM knowledge_note_index WHERE libraryId=?1",[&spec.library]).map_err(db_error)?;
+        tx.execute("INSERT INTO knowledge_note_index(libraryId,noteId,title,relativeUri,contentHash,updatedAt) SELECT libraryId,noteId,title,relativeUri,legacyHash,?3 FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 AND (lower(relativeUri) LIKE '%.md' OR lower(relativeUri) LIKE '%.markdown')",params![spec.library,spec.generation,now_ms()]).map_err(db_error)?;
+        tx.execute("DELETE FROM kb_link WHERE libraryId=?1",[&spec.library]).map_err(db_error)?;
+        tx.execute("INSERT INTO kb_link(libraryId,sourceNoteId,sourcePath,sourceRevision,ordinal,rawTarget,name,targetPath,targetNoteId,heading,state,snippet) SELECT libraryId,sourceNoteId,sourcePath,sourceRevision,ordinal,rawTarget,name,targetPath,targetNoteId,heading,state,snippet FROM kb_snap_link WHERE libraryId=?1 AND generation=?2",params![spec.library,spec.generation]).map_err(db_error)?;
+        let candidate=entities.ok_or("KB_ENTITY_NOT_PREPARED: 实体阶段尚未完成，本轮未发布")?;
+        if candidate.source_revision()!=digest{return Err("KB_ENTITY_REVISION_MISMATCH: 实体与全文来源修订不一致，本轮未发布".into());}
+        super::entities::publish_tx(&tx,&spec.library,spec.generation,spec.base_epoch+1,candidate)?;
+    }
     let previous:Option<i64>=tx.query_row("SELECT activeGeneration FROM kb_snap_control WHERE libraryId=?1",[&spec.library],|r|r.get(0)).map_err(db_error)?;
     let changed=tx.execute("UPDATE kb_snap_control SET activeGeneration=?2,epoch=epoch+1 WHERE libraryId=?1 AND epoch=?3 AND sourceFence=?4 AND NOT EXISTS(SELECT 1 FROM kb_snap_job WHERE id=?5 AND cancelRequested<>0)",params![spec.library,spec.generation,spec.base_epoch,spec.base_fence,spec.id]).map_err(db_error)?;
     if changed!=1{return Err("SNAPSHOT_CAS_CONFLICT".into());}
@@ -824,13 +914,18 @@ fn publish(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,digest:&str,files
     tx.execute("UPDATE kb_snap_job SET phase='completed',processedFiles=?2,coverage='metadata_and_text',snapshotEpoch=?3,updatedAt=?4 WHERE id=?1",params![spec.id,files,(spec.base_epoch+1).to_string(),now_ms()]).map_err(db_error)?;
     tx.commit().map_err(db_error)
 }
-fn build_snapshot(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,limits:&Limits)->Result<(),String>{
+#[cfg(test)]
+fn build_snapshot(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,limits:&Limits)->Result<(),String>{build_snapshot_with_app(conn,spec,cancel,limits,None)}
+fn build_snapshot_with_app(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,limits:&Limits,app:Option<&tauri::AppHandle>)->Result<(),String>{
     let mut builder=Builder{conn,spec,cancel,limits,fts:fts_name(spec.generation)?,pending:Vec::new(),pending_bytes:0,logical:0,processed:0,files:0,chunks:0,last_progress:Instant::now(),disk:DiskGuard::new(),note:String::new(),parse:String::new(),title:String::new(),relative:String::new(),term_cache:None,engine_writer:if spec.engine==Engine::Tantivy{Some(tantivy_engine::Writer::create(conn,spec)?)}else{None},source_hash:None};
     let result=(||{
     builder.disk.check(conn,limits,0,true)?;
     builder.phase("discovering",true)?;
     walk_files(Path::new(&spec.root),"",0,cancel,&mut |relative|builder.file(relative))?;
-    builder.flush()?;builder.phase("validating",true)?;
+    builder.flush()?;
+    let unified=coordinated(conn,spec)?;
+
+    builder.phase("validating",true)?;
     let(digest,count)=validate_manifest(conn,spec,cancel)?;
     if count!=builder.files{return Err("MANIFEST_COUNT_MISMATCH".into());}
     let mut seal_hash=None;
@@ -855,6 +950,18 @@ fn build_snapshot(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,limits:&Li
         let fts_count:i64=conn.query_row(&format!("SELECT COUNT(*) FROM {}",builder.fts),[],|r|r.get(0)).map_err(db_error)?;
         if fts_count!=builder.chunks{return Err("MANIFEST_FTS_MISMATCH".into());}None
     };
+    if unified{builder.phase("links",true)?;prepare_links(conn,spec,cancel,engine_ready.as_ref())?;}
+    let entity_candidate=if unified{
+        builder.phase("entities",true)?;
+        let app=app.ok_or("KB_ENTITY_APP_REQUIRED: 统一更新缺少模型运行环境")?;
+        let chunks=entity_sources(conn,spec,cancel,engine_ready.as_ref())?;
+        let candidate=super::entities::prepare(app,&spec.library,&digest,&chunks,cancel,&|_,_|{let _=conn.execute("UPDATE kb_snap_job SET updatedAt=?2 WHERE id=?1",params![spec.id,now_ms()]);})?;
+        ensure_build(conn,spec,cancel)?;
+        builder.phase("validating",true)?;
+        let(second_digest,second_count)=validate_manifest(conn,spec,cancel)?;
+        if second_digest!=digest||second_count!=count{return Err("SOURCE_CHANGED: 模型抽取期间来源改变".into());}
+        Some(candidate)
+    }else{None};
     check_disk(conn,limits)?;builder.phase("publishing",true)?;
     // 构建期把 automerge 设为 8、只在这里合并一次：逐段频繁合并在 10GiB 基准里是主要时间开销。
     // optimize 把已写入的多个 segment 合并为单个，检索路径也随之更快；取消后不 optimize 也无副作用。
@@ -869,7 +976,7 @@ fn build_snapshot(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,limits:&Li
     // optimize can grow the DB/WAL without changing sourceBytesHashed. Never publish past the quota.
     builder.disk.check(conn,limits,0,true)?;
     #[cfg(test)] BEFORE_PUBLISH.with(|hook|{if let Some(h)=hook.borrow_mut().take(){h(conn,spec);}});
-    let result=publish(conn,spec,cancel,&digest,count,builder.chunks,builder.logical,seal_hash.as_deref());
+    let result=publish(conn,spec,cancel,&digest,count,builder.chunks,builder.logical,seal_hash.as_deref(),entity_candidate.as_ref());
     drop(engine_ready);result
     })();
     match result{
@@ -1148,6 +1255,7 @@ fn gc_once(conn:&Connection,library:Option<&str>,cancel:&AtomicBool)->Result<boo
     if changed>0{return Ok(true);}
     let tx=conn.unchecked_transaction().map_err(db_error)?;
     if exists{tx.execute_batch(&format!("DROP TABLE {fts};")).map_err(db_error)?;}
+    tx.execute("DELETE FROM kb_snap_link WHERE libraryId=?1 AND generation=?2",params![lib,id]).map_err(db_error)?;
     tx.execute("DELETE FROM kb_snap_managed_entity WHERE libraryId=?1 AND generation=?2",params![lib,id]).map_err(db_error)?;
     tx.execute("UPDATE kb_snap_generation SET state='collected' WHERE id=?1 AND state='collecting'",[id]).map_err(db_error)?;
     tx.commit().map_err(db_error)?;
@@ -1180,7 +1288,7 @@ mod snapshot_tests {
         }
         fn search(&self,q:&str)->(Vec<RawHit>,bool){search_library(&self.conn,&self.lib,&kb_index::parse_query(q).unwrap()).unwrap().unwrap()}
     }
-    impl Drop for Fixture {fn drop(&mut self){let _=fs::remove_dir_all(&self.root);}}
+    impl Drop for Fixture {fn drop(&mut self){let conn=std::mem::replace(&mut self.conn,Connection::open_in_memory().unwrap());drop(conn);let _=fs::remove_dir_all(&self.root);}}
     #[test]
     fn fulltext_snapshot_handles_empty_and_metadata_without_faking_body(){
         let f=Fixture::new();f.write("empty.txt",b"");f.write("guide.md","# Guide\nneedle 中文\n");f.write("attachment.pdf",b"%PDF-1.7 opaque");
@@ -1265,8 +1373,87 @@ mod snapshot_tests {
         let error=build_snapshot(&f.conn,&pending,&AtomicBool::new(true),&Limits{logical_bytes:1000,disk_bytes:u64::MAX,check_space:false}).unwrap_err();assert_eq!(error,"CANCELLED");
         terminal(&f.conn,&pending,"cancelled",&error).unwrap();gc_background(&f.conn,&f.lib,&AtomicBool::new(false)).unwrap();
         let changed=begin_build(&f.conn,"test-owner",&f.lib,"changed").unwrap();invalidate_source_tx(&f.conn,&f.lib).unwrap();
-        assert!(publish(&f.conn,&changed,&AtomicBool::new(false),"digest",0,0,0,None).unwrap_err().contains("SOURCE_CHANGED"));
+        assert!(publish(&f.conn,&changed,&AtomicBool::new(false),"digest",0,0,0,None,None).unwrap_err().contains("SOURCE_CHANGED"));
         assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);
+    }
+    #[test]
+    fn coordinated_missing_extractor_preserves_published_fulltext_and_links(){
+        let f=Fixture::new();f.write("a.md","old needle");f.write("b.md","target");let old=f.build();
+        links::ensure_schema(&f.conn).unwrap();
+        f.conn.execute_batch("ALTER TABLE knowledge_note_index ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0").unwrap();
+        f.conn.execute("INSERT INTO knowledge_note_index VALUES(?1,'old-note','old','old.md','old-rev',0)",[&f.lib]).unwrap();
+        f.conn.execute("INSERT INTO kb_link(libraryId,sourceNoteId,sourcePath,sourceRevision,ordinal,rawTarget,name,state,snippet) VALUES(?1,'old-note','old.md','old-rev',0,'[[old]]','old','unresolved','old')",[&f.lib]).unwrap();
+        // Split a real link across snapshot chunks and keep a fenced fake link excluded.
+        f.write("a.md",format!("{}[[b]]\n```\n[[fake]]\n```\nnew needle", "x".repeat(CHUNK_BYTES-1)));
+        let next=begin_build(&f.conn,"test-owner",&f.lib,"coordinated-no-app").unwrap();
+        f.conn.execute("UPDATE kb_snap_job SET coordinated=1 WHERE id=?1",[&next.id]).unwrap();
+        let error=build_snapshot(&f.conn,&next,&AtomicBool::new(false),&Limits{logical_bytes:16*1024*1024,disk_bytes:u64::MAX,check_space:false}).unwrap_err();
+        assert!(error.contains("KB_ENTITY_APP_REQUIRED"));
+        assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);
+        assert_eq!(f.search("old").0.len(),1);assert!(f.search("new").0.is_empty());
+        assert_eq!(f.conn.query_row("SELECT rawTarget FROM kb_link WHERE libraryId=?1",[&f.lib],|r|r.get::<_,String>(0)).unwrap(),"[[old]]");
+        let candidates:Vec<(String,String)>=f.conn.prepare("SELECT rawTarget,state FROM kb_snap_link WHERE libraryId=?1 AND generation=?2").unwrap().query_map(params![f.lib,next.generation],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap();
+        assert_eq!(candidates,vec![("[[b]]".into(),"resolved".into())]);
+        assert_eq!(task_row(&f.conn,"test-owner",&f.lib,&next.id).unwrap().link_count,Some(1));
+        assert!(publish(&f.conn,&next,&AtomicBool::new(false),"unused",2,0,0,None,None).unwrap_err().contains("KB_ENTITY_NOT_PREPARED"));
+        assert_eq!(f.conn.query_row("SELECT relativeUri FROM knowledge_note_index WHERE libraryId=?1",[&f.lib],|r|r.get::<_,String>(0)).unwrap(),"old.md");
+        assert_eq!(f.conn.query_row("SELECT rawTarget FROM kb_link WHERE libraryId=?1",[&f.lib],|r|r.get::<_,String>(0)).unwrap(),"[[old]]");
+        assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);
+    }
+    #[test]
+    fn coordinated_publish_is_atomic_and_requires_same_source_revision(){
+        let f=Fixture::new();f.write("a.md","old needle");let old=f.build();
+        links::ensure_schema(&f.conn).unwrap();
+        f.conn.execute_batch("ALTER TABLE knowledge_note_index ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0").unwrap();
+        f.conn.execute("INSERT INTO knowledge_note_index VALUES(?1,'old-note','old','old.md','old-rev',0)",[&f.lib]).unwrap();
+        f.conn.execute("INSERT INTO kb_link(libraryId,sourceNoteId,sourcePath,sourceRevision,ordinal,rawTarget,name,state,snippet) VALUES(?1,'old-note','old.md','old-rev',0,'[[old]]','old','unresolved','old')",[&f.lib]).unwrap();
+        f.write("a.md","new needle [[b]]");f.write("b.md","target");
+        let next=begin_build(&f.conn,"test-owner",&f.lib,"coordinated-atomic").unwrap();
+        f.conn.execute("UPDATE kb_snap_job SET coordinated=1 WHERE id=?1",[&next.id]).unwrap();
+        assert!(build_snapshot(&f.conn,&next,&AtomicBool::new(false),&Limits{logical_bytes:16*1024*1024,disk_bytes:u64::MAX,check_space:false}).unwrap_err().contains("KB_ENTITY_APP_REQUIRED"));
+        let(digest,count)=validate_manifest(&f.conn,&next,&AtomicBool::new(false)).unwrap();
+        let wrong=super::super::entities::test_candidate(&f.conn,&f.lib,"another-revision");
+        assert!(publish(&f.conn,&next,&AtomicBool::new(false),&digest,count,0,0,None,Some(&wrong)).unwrap_err().contains("KB_ENTITY_REVISION_MISMATCH"));
+        let candidate=super::super::entities::test_candidate(&f.conn,&f.lib,&digest);
+        f.conn.execute_batch("CREATE TRIGGER fail_after_entity_publish BEFORE UPDATE OF activeGeneration ON kb_snap_control BEGIN SELECT RAISE(ABORT,'injected publication failure'); END;").unwrap();
+        assert!(publish(&f.conn,&next,&AtomicBool::new(false),&digest,count,0,0,None,Some(&candidate)).unwrap_err().contains("injected publication failure"));
+        assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);
+        assert_eq!(f.conn.query_row("SELECT relativeUri FROM knowledge_note_index WHERE libraryId=?1",[&f.lib],|r|r.get::<_,String>(0)).unwrap(),"old.md");
+        assert_eq!(f.conn.query_row("SELECT rawTarget FROM kb_link WHERE libraryId=?1",[&f.lib],|r|r.get::<_,String>(0)).unwrap(),"[[old]]");
+        assert_eq!(f.conn.query_row("SELECT COUNT(*) FROM kb_entity_active",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        f.conn.execute_batch("DROP TRIGGER fail_after_entity_publish").unwrap();
+        assert_eq!(publish(&f.conn,&next,&AtomicBool::new(true),&digest,count,0,0,None,Some(&candidate)).unwrap_err(),"CANCELLED");
+        assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);
+        publish(&f.conn,&next,&AtomicBool::new(false),&digest,count,0,0,None,Some(&candidate)).unwrap();
+        let active=active_snapshot(&f.conn,&f.lib).unwrap().unwrap();assert_eq!(active.generation,next.generation);assert_eq!(active.epoch,next.base_epoch+1);
+        assert_eq!(f.conn.query_row("SELECT generation,epoch FROM kb_entity_active WHERE libraryId=?1",[&f.lib],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap(),(next.generation,next.base_epoch+1));
+        assert_eq!(f.conn.query_row("SELECT rawTarget FROM kb_link WHERE libraryId=?1",[&f.lib],|r|r.get::<_,String>(0)).unwrap(),"[[b]]");
+        let task=task_row(&f.conn,"test-owner",&f.lib,&next.id).unwrap();assert!(task.coordinated);assert_eq!(task.phase,"completed");assert_eq!(task.snapshot_epoch,Some(active.epoch.to_string()));
+        assert!(f.search("old").0.is_empty());assert_eq!(f.search("new").0.len(),1);
+    }
+    #[test]
+    fn tantivy_coordinated_links_read_unpublished_store_without_sqlite_body_copy(){
+        let mut f=Fixture::new();
+        // Tantivy is a persistent host engine: the database path determines the
+        // protected kb-index root. Do not weaken that production check for tests.
+        let disk=Connection::open(f.root.join("candidate-test.db")).unwrap();
+        disk.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,sourceRef TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,sourceKind TEXT NOT NULL DEFAULT 'managed-directory'); CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT,contentHash TEXT);").unwrap();
+        disk.execute("INSERT INTO knowledge_library(id,sourceRef) VALUES(?1,?2)",params![f.lib,f.root.to_string_lossy()]).unwrap();
+        performance::migrate(&disk).unwrap();migrate(&disk).unwrap();f.conn=disk;
+        f.write("a.md","NestCraft 使用 SQLite。 [[b]]");f.write("b.md","target");
+        let next=begin_build_engine(&f.conn,"test-owner",&f.lib,"tantivy-links",Engine::Tantivy).unwrap();
+        f.conn.execute("UPDATE kb_snap_job SET coordinated=1 WHERE id=?1",[&next.id]).unwrap();
+        let cancel=AtomicBool::new(false);let limits=Limits{logical_bytes:16*1024*1024,disk_bytes:u64::MAX,check_space:false};
+        let mut builder=Builder{conn:&f.conn,spec:&next,cancel:&cancel,limits:&limits,fts:fts_name(next.generation).unwrap(),pending:Vec::new(),pending_bytes:0,logical:0,processed:0,files:0,chunks:0,last_progress:Instant::now(),disk:DiskGuard::new(),note:String::new(),parse:String::new(),title:String::new(),relative:String::new(),term_cache:None,engine_writer:Some(tantivy_engine::Writer::create(&f.conn,&next).unwrap()),source_hash:None};
+        builder.file("a.md").unwrap();builder.file("b.md").unwrap();builder.flush().unwrap();
+        let ready=builder.engine_writer.take().unwrap().commit_monitored(&f.conn,&next,&cancel,&limits).unwrap();
+        ready.validate(&f.conn,&next,builder.chunks,&cancel,&limits).unwrap();
+        prepare_links(&f.conn,&next,&cancel,Some(&ready)).unwrap();
+        let sources=entity_sources(&f.conn,&next,&cancel,Some(&ready)).unwrap();
+        assert_eq!(sources.iter().find(|s|s.relative_uri=="a.md").unwrap().text,"NestCraft 使用 SQLite。 [[b]]","实体抽取必须读取真正Tantivy stored正文");
+        assert_eq!(f.conn.query_row("SELECT rawTarget,state FROM kb_snap_link WHERE libraryId=?1 AND generation=?2",params![f.lib,next.generation],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap(),("[[b]]".into(),"resolved".into()));
+        assert_eq!(f.conn.query_row("SELECT SUM(length(text)) FROM kb_snap_chunk WHERE libraryId=?1",[&f.lib],|r|r.get::<_,i64>(0)).unwrap(),0,"Tantivy正文保留唯一可信stored副本");
+        assert!(active_snapshot(&f.conn,&f.lib).unwrap().is_none());
     }
     #[test]
     fn retired_lease_protects_old_hash_then_gc_explicitly_expires_reference(){

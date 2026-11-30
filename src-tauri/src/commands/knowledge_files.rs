@@ -37,9 +37,80 @@ pub(super) fn richtext(path: &Path) -> bool {
 /// CR-030-D1：参与切片的文本格式（read_text 已支持，零新增解析器）。
 /// 其它格式（pdf/office/图片/未知）= metadata_only：文件名/路径可搜，正文不可搜。
 pub(super) fn indexable_text(path: &Path) -> bool {
-    path.extension().and_then(|s| s.to_str())
+    diagram_kind(path).is_none() && path.extension().and_then(|s| s.to_str())
         .map(|s| ["txt", "log", "text", "json", "csv"].iter().any(|e| s.eq_ignore_ascii_case(e)))
         .unwrap_or(false)
+}
+
+pub(super) fn diagram_kind(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if name.ends_with(".mind.json") { Some("mind") }
+    else if name.ends_with(".flow.json") { Some("flow") }
+    else { None }
+}
+
+fn validate_diagram(name: &str, content: &str) -> Result<(), String> {
+    use serde_json::Value;
+    fn valid_id(value: &Value) -> bool {
+        value.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128 && !["__proto__", "constructor", "prototype"].contains(&s)
+            && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
+    }
+    fn valid_text(value: &Value) -> bool {
+        value.as_str().is_some_and(|s| s.encode_utf16().count() <= 320 && !s.chars().any(|c| c < '\u{20}' && !['\t', '\n', '\r'].contains(&c)))
+    }
+    fn valid_point(value: &Value) -> bool {
+        ["x", "y"].iter().all(|key| value[*key].as_f64().is_some_and(|v| v.is_finite() && v.abs() <= 100000.0))
+    }
+    fn valid_label(value: &Value) -> bool {
+        value.is_null() || valid_text(value) || (value.is_object() && valid_point(value) && valid_text(&value["value"]))
+    }
+    if content.len() as u64 > TEXT_LIMIT { return Err("图文件超过 1 MiB".into()); }
+    let kind = diagram_kind(Path::new(name)).ok_or("只允许 .mind.json 或 .flow.json")?;
+    let value: Value = serde_json::from_str(content).map_err(|_| "图文件 JSON 无效")?;
+    if value["version"].as_u64() != Some(1) || value["kind"].as_str() != Some(kind) {
+        return Err("图文件类型不符或版本不受支持".into());
+    }
+    let data = &value["data"];
+    if kind == "mind" {
+        if ![Some("mindMap"), Some("logicalStructure")].contains(&data["layout"].as_str())
+            || ![Some("blue"), Some("teal"), Some("violet")].contains(&data["color"].as_str()) { return Err("脑图布局或颜色无效".into()); }
+        let mut queue = vec![(&data["root"], 1)];
+        let mut ids = std::collections::HashSet::new();
+        while let Some((node, depth)) = queue.pop() {
+            let id = node["data"]["uid"].as_str().ok_or("脑图节点缺少 ID")?;
+            if depth > 24 || ids.len() >= 500 || !valid_id(&node["data"]["uid"]) || !ids.insert(id)
+                || !valid_text(&node["data"]["text"]) { return Err("脑图节点无效或超过容量限制".into()); }
+            let children = node["children"].as_array().ok_or("脑图子节点数据无效")?;
+            if queue.len() + ids.len() + children.len() > 500 { return Err("脑图超过 500 个节点".into()); }
+            queue.extend(children.iter().map(|child| (child, depth + 1)));
+        }
+    } else {
+        let nodes = data["nodes"].as_array().ok_or("流程图节点数据无效")?;
+        let edges = data["edges"].as_array().ok_or("流程图连线数据无效")?;
+        if nodes.len() > 500 || edges.len() > 1000 { return Err("流程图超出节点或连线限制".into()); }
+        let mut ids = std::collections::HashSet::new();
+        for node in nodes {
+            let id = node["id"].as_str().ok_or("流程图节点缺少 ID")?;
+            if !valid_id(&node["id"]) || !ids.insert(id) || !valid_point(node) || !valid_label(&node["text"])
+                || ![Some("rect"),Some("diamond"),Some("ellipse")].contains(&node["type"].as_str()) {
+                return Err("流程图节点无效".into());
+            }
+        }
+        let mut edge_ids = std::collections::HashSet::new();
+        for edge in edges {
+            let id = edge["id"].as_str().ok_or("流程图连线缺少 ID")?;
+            if !valid_id(&edge["id"]) || ids.contains(id) || !edge_ids.insert(id) || edge["type"].as_str() != Some("polyline") || !valid_label(&edge["text"]) || !["sourceNodeId", "targetNodeId"].iter()
+                .all(|key| edge[*key].as_str().is_some_and(|end| ids.contains(end))) {
+                return Err("流程图连线无效".into());
+            }
+            if ["startPoint", "endPoint"].iter().any(|key| !edge[*key].is_null() && !valid_point(&edge[*key]))
+                || ["sourceAnchorId", "targetAnchorId"].iter().any(|key| !edge[*key].is_null() && !valid_id(&edge[*key]))
+                || (!edge["pointsList"].is_null() && !edge["pointsList"].as_array().is_some_and(|p| p.len() <= 100 && p.iter().all(valid_point))) {
+                return Err("流程图路由数据无效".into());
+            }
+        }
+    }
+    Ok(())
 }
 pub(super) fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 240 || name.trim() != name || name.ends_with('.')
@@ -431,7 +502,11 @@ pub(super) fn read_bytes(root: &mut SafeRoot, rel: &str, limit: u64) -> Result<V
 pub(super) fn read_text(root: &mut SafeRoot, rel: &str) -> Result<(String, String), String> {
     let bytes = read_bytes(root, rel, TEXT_LIMIT)?;
     let token = hash(&bytes);
-    let content = String::from_utf8(bytes).map_err(|_| "文件不是有效UTF-8文本；原件保留，可导出")?;
+    let content = if rel.to_ascii_lowercase().ends_with(".csv") || rel.to_ascii_lowercase().ends_with(".tsv") {
+        let (encoding, bom) = encoding_rs::Encoding::for_bom(&bytes).unwrap_or((encoding_rs::UTF_8, 0));
+        if let Some(text) = encoding.decode_without_bom_handling_and_without_replacement(&bytes[bom..]) { text.into_owned() }
+        else { encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(&bytes).ok_or("表格文本编码无法读取")?.into_owned() }
+    } else { String::from_utf8(bytes).map_err(|_| "文件不是有效UTF-8文本；原件保留，可导出")? };
     if content.contains('\0') { return Err("文件含二进制NUL，不作为文本预览".into()); }
     Ok((content, token))
 }
@@ -459,6 +534,21 @@ fn write_new(root: &SafeRoot, path: &Path, bytes: &[u8]) -> Result<(), String> {
     result?;
     root.verify()?;
     Ok(())
+}
+pub(super) fn create_diagram(root: &mut SafeRoot, parent: &str, name: &str, content: &str) -> Result<String, String> {
+    let rel = child_uri(parent, name)?;
+    validate_diagram(&rel, content)?;
+    let path = root.parent(parent)?.join(name);
+    write_new(root, &path, content.as_bytes())?;
+    Ok(rel)
+}
+
+pub(super) fn save_diagram(root: &mut SafeRoot, rel: &str, expected: &str, content: &str) -> Result<String, String> {
+    validate_diagram(rel, content)?;
+    #[cfg(windows)]
+    { save_guarded(root, rel, expected, content, |_,_| {}) }
+    #[cfg(not(windows))]
+    { let _ = (root, expected); Err("当前平台未提供安全的图文件替换；请保留草稿".into()) }
 }
 pub(super) fn create_markdown(root: &mut SafeRoot, parent: &str, name: &str, content: &str) -> Result<String, String> {
     let rel = child_uri(parent, name)?;
@@ -626,24 +716,32 @@ pub(super) fn save_markdown(root: &mut SafeRoot, rel: &str, expected: &str, cont
 
 #[cfg(windows)]
 fn save_guarded<F: FnMut(SaveStage, &Path)>(root: &mut SafeRoot, rel: &str, expected: &str, content: &str, mut hook: F) -> Result<String, String> {
+    save_bytes_guarded(root, rel, expected, content.as_bytes(), TEXT_LIMIT, hook)
+}
+
+#[cfg(windows)]
+fn save_bytes_guarded<F: FnMut(SaveStage, &Path)>(root: &mut SafeRoot, rel: &str, expected: &str, content: &[u8], limit: u64, mut hook: F) -> Result<String,String> {
+    if content.len() as u64 > limit { return Err("文件超过保存预算".into()); }
     let path = root.file(rel)?;
     hook(SaveStage::BeforeGuard, &path);
     let mut old = open_exclusive(&path, false)?;
-    let before = limited_read(&mut old, TEXT_LIMIT)?;
+    let before = limited_read(&mut old, limit)?;
     if hash(&before) != expected { return Err("文件已被外部修改：hash冲突，未覆盖，请保留草稿并重新读取".into()); }
     let parent = path.parent().ok_or("文件无父目录")?;
     let temp = parent.join(format!("{}{}.tmp", TEMP_PREFIX, uuid::Uuid::new_v4()));
     // Backup is visible as a regular .md recovery file if a competing writer
     // occupies the target and non-overwriting restore cannot run.
-    let ext = path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).filter(|s| matches!(s.as_str(), "md" | "markdown" | "html" | "htm")).unwrap_or_else(|| "md".into());
+    let ext = diagram_kind(&path).map(|kind| format!("{kind}.json")).unwrap_or_else(|| {
+        path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "md".into())
+    });
     let backup = parent.join(format!("nestcraft-recovery-{}.{ext}", uuid::Uuid::new_v4()));
     let mut staged = open_exclusive(&temp, true)?;
     let result = (|| {
-        staged.write_all(content.as_bytes()).and_then(|_| staged.sync_all())
+        staged.write_all(content).and_then(|_| staged.sync_all())
             .map_err(|_| "写入临时稿失败；原文件保留，请保留草稿".to_string())?;
         root.verify()?;
         old.seek(SeekFrom::Start(0)).map_err(|_| "无法核对原文件")?;
-        let current = limited_read(&mut old, TEXT_LIMIT)?;
+        let current = limited_read(&mut old, limit)?;
         if current != before { return Err("文件在保存期间变化：hash冲突，未覆盖，请保留草稿".into()); }
         // The same exclusive handle survives final comparison, backup rename,
         // commit and recovery. External write/delete/atomic-replace is not shared.
@@ -659,7 +757,7 @@ fn save_guarded<F: FnMut(SaveStage, &Path)>(root: &mut SafeRoot, rel: &str, expe
                 Err(_) => Err(format!("{error}；恢复也未覆盖目标，原稿保留于 {}，请保留草稿", backup.file_name().unwrap_or_default().to_string_lossy())),
             };
         }
-        Ok(hash(content.as_bytes()))
+        Ok(hash(content))
     })();
     drop(old);
     drop(staged);
@@ -743,8 +841,9 @@ pub(super) fn info(root: &mut SafeRoot, rel: &str, id: &str, title: &str) -> Res
         "md" | "markdown" => ("markdown", "text/markdown", meta.len() <= TEXT_LIMIT, meta.len() <= TEXT_LIMIT),
         "html" | "htm" => ("html", "text/html", meta.len() <= TEXT_LIMIT, meta.len() <= TEXT_LIMIT),
         "txt" | "text" | "log" => ("text", "text/plain", meta.len() <= TEXT_LIMIT, false),
+        "json" if diagram_kind(&path).is_some() => ("diagram", "application/json", meta.len() <= TEXT_LIMIT, meta.len() <= TEXT_LIMIT && cfg!(windows)),
         "json" => ("text", "application/json", meta.len() <= TEXT_LIMIT, false),
-        "csv" => ("text", "text/csv", meta.len() <= TEXT_LIMIT, false),
+        "csv" | "tsv" => ("text", if ext == "tsv" { "text/tab-separated-values" } else { "text/csv" }, meta.len() <= TEXT_LIMIT, meta.len() <= TEXT_LIMIT && cfg!(windows)),
         "png" => ("image", "image/png", meta.len() <= FILE_LIMIT, false),
         "jpg" | "jpeg" => ("image", "image/jpeg", meta.len() <= FILE_LIMIT, false),
         "gif" => ("image", "image/gif", meta.len() <= FILE_LIMIT, false),
@@ -779,7 +878,9 @@ pub(super) fn data(root: &mut SafeRoot, rel: &str, id: &str, title: &str) -> Res
     let mut text = None;
     let mut image = None;
     match info.kind.as_str() {
-        "markdown" | "text" | "html" => { let (body, token) = read_text(root, rel)?; info.hash = Some(token); text = Some(body); }
+        "markdown" | "text" | "html" | "diagram" if info.preview_supported || info.kind != "diagram" => {
+            let (body, token) = read_text(root, rel)?; info.hash = Some(token); text = Some(body);
+        }
         "image" => {
             let bytes = read_bytes(root, rel, FILE_LIMIT)?;
             if !valid_image(&info.mime, &bytes) { return Err("图片签名与类型不符或文件损坏；禁止内嵌，可导出原件".into()); }
@@ -935,7 +1036,7 @@ fn ensure_folders(root: &mut SafeRoot, mut parent: String, dirs: &[String]) -> R
     Ok(parent)
 }
 
-fn write_bytes(root: &mut SafeRoot, parent: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
+pub(super) fn write_bytes(root: &mut SafeRoot, parent: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
     let rel = child_uri(parent, name)?;
     let path = root.parent(parent)?.join(name);
     write_new(root, &path, bytes)?;
@@ -992,6 +1093,9 @@ pub(super) fn import_file(root: &mut SafeRoot, parent: &str, source: &Path) -> R
 
 fn copy_name(name: &str, index: u32) -> String {
     let suffix = if index == 1 { " 副本".to_string() } else { format!(" 副本{index}") };
+    if let Some(kind) = diagram_kind(Path::new(name)) {
+        return format!("{}{suffix}.{kind}.json", &name[..name.len() - kind.len() - 6]);
+    }
     match name.rsplit_once('.') {
         Some((stem, ext)) if !ext.is_empty() && !ext.contains(' ') && ext.len() <= 8 => format!("{stem}{suffix}.{ext}"),
         _ => format!("{name}{suffix}"),
@@ -1166,6 +1270,17 @@ fn parse_picker(bytes: &[u8], multi: bool) -> Result<Option<Vec<PathBuf>>, Strin
 mod tests {
     use super::*;
     #[test]
+    fn diagram_rejects_invalid_envelopes_before_write() {
+        let flow = r#"{"version":1,"kind":"flow","data":{"nodes":[{"id":"a","type":"rect","x":0,"y":0,"text":"中文"}],"edges":[]}}"#;
+        assert!(validate_diagram("a.flow.json",flow).is_ok());
+        for source in [flow.replace("\"version\":1", "\"version\":2"),flow.replace("\"rect\"","\"html\""),flow.replace("\"x\":0","\"x\":100001"),flow.replace("中文", &"文".repeat(321)),flow.replace("\"a\"", "\"__proto__\"")] {
+            assert!(validate_diagram("a.flow.json",&source).is_err());
+        }
+        assert!(validate_diagram("a.mind.json",flow).is_err());
+        assert!(validate_diagram("a.json",flow).is_err());
+        assert!(validate_diagram("a.flow.json",&" ".repeat(1024*1024+1)).is_err());
+    }
+    #[test]
     fn knowledge_native_picker_cancel_and_untrusted_output() {
         assert!(parse_picker(b"null\r\n",true).unwrap().is_none());
         assert!(parse_picker(b"not json",true).is_err());
@@ -1214,4 +1329,8 @@ try {{
     }
     #[cfg(not(windows))]
     { let _ = save; Err("当前平台未接入本机文件选择器".into()) }
+}/// Reuses the same exclusive-handle CAS transaction for explicitly authorised binary/table writes.
+pub(super) fn save_bytes(root: &mut SafeRoot, rel: &str, expected: &str, bytes: &[u8], limit: u64) -> Result<String,String> {
+    #[cfg(windows)] { save_bytes_guarded(root,rel,expected,bytes,limit,|_,_|{}) }
+    #[cfg(not(windows))] { let _=(root,rel,expected,bytes,limit); Err("当前平台尚无排它原子保存守护".into()) }
 }

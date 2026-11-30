@@ -66,25 +66,25 @@
 .kp-tree-entry .zy-menu:focus-within .zy-page-action,
 .kp-tree-entry .zy-page-action:focus-within { display: flex; }
 .zy-doc-icon { display: inline-flex; margin-right: 4px; vertical-align: middle; }
-.knowledge-workspace .kb-side.left-aside-box { background: #fafafa; border-right: 1px solid #eee; }
+.knowledge-workspace .kb-side.left-aside-box { background: var(--surface-2); border-right: 1px solid var(--line); }
 .knowledge-workspace .left-aside-top-box { padding: 10px 10px 0; }
 .zy-space-row { display: flex; flex-flow: row nowrap; margin-bottom: 8px; }
 .zy-space-row .home-page-btn {
-  width: 32px; height: 32px; border: 1px solid #d9d9d9; border-radius: 4px 0 0 4px;
-  background: #fff; color: #666; cursor: pointer; margin-right: -1px;
+  width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 4px 0 0 4px;
+  background: var(--surface); color: var(--muted); cursor: pointer; margin-right: -1px;
 }
 .zy-space-row .choice-space-select {
-  flex: 1; min-width: 0; height: 32px; border: 1px solid #d9d9d9; border-radius: 0 4px 4px 0;
-  background: #fff; color: #333; padding: 0 8px;
+  flex: 1; min-width: 0; height: 32px; border: 1px solid var(--line); border-radius: 0 4px 4px 0;
+  background: var(--surface); color: var(--ink); padding: 0 8px;
 }
 .knowledge-workspace .wiki-page-footer {
-  display: flex; border-top: 1px solid #eee; padding: 5px; background: #fafafa; flex: none;
+  display: flex; border-top: 1px solid var(--line); padding: 5px; background: var(--surface-2); flex: none;
 }
 .knowledge-workspace .wiki-page-footer .footer-btn {
-  flex: 1; height: 32px; border: 0; background: #fafafa; color: #666; cursor: pointer;
+  flex: 1; height: 32px; border: 0; background: transparent; color: var(--muted); cursor: pointer;
 }
-.knowledge-workspace .wiki-page-footer .footer-btn:hover { background: #eaeaea; }
-.knowledge-workspace .wiki-page-footer .footer-split { width: 1px; background: #eee; margin: 8px 0; }
+.knowledge-workspace .wiki-page-footer .footer-btn:hover { background: var(--surface-3); color: var(--ink); }
+.knowledge-workspace .wiki-page-footer .footer-split { width: 1px; background: var(--line); margin: 8px 0; }
 .zy-submenu { position: relative; }
 .zy-submenu > button { font-weight: 600; }
 .zy-submenu-pop {
@@ -93,7 +93,8 @@
 }
 .zy-submenu:hover .zy-submenu-pop, .zy-submenu:focus-within .zy-submenu-pop { display: block; }
 .kp-tree-slot, .kp-tree-entry, .kp-tree-status { height: 35px; }
-.kp-tree-viewport { background: #fafafa; }
+.knowledge-workspace .kp-tree-viewport { background: var(--surface-2); }
+.knowledge-workspace .kp-tree-entry .zy-page-action { background: var(--surface-2); }
 .zy-import-tip { display: block; color: #888; font-size: 12px; padding: 0 12px 6px; }
 .zy-setting-box { width: min(700px, 80%); min-width: 280px; margin: 24px auto; background: #fff; border: 1px solid #f0f0f0; border-radius: 8px; }
 .zy-setting-head, .zy-recycle-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid #f0f0f0; }
@@ -108,9 +109,7 @@
 .wang-editor-box .page-editor-body { margin-top: 20px; min-height: 600px; }
 .wang-editor-box .wang-editor-content { padding: 20px 0; overflow: auto; }
 
-.knowledge-workspace .kw-document:has(.zy-page-show) .kw-document-head,
-.knowledge-workspace .kw-document:has(.page-edit-vue) .kw-document-head { display: none; }
-.zy-page-show, .page-edit-vue { min-height: 100%; background: #fff; }
+.zy-page-show, .page-edit-vue { min-height: 100%; background: var(--surface); color: var(--ink); }
 .zy-view-head {
   display: flex;
   align-items: center;
@@ -171,3 +170,13 @@
 .page-edit-vue.is-full { position: fixed; inset: 0; z-index: 30; background: #fff; }
 .zy-edit-error { margin: 0; padding: 6px 12px; color: #cf1322; }
 .zy-drop-target { outline: 1px dashed #1677ff; }
+
+/* UI-CR097-HEAD-v1: shared navigation owns document metadata and save actions. */
+.knowledge-workspace .fake-header { background: var(--surface); border-color: var(--line); }
+.knowledge-workspace .page-title-input { min-width: 0; background: var(--surface); color: var(--ink); border-color: var(--line); }
+.knowledge-workspace .zy-mavon, .knowledge-workspace .zy-mavon-bar { background: var(--surface); border-color: var(--line); }
+.knowledge-workspace .zy-mavon-bar button { color: var(--ink-2); }
+.knowledge-workspace .zy-mavon-bar button:hover { color: var(--ink); background: var(--surface-2); }
+.knowledge-workspace .zy-mavon-input { background: var(--surface); color: var(--ink); }
+.knowledge-workspace .zy-mavon-preview { border-color: var(--line); }
+@media(max-width:620px) { .knowledge-workspace .zy-mavon-body.split { grid-template-columns: minmax(0, 1fr); } }

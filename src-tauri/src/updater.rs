@@ -44,13 +44,13 @@ const GITHUB_ACCELERATORS: &[&str] = &[
     "https://git.tangbao.cc/",
 ];
 
-/// 需要按加速器展开的 GitHub 域名片段（Release 资产、raw 与对象存储重定向域）。
+/// 需要按加速器展开的 GitHub 主机（Release 资产、raw 与对象存储重定向域）。
 const GITHUB_HOSTS: &[&str] = &[
-    "://github.com/",
-    "://raw.githubusercontent.com/",
-    "://objects.githubusercontent.com/",
-    "://release-assets.githubusercontent.com/",
-    "://codeload.github.com/",
+    "github.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "codeload.github.com",
 ];
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -63,8 +63,10 @@ const MANIFEST_CONNECT_TIMEOUT_SECS: u64 = 6;
 const MANIFEST_READ_TIMEOUT_SECS: u64 = 12;
 /// 清单拉取的总等待上限：超过后放弃剩余候选并报错，避免用户长时间空等。
 const MANIFEST_TOTAL_BUDGET_SECS: u64 = 45;
-/// 单个下载源的总时限：再慢的可用源也不能无限占住更新流程，超时即丢弃半包切下一源。
+/// 单个下载源的最短总时限；大文件按大小放宽，最多2小时，避免正常传输半途重下。
 const DOWNLOAD_SOURCE_TIMEOUT_SECS: u64 = 600;
+const DOWNLOAD_MAX_SOURCE_TIMEOUT_SECS: u64 = 7200;
+const DOWNLOAD_BYTES_PER_SECOND_BUDGET: u64 = 256 * 1024;
 /// 启动阶段的慢源判定窗口与最低字节数：窗口内连 512 KiB 都收不到（约 <17KB/s），
 /// 视为该源不可用，立即切源；避免镜像里的极慢源让用户长时间停在 0% 附近。
 const DOWNLOAD_STARTUP_WINDOW_SECS: u64 = 30;
@@ -322,8 +324,10 @@ pub fn accelerated_urls(original: &str) -> Vec<String> {
 }
 
 fn is_github_url(url: &str) -> bool {
-    let url = url.trim();
-    GITHUB_HOSTS.iter().any(|host| url.contains(host))
+    tauri::Url::parse(url.trim()).ok().is_some_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some_and(|host| GITHUB_HOSTS.contains(&host))
+    })
 }
 
 /// GitHub 直链展开为「直连 + 各加速器」；其他地址原样返回。
@@ -336,6 +340,18 @@ fn expand_github_download(url: &str) -> Vec<String> {
     } else {
         Vec::new()
     }
+}
+
+/// Shared by application updates and plugin downloads. Match the actual host so
+/// an already accelerated URL (whose path contains github.com) is not wrapped again.
+pub fn accelerated_download_urls(originals: &[String]) -> Vec<String> {
+    let mut urls = Vec::new();
+    for original in originals {
+        for candidate in expand_github_download(original) {
+            push_unique(&mut urls, &candidate);
+        }
+    }
+    urls
 }
 
 /// 默认清单候选：直连优先（可信），失败后逐个用加速器代理同一份清单。
@@ -375,10 +391,7 @@ pub fn validate_asset(asset: &UpdateAsset) -> Result<(), String> {
 /// 下载候选：主地址优先（GitHub 直链自动展开为「直连 + 各加速器」），
 /// 其次清单显式声明的镜像；去重、过滤非 http(s) 与空白项。
 fn asset_urls(asset: &UpdateAsset) -> Vec<String> {
-    let mut urls = Vec::new();
-    for candidate in expand_github_download(&asset.url) {
-        push_unique(&mut urls, &candidate);
-    }
+    let mut urls = accelerated_download_urls(std::slice::from_ref(&asset.url));
     for mirror in &asset.mirrors {
         push_unique(&mut urls, mirror);
     }
@@ -414,7 +427,7 @@ fn user_agent() -> String {
     format!("NestCraft/{}", CURRENT_VERSION)
 }
 
-fn agent_builder() -> ureq::AgentBuilder {
+pub(crate) fn agent_builder() -> ureq::AgentBuilder {
     let builder = ureq::AgentBuilder::new().user_agent(&user_agent());
     match proxy_from_env() {
         Some(proxy) => builder.proxy(proxy),
@@ -640,11 +653,23 @@ impl SpeedMeter {
 }
 
 /// 单源是否应放弃：返回放弃原因。纯函数，便于单测。
-fn source_give_up(done: u64, elapsed: Duration) -> Option<String> {
-    if elapsed >= Duration::from_secs(DOWNLOAD_SOURCE_TIMEOUT_SECS) {
+fn source_timeout(total_hint: u64) -> Duration {
+    let estimated = total_hint
+        .saturating_add(DOWNLOAD_BYTES_PER_SECOND_BUDGET - 1)
+        / DOWNLOAD_BYTES_PER_SECOND_BUDGET;
+    Duration::from_secs(
+        DOWNLOAD_SOURCE_TIMEOUT_SECS
+            .max(estimated)
+            .min(DOWNLOAD_MAX_SOURCE_TIMEOUT_SECS),
+    )
+}
+
+fn source_give_up(done: u64, elapsed: Duration, total_hint: u64) -> Option<String> {
+    let timeout = source_timeout(total_hint);
+    if elapsed >= timeout {
         return Some(format!(
             "该下载源超过 {} 秒仍未完成（已接收 {} 字节），改用下一个源",
-            DOWNLOAD_SOURCE_TIMEOUT_SECS, done
+            timeout.as_secs(), done
         ));
     }
     if done < DOWNLOAD_STARTUP_MIN_BYTES
@@ -666,7 +691,8 @@ pub struct AcceleratedFetch {
 }
 
 /// 复用更新器同一套加速策略，供其它按需下载（如 CR-089 本地语义模型）使用：
-/// 候选源按「直连 → 加速镜像」顺序尝试，慢源 30 秒/512KiB 判定切源，单源 600 秒上限，
+/// 原始 GitHub 地址自动展开为更新器同一套「直连 → 加速镜像」候选；非 GitHub
+/// 地址保持调用方顺序。慢源 30 秒/512KiB 判定切源，总时限按大小从600秒放宽至最多2小时，
 /// 落盘前用 SHA-256 完整校验；失败自动切下一个源，错误合并后返回。
 pub fn accelerated_fetch(
     urls: &[String],
@@ -675,12 +701,23 @@ pub fn accelerated_fetch(
     total_hint: u64,
     progress: &mut dyn FnMut(&str, u64, u64, u64),
 ) -> Result<AcceleratedFetch, String> {
+    let urls = accelerated_download_urls(urls);
+    accelerated_fetch_with_agent(&http_agent(), &urls, target, expected_sha256, total_hint, progress)
+}
+
+fn accelerated_fetch_with_agent(
+    agent: &ureq::Agent,
+    urls: &[String],
+    target: &Path,
+    expected_sha256: &str,
+    total_hint: u64,
+    progress: &mut dyn FnMut(&str, u64, u64, u64),
+) -> Result<AcceleratedFetch, String> {
     let mut errors: Vec<String> = Vec::new();
     for url in urls {
-        let agent = http_agent();
         let part = target.with_extension("part");
         let _ = std::fs::remove_file(&part);
-        match download_generic(&agent, url, &part, total_hint, progress) {
+        match download_generic(agent, url, &part, total_hint, progress) {
             Ok(bytes) => {
                 if !expected_sha256.is_empty() {
                     match sha256_file(&part) {
@@ -725,7 +762,7 @@ fn download_generic(
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut buffer = [0u8; CHUNK_SIZE];
     loop {
-        if let Some(reason) = source_give_up(done, started.elapsed()) {
+        if let Some(reason) = source_give_up(done, started.elapsed(), total_hint) {
             return Err(reason);
         }
         let count = reader.read(&mut buffer).map_err(|e| format!("读取失败: {e}"))?;
@@ -765,7 +802,7 @@ fn download_once(
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut buffer = [0u8; CHUNK_SIZE];
     loop {
-        if let Some(reason) = source_give_up(done, started.elapsed()) {
+        if let Some(reason) = source_give_up(done, started.elapsed(), total_hint) {
             return Err(reason);
         }
         let count = reader
@@ -1385,6 +1422,72 @@ mod tests {
     }
 
     #[test]
+    fn plugin_candidates_share_update_accelerators_without_double_wrapping() {
+        let official = "https://download.onlyoffice.com/install/documentserver/windows/onlyoffice-documentserver.exe";
+        let github = "https://github.com/ONLYOFFICE/DocumentServer/releases/download/v10.0.0/onlyoffice-documentserver.exe";
+        let mirror = format!("{}{github}", GITHUB_ACCELERATORS[0]);
+        let urls = accelerated_download_urls(&[
+            official.into(), github.into(), mirror.clone(), github.into(), " ".into(),
+        ]);
+        assert_eq!(urls[0], official);
+        assert_eq!(urls[1], github);
+        assert_eq!(&urls[1..], accelerated_urls(github));
+        assert_eq!(urls.iter().filter(|url| **url == mirror).count(), 1);
+        assert_eq!(accelerated_download_urls(&urls), urls, "候选展开必须幂等");
+
+        for url in [
+            "https://mirror.example/https://github.com/owner/repo/file",
+            "https://github.com.evil.example/file",
+            "https://example.com/?next=https://github.com/owner/repo/file",
+            "https://hf-mirror.com/Xenova/model/file",
+        ] {
+            assert_eq!(accelerated_download_urls(&[url.into()]), vec![url.to_string()]);
+        }
+        let asset = UpdateAsset { url: github.into(), ..Default::default() };
+        assert_eq!(asset_urls(&asset), accelerated_download_urls(&[github.into()]));
+    }
+
+    #[test]
+    fn plugin_download_falls_back_after_network_status_and_hash_failures() {
+        // Real local HTTP transport: unavailable source -> 403 -> corrupt content -> valid
+        // bytes. The second request sequence also proves no failed part replaces a cache.
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let request = server.recv_timeout(Duration::from_secs(10)).unwrap().expect("request");
+                let (status, body) = match request.url() {
+                    "/forbidden" => (403, b"forbidden".as_slice()),
+                    "/corrupt" => (200, b"<html>mirror error</html>".as_slice()),
+                    "/valid" => (200, b"trusted plugin payload".as_slice()),
+                    other => panic!("unexpected request {other}"),
+                };
+                request.respond(tiny_http::Response::from_data(body).with_status_code(status)).unwrap();
+            }
+        });
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unavailable = format!("http://{}/unreachable", closed.local_addr().unwrap());
+        drop(closed);
+        let dir = std::env::temp_dir().join(format!("plugin-fetch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("plugin.exe");
+        let expected = format!("{:x}", Sha256::digest(b"trusted plugin payload"));
+        let urls = vec![unavailable, format!("{origin}/forbidden"), format!("{origin}/corrupt"), format!("{origin}/valid")];
+        let agent = ureq::AgentBuilder::new().try_proxy_from_env(false)
+            .timeout_connect(Duration::from_secs(1)).timeout_read(Duration::from_secs(2)).build();
+        let fetched = accelerated_fetch_with_agent(&agent, &urls, &target, &expected, 22, &mut |_, _, _, _| {}).unwrap();
+        assert_eq!(fetched.url, format!("{origin}/valid"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"trusted plugin payload");
+        assert!(!target.with_extension("part").exists());
+        let failed = accelerated_fetch_with_agent(&agent, &urls[1..3], &target, &expected, 22, &mut |_, _, _, _| {}).err().unwrap();
+        assert!(failed.contains("403") && failed.contains("SHA-256"));
+        assert!(!target.with_extension("part").exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"trusted plugin payload");
+        worker.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn asset_candidates_expand_primary_and_keep_mirrors_once() {
         let asset = UpdateAsset {
             url: "https://github.com/GaoHu1997/NestCraft/releases/download/v0.0.2/app.exe".into(),
@@ -1411,15 +1514,23 @@ mod tests {
     #[test]
     fn slow_download_source_is_dropped_but_progressing_source_is_kept() {
         // 正常下载：30 秒内已有 600 KiB，继续。
-        assert!(source_give_up(600 * 1024, Duration::from_secs(31)).is_none());
+        assert!(source_give_up(600 * 1024, Duration::from_secs(31), 0).is_none());
         // 极慢源：30 秒内只有 300 KiB，立即放弃。
-        let stalled = source_give_up(300 * 1024, Duration::from_secs(31));
+        let stalled = source_give_up(300 * 1024, Duration::from_secs(31), 0);
         assert!(stalled.is_some_and(|reason| reason.contains("过慢")));
         // 刚开始：不判定。
-        assert!(source_give_up(0, Duration::from_secs(5)).is_none());
+        assert!(source_give_up(0, Duration::from_secs(5), 0).is_none());
         // 大文件已经下了很久：总时限兜底，即使速度不慢也放弃。
-        let overtime = source_give_up(8 * 1024 * 1024, Duration::from_secs(700));
+        let overtime = source_give_up(8 * 1024 * 1024, Duration::from_secs(700), 0);
         assert!(overtime.is_some_and(|reason| reason.contains("超过")));
+        assert_eq!(source_timeout(22), Duration::from_secs(DOWNLOAD_SOURCE_TIMEOUT_SECS));
+        let package_timeout = source_timeout(916_210_008);
+        assert!(package_timeout.as_secs() > DOWNLOAD_SOURCE_TIMEOUT_SECS);
+        assert!(package_timeout.as_secs() < DOWNLOAD_MAX_SOURCE_TIMEOUT_SECS);
+        assert!(source_give_up(606_833_375, Duration::from_secs(700), 916_210_008).is_none());
+        assert!(source_give_up(100, Duration::from_secs(31), 916_210_008).is_some());
+        assert!(source_give_up(916_210_008, package_timeout, 916_210_008).is_some());
+        assert_eq!(source_timeout(u64::MAX).as_secs(), DOWNLOAD_MAX_SOURCE_TIMEOUT_SECS);
     }
 
     #[test]

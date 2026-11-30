@@ -1177,7 +1177,7 @@ export interface KnowledgeFileInfo {
   relativeUri: string;
   sizeBytes: number;
   modifiedAt?: number;
-  kind: "markdown" | "text" | "html" | "image" | "pdf" | "attachment";
+  kind: "markdown" | "text" | "html" | "image" | "pdf" | "attachment" | "diagram";
   mime: string;
   previewSupported: boolean;
   editable: boolean;
@@ -1273,6 +1273,10 @@ export const kbCreateRichtext = (id: string, parentRelativeUri: string, name: st
   invoke<NoteContent>("kb_create_richtext", { id, parentRelativeUri, name, content });
 export const kbSaveRichtext = (id: string, noteId: string, expectedHash: string, content: string) =>
   invoke<NoteContent>("kb_save_richtext", { id, noteId, expectedHash, content });
+export const kbCreateDiagram = (id: string, parentRelativeUri: string, name: string, content: string) =>
+  invoke<NoteContent>("kb_create_diagram", { id, parentRelativeUri, name, content });
+export const kbSaveDiagram = (id: string, noteId: string, relativeUri: string, expectedHash: string, content: string) =>
+  invoke<NoteContent>("kb_save_diagram", { id, noteId, relativeUri, expectedHash, content });
 export const kbRenameDoc = (id: string, relativeUri: string, name: string) =>
   invoke<NoteNode>("kb_rename_doc", { id, relativeUri, name });
 export const kbDeleteDoc = (id: string, relativeUri: string) =>

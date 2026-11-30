@@ -179,7 +179,7 @@ fn repairs_v2_r6_bounded_top100_precedes_physical_ties_and_segment_boundaries(){
         builder.flush().unwrap();let(digest,count)=validate_manifest(&f.conn,&s,&cancel).unwrap();
         let ready=builder.engine_writer.take().unwrap().commit_monitored(&f.conn,&s,&cancel,&limits).unwrap();
         ready.validate(&f.conn,&s,builder.chunks,&cancel,&limits).unwrap();let seal=ready.seal(&f.conn,&s,&digest,&cancel,&limits).unwrap();
-        publish(&f.conn,&s,&cancel,&digest,count,builder.chunks,builder.logical,Some(&seal)).unwrap();drop(ready);drop(builder);
+        publish(&f.conn,&s,&cancel,&digest,count,builder.chunks,builder.logical,Some(&seal),None).unwrap();drop(ready);drop(builder);
         let q=kb_index::parse_query("needle").unwrap();let(expected,segments,physical)=tantivy_engine::rank_oracle_for_test(&f.conn,&f.lib,s.generation,&q).unwrap();
         assert!(expected.len()>101);if split{assert!(segments>=3,"multi-segment fixture collapsed: {segments}");}
         if reverse{assert!(physical.windows(2).any(|p|p[0]>p[1]),"reverse physical fixture was not exercised");}

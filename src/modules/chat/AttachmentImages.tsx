@@ -1,6 +1,6 @@
 // Image lightbox/menu adapted from DeepSeek UI 0.2.2-rc.5 (MIT; Copyright (c) 2026 DeepSeek; see chat-dock.LICENSE).
 // CR-076: explicitly authorized code-first implementation; requirement/design backfill is coordinated by lead.
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import { useToast } from "@/components/ui";
@@ -59,6 +59,10 @@ export function ImageGallery(props: {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const composing = useRef(false);
   const keyboardComposing = useRef(false);
+  const menuOpenRef = useRef(false);
+  const closeRef = useRef(onClose);
+  menuOpenRef.current = !!menu;
+  closeRef.current = onClose;
   const originRef = useRef<HTMLElement | null>(props.origin ?? null);
   originRef.current = props.origin ?? null;
   const count = items.length;
@@ -118,7 +122,29 @@ export function ImageGallery(props: {
     if (count > 1) onIndexChange((safeIndex + dir + count) % count);
   };
 
-  const onPreviewKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
+  // 图片预览是只读模态层，不承接文字输入。窗口级捕获 Escape 可避开
+  // 输入法组合态或其它局部队列对关闭事件的拦截；菜单仍保持分层关闭。
+  useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.repeat) return;
+      const previewDialog = dialog.current;
+      if (!previewDialog?.open) return;
+      const openDialogs = Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]"));
+      if (openDialogs[openDialogs.length - 1] !== previewDialog) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (menuOpenRef.current) {
+        setMenu(null);
+        closeButton.current?.focus({ preventScroll: true });
+        return;
+      }
+      closeRef.current();
+    };
+    window.addEventListener("keydown", onWindowKeyDown, true);
+    return () => window.removeEventListener("keydown", onWindowKeyDown, true);
+  }, []);
+
+  const onPreviewKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
     // Keep shortcuts local, but let composition and native button/IME editing retain their default behavior.
     event.stopPropagation();
     keyboardComposing.current = composing.current || event.nativeEvent.isComposing || event.keyCode === 229;
@@ -184,9 +210,10 @@ export function ImageGallery(props: {
   };
   if (!current) return null;
   return createPortal(<dialog ref={dialog} className="chat-img-zoom chat-attachment-dialog" aria-label={props.ariaLabel ?? "图片预览"}
+    onClose={() => { if (!dialog.current?.open) closeRef.current(); }}
     onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; keyboardComposing.current = false; }}
     onKeyDown={onPreviewKeyDown} onKeyUp={event => { keyboardComposing.current = false; event.stopPropagation(); }}
-    onCancel={event => { event.preventDefault(); if (composing.current || keyboardComposing.current) return; if (menu) closeMenu(); else close(); }}>
+    onCancel={event => { event.preventDefault(); if (menu) closeMenu(); else close(); }}>
     <div className="chat-attachment-preview-stage">
       <div className="chat-attachment-preview-mask" aria-hidden="true" onClick={close} />
       <img className="chat-attachment-preview-image" src={current.src} alt={current.name} tabIndex={0}
@@ -199,7 +226,7 @@ export function ImageGallery(props: {
         <div className="chat-gallery-count" aria-live="polite">{safeIndex + 1} / {count}</div>
       </>}
       <button ref={closeButton} type="button" className="chat-attachment-preview-close" autoFocus aria-label="关闭"
-        onClick={event => { if (!event.detail && (composing.current || keyboardComposing.current)) return; close(); }}>
+        onClick={close}>
         <svg width={16} height={16} viewBox="0 0 16 16" fill="none" strokeWidth={1} aria-hidden="true" focusable="false"><path d="M2.5 2.5L13.5 13.5" stroke="currentColor" /><path d="M13.5 2.5L2.5 13.5" stroke="currentColor" /></svg>
       </button>
       {menu && <div ref={menuElement} id={menuId} className="chat-attachment-preview-menu" role="menu" aria-label="图片操作"

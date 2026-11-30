@@ -133,7 +133,7 @@ fn close(owner: &str, library: &str, request: &str) -> Result<(), String> {
     let slot = {
         let mut all = slots().lock().map_err(|_| "PREVIEW_BUSY")?;
         let k = key(owner, library, request);
-        if let Some(slot) = all.get(&k) { slot.clone() } else {
+        if let Some(slot) = all.remove(&k) { slot } else {
             // A close arriving before queued open is a bounded cancellation tombstone.
             if all.len() >= MAX_SLOTS { return Err("BUSY_RETRY".into()); }
             let s = Arc::new(Slot { owner: owner.into(), library: library.into(), request: request.into(), preview_id: crate::models::new_id("kbpreview"),
@@ -142,9 +142,8 @@ fn close(owner: &str, library: &str, request: &str) -> Result<(), String> {
         }
     };
     terminate(&slot);
-    if !slot.active.load(Ordering::Acquire) {
-        if let Ok(mut document) = slot.document.lock() { *document = None; }
-    }
+    slot.active.store(false, Ordering::Release);
+    if let Ok(mut document) = slot.document.lock() { *document = None; }
     Ok(())
 }
 
@@ -191,7 +190,7 @@ fn recheck(conn: &Connection, library: &str, source: &mut Source) -> Result<(), 
 }
 fn format_of(rel: &str) -> Result<String, String> {
     let ext = Path::new(rel).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !matches!(ext.as_str(), "pdf" | "doc" | "docx" | "rtf" | "ppt" | "pptx" | "pps" | "pot" | "xls" | "xlsx") {
+    if !matches!(ext.as_str(), "pdf" | "doc" | "dot" | "docx" | "rtf" | "ppt" | "pptx" | "pps" | "pot" | "xls" | "xlsx") {
         return Err("UNSUPPORTED: 此格式不支持预览".into());
     } Ok(ext)
 }
@@ -242,7 +241,7 @@ impl Drop for TaskDirectory {
         let _ = remove(&self.path, 0);
     }
 }
-fn file_url(path: &Path) -> Result<String, String> {
+pub(super) fn file_url(path: &Path) -> Result<String, String> {
     let text = path.to_str().ok_or("CONVERTER_PATH_ENCODING")?.replace('\\', "/");
     let mut out = if text.starts_with('/') { "file://".to_string() } else { "file:///".to_string() };
     for b in text.bytes() { if b.is_ascii_alphanumeric() || b"/:_-~.".contains(&b) { out.push(b as char); }
@@ -264,7 +263,7 @@ fn copy_source(source: &mut Source, destination: &Path, slot: &Slot) -> Result<(
     if bytes != source.bytes || format!("sha256:{:x}", hash.finalize()) != source.revision { return Err("SOURCE_CHANGED".into()); }
     output.sync_all().map_err(|_| "PREVIEW_TEMP_UNAVAILABLE")?; Ok(())
 }
-fn office_profile(profile: &Path) -> Result<(), String> {
+pub(super) fn office_profile(profile: &Path) -> Result<(), String> {
     fs::create_dir(profile).map_err(|_| "PREVIEW_TEMP_UNAVAILABLE")?;
     fs::create_dir(profile.join("user")).map_err(|_| "PREVIEW_TEMP_UNAVAILABLE")?;
     // Security level 3 = Very High. No trusted locations are configured in this fresh profile.
@@ -445,16 +444,64 @@ mod tests {
         close(&f.owner, "lib", &slot.request).unwrap(); assert!(cancelled(&slot).is_err());
     }
     #[test]
+    fn closing_active_slots_releases_capacity() {
+        let f = Fixture::new();
+        for _ in 0..8 {
+            let slot = f.slot();
+            close(&f.owner, "lib", &slot.request).unwrap();
+            assert!(cancelled(&slot).is_err());
+        }
+    }
+    #[test]
+    fn unused_ole_default_is_inert_but_real_binary_parts_stay_restricted() {
+        let declaration = br#"<Types><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/></Types>"#;
+        let mut names = HashSet::from(["word/document.xml".to_string()]);
+        check_xml("[Content_Types].xml", declaration, &names).unwrap();
+        names.insert("word/embeddings/object.bin".to_string());
+        assert!(check_xml("[Content_Types].xml", declaration, &names).is_err());
+        assert!(check_xml("word/document.xml", b"<w:oleObject/>", &HashSet::new()).is_err());
+    }
+    #[test]
     fn relationships_external_entities_and_legacy_are_restricted() {
-        let names = HashSet::from(["word/document.xml".to_string(), "word/styles.xml".to_string()]);
+        let names = HashSet::from(["word/document.xml".to_string(), "word/styles.xml".to_string(), "xl/worksheets/sheet1.xml".to_string()]);
         check_xml("word/_rels/document.xml.rels", br#"<Relationships><Relationship Id="r1" Type="style" Target="styles.xml"/></Relationships>"#, &names).unwrap();
         check_xml("word/_rels/document.xml.rels", br#"<Relationships><Relationship Id="r1" Type="style" Target="../word/styles.xml"/></Relationships>"#, &names).unwrap();
+        check_xml("xl/_rels/workbook.xml.rels", br#"<Relationships><Relationship Id="r1" Type="worksheet" Target="/xl/worksheets/sheet1.xml"/></Relationships>"#, &names).unwrap();
+        assert!(check_xml("word/_rels/document.xml.rels", br#"<Relationships><Relationship Id="r1" Target="../../outside.xml"/></Relationships>"#, &names).unwrap_err().contains("RESTRICTED"));
         assert!(check_xml("word/_rels/document.xml.rels", br#"<Relationships><Relationship Id="r1" Target="https://example.invalid" TargetMode="&#69;xternal"/></Relationships>"#, &names).unwrap_err().contains("RESTRICTED"));
         assert!(check_xml("word/document.xml", b"<!DOCTYPE a [<!ENTITY x SYSTEM 'file:///private'>]><a/>", &names).is_err());
         let f = Fixture::new(); f.write("legacy.doc", b"opaque"); let mut file = File::open(f.root.join("legacy.doc")).unwrap();
-        assert!(check_office(&mut file, "doc").unwrap_err().contains("UNSUPPORTED_RESTRICTED"));
+        assert!(check_office(&mut file, "doc").unwrap_err().contains("CORRUPT"));
         assert!(format_of("macro.docm").is_err()); assert!(format_of("archive.zip").is_err());
         assert_eq!(file_url(Path::new(r"D:\space and中\profile")).unwrap(), "file:///D:/space%20and%E4%B8%AD/profile");
+    }
+    #[test]
+    fn legacy_containers_are_classified_without_blanket_rejection() {
+        let f = Fixture::new();
+        for (ext, stream) in [("doc","WordDocument"),("dot","WordDocument"),("xls","Workbook"),("ppt","PowerPoint Document"),("pps","PowerPoint Document"),("pot","PowerPoint Document")] {
+            let path=f.root.join(format!("sample.{ext}"));
+            let mut compound=cfb::create(&path).unwrap();
+            compound.create_stream(format!("/{stream}")).unwrap().write_all(&[0;32]).unwrap();drop(compound);
+            check_office(&mut File::open(&path).unwrap(),ext).unwrap();
+            // This tests container classification only. Real files are converted in the IPC suite.
+        }
+        let path=f.root.join("encrypted.doc");let mut compound=cfb::create(&path).unwrap();
+        let mut header=[0u8;32];header[11]=1;compound.create_stream("/WordDocument").unwrap().write_all(&header).unwrap();drop(compound);
+        assert!(check_office(&mut File::open(&path).unwrap(),"doc").unwrap_err().contains("PASSWORD"));
+        let path=f.root.join("macro.xls");let mut compound=cfb::create(&path).unwrap();
+        compound.create_stream("/Workbook").unwrap();compound.create_storage("/VBA").unwrap();drop(compound);
+        assert!(check_office(&mut File::open(&path).unwrap(),"xls").unwrap_err().contains("RESTRICTED"));
+    }
+    #[test]
+    fn zip_members_cannot_escape_the_archive() {
+        use std::io::Cursor;
+        let mut zip=zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in ["正常/中文.txt", "../outside.txt", "C:/outside.txt", "a\\outside.txt"] {
+            zip.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();zip.write_all(b"data").unwrap();
+        }
+        let bytes=zip.finish().unwrap();let mut zip=zip::ZipArchive::new(bytes).unwrap();
+        assert!(zip_name(&zip.by_index_raw(0).unwrap()).is_ok());
+        for index in 1..4 {assert!(zip_name(&zip.by_index_raw(index).unwrap()).is_err());}
     }
     #[test]
     fn cancel_kills_owned_conversion_process() {
@@ -587,7 +634,20 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
         return Err("UNSUPPORTED_RESTRICTED: 拒绝XML外部实体或DOCTYPE".into());
     }
     // Scan the expanded values, so numeric character references cannot hide unsafe fields.
-    let decoded = xml_unescape(text)?.to_ascii_lowercase();
+    let mut decoded = xml_unescape(text)?.to_ascii_lowercase();
+    // An unused default content type is metadata, not an embedded OLE object.
+    // Actual binary parts and relationship declarations remain rejected.
+    if name == "[Content_Types].xml" && !names.iter().any(|n| n.to_ascii_lowercase().ends_with(".bin")) {
+        let declarations = regex::Regex::new(r"<default\b[^>]*>").map_err(|e| e.to_string())?;
+        decoded = declarations.replace_all(&decoded, |capture: &regex::Captures| {
+            let tag = &capture[0];
+            let attrs = xml_attributes(&tag[1..tag.len() - 1]);
+            if attrs.as_ref().map(|a|
+                a.get("extension").map(String::as_str) == Some("bin") &&
+                a.get("contenttype").map(String::as_str) == Some("application/vnd.openxmlformats-officedocument.oleobject")
+            ).unwrap_or(false) { String::new() } else { tag.to_string() }
+        }).into_owned();
+    }
     for feature in ["vnd.ms-office.vbaproject", "macroenabled", "oleobject", "activex", "ddeauto", "dde ", "includepicture ", "includetext ", " altchunk", ":altchunk", "attachedtemplate", "externaldata"] {
         if decoded.contains(feature) { return Err("UNSUPPORTED_RESTRICTED: 文档包含宏、嵌入对象或外部更新字段".into()); }
     }
@@ -606,11 +666,16 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
             if !mode.eq_ignore_ascii_case("Internal") { return Err("UNSUPPORTED_RESTRICTED: 文档含外部或未知关系模式，未联网转换".into()); }
         }
         let target = attrs.get("target").ok_or("CORRUPT: 关系缺少Target")?;
-        if target.contains(':') || target.contains('\\') || target.starts_with('/') || target.contains('%') {
+        if target.contains(':') || target.contains('\\') || target.starts_with("//") || target.contains('%') {
             return Err("UNSUPPORTED_RESTRICTED: 文档关系目标不是受检包内路径".into());
         }
         let path = target.split('#').next().unwrap_or(""); if path.is_empty() { continue; }
-        let mut parts: Vec<&str> = parent.split('/').filter(|p| !p.is_empty()).collect();
+        // OPC package-root targets such as /xl/worksheets/sheet1.xml are valid.
+        let (mut parts, path): (Vec<&str>, &str) = if let Some(root_relative) = path.strip_prefix('/') {
+            (vec![], root_relative)
+        } else {
+            (parent.split('/').filter(|p| !p.is_empty()).collect(), path)
+        };
         for part in path.split('/') { match part { "" | "." => {}, ".." => { if parts.pop().is_none() { return Err("UNSUPPORTED_RESTRICTED: 包关系越界".into()); } }, _ => parts.push(part) } }
         if !names.contains(&parts.join("/")) { return Err("CORRUPT: 文档关系指向不存在的包部件".into()); }
     }
@@ -698,7 +763,7 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn check_office(file: &mut File, format: &str) -> Result<(), String> {
+pub(super) fn check_office(file: &mut File, format: &str) -> Result<(), String> {
     file.seek(SeekFrom::Start(0)).map_err(|_| "READ_FAILED")?;
     match format {
         "docx" | "pptx" | "xlsx" => check_openxml(file, format),
@@ -713,9 +778,120 @@ fn check_office(file: &mut File, format: &str) -> Result<(), String> {
             }
             Ok(())
         },
-        // Legacy OLE compound formats can hide VBA/DDE/embedded objects; do not call
-        // LO on an opaque container without a verified compound-file parser.
-        "doc" | "ppt" | "pps" | "pot" | "xls" => Err("UNSUPPORTED_RESTRICTED: 旧版Office复合格式暂未通过宏和外链安全验证；请先另存为docx/pptx/xlsx".into()),
+        "doc" | "dot" | "ppt" | "pps" | "pot" | "xls" => check_compound_office(file, format),
         _ => Err("UNSUPPORTED".into()),
     }
+}
+
+fn check_compound_office(file: &mut File, format: &str) -> Result<(), String> {
+    let mut compound = cfb::CompoundFile::open(file).map_err(|_| "CORRUPT: 旧版Office容器损坏或格式不符")?;
+    let entries: Vec<_> = compound.walk().take(8193).map(|entry| (entry.path().to_path_buf(), entry.len())).collect();
+    if entries.len() > 8192 { return Err("SOURCE_TOO_LARGE: Office容器目录超限".into()); }
+    for (path, _) in &entries {
+        let name = path.to_string_lossy().to_ascii_lowercase();
+        if name.contains("encryptedpackage") || name.contains("encryptioninfo") || name.contains("encryptedsummary") {
+            return Err("PASSWORD: 文件已加密".into());
+        }
+        if ["/vba", "_vba_project", "macros", "objectpool", "ole10native", "activex"].iter().any(|part| name.contains(part)) {
+            return Err("UNSUPPORTED_RESTRICTED: 文档含宏或嵌入对象，原件保留".into());
+        }
+    }
+    let main = match format {
+        "doc" | "dot" => "/WordDocument",
+        "xls" if compound.is_stream("/Workbook") => "/Workbook",
+        "xls" => "/Book",
+        _ => "/PowerPoint Document",
+    };
+    if !compound.is_stream(main) { return Err("CORRUPT: Office文件缺少正文流".into()); }
+    let mut stream = compound.open_stream(main).map_err(|_| "CORRUPT: 无法读取Office正文流")?;
+    let mut head = vec![0; stream.len().min(65536) as usize];
+    stream.read_exact(&mut head).map_err(|_| "CORRUPT: Office正文流损坏")?;
+    if matches!(format, "doc" | "dot") && head.len() >= 12 && u16::from_le_bytes([head[10],head[11]]) & 0x0100 != 0 {
+        return Err("PASSWORD: 文件已加密".into());
+    }
+    if format == "xls" {
+        let mut at = 0;
+        while at + 4 <= head.len() {
+            let record = u16::from_le_bytes([head[at],head[at+1]]);
+            let size = u16::from_le_bytes([head[at+2],head[at+3]]) as usize;
+            if record == 0x002f { return Err("PASSWORD: 文件已加密".into()); }
+            at += 4 + size;
+        }
+    }
+    Ok(())
+}
+
+/// All local files share the same source snapshot and byte-range lease, regardless of import path.
+#[tauri::command]
+pub async fn kb_file_view_open(window: tauri::WebviewWindow, library_id: String, note_id: String, request_id: String) -> Result<Preview, String> {
+    let owner = window.label().to_string();
+    let slot = begin(&owner, &library_id, &request_id)?;
+    let held = slot.clone();
+    let result = performance::blocking(move |conn| {
+        let mut source = load_source(&conn, &held.library, &note_id, &held)?;
+        let format = Path::new(&source.relative_uri).extension().and_then(|v|v.to_str()).unwrap_or("").to_ascii_lowercase();
+        let output = source.file.try_clone().map_err(|_| "READ_FAILED")?;
+        let output_entity = source.entity.clone(); let output_name = source.relative_uri.clone(); let bytes = source.bytes;
+        recheck(&conn, &held.library, &mut source)?; cancelled(&held)?;
+        let result = Preview { request_id:held.request.clone(), preview_id:held.preview_id.clone(), source_revision:source.revision.clone(), size_bytes:bytes.to_string(), format, converted:false };
+        let doc = Document {source, output, output_entity, output_root:None, output_name, bytes, touched:Instant::now(), _temp:None};
+        let all = slots().lock().map_err(|_| "PREVIEW_BUSY")?;
+        if !all.get(&key(&held.owner,&held.library,&held.request)).map(|s|Arc::ptr_eq(s,&held)).unwrap_or(false) {return Err("CANCELLED".into());}
+        cancelled(&held)?; *held.document.lock().map_err(|_| "PREVIEW_BUSY")? = Some(doc);
+        held.active.store(false,Ordering::Release); Ok(result)
+    }).await;
+    if result.is_err() { finish_failed(&slot); } result
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ArchiveEntry { pub index:usize, pub name:String, pub size_bytes:String, pub is_dir:bool, pub encrypted:bool }
+#[derive(Debug, Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ArchivePage { pub items:Vec<ArchiveEntry>, pub total:usize, pub next:Option<usize> }
+#[derive(Debug, Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ArchiveContent { pub name:String, pub base64:String, pub size_bytes:String }
+
+fn with_zip<T>(conn:&Connection, owner:&str, library:&str, id:&str, revision:&str, action:impl FnOnce(&mut zip::ZipArchive<&mut File>)->Result<T,String>) -> Result<T,String> {
+    let slot = {let all=slots().lock().map_err(|_|"PREVIEW_BUSY")?; all.values().find(|s|s.owner==owner&&s.library==library&&s.preview_id==id).cloned().ok_or("PREVIEW_SCOPE_MISMATCH")?};
+    cancelled(&slot)?;
+    let mut held=slot.document.lock().map_err(|_|"PREVIEW_BUSY")?;
+    let doc=held.as_mut().ok_or("PREVIEW_CLOSED")?;
+    if doc.source.revision!=revision||doc.touched.elapsed()>LEASE_TTL {return Err("SOURCE_CHANGED".into());}
+    if !doc.source.relative_uri.to_ascii_lowercase().ends_with(".zip") {return Err("FORMAT_UNSUPPORTED".into());}
+    recheck(conn,library,&mut doc.source)?;
+    let result={let mut archive=zip::ZipArchive::new(&mut doc.output).map_err(|_|"CORRUPT: ZIP目录损坏")?;
+        if archive.len()>10000 {return Err("SOURCE_TOO_LARGE: 压缩包目录超过10000项".into());} action(&mut archive)?};
+    recheck(conn,library,&mut doc.source)?; cancelled(&slot)?;doc.touched=Instant::now();Ok(result)
+}
+fn zip_name<R: Read>(file:&zip::read::ZipFile<'_, R>) -> Result<(),String> {
+    if file.enclosed_name().is_none() || file.name().contains('\\') || file.name().len()>4096 || file.unix_mode().map(|m|m&0o170000==0o120000).unwrap_or(false) {
+        return Err("CORRUPT: ZIP包含越界路径或链接".into());
+    } Ok(())
+}
+#[tauri::command]
+pub async fn kb_archive_list(window:tauri::WebviewWindow, library_id:String, preview_id:String, source_revision:String, offset:usize) -> Result<ArchivePage,String> {
+    let owner=window.label().to_string();
+    performance::blocking(move|conn|with_zip(&conn,&owner,&library_id,&preview_id,&source_revision,|zip| {
+        if offset>zip.len() {return Err("INVALID_OFFSET".into());}
+        let total=zip.len();let end=(offset+100).min(total);let mut items=Vec::new();
+        for index in offset..end {let file=zip.by_index_raw(index).map_err(|_|"CORRUPT: ZIP项目不可读")?;zip_name(&file)?;
+            items.push(ArchiveEntry{index,name:file.name().to_string(),size_bytes:file.size().to_string(),is_dir:file.is_dir(),encrypted:file.encrypted()});}
+        Ok(ArchivePage{items,total,next:(end<total).then_some(end)})
+    })).await
+}
+#[tauri::command]
+pub async fn kb_archive_read(window:tauri::WebviewWindow, library_id:String, preview_id:String, source_revision:String, index:usize) -> Result<ArchiveContent,String> {
+    let owner=window.label().to_string();
+    performance::blocking(move|conn|with_zip(&conn,&owner,&library_id,&preview_id,&source_revision,|zip|{
+        {let raw=zip.by_index_raw(index).map_err(|_|"INVALID_OFFSET")?;zip_name(&raw)?;
+            if raw.encrypted(){return Err("PASSWORD: 压缩包项目已加密".into());}
+            if raw.is_dir(){return Err("IS_DIRECTORY".into());}
+            if raw.size()>files::FILE_LIMIT||raw.size()>raw.compressed_size().max(1)*1000 {return Err("SOURCE_TOO_LARGE: 项目超过25MiB或膨胀预算".into());}}
+        let mut file=zip.by_index(index).map_err(|_|"CORRUPT: ZIP项目无法解码")?;let name=file.name().to_string();let expected=file.size();
+        let mut bytes=Vec::new();file.by_ref().take(files::FILE_LIMIT+1).read_to_end(&mut bytes).map_err(|_|"CORRUPT: ZIP项目校验失败")?;
+        if bytes.len() as u64!=expected||bytes.len() as u64>files::FILE_LIMIT {return Err("CORRUPT: ZIP项目大小不符".into());}
+        Ok(ArchiveContent{name,base64:base64::engine::general_purpose::STANDARD.encode(&bytes),size_bytes:bytes.len().to_string()})
+    })).await
 }

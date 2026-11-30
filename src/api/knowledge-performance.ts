@@ -91,7 +91,7 @@ export interface KnowledgeIndexTask {
   id: string;
   libraryId: string;
   kind: 'index';
-  phase: 'queued' | 'discovering' | 'hashing' | 'parsing' | 'building' | 'validating' | 'publishing' | 'completed' | 'cancelling' | 'cancelled' | 'failed' | 'interrupted';
+  phase: 'queued' | 'discovering' | 'hashing' | 'parsing' | 'building' | 'links' | 'entities' | 'validating' | 'publishing' | 'completed' | 'cancelling' | 'cancelled' | 'failed' | 'interrupted';
   processedFiles: number;
   processedBytes: string;
   totalBytes: string | null;
@@ -99,6 +99,10 @@ export interface KnowledgeIndexTask {
   error: string | null;
   coverage: 'none' | 'metadata_and_text';
   snapshotEpoch: string | null;
+  /** False for historical full-text-only tasks. Only true means coordinated publication. */
+  coordinated: boolean;
+  linkCount: number | null;
+  lastPhase: KnowledgeIndexTask['phase'];
   updatedAt: number;
 }
 export function startIndex(libraryId: string, requestId: string) {
@@ -106,6 +110,10 @@ export function startIndex(libraryId: string, requestId: string) {
 }
 export function getIndexTask(libraryId: string, taskId: string) {
   return invoke<KnowledgeIndexTask>('kb_index_status', { libraryId, taskId });
+}
+export interface KnowledgeIndexPublication { libraryId: string; snapshotEpoch: string; processedFiles: number; linkCount: number }
+export function getIndexPublication(libraryId: string) {
+  return invoke<KnowledgeIndexPublication | null>('kb_index_status', { libraryId, taskId: null });
 }
 export function cancelIndexTask(libraryId: string, taskId: string) {
   return invoke<KnowledgeIndexTask>('kb_index_cancel', { libraryId, taskId });

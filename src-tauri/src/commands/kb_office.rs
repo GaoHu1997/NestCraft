@@ -33,6 +33,7 @@ pub struct OfficeState {
     pub version: String,
     /// 平台或安装问题的稳定说明；安装成功时为空。
     pub error: String,
+    pub managed: bool,
 }
 
 fn office_root() -> Result<PathBuf, String> { crate::storage_layout::category("office") }
@@ -70,11 +71,14 @@ pub fn soffice_path(resource: Option<&Path>) -> Result<PathBuf, String> {
 pub fn state() -> OfficeState {
     let dir = installed_root().map(|path| path.display().to_string()).unwrap_or_default();
     if !cfg!(windows) {
-        return OfficeState { installed: false, dir, version: VERSION.to_string(), error: "OFFICE_UNSUPPORTED_PLATFORM: 受管组件目前仅支持 Windows".into() };
+        return OfficeState { installed: false, managed: false, dir, version: VERSION.to_string(), error: "OFFICE_UNSUPPORTED_PLATFORM: 受管组件目前仅支持 Windows".into() };
     }
     // 受管目录或本机已安装的 LibreOffice 都算「转换器可用」；error 只承载平台级不可用。
-    let installed = soffice_path(None).is_ok();
-    OfficeState { installed, dir, version: VERSION.to_string(), error: String::new() }
+    let found=soffice_path(None).ok();
+    let managed=found.as_ref().zip(installed_root().ok()).map(|(p,r)|*p==soffice_in(&r)).unwrap_or(false);
+    let installed = found.is_some();
+    let dir=found.and_then(|p|p.parent().and_then(|p|p.parent()).map(|p|p.display().to_string())).unwrap_or(dir);
+    OfficeState { installed, managed, dir, version: VERSION.to_string(), error: String::new() }
 }
 
 #[tauri::command]
@@ -138,6 +142,7 @@ pub fn prepare_blocking(app: &tauri::AppHandle, cancel: &AtomicBool) -> Result<P
 pub async fn kb_office_prepare(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let _lease=crate::commands::knowledge::plugins::lease("office")?;
         let cancel = AtomicBool::new(false);
         prepare_blocking(&handle, &cancel)
     }).await.map_err(|_| "OFFICE_INTERRUPTED: 组件准备被中断".to_string())?;

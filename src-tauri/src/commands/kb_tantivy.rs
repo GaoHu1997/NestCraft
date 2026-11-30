@@ -362,6 +362,13 @@ fn validate_meta(conn:&Connection,lib:&str,generation:i64,meta:&Meta)->Result<()
     if &expected!=meta{return Err("INDEX_METADATA_MISMATCH: store来源/版本/位置不同代".into());}Ok(())
 }
 impl Ready {
+    /// Read the exact unpublished candidate store; no live-source re-read or
+    /// active-generation pointer is involved in coordinated derivation.
+    pub(super) fn candidate_primary(&self,conn:&Connection,spec:&BuildSpec,key:i64,cancel:&AtomicBool)->Result<String,String>{
+        ensure_build(conn,spec,cancel)?;self._pins.verify()?;
+        let(meta,primary,_)=self.by_key(&self.reader.searcher(),key)?;
+        validate_meta(conn,&spec.library,spec.generation,&meta)?;Ok(primary)
+    }
     fn by_key(&self,searcher:&Searcher,key:i64)->Result<(Meta,String,String),String> {
         let q=TermQuery::new(Term::from_field_u64(self.fields.key,key as u64),IndexRecordOption::Basic);
         let docs=searcher.search(&q,&TopDocs::with_limit(2).order_by_score()).map_err(err)?;

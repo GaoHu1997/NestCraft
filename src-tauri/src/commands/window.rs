@@ -159,12 +159,20 @@ pub fn window_request_close(app: tauri::AppHandle, window: tauri::Window) -> Res
 
 /// JS: invoke('window_confirm_close', { token })。只能消费 main 当前未过期请求一次。
 #[tauri::command]
-pub fn window_confirm_close(
+pub async fn window_confirm_close(
     app: tauri::AppHandle,
     window: tauri::Window,
     token: String,
 ) -> Result<(), String> {
     ClosePhase::check_label(window.label())?;
+    // Keep the window and its editor alive if a local Office save fails.
+    let pending=app.try_state::<WindowCloseState>().ok_or("window close state is unavailable")?
+        .0.lock().map_err(|_|"window close state lock is unavailable")?
+        .pending(window.label(),Instant::now())?;
+    if pending.as_deref()!=Some(token.as_str()){return Err("invalid or expired window close token".into());}
+    let owner=window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || super::knowledge::onlyoffice::save_window(&owner))
+        .await.map_err(|e|e.to_string())??;
     let state = app
         .try_state::<WindowCloseState>()
         .ok_or("window close state is unavailable")?;

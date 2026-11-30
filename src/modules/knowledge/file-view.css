@@ -1,0 +1,24 @@
+/* UI-CR110-v1 / UI-SCROLL-001. Native gutters never change on scroll activity. */
+.kf-table-view,.kf-file-view,.kf-image-view { display:flex; flex-direction:column; min-width:0; min-height:0; height:100%; color:var(--ink); }
+.kf-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:9px 18px; background:var(--surface-2); border-bottom:1px solid var(--line); flex:none; font-size:13px; }
+.kf-tools select { background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:4px; padding:4px; }
+.kf-table-scroll,.kf-file-stage,.kf-image-stage { flex:1; min-height:0; min-width:0; overflow:auto; padding:20px; background:var(--bg); }
+.kf-table { border-collapse:collapse; min-width:100%; background:var(--surface); font-size:13px; }
+.kf-table th,.kf-table td { border:1px solid var(--line); padding:8px 12px; min-width:150px; max-width:450px; white-space:pre-wrap; overflow-wrap:anywhere; vertical-align:top; }
+.kf-table th { background:var(--surface-2); text-align:center; }
+.kf-table th:first-child { min-width:44px; }
+.kf-state { padding:24px; max-width:580px; margin:32px auto; background:var(--surface); border:1px solid var(--line); border-radius:6px; }
+.kf-state h2 { font-size:17px; margin:0 0 10px; }
+.kf-state p { overflow-wrap:anywhere; }
+.kf-source,.kf-hex { margin:0; padding:20px; background:var(--surface); font:13px/1.8 var(--mono); }
+.kf-source { white-space:pre-wrap; overflow-wrap:anywhere; }
+.kf-hex { white-space:pre; min-width:max-content; user-select:text; }
+.kf-image-stage img { display:block; margin:0 auto; max-width:none; background:white; }
+.kf-archive { display:grid; grid-template-columns:240px minmax(0,1fr); flex:1; min-height:0; }
+.kf-archive-list { overflow:auto; border-right:1px solid var(--line); background:var(--surface); padding:10px; }
+.kf-archive-list button { display:block; width:100%; text-align:left; padding:8px; border-radius:4px; overflow-wrap:anywhere; }
+.kf-archive-list button[aria-selected=true] { background:var(--primary-soft); color:var(--primary); }
+.kf-archive-list small { display:block; color:var(--muted); margin-top:4px; }
+.kf-archive-body { min-height:0; min-width:0; overflow:auto; background:var(--bg); }
+.kf-drawio { width:100%; height:100%; min-height:480px; border:0; display:block; background:white; }
+@media(max-width:760px) { .kf-tools { gap:5px; padding:8px; }.kf-table-scroll,.kf-file-stage,.kf-image-stage { padding:12px; }.kf-archive { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(100px,200px) minmax(300px,1fr); }.kf-archive-list { border-right:0; border-bottom:1px solid var(--line); } }

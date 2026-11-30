@@ -166,3 +166,15 @@ member和不可变parse产物允许跨库代复用；GC必须确认所有active/
 ### 8.5 回退
 
 `TOKENIZER_VERSION` 与词项编码同时决定可复用性，回退需同时恢复旧常量与旧编码并重建索引；只改其一会导致查询命中不到既有索引。回退不涉及原件与授权数据。
+
+## CR-111：统一更新协调增量（2026-11-30）
+
+工作包 WP-CR111-008-UPDATE／STORY-036 AC-21，正式编码授权为用户「不。本次授权你开发」。原全文代际表继续复用；增加 `kb_snap_job.coordinated INTEGER NOT NULL DEFAULT 0`、`linkCount INTEGER NULL`、`lastPhase TEXT NOT NULL DEFAULT 'queued'`。旧任务为全文单独发布，不可标为共同发布；正式更新入口设置 coordinated=1，持久化最后业务阶段以准确显示取消／失败位置。
+
+新增候选表 `kb_snap_link`，主键 `(libraryId,generation,sourceNoteId,ordinal)`，其余字段与现有 `kb_link` 相同（sourcePath、sourceRevision、rawTarget、name、targetPath／targetNoteId、heading、state、snippet）。候选只由同 generation 的 `kb_snap_member`／`kb_snap_chunk` 产生，正文按块顺序按行解析，保留代码围栏状态及跨块双链；不再读取可能已改变的原件产生引用。单行超过1MiB显式失败，不能截断后宣告完成。候选由代际GC回收。
+
+实体抽取输入同样从该代已解析正文生成，携带 noteId、relativeUri、chunkKey、sourceHash、heading，输入清单修订为 manifest SHA256。当前抽取工作集设64MiB硬上限，超出失败保旧版本；预算、正文发送同意及模型配置由FEAT-028契约控制。抽取运行于独立知识库连接、无发布事务；结束后重新验证原件清单、源fence与取消标记。
+
+发布事务依次替换 `knowledge_note_index` 的Markdown投影、替换 `kb_link`、发布实体候选、CAS切全文 activeGeneration／epoch，并更新任务completed。任一步失败回滚整个事务，不会暴露新引用配旧全文；实体候选缺失、模型／授权变化、源变化或取消都不得发布。实体表与缓存细节见[实体关系派生设计](DB-FEAT-028-实体关系与证据派生设计.md)。
+
+迁移为幂等加列／建派生表，不改原件、既有授权或已发布代。部署前备份SQLite及其WAL一致副本；回退软件时保留新增派生表／列，旧查询仍读已发布全文，不以删表作为恢复操作。实际回滚／取消证据以[FEAT008验证记录](../Test/REPORT-CR111-FEAT008-开发与验证.md)为准。

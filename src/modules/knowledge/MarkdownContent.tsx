@@ -7,11 +7,11 @@ import type { OutLink } from '@/api/knowledge-links';
 import { MARKDOWN_HTML_LIMIT, MARKDOWN_NODE_LIMIT, MARKDOWN_PARSE_LIMIT, sourceRanges } from './markdownReadingModel';
 import './markdown-reading.css';
 
-interface Props { source: string; documentKey: string; onToc: (toc: TocEntry[]) => void; onRetention?: (info: { blocks: number; nodes: number; htmlChars: number } | null) => void; links?: OutLink[]; onLinkClick?: (link: { name: string; heading: string | null; state: string; targetPath: string | null; targetNoteId: string | null }) => void; }
+interface Props { source: string; documentKey: string; compact?: boolean; onToc: (toc: TocEntry[]) => void; onRetention?: (info: { blocks: number; nodes: number; htmlChars: number } | null) => void; links?: OutLink[]; onLinkClick?: (link: { name: string; heading: string | null; state: string; targetPath: string | null; targetNoteId: string | null }) => void; }
 interface ReadingResult { source: string; key: string; blocks: string[]; toc: TocEntry[]; done: boolean; limited: boolean; fallback: string; nodes: number; htmlChars: number; }
 const initial = (source: string, key: string): ReadingResult => ({ source, key, blocks: [], toc: [], done: false, limited: false, fallback: '', nodes: 0, htmlChars: 0 });
 /** CR-084: retain full formatted DOM only while bounded; original source always remains reachable. */
-export const MarkdownContent = memo(function MarkdownContent({ source, documentKey, onToc, onRetention, links, onLinkClick }: Props) {
+export const MarkdownContent = memo(function MarkdownContent({ source, documentKey, compact, onToc, onRetention, links, onLinkClick }: Props) {
   const [result, setResult] = useState<ReadingResult>(() => initial(source, documentKey));
   const [view, setView] = useState<'reading' | 'source'>('reading');
   const [segment, setSegment] = useState(0);
@@ -113,11 +113,11 @@ export const MarkdownContent = memo(function MarkdownContent({ source, documentK
       <span>{current.fallback || '部分内容改用原文阅读；正文仍可完整访问。'}</span>
       <button type="button" onClick={() => setView('source')}>{ranges.length > 1 ? '查看原文分段' : '查看完整原文'}</button>
     </div>}
-    <div className="cr084-markdown-tools" role="group" aria-label="正文阅读方式">
+    {(!compact || raw) && <div className="cr084-markdown-tools" role="group" aria-label="正文阅读方式">
       <button type="button" className="btn sm" disabled={!!current.fallback} aria-pressed={!raw} onClick={() => setView('reading')}>阅读</button>
       <button type="button" className="btn sm" aria-pressed={raw} onClick={() => setView('source')}>原文</button>
       {segmented && <><button type="button" className="btn sm" disabled={index === 0} onClick={() => moveSegment(index - 1)}>上一段</button><span>第 {index + 1} / {ranges.length} 段</span><button type="button" className="btn sm" disabled={index === ranges.length - 1} onClick={() => moveSegment(index + 1)}>下一段</button></>}
-    </div>
+    </div>}
     {raw ? <pre className="cr084-markdown-source" data-source-start={range.start} data-source-end={range.end} data-source-eof={range.end === source.length}>{source.slice(range.start, range.end)}</pre>
       : <article className="kb-content kw-markdown kp-markdown" aria-busy={!current.done} onClick={event => {
         const wikilink = (event.target as Element).closest<HTMLAnchorElement>('a.kw-link');
@@ -133,6 +133,6 @@ export const MarkdownContent = memo(function MarkdownContent({ source, documentK
         {current.blocks.map((html, n) => <div className="kp-markdown-block" key={`${documentKey}:${n}`} dangerouslySetInnerHTML={{ __html: html }} />)}
         {current.done && current.blocks.length === 0 && <p className="muted">空文档</p>}
       </article>}
-    <div className="cr084-markdown-coverage" role="status" aria-live="polite">{coverage}</div>
+    {(!compact || raw || !current.done) && <div className="cr084-markdown-coverage" role="status" aria-live="polite">{coverage}</div>}
   </div>;
 });

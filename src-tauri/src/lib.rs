@@ -24,6 +24,7 @@ pub fn run() {
                 commands::knowledge::performance::close_window(window.label());
                 commands::knowledge::snapshot::close_window(window.label());
                 commands::knowledge::preview::close_window(window.label());
+                commands::knowledge::onlyoffice::close_window(window.label());
             }
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -100,6 +101,7 @@ pub fn run() {
                 let semantic_handle = app.handle().clone();
                 std::thread::spawn(move || {
                     use tauri::Emitter;
+                    if commands::knowledge::semantic::installed_root().join(".disabled").is_file() { return; }
                     if !commands::knowledge::semantic::model_available() {
                         eprintln!("[CR-089] 本地语义模型未安装，开始首次下载（约 41MB）");
                         let mut progress = |phase: &str, done: u64, total: u64| {
@@ -110,7 +112,7 @@ pub fn run() {
                         };
                         let cancel = std::sync::atomic::AtomicBool::new(false);
                         match commands::knowledge::semantic::install::install_runtime(&mut progress, &cancel) {
-                            Ok(dir) => eprintln!("[CR-089] 模型下载完成：{}", dir.display()),
+                            Ok(dir) => { eprintln!("[CR-089] 模型下载完成：{}", dir.display()); let _=semantic_handle.emit("kb-semantic-progress",serde_json::json!({"phase":"done","done":1,"total":1})); },
                             Err(error) => {
                                 eprintln!("[CR-089] 模型下载失败（检索仅用关键词）：{error}");
                                 let _ = semantic_handle.emit("kb-semantic-error", serde_json::json!({ "error": error }));
@@ -425,6 +427,8 @@ pub fn run() {
             commands::knowledge::kb_create_markdown,
             commands::knowledge::kb_save_markdown,
             commands::knowledge::kb_create_richtext,
+            commands::knowledge::kb_create_diagram,
+            commands::knowledge::kb_save_diagram,
             commands::knowledge::kb_save_richtext,
             commands::knowledge::kb_rename_doc,
             commands::knowledge::kb_delete_doc,
@@ -444,6 +448,9 @@ pub fn run() {
             commands::knowledge::preview::kb_preview_open,
             commands::knowledge::preview::kb_preview_read,
             commands::knowledge::preview::kb_preview_close,
+            commands::knowledge::preview::kb_file_view_open,
+            commands::knowledge::preview::kb_archive_list,
+            commands::knowledge::preview::kb_archive_read,
             // CR-088 FEAT-009: derived wikilink index, backlinks and rename preview.
             commands::knowledge::links::kb_links_backlinks,
             commands::knowledge::links::kb_links_outgoing,
@@ -452,6 +459,10 @@ pub fn run() {
             commands::knowledge::links::kb_links_rebuild,
             // CR-089 FEAT-009: 图谱与内置知识工具（进程内只读）。
             commands::knowledge::graph::kb_graph,
+            commands::knowledge::entities::kb_entities_config_get,
+            commands::knowledge::entities::kb_entities_config_save,
+            commands::knowledge::entities::kb_entities_graph,
+            commands::knowledge::entities::kb_entities_query,
             commands::knowledge::tools::kb_tool_search,
             commands::knowledge::tools::kb_tool_read,
             commands::knowledge::tools::kb_tool_links,
@@ -473,6 +484,19 @@ pub fn run() {
             // CR-097：本机受管 Office 转换组件的状态与首次准备（下载 + 行政解包）
             commands::kb_office::kb_office_state,
             commands::kb_office::kb_office_prepare,
+            commands::knowledge::plugins::kb_plugin_remove,
+            commands::knowledge::plugins::kb_plugin_reveal,
+            commands::knowledge::edit::kb_save_csv,
+            commands::knowledge::edit::kb_office_edit_open,
+            commands::knowledge::edit::kb_office_edit_commit,
+            commands::knowledge::edit::kb_office_edit_close,
+            commands::knowledge::onlyoffice::kb_onlyoffice_state,
+            commands::knowledge::onlyoffice::kb_onlyoffice_prepare,
+            commands::knowledge::onlyoffice::kb_onlyoffice_control,
+            commands::knowledge::onlyoffice::kb_onlyoffice_open,
+            commands::knowledge::onlyoffice::kb_onlyoffice_session,
+            commands::knowledge::onlyoffice::kb_onlyoffice_close,
+            commands::knowledge::onlyoffice::kb_onlyoffice_save,
             // CR-055 FEAT-008: owner metadata tasks; not AI mutation tools.
             commands::knowledge::performance::kb_list_children,
             commands::knowledge::performance::kb_scan_start,

@@ -1,0 +1,14 @@
+.knowledge-workspace .kw-tool-kicker { color: var(--muted); font-size: 11px; letter-spacing: .02em; }
+.knowledge-workspace .kw-tool-kicker + h1 { margin: 3px 0 8px; line-height: 1.35; }
+.knowledge-workspace .kw-tool-content .kw-tool-lead { max-width: 720px; color: var(--ink-2); font-size: 13px; }
+.knowledge-workspace .kp-task-panel .kw-update-status { min-height: 21px; margin: 0; color: var(--ink); font-size: 13px; }
+.knowledge-workspace .kp-task-panel .kw-update-detail { color: var(--muted); font-size: 12px; }
+.knowledge-workspace .kp-task-panel .kw-update-note { margin-top: 14px; padding: 10px 12px; border-left: 3px solid var(--primary); background: var(--primary-soft); color: var(--ink-2); font-size: 11px; }
+.knowledge-workspace .kw-cr111-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 15px 0; }
+.knowledge-workspace .kw-cr111-actions .btn { min-height: 32px; height: auto; padding: 6px 10px; border-radius: 5px; font-size: 11px; }
+.knowledge-workspace .kw-tool-content .kb-grant-box { display: block; }
+.knowledge-workspace .kw-tool-content .kb-grant-main > span { display: block; margin-top: 4px; }
+.knowledge-workspace .kw-tool-content .kb-grant-feedback { min-height: 22px; margin: 0; font-size: 12px; }
+.knowledge-workspace .kw-tool-content .kb-grant-feedback[role="alert"] { color: var(--danger); }
+.knowledge-workspace .kw-tool-content .kb-grant-empty { padding: 60px 16px; text-align: center; }
+@media (max-width: 640px) { .knowledge-workspace .kw-tool-kicker + h1 { font-size: 19px; } }

@@ -11,12 +11,13 @@ const ROW = 35;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const terminal = new Set(['completed', 'cancelled', 'failed', 'interrupted']);
 export interface KnowledgeTreeHandle { refresh: (parentUri?: string) => Promise<void>; }
-export type DocCreateKind = "markdown" | "html" | "folder";
+export type DocCreateKind = "markdown" | "html" | "folder" | "diagram";
 interface Props {
   libraryId: string; visible: boolean; model: DirectoryModel; selected: string | null; disabled?: boolean;
   onEntries: (parentId: string, entries: KnowledgeEntry[], complete: boolean) => void; onOpen: (entry: KnowledgeEntry) => void;
   onFolder: (entry: KnowledgeEntry) => void; onCreateFolder: (uri: string) => void; onCreateDocument: (uri: string) => void;
   onCreate?: (parentUri: string, kind: DocCreateKind) => void;
+  canCreateDiagram?: boolean;
   onRename?: (entry: KnowledgeEntry) => void;
   onDelete?: (entry: KnowledgeEntry) => void;
   onMove?: (entry: KnowledgeEntry, parentUri: string) => void;
@@ -189,6 +190,7 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
         {openMenu?.key === "" && openMenu.kind === "add" && <span className="zy-menu-pop" role="menu">
           <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onCreate?.("", "html"); }}><Icon name="fileHtml" size={14} style={{ color: "#498ba7" }} /> 新建富文本</button>
           <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onCreate?.("", "markdown"); }}><Icon name="fileMarkdown" size={14} style={{ color: "#558ff2" }} /> 新建Markdown</button>
+          {props.canCreateDiagram && <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onCreate?.("", "diagram"); }}><Icon name="branch" size={14} /> 新建绘图</button>}
           <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onCreate?.("", "folder"); }}><Icon name="folderOpen" size={14} style={{ color: "#ffd149" }} /> 新建文件夹</button>
           <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onUpload?.(""); }}><Icon name="upload" size={14} /> 上传</button>
         </span>}
@@ -245,6 +247,7 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
                     {openMenu?.key === row.key && openMenu.kind === "add" && <span className="zy-menu-pop" role="menu">
                       <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onCreate?.(createParent, "html"); }}><Icon name="fileHtml" size={14} style={{ color: "#498ba7" }} /> 新建富文本</button>
                       <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onCreate?.(createParent, "markdown"); }}><Icon name="fileMarkdown" size={14} style={{ color: "#558ff2" }} /> 新建Markdown</button>
+                      {props.canCreateDiagram && <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onCreate?.(createParent, "diagram"); }}><Icon name="branch" size={14} /> 新建绘图</button>}
                       <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onCreate?.(createParent, "folder"); }}><Icon name="folderOpen" size={14} style={{ color: "#ffd149" }} /> 新建文件夹</button>
                       <button type="button" onClick={() => { setOpenMenu(null); callbacks.current.onUpload?.(createParent); }}><Icon name="upload" size={14} /> 上传</button>
                     </span>}

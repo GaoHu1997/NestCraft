@@ -19,6 +19,7 @@ pub fn init(path: &Path) -> Result<(), String> {
     migrate(&conn)?;
     crate::commands::knowledge::performance::migrate(&conn)?;
     crate::commands::knowledge::snapshot::migrate(&conn)?;
+    crate::commands::knowledge::entities::migrate(&conn)?;
     crate::commands::knowledge::performance::recover_interrupted(&conn)?;
     crate::commands::knowledge::snapshot::recover_interrupted(&conn)?;
     *DB_PATH.lock().map_err(|_| "数据库路径锁不可用")? = Some(path.to_path_buf());

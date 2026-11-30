@@ -13,6 +13,9 @@ export default defineConfig({
     },
   },
   clearScreen: false,
+  // Only scan the application entry; local reference repositories are not app pages.
+  // Worker imports must be optimized before a WebView first opens a TIFF file.
+  optimizeDeps: { entries: ["index.html"], include: ["utif", "papaparse"] },
   server: {
     port: 1420,
     strictPort: true,

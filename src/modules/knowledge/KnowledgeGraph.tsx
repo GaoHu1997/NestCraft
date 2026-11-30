@@ -8,6 +8,7 @@ export interface KnowledgeGraphProps {
   noteId?: string | null;
   /** local=以当前笔记为中心；all=整库总览。 */
   mode?: 'local' | 'all';
+  workspace?: boolean;
   onOpen?: (noteId: string, path: string) => void;
   onExpand?: (noteId: string) => void;
   loader?: (libraryId: string, query: GraphQuery) => Promise<GraphData>;
@@ -25,6 +26,7 @@ function radius(kind: GraphNode['kind']) { return kind === 'note' ? 16 : kind ==
 
 export function KnowledgeGraph(props: KnowledgeGraphProps) {
   const { libraryId, noteId = null, onOpen, onExpand } = props;
+  const nodeRadius=(kind:GraphNode['kind'],id?:string)=>props.workspace?(kind==='note'?(id===noteId?50:40):kind==='attachment'?34:30):radius(kind);
   const [mode, setMode] = useState<'local' | 'all'>(props.mode ?? (noteId ? 'local' : 'all'));
   const [depth, setDepth] = useState(1);
   const [includeAttachments, setIncludeAttachments] = useState(false);
@@ -91,8 +93,11 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
     const resize = () => {
       const r = wrap.getBoundingClientRect();
       canvas.width = Math.max(1, Math.floor(r.width * dpr));
-      canvas.height = Math.max(1, Math.floor(r.height * dpr));
-      canvas.style.width = `${r.width}px`; canvas.style.height = `${r.height}px`;
+      const toolbar=wrap.querySelector<HTMLElement>('.kg-toolbar')?.offsetHeight??0;
+      const legend=wrap.querySelector<HTMLElement>('.kg-workspace-legend')?.offsetHeight??0;
+      const height=Math.max(1,r.height-toolbar-legend);
+      canvas.height = Math.max(1, Math.floor(height * dpr));
+      canvas.style.width = `${r.width}px`; canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
@@ -101,8 +106,9 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
     const css = getComputedStyle(wrap);
     const v = (name: string, fb: string) => css.getPropertyValue(name).trim() || fb;
     const colNote = v('--primary', '#2b6cf6'), colAtt = v('--warning', '#b76a00');
-    const colMissing = v('--danger', '#d93b3b'), colLine = v('--line', '#e6e8eb');
+    const colMissing = v('--danger', '#d93b3b'), colLine = v(props.workspace?'--line-strong':'--line', '#d6d9df');
     const colInk = v('--ink', '#1f2329'), colBg = v('--surface', '#ffffff');
+    const colActive=v('--primary-soft','#eef4ff');
 
     const tick = () => {
       const nodes = sim.current.nodes;
@@ -141,7 +147,7 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
       ctx.clearRect(0, 0, w, h);
       const edges = data?.edges ?? [];
       const byId = new Map(sim.current.nodes.map((n) => [n.id, n]));
-      ctx.lineWidth = 1;
+      ctx.lineWidth = props.workspace?6:1;
       edges.forEach((e) => {
         const a = byId.get(e.source), b = byId.get(e.target);
         if (!a || !b) return;
@@ -154,16 +160,16 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
       ctx.setLineDash([]);
       sim.current.nodes.forEach((n) => {
         const p = toScreen(n.x, n.y, w, h);
-        const r = radius(n.kind) * view.current.zoom;
+        const r = nodeRadius(n.kind,n.id) * view.current.zoom;
         const active = !selected || selected === n.id || neighbors.get(selected)?.has(n.id);
         ctx.globalAlpha = active ? 1 : 0.28;
         const fill = n.kind === 'note' ? colNote : n.kind === 'attachment' ? colAtt : colBg;
         ctx.strokeStyle = n.kind === 'missing' ? colMissing : n.kind === 'attachment' ? colAtt : colNote;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = props.workspace?6:2;
         ctx.beginPath();
         if (n.kind === 'attachment') ctx.rect(p.x - r, p.y - r, r * 2, r * 2);
         else ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-        if (n.kind === 'note') { ctx.fillStyle = fill; ctx.fill(); }
+        if (n.kind === 'note') { ctx.fillStyle = props.workspace?(n.id===noteId?colActive:colBg):fill; ctx.fill(); }
         else if (n.kind === 'attachment') { ctx.fillStyle = colBg; ctx.fill(); }
         ctx.setLineDash(n.kind === 'missing' ? [3, 3] : []);
         ctx.stroke(); ctx.setLineDash([]);
@@ -175,8 +181,8 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
         const showLabel = view.current.zoom >= 1.2 || selected === n.id || (selected && neighbors.get(selected)?.has(n.id)) || sim.current.nodes.length <= 24;
         if (showLabel && n.kind !== 'missing') {
           ctx.globalAlpha = active ? 0.9 : 0.3;
-          ctx.fillStyle = colInk; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center';
-          ctx.fillText(n.label, p.x, p.y + r + 12, 120);
+          ctx.fillStyle = props.workspace&&n.id===noteId?colNote:colInk; ctx.font = `${props.workspace?'12':'11'}px system-ui, sans-serif`; ctx.textAlign = 'center';
+          ctx.fillText(n.label, p.x, props.workspace?p.y+4:p.y + r + 12, props.workspace?r*1.8:120);
         }
         ctx.globalAlpha = 1;
       });
@@ -187,7 +193,7 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
       for (let i = sim.current.nodes.length - 1; i >= 0; i--) {
         const n = sim.current.nodes[i];
         const p = toScreen(n.x, n.y, w, h);
-        const r = radius(n.kind) * view.current.zoom + 3;
+        const r = nodeRadius(n.kind,n.id) * view.current.zoom + 3;
         if ((mx - p.x) ** 2 + (my - p.y) ** 2 <= r * r) return n;
       }
       return null;
@@ -231,7 +237,10 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
     };
     const onDbl = (ev: MouseEvent) => {
       const rect = canvas.getBoundingClientRect(); const n = hit(ev.clientX - rect.left, ev.clientY - rect.top);
-      if (n && n.kind !== 'missing' && onExpand) onExpand(n.id);
+      if (n && n.kind !== 'missing') {
+        if ((mode === 'all'||props.workspace) && onOpen && n.path) onOpen(n.id,n.path);
+        else onExpand?.(n.id);
+      }
     };
 
     canvas.addEventListener('mousedown', onDown);
@@ -257,7 +266,7 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('dblclick', onDbl);
     };
-  }, [data, selected, neighbors, onExpand]);
+  }, [data, selected, neighbors, mode, onExpand, onOpen,props.workspace,noteId]);
 
   const openSelected = useCallback(() => {
     const n = sim.current.nodes.find((x) => x.id === selected);
@@ -267,11 +276,11 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
   const hasData = status === 'ready' && data && data.nodes.length > 0;
 
   return (
-    <div className="kg-root" ref={wrapRef} data-status={status} data-selected={selected ?? ''} data-node-count={data?.nodes.length ?? 0} data-edge-count={data?.edges.length ?? 0}>
+    <div className={'kg-root'+(props.workspace?' kg-workspace':'')} ref={wrapRef} data-status={status} data-selected={selected ?? ''} data-node-count={data?.nodes.length ?? 0} data-edge-count={data?.edges.length ?? 0}>
       <div className="kg-toolbar" role="toolbar" aria-label="图谱筛选">
         <div className="kg-mode" role="tablist" aria-label="图谱范围">
-          <button role="tab" aria-selected={mode === 'local'} disabled={!noteId} onClick={() => setMode('local')}>局部</button>
-          <button role="tab" aria-selected={mode === 'all'} onClick={() => setMode('all')}>整库总览</button>
+          <button role="tab" aria-selected={mode === 'local'} disabled={!noteId} onClick={() => setMode('local')}>{props.workspace?'当前文档关联':'局部'}</button>
+          <button role="tab" aria-selected={mode === 'all'} onClick={() => setMode('all')}>{props.workspace?'整库视图':'整库总览'}</button>
         </div>
         <span className="kg-sep" />
         <label className="kg-depth">深度
@@ -280,6 +289,7 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
         <label className="kg-check"><input type="checkbox" checked={includeAttachments} onChange={(e) => setIncludeAttachments(e.target.checked)} />含附件</label>
         <label className="kg-check"><input type="checkbox" checked={onlyUnresolved} onChange={(e) => setOnlyUnresolved(e.target.checked)} />只看未解析</label>
         <span className="kg-spacer" />
+        {props.workspace&&data&&<span>{data.nodes.length} 个文档 · {data.edges.length} 条关系</span>}
         <button className="kg-open" disabled={!selected || sim.current.nodes.find((n) => n.id === selected)?.kind === 'missing'} onClick={openSelected}>打开</button>
       </div>
 
@@ -292,6 +302,7 @@ export function KnowledgeGraph(props: KnowledgeGraphProps) {
         {data.truncated && <div className="kg-truncated" role="status">已截断：节点≤200、边≤400，仅显示部分结果</div>}
         {data.message && <div className="kg-notice" role="status">{data.message}</div>}
       </>}
+      {props.workspace&&<div className="kg-workspace-legend"><span>○ 文档</span><span>□ 关联文件</span><span>连线表示引用关系；双击打开文档</span></div>}
     </div>
   );
 }

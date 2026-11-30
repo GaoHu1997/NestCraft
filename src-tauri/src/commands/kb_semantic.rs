@@ -22,7 +22,7 @@
 use rusqlite::{Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ndarray::Array2;
 use ort::session::Session;
@@ -127,8 +127,8 @@ struct Engine {
 }
 
 // 惰性单例：onnxruntime 每进程仅允许一个环境，故引擎全局唯一。
-// 使用 OnceLock 缓存首次初始化结果（成功或失败），保证推理会话唯一。
-static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+// Only successful initialization is retained; a first missing-model failure is recoverable.
+static ENGINE: Mutex<Option<Arc<Engine>>> = Mutex::new(None);
 
 fn model_unavailable(detail: impl std::fmt::Display) -> String {
     format!("{ERR_MODEL_UNAVAILABLE}: {detail}")
@@ -223,16 +223,21 @@ fn build_engine(dir: PathBuf) -> Result<Engine, String> {
     })
 }
 
-/// 取得（惰性初始化的）全局引擎；失败结果缓存，避免反复初始化的副作用。
-fn engine() -> Result<&'static Engine, String> {
-    let slot = ENGINE.get_or_init(|| {
-        let dir = ensure_model()?;
-        build_engine(dir)
-    });
-    match slot {
-        Ok(e) => Ok(e),
-        Err(e) => Err(e.clone()),
-    }
+/// Successful engine is shared; failed initialization can be retried after installation.
+fn engine() -> Result<Arc<Engine>, String> {
+    let _lease=super::plugins::lease("model")?;
+    let dir=ensure_model()?;
+    let mut slot=ENGINE.lock().map_err(|_|model_unavailable("引擎锁不可用"))?;
+    if let Some(engine)=slot.as_ref() { return Ok(engine.clone()); }
+    let engine=Arc::new(build_engine(dir)?);
+    *slot=Some(engine.clone());
+    Ok(engine)
+}
+pub(super) fn release_engine() -> Result<(),String> {
+    let mut slot=ENGINE.lock().map_err(|_|"引擎锁不可用")?;
+    if slot.as_ref().map(|engine|Arc::strong_count(engine)>1).unwrap_or(false) { return Err("模型正在推理，请稍后卸载".into()); }
+    *slot=None;
+    Ok(())
 }
 
 /// 供测试/诊断：当前模型是否可用（不触发重初始化副作用以外的行为）。
@@ -1253,7 +1258,7 @@ pub mod install {
     const RANGE_CHUNK: u64 = 512 * 1024;
 
     fn range_agent() -> ureq::Agent {
-        ureq::AgentBuilder::new()
+        crate::updater::agent_builder()
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout_read(std::time::Duration::from_secs(120))
             .build()
@@ -1378,7 +1383,11 @@ pub mod install {
         progress: &mut dyn FnMut(&str, u64, u64),
         cancel: &AtomicBool,
     ) -> Result<std::path::PathBuf, String> {
-        install_runtime_to(&installed_root(), progress, cancel)
+        let _lease=super::super::plugins::lease("model")?;
+        let dir=installed_root();
+        let result=install_runtime_to(&dir, progress, cancel);
+        if result.is_ok() { let _=std::fs::remove_file(dir.join(".disabled")); }
+        result
     }
 
     /// 同 install_runtime，但目标目录由调用方指定（便于验证与自定义部署）。
@@ -1428,7 +1437,8 @@ pub mod install {
     pub fn kb_semantic_model_state() -> serde_json::Value {
         let dir = installed_root();
         match super::ensure_model() {
-            Ok(path) => serde_json::json!({ "installed": true, "dir": path.display().to_string() }),
+            Ok(path) if dylib_in(&path).is_some() || std::env::var_os("ORT_DYLIB_PATH").map(std::path::PathBuf::from).map(|p|p.is_file()).unwrap_or(false) => serde_json::json!({ "installed": true, "dir": path.display().to_string(), "managed": path == dir }),
+            Ok(path) => serde_json::json!({ "installed": false, "dir": path.display().to_string(), "error":"模型运行时尚未就绪" }),
             Err(error) => serde_json::json!({ "installed": false, "dir": dir.display().to_string(), "error": error }),
         }
     }
@@ -1451,7 +1461,7 @@ pub mod install {
         .await
         .map_err(|e| e.to_string())?;
         match outcome {
-            Ok(path) => Ok(serde_json::json!({ "installed": true, "dir": path.display().to_string() })),
+            Ok(path) => { let _=app.emit("kb-semantic-progress",serde_json::json!({"phase":"done","done":1,"total":1})); Ok(serde_json::json!({ "installed": true, "dir": path.display().to_string() })) },
             Err(error) => { eprintln!("[CR-089] 模型下载失败：{error}"); Err(error) }
         }
     }

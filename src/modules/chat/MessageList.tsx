@@ -9,6 +9,7 @@ import { requestLocate } from "@/modules/locate";
 import { ThinkingIndicator } from "./ThinkingIndicator";
 import { toolDisplayName } from "./sessionRuntime";
 import { AttachmentImages, ImageGallery, type GalleryItem } from "./AttachmentImages";
+import { decodeImgSrc, imgFallbackPath, resolveImgPath } from "./imageSource";
 import { changedInputPaths, classifyTool, formatMessageDuration, presentAgent, presentToolInput, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
 import { TurnNavigator, type TurnNavItem } from "./TurnNavigator";
 import "./message-zcode.css";
@@ -123,10 +124,12 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
 
 /* ---------- 图片路径解析 ---------- */
 
+/**
+ * 解析结果交给 Tauri 资产协议转换为 WebView 可显示的 URL。
+ * 路径还原与相对/绝对判定见 `imageSource.ts`（BUG-007）。
+ */
 function resolveImgSrc(src: string, rootUri?: string): string {
-  if (/^(https?|data|blob|asset|http):/i.test(src)) return src;
-  const abs = /^([a-zA-Z]:[\\/]|\/)/.test(src);
-  const p = abs ? src : rootUri ? `${rootUri.replace(/[\\/]+$/, "")}/${src.replace(/^[\\/]+/, "")}` : src;
+  const p = resolveImgPath(src, rootUri);
   try {
     return convertFileSrc(p);
   } catch {
@@ -218,13 +221,17 @@ function Md(props: {
       img.setAttribute("referrerpolicy", "no-referrer");
       const alt = img.getAttribute("alt") || "图片";
       img.setAttribute("alt", alt);
+      // 预览关闭后需要把焦点还给触发图片；-1 只允许程序化聚焦，不增加 Tab 停靠点。
+      img.tabIndex = -1;
       const resolved = resolveImgSrc(raw, props.rootUri);
       if (resolved !== raw) img.setAttribute("src", resolved);
       img.addEventListener("error", () => {
         img.classList.add("chat-img-broken");
         const ph = document.createElement("span");
         ph.className = "chat-img-placeholder";
-        ph.textContent = `图片加载失败：${raw}`;
+        // 显示可辨认的原始路径；raw 可能已被净化层清空，此时回退到解码后的地址。
+        const shown = imgFallbackPath(raw, resolved);
+        ph.textContent = `图片加载失败：${shown}`;
         img.replaceWith(ph);
       }, { once: true });
       img.addEventListener("click", () => props.onImageOpen(resolved, alt, img), { once: false });
