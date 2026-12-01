@@ -1,5 +1,5 @@
-/* UI-CR099-v1：设置中心评审二轮与能力管理合并（设计稿，纯内存演示）。
-   覆盖 CR-099 的 11 项，做法是「在原渲染结果上打补丁」而不是重写设置页：
+/* UI-CR099-v2：设置中心评审二轮与能力管理合并（设计稿，纯内存演示）。
+   覆盖 CR-099 的 12 项，做法是「在原渲染结果上打补丁」而不是重写设置页：
    - 保留 CR-085／CR-091 已有的供应商卡、密钥、模型、检测、能力交互；
    - 只改本轮明确要求变更的结构与文案。
    本文件不读写真实设置、磁盘、网络，不发起任何请求。 */
@@ -7,7 +7,7 @@ window.CR099 = (() => {
   "use strict";
   const { D, store, esc, icon, toast, openSubDialog, dlgShell, closeSubDialog } = UI;
   const S = window.Screens;
-  const VERSION = "UI-CR099-v1";
+  const VERSION = "UI-CR099-v2";
 
   /* ---------------- 左栏：5 项 + 能力管理四 tab ---------------- */
   const NAV = [
@@ -142,6 +142,7 @@ window.CR099 = (() => {
     if (!p || !p.result) return "";
     const attr = p.result.attribution;
     if (!attr) return "";
+    if (window.CR120) return window.CR120.line(attr);
     const c = CONSISTENCY[attr.consistency] || CONSISTENCY.unknown;
     const cands = (attr.candidates || []).slice(0, 3);
     const top = cands[0];
@@ -168,7 +169,7 @@ window.CR099 = (() => {
     if (!providers.length) return "尚未配置供应商：先到「模型管理」新增供应商与文本模型。";
     if (!providers.some(p => p.enabled)) return "全部供应商已停用：启用后模型才会进入候选。";
     return cliId === "claude"
-      ? "没有 Anthropic 协议的可对话模型：该 CLI 只认 Anthropic 端点，请在供应商里补 Anthropic 地址与密钥。"
+      ? "没有 Anthropic 协议的可对话模型：该 CLI 只认 Anthropic 端点，请检查 Anthropic 地址、密钥启用状态与模型范围；通用密钥可直接使用。"
       : "没有 OpenAI 协议的可对话模型：该 CLI 只认 Chat／Responses 端点，请检查端点与密钥的启用状态。";
   }
 
@@ -262,7 +263,7 @@ window.CR099 = (() => {
   /* 模型管理：入口、草稿卡、停用折叠都在列表下方。
      顺序（用户两次明确要求）：在用供应商列表 → 查看停用供应商 → 新增供应商 → 草稿卡。
      关键约束（用户第三轮）：点「新增供应商」只产生一张**未保存草稿**，
-     不进入供应商数据、不计入「N 个在用供应商」、不出现在上方列表；
+     不进入供应商数据、不出现在上方列表；
      只有点「保存供应商」后才落到上方列表。 */
   function patchModels() {
     const root = document.querySelector(".set-scroll");
@@ -302,12 +303,8 @@ window.CR099 = (() => {
       if (foldBtn) foldBtn.setAttribute("aria-expanded", String(st.showDisabled));
     }
 
-    const count = [...root.querySelectorAll(".c85-count, .caption")].find(n => /个供应商/.test(n.textContent));
-    if (count) {
-      // 只统计已保存的供应商；草稿不计数。
-      const n = enabledProviders().length, off = disabledProviders().length;
-      count.textContent = `${n} 个在用供应商${off ? ` · ${off} 个停用` : ""}`;
-    }
+    // 2026-12-01 用户要求移除顶部「N 个在用供应商」统计；
+    // 只保留供应商列表本身，草稿与停用项仍不进入列表。
   }
 
   function patchModelsInjectDraft() {

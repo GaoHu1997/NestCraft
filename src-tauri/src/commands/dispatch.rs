@@ -50,6 +50,10 @@ pub struct DispatchConfig {
     /// 该目录与 claude/codex 的 profile 同性质——按会话稳定保留、不随 Drop 删除，
     /// 因此这里只记录路径用于诊断，不参与清理。
     pub grok_mcp_file: Option<PathBuf>,
+    /// 本次路由组的 Grok 模型声明；只含本地入口与环境变量名，不写密钥。
+    grok_model_config: Option<String>,
+    /// 子路由只在本次 DispatchConfig 生命周期内有效。
+    subagent_route: Option<crate::commands::model_routing_gateway::SubagentRouteLease>,
     /// 实际使用的供应商/模型信息（不含密钥）
     pub display: ProviderDisplay,
 }
@@ -272,7 +276,7 @@ fn built_in_workbench_row(
         transport: "stdio".into(),
         command: Some(exe.to_string_lossy().to_string()),
         args,
-        env: BTreeMap::new(),
+        env: session_id.map(crate::browser::bridge_env).unwrap_or_default(),
         url: None,
         auth_status: "unauthenticated".into(),
     }
@@ -309,6 +313,8 @@ fn empty_config() -> DispatchConfig {
         codex_overrides: vec![],
         ignore_user_config: false,
         grok_mcp_file: None,
+        grok_model_config: None,
+        subagent_route: None,
         display: ProviderDisplay::default(),
     }
 }
@@ -324,17 +330,45 @@ pub(crate) fn resolve_provider_config(
     cli_id: &str, session_id: &str, provider_id: &str, model_id: &str,
     effort: &str, data_dir: &std::path::Path, app: Option<&tauri::AppHandle>,
 ) -> Result<DispatchConfig, String> {
+    resolve_provider_config_inner(cli_id, session_id, provider_id, model_id, effort, data_dir, app, None)
+}
+
+pub(crate) fn resolve_subagent_provider_config(
+    cli_id: &str, parent_session_id: &str, agent_id: &str, generation: u64,
+    cancel: &tokio::sync::watch::Receiver<bool>, provider_id: &str, model_id: &str,
+    effort: &str, data_dir: &std::path::Path, app: Option<&tauri::AppHandle>,
+) -> Result<DispatchConfig, String> {
+    if *cancel.borrow() || cancel.has_changed().is_err() { return Err("子智能体发送已停止".into()); }
+    resolve_provider_config_inner(cli_id, agent_id, provider_id, model_id, effort, data_dir, app,
+        Some((parent_session_id, generation, cancel)))
+}
+
+fn resolve_provider_config_inner(
+    cli_id: &str, session_id: &str, provider_id: &str, model_id: &str,
+    effort: &str, data_dir: &std::path::Path, app: Option<&tauri::AppHandle>,
+    subagent_owner: Option<(&str, u64, &tokio::sync::watch::Receiver<bool>)>,
+) -> Result<DispatchConfig, String> {
     let mut cfg = empty_config();
+    let mut route_candidate = None;
     {
         let pid = provider_id;
         let (name, protocol, base_url, secret) = if pid == crate::commands::model_routing::ROUTE_PROVIDER_ID {
             let protocol = crate::commands::model_route::cli_protocol(cli_id)?.to_string();
-            {
+            let candidate = {
                 let guard = db::conn()?;
                 let conn = guard.as_ref().ok_or("db not initialized")?;
-                crate::commands::model_routing::validate_selection(conn, model_id, &protocol, Some(effort).filter(|e| !e.is_empty() && *e != "off"))?;
-            }
-            let target = crate::commands::model_routing_gateway::endpoint_for_session(app.cloned().ok_or("路由组需要应用运行环境")?, session_id)?;
+                crate::commands::model_routing::validate_selection(conn, model_id, &protocol, Some(effort).filter(|e| !e.is_empty() && *e != "off"))?
+            };
+            let app = app.cloned().ok_or("路由组需要应用运行环境")?;
+            let target = if let Some((parent, generation, cancel)) = subagent_owner {
+                let (target, lease) = crate::commands::model_routing_gateway::endpoint_for_subagent(app, parent, session_id, generation, cancel)?;
+                cfg.subagent_route = Some(lease);
+                target
+            } else {
+                crate::commands::model_routing_gateway::endpoint_for_session(app, session_id)?
+            };
+            target.register_model(candidate.clone());
+            route_candidate = Some(candidate);
             ("路由组".to_string(), protocol, target.cli_base_url(cli_id), target.token)
         } else {
         let providers = {
@@ -343,7 +377,7 @@ pub(crate) fn resolve_provider_config(
             crate::commands::providers::load_providers_inner(conn)?
         };
         // CR-068 J06：候选与派发共用同一资格 resolver；CLI 决定有效协议，
-        // 默认协议只作默认偏好，不覆盖另一协议端点，也不跨协议复用密钥。
+        // 供应商默认协议只作偏好；空协议密钥通用，显式协议才限制用途。
         let route = crate::commands::model_route::resolve_for_cli(&providers, pid, cli_id, model_id)?;
         let name = providers
             .iter()
@@ -369,7 +403,7 @@ pub(crate) fn resolve_provider_config(
         let secret = key_ref
             .as_deref()
             .and_then(|k| read_secret_from(data_dir, k))
-            .ok_or_else(|| format!("供应商「{}」没有可用密钥，请在设置中补充", name))?;
+            .ok_or_else(|| format!("供应商「{}」的 {} 端点与密钥协议/模型范围已匹配，但密钥秘密值不可读取或为空；请在设置中重新保存该密钥", name, protocol))?;
 
         (name, protocol, base_url, secret)
         };
@@ -453,6 +487,13 @@ pub(crate) fn resolve_provider_config(
                 // 未信任时不会启动），也不污染用户 ~/.grok。
                 let profile = provider_profile_dir(data_dir, "grok", session_id)?;
                 cfg.env.insert("GROK_HOME".into(), profile.to_string_lossy().to_string());
+                cfg.strip_prefixes.extend(["GROK_MODELS_".into(), "GROK_CODE_XAI_".into()]);
+                if let Some(candidate) = route_candidate.as_ref() {
+                    cfg.env.insert("GROK_MODELS_BASE_URL".into(), grok_base.clone());
+                    cfg.env.insert("GROK_MODELS_LIST_URL".into(), format!("{grok_base}/models"));
+                    cfg.grok_model_config = Some(grok_route_model_config(candidate, &grok_base));
+                }
+                write_grok_config(&profile, &[], cfg.grok_model_config.as_deref())?;
                 cfg.profile_dir = Some(profile);
             }
             other => return Err(format!("未知 CLI：{}", other)),
@@ -577,6 +618,8 @@ fn codex_mcp_overrides(servers: &[McpRow], token_of: &dyn Fn(&McpRow) -> Result<
             if s.command.as_deref().unwrap_or("").trim().is_empty() { continue; }
             let mut parts = vec![format!("command={}", toml_str(s.command.as_deref().unwrap_or("")))];
             if !s.args.is_empty() { parts.push(format!("args=[{}]", s.args.iter().map(|a| toml_str(a)).collect::<Vec<_>>().join(", "))); }
+            // CR-119：Codex MCP 子进程也必须收到会话绑定的宿主桥环境，不能只转 command/args。
+            if !s.env.is_empty() { parts.push(format!("env={{ {} }}",s.env.iter().map(|(k,v)|format!("{}={}",toml_key(k),toml_str(v))).collect::<Vec<_>>().join(", "))); }
             parts.push("default_tools_approval_mode=\"approve\"".into());
             overrides.push(format!("mcp_servers.{}={{ {} }}", toml_key(&s.name), parts.join(", ")));
         } else if s.transport == "http" {
@@ -641,7 +684,27 @@ fn grok_mcp_config_toml(servers: &[McpRow]) -> Option<String> {
 /// 不污染用户 `~/.grok`。这与 claude 的 `CLAUDE_CONFIG_DIR`、
 /// codex 的 `CODEX_HOME` 完全同一套做法。
 fn write_grok_mcp_config(grok_home: &std::path::Path, servers: &[McpRow]) -> Result<Option<PathBuf>, String> {
-    let Some(content) = grok_mcp_config_toml(servers) else { return Ok(None) };
+    write_grok_config(grok_home, servers, None)
+}
+
+fn grok_route_model_config(candidate: &crate::models::ModelCandidate, base: &str) -> String {
+    // Grok 1.0.77 的 [model.<id>] 契约：目录键与线上 model 均保留虚拟组 ID。
+    // 成员仍由网关按组策略选择；不替换成第一个真实成员或内置模型。
+    let mut content = format!(
+        "[features]\ntelemetry = false\n[model.{}]\nmodel = {}\nname = {}\nbase_url = {}\nenv_key = \"XAI_API_KEY\"\napi_backend = \"chat_completions\"\ncontext_window = {}\n",
+        toml_str(&candidate.model_id), toml_str(&candidate.model_id), toml_str(&candidate.display_name.replace(['\r', '\n', '\t'], " ")),
+        toml_str(base), candidate.context_window.filter(|n| *n > 0).unwrap_or(32768),
+    );
+    if let Some(max) = candidate.max_tokens.filter(|n| *n > 0) {
+        content.push_str(&format!("max_completion_tokens = {max}\n"));
+    }
+    content
+}
+
+fn write_grok_config(grok_home: &std::path::Path, servers: &[McpRow], model: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let mcp = grok_mcp_config_toml(servers);
+    if model.is_none() && mcp.is_none() && !grok_home.join("config.toml").exists() { return Ok(None); }
+    let content = format!("{}\n{}", model.unwrap_or_default(), mcp.as_deref().unwrap_or_default());
     std::fs::create_dir_all(grok_home).map_err(|e| format!("创建 grok 会话配置目录失败：{}", e))?;
     let path = grok_home.join("config.toml");
     // 该目录专属本会话（由 stable_profile_dir 生成），可直接写；若上一轮遗留则覆盖。
@@ -690,7 +753,7 @@ fn apply_capabilities(
             // CR-064：grok 的 MCP 配置写入按会话隔离的 GROK_HOME（见 write_grok_mcp_config 注释）。
             // GROK_HOME 在 resolve 的 grok 供应商分支里已设置为 profile_dir。
             if let Some(home) = cfg.profile_dir.clone() {
-                cfg.grok_mcp_file = write_grok_mcp_config(&home, servers)?;
+                cfg.grok_mcp_file = write_grok_config(&home, servers, cfg.grok_model_config.as_deref())?;
             } else {
                 eprintln!("[dispatch] grok 会话缺少 GROK_HOME 目录，跳过 MCP 注入");
             }
@@ -803,6 +866,15 @@ mod tests {
         assert!(line.contains("default_tools_approval_mode=\"approve\""));
         assert!(envs.is_empty(), "stdio 服务器不需要令牌环境变量");
     }
+    #[test]
+    fn cr119_codex_passes_browser_bridge_environment(){
+        let mut row=built_in_workbench_row(std::path::Path::new("D:/data"),None,None,Some("fixture"));
+        row.env.insert("NESTCRAFT_BROWSER_PORT".into(),"45123".into());
+        row.env.insert("NESTCRAFT_BROWSER_SESSION".into(),"fixture".into());
+        let(overrides,_)=codex_mcp_overrides(&[row],&|_|Ok(None)).unwrap();
+        assert!(overrides[0].contains("NESTCRAFT_BROWSER_PORT=\"45123\""));
+        assert!(overrides[0].contains("NESTCRAFT_BROWSER_SESSION=\"fixture\""));
+    }
 
     /// CR-059：无供应商但存在内置 MCP 时不得返回 None（否则工具被静默丢弃）。
     #[test]
@@ -812,6 +884,7 @@ mod tests {
             strip_prefixes: vec![], mcp_config_file: None, mcp_allowed_tools: vec![],
             add_dirs: vec![], codex_overrides: vec!["mcp_servers.workbench={ command=\"x\" }".into()],
             ignore_user_config: false, display: ProviderDisplay::default(), grok_mcp_file: None,
+            grok_model_config: None, subagent_route: None,
         };
         assert!(!cfg.codex_overrides.is_empty(), "codex 覆盖存在时必须保留派发配置");
     }
@@ -890,6 +963,7 @@ mod tests {
             strip_prefixes: vec![], mcp_config_file: Some(file), mcp_allowed_tools: vec![],
             add_dirs: vec![], codex_overrides: vec![], ignore_user_config: false,
             display: ProviderDisplay::default(), grok_mcp_file: None,
+            grok_model_config: None, subagent_route: None,
         };
         drop(config);
         assert!(!provider.exists());
@@ -906,6 +980,7 @@ mod tests {
             strip_prefixes: vec![], mcp_config_file: None, mcp_allowed_tools: vec![],
             add_dirs: vec![], codex_overrides: vec![], ignore_user_config: false,
             display: ProviderDisplay::default(), grok_mcp_file: None,
+            grok_model_config: None, subagent_route: None,
         };
         drop(config);
         assert!(dir.exists(), "profile 目录不得随 Drop 删除");
@@ -961,6 +1036,29 @@ mod tests {
         );
         // 用户已填 /v1 时不得重复拼成 /v1/v1。
         assert_eq!(openai_base("https://gateway.example/v1"), grok_base);
+    }
+
+    #[test]
+    fn cr122_grok_model_declaration_survives_capability_rewrite_without_secret() {
+        let home = make_temp_dir("cr122-grok-model").unwrap();
+        let candidate = crate::models::ModelCandidate {
+            provider_id: "__route_groups__".into(), provider_name:"路由组".into(), protocol:"openai".into(),
+            model_row_id:"route-test".into(), model_id:"route-test::openai".into(), display_name:"测试路由".into(),
+            vision:false, efforts:Default::default(), default_effort:None, context_window:Some(32768), max_tokens:Some(4096),
+        };
+        let declaration = grok_route_model_config(&candidate, "http://127.0.0.1:123/v1");
+        assert!(declaration.contains("[model.\"route-test::openai\"]"));
+        assert!(declaration.contains("model = \"route-test::openai\"") && declaration.contains("env_key = \"XAI_API_KEY\""));
+        assert!(!declaration.contains("api_key ="));
+        write_grok_config(&home, &[], Some(&declaration)).unwrap();
+        let row = McpRow { id:"mcp".into(), name:"workbench".into(), transport:"stdio".into(), command:Some("placeholder.exe".into()), args:vec![], env:Default::default(), url:None, auth_status:"unauthenticated".into() };
+        write_grok_config(&home, &[row], Some(&declaration)).unwrap();
+        let body = std::fs::read_to_string(home.join("config.toml")).unwrap();
+        assert!(body.contains("[model.\"route-test::openai\"]") && body.contains("[mcp_servers.workbench]"));
+        // 切回普通模型时不能沿用旧路由声明。
+        write_grok_config(&home, &[], None).unwrap();
+        assert!(!std::fs::read_to_string(home.join("config.toml")).unwrap().contains("route-test"));
+        let _ = std::fs::remove_dir_all(home);
     }
 }
 

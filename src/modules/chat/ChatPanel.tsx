@@ -1,7 +1,7 @@
 import { Icon, CliLogo } from "@/components/icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api";
-import type { AttachmentMeta, ChatEvent, ContextRef, ModelCandidate, SdkState, SessionBinding, SessionMeta } from "@/api";
+import type { AttachmentMeta, ChatEvent, ContextRef, ModelCandidate, SdkState, SessionMeta } from "@/api";
 import { Confirm, Modal, useToast } from "@/components/ui";
 import { SessionSearchGrant } from "./SessionSearchGrant";
 import { MessageList, fromChatMessage, mkMsg } from "./MessageList";
@@ -86,32 +86,8 @@ interface PendingSend {
   scope: string;
 }
 
-/** CR-037：原因码 → 中文摘要（横幅/弹窗共用；与后端 reason_text 口径一致）。 */
-const REASON_TEXT: Record<string, string> = {
-  REF_MISSING: "引用缺失（历史无原生绑定）",
-  // BUG-003：CLI 无任何 turn 记录（首轮中断或旧版本历史）与「已结算未落引用」区分。
-  REF_NOT_ESTABLISHED: "尚无原生线程引用（首轮未完成或历史来自旧版本）",
-  REF_STALE: "原线程引用已过期",
-  REF_NOT_READY: "引用尚未就绪，请重试",
-  INCOMPATIBLE_CLI: "CLI 或版本不兼容",
-  INCOMPATIBLE_STORE: "后端实例或存储位置不兼容",
-  GRANT_REVOKED: "知识授权已变化或撤销",
-  STOPPED: "本轮已停止",
-  LATE: "本轮结果迟到",
-  ADAPTER_REFUSED: "适配器未确认回到同一线程",
-  UNSUPPORTED_CLI: "当前 CLI 不支持原生续接",
-};
-const reasonLabel = (code: string | null | undefined) =>
-  (code && REASON_TEXT[code]) || code || "原因未知";
-/**
- * CR-068 J12 / AC-STORY-032-CR068-02：正常会话（native / fresh）不再常驻「已续接」标签。
- * 只有需要用户处理的绑定状态才显示短标签，原因与出路由消息流断点卡和下方阻塞横幅承担；
- * 不因为存在原生引用就宣称本轮已经续接成功。
- */
-const BINDING_PILL: Record<string, string> = {
-  freshPending: "待确认",
-  blocked: "不可续接",
-};
+/** BUG-024：技术绑定状态只在后端处理，不暴露原生线程和重建细节。 */
+const continuationFailure = "暂时无法继续此会话，草稿已保留，请稍后重试或新建会话。";
 /** CR-068 J11：发送失败要有可读的真实原因，不吞成空串/[object Object]。 */
 const sendFailureText = (e: unknown): string => {
   if (e instanceof Error) return e.message || String(e);
@@ -137,6 +113,7 @@ interface Turn {
   finished: boolean;
   accepted: boolean;
   timer: number | null;
+  unsaved?: boolean;
 }
 const drafts = new Map<string, string>();
 const sessionScope = (props: ChatPanelProps) => `${props.office ? "office" : "chat"}:${props.projectId ?? ""}:${props.serverId ?? ""}`;
@@ -269,10 +246,9 @@ function Panel(props: PanelProps) {
   const actionReq = useRef(0);
   const [cfgBusy, setCfgBusy] = useState(false);
   const [bgOpenId, setBgOpenId] = useState<string | null>(null);
-  // CR-037：fresh 重建确认弹窗与切换 CLI 另建会话确认弹窗
-  const [freshConfirm, setFreshConfirm] = useState<SessionBinding | null>(null);
+  // 非空会话切换 CLI 时保留另建会话确认。
   const [cliSwitchTarget, setCliSwitchTarget] = useState<{ cliId: string; sessionId: string } | null>(null);
-  const [, bump] = useState(0);
+  const [runtimeRevision, bump] = useState(0);
   const bumpRt = () => bump(v => v + 1);
   const currentIdRef = useRef<string | null>(null);
   const curRef = useRef<SessionMeta | null>(null);
@@ -325,16 +301,8 @@ function Panel(props: PanelProps) {
   const running = !!cur && runningIds.includes(cur.id);
   // J08：working 绑定本轮发送代次；本轮已结算即收起，不等待后端彻底静止或 assistant 消息创建。
   const working = running && !turns.current.get(cur?.id ?? "")?.finished;
-  // CR-037：当前会话绑定状态（阻塞时禁输入但保留草稿与历史；REF_NOT_READY 可直接重试）
-  // BUG-003：平台通道不适用 CLI 原生绑定；后端已返回 null，这里再按 runner 兜底，
-  // 避免旧缓存或旧构建的 binding 在升级瞬间继续锁住平台会话输入。
-  // BUG-004：运行中同样不派生绑定状态（后端已按运行态返回 null，这里对旧缓存兜底），
-  // 否则长任务刚发出、引用尚未结算时会被误报成「待确认重建」并锁住输入。
-  const binding = cur?.sessionRole === "executor" || cur?.runner === "platform" || running ? null : cur?.binding ?? null;
-  const composerLocked =
-    cfgBusy ||
-    (binding?.state === "blocked" && binding.reasonCode !== "REF_NOT_READY") ||
-    binding?.state === "freshPending";
+  // BUG-024：线程恢复交给后端；历史会话始终允许编辑，实际发送失败时保留草稿。
+  const composerLocked = cfgBusy;
   const executionLocked = running || (cur ? hasBlockingChildren(cur.id) : false);
 
   // 清除会卸载 GoalBar 与 Confirm；等弹窗清理后仅恢复原会话的输入焦点。
@@ -344,26 +312,6 @@ function Panel(props: PanelProps) {
     if (!request || !visibleRef.current || !viewing(request.sid, request.scope)) return;
     overlay.scopeRef.current?.querySelector<HTMLTextAreaElement>("textarea.chat-ta")?.focus({ preventScroll: true });
   });
-
-  /** AC-06：fresh 重建确认 → CAS 清空旧引用 + 断点卡；失败（已有新轮）提示刷新。 */
-  const confirmFresh = async (info: SessionBinding) => {
-    const sid = curRef.current?.id;
-    if (!sid) return;
-    try {
-      await api.chatSessionConfirmFresh(sid, info.expectedRevision, info.reasonCode);
-      setFreshConfirm(null);
-      const meta = await api.chatSessionGet(sid);
-      updateSessionRow(meta);
-      if (viewing(sid)) {
-        curRef.current = { ...curRef.current!, ...meta };
-        setCur(curRef.current);
-        const token = loadSerial.current;
-        const gen = getRuntime(sid).generation;
-        const snapshot = await api.chatMessages(sid);
-        if (viewing(sid) && token === loadSerial.current && getRuntime(sid).generation === gen && !getRuntime(sid).active) setMsgs(syncMessages(sid, snapshot));
-      }
-    } catch (e) { toast(String(e), "err"); }
-  };
 
   /** STORY-011 AC-05 / AC-06：非空会话切 CLI → 确认后另建会话，保留原 CLI/模型配置与历史。 */
   const switchCliNewSession = async ({ cliId, sessionId }: { cliId: string; sessionId: string }) => {
@@ -385,11 +333,12 @@ function Panel(props: PanelProps) {
         ...(meta.featureId ? { featureId: meta.featureId } : {}),
       });
       if (!mounted.current || scopeRef.current !== scope) return;
-      insertSessionRow(created);
+      setSessions(prev => [created, ...prev.filter(s => s.id !== created.id)]);
+      void loadSessionPage(sessionsPageRef.current.keyword, "first", scope);
       if (viewing(sessionId)) {
         ++loadSerial.current;
-        setCurrent(created, drafts.get(`${scope}:${created.id}`) ?? "");
-        setMsgs([]);
+        setCurrent(created, drafts.get(`${scope}:${created.id}`) ?? created.draft ?? "");
+        setMsgs(messageCache.current.get(created.id) ?? []);
       }
     } catch (e) { toast(String(e), "err"); }
     finally { cfgLock.current = false; setCfgBusy(false); }
@@ -427,12 +376,14 @@ function Panel(props: PanelProps) {
     currentIdRef.current = meta?.id ?? null; curRef.current = meta;
     setCur(meta); setDraft(value); draftRef.current = value;
     syncQueue(meta?.id ?? null);
-    setBgOpenId(null); setFreshConfirm(null); setCliSwitchTarget(null); setGoalDraft(null); overlay.close(false);
+    setBgOpenId(null); setCliSwitchTarget(null); setGoalDraft(null); overlay.close(false);
   };
   const filterSessions = (ss: SessionMeta[], project = props.projectId, server = props.serverId) => ss.filter(s =>
     project ? s.projectId === project && (!server || s.serverId === server) : server ? s.serverId === server : !s.projectId && !s.serverId
   );
   const syncMessages = (sid: string, snapshot: api.ChatMessage[]) => {
+    const local = turns.current.get(sid);
+    if (local?.unsaved) return local.msgs;
     const plan = emptyPlan();
     let ms: UiMessage[] = [];
     for (const row of snapshot) {
@@ -496,7 +447,7 @@ function Panel(props: PanelProps) {
       const ms = await api.chatMessages(meta.id);
       if (!viewing(meta.id, targetScope) || token !== loadSerial.current || getRuntime(meta.id).generation !== gen) return;
       const local = turns.current.get(meta.id);
-      if (local && !local.finished) setMsgs(local.msgs);
+      if (local && (!local.finished || local.unsaved)) setMsgs(local.msgs);
       else setMsgs(syncMessages(meta.id, ms));
       if (await api.chatStatus(meta.id)) setRunningIds(prev => prev.includes(meta.id) ? prev : [...prev, meta.id]);
       else if (viewing(meta.id, targetScope)) setRunningIds(prev => prev.filter(id => id !== meta.id));
@@ -522,18 +473,21 @@ function Panel(props: PanelProps) {
       await saveDraftNow(); // 新会话也必须先保存旧会话，包含空草稿
       const meta = await api.chatSessionCreate(args);
       if (mounted.current && scopeRef.current === targetScope) {
+        // CR-124：同一草稿直接保留输入节点、引用、选择与焦点；后端负责原子查重。
+        if (previous?.id === meta.id) return meta;
         ++loadSerial.current;
-        insertSessionRow(meta);
-        let pendingDraft = "";
+        setSessions(prev => [meta, ...prev.filter(s => s.id !== meta.id)]);
+        void loadSessionPage(sessionsPageRef.current.keyword, "first", targetScope);
+        let pendingDraft = drafts.get(`${targetScope}:${meta.id}`) ?? meta.draft ?? "";
         if (!previous && preserveNewDraft) {
           const newDraftKey = `${targetScope}:new`;
-          pendingDraft = drafts.get(newDraftKey) ?? "";
+          pendingDraft = pendingDraft || drafts.get(newDraftKey) || "";
           migrateComposerDraft(newDraftKey, `${targetScope}:${meta.id}`);
           drafts.delete(newDraftKey);
           drafts.set(`${targetScope}:${meta.id}`, pendingDraft);
           void persistDraft(meta.id, pendingDraft);
         }
-        setCurrent(meta, pendingDraft); setMsgs([]);
+        setCurrent(meta, pendingDraft); setMsgs(messageCache.current.get(meta.id) ?? []);
       }
       return meta;
     })();
@@ -936,7 +890,8 @@ function Panel(props: PanelProps) {
     projectPlan(plan, { type: "turn" });
     const msgs = [...(messageCache.current.get(request.sid) ?? [])];
     const turn: Turn = { sid: request.sid, generation, request, buffer: null, streamTail: null, streamRows: 0,
-      firstRow: msgs.length, thinkStarted: null, thinkMs: null, msgs, finished: false, accepted: false, timer: null };
+      firstRow: msgs.length, thinkStarted: null, thinkMs: null, msgs, finished: false, accepted: false, timer: null,
+      unsaved: turns.current.get(request.sid)?.unsaved };
     turns.current.set(request.sid, turn);
     const uid = `user-${request.sid}-${generation}`;
     turn.msgs.push(mkMsg({ id: uid, role: "user", content: request.text, refs: request.refs, attachments: request.atts, createdAt: Date.now() }));
@@ -1018,17 +973,19 @@ function Panel(props: PanelProps) {
         case "subagent": {
           flush(turn);
           const row = upsertSubagent(request.sid, ev);
+          // 迟到的旧代次事件仍进入只读记录，不覆盖当前代次卡片的终态。
+          if (ev.generation != null && ev.generation !== row.generation) { publish(turn); bumpRt(); break; }
           // 子智能体没有自带 CLI 上报时沿用本轮 CLI，避免显示成"未知"。
           const agentCli = row.cli ?? request.cliId ?? null;
-          const existing = turn.msgs.find(m => m.id === `subagent-${ev.id}`);
+          const cardId = `subagent-${ev.id}-${row.generation ?? 1}`;
+          const existing = turn.msgs.find(m => m.id === cardId);
+          const card = { content: row.output || row.title, sourceLabel: row.status, producerTask: row.title, producerId: row.id, cli: agentCli,
+            fullTask: row.fullTask, parentToolCallId: row.parentToolCallId, agentGeneration: row.generation, agentDuration: row.duration, agentTokens: row.tokens,
+            isError: row.status === "失败" };
           if (existing) {
-            existing.content = row.output || row.title;
-            existing.sourceLabel = row.status;
-            existing.producerTask = row.title;
-            existing.producerId = row.id;
-            existing.cli = agentCli;
+            Object.assign(existing, card);
           } else {
-            turn.msgs.push(mkMsg({ id: `subagent-${ev.id}`, role: "subagent", content: row.output || row.title, sourceLabel: row.status, producerId: row.id, producerTask: row.title, cli: agentCli, createdAt: Date.now() }));
+            turn.msgs.push(mkMsg({ id: cardId, role: "subagent", ...card, createdAt: Date.now() }));
           }
           publish(turn); bumpRt(); break;
         }
@@ -1046,10 +1003,12 @@ function Panel(props: PanelProps) {
           if (at >= 0) turn.msgs[at] = msg; else turn.msgs.push(msg);
           publish(turn); bumpRt(); break;
         }
-        case "error": void finalize(turn, ev.message); break;
+        case "error":
+          turn.unsaved = turn.unsaved || ev.persisted === false;
+          void finalize(turn, ev.message); break;
         case "done":
           // CR-068 J11：原生续接失败不再按成功收尾（后端 done 带 blocked 时显式失败 + 真实原因）。
-          if (ev.blocked) void finalize(turn, `原线程续接失败：${reasonLabel(ev.reasonCode)}。本轮没有开始新上下文，消息与历史已保留。`);
+          if (ev.blocked) void finalize(turn, continuationFailure);
           else {
             // 适配器静默换线不是正常续接：明确告知并保留消息流断点卡，不静默 fresh。
             if (ev.freshContext) toast("CLI 未回到原线程，已写入上下文断点卡；历史保留，不再自动送入模型", "warn");
@@ -1059,44 +1018,18 @@ function Panel(props: PanelProps) {
       }
     };
     try {
-      const meta = await api.chatSessionGet(request.sid);
+      updateSessionRow(await api.chatSessionGet(request.sid));
       const permissionId = request.permissionId || "default";
-      // CR-037 / CR-068：freshPending/blocked 会话在后端被拒（用户消息未持久化，草稿保留）。
-      // 横幅与弹窗使用后端返回的真实绑定状态，不靠前端猜测；原因与出路同时给出。
-      const b = meta.binding;
-      if (b?.state === "freshPending" || (b?.state === "blocked" && b.reasonCode !== "REF_NOT_READY")) {
-        turn.msgs = turn.msgs.filter(m => m.id !== uid);
-        rejectBeforeSend(turn);
-        updateSessionRow(meta);
-        if (b.state === "freshPending") {
-          setFreshConfirm(b);
-          toast(`当前会话需要确认重建上下文后才能发送（${reasonLabel(b.reasonCode)}）；草稿已保留`, "warn");
-        } else {
-          toast(`原线程不可续接（${reasonLabel(b.reasonCode)}），草稿已保留；请重建上下文或另建会话`, "err");
-        }
-        return false;
-      }
       await api.chatSend({ sessionId: request.sid, content: request.text, refs: request.refs, attachments: request.atts, ...(permissionId ? { permissionId } : {}) }, onEvent);
       turn.accepted = true;
       return true;
     } catch (e) {
       turn.msgs = turn.msgs.filter(m => m.id !== uid);
-      // 后端绑定拒绝（BINDING_FRESH_REQUIRED/BINDING_BLOCKED）：打开确认弹窗/横幅而非只留一次提示。
       const msg = sendFailureText(e);
-      const bindMatch = /BINDING_(FRESH_REQUIRED|BLOCKED)\|([^|]*)\|(\d+)\|([^|]*)/.exec(msg);
-      if (bindMatch) {
-        const info: SessionBinding = {
-          state: bindMatch[1] === "FRESH_REQUIRED" ? "freshPending" : "blocked",
-          reasonCode: bindMatch[2],
-          refFingerprint: null,
-          expectedRevision: Number(bindMatch[3]),
-        };
+      if (/BINDING_(?:FRESH_REQUIRED|BLOCKED)\|/.test(msg)) {
         rejectBeforeSend(turn);
-        // 以真实落库的绑定状态刷新横幅（原因 + 出路），不只依赖会消失的 toast。
-        try { updateSessionRow(await api.chatSessionGet(request.sid)); } catch { /* 刷新失败不覆盖已有提示 */ }
-        if (bindMatch[1] === "FRESH_REQUIRED") setFreshConfirm(info);
-        const detail = bindMatch[4]?.trim() || reasonLabel(info.reasonCode);
-        toast(`发送被拒绝（${detail}）；草稿已保留，可重建上下文或另建会话`, bindMatch[1] === "FRESH_REQUIRED" ? "warn" : "err");
+        try { updateSessionRow(await api.chatSessionGet(request.sid)); } catch { /* 保留草稿 */ }
+        toast(continuationFailure, "err");
         return false;
       }
       // CR-068 J11：请求未获接受时草稿仍在输入框，错误卡显示真实原因而不是掩盖成成功。
@@ -1421,10 +1354,6 @@ function Panel(props: PanelProps) {
   }, [msgs, statsSnapshot, cur?.id, cur?.providerId, cur?.modelId, models, running, liveTick, curRt?.tokensIn, curRt?.tokensOut, curRt?.cacheRead, curRt?.timingKnown, curRt?.ttftMs, curRt?.lastPromptTokens, curRt?.lastOutTokens, curRt?.lastGenMs]);
   const agentRows = curRt?.subagents ?? [], bgRows = curRt?.background ?? [];
   const agentCount = agentRows.length, bgCount = bgRows.length;
-  // CR-068 J12：只有真正需要用户处理（重建/另建）的绑定状态才显示标签与横幅；
-  // REF_NOT_READY 是可直接重试的竞态（composerLocked 已放行），失败原因由本轮错误卡与提示承担。
-  const bindingBlocks = !!binding && (binding.state === "freshPending" || (binding.state === "blocked" && binding.reasonCode !== "REF_NOT_READY"));
-  const bindingPill = bindingBlocks && binding ? BINDING_PILL[binding.state] ?? null : null;
   const newButton = <button className="chat-iconbtn" title="新会话" aria-label="新会话" onClick={newSession}><Icon name="plus" /></button>;
   // 后端只读横幅：配额文本；无真实配额时 actionStatus.quota 为 null，不渲染。
   const quotaText = actionStatus?.quota
@@ -1443,13 +1372,13 @@ function Panel(props: PanelProps) {
   return <div ref={overlay.scopeRef} className={`chat-panel ${props.className ?? ""}`} hidden={props.visible === false} aria-label="AI 会话" data-ai-scope={scope} style={{ height: props.height ?? "100%", ...(props.width ? { width: Math.min(620, Math.max(320, props.width)) } : {}), ...readingColumn.style }}>
     <div className="chat-head">
       {props.variant !== "workbench" && <button className={`chat-iconbtn ${overlay.activeOverlay === "history" ? "active" : ""}`} data-chat-overlay-trigger="history" title="会话历史" aria-label="会话历史" aria-expanded={overlay.activeOverlay === "history"} onClick={e => { if (overlay.activeOverlay !== "history") void loadSessionPage("", "first"); overlay.toggle("history", e.currentTarget); }}><HistoryIcon /></button>}
-      {agentCount > 0 && <div className="chat-drop-wrap"><button className="chat-count-btn" data-chat-overlay-trigger="agents" aria-expanded={overlay.activeOverlay === "agents"} onClick={e => overlay.toggle("agents", e.currentTarget)}><Icon name="users" size={14} />{agentCount} 子智能体 <Icon name="chevronDown" size={12} /></button>
-        {overlay.activeOverlay === "agents" && <div className="chat-drop" data-chat-overlay="agents" role="dialog" aria-label="子智能体"><div className="chat-drop-h"><b>子智能体</b><span className="chat-drop-cap">{agentCount} 个 · 仅本会话</span></div><div className="chat-drop-list">{agentRows.map(a => <button type="button" key={a.id} className="chat-agent-row" title={`查看子智能体：${a.title}`} aria-label={`查看子智能体 ${a.title}，只读`} onClick={() => { overlay.close(false); if (cur) props.onOpenAgent?.(cur.id, a.id); }}><CliLogo id={a.cli ?? "unknown"} size={20} /><span className="chat-agent-main"><b>{a.title}</b><span>{a.cli ?? "CLI 未知"} · {a.model ?? "模型未知"} · {a.duration ?? "耗时未知"} · {a.tokens ?? "tokens 未知"}</span></span><span className={`tag ${a.status === "失败" ? "bad" : a.status === "待确认" ? "warn" : "good"}`}>{a.status}</span><Icon name="chevronRight" size={12} /></button>)}</div><div className="chat-drop-f">{curRt?.recordsDemo ? "合成演示 · " : ""}点击行查看只读详情；记录仅本次运行可见</div></div>}
+      {agentCount > 0 && <div className="chat-drop-wrap chat-agent-anchor"><button className="chat-count-btn" data-chat-overlay-trigger="agents" aria-expanded={overlay.activeOverlay === "agents"} onClick={e => overlay.toggle("agents", e.currentTarget)}><Icon name="users" size={14} />{agentCount} 子智能体 <Icon name="chevronDown" size={12} /></button>
+        {overlay.activeOverlay === "agents" && <div className="chat-drop" data-chat-overlay="agents" role="dialog" aria-label="子智能体"><div className="chat-drop-h"><b>子智能体</b><span className="chat-drop-cap">{agentCount} 个 · 仅本会话</span></div><div className="chat-drop-list">{agentRows.map(a => <button type="button" key={a.id} className="chat-agent-row" title={`查看子智能体：${a.title}`} aria-label={`查看子智能体 ${a.title}，只读`} onClick={() => { overlay.close(false); if (cur) props.onOpenAgent?.(cur.id, a.id); }}><CliLogo id={a.cli ?? "unknown"} size={25} /><span className="chat-agent-main"><b title={a.title}>{a.title}</b><span>{a.cli ?? "CLI 未知"} · <span className={`chat-agent-list-state ${a.status === "失败" ? "bad" : a.status === "运行中" || a.status === "待确认" ? "warn" : a.status === "成功" ? "good" : ""}`}>{a.status}</span></span></span><span className="chat-agent-usage"><span title={a.tokens ? `${a.tokens} tokens` : "tokens 未上报"}>{a.tokens ?? "未上报"}</span><span>{a.duration ?? "耗时未知"}</span></span><Icon name="chevronRight" size={12} /></button>)}</div><div className="chat-drop-f">{curRt?.recordsDemo ? "合成演示 · " : ""}点击行查看只读详情；记录仅本次运行可见</div></div>}
       </div>}
       {bgCount > 0 && <div className="chat-drop-wrap"><button className="chat-count-btn" data-chat-overlay-trigger="bg" aria-expanded={overlay.activeOverlay === "bg"} onClick={e => overlay.toggle("bg", e.currentTarget)}><Icon name="terminal" size={14} />{bgCount} 后台任务 <Icon name="chevronDown" size={12} /></button>
         {overlay.activeOverlay === "bg" && cur && <div className="chat-drop chat-drop-bg" data-chat-overlay="bg" role="dialog" aria-label="后台任务"><div className="chat-drop-h"><b>后台任务</b><span className="chat-drop-cap">仅本会话</span></div><div className="chat-drop-list">{[true, false].map(active => { const rows = bgRows.filter(b => (b.state === "运行中") === active); return <div className="chat-bg-group" key={String(active)}><div className="chat-bg-group-h"><span>{active ? "进行中" : "已结束"} {rows.length}</span>{!active && <button className="chat-bg-clear" disabled={!rows.length} onClick={() => { clearEndedBackground(cur.id); setBgOpenId(null); if (!getRuntime(cur.id).background.length) overlay.close(false); bumpRt(); }}>清空已结束</button>}</div>{!rows.length && <div className="chat-bg-empty">暂无记录</div>}{rows.map(b => <div className="chat-bg-row" key={b.id}><button className="chat-bg-head" aria-expanded={bgOpenId === b.id} onClick={() => setBgOpenId(prev => prev === b.id ? null : b.id)}><span className={`chat-bg-dot ${b.state === "运行中" ? "run" : b.state === "完成" ? "ok" : "fail"}`} /><span className="chat-bg-main"><b>{b.cmd}</b><span>{b.state} · 退出码 {b.exit} · {b.duration}</span></span><Icon name="chevronDown" size={12} /></button>{bgOpenId === b.id && <div className="chat-bg-detail"><span className="chat-bg-jobid">jobId {b.id}</span><pre>{b.output || "暂无输出"}</pre></div>}</div>)}</div>; })}</div><div className="chat-drop-f">{curRt?.recordsDemo ? "合成演示 · " : ""}只清展示，不终止任务</div></div>}
       </div>}
-      <span className="spacer" />{cur?.sessionRole === "executor" && cur.featureId && <span className="chat-scope-tag" title={`执行特性：${cur.featureTitle ?? cur.featureId}；本会话仅实现该Feature`} aria-label={`执行特性：${cur.featureTitle ?? cur.featureId}，单特性执行会话`}>FEAT · <b>{cur.featureId}</b></span>}{bindingPill && binding && <span className={`chat-binding-pill ${binding.state}`} title={binding.state === "blocked" ? `原线程不可续接：${reasonLabel(binding.reasonCode)}` : "上下文需要确认重建后才能发送"}>{bindingPill}</span>}{newButton}
+      <span className="spacer" />{cur?.sessionRole === "executor" && cur.featureId && <span className="chat-scope-tag" title={`执行特性：${cur.featureTitle ?? cur.featureId}；本会话仅实现该Feature`} aria-label={`执行特性：${cur.featureTitle ?? cur.featureId}，单特性执行会话`}>FEAT · <b>{cur.featureId}</b></span>}{props.variant !== "workbench" && newButton}
     </div>
     <div className="chat-fade" />
     {/* 后端只读运行态横幅：仅在有真实数据时显示，空则不渲染。 */}
@@ -1481,20 +1410,7 @@ function Panel(props: PanelProps) {
       onRename={(s, title) => void renameSession(s, title)}
       onClose={() => overlay.close(true)}
     />}
-    <MessageList {...messageActions} msgs={msgs} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} visible={props.visible} working={working} onOpenAgent={id => { if (cur) props.onOpenAgent?.(cur.id, id); }} columnHandles={<ReadingColumnHandles controller={readingColumn} />} />
-    {bindingBlocks && binding && <div className="chat-block-banner" role="alert" aria-label="绑定阻塞横幅">
-      <span className="chat-block-ico" aria-hidden>!</span>
-      <div className="chat-block-main">
-        <div className="chat-block-title">{binding.state === "blocked" ? "原线程不可续接，已暂停发送" : "上下文待确认重建"}</div>
-        <div className="chat-block-reason">原因：{reasonLabel(binding.reasonCode)}。历史记录仍可查看；未发送草稿已保留。</div>
-        <div className="chat-block-foot">
-          {draft.length > 0 && <span className="chat-block-draft">草稿已保留（{draft.length} 字）</span>}
-          {binding.state === "freshPending" && <button className="chat-block-btn primary" onClick={() => setFreshConfirm(binding)}>确认重建…</button>}
-          {binding.state === "blocked" && <button className="chat-block-btn primary" onClick={() => setFreshConfirm(binding)}>重建上下文…</button>}
-          <button className="chat-block-btn" onClick={e => overlay.toggle("cli", e.currentTarget)}>切换 CLI 另建会话</button>
-        </div>
-      </div>
-    </div>}
+    <MessageList {...messageActions} msgs={msgs} subagents={agentRows} subagentRevision={runtimeRevision} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} visible={props.visible} working={working} onOpenAgent={id => { if (cur) props.onOpenAgent?.(cur.id, id); }} columnHandles={<ReadingColumnHandles controller={readingColumn} />} />
     <div className="chat-composer-wrap">
       {cur && curRt && <>
         <TodoPanel items={[...curRt.plan.tasks.values(), ...curRt.plan.todos]} expanded={curRt.todoExpanded} onToggle={() => { curRt.todoExpanded = !curRt.todoExpanded; bumpRt(); }} />
@@ -1523,12 +1439,6 @@ function Panel(props: PanelProps) {
           <textarea aria-label="目标内容" ref={element => element?.setAttribute("autofocus", "")} rows={3} value={goalDraft} onChange={e => setGoalDraft(e.target.value)} />
         </form>
       </Modal>}
-      {freshConfirm && cur && <Confirm
-        title="无法续接原线程，是否重建上下文？"
-        message={`本轮开始前检测到原生引用不可用。重建后将开启全新上下文；历史消息保留可见，不再自动送给模型。\n\n原因：${reasonLabel(freshConfirm.reasonCode)}\n引用指纹：${freshConfirm.refFingerprint ?? "—"} · 绑定版本：#${freshConfirm.expectedRevision}`}
-        onOk={() => void confirmFresh(freshConfirm)}
-        onCancel={() => setFreshConfirm(null)}
-      />}
       {cliSwitchTarget && <Confirm
         title="切换 CLI 将另建会话"
         message={`当前会话已有消息或原生绑定，不能原地更换 CLI。将另建一个会话继续（携带原模型配置，CLI 改为 ${cliSwitchTarget.cliId}）；本会话的历史与绑定保留不变。`}

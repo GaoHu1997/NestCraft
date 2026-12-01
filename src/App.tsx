@@ -258,7 +258,7 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: "w
   const preferencesRef = useRef({ visible: aiVisible, width: aiWidth });
   if (visible) preferencesRef.current = { visible: aiVisible, width: aiWidth };
   const preferences = preferencesRef.current;
-  const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 372, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376, visible: preferences.visible, disabled: !visible });
+  const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 520, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376, visible: preferences.visible, disabled: !visible });
   useEffect(() => {
     let alive = true;
     api.listProjects().then(projects => { if (alive) setProject(projects.find(project => project.id === projectId) ?? null); }).catch(() => {});

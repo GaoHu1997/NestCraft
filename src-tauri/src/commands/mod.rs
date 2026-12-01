@@ -8,6 +8,7 @@ pub mod demo_seed;
 pub mod execution;
 pub mod chat;
 pub mod chat_binding;
+pub(crate) mod chat_recovery;
 // CR-099：模拟客户端身份（仅客户端身份头，不触碰凭证）
 pub mod client_identity;
 pub mod fs;

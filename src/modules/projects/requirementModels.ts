@@ -16,7 +16,7 @@ export interface DesignModel {
 }
 
 export function projectRelativePath(root: string, path: string): string {
-  const normalize = (value: string) => value.replace(/\\/g, "/");
+  const normalize = (value: string) => value.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "");
   const base = normalize(root).replace(/\/$/, "");
   const full = normalize(path);
   return full.toLowerCase().startsWith(`${base.toLowerCase()}/`) ? full.slice(base.length + 1) : full;
@@ -38,15 +38,20 @@ export function parseModelTitle(markdown: string, relPath: string, absPath = "")
   return { id: fileName.replace(/[^\w.-]+/g, "-").replace(/\.md$/i, ""), title: raw || fileName, relPath, absPath };
 }
 
-/** 读取项目 `docs/DB/` 下的数据库设计文档；目录缺失或读取失败时返回空列表，不伪造模型。 */
-export async function readDesignModels(rootUri: string): Promise<DesignModel[]> {
-  let tree: api.FileNode[];
-  try {
-    /* 深度上限与设计工作区一致（20）；夹具与真实后端都接受该范围。 */
-    tree = await api.fsListTree(rootUri, 20);
-  } catch {
-    return [];
-  }
+const inFlight = new Map<string, Promise<DesignModel[]>>();
+/** 同一根只合并在途请求，完成后清除；后续刷新仍读取磁盘。失败由调用方显示。 */
+export function readDesignModels(rootUri: string): Promise<DesignModel[]> {
+  const key = rootUri.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "").replace(/\/$/, "").toLowerCase();
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+  const request = loadDesignModels(rootUri).finally(() => { if (inFlight.get(key) === request) inFlight.delete(key); });
+  inFlight.set(key, request);
+  return request;
+}
+
+async function loadDesignModels(rootUri: string): Promise<DesignModel[]> {
+  /* 原项目根保留安全边界，后端只遍历所需资料域；缺目录为空，失败不能伪装为空。 */
+  const tree = await api.fsListTree(rootUri, 20, "docs/DB");
   const candidates = tree.filter(file => {
     if (file.isDir) return false;
     const rel = projectRelativePath(rootUri, file.path).toLowerCase();
@@ -55,13 +60,8 @@ export async function readDesignModels(rootUri: string): Promise<DesignModel[]> 
   const models: DesignModel[] = [];
   for (const file of candidates) {
     const relPath = projectRelativePath(rootUri, file.path);
-    try {
-      const text = await api.fsReadFile(rootUri, file.path);
-      models.push(parseModelTitle(text, relPath, file.path));
-    } catch {
-      // 单个模型文档读不到时不静默丢弃，也不伪造标题；用路径占位并由调用方标注未读取。
-      models.push({ id: relPath.replace(/[^\w.-]+/g, "-"), title: relPath, relPath, absPath: file.path });
-    }
+    const text = await api.fsReadFile(rootUri, file.path);
+    models.push(parseModelTitle(text, relPath, file.path));
   }
   return models.sort((a, b) => a.id.localeCompare(b.id));
 }

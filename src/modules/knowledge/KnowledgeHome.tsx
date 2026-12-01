@@ -12,6 +12,10 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function isCardInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest("button, a, input, select, textarea, summary, details, [role='menu']");
+}
+
 /** BUG-013 / UI-CR036-v4：库卡片与按库管理项目多选授权；权限仍由原 IPC 判定。
     FEAT-026 / STORY-109：知识库页新增「记忆」页签，挂载个人记忆管理界面。 */
 export function Home() {
@@ -143,7 +147,7 @@ function HomeView() {
       {loadError ? (
         <Empty title="知识库列表加载失败" desc={loadError} action={<button className="btn" onClick={() => void reload()}>重试</button>} />
       ) : libs === null ? (
-        <div className="kb-cards" aria-label="知识库加载中">
+        <div className="kb-cards kb-list" aria-label="知识库加载中">
           {[0, 1, 2].map((i) => <div key={i} className="card kb-card kb-skel-card"><div className="kb-skel" /><div className="kb-skel" /></div>)}
         </div>
       ) : libs.length === 0 ? (
@@ -154,27 +158,34 @@ function HomeView() {
             const allowed = grants?.filter((g) => g.libraryId === lib.id && g.projectId && g.readAllowed) ?? [];
             const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? id;
             return (
-              <div key={lib.id} className="card kb-card kb-card-row">
-                <IconPopoverTrigger title="选择知识库图标与颜色" onOpen={() => setIconTarget(lib)}>
-                  <LibraryIconTile library={lib} />
-                </IconPopoverTrigger>
-                <div className="kb-main">
-                  <div className="kb-card-title"><b className="ellipsis" title={lib.name}>{lib.name}</b><span className={`tag ${lib.enabled ? "good" : "bad"}`}>{lib.enabled ? "已启用" : "已停用"}</span></div>
-                  <p className="kb-sub ellipsis" title={`${lib.description}${lib.owner ? " · " + lib.owner : ""}`}>{lib.description || "暂无描述"}{lib.owner ? ` · ${lib.owner}` : ""}</p>
-                  <div className="kb-tags">
-                    {grants ? (allowed.length ? allowed.map((g) => <span key={g.projectId} className="tag blue">{projectName(g.projectId as string)}</span>) : <span className="tag gray">未授权</span>) : <span className="tag">{grantError ? "授权状态未知" : "授权加载中…"}</span>}
+              <div key={lib.id} className="card kb-card" title="双击进入知识库" onDoubleClick={(event) => {
+                if (!isCardInteractiveTarget(event.target)) openObject({ page: "knowledge-lib", libId: lib.id });
+              }}>
+                <div className="kb-card-top">
+                  <IconPopoverTrigger title="选择知识库图标与颜色" onOpen={() => setIconTarget(lib)}>
+                    <LibraryIconTile library={lib} />
+                  </IconPopoverTrigger>
+                  <div className="kb-main">
+                    <div className="kb-card-title"><b className="ellipsis" title={lib.name}>{lib.name}</b><span className={`tag ${lib.enabled ? "good" : "bad"}`}>{lib.enabled ? "已启用" : "已停用"}</span></div>
+                    <p className="kb-sub ellipsis" title={`${lib.description}${lib.owner ? " · " + lib.owner : ""}`}>{lib.description || "暂无描述"}{lib.owner ? ` · ${lib.owner}` : ""}</p>
+                    <div className="kb-tags">
+                      {grants ? (allowed.length ? allowed.map((g) => <span key={g.projectId} className="tag blue">{projectName(g.projectId as string)}</span>) : <span className="tag gray">未授权</span>) : <span className="tag">{grantError ? "授权状态未知" : "授权加载中…"}</span>}
+                    </div>
                   </div>
                 </div>
-                <div className="kb-side">
-                  <span className="kb-count">{lib.noteCount} 篇</span>
-                  <span className="caption">索引版本 {lib.revision}</span>
-                  <div className="kb-side-actions">
-                    <button className="btn sm" onClick={() => setIconTarget(lib)} title="选择内置图标"><Icon name="palette" size={13} /> 图标</button>
-                    <button className="btn sm" onClick={() => setGrantTarget(lib)}>{allowed.length ? "管理授权" : "授权"}</button>
-                    <button className="btn sm" onClick={() => setMetaTarget(lib)}>编辑</button>
+                <div className="kb-card-foot">
+                  <span className="kb-card-meta">{lib.noteCount} 篇 · 索引版本 {lib.revision}</span>
+                  <div className="kb-card-actions" onDoubleClick={(event) => event.stopPropagation()}>
+                    <button className="btn sm" onClick={() => setGrantTarget(lib)}>授权</button>
                     <button className="btn sm primary" onClick={() => openObject({ page: "knowledge-lib", libId: lib.id })}>进入</button>
-                    <button className="btn ghost sm" disabled={scanningId !== null} onClick={() => void rescan(lib)}>{scanningId === lib.id ? "扫描中…" : "重新扫描"}</button>
-                    <button className="btn ghost sm danger" onClick={() => setDelTarget(lib)}>删除</button>
+                    <details className="kb-card-more">
+                      <summary className="icon-btn" aria-label="更多操作" title="更多操作"><Icon name="more" size={14} /></summary>
+                      <div className="kb-card-menu" role="menu">
+                        <button type="button" role="menuitem" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setMetaTarget(lib); }}><Icon name="edit" size={13} />编辑</button>
+                        <button type="button" role="menuitem" disabled={scanningId !== null} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); void rescan(lib); }}><Icon name="refresh" size={13} />{scanningId === lib.id ? "扫描中…" : "重新扫描"}</button>
+                        <button type="button" role="menuitem" className="danger" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setDelTarget(lib); }}><Icon name="trash" size={13} />删除</button>
+                      </div>
+                    </details>
                   </div>
                 </div>
               </div>

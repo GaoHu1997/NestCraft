@@ -18,6 +18,8 @@ pub mod resources;
 pub mod document;
 #[path = "fs_ops.rs"]
 pub mod ops;
+#[path = "fs_tree.rs"]
+mod tree;
 
 /// 校验 target 必须位于 root 之下（canonicalize 后前缀匹配）。
 /// 相对路径按 root 解析；target 或其父目录不存在时按词法解析（不逃逸即可）。
@@ -72,41 +74,10 @@ pub fn fs_list_dir(root_uri: String, rel_path: String) -> Result<Vec<FileNode>, 
     Ok(out)
 }
 
-/// 递归列出目录树（深度限制，用于项目文件页签）。
+/// 有界后台目录树；rel_path 只缩小资料域，授权根始终为原项目根。
 #[tauri::command]
-pub fn fs_list_tree(root_uri: String, max_depth: Option<u32>) -> Result<Vec<FileNode>, String> {
-    let root = std::fs::canonicalize(&root_uri).map_err(|e| format!("目录不可访问：{}", e))?;
-    let depth = max_depth.unwrap_or(6) as usize;
-    let mut out = Vec::new();
-    for ent in WalkDir::new(&root)
-        .max_depth(depth)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            !(name == "node_modules" || name == ".git" || name == "target" || name == "dist")
-        })
-        .flatten()
-    {
-        if ent.depth() == 0 {
-            continue;
-        }
-        let meta = match ent.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        out.push(FileNode {
-            name: ent.file_name().to_string_lossy().to_string(),
-            path: ent.path().to_string_lossy().to_string(),
-            is_dir: meta.is_dir(),
-            size: if meta.is_file() { Some(meta.len()) } else { None },
-        });
-    }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
+pub async fn fs_list_tree(root_uri: String, max_depth: Option<u32>, rel_path: Option<String>) -> Result<Vec<FileNode>, String> {
+    tree::background(move || tree::list(&root_uri, max_depth, rel_path.as_deref())).await
 }
 
 #[tauri::command]

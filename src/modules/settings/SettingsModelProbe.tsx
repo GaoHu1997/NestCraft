@@ -5,6 +5,7 @@ import { useToast } from "@/components/ui";
 import { SettingsIcon } from "./SettingsDialog";
 import { errMsg } from "./shared";
 import "./cr085-models.css";
+import "./cr120-probe.css";
 
 // CR-058：模型检测探针（设置左栏「模型检测」页签；r4 十九针，r5 结果区置顶 + 历史改悬浮下拉；r5(CR-058 r5) 增 P20 行为指纹与归因面板）。
 // 固定 20 针、无探针选择入口；端点与密钥取自已保存供应商配置；历史保留最近 10 次。
@@ -74,24 +75,15 @@ function ProbeRows({ slots, items }: { slots: Slot[]; items: ProbeItemState[] })
 /* CR-099：这一段只讲「指纹归因到哪个模型」。
    用户明确要求移除整段「存在不通过项」并去掉独立框，因此这里只生成一行纯文本，
    无边框、无底色、无阴影、无独立卡片。概率性措辞保留，不出现实锤断言。 */
-const ATTR_CONSISTENCY: Record<string, { label: string; tone: string }> = {
-  match: { label: "与声称家族一致", tone: "good" },
-  mismatch: { label: "与声称家族不一致", tone: "warn" },
-  unknown: { label: "无法判定", tone: "gray" },
-};
 function AttributionLine({ attr }: { attr: ProbeAttribution }) {
-  const c = ATTR_CONSISTENCY[attr.consistency] || ATTR_CONSISTENCY.unknown;
-  const top = attr.candidates[0];
-  const rest = attr.candidates.slice(1, 3);
+  if (attr.schemaVersion !== 2) return <p className="probe-attr-line" aria-label="指纹归因"><b>指纹归因：</b>旧版未校准，仅保留历史结果；请重新检测。</p>;
+  const candidates = Array.isArray(attr.candidates) ? attr.candidates : [];
+  const top = candidates[0];
+  const rest = candidates.slice(1, 3).map((x, i) => `#${i + 2} ${x.name}${x.probability != null ? ` ${(x.probability * 100).toFixed(1)}%` : ""}`).join("、");
   return <p className="probe-attr-line" aria-label="指纹归因">
     <b>指纹归因：</b>
-    {top
-      ? <>最像 <span className="mono">{top.name}</span>（d={top.distance.toFixed(2)}）</>
-      : <>与所有已知候选都不像（基线库外），不指认</>}
-    <span className={`tag ${c.tone}`}>{c.label}</span>
-    <span className="probe-attr-claimed">声称家族 <span className="mono">{attr.claimedFamily || "未知"}</span></span>
-    {rest.length ? <>；其余候选 {rest.map((x, i) => `#${i + 2} ${x.name} d=${x.distance.toFixed(2)}`).join("、")}</> : null}
-    ；概率性提示，不构成实锤。
+    {top ? <>库内首选 <span className="mono">{top.name}</span>{top.probability != null ? `（库内概率 ${(top.probability * 100).toFixed(1)}%）` : ""}；</> : null}
+    {attr.note}{rest ? ` 其余库内候选 ${rest}。` : ""} <span className="probe-attr-claimed">有效样本 {attr.validSamples ?? 0} / 3 · 参考 {attr.reference?.version || "不可用"} · 来源 {attr.reference?.sourceTier || "未核实"}（未独立核实）</span>
   </p>;
 }
 
@@ -107,6 +99,9 @@ export function SettingsModelProbe() {
   const [items, setItems] = useState<ProbeItemState[]>(EMPTY_ITEMS);
   const [report, setReport] = useState<ProbeReport | null>(null);
   const [running, setRunning] = useState(false);
+  const runId = useRef("");
+  const [sampling, setSampling] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [runningLabel, setRunningLabel] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<ProbeHistoryItem[]>([]);
@@ -209,7 +204,13 @@ export function SettingsModelProbe() {
   }, [historyOpen]);
 
   const onEvent = (ev: ProbeProgressEvent) => {
+    if (ev.type === "fingerprint") {
+      setSampling(true);
+      setRunningLabel(`P20 指纹采样 ${ev.completed || 0} / 3 · 有效 ${ev.valid || 0} 条`);
+      return;
+    }
     if (ev.type !== "probe") return;
+    if (ev.index === 19 && ev.phase === "running") setSampling(true);
     setSlots(prev => prev.map((slot, i) => (i === ev.index ? (ev.phase === "running" ? { phase: "running" } : { phase: "settled", status: ev.status, ms: ev.ms, note: ev.note }) : slot)));
     if (ev.phase === "running") setRunningLabel(`${ev.code} ${ev.name}`);
     // 逐针证据同步累积：运行中即可看到已完成各针的状态与摘要（AC-03）。
@@ -225,13 +226,16 @@ export function SettingsModelProbe() {
   const run = async () => {
     if (!providerId || !modelId || running) return;
     setRunning(true);
+    runId.current = crypto.randomUUID();
+    setSampling(false);
+    setStopping(false);
     setViewing(null);
     setSlots(freshSlots());
     setItems(EMPTY_ITEMS);
     setReport(null);
     setRunningLabel("正在连接目标网关…");
     try {
-      const finalReport = await api.modelProbeRun(providerId, modelId, onEvent);
+      const finalReport = await api.modelProbeRun(providerId, modelId, onEvent, runId.current);
       setItems(finalReport.items || EMPTY_ITEMS);
       setReport(finalReport);
       toast(`检测完成：${finalReport.score} 分 · ${finalReport.grade} 级 · ${finalReport.verdict}`);
@@ -240,6 +244,8 @@ export function SettingsModelProbe() {
       toast(String(error).replace(/^Error:\s*/, "") || "检测失败", "err");
     } finally {
       setRunning(false);
+      setSampling(false);
+      setStopping(false);
       setRunningLabel("");
     }
   };
@@ -295,7 +301,11 @@ export function SettingsModelProbe() {
         <option value="" disabled>{provider ? "选择模型" : "先选择供应商"}</option>
         {models.map(m => <option key={m.modelId} value={m.modelId}>{m.displayName || m.modelId}</option>)}
       </select>
-      <button className="btn sm primary" disabled={!providerId || !modelId || running || providerState === "error"} onClick={() => void run()}>{running ? "检测中…" : "开始检测"}</button>
+      <button className="btn sm primary" title="包含3条约300整数的指纹采样，会消耗目标模型额度；每条输出上限8192，推理模型16384 tokens，无自动重试。" disabled={!providerId || !modelId || running || providerState === "error"} onClick={() => void run()}>{running ? "检测中…" : "开始检测"}</button>
+      {running && sampling && <button className="btn sm" disabled={stopping} onClick={() => {
+        setStopping(true);
+        void api.modelProbeCancelFingerprint(runId.current).catch(e => { setStopping(false); toast(errMsg(e), "err"); });
+      }}>{stopping ? "正在停止…" : "停止指纹采样"}</button>}
       {viewing && <button className="btn sm" onClick={() => { setViewing(null); setItems(EMPTY_ITEMS); setSlots(freshSlots()); }}>退出历史回看</button>}
     </div>
     {providerState === "error" && <div className="set-note probe-error" role="alert">

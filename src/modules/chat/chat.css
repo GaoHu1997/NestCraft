@@ -553,13 +553,15 @@
 /* 回复操作行：默认淡出，鼠标进入消息或键盘聚焦时可见 */
 .chat-msg-actions { display: flex; gap: 6px; margin-top: 6px; opacity: 0; transition: opacity .14s ease; }
 .chat-msg.assistant:hover .chat-msg-actions, .chat-msg-actions:focus-within { opacity: 1; }
-/* 用户消息编辑动作：悬停/键盘聚焦时可见（无 hover 设备常显）。 */
+/* UI-CR122-v1：用户消息复制/编辑纯图标，悬停或键盘聚焦可见，触摸常显。 */
 .chat-msg.user:hover .chat-msg-actions-user, .chat-msg-actions-user:focus-within { opacity: 1; }
 .chat-msg-actions-user { justify-content: flex-end; }
 /* 终止错误的重试动作需常显，便于直接操作。 */
 .chat-msg-actions-static { opacity: 1; }
 .chat-msg-action { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid var(--line-soft); border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 10.5px; cursor: pointer; }
 .chat-msg-action:hover { color: var(--ink); border-color: var(--line); background: var(--hover-bg); }
+.chat-msg-actions-user .chat-msg-action { width: 25px; height: 24px; padding: 5px; justify-content: center; border: 0; }
+.chat-msg-actions-user .chat-msg-action:disabled { opacity: .45; cursor: default; }
 @media (hover: none) { .chat-msg-actions { opacity: 1; } }
 
 /* zcode 风格工具/步骤块：内容流中的轻量状态行，不重复套消息气泡 */
@@ -623,6 +625,35 @@ button.chat-agent-row:focus-visible { outline: 2px solid var(--primary-line); ou
 .chat-agent-readonly { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line-soft); background: var(--panel-2); font-size: 11px; color: var(--muted); }
 .chat-agent-readonly .ui-icon { flex: 0 0 auto; color: var(--muted); }
 .chat-agent-readonly > span { flex: 1 1 auto; min-width: 0; line-height: 1.45; }
+
+/* CR-122 / UI-CR122-v1：入口与浮层以会话为中心，不受左右按钮推移。
+   UI-SCROLL-001：清单、消息和原始调用沿原生滚动及全局700ms显隐。 */
+.chat-head { position: relative; }
+.chat-drop-wrap.chat-agent-anchor { position: absolute; left: 12px; right: 12px; top: 9px; display: flex; justify-content: center; pointer-events: none; z-index: 46; }
+.chat-agent-anchor > .chat-count-btn, .chat-agent-anchor > .chat-drop { pointer-events: auto; }
+.chat-agent-anchor > .chat-drop { left: 50%; width: min(420px, 100%); max-width: 100%; transform: translateX(-50%); animation: none; }
+.chat-agent-anchor .chat-agent-row { gap: 10px; padding: 10px 8px; }
+.chat-agent-anchor .chat-agent-main { line-height: 1.75; }
+.chat-agent-anchor .chat-agent-main b { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-agent-anchor .chat-agent-main > span { font-size: 11px; white-space: nowrap; }
+.chat-agent-anchor .chat-agent-list-state { font-size: inherit; }
+.chat-agent-anchor .chat-agent-list-state.good { color: var(--good-ink); }
+.chat-agent-anchor .chat-agent-list-state.bad { color: var(--danger); }
+.chat-agent-anchor .chat-agent-list-state.warn { color: var(--warn-deep); }
+.chat-agent-usage { display: flex; flex: 0 0 auto; flex-direction: column; text-align: right; font-size: 11px; line-height: 1.75; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chat-agent-usage > span:last-child { color: var(--muted); }
+@container (max-width: 400px) {
+  .chat-agent-anchor .chat-agent-row { gap: 6px; }
+  .chat-agent-usage { font-size: 10px; }
+}
+.chat-msgs.chat-zcode-messages .chat-agent-event-head { flex-wrap: wrap; }
+.chat-msgs.chat-zcode-messages .chat-agent-task { flex: 1 1 100px; }
+.chat-msgs.chat-zcode-messages .chat-agent-full-task { white-space: pre-wrap; }
+.chat-agent-raw { margin-top: 8px; min-width: 0; }
+.chat-agent-raw > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; font-size: 11px; }
+.chat-agent-raw > summary::-webkit-details-marker { display: none; }
+.chat-agent-raw[open] > summary > svg { transform: rotate(90deg); }
+.chat-agent-raw > pre { margin: 8px 0 0; padding: 12px 14px; max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; font: 12px/1.8 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ===== CR-102：流式重连提示（无色块一行摘要 + 折叠详情；设计基线 UI-CR102-v1） ===== */
 /* 无底色、无边框：摘要行仅中性文字与文字链；错误终态仍走 .chat-card.error，不在此着色 */

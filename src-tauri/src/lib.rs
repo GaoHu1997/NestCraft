@@ -12,6 +12,7 @@ pub mod ssh;
 pub mod storage_layout;
 pub mod updater;
 pub mod util;
+pub mod browser;
 
 use tauri::Manager;
 
@@ -65,6 +66,7 @@ pub fn run() {
                 let _ = std::fs::remove_file(dir.join("db").join("workbench-smoke.db-wal"));
             }
             db::init(&dir.join("db").join(db_file))?;
+            browser::initialize(app.handle().clone());
             commands::knowledge::onlyoffice::prewarm();
             // CR-092：首启幂等创建内置「个人记忆库」（sourceKind='personal-memory'）与 memory/{画像,记忆,日志}。
             if !smoke {
@@ -175,6 +177,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            browser::browser_command,
+            browser::browser_image,
             // 通用
             commands::general::ping,
             // CR-057：内置示例安装（setup 已自动执行；此命令供前端查询 / 手动补装，幂等）
@@ -229,8 +233,8 @@ pub fn run() {
             commands::projects::create_project,
             commands::projects::update_project,
             commands::projects::delete_project,
-            commands::projects::read_requirements,
-            commands::projects::read_requirement_sources,
+            commands::projects::read_requirements_ipc,
+            commands::projects::read_requirement_sources_ipc,
             commands::projects::read_doc,
             commands::projects::write_doc,
             // 文件系统（编码区）
@@ -320,6 +324,7 @@ pub fn run() {
             commands::image_gen::image_gen_save,
             // CR-058：模型检测九针探针
             commands::model_probe::model_probe_run,
+            commands::model_probe::model_probe_cancel_fingerprint,
             commands::model_probe::model_probe_history_list,
             // SDK
             commands::sdk::sdk_list,

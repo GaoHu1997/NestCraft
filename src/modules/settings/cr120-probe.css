@@ -1,0 +1,3 @@
+/* UI-CR120-v1.1：继承结果区正文布局，窄屏长错误也必须完整显示。
+   滚动仍由现有设置正文、探针列表与UI-SCROLL-001管理。 */
+.probe-section .probe-result.cr085-result.has-attribution { height: auto; }

@@ -21,6 +21,9 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 const LEASE_TTL: Duration = Duration::from_secs(300);
 const MAX_SLOTS: usize = 32;
 
+#[path = "kb_openxml_parts.rs"]
+mod openxml_parts;
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
@@ -423,7 +426,10 @@ mod tests {
         let mut names = HashSet::from(["word/document.xml".to_string()]);
         check_xml("[Content_Types].xml", declaration, &names).unwrap();
         names.insert("word/embeddings/object.bin".to_string());
-        assert!(check_xml("[Content_Types].xml", declaration, &names).is_err());
+        check_xml("[Content_Types].xml", declaration, &names).unwrap();
+        let mut types=openxml_parts::ContentTypes::default();
+        types.record("Default Extension=\"bin\" ContentType=\"application/vnd.openxmlformats-officedocument.oleObject\"").unwrap();
+        assert!(types.validate(&names,&HashSet::new()).is_err());
         assert!(check_xml("word/document.xml", b"<w:oleObject/>", &HashSet::new()).is_err());
     }
     #[test]
@@ -524,6 +530,87 @@ mod tests {
         assert!(check_xml("word/_rels/document.xml.rels", br#"<Relationships><Relationship Target="styles.xml" TargetMode="Maybe"/></Relationships>"#, &names).is_err());
     }
 
+    #[test]
+    fn bug022_static_svg_and_vml_packages_are_readable() {
+        let f=Fixture::new();
+        for (ext,main,part,kind,graphic) in [
+            ("docx","word/document.xml","word/media/image1.svg","image/svg+xml",r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient></defs><rect width="100" height="80" fill="url(#g)"/><text x="4" y="20">SVG ordinary text</text></svg>"##),
+            ("pptx","ppt/presentation.xml","ppt/media/image1.svg","image/svg+xml",r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L10 10"/></svg>"#),
+            ("xlsx","xl/workbook.xml","xl/drawings/commentsDrawing1.vml","application/vnd.openxmlformats-officedocument.vmlDrawing",r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="note" style="position:absolute"><v:textbox><div>ordinary comment</div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:Row>0</x:Row></x:ClientData></v:shape></xml>"#),
+        ] {
+            let content=format!(r#"<Types><Override PartName="/{part}" ContentType="{kind}"/></Types>"#);
+            let data=stored_zip(&[("[Content_Types].xml",content.as_bytes()),("_rels/.rels",b"<Relationships/>"),(main,b"<document/>"),(part,graphic.as_bytes())]);
+            let path=f.root.join(format!("graphic.{ext}"));fs::write(&path,data).unwrap();
+            check_office(&mut File::open(&path).unwrap(),ext).unwrap();
+        }
+    }
+
+    #[test]
+    fn bug022_printer_parts_require_type_and_relationship_for_all_formats() {
+        let f=Fixture::new();
+        for (ext,root,main) in [("docx","word","document.xml"),("xlsx","xl","workbook.xml"),("pptx","ppt","presentation.xml")] {
+            let part=format!("{root}/printerSettings/printerSettings1.bin");
+            let main=format!("{root}/{main}");let rel=format!("{root}/_rels/main.xml.rels");
+            let kind=openxml_parts::printer_type(&part).unwrap();
+            let types=format!(r#"<Types><Override PartName="/{part}" ContentType="{kind}"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/></Types>"#);
+            let relationship=br#"<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings" Target="printerSettings/printerSettings1.bin"/></Relationships>"#;
+            let path=f.root.join(format!("printer.{ext}"));
+            for (types,rels,pass) in [(types.as_bytes(),relationship.as_slice(),true),(b"<Types/>",relationship.as_slice(),false),(types.as_bytes(),b"<Relationships/>",false)] {
+                fs::write(&path,stored_zip(&[("[Content_Types].xml",types),("_rels/.rels",b"<Relationships/>"),(&main,b"<document/>"),(&rel,rels),(&part,&[0;220])])).unwrap();
+                assert_eq!(check_office(&mut File::open(&path).unwrap(),ext).is_ok(),pass,"{ext}");
+            }
+        }
+    }
+
+    #[test]
+    fn bug022_graphic_scripts_external_resources_and_controls_stay_restricted() {
+        for graphic in [
+            r#"<svg><script>alert(1)</script></svg>"#,
+            r#"<svg onload="alert(1)"/>"#,
+            r#"<svg><image href="https://example.invalid/x"/></svg>"#,
+            r#"<svg><image href="&#104;ttps://example.invalid/x"/></svg>"#,
+            r#"<svg><foreignObject><div>html</div></foreignObject></svg>"#,
+            r#"<svg><style>rect{fill:url(&#104;ttps://example.invalid/x)}</style></svg>"#,
+            r#"<svg><rect style="fill:u\72l(//example.invalid/x)"/></svg>"#,
+            r#"<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///private'>]><svg/>"#,
+            r#"<svg><use href="file:///private"/></svg>"#,
+            r#"<svg><animate attributeName="href"/></svg>"#,
+            r#"<svg/><svg/>"#,
+            r#"<svg><rect>"#,
+        ] {
+            assert!(openxml_parts::check_graphic(std::io::Cursor::new(graphic),"word/media/image1.svg").is_err(),"{graphic}");
+        }
+        for graphic in [r#"<xml><ClientData ObjectType="Button"/></xml>"#,r#"<xml><OLEObject/></xml>"#,r#"<xml><imagedata src="https://example.invalid/x"/></xml>"#] {
+            assert!(openxml_parts::check_graphic(std::io::Cursor::new(graphic),"xl/drawings/a.vml").is_err());
+        }
+    }
+
+    #[test]
+    fn bug022_actual_macro_types_cannot_hide_in_graphics_or_printer_parts() {
+        for (name,kind) in [("word/media/image.svg","application/vnd.ms-office.vbaProject"),("word/printerSettings/printerSettings1.bin","application/vnd.openxmlformats-officedocument.oleObject"),("word/media/image.svg","image/png")] {
+            let mut types=openxml_parts::ContentTypes::default();
+            types.record(&format!(r#"Override PartName="/{name}" ContentType="{kind}""#)).unwrap();
+            assert!(types.validate(&HashSet::from([name.to_string()]),&HashSet::from([name.to_string()])).is_err());
+        }
+    }
+
+    #[test]
+    fn bug022_normal_body_keywords_are_not_external_fields() {
+        let f=Fixture::new();let path=f.root.join("words.docx");
+        for (body,pass) in [("<document><t>DDE and INCLUDETEXT are documentation words.</t></document>",true),("<document><instrText>DDEAUTO secret</instrText></document>",false)] {
+            fs::write(&path,stored_zip(&[("[Content_Types].xml",b"<Types/>"),("_rels/.rels",b"<Relationships/>"),("word/document.xml",body.as_bytes())])).unwrap();
+            assert_eq!(check_office(&mut File::open(&path).unwrap(),"docx").is_ok(),pass);
+        }
+    }
+
+    #[test]
+    fn bug022_restricted_errors_identify_the_actual_part() {
+        let f=Fixture::new();let path=f.root.join("object.docx");
+        fs::write(&path,stored_zip(&[("[Content_Types].xml",b"<Types/>"),("_rels/.rels",b"<Relationships/>"),("word/document.xml",b"<document/>"),("word/embeddings/oleObject1.bin",b"unsafe")])).unwrap();
+        let error=check_office(&mut File::open(&path).unwrap(),"docx").unwrap_err();
+        assert!(error.contains("嵌入对象")&&error.contains("word/embeddings/oleObject1.bin")&&!error.contains("文档含宏"));
+    }
+
 }
 
 fn le16(bytes: &[u8], at: usize) -> Result<u16, String> {
@@ -579,23 +666,12 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
     if lower.contains("<!doctype") || lower.contains("<!entity") || lower.contains('\0') {
         return Err("UNSUPPORTED_RESTRICTED: 拒绝XML外部实体或DOCTYPE".into());
     }
-    // Scan the expanded values, so numeric character references cannot hide unsafe fields.
-    let mut decoded = xml_unescape(text)?.to_ascii_lowercase();
-    // An unused default content type is metadata, not an embedded OLE object.
-    // Actual binary parts and relationship declarations remain rejected.
-    if name == "[Content_Types].xml" && !names.iter().any(|n| n.to_ascii_lowercase().ends_with(".bin")) {
-        let declarations = regex::Regex::new(r"<default\b[^>]*>").map_err(|e| e.to_string())?;
-        decoded = declarations.replace_all(&decoded, |capture: &regex::Captures| {
-            let tag = &capture[0];
-            let attrs = xml_attributes(&tag[1..tag.len() - 1]);
-            if attrs.as_ref().map(|a|
-                a.get("extension").map(String::as_str) == Some("bin") &&
-                a.get("contenttype").map(String::as_str) == Some("application/vnd.openxmlformats-officedocument.oleobject")
-            ).unwrap_or(false) { String::new() } else { tag.to_string() }
-        }).into_owned();
-    }
+    // Declarations describe possible types, not necessarily present parts.
+    // Validate the resolved type of actual parts after loading all declarations.
+    if name == "[Content_Types].xml" { return Ok(()); }
+    let decoded = xml_unescape(text)?.to_ascii_lowercase();
     for feature in ["vnd.ms-office.vbaproject", "macroenabled", "oleobject", "activex", "ddeauto", "dde ", "includepicture ", "includetext ", " altchunk", ":altchunk", "attachedtemplate", "externaldata"] {
-        if decoded.contains(feature) { return Err("UNSUPPORTED_RESTRICTED: 文档包含宏、嵌入对象或外部更新字段".into()); }
+        if decoded.contains(feature) { return Err(openxml_parts::restricted(name,"部件包含宏、活动对象或外部更新字段")); }
     }
     if !name.ends_with(".rels") { return Ok(()); }
     let parent = if name == "_rels/.rels" { "" } else {
@@ -609,7 +685,7 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
         if element != "Relationship" { continue; }
         let attrs = xml_attributes(tag)?;
         if let Some(mode) = attrs.get("targetmode") {
-            if !mode.eq_ignore_ascii_case("Internal") { return Err("UNSUPPORTED_RESTRICTED: 文档含外部或未知关系模式，未联网转换".into()); }
+            if !mode.eq_ignore_ascii_case("Internal") { return Err(openxml_parts::restricted(name,"文档包含外部或未知关系模式，未联网打开")); }
         }
         let target = attrs.get("target").ok_or("CORRUPT: 关系缺少Target")?;
         if target.contains(':') || target.contains('\\') || target.starts_with("//") || target.contains('%') {
@@ -652,13 +728,15 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
         let name=part.name().to_string();
         if !names.insert(name.clone()) {return Err("CORRUPT: OpenXML路径重复".into());}
         let lower=name.to_ascii_lowercase();
-        let printer_bin=lower.strip_prefix("ppt/printersettings/printersettings").and_then(|s|s.strip_suffix(".bin"))
-            .map(|digits|!digits.is_empty()&&digits.bytes().all(|b|b.is_ascii_digit())).unwrap_or(false);
-        if lower.contains("vbaproject") || lower.contains("/embeddings/") || lower.contains("/activex/") || lower.contains("/externallinks/")
-            || (lower.ends_with(".bin")&&!printer_bin) || lower.contains("encryptedpackage") || lower.ends_with(".vml")
-            || [".svg",".html",".htm",".js",".exe",".dll"].iter().any(|suffix|lower.ends_with(suffix)) {
-            return Err("UNSUPPORTED_RESTRICTED: 文档含宏、嵌入对象或未支持的活动部件".into());
-        }
+        let reason=if lower.contains("vbaproject") {Some("文档包含宏，当前不支持打开")}
+            else if lower.contains("/embeddings/") {Some("文档包含嵌入对象，当前不支持打开")}
+            else if lower.contains("/activex/") {Some("文档包含活动控件，当前不支持打开")}
+            else if lower.contains("/externallinks/") {Some("文档包含外部更新关系，当前不支持打开")}
+            else if lower.ends_with(".bin")&&openxml_parts::printer_type(&name).is_none() {Some("文档包含未支持的二进制部件")}
+            else if lower.contains("encryptedpackage") {Some("文档包含加密部件")}
+            else if [".html",".htm",".js",".exe",".dll"].iter().any(|suffix|lower.ends_with(suffix)) {Some("文档包含未支持的活动部件")}
+            else {None};
+        if let Some(reason)=reason {return Err(openxml_parts::restricted(&name,reason));}
         // Expansion ratio is a package integrity/resource constraint, never a source file-size ceiling.
         if part.size()>1024*1024 && part.size()>part.compressed_size().max(1).saturating_mul(1000) {
             return Err("UNSUPPORTED_RESTRICTED: OpenXML压缩膨胀率异常".into());
@@ -668,12 +746,27 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
     if ranges.windows(2).any(|pair|pair[0].1>pair[1].0) {return Err("CORRUPT: OpenXML部件重叠".into());}
     let main=match format {"docx"=>"word/document.xml","pptx"=>"ppt/presentation.xml","xlsx"=>"xl/workbook.xml",_=>return Err("UNSUPPORTED".into())};
     if !names.contains("[Content_Types].xml")||!names.contains("_rels/.rels")||!names.contains(main) {return Err("CORRUPT: OpenXML主部件缺失".into());}
+    let mut content_types=openxml_parts::ContentTypes::default();
+    let mut printers=HashSet::new();
     for index in 0..archive.len() {
-        let part=archive.by_index(index).map_err(|_|"CORRUPT: OpenXML无法解压")?;
+        let mut part=archive.by_index(index).map_err(|_|"CORRUPT: OpenXML无法解压")?;
         let name=part.name().to_string();
+        let lower=name.to_ascii_lowercase();
+        if openxml_parts::printer_type(&name).is_some() {
+            let mut prefix=[0u8;8];let read=part.read(&mut prefix).map_err(|_|"CORRUPT: 打印设置无法读取")?;
+            if read==0||prefix.starts_with(b"MZ")||prefix.starts_with(b"PK\x03\x04")||prefix==[0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1] {
+                return Err(openxml_parts::restricted(&name,"打印设置实际包含活动容器或无效内容"));
+            }
+            std::io::copy(&mut part,&mut std::io::sink()).map_err(|_|"CORRUPT: 打印设置CRC无效")?;
+            continue;
+        }
+        if lower.ends_with(".svg")||lower.ends_with(".vml") {
+            openxml_parts::check_graphic(std::io::BufReader::with_capacity(65536,part),&name)?;
+            continue;
+        }
         if !name.ends_with(".xml")&&!name.ends_with(".rels") {continue;}
         let mut reader=quick_xml::Reader::from_reader(std::io::BufReader::with_capacity(65536,part));
-        let mut buffer=Vec::new();let mut trailing=String::new();
+        let mut buffer=Vec::new();let mut trailing=String::new();let mut field=false;
         loop {
             use quick_xml::events::Event;
             match reader.read_event_into(&mut buffer).map_err(|_|"CORRUPT: XML结构或CRC无效")? {
@@ -683,18 +776,36 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
                     trailing.clear();
                     let mut bytes=Vec::with_capacity(tag.len()+2);bytes.push(b'<');bytes.extend_from_slice(&tag);bytes.push(b'>');
                     check_xml(&name,&bytes,&names)?;
+                    let tag=std::str::from_utf8(&tag).map_err(|_|"CORRUPT: XML文本编码无效")?;
+                    let element=tag.split_ascii_whitespace().next().unwrap_or("").trim_end_matches('/').rsplit(':').next().unwrap_or("");
+                    field=element.eq_ignore_ascii_case("instrText");
+                    if name=="[Content_Types].xml" {content_types.record(tag)?;}
+                    if name.ends_with(".rels") {
+                        let attrs=xml_attributes(tag)?;
+                        if attrs.get("type").is_some_and(|v|v=="http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"||v=="http://purl.oclc.org/ooxml/officeDocument/relationships/printerSettings") {
+                            if let Some(target)=attrs.get("target") {
+                                let parent=if name=="_rels/.rels" {""}else{name.rsplit_once("/_rels/").map(|v|v.0).unwrap_or("")};
+                                let mut path:Vec<&str>=if target.starts_with('/') {Vec::new()}else{parent.split('/').filter(|v|!v.is_empty()).collect()};
+                                for part in target.trim_start_matches('/').split('/') {match part {""|"."=>{},".."=>{path.pop();},_=>path.push(part)}}
+                                printers.insert(path.join("/"));
+                            }
+                        }
+                    }
                 },
-                Event::Text(text)=>scan_office_fields(&mut trailing,std::str::from_utf8(&text).map_err(|_|"CORRUPT: XML文本编码无效")?)?,
-                Event::CData(text)=>scan_office_fields(&mut trailing,std::str::from_utf8(&text).map_err(|_|"CORRUPT: XML文本编码无效")?)?,
+                Event::Text(text)=>{if text.contains(&0){return Err("CORRUPT: XML含无效字符".into());}if field{scan_office_fields(&mut trailing,std::str::from_utf8(&text).map_err(|_|"CORRUPT: XML文本编码无效")?).map_err(|_|openxml_parts::restricted(&name,"文档包含外部更新字段"))?;}},
+                Event::CData(text)=>{if text.contains(&0){return Err("CORRUPT: XML含无效字符".into());}if field{scan_office_fields(&mut trailing,std::str::from_utf8(&text).map_err(|_|"CORRUPT: XML文本编码无效")?).map_err(|_|openxml_parts::restricted(&name,"文档包含外部更新字段"))?;}},
                 Event::GeneralRef(reference)=>{
                     let reference=std::str::from_utf8(&reference).map_err(|_|"CORRUPT: XML实体编码无效")?;
-                    scan_office_fields(&mut trailing,&xml_unescape(&format!("&{reference};"))?)?;
+                    let value=xml_unescape(&format!("&{reference};"))?;
+                    if field{scan_office_fields(&mut trailing,&value).map_err(|_|openxml_parts::restricted(&name,"文档包含外部更新字段"))?;}
                 }
-                _=>trailing.clear(),
+                Event::End(_)=>{trailing.clear();field=false;},
+                _=>{},
             }
             buffer.clear();
         }
     }
+    content_types.validate(&names,&printers)?;
     let count=archive.len();drop(archive);
     file.seek(SeekFrom::Start(directory)).map_err(|_|"READ_FAILED")?;
     // zip's name table deduplicates entries. Reject any extra record it omitted.

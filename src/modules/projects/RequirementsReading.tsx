@@ -16,7 +16,7 @@ const kindNames = { vision: "Vision", epic: "Epic", feature: "Feature", story: "
 const MINDMAP_CHILD: Record<string, "epic" | "feature" | "story"> = { vision: "epic", epic: "feature", feature: "story" };
 const mindmapChildKind = (kind: string): api.RequirementNode["kind"] => MINDMAP_CHILD[kind] ?? "story";
 
-export function RequirementsReading({ project, sources, loading, errors, warnings, complete, revision, focusEntityId, onFocusDone, onReload, onNew, onEdit, onDelete, onAddChild, onDispatch, onOpenModel,
+export function RequirementsReading({ project, sources, loading, errors: sourceErrors, warnings, complete, revision, focusEntityId, onFocusDone, onReload, onNew, onEdit, onDelete, onAddChild, onDispatch, onOpenModel,
   panelEdit, panelEditForm, panelCreate, panelCreateForm, onPanelEdit, onPanelCreate }: {
   project: api.Project; sources: ReadingSource[]; loading: boolean; errors: string[]; warnings: string[]; complete: boolean; revision: number;
   focusEntityId?: string | null; onFocusDone?: () => void; onReload: () => void; onNew: () => void;
@@ -45,11 +45,16 @@ export function RequirementsReading({ project, sources, loading, errors, warning
   const [tocCollapsed, setTocCollapsed] = useState<Set<string>>(new Set());
   /* UI-CR066 r2：模型来自项目 docs/DB 的数据库／领域设计文档，作为项目级独立分支。 */
   const [models, setModels] = useState<DesignModel[]>([]);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const errors = modelError ? [...sourceErrors, modelError] : sourceErrors;
   useEffect(() => {
     let alive = true;
-    void readDesignModels(project.rootUri).then(list => { if (alive) setModels(list); });
+    if (loading) return;
+    setModelError(null);
+    void readDesignModels(project.rootUri).then(list => { if (alive) setModels(list); })
+      .catch(error => { if (alive) { setModels([]); setModelError(`设计模型读取失败：${String(error)}`); } });
     return () => { alive = false; };
-  }, [project.rootUri, revision]);
+  }, [project.rootUri, revision, loading]);
 
   const scrolls = useRef(new Map<string, number>());
   const generations = useRef(new Map<string, number>()), alive = useRef(true), rootSequence = useRef(0);

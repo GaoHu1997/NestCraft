@@ -90,10 +90,10 @@
 .knowledge-workspace .kw-onlyoffice {display:flex;flex-direction:column;min-height:640px;height:calc(100vh - 200px);min-width:0;}
 .knowledge-workspace .kw-onlyoffice-frame {width:100%;flex:1;min-height:500px;border:0;background:var(--surface);}
 .knowledge-workspace .kw-onlyoffice-status {display:flex;gap:12px;align-items:center;padding:6px 10px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--line);}
-.knowledge-workspace .kw-onlyoffice-state {max-width:620px;margin:auto;padding:24px;text-align:center;line-height:1.8;}
+.knowledge-workspace .kw-onlyoffice-state {max-width:620px;min-width:0;margin:auto;padding:24px;text-align:center;line-height:1.8;overflow-wrap:anywhere;}
 .knowledge-workspace .kw-onlyoffice-state h2 {font-size:18px;}
 .knowledge-workspace .kw-onlyoffice-state .btn {margin:6px;}
-.knowledge-workspace .kw-onlyoffice-notice {padding:10px;color:var(--danger);border-bottom:1px solid var(--line);line-height:1.6;}
+.knowledge-workspace .kw-onlyoffice-notice {padding:10px;color:var(--danger);border-bottom:1px solid var(--line);line-height:1.6;overflow-wrap:anywhere;}
 .knowledge-workspace .kw-onlyoffice-notice .btn {margin-left:10px;}
 
 .knowledge-workspace .kw-plugin-logo.onlyoffice {background:#e85c35;color:white;}

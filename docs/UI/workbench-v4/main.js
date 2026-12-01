@@ -439,6 +439,41 @@
 
     /* ---------- 知识库 ---------- */
     "kb-grant-open": el => { S().grantModal(el.dataset.id); },
+    "kb-edit": el => {
+      const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
+      if (!lib) return;
+      el.closest("details")?.removeAttribute("open");
+      openDialog(dlgShell("编辑知识库", lib.name, `<div class="form-grid">
+        <div class="form-row"><label>名称</label><input class="input" id="kb-edit-name" value="${esc(lib.name)}"></div>
+        <div class="form-row"><label>说明</label><input class="input" id="kb-edit-desc" value="${esc(lib.desc)}"></div>
+        <div class="form-row"><label>负责人</label><input class="input" id="kb-edit-owner" value="${esc(lib.owner)}"></div>
+      </div>`, `<button class="btn" data-act="close-dialog">取消</button><button class="btn primary" data-act="kb-edit-save" data-id="${esc(lib.id)}">保存</button>`, "modal-sm"));
+    },
+    "kb-edit-save": el => {
+      const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
+      if (!lib) return;
+      lib.name = val("kb-edit-name").trim() || lib.name;
+      lib.desc = val("kb-edit-desc").trim() || lib.desc;
+      lib.owner = val("kb-edit-owner").trim() || lib.owner;
+      closeDialog(); toast("演示：已保存知识库信息"); render();
+    },
+    "kb-rescan": el => {
+      const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
+      el.closest("details")?.removeAttribute("open");
+      if (lib) toast(`演示：重新扫描「${lib.name}」`);
+    },
+    "kb-delete": el => {
+      const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
+      if (!lib) return;
+      el.closest("details")?.removeAttribute("open");
+      openDialog(dlgShell("删除知识库", lib.name, `<p>确定删除知识库「${esc(lib.name)}」？</p><p class="caption">仅移除索引记录，本地目录中的原件不受影响。</p>`, `<button class="btn" data-act="close-dialog">取消</button><button class="btn danger" data-act="kb-delete-confirm" data-id="${esc(lib.id)}">删除</button>`, "modal-sm"));
+    },
+    "kb-delete-confirm": el => {
+      const id = el.dataset.id;
+      D.knowledge.libraries = D.knowledge.libraries.filter(l => l.id !== id);
+      delete D.knowledge.docs[id];
+      closeDialog(); toast("演示：知识库已删除，本地原件保留"); render();
+    },
     "grant-all": el => { const on = el.getAttribute("aria-checked") === "true"; el.setAttribute("aria-checked", String(!on)); },
     "kb-grant-save": el => {
       const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
@@ -1259,7 +1294,13 @@
     }
   }, true);
 
-  document.addEventListener("dblclick", e => { if (e.target.closest(".window-drag-guide")) UI.windowControl("maximize"); });
+  document.addEventListener("dblclick", e => {
+    if (e.target.closest(".window-drag-guide")) { UI.windowControl("maximize"); return; }
+    const card = e.target.closest("[data-kb-open]");
+    if (!card || e.target.closest("button, summary, a, input, select, textarea, [role='menu']")) return;
+    const lib = D.knowledge.libraries.find(l => l.id === card.dataset.kbOpen);
+    if (lib) openWindow("library", lib.id, lib.name);
+  });
   document.addEventListener("error", e => {
     const img = e.target;
     if (!img?.matches?.("img[data-cli-asset]")) return;

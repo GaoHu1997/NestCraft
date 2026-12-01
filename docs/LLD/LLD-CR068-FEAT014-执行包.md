@@ -17,7 +17,7 @@
 6. M06：生图只用图标，位于模型管理大标题同行最右业务操作位置；不顺手修改通用设置壳或头像等其它Feature。
 7. P01：模型检测读取配置权威并响应增删启停，失败可重试，不吞为无数据；仍保持十九针及历史。
 8. P02：待检测/检测中/已检测同位置、108px高度，按有效稿内部对齐。
-9. J06：CLI按可执行协议选兼容启用端点与密钥及模型范围；默认密钥仍继承供应商默认；默认协议不盖另一端点；不双发，不改原生resume/CAS/授权复检语义。
+9. J06：CLI按可执行协议选兼容启用端点与密钥及模型范围；空协议密钥通用（CR-122纠正），显式协议才限制；默认协议不盖另一端点；不双发，不改原生resume/CAS/授权复检语义。
 
 **UI-SCROLL-001强制**：[UI-CR049-v1](../UI/文档/UI-CR049-滚动条按需显示.md)/[CR-049](../PRD/CR-049-滚动条仅在滚动时显示.md)，实际滚动显示、停止700ms隐藏，悬停不唤醒、不禁滚/改宽/丢草稿。适用设置正文、模型清单、全量映射、检测/历史列表、模型候选浮层。规范SHA-256 `a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c`，资源hash见本包基线。
 
@@ -26,7 +26,7 @@
 - 前端CLI独立执行上下文：`src/modules/settings/SettingsModels.tsx`、`SettingsModelProbe.tsx`、`settings.css`、`index.tsx`（**仅模型标题生图入口必要接线**）、`src/modules/chat/ModelPicker.tsx`（**仅CLI协议过滤/重复候选键必要调整**），可新增同Feature容量解析辅助文件与`src/smoke/cr068-model-suite.ts`/`scripts/test-cr068-models.mjs`等针对性测试。不得写后端、全局App/会话渲染、设计资源或其它文档。
 - 后端CLI独立执行上下文：`src-tauri/src/commands/providers.rs`、`dispatch.rs`，可新增受本模块管理的resolver辅助文件，若需声明模块仅`commands/mod.rs`对应一行。不写前端/api、db/schema、chat_binding、chat.rs或其它Feature。已有公共接口保持签名。
 - API保持现有ModelCandidate形状。双协议兼容模型可返回**每有效协议一条候选**，`protocol`仍为`openai|anthropic`。前端根据当前CLI过滤；稳定选择仍用providerId/modelId，唯一渲染键必要时加protocol。无新字段/接口/依赖/数据库迁移。
-- 后端发送resolver从CLI确定有效协议，按端点/密钥协议/模型范围联合资格，选择符合资格的一条；默认密钥按provider.protocol继承，不把非空掩码视为已验证凭证，不读私人密钥。测试用SQLite内存库/不可执行密钥引用。
+- 后端发送resolver从CLI确定有效协议，按端点/密钥协议/模型范围联合资格，选择符合资格的一条；空协议密钥通用，provider.protocol仅决定选择偏好（CR-122纠正），不把非空掩码视为已验证凭证，不读私人密钥。测试用SQLite内存库/不可执行密钥引用。
 - 两路不提交、不运行全仓formatter、不碰对方文件。各自返回diff摘要和具体测试；主代理统一集成审查与最终测试。
 
 ## 数据与验证

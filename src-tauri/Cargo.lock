@@ -90,6 +90,8 @@ dependencies = [
  "ureq 2.12.1",
  "uuid",
  "walkdir",
+ "webview2-com",
+ "windows",
  "windows-sys 0.61.2",
  "zip",
 ]

@@ -525,6 +525,46 @@ pub fn settle_turn(
     }
 }
 
+/// BUG-024：停止的是任务，不是已建立的线程。保留可信引用，但轮次仍为 STOPPED，
+/// 不把任务标记成功；CAS 失配、适配器错误或续接返回不同线程时不覆盖旧绑定。
+pub(crate) fn retain_stopped_binding(
+    tx: &rusqlite::Transaction,
+    session_id: &str,
+    turn_id: &str,
+    requested: Option<&str>,
+    emitted: Option<&str>,
+    is_error: bool,
+    expected_revision: i64,
+    grant_revision: i64,
+    compat_key: &str,
+) -> Result<(), String> {
+    let Some(reference) = emitted.filter(|r| !r.trim().is_empty()) else { return Ok(()) };
+    if is_error || requested.is_some_and(|r| r != reference) { return Ok(()) }
+    let changed = tx.execute(
+        "UPDATE session SET nativeThreadRef=?2, nativeCompatibilityKey=?3, nativeGrantRevision=?4,
+         nativeBindingRevision=nativeBindingRevision+1, nativeConfirmedTurnId=?5
+         WHERE id=?1 AND sessionRole='ordinary' AND nativeBindingRevision=?6
+         AND ((?7 IS NULL AND nativeThreadRef IS NULL) OR nativeThreadRef=?7)",
+        rusqlite::params![session_id, reference, compat_key, grant_revision, turn_id, expected_revision, requested],
+    ).map_err(|e| e.to_string())?;
+    if changed == 1 {
+        tx.execute("UPDATE execution_session_turn SET refFingerprint=?2 WHERE id=?1 AND outcome='archived' AND reasonCode IN ('STOPPED','STREAM_FAILED','TIMEOUT')",
+            rusqlite::params![turn_id, fingerprint_ref(reference)]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// CR-124：CLI已声明的线程身份可以在模型失败时保存；不将失败轮标成confirmed。
+pub(crate) fn retain_failed_binding(
+    tx: &rusqlite::Transaction, session_id: &str, turn_id: &str, requested: Option<&str>,
+    emitted: Option<&str>, expected_revision: i64, grant_revision: i64, compat_key: &str,
+) -> Result<(), String> {
+    let project: Option<String> = tx.query_row("SELECT projectId FROM session WHERE id=?1",[session_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if grant_revision_snapshot(tx,project.as_deref())? != grant_revision { return Ok(()) }
+    // 复用同一CAS。此处false仅表示身份未被适配器否认，不表示本轮模型请求成功。
+    retain_stopped_binding(tx,session_id,turn_id,requested,emitted,false,expected_revision,grant_revision,compat_key)
+}
+
 /// fresh 确认命令（AC-06）：用户在确认弹窗点击「重建并继续」后调用。
 /// CAS 清空旧引用并写 system 断点消息；修订失配时拒绝（可能已有新轮完成）。
 #[tauri::command]
@@ -1000,4 +1040,44 @@ mod tests {
         assert_eq!(incompatibility_reason("v1|cli=claude|cliVersion=1|mode=headless|provider=x|scope=p", "v1|cli=codex|cliVersion=1|mode=headless|provider=x|scope=p"), "INCOMPATIBLE_CLI");
         assert_eq!(incompatibility_reason("v1|cli=claude|cliVersion=1|mode=headless|provider=x|scope=p", "v1|cli=claude|cliVersion=1|mode=headless|provider=y|scope=p"), "INCOMPATIBLE_STORE");
     }
+    #[test]
+    fn bug024_stop_preserves_new_thread_without_claiming_success() {
+        let conn = fixture();
+        let tx = conn.unchecked_transaction().unwrap();
+        settle_turn(&tx, "s1", &plan("stop-1", 0, Verdict::Archived { reason: "STOPPED" })).unwrap();
+        retain_stopped_binding(&tx,"s1","stop-1",None,Some("thread-created"),false,0,0,"key").unwrap();
+        tx.commit().unwrap();
+        let bound = load_binding(&conn,"s1").unwrap();
+        assert_eq!(bound.thread_ref.as_deref(),Some("thread-created"));
+        assert_eq!(bound.binding_revision,1);
+        assert!(matches!(resolve_binding(&bound,"codex","key",0,true,false),BindingDecision::Send { mode:"resume",.. }));
+        let (outcome,reason,fp):(String,String,Option<String>)=conn.query_row("SELECT outcome,reasonCode,refFingerprint FROM execution_session_turn WHERE id='stop-1'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!((outcome.as_str(),reason.as_str()),("archived","STOPPED"));
+        assert_eq!(fp,Some(fingerprint_ref("thread-created")));
+    }
+
+    #[test]
+    fn bug024_stop_rejects_error_mismatch_and_stale_revision() {
+        for (name,requested,emitted,error,revision) in [
+            ("missing",None,None,false,0),("error",None,Some("new"),true,0),
+            ("mismatch",Some("old"),Some("other"),false,0),("late",None,Some("new"),false,3),
+        ] {
+            let conn=fixture();let tx=conn.unchecked_transaction().unwrap();
+            settle_turn(&tx,"s1",&plan(name,0,Verdict::Archived{reason:"STOPPED"})).unwrap();
+            retain_stopped_binding(&tx,"s1",name,requested,emitted,error,revision,0,"k").unwrap();tx.commit().unwrap();
+            assert!(load_binding(&conn,"s1").unwrap().thread_ref.is_none(),"{name}");
+        }
+    }
+
+    #[test]
+    fn bug024_resume_stop_keeps_same_thread_and_cas_executor_guard() {
+        let conn=fixture();conn.execute("UPDATE session SET nativeThreadRef='same',nativeBindingRevision=2 WHERE id='s1'",[]).unwrap();
+        let tx=conn.unchecked_transaction().unwrap();
+        settle_turn(&tx,"s1",&plan("stop-resume",2,Verdict::Archived{reason:"STOPPED"})).unwrap();
+        retain_stopped_binding(&tx,"s1","stop-resume",Some("same"),Some("same"),false,2,4,"k").unwrap();
+        retain_stopped_binding(&tx,"ex1","stop-resume",None,Some("bad"),false,0,0,"k").unwrap();tx.commit().unwrap();
+        let bound=load_binding(&conn,"s1").unwrap();assert_eq!(bound.thread_ref.as_deref(),Some("same"));assert_eq!(bound.binding_revision,3);assert_eq!(bound.grant_revision,Some(4));
+        let ex:Option<String>=conn.query_row("SELECT nativeThreadRef FROM session WHERE id='ex1'",[],|r|r.get(0)).unwrap();assert!(ex.is_none());
+    }
+
 }

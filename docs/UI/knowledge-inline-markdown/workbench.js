@@ -121,7 +121,6 @@
   $('back-to-document')?.addEventListener('click', () => setActivity('outline'));
   $('detail-side-toggle')?.addEventListener('click', () => shell.classList.toggle('panel-open'));
   $('left-close')?.addEventListener('click', () => shell.classList.remove('panel-open'));
-  $('sidebar-close')?.addEventListener('click', () => document.querySelector('.shell')?.classList.remove('show-toc'));
   document.querySelectorAll('[data-activity]').forEach(button => button.addEventListener('keydown', e => {
     if (!['ArrowUp','ArrowDown','Home','End'].includes(e.key)) return;
     e.preventDefault(); const index = activities.indexOf(button.dataset.activity); const next = e.key === 'Home' ? 0 : e.key === 'End' ? activities.length - 1 : (index + (e.key === 'ArrowUp' ? -1 : 1) + activities.length) % activities.length; const target = $('side-' + activities[next]); target.focus(); setActivity(activities[next]);

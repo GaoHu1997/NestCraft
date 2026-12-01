@@ -22,7 +22,7 @@ export function visibleRange(total: number, scrollTop: number, viewportHeight: n
 
 export interface DirectoryPageState {
   ids: string[]; cursor: string | null; revision: string; state: 'pending' | 'ready' | 'failed';
-  loading: boolean; error: string | null; taskId: string | null; task: KnowledgeTask | null; request: number;
+  loading: boolean; error: string | null; errorKind: 'load' | 'scan' | null; taskId: string | null; task: KnowledgeTask | null; request: number;
 }
 export type DirectoryRow = { key: string; parentId: string; depth: number; entry?: KnowledgeEntry; kind: 'entry' | 'more' | 'status' };
 
@@ -36,16 +36,16 @@ export class DirectoryModel {
   version = 0;
   page(parentId: string): DirectoryPageState {
     let page = this.pages.get(parentId);
-    if (!page) { page = { ids: [], cursor: null, revision: '', state: 'pending', loading: false, error: null, taskId: null, task: null, request: 0 }; this.pages.set(parentId, page); }
+    if (!page) { page = { ids: [], cursor: null, revision: '', state: 'pending', loading: false, error: null, errorKind: null, taskId: null, task: null, request: 0 }; this.pages.set(parentId, page); }
     return page;
   }
-  begin(parentId: string) { const page = this.page(parentId); page.loading = true; page.error = null; this.version++; return ++page.request; }
+  begin(parentId: string) { const page = this.page(parentId); page.loading = true; page.error = null; page.errorKind = null; this.version++; return ++page.request; }
   accept(parentId: string, request: number, result: KnowledgeDirectoryPage, append: boolean): boolean {
     const page = this.page(parentId);
     if (page.request !== request) return false;
     page.loading = false;
     if (append && page.revision && page.revision !== result.directoryRevision) {
-      page.error = '目录已变化，请刷新此目录后继续。当前选择保留。'; page.cursor = null; this.version++; return false;
+      page.error = '目录已变化，请刷新此目录后继续。当前选择保留。'; page.errorKind = 'scan'; page.cursor = null; this.version++; return false;
     }
     const ids = append ? [...page.ids] : [];
     const seen = new Set(ids);
@@ -60,12 +60,12 @@ export class DirectoryModel {
       page.ids = ids;
     }
     page.cursor = result.nextCursor; page.revision = result.directoryRevision;
-    page.state = result.scanState; page.error = result.error; page.taskId = result.taskId;
+    page.state = result.scanState; page.error = result.error; page.errorKind = result.error ? 'scan' : null; page.taskId = result.taskId;
     this.version++; return true;
   }
   fail(parentId: string, request: number, error: string) {
     const page = this.page(parentId); if (page.request !== request) return;
-    page.loading = false; page.error = error; this.version++;
+    page.loading = false; page.error = error; page.errorKind = 'load'; this.version++;
   }
   removeSubtree(id: string) {
     const page = this.pages.get(id);
@@ -84,8 +84,6 @@ export class DirectoryModel {
         rows.push({ key: id, kind: 'entry', entry, parentId, depth });
         if (entry.isDir && this.expanded.has(id)) visit(id, depth + 1, nextAncestors);
       }
-      if (page.error || page.loading || page.state !== 'ready' || !page.ids.length) rows.push({ key: `status:${parentId}`, kind: 'status', parentId, depth });
-      if (page.cursor && !page.loading && !page.error) rows.push({ key: `more:${parentId}`, kind: 'more', parentId, depth });
     };
     visit('', 0, new Set()); return rows;
   }

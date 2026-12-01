@@ -200,17 +200,54 @@ pub(crate) fn validate_selection(
     protocol: &str,
     effort: Option<&str>,
 ) -> Result<ModelCandidate, String> {
-    parse_model_id(model, protocol)?;
     let providers = crate::commands::providers::load_providers_inner(conn)?;
+    validate_selection_from(conn, &providers, model, protocol, effort)
+}
+
+fn validate_selection_from(
+    conn: &rusqlite::Connection, providers: &[Provider], model: &str, protocol: &str, effort: Option<&str>,
+) -> Result<ModelCandidate, String> {
+    let group_id = parse_model_id(model, protocol)?;
+    let group = read_config(conn)?.groups.into_iter().find(|g| g.id == group_id)
+        .ok_or("路由组已删除，请重新选择模型")?;
+    if !group.enabled { return Err(format!("路由组「{}」已停用", group.name)); }
     let real = crate::commands::model_route::model_candidates_from(&providers);
     let candidate = candidates(conn, &real)?
         .into_iter()
         .find(|c| c.model_id == model && c.protocol == protocol)
-        .ok_or("路由组已删除、停用或没有有效成员，请重新选择模型")?;
+        .ok_or_else(|| {
+            let cli = if protocol == "anthropic" { "claude" } else { "codex" };
+            let reasons: Vec<_> = group.members.iter().filter_map(|member| {
+                crate::commands::model_route::resolve_for_cli(&providers, &member.provider_id, cli, &member.model_id).err()
+            }).take(4).collect();
+            format!("路由组「{}」存在，但没有可用的 {} 成员；{}", group.name, protocol, reasons.join("；"))
+        })?;
     if effort.is_some_and(|e| !e.is_empty() && !candidate.efforts.contains_key(e)) {
         return Err("路由组成员不共同支持当前思考档位，请重新选择档位".into());
     }
     Ok(candidate)
+}
+
+/// 仅供“跟随父路由组”：保留稳定组身份，按子 CLI 重新验证协议资格。
+/// 显式子模型和已配置任务槽仍调用 validate_selection，不能自动纠正错误协议。
+pub(crate) fn inherit_selection_for_cli(
+    conn: &rusqlite::Connection,
+    parent_model: &str,
+    cli_id: &str,
+    effort: Option<&str>,
+) -> Result<String, String> {
+    let selected = inherited_model_id(parent_model, cli_id)?;
+    let protocol = crate::commands::model_route::cli_protocol(cli_id)?;
+    validate_selection(conn, &selected, protocol, effort)?;
+    Ok(selected)
+}
+
+fn inherited_model_id(parent_model: &str, cli_id: &str) -> Result<String, String> {
+    let (_, parent_protocol) = parent_model.rsplit_once("::")
+        .ok_or("父会话路由模型标识无效，请重新选择路由组")?;
+    let id = parse_model_id(parent_model, parent_protocol)?;
+    let protocol = crate::commands::model_route::cli_protocol(cli_id)?;
+    Ok(format!("{id}::{protocol}"))
 }
 
 pub(crate) fn candidates(
@@ -466,5 +503,34 @@ mod persistence_tests {
         assert!(parse_model_id("route-test::anthropic", "openai").is_err());
         first.provider_id = "other".into();
         assert!(candidates(&conn, &[first]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cr122_inheritance_reselects_protocol_and_revalidates_credentials() {
+        let conn = fixture();
+        let mut provider: Provider = serde_json::from_value(serde_json::json!({
+            "id":"deleted-provider","name":"测试双协议","protocol":"openai","disabled":false,
+            "headersJson":null,"fingerprintJson":null,"keys":[{"id":"k","alias":null,"masked":"placeholder","enabled":true,"protocol":"","models":[]}],
+            "endpoints":[{"id":"eo","enabled":true,"protocol":"openai","baseUrl":"https://example.invalid/v1"},{"id":"ea","enabled":true,"protocol":"anthropic","baseUrl":"https://example.invalid"}],
+            "models":[{"id":"r","providerId":"deleted-provider","modelId":"removed-model","displayName":"m","text":true,"vision":false,"imageGen":false,"efforts":{},"defaultEffort":null,"contextWindow":10000,"maxTokens":1000}]
+        })).unwrap();
+        let validate = |p: &Provider, cli: &str, effort: Option<&str>| {
+            let selected = inherited_model_id("route-test::openai", cli)?;
+            validate_selection_from(&conn, std::slice::from_ref(p), &selected, crate::commands::model_route::cli_protocol(cli)?, effort)
+        };
+        assert_eq!(validate(&provider, "codex", None).unwrap().model_id, "route-test::openai");
+        assert_eq!(validate(&provider, "grok", None).unwrap().model_id, "route-test::openai");
+        assert_eq!(validate(&provider, "claude", None).unwrap().model_id, "route-test::anthropic");
+        assert_eq!(provider.keys.len(), 1, "同一条通用密钥满足两类端点，不复制凭证");
+        provider.keys[0].protocol = "Responses".into();
+        let error = validate(&provider, "claude", None).unwrap_err();
+        assert!(error.contains("端点已启用") && error.contains("显式协议"), "{error}");
+        assert_eq!(validate(&provider, "codex", None).unwrap().model_id, "route-test::openai");
+        provider.keys[0].protocol.clear();
+        assert!(validate_selection_from(&conn, std::slice::from_ref(&provider), "route-test::openai", "anthropic", None).unwrap_err().contains("不兼容"));
+        assert!(validate(&provider, "claude", Some("high")).unwrap_err().contains("思考档位"));
+        provider.keys[0].models = vec!["other".into()];
+        assert!(validate(&provider, "claude", None).unwrap_err().contains("模型范围"));
+        assert!(inherited_model_id("route-test::bad", "claude").is_err());
     }
 }

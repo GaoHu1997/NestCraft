@@ -257,8 +257,8 @@ export interface FileNode {
 
 export const fsListDir = (rootUri: string, relPath: string) =>
   invoke<FileNode[]>("fs_list_dir", { rootUri, relPath });
-export const fsListTree = (rootUri: string, maxDepth?: number) =>
-  invoke<FileNode[]>("fs_list_tree", { rootUri, maxDepth });
+export const fsListTree = (rootUri: string, maxDepth?: number, relPath?: string) =>
+  invoke<FileNode[]>("fs_list_tree", { rootUri, maxDepth, relPath });
 export const fsReadFile = (rootUri: string, path: string) => invoke<string>("fs_read_file", { rootUri, path });
 export const fsWriteFile = (rootUri: string, path: string, content: string) =>
   invoke<void>("fs_write_file", { rootUri, path, content });
@@ -604,16 +604,29 @@ export interface ProbeItemState {
 export interface ProbeAttributionCandidate {
   name: string;
   family: string;
-  distance: number;
+  distance?: number;
+  modelId?: string;
+  rankScore?: number;
+  probability?: number | null;
 }
 export interface ProbeAttribution {
+  schemaVersion?: number;
+  executionState?: "complete" | "partial" | "failed" | "cancelled" | "skipped";
+  attributionState?: "ranked" | "accepted" | "ambiguous" | "out_of_reference" | "unavailable";
+  validSamples?: number;
+  reasonCodes?: string[];
+  reference?: { version: string; modelCount: number; sourceTier: string; collectedAt: string; scope?: string };
+  probabilityScope?: "closed_set" | null;
+  samples?: { index: number; expectedCount: number; parsedNumbers?: number; reasonCode: string; error: string; durationMs: number }[];
   consistency: "match" | "mismatch" | "unknown";
   claimedFamily: string;
   candidates: ProbeAttributionCandidate[];
   note: string;
 }
 export interface ProbeProgressEvent {
-  type: "probe";
+  type: "probe" | "fingerprint";
+  completed?: number;
+  valid?: number;
   index: number;
   code: string;
   name: string;
@@ -656,13 +669,14 @@ export interface ProbeHistoryItem {
   attribution?: ProbeAttribution | null;
   createdAt: number;
 }
-export const modelProbeRun = (providerId: string, modelId: string, onEvent: (ev: ProbeProgressEvent) => void) =>
+export const modelProbeRun = (providerId: string, modelId: string, onEvent: (ev: ProbeProgressEvent) => void, runId?: string) =>
   import("@tauri-apps/api/core").then(({ invoke: inv, Channel }) => {
     const ch = new Channel<ProbeProgressEvent>();
     ch.onmessage = onEvent;
-    return inv<ProbeReport>("model_probe_run", { providerId, modelId, channel: ch });
+    return inv<ProbeReport>("model_probe_run", { providerId, modelId, runId, channel: ch });
   });
 export const modelProbeHistoryList = () => invoke<ProbeHistoryItem[]>("model_probe_history_list");
+export const modelProbeCancelFingerprint = (runId: string) => invoke<boolean>("model_probe_cancel_fingerprint", { runId });
 
 // ---------- SDK ----------
 
@@ -913,10 +927,10 @@ export type ChatEvent =
   | { type: "toolResult"; toolId: string; content: string; isError: boolean; exitCode?: number | null }
   | { type: "approvalRequest"; requestId: string; toolName: string; inputJson: string; risk: string }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens: number }
-  | { type: "subagent"; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null }
+  | { type: "subagent"; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null; taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null; generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null; toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null }
   /** CR-102：detail 为内核/平台原始错误全文；delayMs 内核重连未知时为 null。 */
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number | null; reason: string; detail?: string | null }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; persisted?: boolean }
   /** CR-037：done 不再携带原 sessionRef；判定结果 + 脱敏指纹，前端据此更新绑定状态。 */
   | {
       type: "done";

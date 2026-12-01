@@ -6,6 +6,7 @@
 //! - 密钥明文仅存受管文件（app_data_dir/secrets.json，0600 权限），DB 存掩码与引用
 
 use crate::db;
+use crate::commands::model_route::key_supports_protocol;
 use crate::models::{EffortMap, ModelCandidate, ModelConfig, Provider, ProviderEndpoint, ProviderKey, now_ms, new_id};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -209,7 +210,7 @@ pub struct KeyDraft {
     pub alias: Option<String>,
     pub secret: Option<String>, // 明文仅出现在保存请求，存入受管文件
     pub enabled: bool,
-    /// CR-059：'' 沿用供应商默认；Chat/Responses → OpenAI 端点；Anthropic → Anthropic 端点。
+    /// CR-122：'' 通用；显式 Chat/Responses → OpenAI 端点；Anthropic → Anthropic 端点。
     #[serde(default)]
     pub protocol: String,
     /// CR-059：该密钥可用模型（空 = 全部）。
@@ -381,7 +382,7 @@ fn save_provider_inner(
             },
         };
         if !matches!(k.protocol.as_str(), "" | "Chat" | "Responses" | "Anthropic") {
-            return Err("密钥协议只能是默认、Chat、Responses 或 Anthropic".into());
+            return Err("密钥协议只能是通用、Chat、Responses 或 Anthropic".into());
         }
         let models_json = serde_json::to_string(&k.models).map_err(|e| e.to_string())?;
         tx.execute(
@@ -591,14 +592,9 @@ async fn provider_listing_rows(app: &tauri::AppHandle, provider_id: &str) -> Res
             rusqlite::params![provider_id, protocol], |r| r.get(0),
         ).map_err(|_| "没有与供应商协议匹配的启用端点".to_string())?;
         let secrets = secrets_read(app)?;
-        let refs = {
-            let mut stmt = conn.prepare("SELECT secretRef FROM provider_key WHERE providerId=?1 AND enabled=1 ORDER BY createdAt, id")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt.query_map([provider_id], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
-        };
+        let refs = key_refs_for_protocol(conn, provider_id, &protocol)?;
         let key = refs.iter().find_map(|r| secrets.get(r).filter(|s| !s.trim().is_empty()).cloned())
-            .ok_or("供应商没有可用的启用密钥")?;
+            .ok_or("供应商没有可用于当前端点的启用密钥")?;
         if key.contains(['\r', '\n']) { return Err("密钥含无效字符".into()); }
         let headers: BTreeMap<String, String> = match headers.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(s) => serde_json::from_str(s).map_err(|_| "高级请求头格式无效".to_string())?,
@@ -766,38 +762,23 @@ pub struct KeyTarget {
     pub base_url: String,
 }
 
-fn key_wire(protocol: &str) -> &'static str {
-    match protocol {
-        "Anthropic" => "anthropic",
-        _ => "openai",
-    }
+/// 模型发现和端点检测使用同一密钥协议资格；这里只返回引用，不读取秘密值。
+fn key_refs_for_protocol(conn: &rusqlite::Connection, provider_id: &str, protocol: &str) -> Result<Vec<String>, String> {
+    let mut stmt = conn.prepare("SELECT secretRef, protocol FROM provider_key WHERE providerId=?1 AND enabled=1 ORDER BY createdAt, id")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([provider_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())))
+        .map_err(|e| e.to_string())?;
+    let rows = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().filter(|(_, key_protocol)| key_supports_protocol(key_protocol, protocol)).map(|(reference, _)| reference).collect())
 }
 
-/// 解析某密钥应使用的端点（r8：密钥协议决定端点，只有「默认」才沿用供应商协议）。
-fn resolve_key_target(
-    key_protocol: &str,
-    provider_protocol: &str,
-    endpoints: &[(String, String)],
-) -> Result<KeyTarget, String> {
-    let wire = if key_protocol.is_empty() { provider_protocol.to_string() } else { key_wire(key_protocol).to_string() };
-    let base = endpoints.iter().find(|(p, _)| p == &wire).map(|(_, u)| u.clone())
-        .ok_or_else(|| if wire == "anthropic" { "该密钥使用 Anthropic 协议，但没有启用且已填写的 Anthropic 端点".to_string() }
-                      else { "该密钥使用 OpenAI 协议，但没有启用且已填写的 OpenAI 端点".to_string() })?;
-    Ok(KeyTarget { wire, base_url: base })
-}
-
-/// 探测目标列表：未指定协议的密钥，按供应商协议端点 + 另一协议端点（若有地址）各问一次。
+/// 通用密钥可探测两类已配端点；显式协议只探测匹配端点，供应商默认仅决定顺序。
 fn probe_targets(key_protocol: &str, provider_protocol: &str, endpoints: &[(String, String)]) -> Vec<KeyTarget> {
-    if !key_protocol.is_empty() {
-        return resolve_key_target(key_protocol, provider_protocol, endpoints).into_iter().collect();
-    }
-    let mut out = Vec::new();
-    if let Ok(t) = resolve_key_target("", provider_protocol, endpoints) { out.push(t); }
-    let other = if provider_protocol == "anthropic" { "openai" } else { "anthropic" };
-    if let Some((_, url)) = endpoints.iter().find(|(p, _)| p == other) {
-        if !url.trim().is_empty() { out.push(KeyTarget { wire: other.to_string(), base_url: url.clone() }); }
-    }
-    out
+    let order = if provider_protocol == "anthropic" { ["anthropic", "openai"] } else { ["openai", "anthropic"] };
+    order.into_iter().filter(|wire| key_supports_protocol(key_protocol, wire)).filter_map(|wire| {
+        endpoints.iter().find(|(p, url)| p == wire && !url.trim().is_empty())
+            .map(|(_, url)| KeyTarget { wire: wire.to_string(), base_url: url.clone() })
+    }).collect()
 }
 
 /// 取一个端点的模型清单（仅用于范围探测；失败返回错误，调用方跳过该 target）。
@@ -933,19 +914,14 @@ pub async fn fingerprint_check(app: tauri::AppHandle, provider_id: String) -> Re
     let mut results = Vec::new();
     for (ep_id, base) in endpoints {
         let probe_url = models_url(&base)?;
-        // 取该供应商第一条密钥
-        let key_ref: Option<String> = {
+        // 仅选择通用或显式匹配当前端点协议的启用密钥。
+        let key_refs = {
             let guard = db::conn()?;
             let conn = guard.as_ref().ok_or("db not initialized")?;
-            conn.query_row(
-                "SELECT secretRef FROM provider_key WHERE providerId=?1 AND enabled=1 ORDER BY createdAt LIMIT 1",
-                [&provider_id],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .ok()
-            .flatten()
+            key_refs_for_protocol(conn, &provider_id, &protocol)?
         };
-        let key = key_ref.and_then(|k| secrets.get(&k).cloned()).unwrap_or_default();
+        let key = key_refs.iter().find_map(|r| secrets.get(r).filter(|s| !s.trim().is_empty()).cloned())
+            .ok_or("供应商没有可用于当前端点的启用密钥")?;
         let status = probe_endpoint(&probe_url, &key, &protocol).await;
         results.push(serde_json::json!({ "endpointId": ep_id, "url": probe_url, "status": status }));
     }
@@ -1246,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    fn cr068_empty_key_protocol_inherits_provider_and_never_crosses() {
+    fn cr068_empty_key_protocol_is_universal_with_default_as_preference_only() {
         let conn = route_database();
         insert_provider(&conn, "p-anth", "anthropic", false);
         insert_endpoint(&conn, "e-anthropic", "p-anth", "anthropic", "https://anthropic.example", true, 1);
@@ -1257,11 +1233,88 @@ mod tests {
         let providers = load_providers_inner(&conn).unwrap();
         let candidates = model_candidates_from(&providers);
         let protocols: Vec<&str> = candidates.iter().map(|candidate| candidate.protocol.as_str()).collect();
-        assert_eq!(protocols, vec!["anthropic"], "空协议密钥只继承 Anthropic，不产生 OpenAI 候选");
+        assert_eq!(protocols, vec!["anthropic", "openai"], "通用密钥产生两类候选，默认协议只决定顺序");
         let claude = resolve_for_cli(&providers, "p-anth", "claude", "remote-model").unwrap();
         assert_eq!((claude.protocol, claude.endpoint.id.as_str(), claude.key.id.as_str()), ("anthropic", "e-anthropic", "k-default"));
-        let codex = resolve_for_cli(&providers, "p-anth", "codex", "remote-model").unwrap_err();
-        assert!(codex.contains("openai"), "应明确缺少 OpenAI 密钥：{codex}");
+        for cli in ["codex", "grok"] {
+            let route = resolve_for_cli(&providers, "p-anth", cli, "remote-model").unwrap();
+            assert_eq!((route.protocol, route.endpoint.id.as_str(), route.key.id.as_str()), ("openai", "e-openai", "k-default"));
+        }
+        assert_eq!(providers[0].keys.len(), 1);
+        assert!(providers[0].keys[0].protocol.is_empty());
+    }
+
+    #[test]
+    fn cr122_key_protocol_save_and_reload_preserve_empty_and_explicit_values() {
+        let conn = route_database();
+        insert_provider(&conn, "p1", "openai", false);
+        insert_key(&conn, "key-one", "p1", true, "", None, 1);
+        let mut secrets = BTreeMap::from([("unexecutable-secret-key-one".into(), "fixture-only".into())]);
+        for protocol in ["", "Chat", "Responses", "Anthropic", ""] {
+            let mut d = draft(None);
+            d.keys[0].enabled = true;
+            d.keys[0].protocol = protocol.into();
+            save_provider_inner(&conn, d, &mut secrets, |_| Ok(())).unwrap();
+            let providers = load_providers_inner(&conn).unwrap();
+            assert_eq!(providers[0].keys.len(), 1);
+            assert_eq!(providers[0].keys[0].id, "key-one");
+            assert_eq!(providers[0].keys[0].protocol, protocol);
+            assert_eq!(key_secret_ref(&conn, "p1", "key-one").unwrap(), "unexecutable-secret-key-one");
+        }
+        let mut d = draft(None);
+        d.keys[0].id = None;
+        d.keys[0].secret = Some("new-fixture-only".into());
+        save_provider_inner(&conn, d, &mut secrets, |_| Ok(())).unwrap();
+        let providers = load_providers_inner(&conn).unwrap();
+        assert_eq!(providers[0].keys.len(), 1);
+        assert!(providers[0].keys[0].protocol.is_empty());
+    }
+
+    #[test]
+    fn cr122_discovery_refs_and_probes_respect_common_protocol_eligibility() {
+        let conn = route_database();
+        insert_provider(&conn, "p", "openai", false);
+        for (id, enabled, protocol, order) in [("a", true, "Anthropic", 1), ("o", true, "Responses", 2),
+            ("u", true, "", 3), ("d", false, "", 4), ("x", true, "unknown", 5)] {
+            insert_key(&conn, id, "p", enabled, protocol, None, order);
+        }
+        assert_eq!(key_refs_for_protocol(&conn, "p", "openai").unwrap(), ["unexecutable-secret-o", "unexecutable-secret-u"]);
+        assert_eq!(key_refs_for_protocol(&conn, "p", "anthropic").unwrap(), ["unexecutable-secret-a", "unexecutable-secret-u"]);
+        assert!(key_refs_for_protocol(&conn, "p", "unknown").unwrap().is_empty());
+
+        let endpoints = vec![("openai".into(), "https://openai.example.invalid".into()),
+            ("anthropic".into(), "https://anthropic.example.invalid".into())];
+        for default in ["openai", "anthropic"] {
+            let targets = probe_targets("", default, &endpoints);
+            assert_eq!(targets.len(), 2);
+            assert_eq!(targets[0].wire, default);
+            for (protocol, wire) in [("Chat", "openai"), ("Responses", "openai"), ("Anthropic", "anthropic")] {
+                let targets = probe_targets(protocol, default, &endpoints);
+                assert_eq!(targets.len(), 1);
+                assert_eq!(targets[0].wire, wire);
+            }
+            assert!(probe_targets("unknown", default, &endpoints).is_empty());
+        }
+        assert_eq!(probe_targets("", "openai", &endpoints[1..]).len(), 1, "通用密钥可在默认端点缺失时探测另一已配端点");
+        assert!(probe_targets("Chat", "anthropic", &endpoints[1..]).is_empty());
+        assert!(probe_targets("", "openai", &[("openai".into(), "  ".into())]).is_empty());
+    }
+
+    #[test]
+    fn cr122_legacy_null_protocol_reads_as_universal() {
+        let conn = route_database();
+        conn.execute_batch("ALTER TABLE provider_key RENAME TO old_provider_key;
+            CREATE TABLE provider_key(id TEXT PRIMARY KEY,providerId TEXT,alias TEXT,secretRef TEXT,masked TEXT,enabled INTEGER,createdAt INTEGER,protocol TEXT,modelsJson TEXT,scopeSource TEXT,probedAt INTEGER);").unwrap();
+        insert_provider(&conn, "p", "openai", false);
+        insert_key(&conn, "u", "p", true, "", None, 1);
+        conn.execute("UPDATE provider_key SET protocol=NULL WHERE id='u'", []).unwrap();
+        insert_endpoint(&conn, "oa", "p", "openai", "https://openai.example.invalid", true, 1);
+        insert_endpoint(&conn, "an", "p", "anthropic", "https://anthropic.example.invalid", true, 2);
+        insert_model(&conn, "m", "p", "model", true, false);
+        let providers = load_providers_inner(&conn).unwrap();
+        assert!(providers[0].keys[0].protocol.is_empty());
+        assert_eq!(model_candidates_from(&providers).len(), 2);
+        assert_eq!(key_refs_for_protocol(&conn, "p", "anthropic").unwrap(), ["unexecutable-secret-u"]);
     }
 
     #[test]

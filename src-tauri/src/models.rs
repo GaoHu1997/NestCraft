@@ -185,7 +185,7 @@ pub struct ProviderKey {
     pub alias: Option<String>,
     pub masked: String,
     pub enabled: bool,
-    /// CR-059：该密钥请求使用的协议（'' 沿用供应商默认；Chat/Responses → OpenAI 端点，Anthropic → Anthropic 端点）。
+    /// CR-122：密钥协议限制（'' 通用；Chat/Responses → OpenAI 端点，Anthropic → Anthropic 端点）。
     #[serde(default)]
     pub protocol: String,
     /// CR-059：该密钥可用的模型（空 = 全部，后续新增自动覆盖）。

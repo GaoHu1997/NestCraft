@@ -1,7 +1,7 @@
 /* CR-100 / UI-CR100-v1：AI 侧栏按实际容器宽度适配。
    继承 CR-096（12.5px 正文、灰帽、12px 圆角、轮次浮框），只补窄栏档位。
 
-   为什么用容器查询：AI 侧栏宽度由 usePaneWidth 固定为 320～620px（默认 372），
+   为什么用容器查询：AI 侧栏宽度由 usePaneWidth 固定为 320～620px（CR-122 默认 520），
    而既有紧凑规则多按整窗视口断点触发。宽窗口里的窄侧栏因此仍使用宽版布局，
    出现运行栏挤压、正文缩进过大、浮层越出侧栏。
 
@@ -34,7 +34,7 @@
   .chat-msgs.chat-zcode-messages { padding-left: 12px; padding-right: 12px; }
   .chat-msgs.chat-zcode-messages .chat-tool-group-body { padding-left: 10px; }
   .chat-composer-wrap .chat-composer > .chat-ta { padding-left: 10px; }
-  .chat-composer-wrap .chat-composer .chat-controls-trailing > .chat-ctl-chip.model { min-width: 56px; }
+  .chat-composer-wrap .chat-composer .chat-controls-trailing > .chat-ctl-chip.model { min-width: 0; }
 }
 
 /* ---------- 4. 浮层与长内容不越出侧栏 ---------- */

@@ -2,7 +2,7 @@ import { Icon } from "@/components/icons";
 /** 项目工作区：需求贯通阅读 / 设计（UI/模型）/ 编码（文件/Git + 编辑器 + AI）；
  *  办公项目（CR-043）：文件树 + 文档查看器 + 统一 AI 侧栏。 */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "@/api";
 import type { RequirementNode } from "@/api";
 import { useApp } from "@/store/app";
@@ -19,6 +19,7 @@ import type { ChatController } from "@/modules/chat/ChatPanel";
 import { Workbench, emptyAuxState } from "@/modules/workbench/Workbench";
 import type { AuxTarget, WorkbenchAuxState } from "@/modules/workbench/Workbench";
 import { RequirementsReading } from "./RequirementsReading";
+import { mergeInFlight } from "./projectLoading";
 import { blankNodeForm, frontMatter, patchFrontMatter, stripFrontMatter, acSection, writeAcSection, NodeFields, KIND_DIR, type NodeForm } from "./requirementForm";
 import { flattenRequirements, mergeRequirementSources, normalizedSource } from "./requirementSources";
 import { PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
@@ -28,11 +29,21 @@ import "@/modules/office/office.css";
 
 type Tab = "workbench" | "requirements" | "design" | "tasks" | "code";
 
+/** UI-BUG023-v1：未访问页不执行其effect；首次进入后只隐藏，不销毁编辑与滚动实例。 */
+function VisitedPane({ selected, active, children }: { selected: boolean; active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  return <section className="pw-pane" role="tabpanel" hidden={!selected}>{(active || visited) ? children : null}</section>;
+}
+
+const readDesignFiles = mergeInFlight((rootUri: string) => api.fsListTree(rootUri, 20, "docs"));
+
 export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?: boolean; chatController?: ChatController | null; chatSlotRef?: (slot: HTMLDivElement | null) => void }) {
   const { go, route, aiVisible, setAiVisible } = useApp();
   const toast = useToast();
   const [project, setProject] = useState<api.Project | null>(null);
   const [loading, setLoading] = useState(true);
+  const projectRequest = useRef(0);
   const [tab, setTab] = useState<Tab>(props.tab);
   const [reqFocus, setReqFocus] = useState<string | null>(null);
   /* UI-CR066 r2：从需求导图打开模型文档时，定位「设计 → 数据库」的对应文件。 */
@@ -47,18 +58,21 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
     if (target.kind === "requirement") { setReqFocus(target.key.replace(/^req:/, "")); changeTab("requirements"); return; }
     if (target.kind === "office-file") { changeTab("code"); return; }
     changeTab("code");
-  }, []);
+  }, [props.projectId, go]);
   const active = props.visible !== false && route.page === "project" && route.projectId === props.projectId;
   useEffect(() => setTab(props.tab), [props.tab]);
 
   const reload = useCallback(async () => {
+    const seq = ++projectRequest.current;
     setLoading(true);
     try {
       const list = await api.listProjects();
+      if (projectRequest.current !== seq) return;
       setProject(list.find(p => p.id === props.projectId) ?? null);
-    } catch (e) { toast(String(e), "err"); } finally { setLoading(false); }
+    } catch (e) { if (projectRequest.current === seq) { setProject(null); toast(String(e), "err"); } }
+    finally { if (projectRequest.current === seq) setLoading(false); }
   }, [props.projectId, toast]);
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => { void reload(); return () => { projectRequest.current++; }; }, [reload]);
   const changeTab = (next: Tab) => { setTab(next); go({ page: "project", projectId: props.projectId, tab: next }); };
   // CR-052 / UI-TAB-001：项目页签溢出统一走共享「更多」下拉；右侧 AI 入口固定不受收缩影响。
   /* CR-054：代码与办公两类项目都在最前加入「工作台」。
@@ -90,8 +104,9 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
     });
   }, [project, active, tab]);
 
-  if (loading) return <div className="pagebody"><Empty title="加载项目…" /></div>;
+  if (loading || (project && project.id !== props.projectId)) return <div className="pagebody"><Empty title="加载项目…" /></div>;
   if (!project) return <div className="pagebody"><Empty title="项目不存在或已删除" /></div>;
+  const scope = JSON.stringify([project.id, project.rootUri]);
   return <div className="pw-shell">
     <div ref={pwTabsOverflow.barRef} className="pw-top" role="tablist" aria-label="项目页签">
       <div ref={pwTabsOverflow.hostRef} className="tab-overflow-host">
@@ -124,10 +139,10 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
         />
       </section>
       {project.kind === "code" ? <>
-        <section className="pw-pane" role="tabpanel" hidden={tab !== "requirements"}><RequirementsPane project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)} onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} /></section>
-        <section className="pw-pane" role="tabpanel" hidden={tab !== "design"}><DesignPane project={project} focus={designFocus} /></section>
-        <section className="pw-pane" role="tabpanel" hidden={tab !== "tasks"}><TasksPane project={project} onRequirements={() => changeTab("requirements")} /></section>
-        <section className="pw-pane" role="tabpanel" hidden={tab !== "code"}><CodePane project={project} visible={active && tab === "code"} /></section>
+        <VisitedPane key={`${scope}:requirements`} selected={tab === "requirements"} active={active && tab === "requirements"}><RequirementsPane project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)} onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} /></VisitedPane>
+        <VisitedPane key={`${scope}:design`} selected={tab === "design"} active={active && tab === "design"}><DesignPane project={project} focus={designFocus} /></VisitedPane>
+        <VisitedPane key={`${scope}:tasks`} selected={tab === "tasks"} active={active && tab === "tasks"}><TasksPane project={project} onRequirements={() => changeTab("requirements")} /></VisitedPane>
+        <VisitedPane key={`${scope}:code`} selected={tab === "code"} active={active && tab === "code"}><CodePane project={project} visible={active && tab === "code"} /></VisitedPane>
       </> : <OfficeWorkspace project={project} tab={tab} active={active} onOpenFile={() => changeTab("code")} />}
     </div>
   </div>;
@@ -494,6 +509,7 @@ function DesignPane({ project, focus }: { project: api.Project; focus?: { sectio
   const [error, setError] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [html, setHtml] = useState("");
+  const directoryRequest = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const tocPane = usePaneWidth(`project:${project.id}`, "design-toc", { default: 240, min: 160, max: 360, side: "right", containerRef: rootRef, reserve: 56, minCenter: 320, overlayInset: 56 });
   const [busy, setBusy] = useState(false);
@@ -501,13 +517,16 @@ function DesignPane({ project, focus }: { project: api.Project; focus?: { sectio
   const [sourceView, setSourceView] = useState(false);
   const docRef = useRef<HTMLDivElement>(null);
   const reload = useCallback(async () => {
+    const seq = ++directoryRequest.current;
     setLoading(true); setError(null);
     try {
-      const tree = await api.fsListTree(project.rootUri, 20);
+      const tree = await readDesignFiles(project.rootUri);
+      if (directoryRequest.current !== seq) return;
       setFiles(tree.filter(f => !f.isDir && projectRelativePath(project.rootUri, f.path).startsWith("docs/")).sort((a, b) => a.path.localeCompare(b.path)));
-    } catch (e) { setError(String(e)); } finally { setLoading(false); }
+    } catch (e) { if (directoryRequest.current === seq) setError(String(e)); }
+    finally { if (directoryRequest.current === seq) setLoading(false); }
   }, [project.rootUri]);
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => { void reload(); return () => { directoryRequest.current++; }; }, [reload]);
   /* UI-CR066 r2：从导图打开模型文档时切到对应分区并定位文件。 */
   useEffect(() => {
     if (!focus) return;

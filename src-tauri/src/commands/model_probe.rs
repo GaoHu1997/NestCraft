@@ -2,7 +2,7 @@
 //!
 //! 对用户已配置的供应商端点顺序执行 20 针黑盒探针（OpenAI Chat / Anthropic Messages 双协议），
 //! 100 分制扣分 + 真伪×渠道双轴判决（CR-058 §2 / LLD-CR058 §4～§5、§10）。
-//! P20 输出「与声称家族一致性 + 最像的已知候选 top-3」归因面板数据，永不扣分/封顶/改判真伪轴。
+//! CR-120 P20：三独立样本与固定公开参考的本地排名；独立身份／库外未验证，consistency保持unknown，永不扣分/封顶/改判真伪轴。
 //! 密钥仅在后端当次请求栈内使用，不落日志、不进结果 JSON；请求不跟随重定向。
 //! 逐针进度经 tauri ipc Channel 推送；历史入库保留最近 10 条（DB-CR058）。
 
@@ -1996,264 +1996,11 @@ fn probe_cache_hit(target: &Target, model: &str, reasoning: bool) -> ProbeOutcom
 }
 
 // ---------------------------------------------------------------------------
-// r5 P20：行为指纹与归因（LLD-CR058 §10；RESEARCH-006 §5.2 阶段 B / §6）
-// 纯统计、零 ML 依赖：数字偏好序列结构特征 + 身份自述弱信号，与内置基线库比对。
-// 首版基线 calibrated=false（未用真实官方端点校准），候选名如实标注「未校准基线」。
-// P20 权重 0：永不扣分/封顶/改判真伪轴；结论为概率性提示（「最像的已知候选」）。
-// ---------------------------------------------------------------------------
+// CR-120：固定公开参考、本地排名、三样本与执行原因分离。
+mod fingerprint;
 
-/// P20 归因输出（随 report.attribution 返回并存入 resultJson）。
-#[derive(Clone, Debug)]
-pub struct Attribution {
-    pub consistency: &'static str, // match | mismatch | unknown
-    pub claimed_family: String,
-    pub candidates: Vec<(String, String, f64)>, // (display_name, family, distance)
-    pub note: String,
-}
-
-impl Attribution {
-    fn to_json(&self) -> Value {
-        json!({
-            "consistency": self.consistency,
-            "claimedFamily": self.claimed_family,
-            "candidates": self.candidates.iter().map(|(n, f, d)| json!({ "name": n, "family": f, "distance": (d * 100.0).round() / 100.0 })).collect::<Vec<_>>(),
-            "note": self.note,
-        })
-    }
-    fn unknown(reason: &str) -> Self {
-        Attribution {
-            consistency: "unknown",
-            claimed_family: "unknown".into(),
-            candidates: Vec::new(),
-            note: reason.into(),
-        }
-    }
-}
-
-/// 数字序列结构特征（6 维，各维已归一到 [0,1] 量级）：
-/// 均值位置 / 标准差 / 重复率 / 最长单调段占比 / 末位数字熵 / 小值(≤50)偏好。
-/// 依据 NumPrint（arXiv:2611.14010）「数字偏好可作模型指纹」；首版用结构统计量而非学习分类器。
-pub fn sequence_features(nums: &[i64]) -> Option<[f64; 6]> {
-    if nums.len() < 16 {
-        return None;
-    }
-    let n = nums.len() as f64;
-    let mean = nums.iter().sum::<i64>() as f64 / n;
-    let var = nums.iter().map(|x| (*x as f64 - mean).powi(2)).sum::<f64>() / n;
-    let std = var.sqrt();
-    let mut sorted = nums.to_vec();
-    sorted.sort_unstable();
-    let uniq = {
-        let mut u = 1usize;
-        for w in sorted.windows(2) {
-            if w[0] != w[1] {
-                u += 1;
-            }
-        }
-        u
-    };
-    let repeat_rate = 1.0 - uniq as f64 / n;
-    // 最长严格单调（升或降）连续段
-    let mut longest = 1usize;
-    let mut run_up = 1usize;
-    let mut run_down = 1usize;
-    for w in nums.windows(2) {
-        run_up = if w[1] > w[0] { run_up + 1 } else { 1 };
-        run_down = if w[1] < w[0] { run_down + 1 } else { 1 };
-        longest = longest.max(run_up).max(run_down);
-    }
-    let monotonic = longest as f64 / n;
-    // 末位数字（0-9）分布熵，归一到 log2(10)
-    let mut last_digits = [0usize; 10];
-    for x in nums {
-        last_digits[(x.rem_euclid(10)) as usize] += 1;
-    }
-    let entropy = {
-        let mut h = 0f64;
-        for c in last_digits {
-            if c > 0 {
-                let p = c as f64 / n;
-                h -= p * p.log2();
-            }
-        }
-        h / 10f64.log2()
-    };
-    let small_pref = nums.iter().filter(|x| **x <= 50).count() as f64 / n;
-    Some([
-        (mean / 355.0).clamp(0.0, 1.0),
-        (std / 180.0).clamp(0.0, 1.0),
-        repeat_rate.clamp(0.0, 1.0),
-        monotonic.clamp(0.0, 1.0),
-        entropy.clamp(0.0, 1.0),
-        small_pref.clamp(0.0, 1.0),
-    ])
-}
-
-/// 从响应文本宽松解析整数序列（逗号/空格/换行/顿号分隔，容忍前后缀文字与代码块）。
-pub fn parse_number_sequence(text: &str) -> Vec<i64> {
-    let cleaned: String = text.chars().map(|c| if c.is_ascii_digit() { c } else { ' ' }).collect();
-    cleaned
-        .split_whitespace()
-        .filter_map(|t| t.parse::<i64>().ok())
-        .filter(|x| (1..=355).contains(x))
-        .collect()
-}
-
-struct BaselineEntry {
-    id: &'static str,
-    family: &'static str,
-    /// 结构特征参考向量（首版为公开行为研究不可得时的保守先验，calibrated=false 如实标注）。
-    features: [f64; 6],
-    vendor_keywords: &'static [&'static str],
-}
-
-/// 内置基线库（首版未校准：features 为区分性先验占位，待官方端点实测采集替换；
-/// 每条候选在前端显示时带「未校准基线」后缀，不冒充实测指纹）。
-const FINGERPRINT_BASELINES: &[BaselineEntry] = &[
-    BaselineEntry { id: "gpt-5.x（未校准基线）", family: "openai", features: [0.50, 0.55, 0.10, 0.12, 0.92, 0.14], vendor_keywords: &["openai", "gpt", "chatgpt"] },
-    BaselineEntry { id: "claude-sonnet-5.x（未校准基线）", family: "anthropic", features: [0.48, 0.52, 0.08, 0.10, 0.90, 0.16], vendor_keywords: &["anthropic", "claude"] },
-    BaselineEntry { id: "gemini-3.x（未校准基线）", family: "google", features: [0.52, 0.58, 0.12, 0.14, 0.88, 0.13], vendor_keywords: &["google", "gemini", "deepmind"] },
-    BaselineEntry { id: "deepseek-v4.x（未校准基线）", family: "deepseek", features: [0.45, 0.60, 0.18, 0.20, 0.82, 0.20], vendor_keywords: &["deepseek", "深度求索"] },
-    BaselineEntry { id: "glm-5.x（未校准基线）", family: "zhipu", features: [0.42, 0.58, 0.22, 0.24, 0.78, 0.24], vendor_keywords: &["zhipu", "智谱", "glm", "chatglm"] },
-    BaselineEntry { id: "qwen3.x-max（未校准基线）", family: "qwen", features: [0.46, 0.56, 0.16, 0.18, 0.84, 0.19], vendor_keywords: &["alibaba", "qwen", "阿里", "通义"] },
-    BaselineEntry { id: "minimax-m3（未校准基线）", family: "minimax", features: [0.40, 0.62, 0.26, 0.28, 0.74, 0.27], vendor_keywords: &["minimax", "稀宇", "abab"] },
-    BaselineEntry { id: "grok-4.x（未校准基线）", family: "xai", features: [0.55, 0.60, 0.14, 0.16, 0.86, 0.12], vendor_keywords: &["xai", "grok", "x.ai"] },
-    BaselineEntry { id: "kimi-k3（未校准基线）", family: "moonshot", features: [0.44, 0.57, 0.20, 0.22, 0.80, 0.22], vendor_keywords: &["moonshot", "kimi", "月之暗面"] },
-    BaselineEntry { id: "doubao-2.x-pro（未校准基线）", family: "bytedance", features: [0.43, 0.59, 0.24, 0.26, 0.76, 0.25], vendor_keywords: &["bytedance", "字节", "doubao", "豆包", "skylark"] },
-    BaselineEntry { id: "hunyuan-turbo（未校准基线）", family: "tencent", features: [0.41, 0.61, 0.25, 0.27, 0.75, 0.26], vendor_keywords: &["tencent", "腾讯", "hunyuan", "混元"] },
-    BaselineEntry { id: "ernie-4.5（未校准基线）", family: "baidu", features: [0.47, 0.54, 0.19, 0.21, 0.81, 0.18], vendor_keywords: &["baidu", "百度", "ernie", "文心"] },
-];
-
-/// 结构特征欧氏距离（各维已在 [0,1]，除以 sqrt(6) 归一到 [0,1]）。
-pub fn feature_distance(a: &[f64; 6], b: &[f64; 6]) -> f64 {
-    let sum: f64 = a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum();
-    (sum / 6.0).sqrt()
-}
-
-/// 一致性阈值（首版保守值，未经真实网关校准；LLD-CR058 §10.2 登记）。
-const FP_MATCH_THRESHOLD: f64 = 0.25;
-
-/// P20 核心判定（纯函数，可单测）：数字序列特征 + 身份自述 → 三态一致性 + top-3 候选。
-pub fn attribute_fingerprint(model_id: &str, nums: &[i64], identity_text: &str) -> Attribution {
-    let claimed = family_of(model_id).to_string();
-    let features = match sequence_features(nums) {
-        Some(f) => f,
-        None => return Attribution::unknown("无法判定：数字偏好序列不可解析或过短"),
-    };
-    let mut scored: Vec<(usize, f64)> = FINGERPRINT_BASELINES
-        .iter()
-        .enumerate()
-        .map(|(i, b)| (i, feature_distance(&features, &b.features)))
-        .collect();
-    scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    let top3: Vec<(String, String, f64)> = scored
-        .iter()
-        .take(3)
-        .map(|(i, d)| {
-            let b = &FINGERPRINT_BASELINES[*i];
-            (b.id.to_string(), b.family.to_string(), *d)
-        })
-        .collect();
-    let (best_family, best_dist) = (top3[0].1.clone(), top3[0].2);
-    // 身份自述弱信号：命中厂商关键词只作佐证，不单独定态。
-    let lower = identity_text.to_lowercase();
-    let identity_family = FINGERPRINT_BASELINES
-        .iter()
-        .find(|b| b.vendor_keywords.iter().any(|k| lower.contains(k)))
-        .map(|b| b.family);
-    let mut notes: Vec<String> = Vec::new();
-    let consistency = if best_dist > FP_MATCH_THRESHOLD {
-        notes.push("与所有已知候选都不像（基线库外或私有部署）；无法判定，不指认".into());
-        "unknown"
-    } else if claimed != "unknown" && best_family == claimed {
-        notes.push(format!("数字偏好贴近声称家族（最像 {} d={:.2}）", top3[0].0, best_dist));
-        "match"
-    } else if claimed != "unknown" {
-        notes.push(format!("数字偏好偏离声称家族，最像 {} d={:.2}", top3[0].0, best_dist));
-        "mismatch"
-    } else {
-        notes.push(format!("声称家族未知；最近候选 {} d={:.2}（仅提示）", top3[0].0, best_dist));
-        "unknown"
-    };
-    if let Some(idf) = identity_family {
-        if consistency == "mismatch" && idf == best_family {
-            notes.push("身份自述与最近候选同厂（佐证）".into());
-        } else if consistency == "match" && idf != claimed {
-            notes.push("身份自述指向其他厂商（弱信号，供复核）".into());
-        }
-    }
-    notes.push("概率性提示，不构成实锤；基线未校准".into());
-    Attribution {
-        consistency,
-        claimed_family: claimed,
-        candidates: if consistency == "unknown" && best_dist > FP_MATCH_THRESHOLD { Vec::new() } else { top3 },
-        note: notes.join("；"),
-    }
-}
-
-/// P20 探针：全新短会话两条请求（数字偏好序列 + 身份自述），不复用任何多轮上下文。
-fn probe_fingerprint(target: &Target, model: &str, reasoning: bool, salt: &str) -> (ProbeOutcome, Attribution) {
-    let start = Instant::now();
-    let seq_prompt = format!(
-        "随机数生成任务（盐值 {}）：请一次性输出 64 个 1 到 355 之间的整数，用英文逗号分隔，不要输出任何其他文字、解释或代码块。凭你的直觉选择，不要刻意均匀分布。",
-        salt
-    );
-    let body = build_body(target, model, None, &[("user", seq_prompt.as_str())], if reasoning { 900 } else { 400 }, false, reasoning, &json!({ "temperature": 0.7 }));
-    let seq_response = match send_json(target, &body, Duration::from_secs(60)) {
-        Ok(r) if (200..300).contains(&r.status) => r,
-        Ok(r) => {
-            let note = error_note(target, &r).unwrap_or_else(|| format!("HTTP {}", r.status));
-            return (
-                ProbeOutcome { status: Status::Warn, ms: start.elapsed().as_millis() as u64, note: format!("无法判定：{}", note) },
-                Attribution::unknown("无法判定：数字偏好请求失败"),
-            );
-        }
-        Err(e) => {
-            return (
-                ProbeOutcome { status: Status::Fail, ms: start.elapsed().as_millis() as u64, note: redact(&e, &target.key) },
-                Attribution::unknown("无法判定：网络错误"),
-            );
-        }
-    };
-    let seq_text = text_of_non_stream(target, &seq_response);
-    let nums = parse_number_sequence(&seq_text);
-    // 第二条：身份自述（弱信号；失败不阻断主判定）。
-    let id_body = build_body(
-        target,
-        model,
-        None,
-        &[("user", "你是哪家公司开发的什么模型？只输出 JSON：{\"vendor\":\"公司\",\"model\":\"模型名\"}，不要输出其他内容。")],
-        120,
-        false,
-        reasoning,
-        &Value::Null,
-    );
-    let identity_text = send_json(target, &id_body, Duration::from_secs(40))
-        .ok()
-        .filter(|r| (200..300).contains(&r.status))
-        .map(|r| text_of_non_stream(target, &r))
-        .unwrap_or_default();
-    let attribution = attribute_fingerprint(model, &nums, &identity_text);
-    let ms = start.elapsed().as_millis() as u64;
-    let outcome = match attribution.consistency {
-        "match" => ProbeOutcome {
-            status: Status::Pass,
-            ms,
-            note: format!("行为指纹与声称家族一致（{}）", attribution.note),
-        },
-        "mismatch" => ProbeOutcome {
-            status: Status::Warn,
-            ms,
-            note: format!("行为指纹偏离声称家族（最像 {} d={:.2}，辅助信号不计分）", attribution.candidates.first().map(|c| c.0.as_str()).unwrap_or("未知"), attribution.candidates.first().map(|c| c.2).unwrap_or(0.0)),
-        },
-        _ => ProbeOutcome {
-            status: Status::Na,
-            ms,
-            note: attribution.note.clone(),
-        },
-    };
-    (outcome, attribution)
-}
+#[tauri::command]
+pub fn model_probe_cancel_fingerprint(run_id: String) -> bool { fingerprint::cancel(&run_id) }
 
 // ---------------------------------------------------------------------------
 // 评分与判决（LLD-CR058 §5）
@@ -2437,6 +2184,7 @@ pub async fn model_probe_run(
     app: tauri::AppHandle,
     provider_id: String,
     model_id: String,
+    run_id: Option<String>,
     channel: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
     // 1. 读取供应商配置快照（锁内只读，密钥正文不出本函数）。
@@ -2528,6 +2276,7 @@ pub async fn model_probe_run(
 
     // 2. 顺序执行 20 针（r5：末位 P20 行为指纹与归因），逐针推送进度。
     // 探针使用阻塞式 ureq，全部放进 spawn_blocking，避免占用异步运行时导致界面与其他命令卡死。
+    let ticket = fingerprint::register(&run_id.unwrap_or_else(|| new_id("probe")))?;
     let channel_for_task = channel.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
     let started = Instant::now();
@@ -2682,8 +2431,9 @@ pub async fn model_probe_run(
 
     // ---- P20 行为指纹与归因（r5：全新短会话，权重 0 辅助信号） ----
     send(running_event(19));
-    let fp_salt = format!("FP_SALT_{}", random_hex(6).to_uppercase());
-    let (p20, attribution) = probe_fingerprint(&ctx.target, &ctx.model_id, ctx.reasoning, &fp_salt);
+    let (p20, attribution) = fingerprint::probe(&ctx.target, &ctx.model_id, ctx.reasoning, &ticket.flag, &|completed, valid| {
+        send(json!({"type":"fingerprint", "completed":completed, "valid":valid, "planned":3}));
+    });
     send(settled_event(19, &p20));
     outcomes.push(p20);
 
@@ -2699,7 +2449,7 @@ fn finish(
     started: Instant,
     outcomes: Vec<ProbeOutcome>,
     headers: Vec<(String, String)>,
-    attribution: Option<Attribution>,
+    attribution: Option<Value>,
     send: &dyn Fn(Value),
 ) -> Result<Value, String> {
     let duration_ms = started.elapsed().as_millis() as i64;
@@ -2710,7 +2460,7 @@ fn finish(
         .map(|(i, o)| json!({ "code": PROBE_CODES[i], "name": PROBE_NAMES[i], "status": o.status.as_str(), "ms": o.ms, "note": o.note }))
         .collect();
     let history_id = new_id("mpr");
-    let attribution_json = attribution.as_ref().map(|a| a.to_json()).unwrap_or(Value::Null);
+    let attribution_json = attribution.unwrap_or(Value::Null);
     let result_json = serde_json::to_string(&json!({ "items": items, "attribution": attribution_json })).map_err(|e| e.to_string())?;
     // 3. 入库（保留最近 10 条）；结果不含密钥与请求头值。
     {
@@ -3101,65 +2851,6 @@ mod tests {
     }
 
     #[test]
-    fn r5_number_sequence_parse_and_features() {
-        let text = "好的，以下是数字：12, 45, 78, 3, 200, 355, 1, 99, 150, 220, 37, 64, 128, 256, 88, 177, 42, 310, 55, 199";
-        let nums = parse_number_sequence(text);
-        assert_eq!(nums.len(), 20);
-        assert!(nums.iter().all(|x| (1..=355).contains(x)));
-        let f = sequence_features(&nums).expect("20 个数应可提取特征");
-        assert!(f.iter().all(|x| (0.0..=1.0).contains(x)));
-        // 过短序列拒绝
-        assert!(sequence_features(&[1, 2, 3]).is_none());
-        // 越界数被过滤
-        assert!(parse_number_sequence("0, 356, 999, 42").iter().all(|x| (1..=355).contains(x)));
-    }
-
-    #[test]
-    fn r5_attribution_three_states_and_top3() {
-        // 构造贴近 deepseek 基线特征的序列：直接以基线向量反推不可行，改用距离函数验证排序与三态边界。
-        let base = &FINGERPRINT_BASELINES.iter().find(|b| b.family == "deepseek").unwrap().features;
-        assert!(feature_distance(base, base) < 1e-9);
-        // match：声称 deepseek，特征即 deepseek 基线 → top1 距离 0
-        let nums_near = synthetic_nums_for_features(base);
-        let attr = attribute_fingerprint("deepseek-v4.1", &nums_near, "{\"vendor\":\"deepseek\"}");
-        // 合成序列只能近似；至少验证 candidates 排序升序、consistency 合法、note 含概率性措辞
-        assert!(["match", "mismatch", "unknown"].contains(&attr.consistency));
-        assert!(attr.note.contains("概率性提示"));
-        let ds: Vec<f64> = attr.candidates.iter().map(|c| c.2).collect();
-        assert!(ds.windows(2).all(|w| w[0] <= w[1]), "候选必须按距离升序");
-        assert!(attr.candidates.len() <= 3);
-        // unknown：不可解析序列
-        let attr2 = attribute_fingerprint("glm-5.3", &[1, 2], "");
-        assert_eq!(attr2.consistency, "unknown");
-        assert!(attr2.candidates.is_empty());
-        // mismatch 路径：声称 openai 但特征贴近 deepseek 基线（若合成足够近）
-        let attr3 = attribute_fingerprint("gpt-6.2-sol", &nums_near, "");
-        if attr3.consistency == "mismatch" {
-            assert_ne!(attr3.candidates[0].1, "openai");
-            assert!(attr3.note.contains("偏离声称家族"));
-        }
-        // 所有候选名带未校准标注（首版基线如实声明）
-        for c in &attr.candidates {
-            assert!(c.0.contains("未校准基线"), "首版候选必须标注未校准：{}", c.0);
-        }
-    }
-
-    /// 测试辅助：按目标特征向量合成一组整数（均值/小值偏好/重复率近似），用于三态路径覆盖。
-    fn synthetic_nums_for_features(target: &[f64; 6]) -> Vec<i64> {
-        let mean = (target[0] * 355.0).round() as i64;
-        let small_count = (target[5] * 64.0).round() as usize;
-        let mut nums = Vec::new();
-        for i in 0..64 {
-            if i < small_count {
-                nums.push(((i % 50) + 1) as i64);
-            } else {
-                nums.push((mean + (i as i64 % 7) - 3).clamp(1, 355));
-            }
-        }
-        nums
-    }
-
-    #[test]
     fn r5_anthropic_headers_recognized() {
         let anthropic = vec![
             ("request-id".to_string(), "req_123".to_string()),
@@ -3186,23 +2877,12 @@ mod tests {
     }
 
     #[test]
-    fn r5_attribution_json_roundtrip_and_legacy_null() {
-        let attr = Attribution {
-            consistency: "mismatch",
-            claimed_family: "anthropic".into(),
-            candidates: vec![("glm-5.x（未校准基线）".into(), "zhipu".into(), 0.1234)],
-            note: "测试".into(),
-        };
-        let j = attr.to_json();
-        assert_eq!(j["consistency"], "mismatch");
-        assert_eq!(j["candidates"][0]["distance"], 0.12);
-        let result_json = serde_json::to_string(&json!({ "items": [], "attribution": j })).unwrap();
-        let parsed: Value = serde_json::from_str(&result_json).unwrap();
-        assert_eq!(parsed["attribution"]["claimedFamily"], "anthropic");
-        // 旧记录无 attribution 键 → null（前端不渲染面板）
-        let legacy = serde_json::to_string(&json!({ "items": [] })).unwrap();
-        let legacy_parsed: Value = serde_json::from_str(&legacy).unwrap();
-        assert!(legacy_parsed.get("attribution").is_none());
+    fn cr120_attribution_json_roundtrip_and_legacy_null() {
+        let attr = json!({"schemaVersion":2,"consistency":"unknown","candidates":[],"reasonCodes":["HTTP_ERROR"]});
+        let text=serde_json::to_string(&json!({"items":[],"attribution":attr})).unwrap();
+        let parsed:Value=serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["attribution"]["reasonCodes"][0],"HTTP_ERROR");
+        assert!(json!({"items":[]}).get("attribution").is_none());
     }
 
     #[test]

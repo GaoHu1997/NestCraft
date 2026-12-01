@@ -10,14 +10,9 @@ import { dropIndex, maskKey, moveItem, resolvedModalities } from "./modelManagem
 import { ModelProtocolMenu } from "./ModelProtocolMenu";
 import "./cr085-models.css";
 
-/** CR-059：密钥协议 → 端点 wire（'' 沿用供应商默认）。 */
-const KEY_WIRE: Record<string, "openai" | "anthropic"> = { Chat: "openai", Responses: "openai", Anthropic: "anthropic" };
-const wireOf = (keyProtocol: string, providerProtocol: "openai" | "anthropic") =>
-  keyProtocol ? KEY_WIRE[keyProtocol] ?? "openai" : providerProtocol;
-
 interface KeyDraft {
   id?: string; alias: string; secret: string; masked?: string; enabled: boolean;
-  /** CR-059：'' 沿用供应商默认；Chat/Responses → OpenAI；Anthropic → Anthropic。 */
+  /** CR-122：'' 通用；显式 Chat/Responses → OpenAI；Anthropic → Anthropic。 */
   protocol: string;
   /** CR-059：可用模型（空 = 全部）。 */
   models: string[];
@@ -524,7 +519,7 @@ const [saveError, setSaveError] = useState("");
                   <button className="set-icon-btn" aria-label={`复制密钥明文 ${k.alias || i + 1}`} title="复制密钥明文" onClick={() => void copyKey(k)}><SettingsIcon name="copy" /></button>
                 </span>
                 <span className="set-key-actions">
-                  <button className="set-link" aria-haspopup="menu" aria-expanded={protocolMenu?.index === i} onClick={e => setProtocolMenu(protocolMenu?.index === i ? null : { index: i, anchor: e.currentTarget })}>{k.protocol || "默认协议"}<SettingsIcon name="down" /></button>
+                  <button className="set-link" aria-haspopup="menu" aria-expanded={protocolMenu?.index === i} onClick={e => setProtocolMenu(protocolMenu?.index === i ? null : { index: i, anchor: e.currentTarget })}>{k.protocol || "通用（不限制协议）"}<SettingsIcon name="down" /></button>
                   <button className="set-link" onClick={() => { cancelKey(); setKeyEdit({ index: i, mode: "scope" }); setScopeDraft([...k.models]); }}>{k.models.length ? `${k.models.length} 个模型` : "全部模型"}</button>
                   <button className="set-link" onClick={() => void editKey(i)}>编辑</button>
                   <button className="set-link danger" onClick={() => { cancelKey(); setKeyEdit({ index: i, mode: "remove" }); }}>删除</button>
@@ -683,7 +678,6 @@ const [saveError, setSaveError] = useState("");
       <button className="set-icon-btn" disabled={busy} aria-label={`${openId === p.id ? "收起" : "展开"}供应商 ${p.name}`} onClick={() => open(p)}><SettingsIcon name={openId === p.id ? "up" : "down"} /></button>
     </div>{openId === p.id && editor()}</div>;
   return <>
-    <div className="cr085-count">{activeProviders.length} 个在用供应商{disabledProviders.length ? ` · ${disabledProviders.length} 个停用` : ""}</div>
     {loading && <p className="set-caption">加载供应商中…</p>}
     {error && <div className="set-note" role="alert">供应商读取失败，已有草稿保留。<button className="btn sm" disabled={busy} onClick={refresh}>重试</button></div>}
     {activeProviders.map((p, index) => providerCard(p, index))}

@@ -3,7 +3,7 @@
 //! 规则唯一来源：
 //! - CLI 决定有效协议：claude → anthropic，codex/grok → openai；
 //! - 供应商默认协议只代表默认偏好，不覆盖另一协议端点；
-//! - 密钥协议为空时严格继承供应商默认协议；Chat/Responses → openai，Anthropic → anthropic；
+//! - 密钥协议为空时通用；显式 Chat/Responses → openai，Anthropic → anthropic；
 //! - 端点必须启用、协议匹配且地址非空；
 //! - 密钥必须启用、协议匹配，且 modelsJson 为空/未限定或包含该模型；
 //! - 模型必须属于该供应商、支持文本且不是生图模型。
@@ -28,17 +28,13 @@ pub(crate) fn cli_protocol(cli_id: &str) -> Result<&'static str, String> {
     }
 }
 
-/// 密钥自身协议；空值严格继承供应商默认协议，不跨协议复用。
-fn key_protocol(key_protocol: &str, provider_protocol: &str) -> Option<&'static str> {
+/// CR-122：空协议密钥通用；只有显式协议才限制用途，未知值不猜测。
+pub(crate) fn key_supports_protocol(key_protocol: &str, requested_protocol: &str) -> bool {
     match key_protocol {
-        "" => match provider_protocol {
-            "openai" => Some("openai"),
-            "anthropic" => Some("anthropic"),
-            _ => None,
-        },
-        "Chat" | "Responses" => Some("openai"),
-        "Anthropic" => Some("anthropic"),
-        _ => None,
+        "" => matches!(requested_protocol, "openai" | "anthropic"),
+        "Chat" | "Responses" => requested_protocol == "openai",
+        "Anthropic" => requested_protocol == "anthropic",
+        _ => false,
     }
 }
 
@@ -62,9 +58,35 @@ fn key_for_protocol<'a>(
 ) -> Option<&'a ProviderKey> {
     provider.keys.iter().find(|key| {
         key.enabled
-            && key_protocol(&key.protocol, &provider.protocol) == Some(protocol)
+            && key_supports_protocol(&key.protocol, protocol)
             && key_allows_model(key, model_id)
     })
+}
+
+fn endpoint_diagnostic(provider: &Provider, protocol: &str, cli: &str) -> String {
+    let matching: Vec<_> = provider.endpoints.iter().filter(|e| e.protocol == protocol).collect();
+    let reason = if matching.is_empty() {
+        "未配置"
+    } else if matching.iter().all(|e| !e.enabled) {
+        "已配置但全部停用"
+    } else {
+        "已启用但地址为空"
+    };
+    format!("供应商「{}」的 {} 端点{}；CLI「{}」需要该协议", provider.name, protocol, reason, cli)
+}
+
+fn key_diagnostic(provider: &Provider, protocol: &str, cli: &str, model: &str) -> String {
+    let matching: Vec<_> = provider.keys.iter().filter(|k| key_supports_protocol(&k.protocol, protocol)).collect();
+    let reason = if provider.keys.is_empty() {
+        "尚未配置密钥".to_string()
+    } else if matching.is_empty() {
+        format!("已配置密钥的显式协议不支持 {} 或协议值无效；没有通用或匹配协议密钥", protocol)
+    } else if matching.iter().all(|k| !k.enabled) {
+        format!("可用于 {} 的通用或匹配协议密钥全部停用", protocol)
+    } else {
+        format!("可用于 {} 的启用密钥模型范围不覆盖「{}」", protocol, model)
+    };
+    format!("供应商「{}」的 {} 端点已启用；CLI「{}」无法使用模型「{}」：{}。请检查密钥的协议限制、启用状态与模型范围", provider.name, protocol, cli, model, reason)
 }
 
 fn candidate_protocol_order(provider_protocol: &str) -> [&'static str; 2] {
@@ -168,22 +190,81 @@ pub(crate) fn resolve_for_cli<'a>(
         ));
     }
 
-    let endpoint = endpoint_for_protocol(provider, protocol).ok_or_else(|| {
-        format!(
-            "供应商「{}」没有启用且地址非空的 {} 端点；CLI「{}」需要该协议",
-            provider.name, protocol, cli_id
-        )
-    })?;
-    let key = key_for_protocol(provider, protocol, model_id).ok_or_else(|| {
-        format!(
-            "供应商「{}」没有启用的 {} 密钥覆盖模型「{}」，请补充密钥或调整协议/模型范围",
-            provider.name, protocol, model_id
-        )
-    })?;
+    let endpoint = endpoint_for_protocol(provider, protocol)
+        .ok_or_else(|| endpoint_diagnostic(provider, protocol, cli_id))?;
+    let key = key_for_protocol(provider, protocol, model_id)
+        .ok_or_else(|| key_diagnostic(provider, protocol, cli_id, model_id))?;
 
     Ok(ResolvedRoute {
         protocol,
         endpoint,
         key,
     })
+}
+
+#[cfg(test)]
+mod cr122_tests {
+    use super::*;
+    fn provider() -> Provider {
+        serde_json::from_value(serde_json::json!({
+            "id":"p","name":"合成供应商","protocol":"openai","disabled":false,
+            "headersJson":null,"fingerprintJson":null,"keys":[{"id":"k","alias":null,"masked":"placeholder","enabled":true,"protocol":"","models":[]}],
+            "endpoints":[{"id":"e","enabled":true,"protocol":"anthropic","baseUrl":"https://example.invalid"}],
+            "models":[{"id":"r","providerId":"p","modelId":"m","displayName":"m","text":true,"vision":false,"imageGen":false,"efforts":{},"defaultEffort":null,"contextWindow":10000,"maxTokens":1000}]
+        })).unwrap()
+    }
+    #[test]
+    fn universal_key_serves_both_protocols_without_duplicating_credentials() {
+        for default in ["openai", "anthropic"] {
+            let mut p = provider();
+            p.protocol = default.into();
+            p.endpoints.push(ProviderEndpoint {
+                id: "eo".into(), enabled: true, protocol: "openai".into(),
+                base_url: "https://example.invalid/v1".into(),
+            });
+            let providers = [p];
+            let rows = model_candidates_from(&providers);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].protocol, default, "供应商默认仅决定候选顺序");
+            for (cli, protocol) in [("claude", "anthropic"), ("codex", "openai"), ("grok", "openai")] {
+                let route = resolve_for_cli(&providers, "p", cli, "m").unwrap();
+                assert_eq!(route.protocol, protocol);
+                assert_eq!(route.endpoint.protocol, protocol);
+                assert_eq!(route.key.id, "k");
+                assert!(route.key.protocol.is_empty());
+            }
+            assert_eq!(providers[0].keys.len(), 1);
+        }
+    }
+
+    #[test]
+    fn explicit_protocol_and_unknown_values_keep_their_limits() {
+        for (key, openai, anthropic) in [("", true, true), ("Chat", true, false),
+            ("Responses", true, false), ("Anthropic", false, true), ("OpenAI", false, false)] {
+            assert_eq!(key_supports_protocol(key, "openai"), openai);
+            assert_eq!(key_supports_protocol(key, "anthropic"), anthropic);
+            assert!(!key_supports_protocol(key, "unknown"));
+        }
+    }
+
+    #[test]
+    fn distinguishes_explicit_key_limits_disabled_scope_and_endpoint() {
+        let mut p = provider();
+        let error = |p: &Provider| resolve_for_cli(std::slice::from_ref(p), "p", "claude", "m").unwrap_err();
+        assert!(resolve_for_cli(std::slice::from_ref(&p), "p", "claude", "m").is_ok());
+        for protocol in ["Chat", "Responses", "unknown"] {
+            p.keys[0].protocol = protocol.into();
+            assert!(error(&p).contains("端点已启用") && error(&p).contains("显式协议"));
+            assert!(!error(&p).contains("继承"));
+        }
+        p.keys[0].protocol.clear(); p.keys[0].enabled = false;
+        assert!(error(&p).contains("密钥全部停用"));
+        p.keys[0].enabled = true; p.keys[0].models = vec!["other".into()];
+        assert!(error(&p).contains("模型范围不覆盖"));
+        p.keys[0].models.clear();
+        assert!(resolve_for_cli(&[p.clone()], "p", "claude", "m").is_ok());
+        p.endpoints[0].enabled = false; assert!(error(&p).contains("端点已配置但全部停用"));
+        p.endpoints[0].enabled = true; p.endpoints[0].base_url.clear(); assert!(error(&p).contains("端点已启用但地址为空"));
+        p.endpoints.clear(); assert!(error(&p).contains("端点未配置"));
+    }
 }

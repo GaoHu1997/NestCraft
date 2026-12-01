@@ -30,11 +30,18 @@
 
 /* ---------- 中：当前会话 ---------- */
 /* 消息区自身滚动、输入区固定：中间栏必须限定高度并裁掉溢出，滚动交给 .chat-msgs。 */
-.wb-conv { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.wb-conv { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; position: relative; }
 .wb-conv > .chat-panel.wb-chat-panel {
   width: 100% !important; max-width: none; height: 100%; flex: 1 1 auto; min-height: 0;
   border-left: 0; border-right: 0; background: var(--surface);
 }
+/* CR-122：辅助栏图标与44px会话头部同排，不再增加一整行浏览器入口。 */
+.wb-conv > .wb-open-tools {
+  position: absolute; top: 8px; right: 8px; z-index: 5;
+  width: 28px; height: 28px; margin: 0; padding: 6px;
+}
+.wb-conv .chat-panel:not([data-agent-view]) > .chat-head { padding-right: 44px; }
+.wb-conv:has([data-agent-view]:not([hidden])) > .wb-open-tools { display: none; }
 
 /* ---------- 右：只读辅助栏 ---------- */
 .wb-aux {

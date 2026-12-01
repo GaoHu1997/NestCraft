@@ -24,7 +24,7 @@ pub fn identity(file:&File)->Result<String,String>{
  #[cfg(unix)]{use std::os::unix::fs::MetadataExt;let m=file.metadata().map_err(|e|e.to_string())?;Ok(format!("{}:{}",m.dev(),m.ino()))}
  #[cfg(not(any(windows,unix)))]{let _=file;Err("IDENTITY_UNAVAILABLE".into())}
 }
-fn directory(path:&Path)->Result<File,String>{
+pub(super) fn directory(path:&Path)->Result<File,String>{
  #[cfg(windows)]{
   use std::os::windows::fs::OpenOptionsExt;
   let f=OpenOptions::new().read(true).share_mode(3).custom_flags(0x02000000|0x00200000).open(path).map_err(|e|format!("PARENT_GUARD_UNAVAILABLE: {e}"))?;

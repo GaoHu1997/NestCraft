@@ -229,6 +229,132 @@ async fn cr115_queued_continuations_keep_each_result_and_ack_generation() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].generation, 2);
 }
+
+#[tokio::test]
+async fn cr122_task_identity_and_sequence_survive_queued_and_manual_resume() {
+    let f = Fixture::new();
+    let (_tx, abort) = watch::channel(false);
+    let agent = spawn_cli_subagent_for_tool(
+        &f.ctx,
+        &f.session,
+        Some("call-cr122"),
+        &json!({"cli":"codex","taskName":"检查执行代次","task":"delay=150\nlabel=first"}),
+        &f.channel,
+        &abort,
+        None,
+    )
+    .unwrap();
+    assert_eq!(agent.task, "检查执行代次");
+    assert_eq!(
+        send_subagent_message(
+            &f.ctx,
+            &f.session,
+            &agent.id,
+            "label=queued",
+            &f.channel,
+            &abort,
+            None
+        )
+        .unwrap()
+        .1,
+        "queued"
+    );
+    f.done(&abort).await;
+    assert_eq!(
+        send_subagent_message(
+            &f.ctx,
+            &f.session,
+            &agent.id,
+            "label=manual",
+            &f.channel,
+            &abort,
+            None
+        )
+        .unwrap()
+        .1,
+        "resumed"
+    );
+    let rows = f.done(&abort).await;
+    assert_eq!(rows[0].generation, 3);
+    assert_eq!(rows[0].status, "completed");
+    let events = f.events.lock().unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for generation in 1..=3 {
+        let run: Vec<_> = events
+            .iter()
+            .filter(|event| event["id"] == agent.id && event["generation"] == generation)
+            .collect();
+        assert!(!run.is_empty(), "每代都必须产生事件");
+        for (index, event) in run.iter().enumerate() {
+            assert_eq!(event["parentToolCallId"], "call-cr122");
+            assert_eq!(event["taskName"], "检查执行代次");
+            assert_eq!(event["sequence"], index as u64 + 1);
+            assert!(ids.insert(event["eventId"].as_str().unwrap().to_string()));
+        }
+        let use_event = run
+            .iter()
+            .find(|event| event["kind"] == "tool_use")
+            .unwrap();
+        let result = run
+            .iter()
+            .find(|event| event["kind"] == "tool_result")
+            .unwrap();
+        assert_eq!(use_event["toolCallId"], result["toolCallId"]);
+        assert_eq!(result["exitCode"], 0);
+        assert_eq!(run.last().unwrap()["status"], "done");
+    }
+}
+
+#[tokio::test]
+async fn cr122_queued_generation_remains_cancellable_by_parent() {
+    let f = Fixture::new();
+    let (tx, abort) = watch::channel(false);
+    let agent = f.spawn("codex", "delay=100\nlabel=first", &abort);
+    send_subagent_message(
+        &f.ctx,
+        &f.session,
+        &agent.id,
+        "delay=10000\nlabel=queued",
+        &f.channel,
+        &abort,
+        None,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !f
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event["id"] == agent.id && event["generation"] == 2)
+    {
+        assert!(Instant::now() < deadline, "第二代未开始");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tx.send(true).unwrap();
+    let (_wait_tx, wait_rx) = watch::channel(false);
+    let rows = f.done(&wait_rx).await;
+    assert_eq!(rows[0].generation, 2);
+    assert_eq!(rows[0].status, "stopped");
+}
+
+#[tokio::test]
+async fn cr122_valid_task_slot_is_tried_before_invalid_parent_route_fallback() {
+    let f = Fixture::new();
+    let (_tx, abort) = watch::channel(false);
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        conn.execute("UPDATE session SET providerId='__route_groups__',modelId='route-missing::openai' WHERE id=?1",[&f.session]).unwrap();
+        let pref = json!({"route":{"slots":[{"model":"cr115-provider/cr115-model","effort":"medium","types":["代码审查"]}],"fallback":{"model":"","effort":"medium"}}});
+        conn.execute("INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global','cli.preferences.claude',?1,1)",[pref.to_string()]).unwrap();
+    }
+    let agent = f.spawn("claude", "代码审查\nlabel=valid-task-slot", &abort);
+    let rows = f.done(&abort).await;
+    assert_eq!(rows[0].id, agent.id);
+    assert_eq!(rows[0].status, "completed", "{}", rows[0].output);
+    assert!(rows[0].output.contains("injectedModel=cr115-model"));
+}
 #[tokio::test]
 async fn cr115_single_stop_parent_abort_and_process_tree_cleanup() {
     let f = Fixture::new();
@@ -492,7 +618,7 @@ async fn cr115_platform_model_injection_rejects_defaults_and_keeps_resume_profil
         None
     )
     .unwrap_err()
-    .contains("密钥覆盖模型"));
+    .contains("密钥模型范围不覆盖"));
 }
 
 #[tokio::test]

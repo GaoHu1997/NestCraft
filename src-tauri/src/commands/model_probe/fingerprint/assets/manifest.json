@@ -1,0 +1,13 @@
+{
+  "version": "fp-20261201",
+  "upstreamCommit": "1ff1bf942da84b14652e9db9bd7df35aaf2e27a0",
+  "license": "MIT",
+  "sourceTier": "C",
+  "scope": "公开混合渠道，独立来源/库外/身份判定未验证",
+  "referenceSha256": "912bea10db55e22619288befc1bb992e0ea1f4128d26423969aab2f8b4510ed1",
+  "files": {
+    "bank.json": "c318d3a5d5bcbefca782f9ed5f4286cf75b9730f27560d7a75560eeb8eda1811",
+    "detector.bin": "338df18bc3bbba7da4a49ae3f6c371d903882ec675171b164726634ae2ffe747",
+    "templates.json": "b3af91a3f889a534638308221cc3db3cada36f68395fdc75ed71a9571ac2c5df"
+  }
+}

@@ -29,8 +29,58 @@ pub(crate) struct GatewayTarget {
     pub token: String,
     generation: Arc<AtomicU64>,
     cancelled: Arc<AtomicBool>,
-    managed_session: bool,
+    owner: RouteOwner,
+    stopped: Arc<AtomicBool>,
+    models: Arc<Mutex<HashMap<String, ModelCandidate>>>,
     connections: Arc<Mutex<HashMap<SocketAddr, Arc<ClientConnection>>>>,
+}
+
+/// 主会话与子执行代次分别拥有入口。子代理不属于 chat::RUNNING。
+#[derive(Clone)]
+enum RouteOwner {
+    ChatSession(String),
+    CliSubagent {
+        parent_session_id: String,
+        agent_id: String,
+        run_generation: u64,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    },
+    #[cfg(test)]
+    Fixture,
+}
+
+impl RouteOwner {
+    fn cancelled(&self) -> bool {
+        match self {
+            Self::ChatSession(id) => !crate::commands::chat::is_running(id),
+            Self::CliSubagent { cancel, .. } => *cancel.borrow() || cancel.has_changed().is_err(),
+            #[cfg(test)]
+            Self::Fixture => false,
+        }
+    }
+
+    fn needs_connection(&self) -> bool {
+        #[cfg(test)]
+        if matches!(self, Self::Fixture) { return false; }
+        true
+    }
+}
+
+/// DispatchConfig 唯一持有；准备失败、退出、停止与超时均回收本代次。
+pub(crate) struct SubagentRouteLease {
+    registry_key: String,
+    target: GatewayTarget,
+}
+
+impl Drop for SubagentRouteLease {
+    fn drop(&mut self) {
+        self.target.stop();
+        if let Ok(mut map) = gateways().lock() {
+            if map.get(&self.registry_key).is_some_and(|t| t.token == self.target.token) {
+                map.remove(&self.registry_key);
+            }
+        }
+    }
 }
 
 /// tiny_http不暴露socket：入口转发层保留连接探针，只判断传输状态，不解析正文。
@@ -205,6 +255,27 @@ fn start_connection_front(
         .map_err(|_| "无法启动路由连接监测".into())
 }
 impl GatewayTarget {
+    fn stop(&self) {
+        if !self.cancelled.swap(true, Ordering::SeqCst) {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Ok(connections) = self.connections.lock() {
+            for state in connections.values() {
+                state.closed.store(true, Ordering::SeqCst);
+                if let Ok(probe) = state.probe.lock() { let _ = probe.shutdown(Shutdown::Both); }
+            }
+        }
+    }
+
+    pub(crate) fn register_model(&self, candidate: ModelCandidate) {
+        if let Ok(mut models) = self.models.lock() {
+            // 每次派发只公开本次选择，避免携带其它会话的模型清单。
+            models.clear();
+            models.insert(candidate.model_id.clone(), candidate);
+        }
+    }
+
     pub(crate) fn cli_base_url(&self, cli: &str) -> String {
         // Anthropic SDK自行追加/v1/messages；OpenAI CLI追加/responses或/chat/completions。
         if cli == "claude" {
@@ -231,11 +302,46 @@ fn gateways() -> &'static Mutex<HashMap<String, GatewayTarget>> {
     static GATEWAYS: OnceLock<Mutex<HashMap<String, GatewayTarget>>> = OnceLock::new();
     GATEWAYS.get_or_init(|| Mutex::new(HashMap::new()))
 }
+
+fn supersede_subagent(
+    map: &mut HashMap<String, GatewayTarget>, parent: &str, agent: &str, generation: u64,
+) -> Result<(), String> {
+    for target in map.values() {
+        if let RouteOwner::CliSubagent { parent_session_id, agent_id, run_generation, .. } = &target.owner {
+            if parent_session_id == parent && agent_id == agent && *run_generation >= generation {
+                return Err("子智能体执行代次已存在或过期".into());
+            }
+        }
+    }
+    map.retain(|_, target| {
+        let previous = matches!(&target.owner, RouteOwner::CliSubagent { parent_session_id, agent_id, .. } if parent_session_id == parent && agent_id == agent);
+        if previous { target.stop(); }
+        !previous
+    });
+    Ok(())
+}
+
+fn watch_subagent_cancel(target: &GatewayTarget) -> Result<(), String> {
+    if matches!(target.owner, RouteOwner::CliSubagent { .. }) {
+        let watched = target.clone();
+        std::thread::Builder::new().name("subagent-route-cancel".into()).spawn(move || {
+            while !watched.stopped.load(Ordering::SeqCst) {
+                if watched.owner.cancelled() { watched.stop(); break; }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }).map_err(|_| { target.stop(); "无法启动子智能体路由取消监听" })?;
+    }
+    Ok(())
+}
 pub(crate) fn cancel_session(session: &str) {
     if let Ok(map) = gateways().lock() {
-        if let Some(target) = map.get(session) {
-            target.cancelled.store(true, Ordering::SeqCst);
-            target.generation.fetch_add(1, Ordering::SeqCst);
+        for (key, target) in map.iter() {
+            if key == session {
+                target.cancelled.store(true, Ordering::SeqCst);
+                target.generation.fetch_add(1, Ordering::SeqCst);
+            } else if matches!(&target.owner, RouteOwner::CliSubagent { parent_session_id, .. } if parent_session_id == session) {
+                target.stop();
+            }
         }
     }
 }
@@ -246,11 +352,46 @@ pub(crate) fn endpoint_for_session(
     let mut map = gateways().lock().map_err(|_| "模型路由入口不可用")?;
     if let Some(target) = map.get(session) {
         target.cancelled.store(false, Ordering::SeqCst);
+        // 平台/CLI可以在同一会话切换；新派发稍后注册自己的候选，不能沿用旧绑定。
+        target.models.lock().map_err(|_| "模型目录不可用")?.clear();
         return Ok(target.clone());
     }
     if map.len() >= 128 {
         return Err("本地路由会话数量已达上限，请稍后重试".into());
     }
+    let target = start_gateway(app, session, session, RouteOwner::ChatSession(session.into()), 0)?;
+    map.insert(session.to_string(), target.clone());
+    Ok(target)
+}
+
+pub(crate) fn endpoint_for_subagent(
+    app: tauri::AppHandle,
+    parent_session_id: &str,
+    agent_id: &str,
+    generation: u64,
+    cancel: &tokio::sync::watch::Receiver<bool>,
+) -> Result<(GatewayTarget, SubagentRouteLease), String> {
+    if parent_session_id.is_empty() || agent_id.is_empty() || generation == 0 {
+        return Err("子智能体路由缺少父会话、代理或执行代次".into());
+    }
+    let owner = RouteOwner::CliSubagent {
+        parent_session_id: parent_session_id.into(), agent_id: agent_id.into(),
+        run_generation: generation, cancel: cancel.clone(),
+    };
+    if owner.cancelled() { return Err("子智能体发送已停止".into()); }
+    let registry_key = format!("subagent\0{parent_session_id}\0{agent_id}\0{generation}");
+    let mut map = gateways().lock().map_err(|_| "模型路由入口不可用")?;
+    supersede_subagent(&mut map, parent_session_id, agent_id, generation)?;
+    if map.len() >= 128 { return Err("本地路由会话数量已达上限，请稍后重试".into()); }
+    let target = start_gateway(app, &registry_key, agent_id, owner, generation)?;
+    map.insert(registry_key.clone(), target.clone());
+    let lease = SubagentRouteLease { registry_key, target: target.clone() };
+    Ok((target, lease))
+}
+
+fn start_gateway(
+    app: tauri::AppHandle, registry_key: &str, pin_session: &str, owner: RouteOwner, generation: u64,
+) -> Result<GatewayTarget, String> {
     let server = tiny_http::Server::http("127.0.0.1:0").map_err(|_| "无法启动本地模型路由入口")?;
     let internal = server.server_addr().to_ip().ok_or("本地路由地址不可用")?;
     let front = TcpListener::bind("127.0.0.1:0").map_err(|_| "无法绑定路由连接入口")?;
@@ -258,28 +399,33 @@ pub(crate) fn endpoint_for_session(
     let target = GatewayTarget {
         base_url: format!("http://{address}/v1"),
         token: uuid::Uuid::new_v4().simple().to_string(),
-        generation: Arc::new(AtomicU64::new(0)),
+        generation: Arc::new(AtomicU64::new(generation)),
         cancelled: Arc::new(AtomicBool::new(false)),
-        managed_session: true,
+        owner,
+        stopped: Arc::new(AtomicBool::new(false)),
+        models: Arc::new(Mutex::new(HashMap::new())),
         connections: Arc::new(Mutex::new(HashMap::new())),
     };
-    let stopped = Arc::new(AtomicBool::new(false));
+    let stopped = target.stopped.clone();
     start_connection_front(front, internal, target.connections.clone(), stopped.clone())?;
-    let key = session.to_string();
+    let key = registry_key.to_string();
+    let session = pin_session.to_string();
     let shared = target.clone();
+    watch_subagent_cancel(&target)?;
     std::thread::Builder::new()
         .name("model-route-gateway".into())
         .spawn(move || {
             // 空闲十分钟释放 socket 与线程；新请求重新取得入口，稳定会话指纹不包含端口。
             let mut idle = Instant::now();
-            loop {
-                match server.recv_timeout(Duration::from_secs(30)) {
+            while !stopped.load(Ordering::SeqCst) {
+                match server.recv_timeout(Duration::from_millis(100)) {
                     Ok(Some(request)) => {
-                        serve_request(request, &app, &key, &shared);
+                        serve_request(request, &app, &session, &shared);
                         idle = Instant::now();
                     }
                     Ok(None)
                         if idle.elapsed() < Duration::from_secs(600)
+                            || matches!(shared.owner, RouteOwner::CliSubagent { .. }) && !shared.owner.cancelled()
                             || crate::commands::chat::is_running(&key) =>
                     {
                         continue
@@ -294,8 +440,7 @@ pub(crate) fn endpoint_for_session(
                 }
             }
         })
-        .map_err(|_| "无法启动模型路由线程")?;
-    map.insert(session.to_string(), target.clone());
+        .map_err(|_| { target.stop(); "无法启动模型路由线程" })?;
     Ok(target)
 }
 #[derive(Serialize)]
@@ -395,14 +540,10 @@ fn serve_with<G, M>(
     let cancelled = || {
         target.cancelled.load(Ordering::SeqCst)
             || target.generation.load(Ordering::SeqCst) != generation
-            || target.managed_session && !crate::commands::chat::is_running(session)
-            || target.managed_session && connection.is_none()
+            || target.owner.cancelled()
+            || target.owner.needs_connection() && connection.is_none()
             || connection.as_ref().is_some_and(|c| c.disconnected())
     };
-    if request.method() != &tiny_http::Method::Post {
-        respond_error(request, 405, "只接受模型 POST 请求");
-        return;
-    }
     if !authorized(request.headers(), &target.token) {
         respond_error(request, 401, "本地模型路由认证失败");
         return;
@@ -413,6 +554,22 @@ fn serve_with<G, M>(
         .next()
         .unwrap_or_default()
         .to_string();
+    if cancelled() { respond_error(request, 499, "发送已停止"); return; }
+    if request.method() == &tiny_http::Method::Get && path == "/v1/models" {
+        let models = target.models.lock().unwrap_or_else(|e| e.into_inner());
+        let data: Vec<_> = models.values().map(|m| json!({
+            "id":m.model_id,"object":"model","owned_by":"nestcraft",
+            "name":m.display_name,"context_window":m.context_window.unwrap_or(32768),
+            "api_backend":"chat_completions"
+        })).collect();
+        let response = tiny_http::Response::from_string(json!({"object":"list","data":data}).to_string())
+            .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap());
+        let _ = request.respond(response);
+        return;
+    }
+    if request.method() != &tiny_http::Method::Post {
+        respond_error(request, 405, "只接受模型请求与模型目录读取"); return;
+    }
     let protocol = match path.as_str() {
         "/v1/messages" => "anthropic",
         "/v1/responses" | "/v1/chat/completions" => "openai",
@@ -440,6 +597,10 @@ fn serve_with<G, M>(
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if target.models.lock().map(|models| !models.is_empty() && !models.contains_key(selected)).unwrap_or(true) {
+        respond_error(request, 400, "本次派发未授权该路由模型");
+        return;
+    }
     let result = group_resolver(selected, protocol);
     let (group, providers, candidates) = match result {
         Ok(v) => v,
@@ -481,6 +642,7 @@ fn serve_with<G, M>(
         return;
     }
     let mut failures = 0;
+    let mut configuration_failures = Vec::new();
     for (member, candidate) in attempts {
         if cancelled() {
             respond_error(request, 499, "发送已停止");
@@ -495,10 +657,13 @@ fn serve_with<G, M>(
             failures += 1;
             continue;
         }
-        let Ok((endpoint, secret, extra)) = member_resolver(provider, &member.model_id, protocol)
-        else {
-            failures += 1;
-            continue;
+        let (endpoint, secret, extra) = match member_resolver(provider, &member.model_id, protocol) {
+            Ok(value) => value,
+            Err(reason) => {
+                failures += 1;
+                if configuration_failures.len() < 4 { configuration_failures.push(reason); }
+                continue;
+            }
         };
         let Ok(url) = upstream_url(&endpoint.base_url, &path) else {
             failures += 1;
@@ -626,7 +791,8 @@ fn serve_with<G, M>(
         respond_error(
             request,
             503,
-            &format!("路由组的模型均不可用（{failures} 次尝试），请检查模型配置或稍后重试"),
+            &format!("路由组的模型均不可用（{failures} 次尝试），请检查模型配置或稍后重试{}",
+                if configuration_failures.is_empty() { String::new() } else { format!("；{}", configuration_failures.join("；")) }),
         );
     }
 }
@@ -832,7 +998,7 @@ fn resolve_member(
         crate::commands::providers::key_secret_ref_for_routing(&provider.id, &route.key.id)?;
     let secret = dispatch::read_secret(app, &key_ref)
         .filter(|s| !s.trim().is_empty() && !s.contains(['\r', '\n']))
-        .ok_or("模型密钥不可用")?;
+        .ok_or_else(|| format!("供应商「{}」的 {} 端点与密钥协议/模型范围已匹配，但密钥秘密值不可读取或为空；请重新保存该密钥", provider.name, protocol))?;
     let headers = provider
         .headers_json
         .as_deref()
@@ -1316,8 +1482,18 @@ mod tests {
         group: RouteGroup,
         rows: Vec<(RouteMember, ModelCandidate)>,
         urls: Vec<String>,
+        payload: Value,
+        epoch: Arc<AtomicU64>,
+    ) -> (u16, String) {
+        run_gateway_owned(group, rows, urls, payload, epoch, RouteOwner::Fixture)
+    }
+    fn run_gateway_owned(
+        group: RouteGroup,
+        rows: Vec<(RouteMember, ModelCandidate)>,
+        urls: Vec<String>,
         mut payload: Value,
         epoch: Arc<AtomicU64>,
+        owner: RouteOwner,
     ) -> (u16, String) {
         payload["model"] = json!(format!("{}::openai", group.id));
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -1334,7 +1510,9 @@ mod tests {
             token: "local-fixture".into(),
             generation: epoch,
             cancelled: Arc::new(AtomicBool::new(false)),
-            managed_session: false,
+            owner,
+            stopped: Arc::new(AtomicBool::new(false)),
+            models: Arc::new(Mutex::new(HashMap::new())),
             connections: Arc::new(Mutex::new(HashMap::new())),
         };
         let stopped = Arc::new(AtomicBool::new(false));
@@ -1539,7 +1717,9 @@ mod tests {
             token: "test".into(),
             generation: Arc::new(AtomicU64::new(0)),
             cancelled: Arc::new(AtomicBool::new(false)),
-            managed_session: false,
+            owner: RouteOwner::Fixture,
+            stopped: Arc::new(AtomicBool::new(false)),
+            models: Arc::new(Mutex::new(HashMap::new())),
             connections: Arc::new(Mutex::new(HashMap::new())),
         };
         assert_eq!(target.cli_base_url("claude"), "http://127.0.0.1:12345");
@@ -1753,7 +1933,9 @@ mod tests {
             token: "fixture".into(),
             generation: Arc::new(AtomicU64::new(0)),
             cancelled: Arc::new(AtomicBool::new(false)),
-            managed_session: false,
+            owner: RouteOwner::Fixture,
+            stopped: Arc::new(AtomicBool::new(false)),
+            models: Arc::new(Mutex::new(HashMap::new())),
             connections: Arc::new(Mutex::new(HashMap::new())),
         };
         let stopped = Arc::new(AtomicBool::new(false));
@@ -1809,5 +1991,191 @@ mod tests {
         assert!(!state.disconnected());
         client.shutdown(Shutdown::Both).unwrap();
         assert!(state.disconnected());
+    }
+
+    fn child_target(parent: &str, agent: &str, generation: u64, cancel: tokio::sync::watch::Receiver<bool>) -> GatewayTarget {
+        GatewayTarget {
+            base_url: "http://127.0.0.1:1/v1".into(), token: uuid::Uuid::new_v4().to_string(),
+            generation: Arc::new(AtomicU64::new(generation)), cancelled: Arc::new(AtomicBool::new(false)),
+            owner: RouteOwner::CliSubagent { parent_session_id: parent.into(), agent_id: agent.into(), run_generation: generation, cancel },
+            stopped: Arc::new(AtomicBool::new(false)), models: Arc::new(Mutex::new(HashMap::new())),
+            connections: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    #[test]
+    fn cr122_subagent_owner_does_not_require_chat_running_and_is_independently_cancelled() {
+        let (first_tx, first_rx) = tokio::sync::watch::channel(false);
+        let (_other_tx, other_rx) = tokio::sync::watch::channel(false);
+        let first = child_target("fixture-parent", "fixture-child-a", 1, first_rx);
+        let other = child_target("fixture-parent", "fixture-child-b", 1, other_rx);
+        assert!(!crate::commands::chat::is_running("fixture-child-a"));
+        assert!(!first.owner.cancelled()); assert!(first.owner.needs_connection());
+        watch_subagent_cancel(&first).unwrap();
+        first_tx.send(true).unwrap();
+        for _ in 0..30 { if first.stopped.load(Ordering::SeqCst) { break; } std::thread::sleep(Duration::from_millis(10)); }
+        assert!(first.stopped.load(Ordering::SeqCst));
+        assert_eq!(first.generation.load(Ordering::SeqCst), 2);
+        assert!(!other.owner.cancelled() && !other.stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn cr122_parent_cancel_stops_children_and_old_drop_cannot_cancel_new_generation() {
+        let parent = format!("cr122-parent-{}", uuid::Uuid::new_v4());
+        let (_first_tx, first_rx) = tokio::sync::watch::channel(false);
+        let (_next_tx, next_rx) = tokio::sync::watch::channel(false);
+        let (_sibling_tx, sibling_rx) = tokio::sync::watch::channel(false);
+        let first = child_target(&parent, "a", 1, first_rx);
+        let next = child_target(&parent, "a", 2, next_rx);
+        let sibling = child_target(&parent, "b", 1, sibling_rx);
+        let first_key = format!("{parent}-first"); let next_key = format!("{parent}-next"); let sibling_key = format!("{parent}-sibling");
+        {
+            let mut map = gateways().lock().unwrap();
+            map.insert(first_key.clone(), first.clone()); map.insert(sibling_key.clone(), sibling.clone());
+            assert!(supersede_subagent(&mut map, &parent, "a", 1).is_err());
+            supersede_subagent(&mut map, &parent, "a", 2).unwrap();
+            assert!(first.stopped.load(Ordering::SeqCst));
+            assert!(!sibling.stopped.load(Ordering::SeqCst));
+            map.insert(next_key.clone(), next.clone());
+        }
+        drop(SubagentRouteLease { registry_key: first_key, target: first });
+        assert!(!next.stopped.load(Ordering::SeqCst));
+        cancel_session(&parent);
+        assert!(next.stopped.load(Ordering::SeqCst) && sibling.stopped.load(Ordering::SeqCst));
+        let mut map = gateways().lock().unwrap(); map.remove(&next_key); map.remove(&sibling_key);
+    }
+
+    #[test]
+    fn cr122_closed_cancel_channel_fails_closed_and_lease_cleans_registry() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let target = child_target("parent", "child", 3, rx);
+        assert!(!target.owner.cancelled()); drop(tx); assert!(target.owner.cancelled());
+        let key = format!("cr122-lease-{}", uuid::Uuid::new_v4());
+        gateways().lock().unwrap().insert(key.clone(), target.clone());
+        drop(SubagentRouteLease { registry_key: key.clone(), target: target.clone() });
+        assert!(!gateways().lock().unwrap().contains_key(&key));
+        assert!(target.stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn cr122_child_http_reaches_upstream_without_chat_registration() {
+        let (_tx, cancel) = tokio::sync::watch::channel(false);
+        let mut first = Mock::start(429, "busy".into(), None);
+        let mut second = Mock::start(200, stream(), None);
+        let rows = vec![row("child-a"), row("child-b")];
+        let owner = RouteOwner::CliSubagent { parent_session_id:"parent".into(), agent_id:"isolated-test".into(), run_generation:1, cancel };
+        let (status, body) = run_gateway_owned(group("order", &rows), rows,
+            vec![first.url.clone(), second.url.clone()], json!({"messages":[],"stream":true}), Arc::new(AtomicU64::new(1)), owner);
+        assert_eq!(status, 200); assert!(body.contains("完成"));
+        first.join(); second.join();
+        assert_eq!(first.received.lock().unwrap().len(), 1);
+        assert_eq!(second.received.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cr122_catalog_is_authenticated_and_bound_to_selected_virtual_model() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let mut target = child_target("parent", "agent", 1, rx);
+        // 此测试直接使用tiny_http，连接隔离另由真实front测试覆盖。
+        target.owner = RouteOwner::Fixture;
+        target.base_url = format!("http://{}/v1", server.server_addr());
+        let mut candidate = row("catalog").1; candidate.model_id = "route-catalog::openai".into();
+        target.register_model(candidate);
+        let base = target.base_url.clone(); let token = target.token.clone();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let request = server.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+                serve_with(request, "catalog", &target, |_, _| panic!("目录或未授权模型不得解析真实成员"), |_, _, _| panic!("目录不得读取密钥"));
+            }
+        });
+        assert!(matches!(ureq::get(&format!("{base}/models")).call(), Err(ureq::Error::Status(401, _))));
+        let data: Value = ureq::get(&format!("{base}/models")).set("Authorization", &format!("Bearer {token}")).call().unwrap().into_json().unwrap();
+        assert_eq!(data["data"][0]["id"], "route-catalog::openai"); assert_eq!(data["data"].as_array().unwrap().len(), 1);
+        let response = ureq::post(&format!("{base}/chat/completions")).set("Authorization", &format!("Bearer {token}")).send_json(json!({"model":"grok-4.6","messages":[]}));
+        assert!(matches!(response, Err(ureq::Error::Status(400, _))));
+        worker.join().unwrap();
+    }
+
+    /// 显式提供本机CLI路径才运行；只使用隔离profile、loopback和不可执行凭据。
+    #[test]
+    #[ignore = "需设置 CR122_GROK_BIN 指向本机真实 Grok CLI"]
+    fn cr122_real_grok_uses_virtual_route_and_fails_over_inside_gateway() {
+        let binary = std::env::var("CR122_GROK_BIN").expect("CR122_GROK_BIN");
+        let directory = std::env::temp_dir().join(format!("cr122-grok-gateway-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(directory.join("work")).unwrap();
+        let first = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let second = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let mut rows = vec![row("grok-first"), row("grok-second")];
+        for (_, candidate) in &mut rows { candidate.context_window=Some(1000000); candidate.max_tokens=Some(64000); }
+        let mut group = group("order", &rows); group.id = "route-cr122-real".into();
+        let providers = vec![fixture_provider(&rows[0].0.provider_id, &format!("http://{}", first.server_addr())), fixture_provider(&rows[1].0.provider_id, &format!("http://{}", second.server_addr()))];
+        let captures = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let stop_upstream = Arc::new(AtomicBool::new(false));
+        let mut upstream_threads = vec![];
+        for (index, server) in [first, second].into_iter().enumerate() {
+            let capture = captures.clone(); let stop = stop_upstream.clone();
+            upstream_threads.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    let Some(mut request) = server.recv_timeout(Duration::from_millis(25)).unwrap() else { continue };
+                    let mut body = String::new(); request.as_reader().read_to_string(&mut body).unwrap();
+                    let value: Value = serde_json::from_str(&body).unwrap();
+                    capture.lock().unwrap().push(json!({"member":index,"body":value}));
+                    if index == 0 { let _ = request.respond(tiny_http::Response::from_string("fixture busy").with_status_code(429)); }
+                    else {
+                        let body = event(json!({"id":"fixture","object":"chat.completion.chunk","created":1,"model":"m-grok-second","choices":[{"index":0,"delta":{"role":"assistant","content":"RANDOM_NUMBER=7"},"finish_reason":null}]}))
+                            + &event(json!({"id":"fixture","object":"chat.completion.chunk","created":1,"model":"m-grok-second","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})) + "data: [DONE]\n\n";
+                        let _ = request.respond(tiny_http::Response::from_string(body).with_header(tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap()));
+                    }
+                }
+            }));
+        }
+        let internal = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (tx, cancel) = tokio::sync::watch::channel(false);
+        let mut target = child_target("isolated-parent", "isolated-grok", 1, cancel);
+        target.base_url = format!("http://{}/v1", front.local_addr().unwrap());
+        let model = "route-cr122-real::openai";
+        let mut candidate = rows[0].1.clone(); candidate.model_id = model.into(); candidate.context_window=Some(1000000); candidate.max_tokens=Some(64000);
+        target.register_model(candidate);
+        start_connection_front(front, internal.server_addr().to_ip().unwrap(), target.connections.clone(), target.stopped.clone()).unwrap();
+        watch_subagent_cancel(&target).unwrap();
+        let shared=target.clone();
+        let gateway=std::thread::spawn(move || {
+            while !shared.stopped.load(Ordering::SeqCst) {
+                let Some(request)=internal.recv_timeout(Duration::from_millis(25)).unwrap() else { continue };
+                serve_with(request,"isolated-grok",&shared,|selected,protocol|{
+                    assert_eq!(model_routing::parse_model_id(selected,protocol).unwrap(),group.id);
+                    Ok((group.clone(),providers.clone(),rows.clone()))
+                },|p,_,_|Ok((p.endpoints[0].clone(),"fixture-not-real".into(),vec![])));
+            }
+        });
+        let config=format!("[features]\ntelemetry=false\n[model.\"{model}\"]\nmodel=\"{model}\"\nbase_url=\"{}\"\nenv_key=\"XAI_API_KEY\"\napi_backend=\"chat_completions\"\ncontext_window=1000000\nmax_completion_tokens=64000\n",target.base_url);
+        std::fs::write(directory.join("config.toml"),config).unwrap();
+        let stdout=std::fs::File::create(directory.join("stdout.jsonl")).unwrap();
+        let stderr=std::fs::File::create(directory.join("stderr.log")).unwrap();
+        let mut command=std::process::Command::new(binary);
+        command.args(["--output-format","streaming-json","--model",model]).current_dir(directory.join("work"))
+            .stdin(std::process::Stdio::piped()).stdout(stdout).stderr(stderr);
+        for (key,_) in std::env::vars() { if ["GROK_","XAI_","OPENAI_","ANTHROPIC_","CLAUDE_","CODEX_"].iter().any(|p|key.starts_with(p)) { command.env_remove(key); } }
+        command.env("GROK_HOME",&directory).env("USERPROFILE",&directory).env("GROK_NO_AUTO_UPDATE","1")
+            .env("GROK_XAI_API_BASE_URL",&target.base_url).env("GROK_MODELS_BASE_URL",&target.base_url)
+            .env("GROK_MODELS_LIST_URL",format!("{}/models",target.base_url)).env("XAI_API_KEY",&target.token)
+            .env("HTTP_PROXY","http://127.0.0.1:1").env("HTTPS_PROXY","http://127.0.0.1:1").env("ALL_PROXY","http://127.0.0.1:1").env("NO_PROXY","127.0.0.1,localhost");
+        for vendor in ["CLAUDE","CURSOR","CODEX"] { for cell in ["SKILLS","RULES","AGENTS","MCPS","HOOKS","SESSIONS"] { command.env(format!("GROK_{vendor}_{cell}_ENABLED"),"false"); } }
+        #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+        let mut child=command.spawn().unwrap(); child.stdin.take().unwrap().write_all(b"Reply with RANDOM_NUMBER=7 only. No tools.").unwrap();
+        let deadline=Instant::now()+Duration::from_secs(55);
+        let status=loop { if let Some(status)=child.try_wait().unwrap(){break Some(status);} if Instant::now()>deadline { let _=child.kill(); let _=child.wait(); break None; } std::thread::sleep(Duration::from_millis(100)); };
+        let _=tx.send(true); target.stop(); stop_upstream.store(true,Ordering::SeqCst);
+        gateway.join().unwrap(); for thread in upstream_threads { thread.join().unwrap(); }
+        let stdout=std::fs::read_to_string(directory.join("stdout.jsonl")).unwrap();
+        let calls=captures.lock().unwrap();
+        std::fs::write(directory.join("calls.json"),serde_json::to_string_pretty(&*calls).unwrap()).unwrap();
+        eprintln!("CR122_GROK_EVIDENCE={}",directory.display());
+        assert!(status.is_some_and(|s|s.success()),"真实CLI失败，见隔离stderr"); assert!(stdout.contains("RANDOM_NUMBER=7"));
+        assert!(calls.len()>=2 && calls[0]["member"]==0 && calls[1]["member"]==1);
+        assert!(calls.iter().all(|c| c["body"]["model"]=="m-grok-first" || c["body"]["model"]=="m-grok-second"));
+        let mut a=calls[0]["body"].clone(); let mut b=calls[1]["body"].clone(); a.as_object_mut().unwrap().remove("model");b.as_object_mut().unwrap().remove("model");assert_eq!(a,b);
     }
 }

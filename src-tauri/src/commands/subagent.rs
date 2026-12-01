@@ -57,6 +57,7 @@ impl CliSubagentOutcome {
 struct Params {
     cli: String,
     task: String,
+    task_name: String,
     model: String,
     permission: String,
     timeout: Duration,
@@ -65,7 +66,7 @@ struct Params {
 /// 参数校验全部在启动进程之前完成；未知 CLI、空任务、非法权限档直接拒绝。
 fn parse_params(args: &Value) -> Result<Params, String> {
     let object = args.as_object().ok_or("subagent 参数必须是对象")?;
-    for key in ["cli", "task", "model", "permission"] {
+    for key in ["cli", "task", "taskName", "model", "permission"] {
         if object.get(key).is_some_and(|value| !value.is_string()) {
             return Err(format!("{key} 必须是字符串"));
         }
@@ -76,10 +77,17 @@ fn parse_params(args: &Value) -> Result<Params, String> {
     {
         return Err("timeoutSec 必须是非负整数".into());
     }
-    if let Some(key) = object
-        .keys()
-        .find(|key| !["cli", "task", "model", "permission", "timeoutSec"].contains(&key.as_str()))
-    {
+    if let Some(key) = object.keys().find(|key| {
+        ![
+            "cli",
+            "task",
+            "taskName",
+            "model",
+            "permission",
+            "timeoutSec",
+        ]
+        .contains(&key.as_str())
+    }) {
         return Err(format!(
             "subagent 不接受参数 {key}；工作目录、环境和可执行路径由宿主决定"
         ));
@@ -109,6 +117,15 @@ fn parse_params(args: &Value) -> Result<Params, String> {
             "task 超过 {MAX_TASK_CHARS} 字符上限，请拆小任务后再派发"
         ));
     }
+    let name = args
+        .get("taskName")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if name.chars().count() > 80 || name.contains(['\n', '\r']) {
+        return Err("taskName 应为不超过80字的单行具体任务名称".into());
+    }
+    let task_name = task_summary(name, &task);
     let model = args
         .get("model")
         .and_then(Value::as_str)
@@ -131,6 +148,7 @@ fn parse_params(args: &Value) -> Result<Params, String> {
     Ok(Params {
         cli,
         task,
+        task_name,
         model,
         permission,
         timeout: Duration::from_secs(timeout_secs),
@@ -184,6 +202,7 @@ struct ModelSelection {
     provider_id: String,
     model: String,
     effort: String,
+    inherit_parent_group: bool,
 }
 
 /// 按已保存的 CLI 模型路由产生至多两个选项：命中任务槽、对应兜底。
@@ -212,7 +231,8 @@ fn platform_selections(
             .filter(|(prefix, _)| !prefix.is_empty());
         if let Some((prefix, _)) = key {
             // 设置保存 providerId/modelId；显式模型 ID 可能本身带 /，只识别已有供应商前缀。
-            if !routed && prefix != crate::commands::model_routing::ROUTE_PROVIDER_ID
+            if !routed
+                && prefix != crate::commands::model_routing::ROUTE_PROVIDER_ID
                 && !conn
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM provider WHERE id=?1)",
@@ -232,6 +252,7 @@ fn platform_selections(
             provider_id,
             model,
             effort,
+            inherit_parent_group: false,
         })
     };
     if !params.model.is_empty() {
@@ -246,10 +267,14 @@ fn platform_selections(
     if let Some((model, effort)) = fallback {
         candidates.push(select(model, effort, true)?);
     } else {
+        let parent_model = model.unwrap_or_default();
+        let inherit_parent_group =
+            parent_provider == crate::commands::model_routing::ROUTE_PROVIDER_ID;
         candidates.push(ModelSelection {
             provider_id: parent_provider,
-            model: model.unwrap_or_default(),
+            model: parent_model,
             effort,
+            inherit_parent_group,
         });
     }
     Ok(candidates)
@@ -259,18 +284,43 @@ fn prepare_model(
     ctx: &ToolContext,
     session_id: &str,
     agent_id: &str,
+    generation: u64,
+    cancel: &watch::Receiver<bool>,
     params: &Params,
     app: Option<&tauri::AppHandle>,
 ) -> Result<(ModelSelection, crate::commands::dispatch::DispatchConfig), String> {
     let mut reasons = Vec::new();
-    for selection in platform_selections(ctx, session_id, params)? {
+    for mut selection in platform_selections(ctx, session_id, params)? {
         if selection.provider_id.trim().is_empty() || selection.model.trim().is_empty() {
             reasons.push("未配置可用的 CLI 模型，主会话也未绑定供应商或模型".into());
             continue;
         }
-        match crate::commands::dispatch::resolve_provider_config(
+        if selection.inherit_parent_group {
+            let inherited = {
+                let guard = crate::db::conn()?;
+                let conn = guard.as_ref().ok_or("db not initialized")?;
+                crate::commands::model_routing::inherit_selection_for_cli(
+                    conn,
+                    &selection.model,
+                    &params.cli,
+                    Some(selection.effort.as_str())
+                        .filter(|effort| !effort.is_empty() && *effort != "off"),
+                )
+            };
+            match inherited {
+                Ok(model) => selection.model = model,
+                Err(error) => {
+                    reasons.push(error);
+                    continue;
+                }
+            }
+        }
+        match crate::commands::dispatch::resolve_subagent_provider_config(
             &params.cli,
+            session_id,
             agent_id,
+            generation,
+            cancel,
             &selection.provider_id,
             &selection.model,
             &selection.effort,
@@ -336,33 +386,84 @@ impl Drop for AgentProcessJob {
     }
 }
 
-fn task_summary(task: &str) -> String {
-    let first = task
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or(task)
-        .trim();
-    first.chars().take(60).collect()
+fn task_summary(name: &str, task: &str) -> String {
+    if !name.trim().is_empty() {
+        return name.trim().to_string();
+    }
+    task.lines()
+        .find_map(|line| {
+            let line = line.trim().trim_start_matches('#').trim();
+            ["任务：", "任务:", "Task:", "task:"]
+                .iter()
+                .find_map(|prefix| {
+                    line.strip_prefix(prefix)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                })
+        })
+        .map(|value| clipped(value, 80))
+        .unwrap_or_else(|| "任务名称未提供".into())
+}
+
+#[derive(Clone)]
+struct RunIdentity {
+    parent_session_id: String,
+    parent_tool_call_id: Option<String>,
+    generation: u64,
 }
 
 fn emit(
     channel: &Channel<Value>,
-    agent_id: &str,
-    task: &str,
-    cli: &str,
-    model: &str,
+    run: &AgentRun,
+    identity: &RunIdentity,
+    sequence: &mut u64,
     status: &str,
     extra: Value,
 ) {
+    // 保持原有单事件800字符上限；长快照先替换首块，再追加剩余块，不丢正文尾部。
+    if matches!(extra["kind"].as_str(), Some("text" | "thinking")) {
+        if let Some(text) = extra["content"].as_str() {
+            let chars: Vec<char> = text.chars().collect();
+            if chars.len() > MAX_EVENT_CHARS {
+                for (index, chunk) in chars.chunks(MAX_EVENT_CHARS).enumerate() {
+                    let mut part = extra.clone();
+                    part["content"] = json!(chunk.iter().collect::<String>());
+                    if index > 0 {
+                        part["textMode"] = json!("delta");
+                    }
+                    emit_payload(channel, run, identity, sequence, status, part);
+                }
+                return;
+            }
+        }
+    }
+    emit_payload(channel, run, identity, sequence, status, extra);
+}
+
+fn emit_payload(
+    channel: &Channel<Value>,
+    run: &AgentRun,
+    identity: &RunIdentity,
+    sequence: &mut u64,
+    status: &str,
+    extra: Value,
+) {
+    *sequence += 1;
     let mut ev = json!({
         "type": "subagent",
-        "id": agent_id,
-        "task": task,
+        "id": run.agent_id,
+        "task": run.task_summary,
+        "taskName": run.task_summary,
+        "fullTask": run.prompt,
+        "parentToolCallId": identity.parent_tool_call_id,
+        "generation": identity.generation,
+        "sequence": *sequence,
+        "eventId": format!("{}:{}:{}", run.agent_id, identity.generation, sequence),
         "status": status,
-        "cli": cli,
+        "cli": run.cli,
     });
-    if !model.is_empty() {
-        ev["model"] = json!(model);
+    if !run.model.is_empty() {
+        ev["model"] = json!(run.model);
     }
     if let Some(map) = extra.as_object() {
         for (key, value) in map {
@@ -381,11 +482,90 @@ struct Sink {
     resume_ref: Option<String>,
     seen_tools: std::collections::HashSet<String>,
     seen_results: std::collections::HashSet<String>,
-    claude_streamed: std::collections::HashSet<u64>,
+    messages: Vec<(String, String, String)>,
+    current_message: String,
+    current_message_generated: bool,
+    claude_message_finalized: bool,
+    message_aliases: HashMap<String, String>,
+    message_sequence: u64,
+    tool_inputs: HashMap<String, Value>,
+    partial_tools: HashMap<u64, (String, String, String)>,
     completed_frame: bool,
 }
 
 impl Sink {
+    fn message_id(&mut self, native: Option<&str>, new_message: bool) -> String {
+        if let Some(id) = native.filter(|id| !id.is_empty()) {
+            self.current_message = id.to_string();
+            self.current_message_generated = false;
+        } else if new_message || self.current_message.is_empty() {
+            self.message_sequence += 1;
+            self.current_message = format!("message-{}", self.message_sequence);
+            self.current_message_generated = true;
+        }
+        self.current_message.clone()
+    }
+
+    /// 以消息身份更新正文；完整快照确认增量，不重复拼进最终产出。
+    fn text_event(&mut self, id: String, kind: &str, text: &str, mode: &str) -> Option<Value> {
+        if text.is_empty() {
+            return None;
+        }
+        let index = self
+            .messages
+            .iter()
+            .position(|(key, k, _)| key == &id && k == kind);
+        let used: usize = self
+            .messages
+            .iter()
+            .filter(|(key, k, _)| k == kind && key != &id)
+            .map(|(_, _, value)| value.chars().count())
+            .sum();
+        let available = MAX_OUTPUT_CHARS.saturating_sub(used);
+        let old = index.map(|i| self.messages[i].2.as_str()).unwrap_or("");
+        let next = if mode == "delta" {
+            format!("{old}{text}")
+        } else {
+            text.to_string()
+        };
+        let next = clipped(&next, available);
+        let accepted = if mode == "delta" {
+            next.chars().skip(old.chars().count()).collect::<String>()
+        } else {
+            next.clone()
+        };
+        if accepted.is_empty() {
+            return None;
+        }
+        if let Some(i) = index {
+            self.messages[i].2 = next;
+        } else {
+            self.messages.push((id.clone(), kind.into(), next));
+        }
+        self.output = self
+            .messages
+            .iter()
+            .filter(|(_, k, _)| k == "text")
+            .map(|(_, _, text)| text.as_str())
+            .collect();
+        Some(json!({"kind":kind,"messageId":id,"content":accepted,"textMode":mode}))
+    }
+
+    fn tool_event(&mut self, id: &str, name: &str, input: &Value) -> Option<Value> {
+        if id.is_empty() {
+            return None;
+        }
+        let input = bounded_input(input);
+        if self.tool_inputs.get(id) == Some(&input) {
+            return None;
+        }
+        self.seen_tools.insert(id.to_string());
+        self.tool_inputs.insert(id.to_string(), input.clone());
+        Some(json!({"kind":"tool_use","toolCallId":id,"toolName":name,
+            "toolInput":input,"content":tool_brief(name,&input),"textMode":"snapshot"}))
+    }
+
+    #[cfg(test)]
     fn push_text(&mut self, text: &str) -> bool {
         if text.is_empty() || self.output.ends_with("（已截断）") {
             return false;
@@ -406,6 +586,31 @@ impl Sink {
         self.output.push_str("\n…（已截断）");
         true
     }
+}
+
+fn bounded_input(input: &Value) -> Value {
+    let text = input.to_string();
+    if text.chars().count() <= MAX_EVENT_CHARS {
+        input.clone()
+    } else {
+        json!({"truncated":true,"preview":clipped(&text,MAX_EVENT_CHARS)})
+    }
+}
+
+fn block_text(block: &Value) -> String {
+    if let Some(text) = block.as_str() {
+        return text.to_string();
+    }
+    block
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 fn clipped(text: &str, limit: usize) -> String {
@@ -460,21 +665,21 @@ fn usage_tokens(v: &Value) -> Option<(i64, i64, i64)> {
 fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
     let mut events = Vec::new();
     let typ = v.get("type").and_then(Value::as_str).unwrap_or("");
-
     if cli == "grok" {
         match typ {
-            "text" => {
+            "text" | "thought" => {
                 let text = v.get("data").and_then(Value::as_str).unwrap_or("");
-                if !text.is_empty() && sink.push_text(text) {
-                    events.push(json!({"content": clipped(text, MAX_EVENT_CHARS), "kind": "text"}));
-                }
+                let kind = if typ == "text" { "text" } else { "thinking" };
+                let id = format!("grok-{kind}");
+                events.extend(sink.text_event(id, kind, text, "delta"));
             }
             "usage" => sink.usage = usage_tokens(v),
             "end" => {
                 sink.completed_frame = true;
-                if let Some(session_id) = v.get("sessionId").and_then(Value::as_str) {
-                    sink.resume_ref = Some(session_id.to_string());
-                }
+                sink.resume_ref = v
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
             }
             "error" => {
                 sink.failed = Some(
@@ -483,59 +688,58 @@ fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
                         .and_then(Value::as_str)
                         .unwrap_or("子代理返回错误")
                         .to_string(),
-                );
+                )
             }
             _ => {}
         }
         return events;
     }
-
     if cli == "codex" {
         if matches!(typ, "item.started" | "item.updated" | "item.completed") {
             let Some(item) = v.get("item") else {
                 return events;
             };
-            let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-            match item_type {
-                "agent_message" if typ == "item.completed" => {
-                    let text = item.get("text").and_then(Value::as_str).unwrap_or("");
-                    if !text.is_empty() && sink.push_text(text) {
-                        events.push(
-                            json!({"content": clipped(text, MAX_EVENT_CHARS), "kind": "text"}),
-                        );
+            let native_id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                "agent_message" | "reasoning" => {
+                    let kind = if item["type"] == "reasoning" {
+                        "thinking"
+                    } else {
+                        "text"
+                    };
+                    let text = item
+                        .get("text")
+                        .or_else(|| item.pointer("/summary/0/text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !text.is_empty() {
+                        let id = sink.message_id(Some(native_id), native_id.is_empty());
+                        events.extend(sink.text_event(id, kind, text, "snapshot"));
                     }
                 }
                 "command_execution" => {
-                    let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-                    let command = clipped(
-                        item.get("command").and_then(Value::as_str).unwrap_or(""),
-                        160,
-                    );
-                    if !id.is_empty() && sink.seen_tools.insert(id.to_string()) {
-                        events.push(json!({
-                            "content": format!("shell · {command}"),
-                            "kind": "tool_use",
-                            "toolName": "shell"
-                        }));
-                    }
+                    let command = item.get("command").and_then(Value::as_str).unwrap_or("");
+                    events.extend(sink.tool_event(native_id, "shell", &json!({"command":command})));
                     if typ == "item.completed"
-                        && !id.is_empty()
-                        && sink.seen_results.insert(id.to_string())
+                        && !native_id.is_empty()
+                        && sink.seen_results.insert(native_id.to_string())
                     {
-                        let output = item
-                            .get("aggregated_output")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let is_error = item
-                            .get("exit_code")
-                            .and_then(Value::as_i64)
-                            .is_some_and(|code| code != 0)
-                            || item.get("status").and_then(Value::as_str) == Some("failed");
-                        events.push(json!({
-                            "content": clipped(output, MAX_EVENT_CHARS),
-                            "kind": "tool_result",
-                            "isError": is_error
-                        }));
+                        let exit_code = item.get("exit_code").and_then(Value::as_i64);
+                        events.push(json!({"kind":"tool_result","toolCallId":native_id,
+                            "content":clipped(item.get("aggregated_output").and_then(Value::as_str).unwrap_or(""),MAX_EVENT_CHARS),
+                            "isError":exit_code.is_some_and(|code|code!=0)||item["status"]=="failed","exitCode":exit_code}));
+                    }
+                }
+                "mcp_tool_call" => {
+                    let name = item.get("tool").and_then(Value::as_str).unwrap_or("mcp");
+                    events.extend(sink.tool_event(native_id, name, &item["arguments"]));
+                    if typ == "item.completed"
+                        && !native_id.is_empty()
+                        && sink.seen_results.insert(native_id.to_string())
+                    {
+                        events.push(json!({"kind":"tool_result","toolCallId":native_id,
+                            "content":clipped(&item.get("result").unwrap_or(&Value::Null).to_string(),MAX_EVENT_CHARS),
+                            "isError":item["status"]=="failed"||!item["error"].is_null()}));
                     }
                 }
                 _ => {}
@@ -544,9 +748,10 @@ fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
             sink.usage = usage_tokens(v);
             sink.completed_frame = true;
         } else if typ == "thread.started" {
-            if let Some(thread_id) = v.get("thread_id").and_then(Value::as_str) {
-                sink.resume_ref = Some(thread_id.to_string());
-            }
+            sink.resume_ref = v
+                .get("thread_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
         } else if typ == "error" || typ == "turn.failed" {
             sink.failed = Some(
                 v.get("message")
@@ -558,83 +763,129 @@ fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
         }
         return events;
     }
-
-    // claude stream-json
+    // Claude 内部派生代理的帧不混入本子代理正文。
+    if v.get("parent_tool_use_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty())
+    {
+        return events;
+    }
     match typ {
         "system" => {
-            if let Some(session_id) = v.get("session_id").and_then(Value::as_str) {
-                sink.resume_ref = Some(session_id.to_string());
-            }
+            sink.resume_ref = v
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
         }
         "stream_event" => {
-            if v.get("parent_tool_use_id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !id.is_empty())
-            {
-                return events;
-            }
-            let event = v.get("event").cloned().unwrap_or(Value::Null);
-            let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
-            if event_type == "message_start" {
-                sink.claude_streamed.clear();
-            } else if event_type == "content_block_delta" {
-                let delta = &event["delta"];
-                if delta.get("type").and_then(Value::as_str) == Some("text_delta") {
-                    if let Some(text) = delta.get("text").and_then(Value::as_str) {
-                        if !text.is_empty() && sink.push_text(text) {
-                            sink.claude_streamed
-                                .insert(event.get("index").and_then(Value::as_u64).unwrap_or(0));
-                            events.push(
-                                json!({"content": clipped(text, MAX_EVENT_CHARS), "kind": "text"}),
-                            );
+            let event = &v["event"];
+            let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+            match event.get("type").and_then(Value::as_str).unwrap_or("") {
+                "message_start" => {
+                    sink.message_id(event.pointer("/message/id").and_then(Value::as_str), true);
+                    sink.partial_tools.clear();
+                    sink.claude_message_finalized = false;
+                }
+                "content_block_start" => {
+                    let block = &event["content_block"];
+                    match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "tool_use" => {
+                            let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+                            let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            sink.partial_tools
+                                .insert(index, (id.into(), name.into(), String::new()));
+                            events.extend(sink.tool_event(id, name, &block["input"]));
+                        }
+                        "text" | "thinking" => {
+                            let kind = block["type"].as_str().unwrap();
+                            let field = if kind == "text" { "text" } else { "thinking" };
+                            let id = format!("{}:{index}", sink.message_id(None, false));
+                            events.extend(sink.text_event(
+                                id,
+                                kind,
+                                block[field].as_str().unwrap_or(""),
+                                "delta",
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                "content_block_delta" => {
+                    let delta = &event["delta"];
+                    match delta["type"].as_str().unwrap_or("") {
+                        "text_delta" | "thinking_delta" => {
+                            let (kind, field) = if delta["type"] == "text_delta" {
+                                ("text", "text")
+                            } else {
+                                ("thinking", "thinking")
+                            };
+                            let id = format!("{}:{index}", sink.message_id(None, false));
+                            events.extend(sink.text_event(
+                                id,
+                                kind,
+                                delta[field].as_str().unwrap_or(""),
+                                "delta",
+                            ));
+                        }
+                        "input_json_delta" => {
+                            if let Some((_, _, partial)) = sink.partial_tools.get_mut(&index) {
+                                let fragment = delta["partial_json"].as_str().unwrap_or("");
+                                let available = MAX_LINE_BYTES.saturating_sub(partial.len());
+                                if fragment.len() <= available {
+                                    partial.push_str(fragment);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "content_block_stop" => {
+                    if let Some((id, name, partial)) = sink.partial_tools.remove(&index) {
+                        if let Ok(input) = serde_json::from_str::<Value>(&partial) {
+                            events.extend(sink.tool_event(&id, &name, &input));
                         }
                     }
                 }
-            } else if event_type == "content_block_start" {
-                let block = &event["content_block"];
-                if block.get("type").and_then(Value::as_str) == Some("tool_use") {
-                    let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let id = block.get("id").and_then(Value::as_str).unwrap_or("");
-                    if !id.is_empty() && sink.seen_tools.insert(id.to_string()) {
-                        events.push(json!({
-                            "content": tool_brief(name, &block["input"]),
-                            "kind": "tool_use",
-                            "toolName": name
-                        }));
-                    }
-                }
+                _ => {}
             }
         }
         "assistant" => {
-            if v.get("parent_tool_use_id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !id.is_empty())
-            {
-                return events;
-            }
+            let native = v.pointer("/message/id").and_then(Value::as_str);
+            // 旧CLI缺message_start时，保留此前增量的合成ID供快照确认；无ID的独立完整消息不按文本去重。
+            let confirming_partial = sink.current_message_generated
+                && !sink.current_message.is_empty()
+                && !sink.claude_message_finalized;
+            let alias = native.and_then(|id| sink.message_aliases.get(id)).cloned();
+            let message_id = if let Some(alias) = alias {
+                alias
+            } else if confirming_partial {
+                if let Some(id) = native {
+                    sink.message_aliases
+                        .insert(id.into(), sink.current_message.clone());
+                }
+                sink.current_message.clone()
+            } else {
+                sink.message_id(native, native.is_none() && sink.claude_message_finalized)
+            };
+            sink.claude_message_finalized = true;
             if let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array) {
                 for (index, block) in blocks.iter().enumerate() {
-                    match block.get("type").and_then(Value::as_str).unwrap_or("") {
-                        "text" => {
-                            let text = block.get("text").and_then(Value::as_str).unwrap_or("");
-                            // 未开启 partial 时由完整消息兜底；已有增量则不重复追加。
-                            if !sink.claude_streamed.contains(&(index as u64))
-                                && !text.is_empty()
-                                && sink.push_text(text)
-                            {
-                                events.push(json!({"content": clipped(text, MAX_EVENT_CHARS), "kind": "text"}));
-                            }
+                    match block["type"].as_str().unwrap_or("") {
+                        "text" | "thinking" => {
+                            let kind = block["type"].as_str().unwrap();
+                            let id = format!("{message_id}:{index}");
+                            let field = if kind == "text" { "text" } else { "thinking" };
+                            events.extend(sink.text_event(
+                                id,
+                                kind,
+                                block[field].as_str().unwrap_or(""),
+                                "snapshot",
+                            ));
                         }
                         "tool_use" => {
-                            let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                            let id = block.get("id").and_then(Value::as_str).unwrap_or("");
-                            if !id.is_empty() && sink.seen_tools.insert(id.to_string()) {
-                                events.push(json!({
-                                    "content": tool_brief(name, &block["input"]),
-                                    "kind": "tool_use",
-                                    "toolName": name
-                                }));
-                            }
+                            let id = block["id"].as_str().unwrap_or("");
+                            let name = block["name"].as_str().unwrap_or("tool");
+                            events.extend(sink.tool_event(id, name, &block["input"]));
                         }
                         _ => {}
                     }
@@ -642,70 +893,46 @@ fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
             }
         }
         "user" => {
-            if v.get("parent_tool_use_id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !id.is_empty())
-            {
-                return events;
-            }
             if let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array) {
                 for block in blocks {
-                    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                    if block["type"] != "tool_result" {
                         continue;
                     }
-                    let id = block
-                        .get("tool_use_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if id.is_empty() || !sink.seen_results.insert(id.to_string()) {
+                    let id = block["tool_use_id"].as_str().unwrap_or("");
+                    if id.is_empty() || !sink.seen_results.insert(id.into()) {
                         continue;
                     }
-                    let content = block
-                        .get("content")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    events.push(json!({
-                        "content": clipped(&content, MAX_EVENT_CHARS),
-                        "kind": "tool_result",
-                        "isError": block.get("is_error").and_then(Value::as_bool).unwrap_or(false)
-                    }));
+                    events.push(json!({"kind":"tool_result","toolCallId":id,
+                        "content":clipped(&block_text(&block["content"]),MAX_EVENT_CHARS),
+                        "isError":block["is_error"].as_bool().unwrap_or(false)}));
                 }
             }
         }
         "result" => {
             sink.completed_frame = true;
-            if let Some(session_id) = v.get("session_id").and_then(Value::as_str) {
-                sink.resume_ref = Some(session_id.to_string());
+            if let Some(id) = v["session_id"].as_str() {
+                sink.resume_ref = Some(id.into());
             }
-            if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
+            if v["is_error"].as_bool().unwrap_or(false) {
                 sink.failed = Some(
-                    v.get("result")
-                        .and_then(Value::as_str)
-                        .filter(|text| !text.trim().is_empty())
+                    v["result"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
                         .unwrap_or("子代理返回错误")
-                        .to_string(),
+                        .into(),
                 );
             }
             sink.usage = usage_tokens(v);
             if sink.output.is_empty() {
-                if let Some(result) = v.get("result").and_then(Value::as_str) {
-                    if !result.is_empty() && sink.push_text(result) {
-                        events.push(
-                            json!({"content": clipped(result, MAX_EVENT_CHARS), "kind": "text"}),
-                        );
-                    }
-                }
+                events.extend(sink.text_event(
+                    "result".into(),
+                    "text",
+                    v["result"].as_str().unwrap_or(""),
+                    "snapshot",
+                ));
             }
         }
-        "error" => {
-            sink.failed = Some(
-                v.get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("子代理返回错误")
-                    .to_string(),
-            );
-        }
+        "error" => sink.failed = Some(v["message"].as_str().unwrap_or("子代理返回错误").into()),
         _ => {}
     }
     events
@@ -756,12 +983,22 @@ pub async fn run_agent(
     channel: &Channel<Value>,
     abort: &watch::Receiver<bool>,
 ) -> Result<CliSubagentOutcome, String> {
-    run_agent_with_dispatch(ctx, run, channel, abort, None, None).await
+    let identity = RunIdentity {
+        parent_session_id: ctx
+            .session_id
+            .clone()
+            .unwrap_or_else(|| format!("isolated-{}", run.agent_id)),
+        parent_tool_call_id: None,
+        generation: 1,
+    };
+    run_agent_with_dispatch(ctx, run, &identity, &mut 0, channel, abort, None, None).await
 }
 
 async fn run_agent_with_dispatch(
     ctx: &ToolContext,
     run: &AgentRun,
+    identity: &RunIdentity,
+    sequence: &mut u64,
     channel: &Channel<Value>,
     abort: &watch::Receiver<bool>,
     prepared: Option<crate::commands::dispatch::DispatchConfig>,
@@ -779,9 +1016,12 @@ async fn run_agent_with_dispatch(
     // 生命周期覆盖进程读取与退出；Drop 仅删除本次含凭证临时配置，原生线程目录保留。
     let dispatch = match prepared {
         Some(dispatch) => dispatch,
-        None => crate::commands::dispatch::resolve_provider_config(
+        None => crate::commands::dispatch::resolve_subagent_provider_config(
             &run.cli,
+            &identity.parent_session_id,
             &run.agent_id,
+            identity.generation,
+            abort,
             &run.provider_id,
             &run.model,
             &run.effort,
@@ -809,15 +1049,7 @@ async fn run_agent_with_dispatch(
         }
     };
 
-    emit(
-        channel,
-        &run.agent_id,
-        &run.task_summary,
-        &run.cli,
-        &run.model,
-        "running",
-        json!({}),
-    );
+    emit(channel, run, identity, sequence, "running", json!({}));
 
     // stderr 只收集不返回：可能包含路径、凭证或私有正文。
     let stderr_buf = Arc::new(Mutex::new(String::new()));
@@ -916,7 +1148,7 @@ async fn run_agent_with_dispatch(
                             if trimmed.is_empty() { continue; }
                             let Ok(value) = serde_json::from_str::<Value>(trimmed) else { continue; };
                             for payload in parse_line(&value, &run.cli, &mut sink) {
-                                emit(channel, &run.agent_id, &run.task_summary, &run.cli, &run.model, "running", payload);
+                                emit(channel, run, identity, sequence, "running", payload);
                             }
                         }
                     }
@@ -994,10 +1226,9 @@ async fn run_agent_with_dispatch(
     let result_output = clipped(&output, MAX_RESULT_CHARS);
     emit(
         channel,
-        &run.agent_id,
-        &run.task_summary,
-        &run.cli,
-        &run.model,
+        run,
+        identity,
+        sequence,
         status,
         json!({
             "output": clipped(&output, 4_000),
@@ -1078,6 +1309,7 @@ struct AgentEntry {
     id: String,
     cli: String,
     task: String,
+    parent_tool_call_id: Option<String>,
     model: String,
     provider_id: String,
     effort: String,
@@ -1106,7 +1338,7 @@ struct SessionState {
 }
 
 fn take_queued_run(entry: &mut AgentEntry, current: &AgentRun) -> Option<AgentRun> {
-    if entry.status == AgentStatus::Stopped {
+    if entry.status == AgentStatus::Stopped || *entry.cancel.borrow() {
         entry.queue.clear();
         return None;
     }
@@ -1219,26 +1451,32 @@ fn forward_session_abort(abort: &watch::Receiver<bool>, cancel: watch::Sender<bo
 fn start_agent_task(
     ctx: ToolContext,
     channel: Channel<Value>,
-    abort: watch::Receiver<bool>,
+    mut abort: watch::Receiver<bool>,
+    parent_abort: watch::Receiver<bool>,
     slot: Arc<AgentSlot>,
     run: AgentRun,
+    mut identity: RunIdentity,
     mut prepared: Option<crate::commands::dispatch::DispatchConfig>,
     app: Option<tauri::AppHandle>,
 ) {
     tokio::spawn(async move {
         let mut current = run;
         loop {
+            let mut sequence = 0;
             let outcome = run_agent_with_dispatch(
                 &ctx,
                 &current,
+                &identity,
+                &mut sequence,
                 &channel,
                 &abort,
                 prepared.take(),
                 app.as_ref(),
             )
             .await;
-            let mut next: Option<AgentRun> = None;
-            let mut failed_notice: Option<(String, String, String, String, String)> = None;
+            let mut next = None;
+            let mut next_cancel = None;
+            let mut failed_notice = None;
             if let Ok(mut entry) = slot.entry.lock() {
                 match &outcome {
                     Ok(done) => {
@@ -1262,44 +1500,52 @@ fn start_agent_task(
                         };
                         entry.output = clipped(error, MAX_OUTPUT_CHARS);
                         failed_notice = Some((
-                            entry.id.clone(),
-                            entry.task.clone(),
-                            entry.cli.clone(),
-                            entry.model.clone(),
+                            entry.status.as_str(),
                             entry.output.clone(),
+                            entry.generation,
                         ));
                     }
                 }
                 let current_generation = entry.generation;
                 let finished = snapshot_entry(&entry);
                 entry.notifications.push_back(finished);
-                // 停止意味着取消该 agent 后续工作，不能在当前子进程退出后消费续接队列。
+                // 旧取消只属于旧代次；续接建立新通道，并继续接收父会话停止。
                 next = take_queued_run(&mut entry, &current);
-                if next.is_none() && entry.generation != current_generation {
+                if next.is_some() {
+                    let (tx, rx) = watch::channel(*parent_abort.borrow());
+                    entry.cancel = tx.clone();
+                    forward_session_abort(&parent_abort, tx);
+                    next_cancel = Some((rx, entry.generation));
+                } else if entry.generation != current_generation {
                     failed_notice = Some((
-                        entry.id.clone(),
-                        entry.task.clone(),
-                        entry.cli.clone(),
-                        entry.model.clone(),
+                        entry.status.as_str(),
                         entry.output.clone(),
+                        entry.generation,
                     ));
                 }
             }
-            if let Some((id, task, cli, model, output)) = failed_notice {
-                let status = if *abort.borrow() { "stopped" } else { "failed" };
+            if let Some((status, output, generation)) = failed_notice {
+                let mut failed_identity = identity.clone();
+                failed_identity.generation = generation;
+                if generation != identity.generation {
+                    sequence = 0;
+                }
                 emit(
                     &channel,
-                    &id,
-                    &task,
-                    &cli,
-                    &model,
+                    &current,
+                    &failed_identity,
+                    &mut sequence,
                     status,
-                    json!({"output": clipped(&output, 4_000)}),
+                    json!({"output":clipped(&output,4_000)}),
                 );
             }
-            match next {
-                Some(run) => current = run,
-                None => break,
+            match (next, next_cancel) {
+                (Some(run), Some((rx, generation))) => {
+                    current = run;
+                    abort = rx;
+                    identity.generation = generation;
+                }
+                _ => break,
             }
         }
     });
@@ -1323,6 +1569,19 @@ pub fn spawn_cli_subagent(
     abort: &watch::Receiver<bool>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<AgentSnapshot, String> {
+    spawn_cli_subagent_for_tool(ctx, session_id, None, args, channel, abort, app)
+}
+
+/// 宿主写入派发工具身份，模型不能通过参数伪造或覆盖。
+pub fn spawn_cli_subagent_for_tool(
+    ctx: &ToolContext,
+    session_id: &str,
+    parent_tool_call_id: Option<&str>,
+    args: &Value,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<AgentSnapshot, String> {
     if *abort.borrow() {
         return Err("主会话已停止，不能派发子代理".into());
     }
@@ -1330,18 +1589,28 @@ pub fn spawn_cli_subagent(
     ensure_cli_installed(&params.cli)?;
     project_root(ctx)?;
     let agent_id = crate::models::new_id("agent");
+    let (cancel_tx, cancel_rx) = watch::channel(*abort.borrow());
+    forward_session_abort(abort, cancel_tx.clone());
     // 在启动前校验平台配置；将已生成的配置交给首轮子进程，退出后自动清理。
     let (
         ModelSelection {
             provider_id,
             model,
             effort,
+            ..
         },
         dispatch,
-    ) = prepare_model(ctx, session_id, &agent_id, &params, app)?;
+    ) = prepare_model(ctx, session_id, &agent_id, 1, &cancel_rx, &params, app)?;
+    if *abort.borrow() || *cancel_rx.borrow() {
+        return Err("主会话已停止，不能派发子代理".into());
+    }
     let session = session_state(session_id);
-    let (cancel_tx, cancel_rx) = watch::channel(false);
-    let summary = task_summary(&params.task);
+    let summary = params.task_name.clone();
+    let identity = RunIdentity {
+        parent_session_id: session_id.to_string(),
+        parent_tool_call_id: parent_tool_call_id.map(str::to_string),
+        generation: 1,
+    };
     let run = AgentRun {
         agent_id: agent_id.clone(),
         task_summary: summary.clone(),
@@ -1358,6 +1627,7 @@ pub fn spawn_cli_subagent(
         id: agent_id.clone(),
         cli: params.cli.clone(),
         task: summary,
+        parent_tool_call_id: identity.parent_tool_call_id.clone(),
         model,
         provider_id,
         effort,
@@ -1377,13 +1647,14 @@ pub fn spawn_cli_subagent(
         entry: Mutex::new(entry),
     });
     insert_running_slot(&session, slot.clone())?;
-    forward_session_abort(abort, cancel_tx);
     start_agent_task(
         background_context(ctx),
         channel.clone(),
         cancel_rx,
+        abort.clone(),
         slot.clone(),
         run,
+        identity,
         Some(dispatch),
         app.cloned(),
     );
@@ -1401,6 +1672,9 @@ pub fn send_subagent_message(
     abort: &watch::Receiver<bool>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<(AgentSnapshot, &'static str), String> {
+    if ctx.session_id.as_deref() != Some(session_id) {
+        return Err("子代理会话身份与工具上下文不一致".into());
+    }
     let message = message.trim();
     if message.is_empty() || message.chars().count() > MAX_TASK_CHARS {
         return Err(format!(
@@ -1471,6 +1745,11 @@ pub fn send_subagent_message(
     entry.tokens = None;
     entry.duration_ms = None;
     let snapshot = snapshot_entry(&entry);
+    let identity = RunIdentity {
+        parent_session_id: session_id.to_string(),
+        parent_tool_call_id: entry.parent_tool_call_id.clone(),
+        generation: entry.generation,
+    };
     drop(entry);
     drop(agents);
     forward_session_abort(abort, cancel_tx);
@@ -1478,8 +1757,10 @@ pub fn send_subagent_message(
         background_context(ctx),
         channel.clone(),
         cancel_rx,
+        abort.clone(),
         slot.clone(),
         run,
+        identity,
         None,
         app.cloned(),
     );
@@ -1626,6 +1907,7 @@ pub(crate) fn seed_notification(session_id: &str, snapshot: AgentSnapshot) {
                 id,
                 cli: snapshot.cli.clone(),
                 task: snapshot.task.clone(),
+                parent_tool_call_id: None,
                 model: String::new(),
                 provider_id: String::new(),
                 effort: String::new(),
@@ -1733,9 +2015,204 @@ mod tests {
     }
 
     #[test]
-    fn cr115_task_summary_is_first_line_clipped() {
-        assert_eq!(task_summary("第一行\n第二行"), "第一行");
-        assert_eq!(task_summary(&"字".repeat(80)).chars().count(), 60);
+    fn cr122_task_name_does_not_use_disclaimer_as_title() {
+        assert_eq!(
+            task_summary("生成1–10随机数", "这是极简单的任务"),
+            "生成1–10随机数"
+        );
+        assert_eq!(
+            task_summary("", "这是极简单的任务\n任务：生成1–10随机数"),
+            "生成1–10随机数"
+        );
+        assert_eq!(task_summary("", "第一行\n第二行"), "任务名称未提供");
+        let params = parse_params(
+            &json!({"cli":"codex","taskName":"校验随机数","task":"任务正文\n完整说明"}),
+        )
+        .unwrap();
+        assert_eq!(params.task_name, "校验随机数");
+        assert_eq!(params.task, "任务正文\n完整说明");
+        assert!(parse_params(&json!({"cli":"codex","task":"x","taskName":false})).is_err());
+        assert!(parse_params(&json!({"cli":"codex","task":"x","taskName":"a\nb"})).is_err());
+        assert!(
+            parse_params(&json!({"cli":"codex","task":"x","parentToolCallId":"forged"})).is_err()
+        );
+    }
+
+    #[test]
+    fn cr122_claude_repeated_deltas_and_snapshot_keep_one_message() {
+        let mut sink = Sink::default();
+        parse_line(
+            &json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg-1"}}}),
+            "claude",
+            &mut sink,
+        );
+        let frame = json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"哈"}}});
+        let a = parse_line(&frame, "claude", &mut sink);
+        let b = parse_line(&frame, "claude", &mut sink);
+        assert_eq!(sink.output, "哈哈", "相同delta是合法正文");
+        assert_eq!(a[0]["messageId"], b[0]["messageId"]);
+        assert_eq!(a[0]["textMode"], "delta");
+        let final_frame = json!({"type":"assistant","message":{"id":"msg-1","content":[{"type":"text","text":"哈哈！"}]}});
+        let final_events = parse_line(&final_frame, "claude", &mut sink);
+        assert_eq!(final_events[0]["messageId"], a[0]["messageId"]);
+        assert_eq!(final_events[0]["textMode"], "snapshot");
+        assert_eq!(sink.output, "哈哈！");
+        parse_line(&final_frame, "claude", &mut sink);
+        assert_eq!(sink.output, "哈哈！", "同ID完整快照不重复累计");
+    }
+
+    #[test]
+    fn cr122_thinking_has_separate_identity_and_does_not_consume_answer_budget() {
+        let mut sink = Sink::default();
+        let thinking = parse_line(
+            &json!({"type":"thought","data":"想".repeat(MAX_OUTPUT_CHARS)}),
+            "grok",
+            &mut sink,
+        );
+        assert_eq!(thinking[0]["kind"], "thinking");
+        assert!(sink.output.is_empty());
+        let answer = parse_line(&json!({"type":"text","data":"7"}), "grok", &mut sink);
+        assert_eq!(answer[0]["content"], "7");
+        assert_eq!(sink.output, "7");
+        assert_ne!(thinking[0]["messageId"], answer[0]["messageId"]);
+    }
+
+    #[test]
+    fn cr122_claude_tool_input_completion_and_out_of_order_results_keep_native_id() {
+        let mut sink = Sink::default();
+        let start = json!({"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tool-a","name":"Bash","input":{}}}});
+        assert_eq!(
+            parse_line(&start, "claude", &mut sink)[0]["toolCallId"],
+            "tool-a"
+        );
+        parse_line(
+            &json!({"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"dir\"}"}}}),
+            "claude",
+            &mut sink,
+        );
+        let final_input = parse_line(
+            &json!({"type":"stream_event","event":{"type":"content_block_stop","index":2}}),
+            "claude",
+            &mut sink,
+        );
+        assert_eq!(final_input[0]["toolInput"]["command"], "dir");
+        let full = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool-a","name":"Bash","input":{"command":"dir"}}]}});
+        assert!(parse_line(&full, "claude", &mut sink).is_empty());
+        let result = parse_line(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"other-tool","content":[{"type":"text","text":"output"}],"is_error":true}]}}),
+            "claude",
+            &mut sink,
+        );
+        assert_eq!(
+            result[0]["toolCallId"], "other-tool",
+            "不能配给相邻的tool-a"
+        );
+        assert_eq!(result[0]["content"], "output");
+        assert_eq!(result[0]["isError"], true);
+    }
+
+    #[test]
+    fn cr122_codex_command_result_and_text_updates_keep_identity() {
+        let mut sink = Sink::default();
+        let events = parse_line(
+            &json!({"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","command":"exit 2","aggregated_output":"bad","exit_code":2}}),
+            "codex",
+            &mut sink,
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["toolCallId"], events[1]["toolCallId"]);
+        assert_eq!(events[1]["exitCode"], 2);
+        assert_eq!(events[1]["isError"], true);
+        for (phase, text) in [("item.updated", "结"), ("item.completed", "结果")] {
+            let event = parse_line(
+                &json!({"type":phase,"item":{"id":"msg-1","type":"agent_message","text":text}}),
+                "codex",
+                &mut sink,
+            );
+            assert_eq!(event[0]["messageId"], "msg-1");
+            assert_eq!(event[0]["textMode"], "snapshot");
+        }
+        assert_eq!(sink.output, "结果");
+    }
+
+    #[test]
+    fn cr122_events_include_parent_generation_and_unique_sequence() {
+        let values = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let copy = values.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(value) = body {
+                copy.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&value).unwrap());
+            }
+            Ok(())
+        });
+        let run = AgentRun {
+            agent_id: "agent-a".into(),
+            task_summary: "生成随机数".into(),
+            cli: "codex".into(),
+            model: "m".into(),
+            provider_id: "p".into(),
+            effort: String::new(),
+            permission: "agent".into(),
+            timeout: Duration::from_secs(30),
+            prompt: "完整任务".into(),
+            resume_ref: None,
+        };
+        let mut identity = RunIdentity {
+            parent_session_id: "parent".into(),
+            parent_tool_call_id: Some("call-a".into()),
+            generation: 1,
+        };
+        let mut sequence = 0;
+        emit(
+            &channel,
+            &run,
+            &identity,
+            &mut sequence,
+            "running",
+            json!({"content":"哈","kind":"text","textMode":"delta","messageId":"m1"}),
+        );
+        emit(
+            &channel,
+            &run,
+            &identity,
+            &mut sequence,
+            "running",
+            json!({"content":"哈","kind":"text","textMode":"delta","messageId":"m1"}),
+        );
+        identity.generation = 2;
+        emit(&channel, &run, &identity, &mut 0, "running", json!({}));
+        emit(
+            &channel,
+            &run,
+            &identity,
+            &mut 1,
+            "running",
+            json!({
+                "kind":"text","messageId":"long","textMode":"snapshot","content":"x".repeat(1900)
+            }),
+        );
+        let events = values.lock().unwrap();
+        assert_eq!(events[0]["taskName"], "生成随机数");
+        assert_eq!(events[0]["fullTask"], "完整任务");
+        assert_eq!(events[0]["parentToolCallId"], "call-a");
+        assert_ne!(events[0]["eventId"], events[1]["eventId"]);
+        assert_ne!(events[0]["eventId"], events[2]["eventId"]);
+        assert_eq!(events[2]["generation"], 2);
+        assert_eq!(events[3]["textMode"], "snapshot");
+        assert_eq!(events[4]["textMode"], "delta");
+        assert_eq!(events[5]["textMode"], "delta");
+        assert_eq!(
+            events[3..]
+                .iter()
+                .map(|event| event["content"].as_str().unwrap().len())
+                .sum::<usize>(),
+            1900
+        );
+        assert!(events[3..]
+            .iter()
+            .all(|event| event["content"].as_str().unwrap().chars().count() <= MAX_EVENT_CHARS));
     }
 
     #[test]
@@ -1925,6 +2402,7 @@ mod tests {
             id: id.to_string(),
             cli: "codex".into(),
             task: "测试派发边界".into(),
+            parent_tool_call_id: None,
             model: String::new(),
             provider_id: String::new(),
             effort: String::new(),

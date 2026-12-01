@@ -92,7 +92,7 @@
   background: #fff; border: 1px solid #eee; border-radius: 4px; box-shadow: 0 6px 16px rgb(0 0 0 / 8%); padding: 4px 0;
 }
 .zy-submenu:hover .zy-submenu-pop, .zy-submenu:focus-within .zy-submenu-pop { display: block; }
-.kp-tree-slot, .kp-tree-entry, .kp-tree-status { height: 35px; }
+.kp-tree-slot, .kp-tree-entry { height: 35px; }
 .knowledge-workspace .kp-tree-viewport { background: var(--surface-2); }
 .knowledge-workspace .kp-tree-entry .zy-page-action { background: var(--surface-2); }
 .zy-import-tip { display: block; color: #888; font-size: 12px; padding: 0 12px 6px; }

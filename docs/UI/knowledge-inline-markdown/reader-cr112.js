@@ -49,6 +49,15 @@
     if (value.startsWith('office')) {
       window.officeDesign.open(value === 'office-error' ? 'legacy' : 'word');
       const host = document.querySelector('.oo-reading-body');
+      if (value === 'office-restricted') {
+        $('filename').textContent = '含活动对象.docx';
+        host.innerHTML = '<section class="oo-state" role="alert"><h2>无法打开文档</h2><p>UNSUPPORTED_RESTRICTED: 文档包含嵌入对象，当前不支持打开（部件：word/embeddings/oleObject1.bin）</p><button class="cr112-retry">重新打开文档</button> <button class="cr112-download">下载原件</button></section>';
+        $('mode-edit').disabled = true;
+        host.querySelector('.cr112-retry').onclick = () => show(value);
+        host.querySelector('.cr112-download').onclick = () => { $('status').textContent = '设计演示 · 原件下载不实际执行'; };
+        document.querySelector('.shell').dataset.readerDesign = 'UI-BUG022-v1';
+        return;
+      }
       if (value === 'office-large') {
         $('filename').textContent = '完整协议.docx';
         host.querySelector('.oo-engine-caption').textContent = 'ONLYOFFICE · 本机文档服务 · 大文件连续阅读示意，不设置应用文件大小门槛';
@@ -72,6 +81,7 @@
   }
   const render = value => { document.querySelectorAll('.cr112-reading-tools').forEach(node=>node.remove()); show(value); };
   $('cr112-scene').add(new Option('Office 内核滚动显隐','office-scroll'));
+  $('cr112-scene').add(new Option('Office 具体受限部件（BUG-022）','office-restricted'));
   $('cr112-scene').onchange = e => render(e.target.value);
   window.cr112Design = {show:render};
 })();

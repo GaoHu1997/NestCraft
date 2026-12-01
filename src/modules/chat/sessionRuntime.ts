@@ -47,11 +47,22 @@ export interface SessionTask {
 export interface SubagentEvent {
   at: number;
   /** 事件种类：状态变化 / 正文 / 工具调用 / 工具结果 / 最终产出 */
-  kind: "status" | "text" | "tool" | "result" | "output";
+  kind: "status" | "text" | "thinking" | "tool" | "result" | "output";
   status?: string;
   text?: string;
   toolName?: string;
   isError?: boolean;
+  eventId?: string;
+  sequence?: number;
+  generation?: number;
+  messageId?: string;
+  toolCallId?: string;
+  toolInput?: unknown;
+  exitCode?: number | null;
+  textMode?: "delta" | "snapshot";
+  fullTask?: string;
+  /** 同一消息的有序片段，仅用于增量/快照归一化，不按文本内容去重。 */
+  fragments?: { sequence: number; text: string; mode: "delta" | "snapshot" }[];
 }
 
 export interface SubagentRow {
@@ -68,6 +79,12 @@ export interface SubagentRow {
   taskId?: string | null;
   /** CR-062：本次运行内的过程记录；刷新或重启后不承诺恢复。 */
   events?: SubagentEvent[];
+  fullTask?: string;
+  parentToolCallId?: string;
+  generation?: number;
+  /** 有界去重账本；不会因为两个 delta 的文本相同而丢弃。 */
+  eventIds?: string[];
+  lastSequence?: number;
   startedAt?: number;
   endedAt?: number;
 }
@@ -251,19 +268,40 @@ export function hasBlockingChildren(sid: string): boolean {
   return rt.subagents.some(a => ["运行中", "待确认"].includes(a.status)) || rt.tasks.some(t => ["running", "awaiting_user"].includes(t.state));
 }
 
-export function upsertSubagent(sid: string, input: { id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null }) {
+export interface SubagentInput {
+  id: string; task: string; status: string;
+  cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null;
+  output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null;
+  kind?: string | null; toolName?: string | null; isError?: boolean | null;
+  taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null;
+  generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null;
+  toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null;
+}
+
+/** 新调用用独立名称；旧调用只识别明确任务标签，不能截取免责声明作标题。 */
+export function subagentTaskName(taskName?: string | null, task?: string | null): string {
+  if (taskName?.trim()) return taskName.trim();
+  const labelled = task?.match(/(?:^|\n)\s*(?:任务|Task)\s*[:：]\s*([^\r\n]+)/i)?.[1]?.trim();
+  return labelled || "任务名称未提供";
+}
+
+export function upsertSubagent(sid: string, input: SubagentInput) {
   const rt = getRuntime(sid);
   const status = input.status === "failed" ? "失败" : input.status === "done" || input.status === "success" || input.status === "completed" ? "成功" : input.status === "stopped" ? "已停止" : input.status === "running" ? "运行中" : "待确认";
   const prior = rt.subagents.find(a => a.id === input.id);
-  const previousOutput = prior?.output;
-  const restarting = !!prior && status === "运行中" && !["运行中", "待确认"].includes(prior.status);
+  const generation = input.generation ?? prior?.generation ?? 1;
+  const eventId = input.eventId || (input.sequence != null ? `${input.id}:${generation}:${input.sequence}` : undefined);
+  if (eventId && prior?.eventIds?.includes(eventId)) return prior;
+  const staleGeneration = generation < (prior?.generation ?? generation);
+  const staleSequence = generation === prior?.generation && input.sequence != null && input.sequence < (prior.lastSequence ?? 0);
+  const restarting = !!prior && generation > (prior.generation ?? 1);
   const now = Date.now();
-  const statusChanged = !prior || prior.status !== status;
+  const statusChanged = !prior || restarting || prior.status !== status;
   const events = prior?.events ?? [];
   const row: SubagentRow = {
     id: input.id,
     cli: input.cli ?? prior?.cli ?? null,
-    title: input.task || prior?.title || "子代理任务",
+    title: input.taskName?.trim() || prior?.title || subagentTaskName(null, input.fullTask || input.task),
     model: input.model ?? prior?.model ?? null,
     duration: input.durationMs != null ? formatDur(input.durationMs) : restarting || input.durationMs === null ? null : prior?.duration ?? null,
     tokens: input.tokens != null ? `${input.tokens >= 1000 ? (input.tokens / 1000).toFixed(1) + "k" : input.tokens}` : restarting || input.tokens === null ? null : prior?.tokens ?? null,
@@ -272,33 +310,61 @@ export function upsertSubagent(sid: string, input: { id: string; task: string; s
     parentId: input.parentId ?? prior?.parentId ?? null,
     taskId: input.taskId ?? prior?.taskId ?? null,
     events,
+    fullTask: input.fullTask ?? prior?.fullTask ?? input.task,
+    parentToolCallId: input.parentToolCallId ?? prior?.parentToolCallId,
+    generation,
+    eventIds: prior?.eventIds ?? [],
+    lastSequence: input.sequence ?? (restarting ? 0 : prior?.lastSequence),
     startedAt: restarting ? now : prior?.startedAt ?? now,
     endedAt: status === "运行中" || status === "待确认" ? undefined : prior?.endedAt ?? now,
   };
-  if (prior) Object.assign(prior, row); else rt.subagents.push(row);
+  if (prior) { if (!staleGeneration && !staleSequence) Object.assign(prior, row); } else rt.subagents.push(row);
   const target = prior ?? row;
-  // CR-062：状态变化与过程内容进入只读详情时间线；刷新后不承诺恢复。
-  if (statusChanged) pushAgentEvent(target, { at: now, kind: "status", status });
-  if (input.content && input.content.trim()) {
-    const kind = input.kind === "tool_use" ? "tool" : input.kind === "tool_result" ? "result" : input.kind === "output" ? "output" : "text";
-    pushAgentEvent(target, { at: now, kind, text: input.content, toolName: input.toolName ?? undefined, isError: input.isError ?? undefined });
+  if (eventId) {
+    target.eventIds ??= [];
+    target.eventIds.push(eventId);
+    if (target.eventIds.length > 2000) target.eventIds.splice(0, target.eventIds.length - 2000);
   }
-  if (input.output && input.output !== previousOutput) {
-    pushAgentEvent(target, { at: now, kind: "output", text: input.output });
+  const identity = { generation, sequence: input.sequence ?? undefined, eventId: input.eventId ?? undefined };
+  if (statusChanged && !staleGeneration && !staleSequence) pushAgentEvent(target, { at: now, kind: "status", status, fullTask: target.fullTask, ...identity });
+  if (input.content != null || input.kind === "tool_use") {
+    const kind = input.kind === "tool_use" ? "tool" : input.kind === "tool_result" ? "result" : input.kind === "thinking" ? "thinking" : input.kind === "output" ? "output" : "text";
+    pushAgentEvent(target, { at: now, kind, text: input.content ?? "", toolName: input.toolName ?? undefined, isError: input.isError ?? undefined,
+      messageId: input.messageId ?? undefined, toolCallId: input.toolCallId ?? undefined, toolInput: input.toolInput,
+      exitCode: input.exitCode, textMode: input.textMode ?? undefined, ...identity });
   }
-  if (status === "运行中" || status === "待确认") {
+  // 保留各代无正文时的终态回退；后到的正文会让呈现适配器忽略此摘要。
+  if (input.output && !events.some(ev => ev.generation === generation && ev.kind === "text" && ev.text)) {
+    pushAgentEvent(target, { at: now, kind: "output", text: input.output, messageId: `${input.id}:fallback`, textMode: "snapshot", ...identity });
+  }
+  if (!staleGeneration && !staleSequence && (status === "运行中" || status === "待确认")) {
     const task = rt.tasks.find(t => t.agentId === input.id);
     if (task) task.state = status === "运行中" ? "running" : "awaiting_user";
   }
   return target;
 }
 
-/** CR-062：同一状态/文本不重复追加，避免流式完整消息重复刷屏。 */
+/** CR-122：按消息身份归一化；同文 delta 仍保留，最终 snapshot 确认同一消息。 */
 function pushAgentEvent(row: SubagentRow, ev: SubagentEvent) {
   if (!row.events) row.events = [];
-  if (ev.kind !== "status" && ev.text) {
-    const tail = row.events.slice(-20);
-    if (tail.some(x => x.kind === ev.kind && x.text === ev.text && x.toolName === ev.toolName)) return;
+  if ((ev.kind === "text" || ev.kind === "thinking" || ev.kind === "output") && ev.messageId) {
+    const prior = row.events.find(x => x.kind === ev.kind && x.messageId === ev.messageId && x.generation === ev.generation);
+    const target = prior ?? ev;
+    const sequence = ev.sequence ?? ((prior?.fragments?.[Math.max(0, (prior.fragments?.length ?? 0) - 1)]?.sequence ?? 0) + 1);
+    const fragments = [...(prior?.fragments ?? []), { sequence, text: ev.text ?? "", mode: ev.textMode ?? "snapshot" }].sort((a, b) => a.sequence - b.sequence);
+    const lastSnapshot = fragments.map(x => x.mode).lastIndexOf("snapshot");
+    // 较新快照可回收已确认增量，保留它之后的乱序增量。
+    target.fragments = fragments.slice(Math.max(0, lastSnapshot));
+    if (target.fragments.length > 2000) {
+      const prefix = target.fragments.splice(0, target.fragments.length - 1999);
+      target.fragments.unshift({ sequence: prefix[prefix.length - 1].sequence, text: prefix.map(x => x.text).join("").slice(0, 32000), mode: "snapshot" });
+    }
+    target.text = target.fragments.map(x => x.text).join("").slice(0, 32000);
+    target.sequence = Math.min(prior?.sequence ?? sequence, sequence);
+    if (prior) return;
+  } else if ((ev.kind === "tool" || ev.kind === "result") && ev.toolCallId) {
+    const prior = row.events.find(x => x.kind === ev.kind && x.toolCallId === ev.toolCallId && x.generation === ev.generation);
+    if (prior) { if ((ev.sequence ?? 0) >= (prior.sequence ?? 0)) Object.assign(prior, ev); return; }
   }
   row.events.push(ev);
   if (row.events.length > 200) row.events.splice(0, row.events.length - 200);
@@ -584,6 +650,8 @@ export function outputTps(rt: SessionRuntime): number | null {
  * 与后端 ai_tools.rs TOOL_LABELS 对齐。
  */
 const WORKBENCH_TOOL_LABELS: Record<string, string> = {
+  browser_tabs: "浏览器·标签页", browser_navigate: "浏览器·导航", browser_snapshot: "浏览器·页面观察",
+  browser_act: "浏览器·操作页面", browser_wait: "浏览器·等待页面", browser_screenshot: "浏览器·截图", browser_diagnostics: "浏览器·页面诊断",
   get_context: "工作台·当前上下文",
   list_projects: "工作台·项目清单",
   create_project: "工作台·创建项目",

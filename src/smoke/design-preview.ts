@@ -1204,7 +1204,13 @@ let avatarImage: { path: string; hash: string } | null = null;
   on("read_doc", a => { const { d, rel } = docTarget(a.sourceUri); return read(d, rel); });
   on("write_doc", a => { const { p, rel } = docTarget(a.sourceUri); writeProject(p, rel, str(a, "content", true)); return null; });
   on("fs_list_dir", a => { const p = projectByRoot(a.rootUri); return listing(projectDisk(p), p.rootUri, within(p.rootUri, a.relPath ?? "", true)); });
-  on("fs_list_tree", a => { const p = projectByRoot(a.rootUri); return listing(projectDisk(p), p.rootUri, "", integer(a.maxDepth, 8, 1, 64)); });
+  on("fs_list_tree", a => {
+    const p = projectByRoot(a.rootUri), raw = text(a.relPath ?? "", "relPath", true, 500).replace(/\\/g, "/");
+    if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) fail("资料域必须为项目内相对路径");
+    const rel = within(p.rootUri, raw, true), d = projectDisk(p);
+    if (d.files.has(rel)) fail("资料域不是目录");
+    return d.dirs.has(rel) ? listing(d, p.rootUri, rel, integer(a.maxDepth, 6, 0, 64)) : [];
+  });
   on("fs_read_file", a => { const p = projectByRoot(a.rootUri); return read(projectDisk(p), within(p.rootUri, a.path)); });
   on("fs_write_file", a => { const p = projectByRoot(a.rootUri); writeProject(p, within(p.rootUri, a.path), str(a, "content", true)); return null; });
   on("fs_delete_file", a => { const p = projectByRoot(a.rootUri); deleteProjectFile(p, within(p.rootUri, a.path)); return null; });

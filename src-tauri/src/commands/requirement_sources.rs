@@ -42,26 +42,22 @@ fn source_node(path: &Path, text: &str) -> Option<RequirementNode> {
     })
 }
 fn collect(root: &Path) -> Result<RequirementSources, String> {
-    let root = std::fs::canonicalize(root).map_err(|_| "项目目录不可访问")?;
-    let plan = root.join("docs/Plan");
+    let pinned = super::requirement_scan::plan_scope(root)?;
+    let root = std::fs::canonicalize(root).map_err(|e| format!("项目目录不可访问：{e}"))?;
     let mut out = RequirementSources { root_uri: root.to_string_lossy().to_string(), sources: vec![], warnings: vec![] };
-    if !plan.exists() { out.warnings.push("项目尚无 docs/Plan 目录".into()); return Ok(out); }
-    if std::fs::symlink_metadata(&plan).map_err(|e| e.to_string())?.file_type().is_symlink() || !std::fs::canonicalize(&plan).map_err(|e| e.to_string())?.starts_with(&root) {
-        return Err("需求目录越界或符号链接".into());
-    }
-    for result in walkdir::WalkDir::new(&plan).max_depth(12).follow_links(false) {
-        let entry = match result { Ok(entry) => entry, Err(error) => { out.warnings.push(format!("源目录读取失败：{}", error)); continue; } };
+    let Some(pinned) = pinned else { out.warnings.push("项目尚无 docs/Plan 目录".into()); return Ok(out); };
+    let mut response_bytes = 2usize;
+    for (visited, result) in walkdir::WalkDir::new(&pinned.path).follow_links(false).into_iter().enumerate() {
+        if visited >= super::requirement_scan::MAX_VISITED { return Err("REQUIREMENTS_ENTRY_LIMIT: 需求目录条目过多".into()); }
+        let entry = result.map_err(|error| format!("REQUIREMENTS_UNREADABLE: 源目录读取失败：{error}"))?;
+        if entry.depth() > 12 { return Err("REQUIREMENTS_DEPTH_LIMIT: 需求源目录超过12层".into()); }
         let path = entry.path();
-        if entry.file_type().is_symlink() { out.warnings.push(format!("跳过符号链接：{}", path.display())); continue; }
+        let metadata = std::fs::symlink_metadata(path).map_err(|e| format!("REQUIREMENTS_UNREADABLE: {e}"))?;
+        if crate::commands::fs::guard::reparse(&metadata) { return Err(format!("REQUIREMENTS_PATH_LINK: 不读取链接或重解析点：{}", path.display())); }
         if !entry.file_type().is_file() || !path.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("md") || x.eq_ignore_ascii_case("markdown")).unwrap_or(false) { continue; }
-        if out.sources.len() >= 5000 { out.warnings.push("源清单超过5000文件，已停止；结果不完整".into()); break; }
+        if out.sources.len() >= super::requirement_scan::MAX_FILES { return Err("REQUIREMENTS_FILE_LIMIT: 源清单超过5000文件，未发布不完整结果".into()); }
         let uri = path.to_string_lossy().to_string();
-        let checked = std::fs::canonicalize(path).map_err(|e| e.to_string());
-        let text = checked.and_then(|checked| {
-            if !checked.starts_with(&root) { return Err("源路径越界".into()); }
-            if std::fs::metadata(&checked).map_err(|e| e.to_string())?.len() > 1024 * 1024 { return Err("需求源超过1MiB，未读取；清单仍保留".into()); }
-            std::fs::read_to_string(checked).map_err(|e| e.to_string())
-        });
+        let text = super::requirement_scan::read_source(&root, path);
         match text {
             Ok(text) => {
                 let node = source_node(path, &text);
@@ -71,6 +67,8 @@ fn collect(root: &Path) -> Result<RequirementSources, String> {
             }
             Err(error) => out.sources.push(RequirementSource { source_uri: uri, node: None, error: Some(error), warning: None }),
         }
+        response_bytes += super::requirement_scan::response_bytes(out.sources.last().unwrap())? + 1;
+        if response_bytes > super::requirement_scan::MAX_RESPONSE { return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into()); }
     }
     out.sources.sort_by(|a, b| a.source_uri.cmp(&b.source_uri));
     let mut ids = HashMap::<String, Vec<usize>>::new();
@@ -87,16 +85,27 @@ fn collect(root: &Path) -> Result<RequirementSources, String> {
             if let Some(parent) = &next { if !parents.contains_key(parent) { source.warning = Some(format!("父项{}缺源；保留孤立节点", parent)); break; } }
         }
     }
+    pinned.verify()?;
+    super::requirement_scan::response_budget(&out)?;
     Ok(out)
 }
-#[tauri::command]
 pub fn read_requirement_sources(project_id: String) -> Result<RequirementSources, String> {
-    let root: String = {
-        let guard = crate::db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.query_row("SELECT rootUri FROM project WHERE id=?1", [project_id], |row| row.get(0)).map_err(|_| "项目不存在")?
-    };
-    collect(Path::new(&root))
+    let _permit = super::requirement_scan::admission()?;
+    read_inner(&project_id)
+}
+fn read_inner(project_id: &str) -> Result<RequirementSources, String> {
+    let root = super::requirement_scan::root_snapshot(project_id)?;
+    let result = collect(Path::new(&root))?;
+    super::requirement_scan::verify_root(project_id, &root)?;
+    Ok(result)
+}
+#[tauri::command(rename = "read_requirement_sources")]
+pub async fn read_requirement_sources_ipc(project_id: String) -> Result<RequirementSources, String> {
+    let permit = super::requirement_scan::admission()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        read_inner(&project_id)
+    }).await.map_err(|e| format!("REQUIREMENTS_WORKER_FAILED: {e}"))?
 }
 #[cfg(test)]
 mod tests {

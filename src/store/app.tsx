@@ -62,7 +62,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [aiPreferences, setAiPreferences] = useState<Record<string, { visible: boolean; width: number }>>({});
   const [featureTargets, setFeatureTargets] = useState<Record<string, { featureId: string; featureTitle: string } | null>>({});
   const route = windows.find(window => window.key === activeKey)?.route ?? windows[0].route;
-  const aiPreference = aiPreferences[activeKey] ?? { visible: true, width: 372 };
+  const aiPreference = aiPreferences[activeKey] ?? { visible: true, width: 520 };
 
   useEffect(() => {
     api.getTheme().then(value => {
@@ -124,7 +124,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setAiVisible = useCallback((visible: boolean) => {
     setAiPreferences(previous => ({
       ...previous,
-      [activeKey]: { width: previous[activeKey]?.width ?? 372, visible },
+      [activeKey]: { width: previous[activeKey]?.width ?? 520, visible },
     }));
   }, [activeKey]);
   const setAiWidth = useCallback((width: number) => {

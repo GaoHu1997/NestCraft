@@ -1,0 +1,67 @@
+/* UI-CR119-v3：浏览器外壳。尺寸来自已核对的紧凑页签与圆角地址栏设计。 */
+.browser-pane,.browser-chrome{--browser-hover:var(--surface-3,#f2f3f5);--browser-selected:var(--surface,#fff);color:var(--ink);font:12px/1.5 var(--font,var(--font-title,"Segoe UI",sans-serif))}
+.browser-pane{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;background:var(--surface);position:relative}
+.browser-chrome{display:flex;align-items:center;gap:8px;min-width:0;flex:1;height:34px}
+.browser-tabbar{display:flex;align-items:center;gap:4px;min-width:0;flex:1;overflow-x:auto;padding:3px 1px;scrollbar-width:none}
+.browser-tab{display:flex;align-items:center;position:relative;gap:6px;flex:1 1 156px;min-width:70px;max-width:156px;height:28px;border-radius:8px;color:var(--muted);border:1px solid transparent}
+.browser-tab.selected{background:var(--browser-selected);color:var(--ink);box-shadow:0 1px 2px #00000009;border-color:var(--line-soft)}
+.browser-tab:hover{color:var(--ink);background:var(--browser-hover)}
+.browser-tab.selected:hover{background:var(--browser-selected)}
+.browser-tab-label{display:flex;align-items:center;gap:7px;min-width:0;flex:1;height:100%;padding:0 25px 0 9px;text-align:left;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.browser-tab-label span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.browser-tab-label svg{flex:none;color:var(--muted)}
+.browser-icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:28px;height:28px;border:0;border-radius:7px;background:transparent;color:var(--muted);padding:0;cursor:pointer;transition:background-color .12s,color .12s}
+.browser-icon:hover{color:var(--ink);background:var(--browser-hover)}
+.browser-icon:focus-visible,.browser-tab-label:focus-visible,.browser-pill:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+.browser-icon:disabled{opacity:.34;cursor:default;background:transparent}
+.browser-icon svg{width:16px;height:16px;display:block;flex:none}
+.browser-tab-close{position:absolute;right:3px;top:3px;width:20px;height:20px;opacity:0;pointer-events:none}
+.browser-tab-close svg{width:12px;height:12px}
+.browser-tab.selected .browser-tab-close,.browser-tab:hover .browser-tab-close,.browser-tab:focus-within .browser-tab-close{opacity:1;pointer-events:auto}
+.browser-new{margin-left:2px}
+.browser-no-tabs{color:var(--ink);font-size:12px;display:flex;align-items:center;gap:8px;padding:0 8px;white-space:nowrap}
+.browser-control{display:flex;align-items:center;gap:6px;flex-shrink:0;font-size:11px;color:var(--muted)}
+.browser-state{display:flex;align-items:center;gap:5px;white-space:nowrap}
+.browser-state i{width:5px;height:5px;border-radius:50%;background:#8a9489}
+.browser-state.manual{color:var(--warning)}.browser-state.manual i{background:currentColor}
+.browser-pill{display:inline-flex;align-items:center;gap:5px;justify-content:center;height:25px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink-2,var(--ink));font:inherit;cursor:pointer;white-space:nowrap}
+.browser-pill:hover{background:var(--browser-hover)}.browser-pill:disabled{opacity:.4;cursor:default}
+.browser-toolbar{height:48px;padding:0 10px;display:flex;align-items:center;gap:5px;flex-shrink:0;position:relative;border-bottom:1px solid var(--line-soft)}
+.browser-address{min-width:0;flex:1;display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;margin:0 3px;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;color:var(--muted);transition:border-color .12s,background-color .12s}
+.browser-address:focus-within{border-color:var(--primary);background:var(--surface);box-shadow:0 0 0 2px color-mix(in srgb,var(--primary) 10%,transparent)}
+.browser-address>svg{width:13px;height:13px;flex:none}
+.browser-address input{flex:1;min-width:0;width:100%;border:0;outline:none;background:transparent;padding:0;height:28px;font:12px/28px var(--font,var(--font-title,"Segoe UI",sans-serif));color:var(--ink-2,var(--ink));text-overflow:ellipsis;text-align:center}
+.browser-address input:focus{text-align:left;box-shadow:none;outline:none}.browser-address input::placeholder{color:var(--muted)}
+.browser-go{width:22px;height:22px;border-radius:50%;display:none}.browser-address:focus-within .browser-go{display:inline-flex}
+.browser-more{position:absolute;right:10px;top:42px;width:190px;padding:5px;border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:0 8px 30px #00000016;z-index:30}
+.browser-more button{display:flex;align-items:center;gap:9px;width:100%;padding:8px 9px;text-align:left;border:0;background:transparent;border-radius:6px;color:var(--ink);font:inherit;font-size:12px;line-height:1.5;cursor:pointer}
+.browser-more button:hover{background:var(--browser-hover)}.browser-more svg{width:15px;height:15px;color:var(--muted)}
+.browser-more small{display:block;color:var(--muted);padding:7px 9px;border-top:1px solid var(--line-soft);font-size:10px}
+.browser-progress{position:absolute;bottom:-1px;left:0;right:0;height:2px;background:var(--primary-soft);overflow:hidden;pointer-events:none}
+.browser-progress::after{content:"";display:block;width:32%;height:100%;background:var(--primary);border-radius:2px;animation:browser-loading 1.2s ease-in-out infinite}
+@keyframes browser-loading{from{transform:translateX(-100%)}to{transform:translateX(420%)}}
+@media(prefers-reduced-motion:reduce){.browser-progress::after{animation:none;width:100%}}
+.browser-surface{flex:1;min-height:120px;background:#fff;position:relative}
+.browser-surface iframe{width:100%;height:100%;border:0;display:block}
+.browser-surface[hidden],.browser-evidence[hidden],.browser-more[hidden]{display:none}
+.browser-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;padding:28px;color:var(--muted);text-align:center;background:var(--surface)}
+.browser-empty>.browser-empty-mark{width:48px;height:48px;color:var(--muted);opacity:.4;margin-bottom:20px}
+.browser-empty h3{font-size:14px;font-weight:500;color:var(--ink);margin:0 0 7px;letter-spacing:0}
+.browser-empty p{font-size:12px;line-height:1.7;margin:0;max-width:260px}
+.browser-empty .browser-empty-note{margin-top:13px;font-size:11px;color:var(--muted)}
+.browser-error{display:flex;align-items:flex-start;gap:9px;padding:11px 14px;color:var(--danger);background:var(--surface-2);border-bottom:1px solid var(--line-soft);font-size:12px;flex-shrink:0}
+.browser-error>svg{flex:none;width:15px;height:15px;margin-top:2px}.browser-error div{flex:1;min-width:0}.browser-error strong{font-weight:500}.browser-error p{margin:3px 0 0;font-size:11px;color:var(--muted);line-height:1.6;overflow-wrap:anywhere}
+.browser-error .browser-icon{width:22px;height:22px}
+.browser-evidence{flex:1;min-height:0;overflow:auto;background:var(--surface-2);padding:18px}
+.browser-evidence-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;gap:12px;font-size:12px}.browser-evidence-head strong{font-weight:500}.browser-evidence-head span{margin-left:7px;font-size:10px;color:var(--muted)}
+.browser-evidence figure{margin:0 0 22px}.browser-evidence figcaption{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--muted);font-size:11px;margin-bottom:8px}.browser-evidence figcaption span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.browser-evidence time{font-size:10px;white-space:nowrap}
+.browser-evidence img{display:block;width:100%;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.browser-evidence-empty{text-align:center;margin:80px auto;color:var(--muted);font-size:12px;max-width:260px;line-height:1.8}
+.wb-browser-body{display:flex;flex-direction:column;min-height:0;flex:1;padding:0}
+.wb-browser-aux .wb-aux-head{padding:3px 8px;min-height:42px;gap:4px;background:var(--surface-2);border-bottom:1px solid var(--line-soft)}
+.browser-control-slot{display:flex;flex:1;min-width:0}.browser-control-slot[hidden]{display:none}
+.wb-aux-tabs[hidden]{display:none}
+.nc-project-window:has(.wb-browser-aux:not([hidden]))>.pane-controls .nc-workbench-note{display:none}
+@container browser-shell (max-width:560px){.browser-state-label{display:none}.browser-chrome{gap:4px}.browser-toolbar{padding:0 7px;gap:2px}.browser-address{margin:0 1px;padding-left:8px}.browser-tab{min-width:60px}.browser-pill{padding:0 7px}}
+@media(max-width:960px){.wb-aux.wb-browser-aux,.wb-aux.wb-browser-aux.wb-expanded{width:92vw!important}}
+.wb-browser-aux{container:browser-shell / inline-size}

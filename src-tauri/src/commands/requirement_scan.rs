@@ -1,0 +1,501 @@
+//! BUG-023：需求文件读取不持数据库锁，投影完整校验后原子发布。
+use super::{now_ms, parse_front_matter, RequirementNode};
+use crate::commands::fs::{guard, resources};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Read,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
+
+pub(super) const MAX_FILES: usize = 5000;
+pub(super) const MAX_VISITED: usize = 20_000;
+const RESERVED_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+static SCANNING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+pub(super) struct ScanPermit(String);
+impl Drop for ScanPermit {
+    fn drop(&mut self) {
+        if let Ok(mut scans) = SCANNING.get_or_init(Default::default).lock() {
+            scans.remove(&self.0);
+        }
+    }
+}
+fn project_slot(project: &str) -> Result<ScanPermit, String> {
+    let mut scans = SCANNING
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "REQUIREMENTS_BUSY")?;
+    if scans.len() >= 128 || !scans.insert(project.to_owned()) {
+        return Err("BUSY_RETRY: 本项目需求扫描尚未完成，请稍后重试".into());
+    }
+    Ok(ScanPermit(project.to_owned()))
+}
+pub(super) fn admission() -> Result<resources::WorkPermit, String> {
+    resources::admit(RESERVED_BYTES)
+}
+pub(super) fn root_snapshot(project: &str) -> Result<String, String> {
+    let guard = crate::db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    stored_root(conn, project)
+}
+fn stored_root(conn: &rusqlite::Connection, project: &str) -> Result<String, String> {
+    conn.query_row("SELECT rootUri FROM project WHERE id=?1", [project], |r| {
+        r.get(0)
+    })
+    .map_err(|e| format!("项目不可读取：{e}"))
+}
+pub(super) fn verify_root(project: &str, expected: &str) -> Result<(), String> {
+    if root_snapshot(project)? != expected {
+        return Err("PROJECT_ROOT_CHANGED: 项目目录已改变，请重新读取".into());
+    }
+    Ok(())
+}
+
+pub(super) fn plan_scope(root: &Path) -> Result<Option<guard::RootedPath>, String> {
+    let root_arg = root.to_str().ok_or("ROOT_INVALID")?;
+    let mut pinned = guard::RootedPath::new(root_arg, "", false)?;
+    for relative in ["docs", "docs/Plan"] {
+        pinned.verify()?;
+        let meta = match std::fs::symlink_metadata(pinned.root.join(relative)) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                pinned.verify()?;
+                return Ok(None);
+            }
+            Err(e) => return Err(format!("REQUIREMENTS_UNREADABLE: {e}")),
+        };
+        if guard::reparse(&meta) || !meta.is_dir() {
+            return Err("REQUIREMENTS_PATH_INVALID: 需求资料域必须为非链接目录".into());
+        }
+        pinned = guard::RootedPath::new(root_arg, relative, false)?;
+    }
+    Ok(Some(pinned))
+}
+pub(super) fn read_source(root: &Path, path: &Path) -> Result<String, String> {
+    let relative = path.strip_prefix(root).map_err(|_| "PATH_ESCAPE")?;
+    let pin = guard::RootedPath::new(
+        root.to_str().ok_or("ROOT_INVALID")?,
+        &relative.to_string_lossy(),
+        false,
+    )?;
+    let mut file = pin.read()?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > 1024 * 1024 {
+        return Err("REQUIREMENT_FILE_LIMIT: 需求源超过1MiB".into());
+    }
+    let mut text = String::new();
+    (&mut file)
+        .take(1024 * 1024 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("REQUIREMENT_UNREADABLE: {e}"))?;
+    if text.len() > 1024 * 1024 {
+        return Err("REQUIREMENT_FILE_LIMIT: 需求源超过1MiB".into());
+    }
+    pin.verify()?;
+    Ok(text)
+}
+pub(super) fn response_bytes<T: serde::Serialize>(value: &T) -> Result<usize, String> {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, value: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(value.len())
+                .filter(|n| *n <= MAX_RESPONSE)
+                .ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::Other, "REQUIREMENTS_RESPONSE_LIMIT")
+                })?;
+            Ok(value.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut budget = Budget(0);
+    serde_json::to_writer(&mut budget, value)
+        .map_err(|e| format!("REQUIREMENTS_RESPONSE_LIMIT: {e}"))?;
+    Ok(budget.0)
+}
+pub(super) fn response_budget<T: serde::Serialize>(value: &T) -> Result<(), String> {
+    response_bytes(value).map(|_| ())
+}
+
+struct Entry {
+    node: RequirementNode,
+    hash: String,
+}
+// 维持现有派生索引指纹格式；受管文档CAS继续使用projects::document_hash。
+fn index_hash(text: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:x}")
+}
+fn collect(root: &Path) -> Result<Vec<Entry>, String> {
+    let Some(plan) = plan_scope(root)? else {
+        return Ok(vec![]);
+    };
+    let mut entries = vec![];
+    let mut visited = 0;
+    let mut response_bytes_used = 2usize;
+    let mut files = 0;
+    for relative in [
+        "docs/Plan/Vision",
+        "docs/Plan/Epic",
+        "docs/Plan/Feature",
+        "docs/Plan/Story",
+        "docs/Plan",
+    ] {
+        plan.verify()?;
+        let target = plan.root.join(relative);
+        match std::fs::symlink_metadata(&target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("REQUIREMENTS_UNREADABLE: {e}")),
+            Ok(meta) if guard::reparse(&meta) || !meta.is_dir() => {
+                return Err("REQUIREMENTS_PATH_INVALID: 需求分区必须为非链接目录".into())
+            }
+            Ok(_) => (),
+        }
+        let directory =
+            guard::RootedPath::new(root.to_str().ok_or("ROOT_INVALID")?, relative, false)?;
+        for item in std::fs::read_dir(&directory.path)
+            .map_err(|e| format!("REQUIREMENTS_UNREADABLE: {e}"))?
+        {
+            let item = item.map_err(|e| format!("REQUIREMENTS_UNREADABLE: {e}"))?;
+            visited += 1;
+            if visited > MAX_VISITED {
+                return Err("REQUIREMENTS_ENTRY_LIMIT: 需求目录条目过多".into());
+            }
+            let path = item.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if guard::reparse(&meta) {
+                return Err("REQUIREMENTS_PATH_LINK: 需求域含链接或重解析点".into());
+            }
+            if !meta.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            files += 1;
+            if files > MAX_FILES {
+                return Err("REQUIREMENTS_FILE_LIMIT: 需求源文件超过5000".into());
+            }
+            let text = read_source(&plan.root, &path)?;
+            let fm = parse_front_matter(&text);
+            let Some(id) = fm.get("id").filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            entries.push(Entry {
+                node: RequirementNode {
+                    entity_id: id.clone(),
+                    kind: fm
+                        .get("type")
+                        .or_else(|| fm.get("kind"))
+                        .cloned()
+                        .unwrap_or_else(|| "story".into()),
+                    parent_id: fm.get("parent").filter(|v| !v.is_empty()).cloned(),
+                    title: fm.get("title").cloned().unwrap_or_else(|| {
+                        path.file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string()
+                    }),
+                    status: fm.get("status").cloned(),
+                    owner: fm.get("owner").cloned(),
+                    source_uri: path.to_string_lossy().to_string(),
+                    children: vec![],
+                },
+                hash: index_hash(&text),
+            });
+            // 检查累计元数据，避免先分配所有文件后才检查响应。
+            response_bytes_used += response_bytes(&entries.last().unwrap().node)? + 1;
+            if response_bytes_used > MAX_RESPONSE {
+                return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求索引响应过大".into());
+            }
+        }
+        directory.verify()?;
+    }
+    plan.verify()?;
+    Ok(entries)
+}
+fn tree(entries: &[Entry]) -> Result<Vec<RequirementNode>, String> {
+    let mut index = HashMap::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if index.insert(entry.node.entity_id.as_str(), i).is_some() {
+            return Err(format!(
+                "REQUIREMENT_DUPLICATE: 需求编号冲突：{}",
+                entry.node.entity_id
+            ));
+        }
+    }
+    let mut children = vec![vec![]; entries.len()];
+    let mut roots = vec![];
+    for (i, entry) in entries.iter().enumerate() {
+        let mut seen = HashSet::new();
+        let mut next = Some(i);
+        while let Some(current) = next {
+            if !seen.insert(current) {
+                return Err("REQUIREMENT_CYCLE: 需求父项关系成环".into());
+            }
+            if seen.len() > 128 {
+                return Err("REQUIREMENT_DEPTH_LIMIT: 需求父项链超过128层".into());
+            }
+            next = entries[current]
+                .node
+                .parent_id
+                .as_deref()
+                .and_then(|parent| index.get(parent).copied());
+        }
+        if let Some(parent) = entry
+            .node
+            .parent_id
+            .as_deref()
+            .and_then(|parent| index.get(parent).copied())
+        {
+            children[parent].push(i);
+        } else {
+            roots.push(i);
+        }
+    }
+    fn build(i: usize, entries: &[Entry], children: &[Vec<usize>]) -> RequirementNode {
+        let mut node = entries[i].node.clone();
+        node.children = children[i]
+            .iter()
+            .map(|&child| build(child, entries, children))
+            .collect();
+        node.children.sort_by(|a, b| a.entity_id.cmp(&b.entity_id));
+        node
+    }
+    let mut result: Vec<_> = roots
+        .into_iter()
+        .map(|i| build(i, entries, &children))
+        .collect();
+    result.sort_by(|a, b| a.entity_id.cmp(&b.entity_id));
+    response_budget(&result)?;
+    Ok(result)
+}
+fn publish(
+    conn: &rusqlite::Connection,
+    project: &str,
+    expected_root: &str,
+    entries: &[Entry],
+) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if stored_root(&tx, project)? != expected_root {
+        return Err("PROJECT_ROOT_CHANGED: 项目目录已改变，请重新读取".into());
+    }
+    tx.execute(
+        "DELETE FROM requirement_index WHERE projectId=?1",
+        [project],
+    )
+    .map_err(|e| e.to_string())?;
+    {
+        let mut statement = tx.prepare("INSERT INTO requirement_index (projectId,entityId,type,parentId,title,status,owner,sourceUri,contentHash,indexedAt) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)").map_err(|e| e.to_string())?;
+        let now = now_ms();
+        for entry in entries {
+            let n = &entry.node;
+            statement
+                .execute(rusqlite::params![
+                    project,
+                    n.entity_id,
+                    n.kind,
+                    n.parent_id,
+                    n.title,
+                    n.status,
+                    n.owner,
+                    n.source_uri,
+                    entry.hash,
+                    now
+                ])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+fn scan_inner(root: Option<&Path>, project: &str) -> Result<Vec<RequirementNode>, String> {
+    let expected = root_snapshot(project)?;
+    let root = root.unwrap_or_else(|| Path::new(&expected));
+    // 根比较与文件验证在锁外，最终发布只比较当初读取的绑定字符串。
+    if std::fs::canonicalize(root).map_err(|e| e.to_string())?
+        != std::fs::canonicalize(&expected).map_err(|e| e.to_string())?
+    {
+        return Err("PROJECT_ROOT_CHANGED: 需求扫描根与当前绑定不一致".into());
+    }
+    let entries = collect(root)?;
+    let result = tree(&entries)?;
+    let guard = crate::db::conn()?;
+    publish(
+        guard.as_ref().ok_or("db not initialized")?,
+        project,
+        &expected,
+        &entries,
+    )?;
+    Ok(result)
+}
+pub(super) fn scan(root: Option<&Path>, project: &str) -> Result<Vec<RequirementNode>, String> {
+    let _permit = admission()?;
+    let _project = project_slot(project)?;
+    scan_inner(root, project)
+}
+pub(super) async fn background_scan(project: String) -> Result<Vec<RequirementNode>, String> {
+    let permit = admission()?;
+    let project_permit = project_slot(&project)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_permit, _project) = (permit, project_permit);
+        scan_inner(None, &project)
+    })
+    .await
+    .map_err(|e| format!("REQUIREMENTS_WORKER_FAILED: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fixture(std::path::PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("nestcraft-bug023-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(path.join("docs/Plan/Story")).unwrap();
+            Self(path)
+        }
+        fn write(&self, file: &str, body: &str) {
+            std::fs::write(self.0.join("docs/Plan/Story").join(file), body).unwrap();
+        }
+        fn connection(&self) -> rusqlite::Connection {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch("CREATE TABLE project(id TEXT PRIMARY KEY, rootUri TEXT);
+                CREATE TABLE requirement_index(projectId TEXT,entityId TEXT,type TEXT,parentId TEXT,title TEXT,status TEXT,owner TEXT,sourceUri TEXT,contentHash TEXT,indexedAt INTEGER, PRIMARY KEY(projectId,entityId));
+                INSERT INTO requirement_index VALUES('p','OLD','story',NULL,'old',NULL,NULL,'old','old',0);").unwrap();
+            conn.execute(
+                "INSERT INTO project VALUES('p',?1)",
+                [self.0.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            conn
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn count_old(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM requirement_index WHERE entityId='OLD'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn bug023_projection_is_atomic_on_insert_failure_and_rejects_changed_root() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "STORY-001.md",
+            "---\nid: STORY-001\ntype: story\n---\n# test",
+        );
+        let entries = collect(&fixture.0).unwrap();
+        let conn = fixture.connection();
+        conn.execute_batch("CREATE TRIGGER reject_insert BEFORE INSERT ON requirement_index BEGIN SELECT RAISE(ABORT,'injected write failure'); END;").unwrap();
+        assert!(publish(&conn, "p", fixture.0.to_str().unwrap(), &entries).is_err());
+        assert_eq!(count_old(&conn), 1, "DELETE与INSERT必须一起回滚");
+        conn.execute_batch(
+            "DROP TRIGGER reject_insert; UPDATE project SET rootUri='changed' WHERE id='p';",
+        )
+        .unwrap();
+        assert!(publish(&conn, "p", fixture.0.to_str().unwrap(), &entries)
+            .unwrap_err()
+            .starts_with("PROJECT_ROOT_CHANGED"));
+        assert_eq!(count_old(&conn), 1);
+        conn.execute(
+            "UPDATE project SET rootUri=?1 WHERE id='p'",
+            [fixture.0.to_str().unwrap()],
+        )
+        .unwrap();
+        publish(&conn, "p", fixture.0.to_str().unwrap(), &entries).unwrap();
+        assert_eq!(count_old(&conn), 0);
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM requirement_index WHERE entityId='STORY-001'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+    #[test]
+    fn bug023_invalid_sources_never_replace_old_projection() {
+        let fixture = Fixture::new();
+        let conn = fixture.connection();
+        fixture.write("a.md", "---\nid: STORY-001\nparent: STORY-002\n---\nA");
+        fixture.write("b.md", "---\nid: STORY-002\nparent: STORY-001\n---\nB");
+        assert!(tree(&collect(&fixture.0).unwrap())
+            .unwrap_err()
+            .starts_with("REQUIREMENT_CYCLE"));
+        assert_eq!(count_old(&conn), 1);
+        fixture.write("b.md", "---\nid: STORY-001\n---\nB");
+        assert!(tree(&collect(&fixture.0).unwrap())
+            .unwrap_err()
+            .starts_with("REQUIREMENT_DUPLICATE"));
+        assert_eq!(count_old(&conn), 1);
+        fixture.write("a.md", "---\nid: STORY-001\n---\nA");
+        fixture.write("b.md", &"x".repeat(1024 * 1024 + 1));
+        assert!(collect(&fixture.0)
+            .err()
+            .unwrap()
+            .starts_with("REQUIREMENT_FILE_LIMIT"));
+        assert_eq!(count_old(&conn), 1);
+    }
+    #[test]
+    fn bug023_scope_missing_and_errors_are_distinct_and_budget_is_explicit() {
+        let fixture = Fixture::new();
+        let missing = fixture.0.join("missing");
+        std::fs::create_dir(&missing).unwrap();
+        assert!(collect(&missing).unwrap().is_empty());
+        std::fs::write(missing.join("docs"), "not directory").unwrap();
+        assert!(collect(&missing)
+            .err()
+            .unwrap()
+            .starts_with("REQUIREMENTS_PATH_INVALID"));
+        assert!(response_budget(&"x".repeat(MAX_RESPONSE + 1))
+            .unwrap_err()
+            .starts_with("REQUIREMENTS_RESPONSE_LIMIT"));
+    }
+    #[test]
+    fn bug023_same_project_scan_is_rejected_and_permit_is_released() {
+        let id = format!("bug023-{}", uuid::Uuid::new_v4());
+        let permit = project_slot(&id).unwrap();
+        assert!(project_slot(&id).err().unwrap().starts_with("BUSY_RETRY"));
+        drop(permit);
+        assert!(project_slot(&id).is_ok());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn bug023_junction_is_rejected_before_source_read() {
+        let fixture = Fixture::new();
+        let outside = Fixture::new();
+        outside.write("STORY-999.md", "---\nid: STORY-999\n---\noutside");
+        let link = fixture.0.join("docs/Plan/linked");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link.to_string_lossy().replace('/', "\\"))
+            .arg(
+                outside
+                    .0
+                    .join("docs/Plan/Story")
+                    .to_string_lossy()
+                    .replace('/', "\\"),
+            )
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "测试夹具junction建立失败");
+        assert!(collect(&fixture.0)
+            .err()
+            .unwrap()
+            .starts_with("REQUIREMENTS_PATH_LINK"));
+        std::fs::remove_dir(&link).unwrap();
+    }
+}

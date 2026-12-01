@@ -7,7 +7,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { AttachmentMeta, ChatMessage, ContextRef } from "@/api";
 import { requestLocate } from "@/modules/locate";
 import { ThinkingIndicator } from "./ThinkingIndicator";
-import { toolDisplayName } from "./sessionRuntime";
+import { subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
 import { AttachmentImages, ImageGallery, type GalleryItem } from "./AttachmentImages";
 import { decodeImgSrc, imgFallbackPath, resolveImgPath } from "./imageSource";
 import { changedInputPaths, classifyTool, formatMessageDuration, presentAgent, presentToolInput, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
@@ -50,6 +50,14 @@ export interface UiMessage {
   producerTask?: string | null;
   /** 产生这条内容的 CLI；子智能体未单独上报时继承父轮 CLI。 */
   cli?: string | null;
+  /** CR-122：原始派发身份与独立执行代次，展示合并不修改协议消息。 */
+  parentToolCallId?: string | null;
+  agentGeneration?: number | null;
+  fullTask?: string | null;
+  agentDuration?: string | null;
+  agentTokens?: string | null;
+  agentRawInput?: string | null;
+  agentRawResult?: string | null;
   /** CR-056：system 消息的 kind（context-breakpoint = 上下文断点卡；retrying/recovered = 流式重连提示）。 */
   kind?: string | null;
   /** CR-102：流式重连提示的结构化字段（仅 kind=retrying/recovered 使用）。 */
@@ -100,7 +108,7 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
   const u = (meta.usage ?? null) as { inputTokens?: number; outputTokens?: number } | null;
   return {
     id: m.id,
-    role: m.role,
+    role: meta.kind === "turnFailure" ? "error" : m.role,
     content: m.role === "tool_use" ? "" : m.content,
     thinking: typeof meta.thinking === "string" ? meta.thinking : null,
     toolId: typeof meta.toolId === "string" ? meta.toolId : null,
@@ -119,6 +127,9 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
     producerTask: typeof meta.producerTask === "string" ? meta.producerTask : null,
     kind: typeof meta.kind === "string" ? meta.kind : null,
     thinkingMs: typeof meta.thinkingMs === "number" ? meta.thinkingMs : null,
+    parentToolCallId: typeof meta.parentToolCallId === "string" ? meta.parentToolCallId : null,
+    agentGeneration: typeof meta.generation === "number" ? meta.generation : null,
+    fullTask: typeof meta.fullTask === "string" ? meta.fullTask : null,
   };
 }
 
@@ -393,6 +404,63 @@ interface ToolPair {
 type ToolItem = { kind: "tool"; pair: ToolPair; part: "call" | "result" | "both" };
 type Block = UiMessage | ToolItem;
 
+function sameSubagentRun(row: SubagentRow, generation: number, parentToolCallId: string | null | undefined, agentId: string | null | undefined): boolean {
+  return (row.generation ?? 1) === generation
+    && (!agentId || row.id === agentId)
+    && (row.parentToolCallId ? row.parentToolCallId === parentToolCallId : !!agentId && row.id === agentId);
+}
+
+function withSubagentRuntime(row: SubagentRow, message?: UiMessage): UiMessage {
+  return mkMsg({
+    ...message, id: message?.id ?? `subagent-${row.id}-${row.generation ?? 1}`, role: "subagent",
+    producerId: row.id, producerTask: row.title, fullTask: row.fullTask,
+    parentToolCallId: row.parentToolCallId ?? message?.parentToolCallId, agentGeneration: row.generation ?? 1,
+    cli: row.cli ?? message?.cli, sourceLabel: row.status, content: row.output ?? message?.content ?? "",
+    agentDuration: row.duration, agentTokens: row.tokens, isError: row.status === "失败",
+    createdAt: message?.createdAt ?? row.startedAt,
+  });
+}
+
+/** 持久化工具与运行时代理是同一次派发的两种投影，仅按真实身份关联。 */
+export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly SubagentRow[] = []): UiMessage[] {
+  const calls = msgs.filter(m => m.role === "tool_use" && m.toolName === "subagent" && m.toolId);
+  const replacements = new Map<string, UiMessage>();
+  const consumed = new Set<string>();
+  for (const call of calls) {
+    const result = msgs.find(m => m.role === "tool_result" && m.toolId === call.toolId);
+    const input = parseJson<Record<string, unknown>>(call.inputJson) ?? {};
+    const output = parseJson<Record<string, unknown>>(result?.content ?? null) ?? {};
+    const agentId = typeof output.agentId === "string" ? output.agentId : null;
+    const generation = typeof output.generation === "number" ? output.generation : 1;
+    const liveMessage = msgs.find(m => !consumed.has(m.id) && m.role === "subagent" && (m.agentGeneration ?? 1) === generation
+      && (!agentId || !m.producerId || m.producerId === agentId)
+      && (m.parentToolCallId ? m.parentToolCallId === call.toolId : agentId != null && m.producerId === agentId));
+    const runtime = subagents.find(row => sameSubagentRun(row, generation, call.toolId, agentId ?? liveMessage?.producerId));
+    const live = runtime ? withSubagentRuntime(runtime, liveMessage) : liveMessage;
+    const fullTask = live?.fullTask || (typeof output.fullTask === "string" ? output.fullTask : typeof input.task === "string" ? input.task : "");
+    const name = live?.producerTask || subagentTaskName(typeof output.taskName === "string" ? output.taskName : typeof input.taskName === "string" ? input.taskName : null, fullTask);
+    const state = live?.sourceLabel || (result?.isError ? "启动失败" : result ? "历史记录 · 当前状态未知" : call.streaming ? "派发中" : "派发结果未记录");
+    const card = mkMsg({
+      ...live, id: call.id, role: "subagent", producerId: live?.producerId ?? agentId,
+      producerTask: name, fullTask, parentToolCallId: call.toolId, agentGeneration: generation,
+      cli: live?.cli ?? (typeof output.cli === "string" ? output.cli : typeof input.cli === "string" ? input.cli : null),
+      content: live?.content || (result?.isError ? result.content : ""), sourceLabel: state,
+      isError: live?.isError || result?.isError || false, createdAt: call.createdAt ?? live?.createdAt,
+      agentRawInput: call.inputJson, agentRawResult: result?.content ?? null,
+    });
+    replacements.set(call.id, card);
+    if (result) consumed.add(result.id);
+    if (liveMessage) consumed.add(liveMessage.id);
+  }
+  // 续接代次各有独立卡片，不把后续结果覆盖到首代派发卡。
+  return msgs.filter(m => !consumed.has(m.id)).map(m => {
+    const replacement = replacements.get(m.id);
+    if (replacement) return replacement;
+    const runtime = m.role === "subagent" && subagents.find(row => sameSubagentRun(row, m.agentGeneration ?? 1, m.parentToolCallId, m.producerId));
+    return runtime ? withSubagentRuntime(runtime, m) : m;
+  });
+}
+
 function buildBlocks(msgs: UiMessage[]): Block[] {
   const out: Block[] = [];
   const pending = new Map<string, ToolItem>();
@@ -548,11 +616,10 @@ function ExecutionProcess({ blocks, working, visible, startedAt, endedAt, render
       else steps.push([block]);
     } else steps.push(block);
   }
-  const hasError = blocks.some(block => "pair" in block ? toolFailed(block) : block.role === "error");
   const duration = workDurationMs(startedAt, working ? clock : endedAt);
   const label = `${working ? "工作中" : "已工作"}${duration !== null ? ` ${formatMessageDuration(duration)}` : ""}`;
   return <details className="chat-turn-process" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary title="时长按本轮用户消息至最后记录的时间跨度估算，不代表实际运行耗时"><span className="chat-process-label">{label}</span><Icon className="chat-process-chevron" name="chevronRight" size={16} />{hasError && <span className="chat-process-status">有错误</span>}</summary>
+    <summary title="时长按本轮用户消息至最后记录的时间跨度估算，不代表实际运行耗时"><span className="chat-process-label">{label}</span><Icon className="chat-process-chevron" name="chevronRight" size={16} /></summary>
     <div className="chat-turn-process-body">
       {steps.map(step => {
         if (!Array.isArray(step)) return "pair" in step ? <ToolBlock key={toolKey(step)} {...step} /> : renderMessage(step);
@@ -570,12 +637,17 @@ function ExecutionProcess({ blocks, working, visible, startedAt, endedAt, render
 
 export function MessageList(props: {
   msgs: UiMessage[];
+  /** 当前会话内存中的真实子运行记录；不持久化回原始工具历史。 */
+  subagents?: readonly SubagentRow[];
+  subagentRevision?: number;
   projectId?: string;
   rootUri?: string;
   officeFiles?: OfficeFileRef[];
   visible?: boolean;
   /** 本轮从提交到 settled 的 working 状态；独立于 assistant 消息创建。 */
   working?: boolean;
+  /** 子会话共用完整呈现，但禁用编辑和重试执行动作；复制仍可用。 */
+  readOnly?: boolean;
   stepsSlot?: React.ReactNode;
   /** CR-062：点开子智能体只读详情。 */
   onOpenAgent?: (agentId: string) => void;
@@ -667,7 +739,7 @@ export function MessageList(props: {
     catch { el.scrollTop = el.scrollHeight; }
   };
 
-  const turns = useMemo(() => buildTurns(buildBlocks(props.msgs)), [props.msgs]);
+  const turns = useMemo(() => buildTurns(buildBlocks(mergeSubagentCalls(props.msgs, props.subagents))), [props.msgs, props.subagents, props.subagentRevision]);
   /* CR-096 R2：概览卡片拆「第 N 轮」+ 摘要两行；摘要放宽到 40 字，超出由 CSS 两行省略。 */
   const navItems = useMemo<TurnNavItem[]>(() => turns.map((t, i) => ({ id: t.id, title: `第 ${i + 1} 轮`, summary: (t.user?.content ?? "会话开始").replace(/\s+/g, " ").slice(0, 40), kind: "user" as const })), [turns]);
   const jumpToTurn = (id: string) => {
@@ -694,8 +766,8 @@ export function MessageList(props: {
           <div className="chat-empty-icon" aria-hidden>
             <Icon name="message" size={26} />
           </div>
-          <div className="chat-empty-title">开始新的对话</div>
-          <div className="small">在下方输入消息；@ 可引用项目文件与知识库，/ 选择能力</div>
+          <div className="chat-empty-title">{props.readOnly ? "暂无过程记录" : "开始新的对话"}</div>
+          <div className="small">{props.readOnly ? "该子智能体尚未上报正文或工具调用。" : "在下方输入消息；@ 可引用项目文件与知识库，/ 选择能力"}</div>
         </div>
       </div>
     );
@@ -730,7 +802,7 @@ export function MessageList(props: {
             const hasProcess = process.some(block => "pair" in block || block.thinking || block.role === "subagent" || block.role === "assistant");
             const changedFiles = Array.from(new Set(turn.reply.flatMap(block => "pair" in block && classifyTool(block.pair.name) === "change" ? changedInputPaths(block.pair.inputJson) : [])));
             return <section className="chat-turn" key={turn.id} data-turn-id={turn.id}>
-              {user && renderMessage(user, { onEdit: props.onEditUserMessage ? () => props.onEditUserMessage!(user.id, user.content) : undefined })}
+              {user && renderMessage(user, { onEdit: !props.readOnly && props.onEditUserMessage ? () => props.onEditUserMessage!(user.id, user.content) : undefined })}
               {hasProcess || working ? <ExecutionProcess blocks={process} working={working} visible={props.visible !== false} startedAt={turn.user?.createdAt} endedAt={endedAt.length ? Math.max(...endedAt) : undefined} renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} /> : renderMessage(block))}
               {flowNotes.map(b => renderMessage(b))}
               {changedFiles.length > 0 && <details className="chat-turn-files">
@@ -738,7 +810,7 @@ export function MessageList(props: {
                 <div className="chat-turn-files-list">{changedFiles.map(p => <button type="button" key={p} className="chat-turn-file" title={p} onClick={() => { if (canLocate) requestLocate({ kind: "file", path: p, projectId: props.projectId, rootUri: props.rootUri }); else navigator.clipboard?.writeText(p).catch(() => {}); }}>{p.split(/[\\/]/).pop()}</button>)}</div>
               </details>}
               {final && renderMessage(final, { replyActions: true })}
-              {terminalError && renderMessage(terminalError, { onRetry: props.onRetryTurn ? () => props.onRetryTurn!(terminalError.id) : undefined })}
+              {terminalError && renderMessage(terminalError, { onRetry: !props.readOnly && props.onRetryTurn ? () => props.onRetryTurn!(terminalError.id) : undefined })}
             </section>;
           })}
           {props.working && (
@@ -799,9 +871,17 @@ function MessageRow(props: {
   const { m } = props;
   const toast = useToast();
   const [copied, setCopied] = useState(false);
-  const copyMessage = () => {
-    if (!m.content) return;
-    navigator.clipboard?.writeText(m.content).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }).catch(() => toast("复制失败", "warn"));
+  const copiedTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current); }, []);
+  const copyMessage = async () => {
+    if (!m.content.trim()) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(m.content);
+      setCopied(true);
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(() => setCopied(false), 1200);
+    } catch { setCopied(false); toast("复制失败", "warn"); }
   };
   if (m.role === "user") {
     return (
@@ -818,14 +898,16 @@ function MessageRow(props: {
           {m.content}
           {m.attachments?.length ? <AttachmentImages attachments={m.attachments} /> : null}
           </div>
-          {props.onEdit && (
-            <div className="chat-msg-actions chat-msg-actions-user">
-              <button type="button" className="chat-msg-action" onClick={props.onEdit} title="编辑这条消息">
+          <div className="chat-msg-actions chat-msg-actions-user">
+            <button type="button" className="chat-msg-action" onClick={() => void copyMessage()} disabled={!m.content.trim()} title={!m.content.trim() ? "没有可复制的文字" : copied ? "已复制消息" : "复制消息"} aria-label={copied ? "已复制消息" : "复制消息"}>
+              <Icon name={copied ? "check" : "copy"} size={13} />
+            </button>
+            {props.onEdit && (
+              <button type="button" className="chat-msg-action" onClick={props.onEdit} title="编辑消息" aria-label="编辑消息">
                 <Icon name="edit" size={13} />
-                <span>编辑</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
           <div className="chat-msg-name chat-msg-time">{messageTime(m.createdAt)}</div>
         </div>
       </div>
@@ -880,24 +962,28 @@ function MessageRow(props: {
     const agent = presentAgent(m.sourceLabel);
     return (
       <div className="chat-msg subagent">
-        <details className="chat-agent-event">
+        <details className="chat-agent-event" data-agent-id={m.producerId ?? undefined} data-agent-generation={m.agentGeneration ?? undefined} data-parent-tool-id={m.parentToolCallId ?? undefined}>
           <summary className="chat-agent-event-head">
             <ProcessIcon kind="agent" />
-            <span className={`chat-agent-kind${agent.type === "Explore" ? " is-explore" : ""}`}>{agent.type}</span>
-            <span className="chat-agent-task" title={m.producerTask || "子智能体任务"}>{m.producerTask || "子智能体任务"}</span>
-            <span className="chat-agent-state">{agent.status}</span>
+            <span className="chat-agent-kind">子智能体调用</span>
+            <span className="chat-agent-task" title={m.producerTask || "任务名称未提供"}>{m.producerTask || "任务名称未提供"}</span>
+            <span className="chat-agent-state">{m.sourceLabel || agent.status}</span>
             <Icon className="chat-agent-chevron" name="chevronRight" size={14} />
           </summary>
           <div className="chat-agent-details">
-            <div className="chat-agent-full-task">{m.producerTask || "子智能体任务"}</div>
-            <div className="chat-agent-meta">{m.producerId || "agent-id 未知"}{m.cli ? ` · ${m.cli}` : ""}</div>
-            <div className="chat-agent-source">来源：{m.sourceLabel || "未记录"} · {messageTime(m.createdAt)}</div>
+            <div className="chat-agent-full-task">{m.fullTask || m.producerTask || "任务名称未提供"}</div>
+            <div className="chat-agent-meta">{m.cli || "CLI 未知"} · {m.agentDuration || "耗时未上报"} · {m.agentTokens ? `${m.agentTokens} tokens` : "tokens 未上报"}</div>
             {hasOutput && <div className="chat-agent-output">{m.content}</div>}
             {m.producerId && props.onOpenAgent && (
               <button type="button" className="chat-agent-open" title="查看子智能体只读详情" aria-label={`查看子智能体 ${m.producerTask || m.producerId} 的只读详情`} onClick={() => props.onOpenAgent?.(m.producerId!)}>
-                查看只读详情 <Icon name="chevronRight" size={12} />
+                查看对话 <Icon name="chevronRight" size={12} />
               </button>
             )}
+            {(m.agentRawInput != null || m.agentRawResult != null) && <details className="chat-agent-raw">
+              <summary>原始调用与结果 <Icon name="chevronRight" size={12} /></summary>
+              {m.agentRawInput != null && <pre aria-label="原始调用参数">{m.agentRawInput}</pre>}
+              {m.agentRawResult != null && <pre aria-label="原始调用结果">{m.agentRawResult}</pre>}
+            </details>}
           </div>
         </details>
       </div>

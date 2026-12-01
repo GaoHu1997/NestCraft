@@ -1,6 +1,5 @@
 /* UI-CR085-v1 / UI-SCROLL-001：复用捕获scroll的700ms显隐机制，保持原生占位。 */
-.set-scroll:has(.cr085-count),.set-model-pick-list,.cr085-protocol-pop{scrollbar-gutter:stable}
-.cr085-count{font-size:12px;color:var(--set-muted);margin-bottom:10px}
+.set-model-pick-list,.cr085-protocol-pop{scrollbar-gutter:stable}
 .cr085-provider-identity,.cr085-key-fields{display:grid;grid-template-columns:minmax(120px,1fr) minmax(180px,2fr);gap:12px}
 .cr085-key-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .cr085-provider-identity .input:disabled{opacity:.6;background:var(--set-surface-3,var(--set-surface-2));cursor:not-allowed}

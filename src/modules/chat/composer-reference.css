@@ -82,9 +82,9 @@
 
 .chat-composer-wrap .chat-composer > .chat-tools {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   /* CR-096 R4：gap 归零后，工具条自身保留与输入区的 8px 间距（原由 flex gap 提供）。 */
   padding: 8px 8px 6px;
   min-width: 0;
@@ -94,7 +94,7 @@
 .chat-composer-wrap .chat-composer .chat-controls-trailing {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -103,16 +103,17 @@
 }
 
 .chat-composer-wrap .chat-composer .chat-controls-trailing {
-  flex: 0 1 auto;
+  flex: 1 1 0;
   max-width: 100%;
   margin-left: auto;
+  justify-content: flex-end;
 }
 
 .chat-composer-wrap .chat-composer .chat-controls-trailing > .chat-ctl-chip.model {
   margin: 0;
   flex: 0 1 290px;
   max-width: 290px;
-  min-width: 64px;
+  min-width: 0;
 }
 
 .chat-composer-wrap .chat-composer .chat-controls-trailing > .chat-send {
@@ -131,6 +132,16 @@
   .chat-composer-wrap .chat-composer > .chat-tools,
   .chat-composer-wrap .chat-composer .chat-controls-leading,
   .chat-composer-wrap .chat-composer .chat-controls-trailing { gap: 8px; }
+}
+
+/* UI-CR122-v1：窄侧栏只压缩名称与间距，运行时、档位和发送保持同一行。 */
+@container (max-width: 400px) {
+  .chat-composer-wrap .chat-composer > .chat-tools,
+  .chat-composer-wrap .chat-composer .chat-controls-leading,
+  .chat-composer-wrap .chat-composer .chat-controls-trailing { gap: 5px; }
+  .chat-composer-wrap .chat-composer .chat-ctl-chip.cli,
+  .chat-composer-wrap .chat-composer .chat-ctl-chip.perm { padding-left: 4px; padding-right: 4px; }
+  .chat-composer-wrap .chat-composer .chat-ctl-chip.model { padding-left: 0; padding-right: 0; }
 }
 
 .chat-composer-wrap .chat-tools .chat-ctl-chip.icon-only[data-chat-overlay-trigger='+'] {
