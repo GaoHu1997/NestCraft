@@ -195,11 +195,14 @@ function HomeView() {
   );
 }
 
-/** 逐项目 IPC 不是事务：失败保留未保存勾选，仅将成功项推进到新基线。 */
+type GrantRights = {readAllowed:boolean;writeAllowed:boolean;deleteAllowed:boolean};
+const emptyRights = ():GrantRights => ({readAllowed:false,writeAllowed:false,deleteAllowed:false});
+const sameRights = (a:GrantRights,b:GrantRights) => a.readAllowed===b.readAllowed&&a.writeAllowed===b.writeAllowed&&a.deleteAllowed===b.deleteAllowed;
+/** 每项目三项同事务保存；部分失败保留未保存草稿。 */
 export function GrantPanel({ library, onSaved, visible = true, disabled = false, onCancel, onCompleted, onBusyChange }: { library: KnowledgeLibrary; onSaved?: () => void; visible?: boolean; disabled?: boolean; onCancel?: () => void; onCompleted?: () => void; onBusyChange?: (busy: boolean) => void }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [baseline, setBaseline] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [baseline, setBaseline] = useState<Map<string,GrantRights>>(new Map());
+  const [selected, setSelected] = useState<Map<string,GrantRights>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -218,11 +221,11 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
     try {
       const [ps, gs] = await Promise.all([api.listProjects(), api.kbGrants()]);
       if (generation.current !== seq) return;
-      const granted = new Set(gs.filter((g) => g.libraryId === library.id && g.projectId && g.readAllowed).map((g) => g.projectId as string));
+      const granted = new Map(gs.filter((g) => g.libraryId === library.id && g.projectId).map((g) => [g.projectId as string, {readAllowed:g.readAllowed,writeAllowed:!!g.writeAllowed,deleteAllowed:!!g.deleteAllowed}] as const));
       loaded.current = true;
       setProjects(ps);
       setBaseline(granted);
-      setSelected(new Set(granted));
+      setSelected(new Map(granted));
     } catch (e) {
       if (generation.current === seq) setError("授权状态加载失败，未更改任何权限：" + errText(e));
     }
@@ -246,15 +249,15 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
     setSaved(false);
     setCancelled(false);
     const seq = generation.current;
-    const next = new Set(baseline);
+    const next = new Map(baseline);
     const failures: string[] = [];
     // 只处理本次列出的现有项目；不创建通配权限，不将缺失记录当授权。
     for (const p of projects) {
-      const allowed = selected.has(p.id);
-      if (allowed === baseline.has(p.id)) continue;
+      const allowed = selected.get(p.id) ?? emptyRights();
+      if (sameRights(allowed,baseline.get(p.id) ?? emptyRights())) continue;
       try {
-        await api.kbGrantSet(p.id, library.id, allowed);
-        if (allowed) next.add(p.id); else next.delete(p.id);
+        await api.kbGrantSet(p.id, library.id, allowed.readAllowed, allowed.writeAllowed, allowed.deleteAllowed);
+        next.set(p.id, {...allowed});
       } catch (e) {
         failures.push(`${p.name}：${errText(e)}`);
       }
@@ -270,18 +273,22 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
   };
 
   const unavailable = disabled || !library.enabled;
-  const dirty = !!projects?.some((p) => selected.has(p.id) !== baseline.has(p.id));
+  const dirty = !!projects?.some((p) => !sameRights(selected.get(p.id) ?? emptyRights(),baseline.get(p.id) ?? emptyRights()));
   const inline = !onCancel;
-  const cancel = () => { if (!busy.current) { setSelected(new Set(baseline)); setError(null); setSaved(false); setCancelled(true); onCancel?.(); } };
+  const cancel = () => { if (!busy.current) { setSelected(new Map(baseline)); setError(null); setSaved(false); setCancelled(true); onCancel?.(); } };
   if (!visible) return null;
   return (
         <section className="kb-grant-box kw-tool-info-card" aria-label="项目授权">
           <h2>项目授权</h2>
-          {!inline && <p className="muted small">仅授权所选项目以只读方式检索和引用已提交内容；未授权项目默认拒绝。</p>}
+          {!inline && <p className="muted small">按项目分别选择读、写、删权限。默认全部关闭；写入需版本校验，删除进入回收站；AI 不能修改授权。</p>}
           {unavailable && <p role="status">当前无管理权限，可查看授权，无法修改。</p>}
           {projects === null ? (error ? <><p className="kb-form-error" role="alert">{error}</p><button className="btn sm" onClick={() => void load()}>重试</button></> : <p className="muted small" role="status">正在读取项目与授权…</p>) : projects.length === 0 ? <p className="kb-grant-empty">还没有可授权的项目。</p> : (
             <div className="kb-grant-list" role="group" aria-label="可授权的项目列表">
-              {projects.map((p) => <label key={p.id} className="kb-grant-row"><input type="checkbox" checked={selected.has(p.id)} disabled={saving || unavailable} onChange={(e) => { const checked = e.target.checked; setSaved(false); setCancelled(false); setSelected((prev) => { const next = new Set(prev); if (checked) next.add(p.id); else next.delete(p.id); return next; }); }} />{!inline && <ProjectIconTile project={p} size={26} />}<span className="kb-grant-main"><b>{p.name}</b><span>{p.kind === "work" ? "办公" : "编码"}项目</span></span><span className="muted small">{baseline.has(p.id) ? "已授权只读" : "未授权"}</span></label>)}
+              {projects.map((p) => { const rights=selected.get(p.id)??emptyRights(), savedRights=baseline.get(p.id)??emptyRights();return <div key={p.id} className="kb-grant-row">
+                {!inline && <ProjectIconTile project={p} size={26} />}<span className="kb-grant-main"><b>{p.name}</b><span>{p.kind === "work" ? "办公" : "编码"}项目</span></span>
+                <div className="kb-grant-permissions">{([['readAllowed','读'],['writeAllowed','写'],['deleteAllowed','删']] as const).map(([key,label])=><label key={key}><input type="checkbox" aria-label={`${p.name} ${label}`} checked={rights[key]} disabled={saving||unavailable} onChange={e=>{const checked=e.target.checked;setSaved(false);setCancelled(false);setSelected(prev=>{const next=new Map(prev);next.set(p.id,{...(prev.get(p.id)??emptyRights()),[key]:checked});return next;});}}/>{label}</label>)}</div>
+                <span className="muted small">{Object.values(savedRights).some(Boolean)?"已有独立授权":"未授权"}</span>
+              </div>;})}
             </div>
           )}
           {(!!projects?.length || !inline) && <div className={inline ? "kw-cr111-actions" : "row"}><button className="btn primary" disabled={saving || unavailable || !projects?.length || (!inline && !dirty)} onClick={() => void save()}>{saving ? "正在保存…" : "保存授权"}</button><button className="btn" disabled={saving || (inline && unavailable)} onClick={cancel}>取消修改</button></div>}

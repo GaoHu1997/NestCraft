@@ -179,3 +179,13 @@
 ### CR-111实体图谱补充优先
 
 用户追加真正知识图谱后，AC-STORY-036-21的“图谱”扩展依赖[STORY-123](STORY-123-正文实体与关系抽取及溯源.md)的实体抽取结果。统一任务增加entities阶段，文档链接与实体关系分别计数、分别解释无结果；缺抽取模型或抽取失败不得报整轮完成。原文档引用图仍由显式链接驱动，无链接不代表实体图必为空。本轮UI采用v2，其余授权／状态边界不变。
+
+## CR-117：多格式canonical正文与统一快照索引（P0-A）
+
+- 状态：正式实现中；FEAT-008 writer范围。保留原件权威、派生可重建、published同代和verified freshness；不含实体图实现、UI/Reader、Wiki编纂和用户数据迁移。
+- AC-STORY-036-117-01：PDF文本层、DOCX段落/表格、PPTX slide/shape、XLSX sheet/cell经应用内canonical parser进入`kb_snapshot`正文chunk；每块有连续UTF-8 byte范围和真实locator或unknown精度。
+- AC-STORY-036-117-02：解析输出显式coverage=`text_ready|metadata_only|unsupported|failed`及warnings/error；扫描、加密、损坏、未知结构保留原件，不以预览HTML/截图或空正文冒充完成；PDF不能将metadata-only记为本AC通过。
+- AC-STORY-036-117-03：parser/chunker/locator/schema版本与sourceHash/sourceSize进入snapshot member和Tantivy Meta；全文、Tantivy、links、未来entities/编纂仅读published generation；取消、源变化、seal或事务失败保留上一有效代。
+- AC-STORY-036-117-04：canonical chunk对未来FEAT-028/029只读输出`libraryId/noteId/sourceHash/parseGeneration/chunkId/heading/text/locator/coverage`，调用方不接触原件路径、不绕过授权与代际。
+- AC-STORY-036-117-05：隔离夹具覆盖中文PDF文本层、坏/空/扫描/加密边界、DOCX/PPTX/XLSX基础正文与定位、跨chunk和Unicode边界；不读取用户库、不运行真实Office或外发模型。
+- 依赖与取舍：OOXML优先复用已存在`zip`并新增最小XML解析依赖；PDF需固定Rust文本层解析器、版本与许可证后实现，若覆盖不足则明确失败而不回退metadata-only冒充正文。结果和未验证项在`docs/Test/cr117-feat008-checkpoint.md`登记。

@@ -1,0 +1,332 @@
+/* UI-CR115-v1（设计稿）：AI 会话区宽窄收敛、左右可拖动、轮次记录移到左侧、过程图标与间距重做。
+   仅设计原型，不改正式软件；不接真实业务数据。
+
+   五项：
+   B1 会话列收敛：消息列与输入卡片不再铺满宽容器，默认约 780px 居中，宽屏可读性接近侧栏；
+   B2 左右可拖动：会话区左右各一个 8px 命中把手，拖动改变两侧留白（列宽随之变化），双击恢复默认；
+   B3 轮次记录移到左侧：取代 CR-096 的右侧刻度浮层，改为左侧常驻「轮次记录」列表（当前轮高亮、点击跳转）；
+   B4 过程图标重做：思考 / 子智能体 / 工具调用 / 工具组统一一套 14px 线性图标 + 20px 浅底容器；
+   B5 间距优化：摘要行、过程块、正文与消息之间的垂直节奏统一，展开箭头改为随行的 CSS 箭头。
+
+   UI-SCROLL-001（采用 UI-CR049-v1、700ms）：本文件不新增常显滚动条，不给任何容器加 overflow:hidden
+   来禁用滚动；消息区、轮次记录列表均用原生 overflow-y:auto，静止透明，实际滚动时由共享
+   scrollbar.js 加 .scrollbar-active，停止 700ms 隐藏。左右把手用绝对定位覆盖在留白区，
+   不改变滚动容器宽度，也不触发重排导致草稿/光标丢失。
+
+   档位由 cr116.js 按会话区实测宽度写入 data-c116-band：
+   wide（≥900）：左侧完整轮次记录（L≈208）＋右侧留白（R≈24），列宽自适应；
+   mid（620–899）：左侧轮次刻度（L≈44）＋右侧 14，列宽＝容器宽；
+   narrow（<620）：AI 侧栏典型宽度，隐藏轮次栏与把手，保持原满宽。 */
+
+/* ---------- 变量默认值（JS 未运行时也不越界） ---------- */
+.ai-panel,
+.wb-conv {
+  --c116-l: 14px;
+  --c116-r: 14px;
+  --c116-turns-w: 0px;
+}
+
+/* ---------- B1：会话列收敛（用左右留白定义列宽，宽档再居中） ---------- */
+.ai-scroll,
+.wb-scroll {
+  padding-left: var(--c116-l);
+  padding-right: var(--c116-r);
+}
+
+/* 覆盖 workbench.css 的 860px 居中：列宽由两侧留白决定，避免双重限宽。 */
+.wb-scroll > .msg,
+.wb-scroll > .ai-day,
+.ai-scroll > .msg,
+.ai-scroll > .ai-day {
+  width: auto;
+  max-width: none;
+  margin-left: 0;
+  margin-right: 0;
+}
+.wb-scroll > .msg,
+.ai-scroll > .msg { margin-bottom: 18px; }
+.wb-scroll > .msg:last-child,
+.ai-scroll > .msg:last-child { margin-bottom: 10px; }
+
+/* 输入卡片与消息列同宽：左右留白一致，卡片内边距不变。
+   工作台的 .wb-composer.ai-composer-wrap 与 .wb-composer .ai-composer（max-width:860px）特异性更高，
+   这里用容器前缀提高特异性，避免输入框仍铺满全宽。 */
+.ai-composer-wrap,
+.wb-conv .ai-composer-wrap,
+.ai-panel .ai-composer-wrap {
+  padding-left: var(--c116-l);
+  padding-right: var(--c116-r);
+}
+.wb-conv .ai-composer-wrap > .ai-composer,
+.ai-panel .ai-composer-wrap > .ai-composer,
+.wb-conv .ai-composer-wrap > .ai-stats,
+.ai-panel .ai-composer-wrap > .ai-stats,
+.wb-conv .ai-composer-wrap > .ai-plan-dock,
+.ai-panel .ai-composer-wrap > .ai-plan-dock {
+  max-width: var(--c116-col, none);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 覆盖层只占会话滚动区的高度（由 JS 按 .ai-scroll/.wb-scroll 的 offsetTop 与 clientHeight 设置），
+   自身不吃指针事件；轮次行与把手各自接收指针，正文点击不受影响。 */
+.c116-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* ---------- B2：左右拖动把手 ---------- */
+.c116-gutter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  z-index: 7;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  pointer-events: auto;
+}
+.c116-gutter-l { left: var(--c116-l); transform: translateX(-50%); }
+.c116-gutter-r { right: var(--c116-r); transform: translateX(50%); }
+/* 静息不画线；悬停、拖动、键盘聚焦时给一条 1px 主色提示线（与 UI-CR045 的把手视觉同源）。 */
+.c116-gutter::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: transparent;
+  border-radius: 1px;
+  transition: background-color .12s ease;
+}
+.c116-gutter:hover::after,
+.c116-gutter:focus-visible::after,
+.c116-gutter.is-drag::after { background: var(--primary); opacity: .45; }
+.c116-gutter:focus-visible { outline: none; }
+.c116-gutter.is-drag::after { opacity: .8; }
+.c116-gutter:disabled { display: none; }
+.ai-panel[data-c116-band="narrow"] .c116-gutter,
+.wb-conv[data-c116-band="narrow"] .c116-gutter { display: none; }
+/* 拖动中：整页保持 col-resize，且不选中正文，避免拖拽时误选区。 */
+body.c116-resizing { cursor: col-resize; user-select: none; }
+
+/* 保留原 CR-096 小条尺寸、当前态与悬停卡，仅改到左侧。所有档位不显示摘要列表。 */
+.c96-turnnav { display: none !important; }
+.c116-ticks {
+  position: absolute; top: min(96px, 25%); left: 4px; width: 28px;
+  max-height: calc(100% - 110px); display:flex; flex-direction:column;
+  align-items:flex-start; gap:2px; padding:6px 0; overflow-y:auto;
+  pointer-events:auto; background:transparent;
+}
+.c116-ticks:empty { display:none; }
+.c116-ticks .c96-turnnav-item { align-self:flex-start; min-height:16px; flex:0 0 auto; }
+.c116-ticks .c96-turnnav-label { z-index:80; }
+html[data-theme="dark"] .c116-ico-think { background:rgba(120,108,210,.16);border-color:rgba(120,108,210,.3);color:#a99cf0; }
+html[data-theme="dark"] .c116-ico-agent { background:rgba(47,143,126,.16);border-color:rgba(47,143,126,.3);color:#6cc4b2; }
+/* ---------- B4：过程图标重做（14px 线性，20px 浅底容器） ---------- */
+.c116-ico {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  color: var(--muted);
+  box-sizing: border-box;
+}
+.c116-ico svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* 思考：思维气泡，浅紫底以区分「非执行过程」；运行中用紫色描边呼吸。 */
+.c116-ico-think { background: var(--violet-soft, #f4f1fb); border-color: var(--violet-line, #e6dff7); color: var(--violet, #6f5bd6); }
+/* 子智能体：三节点网络，青绿底表示「曾派发」。 */
+.c116-ico-agent { background: var(--teal-soft, #eef7f5); border-color: var(--teal-line, #d5ece7); color: var(--teal, #2f8f7e); }
+/* 工具调用与工具组：中性底；失败时由 .is-fail 转红。 */
+.c116-ico-tool { color: var(--ink-2); }
+.c116-ico-group { color: var(--ink-2); background: var(--surface-3); }
+.c116-ico.is-fail { color: var(--danger); border-color: var(--danger-bg, #fdeaea); background: var(--danger-bg, #fdeaea); }
+.c116-ico.is-run { color: var(--primary-strong); border-color: var(--primary-line); background: var(--primary-soft); }
+
+/* 摘要行：图标与文字的基线、间距统一；展开箭头改为 8px CSS 箭头，不再用「›」字符。 */
+.msg-think > summary,
+.chat-tool-group > summary,
+.chat-proto-tool > summary,
+.message-proto-agent > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 22px;
+  padding: 2px 0;
+  line-height: 20px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.msg-think > summary:hover,
+.chat-tool-group > summary:hover,
+.chat-proto-tool > summary:hover,
+.message-proto-agent > summary:hover { color: var(--ink-2); }
+.msg-think > summary::after,
+.chat-tool-group > summary::after,
+.chat-proto-tool > summary::after,
+.message-proto-agent > summary::after {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  opacity: .55;
+  transition: transform .14s ease;
+}
+.msg-think[open] > summary::after,
+.chat-tool-group[open] > summary::after,
+.chat-proto-tool[open] > summary::after,
+.message-proto-agent[open] > summary::after { transform: rotate(45deg); }
+.msg-think > summary::-webkit-details-marker,
+.chat-tool-group > summary::-webkit-details-marker,
+.chat-proto-tool > summary::-webkit-details-marker,
+.message-proto-agent > summary::-webkit-details-marker { display: none; }
+/* 旧实现里 message-reference.css 把箭头隐藏在思考摘要上；本版统一由上方箭头承担。 */
+.msg-think > summary::after { display: block; }
+
+/* 思考正文：与图标列对齐，浅底块收窄内边距，避免与工具块抢层级。 */
+.msg-think .mt-body,
+.message-agent-detail { margin-left: 27px; }
+.msg-think .mt-body { padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface-2); }
+/* 子智能体名称与状态：状态靠右、弱化；徽标容器不再用实心圆点块。 */
+.message-proto-agent .message-agent-dots {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+}
+.message-proto-agent .message-agent-type { color: var(--ink-2); font-weight: 550; }
+.message-proto-agent .message-agent-status {
+  margin-left: auto;
+  margin-right: 12px;
+  padding: 0 6px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 10px;
+}
+.message-proto-agent .message-agent-task { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- B5：间距与过程块节奏 ---------- */
+.chat-turn-process { margin: 0 0 12px; }
+.chat-turn-process > summary {
+  gap: 6px;
+  padding: 0 0 7px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.chat-turn-process > summary > .ico { width: 12px; height: 12px; opacity: .7; }
+.chat-turn-process-body { gap: 8px; padding-top: 8px; }
+.chat-proto-group-body { gap: 2px; padding: 4px 0 2px 27px; }
+.chat-proto-tool { margin-top: 2px; }
+.chat-proto-tool-body { margin: 6px 0 4px 27px; padding: 9px 11px; border-radius: var(--r-sm); }
+.chat-proto-tool-meta { font-size: 10.5px; }
+.chat-proto-tool-body pre { margin: 6px 0 0; font-size: 11px; line-height: 18px; }
+.chat-proto-tool-body pre + pre { margin-top: 4px; }
+/* 工具组内的条目不再各自缩进两次：组体已缩进，条目回到 0。 */
+.chat-proto-group-body > .chat-proto-tool > summary,
+.chat-proto-group-body > .chat-proto-tool .chat-proto-tool-body { margin-left: 0; }
+.chat-proto-group-body > .chat-proto-tool .chat-proto-tool-body { margin-left: 27px; }
+/* 正文与过程块之间的距离：过程块之后紧接正文时留 12px，不叠加双倍间距。 */
+.msg.assistant > .msg-body > .chat-turn-process + .text { margin-top: 12px; }
+.msg-think + .chat-turn-process,
+.chat-turn-process + .msg-think { margin-top: 2px; }
+/* 失败状态：状态文字与图标同步转红，不用整块底色。 */
+.chat-proto-tool .t-state.fail,
+.chat-turn-process .chat-process-status { color: var(--danger); }
+
+/* CR-116 统一覆盖：工作台与侧栏采用相同摘要节奏。 */
+.wb-conv .ai-composer-wrap,
+.ai-panel .ai-composer-wrap {
+  padding-left: var(--c116-l);
+  padding-right: calc(var(--c116-r) + var(--c116-scroll-gutter, 0px));
+}
+.wb-conv .ai-composer-wrap > .ai-composer,
+.ai-panel .ai-composer-wrap > .ai-composer,
+.wb-conv .ai-composer-wrap > .ai-stats,
+.ai-panel .ai-composer-wrap > .ai-stats,
+.wb-conv .ai-composer-wrap > .ai-plan-dock,
+.ai-panel .ai-composer-wrap > .ai-plan-dock {
+  width: 100%; max-width: none; margin-left: 0; margin-right: 0;
+}
+.c116-overlay { right: var(--c116-scroll-gutter, 0px); }
+[data-c116-band="mid"] .c116-gutter { display: none; }
+
+.c116-gutter:focus, .c116-gutter:focus-visible { outline: none; }
+.c116-gutter::before {
+  content: ''; position: absolute; left: 3px; top: 48%; width: 3px; height: 26px;
+  border-radius: 2px; background: var(--line-strong); opacity: .6;
+}
+.c116-sample {
+  border: 1px solid var(--line-soft); border-radius: 5px; padding: 3px 7px;
+  font: 11px var(--font); color: var(--muted); background: var(--surface);
+}
+.c116-sample:hover { background: var(--surface-2); color: var(--ink); }
+:is(.ai-scroll,.wb-scroll) .chat-turn-process { border: 0; padding: 0; margin: 0 0 12px; }
+:is(.ai-scroll,.wb-scroll) .chat-turn-process > summary { font-size: 11.5px; padding: 0 0 7px; }
+:is(.ai-scroll,.wb-scroll) .chat-turn-process-body { gap: 8px; padding: 8px 0 0; }
+:is(.ai-scroll,.wb-scroll) .chat-proto-tool { display: block; }
+:is(.ai-scroll,.wb-scroll) :is(.msg-think,.chat-proto-tool,.chat-tool-group,.message-proto-agent) > summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
+  min-height: 26px; padding: 2px 0; font: 12.5px/20px var(--font); color: var(--muted);
+}
+:is(.ai-scroll,.wb-scroll) :is(.msg-think,.chat-proto-tool,.chat-tool-group,.message-proto-agent) > summary::after {
+  display: block; margin-left: 2px; margin-right: 0;
+}
+:is(.ai-scroll,.wb-scroll) .msg-think > summary > span:nth-child(2) { color: inherit; font-weight: 500; }
+:is(.ai-scroll,.wb-scroll) .msg-think .mt-body {
+  margin: 6px 0 4px 27px; padding: 8px 10px; border-radius: 6px;
+  font: 12px/1.7 var(--font); background: var(--surface-2);
+}
+:is(.ai-scroll,.wb-scroll) .chat-proto-group-body { gap: 2px; padding: 4px 0 2px 27px; }
+:is(.ai-scroll,.wb-scroll) .chat-proto-tool-body {
+  margin: 6px 0 4px 27px; padding: 9px 11px; border-radius: 6px;
+  border: 1px solid var(--line-soft); background: var(--surface-2);
+}
+:is(.ai-scroll,.wb-scroll) .chat-proto-tool-meta { font: 10.5px/18px var(--font); }
+:is(.ai-scroll,.wb-scroll) .chat-proto-tool-body pre {
+  margin: 6px 0 0; max-height: 180px; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/18px var(--mono);
+}
+:is(.ai-scroll,.wb-scroll) .message-agent-detail {
+  margin: 6px 0 4px 27px; padding: 8px 10px; border-radius: 6px;
+  background: var(--surface-2); font: 12px/1.7 var(--font);
+}
+:is(.ai-scroll,.wb-scroll) .message-agent-task { white-space: normal; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  .c116-gutter::after, .c116-tick i { transition: none; }
+}
+
+

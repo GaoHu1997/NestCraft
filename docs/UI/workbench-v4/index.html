@@ -59,6 +59,11 @@
   <!-- CR-100：AI 侧栏按实际容器宽度适配（运行栏收缩、消息缩进、浮层宽度、长内容不撑破）。
        必须排在 cr096.css 之后：本版用容器查询补窄栏档位，不覆盖 CR-096 字号与灰帽取值。 -->
   <link rel="stylesheet" href="cr100.css">
+  <!-- CR-116：工作台会话列收敛、左右拖动、原轮次小条左移、过程图标与间距重做。
+       必须排在 cr096.css 之后：沿用其余右侧历史浮层规则，但轮次小条改由本版左侧定位；
+       并覆盖 message-reference.css 的过程块间距与 workbench.css 的 860px 居中限宽。 -->
+  <link rel="stylesheet" href="cr116.css">
+  <link rel="stylesheet" href="cr118.css">
 </head>
 <body>
   <div class="app" id="app"></div>
@@ -116,8 +121,12 @@
   <script src="cr099.js"></script>
   <!-- CR-096：轮次概览浮框（R2）挂载与滚动高亮；依赖 ai.js 的 AIPanel 与 core.js 的 UI.render，须在其后加载。 -->
   <script src="cr096.js"></script>
+  <!-- CR-116：会话列收敛、左右拖动把手、原轮次小条左移与过程图标挂载。
+       依赖 ai.js 的会话 DOM 与 core.js 的 UI.render；须在 cr096.js 之后加载，
+       以便隐藏其右侧定位并把小条改到左侧，同时保留原悬停摘要与点击跳转。 -->
+  <script src="cr116.js"></script>
+  <script src="cr118.js"></script>
   <!-- CR-026 执行计划桥接（execution-plan-model.js / execution-closure.js / execution-closure.css）
        为并行会话产物，文件原地保留；本版新外壳未挂载，待合并确认后再接入，避免两套派发流程互相覆盖。 -->
 </body>
 </html>
-

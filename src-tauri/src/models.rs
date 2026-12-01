@@ -576,6 +576,10 @@ pub struct KnowledgeHit {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryGrant {
+    #[serde(default)]
+    pub write_allowed: bool,
+    #[serde(default)]
+    pub delete_allowed: bool,
     pub library_id: String,
     pub library_name: String,
     pub project_id: Option<String>,

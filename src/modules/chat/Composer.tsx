@@ -76,16 +76,7 @@ export function Composer(props: {
   onSend: (text: string, refs: ContextRef[], atts: AttachmentMeta[]) => Promise<boolean>;
   onStop: () => void | Promise<void>;
   runner?: "cli" | "platform";
-  /** CR-079：会话框顶部帽子栏（运行通道、分支、worktree）；缺省不渲染。 */
-  hat?: {
-    branch: string | null;
-    branches: { name: string; current: boolean }[];
-    worktree: boolean;
-    platformAvailable: boolean;
-    locked?: boolean;
-    onRunnerChange: (next: "cli" | "platform") => void;
-    onWorktreeChange: (next: boolean) => void;
-  };
+  hat?: Parameters<typeof ComposerHat>[0];
   cliId?: string | null;
   onCreateGoal?: (text: string) => void;
   onOpenGoal?: () => void;
@@ -232,7 +223,7 @@ export function Composer(props: {
     </div>}
     {(overlay.activeOverlay === "@" || overlay.activeOverlay === "/") && <ReferencePopover key={overlay.activeOverlay} trigger={overlay.activeOverlay} query={query} rootUri={props.rootUri} projectId={props.projectId} serverId={props.serverId} office={props.office} officeFiles={props.officeFiles} sessions={props.sessions} onSessionSearch={props.onSessionSearch} onPick={pick} onGoal={props.onCreateGoal || props.onOpenGoal ? () => insertToken("/goal ") : undefined} focusSearch={range.current === null} />}
     <div className="chat-composer" onDragOver={e => { if (imageEnabled && e.dataTransfer.types.includes("Files")) e.preventDefault(); }} onDrop={e => { if (!imageEnabled || !e.dataTransfer.files.length) return; e.preventDefault(); void addImages(Array.from(e.dataTransfer.files)); }}>
-      {props.hat && <ComposerHat runner={props.runner ?? "cli"} platformAvailable={props.hat.platformAvailable} branch={props.hat.branch} branches={props.hat.branches} worktree={props.hat.worktree} locked={props.hat.locked} onRunnerChange={props.hat.onRunnerChange} onWorktreeChange={props.hat.onWorktreeChange} />}
+      {props.hat && <ComposerHat {...props.hat} />}
       {draft.refs.length > 0 && <div className="chat-chips">
         {draft.refs.map(r => <span className="chat-chip" key={`${r.kind}-${r.objectId}-${r.libraryId ?? ""}`}><span className="ellipsis">{r.display}</span><button type="button" className="chat-chip-x" aria-label={`移除引用 ${r.display}`} onClick={() => setDraft(props.scopeKey, { ...draft, refs: draft.refs.filter(x => x !== r) })}><Icon name="x" size={12} /></button></span>)}
       </div>}

@@ -18,7 +18,8 @@ import type { PersistentSessionStats } from "./sessionStats";
 import { GoalBar, TodoPanel } from "./ChatDock";
 import { emptyPlan, projectPlan } from "./sessionPlan";
 import { ChatOverlayProvider, useChatOverlay } from "./overlay";
-import { addUsage, finishOnce, getRuntime, hydrateUsage, isCurrentTurn, liveTps, markFirstDelta, markStreamStart, noteLiveDelta, noteLiveToolArgs, outputTps, recordToolResult, recordToolUse, rebuildStepsFromPairs, clearEndedBackground, dropRuntime, setStatus, setGoal, updateGoalState, upsertSubagent, hasBlockingChildren, settleSubagents, tickLiveRate } from "./sessionRuntime";
+import { ReadingColumnHandles, useReadingColumn } from "./reading-column";
+import { addUsage, finishOnce, getRuntime, hydrateUsage, isCurrentTurn, liveTps, markFirstDelta, markStreamStart, noteLiveDelta, noteLiveToolArgs, outputTps, recordToolResult, recordToolUse, rebuildStepsFromPairs, clearEndedBackground, dropRuntime, setStatus, setGoal, updateGoalState, upsertSubagent, hasBlockingChildren, settleSubagents, tickLiveRate, retainSubagentMessages } from "./sessionRuntime";
 import { officeFileContentText } from "@/modules/office/office-model";
 import { requestPanel } from "./panelRequest";
 import type { PanelKind, PanelRequest } from "./panelRequest";
@@ -28,6 +29,9 @@ import "./chat.css";
 import "./chat-actions.css";
 // CR-100 / UI-CR100-v1：窄侧栏容器适配，必须在所有会话样式之后加载。
 import "./chat-narrow.css";
+// CR-116 / UI-CR116-v2：阅读列、过程图标与间距；须排在会话与窄栏样式之后，
+// 以便用容器查询覆盖中／窄档留白。
+import "./chat-reading-column.css";
 
 interface ChatPanelProps {
   projectId?: string;
@@ -227,8 +231,11 @@ function Panel(props: PanelProps) {
   const sessionsPageRef = useRef(sessionsPage);
   sessionsPageRef.current = sessionsPage;
   const [cur, setCur] = useState<SessionMeta | null>(null);
-  // CR-069：新会话运行通道草稿；创建会话后以 meta.runner 为准。默认 cli（与后端一致）。
-  const [runnerDraft, setRunnerDraft] = useState<"cli" | "platform">("cli");
+  const defaultRunner = props.projectId ? "platform" : "cli";
+  const [runtimeDraft, setRuntimeDraft] = useState<{ scope: string; runner: "platform" } | { scope: string; runner: "cli"; cliId: string } | null>(null);
+  const draftRuntime = runtimeDraft?.scope === scope ? runtimeDraft : null;
+  const currentRunner = cur ? cur.runner ?? "cli" : draftRuntime?.runner ?? defaultRunner;
+  const currentCliId = cur ? cur.cliId : draftRuntime?.runner === "cli" ? draftRuntime.cliId : null;
   // CR-079：助理（平台主代理）专属权限档位，与 CLI 档位分开；默认受限。
   const [platformPermission, setPlatformPermission] = useState<PlatformPermissionId>("limited");
   // CR-079：worktree 开关。本轮仅界面开关与提示，真实独立工作区执行由执行层后续接入。
@@ -264,7 +271,7 @@ function Panel(props: PanelProps) {
   const [bgOpenId, setBgOpenId] = useState<string | null>(null);
   // CR-037：fresh 重建确认弹窗与切换 CLI 另建会话确认弹窗
   const [freshConfirm, setFreshConfirm] = useState<SessionBinding | null>(null);
-  const [cliSwitchTarget, setCliSwitchTarget] = useState<string | null>(null);
+  const [cliSwitchTarget, setCliSwitchTarget] = useState<{ cliId: string; sessionId: string } | null>(null);
   const [, bump] = useState(0);
   const bumpRt = () => bump(v => v + 1);
   const currentIdRef = useRef<string | null>(null);
@@ -359,12 +366,16 @@ function Panel(props: PanelProps) {
   };
 
   /** STORY-011 AC-05 / AC-06：非空会话切 CLI → 确认后另建会话，保留原 CLI/模型配置与历史。 */
-  const switchCliNewSession = async (cliId: string) => {
+  const switchCliNewSession = async ({ cliId, sessionId }: { cliId: string; sessionId: string }) => {
     const meta = curRef.current;
     setCliSwitchTarget(null);
-    if (!meta) return;
+    if (meta?.id !== sessionId || cfgLock.current || sendLock.current || executionLocked || createPromise.current) return;
+    cfgLock.current = true; setCfgBusy(true);
     try {
+      await saveDraftNow();
+      if (!viewing(sessionId) || await api.chatStatus(sessionId)) return;
       const created = await api.chatSessionCreate({
+        runner: "cli",
         ...(props.projectId ? { projectId: props.projectId } : {}),
         ...(props.serverId ? { serverId: props.serverId } : {}),
         cliId,
@@ -373,11 +384,15 @@ function Panel(props: PanelProps) {
         ...(meta.effort ? { effort: meta.effort } : {}),
         ...(meta.featureId ? { featureId: meta.featureId } : {}),
       });
-      ++loadSerial.current;
+      if (!mounted.current || scopeRef.current !== scope) return;
       insertSessionRow(created);
-      setCurrent(created, drafts.get(`${scope}:${created.id}`) ?? "");
-      setMsgs([]);
+      if (viewing(sessionId)) {
+        ++loadSerial.current;
+        setCurrent(created, drafts.get(`${scope}:${created.id}`) ?? "");
+        setMsgs([]);
+      }
     } catch (e) { toast(String(e), "err"); }
+    finally { cfgLock.current = false; setCfgBusy(false); }
   };
 
   const persistDraft = (sid: string, value: string) => {
@@ -419,7 +434,7 @@ function Panel(props: PanelProps) {
   );
   const syncMessages = (sid: string, snapshot: api.ChatMessage[]) => {
     const plan = emptyPlan();
-    const ms: UiMessage[] = [];
+    let ms: UiMessage[] = [];
     for (const row of snapshot) {
       const m = fromChatMessage(row);
       if (m.role === "system" && m.kind === "planUpdate") {
@@ -433,6 +448,7 @@ function Panel(props: PanelProps) {
     }
     projectPlan(plan, { type: "turn" });
     getRuntime(sid).plan = plan;
+    ms = retainSubagentMessages(ms, messageCache.current.get(sid) ?? []);
     messageCache.current.set(sid, ms);
     const pairs: { toolId: string; name: string; isError: boolean; completed: boolean }[] = [];
     for (const m of ms) {
@@ -491,13 +507,16 @@ function Panel(props: PanelProps) {
     if (createPromise.current) return createPromise.current;
     const targetScope = scope;
     const previous = curRef.current;
+    const selection = preserveNewDraft && !previous ? draftRuntime : null;
+    const runner = selection?.runner ?? defaultRunner;
+    const cliId = selection?.runner === "cli" ? selection.cliId : runner === "cli" ? previous?.cliId ?? cliCands[0]?.id : undefined;
     const args: Parameters<typeof api.chatSessionCreate>[0] = {
       ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}),
-      ...(previous?.cliId ? { cliId: previous.cliId } : cliCands[0] ? { cliId: cliCands[0].id } : {}),
+      ...(cliId ? { cliId } : {}),
       ...(previous?.providerId ? { providerId: previous.providerId } : {}), ...(previous?.modelId ? { modelId: previous.modelId } : {}),
       ...(previous?.effort ? { effort: previous.effort } : {}),
       ...(featureId ? { featureId } : {}),
-      ...(runnerDraft === "platform" ? { runner: "platform" as const } : {}),
+      runner,
     };
     const work = (async () => {
       await saveDraftNow(); // 新会话也必须先保存旧会话，包含空草稿
@@ -1311,20 +1330,24 @@ function Panel(props: PanelProps) {
     return () => window.clearInterval(timer);
   }, [runningIds]);
 
-  /** CR-069：切换运行通道。新会话只改草稿；已有会话走后端校验（有消息/运行中会被拒绝）。 */
-  const switchRunner = async (next: "cli" | "platform") => {
-    if (next === (curRef.current?.runner ?? runnerDraft)) return;
-    if (!curRef.current) { setRunnerDraft(next); return; }
-    if (cfgLock.current || sendLock.current || executionLocked) { toast("当前会话仍有运行中的请求或子任务，配置已锁定；完成后再调整", "warn"); return; }
+  const switchRuntime = async (target: Parameters<Parameters<typeof ModelPicker>[0]["onRuntimeChange"]>[0]) => {
+    if (cfgLock.current || sendLock.current || executionLocked || createPromise.current) {
+      toast("当前会话配置暂时锁定，请稍后重试", "warn"); return;
+    }
     const meta = curRef.current;
-    if (meta.messageCount > 0 || meta.binding) { toast("已有消息的会话不能切换运行通道；请新建会话", "warn"); return; }
+    if (!meta) { setRuntimeDraft({ ...target, scope }); return; }
+    if (target.runner === (meta.runner ?? "cli")) {
+      if (target.runner === "cli" && target.cliId !== meta.cliId) await applyCfg({ cliId: target.cliId });
+      return;
+    }
+    if (meta.messageCount > 0 || meta.binding) { toast("已有消息或绑定的会话不能切换运行时；请新建会话", "warn"); return; }
+    cfgLock.current = true; setCfgBusy(true);
     try {
-      if (await api.chatStatus(meta.id)) throw new Error("会话仍在运行，通道未切换");
-      await api.chatSessionUpdate({ id: meta.id, runner: next });
-      const updated = { ...meta, runner: next };
-      curRef.current = updated; setCur(updated);
-      setSessions(prev => prev.map(s => s.id === updated.id ? updated : s));
+      if (await api.chatStatus(meta.id)) throw new Error("会话仍在运行，运行时未切换");
+      await api.chatSessionUpdate({ id: meta.id, ...target });
+      updateSessionRow({ ...meta, ...target });
     } catch (e) { toast(String(e), "warn"); }
+    finally { cfgLock.current = false; setCfgBusy(false); }
   };
 
   const applyCfg = async (patch: { cliId?: string; providerId?: string; modelId?: string; effort?: string; permissionId?: string }) => {
@@ -1343,7 +1366,7 @@ function Panel(props: PanelProps) {
     // CR-037 / STORY-011 AC-05：非空会话（有消息或已有绑定）切 CLI 须确认后另建会话；后端亦拒绝原地改。
     if (patch.cliId && curRef.current && patch.cliId !== curRef.current.cliId
       && (curRef.current.messageCount > 0 || curRef.current.binding)) {
-      setCliSwitchTarget(patch.cliId);
+      setCliSwitchTarget({ cliId: patch.cliId, sessionId: curRef.current.id });
       return;
     }
     cfgLock.current = true; setCfgBusy(true);
@@ -1415,7 +1438,9 @@ function Panel(props: PanelProps) {
     onRetryTurn: (msgId: string) => { void retryTurn(msgId); },
     onEditUserMessage: (msgId: string, text: string) => { onEditUserMessage(msgId, text); },
   };
-  return <div ref={overlay.scopeRef} className={`chat-panel ${props.className ?? ""}`} hidden={props.visible === false} aria-label="AI 会话" data-ai-scope={scope} style={{ height: props.height ?? "100%", ...(props.width ? { width: Math.min(620, Math.max(320, props.width)) } : {}) }}>
+  // CR-116：阅读列控制器（宽档可拖左右留白；中／窄档由容器宽度固定）。值仅存内存。
+  const readingColumn = useReadingColumn(overlay.scopeRef);
+  return <div ref={overlay.scopeRef} className={`chat-panel ${props.className ?? ""}`} hidden={props.visible === false} aria-label="AI 会话" data-ai-scope={scope} style={{ height: props.height ?? "100%", ...(props.width ? { width: Math.min(620, Math.max(320, props.width)) } : {}), ...readingColumn.style }}>
     <div className="chat-head">
       {props.variant !== "workbench" && <button className={`chat-iconbtn ${overlay.activeOverlay === "history" ? "active" : ""}`} data-chat-overlay-trigger="history" title="会话历史" aria-label="会话历史" aria-expanded={overlay.activeOverlay === "history"} onClick={e => { if (overlay.activeOverlay !== "history") void loadSessionPage("", "first"); overlay.toggle("history", e.currentTarget); }}><HistoryIcon /></button>}
       {agentCount > 0 && <div className="chat-drop-wrap"><button className="chat-count-btn" data-chat-overlay-trigger="agents" aria-expanded={overlay.activeOverlay === "agents"} onClick={e => overlay.toggle("agents", e.currentTarget)}><Icon name="users" size={14} />{agentCount} 子智能体 <Icon name="chevronDown" size={12} /></button>
@@ -1456,7 +1481,7 @@ function Panel(props: PanelProps) {
       onRename={(s, title) => void renameSession(s, title)}
       onClose={() => overlay.close(true)}
     />}
-    <MessageList {...messageActions} msgs={msgs} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} visible={props.visible} working={working} onOpenAgent={id => { if (cur) props.onOpenAgent?.(cur.id, id); }} />
+    <MessageList {...messageActions} msgs={msgs} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} visible={props.visible} working={working} onOpenAgent={id => { if (cur) props.onOpenAgent?.(cur.id, id); }} columnHandles={<ReadingColumnHandles controller={readingColumn} />} />
     {bindingBlocks && binding && <div className="chat-block-banner" role="alert" aria-label="绑定阻塞横幅">
       <span className="chat-block-ico" aria-hidden>!</span>
       <div className="chat-block-main">
@@ -1489,7 +1514,7 @@ function Panel(props: PanelProps) {
         <span>正在编辑用户消息；发送后将以编辑后的文本作为新回合提交，原历史保留。</span>
         <button type="button" onClick={cancelEditUserMessage}>取消编辑</button>
       </div>}
-      <Composer scopeKey={`${scope}:${cur?.id ?? "new"}`} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running} disabled={composerLocked} editingMessage={!!editingMsg} runner={cur?.runner ?? runnerDraft} hat={{ branch: gitBranch, branches: gitBranches, worktree, platformAvailable: models.length > 0, locked: executionLocked || cfgBusy, onRunnerChange: next => { void switchRunner(next); }, onWorktreeChange: next => changeWorktree(next) }} cliId={cur ? cur.cliId : cliCands[0]?.id ?? null} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await startSend(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={cur?.cliId ?? null} providerId={cur?.providerId ?? null} modelId={cur?.modelId ?? null} effort={cur?.effort ?? null} cliCandidates={cliCands} models={models} permissionId={((cur?.id ? (permissionBySession[cur.id] ?? cur.permissionMode) : null) as any) || "default"} locked={executionLocked || cfgBusy} onChange={applyCfg} runner={cur?.runner ?? runnerDraft} platformAvailable={models.length > 0} onRunnerChange={next => { void switchRunner(next); }} platformPermission={platformPermission} onPlatformPermissionChange={setPlatformPermission} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
+      <Composer scopeKey={`${scope}:${cur?.id ?? "new"}`} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running} disabled={composerLocked} editingMessage={!!editingMsg} runner={currentRunner} hat={{ branch: gitBranch, branches: gitBranches, worktree, locked: executionLocked || cfgBusy, onWorktreeChange: changeWorktree }} cliId={currentCliId} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await startSend(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={currentCliId} providerId={cur?.providerId ?? null} modelId={cur?.modelId ?? null} effort={cur?.effort ?? null} cliCandidates={cliCands} models={models} permissionId={((cur?.id ? (permissionBySession[cur.id] ?? cur.permissionMode) : null) as any) || "default"} locked={executionLocked || cfgBusy} onChange={applyCfg} runner={currentRunner} onRuntimeChange={target => { void switchRuntime(target); }} platformPermission={platformPermission} onPlatformPermissionChange={setPlatformPermission} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
       {goalDraft !== null && <Modal title="创建目标" onClose={() => setGoalDraft(null)} footer={<>
         <button type="button" className="btn" onClick={() => setGoalDraft(null)}>取消</button>
         <button type="submit" form="chat-goal-create" className="btn primary" disabled={!goalDraft.trim()}>创建目标</button>
@@ -1506,7 +1531,7 @@ function Panel(props: PanelProps) {
       />}
       {cliSwitchTarget && <Confirm
         title="切换 CLI 将另建会话"
-        message={`当前会话已有消息或原生绑定，不能原地更换 CLI。将另建一个会话继续（携带原模型配置，CLI 改为 ${cliSwitchTarget}）；本会话的历史与绑定保留不变。`}
+        message={`当前会话已有消息或原生绑定，不能原地更换 CLI。将另建一个会话继续（携带原模型配置，CLI 改为 ${cliSwitchTarget.cliId}）；本会话的历史与绑定保留不变。`}
         danger
         onOk={() => void switchCliNewSession(cliSwitchTarget)}
         onCancel={() => setCliSwitchTarget(null)}

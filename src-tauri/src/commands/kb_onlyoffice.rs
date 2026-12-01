@@ -173,40 +173,42 @@ static RUNTIME: OnceLock<Mutex<Option<Runtime>>> = OnceLock::new();
 fn runtime() -> &'static Mutex<Option<Runtime>> {
     RUNTIME.get_or_init(Default::default)
 }
+#[derive(Clone, Default)]
+struct Startup { phase: String, error: String }
+static STARTUP: OnceLock<Mutex<Startup>> = OnceLock::new();
+fn startup() -> &'static Mutex<Startup> { STARTUP.get_or_init(Default::default) }
+fn set_startup(phase: &str, error: String) { if let Ok(mut value)=startup().lock() { *value=Startup{phase:phase.into(),error}; } }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
-    installed: bool,
-    running: bool,
-    managed: bool,
-    dir: String,
-    version: &'static str,
-    error: String,
+    installed: bool, running: bool, managed: bool, dir: String, version: &'static str,
+    phase: String, error: String,
 }
 #[tauri::command]
 pub fn kb_onlyoffice_state() -> Result<State, String> {
-    let root = installed()?;
-    let mut rt = runtime().lock().map_err(|_| "Office运行锁不可用")?;
-    let running = rt
-        .as_mut()
-        .map(|r| matches!(r.child.try_wait(), Ok(None)) && matches!(r.proxy.try_wait(), Ok(None)))
-        .unwrap_or(false);
-    if !running && rt.is_some() {
-        *rt = None;
-    }
-    Ok(State {
-        installed: ready(&root),
-        running,
-        managed: true,
-        dir: root.display().to_string(),
-        version: VERSION,
-        error: if cfg!(windows) {
-            String::new()
-        } else {
-            "受管ONLYOFFICE目前仅支持Windows x64".into()
-        },
-    })
+    let root=installed()?;
+    let installed=ready(&root);
+    let state=startup().lock().map_err(|_|"Office状态锁不可用")?.clone();
+    // State polling never waits for service startup, downloads, or session callbacks.
+    let running=match runtime().try_lock() {
+        Ok(mut rt)=>rt.as_mut().map(|r|matches!(r.child.try_wait(),Ok(None)) && matches!(r.proxy.try_wait(),Ok(None))).unwrap_or(false),
+        Err(std::sync::TryLockError::WouldBlock)=>state.phase=="ready",
+        Err(_)=>false,
+    };
+    let phase=if !installed {"missing"} else if running {"ready"} else if state.phase=="starting" {"starting"} else if state.phase=="failed" {"failed"} else {"stopped"};
+    Ok(State{installed,running,managed:true,dir:root.display().to_string(),version:VERSION,phase:phase.into(),
+        error:if !cfg!(windows) {"受管ONLYOFFICE目前仅支持Windows x64".into()} else {state.error}})
 }
+/// Installed services warm in the background. No installation/network download occurs here.
+pub fn prewarm() {
+    if !installed().map(|root|ready(&root)).unwrap_or(false) {return;}
+    set_startup("starting",String::new());
+    if let Err(error)=std::thread::Builder::new().name("kb-office-prewarm".into()).spawn(|| {
+        let result=super::plugins::lease("onlyoffice").and_then(|_lease|start());
+        if let Err(error)=result {set_startup("failed",error);}
+    }) {set_startup("failed",error.to_string());}
+}
+
 fn progress(app: &tauri::AppHandle, phase: &str, done: u64, total: u64) {
     let _ = app.emit(
         "kb-onlyoffice-progress",
@@ -371,6 +373,14 @@ fn agent() -> ureq::Agent {
         .build()
 }
 fn start() -> Result<(), String> {
+    static START_GATE: OnceLock<Mutex<()>> = OnceLock::new();
+    let _gate=START_GATE.get_or_init(Default::default).lock().map_err(|_|"Office启动锁不可用")?;
+    set_startup("starting",String::new());
+    let result=start_runtime();
+    match &result {Ok(())=>set_startup("ready",String::new()),Err(error)=>set_startup("failed",error.clone())}
+    result
+}
+fn start_runtime() -> Result<(), String> {
     let mut holder = runtime().lock().map_err(|_| "Office运行锁不可用")?;
     if let Some(r) = holder.as_mut() {
         if matches!(r.child.try_wait(), Ok(None)) && matches!(r.proxy.try_wait(), Ok(None)) {
@@ -378,11 +388,13 @@ fn start() -> Result<(), String> {
         }
     }
     *holder = None;
+    drop(holder);
     let root = installed()?;
     if !ready(&root) {
         return Err("ONLYOFFICE未安装，请前往插件下载".into());
     }
     let _pins = files::SnapshotPins::new(&root)?;
+    install_scroll_adapter(&root)?;
     let back = port()?;
     let front = port()?;
     if back == front {
@@ -404,7 +416,7 @@ fn start() -> Result<(), String> {
     }
     // Private IP access is needed only for our capability bridge. No user URLs or
     // third-party plugins/macros are passed into this runtime.
-    let config = json!({"services":{"CoAuthoring":{"server":{"host":"127.0.0.1","port":back,"limits_tempfile_upload":files::FILE_LIMIT,"savetimeoutdelay":1000},"request-filtering-agent":{"allowPrivateIPAddress":true,"allowMetaIPAddress":false},"token":{"enable":{"browser":true,"request":{"inbox":true,"outbox":true}}},"secret":sec}},"externalRequest":{"directIfIn":{"allowList":[format!("{bridge}/session/")],"jwtToken":true},"action":{"allow":false}}});
+    let config = json!({"services":{"CoAuthoring":{"server":{"host":"127.0.0.1","port":back,"limits_tempfile_upload":9_007_199_254_740_991u64,"savetimeoutdelay":1000},"request-filtering-agent":{"allowPrivateIPAddress":true,"allowMetaIPAddress":false},"token":{"enable":{"browser":true,"request":{"inbox":true,"outbox":true}}},"secret":sec}},"FileConverter":{"converter":{"maxDownloadBytes":9_007_199_254_740_991u64,"inputLimits":[]}},"externalRequest":{"directIfIn":{"allowList":[format!("{bridge}/session/")],"jwtToken":true},"action":{"allow":false}}});
     fs::write(root.join("config/local.json"), config.to_string()).map_err(|e| e.to_string())?;
     let mut ds =
         fs::read_to_string(root.join("nginx/conf/ds.conf.tmpl")).map_err(|e| e.to_string())?;
@@ -413,7 +425,7 @@ fn start() -> Result<(), String> {
         .replace("listen [::]:80 default_server;", "")
         .replace(
             "set $secure_link_secret",
-            "set $cache_tag nestcraft1000;\n  set $secure_link_secret",
+            &format!("set $cache_tag nestcraft1000_scroll_{};\n  set $secure_link_secret", scroll_adapter_tag()),
         );
     fs::write(root.join("nginx/conf/ds.conf"), ds).map_err(|e| e.to_string())?;
     let common = root.join("nginx/conf/includes/http-common.conf");
@@ -422,6 +434,10 @@ fn start() -> Result<(), String> {
         .unwrap()
         .replace(&text, format!("server 127.0.0.1:{back} max_fails"));
     fs::write(&common, text.as_bytes()).map_err(|e| e.to_string())?;
+    let request_limits=root.join("nginx/conf/includes/ds-common.conf");
+    let text=fs::read_to_string(&request_limits).map_err(|e|e.to_string())?;
+    let text=regex::Regex::new(r"client_max_body_size\s+[^;]+;").unwrap().replace_all(&text,"client_max_body_size 0;").into_owned();
+    fs::write(&request_limits,text.as_bytes()).map_err(|e|e.to_string())?;
     // Installer has duplicate nginx.conf sources; the second includes ds.conf.
     fs::copy(
         root.join("nginx/conf/nginx,2.conf"),
@@ -500,8 +516,37 @@ fn start() -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(200));
     }
     bridge_start(bridge_listener, alive, origin, secret)?;
-    *holder = Some(rt);
+    *runtime().lock().map_err(|_|"Office运行锁不可用")? = Some(rt);
     Ok(())
+}
+
+/// Append independently versioned application code after the fixed SDK exports.
+/// Vendor content and copyright remain byte-for-byte before the marker; repeated
+/// starts are idempotent, and runtime files outside this managed root are untouched.
+fn install_scroll_adapter(root: &Path) -> Result<(), String> {
+    use sha2::Digest;
+    const MARKER: &str = "\n/* NestCraft Office Scroll v1 */\n";
+    const SCRIPT: &str = include_str!("kb_office_scroll.js");
+    let suffix = format!("{MARKER}{SCRIPT}");
+    let mut sources = serde_json::Map::new();
+    for kind in ["word", "cell", "slide"] {
+        let path = root.join("sdkjs").join(kind).join("sdk-all.js");
+        let mut bundle = fs::read_to_string(&path).map_err(|e| format!("Office滚动适配无法读取{kind}内核：{e}"))?;
+        if let Some(index) = bundle.find(MARKER) { bundle.truncate(index); }
+        sources.insert(kind.into(), json!(format!("{:x}", Sha256::digest(bundle.as_bytes()))));
+        bundle.push_str(&suffix);
+        if fs::read(&path).map_err(|e|e.to_string())? != bundle.as_bytes() {
+            fs::write(&path, bundle).map_err(|e| format!("Office滚动适配无法写入{kind}内核：{e}"))?;
+        }
+    }
+    fs::write(root.join(".nestcraft-scroll-adapter.json"), json!({
+        "version":"UI-CR112-v3", "runtime":VERSION,
+        "adapterSha256":format!("{:x}",Sha256::digest(SCRIPT.as_bytes())), "vendorSha256":sources
+    }).to_string()).map_err(|e|e.to_string())
+}
+fn scroll_adapter_tag() -> String {
+    use sha2::Digest;
+    format!("{:x}", Sha256::digest(include_bytes!("kb_office_scroll.js")))[..12].into()
 }
 #[tauri::command]
 pub async fn kb_onlyoffice_control(action: String) -> Result<State, String> {
@@ -525,6 +570,7 @@ pub async fn kb_onlyoffice_control(action: String) -> Result<State, String> {
                     return Err("仍有Office编辑会话，请先保存并结束编辑".into());
                 }
                 *runtime().lock().map_err(|_| "Office运行锁不可用")? = None;
+                set_startup("stopped",String::new());
                 if action == "remove" {
                     let home = base()?;
                     let target = home.join("runtime");
@@ -562,7 +608,7 @@ struct Session {
     source_hash: String,
     source_entity: String,
     source_root: PathBuf,
-    input: Vec<u8>,
+    input: PathBuf,
     format: String,
     edit: bool,
     work: PathBuf,
@@ -571,6 +617,7 @@ struct Session {
     origin: String,
     closed: bool,
     last_output: String,
+    opened: Instant,
 }
 type Sessions = HashMap<String, Arc<Mutex<Session>>>;
 static SESSIONS: OnceLock<Mutex<Sessions>> = OnceLock::new();
@@ -632,27 +679,17 @@ fn verified(token: &str, secret: &str) -> Result<Value, String> {
     }
     Ok(data)
 }
-fn local_download(origin: &str, url: &str) -> Result<Vec<u8>, String> {
-    if !url.starts_with(&format!("{origin}/cache/files/"))
-        || url.contains('\\')
-        || url.contains('#')
-    {
+fn local_download(origin: &str, url: &str, output: &Path) -> Result<String, String> {
+    if !url.starts_with(&format!("{origin}/cache/files/")) || url.contains('\\') || url.contains('#') {
         return Err("保存地址不属于本次本机文档服务".into());
     }
-    let r = agent()
-        .get(url)
-        .call()
-        .map_err(|e| format!("读取编辑结果失败：{e}"))?;
-    let mut bytes = Vec::new();
-    r.into_reader()
-        .take(files::FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > files::FILE_LIMIT {
-        return Err("编辑结果超过25MiB，工作副本保留".into());
-    }
-    Ok(bytes)
+    let response = agent().get(url).timeout(Duration::from_secs(300)).call().map_err(|e| format!("读取编辑结果失败：{e}"))?;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(|e|e.to_string())?;
+    let hash = files::office_stream::copy_hash(&mut response.into_reader(), &mut file)?;
+    file.sync_all().map_err(|e|e.to_string())?;
+    Ok(hash)
 }
+
 fn format(rel: &str) -> Result<String, String> {
     let e = Path::new(rel)
         .extension()
@@ -694,11 +731,9 @@ pub async fn kb_onlyoffice_open(
         let source_root=root.path.clone();let (rel,_)=resolve(conn,&mut root,&id,&note_id)?;let source_format=format(&rel)?;
         let converted=editing&&target(&source_format)!=source_format;
         if converted&&!convert_copy{return Err("CONVERT_COPY_REQUIRED: 编辑此文件需要先转换副本，旧原件保留".into());}
-        let input=files::read_bytes(&mut root,&rel,files::FILE_LIMIT)?;let source_hash=files::hash(&input);let source_entity=files::snapshot_file_identity(&root.file(&rel)?)?;
-        drop(guard);
         let work_root=base()?.join("sessions");fs::create_dir_all(&work_root).map_err(|e|e.to_string())?;let _pins=files::SnapshotPins::new(&work_root)?;
         let sid=uuid::Uuid::new_v4().to_string();let work=work_root.join(&sid);fs::create_dir(&work).map_err(|e|e.to_string())?;
-        let source=work.join(format!("source.{source_format}"));fs::write(&source,&input).map_err(|e|e.to_string())?;super::preview::check_office(&mut fs::File::open(source).map_err(|e|e.to_string())?,&source_format)?;
+        let input=work.join(format!("source.{source_format}"));let (source_hash,source_entity)=files::office_stream::snapshot(&mut root,&rel,&input)?;drop(guard);super::preview::check_office(&mut fs::File::open(&input).map_err(|e|e.to_string())?,&source_format)?;
         let (origin,bridge,secret)={let rt=runtime().lock().map_err(|_|"Office运行锁不可用")?;let r=rt.as_ref().ok_or("Office服务不可用")?;(r.origin.clone(),r.bridge.clone(),r.secret.clone())};
         let output_format=if converted{target(&source_format).to_string()}else{source_format.clone()};
         let output_rel=if converted{Path::new(&rel).with_extension(&output_format).to_string_lossy().replace('\\',"/")}else{rel.clone()};
@@ -706,12 +741,12 @@ pub async fn kb_onlyoffice_open(
         let view=SessionView{session_id:sid.clone(),url,phase:"loading".into(),error:String::new(),relative_uri:output_rel.clone(),hash:source_hash.clone(),saved:0,converted};
         let document_type=match output_format.as_str(){"xls"|"xlsx"=>"cell","ppt"|"pps"|"pot"|"pptx"=>"slide",_=>"word"};
         let config=json!({"document":{"fileType":output_format,"key":key,"title":Path::new(&output_rel).file_name().and_then(|s|s.to_str()).unwrap_or("Office"),"url":format!("{bridge}/session/{sid}/file"),"permissions":{"edit":editing,"download":false,"print":false,"comment":editing,"review":editing}},"documentType":document_type,"type":"desktop","width":"100%","height":"100%","editorConfig":{"mode":if editing{"edit"}else{"view"},"lang":"zh","callbackUrl":format!("{bridge}/session/{sid}/callback"),"user":{"id":"local-owner","name":"本机用户"},"customization":{"autosave":true,"forcesave":true,"plugins":false,"macros":false,"comments":editing,"integrationMode":"embed"}}});
-        let session=Arc::new(Mutex::new(Session{view:view.clone(),owner,library:id,note:note_id,source_rel:rel,source_hash,source_entity,source_root,input,format:output_format,edit:editing,work,config,secret:secret.clone(),origin:origin.clone(),closed:false,last_output:String::new()}));
+        let session=Arc::new(Mutex::new(Session{view:view.clone(),owner,library:id,note:note_id,source_rel:rel,source_hash,source_entity,source_root,input,format:output_format,edit:editing,work,config,secret:secret.clone(),origin:origin.clone(),closed:false,last_output:String::new(),opened:Instant::now()}));
         sessions().lock().map_err(|_|"Office会话锁不可用")?.insert(sid.clone(),session.clone());
         if converted {
             let conversion=json!({"async":false,"filetype":source_format,"key":uuid::Uuid::new_v4().to_string(),"outputtype":session.lock().map_err(|_|"Office会话锁不可用")?.format,"url":format!("{bridge}/session/{sid}/file")});let mut request=conversion.clone();request["token"]=json!(signed(&conversion,&secret)?);
-            let converted_result=(||{let response=agent().post(&format!("{origin}/ConvertService.ashx")).send_json(request).map_err(|e|e.to_string())?;let result:Value=response.into_json().map_err(|e|e.to_string())?;let output=result["fileUrl"].as_str().ok_or_else(||format!("Office副本转换失败：{}",result["error"]))?;local_download(&origin,output)})();
-            match converted_result {Ok(bytes)=>{let mut s=session.lock().map_err(|_|"Office会话锁不可用")?;fs::write(s.work.join(format!("converted.{}",s.format)),&bytes).map_err(|e|e.to_string())?;s.input=bytes;},Err(e)=>{sessions().lock().map_err(|_|"Office会话锁不可用")?.remove(&sid);return Err(e);}}
+            let converted_result=(||{let response=agent().post(&format!("{origin}/ConvertService.ashx")).send_json(request).map_err(|e|e.to_string())?;let result:Value=response.into_json().map_err(|e|e.to_string())?;let output=result["fileUrl"].as_str().ok_or_else(||format!("Office副本转换失败：{}",result["error"]))?;let output_path=session.lock().map_err(|_|"Office会话锁不可用")?.work.join(format!("converted.{}",target(&source_format)));local_download(&origin,output,&output_path)?;Ok::<_,String>(output_path)})();
+            match converted_result {Ok(path)=>{let mut s=session.lock().map_err(|_|"Office会话锁不可用")?;s.input=path;},Err(e)=>{sessions().lock().map_err(|_|"Office会话锁不可用")?.remove(&sid);return Err(e);}}
         }
         Ok(view)
     }).await.map_err(|e|e.to_string())?
@@ -729,15 +764,16 @@ fn session(owner: &str, id: &str) -> Result<Arc<Mutex<Session>>, String> {
     Ok(s)
 }
 #[tauri::command]
-pub fn kb_onlyoffice_session(
-    window: tauri::WebviewWindow,
-    session_id: String,
-) -> Result<SessionView, String> {
-    Ok(session(window.label(), &session_id)?
-        .lock()
-        .map_err(|_| "Office会话锁不可用")?
-        .view
-        .clone())
+pub async fn kb_onlyoffice_session(window: tauri::WebviewWindow, session_id: String) -> Result<SessionView, String> {
+    let owner=window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move|| {
+        let item=session(&owner,&session_id)?;
+        let mut held=item.lock().map_err(|_|"Office会话锁不可用")?;
+        if held.view.phase=="loading" && held.opened.elapsed()>Duration::from_secs(180) {
+            held.view.phase="error".into();held.view.error="OFFICE_OPEN_TIMEOUT: 文档未能在三分钟内就绪，请重新打开；原件保留".into();
+        }
+        Ok(held.view.clone())
+    }).await.map_err(|e|e.to_string())?
 }
 // A mode transition completes only after a signed callback commits the file.
 fn flush_session(item: &Arc<Mutex<Session>>) -> Result<(), String> {
@@ -1007,7 +1043,12 @@ fn handle(mut request: tiny_http::Request, origin: &str, secret: &str) {
     }
     match action {
         "file" => {
-            respond(request, 200, "application/octet-stream", s.input.clone());
+            let path = s.input.clone();
+            drop(s);
+            match fs::File::open(path) {
+                Ok(file) => { let mut response = tiny_http::Response::from_file(file); for (key,value) in [("Content-Type","application/octet-stream"),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")] { if let Ok(header)=tiny_http::Header::from_bytes(key,value) { response.add_header(header); } } let _=request.respond(response); },
+                Err(_) => respond(request, 410, "text/plain", b"Document expired".to_vec()),
+            }
         }
         "host" => {
             let mut config = s.config.clone();
@@ -1055,65 +1096,29 @@ fn persist(s: &Session) {
     let _=fs::write(s.work.join("session.json"),json!({"libraryId":s.library,"noteId":s.note,"source":s.source_rel,"target":s.view.relative_uri,"expectedHash":s.source_hash,"phase":s.view.phase,"error":s.view.error,"saved":s.view.saved}).to_string());
 }
 fn commit(s: &mut Session, url: &str) -> Result<(), String> {
-    let bytes = local_download(&s.origin, url)?;
-    let output = s.work.join(format!("output.{}", s.format));
-    fs::write(&output, &bytes).map_err(|e| e.to_string())?;
-    super::preview::check_office(
-        &mut fs::File::open(&output).map_err(|e| e.to_string())?,
-        &s.format,
-    )?;
+    let output = s.work.join(format!("output-{}.{}", uuid::Uuid::new_v4(), s.format));
+    let hash = local_download(&s.origin, url, &output)?;
+    super::preview::check_office(&mut fs::File::open(&output).map_err(|e| e.to_string())?, &s.format)?;
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut root = writable_diagram_root(conn, &s.library)?;
-    if root.path != s.source_root {
-        return Err("知识库根已改变，编辑副本保留".into());
-    }
+    if root.path != s.source_root { return Err("知识库根已改变，编辑副本保留".into()); }
     let (rel, _) = resolve(conn, &mut root, &s.library, &s.note)?;
-    if rel != s.source_rel {
-        return Err("原件路径已改变，编辑副本保留".into());
-    }
-    let path = root.file(&rel)?;
-    // After our first atomic replace the file ID legitimately changes.
-    if files::snapshot_file_identity(&path)? != s.source_entity {
-        return Err("原件身份改变，拒绝覆盖；编辑副本保留".into());
-    }
-    let original = files::read_bytes(&mut root, &rel, files::FILE_LIMIT)?;
-    if files::hash(&original) != s.source_hash {
-        return Err("原件已被外部修改：hash冲突，编辑副本保留".into());
-    }
-    let hash = files::hash(&bytes);
+    if rel != s.source_rel { return Err("原件路径已改变，编辑副本保留".into()); }
+    if files::snapshot_file_identity(&root.file(&rel)?)? != s.source_entity { return Err("原件身份改变，拒绝覆盖；编辑副本保留".into()); }
+    if files::office_stream::source_hash(&mut root, &rel)? != s.source_hash { return Err("原件已被外部修改：hash冲突，编辑副本保留".into()); }
     if s.view.converted {
-        if s.view.saved == 0 {
-            let path = Path::new(&s.view.relative_uri);
-            let parent = path.parent().and_then(|p| p.to_str()).unwrap_or("");
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("新副本文件名无效")?;
-            files::write_bytes(&mut root, parent, name, &bytes)?;
-        } else if hash != s.view.hash {
-            files::save_bytes(
-                &mut root,
-                &s.view.relative_uri,
-                &s.view.hash,
-                &bytes,
-                files::FILE_LIMIT,
-            )?;
-        } else if files::hash(&files::read_bytes(&mut root, &s.view.relative_uri, files::FILE_LIMIT)?) != s.view.hash {
-            return Err("新副本已被外部修改：hash冲突，编辑副本保留".into());
-        }
-    } else if s.source_hash != hash {
-        files::save_bytes(&mut root, &rel, &s.source_hash, &bytes, files::FILE_LIMIT)?;
+        let expected = if s.view.saved == 0 { None } else { Some(s.view.hash.as_str()) };
+        files::office_stream::commit(&mut root, &s.view.relative_uri, expected, &output)?;
+    } else {
+        // Even unchanged output rechecks the original version under an exclusive handle.
+        files::office_stream::commit(&mut root, &rel, Some(&s.source_hash), &output)?;
         s.source_hash = hash.clone();
         s.source_entity = files::snapshot_file_identity(&root.file(&rel)?)?;
     }
-    s.view.hash = hash;
-    s.view.saved += 1;
-    s.view.phase = "saved".into();
-    s.view.error.clear();
-    persist(s);
-    Ok(())
+    s.view.hash = hash; s.view.saved += 1; s.view.phase = "saved".into(); s.view.error.clear();
+    persist(s); Ok(())
 }
 
 #[cfg(test)]
@@ -1185,7 +1190,7 @@ mod tests {
             "file:///tmp/a",
             "http://127.0.0.1:1234/internal/a",
         ] {
-            assert!(local_download("http://127.0.0.1:1234", url).is_err());
+            assert!(local_download("http://127.0.0.1:1234", url, Path::new("must-not-create")).is_err());
         }
     }
     #[test]

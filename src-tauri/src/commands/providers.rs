@@ -443,6 +443,11 @@ fn key_secret_ref(conn: &rusqlite::Connection, provider_id: &str, key_id: &str) 
         rusqlite::params![provider_id, key_id], |r| r.get(0)).map_err(|_| "密钥不存在或不属于该供应商".into())
 }
 
+pub(crate) fn key_secret_ref_for_routing(provider_id: &str, key_id: &str) -> Result<String, String> {
+    let guard = db::conn()?;
+    key_secret_ref(guard.as_ref().ok_or("db not initialized")?, provider_id, key_id)
+}
+
 /// 仅响应用户主动编辑/复制；列表、日志和提示中均不返回明文。
 #[tauri::command]
 pub fn provider_key_reveal(app: tauri::AppHandle, provider_id: String, key_id: String) -> Result<String, String> {
@@ -519,7 +524,11 @@ pub fn model_candidates() -> Result<Vec<ModelCandidate>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let providers = load_providers_inner(conn)?;
-    Ok(crate::commands::model_route::model_candidates_from(&providers))
+    let real = crate::commands::model_route::model_candidates_from(&providers);
+    let mut candidates = real.clone();
+    // 损坏的路由配置在设置页明确报错，不能拖垮独立的真实模型候选。
+    if let Ok(routes) = crate::commands::model_routing::candidates(conn, &real) { candidates.extend(routes); }
+    Ok(candidates)
 }
 
 const MAX_MODELS_BODY: u64 = 1024 * 1024;

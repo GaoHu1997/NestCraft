@@ -1,0 +1,143 @@
+//! 仅测试：真实子进程、stdin EOF、工作目录、三种协议、原生续接参数与进程树。
+use std::{
+    io::{Read, Write},
+    time::Duration,
+};
+fn q(s: &str) -> String {
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+    )
+}
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--version") {
+        println!("9.9.9-cr115-fixture");
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--held-child") {
+        std::thread::sleep(Duration::from_millis(1800));
+        std::fs::write(&args[1], "orphan survived").unwrap();
+        return;
+    }
+    let cli = if args.first().map(String::as_str) == Some("exec") {
+        "codex"
+    } else if args.iter().any(|s| s == "-p") {
+        "claude"
+    } else {
+        "grok"
+    };
+    let resume = args
+        .windows(2)
+        .find(|w| w[0] == "--resume" || w[0] == "resume")
+        .map(|w| w[1].clone());
+    let model = args
+        .windows(2)
+        .find(|w| w[0] == "--model" || w[0] == "-m")
+        .map(|w| w[1].as_str())
+        .unwrap_or("");
+    let (endpoint, key, home) = match cli {
+        "claude" => (
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+        ),
+        "codex" => (
+            "OPENAI_BASE_URL",
+            "AGENT_WORKBENCH_PROVIDER_KEY",
+            "CODEX_HOME",
+        ),
+        _ => ("GROK_XAI_API_BASE_URL", "XAI_API_KEY", "GROK_HOME"),
+    };
+    let secret = std::env::var(key).unwrap_or_default();
+    let endpoint = std::env::var(endpoint).unwrap_or_default();
+    let home = std::env::var(home).unwrap_or_default();
+    // 不回显凭证；缺注入直接使真实子进程失败，避免测试只验证 argv 字符串。
+    assert!(
+        !secret.is_empty() && !endpoint.is_empty() && !model.is_empty() && !home.is_empty(),
+        "缺少平台模型注入"
+    );
+    if cli == "claude" {
+        let settings = args.windows(2).find(|w| w[0] == "--settings").unwrap();
+        let text = std::fs::read_to_string(&settings[1]).unwrap();
+        assert!(
+            text.contains(&secret) && text.contains(model) && text.contains(&endpoint),
+            "Claude 受管配置没有到达子进程"
+        );
+    }
+    if cli == "codex" && resume.is_some() && args.iter().any(|a| a == "--sandbox") {
+        std::process::exit(9);
+    }
+    let mut prompt = String::new();
+    std::io::stdin().read_to_string(&mut prompt).unwrap();
+    let field = |key: &str| {
+        prompt
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")))
+            .unwrap_or("")
+            .to_string()
+    };
+    if !field("childMarker").is_empty() {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--held-child", &field("childMarker")])
+            .spawn()
+            .unwrap();
+    }
+    eprintln!("CR115_PRIVATE_STDERR_MUST_NEVER_BE_FORWARDED");
+    if cli == "claude" {
+        println!("{{\"type\":\"system\",\"session_id\":\"fixture-claude\"}}");
+    }
+    if cli == "codex" {
+        println!("{{\"type\":\"thread.started\",\"thread_id\":\"fixture-codex\"}}");
+    }
+    std::io::stdout().flush().unwrap();
+    let delay = field("delay").parse().unwrap_or(20);
+    std::thread::sleep(Duration::from_millis(delay));
+    let status = field("status");
+    if status == "exit" {
+        std::process::exit(4);
+    }
+    let result = format!(
+        "label={};cwd={};resume={};injectedModel={};endpoint={};profile={};args={}",
+        field("label"),
+        std::env::current_dir().unwrap().display(),
+        resume.unwrap_or_default(),
+        model,
+        endpoint,
+        home,
+        args.join(" ")
+    );
+    let text = if status == "long" {
+        format!("{result}\n{}", "这是一段用于检查滚动的合成输出。\n".repeat(1300))
+    } else {
+        result
+    };
+    match cli {
+        "claude" => {
+            println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":{}}},{{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{{\"path\":\"fixture.txt\"}}}}]}}}}",q(&text));
+            println!("{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"fixture only\"}}]}}}}");
+            println!("{{\"type\":\"result\",\"session_id\":\"fixture-claude\",\"is_error\":{},\"result\":{},\"usage\":{{\"input_tokens\":12,\"output_tokens\":3}}}}",status=="error",q(&text));
+        }
+        "codex" => {
+            println!("{{\"type\":\"item.completed\",\"item\":{{\"id\":\"t1\",\"type\":\"command_execution\",\"command\":\"fixture read\",\"aggregated_output\":\"fixture only\",\"exit_code\":0}}}}");
+            println!("{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":{}}}}}",q(&text));
+            if status == "error" {
+                println!(
+                    "{{\"type\":\"turn.failed\",\"error\":{{\"message\":\"fixture failure\"}}}}"
+                );
+            } else {
+                println!("{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":12,\"output_tokens\":3}}}}");
+            }
+        }
+        _ => {
+            println!("{{\"type\":\"text\",\"data\":{}}}", q(&text));
+            if status == "error" {
+                println!("{{\"type\":\"error\",\"data\":\"fixture failure\"}}");
+            }
+            println!("{{\"type\":\"end\",\"sessionId\":\"fixture-grok\"}}");
+        }
+    }
+}

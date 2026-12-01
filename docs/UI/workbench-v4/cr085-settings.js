@@ -100,7 +100,7 @@ window.CR085Settings = (() => {
   Screens.refreshSettings=()=>{
     const body=document.querySelector('.set-scroll');if(!body)return oldRefresh();
     const scroll=body.scrollTop,active=document.activeElement,key=active?.id||null,start=active?.selectionStart,end=active?.selectionEnd;
-    body.innerHTML=content(store.settingsTab);body.scrollTop=scroll;
+    body.innerHTML=store.settingsTab==='routes'&&window.CR118?CR118.content():content(store.settingsTab);body.scrollTop=scroll;
     const next=key&&document.getElementById(key);if(next){next.focus({preventScroll:true});if(typeof start==='number'&&next.setSelectionRange)next.setSelectionRange(start,end);}
   };
   const expand=A['provider-expand'];A['provider-expand']=el=>{preserve();store.c85Endpoints={};store.c85Key=null;closePop();expand(el);const p=pNow();if(p&&!snapshots.has(p.id))snapshots.set(p.id,copy(p));};

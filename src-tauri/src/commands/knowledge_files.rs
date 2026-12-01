@@ -20,6 +20,8 @@ const ENTRY_LIMIT: usize = 10000;
 const TEMP_PREFIX: &str = ".nestcraft-kb-save-";
 /// Serializes explicit knowledge mutations, including the hash compare and index publication.
 pub(super) static MUTATION: Mutex<()> = Mutex::new(());
+#[path = "kb_office_stream.rs"]
+pub(super) mod office_stream;
 
 pub(super) fn fnv_bytes(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
@@ -273,7 +275,7 @@ fn open_read(path: &Path) -> Result<File, String> {
         use std::os::windows::fs::OpenOptionsExt;
         opt.share_mode(1).custom_flags(0x00200000);
     }
-    let file = opt.open(path).map_err(|_| "文件被占用或不可读取")?;
+    let file = opt.open(path).map_err(|e| format!("文件被占用或不可读取: {} ({})", path.display(), e))?;
     let held = file.metadata().map_err(|_| "文件状态不可读取")?;
     let after = fs::symlink_metadata(path).map_err(|_| "文件在操作期间变化")?;
     if link(&held) || !held.is_file() || link(&after) || identity(&before) != identity(&held) || identity(&held) != identity(&after) {
@@ -726,7 +728,7 @@ fn save_bytes_guarded<F: FnMut(SaveStage, &Path)>(root: &mut SafeRoot, rel: &str
     hook(SaveStage::BeforeGuard, &path);
     let mut old = open_exclusive(&path, false)?;
     let before = limited_read(&mut old, limit)?;
-    if hash(&before) != expected { return Err("文件已被外部修改：hash冲突，未覆盖，请保留草稿并重新读取".into()); }
+    if !expected_hash_matches(&before,expected) { return Err("文件已被外部修改：hash冲突，未覆盖，请保留草稿并重新读取".into()); }
     let parent = path.parent().ok_or("文件无父目录")?;
     let temp = parent.join(format!("{}{}.tmp", TEMP_PREFIX, uuid::Uuid::new_v4()));
     // Backup is visible as a regular .md recovery file if a competing writer
@@ -1329,8 +1331,36 @@ try {{
     }
     #[cfg(not(windows))]
     { let _ = save; Err("当前平台未接入本机文件选择器".into()) }
-}/// Reuses the same exclusive-handle CAS transaction for explicitly authorised binary/table writes.
+}
+/// Reuses the same exclusive-handle CAS transaction for explicitly authorised binary/table writes.
 pub(super) fn save_bytes(root: &mut SafeRoot, rel: &str, expected: &str, bytes: &[u8], limit: u64) -> Result<String,String> {
     #[cfg(windows)] { save_bytes_guarded(root,rel,expected,bytes,limit,|_,_|{}) }
     #[cfg(not(windows))] { let _=(root,rel,expected,bytes,limit); Err("当前平台尚无排它原子保存守护".into()) }
+}
+/// BUG-021：AI删除只允许当前版本单文件入回收站，同一独占句柄跨hash比较和移动。
+pub(super) fn recycle_checked(store:&Path,library_id:&str,root:&mut SafeRoot,rel:&str,expected:&str)->Result<RecycleItem,String>{
+    #[cfg(not(windows))]
+    {let _=(store,library_id,root,rel,expected);return Err("当前平台不支持排它回收守护；原件保留".into());}
+    #[cfg(windows)]
+    {
+        let path=root.file(rel)?;let mut file=open_exclusive(&path,false)?;
+        use sha2::{Digest,Sha256};let mut sha=Sha256::new();let mut state=0xcbf29ce484222325u64;let mut buffer=[0u8;65536];
+        loop{let count=file.read(&mut buffer).map_err(|_|"原件校验失败")?;if count==0{break;}sha.update(&buffer[..count]);for byte in &buffer[..count]{state^=*byte as u64;state=state.wrapping_mul(0x100000001b3);}}
+        let sha=sha.finalize();let sha=sha.iter().map(|b|format!("{b:02x}")).collect::<String>();if format!("fnv1a64:{state:016x}")!=expected&&format!("sha256:{sha}")!=expected{return Err("文件已被外部修改：hash冲突，原件保留".into());}
+        root.verify()?;
+        let id=uuid::Uuid::new_v4().to_string();let bucket=recycle_dir(store,library_id)?.join(&id);
+        fs::create_dir(&bucket).map_err(|_|"无法建立回收项")?;
+        let item=RecycleItem{id,name:rel.rsplit('/').next().unwrap_or(rel).into(),relative_uri:rel.into(),deleted_at:recycle_now(),is_dir:false};
+        let metadata=serde_json::json!({"id":item.id,"name":item.name,"relativeUri":item.relative_uri,"deletedAt":item.deleted_at,"isDir":false});
+        if let Err(error)=(||->Result<(),String>{fs::write(bucket.join("meta.json"),metadata.to_string()).map_err(|_|"无法写入回收记录")?;root.verify()?;rename_guarded(&file,&bucket.join("payload")).map_err(|_|"无法安全移入回收站（可能跨磁盘）；原件保留".to_string())})(){let _=fs::remove_file(bucket.join("meta.json"));let _=fs::remove_dir(&bucket);return Err(error);}
+        Ok(item)
+    }
+}
+
+// 兼容所有者FNV版本令牌与AI canonical读取返回的SHA256原件版本。
+fn expected_hash_matches(bytes:&[u8],expected:&str)->bool{
+    if hash(bytes)==expected{return true;}
+    use sha2::{Digest,Sha256};let digest=Sha256::digest(bytes);
+    let sha=digest.iter().map(|b|format!("{b:02x}")).collect::<String>();
+    expected==format!("sha256:{sha}")
 }

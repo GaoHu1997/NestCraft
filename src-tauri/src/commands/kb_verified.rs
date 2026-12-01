@@ -98,6 +98,91 @@ pub(super) fn verify(reference:Reference)->Result<Proof,String>{
     }
 }
 
+fn stable_hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
+fn stable_field(digest:&mut Sha256,value:&[u8]){digest.update((value.len()as u64).to_le_bytes());digest.update(value);}
+fn stable_source_id(library:&str,note:&str,ordinal:usize)->String{format!("csrc1:{}:{}:{ordinal}",stable_hex(library.as_bytes()),stable_hex(note.as_bytes()))}
+fn stable_parse_revision(conn:&Connection,view:&ChunkView,location:&serde_json::Value)->Result<String,String>{
+    let generation=super::snapshot::active_snapshot(conn,&view.library_id)?.filter(|s|s.generation>0).ok_or("INDEX_PENDING")?.generation;
+    let versions:(String,String,String,String,String)=conn.query_row("SELECT parserVersion,chunkerVersion,encodingVersion,contextVersion,optionsHash FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 AND noteId=?3 AND parseGeneration=?4 AND sourceHash=?5",params![view.library_id,generation,view.note_id,view.parse_generation,view.source_hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|"COMPILE_SOURCE_IDENTITY")?;
+    let locator=serde_json::to_vec(location).map_err(|_|"COMPILE_LOCATOR_SERIALIZE")?;
+    let mut digest=Sha256::new();stable_field(&mut digest,b"nestcraft-canonical-source-v1");
+    for field in [&view.library_id,&view.note_id,&view.source_hash,&versions.0,&versions.1,&versions.2,&versions.3,&versions.4]{stable_field(&mut digest,field.as_bytes());}
+    stable_field(&mut digest,view.ordinal.to_string().as_bytes());stable_field(&mut digest,view.content.as_bytes());stable_field(&mut digest,&locator);
+    Ok(format!("canonical-v1:{:x}",digest.finalize()))
+}
+/// Resolve only a body chunk in the current active snapshot; physical keys never escape as stable identity.
+pub(super) fn canonical_chunk_key_by_ordinal(conn:&Connection,library:&str,note:&str,ordinal:usize)->Result<i64,String>{
+    let ordinal=i64::try_from(ordinal).map_err(|_|"COMPILE_SOURCE_IDENTITY")?;
+    let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+    let active=super::snapshot::active_snapshot(&tx,library)?.ok_or("INDEX_PENDING")?;
+    let (key,parse,source_hash):(i64,String,String)=tx.query_row("SELECT c.chunkKey,c.parseGeneration,m.sourceHash FROM kb_snap_member m JOIN kb_snap_chunk c ON c.libraryId=m.libraryId AND c.noteId=m.noteId AND c.parseGeneration=m.parseGeneration WHERE m.libraryId=?1 AND m.generation=?2 AND m.noteId=?3 AND c.ordinal=?4 AND c.kind='body'",params![library,active.generation,note,ordinal],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|"COMPILE_SOURCE_IDENTITY")?;
+    if key<=0||!source_hash.starts_with("sha256:")||source_hash.len()!=71{return Err("COMPILE_SOURCE_IDENTITY".into());}
+    let hit=super::snapshot::hit_reference(&tx,library,active.generation,key)?;
+    if hit.note_id!=note||hit.parse_generation!=parse||hit.source_hash!=source_hash||hit.metadata_only{return Err("COMPILE_SOURCE_IDENTITY".into());}
+    let current=super::snapshot::active_snapshot(&tx,library)?.ok_or("INDEX_CHANGED")?;
+    if current.generation!=active.generation||current.epoch!=active.epoch{return Err("INDEX_CHANGED".into());}
+    tx.commit().map_err(|e|e.to_string())?;Ok(key)
+}
+/// Trusted owner callers pass None; AI callers must pass their host-bound project.
+/// The zero grant revision means owner access and is never accepted for a project.
+pub(super) fn canonical_source_input(conn:&Connection,project:Option<&str>,library:&str,note:&str,key:i64)->Result<super::compile::SourceInput,String>{
+    let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+    let grant=canonical_authorize(&tx,project,library)?;
+    let active=super::snapshot::active_snapshot(&tx,library)?.ok_or("INDEX_PENDING")?;
+    let reference=super::snapshot::hit_reference(&tx,library,active.generation,key)?;
+    if reference.note_id!=note||reference.metadata_only{return Err("COMPILE_SOURCE_IDENTITY".into());}
+    if reference.relative_uri.split('/').next().is_some_and(|s|s.eq_ignore_ascii_case("generated")){return Err("COMPILE_GENERATED_SOURCE_DENIED".into());}
+    let ordinal:i64=tx.query_row("SELECT ordinal FROM kb_snap_chunk WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 AND chunkKey=?4",params![library,note,reference.parse_generation,key],|r|r.get(0)).map_err(|_|"COMPILE_SOURCE_IDENTITY")?;
+    let view=super::snapshot::read_chunk_conn(&tx,library,note,Some(active.generation),ordinal as usize,None)?.ok_or("COMPILE_SOURCE_IDENTITY")?;
+    if view.chunk_key!=key||view.truncated{return Err("COMPILE_SOURCE_CHUNK_INCOMPLETE".into());}
+    let location=super::snapshot::canonical_locator(&tx,&view)?;
+    if location["coverage"]!="text_ready"{return Err("COMPILE_SOURCE_COVERAGE".into());}
+    let parse_revision=stable_parse_revision(&tx,&view,&location)?;
+    let protected=snapshot_reference(&tx,&view,active.generation)?;
+    tx.commit().map_err(|e|e.to_string())?;
+    let proof=verify(protected)?;
+    canonical_recheck(conn,project,library,grant,active.generation,active.epoch,&proof)?;
+    let quote=view.content.chars().take(400).collect::<String>();
+    if quote.is_empty(){return Err("COMPILE_SOURCE_EMPTY".into());}
+    Ok(super::compile::SourceInput{reference:super::compile::SourceRef{id:stable_source_id(library,note,view.ordinal),library_id:library.into(),note_id:note.into(),chunk_id:view.ordinal.to_string(),source_hash:view.source_hash,parse_generation:parse_revision,locator:location["locator"].clone(),quote,grant_revision:grant},text:view.content,generated:false})
+}
+fn canonical_authorize(conn:&Connection,project:Option<&str>,library:&str)->Result<i64,String>{
+    if project.is_some(){grant_revision(conn,project,library)}else{super::enabled_root(conn,library)?.verify()?;Ok(0)}
+}
+fn canonical_recheck(conn:&Connection,project:Option<&str>,library:&str,grant:i64,generation:i64,epoch:i64,proof:&Proof)->Result<(),String>{
+    proof.root.verify()?;
+    if canonical_authorize(conn,project,library)?!=grant{return Err("KNOWLEDGE_DENIED: 授权已改变".into());}
+    if super::performance::source_ref(conn,library)?!=proof.reference.source_ref{return Err("SOURCE_CHANGED".into());}
+    let active=super::snapshot::active_snapshot(conn,library)?.ok_or("INDEX_CHANGED")?;
+    if active.generation!=generation||active.epoch!=epoch{return Err("INDEX_CHANGED".into());}Ok(())
+}
+pub(super) fn verify_canonical_source(conn:&Connection,project:Option<&str>,source:&super::compile::SourceRef)->Result<(),String>{
+    let ordinal=source.chunk_id.parse::<usize>().map_err(|_|"COMPILE_SOURCE_IDENTITY")?;
+    if source.chunk_id!=ordinal.to_string()||source.id!=stable_source_id(&source.library_id,&source.note_id,ordinal){return Err("COMPILE_SOURCE_IDENTITY".into());}
+    let key=canonical_chunk_key_by_ordinal(conn,&source.library_id,&source.note_id,ordinal)?;
+    let actual=canonical_source_input(conn,project,&source.library_id,&source.note_id,key)?;
+    let mut expected=actual.reference;
+    // A citation may select a shorter exact quote from this canonical chunk.
+    if source.quote.is_empty()||source.quote.chars().count()>400||!actual.text.contains(&source.quote){return Err("COMPILE_SOURCE_QUOTE_MISMATCH".into());}
+    expected.quote=source.quote.clone();
+    if &expected!=source{return Err("COMPILE_SOURCE_CHANGED".into());}Ok(())
+}
+pub(super) struct CanonicalSourceManifest {pub sources:Vec<super::compile::SourceInput>,pub next_cursor:Option<String>}
+fn hex_bytes(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
+fn unhex(s:&str)->Result<Vec<u8>,String>{if s.len()%2!=0||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err("COMPILE_CURSOR_INVALID".into());} (0..s.len()).step_by(2).map(|i|u8::from_str_radix(&s[i..i+2],16).map_err(|_|"COMPILE_CURSOR_INVALID".into())).collect()}
+pub(super) fn canonical_source_manifest(conn:&Connection,project:Option<&str>,library:&str,cursor:Option<&str>,limit:usize)->Result<CanonicalSourceManifest,String>{
+    if !(1..=8).contains(&limit){return Err("COMPILE_MANIFEST_LIMIT".into());}
+    let (after_note,after_ord)=if let Some(cursor)=cursor{let mut fields=cursor.split(':');if fields.next()!=Some("csrc1"){return Err("COMPILE_CURSOR_INVALID".into());}let lib=String::from_utf8(unhex(fields.next().ok_or("COMPILE_CURSOR_INVALID")?)?).map_err(|_|"COMPILE_CURSOR_INVALID")?;if lib!=library{return Err("COMPILE_CURSOR_SCOPE".into());}let note=String::from_utf8(unhex(fields.next().ok_or("COMPILE_CURSOR_INVALID")?)?).map_err(|_|"COMPILE_CURSOR_INVALID")?;let ord=fields.next().ok_or("COMPILE_CURSOR_INVALID")?.parse::<i64>().map_err(|_|"COMPILE_CURSOR_INVALID")?;if fields.next().is_some()||ord<0{return Err("COMPILE_CURSOR_INVALID".into());}(Some(note),ord)}else{(None,-1)};
+    canonical_authorize(conn,project,library)?;
+    let active=super::snapshot::active_snapshot(conn,library)?.ok_or("INDEX_PENDING")?;
+    let rows={let mut stmt=conn.prepare("SELECT c.noteId,c.chunkKey,c.ordinal,m.relativeUri FROM kb_snap_chunk c JOIN kb_snap_member m ON m.libraryId=c.libraryId AND m.noteId=c.noteId AND m.parseGeneration=c.parseGeneration AND m.generation=?2 WHERE c.libraryId=?1 AND c.kind='body' AND lower(m.relativeUri) NOT LIKE 'generated/%' AND (m.noteId>?3 OR (m.noteId=?3 AND c.ordinal>?4)) ORDER BY m.noteId,c.ordinal LIMIT ?5").map_err(|e|e.to_string())?;
+     let iter=stmt.query_map(params![library,active.generation,after_note.as_deref().unwrap_or(""),after_ord,(limit+1)as i64],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?))).map_err(|e|e.to_string())?;iter.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
+    let has_more=rows.len()>limit;let rows=rows.into_iter().filter(|r|!r.3.split('/').next().is_some_and(|s|s.eq_ignore_ascii_case("generated"))).take(limit).collect::<Vec<_>>();
+    let mut sources=Vec::with_capacity(rows.len());for(note,key,_,_)in &rows{sources.push(canonical_source_input(conn,project,library,note,*key)?);}
+    let next_cursor=if has_more{rows.last().map(|(note,_,ord,_)|format!("csrc1:{}:{}:{ord}",hex_bytes(library.as_bytes()),hex_bytes(note.as_bytes())))}else{None};
+    let current=super::snapshot::active_snapshot(conn,library)?.ok_or("INDEX_CHANGED")?;if current.generation!=active.generation||current.epoch!=active.epoch{return Err("INDEX_CHANGED".into());}
+    Ok(CanonicalSourceManifest{sources,next_cursor})
+}
 #[derive(Clone)]
 pub(super) struct Prepared {
     pub view:ChunkView,
@@ -191,13 +276,46 @@ fn bounded_view(conn:&Connection,project:Option<&str>,prepared:&Prepared,max_byt
 }
 /// Returns the proof too, allowing read_many to hold all original protections until final envelope materialization.
 pub(super) fn read(conn:&Connection,project:Option<&str>,library:&str,note:Option<&str>,cursor:Option<&str>,max_bytes:Option<usize>)->Result<(ChunkView,Proof,Prepared),String>{
+    read_range(conn,project,library,note,cursor,max_bytes,0)
+}
+fn read_range(conn:&Connection,project:Option<&str>,library:&str,note:Option<&str>,cursor:Option<&str>,max_bytes:Option<usize>,offset:usize)->Result<(ChunkView,Proof,Prepared),String>{
     let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
-    let prepared=prepare(&tx,project,library,note,cursor)?;
+    let mut prepared=prepare(&tx,project,library,note,cursor)?;
     tx.commit().map_err(|e|e.to_string())?;
     let proof=verify(prepared.reference.clone())?;
+    if offset>prepared.view.content.len()||!prepared.view.content.is_char_boundary(offset){return Err("INVALID_OFFSET: 偏移须为选定片段内的UTF-8边界".into());}
+    let start=offset;
+    if start>0 {let prefix=prepared.view.content[..start].to_string();prepared.view.content=prepared.view.content[start..].to_string();prepared.view.start_byte+=start;let(line,cr)=super::snapshot::advance_lines(&prefix,prepared.view.start_line,prepared.previous_cr);prepared.view.start_line=line;prepared.previous_cr=cr;}
     let view=bounded_view(conn,project,&prepared,max_bytes)?;
     proof.recheck(conn,project)?;recheck(conn,project,&prepared)?;
     Ok((view,proof,prepared))
+}
+fn request_parts(args:&serde_json::Value)->Result<(&str,Option<&str>,Option<&str>,Option<usize>,usize),String>{
+    let library=args.get("libraryId").or_else(||args.get("libId")).and_then(|v|v.as_str()).filter(|s|!s.is_empty()).ok_or("缺少libraryId/libId")?;
+    let note=args.get("noteId").and_then(|v|v.as_str());
+    let cursor=args.get("hitRef").or_else(||args.get("cursor")).and_then(|v|v.as_str());
+    let number=|key:&str|->Result<Option<usize>,String>{args.get(key).map(|v|v.as_u64().filter(|n|*n<=8192).map(|n|n as usize).ok_or_else(||format!("INVALID_SELECTOR: {key}须为0..8192整数"))).transpose()};
+    let max=number("maxBytes")?.or(number("length")?);
+    let offset=number("offset")?.unwrap_or(0);
+    Ok((library,note,cursor,max,offset))
+}
+pub(super) fn read_request(conn:&Connection,project:Option<&str>,args:&serde_json::Value)->Result<serde_json::Value,String>{
+    let(library,note,cursor,max,offset)=request_parts(args)?;
+    let(view,proof,prepared)=read_range(conn,project,library,note,cursor,Some(max.unwrap_or(4096).min(6144)),offset)?;
+    let result=read_value(conn,view,&prepared,cursor.is_some())?;
+    if serde_json::to_vec(&result).map_err(|e|e.to_string())?.len()>crate::commands::kb_index::RESPONSE_BUDGET_BYTES{return Err("BUDGET_EXCEEDED".into());}
+    proof.recheck(conn,project)?;recheck(conn,project,&prepared)?;Ok(result)
+}
+fn read_value(conn:&Connection,view:ChunkView,prepared:&Prepared,versioned:bool)->Result<serde_json::Value,String>{
+    let mut result=serde_json::to_value(view).map_err(|e|e.to_string())?;
+    result["compatMode"]=serde_json::json!(if versioned{"versioned-cursor"}else{"legacy-note-first-chunk"});
+    result["sourceVerified"]=serde_json::json!(true);
+    result["sourceRevision"]=serde_json::json!(prepared.reference.source_hash);
+    let location=super::snapshot::canonical_locator(conn,&prepared.view)?;
+    result["locator"]=location["locator"].clone();
+    result["coverage"]=location["coverage"].clone();
+    result["warning"]=location["warning"].clone();
+    Ok(result)
 }
 type MetadataIdentity=(String,String,String,String,String);
 struct MetadataGuard {library:String,key:i64,generation:Option<i64>,epoch:i64,grant:i64,identity:MetadataIdentity,source:String,root:files::SafeRoot}
@@ -223,9 +341,15 @@ impl MetadataGuard {
         if metadata_identity(conn,&self.library,self.key,self.generation)?!=self.identity{return Err("INDEX_CHANGED: 元数据成员已变化".into());}Ok(())
     }
 }
-pub(super) fn search(conn:&Connection,project:Option<&str>,query:&str)->Result<serde_json::Value,String>{
+pub(super) fn search(conn:&Connection,project:Option<&str>,query:&str)->Result<serde_json::Value,String>{search_scoped(conn,project,query,None)}
+pub(super) fn search_scoped(conn:&Connection,project:Option<&str>,query:&str,requested:Option<&[String]>)->Result<serde_json::Value,String>{
     let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
-    let libraries=super::authorized(&tx,project)?;
+    let mut libraries=super::authorized(&tx,project)?;
+    if let Some(requested)=requested {
+        let allowed:std::collections::BTreeSet<_>=libraries.iter().cloned().collect();
+        if requested.iter().any(|id|!allowed.contains(id)){return Err("KNOWLEDGE_DENIED: 请求包含未授权或已停用知识库".into());}
+        libraries=requested.to_vec();
+    }
     if libraries.is_empty(){return Ok(serde_json::json!({"hits":[],"denied":true}));}
     let mut usable=Vec::new(); let mut excluded=Vec::new();
     for library in libraries {if super::snapshot::active_snapshot(&tx,&library)?.is_some() || index_epoch(&tx,&library).unwrap_or(0)>0{usable.push(library);}else{excluded.push(library);}}
@@ -263,12 +387,14 @@ pub(super) fn search(conn:&Connection,project:Option<&str>,query:&str)->Result<s
             value["endByte"]=serde_json::json!(prepared.view.end_byte);
             value["hitRef"]=serde_json::json!(stash(project,prepared.clone())?);
             value["sourceVerified"]=serde_json::json!(true);
+            let location=super::snapshot::canonical_locator(conn,&prepared.view)?;
+            value["locator"]=location["locator"].clone();value["coverage"]=location["coverage"].clone();value["warning"]=location["warning"].clone();
+            value["sourceRevision"]=serde_json::json!(prepared.reference.source_hash);
             protection=Some((proof,prepared));
         }else {value["contentUnavailable"]=serde_json::json!(true);}
         values.push(value);
         let proposed=serde_json::json!({"hits":values,"denied":false,"incomplete":incomplete,"excludedLibraries":excluded});
         if serde_json::to_vec(&proposed).map_err(|e|e.to_string())?.len()>crate::commands::kb_index::RESPONSE_BUDGET_BYTES {values.pop();incomplete=true;break;}
-        // Only retained outputs participate in the final handoff fence.
         if let Some(p)=protection{protections.push(p);}if let Some(g)=metadata_guard{metadata_protections.push(g);}
     }
     let final_tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
@@ -279,19 +405,22 @@ pub(super) fn search(conn:&Connection,project:Option<&str>,query:&str)->Result<s
     final_tx.commit().map_err(|e|e.to_string())?;Ok(out)
 }
 pub(super) fn read_many(conn:&Connection,project:Option<&str>,items:&[serde_json::Value])->Result<serde_json::Value,String>{
-    if items.len()>100{return Err("单次最多选择100篇笔记".into());}
+    if items.len()>20{return Err("单次最多选择20篇笔记".into());}
     let mut notes=Vec::new();let mut errors=Vec::new();let mut proofs=Vec::new();let mut next=None;
     for(index,item)in items.iter().enumerate(){
-        let library=item.get("libraryId").and_then(|v|v.as_str()).ok_or("缺少libraryId")?;
-        let note=item.get("noteId").and_then(|v|v.as_str());let cursor=item.get("hitRef").or_else(||item.get("cursor")).and_then(|v|v.as_str());
-        let before_notes=notes.len();let before_errors=errors.len();
-        match read(conn,project,library,note,cursor,None){
-            Ok((view,proof,prepared))=>{notes.push(serde_json::to_value(view).map_err(|e|e.to_string())?);proofs.push((proof,prepared));},
-            Err(error)=>errors.push(serde_json::json!({"noteId":note,"error":error})),
+        let before_notes=notes.len();let before_errors=errors.len();let before_proofs=proofs.len();
+        let attempt=(||{let(library,note,cursor,max,offset)=request_parts(item)?;let(view,proof,prepared)=read_range(conn,project,library,note,cursor,Some(max.unwrap_or(4096).min(6144)),offset)?;let value=read_value(conn,view,&prepared,cursor.is_some())?;Ok::<_,String>((value,proof,prepared))})();
+        match attempt{
+            Ok((value,proof,prepared))=>{
+                let has_more=value.get("truncated").and_then(serde_json::Value::as_bool)==Some(true)||value.get("eof").and_then(serde_json::Value::as_bool)==Some(false);
+                notes.push(value);proofs.push((proof,prepared));
+                if has_more{next.get_or_insert(index);}
+            },
+            Err(error)=>errors.push(serde_json::json!({"index":index,"noteId":item.get("noteId"),"error":error})),
         }
         let out=serde_json::json!({"notes":notes,"errors":errors,"incomplete":true,"nextIndex":index+1});
         if serde_json::to_vec(&out).map_err(|e|e.to_string())?.len()>crate::commands::kb_index::RESPONSE_BUDGET_BYTES {
-            notes.truncate(before_notes);errors.truncate(before_errors);next=Some(index);break;
+            notes.truncate(before_notes);errors.truncate(before_errors);proofs.truncate(before_proofs);next=Some(next.map_or(index,|n:usize|n.min(index)));break;
         }
     }
     for(proof,prepared)in &proofs{proof.recheck(conn,project)?;recheck(conn,project,prepared)?;}
@@ -324,7 +453,7 @@ mod tests{
     #[cfg(windows)]
     #[test]
     fn ai_search_snippet_and_read_reject_external_change_and_deletion(){
-        let _serial=VERIFY_TESTS.lock().unwrap();let f=Fixture::new("# original\nneedle secret source");
+        let _serial=VERIFY_TESTS.lock().unwrap_or_else(|p|p.into_inner());let f=Fixture::new("# original\nneedle secret source");
         let response=search(&f.conn,Some("p"),"needle").unwrap();assert_eq!(response["hits"].as_array().unwrap().len(),1);assert_eq!(response["hits"][0]["sourceVerified"],true);
         let hit=response["hits"][0]["hitRef"].as_str().unwrap();
         let(view,proof,_)=read(&f.conn,Some("p"),"kb",None,Some(hit),None).unwrap();assert!(view.content.contains("needle"));drop(proof);
@@ -335,7 +464,7 @@ mod tests{
     #[cfg(windows)]
     #[test]
     fn ai_fragment_cursor_has_no_skips_and_rechecks_revocation(){
-        let _serial=VERIFY_TESTS.lock().unwrap();let body=format!("needle {}","中文😀 ".repeat(300));let f=Fixture::new(&body);
+        let _serial=VERIFY_TESTS.lock().unwrap_or_else(|p|p.into_inner());let body=format!("needle {}","中文😀 ".repeat(300));let f=Fixture::new(&body);
         let mut cursor=None;let mut collected=String::new();
         for _ in 0..500 {
             let(view,proof,prepared)=read(&f.conn,Some("p"),"kb",Some(&f.note),cursor.as_deref(),Some(37)).unwrap();
@@ -351,7 +480,7 @@ mod tests{
     #[cfg(windows)]
     #[test]
     fn ai_read_many_budgets_complete_envelope(){
-        let _serial=VERIFY_TESTS.lock().unwrap();let f=Fixture::new(&format!("needle {}","文".repeat(2000)));
+        let _serial=VERIFY_TESTS.lock().unwrap_or_else(|p|p.into_inner());let f=Fixture::new(&format!("needle {}","文".repeat(2000)));
         let items=(0..20).map(|_|serde_json::json!({"libraryId":"kb","noteId":f.note})).collect::<Vec<_>>();
         let response=read_many(&f.conn,Some("p"),&items).unwrap();assert!(serde_json::to_vec(&response).unwrap().len()<=8192);assert_eq!(response["incomplete"],true);assert!(response["nextIndex"].as_u64().unwrap()<20);
     }

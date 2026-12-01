@@ -70,3 +70,24 @@
 - AC-STORY-009-12：选择管理／AI授权，主区立即显示项目授权清单及保存／取消；勾选只是草稿，保存成功生效、失败保留，取消恢复原授权，切页后草稿保持；加载／空项目／读取失败重试／保存中／失败／无管理权限可观察。保持只读授权和撤权复检，不能扩大AI能力；长清单遵守UI-SCROLL-001并与父区隔离。
 - UI：[UI-CR111-v1](../../UI/文档/UI-CR111-知识库导航与统一更新.md)；[WP-CR111-008-GRANT](../../LLD/LLD-CR111-知识库导航与统一更新设计.md)登记实施边界与既有DB复用，未来正式授权组件尚未修改。此页范围取代本Story中AC-02对“必须弹窗”的容器约定，取消与保存语义继承。
 - [设计验证](../../Test/REPORT-CR111-知识库导航与统一更新设计验证.md)，待设计验收；真实授权写库／越权／撤权回归及软件成对视觉未执行，无本增量用户验收／提交／PR。
+
+## CR-117：统一有界AI知识消费（P0-A）
+
+- 状态：正式实现中；归属FEAT-008；实现边界由[LLD-CR117分特性执行与接口契约](../../LLD/LLD-CR117-分特性执行与接口契约.md)和[FEAT-008 CR-117](../Feature/FEAT-008-项目知识授权与只读检索.md#cr-117p0-acanonical与统一ai有界消费)约束。
+- AC-STORY-009-117-01：CLI workbench MCP、平台runtime及受管调用的`knowledge_search/read/read_many`共享verified适配器；旧`libId/noteId`保留，`hitRef/cursor/offset/length`只可收窄，禁止legacy整篇`kb_read`旁路。
+- AC-STORY-009-117-02：搜索/读取准备与返回前均校验项目授权、grant revision、库启用、索引代、source root及原件完整hash；撤权、源变、快照变化、跨项目或伪造游标稳定拒绝且不泄露未授权对象信息。
+- AC-STORY-009-117-03：search最多5命中、摘要≤400 Unicode scalars、JSON≤8192 bytes；read安全UTF-8边界和cursor/hitRef；read_many逐条错误可见、总预算和分页显式。
+- AC-STORY-009-117-04：结果返回sourceHash、parseGeneration、locator、coverage/contentUnavailable、truncated/eof/nextCursor；metadata_only不得进入正文读取；旧引用缺版本必须needs_reselect，不伪造hash。
+- 本轮UI-SCROLL-001不适用：只读后端／工具契约，无用户可见布局、Reader或弹层修改；不得借此放行UI开发。
+- 验证：隔离SQLite/受管临时目录/工具调用夹具；不读取用户库、不真实模型、不真实付费请求。结果与未验证项更新于`docs/Test/cr117-feat008-checkpoint.md`。
+
+## BUG-021：独立读写删授权
+
+- 状态：定向功能已通过并随最终 release 交付，完整视觉与用户验收待关闭；负责人grant_fixes；本次用户彻底解决软件问题授权，范围仅本Feature。现行增量覆盖旧只读限制，不改写历史验收。
+- [需求](../../PRD/BUG-021-知识库独立读写删授权.md) / [方案与工作包](../../LLD/LLD-BUG021-知识库操作授权.md) / [UI](../../UI/文档/UI-BUG021-知识库独立权限.md) / [DB](../../DB/DB-BUG021-知识库操作授权.md)。
+- AC-STORY-009-BUG021-01：每项目独立读/写/删checkbox；旧只读保留且写删默认关闭；保存生效、取消还原、失败保稿。
+- AC-STORY-009-BUG021-02：8种权限组合仅允许对应工具，跨项目/伪造projectId/未授权/停用稳定拒绝；撤权后续立即生效。
+- AC-STORY-009-BUG021-03：AI不能修改任何项目知识权限；旧set_kb_grant直接调用也被拒绝。
+- AC-STORY-009-BUG021-04：写Markdown必须当前expectedHash，不覆盖新版本；删除单文件只入回收站且可恢复，无目录/永久删除旁路。
+- AC-STORY-009-BUG021-05：加载/空/失败/无管理权限、浅深/窄屏及长清单动态滚动成对设计软件证据完整；未验证不记通过。
+- 结果：[最终 release 桌面及 CLI](../../Test/bug021-native-results.json) 22/22、0 页面异常，实际写、删、回收恢复、撤权和开关保存通过。状态组件和完整视觉边界见[报告](../../Test/REPORT-BUG021-知识库操作授权修复.md)；[启动路径](../../Test/REPORT-20261201-知识库五项修复交付.md)。

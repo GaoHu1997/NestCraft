@@ -199,6 +199,19 @@ export function getRuntime(sid: string): SessionRuntime {
   return rt;
 }
 
+/** CR-115：刷新持久历史时保留本进程已收到的子代理卡片，仍不把过程写入数据库。 */
+export function retainSubagentMessages<T extends { id: string; role: string; createdAt?: number }>(snapshot: T[], cached: T[]): T[] {
+  const merged = [...snapshot];
+  const ids = new Set(snapshot.map(message => message.id));
+  for (const message of cached) {
+    if (message.role !== "subagent" || ids.has(message.id)) continue;
+    const at = message.createdAt == null ? -1 : merged.findIndex(row => row.createdAt != null && row.createdAt > message.createdAt!);
+    if (at < 0) merged.push(message); else merged.splice(at, 0, message);
+    ids.add(message.id);
+  }
+  return merged;
+}
+
 export function setGoal(sid: string, text: string): SessionGoal {
   const rt = getRuntime(sid);
   const prior = rt.goal;
@@ -242,6 +255,8 @@ export function upsertSubagent(sid: string, input: { id: string; task: string; s
   const rt = getRuntime(sid);
   const status = input.status === "failed" ? "失败" : input.status === "done" || input.status === "success" || input.status === "completed" ? "成功" : input.status === "stopped" ? "已停止" : input.status === "running" ? "运行中" : "待确认";
   const prior = rt.subagents.find(a => a.id === input.id);
+  const previousOutput = prior?.output;
+  const restarting = !!prior && status === "运行中" && !["运行中", "待确认"].includes(prior.status);
   const now = Date.now();
   const statusChanged = !prior || prior.status !== status;
   const events = prior?.events ?? [];
@@ -250,25 +265,25 @@ export function upsertSubagent(sid: string, input: { id: string; task: string; s
     cli: input.cli ?? prior?.cli ?? null,
     title: input.task || prior?.title || "子代理任务",
     model: input.model ?? prior?.model ?? null,
-    duration: input.durationMs != null ? formatDur(input.durationMs) : prior?.duration ?? null,
-    tokens: input.tokens != null ? `${input.tokens >= 1000 ? (input.tokens / 1000).toFixed(1) + "k" : input.tokens}` : prior?.tokens ?? null,
+    duration: input.durationMs != null ? formatDur(input.durationMs) : restarting || input.durationMs === null ? null : prior?.duration ?? null,
+    tokens: input.tokens != null ? `${input.tokens >= 1000 ? (input.tokens / 1000).toFixed(1) + "k" : input.tokens}` : restarting || input.tokens === null ? null : prior?.tokens ?? null,
     status,
-    output: input.output ?? prior?.output ?? null,
+    output: input.output ?? (restarting ? null : prior?.output ?? null),
     parentId: input.parentId ?? prior?.parentId ?? null,
     taskId: input.taskId ?? prior?.taskId ?? null,
     events,
-    startedAt: prior?.startedAt ?? now,
-    endedAt: status === "运行中" || status === "待确认" ? prior?.endedAt : prior?.endedAt ?? now,
+    startedAt: restarting ? now : prior?.startedAt ?? now,
+    endedAt: status === "运行中" || status === "待确认" ? undefined : prior?.endedAt ?? now,
   };
   if (prior) Object.assign(prior, row); else rt.subagents.push(row);
   const target = prior ?? row;
   // CR-062：状态变化与过程内容进入只读详情时间线；刷新后不承诺恢复。
   if (statusChanged) pushAgentEvent(target, { at: now, kind: "status", status });
   if (input.content && input.content.trim()) {
-    const kind = input.kind === "tool_use" || input.kind === "tool_result" ? "tool" : input.kind === "output" ? "output" : "text";
+    const kind = input.kind === "tool_use" ? "tool" : input.kind === "tool_result" ? "result" : input.kind === "output" ? "output" : "text";
     pushAgentEvent(target, { at: now, kind, text: input.content, toolName: input.toolName ?? undefined, isError: input.isError ?? undefined });
   }
-  if (input.output && input.output !== prior?.output) {
+  if (input.output && input.output !== previousOutput) {
     pushAgentEvent(target, { at: now, kind: "output", text: input.output });
   }
   if (status === "运行中" || status === "待确认") {

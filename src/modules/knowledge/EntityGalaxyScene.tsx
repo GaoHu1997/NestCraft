@@ -65,6 +65,13 @@ export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, 
     const strokes = createGalaxyEdges(graph.edges.flatMap(edge => {
       const from = positions.get(edge.source), to = positions.get(edge.target);
       if (!from || !to || from.distanceToSquared(to) <= 1) return [];
+      if (edge.directed === false) {
+        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([from, to]), new THREE.LineDashedMaterial({ color: '#b49cfa', dashSize: 7, gapSize: 5, transparent: true, opacity: 0.75 }));
+        line.computeLineDistances();
+        line.userData.undirectedId = edge.id;
+        scene.add(line); pickable.push(line);
+        return [];
+      }
       edgeIds.push(edge.id);
       return [{ from: from.toArray(), to: to.toArray(), type: edge.predicate, highlighted: path.has(edge.id), id: `${edge.source}:${edge.target}:${edge.predicate}` }];
     }));
@@ -84,7 +91,7 @@ export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, 
       const box = renderer.domElement.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((event.clientX - box.left) / box.width * 2 - 1, -(event.clientY - box.top) / box.height * 2 + 1), camera);
       const hit = ray.intersectObjects(pickable, false)[0]; if (!hit) return;
       const node = hit.object.userData.nodes?.[hit.instanceId ?? -1];
-      const edge = hit.object.userData.edgeIds?.[hit.instanceId ?? Math.floor((hit.index ?? -2) / 2)];
+      const edge = hit.object.userData.undirectedId ?? hit.object.userData.edgeIds?.[hit.instanceId ?? Math.floor((hit.index ?? -2) / 2)];
       if (node) callbacks.current.onNode(node); else if (edge) callbacks.current.onEdge(edge);
     };
     let frame = 0;

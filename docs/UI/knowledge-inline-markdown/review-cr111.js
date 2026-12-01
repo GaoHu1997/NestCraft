@@ -13,7 +13,7 @@
     {source:'acceptance', target:'markdown', section:'需求核对', snippet:'按《产品计划》的本周目标逐项核对交付范围。'}
   ];
   const projects = [{id:'p1',name:'产品工作台',detail:'需求、设计与交付',granted:true},{id:'p2',name:'内部工具',detail:'团队工具与运维资料',granted:false},{id:'p3',name:'演示项目',detail:'只读检索示例',granted:false}];
-  let savedGrants = new Set(['p1']), draftGrants = new Set(savedGrants), grantFeedback = '', grantSaving = false;
+  let savedGrants = new Set(['p1']), draftGrants = new Set(savedGrants), savedWrites = new Set(), draftWrites = new Set(), savedDeletes = new Set(), draftDeletes = new Set(), grantFeedback = '', grantSaving = false;
   let revision = 4, published = true, hasLinks = true, phase = -1, running = false, timer = 0, updateStatus = '已就绪';
   let updateOutcome = 'success', referenceState = 'normal', grantState = 'normal', graphMode = 'all';
   let refRetry = false, graphDepth = '1', graphAttachments = false, graphUnresolved = false;
@@ -115,9 +115,9 @@
     else if(grantState==='load-error') body='<p role="alert">授权清单读取失败。</p><button id="grant-retry">重试</button>';
     else {
       const rows = grantState==='long' ? [...projects,...Array.from({length:20},(_,index)=>({id:'extra-'+index,name:'演示项目 '+(index+1),detail:'合成长清单 · 不关联真实项目'}))] : projects;
-      body=`${grantState==='readonly'?'<p role="status">当前无管理权限，可查看授权，无法修改。</p>':''}<div class="grant-list">${rows.map(p=>`<label class="grant-row"><input type="checkbox" data-grant-project="${p.id}" ${draftGrants.has(p.id)?'checked':''} ${grantSaving||grantState==='readonly'?'disabled':''}><span><b>${escape(p.name)}</b><small>${escape(p.detail)}</small></span><em>${savedGrants.has(p.id)?'已授权只读':'未授权'}</em></label>`).join('')}</div><div class="detail-actions"><button id="grant-save" class="primary" ${grantSaving||grantState==='readonly'?'disabled':''}>${grantSaving?'正在保存…':'保存授权'}</button><button id="grant-cancel" ${grantSaving||grantState==='readonly'?'disabled':''}>取消修改</button></div>`;
+      body=`${grantState==='readonly'?'<p role="status">当前无管理权限，可查看授权，无法修改。</p>':''}<div class="grant-list">${rows.map(p=>`<div class="grant-row"><span><b>${escape(p.name)}</b><small>${escape(p.detail)}</small></span><div class="grant-permissions">${[["read","读",draftGrants],["write","写",draftWrites],["delete","删",draftDeletes]].map(([key,label,values])=>`<label><input type="checkbox" aria-label="${escape(p.name)} ${label}" data-grant-project="${p.id}" data-grant-action="${key}" ${values.has(p.id)?"checked":""} ${grantSaving||grantState==="readonly"?"disabled":""}>${label}</label>`).join("")}</div><em>${savedGrants.has(p.id)||savedWrites.has(p.id)||savedDeletes.has(p.id)?'已有独立授权':'未授权'}</em></div>`).join('')}</div><div class="detail-actions"><button id="grant-save" class="primary" ${grantSaving||grantState==='readonly'?'disabled':''}>${grantSaving?'正在保存…':'保存授权'}</button><button id="grant-cancel" ${grantSaving||grantState==='readonly'?'disabled':''}>取消修改</button></div>`;
     }
-    return `<div class="detail-wrap"><div class="detail-kicker">管理 / AI 授权</div><h1>AI 授权</h1><p class="detail-lead">选择允许检索此知识库的项目。仅提供已提交内容的只读检索，不包含编辑草稿。</p><div class="info-card"><h2>项目授权</h2>${body}<p id="grant-feedback" class="grant-feedback ${grantFeedback.includes('失败')?'error':''}" role="status">${escape(grantFeedback)}</p></div></div>`;
+    return `<div class="detail-wrap"><div class="detail-kicker">管理 / AI 授权</div><h1>AI 授权</h1><p class="detail-lead">按项目分别选择读、写、删权限。默认全部关闭；写入需版本校验，删除进入回收站；AI 不能修改授权。</p><div class="info-card"><h2>项目授权</h2>${body}<p id="grant-feedback" class="grant-feedback ${grantFeedback.includes('失败')?'error':''}" role="status">${escape(grantFeedback)}</p></div></div>`;
   }
   byId('grant-scene').onchange=event=>{grantState=event.target.value;grantFeedback='';refreshTool('grant');};
   function wire(view) {
@@ -132,9 +132,9 @@
     if(view==='index') {byId('unified-start').onclick=start;byId('unified-cancel').onclick=cancel;byId('unified-graph').onclick=()=>refreshTool('graph');}
     if(view==='grant') {
       byId('grant-retry')?.addEventListener('click',()=>{grantState='normal';refreshTool('grant');});
-      document.querySelectorAll('[data-grant-project]').forEach(input=>input.onchange=()=>{input.checked?draftGrants.add(input.dataset.grantProject):draftGrants.delete(input.dataset.grantProject);grantFeedback='有未保存的授权修改';byId('grant-feedback').textContent=grantFeedback;});
-      byId('grant-cancel')?.addEventListener('click',()=>{draftGrants=new Set(savedGrants);grantFeedback='已取消修改，原授权保持。';refreshTool('grant');});
-      byId('grant-save')?.addEventListener('click',()=>{if(grantSaving||grantState==='readonly')return;grantSaving=true;grantFeedback='';refreshTool('grant');setTimeout(()=>{grantSaving=false;if(grantState==='save-error')grantFeedback='保存失败，选择已保留，请重试。';else{savedGrants=new Set(draftGrants);grantFeedback='授权已保存（合成演示）';}if(byId('grant-feedback'))refreshTool('grant');},450);});
+      document.querySelectorAll('[data-grant-project]').forEach(input=>input.onchange=()=>{const values=input.dataset.grantAction==='write'?draftWrites:input.dataset.grantAction==='delete'?draftDeletes:draftGrants;input.checked?values.add(input.dataset.grantProject):values.delete(input.dataset.grantProject);grantFeedback='有未保存的授权修改';byId('grant-feedback').textContent=grantFeedback;});
+      byId('grant-cancel')?.addEventListener('click',()=>{draftGrants=new Set(savedGrants);draftWrites=new Set(savedWrites);draftDeletes=new Set(savedDeletes);grantFeedback='已取消修改，原授权保持。';refreshTool('grant');});
+      byId('grant-save')?.addEventListener('click',()=>{if(grantSaving||grantState==='readonly')return;grantSaving=true;grantFeedback='';refreshTool('grant');setTimeout(()=>{grantSaving=false;if(grantState==='save-error')grantFeedback='保存失败，选择已保留，请重试。';else{savedGrants=new Set(draftGrants);savedWrites=new Set(draftWrites);savedDeletes=new Set(draftDeletes);grantFeedback='授权已保存（合成演示）';}if(byId('grant-feedback'))refreshTool('grant');},450);});
     }
   }
   window.kbReview={graph,update,grant,wire,start,openDocument,inspect:()=>({revision,published,hasLinks,running,phase,updateStatus,savedGrants:[...savedGrants],draftGrants:[...draftGrants],documentCount:documents.length,relationCount:hasLinks?references.length:0})};

@@ -873,7 +873,7 @@
       render();
     },
     "ai-cli": () => { store.aiPop = store.aiPop === "cli" ? null : "cli"; store.aiMenu = null; render(); },
-    "ai-cli-set": el => { store.aiCli = el.dataset.id; store.aiPop = null; toast("已切换 CLI：" + el.dataset.id); render(); },
+    "ai-cli-set": el => CR069.selectRuntime(el.dataset.id),
     "ai-model": () => { store.aiPop = store.aiPop === "model" ? null : "model"; store.aiMenu = null; store.aiTop = null; store.aiModelQuery = ""; render(); },
     "ai-model-provider": el => { const cat = D.ai.modelCatalog; cat.current.provider = el.dataset.name; const list = AIPanel.visibleModels(cat.providers.find(p => p.name === el.dataset.name)); if (list.length) cat.current.model = list[0].name; if (!AIPanel.currentModel().thinking) cat.current.level = "—"; else if (!cat.levels.includes(cat.current.level)) cat.current.level = "High"; store.aiModelQuery = ""; render(); },
     "ai-model-set": el => { const cat = D.ai.modelCatalog; cat.current.model = el.dataset.name; const m = AIPanel.currentModel(); if (m.thinking) { if (!cat.levels.includes(cat.current.level)) cat.current.level = "High"; } else cat.current.level = "—"; render(); },

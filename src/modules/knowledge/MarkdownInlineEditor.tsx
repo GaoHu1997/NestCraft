@@ -8,6 +8,7 @@ import { history, undo, redo } from 'prosemirror-history';
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list';
 import { goToNextCell, TableView, tableEditing } from 'prosemirror-tables';
 import { importMarkdown, markdownSchema as schema } from './markdownEditing';
+import { safeMarkdownDataImage } from './markdownImages';
 import { allocateHeadingIds } from './performanceModel';
 import type { TocEntry } from './TocPanel';
 import 'prosemirror-view/style/prosemirror.css';
@@ -26,6 +27,7 @@ const insert = (name: string): Command => (state, dispatch) => {
 };
 
 export function MarkdownInlineEditor(props: {
+  resolveImage?: (source: string) => Promise<string>;
   initialBody: string; editing: boolean; identity: object;
   onChange: (body: string) => void; onFlush: () => void; onComposition: (value: boolean) => void;
   onToc: (toc: TocEntry[]) => void;
@@ -54,7 +56,22 @@ export function MarkdownInlineEditor(props: {
         'Tab': chainCommands(goToNextCell(1), sinkListItem(n.list_item)), 'Shift-Tab': chainCommands(goToNextCell(-1), liftListItem(n.list_item)),
       }), keymap(baseKeymap), tableEditing()] }),
       editable: () => callbacks.current.editing,
-      nodeViews: { table: node => new TableView(node, 145) },
+      nodeViews: { table: node => new TableView(node, 145), image: node => {
+        const dom = document.createElement('span'); dom.contentEditable = 'false';
+        dom.className = 'kb-md-image-token'; dom.textContent = `图片 · ${node.attrs.alt || node.attrs.url}`;
+        let active = true;
+        void (async () => {
+          try {
+            const src = safeMarkdownDataImage(node.attrs.url) ?? await callbacks.current.resolveImage?.(node.attrs.url);
+            if (!active) return;
+            if (!src || !safeMarkdownDataImage(src)) throw new Error('unsupported');
+            const image = document.createElement('img'); image.alt = node.attrs.alt; image.className = 'kb-md-inline-image';
+            image.onerror = () => { if (active) { dom.className = 'kb-md-image-failure'; dom.textContent = `图片暂不可读取 · ${node.attrs.alt || ''} · ${node.attrs.url}`; } };
+            image.src = src; dom.className = ''; dom.replaceChildren(image);
+          } catch { if (active) { dom.className = 'kb-md-image-failure'; dom.textContent = `图片暂不可读取 · ${node.attrs.alt || ''} · ${node.attrs.url}`; } }
+        })();
+        return { dom, destroy() { active = false; } };
+      } },
       attributes: { role: 'textbox', 'aria-label': '编辑正文', 'aria-multiline': 'true', spellcheck: 'false' },
       clipboardSerializer: DOMSerializer.fromSchema(schema),
       handlePaste(editor, event) {

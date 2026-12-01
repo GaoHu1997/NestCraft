@@ -65,6 +65,7 @@ pub fn run() {
                 let _ = std::fs::remove_file(dir.join("db").join("workbench-smoke.db-wal"));
             }
             db::init(&dir.join("db").join(db_file))?;
+            commands::knowledge::onlyoffice::prewarm();
             // CR-092：首启幂等创建内置「个人记忆库」（sourceKind='personal-memory'）与 memory/{画像,记忆,日志}。
             if !smoke {
                 if let Ok(guard) = db::conn() {
@@ -74,14 +75,6 @@ pub fn run() {
                         }
                     }
                 }
-            }
-            if !smoke {
-                let memory_root=dir.clone();
-                std::thread::spawn(move ||{
-                    if let Ok(guard)=db::conn() {if let Some(conn)=guard.as_ref() {
-                        if let Err(error)=commands::memory::sync_personal_at(conn,&memory_root) {eprintln!("[MEM-FIX-001] 个人记忆回填未完成：{error}");}
-                    }}
-                });
             }
             // CR-046：清理上次更新留下的旧版程序与未完成下载；保留已就绪的暂存包。
             updater::cleanup(app.handle());
@@ -99,8 +92,15 @@ pub fn run() {
                     commands::knowledge::semantic::set_model_root(model_dir);
                 }
                 let semantic_handle = app.handle().clone();
+                let memory_root = dir.clone();
                 std::thread::spawn(move || {
                     use tauri::Emitter;
+                    // Metadata first, no ONNX inside the shared business DB lock.
+                    if let Ok(guard) = db::conn() { if let Some(conn) = guard.as_ref() {
+                        if let Err(error) = commands::memory::sync_personal_metadata_at(conn, &memory_root) {
+                            eprintln!("[MEM-FIX-001] 个人记忆回填未完成：{error}");
+                        }
+                    }}
                     if commands::knowledge::semantic::installed_root().join(".disabled").is_file() { return; }
                     if !commands::knowledge::semantic::model_available() {
                         eprintln!("[CR-089] 本地语义模型未安装，开始首次下载（约 41MB）");
@@ -131,14 +131,7 @@ pub fn run() {
                         Err(_) => Vec::new(),
                     };
                     for library in libraries {
-                        let cancel = std::sync::atomic::AtomicBool::new(false);
-                        let started = std::time::Instant::now();
-                        match commands::knowledge::semantic::rebuild_library_embeddings(&library, &cancel, &|done, total| {
-                            if total > 0 && done % 200 == 0 { eprintln!("[CR-089] 语义索引 {library}: {done}/{total}"); }
-                        }) {
-                            Ok(count) => eprintln!("[CR-089] 语义索引完成 {library}: {count} 块, {}ms", started.elapsed().as_millis()),
-                            Err(error) => eprintln!("[CR-089] 语义索引失败 {library}: {error}"),
-                        }
+                        commands::knowledge::semantic::schedule_library(&library);
                     }
                 });
             }
@@ -315,6 +308,10 @@ pub fn run() {
             commands::providers::provider_delete,
             commands::providers::provider_set_disabled,
             commands::providers::model_candidates,
+            commands::model_routing::model_routing_list,
+            commands::model_routing::model_routing_save,
+            commands::model_routing::model_routing_delete,
+            commands::model_routing_gateway::model_routing_speeds,
             commands::providers::fingerprint_check,
             commands::providers::provider_discover_models,
             commands::providers::provider_resolve_efforts,
@@ -448,6 +445,7 @@ pub fn run() {
             commands::knowledge::preview::kb_preview_open,
             commands::knowledge::preview::kb_preview_read,
             commands::knowledge::preview::kb_preview_close,
+            commands::knowledge::preview::kb_preview_image,
             commands::knowledge::preview::kb_file_view_open,
             commands::knowledge::preview::kb_archive_list,
             commands::knowledge::preview::kb_archive_read,
@@ -481,15 +479,9 @@ pub fn run() {
             // CR-089：语义模型状态与首次下载。
             commands::knowledge::semantic::install::kb_semantic_model_state,
             commands::knowledge::semantic::install::kb_semantic_install,
-            // CR-097：本机受管 Office 转换组件的状态与首次准备（下载 + 行政解包）
-            commands::kb_office::kb_office_state,
-            commands::kb_office::kb_office_prepare,
             commands::knowledge::plugins::kb_plugin_remove,
             commands::knowledge::plugins::kb_plugin_reveal,
             commands::knowledge::edit::kb_save_csv,
-            commands::knowledge::edit::kb_office_edit_open,
-            commands::knowledge::edit::kb_office_edit_commit,
-            commands::knowledge::edit::kb_office_edit_close,
             commands::knowledge::onlyoffice::kb_onlyoffice_state,
             commands::knowledge::onlyoffice::kb_onlyoffice_prepare,
             commands::knowledge::onlyoffice::kb_onlyoffice_control,
@@ -523,6 +515,32 @@ pub fn run() {
             commands::knowledge::kb_grants,
             commands::knowledge::kb_grant_set,
             commands::knowledge::kb_gateway,
+            // CR-117 FEAT-029: review-first knowledge compilation (owner window only).
+            commands::knowledge::compile_host::kb_compile_config_get,
+            commands::knowledge::compile_host::kb_compile_config_save,
+            commands::knowledge::compile_host::kb_compile_source_manifest,
+            commands::knowledge::compile_host::kb_compile_start,
+            commands::knowledge::compile_host::kb_compile_task,
+            commands::knowledge::compile_host::kb_compile_cancel,
+            commands::knowledge::compile_host::kb_compile_retry,
+            commands::knowledge::compile_host::kb_compile_recover,
+            commands::knowledge::compile_host::kb_compile_candidates,
+            commands::knowledge::compile_host::kb_compile_preview,
+            commands::knowledge::compile_host::kb_compile_diff,
+            commands::knowledge::compile_host::kb_compile_reviews,
+            commands::knowledge::compile_host::kb_compile_review_action,
+            commands::knowledge::compile_host::kb_compile_structure_lint,
+            commands::knowledge::compile_host::kb_compile_semantic_lint,
+            commands::knowledge::compile_host::kb_compile_research,
+            commands::knowledge::compile_host::kb_compile_submit_generated,
+            commands::knowledge::compile_host::kb_compile_publish,
+            commands::knowledge::compile_host::kb_compile_publication_status,
+            commands::knowledge::compile_host::kb_compile_publication_retry,
+            commands::knowledge::compile_host::kb_compile_canonical_candidates,
+            commands::knowledge::compile_host::kb_compile_canonical_resolve,
+            // CR-117 FEAT-028: explainable relatedness and deterministic communities.
+            commands::knowledge::entities::kb_entities_relatedness,
+            commands::knowledge::entities::kb_entities_communities,
             // CR-047 / FEAT-019：任务执行账本与工作包（M0；不 spawn CLI）
             commands::execution::execution_batch_create,
             commands::execution::execution_batch_list,

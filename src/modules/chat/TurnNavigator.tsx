@@ -54,11 +54,12 @@ function placeLabel(item: HTMLElement) {
   const w = Math.max(120, Math.round(box.width) || 232);
   const h = Math.max(40, Math.round(box.height) || 60);
   const gap = 10;
-  // 优先贴刻度左侧；左侧空间不足时改到右侧，再不行夹回视口内。
-  let left = tick.left - w - gap;
-  if (left < 8) {
-    const rightSide = tick.right + gap;
-    left = rightSide + w <= window.innerWidth - 8 ? rightSide : Math.max(8, window.innerWidth - w - 8);
+  // CR-116：小条位于消息区左侧，卡片优先向右弹出；右侧空间不足时改回左侧，
+  // 再不行夹在视口内，保证不越界、不遮住小条本身。
+  let left = tick.right + gap;
+  if (left + w > window.innerWidth - 8) {
+    const leftSide = tick.left - w - gap;
+    left = leftSide >= 8 ? leftSide : Math.max(8, window.innerWidth - w - 8);
   }
   // 垂直以刻度中线对齐，并限制在视口内。
   let top = tick.top + tick.height / 2 - h / 2;

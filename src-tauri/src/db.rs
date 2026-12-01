@@ -20,6 +20,9 @@ pub fn init(path: &Path) -> Result<(), String> {
     crate::commands::knowledge::performance::migrate(&conn)?;
     crate::commands::knowledge::snapshot::migrate(&conn)?;
     crate::commands::knowledge::entities::migrate(&conn)?;
+    // CR-117：编纂候选账本与发布 journal（幂等建表；不改动已有 user/知识表）。
+    crate::commands::knowledge::compile::migrate(&conn)?;
+    crate::commands::knowledge::compile_host::migrate(&conn)?;
     crate::commands::knowledge::performance::recover_interrupted(&conn)?;
     crate::commands::knowledge::snapshot::recover_interrupted(&conn)?;
     *DB_PATH.lock().map_err(|_| "数据库路径锁不可用")? = Some(path.to_path_buf());
@@ -313,6 +316,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_mcp_oauth(conn)?;
     migrate_cr051_display_icons(conn)?;
     migrate_cr037_native_binding(conn)?;
+    crate::commands::knowledge::permissions::migrate(conn)?;
     // CR-063：会话历史分页索引（DB-CR063）。
     migrate_cr063_session_page_index(conn)?;
     // CR-065：会话置顶字段与索引重建（DB-CR064）。

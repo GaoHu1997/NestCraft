@@ -15,6 +15,7 @@ const simple: Record<string, NodeSpec> = {
   code_block: { group: 'block', content: 'text*', code: true, marks: '', defining: true, attrs: { lang: { default: null }, meta: { default: null } }, toDOM: () => ['pre', ['code', 0]], parseDOM: [{ tag: 'pre', preserveWhitespace: 'full' }] },
   horizontal_rule: { group: 'block', toDOM: () => ['hr'], parseDOM: [{ tag: 'hr' }] },
   hard_break: { group: 'inline', inline: true, selectable: false, toDOM: () => ['br'], parseDOM: [{ tag: 'br' }] },
+  image: { group: 'inline', inline: true, atom: true, attrs: { url: {}, alt: { default: '' }, title: { default: null } }, toDOM: node => ['span', { class: 'kb-md-image-token', contenteditable: 'false', title: node.attrs.url }, node.attrs.alt || '图片'] },
   protected: { group: 'block', atom: true, selectable: false, attrs: { raw: {} }, toDOM: node => ['div', { class: 'kb-md-protected', contenteditable: 'false' }, ['small', '扩展语法 · 原样保留'], ['pre', node.attrs.raw]] },
 };
 const lists = addListNodes(new Schema({ nodes: simple }).spec.nodes, 'paragraph block*', 'block');
@@ -41,6 +42,7 @@ function inline(children: PhrasingContent[], marks: readonly Mark[] = []): PMNod
       case 'inlineCode': return child.value ? [markdownSchema.text(child.value, m.code.create().addToSet(marks))] : [];
       case 'break': return [n.hard_break.create(null, null, marks)];
       case 'strong': case 'emphasis': case 'delete': return inline(child.children, m[child.type === 'strong' ? 'strong' : child.type === 'emphasis' ? 'em' : 'strike'].create().addToSet(marks));
+      case 'image': return [n.image.create({ url: child.url, alt: child.alt ?? '', title: child.title ?? null }, null, marks)];
       case 'link': return inline(child.children, m.link.create({ url: child.url, title: child.title ?? null }).addToSet(marks));
       default: return unsupported();
     }
@@ -79,7 +81,8 @@ function astInline(parent: PMNode): PhrasingContent[] {
       containers[containers.length - 1].push(wrapped as PhrasingContent); containers.push(children);
     }
     const target = containers[containers.length - 1];
-    if (child.type === n.hard_break) target.push({ type: 'break' });
+    if (child.type === n.image) target.push({ type: 'image', url: child.attrs.url, alt: child.attrs.alt, title: child.attrs.title });
+    else if (child.type === n.hard_break) target.push({ type: 'break' });
     else if (child.isText) {
       const type = m.code.isInSet(child.marks) ? 'inlineCode' : 'text';
       const last = target[target.length - 1];
@@ -121,7 +124,7 @@ export function importMarkdown(source: string) {
     try {
       // Keep nonstandard block syntax and document-specific references safe, even if
       // a CommonMark parser would otherwise treat them as ordinary text.
-      if (/^(?: {0,3}(?:::|\$\$|---\s*\r?$|\+\+\+\s*\r?$)| {0,3}\[!)/m.test(raw) || /\[\[|!\[|\]\[|<\/?[A-Za-z]|\$[^\s$][^\r\n]*?\$/.test(raw)) unsupported();
+      if (/^(?: {0,3}(?:::|\$\$|---\s*\r?$|\+\+\+\s*\r?$)| {0,3}\[!)/m.test(raw) || /\[\[|\]\[|<\/?[A-Za-z]|\$[^\s$][^\r\n]*?\$/.test(raw)) unsupported();
       node = block(part, origin);
       const canonical = blockText(astBlock(node));
       const reparsed = parse(canonical).children;

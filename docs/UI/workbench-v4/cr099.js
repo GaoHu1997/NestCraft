@@ -13,6 +13,7 @@ window.CR099 = (() => {
   const NAV = [
     ["general", "通用", "settings"],
     ["models", "模型管理", "cpu"],
+    ["routes", "模型路由", "layers"],
     ["probe", "模型检测", "shield"],
     ["cli", "SDK 与 CLI", "terminal"],
     ["abilities", "能力管理", "layers"]

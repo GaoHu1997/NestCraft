@@ -24,6 +24,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 /// stdio 服务器运行上下文（来自启动参数）。
+#[derive(Clone)]
 pub struct ToolContext {
     pub project_id: Option<String>,
     pub data_dir: PathBuf,
@@ -198,7 +199,7 @@ fn schema_obj(props: Value, required: &[&str]) -> Value {
 /// 13 个工作台业务工具 + 6 个原有内置工具（BUG-CR059-01）+ 1 个右栏请求工具（CR-054／STORY-073）
 /// + 1 个派发工具（CR-069／STORY-091：只建批次与任务，不执行、不推进状态）
 /// + 2 个服务器连接工具（CR-105：ssh_connect / ssh_disconnect）。
-const TOOL_COUNT: usize = 36;
+const TOOL_COUNT: usize = 38;
 
 pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
     [
@@ -315,18 +316,14 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
             risk: "medium",
         },
         ToolDef {
-            name: "set_kb_grant",
-            registry_id: "workbench.set_kb_grant",
-            description: "设置项目对知识库的读取授权（readAllowed=false 为撤权）。",
-            schema: schema_obj(
-                json!({
-                    "projectId": { "type": "string" },
-                    "libraryId": { "type": "string" },
-                    "readAllowed": { "type": "boolean" }
-                }),
-                &["projectId", "libraryId", "readAllowed"],
-            ),
-            risk: "medium",
+            name: "knowledge_write", registry_id: "knowledge.write",
+            description: "按项目独立写权限更新既有Markdown正文；必须提供当前expectedHash，冲突不覆盖原件。不能修改权限。",
+            schema: schema_obj(json!({"libraryId":{"type":"string"},"noteId":{"type":"string"},"expectedHash":{"type":"string"},"content":{"type":"string"},"projectId":{"type":"string"}}), &["libraryId","noteId","expectedHash","content"]), risk:"high",
+        },
+        ToolDef {
+            name: "knowledge_delete", registry_id: "knowledge.delete",
+            description: "按项目独立删权限将当前版本单文件移入回收站；必须提供expectedHash，不永久删除。",
+            schema: schema_obj(json!({"libraryId":{"type":"string"},"noteId":{"type":"string"},"expectedHash":{"type":"string"},"projectId":{"type":"string"}}), &["libraryId","noteId","expectedHash"]), risk:"high",
         },
         ToolDef {
             name: "list_servers",
@@ -428,11 +425,17 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
             description: "读取知识库笔记正文切片（只读）。每次调用都复检项目授权与库启用状态，撤权即时生效。",
             schema: schema_obj(
                 json!({
-                    "libId": { "type": "string" },
-                    "noteId": { "type": "string" },
+                    "libraryId": { "type": "string" },
+                    "libId": { "type": "string", "description":"旧参数兼容" },
+                    "noteId": { "type": "string", "description":"仅首次片段选择；继续使用cursor" },
+                    "hitRef": { "type":"string" },
+                    "cursor": { "type":"string" },
+                    "offset": { "type":"integer","minimum":0,"maximum":8192 },
+                    "length": { "type":"integer","minimum":1,"maximum":6144 },
+                    "maxBytes": { "type":"integer","minimum":1,"maximum":6144 },
                     "projectId": { "type": "string" }
                 }),
-                &["libId", "noteId"],
+                &[],
             ),
             risk: "low",
         },
@@ -448,10 +451,16 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
                         "items": {
                             "type": "object",
                             "properties": {
+                                "libraryId": { "type": "string" },
                                 "libId": { "type": "string" },
-                                "noteId": { "type": "string" }
+                                "noteId": { "type": "string" },
+                                "hitRef": { "type": "string" },
+                                "cursor": { "type": "string" },
+                                "offset": { "type": "integer", "minimum":0, "maximum":8192 },
+                                "length": { "type": "integer", "minimum":1, "maximum":6144 },
+                                "maxBytes": { "type": "integer", "minimum":1, "maximum":6144 }
                             },
-                            "required": ["libId", "noteId"],
+                            "anyOf": [{"required":["noteId"]},{"required":["hitRef"]},{"required":["cursor"]}],
                             "additionalProperties": false
                         }
                     },
@@ -528,6 +537,24 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
             schema: schema_obj(json!({
                 "noteId": { "type": "string", "description": "笔记稳定 ID" }
             }), &["noteId"]),
+            risk: "low",
+        },
+        ToolDef {
+            name: "knowledge_entities",
+            registry_id: "knowledge.entities",
+            description: "按类型查询项目已授权知识库中的实体图；节点≤50、边≤100、证据≤2、引文≤400字符，结构化且只读。",
+            schema: schema_obj(json!({
+                "libraryId": {"type":"string"}, "libId":{"type":"string"},
+                "kind":{"type":"string","enum":["overview","search","neighborhood","path"]},
+                "center":{"type":"string"}, "direction":{"type":"string","enum":["in","out","both"]},
+                "depth":{"type":"integer","minimum":1,"maximum":5}, "predicate":{"type":"string"},
+                "search":{"type":"string"}, "start":{"type":"string"}, "end":{"type":"string"},
+                "nodeLimit":{"type":"integer","minimum":1,"maximum":50},
+                "edgeLimit":{"type":"integer","minimum":1,"maximum":100},
+                "expectedGeneration":{"type":"integer"}, "expectedRevision":{"type":"string"},
+                "includeSimilarity":{"type":"boolean"}, "origin":{"type":"string"},
+                "projectId":{"type":"string"}
+            }), &["libraryId"]),
             risk: "low",
         },
         ToolDef {
@@ -695,7 +722,8 @@ pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
     ("write_requirement_doc", "工作台·写需求文档"),
     ("list_kbs", "工作台·知识库清单"),
     ("create_kb", "工作台·创建知识库"),
-    ("set_kb_grant", "工作台·设置知识授权"),
+    ("knowledge_write", "知识库·写入正文"),
+    ("knowledge_delete", "知识库·移入回收站"),
     ("list_servers", "工作台·服务器清单"),
     ("save_server", "工作台·保存服务器"),
     ("generate_image", "工作台·生成图片"),
@@ -714,6 +742,7 @@ pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
     ("open_panel", "工作台·打开预览面板"),
     ("knowledge_links", "知识库·反向链接"),
     ("knowledge_graph", "知识库·知识图谱"),
+    ("knowledge_entities", "知识库·实体图查询"),
     ("dispatch_work", "工作台·派发工作"),
     ("fs_grep", "工作台·本地内容检索"),
     ("fs_glob", "工作台·本地文件查找"),
@@ -754,6 +783,7 @@ fn list_tools() -> Result<Vec<Value>, String> {
 }
 
 fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
+    if name=="set_kb_grant" {return tool_error("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作");}
     let def = workbench_tools().into_iter().find(|d| d.name == name);
     let Some(def) = def else {
         return tool_error(&format!("未知工具：{name}"));
@@ -776,12 +806,11 @@ fn tool_error(message: &str) -> Value {
 }
 
 /// CR-089：把会话绑定的 projectId 注入工具参数，确保新知识工具走项目授权校验。
-fn with_project(ctx: &ToolContext, args: &Value) -> Value {
-    let mut cloned = args.clone();
-    if let (Some(pid), Some(obj)) = (ctx.project_id.as_ref(), cloned.as_object_mut()) {
-        obj.entry("projectId".to_string()).or_insert(json!(pid));
-    }
-    cloned
+fn with_project(ctx: &ToolContext, args: &Value) -> Result<Value,String> {
+    let project=knowledge_project_id(ctx,args)?;
+    let mut cloned=if args.is_object(){args.clone()}else{json!({})};
+    cloned["projectId"]=json!(project);
+    Ok(cloned)
 }
 
 pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
@@ -796,7 +825,8 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
         "write_requirement_doc" => tool_write_requirement_doc(ctx, args),
         "list_kbs" => tool_list_kbs(ctx, args),
         "create_kb" => tool_create_kb(ctx, args),
-        "set_kb_grant" => tool_set_kb_grant(args),
+        "set_kb_grant" => Err("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作".into()),
+        "knowledge_write" | "knowledge_delete" => {let project=knowledge_project_id(ctx,args)?;crate::commands::knowledge::permissions::run(&project,name,args)},
         "list_servers" => tool_list_servers(),
         "save_server" => tool_save_server(ctx, args),
         "generate_image" => tool_generate_image(ctx, args),
@@ -807,13 +837,14 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
         "knowledge_search" => tool_knowledge_search(ctx, args),
         "knowledge_read" => tool_knowledge_read(ctx, args),
         "knowledge_read_many" => tool_knowledge_read_many(ctx, args),
+        "knowledge_entities" => tool_knowledge_entities(ctx,args),
         "ssh_exec" => tool_ssh_exec(args),
         "ssh_connect" => crate::commands::servers::connect_ai_command_blocking(req_str(args, "hostId")?.trim()),
         "ssh_disconnect" => crate::commands::servers::disconnect_ai_command_blocking(req_str(args, "hostId")?.trim()),
         "ssh_exec_status" => tool_ssh_exec_status(args),
         "open_panel" => tool_open_panel(args),
-        "knowledge_links" => crate::commands::knowledge::tools::kb_tool_links(Some(with_project(ctx, args))),
-        "knowledge_graph" => crate::commands::knowledge::tools::kb_tool_graph(Some(with_project(ctx, args))),
+        "knowledge_links" => crate::commands::knowledge::tools::kb_tool_links(Some(with_project(ctx, args)?)),
+        "knowledge_graph" => crate::commands::knowledge::tools::kb_tool_graph(Some(with_project(ctx, args)?)),
         "dispatch_work" => tool_dispatch_work(ctx, args),
         "fs_grep" => crate::commands::search_tools::tool_fs_grep(ctx, args),
         "fs_glob" => crate::commands::search_tools::tool_fs_glob(ctx, args),
@@ -1320,33 +1351,18 @@ fn tool_write_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, 
 // ---------- 知识库域 ----------
 
 fn tool_list_kbs(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project_id = resolve_project_id(ctx, args).ok();
-    let libs = crate::commands::knowledge::kb_list()?;
-    let grants: serde_json::Map<String, Value> = match &project_id {
-        Some(pid) => {
-            let guard = db::conn()?;
-            let conn = guard.as_ref().ok_or("db not initialized")?;
-            let mut stmt = conn
-                .prepare("SELECT libraryId, readAllowed FROM project_library_grant WHERE projectId=?1")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([pid], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
-                })
-                .map_err(|e| e.to_string())?;
-            let mut map = serde_json::Map::new();
-            for row in rows {
-                let (id, allowed) = row.map_err(|e| e.to_string())?;
-                map.insert(id, json!(allowed));
-            }
-            map
-        }
-        None => serde_json::Map::new(),
-    };
-    Ok(json!({ "libraries": libs, "grants": grants, "projectId": project_id }))
+    let project=knowledge_project_id(ctx,args)?;
+    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+    let mut stmt=conn.prepare("SELECT l.id,l.name,g.readAllowed,g.writeAllowed,g.deleteAllowed FROM knowledge_library l JOIN project_library_grant g ON g.libraryId=l.id WHERE g.projectId=?1 AND l.enabled=1 AND (g.readAllowed=1 OR g.writeAllowed=1 OR g.deleteAllowed=1) ORDER BY l.name").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map([&project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,r.get::<_,bool>(4)?))).map_err(|e|e.to_string())?;
+    let mut libraries=vec![];let mut grants=serde_json::Map::new();let mut permissions=serde_json::Map::new();
+    for row in rows{let(id,name,read,write,delete)=row.map_err(|e|e.to_string())?;libraries.push(json!({"id":id,"name":name}));grants.insert(id.clone(),json!(read));permissions.insert(id,json!({"readAllowed":read,"writeAllowed":write,"deleteAllowed":delete}));}
+    Ok(json!({"libraries":libraries,"grants":grants,"permissions":permissions,"projectId":project}))
 }
 
 fn tool_create_kb(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let project=knowledge_project_id(ctx,args)?;
+    if args.get("grantProjectIds").and_then(Value::as_array).is_some_and(|ids|ids.iter().any(|id|id.as_str()!=Some(project.as_str()))){return Err("KNOWLEDGE_DENIED: AI只能为当前项目创建新的知识库，不能授予其他项目权限".into());}
     let name = req_str(args, "name")?;
     let base = {
         let guard = crate::db::conn()?;
@@ -1356,27 +1372,14 @@ fn tool_create_kb(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let clean = sanitize_filename(&name);
     let mut dir = base.join(&clean);
     let mut n = 2;
-    while dir.exists() && std::fs::read_dir(&dir).map(|d| d.count() > 0).unwrap_or(false) {
-        dir = base.join(format!("{clean}-{n}"));
-        n += 1;
-    }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建知识库目录失败：{e}"))?;
+    // create-only：空目录也不能复用，否则可借创建工具为既有库自授权。
+    loop {match std::fs::create_dir(&dir){Ok(())=>break,Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>{dir=base.join(format!("{clean}-{n}"));n+=1;},Err(e)=>return Err(format!("创建知识库目录失败：{e}"))}}
+
     let kb_id = crate::commands::knowledge::kb_save_inner(&name, &dir.to_string_lossy())?;
     let mut granted = Vec::new();
-    let explicit: Vec<String> = args
-        .get("grantProjectIds")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let targets = if explicit.is_empty() { ctx.project_id.iter().cloned().collect::<Vec<_>>() } else { explicit };
+    let targets = vec![project];
     for pid in targets {
-        crate::commands::knowledge::kb_grant_set(pid.clone(), kb_id.clone(), true)?;
+        crate::commands::knowledge::kb_grant_set(pid.clone(), kb_id.clone(), true, None, None)?;
         granted.push(pid);
     }
     Ok(json!({
@@ -1385,17 +1388,6 @@ fn tool_create_kb(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "grantedProjects": granted,
         "note": "知识库已创建；知识内容写入仍由用户在界面完成（CR-045 边界）",
     }))
-}
-
-fn tool_set_kb_grant(args: &Value) -> Result<Value, String> {
-    let project_id = req_str(args, "projectId")?;
-    let library_id = req_str(args, "libraryId")?;
-    let read_allowed = args
-        .get("readAllowed")
-        .and_then(Value::as_bool)
-        .ok_or("缺少必填参数：readAllowed（布尔）")?;
-    crate::commands::knowledge::kb_grant_set(project_id, library_id, read_allowed)?;
-    Ok(json!({ "ok": true }))
 }
 
 // ---------- 服务器域 ----------
@@ -1476,134 +1468,42 @@ fn tool_fs_read(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }))
 }
 
-/// knowledge.list：只列当前项目已授权且启用的库（授权语义与 AI 网关一致）。
+fn knowledge_project_id(ctx:&ToolContext,args:&Value)->Result<String,String>{
+    if let Some(bound)=ctx.project_id.as_deref(){
+        if args.get("projectId").and_then(Value::as_str).is_some_and(|p|p.trim()!=bound){return Err("KNOWLEDGE_DENIED: 参数项目与会话绑定不一致".into());}
+        return Ok(bound.to_string());
+    }
+    Err("KNOWLEDGE_DENIED: 知识工具需要宿主绑定项目".into())
+}
+/// CR-117: all knowledge tools share the verified gateway and bounded responses.
 fn tool_knowledge_list(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project_id = resolve_project_id(ctx, args)?;
-    let libs = crate::commands::knowledge::kb_grants(Some(project_id.clone()))?;
-    let allowed: Vec<Value> = libs
-        .iter()
-        .filter(|g| g.read_allowed)
-        .map(|g| json!({ "id": g.library_id, "name": g.library_name }))
-        .collect();
-    Ok(json!({
-        "projectId": project_id,
-        "libraries": allowed,
-        "note": "只列已授权且启用的知识库；未授权的库不会出现",
-    }))
+    let project=knowledge_project_id(ctx,args)?;
+    crate::commands::knowledge::ai_gateway(&project,"knowledge.list",args)
 }
-
-/// knowledge.search：显式 libIds 必须全部属于本项目已授权集合，否则整次拒绝。
 fn tool_knowledge_search(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project_id = resolve_project_id(ctx, args)?;
-    let query = req_str(args, "query")?;
-    let authorized = crate::commands::knowledge::authorized_libraries(&project_id)?;
-    let requested: Vec<String> = match args.get("libIds") {
-        None | Some(Value::Null) => authorized.clone(),
-        Some(Value::Array(items)) => {
-            let mut out = Vec::new();
-            for item in items {
-                let id = item.as_str().map(str::trim).filter(|v| !v.is_empty())
-                    .ok_or("libIds 必须是字符串数组")?;
-                if !authorized.iter().any(|a| a == id) {
-                    return Err(format!("知识库未授权或已停用，拒绝检索：{id}"));
-                }
-                if !out.iter().any(|v: &String| v == id) {
-                    out.push(id.to_string());
-                }
-            }
-            if out.is_empty() { authorized.clone() } else { out }
-        }
-        Some(_) => return Err("libIds 必须是字符串数组".into()),
-    };
-    if requested.is_empty() {
-        return Ok(json!({ "hits": [], "note": "当前项目没有已授权的知识库", "projectId": project_id }));
-    }
-    // CR-089：优先混合检索（关键词＋本地语义 RRF）；语义不可用时自动回落关键词并标注。
-    let mut hits: Vec<Value> = Vec::new();
-    let mut degraded: Vec<String> = Vec::new();
-    let mut semantic_available = false;
-    for library in &requested {
-        if let Ok(guard) = crate::db::conn() {
-            if let Some(conn) = guard.as_ref() {
-                match crate::commands::knowledge::semantic::hybrid_search(conn, library.as_str(), query.as_str(), 10) {
-                    Ok(result) => {
-                        semantic_available |= result.semantic_available;
-                        degraded.extend(result.degraded_reason.clone());
-                        for hit in result.hits {
-                            hits.push(json!({
-                                "libraryId": library, "noteId": hit.note_id, "title": hit.title,
-                                "relativeUri": hit.source_path, "snippet": hit.preview, "source": hit.source
-                            }));
-                        }
-                    }
-                    Err(error) => degraded.push(format!("{library}: {error}")),
-                }
-            }
-        }
-    }
-    if hits.is_empty() {
-        let fallback = crate::commands::knowledge::kb_search(requested.clone(), query)?;
-        hits = fallback.into_iter().map(|h| json!({
-            "libraryId": h.library_id, "noteId": h.note_id, "title": h.title,
-            "relativeUri": h.relative_uri, "snippet": h.snippet, "source": "keyword"
-        })).collect();
-    }
-    Ok(json!({ "projectId": project_id, "libraries": requested, "hits": hits,
-        "semantic": if semantic_available { "available" } else { "unavailable" }, "degraded": degraded }))
+    let project=knowledge_project_id(ctx,args)?;
+    crate::commands::knowledge::ai_gateway(&project,"knowledge.search",args)
 }
-
-fn parse_item_list(args: &Value) -> Result<Vec<(String, String)>, String> {
-    let items = args.get("items").and_then(Value::as_array)
-        .ok_or("缺少 items 数组")?;
-    if items.len() > 20 { return Err("单次最多读取 20 条笔记".into()); }
-    let mut out = Vec::new();
-    for item in items {
-        let lib = item.get("libId").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
-            .ok_or("items 每项需要 libId")?;
-        let note = item.get("noteId").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
-            .ok_or("items 每项需要 noteId")?;
-        out.push((lib.to_string(), note.to_string()));
-    }
-    Ok(out)
-}
-
-/// knowledge.read：每次调用都复检授权（撤权即时生效）。
 fn tool_knowledge_read(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project_id = resolve_project_id(ctx, args)?;
-    let lib_id = req_str(args, "libId")?;
-    let note_id = req_str(args, "noteId")?;
-    let authorized = crate::commands::knowledge::authorized_libraries(&project_id)?;
-    if !authorized.iter().any(|a| *a == lib_id) {
-        return Err(format!("知识库未授权或已停用，拒绝读取：{lib_id}"));
-    }
-    let note = crate::commands::knowledge::kb_read(lib_id.clone(), note_id)?;
-    Ok(json!({
-        "projectId": project_id,
-        "libraryId": lib_id,
-        "note": note,
-    }))
+    let project=knowledge_project_id(ctx,args)?;
+    crate::commands::knowledge::ai_gateway(&project,"knowledge.read",args)
 }
-
-/// knowledge.read_many：逐条复检授权；单条失败不中断整批。
 fn tool_knowledge_read_many(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project_id = resolve_project_id(ctx, args)?;
-    let items = parse_item_list(args)?;
-    let authorized = crate::commands::knowledge::authorized_libraries(&project_id)?;
-    let mut notes = Vec::new();
-    let mut errors = Vec::new();
-    for (lib_id, note_id) in items {
-        if !authorized.iter().any(|a| *a == lib_id) {
-            errors.push(json!({ "libId": lib_id, "noteId": note_id, "error": "知识库未授权或已停用" }));
-            continue;
-        }
-        match crate::commands::knowledge::kb_read(lib_id.clone(), note_id.clone()) {
-            Ok(note) => notes.push(json!({ "libId": lib_id, "noteId": note_id, "note": note })),
-            Err(e) => errors.push(json!({ "libId": lib_id, "noteId": note_id, "error": e })),
-        }
-    }
-    Ok(json!({ "projectId": project_id, "notes": notes, "errors": errors }))
+    let project=knowledge_project_id(ctx,args)?;
+    crate::commands::knowledge::ai_gateway(&project,"knowledge.read_many",args)
 }
-
+fn tool_knowledge_entities(ctx:&ToolContext,args:&Value)->Result<Value,String>{
+    let project=knowledge_project_id(ctx,args)?;
+    let library=args.get("libraryId").or_else(||args.get("libId")).and_then(Value::as_str).ok_or("缺少libraryId")?;
+    if library.trim().is_empty(){return Err("缺少libraryId".into());}
+    let mut selectors=args.as_object().cloned().ok_or("实体图参数须为对象")?;
+    for key in ["libraryId","libId","projectId"]{selectors.remove(key);}
+    let query:crate::commands::knowledge::entities::EntityQueryAi=serde_json::from_value(Value::Object(selectors)).map_err(|e|format!("实体图查询参数无效: {e}"))?;
+    let result=crate::commands::knowledge::entities::knowledge_graph_ai_query(&project,library,&query)?;
+    let value=serde_json::to_value(result).map_err(|e|e.to_string())?;
+    if serde_json::to_vec(&value).map_err(|e|e.to_string())?.len()>16*1024{return Err("实体图响应超过16KiB预算".into());}
+    Ok(value)
+}
 /// ssh.exec：高风险命令走**跨进程审批**——待批请求写入共享 SQLite，主应用轮询后
 /// 弹出审批卡片，用户在 GUI 批准/拒绝；工具进程只读结论，绝不自己执行高风险命令。
 fn tool_ssh_exec(args: &Value) -> Result<Value, String> {
@@ -1937,12 +1837,14 @@ mod tests {
     }
 
     #[test]
-    fn knowledge_items_validation_rejects_oversized_batches() {
-        let many: Vec<Value> = (0..21).map(|i| json!({ "libId": "kb", "noteId": format!("n{i}") })).collect();
-        let error = parse_item_list(&json!({ "items": many })).unwrap_err();
-        assert!(error.contains("20"), "应提示单次上限：{error}");
-        let ok = parse_item_list(&json!({ "items": [{ "libId": "kb", "noteId": "n1" }] })).unwrap();
-        assert_eq!(ok, vec![("kb".to_string(), "n1".to_string())]);
+    fn knowledge_tools_reject_project_override_before_db_access() {
+        let mut ctx=ToolContext{project_id:Some("p1".into()),data_dir:PathBuf::new(),execution_feature_id:None,session_id:None};
+        for tool in ["knowledge_list","knowledge_search","knowledge_read","knowledge_read_many","knowledge_entities","knowledge_write","knowledge_delete","knowledge_links","knowledge_graph","list_kbs"] {
+            let error=run_tool(&ctx,tool,&json!({"projectId":"p2"})).unwrap_err();
+            assert!(error.starts_with("KNOWLEDGE_DENIED"),"{tool}: {error}");
+        }
+        ctx.project_id=None;
+        for tool in ["knowledge_search","knowledge_links","knowledge_graph","list_kbs"]{assert!(run_tool(&ctx,tool,&json!({"projectId":"p1","query":"needle"})).unwrap_err().starts_with("KNOWLEDGE_DENIED"));}
     }
 
     #[test]
@@ -2166,17 +2068,21 @@ mod tests {
         assert_eq!(libs.pointer("/libraries/0/id").unwrap(), kb_id.as_str());
         assert_eq!(libs.pointer("/grants").unwrap().get(&kb_id).unwrap(), &json!(true));
 
-        // 撤权后授权表 readAllowed=0，且 AI 知识网关拒绝读取
+        // BUG-021：AI不能自改权限；仅所有者UI契约可撤权。
         let (err, _) = call(&cp, "set_kb_grant", json!({"projectId": pid, "libraryId": kb_id, "readAllowed": false}));
-        assert!(!err);
+        assert!(err);
+        crate::commands::knowledge::kb_grant_set(pid.clone(),kb_id.clone(),false,None,None).unwrap();
         let (err, libs2) = call(&cp, "list_kbs", json!({}));
         assert!(!err);
-        assert_eq!(libs2.pointer("/grants").unwrap().get(&kb_id).unwrap(), &json!(false));
+        assert!(libs2.pointer("/grants").unwrap().get(&kb_id).is_none());
+        assert!(libs2.pointer("/libraries").unwrap().as_array().unwrap().is_empty());
         let gateway = crate::commands::knowledge::gateway_list(Some(&pid)).unwrap();
         assert_eq!(gateway.pointer("/libraries").unwrap().as_array().unwrap().len(), 0, "撤权后网关不得返回该库");
-        // 重新授权
+        // AI自授权必须被拒绝，只有所有者可重新授权。
         let (err, _) = call(&cp, "set_kb_grant", json!({"projectId": pid, "libraryId": kb_id, "readAllowed": true}));
-        assert!(!err);
+        assert!(err);
+        assert!(run_tool(&cp,"set_kb_grant",&json!({"projectId":pid,"libraryId":kb_id,"readAllowed":true})).unwrap_err().starts_with("KNOWLEDGE_DENIED"));
+        crate::commands::knowledge::kb_grant_set(pid.clone(),kb_id.clone(),true,None,None).unwrap();
         let gateway2 = crate::commands::knowledge::gateway_list(Some(&pid)).unwrap();
         assert_eq!(gateway2.pointer("/libraries").unwrap().as_array().unwrap().len(), 1);
     }

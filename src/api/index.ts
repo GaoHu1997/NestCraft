@@ -29,7 +29,7 @@ export async function invoke<T = unknown>(cmd: string, args?: Record<string, unk
     throw new Error("未在 Tauri 环境中运行（未找到 __TAURI_INTERNALS__）。请使用 npm run tauri dev 启动。");
   }
   const raw = await _invoke(cmd, args);
-  if (/^(set_setting|set_theme|provider_(save|delete|set_disabled)|sdk_(set_enabled|run_job)|skill_(save|delete|set_enabled|import_folder)|mcp_(save|delete|set_enabled|import_source)|tool_set_enabled)$/.test(cmd)) {
+  if (/^(set_setting|set_theme|provider_(save|delete|set_disabled)|model_routing_(save|delete)|sdk_(set_enabled|run_job)|skill_(save|delete|set_enabled|import_folder)|mcp_(save|delete|set_enabled|import_source)|tool_set_enabled)$/.test(cmd)) {
     window.dispatchEvent(new CustomEvent("app:settings-changed", { detail: { command: cmd } }));
   }
   if (/^(create_project|update_project|delete_project)$/.test(cmd)) {
@@ -514,6 +514,15 @@ export const providerDelete = (id: string) => invoke<void>("provider_delete", { 
 export const providerSetDisabled = (id: string, disabled: boolean) =>
   invoke<void>("provider_set_disabled", { id, disabled });
 export const modelCandidates = () => invoke<ModelCandidate[]>("model_candidates");
+export type ModelRoutingStrategy = "order" | "rotate" | "speed";
+export interface ModelRouteMember { providerId: string; modelId: string }
+export interface ModelRouteGroup { id: string; name: string; enabled: boolean; strategy: ModelRoutingStrategy; members: ModelRouteMember[] }
+export interface ModelRouteConfig { version: number; groups: ModelRouteGroup[] }
+export const modelRoutingList = () => invoke<ModelRouteConfig>("model_routing_list");
+export const modelRoutingSave = (group: ModelRouteGroup) => invoke<ModelRouteConfig>("model_routing_save", { routeGroup: group });
+export const modelRoutingDelete = (id: string) => invoke<ModelRouteConfig>("model_routing_delete", { id });
+export interface ModelRouteSpeed { providerId: string; modelId: string; tokensPerSecond: number; measuredAt: number }
+export const modelRoutingSpeeds = () => invoke<ModelRouteSpeed[]>("model_routing_speeds");
 export interface DiscoveredModel {
   modelId: string;
   displayName: string;
@@ -1205,6 +1214,8 @@ export interface KnowledgeHit {
 }
 
 export interface LibraryGrant {
+  writeAllowed: boolean;
+  deleteAllowed: boolean;
   libraryId: string;
   libraryName: string;
   projectId: string | null;
@@ -1351,8 +1362,8 @@ export const kbExportFile = (id: string, noteId: string) =>
   invoke<{ cancelled: boolean; exported: boolean }>("kb_export_file", { id, noteId });
 export const kbSearch = (libIds: string[], query: string) => invoke<KnowledgeHit[]>("kb_search", { libIds, query });
 export const kbGrants = (projectId?: string) => invoke<LibraryGrant[]>("kb_grants", { projectId: projectId ?? null });
-export const kbGrantSet = (projectId: string, libraryId: string, readAllowed: boolean) =>
-  invoke<void>("kb_grant_set", { projectId, libraryId, readAllowed });
+export const kbGrantSet = (projectId: string, libraryId: string, readAllowed: boolean, writeAllowed?: boolean, deleteAllowed?: boolean) =>
+  invoke<void>("kb_grant_set", { projectId, libraryId, readAllowed, writeAllowed: writeAllowed ?? null, deleteAllowed: deleteAllowed ?? null });
 export const kbGateway = (args: { projectId?: string | null; tool: string; argsJson?: string }) =>
   invoke<unknown>("kb_gateway", {
     projectId: args.projectId ?? null,

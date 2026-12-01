@@ -436,6 +436,214 @@ fn cr099_rejected_tool_result_does_not_break_history_replay() {
 }
 
 #[test]
+fn bug017_all_project_kinds_send_full_catalog_in_both_protocols() {
+    for protocol in ["openai", "anthropic"] {
+        for kind in [Some("code"), Some("work"), Some("custom"), None] {
+            let (c, mut s) = fixture(0, 65536);
+            c.execute_batch("ALTER TABLE project ADD COLUMN type TEXT;
+                CREATE TABLE mcp_server(id TEXT,name TEXT,toolsJson TEXT,enabled INTEGER);
+                INSERT INTO mcp_server VALUES('mock','mock','[{\"name\":\"probe\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]',1);
+                INSERT INTO mcp_server VALUES('off','off','[{\"name\":\"hidden\"}]',0);").unwrap();
+            if let Some(kind) = kind {
+                c.execute("INSERT INTO project(id,rootUri,type) VALUES('p',?1,?2)", params![std::env::temp_dir().to_string_lossy().as_ref(), kind]).unwrap();
+                c.execute("UPDATE session SET projectId='p' WHERE id='s'", []).unwrap();
+                s.project_id = Some("p".into());
+            }
+            let mut expected: std::collections::BTreeMap<String, Value> = crate::commands::ai_tools::workbench_tools()
+                .into_iter().map(|d| (d.name.into(), d.schema)).collect();
+            expected.extend(memory::tool_defs().into_iter().map(|d| (d.name.into(), d.schema)));
+            expected.insert("mcp__mock__probe".into(), json!({"type":"object","properties":{}}));
+            // CR-115：平台工具清单追加固定启用的 subagent（不属于工作台目录）。
+            for tool in [subagent_tool_def(),wait_subagent_tool_def(),list_subagents_tool_def(),stop_subagent_tool_def(),send_message_tool_def()] {
+                expected.insert(tool.name,tool.schema);
+            }
+            let wire = protocol.to_string();
+            let model = MockModel::new(move |_, n| {
+                if n == 0 {response(tool_stream(&wire, "status", "context_status", &json!({})))}
+                else if n == 1 {response(tool_stream(&wire, "panel", "open_panel", &json!({"kind":"file","key":"test-only.txt"})))}
+                else {response(text_stream(&wire, "all tools available", true))}
+            });
+            let mut p = context_runtime::Prepared::load(&c, s, "q".into()).unwrap();
+            let (_, abort) = tokio::sync::watch::channel(false);
+            let mut turn = model.turn(protocol);
+            turn.project_id = p.session.project_id.clone();
+            let mut defs = platform_tool_defs(&c);
+            defs.extend(memory::tool_defs().into_iter().map(PlatformTool::from));
+            p.set_tool_names(&defs, true);
+            tokio::runtime::Runtime::new().unwrap().block_on(context_runtime::prepare(&turn, &mut p, &defs, &abort)).unwrap();
+            assert!(model.requests.lock().unwrap().is_empty(), "空历史预检不应请求摘要或裁剪工具");
+            p.accept(&c, &payload(), &abort).unwrap();
+            let ctx = crate::commands::ai_tools::ToolContext{project_id:turn.project_id.clone(),data_dir:std::env::temp_dir(),execution_feature_id:None,session_id:Some("s".into())};
+            let database = Arc::new(Mutex::new(c));
+            let mut messages = p.messages(); p.base_len = messages.len();
+            let mut outcome = StreamOutcome::default(); let (channel, _) = sink();
+            tokio::runtime::Runtime::new().unwrap().block_on(run_tool_loop_database(&turn, &ctx, &mut messages, &channel, &abort, &mut outcome, Some(&mut p), Some(&database), None)).unwrap();
+            let requests = model.requests.lock().unwrap();
+            assert_eq!(requests.len(), 3);
+            assert_eq!(outcome.assistant_text, "all tools available");
+            assert_eq!(outcome.tool_results.len(), 2);
+            assert!(outcome.tool_results.iter().all(|r| !r.2));
+            let panel: Value = serde_json::from_str(&outcome.tool_results[1].1).unwrap();
+            assert_eq!(panel["requested"], true);
+            assert_eq!(panel["kind"], "file");
+            for body in requests.iter() {
+                let wire = protocol;
+                let actual: std::collections::BTreeMap<String, Value> = body["tools"].as_array().unwrap().iter().map(|d| {
+                    if wire == "openai" {
+                        (d["function"]["name"].as_str().unwrap().to_string(), d["function"]["parameters"].clone())
+                    } else {
+                        (d["name"].as_str().unwrap().to_string(), d["input_schema"].clone())
+                    }
+                }).collect();
+                let missing: Vec<&String> = expected.keys().filter(|name| !actual.contains_key(*name)).collect();
+                assert!(missing.is_empty(), "{wire} {kind:?}: missing tools {missing:?}");
+                assert!(actual == expected, "{wire} {kind:?}: 工具或 schema 不匹配");
+                assert_eq!(body["tools"].as_array().unwrap().len(), actual.len(), "工具不得重复");
+                let system = if wire == "openai" {body["messages"][0]["content"].as_str().unwrap()} else {body["system"].as_str().unwrap()};
+                let directory = system.split("本次可用工具").nth(1).unwrap().split("\n\n").next().unwrap();
+                let listed: std::collections::BTreeSet<&str> = directory.lines().filter(|l| l.starts_with("- "))
+                    .flat_map(|l| l.split_once('：').unwrap().1.split(", ")).collect();
+                assert_eq!(listed, actual.keys().map(String::as_str).collect(), "system 与实际 schema 目录必须一致");
+                assert!(directory.contains("生图：generate_image"));
+                assert!(directory.contains("服务器：list_servers"));
+                assert!(directory.contains("预览面板：open_panel"));
+                assert!(system.contains("本平台生成图片使用 generate_image"));
+                assert!(system.contains("实际存在且能力等价"));
+                let role = match kind {Some("code") => "编码项目", Some("work") => "办公项目", _ => "未绑定项目的助理"};
+                assert!(system.contains(role));
+            }
+        }
+    }
+}
+
+#[test]
+fn cr115_completion_during_model_request_reaches_parent_and_persists_cleanly() {
+    for protocol in ["openai","anthropic"] {
+        let (c,mut s)=fixture(0,65536);
+        let session_id=crate::models::new_id("cr115-parent");
+        c.execute("UPDATE session SET id=?1 WHERE id='s'",[&session_id]).unwrap();
+        s.id=session_id.clone();
+        let mut prepared=context_runtime::Prepared::load(&c,s,"q".into()).unwrap();
+        let agent_id=crate::models::new_id("cr115-agent");
+        let session_for_model=session_id.clone();let wire=protocol.to_string();
+        let model=MockModel::new(move|body,index|{
+            if index==0 {
+                crate::commands::subagent::seed_notification(&session_for_model,crate::commands::subagent::AgentSnapshot {
+                    id:agent_id.clone(),generation:1,cli:"codex".into(),task:"任务".into(),status:"completed".into(),
+                    output:"child-result-7".into(),tokens:Some(15),duration_ms:Some(60),
+                });
+                response(text_stream(&wire,"中间说明",true))
+            } else {
+                let text=body.to_string();
+                assert!(text.contains("child-result-7") && text.contains("task-notification"));
+                response(text_stream(&wire,"收到子代理结果7",true))
+            }
+        });
+        let (_sender,abort)=tokio::sync::watch::channel(false);
+        prepared.accept(&c,&payload(),&abort).unwrap();
+        let database=Arc::new(Mutex::new(c));let mut messages=prepared.messages();prepared.base_len=messages.len();
+        let ctx=crate::commands::ai_tools::ToolContext {project_id:None,data_dir:std::env::temp_dir(),execution_feature_id:None,session_id:Some(session_id.clone())};
+        let (channel,_)=sink();let mut outcome=StreamOutcome::default();let mut turn=model.turn(protocol);turn.session_id=session_id.clone();
+        tokio::runtime::Runtime::new().unwrap().block_on(run_tool_loop_database(&turn,&ctx,&mut messages,&channel,&abort,&mut outcome,Some(&mut prepared),Some(&database),None)).unwrap();
+        assert_eq!(model.requests.lock().unwrap().len(),2,"请求期间完成的任务不能因 has_running=false 丢失");
+        assert!(crate::commands::subagent::pending_notifications(&session_id).is_empty());
+        let transcript=persistable_transcript(&messages[prepared.base_len-1..]);
+        let conn=database.lock().unwrap();prepared.persist(&conn,&outcome,&transcript).unwrap();
+        let history=memory::load_history(&conn,&prepared.scope).unwrap();
+        assert!(!history.is_empty());
+        assert!(history.last().unwrap().messages.iter().skip(1).all(|message|!matches!(message,ChatMsg::User(_))),"额外 user 通知不能污染可回放记录");
+    }
+}
+
+#[test]
+fn cr115_failed_model_request_keeps_notification_until_successful_retry() {
+    let session_id=crate::models::new_id("cr115-retry");
+    crate::commands::subagent::seed_notification(&session_id,crate::commands::subagent::AgentSnapshot {
+        id:"cr115-retry-agent".into(),generation:1,cli:"codex".into(),task:"任务".into(),status:"completed".into(),output:"retained-result".into(),tokens:None,duration_ms:None,
+    });
+    let model=MockModel::new(|body,index|{
+        assert!(body.to_string().contains("retained-result"));
+        if index==0 { Reply {status:500,parts:vec![("temporary error".into(),0)]} }
+        else {response(text_stream("openai","result recovered",true))}
+    });
+    let (conn,_)=fixture(0,65536);let database=Arc::new(Mutex::new(conn));
+    let ctx=crate::commands::ai_tools::ToolContext{project_id:None,data_dir:std::env::temp_dir(),execution_feature_id:None,session_id:Some(session_id.clone())};
+    let mut turn=model.turn("openai");turn.session_id=session_id.clone();
+    let (_tx,abort)=tokio::sync::watch::channel(false);let (channel,_)=sink();
+    let runtime=tokio::runtime::Runtime::new().unwrap();
+    for attempt in 0..2 {
+        let mut messages=vec![ChatMsg::User("q".into())];let mut outcome=StreamOutcome::default();
+        let result=runtime.block_on(run_tool_loop_database(&turn,&ctx,&mut messages,&channel,&abort,&mut outcome,None,Some(&database),None));
+        if attempt==0 {assert!(result.is_err());assert_eq!(crate::commands::subagent::pending_notifications(&session_id).len(),1);}
+        else {result.unwrap();assert!(crate::commands::subagent::pending_notifications(&session_id).is_empty());}
+    }
+}
+
+#[test]
+fn bug017_disabled_catalog_and_prompt_restore_together() {
+    let (c, s) = fixture(0, 65536);
+    c.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT);
+        CREATE TABLE mcp_server(id TEXT,name TEXT,toolsJson TEXT,enabled INTEGER);
+        INSERT INTO mcp_server VALUES('mock','mock','[{\"name\":\"probe\"}]',1);
+        INSERT INTO capability(kind,name,enabled) VALUES('tool','workbench.generate_image',0);").unwrap();
+    let mut p = context_runtime::Prepared::load(&c, s, "q".into()).unwrap();
+    // CR-115：工作台目录 + 一个 MCP + 五项固定启用的子代理工具。
+    let full_count = crate::commands::ai_tools::workbench_tools().len() + 6;
+    for state in ["single-off", "single-on", "global-off", "global-on"] {
+        match state {
+            "single-on" => {c.execute("UPDATE capability SET enabled=1", []).unwrap();}
+            "global-off" => {c.execute("INSERT INTO setting_default VALUES('global','aiTools.enabled','0')", []).unwrap();}
+            "global-on" => {c.execute("UPDATE setting_default SET value='1'", []).unwrap();}
+            _ => {}
+        }
+        let defs = platform_tool_defs(&c);
+        let global_on = state != "global-off";
+        let image_on = global_on && state != "single-off";
+        assert_eq!(defs.len(), if !global_on {0} else if image_on {full_count} else {full_count - 1});
+        p.set_tool_names(&defs, true);
+        let system = p.system_with_tools(Some(&p.tool_names));
+        assert_eq!(system.contains("generate_image"), image_on);
+        assert_eq!(system.contains("mcp__mock__probe"), global_on);
+        assert_eq!(system.contains("本平台生成图片使用"), image_on);
+        assert!(system.contains("context_status"));
+    }
+}
+
+#[test]
+fn bug017_image_disabled_after_request_is_rejected_in_both_protocols() {
+    for protocol in ["openai", "anthropic"] {
+        let (c, s) = fixture(0, 65536);
+        let mut p = context_runtime::Prepared::load(&c, s, "q".into()).unwrap();
+        let (_, abort) = tokio::sync::watch::channel(false);
+        p.accept(&c, &payload(), &abort).unwrap();
+        let database = Arc::new(Mutex::new(c)); let gate = database.clone();
+        let wire = protocol.to_string();
+        let model = MockModel::new(move |_, n| {
+            if n == 0 {
+                gate.lock().unwrap().execute("INSERT INTO capability(kind,name,enabled) VALUES('tool','workbench.generate_image',0)", []).unwrap();
+                response(tool_stream(&wire, "image", "generate_image", &json!({"prompt":"test-only"})))
+            } else {response(text_stream(&wire, "disabled", true))}
+        });
+        let mut messages = p.messages(); p.base_len = messages.len();
+        let ctx = crate::commands::ai_tools::ToolContext{project_id:None,data_dir:std::env::temp_dir(),execution_feature_id:None,session_id:Some("s".into())};
+        let mut outcome = StreamOutcome::default(); let (channel, _) = sink();
+        tokio::runtime::Runtime::new().unwrap().block_on(run_tool_loop_database(&model.turn(protocol), &ctx, &mut messages, &channel, &abort, &mut outcome, Some(&mut p), Some(&database), None)).unwrap();
+        assert_eq!(outcome.tool_results.len(), 1);
+        assert!(outcome.tool_results[0].2);
+        assert!(outcome.tool_results[0].1.contains("不可用"));
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let has_image = |body: &Value| body["tools"].as_array().unwrap().iter().any(|d| {
+            if protocol == "openai" {d["function"]["name"] == "generate_image"} else {d["name"] == "generate_image"}
+        });
+        assert!(has_image(&requests[0]));
+        assert!(!has_image(&requests[1]));
+        let system = if protocol == "openai" {requests[1]["messages"][0]["content"].as_str().unwrap()} else {requests[1]["system"].as_str().unwrap()};
+        assert!(!system.contains("generate_image"), "停用后不得残留技能适配提示或目录项");
+    }
+}
+
+#[test]
 fn mock_global_tool_switch_is_rechecked_before_execution_and_next_request() {
     let (c,s)=fixture(0,32768);
     c.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT);INSERT INTO setting_default VALUES('global','aiTools.enabled','1');").unwrap();

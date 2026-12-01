@@ -25,11 +25,11 @@ pub(crate) struct Prepared {
     pub pending_results: std::collections::BTreeMap<String,String>,
     /// CR-086：已启用技能的（名称, 描述）；正文由 read_skill 工具按需读取。
     pub skills: Vec<(String,String)>,
-    /// CR-095：项目类型 code|work|""（未绑定），决定角色与默认工具组。
+    /// 项目类型只决定角色，不限制工具目录。
     pub project_kind: String,
     /// CR-095：一行极简画像（≤120 字）；详细由 profile_get 按需读取，空串表示无。
     pub profile_line: String,
-    /// CR-099：本轮实际下发的内置工具名（与 platform_tool_defs_scoped 同源，不含上下文工具）。
+    /// CR-099：本轮实际下发的内置工具名（与 platform_tool_defs 同源，不含上下文工具）。
     pub tool_names: Vec<String>,
 }
 
@@ -72,13 +72,11 @@ impl Prepared {
         if !self.profile_line.is_empty() {
             text.push_str(&format!("\n用户画像（简）：{}（需要更详细时用 profile_get 读取，不要臆测）。", self.profile_line));
         }
-        // CR-099：只列本轮真正下发的工具（与 platform_tool_defs_scoped 同源），停用项不再出现。
+        // CR-099：只列本轮真正下发的工具（与 platform_tool_defs 同源），停用项不再出现。
         if let Some(names) = tool_names.filter(|names| !names.is_empty()) {
             text.push_str("\n\n本次可用工具（名称区分大小写与下划线，必须使用下列精确名称；未列出即不可用）：");
-            let mut groups: Vec<&crate::commands::tool_groups::ToolGroup> =
-                crate::commands::tool_groups::groups_for(&self.project_kind).collect();
             let mut listed = std::collections::BTreeSet::new();
-            for group in groups.drain(..) {
+            for group in crate::commands::tool_groups::TOOL_GROUPS {
                 let available: Vec<&str> = group.tools.iter().copied()
                     .filter(|name| names.iter().any(|n| n.as_str() == *name)).collect();
                 if available.is_empty() { continue; }
@@ -90,6 +88,10 @@ impl Prepared {
             if !extra.is_empty() {
                 let rendered: Vec<&str> = extra.iter().map(|name| name.as_str()).collect();
                 text.push_str(&format!("\n- 扩展：{}", rendered.join(", ")));
+            }
+            text.push_str("\n\n技能是作业指导，不会注册工具；技能中其他环境的工具名或脚本不代表本平台具备该能力。工具名不一致时，依据本轮工具目录的描述和参数 schema，使用实际存在且能力等价的工具；不支持的参数或操作不得臆造。工具可见不等于取得项目文件、知识库或服务器的访问授权，仍须遵守各工具校验。");
+            if names.iter().any(|name| name == "generate_image") {
+                text.push_str("本平台生成图片使用 generate_image；外部技能提及 image_gen 时，生成图片应使用此实际工具及其 schema，不要因此声称没有生图能力，也不要要求用户另供环境密钥；编辑图片等未声明的能力不作等价承诺。");
             }
         }
         if !self.skills.is_empty() {

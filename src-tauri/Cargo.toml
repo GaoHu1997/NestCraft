@@ -41,6 +41,9 @@ tiny_http = "0.12.0"
 flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 cfb = "0.14"
+# CR-117 deterministic canonical text: MIT, versions fixed for reproducible parsing.
+quick-xml = "=0.38.4"
+pdf-extract = "=0.12.1"
 async-trait = "0.1"
 tantivy = "=0.26.0"
 # CR-089：本地中文语义嵌入（ort 运行时动态加载 onnxruntime.dll，不污染构建产物）
@@ -52,6 +55,8 @@ ndarray = "0.17"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security"] }
 
 [dev-dependencies]
+# CR-117: isolated PDF fixtures (MIT); same pinned version already used by pdf-extract.
+lopdf = "=0.42.0"
 # Existing transitive log package; only explicit measurement diagnostics use this API.
 log = "0.4"
 

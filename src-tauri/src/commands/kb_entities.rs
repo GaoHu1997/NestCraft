@@ -7,12 +7,26 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, io::Read, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 
-const RULE: &str = "entity-evidence-v2";
+const RULE: &str = "entity-evidence-v3-local";
+#[path = "kb_entity_local.rs"]
+mod local;
+#[path = "kb_entity_analysis.rs"]
+mod analysis;
+pub use analysis::{knowledge_graph_communities, knowledge_graph_relatedness, Community, CommunityResult, GraphCue, RelatednessItem, RelatednessResult};
+#[path = "kb_entity_graph_api.rs"]
+mod graph_api;
+pub use graph_api::{knowledge_graph_ai_query, EntityEdgeAi, EntityEvidenceAi, EntityGraphAiResult, EntityNodeAi, EntityQueryAi};
+#[path = "kb_entity_canonical.rs"]
+mod canonical;
+pub use canonical::{apply_owner_resolution, canonical_candidates_conn, OwnerAuthority, ResolutionActionRequest, ResolutionGroup, ResolutionReceipt, CanonicalCandidate};
 const MAX_RESPONSE: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntityConfig {
+    /// Empty only when decoding legacy JSON: existing model identity retains enhancement.
+    #[serde(default)]
+    pub strategy: String,
     pub provider_id: String,
     pub model_id: String,
     pub protocol: String,
@@ -24,16 +38,20 @@ pub struct EntityConfig {
     pub max_requests: usize,
 }
 impl Default for EntityConfig {
-    fn default() -> Self { Self { provider_id: String::new(), model_id: String::new(), protocol: "openai".into(), send_body_consent: false, input_char_budget: 100_000, output_token_budget: 16_000, max_requests: 16 } }
+    fn default() -> Self { Self { strategy: "local".into(), provider_id: String::new(), model_id: String::new(), protocol: "openai".into(), send_body_consent: false, input_char_budget: 100_000, output_token_budget: 16_000, max_requests: 16 } }
 }
 impl EntityConfig {
     fn validate_budget(&self) -> Result<(), String> {
         if !matches!(self.protocol.as_str(), "openai" | "anthropic") || !(1..=2_000_000).contains(&self.input_char_budget) || !(256..=262_144).contains(&self.output_token_budget) || !(1..=128).contains(&self.max_requests) { return Err("KB_ENTITY_BUDGET：模型协议或抽取预算无效".into()); }
         Ok(())
     }
+    fn model_enabled(&self) -> bool {
+        self.strategy == "model-enhanced" || (self.strategy.is_empty() && (!self.provider_id.is_empty() || !self.model_id.is_empty()))
+    }
     fn validate(&self) -> Result<(), String> {
         self.validate_budget()?;
-        if self.provider_id.is_empty() || self.model_id.is_empty() || !self.send_body_consent { return Err("KB_ENTITY_MODEL_UNCONFIGURED：请选择抽取模型并同意发送本库正文".into()); }
+        if !matches!(self.strategy.as_str(), "" | "local" | "model-enhanced") { return Err("KB_ENTITY_CONFIG：未知关系构建方式".into()); }
+        if self.model_enabled() && (self.provider_id.is_empty() || self.model_id.is_empty() || !self.send_body_consent) { return Err("KB_ENTITY_MODEL_UNCONFIGURED：请选择增强抽取模型并同意发送本库正文".into()); }
         Ok(())
     }
 }
@@ -46,6 +64,7 @@ pub struct SourceChunk {
     pub heading: String,
     pub chunk_id: String,
     pub source_hash: String,
+    pub legacy_hash: String,
     pub text: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +83,7 @@ pub struct EntityNode { pub id: String, pub label: String, pub kind: String, pub
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
+    #[serde(default = "quote_kind")] pub kind: String,
     pub note_id: String, pub relative_uri: String, pub title: String, pub heading: String,
     pub chunk_id: String, pub quote: String, pub source_hash: String, pub source_revision: String,
     pub model_id: String, pub provider_id: String, pub rule_version: String,
@@ -72,14 +92,29 @@ pub struct Evidence {
     #[serde(default)] pub quote_start_byte: usize,
     #[serde(default)] pub quote_end_byte: usize,
 }
+fn quote_kind() -> String { "quote".into() }
+fn model_origin() -> String { "model".into() }
+fn directed_default() -> bool { true }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EntityEdge { pub id: String, pub source: String, pub target: String, pub predicate: String, pub evidence: Vec<Evidence> }
+pub struct EntityEdge {
+    pub id: String, pub source: String, pub target: String, pub predicate: String, pub evidence: Vec<Evidence>,
+    #[serde(default = "model_origin")] pub origin: String,
+    #[serde(default = "directed_default")] pub directed: bool,
+    #[serde(default)] pub score: Option<f32>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarityCoverage {
+    pub documents: usize, pub vector_documents: usize, pub vector_chunks: usize,
+    pub truncated: bool, pub message: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntityGraph {
     pub nodes: Vec<EntityNode>, pub edges: Vec<EntityEdge>, pub source_revision: String,
     pub generation: i64, pub status: String, pub message: String, pub truncated: bool,
+    #[serde(default)] pub similarity: SimilarityCoverage,
 }
 #[derive(Debug, Clone)]
 pub struct PreparedGraph { graph: EntityGraph, config_hash: String, cache: Vec<(String, String)> }
@@ -92,7 +127,7 @@ impl PreparedGraph {
 #[cfg(test)]
 pub fn test_candidate(conn: &Connection, library_id: &str, source_revision: &str) -> PreparedGraph {
     migrate(conn).unwrap();
-    let config = EntityConfig { provider_id:"snapshot-test-fixture".into(),model_id:"no-network-fixture".into(),send_body_consent:true,..Default::default() };
+    let config = EntityConfig { strategy:"model-enhanced".into(), provider_id:"snapshot-test-fixture".into(),model_id:"no-network-fixture".into(),send_body_consent:true,..Default::default() };
     conn.execute("INSERT INTO kb_entity_config(libraryId,configJson) VALUES(?1,?2) ON CONFLICT(libraryId) DO UPDATE SET configJson=excluded.configJson",params![library_id,serde_json::to_string(&config).unwrap()]).unwrap();
     prepare_with(&config,library_id,source_revision,&[],&BTreeMap::new(),&AtomicBool::new(false),&|_,_|{},|_,_|panic!("empty snapshot fixture must not call extraction")).unwrap()
 }
@@ -102,14 +137,20 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS kb_entity_generation(libraryId TEXT NOT NULL,generation INTEGER NOT NULL,epoch INTEGER NOT NULL,configHash TEXT NOT NULL,graphJson TEXT NOT NULL,PRIMARY KEY(libraryId,generation));
         CREATE TABLE IF NOT EXISTS kb_entity_active(libraryId TEXT PRIMARY KEY,generation INTEGER NOT NULL,epoch INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS kb_entity_cache(libraryId TEXT NOT NULL,cacheKey TEXT NOT NULL,resultJson TEXT NOT NULL,PRIMARY KEY(libraryId,cacheKey));")
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    canonical::migrate(conn)
 }
 fn digest(text: &str) -> String { format!("{:x}", Sha256::digest(text.as_bytes())) }
 fn config_hash(config: &EntityConfig) -> String { digest(&format!("{RULE}:{}", serde_json::to_string(config).unwrap_or_default())) }
+fn read_config_existing(conn: &Connection, library: &str) -> Result<EntityConfig, String> {
+    let value: Option<String> = conn.query_row("SELECT configJson FROM kb_entity_config WHERE libraryId=?1", [library], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    let mut config: EntityConfig = match value { Some(v) => serde_json::from_str(&v).map_err(|_| "KB_ENTITY_CONFIG：配置不可读取")?, None => EntityConfig::default() };
+    if config.strategy.is_empty() { config.strategy = if config.model_enabled() { "model-enhanced" } else { "local" }.into(); }
+    Ok(config)
+}
 fn read_config(conn: &Connection, library: &str) -> Result<EntityConfig, String> {
     migrate(conn)?;
-    let value: Option<String> = conn.query_row("SELECT configJson FROM kb_entity_config WHERE libraryId=?1", [library], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
-    match value { Some(v) => serde_json::from_str(&v).map_err(|_| "KB_ENTITY_CONFIG：配置不可读取".into()), None => Ok(EntityConfig::default()) }
+    read_config_existing(conn, library)
 }
 fn ensure_access(conn: &Connection, library: &str, project: Option<&str>) -> Result<(), String> {
     let enabled = conn.query_row("SELECT enabled FROM knowledge_library WHERE id=?1", [library], |r| r.get::<_, i64>(0)).unwrap_or(0);
@@ -129,10 +170,11 @@ pub fn kb_entities_config_get(library_id: String) -> Result<EntityConfig, String
 #[tauri::command]
 pub fn kb_entities_config_save(library_id: String, config: EntityConfig) -> Result<(), String> {
     config.validate_budget()?;
+    if !matches!(config.strategy.as_str(), "" | "local" | "model-enhanced") { return Err("KB_ENTITY_CONFIG：未知关系构建方式".into()); }
     let guard = db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?;
     ensure_access(conn, &library_id, None)?;
-    // Validate the provider/model/key/endpoint together, without reading any secret.
-    if config.send_body_consent {
+    // Validate selected enhancement without reading any secret or sending text.
+    if config.model_enabled() && config.send_body_consent {
         config.validate()?;
         let providers = crate::commands::providers::load_providers_inner(conn)?;
         crate::commands::model_route::resolve_for_cli(&providers, &config.provider_id, if config.protocol == "anthropic" { "claude" } else { "codex" }, &config.model_id)?;
@@ -287,20 +329,24 @@ fn cache_key(chunk: &SourceChunk, config: &str, route: &str) -> String {
 /// Caller must not hold db::conn: all network calls run outside its mutex.
 pub fn prepare(app: &tauri::AppHandle, library_id: &str, source_revision: &str, chunks: &[SourceChunk], cancel: &AtomicBool, progress: &dyn Fn(usize,usize)) -> Result<PreparedGraph, String> {
     cancelled(cancel)?;
-    let (config, target, cached) = {
+    let (config, target, cached, vectors) = {
         let guard = db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?;
         ensure_access(conn,library_id,None)?;
         let config = read_config(conn,library_id)?; config.validate()?;
-        let target = resolve_target(app,conn,&config)?;
+        let target = if config.model_enabled() { Some(resolve_target(app,conn,&config)?) } else { None };
+        let vectors = local::read_vectors(conn,library_id,chunks);
         let mut stmt = conn.prepare("SELECT cacheKey,resultJson FROM kb_entity_cache WHERE libraryId=?1").map_err(|e| e.to_string())?;
         let cached = stmt.query_map([library_id],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|e| e.to_string())?.collect::<Result<BTreeMap<_,_>,_>>().map_err(|e| e.to_string())?;
-        (config,target,cached)
+        (config,target,cached,vectors)
     };
+    let mut base = local::build(library_id,source_revision,chunks,cancel)?;
+    local::similarity(&mut base,library_id,vectors,cancel)?;
+    let Some(target) = target else { progress(chunks.len(),chunks.len()); return Ok(PreparedGraph { graph:base, config_hash:config_hash(&config), cache:vec![] }); };
     // Scheme, endpoint, mode and custom headers may change without a change to
     // the library's selected model. Keep their fingerprint out of the graph and
     // never include the credential in the cache identity.
     let route = digest(&json!([target.url, target.mode, target.headers]).to_string());
-    prepare_with_cache_scope(&config,&route,library_id,source_revision,chunks,&cached,cancel,progress,|text,tokens| {
+    let mut candidate = prepare_with_cache_scope(&config,&route,library_id,source_revision,chunks,&cached,cancel,progress,|text,tokens| {
         cancelled(cancel)?;
         {
             // A revoked consent or disabled provider stops subsequent requests, not
@@ -313,7 +359,13 @@ pub fn prepare(app: &tauri::AppHandle, library_id: &str, source_revision: &str, 
             if current_target.url!=target.url||current_target.secret!=target.secret||current_target.mode!=target.mode||current_target.headers!=target.headers {return Err("KB_ENTITY_CONFIG_CHANGED：供应商配置已变化，停止后续请求".into());}
         }
         request_extract(&target,&config.model_id,text,tokens)
-    })
+    })?;
+    base.nodes.append(&mut candidate.graph.nodes);
+    base.edges.append(&mut candidate.graph.edges);
+    if !base.nodes.is_empty() { base.status="ready".into(); }
+    base.message.push_str(" 正文模型增强候选待核验；结构与相近不代表正文事实。");
+    candidate.graph=base;
+    Ok(candidate)
 }
 #[cfg(test)]
 fn prepare_with(config: &EntityConfig, library_id: &str, source_revision: &str, chunks: &[SourceChunk], cached: &BTreeMap<String,String>, cancel: &AtomicBool, progress: &dyn Fn(usize,usize), extract: impl FnMut(&str,usize)->Result<Extraction,String>) -> Result<PreparedGraph,String> {
@@ -354,19 +406,19 @@ fn prepare_with_cache_scope(config: &EntityConfig, route: &str, library_id: &str
                 nodes.entry(id.clone()).or_insert_with(|| EntityNode { id: id.clone(), label:e.name.trim().into(), kind:e.kind.trim().into(), qualifier:e.qualifier.trim().into(), note_id:chunk.note_id.clone() }); ids.push(id);
             }
             let id = digest(&format!("{}\0{}\0{}",ids[0],r.predicate,ids[1]));
-            let edge = edges.entry(id.clone()).or_insert_with(|| EntityEdge { id, source:ids[0].clone(), target:ids[1].clone(), predicate:r.predicate.clone(), evidence:Vec::new() });
+            let edge = edges.entry(id.clone()).or_insert_with(|| EntityEdge { id, source:ids[0].clone(), target:ids[1].clone(), predicate:r.predicate.clone(), evidence:Vec::new(),origin:"model".into(),directed:true,score:None });
             if !edge.evidence.iter().any(|e| e.chunk_id == chunk.chunk_id && e.quote == r.quote) {
                 let start=chunk.text.find(&r.quote).ok_or("KB_ENTITY_EVIDENCE：原句位置不可核对")?;
                 let end=start+r.quote.len();
                 let heading = sections.as_ref().map_or_else(|| chunk.heading.clone(), |s| s.at(*chunk_index-document_start,start).to_string());
-                edge.evidence.push(Evidence {note_id:chunk.note_id.clone(),relative_uri:chunk.relative_uri.clone(),title:chunk.title.clone(),heading,chunk_id:chunk.chunk_id.clone(),quote:r.quote.clone(),source_hash:chunk.source_hash.clone(),source_revision:source_revision.into(),model_id:config.model_id.clone(),provider_id:config.provider_id.clone(),rule_version:RULE.into(),status:"pending-review".into(),quote_start_byte:start,quote_end_byte:end});
+                edge.evidence.push(Evidence {kind:"quote".into(),note_id:chunk.note_id.clone(),relative_uri:chunk.relative_uri.clone(),title:chunk.title.clone(),heading,chunk_id:chunk.chunk_id.clone(),quote:r.quote.clone(),source_hash:chunk.source_hash.clone(),source_revision:source_revision.into(),model_id:config.model_id.clone(),provider_id:config.provider_id.clone(),rule_version:RULE.into(),status:"pending-review".into(),quote_start_byte:start,quote_end_byte:end});
             }
         }
         progress(index+1,pending.len());
     }
     let empty = edges.is_empty();
     let cache = cache.into_iter().map(|(key,value)| serde_json::to_string(&value).map(|value| (key,value)).map_err(|e| e.to_string())).collect::<Result<_,_>>()?;
-    Ok(PreparedGraph {graph:EntityGraph {nodes:nodes.into_values().collect(),edges:edges.into_values().collect(),source_revision:source_revision.into(),generation:0,status:if empty {"empty"} else {"ready"}.into(),message:if empty {"本次正文未抽取到有证据的实体关系"} else {"模型抽取结果待核验；同名实体按来源隔离，可从关系查看原文"}.into(),truncated:false},config_hash:fingerprint,cache})
+    Ok(PreparedGraph {graph:EntityGraph {nodes:nodes.into_values().collect(),edges:edges.into_values().collect(),source_revision:source_revision.into(),generation:0,status:if empty {"empty"} else {"ready"}.into(),message:if empty {"本次正文未抽取到有证据的实体关系"} else {"模型抽取结果待核验；同名实体按来源隔离，可从关系查看原文"}.into(),truncated:false,similarity:SimilarityCoverage::default()},config_hash:fingerprint,cache})
 }
 
 /// Must run inside the same transaction as the full-text snapshot publication.
@@ -384,12 +436,45 @@ pub fn publish_tx(conn: &Connection, library_id: &str, generation: i64, epoch: i
     Ok(())
 }
 
+const GRAPH_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+const GRAPH_SOURCE_FILES: usize = 4096;
+static GRAPH_READ: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hash pinned source handles with a fixed-size buffer, retaining the same raw-byte hash semantics.
+fn source_current(root: &mut super::files::SafeRoot, rel: &str, expected: &str, remaining: &mut u64) -> Result<bool, ()> {
+    let Ok(mut file) = super::files::open_snapshot(root, rel) else { return Ok(false); };
+    let Ok(before) = file.metadata() else { return Ok(false); };
+    if before.len() > *remaining { return Err(()); }
+    let mut sha = Sha256::new(); let mut fnv = 0xcbf29ce484222325u64;
+    let mut buffer = [0u8; 32 * 1024]; let mut size = 0u64;
+    let use_sha = expected.starts_with("sha256:");
+    loop {
+        let limit = buffer.len().min((*remaining).saturating_add(1) as usize);
+        let Ok(n) = file.read(&mut buffer[..limit]) else { return Ok(false); };
+        if n == 0 { break; }
+        if n as u64 > *remaining { *remaining = 0; return Err(()); }
+        size += n as u64; *remaining -= n as u64;
+        if use_sha { sha.update(&buffer[..n]); }
+        else { for b in &buffer[..n] { fnv = (fnv ^ u64::from(*b)).wrapping_mul(0x100000001b3); } }
+    }
+    let Ok(after) = file.metadata() else { return Ok(false); };
+    let Ok(reopened) = super::files::open_snapshot(root, rel) else { return Ok(false); };
+    let (Ok(first_id), Ok(last_id)) = (super::files::snapshot_entity_id(&file), super::files::snapshot_entity_id(&reopened)) else { return Ok(false); };
+    if first_id != last_id || size != before.len() || before.len() != after.len() || before.modified().ok() != after.modified().ok() || root.verify().is_err() { return Ok(false); }
+    Ok(if use_sha { format!("sha256:{:x}", sha.finalize()) == expected } else { format!("fnv1a64:{fnv:016x}") == expected })
+}
+
 fn graph_read_full(conn: &Connection, library_id: &str, project_id: Option<&str>, note_id: Option<&str>) -> Result<EntityGraph,String> {
+    let mut remaining = GRAPH_SOURCE_BYTES;
+    let mut files_checked = 0usize;
+    graph_read_full_budget(conn, library_id, project_id, note_id, &mut remaining, &mut files_checked)
+}
+fn graph_read_full_budget(conn: &Connection, library_id: &str, project_id: Option<&str>, note_id: Option<&str>, remaining: &mut u64, files_checked: &mut usize) -> Result<EntityGraph,String> {
     // Authorization precedes even configuration/status/count reads.
-    ensure_access(conn,library_id,project_id)?; migrate(conn)?;
-    let config = read_config(conn,library_id)?;
+    ensure_access(conn,library_id,project_id)?;
+    let config = read_config_existing(conn,library_id)?;
     let row: Option<(String,String)> = conn.query_row("SELECT g.graphJson,g.configHash FROM kb_entity_generation g JOIN kb_entity_active a ON a.libraryId=g.libraryId AND a.generation=g.generation AND a.epoch=g.epoch WHERE g.libraryId=?1",[library_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
-    let Some((raw,hash)) = row else { return Ok(EntityGraph {nodes:vec![],edges:vec![],source_revision:String::new(),generation:0,status:if config.validate().is_ok(){"not-built"}else{"unconfigured"}.into(),message:if config.validate().is_ok(){"请更新知识库，建立实体关系图"}else{"请选择抽取模型、预算并授权正文发送；向量模型不承担实体关系抽取"}.into(),truncated:false}); };
+    let Some((raw,hash)) = row else { return Ok(EntityGraph {nodes:vec![],edges:vec![],source_revision:String::new(),generation:0,status:if config.validate().is_ok(){"not-built"}else{"unconfigured"}.into(),message:if config.validate().is_ok(){"请更新知识库，建立实体关系图"}else{"请选择抽取模型、预算并授权正文发送；向量模型不承担实体关系抽取"}.into(),truncated:false,similarity:SimilarityCoverage::default()}); };
     let mut graph: EntityGraph = serde_json::from_str(&raw).map_err(|_| "KB_ENTITY_GRAPH：图谱数据不可读取")?;
     if hash != config_hash(&config) {
         graph.status="stale".into(); graph.message="抽取配置已变化，请更新知识库；当前显示上一版本待核验结果".into();
@@ -397,18 +482,33 @@ fn graph_read_full(conn: &Connection, library_id: &str, project_id: Option<&str>
     }
     let mut root = super::enabled_root(conn,library_id)?;
     let mut checked: BTreeMap<String,bool> = BTreeMap::new();
+    let mut budget_hit = false;
     for edge in &mut graph.edges {
         for e in &mut edge.evidence {
             let key = format!("{}\0{}",e.relative_uri,e.source_hash);
-            let current = *checked.entry(key).or_insert_with(|| super::files::read_bytes(&mut root,&e.relative_uri,256*1024*1024).map(|b| if e.source_hash.starts_with("sha256:") { format!("sha256:{:x}",Sha256::digest(&b))==e.source_hash } else {super::files::hash(&b)==e.source_hash}).unwrap_or(false));
+            let current = match checked.get(&key) { Some(current) => *current, None => {
+                let value = if *files_checked >= GRAPH_SOURCE_FILES { Err(()) } else { *files_checked += 1; source_current(&mut root,&e.relative_uri,&e.source_hash,remaining) };
+                if value.is_err() { budget_hit = true; }
+                let current = value.unwrap_or(false); checked.insert(key,current); current
+            }};
             if !current { e.status="stale".into(); graph.status="stale".into(); graph.message="来源已修改、删除或不可读取，过期证据不再作为当前关系提供给AI；请更新知识库".into(); }
         }
+        if matches!(edge.origin.as_str(), "similarity" | "explicit-link") && edge.evidence.iter().any(|e|e.status=="stale") { for e in &mut edge.evidence { e.status="stale".into(); } }
         if project_id.is_some() { edge.evidence.retain(|e|e.status!="stale"); }
     }
+    if budget_hit {graph.status="stale".into(); graph.message="来源复核达到每查询64MiB／4096文件预算；未复核依据不作为当前关系，路径覆盖可能不完整。".into();}
     if let Some(note) = note_id { graph.edges.retain(|e|e.evidence.iter().any(|v|v.note_id==note)); }
-    if project_id.is_some() { graph.edges.retain(|e|!e.evidence.is_empty()); }
+    if project_id.is_some() { graph.similarity=SimilarityCoverage::default(); graph.edges.retain(|e|!e.evidence.is_empty() && e.origin!="similarity"); }
     let used:BTreeSet<_> = graph.edges.iter().flat_map(|e|[e.source.clone(),e.target.clone()]).collect();
     graph.nodes.retain(|n|used.contains(&n.id));
+    // Independent worker connections do not keep a read transaction over file I/O.
+    // Recheck authorization and publication before returning a previously loaded graph.
+    ensure_access(conn,library_id,project_id)?;
+    let current:Option<i64>=conn.query_row("SELECT generation FROM kb_entity_active WHERE libraryId=?1",[library_id],|row|row.get(0)).optional().map_err(|e|e.to_string())?;
+    let generation_matches=if graph.generation==0 {current.is_none()} else {current==Some(graph.generation)};
+    if !generation_matches || config_hash(&read_config_existing(conn,library_id)?)!=config_hash(&config) {
+        return Err("KB_ENTITY_GENERATION_CHANGED：知识库代际或构建配置已变化，请重新加载总览".into());
+    }
     Ok(graph)
 }
 fn limit_graph(graph:&mut EntityGraph,nodes:usize,edges:usize) {
@@ -421,9 +521,12 @@ pub fn graph_read(conn:&Connection,library_id:&str,project_id:Option<&str>,note_
     let mut graph=graph_read_full(conn,library_id,project_id,note_id)?;limit_graph(&mut graph,200,400);Ok(graph)
 }
 #[tauri::command]
-pub fn kb_entities_graph(library_id:String,project_id:Option<String>,note_id:Option<String>) -> Result<EntityGraph,String> {
-    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-    graph_read(conn,&library_id,project_id.as_deref(),note_id.as_deref())
+pub async fn kb_entities_graph(library_id:String,project_id:Option<String>,note_id:Option<String>) -> Result<EntityGraph,String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _admission=GRAPH_READ.try_lock().map_err(|_|"KB_ENTITY_BUSY：图谱正在读取，请重试")?;
+        let conn=db::knowledge_connection()?;
+        graph_read(&conn,&library_id,project_id.as_deref(),note_id.as_deref())
+    }).await.map_err(|_|"KB_ENTITY_GRAPH：图谱读取任务中断")?
 }
 
 #[derive(Debug,Clone,Deserialize)]
@@ -432,8 +535,9 @@ pub struct EntityQuery {
     pub kind:String,pub center:Option<String>,pub direction:String,pub depth:usize,
     pub predicate:Option<String>,pub search:Option<String>,pub start:Option<String>,pub end:Option<String>,
     pub node_limit:usize,pub edge_limit:usize,pub expected_generation:Option<i64>,pub expected_revision:Option<String>,
+    pub include_similarity:bool,pub origin:Option<String>,
 }
-impl Default for EntityQuery {fn default()->Self {Self {kind:"overview".into(),center:None,direction:"both".into(),depth:1,predicate:None,search:None,start:None,end:None,node_limit:200,edge_limit:400,expected_generation:None,expected_revision:None}}}
+impl Default for EntityQuery {fn default()->Self {Self {kind:"overview".into(),center:None,direction:"both".into(),depth:1,predicate:None,search:None,start:None,end:None,node_limit:200,edge_limit:400,expected_generation:None,expected_revision:None,include_similarity:false,origin:None}}}
 #[derive(Debug,Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct EntityQueryResult {
@@ -444,10 +548,14 @@ pub struct EntityQueryResult {
 fn query_graph(mut graph:EntityGraph,query:&EntityQuery)->Result<EntityQueryResult,String> {
     if query.expected_generation.map(|v|v!=graph.generation).unwrap_or(false)||query.expected_revision.as_ref().map(|v|v!=&graph.source_revision).unwrap_or(false) {return Err("KB_ENTITY_GENERATION_CHANGED：知识库代际已变化，请重新加载总览".into());}
     if !["overview","search","neighborhood","path"].contains(&query.kind.as_str())||!["in","out","both"].contains(&query.direction.as_str()) {return Err("KB_ENTITY_QUERY：查询类型或方向无效".into());}
+    graph.edges.retain(|e| e.origin!="similarity" || (query.include_similarity && query.kind!="path" && e.evidence.iter().all(|v|v.status!="stale")));
+    if let Some(origin)=query.origin.as_deref().filter(|v|!v.is_empty()&&*v!="all") { if !["structure","explicit-link","model","similarity"].contains(&origin) {return Err("KB_ENTITY_QUERY：未知关系来源".into());} graph.edges.retain(|e|e.origin==origin); }
     let total_nodes=graph.nodes.len();let total_edges=graph.edges.len();
     let predicates=graph.edges.iter().map(|e|e.predicate.clone()).collect::<BTreeSet<_>>().into_iter().collect();
     let ids:BTreeSet<_>=graph.nodes.iter().map(|n|n.id.clone()).collect();
     if let Some(predicate)=query.predicate.as_deref().filter(|v|!v.is_empty()) {graph.edges.retain(|e|e.predicate==predicate);}
+    if query.kind=="path" { graph.edges.retain(|e|e.directed&&(e.evidence.is_empty()||e.evidence.iter().any(|v|v.status!="stale"))); }
+    let source_budget_exhausted=graph.message.contains("来源复核达到");
     let depth=query.depth.clamp(1,5);let mut budget_exhausted=false;let mut path_nodes=Vec::new();let mut path_edges=Vec::new();let mut found=false;
     match query.kind.as_str() {
         "search"=>{
@@ -461,8 +569,9 @@ fn query_graph(mut graph:EntityGraph,query:&EntityQuery)->Result<EntityQueryResu
             let target=if query.kind=="path" {let end=query.end.as_deref().ok_or("KB_ENTITY_QUERY：缺少路径终点")?;if !ids.contains(end){return Err("KB_ENTITY_QUERY：终点不属于当前授权代际".into());}Some(end)}else{None};
             let mut adjacency:BTreeMap<String,Vec<(String,String)>>=BTreeMap::new();
             for edge in &graph.edges {
-                if query.kind=="path"||query.direction!="in" {adjacency.entry(edge.source.clone()).or_default().push((edge.target.clone(),edge.id.clone()));}
-                if query.kind!="path"&&query.direction!="out" {adjacency.entry(edge.target.clone()).or_default().push((edge.source.clone(),edge.id.clone()));}
+                if query.kind=="path" && !edge.directed {continue;}
+                if !edge.directed || query.kind=="path"||query.direction!="in" {adjacency.entry(edge.source.clone()).or_default().push((edge.target.clone(),edge.id.clone()));}
+                if query.kind!="path"&&(!edge.directed||query.direction!="out") {adjacency.entry(edge.target.clone()).or_default().push((edge.source.clone(),edge.id.clone()));}
             }
             let mut order=vec![root.to_string()];let mut queue=std::collections::VecDeque::from([(root.to_string(),0usize)]);let mut seen=BTreeSet::from([root.to_string()]);let mut parent:BTreeMap<String,(String,String)>=BTreeMap::new();let mut visits=0usize;
             while let Some((node,level))=queue.pop_front() {
@@ -489,24 +598,57 @@ fn query_graph(mut graph:EntityGraph,query:&EntityQuery)->Result<EntityQueryResu
         },
         _=>{},
     }
+    let budget_exhausted=budget_exhausted||source_budget_exhausted;
     let matched_nodes=graph.nodes.len();let matched_edges=graph.edges.len();
     limit_graph(&mut graph,query.node_limit.clamp(1,500),query.edge_limit.clamp(1,1000));
-    let coverage=format!("当前授权发布代际{}；查询完整持久化实体图，显示{} / {}个实体、{} / {}条关系。{}{}正文模型抽取候选待核验；文档引用属于独立确定性视图。",graph.generation,graph.nodes.len(),matched_nodes,graph.edges.len(),matched_edges,if graph.truncated{"显示预算已截断；画面无边不代表不存在关系。"}else{""},if budget_exhausted{"遍历预算耗尽，不能据此断言不存在路径。"}else{""});
+    let coverage=format!("当前授权发布代际{}；查询完整持久化实体图，显示{} / {}个实体、{} / {}条关系。{}{}结构／显式引用来自本地规则，正文模型候选待核验；相近无方向、非事实且不进有向路径。",graph.generation,graph.nodes.len(),matched_nodes,graph.edges.len(),matched_edges,if graph.truncated{"显示预算已截断；画面无边不代表不存在关系。"}else{""},if budget_exhausted{"遍历预算耗尽，不能据此断言不存在路径。"}else{""});
     Ok(EntityQueryResult{graph,total_nodes,total_edges,matched_nodes,matched_edges,scope:query.kind.clone(),direction:query.direction.clone(),depth,path_nodes,path_edges,found,budget_exhausted,coverage,predicates})
 }
 #[tauri::command]
-pub fn kb_entities_query(library_id:String,project_id:Option<String>,query:EntityQuery)->Result<EntityQueryResult,String> {
-    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-    // Full persisted generation is loaded before scope traversal: overview caps
-    // never become an accidental boundary for search, neighbors or paths.
-    query_graph(graph_read_full(conn,&library_id,project_id.as_deref(),None)?,&query)
+pub async fn kb_entities_query(library_id:String,project_id:Option<String>,query:EntityQuery)->Result<EntityQueryResult,String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _admission = GRAPH_READ.try_lock().map_err(|_|"KB_ENTITY_BUSY：图谱正在读取，请重试")?;
+        let conn=db::knowledge_connection()?;
+        let graph=graph_read_full(&conn,&library_id,project_id.as_deref(),None)?;
+        query_graph(graph,&query)
+    }).await.map_err(|_|"KB_ENTITY_GRAPH：图谱查询任务中断")?
+}
+
+/// P1 read commands always require project scope, including desktop callers.
+/// Owner review writes use their separate capability-checked service.
+fn analysis_project(project:Option<String>)->Result<String,String>{
+    project.filter(|p|!p.trim().is_empty()).ok_or_else(||"KB_ACCESS_DENIED：图分析需要项目上下文".into())
+}
+#[tauri::command]
+pub async fn kb_entities_relatedness(library_id:String,project_id:Option<String>,center_id:String,limit:usize)->Result<RelatednessResult,String>{
+    let project=analysis_project(project_id)?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=GRAPH_READ.try_lock().map_err(|_|"KB_ENTITY_BUSY：图谱正在读取，请重试")?;
+        let conn=db::knowledge_connection()?;
+        analysis::relatedness_conn(&conn,&project,&library_id,&center_id,limit)
+    }).await.map_err(|_|"KB_ENTITY_ANALYSIS：相关度查询任务中断")?
+}
+#[tauri::command]
+pub async fn kb_entities_communities(library_id:String,project_id:Option<String>,limit:usize)->Result<CommunityResult,String>{
+    let project=analysis_project(project_id)?;
+    tauri::async_runtime::spawn_blocking(move||{
+        let _admission=GRAPH_READ.try_lock().map_err(|_|"KB_ENTITY_BUSY：图谱正在读取，请重试")?;
+        let conn=db::knowledge_connection()?;
+        analysis::communities_conn(&conn,&project,&library_id,limit)
+    }).await.map_err(|_|"KB_ENTITY_ANALYSIS：社区查询任务中断")?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn config()->EntityConfig {EntityConfig{provider_id:"fixture".into(),model_id:"text-fixture".into(),send_body_consent:true,..Default::default()}}
-    fn chunk()->SourceChunk {SourceChunk{note_id:"n1".into(),relative_uri:"事实.md".into(),title:"事实".into(),heading:"架构".into(),chunk_id:"c1".into(),source_hash:"h1".into(),text:"NestCraft 使用 SQLite 保存知识库索引。".into()}}
+    #[test]
+    fn analysis_ipc_never_falls_back_to_owner_scope(){
+        assert!(analysis_project(None).unwrap_err().starts_with("KB_ACCESS_DENIED"));
+        assert!(analysis_project(Some("  ".into())).is_err());
+        assert_eq!(analysis_project(Some("p".into())).unwrap(),"p");
+    }
+    fn config()->EntityConfig {EntityConfig{strategy:"model-enhanced".into(),provider_id:"fixture".into(),model_id:"text-fixture".into(),send_body_consent:true,..Default::default()}}
+    fn chunk()->SourceChunk {SourceChunk{note_id:"n1".into(),relative_uri:"事实.md".into(),title:"事实".into(),heading:"架构".into(),chunk_id:"c1".into(),source_hash:"h1".into(),legacy_hash:"fnv1a64:fixture".into(),text:"NestCraft 使用 SQLite 保存知识库索引。".into()}}
     fn extracted()->Extraction {serde_json::from_value(json!({"relations":[{"subject":{"name":"NestCraft","kind":"软件","qualifier":"本项目"},"predicate":"使用","object":{"name":"SQLite","kind":"数据库","qualifier":"嵌入式数据库"},"quote":"NestCraft 使用 SQLite 保存知识库索引。"}]})).unwrap()}
     #[test]
     fn natural_language_without_links_produces_typed_directed_evidenced_graph() {
@@ -585,7 +727,7 @@ mod tests {
     #[test]
     fn unauthorized_project_cannot_see_graph_status_or_counts() {let conn=Connection::open_in_memory().unwrap();conn.execute_batch("CREATE TABLE knowledge_library(id TEXT,enabled INTEGER);CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER);INSERT INTO knowledge_library VALUES('l',1);").unwrap();assert!(graph_read(&conn,"l",Some("p"),None).unwrap_err().starts_with("KB_ACCESS_DENIED"));}
     fn graph_chain(count:usize)->EntityGraph {
-        EntityGraph {nodes:(0..count).map(|i|EntityNode{id:format!("n{i}"),label:format!("实体{i}"),kind:"测试类型".into(),qualifier:String::new(),note_id:"fixture".into()}).collect(),edges:(0..count.saturating_sub(1)).map(|i|EntityEdge{id:format!("e{i}"),source:format!("n{i}"),target:format!("n{}",i+1),predicate:if i%2==0{"支持"}else{"使用"}.into(),evidence:vec![]}).collect(),source_revision:"r7".into(),generation:7,status:"ready".into(),message:String::new(),truncated:false}
+        EntityGraph {nodes:(0..count).map(|i|EntityNode{id:format!("n{i}"),label:format!("实体{i}"),kind:"测试类型".into(),qualifier:String::new(),note_id:"fixture".into()}).collect(),edges:(0..count.saturating_sub(1)).map(|i|EntityEdge{id:format!("e{i}"),source:format!("n{i}"),target:format!("n{}",i+1),predicate:if i%2==0{"支持"}else{"使用"}.into(),evidence:vec![],origin:"model".into(),directed:true,score:None}).collect(),source_revision:"r7".into(),generation:7,status:"ready".into(),message:String::new(),truncated:false,similarity:SimilarityCoverage::default()}
     }
     #[test]
     fn full_generation_queries_do_not_inherit_overview_display_caps() {
@@ -618,6 +760,25 @@ mod tests {
         conn.execute("UPDATE kb_entity_config SET configJson=?1",[serde_json::to_string(&config()).unwrap()]).unwrap();
         std::fs::write(directory.join("事实.md"),"正文已替换").unwrap();let owner=graph_read(&conn,"l",None,None).unwrap();assert_eq!(owner.status,"stale");assert_eq!(owner.edges[0].evidence[0].status,"stale");let ai=graph_read(&conn,"l",Some("p"),None).unwrap();assert!(ai.edges.is_empty()&&ai.nodes.is_empty());
         std::fs::remove_file(directory.join("事实.md")).unwrap();std::fs::remove_dir(&directory).unwrap();
+    }
+    #[test]
+    fn streamed_source_validation_uses_raw_bytes_across_files_and_stops_at_budget() {
+        use std::io::Write;
+        let dir=std::env::temp_dir().join(format!("nestcraft-entity-stream-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let bytes=[b'z';32*1024];let mut sha=Sha256::new();let mut fnv=0xcbf29ce484222325u64;
+        for name in ["first.txt","second.txt"] {
+            let mut file=std::fs::File::create(dir.join(name)).unwrap();
+            for _ in 0..128 { file.write_all(&bytes).unwrap();if name=="first.txt" {sha.update(bytes);for byte in bytes {fnv=(fnv^u64::from(byte)).wrapping_mul(0x100000001b3);}} }
+        }
+        let mut root=super::super::files::SafeRoot::new(&dir).unwrap();let mut remaining=8*1024*1024;
+        let sha=format!("sha256:{:x}",sha.finalize());let fnv=format!("fnv1a64:{fnv:016x}");
+        assert_eq!(source_current(&mut root,"first.txt",&sha,&mut remaining),Ok(true));
+        assert_eq!(source_current(&mut root,"second.txt",&fnv,&mut remaining),Ok(true));
+        assert_eq!(remaining,0);assert_eq!(source_current(&mut root,"first.txt",&sha,&mut remaining),Err(()));
+        std::fs::write(dir.join("first.txt"),"改动").unwrap();remaining=1024;
+        assert_eq!(source_current(&mut root,"first.txt",&sha,&mut remaining),Ok(false));
+        drop(root);std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn local_http_chat_fixture_runs_request_parse_and_evidence_validation() {

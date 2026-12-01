@@ -603,6 +603,7 @@ pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
 
 #[tauri::command]
 pub fn chat_abort(session_id: String) -> Result<(), String> {
+    crate::commands::model_routing_gateway::cancel_session(&session_id);
     if let Some(entry) = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?.get(&session_id) {
         let _ = entry.abort.send(true);
     }
@@ -1155,7 +1156,7 @@ fn first_confirmed_settled_at(session_id: &str) -> Result<Option<i64>, String> {
 }
 
 /// 只开放当前适配器能生成明确原生参数的模式；未知或危险模式必须拒绝。
-fn validate_permission(cli_id: &str, permission_id: Option<&str>) -> Result<(), String> {
+pub(crate) fn validate_permission(cli_id: &str, permission_id: Option<&str>) -> Result<(), String> {
     if !matches!(cli_id, "claude" | "codex" | "grok") { return Err("未知 CLI".into()); }
     // CR-099：与设置界面按 CLI 的定义保持一致，避免「界面能选、发送被拒」。
     // 每档都必须能映射到该 CLI 真实存在的启动参数，映射见 spawn_cli。
@@ -1167,6 +1168,24 @@ fn validate_permission(cli_id: &str, permission_id: Option<&str>) -> Result<(), 
         Some("default" | "agent" | "full") if cli_id == "grok" => Ok(()),
         Some(_) => Err("该 CLI 不支持所选权限模式，发送已拒绝".into()),
     }
+}
+
+/// `exec resume` 没有 `--sandbox` 选项，续接必须通过同义配置项保留显式权限。
+fn codex_permission_args(permission_id: Option<&str>, resuming: bool) -> Vec<String> {
+    let (sandbox, approval) = match permission_id {
+        Some("plan") => ("read-only", "never"),
+        Some("agent") => ("workspace-write", "never"),
+        Some("auto") => ("workspace-write", "on-request"),
+        Some("full") => ("danger-full-access", "never"),
+        _ => return vec![],
+    };
+    let mut args = if resuming {
+        vec!["-c".into(), format!("sandbox_mode=\"{sandbox}\"")]
+    } else {
+        vec!["--sandbox".into(), sandbox.into()]
+    };
+    args.extend(["-c".into(), format!("approval_policy=\"{approval}\"")]);
+    args
 }
 
 // ---------- CR-059 D3：CLI 任务模型路由在派发链路的消费 ----------
@@ -1221,6 +1240,27 @@ fn route_table_for_cli(conn: &rusqlite::Connection, cli_id: &str) -> RouteTable 
     serde_json::from_value::<RouteTable>(route).unwrap_or_default()
 }
 
+/// CR-115：复用现有任务分类和匹配；保留兜底为独立备选，供派发方校验模型资格。
+pub(crate) fn subagent_cli_models(
+    conn: &rusqlite::Connection, cli_id: &str, task: &str, session_effort: &str,
+) -> (Option<(String, String)>, Option<(String, String)>) {
+    let table = route_table_for_cli(conn, cli_id);
+    let task_types = detect_task_types(task);
+    let effort_or_session = |effort: &str| {
+        if effort.trim().is_empty() { session_effort.to_string() } else { effort.to_string() }
+    };
+    let slot = matching_route_slot(&table, &task_types)
+        .map(|slot| (slot.model.trim().to_string(), effort_or_session(&slot.effort)));
+    let fallback = (!table.fallback.model.trim().is_empty()).then(||
+        (table.fallback.model.trim().to_string(), effort_or_session(&table.fallback.effort)));
+    (slot, fallback)
+}
+
+fn matching_route_slot<'a>(table: &'a RouteTable, task_types: &[String]) -> Option<&'a RouteSlot> {
+    table.slots.iter().find(|slot| !slot.model.trim().is_empty()
+        && slot.types.iter().any(|kind| task_types.contains(kind)))
+}
+
 /// 按任务类型解析要使用的模型与思考档位。
 ///
 /// 规则（CR-059 §4.4）：命中任务类型的第一个模型槽优先；未命中或槽位模型为空时使用兜底；
@@ -1231,14 +1271,9 @@ fn resolve_route(
     session_model: &str,
     session_effort: &str,
 ) -> (String, String, String) {
-    if !task_types.is_empty() {
-        for slot in &table.slots {
-            if slot.model.trim().is_empty() { continue; }
-            if slot.types.iter().any(|t| task_types.iter().any(|want| want == t)) {
-                let effort = if slot.effort.trim().is_empty() { session_effort.to_string() } else { slot.effort.clone() };
-                return (slot.model.clone(), effort, format!("按任务类型 {} 命中模型槽", task_types.join("/")));
-            }
-        }
+    if let Some(slot) = matching_route_slot(table, task_types) {
+        let effort = if slot.effort.trim().is_empty() { session_effort.to_string() } else { slot.effort.clone() };
+        return (slot.model.clone(), effort, format!("按任务类型 {} 命中模型槽", task_types.join("/")));
     }
     if !table.fallback.model.trim().is_empty() {
         let effort = if table.fallback.effort.trim().is_empty() { session_effort.to_string() } else { table.fallback.effort.clone() };
@@ -1606,7 +1641,7 @@ impl Drop for CliImages {
     }
 }
 
-fn spawn_cli(
+pub(crate) fn spawn_cli(
     cli_id: &str,
     model_id: &str,
     effort: &str,
@@ -1712,21 +1747,7 @@ fn spawn_cli(
             // 权限覆盖置于供应商覆盖之后，禁止旧 override 抢占显式模式。
             // CR-099：五档与界面一致。auto 交给原生审批通道裁决（on-request），
             // full 放开沙箱并关闭审批——界面已就风险单独提示。
-            match permission_id {
-                Some("plan") => {
-                    c.arg("--sandbox").arg("read-only").arg("-c").arg("approval_policy=\"never\"");
-                }
-                Some("agent") => {
-                    c.arg("--sandbox").arg("workspace-write").arg("-c").arg("approval_policy=\"never\"");
-                }
-                Some("auto") => {
-                    c.arg("--sandbox").arg("workspace-write").arg("-c").arg("approval_policy=\"on-request\"");
-                }
-                Some("full") => {
-                    c.arg("--sandbox").arg("danger-full-access").arg("-c").arg("approval_policy=\"never\"");
-                }
-                _ => {}
-            }
+            c.args(codex_permission_args(permission_id, resume_ref.is_some()));
             c
         }
         "grok" => {
@@ -2897,6 +2918,27 @@ mod tests {
         assert!(validate_permission("unknown", None).is_err());
         let payload: SendPayload = serde_json::from_str(r#"{"sessionId":"s","content":"x","refs":[],"attachments":[]}"#).unwrap();
         assert!(payload.permission_id.is_none());
+    }
+
+    #[test]
+    fn codex_resume_preserves_each_permission_without_exec_flags() {
+        let cases = [
+            ("default", ""),
+            ("plan", "sandbox_mode=\"read-only\""),
+            ("agent", "sandbox_mode=\"workspace-write\""),
+            ("auto", "sandbox_mode=\"workspace-write\""),
+            ("full", "sandbox_mode=\"danger-full-access\""),
+        ];
+        for (mode, sandbox) in cases {
+            let fresh = codex_permission_args(Some(mode), false);
+            let resume = codex_permission_args(Some(mode), true);
+            assert_eq!(resume.iter().filter(|arg| *arg == "--sandbox").count(), 0);
+            assert_eq!(fresh.iter().filter(|arg| *arg == "--sandbox").count(), usize::from(mode != "default"));
+            if !sandbox.is_empty() {
+                assert!(resume.iter().any(|arg| arg == sandbox), "续接需保留 {mode} 沙箱");
+                assert!(!fresh.iter().any(|arg| arg == sandbox), "新建执行应使用 --sandbox {mode}");
+            }
+        }
     }
 
     #[test]

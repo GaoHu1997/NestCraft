@@ -19,7 +19,7 @@ use serde::Serialize;
 use tauri::Manager;
 use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, UNIX_EPOCH}};
 
-const PARSER_VERSION: &str = "stream-text-v1";
+const PARSER_VERSION: &str = "canonical-text-pdf-ooxml-v2";
 const CHUNKER_VERSION: &str = "scalar-line-2048-v1";
 const ENCODING_VERSION: &str = "strict-utf8-bom-utf16-keep-eol-v1";
 // v2：searchText 只存"下一块开头的 512 字节 lookahead"，正文由 text 列复用；
@@ -128,6 +128,11 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
       searchText TEXT NOT NULL, startByte INTEGER NOT NULL, endByte INTEGER NOT NULL,
       searchEndByte INTEGER NOT NULL, startLine INTEGER NOT NULL, endLine INTEGER NOT NULL, heading TEXT NOT NULL,
       UNIQUE(libraryId,noteId,parseGeneration,ordinal)
+    );
+    CREATE TABLE IF NOT EXISTS kb_canonical_locator (
+      libraryId TEXT NOT NULL, noteId TEXT NOT NULL, parseGeneration TEXT NOT NULL,
+      ordinal INTEGER NOT NULL, locatorJson TEXT NOT NULL, coverage TEXT NOT NULL, warning TEXT NOT NULL,
+      PRIMARY KEY(libraryId,noteId,parseGeneration,ordinal)
     );
     CREATE INDEX IF NOT EXISTS idx_kb_snap_chunk_owner ON kb_snap_chunk(createdGeneration,chunkKey);
     CREATE TABLE IF NOT EXISTS kb_snap_managed_entity (
@@ -755,8 +760,16 @@ impl<'a> Builder<'a>{
         if self.title.len()>4096{return Err("INDEX_TITLE_TOO_LARGE".into());}
         self.relative=relative.to_string();
         let is_text=files::markdown(Path::new(relative))||files::indexable_text(Path::new(relative));
+        let structured=super::parser::supported(relative);
+        let mut coverage=if is_text{"text".to_string()}else{"metadata".to_string()};
+        let mut canonical=None;
+        if structured {
+            self.phase("parsing",false)?;
+            let parsed=super::parser::parse(&mut file,relative,cancel)?;
+            coverage=parsed.coverage.clone();canonical=Some(parsed);
+        }
         // Only existing stable note identities are reused; no new move mapping.
-        let reusable:Option<(i64,String,i64)>=self.conn.prepare_cached("SELECT m.generation,m.parseGeneration,m.chunkCount FROM kb_snap_member m JOIN kb_snap_control c ON c.libraryId=m.libraryId AND c.activeGeneration=m.generation WHERE m.libraryId=?1 AND m.noteId=?2 AND m.sourceHash=?3 AND m.legacyHash=?4 AND m.sourceSize=?5 AND m.parserVersion=?6 AND m.chunkerVersion=?7 AND m.encodingVersion=?8 AND m.contextVersion=?9 AND m.optionsHash=?10 AND m.coverage=?11").map_err(db_error)?.query_row(params![self.spec.library,self.note,hash.sha256,hash.fnv,hash.bytes.to_string(),PARSER_VERSION,CHUNKER_VERSION,ENCODING_VERSION,CONTEXT_VERSION,options_hash(),if is_text{"text"}else{"metadata"}],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_error)?;
+        let reusable:Option<(i64,String,i64)>=self.conn.prepare_cached("SELECT m.generation,m.parseGeneration,m.chunkCount FROM kb_snap_member m JOIN kb_snap_control c ON c.libraryId=m.libraryId AND c.activeGeneration=m.generation WHERE m.libraryId=?1 AND m.noteId=?2 AND m.sourceHash=?3 AND m.legacyHash=?4 AND m.sourceSize=?5 AND m.parserVersion=?6 AND m.chunkerVersion=?7 AND m.encodingVersion=?8 AND m.contextVersion=?9 AND m.optionsHash=?10 AND m.coverage=?11").map_err(db_error)?.query_row(params![self.spec.library,self.note,hash.sha256,hash.fnv,hash.bytes.to_string(),PARSER_VERSION,CHUNKER_VERSION,ENCODING_VERSION,CONTEXT_VERSION,options_hash(),coverage],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_error)?;
         let reusable=match reusable{
             Some((generation,parse,chunks))=>match engine_for(self.conn,&self.spec.library,generation){
                 Ok(engine)=>Some((generation,parse,chunks,engine)),
@@ -772,11 +785,38 @@ impl<'a> Builder<'a>{
                 Engine::Tantivy=>self.copy_tantivy_parse(generation,&parse)?
             };
             if expected<1||count as i64!=expected{return Err("INDEX_REUSE_COUNT_MISMATCH".into());}
+            if self.parse!=parse{self.conn.execute("INSERT INTO kb_canonical_locator(libraryId,noteId,parseGeneration,ordinal,locatorJson,coverage,warning) SELECT libraryId,noteId,?4,ordinal,locatorJson,coverage,warning FROM kb_canonical_locator WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3",params![self.spec.library,self.note,parse,self.parse]).map_err(db_error)?;}
             #[cfg(test)] STAGE_STATS.with(|s|s.borrow_mut().reused_files+=1);
             count
         }else{
             self.parse=new_id("parse");
-            if is_text {
+            if let Some(parsed)=canonical.take(){
+                let warning=parsed.warning;
+                let blocks=parsed.blocks;
+                let count=blocks.len().max(1);
+                if blocks.is_empty(){
+                    self.push(None,StreamChunk{ordinal:0,start:0,end:0,start_line:0,end_line:0,text:String::new(),heading:String::new()},String::new(),"metadata")?;
+                    let metadata_locator=serde_json::json!({"schemaVersion":1,"kind":"unknown","precision":"unknown","sourceRevision":hash.sha256});
+                    self.conn.execute("INSERT OR REPLACE INTO kb_canonical_locator VALUES(?1,?2,?3,0,?4,?5,?6)",params![self.spec.library,self.note,self.parse,metadata_locator.to_string(),coverage,warning]).map_err(db_error)?;
+                }else{
+                    // CR-117：规范化分块也必须满足“前一块 suffix == 后一块 primary 前 512 字节”的
+                    // 检索重叠不变式；否则 Tantivy 校验会拒绝整代（INDEX_SUFFIX_MISMATCH）。
+                    let suffixes:Vec<String>=blocks.iter().enumerate().map(|(i,_)|match blocks.get(i+1){
+                        Some(next)=>{let mut e=SEARCH_OVERLAP.min(next.text.len());while !next.text.is_char_boundary(e){e-=1;}next.text[..e].to_string()},
+                        None=>String::new(),
+                    }).collect();
+                    let mut line=1usize;
+                    for (idx,block) in blocks.into_iter().enumerate() {
+                        ensure_build(self.conn,self.spec,self.cancel)?;
+                        let mut locator=block.locator;locator["sourceRevision"]=serde_json::json!(hash.sha256);
+                        let end_line=advance_lines(&block.text,line,false).0;
+                        self.conn.execute("INSERT OR REPLACE INTO kb_canonical_locator VALUES(?1,?2,?3,?4,?5,?6,?7)",params![self.spec.library,self.note,self.parse,block.ordinal as i64,serde_json::to_string(&locator).map_err(|e|format!("LOCATOR_JSON: {e}"))?,coverage,warning]).map_err(db_error)?;
+                        self.push(None,StreamChunk{ordinal:block.ordinal,start:block.start,end:block.end,start_line:line,end_line,text:block.text,heading:String::new()},suffixes[idx].clone(),"body")?;
+                        line=end_line;
+                    }
+                }
+                count
+            }else if is_text {
                 #[cfg(test)] let _timer=StageTimer::new(Stage::Parse);
                 self.phase("parsing",false)?;
                 file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
@@ -803,7 +843,7 @@ impl<'a> Builder<'a>{
         if initial_stat!=stat_token(&file.metadata().map_err(|e|e.to_string())?){return Err("SOURCE_CHANGED: 原件在读取期间改变".into());}
         ensure_build(self.conn,self.spec,self.cancel)?;
         let tx=self.conn.unchecked_transaction().map_err(db_error)?;
-        tx.prepare_cached("INSERT INTO kb_snap_member(libraryId,generation,noteId,relativeUri,title,parseGeneration,sourceHash,legacyHash,sourceSize,statIdentity,coverage,chunkCount,parserVersion,chunkerVersion,encodingVersion,contextVersion,optionsHash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)").map_err(db_error)?.execute(params![self.spec.library,self.spec.generation,self.note,relative,self.title,self.parse,hash.sha256,hash.fnv,hash.bytes.to_string(),initial_stat,if is_text{"text"}else{"metadata"},count as i64,PARSER_VERSION,CHUNKER_VERSION,ENCODING_VERSION,CONTEXT_VERSION,options_hash()]).map_err(db_error)?;
+        tx.prepare_cached("INSERT INTO kb_snap_member(libraryId,generation,noteId,relativeUri,title,parseGeneration,sourceHash,legacyHash,sourceSize,statIdentity,coverage,chunkCount,parserVersion,chunkerVersion,encodingVersion,contextVersion,optionsHash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)").map_err(db_error)?.execute(params![self.spec.library,self.spec.generation,self.note,relative,self.title,self.parse,hash.sha256,hash.fnv,hash.bytes.to_string(),initial_stat,coverage,count as i64,PARSER_VERSION,CHUNKER_VERSION,ENCODING_VERSION,CONTEXT_VERSION,options_hash()]).map_err(db_error)?;
         self.write_progress(&tx,"building",self.files+1)?;
         tx.commit().map_err(db_error)?;
         self.files+=1;self.last_progress=Instant::now();
@@ -811,6 +851,27 @@ impl<'a> Builder<'a>{
         Ok(())
     }
 }
+fn validate_canonical_locators(conn:&Connection,spec:&BuildSpec,relative:&str,note:&str,parse:&str,source_hash:&str,expected_chunks:i64)->Result<(),String>{
+    if !super::parser::supported(relative){return Ok(());}
+    let rows={let mut stmt=conn.prepare("SELECT c.ordinal,c.kind,l.ordinal,l.locatorJson,l.coverage,l.warning FROM kb_snap_member m JOIN kb_snap_chunk c ON c.libraryId=m.libraryId AND c.noteId=m.noteId AND c.parseGeneration=m.parseGeneration LEFT JOIN kb_canonical_locator l ON l.libraryId=c.libraryId AND l.noteId=c.noteId AND l.parseGeneration=c.parseGeneration AND l.ordinal=c.ordinal WHERE m.libraryId=?1 AND m.generation=?2 AND m.noteId=?3 AND m.parseGeneration=?4 ORDER BY c.ordinal").map_err(db_error)?;
+        let mapped=stmt.query_map(params![spec.library,spec.generation,note,parse],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?))).map_err(db_error)?;
+        mapped.collect::<Result<Vec<_>,_>>().map_err(db_error)?};
+    if rows.len() as i64!=expected_chunks{return Err("MANIFEST_LOCATOR_CHUNK_MISMATCH".into());}
+    for (index,(ordinal,kind,locator_ordinal,raw,coverage,warning)) in rows.into_iter().enumerate(){
+        if ordinal!=index as i64||locator_ordinal!=Some(ordinal){return Err("MANIFEST_LOCATOR_ORDINAL_MISMATCH".into());}
+        let raw=raw.ok_or("MANIFEST_LOCATOR_MISSING")?;
+        let coverage=coverage.ok_or("MANIFEST_LOCATOR_COVERAGE_MISSING")?;
+        let warning=warning.ok_or("MANIFEST_LOCATOR_WARNING_MISSING")?;
+        if raw.len()>16*1024||warning.len()>4096||!matches!(coverage.as_str(),"text_ready"|"metadata_only"|"failed"|"unsupported") {return Err("MANIFEST_LOCATOR_LIMIT_OR_COVERAGE".into());}
+        let locator:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"MANIFEST_LOCATOR_JSON_INVALID")?;
+        if locator.get("schemaVersion").and_then(|v|v.as_u64())!=Some(1)||locator.get("kind").and_then(|v|v.as_str()).is_none_or(str::is_empty)||locator.get("precision").and_then(|v|v.as_str()).is_none_or(str::is_empty)||locator.get("sourceRevision").and_then(|v|v.as_str())!=Some(source_hash)||serde_json::to_vec(&locator).map_or(true,|v|v.len()>16*1024){return Err("MANIFEST_LOCATOR_SCHEMA_OR_SOURCE_MISMATCH".into());}
+        if (kind=="body")!=(coverage=="text_ready")||(kind=="body"&&locator["kind"]=="unknown")||(kind=="metadata"&&coverage=="text_ready"){return Err("MANIFEST_LOCATOR_COVERAGE_KIND_MISMATCH".into());}
+    }
+    let extra:i64=conn.query_row("SELECT COUNT(*) FROM kb_canonical_locator WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3",params![spec.library,note,parse],|r|r.get(0)).map_err(db_error)?;
+    if extra!=expected_chunks{return Err("MANIFEST_LOCATOR_ORPHAN".into());}
+    Ok(())
+}
+fn digest_field(digest:&mut Sha256,value:&[u8]){digest.update((value.len()as u64).to_le_bytes());digest.update(value);}
 fn validate_manifest(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool)->Result<(String,i64),String>{
     #[cfg(test)] let _timer=StageTimer::new(Stage::Validation);
     let mut heartbeat=Instant::now();
@@ -823,6 +884,8 @@ fn validate_manifest(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool)->Resul
         if stat_token(&file.metadata().map_err(|e|e.to_string())?)!=expected{return Err("SOURCE_CHANGED: 源集合版本改变".into());}
         let (expected_chunks,actual_chunks,min_ordinal,max_ordinal):(i64,i64,Option<i64>,Option<i64>)=conn.prepare_cached("SELECT m.chunkCount,COUNT(c.chunkKey),MIN(c.ordinal),MAX(c.ordinal) FROM kb_snap_member m LEFT JOIN kb_snap_chunk c ON c.libraryId=m.libraryId AND c.noteId=m.noteId AND c.parseGeneration=m.parseGeneration WHERE m.libraryId=?1 AND m.generation=?2 AND m.relativeUri=?3 GROUP BY m.noteId").map_err(db_error)?.query_row(params![spec.library,spec.generation,relative],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(db_error)?;
         if expected_chunks<1||actual_chunks!=expected_chunks||min_ordinal!=Some(0)||max_ordinal!=Some(expected_chunks-1){return Err("MANIFEST_CHUNK_MISMATCH".into());}
+        let (note,parse,hash):(String,String,String)=conn.query_row("SELECT noteId,parseGeneration,sourceHash FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 AND relativeUri=?3",params![spec.library,spec.generation,relative],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(db_error)?;
+        validate_canonical_locators(conn,spec,relative,&note,&parse,&hash,expected_chunks)?;
         seen+=1;
         if heartbeat.elapsed()>=PROGRESS_INTERVAL{conn.execute("UPDATE kb_snap_job SET updatedAt=?2 WHERE id=?1 AND phase='validating'",params![spec.id,now_ms()]).map_err(db_error)?;heartbeat=Instant::now();}
         Ok(())
@@ -837,7 +900,13 @@ fn validate_manifest(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool)->Resul
             let mapped=stmt.query_map(params![spec.library,spec.generation,after],|r|Ok((r.get::<_,String>(0)?,(0..12).map(|i|if i==6{r.get::<_,i64>(i).map(|v|v.to_string())}else{r.get::<_,String>(i)}).collect::<Result<Vec<_>,_>>()?))).map_err(db_error)?;
             mapped.collect::<Result<Vec<_>,_>>().map_err(db_error)?};
         if rows.is_empty(){break;}
-        for(note,fields)in rows{after=note;for field in fields{digest.update((field.len()as u64).to_le_bytes());digest.update(field.as_bytes());}}
+        for(note,fields)in rows{
+            after=note.clone();let parse=fields[4].clone();
+            for field in fields{digest_field(&mut digest,field.as_bytes());}
+            let mut stmt=conn.prepare("SELECT ordinal,locatorJson,coverage,warning FROM kb_canonical_locator WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 ORDER BY ordinal").map_err(db_error)?;
+            let mut rows=stmt.query(params![spec.library,note,parse]).map_err(db_error)?;
+            while let Some(row)=rows.next().map_err(db_error)?{ensure_build(conn,spec,cancel)?;digest_field(&mut digest,row.get::<_,i64>(0).map_err(db_error)?.to_string().as_bytes());for i in 1..4{digest_field(&mut digest,row.get::<_,String>(i).map_err(db_error)?.as_bytes());}}
+        }
     }
     Ok((format!("sha256:{:x}",digest.finalize()),count))
 }
@@ -883,8 +952,8 @@ fn prepare_links(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,ready:Optio
 }
 
 fn entity_sources(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,ready:Option<&tantivy_engine::Ready>)->Result<Vec<super::entities::SourceChunk>,String>{
-    let mut stmt=conn.prepare("SELECT m.noteId,m.relativeUri,m.title,c.heading,c.chunkKey,m.sourceHash,c.text FROM kb_snap_member m JOIN kb_snap_chunk c ON c.libraryId=m.libraryId AND c.noteId=m.noteId AND c.parseGeneration=m.parseGeneration WHERE m.libraryId=?1 AND m.generation=?2 AND c.kind='body' ORDER BY m.noteId,c.ordinal").map_err(db_error)?;
-    let rows=stmt.query_map(params![spec.library,spec.generation],|r|Ok(super::entities::SourceChunk{note_id:r.get(0)?,relative_uri:r.get(1)?,title:r.get(2)?,heading:r.get(3)?,chunk_id:r.get::<_,i64>(4)?.to_string(),source_hash:r.get(5)?,text:r.get(6)?})).map_err(db_error)?;
+    let mut stmt=conn.prepare("SELECT m.noteId,m.relativeUri,m.title,c.heading,c.chunkKey,m.sourceHash,c.text,m.legacyHash FROM kb_snap_member m JOIN kb_snap_chunk c ON c.libraryId=m.libraryId AND c.noteId=m.noteId AND c.parseGeneration=m.parseGeneration WHERE m.libraryId=?1 AND m.generation=?2 AND c.kind='body' ORDER BY m.noteId,c.ordinal").map_err(db_error)?;
+    let rows=stmt.query_map(params![spec.library,spec.generation],|r|Ok(super::entities::SourceChunk{note_id:r.get(0)?,relative_uri:r.get(1)?,title:r.get(2)?,heading:r.get(3)?,chunk_id:r.get::<_,i64>(4)?.to_string(),source_hash:r.get(5)?,text:r.get(6)?,legacy_hash:r.get(7)?})).map_err(db_error)?;
     let mut sources=Vec::new();let mut bytes=0usize;
     for row in rows{ensure_build(conn,spec,cancel)?;let mut row=row.map_err(db_error)?;if let Some(ready)=ready{row.text=ready.candidate_primary(conn,spec,row.chunk_id.parse().map_err(|_|"KB_ENTITY_CHUNK_KEY")?,cancel)?;}bytes=bytes.saturating_add(row.text.len());if bytes>64*1024*1024{return Err("KB_ENTITY_SOURCE_LIMIT: 本轮抽取正文工作集超过64MiB，未发布；请缩小知识库后重试".into());}sources.push(row);}
     Ok(sources)
@@ -1110,6 +1179,30 @@ fn piece_text(conn:&Connection,lib:&str,generation:i64,key:i64,hit:bool,sql_text
         Engine::Tantivy=>{let(_,primary,suffix)=tantivy_engine::load(conn,lib,generation,key)?;Ok(if hit{format!("{primary}{suffix}")}else{primary})}
     }
 }
+/// 旧数据库或最小测试夹具可能尚无 canonical locator 表；缺失表按“无定位行”处理，
+/// 走文本行号回退，而不是把整个读取判成失败。其它数据库错误仍然上抛。
+fn missing_locator_table(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(_, m) if m.as_deref().is_some_and(|s| s.contains("no such table")))
+}
+pub(crate) fn canonical_locator(conn:&Connection,view:&ChunkView)->Result<serde_json::Value,String>{
+    let row:Option<(String,String,String)>=match conn.query_row("SELECT locatorJson,coverage,warning FROM kb_canonical_locator WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 AND ordinal=?4",params![view.library_id,view.note_id,view.parse_generation,view.ordinal as i64],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional(){
+        Ok(row)=>row,
+        Err(e)if missing_locator_table(&e)=>None,
+        Err(e)=>return Err(db_error(e)),
+    };
+    if let Some((raw,coverage,warning))=row{
+        let locator:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"INDEX_LOCATOR_INVALID")?;
+        if !locator.is_object()||locator["schemaVersion"]!=1||locator["sourceRevision"].as_str()!=Some(&view.source_hash)||locator["kind"].as_str().is_none()||locator["precision"].as_str().is_none(){return Err("INDEX_LOCATOR_INVALID".into());}
+        return Ok(serde_json::json!({"locator":locator,"coverage":coverage,"warning":warning}));
+    }
+    let relative:Option<String>=match conn.query_row("SELECT relativeUri FROM kb_snap_member WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 LIMIT 1",params![view.library_id,view.note_id,view.parse_generation],|r|r.get(0)).optional(){
+        Ok(row)=>row,
+        Err(e)if missing_locator_table(&e)=>None,
+        Err(e)=>return Err(db_error(e)),
+    };
+    if relative.as_deref().is_some_and(super::parser::supported){return Err("INDEX_LOCATOR_MISSING: 结构化定位缺失，需重建索引".into());}
+    Ok(serde_json::json!({"locator":{"schemaVersion":1,"kind":"text","precision":"line","sourceRevision":view.source_hash,"startLine":view.start_line,"endLine":view.end_line},"coverage":"text_ready","warning":""}))
+}
 pub(super) fn advance_lines(text:&str,mut line:usize,mut previous_cr:bool)->(usize,bool){
     for c in text.chars(){if c=='\r'||(c=='\n'&&!previous_cr){line=line.saturating_add(1);}previous_cr=c=='\r';}
     (line,previous_cr)
@@ -1247,6 +1340,7 @@ fn gc_once(conn:&Connection,library:Option<&str>,cancel:&AtomicBool)->Result<boo
         if !other{
             let changed=conn.execute("DELETE FROM kb_snap_chunk WHERE chunkKey IN (SELECT chunkKey FROM kb_snap_chunk WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 LIMIT 64)",params![lib,note,parse]).map_err(db_error)?;
             if changed>0{return Ok(true);}
+            conn.execute("DELETE FROM kb_canonical_locator WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3",params![lib,note,parse]).map_err(db_error)?;
         }
         conn.execute("DELETE FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 AND noteId=?3",params![lib,id,note]).map_err(db_error)?;
         return Ok(true);
@@ -1289,6 +1383,32 @@ mod snapshot_tests {
         fn search(&self,q:&str)->(Vec<RawHit>,bool){search_library(&self.conn,&self.lib,&kb_index::parse_query(q).unwrap()).unwrap().unwrap()}
     }
     impl Drop for Fixture {fn drop(&mut self){let conn=std::mem::replace(&mut self.conn,Connection::open_in_memory().unwrap());drop(conn);let _=fs::remove_dir_all(&self.root);}}
+    #[test]
+    fn canonical_pdf_docx_search_locator_reuse_both_engines(){
+        for engine in [Engine::Sqlite,Engine::Tantivy]{
+            let mut f=Fixture::new();
+            if engine==Engine::Tantivy{
+                // 磁盘库必须放在被索引的库根之外：SQLite 独占该文件，若位于库内，
+                // 索引遍历会把它当源文件打开并遇到共享冲突（os error 32）。
+                let disk_path=std::env::temp_dir().join(format!("{}.db",new_id("canonical-disk")));
+                let disk=Connection::open(&disk_path).unwrap();
+                disk.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,sourceRef TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,sourceKind TEXT NOT NULL DEFAULT 'managed-directory'); CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT,contentHash TEXT);").unwrap();
+                disk.execute("INSERT INTO knowledge_library(id,sourceRef) VALUES(?1,?2)",params![f.lib,f.root.to_string_lossy()]).unwrap();performance::migrate(&disk).unwrap();migrate(&disk).unwrap();f.conn=disk;
+            }
+            f.write("real.pdf",super::super::parser::test_pdf(true));f.write("real.docx",super::super::parser::test_docx());
+            for _ in 0..2{
+                let spec=begin_build_engine(&f.conn,"test-owner",&f.lib,&new_id("canonical"),engine).unwrap();
+                build_snapshot(&f.conn,&spec,&AtomicBool::new(false),&Limits{logical_bytes:16*1024*1024,disk_bytes:u64::MAX,check_space:false}).unwrap();
+                let hits=f.search("中文").0;assert_eq!(hits.len(),2,"{engine:?}");
+                for hit in hits{
+                    let view=read_hit_conn(&f.conn,&f.lib,spec.generation,hit.chunk_key,None).unwrap();assert!(view.content.contains("中文"));
+                    let loc=canonical_locator(&f.conn,&view).unwrap();assert_eq!(loc["coverage"],"text_ready");
+                    if hit.relative_uri.ends_with(".pdf"){assert_eq!(loc["locator"]["pageOrdinal"],1);}else{assert_eq!(loc["locator"]["paragraphOrdinal"],1);}
+                    assert_eq!(view.end_byte-view.start_byte,view.content.len());
+                }
+            }
+        }
+    }
     #[test]
     fn fulltext_snapshot_handles_empty_and_metadata_without_faking_body(){
         let f=Fixture::new();f.write("empty.txt",b"");f.write("guide.md","# Guide\nneedle 中文\n");f.write("attachment.pdf",b"%PDF-1.7 opaque");
@@ -1364,6 +1484,22 @@ mod snapshot_tests {
         assert_eq!(reference.match_end.unwrap()-reference.match_start.unwrap(),512);
         let expected=hash_reader(&mut std::io::Cursor::new(&source),&AtomicBool::new(false)).unwrap();assert_eq!(reference.source_hash,expected.sha256);
         assert_ne!(expected.sha256,hash_reader(&mut std::io::Cursor::new(text.as_bytes()),&AtomicBool::new(false)).unwrap().sha256);
+    }
+    #[test]
+    fn entity_sources_carry_raw_legacy_hash_for_semantic_projection(){
+        let f=Fixture::new();let bytes="\u{feff}# 中文标题\r\n\r\n含原始字节的正文。\r\n".as_bytes();
+        f.write("hash.md",bytes);
+        let observed=std::rc::Rc::new(std::cell::Cell::new(false));let observed_hook=observed.clone();
+        BEFORE_ENGINE_PREPARE.with(|hook|*hook.borrow_mut()=Some(Box::new(move |conn,spec|{
+            let cancel=AtomicBool::new(false);
+            let sources=entity_sources(conn,spec,&cancel,None).unwrap();assert!(!sources.is_empty());
+            let expected=hash_reader(&mut std::io::Cursor::new(bytes),&cancel).unwrap();
+            assert!(sources.iter().all(|s|s.source_hash==expected.sha256 && s.legacy_hash==expected.fnv));
+            assert_eq!(expected.fnv,super::super::files::hash(bytes));
+            assert_ne!(expected.fnv,super::super::files::hash(sources[0].text.as_bytes()));
+            observed_hook.set(true);
+        })));
+        f.build();assert!(observed.get(),"must execute assertions before generation publication");
     }
     #[test]
     fn cancelled_or_source_changed_build_never_replaces_active(){

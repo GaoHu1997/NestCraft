@@ -36,7 +36,7 @@ window.OfficeAI = (function () {
       { role: "assistant", time: "10:06", text: `**汇报结构建议**\n\n- 第 1 页：范围与背景。${first ? `依据《${first.file.name}》：${summary(first)}` : "等待选择资料。"}\n- 第 2 页：资料证据。${second ? `优先复核《${second.file.name}》中的口径与结论。` : "尚无可引用证据。"}\n- 第 3 页：行动与待确认事项。明确负责人、下一次复核节点；未核验的数字不作为结论。\n\n当前仅完成合成结构整理。生成文件前，请确认来源、受众和发送范围；候选不会覆盖原件，接受后仍需保存。`, sources: first?.citation ? [first.citation] : [], officeAction: { kind: "ppt", purpose: `整理${p.name}三页评审汇报` }, tools: [{ name: "office.outline", state: "完成", arg: "三页汇报结构", detail: "只拟定结构 · 未生成或发送文件" }] }
     ];
     const s = { id, title: seeded ? p.name + (n ? " · 汇报结构" : " · 资料简报") : "新会话", status: seeded ? "success" : "read", updated: seeded ? "今天 · 仿真" : "刚刚", tokens: "用量未知", duration: "未计时", messages, goal: seeded ? "核对本项目来源，整理可审阅的报告与汇报；保留待确认事项。" : "", tasks: seeded ? [{ title: "确认当前项目资料范围", state: "completed" }, { title: n ? "拟定汇报结构与证据位置" : "整理简报与资料口径", state: "completed" }, { title: "确认来源后生成并人工审阅", state: "pending" }] : [] };
-    s.state = { ...clone(defaults), aiSession: id, aiMessages: messages, aiOpen: true };
+    s.state = { ...clone(defaults), aiRunner: seeded ? "cli" : "platform", aiSession: id, aiMessages: messages, aiOpen: true };
     s.data = { stats: stats(seeded ? 1 : 0), subagents: seeded ? [{ cli: "claude", title: n ? "汇报结构核对（合成）" : "资料口径核对（合成）", model: codeAI.modelCatalog.current.model, duration: "未计时", tokens: "用量未知", status: "已完成" }] : [], background: seeded && first ? [{ jobId: id + "-inspect", cmd: "office.inspect " + first.path, state: "已结束", exit: "0", duration: "未计时", output: "合成结构检查已结束。未启动真实命令，未写入原件。" }] : [], feedback: [], current: clone(codeAI.modelCatalog.current) };
     s.office = null;
     return s;

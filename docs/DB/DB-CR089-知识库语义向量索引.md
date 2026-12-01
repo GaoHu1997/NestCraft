@@ -33,6 +33,14 @@ CREATE INDEX IF NOT EXISTS kb_embed_library ON kb_embed(libraryId, noteId);
 | 模型升级/替换 | `modelVersion` 不匹配的行视为无效，后台重建 |
 | 索引损坏 | 删除表或按库删除后全量重建（可取消、有进度） |
 
+## BUG-016 增量一致性修正（2026-11-30）
+
+- 复用现有kb_embed与knowledge_note_index，无新增持久表或列，无生产数据迁移。revision统一为原件字节FNV hash；modelVersion保持独立，固定512token及既有分块口径未变。
+- 保存后先提交正文／关键词与源hash，再合并进入后台增量任务；推理脱离共享业务连接锁。任务用独立连接及TEMP staging，仅在批量全部成功、原件hash／库根／库revision／note路径登记仍一致时，以短事务替换该篇向量。
+- 完整性检查涵盖预期chunkKey集合、行数、源revision／sourcePath、模型ID／版本、维度／BLOB长度；无变化不推理、不改向量updatedAt。空正文清旧向量；已删除note清孤儿。不可读取或超8MiB原件不再保留可召回旧向量，关键词与原文不删除，语义任务报告待重试。
+- 语义查询只召回当前登记源revision、模型版本及合法维度的向量，避免增量进行中混合旧口径。推理失败保留旧行但过期行被查询过滤；不中断正文保存。
+- staging为连接私有临时表、2MiB缓存且temp_store=FILE，中断不公开半份结果；下次启动重新校验并补齐。仅本次来源缺陷修正，不以DROP表作为日常升级或修复操作。
+
 ## 迁移与回退
 
 - 仅新增表，无历史数据迁移；`db::migrate()` 中 `CREATE TABLE IF NOT EXISTS`。

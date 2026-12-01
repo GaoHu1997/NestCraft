@@ -7,6 +7,8 @@ use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "kb_permissions.rs"]
+pub(crate) mod permissions;
 #[path = "knowledge_files.rs"]
 mod files;
 #[path = "kb_performance.rs"]
@@ -22,6 +24,12 @@ pub mod graph;
 pub mod tools;
 #[path = "kb_semantic.rs"]
 pub mod semantic;
+#[path = "kb_compile.rs"]
+pub mod compile;
+#[path = "kb_compile_host.rs"]
+pub mod compile_host;
+#[path = "kb_parser.rs"]
+pub(crate) mod parser;
 #[path = "kb_snapshot.rs"]
 pub mod snapshot;
 #[path = "kb_entities.rs"]
@@ -40,6 +48,12 @@ pub mod onlyoffice;
 pub(crate) mod memory_sync;
 pub use files::{ExportResult, ImportOutcome, KnowledgeFileData, KnowledgeFileInfo, RecycleItem, UploadItem, UploadResult};
 
+/// Resolve a stable canonical ordinal to the current snapshot's physical key.
+pub(crate) fn canonical_chunk_key_by_ordinal(conn:&Connection,library:&str,note:&str,ordinal:usize)->Result<i64,String>{verified::canonical_chunk_key_by_ordinal(conn,library,note,ordinal)}
+/// Canonical source adapter for trusted owner compilation and project-bound callers.
+pub(crate) fn canonical_source_input(conn:&Connection,project:Option<&str>,library:&str,note:&str,chunk_key:i64)->Result<compile::SourceInput,String>{verified::canonical_source_input(conn,project,library,note,chunk_key)}
+pub(crate) fn verify_canonical_source(conn:&Connection,project:Option<&str>,source:&compile::SourceRef)->Result<(),String>{verified::verify_canonical_source(conn,project,source)}
+pub(crate) fn canonical_source_manifest(conn:&Connection,project:Option<&str>,library:&str,cursor:Option<&str>,limit:usize)->Result<(Vec<compile::SourceInput>,Option<String>),String>{let page=verified::canonical_source_manifest(conn,project,library,cursor,limit)?;Ok((page.sources,page.next_cursor))}
 fn enabled_root(conn: &Connection, id: &str) -> Result<files::SafeRoot, String> {
     let source: String = conn.query_row(
         "SELECT sourceRef FROM knowledge_library WHERE id=?1 AND enabled=1 AND sourceKind IN ('managed-directory','personal-memory')",
@@ -168,10 +182,9 @@ fn publish_note(conn: &Connection, id: &str, rel: &str, content: &str) -> Result
     tx.commit().map_err(|e| e.to_string())?;
     // CR-089：语义向量与正文解耦；编码失败只记日志，不影响已保存的正文。
     if is_md {
-        let chunks = semantic::chunk_text(content);
-        if let Err(error) = semantic::upsert_embeddings(conn, id, &note_id, rel, &hash, &chunks) {
-            eprintln!("[CR-089] 语义索引更新失败（正文已保存）：{error}");
-        }
+        // BUG-016: never infer while the save command holds MUTATION/shared DB.
+        // The worker reloads the committed source and compare-publishes its hash.
+        semantic::schedule_library(id);
     }
     Ok(note_id)
 }
@@ -877,31 +890,18 @@ pub fn kb_grants(project_id: Option<String>) -> Result<Vec<LibraryGrant>, String
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut stmt = conn.prepare(
-        "SELECT l.id,l.name,g.projectId,COALESCE(g.readAllowed,0) FROM knowledge_library l
+        "SELECT l.id,l.name,g.projectId,COALESCE(g.readAllowed,0),COALESCE(g.writeAllowed,0),COALESCE(g.deleteAllowed,0) FROM knowledge_library l
          LEFT JOIN project_library_grant g ON g.libraryId=l.id AND (?1 IS NULL OR g.projectId=?1) ORDER BY l.name",
     ).map_err(|e| e.to_string())?;
     let rows = stmt.query_map([project_id.as_deref()],|r| Ok(LibraryGrant { library_id:r.get(0)?,library_name:r.get(1)?,
-        project_id:r.get(2)?,read_allowed:r.get::<_,i64>(3)? != 0 }))
+        project_id:r.get(2)?,read_allowed:r.get::<_,i64>(3)? != 0,write_allowed:r.get::<_,i64>(4)? != 0,delete_allowed:r.get::<_,i64>(5)? != 0 }))
         .map_err(|e| e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string());
     rows
 }
 #[tauri::command]
-pub fn kb_grant_set(project_id: String, library_id: String, read_allowed: bool) -> Result<(), String> {
+pub fn kb_grant_set(project_id: String, library_id: String, read_allowed: bool, write_allowed: Option<bool>, delete_allowed: Option<bool>) -> Result<(), String> {
     let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    if read_allowed {
-        enabled_root(conn,&library_id)?;
-    }
-    // CR-037：授权写路径同事务递增 revision（每次变化 +1），撤权保留历史行（readAllowed=0），
-    // 不再删除行——侧栏原生绑定的授权复检依赖 revision 失配检测（DB-FEAT-001 CR-037 节）。
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    tx.execute(
-        "INSERT INTO project_library_grant(projectId,libraryId,readAllowed,revision,updatedAt,actor) VALUES(?1,?2,?3,1,?4,'owner')
-         ON CONFLICT(projectId,libraryId) DO UPDATE SET readAllowed=?3, revision=revision+1, updatedAt=?4",
-        rusqlite::params![project_id,library_id,if read_allowed {1} else {0},now_ms()],
-    ).map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(())
+    permissions::set(guard.as_ref().ok_or("db not initialized")?, &project_id, &library_id, read_allowed, write_allowed, delete_allowed)
 }
 pub(crate) fn authorized(conn: &Connection, project_id: Option<&str>) -> Result<Vec<String>, String> {
     let Some(pid) = project_id else { return Ok(vec![]); };
@@ -949,31 +949,34 @@ pub fn gateway_read_chunk(project_id: Option<&str>, library_id: &str, note_id: &
     proof.recheck(&conn,project_id)?;
     Ok(view)
 }
+/// CR-117: one verified request path shared by IPC, platform and stdio MCP.
+pub(crate) fn ai_gateway(project:&str,tool:&str,args:&serde_json::Value)->Result<serde_json::Value,String>{
+    let _permit=performance::foreground_permit()?;
+    let conn=db::knowledge_connection()?;
+    gateway_request(&conn,Some(project),tool,args)
+}
+fn gateway_request(conn:&Connection,project:Option<&str>,tool:&str,args:&serde_json::Value)->Result<serde_json::Value,String>{
+    let _ai=if tool=="knowledge.list"{None}else{Some(verified::gateway_permit()?)};
+    match tool {
+        "knowledge.list"=>gateway_list_conn(conn,project),
+        "knowledge.search"=>{
+            let libraries=args.get("libIds").filter(|v|!v.is_null()).map(|v|v.as_array().ok_or("libIds必须为数组").and_then(|a|a.iter().map(|v|v.as_str().map(str::to_string).ok_or("libIds必须为字符串数组")).collect::<Result<Vec<_>,_>>())).transpose()?;
+            verified::search_scoped(conn,project,args.get("query").and_then(|v|v.as_str()).ok_or("缺少query")?,libraries.as_deref())
+        },
+        "knowledge.read"=>verified::read_request(conn,project,args),
+        "knowledge.read_many"=>{
+            let notes=args.get("notes").or_else(||args.get("items")).and_then(|v|v.as_array()).ok_or("缺少notes/items")?;
+            verified::read_many(conn,project,notes)
+        },
+        _=>Err("未知知识工具；AI不提供文件写入操作".into()),
+    }
+}
 #[tauri::command]
 pub async fn kb_gateway(project_id: Option<String>, tool: String, args_json: Option<String>) -> Result<serde_json::Value, String> {
     let input=args_json.unwrap_or_default();
     if input.len()>65536{return Err("知识请求超过64KiB".into());}
     let args:serde_json::Value=if input.is_empty(){serde_json::json!({})}else{serde_json::from_str(&input).map_err(|_|"知识请求JSON无效")?};
-    performance::blocking(move|conn|{
-        let _ai=if tool=="knowledge.list" {None} else {Some(verified::gateway_permit()?)};
-        let project=project_id.as_deref();
-        match tool.as_str(){
-            "knowledge.list"=>gateway_list_conn(&conn,project),
-            "knowledge.search"=>verified::search(&conn,project,args.get("query").and_then(|v|v.as_str()).ok_or("缺少query")?),
-            "knowledge.read"=>{
-                let library=args.get("libraryId").and_then(|v|v.as_str()).ok_or("缺少libraryId")?;
-                let max=args.get("maxBytes").and_then(|v|v.as_u64()).map(|n|n.min(8192)as usize);
-                let cursor=args.get("hitRef").or_else(||args.get("cursor")).and_then(|v|v.as_str());
-                let note=args.get("noteId").and_then(|v|v.as_str());
-                let (view,proof,_prepared)=verified::read(&conn,project,library,note,cursor,max)?;
-                let result=serde_json::to_value(view).map_err(|e|e.to_string())?;
-                proof.recheck(&conn,project)?;
-                Ok(result)
-            },
-            "knowledge.read_many"=>verified::read_many(&conn,project,args.get("notes").and_then(|v|v.as_array()).ok_or("缺少notes")?),
-            _=>Err("未知知识工具；AI不提供文件写入操作".into()),
-        }
-    }).await
+    performance::blocking(move|conn|gateway_request(&conn,project_id.as_deref(),&tool,&args)).await
 }
 
 #[cfg(test)]

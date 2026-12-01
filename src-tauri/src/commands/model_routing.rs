@@ -1,0 +1,470 @@
+//! CR-118：模型路由组配置与虚拟模型候选。
+//! 组只保存真实 provider/model 引用；不复制端点、凭证、上下文或模型配置。
+
+use crate::{
+    db,
+    models::{EffortMap, ModelCandidate, Provider},
+};
+use serde::{Deserialize, Serialize};
+
+pub(crate) const ROUTE_PROVIDER_ID: &str = "__route_groups__";
+const ROUTE_SETTINGS_KEY: &str = "model.routing.v1";
+const MAX_GROUPS: usize = 64;
+const MAX_MEMBERS: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RouteMember {
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RouteGroup {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub strategy: String,
+    pub members: Vec<RouteMember>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RouteConfig {
+    pub version: u32,
+    pub groups: Vec<RouteGroup>,
+}
+
+fn read_config(conn: &rusqlite::Connection) -> Result<RouteConfig, String> {
+    let raw: Option<Option<String>> = conn
+        .query_row(
+            "SELECT value FROM setting_default WHERE scope='global' AND key=?1",
+            [ROUTE_SETTINGS_KEY],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(Some(raw)) = raw else {
+        return Ok(RouteConfig {
+            version: 1,
+            groups: Vec::new(),
+        });
+    };
+    let config: RouteConfig =
+        serde_json::from_str(&raw).map_err(|_| "模型路由配置格式损坏，请修复后重试".to_string())?;
+    if config.version != 1 || config.groups.len() > MAX_GROUPS {
+        return Err("模型路由配置版本或数量无效".into());
+    }
+    validate_config_shape(&config)?;
+    Ok(config)
+}
+
+fn validate_config_shape(config: &RouteConfig) -> Result<(), String> {
+    if config.version != 1 || config.groups.len() > MAX_GROUPS {
+        return Err("路由组最多可配置 64 个且版本必须为 1".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for group in &config.groups {
+        if !group.id.starts_with("route-")
+            || group.id.len() > 80
+            || !group
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || !ids.insert(group.id.as_str())
+        {
+            return Err("路由组编号无效或重复".into());
+        }
+        let name = group.name.trim();
+        if name.is_empty() || name.chars().count() > 80 || !names.insert(name.to_lowercase()) {
+            return Err("路由组名称为空、过长或重复".into());
+        }
+        if !matches!(group.strategy.as_str(), "order" | "rotate" | "speed") {
+            return Err("路由组规则无效".into());
+        }
+        if group.members.is_empty() || group.members.len() > MAX_MEMBERS {
+            return Err(format!("路由组「{name}」成员数量须为 1～{MAX_MEMBERS}"));
+        }
+        let mut members = std::collections::HashSet::new();
+        for member in &group.members {
+            if member.provider_id.trim().is_empty() || member.model_id.trim().is_empty() {
+                return Err("路由成员缺少供应商或模型 ID".into());
+            }
+            if !members.insert((member.provider_id.as_str(), member.model_id.as_str())) {
+                return Err(format!("路由组「{name}」含有重复模型"));
+            }
+            if member.provider_id == ROUTE_PROVIDER_ID {
+                return Err("路由组不能嵌套".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_new_member(conn: &rusqlite::Connection, member: &RouteMember) -> Result<(), String> {
+    let provider: Provider = crate::commands::providers::load_providers_inner(conn)?
+        .into_iter()
+        .find(|p| p.id == member.provider_id)
+        .ok_or("路由成员供应商不存在")?;
+    let model = provider
+        .models
+        .iter()
+        .find(|m| m.model_id == member.model_id)
+        .ok_or("路由成员模型不存在")?;
+    if !model.text || model.image_gen {
+        return Err("路由组只能添加可对话的文本模型".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn model_routing_list() -> Result<RouteConfig, String> {
+    let guard = db::conn()?;
+    read_config(guard.as_ref().ok_or("db not initialized")?)
+}
+
+#[tauri::command]
+pub fn model_routing_save(route_group: RouteGroup) -> Result<RouteConfig, String> {
+    let mut guard = db::conn()?;
+    let conn = guard.as_mut().ok_or("db not initialized")?;
+    save_group(conn, route_group)
+}
+
+fn save_group(
+    conn: &mut rusqlite::Connection,
+    route_group: RouteGroup,
+) -> Result<RouteConfig, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut config = read_config(&tx)?;
+    let previous = config.groups.iter().find(|g| g.id == route_group.id);
+    for member in &route_group.members {
+        if previous.is_none_or(|old| !old.members.contains(member)) {
+            validate_new_member(&tx, member)?;
+        }
+    }
+    let mut next = route_group;
+    next.name = next.name.trim().to_string();
+    let position = config.groups.iter().position(|g| g.id == next.id);
+    if let Some(index) = position {
+        config.groups[index] = next;
+    } else {
+        config.groups.push(next);
+    }
+    validate_config_shape(&config)?;
+    tx.execute(
+        "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global',?1,?2,?3) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value,updatedAt=excluded.updatedAt",
+        rusqlite::params![ROUTE_SETTINGS_KEY, serde_json::to_string(&config).map_err(|e| e.to_string())?, crate::models::now_ms()],
+    ).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn model_routing_delete(id: String) -> Result<RouteConfig, String> {
+    let mut guard = db::conn()?;
+    let conn = guard.as_mut().ok_or("db not initialized")?;
+    delete_group(conn, &id)
+}
+
+fn delete_group(conn: &mut rusqlite::Connection, id: &str) -> Result<RouteConfig, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut config = read_config(&tx)?;
+    config.groups.retain(|g| g.id != id);
+    tx.execute(
+        "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global',?1,?2,?3) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value,updatedAt=excluded.updatedAt",
+        rusqlite::params![ROUTE_SETTINGS_KEY, serde_json::to_string(&config).map_err(|e| e.to_string())?, crate::models::now_ms()],
+    ).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(config)
+}
+
+pub(crate) fn config_for(conn: &rusqlite::Connection) -> Result<RouteConfig, String> {
+    read_config(conn)
+}
+
+pub(crate) fn parse_model_id(model: &str, protocol: &str) -> Result<String, String> {
+    let (id, selected) = model
+        .rsplit_once("::")
+        .ok_or("路由模型标识无效，请重新选择路由组")?;
+    if selected != protocol || !matches!(selected, "anthropic" | "openai") {
+        return Err("路由组与当前请求协议不兼容".into());
+    }
+    Ok(id.to_string())
+}
+
+pub(crate) fn validate_selection(
+    conn: &rusqlite::Connection,
+    model: &str,
+    protocol: &str,
+    effort: Option<&str>,
+) -> Result<ModelCandidate, String> {
+    parse_model_id(model, protocol)?;
+    let providers = crate::commands::providers::load_providers_inner(conn)?;
+    let real = crate::commands::model_route::model_candidates_from(&providers);
+    let candidate = candidates(conn, &real)?
+        .into_iter()
+        .find(|c| c.model_id == model && c.protocol == protocol)
+        .ok_or("路由组已删除、停用或没有有效成员，请重新选择模型")?;
+    if effort.is_some_and(|e| !e.is_empty() && !candidate.efforts.contains_key(e)) {
+        return Err("路由组成员不共同支持当前思考档位，请重新选择档位".into());
+    }
+    Ok(candidate)
+}
+
+pub(crate) fn candidates(
+    conn: &rusqlite::Connection,
+    real: &[ModelCandidate],
+) -> Result<Vec<ModelCandidate>, String> {
+    let config = read_config(conn)?;
+    let mut output = Vec::new();
+    for group in config.groups.iter().filter(|g| g.enabled) {
+        let members: Vec<&ModelCandidate> = group
+            .members
+            .iter()
+            .flat_map(|member| {
+                real.iter().filter(move |m| {
+                    m.provider_id == member.provider_id && m.model_id == member.model_id
+                })
+            })
+            .collect();
+        let protocols: std::collections::BTreeSet<String> =
+            members.iter().map(|m| m.protocol.clone()).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let multiple_protocols = protocols.len() > 1;
+        for protocol in protocols {
+            let compatible: Vec<&&ModelCandidate> =
+                members.iter().filter(|m| m.protocol == protocol).collect();
+            if compatible.is_empty() {
+                continue;
+            }
+            let compatible_refs: Vec<&ModelCandidate> = compatible.iter().map(|m| **m).collect();
+            output.push(ModelCandidate {
+                provider_id: ROUTE_PROVIDER_ID.into(),
+                provider_name: "路由组".into(),
+                protocol: protocol.clone(),
+                model_row_id: format!("{}:{}:{}", ROUTE_PROVIDER_ID, group.id, protocol),
+                model_id: format!("{}::{}", group.id, protocol),
+                display_name: if multiple_protocols {
+                    format!(
+                        "{} · {}",
+                        group.name,
+                        if protocol == "anthropic" {
+                            "Anthropic"
+                        } else {
+                            "OpenAI"
+                        }
+                    )
+                } else {
+                    group.name.clone()
+                },
+                vision: compatible.iter().all(|m| m.vision),
+                default_effort: common_default(&compatible),
+                efforts: common_efforts(&compatible_refs),
+                context_window: compatible
+                    .iter()
+                    .map(|m| m.context_window.filter(|n| *n > 0).unwrap_or(32768))
+                    .min(),
+                max_tokens: compatible.iter().filter_map(|m| m.max_tokens).min(),
+            });
+        }
+    }
+    Ok(output)
+}
+
+fn common_efforts(members: &[&ModelCandidate]) -> EffortMap {
+    let Some(first) = members.first() else {
+        return EffortMap::new();
+    };
+    first
+        .efforts
+        .iter()
+        .filter(|(key, wire)| members.iter().all(|m| m.efforts.get(*key) == Some(*wire)))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn common_default(members: &[&&ModelCandidate]) -> Option<String> {
+    let Some(default) = members.first().and_then(|m| m.default_effort.clone()) else {
+        return None;
+    };
+    members
+        .iter()
+        .all(|m| {
+            m.default_effort.as_deref() == Some(default.as_str())
+                && m.efforts.contains_key(&default)
+        })
+        .then_some(default)
+}
+
+use rusqlite::OptionalExtension;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn route_config_rejects_duplicate_and_nested_members() {
+        let group = RouteGroup {
+            id: "route-1".into(),
+            name: "组".into(),
+            enabled: true,
+            strategy: "rotate".into(),
+            members: vec![
+                RouteMember {
+                    provider_id: "p".into(),
+                    model_id: "m".into(),
+                },
+                RouteMember {
+                    provider_id: "p".into(),
+                    model_id: "m".into(),
+                },
+            ],
+        };
+        assert!(validate_config_shape(&RouteConfig {
+            version: 1,
+            groups: vec![group]
+        })
+        .unwrap_err()
+        .contains("重复"));
+    }
+    #[test]
+    fn route_config_rejects_invalid_strategy() {
+        let group = RouteGroup {
+            id: "route-1".into(),
+            name: "组".into(),
+            enabled: true,
+            strategy: "auto".into(),
+            members: vec![RouteMember {
+                provider_id: "p".into(),
+                model_id: "m".into(),
+            }],
+        };
+        assert!(validate_config_shape(&RouteConfig {
+            version: 1,
+            groups: vec![group]
+        })
+        .unwrap_err()
+        .contains("规则"));
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    fn group() -> RouteGroup {
+        RouteGroup {
+            id: "route-test".into(),
+            name: "测试组".into(),
+            enabled: true,
+            strategy: "order".into(),
+            members: vec![RouteMember {
+                provider_id: "deleted-provider".into(),
+                model_id: "removed-model".into(),
+            }],
+        }
+    }
+    fn fixture() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,updatedAt INTEGER,PRIMARY KEY(scope,key));").unwrap();
+        let config = RouteConfig {
+            version: 1,
+            groups: vec![group()],
+        };
+        conn.execute(
+            "INSERT INTO setting_default VALUES('global',?1,?2,0)",
+            rusqlite::params![ROUTE_SETTINGS_KEY, serde_json::to_string(&config).unwrap()],
+        )
+        .unwrap();
+        conn
+    }
+    #[test]
+    fn persists_edits_invalid_references_and_deletion() {
+        let mut conn = fixture();
+        let mut g = group();
+        g.name = " 改名 ".into();
+        g.enabled = false;
+        g.strategy = "speed".into();
+        let saved = save_group(&mut conn, g).unwrap();
+        assert_eq!(saved.groups[0].name, "改名");
+        assert_eq!(
+            read_config(&conn).unwrap().groups[0].members,
+            group().members
+        );
+        assert!(delete_group(&mut conn, "route-test")
+            .unwrap()
+            .groups
+            .is_empty());
+        assert!(read_config(&conn).unwrap().groups.is_empty());
+    }
+    #[test]
+    fn failed_save_rolls_back_and_shape_limits_are_checked() {
+        let mut conn = fixture();
+        let mut g = group();
+        g.name = "".into();
+        assert!(save_group(&mut conn, g).is_err());
+        assert_eq!(read_config(&conn).unwrap().groups[0].name, "测试组");
+        let mut config = RouteConfig {
+            version: 1,
+            groups: (0..65)
+                .map(|i| {
+                    let mut g = group();
+                    g.id = format!("route-{i}");
+                    g.name = format!("组{i}");
+                    g
+                })
+                .collect(),
+        };
+        assert!(validate_config_shape(&config).is_err());
+        config.groups = vec![group()];
+        config.groups[0].members[0].provider_id = ROUTE_PROVIDER_ID.into();
+        assert!(validate_config_shape(&config).unwrap_err().contains("嵌套"));
+    }
+    #[test]
+    fn damaged_and_unknown_version_configs_are_reported() {
+        let conn = fixture();
+        conn.execute("UPDATE setting_default SET value='broken'", [])
+            .unwrap();
+        assert!(read_config(&conn).is_err());
+        conn.execute(
+            r#"UPDATE setting_default SET value='{"version":2,"groups":[]}'"#,
+            [],
+        )
+        .unwrap();
+        assert!(read_config(&conn).is_err());
+    }
+    #[test]
+    fn virtual_candidates_keep_protocol_and_conservative_capacity() {
+        let conn = fixture();
+        let mut first = ModelCandidate {
+            provider_id: "deleted-provider".into(),
+            provider_name: "提供者".into(),
+            protocol: "openai".into(),
+            model_row_id: "m".into(),
+            model_id: "removed-model".into(),
+            display_name: "模型".into(),
+            vision: true,
+            default_effort: None,
+            efforts: Default::default(),
+            context_window: None,
+            max_tokens: Some(1000),
+        };
+        let mut second = first.clone();
+        second.protocol = "anthropic".into();
+        second.context_window = Some(200000);
+        let rows = candidates(&conn, &[first.clone(), second]).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .any(|r| r.model_id == "route-test::openai" && r.context_window == Some(32768)));
+        assert_eq!(
+            parse_model_id("route-test::openai", "openai").unwrap(),
+            "route-test"
+        );
+        assert!(parse_model_id("route-test::anthropic", "openai").is_err());
+        first.provider_id = "other".into();
+        assert!(candidates(&conn, &[first]).unwrap().is_empty());
+    }
+}

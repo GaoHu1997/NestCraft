@@ -62,6 +62,14 @@ impl ContextBudget {
     }
 
     pub fn load(conn: &Connection, provider: &str, model: &str) -> Result<Self, String> {
+        if provider == crate::commands::model_routing::ROUTE_PROVIDER_ID {
+            let providers = crate::commands::providers::load_providers_inner(conn)?;
+            let real = crate::commands::model_route::model_candidates_from(&providers);
+            let route = crate::commands::model_routing::candidates(conn, &real)?.into_iter()
+                .find(|candidate| candidate.model_id == model)
+                .ok_or("路由组不可用或没有上下文兼容成员")?;
+            return Ok(Self::from_model(route.context_window, route.max_tokens));
+        }
         let (window, output) = conn.query_row(
             "SELECT contextWindow,maxTokens FROM model WHERE providerId=?1 AND modelId=?2",
             params![provider, model],

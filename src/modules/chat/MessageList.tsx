@@ -423,12 +423,36 @@ function buildBlocks(msgs: UiMessage[]): Block[] {
   return out;
 }
 
-function ToolSummaryIcon({ category }: { category: ToolCategory }) {
-  return <Icon name={category === "change" ? "edit" : category === "run" ? "terminal" : category === "explore" ? "search" : "wrench"} size={16} />;
+/** CR-116（UI-CR116-v2）：过程图标统一为 20px 容器 + 14px 线性图形。 */
+function ProcessIcon(props: { kind: ToolCategory | "thinking" | "agent" | "group"; failed?: boolean }) {
+  const { kind, failed } = props;
+  const tone = kind === "thinking" ? "think" : kind === "agent" ? "agent" : kind === "group" ? "group" : "tool";
+  return <span className={`chat-ico chat-ico-${tone}${failed ? " is-fail" : ""}`} aria-hidden="true">
+    <ProcessIconGlyph kind={kind} />
+  </span>;
 }
 
-function BrainOutline() {
-  return <svg className="chat-thinking-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5c-1-3-6-2-6 1-3 0-4 5-2 7-1 3 1 6 4 6 0 3 4 3 4 0V5Zm0 0c1-3 6-2 6 1 3 0 4 5 2 7 1 3-1 6-4 6 0 3-4 3-4 0" /><path d="M6 6c0 2 1 3 3 3M4 13c2-1 4 0 4 2M18 6c0 2-1 3-3 3m5 4c-2-1-4 0-4 2" /></svg>;
+function ProcessIconGlyph({ kind }: { kind: ToolCategory | "thinking" | "agent" | "group" }) {
+  const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
+  if (kind === "thinking") {
+    return <svg viewBox="0 0 16 16" {...common}><path d="M3 4a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2v-2a2 2 0 0 1-1-2Z" /><path d="M5.5 6.5h.01M8 6.5h.01M10.5 6.5h.01" strokeWidth={1.9} /></svg>;
+  }
+  if (kind === "agent") {
+    return <svg viewBox="0 0 16 16" {...common}><circle cx="8" cy="3.5" r="1.75" /><circle cx="3.5" cy="12" r="1.75" /><circle cx="12.5" cy="12" r="1.75" /><path d="m7 5-2.5 5.5M9 5l2.5 5.5M5.5 12h5" /></svg>;
+  }
+  if (kind === "group") {
+    return <svg viewBox="0 0 16 16" {...common}><path d="m8 2 5.5 3L8 8 2.5 5Z" /><path d="M2.5 8 8 11l5.5-3M2.5 11 8 14l5.5-3" /></svg>;
+  }
+  if (kind === "change") {
+    return <svg viewBox="0 0 16 16" {...common}><path d="M11.5 2.5 13.5 4.5 6 12H4v-2Z" /><path d="M10 4l2 2M4 14h8" /></svg>;
+  }
+  if (kind === "run") {
+    return <svg viewBox="0 0 16 16" {...common}><rect x="2.5" y="3" width="11" height="10" rx="2" /><path d="m6 7 1.5 1.5L6 10M9 10h2" /></svg>;
+  }
+  if (kind === "explore") {
+    return <svg viewBox="0 0 16 16" {...common}><circle cx="7" cy="7" r="3.75" /><path d="m10 10 3.5 3.5" /></svg>;
+  }
+  return <svg viewBox="0 0 16 16" {...common}><path d="M9.5 2.5a3.4 3.4 0 0 0-4 4.5L2.7 10a1.6 1.6 0 0 0 2.3 2.3L8 9.5a3.4 3.4 0 0 0 4.5-4l-2 2-2-.5-.5-2Z" /></svg>;
 }
 
 function ToolBlock({ pair, part }: ToolItem) {
@@ -450,7 +474,7 @@ function ToolBlock({ pair, part }: ToolItem) {
     <div className="chat-msg">
       <div className={`chat-toolblock ${status}`}>
         <details className="chat-tool-detail">
-          <summary className="chat-tool-summary" aria-label={summary.text}><ToolSummaryIcon category={summary.category} /><span>{summary.text}</span><Icon className="chat-tool-chevron" name="chevronRight" size={14} /></summary>
+          <summary className="chat-tool-summary" aria-label={summary.text}><ProcessIcon kind={summary.category} failed={failed} /><span>{summary.text}</span><Icon className="chat-tool-chevron" name="chevronRight" size={14} /></summary>
           <div className="chat-toolblock-head">
             <span className="chat-tool-name">{toolDisplayName(pair.name) ?? pair.name ?? "工具调用"}{part === "result" && " · 结果"}</span>
             <span className={`chat-tool-state st-${status}`}>{statusText}{exitCode != null && ` · 退出码 ${exitCode}`}</span>
@@ -535,7 +559,7 @@ function ExecutionProcess({ blocks, working, visible, startedAt, endedAt, render
         if (step.length < 2) return <ToolBlock key={toolKey(step[0])} {...step[0]} />;
         const summary = summarizeTools(step);
         return <details className="chat-tool-group" key={toolKey(step[0])}>
-          <summary aria-label={summary.text}><ToolSummaryIcon category={summary.category} /><span>{summary.text}</span><Icon className="chat-group-chevron" name="chevronRight" size={14} /></summary>
+          <summary aria-label={summary.text}><ProcessIcon kind="group" /><span>{summary.text}</span><Icon className="chat-group-chevron" name="chevronRight" size={14} /></summary>
           <div className="chat-tool-group-body">{step.map(item => <ToolBlock key={toolKey(item)} {...item} />)}</div>
         </details>;
       })}
@@ -561,6 +585,8 @@ export function MessageList(props: {
   onRetryTurn?: (errorMsgId: string) => void;
   /** 新增（可选）：在用户消息上渲染「编辑」。 */
   onEditUserMessage?: (msgId: string, text: string) => void;
+  /** CR-116：阅读列左右把手，由 ChatPanel 注入；渲染在消息滚动区外层的定位容器内。 */
+  columnHandles?: React.ReactNode;
 }) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef(true);
@@ -729,6 +755,7 @@ export function MessageList(props: {
           </button>
         )}
         <TurnNavigator items={navItems} activeId={activeTurnId} onJump={jumpToTurn} />
+        {props.columnHandles}
       </div>
       {gallery && gallery.items.length > 0 && (
         <ImageGallery
@@ -813,7 +840,7 @@ function MessageRow(props: {
         <div className="chat-card">
           {hasThinking && (
             <details className="chat-thinking-block">
-              <summary><BrainOutline /><span>{m.streaming && !m.content ? "思考中" : "思考"}</span>{m.streaming && hasThinking && <span className="chat-think-live" title={m.thinking ?? undefined}>{summarizeThinking(m.thinking ?? "")}</span>}{m.thinkingMs != null && Number.isFinite(m.thinkingMs) && m.thinkingMs >= 0 && <span className="chat-think-duration">持续了 {formatMessageDuration(m.thinkingMs)}</span>}<Icon className="chat-thinking-chevron" name="chevronRight" size={14} /></summary>
+              <summary><ProcessIcon kind="thinking" /><span>{m.streaming && !m.content ? "思考中" : "思考"}</span>{m.streaming && hasThinking && <span className="chat-think-live" title={m.thinking ?? undefined}>{summarizeThinking(m.thinking ?? "")}</span>}{m.thinkingMs != null && Number.isFinite(m.thinkingMs) && m.thinkingMs >= 0 && <span className="chat-think-duration">持续了 {formatMessageDuration(m.thinkingMs)}</span>}<Icon className="chat-thinking-chevron" name="chevronRight" size={14} /></summary>
               <div className="chat-thinking-content">{m.thinking}</div>
             </details>
           )}
@@ -855,7 +882,7 @@ function MessageRow(props: {
       <div className="chat-msg subagent">
         <details className="chat-agent-event">
           <summary className="chat-agent-event-head">
-            <span className={`chat-agent-glyph${agent.type === "Explore" ? " is-explore" : ""}`} aria-hidden="true"><i /><i /><i /></span>
+            <ProcessIcon kind="agent" />
             <span className={`chat-agent-kind${agent.type === "Explore" ? " is-explore" : ""}`}>{agent.type}</span>
             <span className="chat-agent-task" title={m.producerTask || "子智能体任务"}>{m.producerTask || "子智能体任务"}</span>
             <span className="chat-agent-state">{agent.status}</span>

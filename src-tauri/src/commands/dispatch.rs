@@ -91,7 +91,12 @@ pub(crate) fn openai_base(base: &str) -> String {
 }
 
 pub(crate) fn read_secret(app: &tauri::AppHandle, key_id: &str) -> Option<String> {
-    let path = crate::storage_layout::category("secrets").ok()?.join("secrets.json");
+    let _ = app;
+    read_secret_from(&crate::storage_layout::root().ok()?, key_id)
+}
+
+fn read_secret_from(data_dir: &std::path::Path, key_id: &str) -> Option<String> {
+    let path = data_dir.join("secrets").join("secrets.json");
     let text = std::fs::read_to_string(path).ok()?;
     let map: BTreeMap<String, String> = serde_json::from_str(&text).ok()?;
     map.get(key_id).cloned().filter(|s| !s.is_empty())
@@ -186,11 +191,7 @@ fn enabled_mcp_servers() -> Result<Vec<McpRow>, String> {
 /// 目录只创建不删除；同一会话跨轮、跨重启命中同一存储，是 `--resume` / `exec resume` 的前提。
 pub fn stable_profile_dir(app: &tauri::AppHandle, cli_id: &str, session_id: &str) -> Result<PathBuf, String> {
     let _ = app;
-    let dir = crate::storage_layout::category("chat")?
-        .join(format!("{cli_id}-profiles"))
-        .join(session_id);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建会话线程存储目录失败：{}", e))?;
-    Ok(dir)
+    provider_profile_dir(&crate::storage_layout::root()?, cli_id, session_id)
 }
 
 /// 设置值 → 开关：缺省=启用，仅显式 "0" 关闭（纯函数便于单测）。
@@ -295,6 +296,180 @@ fn merge_built_in_workbench(
     servers
 }
 
+fn empty_config() -> DispatchConfig {
+    DispatchConfig {
+        env: BTreeMap::new(),
+        temp_dir: None,
+        profile_dir: None,
+        settings_file: None,
+        strip_prefixes: vec![],
+        mcp_config_file: None,
+        mcp_allowed_tools: vec![],
+        add_dirs: vec![],
+        codex_overrides: vec![],
+        ignore_user_config: false,
+        grok_mcp_file: None,
+        display: ProviderDisplay::default(),
+    }
+}
+
+fn provider_profile_dir(data_dir: &std::path::Path, cli: &str, session_id: &str) -> Result<PathBuf, String> {
+    let dir = data_dir.join("chat").join(format!("{cli}-profiles")).join(session_id);
+    std::fs::create_dir_all(&dir).map_err(|e|format!("创建会话线程存储目录失败：{e}"))?;
+    Ok(dir)
+}
+
+/// 普通 CLI 会话与 CR-115 子代理共用供应商资格和凭证注入；不加载父会话历史或授权。
+pub(crate) fn resolve_provider_config(
+    cli_id: &str, session_id: &str, provider_id: &str, model_id: &str,
+    effort: &str, data_dir: &std::path::Path, app: Option<&tauri::AppHandle>,
+) -> Result<DispatchConfig, String> {
+    let mut cfg = empty_config();
+    {
+        let pid = provider_id;
+        let (name, protocol, base_url, secret) = if pid == crate::commands::model_routing::ROUTE_PROVIDER_ID {
+            let protocol = crate::commands::model_route::cli_protocol(cli_id)?.to_string();
+            {
+                let guard = db::conn()?;
+                let conn = guard.as_ref().ok_or("db not initialized")?;
+                crate::commands::model_routing::validate_selection(conn, model_id, &protocol, Some(effort).filter(|e| !e.is_empty() && *e != "off"))?;
+            }
+            let target = crate::commands::model_routing_gateway::endpoint_for_session(app.cloned().ok_or("路由组需要应用运行环境")?, session_id)?;
+            ("路由组".to_string(), protocol, target.cli_base_url(cli_id), target.token)
+        } else {
+        let providers = {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            crate::commands::providers::load_providers_inner(conn)?
+        };
+        // CR-068 J06：候选与派发共用同一资格 resolver；CLI 决定有效协议，
+        // 默认协议只作默认偏好，不覆盖另一协议端点，也不跨协议复用密钥。
+        let route = crate::commands::model_route::resolve_for_cli(&providers, pid, cli_id, model_id)?;
+        let name = providers
+            .iter()
+            .find(|provider| provider.id == pid)
+            .map(|provider| provider.name.clone())
+            .unwrap_or_default();
+        let protocol = route.protocol.to_string();
+        let base_url = route.endpoint.base_url.trim().to_string();
+        let key_id = route.key.id.clone();
+
+        // 仅在端点、密钥协议与模型范围均合格后读取 secretRef。
+        let key_ref: Option<String> = {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            conn.query_row(
+                "SELECT secretRef FROM provider_key WHERE id=?1 AND providerId=?2",
+                rusqlite::params![key_id, pid],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten()
+        };
+        let secret = key_ref
+            .as_deref()
+            .and_then(|k| read_secret_from(data_dir, k))
+            .ok_or_else(|| format!("供应商「{}」没有可用密钥，请在设置中补充", name))?;
+
+        (name, protocol, base_url, secret)
+        };
+
+        let base = base_url.trim_end_matches('/').to_string();
+        match cli_id {
+            "claude" => {
+                // 虚拟组ID不是CLI内置模型名；未选思考档时不能让SDK自行猜成adaptive/high。
+                let thinking_budget = if pid == crate::commands::model_routing::ROUTE_PROVIDER_ID && (effort.is_empty() || effort == "off") { Some(0) } else { claude_thinking_budget(effort) };
+                // 实测：claude 不读进程环境的 ANTHROPIC_BASE_URL，须 --settings
+                let dir = make_temp_dir("claude")?;
+                cfg.temp_dir = Some(dir.clone());
+                let mut env_block = serde_json::Map::new();
+                env_block.insert("ANTHROPIC_BASE_URL".into(), serde_json::json!(base));
+                env_block.insert("ANTHROPIC_AUTH_TOKEN".into(), serde_json::json!(secret.clone()));
+                if !model_id.is_empty() {
+                    env_block.insert("ANTHROPIC_MODEL".into(), serde_json::json!(model_id));
+                }
+                if let Some(budget) = thinking_budget {
+                    env_block.insert("MAX_THINKING_TOKENS".into(), serde_json::json!(budget.to_string()));
+                }
+                let sf = dir.join("settings.json");
+                write_private(&sf, &serde_json::json!({ "env": env_block }).to_string())?;
+                cfg.env.insert("ANTHROPIC_BASE_URL".into(), base.clone());
+                cfg.env.insert("ANTHROPIC_AUTH_TOKEN".into(), secret.clone());
+                if let Some(budget) = thinking_budget {
+                    cfg.env.insert("MAX_THINKING_TOKENS".into(), budget.to_string());
+                }
+                cfg.strip_prefixes.extend(["ANTHROPIC_".into(), "CLAUDE_CODE_USE_".into()]);
+                cfg.settings_file = Some(sf);
+                // CR-037：线程存储改为按会话稳定目录（此前为随 Drop 删除的临时目录，续接不可能）。
+                // 含密钥的 --settings 临时文件保持现状：用后即删，不入 profile 目录。
+                let profile = provider_profile_dir(data_dir, "claude", session_id)?;
+                cfg.env.insert("CLAUDE_CONFIG_DIR".into(), profile.to_string_lossy().to_string());
+                cfg.profile_dir = Some(profile);
+            }
+            "codex" => {
+                // codex：-c 覆盖 pin 住 provider/模型/端点；--ignore-user-config 防用户配置抢占
+                let key_env = "AGENT_WORKBENCH_PROVIDER_KEY";
+                cfg.env.insert(key_env.into(), secret.clone());
+                // 实测（codex 0.166）：codex 自己拼接 /responses，base_url 必须带 /v1，
+                // 否则请求落到 POST <host>/responses，网关回 405 Method Not Allowed。
+                let codex_base = openai_base(&base);
+                cfg.codex_overrides.extend([
+                    format!("model={}", toml_str(model_id)),
+                    "model_provider=\"agent_workbench\"".to_string(),
+                    "model_providers.agent_workbench.name=\"agent-workbench\"".to_string(),
+                    format!("model_providers.agent_workbench.base_url={}", toml_str(&codex_base)),
+                    format!("model_providers.agent_workbench.env_key={}", toml_str(key_env)),
+                    // codex 0.166 起只支持 responses（chat 已被移除，实测报错）
+                    "model_providers.agent_workbench.wire_api=\"responses\"".to_string(),
+                ]);
+                if !effort.is_empty() && effort != "off" {
+                    cfg.codex_overrides.push(format!("model_reasoning_effort={}", toml_str(effort)));
+                }
+                #[cfg(windows)]
+                cfg.codex_overrides.push("windows.sandbox=\"elevated\"".to_string());
+                cfg.env.insert("OPENAI_BASE_URL".into(), codex_base.clone());
+                cfg.env.insert("OPENAI_API_KEY".into(), secret.clone());
+                cfg.strip_prefixes.push("OPENAI_".into());
+                cfg.ignore_user_config = true;
+                // CR-037：CODEX_HOME 指向按会话稳定目录（exec resume 读同一 store）。
+                // auth 来自 env/覆盖，不依赖用户真实 ~/.codex；隔离亦避免跨会话 store 冲突。
+                let profile = provider_profile_dir(data_dir, "codex", session_id)?;
+                cfg.env.insert("CODEX_HOME".into(), profile.to_string_lossy().to_string());
+                cfg.profile_dir = Some(profile);
+            }
+            "grok" => {
+                // 实测（grok 1.0.77）：grok 只读自己的端点变量 GROK_XAI_API_BASE_URL，
+                // 不读 OPENAI_BASE_URL——只给后者时它会连 xAI 官方端点并长时间挂起。
+                // 端点必须带 /v1（grok 拼 /chat/completions），否则网关回 405。
+                let grok_base = openai_base(&base);
+                cfg.env.insert("GROK_XAI_API_BASE_URL".into(), grok_base.clone());
+                cfg.env.insert("XAI_API_KEY".into(), secret.clone());
+                // 避免长跑任务停在更新横幅上。
+                cfg.env.insert("GROK_NO_AUTO_UPDATE".into(), "1".into());
+                cfg.strip_prefixes.push("GROK_XAI_".into());
+                cfg.strip_prefixes.push("XAI_".into());
+                // CR-064：GROK_HOME 指向按会话稳定目录（同 claude/codex 的 profile 机制）。
+                // MCP 配置落在这里：既不需要「项目文件夹受信任」（实测 repo-local MCP
+                // 未信任时不会启动），也不污染用户 ~/.grok。
+                let profile = provider_profile_dir(data_dir, "grok", session_id)?;
+                cfg.env.insert("GROK_HOME".into(), profile.to_string_lossy().to_string());
+                cfg.profile_dir = Some(profile);
+            }
+            other => return Err(format!("未知 CLI：{}", other)),
+        }
+
+        cfg.display = ProviderDisplay {
+            provider_name: name,
+            provider_id: pid.to_string(),
+            protocol,
+            base_url_host: if pid == crate::commands::model_routing::ROUTE_PROVIDER_ID { "model-routing.local".into() } else { masked_host(&base_url) },
+            model_id: model_id.to_string(),
+        };
+    }
+
+    Ok(cfg)
+}
+
 /// 解析会话所需的派发配置。None = 无供应商且无能力需要注入（此时无 profile 需求）。
 pub fn resolve(
     app: &tauri::AppHandle,
@@ -336,149 +511,11 @@ pub fn resolve(
             Some(session_id),
         );
     }
-    let has_provider = provider_id.map(|p| !p.is_empty()).unwrap_or(false);
-
-    let mut cfg = DispatchConfig {
-        env: BTreeMap::new(),
-        temp_dir: None,
-        profile_dir: None,
-        settings_file: None,
-        strip_prefixes: vec![],
-        mcp_config_file: None,
-        mcp_allowed_tools: vec![],
-        add_dirs: vec![],
-        codex_overrides: vec![],
-        ignore_user_config: false,
-        grok_mcp_file: None,
-        display: ProviderDisplay::default(),
+    let has_provider = provider_id.is_some_and(|pid|!pid.is_empty());
+    let mut cfg = match provider_id.filter(|pid|!pid.is_empty()) {
+        Some(pid) => resolve_provider_config(cli_id, session_id, pid, model_id, effort, &crate::storage_layout::root()?, Some(app))?,
+        None => empty_config(),
     };
-
-    if has_provider {
-        let pid = provider_id.unwrap();
-        let providers = {
-            let guard = db::conn()?;
-            let conn = guard.as_ref().ok_or("db not initialized")?;
-            crate::commands::providers::load_providers_inner(conn)?
-        };
-        // CR-068 J06：候选与派发共用同一资格 resolver；CLI 决定有效协议，
-        // 默认协议只作默认偏好，不覆盖另一协议端点，也不跨协议复用密钥。
-        let route = crate::commands::model_route::resolve_for_cli(&providers, pid, cli_id, model_id)?;
-        let name = providers
-            .iter()
-            .find(|provider| provider.id == pid)
-            .map(|provider| provider.name.clone())
-            .unwrap_or_default();
-        let protocol = route.protocol.to_string();
-        let base_url = route.endpoint.base_url.trim().to_string();
-        let key_id = route.key.id.clone();
-
-        // 仅在端点、密钥协议与模型范围均合格后读取 secretRef。
-        let key_ref: Option<String> = {
-            let guard = db::conn()?;
-            let conn = guard.as_ref().ok_or("db not initialized")?;
-            conn.query_row(
-                "SELECT secretRef FROM provider_key WHERE id=?1 AND providerId=?2",
-                rusqlite::params![key_id, pid],
-                |r| r.get(0),
-            )
-            .ok()
-            .flatten()
-        };
-        let secret = key_ref
-            .as_deref()
-            .and_then(|k| read_secret(app, k))
-            .ok_or_else(|| format!("供应商「{}」没有可用密钥，请在设置中补充", name))?;
-
-        let base = base_url.trim_end_matches('/').to_string();
-        match cli_id {
-            "claude" => {
-                // 实测：claude 不读进程环境的 ANTHROPIC_BASE_URL，须 --settings
-                let dir = make_temp_dir("claude")?;
-                cfg.temp_dir = Some(dir.clone());
-                let mut env_block = serde_json::Map::new();
-                env_block.insert("ANTHROPIC_BASE_URL".into(), serde_json::json!(base));
-                env_block.insert("ANTHROPIC_AUTH_TOKEN".into(), serde_json::json!(secret.clone()));
-                if !model_id.is_empty() {
-                    env_block.insert("ANTHROPIC_MODEL".into(), serde_json::json!(model_id));
-                }
-                if let Some(budget) = claude_thinking_budget(effort) {
-                    env_block.insert("MAX_THINKING_TOKENS".into(), serde_json::json!(budget.to_string()));
-                }
-                let sf = dir.join("settings.json");
-                write_private(&sf, &serde_json::json!({ "env": env_block }).to_string())?;
-                cfg.env.insert("ANTHROPIC_BASE_URL".into(), base.clone());
-                cfg.env.insert("ANTHROPIC_AUTH_TOKEN".into(), secret.clone());
-                if let Some(budget) = claude_thinking_budget(effort) {
-                    cfg.env.insert("MAX_THINKING_TOKENS".into(), budget.to_string());
-                }
-                cfg.strip_prefixes.extend(["ANTHROPIC_".into(), "CLAUDE_CODE_USE_".into()]);
-                cfg.settings_file = Some(sf);
-                // CR-037：线程存储改为按会话稳定目录（此前为随 Drop 删除的临时目录，续接不可能）。
-                // 含密钥的 --settings 临时文件保持现状：用后即删，不入 profile 目录。
-                let profile = stable_profile_dir(app, "claude", session_id)?;
-                cfg.env.insert("CLAUDE_CONFIG_DIR".into(), profile.to_string_lossy().to_string());
-                cfg.profile_dir = Some(profile);
-            }
-            "codex" => {
-                // codex：-c 覆盖 pin 住 provider/模型/端点；--ignore-user-config 防用户配置抢占
-                let key_env = "AGENT_WORKBENCH_PROVIDER_KEY";
-                cfg.env.insert(key_env.into(), secret.clone());
-                // 实测（codex 0.166）：codex 自己拼接 /responses，base_url 必须带 /v1，
-                // 否则请求落到 POST <host>/responses，网关回 405 Method Not Allowed。
-                let codex_base = openai_base(&base);
-                cfg.codex_overrides.extend([
-                    format!("model={}", toml_str(model_id)),
-                    "model_provider=\"agent_workbench\"".to_string(),
-                    "model_providers.agent_workbench.name=\"agent-workbench\"".to_string(),
-                    format!("model_providers.agent_workbench.base_url={}", toml_str(&codex_base)),
-                    format!("model_providers.agent_workbench.env_key={}", toml_str(key_env)),
-                    // codex 0.166 起只支持 responses（chat 已被移除，实测报错）
-                    "model_providers.agent_workbench.wire_api=\"responses\"".to_string(),
-                ]);
-                if !effort.is_empty() && effort != "off" {
-                    cfg.codex_overrides.push(format!("model_reasoning_effort={}", toml_str(effort)));
-                }
-                #[cfg(windows)]
-                cfg.codex_overrides.push("windows.sandbox=\"elevated\"".to_string());
-                cfg.env.insert("OPENAI_BASE_URL".into(), codex_base.clone());
-                cfg.env.insert("OPENAI_API_KEY".into(), secret.clone());
-                cfg.strip_prefixes.push("OPENAI_".into());
-                cfg.ignore_user_config = true;
-                // CR-037：CODEX_HOME 指向按会话稳定目录（exec resume 读同一 store）。
-                // auth 来自 env/覆盖，不依赖用户真实 ~/.codex；隔离亦避免跨会话 store 冲突。
-                let profile = stable_profile_dir(app, "codex", session_id)?;
-                cfg.env.insert("CODEX_HOME".into(), profile.to_string_lossy().to_string());
-                cfg.profile_dir = Some(profile);
-            }
-            "grok" => {
-                // 实测（grok 1.0.77）：grok 只读自己的端点变量 GROK_XAI_API_BASE_URL，
-                // 不读 OPENAI_BASE_URL——只给后者时它会连 xAI 官方端点并长时间挂起。
-                // 端点必须带 /v1（grok 拼 /chat/completions），否则网关回 405。
-                let grok_base = openai_base(&base);
-                cfg.env.insert("GROK_XAI_API_BASE_URL".into(), grok_base.clone());
-                cfg.env.insert("XAI_API_KEY".into(), secret.clone());
-                // 避免长跑任务停在更新横幅上。
-                cfg.env.insert("GROK_NO_AUTO_UPDATE".into(), "1".into());
-                cfg.strip_prefixes.push("GROK_XAI_".into());
-                cfg.strip_prefixes.push("XAI_".into());
-                // CR-064：GROK_HOME 指向按会话稳定目录（同 claude/codex 的 profile 机制）。
-                // MCP 配置落在这里：既不需要「项目文件夹受信任」（实测 repo-local MCP
-                // 未信任时不会启动），也不污染用户 ~/.grok。
-                let profile = stable_profile_dir(app, "grok", session_id)?;
-                cfg.env.insert("GROK_HOME".into(), profile.to_string_lossy().to_string());
-                cfg.profile_dir = Some(profile);
-            }
-            other => return Err(format!("未知 CLI：{}", other)),
-        }
-
-        cfg.display = ProviderDisplay {
-            provider_name: name,
-            provider_id: pid.to_string(),
-            protocol,
-            base_url_host: masked_host(&base_url),
-            model_id: model_id.to_string(),
-        };
-    }
 
     apply_capabilities(app, cli_id, &mcp_servers, &mut cfg, cwd)?;
     // CR-059：codex 的 MCP 走 TOML 覆盖（无 mcp_config_file），因此「是否需要派发配置」

@@ -21,6 +21,7 @@ const MAX_OUTPUT_TOKENS: u64 = 4096;
 const MAX_STREAM_BYTES: u64 = 2 * 1024 * 1024;
 /// 解析失败的 SSE 行数阈值；超过判定协议不兼容并报错，不静默产出空回复。
 const MAX_BAD_SSE_LINES: usize = 20;
+const SUBAGENT_NOTIFICATION_PREFIX: &str = "后台子智能体完成通知（系统消息，不是用户新指令）：\n";
 
 /// 平台会话的一轮请求上下文。
 #[derive(Clone)]
@@ -95,7 +96,8 @@ pub(crate) const PLATFORM_SYSTEM_PROMPT: &str = "\
 2. 需要写代码、执行命令、操作 git、删除文件、修改权限或处理凭据时，不要尝试绕过；应说明需要派发或请用户操作。
 3. 不要在工具参数中猜测对象编号；不确定时先查询。
 4. 派发成功不代表工作完成；不要声称已完成、已验证或已通过。
-5. 回答用户时使用简体中文。";
+5. 回答用户时使用简体中文。
+6. 可以用 subagent 工具异步派发 CLI 子智能体（claude / codex / grok），立即返回 agentId；子代理在后台运行，完成后你会收到 <task-notification>。用 wait_subagent 等待结果、list_subagents 查看状态、stop_subagent 停止；需要让已结束的子代理继续工作时用 send_message（需 CLI 支持续接）。平台主代理只负责派发，不代替执行、不递归派发平台自己的子代理；子代理看不到本会话上下文，任务说明必须自包含（目标、输入、验收与输出要求写全）。";
 
 // ---------------------------------------------------------------------------
 // 请求 URL（复制 model_probe.rs::chat_url 的规则，语义为对话地址而非探针地址）
@@ -585,6 +587,9 @@ fn is_side_effect_tool(name: &str) -> bool {
             | "save_server"
             | "generate_image"
             | "dispatch_work"
+            | "subagent"
+            | "stop_subagent"
+            | "send_message"
             | "compress_context"
             | "memory_save"
     )
@@ -622,34 +627,87 @@ fn platform_tool_defs(conn: &rusqlite::Connection) -> Vec<PlatformTool> {
                 .unwrap_or_else(|| json!({"type": "object", "additionalProperties": true})),
         });
     }
+    defs.push(subagent_tool_def());
+    defs.push(wait_subagent_tool_def());
+    defs.push(list_subagents_tool_def());
+    defs.push(stop_subagent_tool_def());
+    defs.push(send_message_tool_def());
     defs
 }
 
-/// CR-104：按项目类型只注入默认工具组的完整 schema（MCP 缓存工具仍全给，避免误伤用户配置）。
-/// 旧 `platform_tool_defs` 保留为全量（测试与兼容路径）。
-fn platform_tool_defs_scoped(conn: &rusqlite::Connection, project_id: Option<&str>) -> Vec<PlatformTool> {
-    if !business_tools_enabled(conn) {
-        return Vec::new();
+/// CR-115：给子代理续发消息（参考 ZCode `SendMessage` / codex `send_input` / DSH `send_message`）。
+pub(crate) fn send_message_tool_def() -> PlatformTool {
+    PlatformTool {
+        name: "send_message".into(),
+        description: "给已派发的子代理续发一条消息。运行中的子代理会排队到本次执行结束后自动续接；已结束的子代理会用 CLI 原生会话引用恢复（grok 不支持续接）。".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "agentId": {"type": "string", "description": "subagent 返回的 agentId"},
+                "message": {"type": "string", "description": "要发送的纯文本消息"}
+            },
+            "required": ["agentId", "message"]
+        }),
     }
-    let kind = project_id
-        .and_then(|pid| conn.query_row("SELECT type FROM project WHERE id=?1", [pid], |r| r.get::<_, String>(0)).ok())
-        .unwrap_or_default();
-    let allowed = crate::commands::tool_groups::allowed_tool_names(&kind);
-    let mut defs: Vec<PlatformTool> = crate::commands::ai_tools::workbench_tools()
-        .into_iter()
-        .filter(|d| crate::commands::ai_tools::tool_enabled(conn, d.registry_id) && allowed.contains(d.name))
-        .map(PlatformTool::from)
-        .collect();
-    for cached in crate::commands::capabilities::mcp_cached_tools(conn) {
-        defs.push(PlatformTool {
-            name: mcp_tool_name(&cached.server_name, &cached.name),
-            description: format!("[MCP {}] {}", cached.server_name, cached.description.unwrap_or_default()),
-            schema: cached
-                .input_schema
-                .unwrap_or_else(|| json!({"type": "object", "additionalProperties": true})),
-        });
+}
+
+/// CR-115：异步派发（照 ZCode `async_launched` / codex `spawn_agent` / DSH `subagent`）。
+pub(crate) fn subagent_tool_def() -> PlatformTool {
+    PlatformTool {
+        name: "subagent".into(),
+        description: "异步派发一个 CLI 子智能体（claude / codex / grok）执行自包含任务，立即返回 agentId；子代理在后台运行，完成时你会收到 <task-notification>。用 wait_subagent 等待结果，用 list_subagents 查看状态，用 stop_subagent 停止。平台主代理只负责派发，不代为执行、不能递归派发平台自己；子代理看不到本会话上下文，task 必须写完整。".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "cli": {"type": "string", "enum": ["claude", "codex", "grok"], "description": "执行该任务的 CLI"},
+                "task": {"type": "string", "description": "自包含任务说明（最多 16000 字符）；子代理看不到本会话上下文"},
+                "model": {"type": "string", "description": "可选：仅在用户点名模型时指定平台配置中的模型 ID 或供应商ID/模型ID。省略则按该 CLI 的任务模型槽和兜底模型选择，端点与密钥由平台注入。"},
+                "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "可选：权限档，默认 agent（codex workspace-write / claude acceptEdits）；grok 只支持 default/agent/full"},
+                "timeoutSec": {"type": "integer", "description": "可选：子代理硬超时秒数，默认 300，范围 30-1800"}
+            },
+            "required": ["cli", "task"],
+            "additionalProperties": false
+        }),
     }
-    defs
+}
+
+/// CR-115：等待子代理完成（参考 ZCode TaskOutput：默认 30 秒、最长 600 秒；超时不停止子代理）。
+pub(crate) fn wait_subagent_tool_def() -> PlatformTool {
+    PlatformTool {
+        name: "wait_subagent".into(),
+        description: "等待指定（或全部运行中）子代理完成，返回它们的当前状态与结果。超时只返回当前快照，不会停止子代理；需要继续等待可再次调用。".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "agentIds": {"type": "array", "items": {"type": "string"}, "description": "可选：只等待这些 agentId；省略则等待全部运行中的子代理"},
+                "timeoutMs": {"type": "integer", "description": "可选：等待上限毫秒，默认 30000，范围 1000-600000"}
+            }
+        }),
+    }
+}
+
+/// CR-115：列出本会话子代理（参考 codex `list_agents` / DSH `list_agents`）。
+pub(crate) fn list_subagents_tool_def() -> PlatformTool {
+    PlatformTool {
+        name: "list_subagents".into(),
+        description: "列出本会话派发过的子代理及其状态、耗时、tokens 与结果摘要（只读）。".into(),
+        schema: json!({"type": "object", "properties": {}}),
+    }
+}
+
+/// CR-115：停止子代理（参考 codex `close_agent` / ZCode `TaskStop` / DSH `interrupt_agent`）。
+pub(crate) fn stop_subagent_tool_def() -> PlatformTool {
+    PlatformTool {
+        name: "stop_subagent".into(),
+        description: "停止一个运行中的子代理；停止后状态为 stopped，不影响其他子代理。".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "agentId": {"type": "string", "description": "subagent 返回的 agentId"}
+            },
+            "required": ["agentId"]
+        }),
+    }
 }
 
 /// CR-086：把平台工具名解析回 MCP 服务器与原始工具名。
@@ -705,6 +763,24 @@ fn resolve_platform_turn(
         .ok_or("会话未绑定平台供应商，请先在会话配置中选择模型")?;
     let model_id = session.model_id.clone().filter(|s| !s.trim().is_empty())
         .ok_or("会话未绑定平台模型，请先在会话配置中选择模型")?;
+    if provider_id == crate::commands::model_routing::ROUTE_PROVIDER_ID {
+        let providers = crate::commands::providers::load_providers_inner(conn)?;
+        let real = crate::commands::model_route::model_candidates_from(&providers);
+        let route = crate::commands::model_routing::candidates(conn, &real)?.into_iter()
+            .find(|candidate| candidate.model_id == model_id)
+            .ok_or("路由组已删除、停用或没有有效成员，请重新选择模型")?;
+        crate::commands::model_routing::validate_selection(conn, &model_id, &route.protocol, session.effort.as_deref())?;
+        let identity_raw: Option<String> = conn.query_row("SELECT value FROM setting_default WHERE scope='global' AND key='chat.clientIdentity'", [], |r| r.get::<_, Option<String>>(0)).ok().flatten();
+        let client_identity = crate::commands::client_identity::resolve(identity_raw.as_deref());
+        let extra_headers = client_identity.map(|identity| crate::commands::client_identity::merge(&[], crate::commands::client_identity::headers(identity))).unwrap_or_default();
+        let target = crate::commands::model_routing_gateway::endpoint_for_session(app.clone(), &session.id)?;
+        return Ok(PlatformTurn {
+            session_id: session.id.clone(), project_id: session.project_id.clone(),
+            protocol: route.protocol.clone(), base_url: platform_chat_url(&target.base_url, &route.protocol)?,
+            api_key: target.token, model_id, effort: session.effort.clone(), efforts: route.efforts,
+            extra_headers, client_identity,
+        });
+    }
     let (protocol, disabled, headers): (String, bool, Option<String>) = conn
         .query_row(
             "SELECT protocol, disabled, headersJson FROM provider WHERE id=?1",
@@ -797,7 +873,7 @@ pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: t
     let prompt=crate::commands::chat::build_prompt(&app,&payload,session.project_id.as_deref())?;
     let (turn,mut prepared,mut defs)={
         let guard=crate::db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-        (resolve_platform_turn(conn,&app,&session)?,context_runtime::Prepared::load(conn,session.clone(),prompt)?,platform_tool_defs_scoped(conn, session.project_id.as_deref()))
+        (resolve_platform_turn(conn,&app,&session)?,context_runtime::Prepared::load(conn,session.clone(),prompt)?,platform_tool_defs(conn))
     };
     defs.extend(crate::commands::platform_context::tool_defs().into_iter().map(PlatformTool::from));
     // CR-099：system 能力目录与本轮实际下发的 tools 同源。
@@ -827,7 +903,8 @@ pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: t
                 Ok(guard)=>match guard.as_ref() {
                     Some(conn)=>{
                         let transcript=messages.get(prepared.base_len.saturating_sub(1)..).unwrap_or(&[]);
-                        prepared.persist(conn,&outcome,transcript)
+                        let transcript=persistable_transcript(transcript);
+                        prepared.persist(conn,&outcome,&transcript)
                     }
                     None=>Err("db not initialized".into()),
                 },
@@ -1021,6 +1098,33 @@ fn merge_reply(outcome: &mut StreamOutcome, reply: &ModelReply) {
     context_runtime::add_usage(&mut outcome.usage,reply.usage);
 }
 
+/// 后台通知属于当前模型轮次的临时输入。回放只保存初始用户消息和助手／工具交换，
+/// 避免把内部通知写成额外的 user 角色而触发上下文回放的完整性校验失败。
+fn persistable_transcript(messages: &[ChatMsg]) -> Vec<ChatMsg> {
+    messages.iter().enumerate()
+        .filter(|(index,message)| *index == 0 || !matches!(message, ChatMsg::User(text) if text.starts_with(SUBAGENT_NOTIFICATION_PREFIX)))
+        .map(|(_,message)| message.clone())
+        .collect()
+}
+
+fn append_subagent_notifications(session_id: &str, messages: &mut Vec<ChatMsg>) -> Vec<String> {
+    let notifications=crate::commands::subagent::pending_notifications(session_id);
+    let ids=notifications.iter().map(crate::commands::subagent::notification_key).collect();
+    for notification in notifications {
+        let marker=format!("run-id: {}\n",crate::commands::subagent::notification_key(&notification));
+        let already_added=messages.iter().any(|message|
+            matches!(message,ChatMsg::User(text) if text.starts_with(SUBAGENT_NOTIFICATION_PREFIX) && text.contains(&marker))
+        );
+        if !already_added {
+            messages.push(ChatMsg::User(format!(
+                "{SUBAGENT_NOTIFICATION_PREFIX}{}",
+                crate::commands::subagent::format_task_notification(&notification)
+            )));
+        }
+    }
+    ids
+}
+
 fn close_pending_pairs(messages: &mut Vec<ChatMsg>,outcome: &mut StreamOutcome,reason: &str) {
     let mut missing=std::collections::BTreeMap::new();
     for msg in messages.iter() {
@@ -1049,10 +1153,44 @@ fn validate_platform_read(conn: &rusqlite::Connection,ctx: &crate::commands::ai_
 }
 
 fn visible_tool_input(call: &ToolCall)->String {
+    // CR-115：子代理任务可能很长，工具卡片只展示摘要；原始参数仍用于执行与回放。
+    if call.name=="subagent" {
+        let mut args=serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_|json!({}));
+        if let Some(args)=args.as_object_mut() {
+            if let Some(Value::String(task))=args.get_mut("task") {
+                if task.chars().count()>200 {
+                    *task=format!("{}…",task.chars().take(200).collect::<String>());
+                }
+            }
+        }
+        return args.to_string();
+    }
     if call.name!="compress_context" {return call.arguments.clone();}
     let mut args=serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_|json!({}));
     if let Some(args)=args.as_object_mut() {args.remove("summary");}
     args.to_string()
+}
+
+fn validate_subagent_control(call:&ToolCall)->Result<(),String> {
+    let allowed:&[&str]=match call.name.as_str() {
+        "wait_subagent"=>&["agentIds","timeoutMs"],"list_subagents"=>&[],
+        "stop_subagent"=>&["agentId"],"send_message"=>&["agentId","message"],_=>return Ok(()),
+    };
+    let value:Value=serde_json::from_str(&call.arguments).map_err(|_|"子代理工具参数不是有效 JSON".to_string())?;
+    let object=value.as_object().ok_or("子代理工具参数必须是对象")?;
+    for key in object.keys() {if !allowed.contains(&key.as_str()){return Err(format!("{} 不接受参数 {key}",call.name));}}
+    for key in ["agentId","message"] {
+        if allowed.contains(&key) && value.get(key).and_then(Value::as_str).is_none_or(|text|text.trim().is_empty()) {
+            return Err(format!("{} 需要非空字符串 {key}",call.name));
+        }
+    }
+    if let Some(ids)=value.get("agentIds") {
+        if !ids.as_array().is_some_and(|ids|!ids.is_empty() && ids.iter().all(|id|id.as_str().is_some_and(|id|!id.trim().is_empty()))) {
+            return Err("agentIds 必须是非空字符串数组".into());
+        }
+    }
+    if value.get("timeoutMs").is_some_and(|n|n.as_u64().is_none()) {return Err("timeoutMs 必须是非负整数".into());}
+    Ok(())
 }
 
 fn with_platform_connection<T>(database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
@@ -1067,7 +1205,16 @@ fn with_platform_connection<T>(database: Option<&std::sync::Arc<std::sync::Mutex
 async fn run_tool_loop_context(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
     context: Option<&mut context_runtime::Prepared>, app: Option<&tauri::AppHandle>) -> Result<(),String> {
-    run_tool_loop_database(turn,ctx,messages,channel,abort,outcome,context,None,app).await
+    let result=run_tool_loop_database(turn,ctx,messages,channel,abort,outcome,context,None,app).await;
+    if result.is_err() {
+        // 父轮失败或停止也要回收已派发进程，不能把它们留给一个已经结束的通道。
+        for agent in crate::commands::subagent::list_subagents(&turn.session_id) {
+            if agent.status=="running" {let _=crate::commands::subagent::stop_subagent(&turn.session_id,&agent.id);}
+        }
+        let (_guard,cleanup_abort)=tokio::sync::watch::channel(false);
+        let _=crate::commands::subagent::wait_subagents(&turn.session_id,None,Some(std::time::Duration::from_secs(5)),&cleanup_abort).await;
+    }
+    result
 }
 
 /// 唯一循环实现；隔离连接仅用于上下文工具测试，不是可由模型选择的运行配置。
@@ -1086,10 +1233,12 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
     outcome.session_stats=Some(crate::commands::chat::stats::TurnStats::new(&turn.session_id,&turn_id));
     for round in 1..=MAX_TOOL_ROUNDS {
         if *abort.borrow() {outcome.aborted=true;close_pending_pairs(messages,outcome,"发送已停止");return Err("发送已停止".into());}
+        // CR-115：后台子代理的完成通知在每次模型请求前注入（参考 ZCode task-notification）。
+        let notification_ids=append_subagent_notifications(&turn.session_id,messages);
         if let Some(c)=context.as_deref() {
             with_platform_connection(database,|conn|c.verify(conn))?;
         }
-        let mut defs=with_platform_connection(database,|conn|Ok(platform_tool_defs_scoped(conn, turn.project_id.as_deref())))?;
+        let mut defs=with_platform_connection(database,|conn|Ok(platform_tool_defs(conn)))?;
         if context.is_some() {defs.extend(crate::commands::platform_context::tool_defs().into_iter().map(PlatformTool::from));}
         // CR-099：工具启停或项目绑定可能在本轮变化，能力目录与本轮 tools 一起刷新后再投影消息。
         if let Some(c)=context.as_deref_mut() {
@@ -1130,8 +1279,28 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
             if !reply.text.is_empty() {messages.push(ChatMsg::Assistant{text:reply.text,tool_calls:vec![]});}
             return Err("发送已停止".into());
         }
+        crate::commands::subagent::acknowledge_notifications(&turn.session_id,&notification_ids);
         if let Some(c)=context.as_deref() {with_platform_connection(database,|conn|c.verify(conn))?;}
-        if reply.tool_calls.is_empty() {messages.push(ChatMsg::Assistant{text:reply.text,tool_calls:vec![]});return Ok(());}
+        if reply.tool_calls.is_empty() {
+            // CR-115：父轮准备结束时仍有后台子代理，等待完成后注入通知并继续一轮，避免结果无人接收。
+            let pending=crate::commands::subagent::has_running(&turn.session_id);
+            messages.push(ChatMsg::Assistant{text:reply.text,tool_calls:vec![]});
+            if pending {
+                let _=crate::commands::subagent::wait_subagents(&turn.session_id,None,None,abort).await;
+            }
+            if *abort.borrow() {
+                outcome.aborted=true;
+                close_pending_pairs(messages,outcome,"发送已停止");
+                return Err("发送已停止".into());
+            }
+            // 子代理可能在模型请求期间已经结束；即使 has_running=false 也必须收取通知。
+            let notification_ids=append_subagent_notifications(&turn.session_id,messages);
+            if !notification_ids.is_empty() {
+                // 留在注册表直到下一模型请求成功，失败时允许后续重新注入。
+                continue;
+            }
+            return Ok(());
+        }
         if round>=MAX_TOOL_ROUNDS {
             close_pending_pairs(messages,outcome,&format!("工具轮次已达上限 {MAX_TOOL_ROUNDS}"));
             return Err(format!("工具轮次已达上限 {MAX_TOOL_ROUNDS}；本轮未完成"));
@@ -1156,7 +1325,8 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
             let allowed=internal || defs.iter().any(|d|d.name==call.name);
             let enabled=internal || (allowed && with_platform_connection(database,|conn|Ok(
                 business_tools_enabled(conn)
-                    && (crate::commands::ai_tools::workbench_tools().into_iter().find(|d|d.name==call.name).is_some_and(|d|crate::commands::ai_tools::tool_enabled(conn,d.registry_id))
+                    && (matches!(call.name.as_str(), "subagent" | "wait_subagent" | "list_subagents" | "stop_subagent" | "send_message")
+                        || crate::commands::ai_tools::workbench_tools().into_iter().find(|d|d.name==call.name).is_some_and(|d|crate::commands::ai_tools::tool_enabled(conn,d.registry_id))
                         || resolve_mcp_tool(conn,&call.name).is_some())
             ))?);
             let key=format!("round:{round}:{}:{}",call.name,call.arguments);
@@ -1179,11 +1349,66 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
                 ToolOutcome{content:format!("工具 {} 使用相同参数已连续失败 {MAX_SAME_CALL_FAILURES} 次；请改变参数或换用其他方案，不要重复同一调用",call.name),is_error:true}
             } else if duplicate {
                 ToolOutcome{content:"相同调用已执行过，未重复执行；如需继续请改变参数或确认结果".into(),is_error:true}
+            } else if let Err(error)=validate_subagent_control(&call) {
+                ToolOutcome{content:error,is_error:true}
             } else if internal {
                 let result=serde_json::from_str::<Value>(&call.arguments).map_err(|_|"参数不是有效JSON".to_string()).and_then(|args|{
                     with_platform_connection(database,|conn|context.as_deref_mut().ok_or("上下文不存在")?.tool(conn,&call.name,&args,&body))
                 });
                 match result {Ok(v)=>ToolOutcome{content:v.to_string(),is_error:false},Err(e)=>ToolOutcome{content:e,is_error:true}}
+            } else if call.name=="subagent" {
+                // CR-115：异步派发，立即返回 agentId；执行在后台任务中继续。
+                match serde_json::from_str::<Value>(&call.arguments) {
+                    Err(error)=>ToolOutcome{content:format!("subagent 参数不是有效 JSON：{error}"),is_error:true},
+                    Ok(args)=>match crate::commands::subagent::spawn_cli_subagent(ctx,&turn.session_id,&args,channel,abort,app) {
+                        Ok(snapshot)=>ToolOutcome{content:json!({
+                            "status":"async_launched",
+                            "agentId":snapshot.id,
+                            "cli":snapshot.cli,
+                            "task":snapshot.task
+                        }).to_string(),is_error:false},
+                        Err(error)=>ToolOutcome{content:error,is_error:true},
+                    },
+                }
+            } else if call.name=="wait_subagent" {
+                let args=serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_|json!({}));
+                let ids: Option<Vec<String>>=args.get("agentIds").and_then(Value::as_array)
+                    .map(|list|list.iter().filter_map(Value::as_str).map(str::to_string).collect());
+                let timeout_ms=args.get("timeoutMs").and_then(Value::as_u64)
+                    .unwrap_or(crate::commands::subagent::DEFAULT_WAIT_TIMEOUT_MS)
+                    .clamp(1_000,crate::commands::subagent::MAX_WAIT_TIMEOUT_MS);
+                let rows=crate::commands::subagent::wait_subagents(
+                    &turn.session_id,ids.as_deref(),Some(std::time::Duration::from_millis(timeout_ms)),abort,
+                ).await;
+                ToolOutcome{content:serde_json::to_string(&rows).unwrap_or_else(|_|"[]".into()),is_error:false}
+            } else if call.name=="list_subagents" {
+                let rows=crate::commands::subagent::list_subagents(&turn.session_id);
+                ToolOutcome{content:serde_json::to_string(&rows).unwrap_or_else(|_|"[]".into()),is_error:false}
+            } else if call.name=="stop_subagent" {
+                let args=serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_|json!({}));
+                let agent_id=args.get("agentId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                if agent_id.is_empty() {
+                    ToolOutcome{content:"stop_subagent 需要 agentId".into(),is_error:true}
+                } else {
+                    match crate::commands::subagent::stop_subagent(&turn.session_id,&agent_id) {
+                        Ok(snapshot)=>ToolOutcome{content:serde_json::to_string(&snapshot).unwrap_or_default(),is_error:false},
+                        Err(error)=>ToolOutcome{content:error,is_error:true},
+                    }
+                }
+            } else if call.name=="send_message" {
+                let args=serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_|json!({}));
+                let agent_id=args.get("agentId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                let message=args.get("message").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                if agent_id.is_empty() || message.is_empty() {
+                    ToolOutcome{content:"send_message 需要 agentId 与非空 message".into(),is_error:true}
+                } else {
+                    match crate::commands::subagent::send_subagent_message(ctx,&turn.session_id,&agent_id,&message,channel,abort,app) {
+                        Ok((snapshot,delivery))=>ToolOutcome{content:json!({
+                            "status":"success","agentId":snapshot.id,"delivery":delivery,"state":snapshot.status
+                        }).to_string(),is_error:false},
+                        Err(error)=>ToolOutcome{content:error,is_error:true},
+                    }
+                }
             } else if let Some((server_id,tool_name))=with_platform_connection(database,|conn|Ok(resolve_mcp_tool(conn,&call.name)))? {
                 // CR-086：MCP 工具走独立短会话调用；失败作为工具错误回填，不中断整轮。
                 let args=serde_json::from_str::<Value>(&call.arguments).unwrap_or_else(|_|json!({}));
@@ -1235,6 +1460,66 @@ mod context_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cr115_notice_snapshot(id: &str) -> crate::commands::subagent::AgentSnapshot {
+        crate::commands::subagent::AgentSnapshot {
+            id:id.into(),generation:1,cli:"codex".into(),task:"测试任务".into(),status:"completed".into(),output:"测试结果".into(),
+            tokens:None,duration_ms:Some(3),
+        }
+    }
+
+    /// CR-115：subagent 只属于平台工具清单，不进入工作台目录（CLI 会话不得看到）。
+    #[test]
+    fn cr115_subagent_is_platform_only() {
+        assert!(
+            !crate::commands::ai_tools::workbench_tools().iter().any(|d| d.name == "subagent"),
+            "subagent 不应注册到工作台工具目录"
+        );
+        let tool = subagent_tool_def();
+        assert_eq!(tool.name, "subagent");
+        let required: Vec<&str> = tool.schema["required"]
+            .as_array()
+            .expect("required")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(required, vec!["cli", "task"]);
+        assert!(is_side_effect_tool("subagent"), "相同参数不应重复派发");
+        assert_eq!(wait_subagent_tool_def().name,"wait_subagent");
+        assert_eq!(list_subagents_tool_def().name,"list_subagents");
+        assert_eq!(stop_subagent_tool_def().name,"stop_subagent");
+        assert_eq!(send_message_tool_def().name,"send_message");
+    }
+
+    #[test]
+    fn cr115_control_arguments_do_not_fall_back_to_all_agents() {
+        for (name,args) in [("wait_subagent",r#"{"agentIds":17}"#),("wait_subagent","bad-json"),
+            ("wait_subagent",r#"{"agentIds":[]}"#),("list_subagents",r#"{"cwd":"/"}"#),
+            ("send_message",r#"{"agentId":"a","message":false}"#),("stop_subagent",r#"{}"#)] {
+            assert!(validate_subagent_control(&ToolCall{id:"c".into(),name:name.into(),arguments:args.into()}).is_err());
+        }
+        assert!(validate_subagent_control(&ToolCall{id:"c".into(),name:"wait_subagent".into(),arguments:r#"{"agentIds":["a"],"timeoutMs":1000}"#.into()}).is_ok());
+    }
+
+    #[test]
+    fn cr115_notification_injection_is_once_and_never_persisted_as_extra_user() {
+        let session_id=crate::models::new_id("test-session-cr115-notice");
+        let messages="通知测试";
+        crate::commands::subagent::seed_notification(&session_id,cr115_notice_snapshot("agent-notice"));
+
+        let mut transcript=vec![ChatMsg::User(messages.into()),ChatMsg::Assistant{text:"等待".into(),tool_calls:vec![]}];
+        let keys=append_subagent_notifications(&session_id,&mut transcript);
+        assert_eq!(keys.len(),1);
+        let count=transcript.len();
+        assert_eq!(append_subagent_notifications(&session_id,&mut transcript),keys,"模型失败时尚可领取");
+        assert_eq!(count,transcript.len(),"同一次请求上下文内不重复注入");
+        crate::commands::subagent::acknowledge_notifications(&session_id,&keys);
+        assert!(append_subagent_notifications(&session_id,&mut transcript).is_empty());
+        assert!(matches!(transcript.last(),Some(ChatMsg::User(text)) if text.starts_with(SUBAGENT_NOTIFICATION_PREFIX)));
+        let replay=persistable_transcript(&transcript);
+        assert_eq!(replay.len(),2,"内部完成通知不进入可回放 transcript");
+        assert!(replay.iter().all(|message|!matches!(message,ChatMsg::User(text) if text.starts_with(SUBAGENT_NOTIFICATION_PREFIX))));
+    }
 
     fn empty_efforts() -> EffortMap {
         EffortMap::new()
@@ -2077,10 +2362,11 @@ mod tests {
         assert!(err.contains("单轮工具调用超过"), "实际错误：{err}");
 
         // T-090-10：累计 8+8+8 通过，第 25 次 → 终止。
+        // 使用有界空列表，使此用例只验证调用数量，不先撞上独立的上下文预算门槛。
         let mut responses = Vec::new();
         for round in 0..4 {
             let calls: Vec<Value> = (0..8)
-                .map(|i| openai_tool_call(i, &format!("b{round}_{i}"), "get_context", "{}"))
+                .map(|i| openai_tool_call(i, &format!("b{round}_{i}"), "list_subagents", "{}"))
                 .collect();
             responses.push(sse(openai_tool_call_sse(&calls)));
         }

@@ -100,6 +100,7 @@
   const SET_NAV = [
     ["general", "通用", "settings"],
     ["models", "模型管理", "cpu"],
+    ["routes", "模型路由", "layers"],
     ["probe", "模型检测", "shield"],
     ["cli", "SDK 与 CLI", "terminal"],
     ["skills", "能力 · Skill", "layers"],
@@ -134,6 +135,7 @@
   }
 
   function setContent(tab) {
+    if (tab === "routes") return window.CR118 ? CR118.content() : "";
     /* CR-091：通用页重构生效时优先接管；其它页仍走 CR-085 及既有实现。 */
     const c91 = window.CR091General && window.CR091General.content(tab);
     if (c91 != null) return c91;

@@ -452,6 +452,18 @@ CREATE INDEX IF NOT EXISTS idx_kb_chunk_note ON kb_chunk(libraryId, noteId, pars
 ## 变更记录
 
 | 版本／日期 | 变更与依据 | 状态 |
+|---|---|---|
+| DB-CR117-P0A / 2026-11-30 | FEAT-008 writer登记多格式canonical chunk、locator、coverage与verified有界消费；不改变原件权威、published代、授权与freshness边界 | 正式实现中，未验收 |
+
+## CR-117 P0-A：canonical chunk与locator增量
+
+- `kb_snap_member`继续绑定`libraryId/noteId/relativeUri/sourceHash/legacyHash/sourceSize/coverage/chunkCount/parserVersion/chunkerVersion/encodingVersion/contextVersion/optionsHash`；CR-117要求追加或等价旁表承载`locatorSchemaVersion`与格式解析器版本，版本变化必须导致重建或旧代失效。
+- `kb_snap_chunk`正文仍为不可变canonical UTF-8派生文本；`ordinal`连续、`startByte/endByte`为canonical正文0-based UTF-8范围且在Unicode scalar边界，块之间无重叠／无缝隙；`heading`/context不得混入正文offset。新增`locatorJson`（或同等受检旁表）保存格式定位，必须带`schemaVersion/kind/precision/sourceRevision`。
+- locator最小集合：PDF `pageOrdinal`（真实1-based page，byte/unknown精度）；DOCX `partUri/paragraphOrdinal/tableCell`；PPTX `slideOrdinal/shapeOrdinal/notesPart`；XLSX `sheetName/sheetOrdinal/cellRange`。无法证明的页码／坐标／单元格不得生成，使用`precision=unknown`并保留warning。
+- coverage取`text_ready|metadata_only|unsupported|failed`；扫描／加密／损坏／未知结构不写伪正文。metadata-only可在名称/路径检索命中，但`verified::read`不得返回正文并显式`contentUnavailable=true`。
+- Tantivy `Meta`必须随同代保存`format/schema/parser/chunker/encoding/context/options/sourceHash/locator关联`；可由SQLite `chunkKey`回查locator，但搜索结果在进入verified返回前必须补全locator并完成源proof、授权revision和index epoch复检。
+- 未来FEAT-028/029只消费canonical chunk只读对象：`libraryId,noteId,sourceHash,parseGeneration,chunkId,ordinal,heading,text,locator,coverage`及proof字段；不得接受原件路径作为读取授权，不得直接读SQLite跳过verified。
+- 迁移／回退：新增字段幂等、旧代读取时缺locator返回`unknown`或明确`INDEX_REBUILD_REQUIRED`，不伪造定位；parser/chunker/locator/schema升级构建新代，失败保留旧active；不迁移真实用户DB。
 | --- | --- | --- |
 | DB-CR030-v1／2026-11-19 | 推荐方案的知识原件/不可变代/切片/分库FTS/授权游标预算与恢复闭环；只设计 | 新建候选设计，未实施／未迁移／未验收 |
 | DB-CR030-D1／2026-11-21 | CR-030-D1 P0 正式编码：kb_library_state/kb_chunk/kb_fts_lN 实际落地；§8 登记 DDL、退役/代际语义与偏差（kb_chunk 增 relativeUri；其余表延后） | 已迁移、已测试（cargo test 119/120，唯一失败属并行会话 r6 avatar）；待用户验收 |

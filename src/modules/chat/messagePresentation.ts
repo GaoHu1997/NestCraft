@@ -141,7 +141,7 @@ export function presentAgent(sourceLabel?: string | null): { type: "Explore" | "
   const statuses = new Set<string>();
   if (/(?:等待中|待处理|等待|\bwaiting\b|\bpending\b|\bqueued\b)/i.test(source)) statuses.add("等待中");
   if (/(?:执行中|进行中|运行中|\brunning\b|\bin_progress\b)/i.test(source)) statuses.add("运行中");
-  if (/(?:已完成|\bcompleted\b|\bdone\b)/i.test(source)) statuses.add("已完成");
+  if (source === "成功" || /(?:已完成|\bcompleted\b|\bdone\b)/i.test(source)) statuses.add("已完成");
   if (/(?:失败|\bfailed\b|\berror\b)/i.test(source)) statuses.add("失败");
   if (/(?:已停止|\bstopped\b|\bcancelled\b|\bcanceled\b)/i.test(source)) statuses.add("已停止");
   return { type, status: statuses.size === 1 ? [...statuses][0] : "状态未知" };

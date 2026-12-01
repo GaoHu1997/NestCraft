@@ -1,0 +1,12 @@
+import{createRequire}from'node:module';import{writeFileSync}from'node:fs';import{pathToFileURL}from'node:url';import{resolve}from'node:path';
+const{chromium}=createRequire(import.meta.url)('C:/Program Files/WindowsApps/OpenAI.CodexPrimaryRuntime.v26-1123-915-0_26.1123.915.0_x64__3k8sg7r9htsxt/dependencies/node/node_modules/playwright');const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',ignoreDefaultArgs:['--hide-scrollbars']});const checks=[],pairs=[],errors=[];const check=(name,ok)=>{checks.push({name,ok});console.log(ok?'PASS':'FAIL',name);};
+for(const scene of['loading','empty','load-error','readonly']){
+ const page=await browser.newPage({viewport:{width:1280,height:720}}),design=await browser.newPage({viewport:{width:1280,height:720}});page.on('pageerror',e=>errors.push(String(e)));await page.goto('http://127.0.0.1:1420/?preview=design',{waitUntil:'domcontentloaded',timeout:120000});await page.locator('.nav-item').first().waitFor();await page.evaluate(async scene=>{const m=await import('/scripts/fixtures/bug021-state-harness.tsx');m.mount(scene);},scene);
+ await design.goto(pathToFileURL(resolve('docs/UI/knowledge-inline-markdown/index.html')).href,{waitUntil:'domcontentloaded'});await design.waitForFunction(()=>window.knowledgeDesign);await design.evaluate(()=>window.knowledgeDesign.openManage('grant'));await design.locator('#grant-scene').selectOption(scene);
+ if(scene==='readonly')check('禁用状态三个权限全部不可修改',await page.locator('.kb-grant-box input:disabled').count()===9);
+ if(scene==='empty')check('空项目有明确空态',await page.getByText('还没有可授权的项目。',{exact:true}).isVisible());
+ if(scene==='loading')check('加载提示明确',await page.getByText('正在读取项目与授权…',{exact:true}).isVisible());
+ if(scene==='load-error')check('加载失败提供重试',await page.getByRole('button',{name:'重试',exact:true}).isVisible());
+ const d=`docs/Test/screenshots/bug021-native/state-${scene}-design.png`,s=`docs/Test/screenshots/bug021-native/state-${scene}-software-component.png`;await page.screenshot({path:s});await design.screenshot({path:d});pairs.push({scene,design:d,software:s});await page.close();await design.close();
+}
+check('状态组件无异常',errors.length===0);writeFileSync('docs/Test/bug021-state-component-results.json',JSON.stringify({provenance:'真实GrantPanel组件+隔离IPC状态注入；不是Native故障注入',checks,pairs,errors},null,2));await browser.close();if(checks.some(c=>!c.ok))process.exitCode=1;

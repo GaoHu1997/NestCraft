@@ -45,3 +45,18 @@ CR-028 细化该子项未来获授权导入时的原件保管规则，新增 AC-
 ## CR-111 设计阶段历史（2026-11-29）
 
 STORY-036 AC-21统一更新／共同发布，STORY-009 AC-12授权页直接展示；本增量设计中，未正式实现、待设计验收，不继承历史开发授权。[范围](../../PRD/CR-111-知识库导航精简与索引图谱联动.md)／[方案](../../LLD/LLD-CR111-知识库导航与统一更新设计.md)／[可操作设计](../../UI/文档/UI-CR111-知识库导航与统一更新.md)／[实际设计检查](../../Test/REPORT-CR111-知识库导航与统一更新设计验证.md)。归属及历史验收保持，现行入口以CR-111重叠范围为准。
+
+## CR-117：P0-A多格式canonical与统一AI有界消费
+
+- 开发授权与范围：复用 `CR-117` P0-A；本 Feature writer 只修改知识索引、解析、Tantivy/snapshot、verified网关及四个知识工具入口，保护其它 Feature dirty；不含实体图实现、UI、Reader、Wiki/编纂、安装版和用户数据。
+- AC-FEAT008-117-01：`knowledge_search`、`knowledge_read`、`knowledge_read_many`从CLI workbench MCP、平台runtime和其它受管调用进入同一verified适配器；保留旧`libId/noteId`兼容，新增`hitRef/cursor/offset/length`只允许收窄；返回sourceHash/parseGeneration/locator/截断状态，禁止legacy整篇旁路。
+- AC-FEAT008-117-02：准备与返回前复检project grant revision、库启用、source root/完整hash、published generation/index epoch；过期、撤权、跨项目、源变更、游标伪造或旧代返回稳定拒绝；未授权不泄露库数量、标题、路径或摘要。
+- AC-FEAT008-117-03：单次搜索最多5项、摘要最多400 Unicode scalars、完整JSON≤8192 UTF-8 bytes；单片安全UTF-8边界和有界cursor；read_many逐项错误可见且总预算受限，不把预算不足伪装EOF。
+- AC-FEAT008-117-04：PDF文本层、DOCX段落/表格、PPTX slide/shape、XLSX sheet/cell进入canonical chunks；每项有真实locator或unknown精度；损坏、加密、扫描、未知结构明确coverage，不把预览HTML或截图当正文。
+- AC-FEAT008-117-05：canonical parser/chunker/locator/schema版本、sourceHash、代际同时进入SQLite/Tantivy manifest；全文、Tantivy、显式links和未来实体/编纂只消费published同代；取消、源变化、seal/事务失败保留上一有效代。
+- AC-FEAT008-117-06：FEAT-028/029只能通过只读canonical chunk+locator+source proof接口消费，不读取原件路径或直接绕过授权；本轮实体图、编纂和UI不改。
+- 状态：正式实现中；本轮测试与未验证项记录于 `docs/Test/cr117-feat008-checkpoint.md`，不以历史CR-030/055/111报告替代新AC证据。
+
+## BUG-021：独立操作授权
+
+2026-11-30用户要求彻底解决授权缺少读写删选择问题。子项STORY-009新增AC-BUG021-01..05，设计中；写/删分别默认关闭、后端操作门禁、AI自授权关闭。[现行范围](../../PRD/BUG-021-知识库独立读写删授权.md)覆盖历史“仅只读”的本次重叠边界，历史实现/验收保持。

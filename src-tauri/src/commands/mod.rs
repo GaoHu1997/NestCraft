@@ -15,8 +15,6 @@ pub mod general;
 pub mod gitcmd;
 pub mod gitconfig;
 pub mod kb_index;
-// CR-097：本机受管 Office 转换组件（检测／首次使用下载／行政解包）
-pub mod kb_office;
 pub mod knowledge;
 // CR-092：个人记忆层（数据访问 / 业务 / 工具与命令）
 pub mod memory;
@@ -25,10 +23,14 @@ pub mod memory_tools;
 // CR-095：工具分组与按项目类型的默认暴露集
 pub mod tool_groups;
 pub mod model_probe;
+// CR-115：平台主代理派发 CLI 子智能体（只启动 CLI，平台 runtime 不执行）
+pub mod subagent;
 pub mod platform_agent;
 pub(crate) mod platform_context;
 pub mod projects;
 pub(crate) mod model_route;
+pub(crate) mod model_routing;
+pub(crate) mod model_routing_gateway;
 pub mod image_gen;
 pub mod providers;
 // CR-078：概览页日程与待办

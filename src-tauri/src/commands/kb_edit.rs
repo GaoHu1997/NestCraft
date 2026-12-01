@@ -1,24 +1,7 @@
 //! Explicit table/Office writes. File identity and CAS remain owned by knowledge_files.
 use super::{db, files, resolve, writable_diagram_root};
-use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::path::Path;
 
-#[derive(Clone,serde::Serialize)]
-#[serde(rename_all="camelCase")]
-pub struct EditSession {
-    session_id: String, library_id: String, note_id: String, relative_uri: String,
-    expected_hash: String, working_path: String,
-    #[serde(skip)] owner: String,
-}
-static SESSIONS: OnceLock<Mutex<HashMap<String,EditSession>>>=OnceLock::new();
-fn sessions()->&'static Mutex<HashMap<String,EditSession>> { SESSIONS.get_or_init(||Mutex::new(HashMap::new())) }
-pub(super) fn office_sessions_active()->bool { sessions().lock().map(|s|!s.is_empty()).unwrap_or(true) }
-fn office_format(rel:&str)->Result<String,String> {
-    let ext=Path::new(rel).extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
-    if ["doc","dot","docx","rtf","xls","xlsx","ppt","pps","pot","pptx"].contains(&ext.as_str()) { Ok(ext) } else { Err("此格式不支持 Office 工作副本编辑".into()) }
-}
 #[tauri::command]
 pub fn kb_save_csv(id:String,note_id:String,relative_uri:String,expected_hash:String,content:String)->Result<super::KnowledgeFileData,String> {
     if content.len() as u64>files::TEXT_LIMIT||content.contains('\0') { return Err("表格保存仅支持1MiB内的UTF-8文本；草稿保留".into()); }
@@ -46,90 +29,6 @@ fn encode_table(before:&[u8],content:&str)->Result<Vec<u8>,String> {
     if errors { return Err("输入含原GBK编码无法表示的字符；草稿保留，未改变文件编码".into()); }
     Ok(bytes.into_owned())
 }
-#[tauri::command]
-pub fn kb_office_edit_open(window:tauri::WebviewWindow,id:String,note_id:String)->Result<EditSession,String> {
-    let _lease=super::plugins::lease("office")?;
-    let mut sessions=sessions().lock().map_err(|_|"编辑会话锁不可用")?;
-    if let Some(session)=sessions.values().find(|s|s.library_id==id&&s.note_id==note_id&&s.owner==window.label()) {
-        launch_editor(Path::new(&session.working_path))?;
-        return Ok(session.clone());
-    }
-    if sessions.len()>=8 { return Err("已有8份 Office 工作副本，请先完成并结束其中一份".into()); }
-    let _mutation=files::MUTATION.lock().map_err(|_|"知识操作锁不可用")?;
-    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-    let mut root=writable_diagram_root(conn,&id)?;
-    let (rel,_)=resolve(conn,&mut root,&id,&note_id)?;
-    let format=office_format(&rel)?;
-    let bytes=files::read_bytes(&mut root,&rel,files::FILE_LIMIT)?;
-    let expected=files::hash(&bytes);
-    // Validate exactly the bytes to be copied, through a private checked temporary file.
-    let store=crate::storage_layout::category("office")?.join("edit-sessions");
-    std::fs::create_dir_all(&store).map_err(|e|e.to_string())?;
-    let _pins=files::SnapshotPins::new(&store)?;
-    let session_id=uuid::Uuid::new_v4().to_string();
-    let dir=store.join(&session_id);std::fs::create_dir(&dir).map_err(|e|e.to_string())?;
-    let name=Path::new(&rel).file_name().ok_or("文件名无效")?;
-    let work=dir.join(name);
-    let mut file=std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&work).map_err(|e|e.to_string())?;
-    file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
-    super::preview::check_office(&mut file,&format)?;
-    drop(file);
-    let profile=dir.join("profile");super::preview::office_profile(&profile)?;
-    let session=EditSession{session_id:session_id.clone(),library_id:id,note_id,relative_uri:rel,expected_hash:expected,working_path:work.display().to_string(),owner:window.label().to_string()};
-    std::fs::write(dir.join("session.json"),serde_json::to_vec(&session).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-    launch_editor(&work)?;
-    sessions.insert(session_id,session.clone());Ok(session)
-}
-fn launch_editor(work:&Path)->Result<(),String> {
-    let executable=crate::commands::kb_office::soffice_path(None)?;
-    let profile=work.parent().ok_or("工作副本路径无效")?.join("profile");
-    // No shell, no source path. A fresh profile disables macros and automatic link updates.
-    std::process::Command::new(executable)
-        .arg(format!("-env:UserInstallation={}",super::preview::file_url(&profile)?))
-        .args(["--norestore","--nodefault","--nofirststartwizard"])
-        .arg("-o").arg(&work).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .spawn().map_err(|e|format!("无法打开本机编辑器：{e}；工作副本已保留"))?;
-    Ok(())
-}
-fn session_for(owner:&str,id:&str)->Result<EditSession,String> {
-    let sessions=sessions().lock().map_err(|_|"编辑会话锁不可用")?;
-    sessions.get(id).filter(|s|s.owner==owner).cloned().ok_or("编辑会话不存在或不属于当前窗口".into())
-}
-fn working_bytes(session:&EditSession)->Result<Vec<u8>,String> {
-    let dir=crate::storage_layout::category("office")?.join("edit-sessions").join(&session.session_id);
-    let mut root=files::SafeRoot::new(&dir)?;
-    let name=PathBuf::from(&session.working_path).file_name().ok_or("工作副本路径无效")?.to_str().ok_or("工作副本路径无效")?.to_string();
-    let bytes=files::read_bytes(&mut root,&name,files::FILE_LIMIT).map_err(|error|format!("工作副本暂不可读：请先在本机编辑器保存并关闭文档，再提交；副本保留。{error}"))?;
-    let mut file=files::open_snapshot(&mut root,&name)?;
-    super::preview::check_office(&mut file,&office_format(&session.relative_uri)?)?;
-    // Read again from the held snapshot, so validation and committed bytes cannot diverge.
-    file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
-    let mut checked=Vec::new();file.take(files::FILE_LIMIT+1).read_to_end(&mut checked).map_err(|e|e.to_string())?;
-    if bytes!=checked { return Err("工作副本仍在保存，请完成保存后重试".into()); }
-    Ok(bytes)
-}
-#[tauri::command]
-pub fn kb_office_edit_commit(window:tauri::WebviewWindow,session_id:String)->Result<serde_json::Value,String> {
-    let _lease=super::plugins::lease("office")?;
-    let session=session_for(window.label(),&session_id)?;
-    let bytes=working_bytes(&session)?;
-    let _mutation=files::MUTATION.lock().map_err(|_|"知识操作锁不可用")?;
-    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-    let mut root=writable_diagram_root(conn,&session.library_id)?;
-    let (rel,_)=resolve(conn,&mut root,&session.library_id,&session.note_id)?;
-    if rel!=session.relative_uri { return Err("原件路径已改变；工作副本保留，未覆盖".into()); }
-    let hash=files::save_bytes(&mut root,&rel,&session.expected_hash,&bytes,files::FILE_LIMIT)?;
-    if let Some(current)=sessions().lock().map_err(|_|"编辑会话锁不可用")?.get_mut(&session_id) { current.expected_hash=hash.clone(); }
-    Ok(serde_json::json!({"noteId":session.note_id,"relativeUri":rel,"hash":hash,"sizeBytes":bytes.len()}))
-}
-#[tauri::command]
-pub fn kb_office_edit_close(window:tauri::WebviewWindow,session_id:String)->Result<(),String> {
-    let _=session_for(window.label(),&session_id)?;
-    sessions().lock().map_err(|_|"编辑会话锁不可用")?.remove(&session_id);
-    // A finished session retains its working file for recovery. Never delete an open user's document.
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

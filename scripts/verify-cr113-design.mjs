@@ -1,0 +1,50 @@
+import {spawn} from 'node:child_process';
+import {createServer} from 'node:http';
+import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,existsSync} from 'node:fs';
+import {resolve,join,extname,sep} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
+import WebSocket from 'ws';
+const root=resolve('.'),out=resolve('docs/Test/cr113-design');mkdirSync(out,{recursive:true});
+const checks=[],errors=[],shots=[];const check=(name,ok,detail)=>{checks.push({name,ok:!!ok,detail});console.log(ok?'PASS':'FAIL',name);};
+const server=createServer((req,res)=>{try{const p=resolve(root,'.'+decodeURIComponent(new URL(req.url,'http://localhost').pathname));if(!p.startsWith(root+sep)){res.writeHead(403);res.end();return;}const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'};res.setHeader('Content-Type',mime[extname(p)]??'application/octet-stream');res.end(readFileSync(p));}catch{res.writeHead(404);res.end();}});await new Promise(done=>server.listen(0,'127.0.0.1',done));
+const profile=mkdtempSync(join(tmpdir(),'nestcraft-cr113-design-'));
+const child=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--enable-unsafe-swiftshader','about:blank'],{stdio:'ignore',windowsHide:true});
+const wait=ms=>new Promise(done=>setTimeout(done,ms));let ws,seq=0;const pending=new Map();let browserVersion;
+try{
+ for(let i=0;i<100&&!existsSync(join(profile,'DevToolsActivePort'));i++)await wait(100);
+ const port=readFileSync(join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];
+ const targets=await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();ws=new WebSocket(targets.find(t=>t.type==='page').webSocketDebuggerUrl);await new Promise((done,fail)=>{ws.once('open',done);ws.once('error',fail);});
+ ws.on('message',raw=>{const m=JSON.parse(raw);if(m.id){const p=pending.get(m.id);if(!p)return;pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text+':'+m.params.exceptionDetails.exception?.description);});
+ const cdp=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+ const js=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value;};
+ const click=id=>js(`document.getElementById(${JSON.stringify(id)}).click()`);
+ const set=async(id,value,event='change')=>js(`(()=>{const e=document.getElementById(${JSON.stringify(id)});${typeof value==='boolean'?`e.checked=${value}`:`e.value=${JSON.stringify(value)}`};e.dispatchEvent(new Event(${JSON.stringify(event)},{bubbles:true}));})()`);
+ const shot=async name=>{const file=join(out,name+'.png');const {data}=await cdp('Page.captureScreenshot',{format:'png'});writeFileSync(file,Buffer.from(data,'base64'));shots.push(file);};
+ await cdp('Page.enable');await cdp('Runtime.enable');browserVersion=await cdp('Browser.getVersion');
+ await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+ await cdp('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/docs/UI/cr113-local-graph/index.html`});
+ for(let i=0;i<100;i++){if(await js('!!window.cr113Design&&window.cr113Design.inspect().frames>2'))break;await wait(100);}
+ check('默认local且零模型请求',await js(`cr113Design.inspect().strategy==='local'&&cr113Design.inspect().networkModelCalls===0`));
+ check('真实WebGL画布与非空结构图',await js(`cr113Design.inspect().webgl&&cr113Design.inspect().nodes>5&&cr113Design.inspect().edges>5`),await js('cr113Design.inspect()'));
+ const camera=await js('cr113Design.inspect().camera');const box=await js(`(()=>{const r=document.getElementById('viewport').getBoundingClientRect();return{x:r.x+100,y:r.y+100};})()`);
+ await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:box.x,y:box.y,button:'left',clickCount:1});await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:box.x+100,y:box.y+20,button:'left',buttons:1});await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:box.x+100,y:box.y+20,button:'left',clickCount:1});await wait(200);
+ check('实际拖动改变三维相机',JSON.stringify(camera)!==JSON.stringify(await js('cr113Design.inspect().camera')));await click('fit');await shot('01-local-light');await js(`document.getElementById('viewport').scrollIntoView({block:'center'})`);await shot('01b-local-graph');await js(`document.getElementById('main').scrollTop=0`);
+ await js(`document.querySelector('[data-edge="link:refund"]').click()`);check('显式引用证据不伪装模型',await js(`document.getElementById('inspector').textContent.includes('显式引用 · 确定性解析')&&document.getElementById('inspector').textContent.includes('[[产品计划#本周目标]]')`));await shot('02-explicit-link');
+ await click('configure');await set('strategy','model-enhanced');await js(`document.getElementById('config').requestSubmit()`);check('增强缺配置保草稿且不调用模型',await js(`document.getElementById('config-status').textContent.includes('需要选择文本模型')&&cr113Design.inspect().strategy==='local'`));
+ await set('model','local3b');await set('consent',true);await js(`document.getElementById('config').requestSubmit()`);check('兼容本机3B配置且保存不发送正文',await js(`cr113Design.inspect().strategy==='model-enhanced'&&cr113Design.inspect().networkModelCalls===0`));await shot('03-model-config');await click('configure');await js(`document.querySelector('[data-edge="model:uses"]').click()`);check('模型候选保留原句与待核验标记',await js(`document.getElementById('inspector').textContent.includes('待核验')&&document.getElementById('inspector').textContent.includes('NestCraft 使用 SQLite')`));
+ await set('similarity',true);await js(`document.querySelector('[data-edge="similar:plan-refund"]').click()`);check('相近图层无方向且非事实',await js(`document.getElementById('inspector').textContent.includes('无方向／非事实')&&document.getElementById('inspector').textContent.includes('阈值 0.82')`));await shot('04-similarity');
+ await set('origin','similarity');await set('start','doc:refund');await set('end','doc:plan');await click('trace');check('相近边不参与有向路径',await js(`document.getElementById('path-status').textContent.includes('未发现')&&cr113Design.inspect().pathEdges.length===0`));await set('origin','all');
+ for(const [scene,expected]of [['empty','无需配置模型'],['loading','正在读取'],['error','读取失败'],['denied','不返回节点'],['stale','过期依据'],['model-failed','上一有效代']]){await set('scene',scene);check('状态覆盖 '+scene,await js(`document.getElementById('state').textContent.includes(${JSON.stringify(expected)})`));}await shot('05-enhancement-failed');
+ await set('scene','no-webgl');check('WebGL不可用保留可访问清单',await js(`!cr113Design.inspect().webgl&&document.getElementById('node-list').children.length>0&&document.querySelector('.fallback')?.textContent.includes('清单')`));await shot('06-no-webgl');
+ await set('scene','long');await js(`document.querySelector('[data-edge="link:refund"]').click()`);await js(`document.getElementById('inspector').scrollIntoView({block:'center'})`);await wait(800);
+ const b=await js(`(()=>{const r=document.getElementById('inspector').getBoundingClientRect();return{x:r.x+30,y:r.y+60,w:r.width};})()`);const width=b.w;
+ check('初始与静止悬停不唤醒滑块',await js(`!document.getElementById('inspector').classList.contains('scrollbar-active')`));await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:b.x,y:b.y});await wait(100);check('hover不显示滑块',await js(`!document.getElementById('inspector').classList.contains('scrollbar-active')`));
+ await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:b.x,y:b.y,deltaX:0,deltaY:180});await wait(100);check('真实滚动只唤醒证据目标',await js(`document.getElementById('inspector').scrollTop>0&&document.getElementById('inspector').classList.contains('scrollbar-active')&&!document.getElementById('main').classList.contains('scrollbar-active')`));await shot('07-scroll-active');
+ await wait(400);await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:b.x,y:b.y,deltaX:0,deltaY:150});await wait(400);check('连续滚动续时',await js(`document.getElementById('inspector').classList.contains('scrollbar-active')`));await wait(450);check('停止700ms隐藏且宽度保持',await js(`!document.getElementById('inspector').classList.contains('scrollbar-active')&&document.getElementById('inspector').getBoundingClientRect().width===${width}`));await shot('08-scroll-stopped');
+ for(const [w,h,theme]of [[900,800,'light'],[390,844,'light'],[390,844,'dark'],[1440,900,'dark']]){await cdp('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:1,mobile:false});await js(`document.documentElement.dataset.theme=${JSON.stringify(theme)};document.getElementById('main').scrollTop=0`);await set('scene','ready');await wait(100);check(`视口${w} ${theme}无文档横向或外层溢出`,await js('document.documentElement.scrollWidth<=innerWidth&&document.documentElement.scrollHeight<=innerHeight'));await shot(`09-${w}-${theme}`);await js(`document.getElementById('viewport').scrollIntoView({block:'center'})`);await shot(`10-graph-${w}-${theme}`);}
+ check('零页面异常',errors.length===0,errors);
+ const resources=['docs/UI/cr113-local-graph/index.html','docs/UI/cr113-local-graph/graph.css','docs/UI/cr113-local-graph/graph.js','docs/UI/workbench-v4/scrollbar.js'].map(path=>({path,sha256:createHash('sha256').update(readFileSync(path)).digest('hex')}));
+ writeFileSync(join(out,'results.json'),JSON.stringify({time:new Date().toISOString(),version:'UI-CR113-v1',scope:'独立设计资源与合成内存夹具，不证明正式软件/模型质量；无隐藏滚动条参数',browserVersion,checks,errors,shots,resources},null,2));
+ if(checks.some(c=>!c.ok))process.exitCode=1;
+}finally{ws?.close();child.kill();server.close();}

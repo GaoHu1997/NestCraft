@@ -22,7 +22,7 @@ node_modules/
 src-tauri/target/
 src-tauri/dist/
 src-tauri/gen/schemas/
-# CR-084：本机 Office 转换运行时（由 scripts/prepare-office-runtime.mjs 生成，不入库）
+# CR-112：历史本机 Office 组件目录继续忽略；不删除用户已有组件数据
 src-tauri/office/
 # CR-089：本地语义模型与 onnxruntime（由 scripts/prepare-semantic-model.mjs 生成，不入库）
 src-tauri/semantic/

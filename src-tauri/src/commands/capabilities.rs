@@ -390,7 +390,7 @@ pub fn skill_scan_sources(app: tauri::AppHandle) -> Result<Vec<SkillScanGroup>, 
 // ---------- Tool（内置只读注册表） ----------
 
 /// CR-059：pub(crate) 供 ai_tools 单测校验「注册表 ↔ 工具目录」两侧不漂移。
-pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 36] = [
+pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 38] = [
     ("fs.read", "读取项目内文件", "low", "read"),
     ("knowledge.list", "列出项目已授权知识库", "low", "read"),
     ("knowledge.search", "在已授权知识库内检索", "low", "read"),
@@ -398,6 +398,7 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 36] = [
     ("knowledge.read_many", "批量读取知识库笔记", "low", "read"),
     ("knowledge.links", "查询笔记出链与反向链接（只读）", "low", "read"),
     ("knowledge.graph", "展开知识图谱邻域（只读）", "low", "read"),
+    ("knowledge.entities", "查询知识实体图（有界只读）", "low", "read"),
     ("ssh-exec", "在服务器上执行命令（需连接、授权与逐次审批）", "high", "exec"),
     // CR-059：内置工作台工具集（MCP 服务器 workbench；与 ai_tools.rs 工具目录一致）
     ("workbench.get_context", "AI 获取当前会话绑定的项目上下文", "low", "config"),
@@ -409,7 +410,8 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 36] = [
     ("workbench.write_requirement_doc", "AI 创建/更新需求文档（自动编号与 front matter）", "medium", "config"),
     ("workbench.list_kbs", "AI 列出知识库与授权状态", "low", "config"),
     ("workbench.create_kb", "AI 创建受管知识库（仅建库，不写知识内容）", "medium", "config"),
-    ("workbench.set_kb_grant", "AI 设置项目-知识库读取授权", "medium", "config"),
+    ("knowledge.write", "按独立写权限与版本更新Markdown", "high", "write"),
+    ("knowledge.delete", "按独立删权限移入回收站", "high", "write"),
     ("workbench.list_servers", "AI 列出服务器主机（不含密钥）", "low", "config"),
     ("workbench.save_server", "AI 新建/更新服务器主机配置（密钥只入受管密钥文件）", "medium", "config"),
     // CR-059 G4：生图（多模型有序、失败顺延；随 workbench MCP 注入）

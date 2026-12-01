@@ -196,6 +196,8 @@ window.AIPanel = (function () {
     if (current === session && store.aiSession === session.id) return;
     if (current) textDrafts.set(current, store.aiInput || "");
     store.aiSession = session.id;
+    store.aiRunner = session.runner || "cli";
+    if (session.cli) store.aiCli = session.cli;
     store.aiMessages = session.messages ??= [];
     store.aiInput = textDrafts.get(session) || "";
     store.aiMenu = null;
@@ -500,15 +502,7 @@ window.AIPanel = (function () {
   /* ---------------- 底部弹层：CLI / 权限 / 模型 ---------------- */
   function popups() {
     if (store.aiPop === "runner") return window.CR069 ? CR069.runnerPopup() : "";
-    if (store.aiPop === "cli") {
-      const installed = D.settings.clis.filter(c => c.installed);
-      return `<div class="ai-pop ai-pop-cli" id="ai-popup-cli" data-ai-popup="cli" role="dialog" aria-label="切换 CLI" tabindex="-1">
-        <div class="pop-h">切换 CLI<button class="icon-btn" data-ai-popup-close="cli" aria-label="关闭 CLI 选择">${icon("x", "ico-14")}</button></div>
-        ${installed.length ? installed.map(c => `<button class="menu-item ${store.aiCli === c.id ? "on" : ""}" data-act="ai-cli-set" data-id="${c.id}" ${runtimeBusy() || !usableCli(c) ? 'disabled aria-disabled="true"' : ""}>${cliLogo(c.id, 18)}<span class="mi-main"><b>${esc(c.name)}</b><span>${esc(c.version)}${c.badge ? " · " + c.badge : ""}${!usableCli(c) ? " · 不可用" : ""}</span></span>${store.aiCli === c.id ? `<span class="check">${icon("check", "ico-14")}</span>` : ""}</button>`).join("") : '<div class="drop-empty">没有已安装且可用的 CLI，请在配置管理中检查。</div>'}
-        <div class="menu-sep"></div>
-        <button class="menu-item" data-act="open-settings" data-tab="cli">${icon("sliders", "ico-14")}CLI 配置管理</button>
-      </div>`;
-    }
+    if (store.aiPop === "cli") return CR069.runnerPopup();
     if (store.aiPop === "perm") {
       const isButler = !!(window.CR069 && CR069.isPlatform());
       const list = isButler ? ((window.CR079 && CR079.platformPermissions) || []) : (D.ai.permissions || []);
@@ -648,10 +642,6 @@ window.AIPanel = (function () {
         ${store.aiMenu ? menuHtml() : ""}
         <div class="ai-composer">
           <div class="ai-hat" role="group" aria-label="运行与工作区">
-            <div class="ai-hat-seg" role="tablist" aria-label="运行通道">
-              <button type="button" class="ai-hat-opt ${!platformRunner ? "on" : ""}" data-act="ai-runner-set" data-id="cli" ${busy ? "disabled" : ""} title="CLI 进程：由已安装的 CLI 作答，支持原生续接">${icon("terminal", "ico-13")}CLI</button>
-              <button type="button" class="ai-hat-opt ${platformRunner ? "on" : ""}" data-act="ai-runner-set" data-id="platform" ${busy ? "disabled" : ""} title="助理：平台主代理直接调用已配置模型作答">${icon("sparkles", "ico-13")}助理</button>
-            </div>
             <span class="ai-hat-spacer"></span>
             ${store.gitBranch ? `<div class="ai-hat-branch-wrap"><button type="button" class="ai-hat-branch" data-act="ai-branch" aria-haspopup="menu" aria-expanded="${store.aiBranchMenu ? "true" : "false"}" title="当前分支：${esc(store.gitBranch)}（点击查看其它分支）">${icon("branch", "ico-13")}<span class="ellipsis">${esc(store.gitBranch)}</span>${icon("chevronDown", "ico-12")}</button>${store.aiBranchMenu ? `<div class="ai-branch-menu" role="menu" aria-label="选择分支">${(store.gitBranches || []).map(b => `<button type="button" class="ai-branch-item ${b === store.gitBranch ? "on" : ""}" role="menuitem" data-act="ai-branch-pick" data-branch="${esc(b)}">${b === store.gitBranch ? icon("check", "ico-12") : '<span class="ai-branch-dot"></span>'}<span class="ellipsis">${esc(b)}</span></button>`).join("")}</div>` : ""}</div>` : ""}
             <label class="ai-hat-worktree" title="勾选后当前会话将在独立 git worktree 工作区执行"><input type="checkbox" data-act="ai-worktree" ${store.aiWorktree ? "checked" : ""} ${busy ? "disabled" : ""}><span>worktree</span></label>
@@ -663,7 +653,7 @@ window.AIPanel = (function () {
           <textarea id="ai-input" rows="1" aria-label="会话输入" placeholder="${window.OfficeAI && OfficeAI.isActive() ? "描述办公意图，/ 调用指令，@ 项目资料或对话" : "描述你想构建的内容，/ 调用指令，@ 文件或对话"}">${esc(store.aiInput)}</textarea>
           <div class="ai-tools"><span class="ai-leading-controls">
             <button class="ai-chip icon-only" data-act="ai-menu-open" data-tab="add" title="添加" aria-label="添加">${icon("plus")}</button>
-            ${!platformRunner ? anchorSlot("cli", `<button class="ai-chip cli" id="ai-anchor-cli" data-ai-anchor="cli" data-act="ai-cli" aria-haspopup="dialog" aria-controls="ai-popup-cli" aria-expanded="${store.aiPop === "cli"}" ${cliDisabled ? 'disabled aria-disabled="true"' : ""} title="${busy ? "运行中配置已锁定" : platformRunner ? "平台会话不使用 CLI；可用操作由平台工具白名单决定" : cliDisabled ? "没有可用 CLI" : "切换 CLI：" + esc(cli.name)}" aria-label="切换 CLI：${esc(cli.name)}">${cliLogo(cli.id, 16)}</button>`) : ""}
+            ${anchorSlot("cli", `<button class="ai-chip cli" id="ai-anchor-cli" data-ai-anchor="cli" data-act="ai-cli" aria-haspopup="dialog" aria-controls="ai-popup-cli" aria-expanded="${store.aiPop === "cli"}" ${busy ? 'disabled aria-disabled="true"' : ""} title="${busy ? "运行中配置已锁定" : "切换运行时：" + esc(platformRunner ? "栖造 NestCraft" : cli.name)}" aria-label="切换运行时：${esc(platformRunner ? "栖造 NestCraft" : cli.name)}">${CR069.runtimeLogo(platformRunner ? "platform" : cli.id, 16)}</button>`)}
             ${anchorSlot("perm", `<button class="ai-chip perm" id="ai-anchor-perm" data-ai-anchor="perm" data-act="ai-permission" aria-haspopup="dialog" aria-controls="ai-popup-perm" aria-expanded="${store.aiPop === "perm"}" ${permDisabled ? 'disabled aria-disabled="true"' : ""} title="${busy ? "运行中配置已锁定" : platformRunner ? "助理运行权限（平台工具白名单与运行策略）" : "权限模式"}" aria-label="权限模式">${icon("shield")}${esc(platformRunner ? store.platformPermission : store.aiPermission)}</button>`)}
             </span><span class="ai-send-group">${anchorSlot("model", `<button class="ai-chip model" id="ai-anchor-model" data-ai-anchor="model" data-act="ai-model" aria-haspopup="dialog" aria-controls="ai-popup-model" aria-expanded="${store.aiPop === "model"}" ${modelDisabled ? 'disabled aria-disabled="true"' : ""} title="${busy ? "运行中配置已锁定" : modelUnavailable ? "当前通道没有可用模型，点击查看原因" : !usableModel(cm) ? "当前模型失效，请重新选择" : "选择模型：" + esc(D.ai.modelCatalog.current.provider + " · " + cm.name + " " + CR074.effortLabel(D.ai.modelCatalog.current.level))}" aria-label="选择模型"><span class="ai-model-name">${esc(D.ai.modelCatalog.current.provider)} · ${esc(cm.name)}${cm.available === false ? "（不可用）" : ""}</span><span class="ai-model-effort">${esc(CR074.efforts(cm).length ? CR074.effortLabel(D.ai.modelCatalog.current.level) : "默认")}</span>${icon("chevronUp", "ico-12")}</button>`)}
             <button class="ai-send" data-act="ai-send" title="${sendLabel}" aria-label="${sendLabel}" ${sendDisabled ? "disabled" : ""}>${icon(stop ? "stop" : "arrowUp", "ico-18")}</button></span>
@@ -744,7 +734,7 @@ window.AIPanel = (function () {
     cur.messages = store.aiMessages;
     cur.tokens = cur.tokens || "0";
     const id = "S-" + Date.now().toString().slice(-6);
-    const session = { id, title: feature ? `执行 ${feature.id} · ${feature.title}` : "新会话", status: "read", updated: "刚刚", tokens: "0", duration: "0s", messages: [] };
+    const session = { id, runner: "platform", title: feature ? `执行 ${feature.id} · ${feature.title}` : "新会话", status: "read", updated: "刚刚", tokens: "0", duration: "0s", messages: [] };
     if (feature) { session.featureId = feature.id; session.featureTitle = feature.title; session.sessionRole = "executor"; }
     selectCodeSession(session);
     D.ai.sessions.unshift(session);

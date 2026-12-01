@@ -1,0 +1,14 @@
+/* UI-CR112-v1: reader-only additions; native scrolling and fixed scrollbar geometry inherit CR049. */
+.cr112-inline-image { display:inline-block; max-width:100%; height:auto; vertical-align:middle; border-radius:4px; }
+.cr112-image-failure { display:inline-block; padding:8px 12px; color:var(--muted); background:var(--surface-2); border:1px solid var(--line); border-radius:4px; }
+.cr112-link { color:var(--primary); cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+.cr112-table-scroll { overflow-x:auto; max-width:100%; }
+.cr112-table-scroll table { width:100%; border-collapse:collapse; }
+.cr112-table-scroll th,.cr112-table-scroll td { padding:8px 12px; border:1px solid var(--line); text-align:left; }
+.cr112-reading-tools { display:flex; align-items:center; gap:8px; margin:12px 32px 0; color:var(--muted); font-size:12px; }
+.cr112-reading-tools button[aria-pressed="true"] { color:var(--primary); }
+.cr112-full-source { white-space:pre-wrap; overflow-wrap:anywhere; }
+.cr112-sdk-demo { display:grid; grid-template-columns:minmax(0,1fr) 14px; height:420px; margin:20px; }
+.cr112-sdk-viewport { overflow:auto; scrollbar-width:none; }
+.cr112-sdk-viewport::-webkit-scrollbar { width:0; }
+.cr112-sdk-bar { opacity:0; width:14px; height:420px; background:transparent; }
