@@ -65,4 +65,5 @@ jobs:
         # 同目录验证器和测试夹具。通用 CI 仍运行其余测试并检查所有目标的编译。
         env:
           NESTCRAFT_TEST_MANIFEST: "1"
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1 --skip commands::execution::delivery::verifier::tests::
+        # 该值以 "::" 结尾，YAML 会把末尾的 ":" 当作映射分隔符解析失败，故整体加引号。
+        run: "cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1 --skip commands::execution::delivery::verifier::tests::"
