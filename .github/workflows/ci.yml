@@ -63,6 +63,4 @@ jobs:
         # 并发运行在 CI（多核、计时更敏感）上会互相干扰；串行可复现且稳定。
         env:
           NESTCRAFT_TEST_MANIFEST: "1"
-          NO_PROXY: "127.0.0.1,localhost"
-          no_proxy: "127.0.0.1,localhost"
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
