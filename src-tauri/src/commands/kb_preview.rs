@@ -14,6 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::Manager;
+#[path = "kb_preview_cache.rs"]
+mod cache;
+#[path = "kb_preview_tables.rs"]
+mod tables;
+#[cfg(feature = "preview-verification")]
+#[path = "kb_preview_verify.rs"]
+pub mod verification;
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_RANGE: usize = 256 * 1024;
@@ -27,6 +34,7 @@ const MAX_SLOTS: usize = 32;
 pub struct Preview {
     pub request_id: String, pub preview_id: String, pub source_revision: String,
     pub size_bytes: String, pub format: String, pub converted: bool,
+    pub renderer_kind: String, pub cache_disposition: String, pub sheets: Vec<tables::Sheet>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,7 +48,7 @@ struct Document {
     source: Source, output: File, output_entity: String, output_root: Option<files::SafeRoot>,
     output_name: String, bytes: u64, touched: Instant,
     // Drop file/root pins BEFORE removing this task's private derived files.
-    _temp: Option<TaskDirectory>,
+    table: Option<tables::Book>, _cache: Option<cache::Lease>,
 }
 struct Slot {
     owner: String, library: String, request: String, preview_id: String, cancel: AtomicBool,
@@ -102,7 +110,10 @@ pub fn close_window(owner: &str) {
         let keys: Vec<String> = all.iter().filter(|(_, s)| s.owner == owner).map(|(k, _)| k.clone()).collect();
         keys.iter().filter_map(|k| all.remove(k)).collect()
     } else { vec![] };
-    for slot in removed { terminate(&slot); }
+    for slot in removed {
+        terminate(&slot);
+        if let Ok(mut document) = slot.document.lock() { *document = None; }
+    }
 }
 fn begin(owner: &str, library: &str, request: &str) -> Result<Arc<Slot>, String> {
     checked_id(request)?; checked_id(library)?; expire();
@@ -110,7 +121,8 @@ fn begin(owner: &str, library: &str, request: &str) -> Result<Arc<Slot>, String>
     if let Some(previous) = all.get(&key(owner, library, request)) {
         return Err(if previous.cancel.load(Ordering::Acquire) { "CANCELLED" } else { "REQUEST_ID_REUSED" }.into());
     }
-    if all.len() >= MAX_SLOTS || all.values().filter(|s| s.owner == owner).count() >= 16
+    if all.len() >= MAX_SLOTS * 16 || all.values().filter(|s| !s.cancel.load(Ordering::Acquire)).count() >= MAX_SLOTS
+        || all.values().filter(|s| s.owner == owner && !s.cancel.load(Ordering::Acquire)).count() >= 16
         || all.values().filter(|s| s.active.load(Ordering::Acquire)).count() >= 4 {
         return Err("BUSY_RETRY: 预览任务繁忙，请关闭其他预览后重试".into());
     }
@@ -135,7 +147,7 @@ fn close(owner: &str, library: &str, request: &str) -> Result<(), String> {
         let k = key(owner, library, request);
         if let Some(slot) = all.get(&k) { slot.clone() } else {
             // A close arriving before queued open is a bounded cancellation tombstone.
-            if all.len() >= MAX_SLOTS { return Err("BUSY_RETRY".into()); }
+            if all.len() >= MAX_SLOTS * 16 { return Err("BUSY_RETRY".into()); }
             let s = Arc::new(Slot { owner: owner.into(), library: library.into(), request: request.into(), preview_id: crate::models::new_id("kbpreview"),
                 cancel: AtomicBool::new(true), active: AtomicBool::new(false), created: Instant::now(),
                 child: Mutex::new(None), document: Mutex::new(None) }); all.insert(k, s.clone()); s
@@ -191,7 +203,7 @@ fn recheck(conn: &Connection, library: &str, source: &mut Source) -> Result<(), 
 }
 fn format_of(rel: &str) -> Result<String, String> {
     let ext = Path::new(rel).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !matches!(ext.as_str(), "pdf" | "doc" | "docx" | "rtf" | "ppt" | "pptx" | "pps" | "pot" | "xls" | "xlsx") {
+    if !matches!(ext.as_str(), "pdf" | "doc" | "docx" | "rtf" | "ppt" | "pptx" | "pps" | "pot" | "xls" | "xlsx" | "csv") {
         return Err("UNSUPPORTED: 此格式不支持预览".into());
     } Ok(ext)
 }
@@ -286,6 +298,8 @@ fn convert(slot: &Slot, executable: &Path, input: &Path, profile: &Path, output:
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
     { let mut holder = slot.child.lock().map_err(|_| "PREVIEW_BUSY")?;
         cancelled(slot)?; *holder = Some(cmd.spawn().map_err(|_| "CONVERTER_UNAVAILABLE: 转换组件无法启动")?); }
+    #[cfg(feature = "preview-verification")]
+    verification::record_converter_start();
     let start = Instant::now();
     loop {
         if slot.cancel.load(Ordering::Acquire) { terminate(slot); return Err("CANCELLED".into()); }
@@ -314,34 +328,35 @@ pub async fn kb_preview_open(window: tauri::WebviewWindow, library_id: String, n
     result
 }
 fn prepare(conn: &Connection, slot: &Arc<Slot>, note: &str, resource: Option<&Path>, temp_base: Option<&Path>) -> Result<Preview, String> {
+    prepare_inner(conn, slot, note, resource, temp_base, false)
+}
+fn prepare_inner(conn: &Connection, slot: &Arc<Slot>, note: &str, resource: Option<&Path>, temp_base: Option<&Path>, background: bool) -> Result<Preview, String> {
     let mut source = load_source(conn, &slot.library, note, slot)?;
-    let format = format_of(&source.relative_uri)?; let converted = format != "pdf";
-    let mut temp = None; let mut output_root = None; let output_name;
+    let format = format_of(&source.relative_uri)?; let is_table = matches!(format.as_str(), "xlsx" | "csv");
+    let converted = format != "pdf" && !is_table;
+    let mut cache_lease = None; let mut output_root = None; let output_name; let mut hit = false;
     let output;
-    if converted {
-        let executable = soffice(resource)?;
-        check_office(&mut source.file, &format)?; cancelled(slot)?;
-        let base = match temp_base { Some(base) => base.to_path_buf(), None => crate::storage_layout::category("index")?.join("preview") };
-        let task = TaskDirectory::create(&base)?;
-        let input = task.path.join(format!("source.{format}")); copy_source(&mut source, &input, slot)?;
-        let profile = task.path.join("profile"); office_profile(&profile)?;
-        let mut root = files::SafeRoot::new(&task.path)?;
-        // Pin task ancestors throughout conversion; only the converter writes this private directory.
-        convert(slot, &executable, &input, &profile, &task.path)?;
-        output = files::open_snapshot(&mut root, "source.pdf").map_err(|_| "CONVERSION_FAILED: 转换未生成PDF")?;
-        output_root = Some(root); output_name = "source.pdf".into(); temp = Some(task);
+    if converted || is_table {
+        let base = match temp_base { Some(base) => base.to_path_buf(), None => crate::storage_layout::category("index")?.join("preview-cache") };
+        let cached = cache::get(conn, slot, &mut source, &format, resource, &base, background)?;
+        output = cached.output; output_root = Some(cached.root); output_name = cached.name; hit = cached.hit; cache_lease = Some(cached.lease);
     } else {
         output = source.file.try_clone().map_err(|_| "READ_FAILED")?;
         output_name = source.relative_uri.clone();
     }
-    let mut output = output; let bytes = pdf_valid(&mut output)?;
+    let mut output = output;
+    let table = if is_table { Some(tables::load(&mut output)?) } else { None };
+    let bytes = if is_table { output.metadata().map_err(|_| "CACHE_INVALID")?.len() } else { pdf_valid(&mut output)? };
     let output_entity = files::snapshot_entity_id(&output)?;
     recheck(conn, &slot.library, &mut source)?; cancelled(slot)?;
     let preview_id = slot.preview_id.clone();
     let result = Preview { request_id: slot.request.clone(), preview_id: preview_id.clone(),
-        source_revision: source.revision.clone(), size_bytes: bytes.to_string(), format, converted };
+        source_revision: source.revision.clone(), size_bytes: bytes.to_string(), format, converted,
+        renderer_kind: if is_table { "table" } else { "pdf" }.into(),
+        cache_disposition: if hit { "hit" } else if converted || is_table { "prepared" } else { "direct" }.into(),
+        sheets: table.as_ref().map(|b| b.sheets.clone()).unwrap_or_default() };
     let doc = Document { source, output, output_entity, output_root, output_name, bytes,
-        touched: Instant::now(), _temp: temp };
+        touched: Instant::now(), table, _cache: cache_lease };
     // Registration and cancellation have a final linearization fence.
     let all = slots().lock().map_err(|_| "PREVIEW_BUSY")?;
     if !all.get(&key(&slot.owner, &slot.library, &slot.request)).map(|s| Arc::ptr_eq(s, slot)).unwrap_or(false) { return Err("CANCELLED".into()); }
@@ -359,6 +374,7 @@ fn read_range(conn: &Connection, owner: &str, library: &str, id: &str, revision:
     cancelled(&slot)?;
     let mut held = slot.document.lock().map_err(|_| "PREVIEW_BUSY")?;
     let doc = held.as_mut().ok_or("PREVIEW_CLOSED")?;
+    if doc.table.is_some() { return Err("INVALID_RENDERER: 表格须按行列窗口读取".into()); }
     if doc.source.revision != revision { return Err("SOURCE_CHANGED: 源修订不一致".into()); }
     if doc.touched.elapsed() > LEASE_TTL { return Err("PREVIEW_EXPIRED".into()); }
     recheck(conn, library, &mut doc.source)?;
@@ -381,6 +397,81 @@ pub async fn kb_preview_read(window: tauri::WebviewWindow, library_id: String, p
 #[tauri::command]
 pub fn kb_preview_close(window: tauri::WebviewWindow, library_id: String, request_id: String) -> Result<(), String> {
     close(window.label(), &library_id, &request_id)
+}
+
+fn sheet_window(conn: &Connection, owner: &str, library: &str, id: &str, revision: &str, sheet_id: usize, row: u32, rows: u32, column: u32, columns: u32) -> Result<tables::Window, String> {
+    let slot = slots().lock().map_err(|_| "PREVIEW_BUSY")?.values()
+        .find(|s| s.owner == owner && s.library == library && s.preview_id == id).cloned().ok_or("PREVIEW_SCOPE_MISMATCH")?;
+    cancelled(&slot)?;
+    let mut held = slot.document.lock().map_err(|_| "PREVIEW_BUSY")?;
+    let doc = held.as_mut().ok_or("PREVIEW_CLOSED")?;
+    if doc.source.revision != revision { return Err("SOURCE_CHANGED".into()); }
+    if doc.touched.elapsed() > LEASE_TTL { return Err("PREVIEW_EXPIRED".into()); }
+    recheck(conn, library, &mut doc.source)?;
+    let book = doc.table.as_ref().ok_or("INVALID_RENDERER")?;
+    let root = doc.output_root.as_mut().ok_or("CACHE_INVALID")?;
+    let result = match tables::window(book, root, sheet_id, row, rows, column, columns) {
+        Ok(result) => result, Err(e) => { if e.contains("CACHE_INVALID") { cache::invalidate(root); } return Err(e); }
+    };
+    recheck(conn, library, &mut doc.source)?; cancelled(&slot)?; doc.touched = Instant::now(); Ok(result)
+}
+#[tauri::command]
+pub async fn kb_preview_validate(window: tauri::WebviewWindow, library_id: String, preview_id: String, source_revision: String) -> Result<(), String> {
+    let owner = window.label().to_string();
+    performance::blocking(move |conn| {
+        let slot = slots().lock().map_err(|_| "PREVIEW_BUSY")?.values()
+            .find(|s| s.owner == owner && s.library == library_id && s.preview_id == preview_id).cloned().ok_or("PREVIEW_SCOPE_MISMATCH")?;
+        cancelled(&slot)?;
+        let mut held = slot.document.lock().map_err(|_| "PREVIEW_BUSY")?;
+        let doc = held.as_mut().ok_or("PREVIEW_CLOSED")?;
+        if doc.source.revision != source_revision { return Err("SOURCE_CHANGED".into()); }
+        if doc.touched.elapsed() > LEASE_TTL { return Err("PREVIEW_EXPIRED".into()); }
+        recheck(&conn, &library_id, &mut doc.source)?; cancelled(&slot)?; doc.touched = Instant::now(); Ok(())
+    }).await
+}
+#[tauri::command]
+pub async fn kb_preview_sheet(window: tauri::WebviewWindow, library_id: String, preview_id: String, source_revision: String,
+    sheet_id: usize, row_start: u32, row_count: u32, column_start: u32, column_count: u32) -> Result<tables::Window, String> {
+    let owner = window.label().to_string();
+    performance::blocking(move |conn| sheet_window(&conn, &owner, &library_id, &preview_id, &source_revision, sheet_id, row_start, row_count, column_start, column_count)).await
+}
+
+/// Small, deduplicated background queue; each job rechecks library/root/current source.
+#[tauri::command]
+pub fn kb_preview_warm(window: tauri::WebviewWindow, library_id: String, note_ids: Vec<String>) -> Result<(), String> {
+    checked_id(&library_id)?;
+    if note_ids.len() > 200 { return Err("INVALID_BUDGET".into()); }
+    let resource = window.app_handle().path().resource_dir().ok();
+    warm_queue(library_id, note_ids, resource); Ok(())
+}
+fn warm_queue(library: String, notes: Vec<String>, resource: Option<PathBuf>) {
+    use std::collections::VecDeque;
+    type Job = (String, String, Option<PathBuf>);
+    static QUEUE: OnceLock<Mutex<(VecDeque<Job>, HashSet<String>)>> = OnceLock::new();
+    static WORKERS: Once = Once::new();
+    let queue = QUEUE.get_or_init(Default::default);
+    if let Ok(mut q) = queue.lock() {
+        for note in notes { let key = format!("{library}\0{note}"); if q.0.len() >= 256 { break; }
+            if checked_id(&note).is_ok() && q.1.insert(key) { q.0.push_back((library.clone(), note, resource.clone())); } }
+    }
+    WORKERS.call_once(|| { for _ in 0..2 { let _ = std::thread::Builder::new().name("kb-preview-prepare".into()).spawn(|| loop {
+        let job = QUEUE.get().and_then(|q| q.lock().ok()?.0.pop_front());
+        if let Some((library, note, resource)) = job {
+            let owner = crate::models::new_id("prewarm");
+            // No window-owned slot is retained after preparation.
+            if let (Ok(conn), Ok(slot)) = (crate::db::knowledge_connection(), begin(&owner, &library, "warm")) {
+                let _ = prepare_inner(&conn, &slot, &note, resource.as_deref(), None, true);
+                let _ = close(&owner, &library, "warm"); close_window(&owner);
+            }
+            if let Some(queue) = QUEUE.get() { if let Ok(mut q) = queue.lock() { q.1.remove(&format!("{library}\0{note}")); } }
+        } else { std::thread::sleep(Duration::from_millis(250)); }
+    }); } });
+}
+pub(super) fn warm_imported<'a>(library: &str, relatives: impl IntoIterator<Item = &'a str>) {
+    let notes = relatives.into_iter().filter(|rel| format_of(rel).map(|format|
+        matches!(format.as_str(), "docx" | "pptx" | "xlsx" | "csv" | "rtf")).unwrap_or(false))
+        .take(200).map(files::file_id).collect::<Vec<_>>();
+    if !notes.is_empty() { warm_queue(library.into(), notes, None); }
 }
 
 
@@ -687,7 +778,8 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
         ranges.push((part.local, end));
         if part.name.ends_with(".xml") || part.name.ends_with(".rels") {
             xml_bytes += part.plain;
-            if part.plain > 4 * 1024 * 1024 || xml_bytes > 32 * 1024 * 1024 { return Err("UNSUPPORTED_RESTRICTED: XML部件预算超限".into()); }
+            let (part_budget, total_budget) = if format == "xlsx" { (64 * 1024 * 1024, 128 * 1024 * 1024) } else { (4 * 1024 * 1024, 32 * 1024 * 1024) };
+            if part.plain > part_budget || xml_bytes > total_budget { return Err("UNSUPPORTED_RESTRICTED: XML部件预算超限".into()); }
             file.seek(SeekFrom::Start(data_start)).map_err(|_| "READ_FAILED")?;
             let mut bytes = Vec::with_capacity(part.plain as usize);
             if part.method == 0 { file.take(part.compressed).read_to_end(&mut bytes).map_err(|_| "CORRUPT")?; }

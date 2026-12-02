@@ -585,6 +585,7 @@ pub async fn kb_import_docs(id: String, parent_relative_uri: String) -> Result<I
     if initial.path != enabled_root(conn, &id)?.path { return Err("选择期间知识库根发生变化，未导入".into()); }
     let outcome = files::import_file(&mut enabled_root(conn, &id)?, &parent_relative_uri, &paths[0])?;
     for rel in &outcome.created { note_imported(conn, &id, rel); }
+    preview::warm_imported(&id, outcome.created.iter().map(String::as_str));
     Ok(outcome)
 }
 #[tauri::command]
@@ -675,6 +676,7 @@ fn upload_selected(conn: &Connection, id: &str, parent: &str, paths: Option<Vec<
             Err(error) => item.error = Some(error),
             Ok(rels) => {
                 item.success = !rels.is_empty();
+                preview::warm_imported(id, rels.iter().map(String::as_str));
                 if let Some(rel) = rels.first() {
                     item.note_id = Some(files::file_id(rel));
                     item.relative_uri = Some(rel.clone());

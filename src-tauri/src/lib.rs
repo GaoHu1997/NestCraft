@@ -444,6 +444,9 @@ pub fn run() {
             commands::knowledge::preview::kb_preview_open,
             commands::knowledge::preview::kb_preview_read,
             commands::knowledge::preview::kb_preview_close,
+            commands::knowledge::preview::kb_preview_sheet,
+            commands::knowledge::preview::kb_preview_warm,
+            commands::knowledge::preview::kb_preview_validate,
             // CR-088 FEAT-009: derived wikilink index, backlinks and rename preview.
             commands::knowledge::links::kb_links_backlinks,
             commands::knowledge::links::kb_links_outgoing,

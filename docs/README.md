@@ -1,5 +1,12 @@
 # 项目文档导航
 
+> CR-109 目录修复：[UI-CR109-v2](UI/文档/UI-CR109-v2-知识库文档实际目录.md) 已完成实际章节与同页定位的前端修复。[设计证据](Test/REPORT-CR109-知识库实际目录设计验证.md)／[隔离软件验证](Test/REPORT-CR109-知识库实际目录软件验证.md)。原冷开超一秒与原生验证缺项继续保留。
+
+
+## CR-109：知识库即开预览与精简阅读（2026-11-27，开发中）
+
+[唯一原型](UI/仿真原型UI.html?design=cr109-reader)／[需求](PRD/CR-109-知识库即开预览与精简阅读头部.md)／[方案](LLD/LLD-CR109-知识库持久预览与紧凑阅读.md)／[软件验证](Test/REPORT-CR109-知识库即开预览软件验证.md)。已实施 48px 阅读栏、侧栏打开才点亮、五格式预览和持久复用；重开零转换，Office 无缓存首开超过一秒，原生计时与视觉矩阵仍未闭合。
+
 ## CR-105：AI 服务器连接工具补全（2026-11-27，已实现，技术验证通过，待验收）
 
 用户反馈「服务器命令缺失，ai 现在不能访问到服务器内……补全一下服务器的相关工具」：AI 工具目录只有 `ssh_exec`，其前置「主机已在服务器工作台连接」无 AI 侧入口，AI 无法自主访问服务器。本次新增 `ssh_connect`／`ssh_disconnect`（凭据只走受管密钥文件，AI 不经手密码/私钥；连接/未连接均幂等），`list_servers` 附 `connected`，`ssh_exec` 描述补「先连接」指引；TOOL_COUNT 34→36、设置·工具目录、server 工具组、前端步骤标签同步；审批模型不变。**实现**：`servers.rs`（`connect_ai_command_blocking`／`disconnect_ai_command_blocking`，`host_auth` 抽出共享 `host_auth_from`）／`ai_tools.rs`／`capabilities.rs`／`tool_groups.rs`／`sessionRuntime.ts`。`cargo check --lib`、`cargo test --lib`（629 通过 0 失败）、`tsc` exit 0。**待验收**：真实远程主机端到端（connect → exec → 审批 → disconnect）。证据 [REPORT-CR105](Test/REPORT-CR105-服务器连接工具验证.md)。
