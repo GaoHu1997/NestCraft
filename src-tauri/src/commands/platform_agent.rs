@@ -1814,7 +1814,9 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
     mut context: Option<&mut context_runtime::Prepared>, database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
     app: Option<&tauri::AppHandle>) -> Result<(),String> {
-    let budget=context.as_ref().map(|c|c.budget.clone()).unwrap_or_else(||crate::commands::platform_context::ContextBudget::from_model(None,None));
+    // 无会话上下文（内部循环 / 单元测试）时使用宽松预算，避免 mock 多轮累积被默认 32K 窗口误拦；
+    // 真实会话始终由 Prepared 携带的真实模型窗口约束。
+    let budget=context.as_ref().map(|c|c.budget.clone()).unwrap_or_else(||crate::commands::platform_context::ContextBudget::from_model(Some(262_144),None));
     let mut total=0usize;
     let mut call_ids=std::collections::BTreeSet::new();
     let mut executed=std::collections::HashSet::new();

@@ -1,0 +1,53 @@
+import type { ReviewSession } from "./review-types";
+
+export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "end";
+export interface FlowNode { id: string; type: NodeKind; title: string; x: number; y: number; config: Record<string, unknown> }
+export interface FlowEdge { id: string; from: string; to: string; condition?: string | null }
+export interface FlowDefinition { schemaVersion: number; nodes: FlowNode[]; edges: FlowEdge[] }
+export interface FlowSummary {
+  id: string; projectId: string; scope: "code" | "work"; name: string; description: string;
+  revision: number; enabled: boolean; publishedVersionId: string | null; versionNo: number | null;
+  trigger: string; cron: string | null; nextRuns: number[]; lastStatus: string | null;
+  lastStartedAt: number | null; updatedAt: number;
+}
+export interface FlowDetail extends FlowSummary { definition: FlowDefinition; publishedDefinition: FlowDefinition | null }
+export interface SaveFlowInput { projectId: string; scope: "code" | "work"; id: string | null; name: string; description: string; revision: number; definition: FlowDefinition }
+export interface ValidationIssue { code: string; message: string; focus: string | null }
+export interface Capabilities { authorized: boolean; root: string; scope: "code" | "work"; reasons: string[]; reviewClis: string[]; note: string }
+export interface Usage { inputTokens: number | null; outputTokens: number | null; cacheTokens: number | null; cost: number | null }
+export interface NodeRun {
+  id: string; nodeId: string; title: string; type: NodeKind; status: string; attempt: number;
+  reason: string | null; failureClass: string | null; startedAt: number | null; endedAt: number | null;
+  executionTaskId: string | null; executionAttemptId: string | null; output: string | null; input: string | null;
+  consumed: unknown; usage: Usage; config: Record<string, unknown>; artifact: Record<string, unknown> | null;
+  review: ReviewSession | null;
+}
+export interface RunSummary {
+  id: string; projectId: string; flowId: string; name: string; versionId: string; versionNo: number;
+  trigger: string; status: string; plannedAt: number | null; startedAt: number | null; endedAt: number | null;
+  createdAt: number; reason: string | null; completed: number; total: number; tokens: number | null; cost: number | null;
+}
+export interface RunEvent { seq: number; type: string; payload: Record<string, unknown>; createdAt: number }
+export interface RunDetail extends RunSummary { definition: FlowDefinition; nodes: NodeRun[]; history: NodeRun[]; events: RunEvent[]; edges: Record<string, string> }
+export interface ProjectFile { path: string; name: string }
+export interface Artifact { runId: string; nodeRunId: string; path: string; createdAt: number; kind: "draft" }
+
+export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行", review: "评审", branch: "分支", join: "汇聚", end: "结束" };
+export const statusLabels: Record<string, string> = {
+  pending: "等待", ready: "等待执行槽", queued: "排队中", running: "运行中", succeeded: "成功", failed: "失败",
+  cancelled: "已停止", stopping: "停止中", skipped: "已跳过", blocked: "等待上游", waiting_human: "等待人工",
+};
+export const triggerLabels: Record<string, string> = { manual: "手动", cron: "定时", catchup: "补跑" };
+export const isActive = (status: string) => ["running", "queued", "waiting_human", "stopping"].includes(status);
+/** 编排设计中的本地日期呈现；底层仍使用毫秒时间戳。 */
+export const flowDateTime = (time: number | null | undefined) => {
+  if (time == null) return "—";
+  const date = new Date(time), pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+export const dateTime = (time: number | null | undefined) => time == null ? "—" : `${flowDateTime(time)}:${String(new Date(time).getSeconds()).padStart(2, "0")}`;
+export const duration = (start: number | null, end: number | null) => {
+  if (start == null) return "—";
+  const seconds = Math.max(0, Math.floor(((end ?? Date.now()) - start) / 1000));
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+};

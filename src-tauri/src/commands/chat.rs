@@ -1830,6 +1830,18 @@ pub(crate) fn spawn_cli(
     resume_ref: Option<&str>,
     image_paths: &[std::path::PathBuf],
 ) -> Result<Child, String> {
+    spawn_cli_scoped(cli_id, model_id, effort, cwd, dispatch, permission_id, resume_ref, image_paths, false)
+}
+
+/// 编排评审使用关闭工具的通道；普通会话保持原有参数与权限语义。
+pub(crate) fn spawn_cli_scoped(
+    cli_id: &str, model_id: &str, effort: &str, cwd: Option<&str>,
+    dispatch: Option<&crate::commands::dispatch::DispatchConfig>, permission_id: Option<&str>,
+    resume_ref: Option<&str>, image_paths: &[std::path::PathBuf], review_only: bool,
+) -> Result<Child, String> {
+    if review_only && !matches!(cli_id,"claude"|"codex") {
+        return Err("permission_denied：该 CLI 尚无已验证的无工具评审通道，请选 Claude 或 Codex；不可用项目只读模式冒充输入隔离".into());
+    }
     validate_permission(cli_id, permission_id)?;
     // CR-053：命令工具设置读取 + 启动前复检；所选路径失效时阻止启动并提示改选「自动」，不静默回落。
     let shell_setting = crate::commands::shell::prepare_launch(cli_id)?;
@@ -1898,6 +1910,9 @@ pub(crate) fn spawn_cli(
                     c.arg("--add-dir").arg(dir);
                 }
             }
+            if review_only {
+                c.args(["--bare", "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands"]);
+            }
             c
         }
         "codex" => {
@@ -1909,6 +1924,7 @@ pub(crate) fn spawn_cli(
                 c.arg("exec");
             }
             c.arg("--json").arg("--skip-git-repo-check");
+            if review_only { c.args(["--ignore-rules", "--ephemeral", "--strict-config"]); }
             if !model_id.is_empty() {
                 c.arg("-m").arg(model_id);
             }
@@ -1922,7 +1938,7 @@ pub(crate) fn spawn_cli(
             } else if !effort.is_empty() && effort != "off" {
                 c.arg("-c").arg(format!("model_reasoning_effort=\"{}\"", effort));
             }
-            c.arg("-c").arg("project_doc_max_bytes=65536");
+            c.arg("-c").arg(if review_only {"project_doc_max_bytes=0"}else{"project_doc_max_bytes=65536"});
             // 权限覆盖置于供应商覆盖之后，禁止旧 override 抢占显式模式。
             // CR-099：五档与界面一致。auto 交给原生审批通道裁决（on-request），
             // full 放开沙箱并关闭审批——界面已就风险单独提示。

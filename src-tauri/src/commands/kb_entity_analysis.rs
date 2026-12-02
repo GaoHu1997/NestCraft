@@ -192,7 +192,7 @@ fn with_verified_analysis<T>(conn:&Connection,project:&str,library:&str,after_an
     let stamp=analysis_stamp(conn,library)?;
     let mut bytes=GRAPH_SOURCE_BYTES;let mut files=0usize;
     let graph=graph_read_full_budget(conn,library,Some(project),None,&mut bytes,&mut files)?;
-    if graph.status=="stale"&&!graph.message.contains("来源复核达到"){return Err("KB_ENTITY_SOURCE_STALE：来源已变化，请更新知识库".into());}
+    if graph.status=="stale"&&!graph.message.contains("来源复核达到"){return Err("KB_ENTITY_SOURCE_STALE：来源已变化，系统正在自动重建；旧证据不再作为当前事实".into());}
     let result=analyze(&graph)?;
     after_analysis();
     check_analysis_stamp(conn,project,library,grant,&config,&stamp)?;

@@ -310,7 +310,7 @@ function HomeWindow({ route, visible }: { route: Route; visible: boolean }) {
   </div>;
 }
 
-function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: "workbench" | "requirements" | "design" | "tasks" | "code"; visible: boolean }) {
+function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Extract<Route, { page: "project" }>["tab"]; visible: boolean }) {
   const { aiVisible, aiWidth, setAiWidth, projectAiOverlay, featureTargets } = useApp();
   const [project, setProject] = useState<api.Project | null>(null);
   const officeVersion = useOfficeVersion();
@@ -331,7 +331,7 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: "w
   const preferencesRef = useRef({ visible: aiVisible, width: aiWidth });
   if (visible) preferencesRef.current = { visible: aiVisible, width: aiWidth };
   const preferences = preferencesRef.current;
-  const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 520, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376,
+  const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 468, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376,
     overlay: projectAiOverlay, overlayInset: projectAiOverlay ? 70 : 16,
     maxAvailable: projectAiOverlay ? () => Math.min(window.innerWidth <= 720 ? 372 : 392, Math.max(0, window.innerWidth - 70)) : undefined,
     visible: preferences.visible, disabled: !visible });

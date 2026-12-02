@@ -2,7 +2,7 @@
 
 - 关联诉求：用户 2026-12-01 要求「增加任务编排能力：cron 定时执行、流程化编排（开始节点可设 cron，串行／并行／分支／汇聚，汇聚等上游全部完成）、评审节点可配置多个 CLI 一起执行并讨论交互意见、形成最终通过结论」；编码场景放在任务侧栏菜单，办公场景由代理给出位置建议。
 - 关联文档：[CR-121](../PRD/CR-121-任务编排与定时流程.md)、[EPIC-010](../Plan/Epic/EPIC-010-任务编排与流程自动化.md)、[LLD-CR121](../LLD/LLD-CR121-任务编排实现方案.md)、[UI-CR121](../UI/文档/UI-CR121-任务编排入口与画布.md)。
-- 状态：只读调研，未克隆、未构建、未运行任何参考项目，未复制代码或视觉资源；结论只用于本项目机制设计。
+- 状态：2026-12-01 第二批已补充固定提交的源码级调研（§7）；首批 README／元数据结论保留为历史。未构建、运行或复制参考项目源码，按本项目约束独立实现。
 
 ## 1. 检索方法与实际限制
 
@@ -90,7 +90,7 @@
 - 不做 YAML／代码作为用户主入口（图形画布＋属性面板为主；导入导出留待后续）。
 - 不做子流程节点、脚本节点、定时任务市场、团队多租户（当前是单用户桌面应用）。
 - 不把「多 agent 讨论」实现为无限自由聊天：轮数与预算受限，否则成本不可控且结论不可收敛。
-- 不声称开源项目的画布数据格式或调度器源码已被核对；本方案的数据模型由本项目自行定义。
+- 初版仅阅读元数据/说明时未声称源码已核对；本轮编码前已追加§7固定提交源码复核。本项目的数据模型自行定义，未照搬上游格式。
 
 ## 6. 来源与许可记录
 
@@ -103,3 +103,36 @@
 | `microsoft/agent-framework` | 仓库元数据与描述 | MIT | 只用于确认多 agent 编排形态分类 |
 
 以上参考不进入正式文档引用链；正式文档只描述本项目采用的机制。若后续要复制任何实现代码，须先按 AGENTS.md §6.2 核对许可、保留归属，并重新验证。
+
+## 7. 编码前源码复核（2026-12-01，现行）
+
+用户本轮明确授权「先看 github 类似的是怎么实现的，然后完善方案后再执行编码」，范围 CR-121 / FEAT-031、032 / STORY-132～137。匿名 API 返回 403 限流，改为读取公开仓库网页的提交标识，再从固定提交读取源码与许可；实际下载 17 个文件并保存 SHA-256。未运行外部项目；以下不是上游产品实测结论。
+
+| 源码与固定版本 | 实际核查 | 对本项目方案的影响 |
+| --- | --- | --- |
+| [流程图与就绪判定](https://github.com/Tencent/LoopForge/blob/ed86688fa5c15dcf2815d19ae2fc775474c3058b/internal/engine/workflow_routing.go)、同提交 workflow_graph.go / parallel_exec.go / schedule/service.go / cronexpr/cron.go | `nodeReadiness` 等所有入边决策，`workflowForRun` 优先运行快照，按 run/node 与 workspace/agent 分别加锁，执行前先占用持久化状态 | 冻结定义、按边传播选中/跳过，避免一条未选中支路错误跳过共享汇聚；CLI 等待期间释放数据库锁；attempt 防迟到结果覆盖 |
+| [cron 日期匹配](https://github.com/robfig/cron/blob/bc59245fe10efaed9d51b56900192527ed733435/spec.go)、同提交 parser.go / chain.go | 日与周都受限时 OR；任一带通配时按另一限制；字段边界检查；跳过重叠与延后执行是不同策略 | 修正原型中的日/周 AND 与步长宽松解析；固定五字段、有限搜索、无未来日期返回空预览；补跑与排队分别建模 |
+| [讨论管理器](https://github.com/microsoft/autogen/blob/8390985108cb1e3881f5f7297765758d8ad2540c/python/packages/autogen-agentchat/src/autogen_agentchat/teams/_group_chat/_base_group_chat_manager.py)、同提交 _round_robin_group_chat.py / conditions/_terminations.py | 活动发言者全部返回后推进；独立轮次数限制；token 终止条件仅累计存在的 usage | 冻结上一轮消息、屏障推进；最终轮仍给结构化投票；计量缺失不能计零，不能把响应后停止称为单次调用硬限 |
+| [计划时间与运行策略](https://github.com/argoproj/argo-workflows/blob/c6e97077a33bbe3337bca0fd5e63e3dff223a3a8/workflow/cron/operator.go)、同提交 workflow/controller/dag.go | 固定 scheduledRuntime，重复提交去重；暂停与重叠策略在运行前判断；从最后计划时间找错过触发 | 计划时间与实际时间分开，游标推进/创建运行在短事务内原子完成；应用恢复只补一次，队列有界；不照搬替换正在运行策略 |
+
+许可实读：前三项为 MIT（首项根许可另列第三方归属），第四项 Apache-2.0。仅借鉴机制；无源代码移植、依赖新增或品牌资源复制。
+
+### 7.0 评审 CLI 输入隔离的追加源码核查
+
+固定读取 [工具注册](https://github.com/openai/codex/blob/e14750e0b926b497500fd2aee82191c10c2f6304/codex-rs/core/src/tools/spec_plan.rs)、同提交的 `spec_plan_strict_third_party_tests.rs`、`config/mod.rs`、`features/src/lib.rs`、`protocol/src/openai_models.rs` 与 LICENSE。许可为 Apache-2.0。实际核对 `shell_type=disabled` 不注册 shell、`apply_patch_tool_type=null` 不注册补丁、功能开关关闭图片/插件/多代理，以及模型目录和严格配置的输入形状；只使用公开配置机制，未移植源码。
+
+本机 `codex-cli 0.172.0` 对隔离的本地假 Responses 上游执行两次探针：正常请求 `tools=[]`，返回结构化评审与已知用量；故意回传未声明的 `exec_command` 时返回 `unsupported call: exec_command`，合成哨兵未被读取。证据：[正常输入](../Test/cr121/codex-input-only-probe.json)、[未声明工具](../Test/cr121/codex-undeclared-tool-probe.json)。每次使用独立配置根/工作目录、临时无效密钥，不访问真实供应商。
+
+采用每调用独立目录、不续接历史、忽略用户规则、严格配置与空工具目录；不将只读 cwd 或提示词称为输入隔离，不将 CLI 限权称为操作系统沙箱。未核验版本必须明确失败，不能静默退回默认工具权限。CLI 实际应用内接线结果与独立探针分开记录。
+
+### 7.1 方案缺口与决定
+
+1. **分支与汇聚**：原「未选中目标直接 skipped」会误伤多个路径共享的节点。改为入边 `pending/active/skipped/blocked`；所有入边确定后，至少一条 active 且全部 active 上游成功才就绪；全部 skipped 才跳过。
+2. **评审拒绝与故障**：评审成功得出 `fail` 是可路由的业务结果，执行状态可成功并保留拒绝判定；超时、缺席导致无法得出规定结论、预算耗尽则 `incomplete`，阻塞下游，绝不伪造通过。
+3. **成本限制**：轮次上限不是 token/费用硬限。每批调用前检查累计用量，响应后计量，达到阈值或相应计量未知时停止后续讨论；已发并发调用可能超额，结论记未完成。不能把AC的轮次间停止误解为所有CLI必须支持单次精确费用硬限，否则正常配置也无法启动。明确响应后计量的限制，禁止向用户承诺不可实现的精确费用上限。
+4. **执行复用**：现有同步适配函数会等待 CLI；不能在此期间持全局 SQLite mutex。编排应复用冻结计划、claim、状态转移、租约/fence与既有 CLI 配置，用短事务衔接外部进程与消息持久化。
+5. **权限与输入**：评审上下文只含当前节点输入和上一轮消息，输入文件先核验项目目录并快照；不得用已有任意会话 ID 将历史会话作为评审上下文。
+
+### 7.2 验证优先级
+
+先测试菱形与嵌套分支汇聚、月末/闰年/日周语义、重复 tick 与重启补偿、失败/取消/重试与旧 attempt 迟到；再测试轮次屏障、缺席/平票/主席缺席、预算未知、人工决策持久化。CLI 集成使用隔离替身验证实际进程与账本链路，真实供应商调用和原生视觉结果分别记录，不相互替代。

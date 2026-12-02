@@ -1,5 +1,5 @@
 //! CR-111 / FEAT-023: tools route to the single owner of each business operation.
-use super::{project_kind, req_str, schema_obj, validate_context, ToolContext};
+use super::{project_kind, req_str, schema_obj, validate_context, ToolBoundary, ToolContext};
 use crate::commands::{
     execution::worker::consumer_scope,
     execution_artifact_publications::{ai_read as publications, consumer_read},
@@ -194,6 +194,7 @@ fn authorize(
     c: &Connection,
     ctx: &ToolContext,
     name: &str,
+    boundary: ToolBoundary,
 ) -> Result<Option<consumer_read::ExecutionScope>, String> {
     let scope = gate(c, ctx, name)?;
     let session = ctx.session_id.as_deref().ok_or("permission_denied")?;
@@ -201,6 +202,15 @@ fn authorize(
     let allowed = if scope.is_some() {
         consumer_scope::allows_managed_tool(name)
             && artifacts_group().is_some_and(|group| group.tools.contains(&name))
+    } else if boundary == ToolBoundary::Trusted && ctx.execution_feature_id.is_none()
+        && c.query_row(
+            "SELECT COALESCE(runner='platform' AND sessionRole='ordinary' AND featureId IS NULL,0) FROM session WHERE id=?1",
+            [session], |row| row.get::<_, bool>(0),
+        ).map_err(|_| "permission_denied")?
+    {
+        // Ordinary platform calls already passed host approval/journaling;
+        // stdio calls on that same session still require the loaded group.
+        true
     } else {
         crate::commands::tool_groups::allowed_tool_names_for_session(
             c,
@@ -216,7 +226,7 @@ fn authorize(
 
 /// For the transport's final result fence, after domain I/O is complete.
 pub(crate) fn recheck_managed_publication(c: &Connection, ctx: &ToolContext, name: &str) -> Result<(), String> {
-    if !publication_tool(name) || authorize(c, ctx, name)?.is_none() {
+    if !publication_tool(name) || authorize(c, ctx, name, ToolBoundary::Stdio)?.is_none() {
         return Err(PUBLICATION_DENIED.into());
     }
     Ok(())
@@ -261,10 +271,10 @@ fn u64_value(args: &Value, key: &str, default: u64) -> Result<u64, String> {
     })
 }
 
-pub(super) fn execute(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
+pub(super) fn execute(ctx: &ToolContext, name: &str, args: &Value, boundary: ToolBoundary) -> Result<Value, String> {
     let guard = crate::db::conn()?;
     let c = guard.as_ref().ok_or("db not initialized")?;
-    let scope = authorize(c, ctx, name)?;
+    let scope = authorize(c, ctx, name, boundary)?;
     let project = ctx.project_id.as_deref().ok_or("permission_denied")?;
     let session = ctx.session_id.as_deref().ok_or("permission_denied")?;
     if matches!(name, DEPLOY_PLAN | DEPLOY_STATUS | DEPLOY_PREPARE | DEPLOY_APPROVAL | DEPLOY_RECONCILE | DEPLOY_CANCEL) {
@@ -303,7 +313,7 @@ pub(super) fn execute(ctx: &ToolContext, name: &str, args: &Value) -> Result<Val
         let value = result?;
         let final_fence = (|| {
             let guard = crate::db::conn()?;
-            authorize(guard.as_ref().ok_or("db not initialized")?, ctx, name)
+            authorize(guard.as_ref().ok_or("db not initialized")?, ctx, name, boundary)
         })();
         // A successful domain write may already be durable. Keep its record in
         // the domain without disclosing the body to a now-unauthorized caller.
@@ -410,7 +420,7 @@ pub(super) fn execute(ctx: &ToolContext, name: &str, args: &Value) -> Result<Val
     // Domain I/O may overlap changes made by another SQLite connection. Do not
     // return a successful body after the host binding, mode, group or switch changed.
     let value = result?;
-    authorize(c, ctx, name)?;
+    authorize(c, ctx, name, boundary)?;
     Ok(value)
 }
 

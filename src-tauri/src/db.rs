@@ -22,6 +22,7 @@ pub fn init(path: &Path) -> Result<(), String> {
     crate::commands::knowledge::performance::migrate(&conn)?;
     crate::commands::knowledge::snapshot::migrate(&conn)?;
     crate::commands::knowledge::entities::migrate(&conn)?;
+    crate::commands::knowledge::auto::migrate(&conn)?;
     // CR-117：编纂候选账本与发布 journal（幂等建表；不改动已有 user/知识表）。
     crate::commands::knowledge::compile::migrate(&conn)?;
     crate::commands::knowledge::compile_host::migrate(&conn)?;
@@ -356,6 +357,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_cr078(conn)?;
     // CR-047 / FEAT-019 基线：任务执行账本、工作包义务与检查点（DB-FEAT-019 / DB-CR047 的 M0 子集）。
     crate::commands::execution::ensure_schema(conn)?;
+    crate::commands::orchestration::store::ensure_schema(conn)?;
     // CR-032 / FEAT-004/005 基线：双向同步共同基线、批次与目标写入日志（DB-CR032 的 M0 子集）。
     crate::commands::sync::ensure_schema(conn)?;
     // CR-092 / FEAT-026：个人记忆派生表 memory_item / memory_profile（DB-FEAT-026）。纯新增、幂等。

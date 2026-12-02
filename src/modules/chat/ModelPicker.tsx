@@ -44,18 +44,20 @@ export const PLATFORM_PERMISSIONS: { id: PlatformPermissionId; name: string; des
   { id: "full", name: "完全访问", desc: "白名单内全部工具【谨慎使用】" },
 ];
 
-/** 不扩大可用性：输入仍是后端有效候选；仅进行通道协议、生图排除与稳定身份去重。 */
-export function compatibleModels(candidates: ModelCandidate[], cliId: string | null, runner: "cli" | "platform" = "cli"): ModelCandidate[] {
-  const seen = new Set<string>();
-  return candidates.filter(m => {
+/** 不扩大可用性：先过滤通道资格，再按模型／稳定组身份展示；保留合法已选路由协议。 */
+export function compatibleModels(candidates: ModelCandidate[], cliId: string | null, runner: "cli" | "platform" = "cli", selected?: { providerId: string | null; modelId: string | null }): ModelCandidate[] {
+  const models = new Map<string, ModelCandidate>();
+  for (const m of candidates) {
     const extra = m as ModelCandidate & { image?: boolean; imageGen?: boolean; text?: boolean; modalities?: string[] };
-    if (!protocolAllowed(m.protocol, runner === "platform" ? null : cliId)) return false;
-    if (extra.image || extra.imageGen || extra.text === false || extra.modalities?.includes("生图")) return false;
-    const identity = `${m.providerId}\u0000${m.modelId}${m.providerId === "__route_groups__" ? `\u0000${m.protocol}` : ""}`;
-    if (seen.has(identity)) return false;
-    seen.add(identity);
-    return true;
-  });
+    if (!protocolAllowed(m.protocol, runner === "platform" ? null : cliId)) continue;
+    if (extra.image || extra.imageGen || extra.text === false || extra.modalities?.includes("生图")) continue;
+    const route = m.providerId === "__route_groups__";
+    const modelIdentity = route ? m.modelId.replace(/::(?:openai|anthropic)$/, "") : m.modelId;
+    const identity = `${m.providerId}\u0000${modelIdentity}`;
+    // 后端顺序保留上游偏好；当前协议有效时替换同组候选，不改变组的列表位置。
+    if (!models.has(identity) || (route && m.providerId === selected?.providerId && m.modelId === selected?.modelId)) models.set(identity, m);
+  }
+  return [...models.values()];
 }
 
 function fmtCtx(n: number | null): string {
@@ -108,8 +110,8 @@ export function ModelPicker(props: {
   const [provider, setProvider] = useState(props.providerId);
   const runner = props.runner ?? "cli";
   const platformRunner = runner === "platform";
-  // 平台支持两种已配置协议；CLI继续按自身协议过滤。选择键不变，由后端解析有效combo。
-  const models = useMemo(() => compatibleModels(props.models, props.cliId, runner), [props.models, props.cliId, runner]);
+  // 同组只展示一项；已选内部协议精确匹配，失效时不冒充其他协议已选。
+  const models = useMemo(() => compatibleModels(props.models, props.cliId, runner, { providerId: props.providerId, modelId: props.modelId }), [props.models, props.cliId, runner, props.providerId, props.modelId]);
   const curModel = models.find(m => m.providerId === props.providerId && m.modelId === props.modelId) ?? null;
   const lastRouteModel = useRef<ModelCandidate | null>(null);
   if (curModel?.providerId === "__route_groups__") lastRouteModel.current = curModel;

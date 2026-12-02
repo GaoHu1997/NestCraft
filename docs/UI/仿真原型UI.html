@@ -15,6 +15,7 @@
     resources['chat-continuity'] = 'chat-binding-bug024/index.html';
     resources['chat-review'] = 'chat-review-cr122/index.html';
     resources['chat-history'] = 'chat-history-cr124/index.html';
+    resources['code-review'] = 'code-review-cr125/index.html';
     resources['session-browser'] = 'browser-cr119/v3.html';
     resources['project-loading'] = 'workbench-v4/index.html?bug023=1';
     resources['orchestration'] = 'orchestration-cr121/index.html';
@@ -25,6 +26,7 @@
     resources['cr107-knowledge-grants'] = 'knowledge-ai-permissions/index.html';
     resources['cr107-platform'] = 'platform-runtime/index.html';
     resources['cr109-reader'] = 'knowledge-reader-cr109/index.html';
+    if (scene === 'cr109-reader' && new URLSearchParams(location.search).get('panel') === 'outline') resources['cr109-reader'] = 'knowledge-reader-cr109/v2/index.html';
     resources['cr107-task-execution'] = 'task-execution-status/cr107/index.html';
     resources['cr107-dispatch-preparation'] = 'task-execution-status/dispatch/index.html';
     resources['cr107-task-verification'] = 'task-verification/index.html';
@@ -42,7 +44,7 @@
     const target = new URL(Object.prototype.hasOwnProperty.call(resources, scene) ? resources[scene] : 'workbench-v4/index.html', location.href);
     if (scene === 'cr109-reader') {
       const query = new URLSearchParams(location.search);
-      for (const key of ['format', 'state', 'theme', 'narrow']) {
+      for (const key of ['format', 'state', 'theme', 'narrow', 'outline']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }

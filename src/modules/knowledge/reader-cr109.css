@@ -52,3 +52,23 @@
   .cr109-reader .kp-preview-stage { padding:12px; }
   .cr109-reader .kp-preview-state { margin:44px auto; padding:18px; }
 }
+.cr109-outline { display:flex; flex-direction:column; min-height:160px; max-height:calc(100dvh - 206px); }
+.cr109-nav-tabs { display:flex; flex:none; gap:10px; margin:0 0 6px; padding:0 4px; border-bottom:1px solid var(--line); }
+.cr109-nav-tabs button { min-height:32px; padding:0 7px; font-size:12px; color:var(--muted); border-bottom:2px solid transparent; }
+.cr109-nav-tabs [aria-selected="true"] { color:var(--primary); border-bottom-color:var(--primary); font-weight:600; }
+.cr109-navigation-scroll { overflow:auto; min-height:0; }
+.cr109-nav-tabs button:focus-visible,.cr109-navigation-scroll button:focus-visible { outline-offset:-2px; }
+.cr109-outline-list { list-style:none; margin:0; padding:0; min-width:0; }
+.cr109-outline-list .cr109-outline-list { margin-left:12px; padding-left:5px; border-left:1px solid var(--line); }
+.cr109-outline-entry { display:flex; align-items:flex-start; gap:2px; margin:2px 0; }
+.cr109-outline-jump { display:grid; flex:1; grid-template-columns:minmax(0,1fr) auto; gap:5px; align-items:start; min-width:0; padding:7px 5px; line-height:1.4; text-align:left; font-size:12px; color:var(--ink-2); border-radius:5px; }
+.cr109-outline-jump span:first-child { overflow-wrap:anywhere; }
+.cr109-outline-page { font-size:10px; font-variant-numeric:tabular-nums; color:var(--muted); }
+.cr109-outline-jump:hover { background:var(--surface-2); }
+.cr109-outline-jump[aria-current="location"] { color:var(--primary); background:var(--primary-soft); }
+.cr109-outline-jump[aria-current="location"] .cr109-outline-page { color:inherit; }
+.cr109-outline-branch,.cr109-outline-spacer { flex:none; width:20px; min-height:30px; padding:4px 0; text-align:center; color:var(--muted); }
+.cr109-outline-state { display:grid; gap:9px; padding:12px 8px; font-size:12px; color:var(--muted); line-height:1.6; }
+.cr109-outline-state strong { color:var(--ink-2); font-weight:550; }
+.cr109-outline-fallback,.cr109-outline-back { width:fit-content; padding:3px 5px; color:var(--primary); font-size:12px; text-align:left; }
+.cr109-navigation-scroll .kp-page-navigation [aria-current="page"] { color:var(--primary); background:var(--primary-soft); }

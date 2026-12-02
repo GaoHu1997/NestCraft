@@ -794,7 +794,7 @@ fn require_current_tokenizer_tx(tx: &rusqlite::Transaction, library_id: &str) ->
         .optional().map_err(|e| e.to_string())?;
     if let Some(version) = stored {
         if version != TOKENIZER_VERSION {
-            return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{version}），需重建索引后才能更新单篇索引"));
+            return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{version}），后台自动重建完成后才能更新单篇索引"));
         }
     }
     Ok(())
@@ -975,14 +975,14 @@ pub fn search_library(conn: &Connection, library_id: &str, q: &ParsedQuery) -> R
         )
         .optional()
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "该库尚未建立索引状态；请先重新扫描索引".to_string())?;
+        .ok_or_else(|| "该库索引尚未就绪；后台自动同步完成后可检索".to_string())?;
     // 检索闸门：库内词项由哪个 tokenizer 版本生成，就必须用同版本查询；
     // 版本不一致时 MATCH 会静默 0 命中，必须显式要求重建，不能把“索引需重建”显示成“无匹配结果”。
     let stored: Option<String> = conn
         .query_row("SELECT tokenizerVersion FROM kb_library_state WHERE libraryId=?1", [library_id], |r| r.get(0))
         .optional().map_err(|e| e.to_string())?;
     if stored.as_deref().is_some_and(|v| v != TOKENIZER_VERSION) {
-        return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{}），需重建索引后才能检索", stored.unwrap_or_default()));
+        return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{}），后台自动重建完成后可检索", stored.unwrap_or_default()));
     }
     if q.terms.is_empty() {
         return scan_literal(conn, library_id, q);
@@ -1173,7 +1173,7 @@ fn read_note_chunk_conn(
     max_bytes: Option<usize>,
 ) -> Result<ChunkView, String> {
     let Some(generation) = current_generation(conn, library_id, note_id)? else {
-        return Err("INDEX_PENDING|该笔记尚无已发布索引；请先重新扫描索引".into());
+        return Err("INDEX_PENDING|该笔记尚无已发布索引；后台自动同步完成后可检索".into());
     };
     let Some(row) = load_chunk(conn, library_id, note_id, &generation, ordinal)? else {
         return Err("CURSOR_INVALID|读取位置不存在或已越界；请重新检索".into());

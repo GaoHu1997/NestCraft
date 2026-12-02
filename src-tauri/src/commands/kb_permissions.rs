@@ -56,9 +56,10 @@ fn delete(conn:&Connection,project:&str,library:&str,note:&str,expected:&str,sto
     super::ai::ensure_reconciled(&tx, project, library, None)?;
     let mut root=super::writable_diagram_root(&tx,library)?;let (rel,_)=super::resolve(&tx,&mut root,library,note)?;
     let item=files::recycle_checked(store,library,&mut root,&rel,expected)?;
-    // 原件已移入回收站。旧派生快照保留至显式更新，但源核验会拒绝旧正文。
-    let index_error=(||->Result<(),String>{tx.execute("DELETE FROM knowledge_note_index WHERE libraryId=?1 AND noteId=?2",params![library,note]).map_err(|e|e.to_string())?;tx.execute("UPDATE knowledge_library SET revision=revision+1 WHERE id=?1",[library]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())})();
-    Ok(json!({"libraryId":library,"noteId":note,"recycleId":item.id,"deleted":true,"permanent":false,"indexUpdateRequired":true,"indexError":index_error.err()}))
+    // 原件已移入回收站；旧快照先保持可读，自动同步会立即重建。
+    let index_error=(||->Result<(),String>{tx.execute("DELETE FROM knowledge_note_index WHERE libraryId=?1 AND noteId=?2",params![library,note]).map_err(|e|e.to_string())?;tx.execute("UPDATE knowledge_library SET revision=revision+1 WHERE id=?1",[library]).map_err(|e|e.to_string())?;super::fence_source_tx(&tx,library)?;tx.commit().map_err(|e|e.to_string())})();
+    super::auto::schedule(library,"AI 删除知识正文");
+    Ok(json!({"libraryId":library,"noteId":note,"recycleId":item.id,"deleted":true,"permanent":false,"indexUpdateRequired":false,"indexError":index_error.err()}))
 }
 #[cfg(test)]
 mod tests{

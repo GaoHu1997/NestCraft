@@ -58,7 +58,10 @@ pub struct IndexTask {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexPublication {
-    library_id: String, snapshot_epoch: String, processed_files: i64, link_count: i64,
+    pub(super) library_id: String,
+    pub(super) snapshot_epoch: String,
+    pub(super) processed_files: i64,
+    pub(super) link_count: i64,
 }
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
@@ -442,7 +445,17 @@ pub async fn kb_index_rebuild_sqlite(window:tauri::WebviewWindow,library_id:Stri
 }
 async fn start_index_task(window:tauri::WebviewWindow,library_id:String,request_id:String,engine:Engine)->Result<IndexTask,String>{
     let owner=owner_for(&window)?;
-    let app=window.app_handle().clone();
+    start_index_task_for_owner(window.app_handle().clone(),owner,library_id,request_id,engine).await
+}
+/// CR-126: automatic synchronization uses the same single build slot and CAS
+/// publication as the manual command. No WebviewWindow lifetime is involved.
+pub(crate) async fn start_auto_index_task(app:tauri::AppHandle,owner:String,library_id:String,request_id:String)->Result<IndexTask,String>{
+    start_index_task_for_owner(app,owner,library_id,request_id,Engine::Tantivy).await
+}
+pub(crate) fn auto_task_status(conn:&Connection,owner:&str,library_id:&str,task_id:&str)->Result<IndexTask,String>{
+    task_row(conn,owner,library_id,task_id)
+}
+async fn start_index_task_for_owner(app:tauri::AppHandle,owner:String,library_id:String,request_id:String,engine:Engine)->Result<IndexTask,String>{
     if request_id.is_empty()||request_id.len()>128 {return Err("INVALID_REQUEST_ID".into());}
     performance::blocking(move |conn| {
         performance::source_ref(&conn,&library_id)?;
@@ -488,7 +501,7 @@ async fn start_index_task(window:tauri::WebviewWindow,library_id:String,request_
         Ok(initial)
     }).await
 }
-fn current_joint_publication(conn:&Connection, library:&str)->Result<Option<IndexPublication>,String>{
+pub(super) fn current_joint_publication(conn:&Connection, library:&str)->Result<Option<IndexPublication>,String>{
     performance::source_ref(conn,library)?;
     conn.prepare_cached("SELECT c.epoch,j.processedFiles,j.linkCount FROM kb_snap_control c JOIN kb_snap_job j ON j.libraryId=c.libraryId AND j.generation=c.activeGeneration WHERE c.libraryId=?1 AND j.coordinated=1 AND j.phase='completed' AND j.coverage='metadata_and_text' AND j.linkCount IS NOT NULL")
         .map_err(db_error)?.query_row([library],|r|Ok(IndexPublication{library_id:library.into(),snapshot_epoch:r.get::<_,i64>(0)?.to_string(),processed_files:r.get(1)?,link_count:r.get(2)?})).optional().map_err(db_error)

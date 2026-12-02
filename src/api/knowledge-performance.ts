@@ -118,6 +118,31 @@ export function getIndexPublication(libraryId: string) {
 export function cancelIndexTask(libraryId: string, taskId: string) {
   return invoke<KnowledgeIndexTask>('kb_index_cancel', { libraryId, taskId });
 }
+/** CR-126: unattended full-text + link + entity graph synchronization. */
+export type KnowledgeAutoState = 'idle' | 'queued' | 'running' | 'ready' | 'failed';
+export interface KnowledgeAutoStatus {
+  libraryId: string;
+  state: KnowledgeAutoState;
+  phase: string;
+  reason: string;
+  taskId: string | null;
+  generation: number | null;
+  snapshotEpoch: string | null;
+  activeGeneration: number | null;
+  entityGeneration: number | null;
+  processedFiles: number;
+  linkCount: number | null;
+  lastRunAt: number | null;
+  lastCheckedAt: number | null;
+  lastError: string | null;
+  modelState: 'local' | 'ready' | 'paused' | 'unavailable' | 'retrying' | string;
+  modelError: string | null;
+  modelRetryAt: number | null;
+  updatedAt: number | null;
+}
+export function getAutoStatus(libraryId: string) {
+  return invoke<KnowledgeAutoStatus>('kb_auto_status', { libraryId });
+}
 export interface KnowledgeDocumentSearch {
   docId: string;
   revision: string;

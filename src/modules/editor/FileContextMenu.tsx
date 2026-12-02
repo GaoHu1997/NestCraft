@@ -4,7 +4,7 @@ import { Icon } from "@/components/icons";
 
 /** 右键菜单条目：分隔线用 { kind: "sep" }，其余为可执行菜单项。 */
 export type ContextMenuEntry =
-  | { kind: "item"; key: string; label: string; icon: string; danger?: boolean }
+  | { kind: "item"; key: string; label: string; icon: string; danger?: boolean; disabled?: boolean; checked?: boolean }
   | { kind: "sep" };
 
 type ItemEntry = Extract<ContextMenuEntry, { kind: "item" }>;
@@ -24,7 +24,7 @@ export function FileContextMenu({ x, y, entries, onSelect, onClose }: {
   const scrollTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [active, setActive] = useState(0);
   const [pos, setPos] = useState({ left: x, top: y, ready: false });
-  const items = entries.filter((entry): entry is ItemEntry => entry.kind === "item");
+  const items = entries.filter((entry): entry is ItemEntry => entry.kind === "item" && !entry.disabled);
 
   useLayoutEffect(() => {
     const element = ref.current;
@@ -34,8 +34,10 @@ export function FileContextMenu({ x, y, entries, onSelect, onClose }: {
     const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
     const top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
     setPos({ left, top, ready: true });
-    element.focus();
   }, [x, y]);
+
+  // 首次定位前visibility:hidden无法获得焦点；定位完成后再聚焦，确保Escape/方向键可达。
+  useLayoutEffect(() => { if (pos.ready) ref.current?.focus(); }, [pos.ready]);
 
   useEffect(() => {
     const onPointerDown = (event: MouseEvent) => {
@@ -45,9 +47,11 @@ export function FileContextMenu({ x, y, entries, onSelect, onClose }: {
     return () => document.removeEventListener("mousedown", onPointerDown, true);
   }, [onClose]);
 
+  useEffect(() => () => clearTimeout(scrollTimer.current), []);
+
   const run = (index: number) => {
     const entry = items[index];
-    if (entry) onSelect(entry.key);
+    if (entry && !entry.disabled) onSelect(entry.key);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -55,6 +59,7 @@ export function FileContextMenu({ x, y, entries, onSelect, onClose }: {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); return; }
     if (event.key === "ArrowDown") { event.preventDefault(); event.stopPropagation(); setActive(a => count ? (a + 1) % count : 0); return; }
     if (event.key === "ArrowUp") { event.preventDefault(); event.stopPropagation(); setActive(a => count ? (a - 1 + count) % count : 0); return; }
+    if (event.key === "Home" || event.key === "End") { event.preventDefault(); setActive(event.key === "Home" ? 0 : Math.max(0, count - 1)); return; }
     if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); run(active); }
   };
 
@@ -84,13 +89,16 @@ export function FileContextMenu({ x, y, entries, onSelect, onClose }: {
           <button
             key={entry.key}
             type="button"
-            role="menuitem"
-            className={`ft-menu-item${entry.danger ? " danger" : ""}${itemIndex === active ? " kb" : ""}`}
-            onMouseEnter={() => setActive(itemIndex)}
-            onClick={() => onSelect(entry.key)}
+            role={entry.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+            aria-checked={entry.checked}
+            disabled={entry.disabled}
+            className={`ft-menu-item${entry.danger ? " danger" : ""}${itemIndex >= 0 && itemIndex === active ? " kb" : ""}`}
+            onMouseEnter={() => { if (itemIndex >= 0) setActive(itemIndex); }}
+            onClick={() => { if (!entry.disabled) onSelect(entry.key); }}
           >
-            <Icon name={entry.icon} size={14} />
+            {entry.checked === undefined ? <Icon name={entry.icon} size={14} /> : <span className="ft-menu-check-space" aria-hidden="true" />}
             <span>{entry.label}</span>
+            {entry.checked !== undefined && <span className="ft-menu-check" aria-hidden="true">{entry.checked ? "✓" : ""}</span>}
           </button>
         );
       })}

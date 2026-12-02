@@ -1,7 +1,7 @@
 # DB-CR121：任务编排数据设计
 
 - 关联：[CR-121](../PRD/CR-121-任务编排与定时流程.md)、[EPIC-010](../Plan/Epic/EPIC-010-任务编排与流程自动化.md)、FEAT-031／032、STORY-132～137、[LLD-CR121](../LLD/LLD-CR121-任务编排实现方案.md)。
-- 状态：设计稿，**未实施**；无表变更、无迁移、无真实运行数据。
+- 状态：v2，2026-12-01 已授权实施；新增表、约束及隔离数据库验证已完成，待验收，实际结果见[实现报告](../Test/REPORT-CR121-任务编排实现与集成验证.md)。用户真实数据库迁移未执行。
 - 复用边界：[DB-FEAT-019](DB-FEAT-019-任务执行数据设计.md) 的 `execution_batch/task/step/attempt/event` 为**执行权威**，本设计只新增「编排定义 + 流程运行投影」，节点实际执行通过引用 `execution_*` 记录，不新建第二套执行状态机、不复制租约与 fence 字段。
 
 ## 1. 存储与约定
@@ -13,6 +13,8 @@
 - 线格式 camelCase；物理列名以下为计划，落地时统一 migration 与模型映射。
 
 ## 2. 实体
+
+本节保留首版逻辑实体规格；v2 实施后的物理列、投影和约束以 §9 为准。两者差异在 §9 显式登记，不据首版字段名直接构造 SQL。
 
 ### 2.1 流程定义与版本
 
@@ -89,12 +91,53 @@ orchestration_flow 1─n orchestration_flow_version
 - `orchestration_run(flowId, startedAt DESC)`、`orchestration_node_run(runId, status)`、`orchestration_review_message(sessionId, round)`、`orchestration_event(runId, seq)`。
 - 预计单机单用户：流程数十、运行每天数十至数百、节点运行千级；消息量随评审人数×轮次线性增长，需在保留策略中按运行归档（保留摘要与结论，讨论正文可归档到受管文件）。
 
-## 6. 未实施与验证
+## 6. 验证
 
-- 本文件只设计；无 DDL 执行、无迁移、无数据。
+- 实施验证以实际报告为准；不得因本文件描述了 DDL 就声明迁移已成功。
 - 落地验证：迁移可重复执行（幂等）、回退脚本仅在空表可用、触发器阻止已发布版本被改、复合外键阻止跨项目引用。
 - 详表：[TEST-CR121](../Test/TEST-CR121-任务编排设计验证.md)。
 
 ## 7. 变更记录
 
 - 2026-12-01：首版数据设计（流程／版本／运行／节点运行／评审会话／事件）。
+- 2026-12-01：v2 补充边激活、幂等触发、运行恢复、输入快照与预算未知语义。
+
+## 8. v2 实施约束
+
+1. **边状态独立于节点**：运行持久化每条边的 `pending/active/skipped/blocked` 状态及选择原因；只有全部入边决策确定才计算节点的激活。允许存入版本化 `edgeStatesJson`，无需为每条边新建租约或执行权威。任何恢复或重试都据冻结版本重建边集合。
+2. **触发幂等**：计划触发以 `(projectId, flowId, plannedAt)` 唯一；游标推进、丢弃事件或入队记录同事务提交。手动运行拥有独立 requestId，不能与 cron 共用空计划时间键。队列项固定 versionId，发布后排队中的旧项仍采用原版本。
+3. **暂停与恢复**：enabled 只控制新计划触发；暂停不能删运行。应用重启把没有活跃进程的 running 尝试标明 interrupted／失败，保留执行账本事实；不得将进程消失视为成功，也不得自动重放有副作用的旧尝试。补跑策略仅用于错过的计划触发。
+4. **不可变与投影**：flow_version、事件、消息、历史尝试禁止改写；当前 run/node 投影允许受 revision/fence 保护的状态更新。重试追加 attempt；输入消费清单记录上游 nodeId/attempt/hash；既有 CLI 结果缺失执行引用时不能视为成功。
+5. **项目隔离**：flow、version、run、node 与评审引用均检查同一 projectId；复合 FK 使用 RESTRICT。不采用复合 `SET NULL` 将非空 projectId 一起置空；执行引用失效应明确失败。设置外键索引和必要 UNIQUE 父键，不依赖仅前端校验。
+6. **输入与输出**：输入快照记录规范路径、捕获时间、SHA-256、受管 URI；运行不随原件变化。小型结构化评审输出可保留版本化 JSON，完整日志/文件产物保存受管文件引用；输出草稿拥有独立文件名，禁止覆盖源文件。
+7. **评审**：session 绑定 nodeRunId（因此绑定 attempt），message 唯一键 `(sessionId,round,memberId,stage)`，重复回报幂等；最终票基于最后有效轮次，旧消息不覆盖。人工决定原子更新 waiting_human 状态并追加事件，必须有非空理由；并发重复决策不能覆盖首个决定。
+8. **用量**：token/cost 采用可空字段；NULL=未知，不等于零。使用权威回报累加，失败调用同样保留可核实用量；阈值用于停止后续讨论，本轮并发调用可能超额，不伪造精确硬限。设置相应阈值但计量未知时停止后续讨论并保留原因。预算停止后 verdict=incomplete，保存停止轮次与原因。
+9. **迁移与恢复**：仅新增本 CR 的表和索引/触发器，不改变已有项目/会话含义。独立临时库验证幂等、外键、禁止篡改、并发冲突与旧版本打开兼容。保留新表回退入口，不删已产生记录；真实用户库不得用于本任务测试。
+
+## 9. v2 物理模型与实施核对（2026-12-01）
+
+迁移入口：[store.rs](../../src-tauri/src/commands/orchestration/store.rs) 的 `ensure_schema`，调用 [review.rs](../../src-tauri/src/commands/orchestration/review.rs) 的评审迁移；由 [db.rs](../../src-tauri/src/db.rs) 初始化接线。运行冻结、历史保留及项目边界仍遵循 §8。下表是已落盘事实，验证结论另见正式实现报告。
+
+| 实体 | 物理模型及首版差异 |
+| --- | --- |
+| flow / flow_version | 运行策略统一置于定义的 start.config，不另存 settingsJson；flow 增 nextPlannedAt。publishedVersionId 的所属项目/流程由复合外键及触发器核对；version 禁 UPDATE/DELETE。 |
+| run | 状态 queued/running/stopping/succeeded/failed/cancelled/waiting_human；edgesJson 保存入边判定，inputSnapshotsJson 一次冻结全部节点引用。来源、版本、快照禁止 UPDATE；计划唯一键为 projectId/flowId/plannedAt。 |
+| node_run | 每次重试追加 `(runId,nodeId,attempt)`；终态行禁止 UPDATE。consumedJson 保存上游消费引用；有界 inputText/outputText 保存节点输入输出；usageJson 可含未知计量，artifactJson 引用新草稿。executionTaskId 复合外键，executionAttemptId 插入/更新触发器验证同项目同任务。 |
+| request | `(projectId,requestId)` 主键，关联 flowId/runId，实现手动点击幂等；重复请求用于另一流程明确报冲突。 |
+| authorization | 每项目一行，enabled/actor/reason/rootUri/createdAt/updatedAt；授权绑定目录，目录变化后失效。授权与撤销事件另记。旧表若缺 rootUri 列，新增后清除旧 enabled，防止旧授权跨目录沿用。 |
+| usage | 每实际调用一行，`(nodeRunId,callKey)` 唯一；保存 cli/model/provider、input/output/cache token 和 cost，可空表示未知；失败调用也保留已知用量。 |
+| review_session | 每 nodeRunId/项目唯一；stateJson 为带 revision 的完整协议状态，含冻结输入、pendingCalls、消息、模型结论和独立 humanDecision；其余列是可查询投影，CAS revision 避免迟到覆盖。 |
+| review_message | requestId 幂等；每 session/round/member 唯一，同一轮只发一次。保存结构化意见、失败原因、可空用量及执行账本引用；UTF-8 正文上限128KiB，超限记失败。 |
+| review_vote / review_event | 规则合成后追加最终票；人工决定保留模型票，另存独立决定和事件。消息/票/事件均禁止 UPDATE/DELETE；review_event 记录协议内部阶段，与 orchestration_event 的运行事件分工。 |
+
+规模限制：评审输入上限512KiB、单条回复128KiB；运行快照与节点文本目前以有界正文存 SQLite，未实现“全部正文外置”或历史自动归档，首版该项仅为后续容量方向。草稿是项目内独立 Markdown 文件并附 SHA-256；不会覆盖原件。原生 Office/PDF 转换不属于当前可执行输入。
+
+迁移只新增表、索引、触发器，不重写用户既有业务表。已在临时库执行幂等、跨项目/任务拒绝、发布版本不可变、消息事件只追加和恢复测试。回退采用停用入口/调度并保留数据，未提供会删除非空历史的 down 脚本。真实用户库迁移与安装版回退未在本次测试。
+
+### 9.1 人工结束、通知与重启恢复补记
+
+结束节点待人工复用当前node_run的outputText，结构为 `{"humanDecision":{"status":"succeeded|failed","reason":"…","decidedBy":"local-user","decidedAt":毫秒}}`；追加 `end_human_decided` 事件。理由先trim，长度1～16KiB。授权、当前run/节点/attempt状态、首决定、输出和DAG推进在同一事务核对；失败回滚，取消/旧attempt/重复/跨项目决定拒绝，不增加新表。
+
+人工结束及人工评审命令可以直接推进运行至终态，因此均在其提交事务中写 `notification_available`（status、read=false），并在提交后发应用内提示。调度器复用同一按最近通知状态及状态周期去重机制：同周期重复轮询不再提示；显式重试发生run_retried/run_changed后，同样的失败终态仍产生一次新提示。提示展示不把持久化记录伪装已读。
+
+重启恢复覆盖running/waiting_human/stopping运行。尚未取得槽但已持久化pendingCalls的ready评审不能无限等待，记录中断并明确终止协议，不自动重发；真正等待本机人工决定的节点保留。项目有效并发上限从活跃运行冻结版本读取最小parallelism，queued不参与，不增加冗余项目配置字段。

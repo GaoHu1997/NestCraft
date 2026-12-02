@@ -117,9 +117,19 @@ pub struct EntityGraph {
     #[serde(default)] pub similarity: SimilarityCoverage,
 }
 #[derive(Debug, Clone)]
-pub struct PreparedGraph { graph: EntityGraph, config_hash: String, cache: Vec<(String, String)> }
+pub struct PreparedGraph { graph: EntityGraph, config_hash: String, cache: Vec<(String, String)>, enhancement: EnhancementState }
 impl PreparedGraph {
     pub fn source_revision(&self) -> &str { &self.graph.source_revision }
+}
+
+#[derive(Debug, Clone)]
+struct EnhancementState { state: String, error: Option<String>, retryable: bool }
+impl EnhancementState {
+    fn local() -> Self { Self { state: "local".into(), error: None, retryable: false } }
+    fn paused(message: &str) -> Self { Self { state: "paused".into(), error: Some(message.into()), retryable: false } }
+    fn unavailable(message: &str) -> Self { Self { state: "unavailable".into(), error: Some(message.into()), retryable: false } }
+    fn ready() -> Self { Self { state: "ready".into(), error: None, retryable: false } }
+    fn retrying(message: &str) -> Self { Self { state: "retrying".into(), error: Some(message.into()), retryable: true } }
 }
 
 /// In-process fixture for snapshot atomic-publication tests; never resolves a
@@ -136,7 +146,8 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS kb_entity_config(libraryId TEXT PRIMARY KEY,configJson TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS kb_entity_generation(libraryId TEXT NOT NULL,generation INTEGER NOT NULL,epoch INTEGER NOT NULL,configHash TEXT NOT NULL,graphJson TEXT NOT NULL,PRIMARY KEY(libraryId,generation));
         CREATE TABLE IF NOT EXISTS kb_entity_active(libraryId TEXT PRIMARY KEY,generation INTEGER NOT NULL,epoch INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS kb_entity_cache(libraryId TEXT NOT NULL,cacheKey TEXT NOT NULL,resultJson TEXT NOT NULL,PRIMARY KEY(libraryId,cacheKey));")
+        CREATE TABLE IF NOT EXISTS kb_entity_cache(libraryId TEXT NOT NULL,cacheKey TEXT NOT NULL,resultJson TEXT NOT NULL,PRIMARY KEY(libraryId,cacheKey));
+        CREATE TABLE IF NOT EXISTS kb_entity_enhancement_state(libraryId TEXT PRIMARY KEY,state TEXT NOT NULL,error TEXT,retryable INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL);")
         .map_err(|e| e.to_string())?;
     canonical::migrate(conn)
 }
@@ -181,6 +192,8 @@ pub fn kb_entities_config_save(library_id: String, config: EntityConfig) -> Resu
     }
     migrate(conn)?;
     conn.execute("INSERT INTO kb_entity_config(libraryId,configJson) VALUES(?1,?2) ON CONFLICT(libraryId) DO UPDATE SET configJson=excluded.configJson", params![library_id, serde_json::to_string(&config).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+    drop(guard);
+    super::auto::schedule(&library_id, "关系构建设置变化");
     Ok(())
 }
 
@@ -222,7 +235,11 @@ fn request_extract(target: &Target, model: &str, text: &str, tokens: usize) -> R
     request = if target.protocol == "anthropic" { request.set("x-api-key", &target.secret).set("anthropic-version", "2023-06-01") } else { request.set("Authorization", &format!("Bearer {}", target.secret)) };
     for (k,v) in &target.headers { request = request.set(k,v); }
     // Transport errors and response bodies can echo credentials/body. Never return them.
-    let response = request.send_json(payload).map_err(|e| match e { ureq::Error::Status(code,_) => format!("KB_ENTITY_HTTP：抽取服务返回HTTP {code}，本轮未发布；无自动重试"), _ => "KB_ENTITY_HTTP：抽取请求失败或超时，本轮未发布；无自动重试".into() })?;
+    let response = request.send_json(payload).map_err(|e| match e {
+        ureq::Error::Status(code,_) if matches!(code, 408 | 425 | 429 | 500..=599) => format!("KB_ENTITY_HTTP_RETRY：模型服务暂时不可用（HTTP {code}）"),
+        ureq::Error::Status(code,_) => format!("KB_ENTITY_HTTP：模型服务拒绝请求（HTTP {code}）"),
+        _ => "KB_ENTITY_HTTP_RETRY：模型连接失败或超时".into(),
+    })?;
     let mut bytes = Vec::new(); response.into_reader().take(MAX_RESPONSE + 1).read_to_end(&mut bytes).map_err(|_| "KB_ENTITY_RESPONSE：响应读取失败")?;
     if bytes.len() as u64 > MAX_RESPONSE { return Err("KB_ENTITY_RESPONSE：响应超过容量上限".into()); }
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| "KB_ENTITY_RESPONSE：响应不是JSON")?;
@@ -329,24 +346,42 @@ fn cache_key(chunk: &SourceChunk, config: &str, route: &str) -> String {
 /// Caller must not hold db::conn: all network calls run outside its mutex.
 pub fn prepare(app: &tauri::AppHandle, library_id: &str, source_revision: &str, chunks: &[SourceChunk], cancel: &AtomicBool, progress: &dyn Fn(usize,usize)) -> Result<PreparedGraph, String> {
     cancelled(cancel)?;
-    let (config, target, cached, vectors) = {
+    let (config, target, cached, vectors, initial_enhancement) = {
         let guard = db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?;
         ensure_access(conn,library_id,None)?;
-        let config = read_config(conn,library_id)?; config.validate()?;
-        let target = if config.model_enabled() { Some(resolve_target(app,conn,&config)?) } else { None };
+        let config = read_config(conn,library_id)?;
+        let model_requested = config.model_enabled();
+        let model_complete = !config.provider_id.trim().is_empty() && !config.model_id.trim().is_empty();
+        let (target, enhancement): (Option<Target>, EnhancementState) = if !model_requested {
+            (None, EnhancementState::local())
+        } else if !config.send_body_consent {
+            (None, EnhancementState::paused("未同意发送正文，模型增强已暂停。"))
+        } else if !model_complete {
+            (None, EnhancementState::unavailable("模型增强缺少供应商或模型。"))
+        } else {
+            match config.validate_budget().and_then(|_| resolve_target(app,conn,&config)) {
+                Ok(target) => (Some(target), EnhancementState::ready()),
+                Err(_) => (None, EnhancementState::unavailable("模型配置或服务当前不可用；本地结构与显式引用仍可用。")),
+            }
+        };
         let vectors = local::read_vectors(conn,library_id,chunks);
         let mut stmt = conn.prepare("SELECT cacheKey,resultJson FROM kb_entity_cache WHERE libraryId=?1").map_err(|e| e.to_string())?;
         let cached = stmt.query_map([library_id],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|e| e.to_string())?.collect::<Result<BTreeMap<_,_>,_>>().map_err(|e| e.to_string())?;
-        (config,target,cached,vectors)
+        (config,target,cached,vectors,enhancement)
     };
     let mut base = local::build(library_id,source_revision,chunks,cancel)?;
     local::similarity(&mut base,library_id,vectors,cancel)?;
-    let Some(target) = target else { progress(chunks.len(),chunks.len()); return Ok(PreparedGraph { graph:base, config_hash:config_hash(&config), cache:vec![] }); };
+    if let Some(note) = initial_enhancement.error.as_deref() {
+        base.message.push(' ');
+        base.message.push_str(&note);
+    }
+    let Some(target) = target else { progress(chunks.len(),chunks.len()); return Ok(PreparedGraph { graph:base, config_hash:config_hash(&config), cache:vec![], enhancement:initial_enhancement }); };
     // Scheme, endpoint, mode and custom headers may change without a change to
     // the library's selected model. Keep their fingerprint out of the graph and
     // never include the credential in the cache identity.
     let route = digest(&json!([target.url, target.mode, target.headers]).to_string());
-    let mut candidate = prepare_with_cache_scope(&config,&route,library_id,source_revision,chunks,&cached,cancel,progress,|text,tokens| {
+    let mut completed_cache = BTreeMap::new();
+    let candidate = prepare_with_cache_scope(&config,&route,library_id,source_revision,chunks,&cached,&mut completed_cache,cancel,progress,|text,tokens| {
         cancelled(cancel)?;
         {
             // A revoked consent or disabled provider stops subsequent requests, not
@@ -359,22 +394,69 @@ pub fn prepare(app: &tauri::AppHandle, library_id: &str, source_revision: &str, 
             if current_target.url!=target.url||current_target.secret!=target.secret||current_target.mode!=target.mode||current_target.headers!=target.headers {return Err("KB_ENTITY_CONFIG_CHANGED：供应商配置已变化，停止后续请求".into());}
         }
         request_extract(&target,&config.model_id,text,tokens)
-    })?;
+    });
+    let mut candidate = match candidate {
+        Ok(candidate) => candidate,
+        Err(error) if model_failure_can_fallback(&error) => {
+            let enhancement = model_failure_state(&error);
+            if let Some(message) = enhancement.error.as_deref() { base.message.push(' '); base.message.push_str(message); }
+            progress(chunks.len(),chunks.len());
+            return Ok(PreparedGraph { graph:base, config_hash:config_hash(&config), cache:completed_cache.into_iter().collect(), enhancement });
+        }
+        Err(error) => return Err(error),
+    };
     base.nodes.append(&mut candidate.graph.nodes);
     base.edges.append(&mut candidate.graph.edges);
     if !base.nodes.is_empty() { base.status="ready".into(); }
     base.message.push_str(" 正文模型增强候选待核验；结构与相近不代表正文事实。");
     candidate.graph=base;
+    candidate.enhancement=EnhancementState::ready();
     Ok(candidate)
+}
+fn model_failure_state(error: &str) -> EnhancementState {
+    if error.starts_with("KB_ENTITY_HTTP_RETRY") {
+        EnhancementState::retrying("模型服务临时不可用；本地图谱已发布，系统会自动重试。")
+    } else {
+        EnhancementState::unavailable("模型增强未完成；本地图谱已发布。请检查模型配置、预算或输出格式。")
+    }
+}
+pub(super) fn auto_model_state_conn(conn: &Connection, library: &str) -> Result<(String, Option<String>, bool), String> {
+    let generation: Option<i64> = conn.query_row("SELECT generation FROM kb_entity_active WHERE libraryId=?1", [library], |row| row.get(0)).optional().map_err(|error| error.to_string())?;
+    let Some(generation) = generation else { return Ok(("local".into(), None, false)); };
+    let row: Option<(String, Option<String>, i64, i64)> = conn.query_row(
+        "SELECT state,error,retryable,generation FROM kb_entity_enhancement_state WHERE libraryId=?1", [library],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).optional().map_err(|error| error.to_string())?;
+    let Some((state, error, retryable, status_generation)) = row else { return Ok(("local".into(), None, false)); };
+    if status_generation != generation { return Ok(("local".into(), None, false)); }
+    Ok((state, error, retryable != 0))
+}
+fn model_failure_can_fallback(error: &str) -> bool {
+    if error.starts_with("KB_ENTITY_CONFIG_CHANGED") || error == "KB_ENTITY_CANCELLED" || error.starts_with("SOURCE_CHANGED") || error.starts_with("KB_ACCESS_DENIED") {
+        return false;
+    }
+    [
+        "KB_ENTITY_BUDGET", "KB_ENTITY_HTTP", "KB_ENTITY_RESPONSE", "KB_ENTITY_EVIDENCE",
+        "KB_ENTITY_MODEL_UNCONFIGURED", "KB_ENTITY_CONFIG", "KB_ENTITY_CACHE",
+    ]
+    .iter()
+    .any(|prefix| error.starts_with(prefix))
 }
 #[cfg(test)]
 fn prepare_with(config: &EntityConfig, library_id: &str, source_revision: &str, chunks: &[SourceChunk], cached: &BTreeMap<String,String>, cancel: &AtomicBool, progress: &dyn Fn(usize,usize), extract: impl FnMut(&str,usize)->Result<Extraction,String>) -> Result<PreparedGraph,String> {
-    prepare_with_cache_scope(config,"test-route",library_id,source_revision,chunks,cached,cancel,progress,extract)
+    prepare_with_cache_scope(config,"test-route",library_id,source_revision,chunks,cached,&mut BTreeMap::new(),cancel,progress,extract)
 }
-fn prepare_with_cache_scope(config: &EntityConfig, route: &str, library_id: &str, source_revision: &str, chunks: &[SourceChunk], cached: &BTreeMap<String,String>, cancel: &AtomicBool, progress: &dyn Fn(usize,usize), mut extract: impl FnMut(&str,usize)->Result<Extraction,String>) -> Result<PreparedGraph,String> {
+fn prepare_with_cache_scope(config: &EntityConfig, route: &str, library_id: &str, source_revision: &str, chunks: &[SourceChunk], cached: &BTreeMap<String,String>, completed_cache: &mut BTreeMap<String,String>, cancel: &AtomicBool, progress: &dyn Fn(usize,usize), mut extract: impl FnMut(&str,usize)->Result<Extraction,String>) -> Result<PreparedGraph,String> {
     config.validate()?; cancelled(cancel)?;
     let fingerprint = config_hash(config);
     let pending: Vec<_> = chunks.iter().enumerate().filter(|(_, c)| !c.text.trim().is_empty()).map(|(i,c)| (cache_key(c,&fingerprint,route), i, c)).collect();
+    for (key, _, chunk) in &pending {
+        if let Some(value) = cached.get(key) {
+            let extracted: Extraction = serde_json::from_str(value).map_err(|_| "KB_ENTITY_CACHE：缓存不可读取")?;
+            validate_extraction(&extracted, chunk)?;
+            completed_cache.insert(key.clone(), value.clone());
+        }
+    }
     let to_send: BTreeMap<_,_> = pending.iter().filter(|(key,_,_)| !cached.contains_key(key)).map(|(key,_,c)| (key, *c)).collect();
     let chars: usize = to_send.values().map(|c| c.text.chars().count()).sum();
     if chars > config.input_char_budget || to_send.len() > config.max_requests || (!to_send.is_empty() && config.output_token_budget / to_send.len() < 256) { return Err(format!("KB_ENTITY_BUDGET：需发送{chars}字符／{}次请求，超过本轮预算；请明确调整预算后重试",to_send.len())); }
@@ -390,6 +472,9 @@ fn prepare_with_cache_scope(config: &EntityConfig, route: &str, library_id: &str
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(if let Some(value) = cached.get(key) { serde_json::from_str(value).map_err(|_| "KB_ENTITY_CACHE：缓存不可读取")? } else { extract(&chunk.text,tokens)? }),
         };
         cancelled(cancel)?; validate_extraction(extracted,chunk)?;
+        if !cached.contains_key(key) {
+            completed_cache.insert(key.clone(), serde_json::to_string(extracted).map_err(|error| error.to_string())?);
+        }
         if !extracted.relations.is_empty() && *chunk_index >= document_end {
             let same_document = |other: &SourceChunk| other.note_id == chunk.note_id && other.relative_uri == chunk.relative_uri;
             document_start = *chunk_index - chunks[..*chunk_index].iter().rev().take_while(|c| same_document(c)).count();
@@ -417,8 +502,7 @@ fn prepare_with_cache_scope(config: &EntityConfig, route: &str, library_id: &str
         progress(index+1,pending.len());
     }
     let empty = edges.is_empty();
-    let cache = cache.into_iter().map(|(key,value)| serde_json::to_string(&value).map(|value| (key,value)).map_err(|e| e.to_string())).collect::<Result<_,_>>()?;
-    Ok(PreparedGraph {graph:EntityGraph {nodes:nodes.into_values().collect(),edges:edges.into_values().collect(),source_revision:source_revision.into(),generation:0,status:if empty {"empty"} else {"ready"}.into(),message:if empty {"本次正文未抽取到有证据的实体关系"} else {"模型抽取结果待核验；同名实体按来源隔离，可从关系查看原文"}.into(),truncated:false,similarity:SimilarityCoverage::default()},config_hash:fingerprint,cache})
+    Ok(PreparedGraph {graph:EntityGraph {nodes:nodes.into_values().collect(),edges:edges.into_values().collect(),source_revision:source_revision.into(),generation:0,status:if empty {"empty"} else {"ready"}.into(),message:if empty {"本次正文未抽取到有证据的实体关系"} else {"模型抽取结果待核验；同名实体按来源隔离，可从关系查看原文"}.into(),truncated:false,similarity:SimilarityCoverage::default()},config_hash:fingerprint,cache:completed_cache.iter().map(|(key,value)|(key.clone(),value.clone())).collect(),enhancement:EnhancementState::ready()})
 }
 
 /// Must run inside the same transaction as the full-text snapshot publication.
@@ -432,6 +516,7 @@ pub fn publish_tx(conn: &Connection, library_id: &str, generation: i64, epoch: i
     // Keep only current source/config cache; deleted documents cannot survive in it.
     conn.execute("DELETE FROM kb_entity_cache WHERE libraryId=?1",[library_id]).map_err(|e|e.to_string())?;
     for (key,value) in &candidate.cache { conn.execute("INSERT INTO kb_entity_cache(libraryId,cacheKey,resultJson) VALUES(?1,?2,?3)",params![library_id,key,value]).map_err(|e|e.to_string())?; }
+    conn.execute("INSERT INTO kb_entity_enhancement_state(libraryId,state,error,retryable,generation) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(libraryId) DO UPDATE SET state=excluded.state,error=excluded.error,retryable=excluded.retryable,generation=excluded.generation", params![library_id,candidate.enhancement.state,candidate.enhancement.error,candidate.enhancement.retryable as i64,generation]).map_err(|e|e.to_string())?;
     conn.execute("DELETE FROM kb_entity_generation WHERE libraryId=?1 AND generation<>?2",params![library_id,generation]).map_err(|e|e.to_string())?;
     Ok(())
 }
@@ -474,10 +559,10 @@ fn graph_read_full_budget(conn: &Connection, library_id: &str, project_id: Optio
     ensure_access(conn,library_id,project_id)?;
     let config = read_config_existing(conn,library_id)?;
     let row: Option<(String,String)> = conn.query_row("SELECT g.graphJson,g.configHash FROM kb_entity_generation g JOIN kb_entity_active a ON a.libraryId=g.libraryId AND a.generation=g.generation AND a.epoch=g.epoch WHERE g.libraryId=?1",[library_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
-    let Some((raw,hash)) = row else { return Ok(EntityGraph {nodes:vec![],edges:vec![],source_revision:String::new(),generation:0,status:if config.validate().is_ok(){"not-built"}else{"unconfigured"}.into(),message:if config.validate().is_ok(){"请更新知识库，建立实体关系图"}else{"请选择抽取模型、预算并授权正文发送；向量模型不承担实体关系抽取"}.into(),truncated:false,similarity:SimilarityCoverage::default()}); };
+    let Some((raw,hash)) = row else { return Ok(EntityGraph {nodes:vec![],edges:vec![],source_revision:String::new(),generation:0,status:"not-built".into(),message:"系统正在自动建立本地知识图谱，无需手动更新；完成后本页和 AI 查询会自动使用新版本".into(),truncated:false,similarity:SimilarityCoverage::default()}); };
     let mut graph: EntityGraph = serde_json::from_str(&raw).map_err(|_| "KB_ENTITY_GRAPH：图谱数据不可读取")?;
     if hash != config_hash(&config) {
-        graph.status="stale".into(); graph.message="抽取配置已变化，请更新知识库；当前显示上一版本待核验结果".into();
+        graph.status="stale".into(); graph.message="关系构建设置已变化，系统正在自动重建；当前显示上一版本待核验结果".into();
         if project_id.is_some() { graph.nodes.clear();graph.edges.clear();return Ok(graph); }
     }
     let mut root = super::enabled_root(conn,library_id)?;
@@ -491,7 +576,7 @@ fn graph_read_full_budget(conn: &Connection, library_id: &str, project_id: Optio
                 if value.is_err() { budget_hit = true; }
                 let current = value.unwrap_or(false); checked.insert(key,current); current
             }};
-            if !current { e.status="stale".into(); graph.status="stale".into(); graph.message="来源已修改、删除或不可读取，过期证据不再作为当前关系提供给AI；请更新知识库".into(); }
+            if !current { e.status="stale".into(); graph.status="stale".into(); graph.message="来源已修改、删除或不可读取，过期证据不再作为当前关系提供给AI；系统正在自动重建".into(); }
         }
         if matches!(edge.origin.as_str(), "similarity" | "explicit-link") && edge.evidence.iter().any(|e|e.status=="stale") { for e in &mut edge.evidence { e.status="stale".into(); } }
         if project_id.is_some() { edge.evidence.retain(|e|e.status!="stale"); }
@@ -682,6 +767,56 @@ mod tests {
     #[test]
     fn cancellation_and_budget_prevent_network() {let mut cfg=config();cfg.input_char_budget=1;let reject=|_:&str,_:usize|->Result<Extraction,String>{panic!("network must not run")};assert!(prepare_with(&cfg,"l","r",&[chunk()],&BTreeMap::new(),&AtomicBool::new(false),&|_,_|{},reject).unwrap_err().starts_with("KB_ENTITY_BUDGET"));assert!(prepare_with(&config(),"l","r",&[chunk()],&BTreeMap::new(),&AtomicBool::new(true),&|_,_|{},reject).unwrap_err().starts_with("KB_ENTITY_CANCELLED"));}
     #[test]
+    fn model_provider_failures_can_fall_back_but_authorization_changes_cannot() {
+        for error in [
+            "KB_ENTITY_BUDGET：预算不足",
+            "KB_ENTITY_HTTP：抽取服务返回HTTP 503",
+            "KB_ENTITY_RESPONSE：格式错误",
+            "KB_ENTITY_EVIDENCE：原句不可核对",
+            "KB_ENTITY_MODEL_UNCONFIGURED：模型缺失",
+        ] {
+            assert!(model_failure_can_fallback(error), "{error}");
+        }
+        for error in [
+            "KB_ENTITY_CONFIG_CHANGED：授权已变化",
+            "KB_ENTITY_CANCELLED",
+            "SOURCE_CHANGED：来源已变化",
+            "KB_ACCESS_DENIED：项目已撤权",
+        ] {
+            assert!(!model_failure_can_fallback(error), "{error}");
+        }
+        let transient = model_failure_state("KB_ENTITY_HTTP_RETRY：模型服务暂时不可用");
+        assert_eq!(transient.state, "retrying");
+        assert!(transient.retryable);
+        let permanent = model_failure_state("KB_ENTITY_BUDGET：超限");
+        assert_eq!(permanent.state, "unavailable");
+        assert!(!permanent.retryable);
+        assert!(!transient.error.as_deref().unwrap_or_default().contains("secret"));
+    }
+
+    #[test]
+    fn interrupted_batch_keeps_successful_chunk_cache_for_retry() {
+        let first = chunk();
+        let second = SourceChunk { note_id: "n2".into(), relative_uri: "另一个.md".into(), chunk_id: "c2".into(), text: "NestCraft 使用 SQLite 保存知识库索引。另一段补充说明。".into(), ..first.clone() };
+        let chunks = [first.clone(), second.clone()];
+        let mut partial = BTreeMap::new();
+        let failed = prepare_with_cache_scope(
+            &config(), "test-route", "l", "r1", &chunks, &BTreeMap::new(), &mut partial,
+            &AtomicBool::new(false), &|_, _| {},
+            |text, _| if text == first.text { Ok(extracted()) } else { Err("KB_ENTITY_HTTP_RETRY：连接暂时失败".into()) },
+        );
+        assert!(failed.unwrap_err().starts_with("KB_ENTITY_HTTP_RETRY"));
+        assert_eq!(partial.len(), 1);
+
+        let cached = partial.clone();
+        let retry = prepare_with(&config(), "l", "r2", &chunks, &cached, &AtomicBool::new(false), &|_, _| {}, |text, _| {
+            assert_eq!(text, second.text, "成功片段必须从已发布缓存复用");
+            Ok(extracted())
+        }).unwrap();
+        assert_eq!(retry.cache.len(), 2);
+        assert_eq!(retry.enhancement.state, "ready");
+    }
+    #[test]
     fn exact_revision_cache_reused_new_source_extracted_and_homonyms_isolated() {
         let first=prepare_with(&config(),"l","r1",&[chunk()],&BTreeMap::new(),&AtomicBool::new(false),&|_,_|{},|_,_|Ok(extracted())).unwrap();
         let cache=first.cache.into_iter().collect();let second=prepare_with(&config(),"l","r2",&[chunk()],&cache,&AtomicBool::new(false),&|_,_|{},|_,_|panic!("cached source sent again")).unwrap();assert_eq!(second.graph.edges[0].evidence[0].source_revision,"r2");
@@ -720,7 +855,7 @@ mod tests {
         let new_model=EntityConfig{model_id:"other-model".into(),..cfg.clone()};
         for (config,route,chunk) in [(&cfg,"test-route",&new_source),(&new_model,"test-route",&source),(&cfg,"new-endpoint",&source)] {
             let mut requests=0;
-            prepare_with_cache_scope(config,route,"l","r2",std::slice::from_ref(chunk),&cache,&cancel,&|_,_|{},|_,_|{requests+=1;Ok(extracted())}).unwrap();
+            prepare_with_cache_scope(config,route,"l","r2",std::slice::from_ref(chunk),&cache,&mut BTreeMap::new(),&cancel,&|_,_|{},|_,_|{requests+=1;Ok(extracted())}).unwrap();
             assert_eq!(requests,1);
         }
     }

@@ -9,6 +9,7 @@ pub mod execution;
 pub(crate) mod execution_artifact_publications;
 pub mod execution_evidence_host;
 pub mod execution_verification;
+pub mod orchestration;
 pub mod chat;
 pub mod chat_binding;
 pub(crate) mod chat_recovery;

@@ -1237,7 +1237,7 @@ function CompileWorkspace({
                       </label>
                     ))}
                     {!sources.length && (
-                      <p>暂无可发送的正文片段，请先更新知识库并检查授权。</p>
+                      <p>暂无可发送的正文片段；知识库会自动同步，请检查源文档解析与项目授权。</p>
                     )}
                   </div>
                   <div className="cr117-form-actions">

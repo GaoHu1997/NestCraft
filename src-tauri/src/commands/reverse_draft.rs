@@ -1260,7 +1260,8 @@ fn find_id_conflict(root: &Path, doc: &GeneratedDocument) -> Result<Option<Strin
     // Review uses the same complete source/identity semantics as normal requirement reads:
     // front matter first, otherwise filename ID; Markdown extension and enumeration limits
     // also come from that single service. A partial inventory cannot prove ID availability.
-    let sources = crate::commands::projects::collect_requirement_sources(root)?;
+    let sources = crate::commands::projects::collect_requirement_sources(root)
+        .map_err(|error| format!("REVERSE_REQUIREMENTS_INCOMPLETE: {error}"))?;
     if !sources.complete {
         return Err("REVERSE_REQUIREMENTS_INCOMPLETE：现有需求源无法完整读取，接纳停止".into());
     }

@@ -11,17 +11,20 @@ export function entityKindColor(kind: string) {
   if (known[kind]) return known[kind];
   let hash = 0; for (const c of kind) hash = (hash * 31 + c.charCodeAt(0)) >>> 0; return palette[hash % palette.length];
 }
-interface Props { libraryId: string; graph: EntityGraphData; selected: string | null; pathEdges: string[]; fit: number; onNode: (id: string) => void; onEdge: (id: string) => void; }
+interface Props { libraryId: string; graph: EntityGraphData; selected: string | null; pathEdges: string[]; fit: number; autoRotate?: boolean; onNode: (id: string) => void; onEdge: (id: string) => void; }
 
 /** Real perspective WebGL scene. Rendering data is only an authorized query
  * result; graph traversal and path decisions live in the backend. */
-export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, onNode, onEdge }: Props) {
+export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, autoRotate = false, onNode, onEdge }: Props) {
   const host = useRef<HTMLDivElement>(null), labels = useRef<HTMLDivElement>(null);
   const callbacks = useRef({ onNode, onEdge }); callbacks.current = { onNode, onEdge };
   const [failure, setFailure] = useState('');
   const cameraState = useRef<{ position: number[]; target: number[] } | null>(null);
   const cameraPublication = useRef('');
+  const orbit = useRef<OrbitControls | null>(null);
   const previousFit = useRef(fit);
+  const autoRotateRef = useRef(autoRotate);
+  autoRotateRef.current = autoRotate;
   const selection = useRef(selected); selection.current = selected;
   const paintSelection = useRef<(id: string | null) => void>(() => {});
   useEffect(() => {
@@ -32,6 +35,9 @@ export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); renderer.setClearColor('#080e18');
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(48, 1, 1, 10000);
     const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = 0.12; controls.minDistance = 40; controls.maxDistance = 4000;
+    controls.autoRotateSpeed = 0.55;
+    controls.autoRotate = autoRotateRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    orbit.current = controls;
     const layout = entityGalaxyLayout(libraryId, graph);
     const bounds = new THREE.Box3().setFromPoints([...layout.values()].map(p => new THREE.Vector3(...p)));
     const center = layout.size ? bounds.getCenter(new THREE.Vector3()) : new THREE.Vector3();
@@ -43,6 +49,12 @@ export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, 
     scene.add(new THREE.AmbientLight(0xffffff, 1.7)); const light = new THREE.DirectionalLight(0xffffff, 2.2); light.position.set(100, 200, 300); scene.add(light);
     const positions = new Map<string, THREE.Vector3>();
     graph.nodes.forEach(node => { positions.set(node.id, new THREE.Vector3(...layout.get(node.id)!)); });
+    const degree = new Map<string, number>();
+    graph.edges.forEach(edge => {
+      degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1);
+      degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
+    });
+    const baseSize = new Map(graph.nodes.map(node => [node.id, Math.min(13, 5.5 + Math.log2(1 + (degree.get(node.id) ?? 0)) * 1.35)]));
     const pickable: THREE.Object3D[] = [], labelObjects: { button: HTMLButtonElement; position: THREE.Vector3 }[] = [];
     const nodeGroups = new Map<string, string[]>(), buttons = new Map<string, HTMLButtonElement>();
     const instances = new Map<string, { batch: THREE.InstancedMesh; index: number }>();
@@ -59,7 +71,7 @@ export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, 
     for (const [color, ids] of nodeGroups) {
       const batch = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 20, 14), new THREE.MeshStandardMaterial({ color, metalness: 0.15, roughness: 0.35, emissive: color, emissiveIntensity: 0.18 }), ids.length);
       batch.userData.nodes = ids; batch.frustumCulled = false;
-      ids.forEach((id, index) => { instances.set(id, { batch, index }); setNodeSize(id, 8); }); scene.add(batch); pickable.push(batch);
+      ids.forEach((id, index) => { instances.set(id, { batch, index }); setNodeSize(id, baseSize.get(id) ?? 8); }); scene.add(batch); pickable.push(batch);
     }
     const path = new Set(pathEdges), edgeIds: string[] = [];
     const strokes = createGalaxyEdges(graph.edges.flatMap(edge => {
@@ -79,8 +91,8 @@ export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, 
     scene.add(strokes.line, strokes.markers); pickable.push(strokes.line);
     let painted: string | null = null, dirty = true;
     paintSelection.current = id => {
-      if (painted) { setNodeSize(painted, 8); buttons.get(painted)?.setAttribute('aria-pressed', 'false'); }
-      if (id) { setNodeSize(id, 11); buttons.get(id)?.setAttribute('aria-pressed', 'true'); }
+      if (painted) { setNodeSize(painted, baseSize.get(painted) ?? 8); buttons.get(painted)?.setAttribute('aria-pressed', 'false'); }
+      if (id) { setNodeSize(id, (baseSize.get(id) ?? 8) * 1.45); buttons.get(id)?.setAttribute('aria-pressed', 'true'); }
       painted = id; dirty = true;
     };
     paintSelection.current(selection.current);
@@ -128,6 +140,7 @@ export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, 
     }; draw(performance.now());
     return () => {
       cameraState.current = { position: camera.position.toArray(), target: controls.target.toArray() };
+      orbit.current = null;
       cancelAnimationFrame(frame); resize.disconnect(); controls.dispose();
       document.removeEventListener('visibilitychange', resetClock); reducedMotion.removeEventListener('change', resetClock);
       renderer.domElement.removeEventListener('pointerdown', pointerDown); renderer.domElement.removeEventListener('pointerup', pointerUp); renderer.domElement.removeEventListener('webglcontextlost', lost); renderer.domElement.removeEventListener('webglcontextrestored', restored);
@@ -136,6 +149,11 @@ export function EntityGalaxyScene({ libraryId, graph, selected, pathEdges, fit, 
       renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove(); layer.replaceChildren();
     };
   }, [libraryId, graph, pathEdges, fit]);
+  useEffect(() => {
+    if (!orbit.current) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    orbit.current.autoRotate = autoRotate && !reduced;
+  }, [autoRotate]);
   useEffect(() => paintSelection.current(selected), [selected]);
   return <div className="ekg-galaxy-viewport" ref={host} aria-label="可旋转三维实体图"><div className="ekg-galaxy-labels" ref={labels} />{failure ? <p className="ekg-webgl-failure" role="alert">{failure}</p> : <span className="ekg-galaxy-hint">拖动旋转 · 右键平移 · 滚轮缩放 · 点击节点或关系查看证据</span>}</div>;
 }

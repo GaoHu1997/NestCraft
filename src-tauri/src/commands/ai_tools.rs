@@ -681,7 +681,7 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
         ToolDef {
             name: "knowledge_entities",
             registry_id: "knowledge.entities",
-            description: "按类型查询项目已授权知识库中的实体图；节点≤50、边≤100、证据≤2、引文≤400字符，结构化且只读。",
+            description: "查询项目已授权知识库的实体关系图。应用启动、保存、导入和外部变更后自动同步，无需用户手动重建；支持实体搜索、邻域、有向路径与逐字来源证据。节点≤50、边≤100、证据≤2、引文≤400字符，只读。",
             schema: schema_obj(json!({
                 "libraryId": {"type":"string"}, "libId":{"type":"string"},
                 "kind":{"type":"string","enum":["overview","search","neighborhood","path"]},
@@ -699,7 +699,7 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
         ToolDef {
             name: "knowledge_graph",
             registry_id: "knowledge.graph",
-            description: "展开知识图谱邻域：depth 1-3，节点≤50、边≤100；只读结构，不返回正文。",
+            description: "展开 Markdown 文档双链图邻域：depth 1-3，节点≤50、边≤100；只读结构，不返回正文。查询实体关系、关系路径或来源证据请用 knowledge_entities。",
             schema: schema_obj(json!({
                 "noteId": { "type": "string", "description": "中心笔记 ID；省略则整库概览" },
                 "depth": { "type": "integer", "minimum": 1, "maximum": 3 },
@@ -964,17 +964,6 @@ fn visible_names(conn: &rusqlite::Connection, ctx: &ToolContext) -> Result<std::
     if ctx.session_id.is_none() { return Ok(workbench_tools().into_iter().map(|d| d.name).collect()); }
     let session_id = ctx.session_id.as_deref().ok_or("缺少会话")?;
     validate_context(conn,ctx,session_id)?;
-    let ordinary_platform = conn.query_row(
-        "SELECT runner='platform' AND sessionRole='ordinary' FROM session WHERE id=?1",
-        [session_id],
-        |row| row.get::<_, bool>(0),
-    ).unwrap_or(false);
-    if ordinary_platform {
-        // The platform runtime sends every enabled internal definition. Group
-        // membership is a prompt aid, while each tool's dispatcher remains the
-        // authority for project, knowledge, Feature, host and write permissions.
-        return Ok(workbench_tools().into_iter().map(|d| d.name).collect());
-    }
     crate::commands::tool_groups::allowed_tool_names_for_session(conn, &project_kind(conn, ctx.project_id.as_deref()), ctx.session_id.as_deref())
 }
 
@@ -1253,7 +1242,7 @@ fn run_tool_with(
         stdio_write_denial(ctx, name)?;
     }
     if matches!(name, "reverse_source_snapshot" | "reverse_source_read" | "reverse_propose_assisted" | "reverse_revision_read" | "server_deployment_plan" | "server_deployment_status" | "server_prepare_software_deployment" | "server_request_deployment_approval" | "server_reconcile_deployment" | "server_cancel_deployment" | "artifact_publication_list" | "artifact_publication_detail" | "artifact_publication_read") {
-        return business_cr111::execute(ctx, name, args);
+        return business_cr111::execute(ctx, name, args, boundary);
     }
     if name.starts_with("browser_") {
         return crate::browser::tool(ctx, name, args);

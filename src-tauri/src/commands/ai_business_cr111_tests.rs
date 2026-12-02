@@ -350,6 +350,62 @@ fn cr111_mcp_read_gate_controls_group_registry_binding_and_no_implicit_side_effe
     cr111_mode(&ctx, "readonly");
     assert!(!cr111_visible(&ctx, "artifact_publication_list"));
     assert!(cr111_raw(&ctx, "artifact_publication_list", json!({})).0);
+    // The same ordinary platform session has a full in-process catalog, but
+    // a stdio MCP client must still load its artifacts group explicitly.
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        crate::commands::execution_artifact_publications::ensure_schema(conn).unwrap();
+        conn.execute("UPDATE session SET runner='platform' WHERE id=?1", [ctx.session_id.as_deref().unwrap()]).unwrap();
+    }
+    assert!(!cr111_visible(&ctx, "artifact_publication_list"));
+    assert!(cr111_raw(&ctx, "artifact_publication_list", json!({})).0);
+    assert_eq!(run_tool(&ctx, "artifact_publication_list", &json!({})).unwrap()["items"], json!([]));
+    assert!(!ctx.data_dir.join("execution-artifacts").exists());
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        assert!(crate::commands::tool_groups::loaded_group_ids(conn, ctx.session_id.as_deref()).unwrap().iter().all(|group| group != "artifacts"));
+        conn.execute("UPDATE session SET runner='cli' WHERE id=?1", [ctx.session_id.as_deref().unwrap()]).unwrap();
+    }
+    assert_eq!(run_tool(&ctx, "artifact_publication_list", &json!({})).unwrap_err(), "tool_group_not_loaded");
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        conn.execute("UPDATE session SET runner='platform',featureId='FEAT-001' WHERE id=?1", [ctx.session_id.as_deref().unwrap()]).unwrap();
+    }
+    let mut feature_ctx = ctx.clone();
+    feature_ctx.execution_feature_id = Some("FEAT-001".into());
+    assert!(run_tool(&feature_ctx, "artifact_publication_list", &json!({})).is_err());
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        conn.execute("UPDATE session SET featureId=NULL,sessionRole='executor' WHERE id=?1", [ctx.session_id.as_deref().unwrap()]).unwrap();
+    }
+    assert!(run_tool(&ctx, "artifact_publication_list", &json!({})).is_err());
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        conn.execute("UPDATE session SET sessionRole='ordinary' WHERE id=?1", [ctx.session_id.as_deref().unwrap()]).unwrap();
+    }
+    let mut forged_ctx = ctx.clone();
+    forged_ctx.project_id = other.project_id.clone();
+    assert!(run_tool(&forged_ctx, "artifact_publication_list", &json!({})).is_err());
+    crate::commands::capabilities::tool_set_enabled("workbench.artifact_publication_list".into(), false).unwrap();
+    assert_eq!(run_tool(&ctx, "artifact_publication_list", &json!({})).unwrap_err(), "tool_disabled");
+    crate::commands::capabilities::tool_set_enabled("workbench.artifact_publication_list".into(), true).unwrap();
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        conn.execute("INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','0',1) ON CONFLICT(scope,key) DO UPDATE SET value='0'", []).unwrap();
+    }
+    assert_eq!(run_tool(&ctx, "artifact_publication_list", &json!({})).unwrap_err(), "tool_disabled");
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        conn.execute("UPDATE setting_default SET value='1' WHERE scope='global' AND key='aiTools.enabled'", []).unwrap();
+    }
+    assert_eq!(run_tool(&ctx, "artifact_publication_list", &json!({})).unwrap()["items"], json!([]));
     assert_eq!(
         cr111_ok(&ctx, "enable_tool_group", json!({"groupId":"artifacts"}))["authorizationChanged"],
         false

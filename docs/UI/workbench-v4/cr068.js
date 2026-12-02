@@ -16,7 +16,7 @@ window.CR068 = (() => {
       id:p.id, name:p.name, enabled:true,
       models:p.models.filter(m => m.on !== false && (m.modalities || []).includes('文本') && !(m.modalities || []).includes('生图') &&
         p.endpoints.some(e => e.on !== false && e.url && wire(e.protocol) === protocol) &&
-        p.keys.some(k => k.on && (wire(k.protocol || p.protocol) === protocol) && (!(k.models || []).length || k.models.includes(m.id))))
+        p.keys.some(k => k.on && (!k.protocol || wire(k.protocol) === protocol) && (!(k.models || []).length || k.models.includes(m.id))))
         .map(m => ({ ...m, name:m.name, modelId:m.id, ctx:m.context ? (m.context/1000)+'K' : '—', vision:(m.modalities || []).includes('图片'), image:false, available:true, protocol }))
     })).filter(g => g.models.length);
   }
