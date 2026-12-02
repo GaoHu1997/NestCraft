@@ -152,14 +152,14 @@ async fn bug037_approval_is_visible_in_parent_and_scoped_to_one_request() {
         if decision == "stop" {
             stop_subagent(&fixture.session, &agent.id).unwrap();
         } else {
-            assert!(chat_approve_tool(id.clone(), "allowAlways".into()).is_err());
-            chat_approve_tool(id.clone(), decision.into()).unwrap();
+            assert!(chat_approve_tool(fixture.session.clone(), id.clone(), "allowAlways".into()).is_err());
+            chat_approve_tool(fixture.session.clone(), id.clone(), decision.into()).unwrap();
         }
         let rows = fixture.done(&abort).await;
         let row = rows.iter().find(|row| row.id == agent.id).unwrap();
         assert_eq!(row.status, status, "{}", row.output);
         if decision == "deny" { assert!(row.output.contains("已拒绝 Grok")); }
-        assert!(chat_approve_tool(id, "allowOnce".into()).is_err());
+        assert!(chat_approve_tool(fixture.session.clone(), id, "allowOnce".into()).is_err());
     }
 }
 #[tokio::test]
