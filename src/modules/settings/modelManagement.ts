@@ -1,11 +1,43 @@
 import type { EffortResolution } from "@/api";
 
-/** UI-CR085-v1：未知值不猜测；模态手动选择优先于自动来源。 */
-export function resolvedModalities<T extends { text: boolean; vision: boolean | null; imageGen: boolean; modalityManual?: boolean; modalitySource?: string | null }>(model: T, hit: EffortResolution): T {
-  if (model.modalityManual || !hit.modalitySource) return model;
-  return { ...model, text: hit.text ?? model.text, vision: hit.vision ?? model.vision,
-    imageGen: hit.imageGen ?? model.imageGen, modalitySource: hit.modalitySource };
+type ModelModalities = { text: boolean; vision: boolean | null; imageGen: boolean; modalityManual?: boolean; modalitySource?: string | null; modalitySources?: EffortResolution["modalitySources"] };
+
+/** Text chat and standalone image generation share a mutually exclusive routing setting. */
+export function modalityConflict(model: ModelModalities, hit: EffortResolution): boolean {
+  return !model.modalityManual && (hit.text ?? model.text) && (hit.imageGen ?? model.imageGen);
 }
+
+/** UI-CR085-v1：未知值不猜测；模态手动选择优先于自动来源。 */
+export function resolvedModalities<T extends ModelModalities>(model: T, hit: EffortResolution): T {
+  if (model.modalityManual || (!hit.modalitySource && !hit.modalitySources)) return model;
+  const conflict = modalityConflict(model, hit);
+  const text = conflict ? model.text : hit.text ?? model.text;
+  const imageGen = conflict ? model.imageGen : hit.imageGen ?? model.imageGen;
+  const vision = hit.vision ?? model.vision;
+  const previous = model.modalitySources;
+  const source = (field: keyof NonNullable<EffortResolution["modalitySources"]>, applied: boolean) => {
+    const hitSource = hit.modalitySources?.[field];
+    return applied && hitSource && hitSource !== "unknown" ? hitSource : previous?.[field] ?? "unknown";
+  };
+  return { ...model, text, vision, imageGen, modalitySource: hit.modalitySource ?? model.modalitySource,
+    ...(hit.modalitySources ? { modalitySources: {
+      text: source("text", hit.text === text), vision: source("vision", hit.vision != null), imageGen: source("imageGen", hit.imageGen === imageGen),
+    } } : {}) };
+}
+
+/** Reorder the selected group in its original slots, leaving every other group untouched. */
+export function moveGroupItem<T extends { id: string; disabled: boolean }>(items: T[], source: string, target: string, after: boolean): T[] {
+  const item = items.find(x => x.id === source), destination = items.find(x => x.id === target);
+  if (!item || !destination || item.disabled !== destination.disabled) return items;
+  const group = items.filter(x => x.disabled === item.disabled);
+  const from = group.findIndex(x => x.id === source), at = group.findIndex(x => x.id === target);
+  const ordered = moveItem(group, from, dropIndex(from, at, after));
+  if (ordered === group) return items;
+  let i = 0;
+  return items.map(x => x.disabled === item.disabled ? ordered[i++] : x);
+}
+
+export const modalitySourceLabel = (value?: string | null) => value === "manual" ? "手动" : value === "vendor" ? "供应商" : value === "knowledge" ? "模态库" : "未知";
 
 export function maskKey(value: string): string {
   const chars = Array.from(value);

@@ -1,0 +1,21 @@
+/* UI-CR111-FEAT001-v1：窄屏项目 AI 侧栏位于页签下方。 */
+@media (max-width: 960px) {
+  .ai-panel.resizable-pane {
+    /* pane-resize.css 用绝对定位覆盖布局；窄屏抽屉需避免遮挡项目页签与开关。 */
+    position: fixed !important;
+    top: calc(var(--topbar-h) + var(--tabbar-h) + 44px);
+    right: 0;
+    bottom: 0;
+    width: min(392px, calc(100vw - 18px));
+    max-width: none;
+    z-index: 50;
+    box-shadow: var(--shadow-pop);
+  }
+  /* 显式展开优先于桌面最小宽度的派生收起状态；侧栏DOM只在展开时存在。 */
+  .ai-open .workarea > .ai-panel.resizable-pane.pane-collapsed {
+    display: flex !important;
+  }
+}
+@media (max-width: 720px) {
+  .ai-panel.resizable-pane { width: min(372px, calc(100vw - 18px)); }
+}

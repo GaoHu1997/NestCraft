@@ -71,6 +71,24 @@ impl Fixture {
     fn note(&self,g:i64,path:&str)->String{self.conn.query_row("SELECT noteId FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 AND relativeUri=?3",params![self.lib,g,path],|r|r.get(0)).unwrap()}
 }
 impl Drop for Fixture {fn drop(&mut self){if let Ok(mut stmt)=self.conn.prepare("SELECT id FROM kb_snap_generation WHERE libraryId=?1"){if let Ok(rows)=stmt.query_map([&self.lib],|r|r.get::<_,i64>(0)){for id in rows.flatten(){let _=tantivy_engine::forget(&self.conn,&self.lib,id);}}}let old=std::mem::replace(&mut self.conn,Connection::open_in_memory().unwrap());drop(old);let _=fs::remove_dir_all(&self.work);}}
+
+#[test]
+fn verified_semantic_real_active_snapshot_binds_sha_and_degrades_stale_vectors(){
+    let semantic=&super::super::semantic::ensure_model();
+    if semantic.is_err(){eprintln!("UNEXECUTED real snapshot semantic: no local model");return;}
+    let f=Fixture::new();let body="# 购货售后\n\n退换商品请打开订单详情，提交退货申请，审核通过后款项原路退回。";
+    f.write("support.md",body);let first=f.build(Engine::Tantivy);let note=f.note(first.generation,"support.md");
+    f.conn.execute_batch("CREATE TABLE kb_embed(libraryId TEXT,noteId TEXT,chunkKey TEXT,sourcePath TEXT,revision TEXT,modelId TEXT,modelVersion TEXT,dim INTEGER,vector BLOB,preview TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId,chunkKey));").unwrap();
+    super::super::semantic::upsert_embeddings(&f.conn,&f.lib,&note,"support.md",&super::super::semantic::source_revision(body.as_bytes()),&super::super::semantic::chunk_text(body)).unwrap();
+    assert!(f.search("如何申请退款").0.is_empty());
+    let out=verified::search(&f.conn,Some("p"),"如何申请退款").unwrap();assert_eq!(out["semantic"],"available","{out}");assert_eq!(out["hits"][0]["sourceVerified"],true);assert_eq!(out["hits"][0]["source"],"semantic");
+    let(view,proof,_)=verified::read(&f.conn,Some("p"),&f.lib,None,out["hits"][0]["hitRef"].as_str(),None).unwrap();assert_eq!(view.content,body);drop(proof);
+    f.write("support.md",body.replace("商品","货物"));f.build(Engine::Tantivy);
+    let out=verified::search(&f.conn,Some("p"),"如何申请退款").unwrap();assert_eq!(out["semantic"],"unavailable");assert!(out["hits"].as_array().unwrap().is_empty());assert!(out["degraded"].as_array().unwrap().iter().any(|v|v.as_str().unwrap().starts_with("SEMANTIC_INDEX_MISMATCH")));
+    // No vector update is needed to preserve ordinary verified keyword results.
+    let out=verified::search(&f.conn,Some("p"),"退换货物").unwrap();assert_eq!(out["hits"][0]["sourceVerified"],true);assert_eq!(out["hits"][0]["source"],"keyword");
+}
+
 #[test]
 fn formal_migrate_twice_old_sqlite_cursor_lease_upgrade_and_rollback(){
     let f=Fixture::new();f.write("a.txt",format!("{}tail","old needle\r\n".repeat(300)));let old=f.build(Engine::Sqlite);

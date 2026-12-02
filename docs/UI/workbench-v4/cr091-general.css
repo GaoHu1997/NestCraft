@@ -115,6 +115,11 @@
 
 /* ---------- 数据位置分类 ---------- */
 .c91-dirs { display: flex; flex-wrap: wrap; gap: 5px; }
+.c108-path-row { display: flex; gap: 8px; align-items: center; width: 100%; min-width: 0; }
+.c108-path-row .input { flex: 1; min-width: 0; }
+.c108-path-row .btn { flex: none; }
+.c108-path-row .c108-readonly { height: auto; min-height: 32px; padding-block: 7px; resize: none; field-sizing: content; overflow-wrap: anywhere; font-family: var(--mono); }
+[data-c108-active-dir] { overflow-wrap: anywhere; }
 .c91-dir { font-family: var(--mono); font-size: 10.5px; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 5px; padding: 2px 7px; }
 
 /* ---------- 关于 ---------- */
@@ -135,4 +140,6 @@ body[data-density="compact"] .c91-group { margin-bottom: 10px; }
   .c91-bar .btn { order: 2; }
   .c91-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .c91-label { padding-top: 0; }
+  .c108-path-row { flex-wrap: wrap; }
+  .c108-path-row .input { flex: 1 1 100%; font-size: 11px; }
 }

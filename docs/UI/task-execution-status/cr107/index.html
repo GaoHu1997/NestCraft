@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 任务执行操作设计</title>
+  <link rel="icon" href="../../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../../workbench-v4/base.css">
+  <link rel="stylesheet" href="task.css">
+  <script src="../../workbench-v4/scrollbar.js" defer></script>
+  <script src="task.js" defer></script>
+</head>
+<body>
+  <div class="task-app">
+    <header class="project-head">
+      <a class="brand" href="../../仿真原型UI.html" aria-label="返回仿真工作台"><span class="brand-mark"><img src="../../brand-assets-v2/favicon.png" alt=""></span><span class="brand-copy"><b>栖造</b><span>NestCraft</span></span></a>
+      <span class="top-sep"></span><strong class="project-name">预约服务平台</strong><span class="badge wait">离线设计演示</span>
+      <button class="control theme" id="theme" type="button">切换深色</button>
+    </header>
+    <nav class="project-tabs" aria-label="项目页面"><span>工作台</span><button type="button" data-page="requirements">需求</button><span>设计</span><button type="button" data-page="tasks" aria-current="page">任务</button><span>编码</span></nav>
+    <section id="requirements" class="requirements" tabindex="-1" hidden>
+      <div class="panel"><h1>需求</h1><p>在需求页选择已就绪的 Story 进行派发。已有任务可在任务页继续核对工作包和执行计划。</p><button class="control primary" data-page="tasks">返回任务</button></div>
+    </section>
+    <main id="tasks" class="task-workspace">
+      <nav class="rail" aria-label="任务工作区">
+        <button type="button" data-view="tree" aria-pressed="true"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M6.5 10v7.5H14"/></svg>派发树</button>
+        <button type="button" data-view="detail" aria-pressed="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h7l4 4v14H5V3h3m1 9h6m-6 4h6m0-13v5h4"/></svg>详情</button>
+        <a class="rail-link" href="../index.html" title="沿用同步批次设计"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10m12-9a8 8 0 0 1-12 8"/></svg>同步</a>
+      </nav>
+      <div class="tasks-pane">
+        <section id="stats" class="task-stats" aria-label="任务统计"></section>
+        <div class="task-body" id="task-body" data-view="tree">
+          <section id="task-list" class="task-list" tabindex="-1" aria-label="派发树"></section>
+          <aside id="task-detail" class="task-detail" tabindex="-1" aria-label="任务详情"></aside>
+        </div>
+      </div>
+    </main>
+    <footer class="demo-footer"><label for="fixture">情景演示</label><select id="fixture"><option value="ready">排队 · 当前工作包</option><option value="empty">没有任务</option><option value="error">列表加载失败</option><option value="blocked">缺少源、方法和权限</option><option value="stale">旧修订有新版本</option><option value="catalog">没有可用的登记组合</option><option value="revoked">冻结计划授权撤回</option><option value="expired">冻结计划授权过期</option><option value="unknown">停止结果未知</option><option value="exit">进程退出待验证</option></select><span>UI-FEAT-019-v2</span></footer>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-shell"></div></dialog>
+  <span class="sr-only" id="announcement" role="status" aria-live="polite"></span>
+</body>
+</html>

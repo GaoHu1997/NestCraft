@@ -306,36 +306,68 @@ pub fn resolve(
     project_id: Option<&str>,
     cwd: Option<&std::path::Path>,
 ) -> Result<Option<DispatchConfig>, String> {
-    let mut mcp_servers = enabled_mcp_servers()?;
-    // CR-047：执行会话的唯一 Feature 身份来自持久会话，不接受前端自报。
-    let execution_feature = {
-        let guard = db::conn().ok();
-        guard
-            .as_ref()
-            .and_then(|g| g.as_ref())
-            .and_then(|conn| {
-                conn.query_row(
-                    "SELECT featureId FROM session WHERE id=?1",
-                    [session_id],
-                    |r| r.get::<_, Option<String>>(0),
-                )
-                .ok()
-                .flatten()
-            })
+    resolve_inner(app, cli_id, session_id, provider_id, model_id, effort, project_id, cwd, true)
+}
+
+/// Managed worker supplies its own profile and authorized capabilities. Never
+/// inspect configured external MCP servers or resolve ambient MCP tokens here.
+pub(crate) fn resolve_managed_codex(
+    app: &tauri::AppHandle,
+    provider_id: &str,
+    model_id: &str,
+    effort: &str,
+) -> Result<DispatchConfig, String> {
+    if provider_id.is_empty() { return Err("PROVIDER_CONFIG_MISSING".into()); }
+    resolve_inner(app, "codex", "", Some(provider_id), model_id, effort, None, None, false)?
+        .ok_or_else(|| "PROVIDER_CONFIG_MISSING".into())
+}
+
+fn resolve_inner(
+    app: &tauri::AppHandle,
+    cli_id: &str,
+    session_id: &str,
+    provider_id: Option<&str>,
+    model_id: &str,
+    effort: &str,
+    project_id: Option<&str>,
+    cwd: Option<&std::path::Path>,
+    ambient_capabilities: bool,
+) -> Result<Option<DispatchConfig>, String> {
+    let mcp_servers = if ambient_capabilities {
+        let mut mcp_servers = enabled_mcp_servers()?;
+        // CR-047：执行会话的唯一 Feature 身份来自持久会话，不接受前端自报。
+        let execution_feature = {
+            let guard = db::conn().ok();
+            guard
+                .as_ref()
+                .and_then(|g| g.as_ref())
+                .and_then(|conn| {
+                    conn.query_row(
+                        "SELECT featureId FROM session WHERE id=?1",
+                        [session_id],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .ok()
+                    .flatten()
+                })
+        };
+        if let Some((dir, pid, feature)) = built_in_workbench_config(
+            app,
+            project_id,
+            execution_feature.as_deref(),
+        )? {
+            mcp_servers = merge_built_in_workbench(
+                mcp_servers,
+                &dir,
+                pid.as_deref(),
+                feature.as_deref(),
+                Some(session_id),
+            );
+        }
+        mcp_servers
+    } else {
+        Vec::new()
     };
-    if let Some((dir, pid, feature)) = built_in_workbench_config(
-        app,
-        project_id,
-        execution_feature.as_deref(),
-    )? {
-        mcp_servers = merge_built_in_workbench(
-            mcp_servers,
-            &dir,
-            pid.as_deref(),
-            feature.as_deref(),
-            Some(session_id),
-        );
-    }
     let has_provider = provider_id.map(|p| !p.is_empty()).unwrap_or(false);
 
     let mut cfg = DispatchConfig {
@@ -446,9 +478,11 @@ pub fn resolve(
                 cfg.ignore_user_config = true;
                 // CR-037：CODEX_HOME 指向按会话稳定目录（exec resume 读同一 store）。
                 // auth 来自 env/覆盖，不依赖用户真实 ~/.codex；隔离亦避免跨会话 store 冲突。
-                let profile = stable_profile_dir(app, "codex", session_id)?;
-                cfg.env.insert("CODEX_HOME".into(), profile.to_string_lossy().to_string());
-                cfg.profile_dir = Some(profile);
+                if ambient_capabilities {
+                    let profile = stable_profile_dir(app, "codex", session_id)?;
+                    cfg.env.insert("CODEX_HOME".into(), profile.to_string_lossy().to_string());
+                    cfg.profile_dir = Some(profile);
+                }
             }
             "grok" => {
                 // 实测（grok 1.0.77）：grok 只读自己的端点变量 GROK_XAI_API_BASE_URL，
@@ -480,7 +514,9 @@ pub fn resolve(
         };
     }
 
-    apply_capabilities(app, cli_id, &mcp_servers, &mut cfg, cwd)?;
+    if ambient_capabilities {
+        apply_capabilities(app, cli_id, &mcp_servers, &mut cfg, cwd)?;
+    }
     // CR-059：codex 的 MCP 走 TOML 覆盖（无 mcp_config_file），因此「是否需要派发配置」
     // 必须同时看 codex_overrides，否则无供应商时内置 workbench 工具会被静默丢掉。
     // CR-064：grok 同理走 .grok/config.toml（grok_mcp），也必须纳入判定。

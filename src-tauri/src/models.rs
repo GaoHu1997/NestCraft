@@ -580,4 +580,6 @@ pub struct LibraryGrant {
     pub library_name: String,
     pub project_id: Option<String>,
     pub read_allowed: bool,
+    pub write_allowed: bool,
+    pub recycle_allowed: bool,
 }

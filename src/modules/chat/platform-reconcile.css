@@ -1,0 +1,79 @@
+/* UI-CR107-025-v3.2 (inherited by v3.3): operation reconciliation dialog only. */
+.nc-dialog:has(> .modal-body > .platform-reconcile) {
+  --reconcile-paper: #fff;
+  --reconcile-line: #ddd;
+  --reconcile-ink: #20242c;
+  display: block;
+  background: var(--reconcile-paper);
+  border-color: var(--reconcile-line);
+  color: var(--reconcile-ink);
+  font: 13px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  text-rendering: optimizeLegibility;
+  box-shadow: none;
+}
+
+.nc-dialog:has(> .modal-body > .platform-reconcile) ::selection {
+  background: rgba(43, 108, 246, .18);
+}
+
+[data-theme="dark"] .nc-dialog:has(> .modal-body > .platform-reconcile) {
+  --reconcile-paper: #20242c;
+  --reconcile-line: #3b424d;
+  --reconcile-ink: #e9edf4;
+}
+
+.nc-dialog:has(> .modal-body > .platform-reconcile)::backdrop {
+  background: #0005;
+  backdrop-filter: blur(1px);
+}
+
+.nc-dialog:has(> .modal-body > .platform-reconcile) > .modal-head {
+  border-color: var(--reconcile-line);
+  font-size: 16px;
+}
+
+.nc-dialog:has(> .modal-body > .platform-reconcile) .modal-head h2 { line-height: inherit; }
+
+.nc-dialog:has(> .modal-body > .platform-reconcile) .modal-close {
+  width: auto;
+  height: auto;
+  font: inherit;
+  color: #86909c;
+}
+
+.nc-dialog:has(> .modal-body > .platform-reconcile) > .modal-body {
+  max-height: 65vh;
+  overscroll-behavior: contain;
+}
+
+.platform-reconcile { overflow-wrap: anywhere; }
+.platform-reconcile p { margin: 0 0 8px; line-height: inherit; }
+.platform-reconcile-list { max-height: 50vh; overflow: auto; overscroll-behavior: contain; }
+.platform-reconcile-item { margin-bottom: 16px; }
+
+.platform-reconcile textarea {
+  width: 100%;
+  color: #20242c;
+  background: #fff;
+}
+
+.platform-reconcile textarea,
+.platform-reconcile input[type="checkbox"] { color-scheme: light; }
+
+.platform-reconcile .btn.primary {
+  display: inline-block;
+  padding: 0 12px;
+  border-radius: 6px;
+  background-color: #2b6cf6;
+  border-color: #2b6cf6;
+  color: white;
+  font: inherit;
+}
+
+.platform-reconcile .btn.primary:hover {
+  background-color: #2b6cf6;
+  border-color: #2b6cf6;
+  color: white;
+}
+
+.platform-reconcile .btn:disabled { opacity: .45; }

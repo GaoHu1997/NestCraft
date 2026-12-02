@@ -1,14 +1,39 @@
 //! CR-047 / FEAT-019：任务执行账本、工作包义务与检查点（M0 持久化地基）。
 //!
 //! 设计依据：docs/DB/DB-FEAT-019、docs/DB/DB-CR047、docs/LLD/LLD-R004。
-//! 本模块只提供受管存储、状态机校验、租约/fence CAS 与依赖 gate；**不 spawn CLI、
-//! 不创建 worktree、不做进程监督、不冒充真实执行**。M0 的 fake runner 只能消费
-//! 这里的状态，真实 M1 仍需 G-PLAN/G-CAP/G-RUN 等门禁。
+//! 本模块的核心调度循环只提供受管存储、状态机校验、租约/fence CAS 与依赖 gate；
+//! 它的 M0 fake runner 不 spawn CLI、不创建 worktree、不做进程监督。生产受管进程
+//! 由同一 commands 模块下的 `execution_worker` 子模块负责，并通过独立的
+//! `execution_worker_start/stop/status` 命令接入；不要把本文件的 M0 调度实现误读成
+//! 当前 worker 未注册，也不要把 worker 的局部能力外推为整个 FEAT-019 已完成。
 
 use crate::db;
 use crate::models::{new_id, now_ms};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+
+#[path = "execution_authority.rs"]
+pub mod authority;
+#[path = "execution_delivery.rs"]
+pub mod delivery;
+// The publication command module has one canonical crate path. Re-export it
+// here for the existing nested FEAT-019 modules without compiling a second
+// copy (which would duplicate Tauri command macros and split its DTO types).
+pub(crate) use crate::commands::execution_artifact_publications;
+#[path = "execution_dispatch_preparation.rs"]
+pub mod dispatch_preparation;
+#[path = "execution_evidence.rs"]
+pub(crate) mod evidence;
+#[path = "execution_published_input_ledger.rs"]
+pub(crate) mod published_input_ledger;
+#[path = "execution_published_input_sources.rs"]
+pub(crate) mod published_input_sources;
+#[path = "execution_published_inputs.rs"]
+pub(crate) mod published_inputs;
+#[path = "execution_published_input_queries.rs"]
+pub mod published_input_queries;
+#[path = "execution_worker.rs"]
+pub mod worker;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -368,7 +393,25 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
             ON execution_approval(projectId, decision, createdAt);
         "#,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    for (table, column) in [
+        ("execution_dependency", "expectedRevision"),
+        ("execution_batch", "dependencyManifestJson"),
+    ] {
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(|e| e.to_string())?;
+        let columns = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        if !columns.iter().any(|name| name == column) {
+            conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), [])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    worker::ensure_schema(conn)
 }
 
 // ---------------- 请求/响应类型 ----------------
@@ -434,6 +477,7 @@ pub struct DependencyView {
     pub successor_task_id: String,
     pub required_artifact_key: String,
     pub gate_state: String,
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -536,6 +580,7 @@ pub struct PackageStoryView {
     pub story_id: String,
     pub disposition: String,
     pub source_hash: String,
+    pub reason_ref: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -547,6 +592,56 @@ pub struct ObligationView {
     pub applicability: String,
     pub method_ref: Option<String>,
     pub source_locator: String,
+}
+
+/// Task-scoped work-package projection. `displayed_revision` is the stable
+/// 1-based position in this task's append-only package history; the persisted
+/// package revision is returned separately and is never caller-selected by ID.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPackagePreview {
+    pub project_id: String,
+    pub task_id: String,
+    pub feature_id: Option<String>,
+    pub task_revision: i64,
+    pub history_revisions: Vec<i64>,
+    pub current_revision: Option<i64>,
+    pub displayed_revision: Option<i64>,
+    pub package_id: Option<String>,
+    pub package_revision: Option<i64>,
+    pub package_state: Option<String>,
+    pub package_hash: Option<String>,
+    pub source_manifest_hash: Option<String>,
+    pub stories: Vec<TaskPackageStoryPreview>,
+    pub obligations: Vec<TaskPackageObligationPreview>,
+    pub blockers: Vec<String>,
+    pub can_confirm: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPackageStoryPreview {
+    pub story_id: String,
+    pub feature_id: String,
+    pub source_hash: String,
+    pub disposition: String,
+    pub reason_ref: Option<String>,
+    pub source_uri: Option<String>,
+    pub source_text: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPackageObligationPreview {
+    pub obligation_id: String,
+    pub owner_story_id: String,
+    pub kind: String,
+    pub source_locator: String,
+    pub source_hash: String,
+    pub text: Option<String>,
+    pub applicability: String,
+    pub applicability_basis_ref: Option<String>,
+    pub method_ref: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -581,7 +676,8 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
     })
 }
 
-const TASK_SELECT: &str = "SELECT id, projectId, batchId, storyId, featureId, status, revision, fencingToken, \
+const TASK_SELECT: &str =
+    "SELECT id, projectId, batchId, storyId, featureId, status, revision, fencingToken, \
     currentAttemptId, activeKeyHeld, stopPending, finalBlocked, blockedReason FROM execution_task";
 
 fn read_task(conn: &Connection, project_id: &str, task_id: &str) -> Result<TaskView, String> {
@@ -637,6 +733,13 @@ fn validate_scope_kind(kind: &str) -> Result<(), String> {
 /// 创建批次、任务、依赖（单事务）。同 idempotencyKey 重投返回原批次；
 /// digest 不同拒绝，不覆盖原批次。
 pub fn create_batch(conn: &Connection, input: &CreateBatchInput) -> Result<BatchView, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let value = create_batch_record(&tx, input)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
+fn create_batch_record(conn: &Connection, input: &CreateBatchInput) -> Result<BatchView, String> {
     validate_scope_kind(&input.scope_kind)?;
     if input.story_ids.is_empty() {
         return Err("派发批次至少需要一个 Story".into());
@@ -644,9 +747,8 @@ pub fn create_batch(conn: &Connection, input: &CreateBatchInput) -> Result<Batch
     if input.baseline_hash.trim().is_empty() {
         return Err("baselineHash 不能为空".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     // 幂等：同项目 + 同幂等键。
-    let existing: Option<(String, String, String)> = tx
+    let existing: Option<(String, String, String)> = conn
         .query_row(
             "SELECT id, requestDigest, status FROM execution_batch WHERE projectId=?1 AND idempotencyKey=?2",
             rusqlite::params![input.project_id, input.idempotency_key],
@@ -658,14 +760,17 @@ pub fn create_batch(conn: &Connection, input: &CreateBatchInput) -> Result<Batch
         if digest != input.request_digest {
             return Err("同一幂等键的请求摘要不一致，拒绝覆盖原批次".into());
         }
-        let view = read_batch(&tx, &input.project_id, &batch_id)?;
+        let view = read_batch(conn, &input.project_id, &batch_id)?;
         return Ok(view);
     }
 
     let batch_id = new_id("batch");
     let now = now_ms();
-    let scope_hash = format!("sha256:{}", sha256_hex(input.story_ids.join(",").as_bytes()));
-    tx.execute(
+    let scope_hash = format!(
+        "sha256:{}",
+        sha256_hex(input.story_ids.join(",").as_bytes())
+    );
+    conn.execute(
         "INSERT INTO execution_batch (id, projectId, scopeKind, scopeHash, idempotencyKey, requestDigest, status, createdAt, updatedAt, revision) \
          VALUES (?1,?2,?3,?4,?5,?6,'running',?7,?7,0)",
         rusqlite::params![
@@ -681,10 +786,11 @@ pub fn create_batch(conn: &Connection, input: &CreateBatchInput) -> Result<Batch
     .map_err(|e| e.to_string())?;
 
     // story → task 映射，供依赖解析。
-    let mut story_task: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut story_task: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     for story in &input.story_ids {
         let task_id = new_id("task");
-        tx.execute(
+        conn.execute(
             "INSERT INTO execution_task (id, projectId, batchId, storyId, featureId, baselineHash, status, priority, queuedAt, revision, fencingToken, activeKeyHeld, createdAt, updatedAt) \
              VALUES (?1,?2,?3,?4,?7,?5,'queued',0,?6,0,0,1,?6,?6)",
             rusqlite::params![
@@ -699,7 +805,7 @@ pub fn create_batch(conn: &Connection, input: &CreateBatchInput) -> Result<Batch
         )
         .map_err(|e| e.to_string())?;
         for (ordinal, kind) in ["prepare", "implement", "verify"].iter().enumerate() {
-            tx.execute(
+            conn.execute(
                 "INSERT INTO execution_step (id, projectId, taskId, ordinal, kind, status, inputManifestHash) \
                  VALUES (?1,?2,?3,?4,?5,'queued',?6)",
                 rusqlite::params![
@@ -723,7 +829,7 @@ pub fn create_batch(conn: &Connection, input: &CreateBatchInput) -> Result<Batch
         let predecessor = story_task
             .get(&dep.predecessor_story_id)
             .ok_or_else(|| format!("依赖的前置 Story {} 不在本批次", dep.predecessor_story_id))?;
-        tx.execute(
+        conn.execute(
             "INSERT INTO execution_dependency (id, projectId, predecessorTaskId, successorTaskId, requiredArtifactKey, gateState, createdAt) \
              VALUES (?1,?2,?3,?4,?5,'waiting',?6)",
             rusqlite::params![
@@ -739,8 +845,7 @@ pub fn create_batch(conn: &Connection, input: &CreateBatchInput) -> Result<Batch
     }
 
     // 事务内拓扑检环：任何依赖边都不得形成环。
-    detect_cycle(&tx, &input.project_id)?;
-    tx.commit().map_err(|e| e.to_string())?;
+    detect_cycle(conn, &input.project_id)?;
 
     read_batch(conn, &input.project_id, &batch_id)
 }
@@ -759,7 +864,8 @@ fn detect_cycle(conn: &Connection, project_id: &str) -> Result<(), String> {
 
     // 0=未访问，1=访问中，2=已完成。
     let mut color: std::collections::BTreeMap<String, u8> = std::collections::BTreeMap::new();
-    let mut adj: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut adj: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     for (pred, succ) in edges {
         adj.entry(pred).or_default().push(succ);
     }
@@ -794,7 +900,11 @@ fn detect_cycle(conn: &Connection, project_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn read_batch(conn: &Connection, project_id: &str, batch_id: &str) -> Result<BatchView, String> {
+pub fn read_batch(
+    conn: &Connection,
+    project_id: &str,
+    batch_id: &str,
+) -> Result<BatchView, String> {
     let (scope_kind, status, revision, created_at): (String, String, i64, i64) = conn
         .query_row(
             "SELECT scopeKind, status, revision, createdAt FROM execution_batch WHERE projectId=?1 AND id=?2",
@@ -814,7 +924,7 @@ pub fn read_batch(conn: &Connection, project_id: &str, batch_id: &str) -> Result
         .collect();
     drop(stmt);
     let mut dstmt = conn
-        .prepare("SELECT id, predecessorTaskId, successorTaskId, requiredArtifactKey, gateState FROM execution_dependency WHERE projectId=?1 AND successorTaskId IN (SELECT id FROM execution_task WHERE batchId=?2)")
+        .prepare("SELECT id, predecessorTaskId, successorTaskId, requiredArtifactKey, gateState, expectedRevision FROM execution_dependency WHERE projectId=?1 AND successorTaskId IN (SELECT id FROM execution_task WHERE batchId=?2)")
         .map_err(|e| e.to_string())?;
     let dependencies: Vec<DependencyView> = dstmt
         .query_map(rusqlite::params![project_id, batch_id], |r| {
@@ -824,6 +934,7 @@ pub fn read_batch(conn: &Connection, project_id: &str, batch_id: &str) -> Result
                 successor_task_id: r.get(2)?,
                 required_artifact_key: r.get(3)?,
                 gate_state: r.get(4)?,
+                expected_revision: r.get(5)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -858,8 +969,12 @@ pub fn list_batches(conn: &Connection, project_id: &str) -> Result<Vec<BatchView
         .collect()
 }
 
-/// 依赖 gate：后继任务的所有前置任务都必须 succeeded；否则依赖未满足。
-fn dependencies_satisfied(conn: &Connection, project_id: &str, task_id: &str) -> Result<bool, String> {
+/// Preliminary scheduling filter. Actual claim freezes verified file revisions.
+fn dependencies_satisfied(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<bool, String> {
     let unmet: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM execution_dependency d \
@@ -870,6 +985,71 @@ fn dependencies_satisfied(conn: &Connection, project_id: &str, task_id: &str) ->
         )
         .map_err(|e| e.to_string())?;
     Ok(unmet == 0)
+}
+
+fn freeze_task_dependencies(
+    conn: &Connection,
+    project: &str,
+    task: &str,
+) -> Result<Vec<delivery::VerifiedArtifactRevision>, String> {
+    let mut stmt = conn.prepare("SELECT d.predecessorTaskId,d.requiredArtifactKey,d.expectedRevision FROM execution_dependency d WHERE d.successorTaskId=?1 ORDER BY d.predecessorTaskId,d.requiredArtifactKey,d.id").map_err(|e| e.to_string())?;
+    let edges = stmt
+        .query_map([task], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    drop(stmt);
+    let batch = read_task(conn, project, task)?.batch_id;
+    let digest: String = conn
+        .query_row(
+            "SELECT requestDigest FROM execution_batch WHERE projectId=?1 AND id=?2",
+            rusqlite::params![project, batch],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let published_batch = digest.starts_with(dispatch_preparation::PUBLISHED_DIGEST_PREFIX);
+    let table_exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_published_input_batch_binding')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    let input_binding = if table_exists {
+        published_input_ledger::batch_selections(conn, project, &batch)?
+    } else {
+        None
+    };
+    if published_batch && input_binding.is_none() {
+        return Err("PUBLISHED_SELECTION_SET_MISSING".into());
+    }
+    if !published_batch && input_binding.is_some() {
+        return Err("PUBLISHED_SELECTION_DIGEST_MISMATCH".into());
+    }
+    if edges.is_empty() && !published_batch {
+        return Ok(vec![]);
+    }
+    // A source-bound host package is mandatory even for legacy ledger rows.
+    if !dispatch_preparation::is_managed_batch(conn, project, &batch)? {
+        return Err("DEPENDENCY_TRUSTED_DECLARATION_REQUIRED".into());
+    }
+    let package = current_confirmed_task_package(conn, &read_task(conn, project, task)?)?;
+    authority::validate_package(conn, project, &package.id, package.revision)?;
+    let plan: String = conn.query_row("SELECT planHash FROM execution_plan WHERE projectId=?1 AND taskId=?2 ORDER BY createdAt DESC,rowid DESC LIMIT 1", rusqlite::params![project,task], |r| r.get(0)).map_err(|_| "DEPENDENCY_AUTHORIZED_PLAN_REQUIRED")?;
+    edges
+        .into_iter()
+        .map(|(producer, key, expected)| {
+            delivery::freeze_artifact_consumption(
+                conn,
+                project,
+                task,
+                &plan,
+                &producer,
+                &key,
+                expected.as_deref(),
+            )
+        })
+        .collect()
 }
 
 /// 领取任务：校验 revision、状态与依赖，递增 fence，登记 attempt 与租约（CAS）。
@@ -908,7 +1088,8 @@ fn claim_task_at(
     if lease_ms <= 0 {
         return Err("leaseMs 必须为正数".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     let task = read_task(&tx, project_id, task_id)?;
     if task.revision != expected_revision {
         return Err(format!(
@@ -932,6 +1113,7 @@ fn claim_task_at(
     if !dependencies_satisfied(&tx, project_id, task_id)? {
         return Err("DEPENDENCY_UNMET：前置任务尚未交付".into());
     }
+    freeze_task_dependencies(&tx, project_id, task_id)?;
     let step_id: String = tx
         .query_row(
             "SELECT id FROM execution_step WHERE taskId=?1 AND projectId=?2 ORDER BY ordinal LIMIT 1",
@@ -1017,11 +1199,38 @@ pub fn transition_task(
     to_status: &str,
     reason: Option<&str>,
 ) -> Result<TaskView, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let result = transition_task_in(
+        &tx,
+        project_id,
+        task_id,
+        expected_revision,
+        fencing_token,
+        to_status,
+        reason,
+    )?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+/// Shares the existing CAS and event rules with host-only atomic settlement.
+/// Callers must already hold their own short transaction.
+fn transition_task_in(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    expected_revision: i64,
+    fencing_token: i64,
+    to_status: &str,
+    reason: Option<&str>,
+) -> Result<TaskView, String> {
+    if conn.is_autocommit() {
+        return Err("TASK_TRANSITION_REQUIRES_TRANSACTION".into());
+    }
     if !TASK_STATUSES.contains(&to_status) {
         return Err(format!("未知任务状态 {to_status}"));
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let task = read_task(&tx, project_id, task_id)?;
+    let task = read_task(conn, project_id, task_id)?;
     if task.revision != expected_revision {
         return Err(format!(
             "STALE_REVISION：任务当前 revision={}，请求={}",
@@ -1041,7 +1250,7 @@ pub fn transition_task(
     let terminal = is_terminal(to_status);
     let active = if terminal { 0 } else { 1 };
     let closed_at = if terminal { Some(now) } else { None };
-    let changed = tx
+    let changed = conn
         .execute(
             "UPDATE execution_task SET status=?1, revision=revision+1, updatedAt=?2, activeKeyHeld=?3, closedAt=?4, \
              blockedReason=CASE WHEN ?1='blocked' THEN ?5 ELSE NULL END \
@@ -1064,14 +1273,14 @@ pub fn transition_task(
     }
     if terminal {
         // 终态：该任务未结束的 attempt 标记结束。
-        tx.execute(
+        conn.execute(
             "UPDATE execution_attempt SET status='ended', endedAt=?1 WHERE taskId=?2 AND status IN ('claimed','running')",
             rusqlite::params![now, task_id],
         )
         .map_err(|e| e.to_string())?;
     }
     write_event(
-        &tx,
+        conn,
         project_id,
         Some(&task.batch_id),
         Some(task_id),
@@ -1081,12 +1290,14 @@ pub fn transition_task(
         Some(fencing_token),
         reason,
     )?;
-    tx.commit().map_err(|e| e.to_string())?;
     read_task(conn, project_id, task_id)
 }
 
 /// 保存检查点：只允许当前 fence 的 attempt 写入，先复核租约未过期。
-pub fn save_checkpoint(conn: &Connection, input: &CheckpointInput) -> Result<CheckpointView, String> {
+pub fn save_checkpoint(
+    conn: &Connection,
+    input: &CheckpointInput,
+) -> Result<CheckpointView, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let task = read_task(&tx, &input.project_id, &input.task_id)?;
     if task.fencing_token != input.task_fence {
@@ -1257,6 +1468,7 @@ pub fn inspect_recovery(
         rows.filter_map(Result::ok).collect()
     };
     let mut blockers = Vec::new();
+    worker::append_recovery_blockers(conn, &input.project_id, &input.task_id, &mut blockers)?;
     match &checkpoint {
         None => blockers.push("CHECKPOINT_MISSING".to_string()),
         Some(ckpt) => {
@@ -1276,7 +1488,10 @@ pub fn inspect_recovery(
     if !live_attempts.is_empty() {
         blockers.push("OLD_WRITER_MAY_BE_ALIVE".to_string());
     }
-    if !matches!(task.status.as_str(), "blocked" | "paused" | "queued" | "retry_wait") {
+    if !matches!(
+        task.status.as_str(),
+        "blocked" | "paused" | "queued" | "retry_wait"
+    ) {
         blockers.push("STATUS_NOT_RESUMABLE".to_string());
     }
     let resumable = blockers.is_empty();
@@ -1358,7 +1573,14 @@ pub fn recover_interrupted(conn: &Connection, now: i64) -> Result<u64, String> {
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([now], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })
             .map_err(|e| e.to_string())?;
         rows.filter_map(Result::ok).collect()
@@ -1414,7 +1636,10 @@ pub fn execution_recovery_inspect(
     with_conn(|conn| {
         inspect_recovery(
             conn,
-            &RecoveryInspectInput { project_id, task_id },
+            &RecoveryInspectInput {
+                project_id,
+                task_id,
+            },
             now_ms(),
         )
     })
@@ -1427,7 +1652,20 @@ pub fn execution_recovery_resume(input: RecoveryResumeInput) -> Result<TaskView,
 
 // ---------------- 工作包与义务 ----------------
 
-pub fn create_package(conn: &Connection, input: &CreatePackageInput) -> Result<PackageView, String> {
+pub fn create_package(
+    conn: &Connection,
+    input: &CreatePackageInput,
+) -> Result<PackageView, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let value = create_package_record(&tx, input)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
+fn create_package_record(
+    conn: &Connection,
+    input: &CreatePackageInput,
+) -> Result<PackageView, String> {
     if input.feature_id.trim().is_empty() {
         return Err("工作包必须绑定一个 Feature".into());
     }
@@ -1437,8 +1675,7 @@ pub fn create_package(conn: &Connection, input: &CreatePackageInput) -> Result<P
     if input.obligations.is_empty() {
         return Err("工作包必须登记义务清单；空清单不能确认 ready".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let existing: Option<(String, i64)> = tx
+    let existing: Option<(String, i64)> = conn
         .query_row(
             "SELECT id, revision FROM execution_work_package WHERE projectId=?1 AND packageHash=?2",
             rusqlite::params![input.project_id, input.package_hash],
@@ -1447,7 +1684,7 @@ pub fn create_package(conn: &Connection, input: &CreatePackageInput) -> Result<P
         .optional()
         .map_err(|e| e.to_string())?;
     if let Some((id, revision)) = existing {
-        let view = read_package(&tx, &input.project_id, &id, revision)?;
+        let view = read_package(conn, &input.project_id, &id, revision)?;
         return Ok(view);
     }
     let id = new_id("wp");
@@ -1465,7 +1702,7 @@ pub fn create_package(conn: &Connection, input: &CreatePackageInput) -> Result<P
                 .as_bytes()
         )
     );
-    tx.execute(
+    conn.execute(
         "INSERT INTO execution_work_package (id, revision, projectId, batchId, featureId, workLevel, sourceManifestHash, obligationManifestHash, packageHash, state, createdAt) \
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'prepared',?10)",
         rusqlite::params![
@@ -1483,10 +1720,13 @@ pub fn create_package(conn: &Connection, input: &CreatePackageInput) -> Result<P
     )
     .map_err(|e| e.to_string())?;
     for story in &input.stories {
-        if !matches!(story.disposition.as_str(), "execute" | "deferred" | "cancelled" | "notReady") {
+        if !matches!(
+            story.disposition.as_str(),
+            "execute" | "deferred" | "cancelled" | "notReady"
+        ) {
             return Err(format!("未知的 Story 处置 {}", story.disposition));
         }
-        tx.execute(
+        conn.execute(
             "INSERT INTO execution_work_package_story (packageId, packageRevision, projectId, storyId, featureId, sourceHash, disposition, reasonRef) \
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             rusqlite::params![
@@ -1503,16 +1743,27 @@ pub fn create_package(conn: &Connection, input: &CreatePackageInput) -> Result<P
         .map_err(|e| e.to_string())?;
     }
     for obligation in &input.obligations {
-        if !matches!(obligation.kind.as_str(), "ac" | "ui" | "lld" | "db" | "rule" | "boundary") {
+        if !matches!(
+            obligation.kind.as_str(),
+            "ac" | "ui" | "lld" | "db" | "rule" | "boundary"
+        ) {
             return Err(format!("未知的义务类型 {}", obligation.kind));
         }
-        if !matches!(obligation.applicability.as_str(), "required" | "optional" | "notApplicable") {
+        if !matches!(
+            obligation.applicability.as_str(),
+            "required" | "optional" | "notApplicable"
+        ) {
             return Err(format!("未知的适用性 {}", obligation.applicability));
         }
-        if obligation.applicability == "notApplicable" && obligation.applicability_basis_ref.is_none() {
-            return Err(format!("义务 {} 标为不适用时必须给出依据", obligation.obligation_id));
+        if obligation.applicability == "notApplicable"
+            && obligation.applicability_basis_ref.is_none()
+        {
+            return Err(format!(
+                "义务 {} 标为不适用时必须给出依据",
+                obligation.obligation_id
+            ));
         }
-        tx.execute(
+        conn.execute(
             "INSERT INTO execution_obligation (packageId, packageRevision, projectId, obligationId, ownerStoryId, kind, sourceLocator, sourceHash, applicability, applicabilityBasisRef, methodRef, manifestItemHash) \
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             rusqlite::params![
@@ -1532,7 +1783,6 @@ pub fn create_package(conn: &Connection, input: &CreatePackageInput) -> Result<P
         )
         .map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())?;
     read_package(conn, &input.project_id, &id, revision)
 }
 
@@ -1544,7 +1794,18 @@ pub fn confirm_package(
     revision: i64,
 ) -> Result<PackageView, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let coverage = compute_coverage(&tx, project_id, package_id, revision)?;
+    confirm_package_record(&tx, project_id, package_id, revision)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    read_package(conn, project_id, package_id, revision)
+}
+
+fn confirm_package_record(
+    conn: &Connection,
+    project_id: &str,
+    package_id: &str,
+    revision: i64,
+) -> Result<(), String> {
+    let coverage = compute_coverage(conn, project_id, package_id, revision)?;
     if !coverage.ready {
         return Err(format!(
             "工作包未就绪：缺验证方法 [{}]；未映射任务/验证项 [{}]",
@@ -1552,7 +1813,7 @@ pub fn confirm_package(
             coverage.missing_mapping.join(", ")
         ));
     }
-    let changed = tx
+    let changed = conn
         .execute(
             "UPDATE execution_work_package SET state='confirmed', confirmedAt=?1 \
              WHERE projectId=?2 AND id=?3 AND revision=?4 AND state='prepared'",
@@ -1562,8 +1823,7 @@ pub fn confirm_package(
     if changed != 1 {
         return Err("工作包状态不是 prepared，不能确认".into());
     }
-    tx.commit().map_err(|e| e.to_string())?;
-    read_package(conn, project_id, package_id, revision)
+    Ok(())
 }
 
 fn compute_coverage(
@@ -1599,7 +1859,11 @@ fn compute_coverage(
         match applicability.as_str() {
             "required" => {
                 required += 1;
-                if method.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+                if method
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+                {
                     with_method += 1;
                 } else {
                     missing_method.push(id.clone());
@@ -1641,27 +1905,28 @@ pub fn read_package(
         .map_err(|_| format!("工作包 {package_id} 不存在或不属于该项目"))?;
     let stories: Vec<PackageStoryView> = {
         let mut stmt = conn
-            .prepare("SELECT storyId, disposition, sourceHash FROM execution_work_package_story WHERE packageId=?1 AND packageRevision=?2 ORDER BY rowid")
+            .prepare("SELECT storyId, disposition, sourceHash, reasonRef FROM execution_work_package_story WHERE packageId=?1 AND packageRevision=?2 AND projectId=?3 ORDER BY rowid")
             .map_err(|e| e.to_string())?;
         let collected = stmt
-            .query_map(rusqlite::params![package_id, revision], |r| {
+            .query_map(rusqlite::params![package_id, revision, project_id], |r| {
                 Ok(PackageStoryView {
                     story_id: r.get(0)?,
                     disposition: r.get(1)?,
                     source_hash: r.get(2)?,
+                    reason_ref: r.get(3)?,
                 })
             })
             .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .collect();
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
         collected
     };
     let obligations: Vec<ObligationView> = {
         let mut stmt = conn
-            .prepare("SELECT obligationId, ownerStoryId, kind, applicability, methodRef, sourceLocator FROM execution_obligation WHERE packageId=?1 AND packageRevision=?2 ORDER BY rowid")
+            .prepare("SELECT obligationId, ownerStoryId, kind, applicability, methodRef, sourceLocator FROM execution_obligation WHERE packageId=?1 AND packageRevision=?2 AND projectId=?3 ORDER BY rowid")
             .map_err(|e| e.to_string())?;
         let collected = stmt
-            .query_map(rusqlite::params![package_id, revision], |r| {
+            .query_map(rusqlite::params![package_id, revision, project_id], |r| {
                 Ok(ObligationView {
                     obligation_id: r.get(0)?,
                     owner_story_id: r.get(1)?,
@@ -1672,8 +1937,8 @@ pub fn read_package(
                 })
             })
             .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .collect();
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
         collected
     };
     let coverage = compute_coverage(conn, project_id, package_id, revision)?;
@@ -1689,6 +1954,412 @@ pub fn read_package(
         obligations,
         coverage,
     })
+}
+
+#[derive(Debug, Clone)]
+struct TaskPackageCandidate {
+    id: String,
+    revision: i64,
+    state: String,
+    package_hash: String,
+    source_manifest_hash: String,
+}
+
+fn is_plan_story_uri(relative_uri: &str) -> bool {
+    let mut parts = relative_uri.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(a), Some(b), Some(c))
+            if a.eq_ignore_ascii_case("docs")
+                && b.eq_ignore_ascii_case("Plan")
+                && c.eq_ignore_ascii_case("Story")
+    )
+}
+
+/// Resolve a package version only through the selected task's project/batch/
+/// feature/Story membership. Display revisions are append-only ordinals, since
+/// older package creation used a new ID for each changed snapshot.
+fn task_package_candidates(
+    conn: &Connection,
+    task: &TaskView,
+) -> Result<Vec<TaskPackageCandidate>, String> {
+    let feature_id = task
+        .feature_id
+        .as_deref()
+        .ok_or_else(|| "TASK_FEATURE_MISSING：任务未绑定唯一 Feature".to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.id,p.revision,p.state,p.packageHash,p.sourceManifestHash \
+             FROM execution_work_package p \
+             JOIN execution_work_package_story s ON s.projectId=p.projectId \
+               AND s.packageId=p.id AND s.packageRevision=p.revision \
+             WHERE p.projectId=?1 AND p.batchId=?2 AND p.featureId=?3 \
+               AND s.storyId=?4 AND s.featureId=?3 \
+             ORDER BY p.rowid ASC",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![task.project_id, task.batch_id, feature_id, task.story_id],
+            |row| {
+                Ok(TaskPackageCandidate {
+                    id: row.get(0)?,
+                    revision: row.get(1)?,
+                    state: row.get(2)?,
+                    package_hash: row.get(3)?,
+                    source_manifest_hash: row.get(4)?,
+                })
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+fn current_task_package_index(candidates: &[TaskPackageCandidate]) -> Result<usize, String> {
+    let mut current = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| matches!(candidate.state.as_str(), "prepared" | "confirmed"));
+    let (index, _) = current
+        .next()
+        .ok_or("TASK_PACKAGE_MISSING：任务没有当前工作包")?;
+    if current.next().is_some() {
+        return Err("TASK_PACKAGE_AMBIGUOUS：任务关联多个有效工作包，无法确定当前版本".into());
+    }
+    Ok(index)
+}
+
+fn current_confirmed_task_package(
+    conn: &Connection,
+    task: &TaskView,
+) -> Result<PackageView, String> {
+    let candidates = task_package_candidates(conn, task)?;
+    let candidate = &candidates[current_task_package_index(&candidates)?];
+    if candidate.state != "confirmed" {
+        return Err("CONFIRMED_PACKAGE_MISSING：当前工作包尚未确认".into());
+    }
+    let package = read_package(conn, &task.project_id, &candidate.id, candidate.revision)?;
+    if !package
+        .stories
+        .iter()
+        .any(|story| story.story_id == task.story_id && story.disposition == "execute")
+    {
+        return Err("TASK_STORY_NOT_EXECUTABLE：当前任务不在工作包执行范围".into());
+    }
+    if !package.coverage.ready {
+        return Err("PACKAGE_COVERAGE_INCOMPLETE：当前工作包缺少验证方法或映射".into());
+    }
+    Ok(package)
+}
+
+fn blank_task_package_preview(
+    project_id: &str,
+    task: &TaskView,
+    blockers: Vec<String>,
+) -> TaskPackagePreview {
+    TaskPackagePreview {
+        project_id: project_id.into(),
+        task_id: task.id.clone(),
+        feature_id: task.feature_id.clone(),
+        task_revision: task.revision,
+        history_revisions: vec![],
+        current_revision: None,
+        displayed_revision: None,
+        package_id: None,
+        package_revision: None,
+        package_state: None,
+        package_hash: None,
+        source_manifest_hash: None,
+        stories: vec![],
+        obligations: vec![],
+        blockers,
+        can_confirm: false,
+    }
+}
+
+/// A read-only, current-source-checked package projection bound to one queued
+/// task. The supplied revision chooses an ordinal in this task's own immutable
+/// package history; it cannot name an unrelated project/package.
+pub fn task_package_preview(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    revision: Option<i64>,
+) -> Result<TaskPackagePreview, String> {
+    let task = read_task(conn, project_id, task_id)?;
+    let candidates = match task_package_candidates(conn, &task) {
+        Ok(candidates) => candidates,
+        Err(reason) => return Ok(blank_task_package_preview(project_id, &task, vec![reason])),
+    };
+    if candidates.is_empty() {
+        return Ok(blank_task_package_preview(
+            project_id,
+            &task,
+            vec!["TASK_PACKAGE_MISSING：该任务批次和Story没有关联的工作包".into()],
+        ));
+    }
+    let selection = current_task_package_index(&candidates);
+    let history_revisions: Vec<i64> = (1..=candidates.len() as i64).collect();
+    let current_revision = selection.as_ref().ok().map(|index| *index as i64 + 1);
+    let mut blockers: Vec<String> = selection.err().into_iter().collect();
+    let Some(displayed_revision) = revision.or(current_revision) else {
+        let mut preview = blank_task_package_preview(project_id, &task, blockers);
+        preview.history_revisions = history_revisions;
+        return Ok(preview);
+    };
+    if displayed_revision < 1 || displayed_revision > candidates.len() as i64 {
+        let mut preview = blank_task_package_preview(
+            project_id,
+            &task,
+            vec![format!(
+                "TASK_PACKAGE_REVISION_NOT_FOUND：任务工作包版本 {displayed_revision} 不存在"
+            )],
+        );
+        preview.current_revision = current_revision;
+        preview.history_revisions = history_revisions;
+        preview.displayed_revision = Some(displayed_revision);
+        return Ok(preview);
+    }
+    let candidate = candidates
+        .get((displayed_revision - 1) as usize)
+        .ok_or_else(|| "TASK_PACKAGE_REVISION_NOT_FOUND".to_string())?;
+    if Some(displayed_revision) != current_revision {
+        blockers.push("PACKAGE_HISTORICAL_READ_ONLY：历史工作包版本不能确认或冻结".into());
+    }
+    if !matches!(candidate.state.as_str(), "prepared" | "confirmed") {
+        blockers.push(format!(
+            "PACKAGE_STATE_NOT_CONFIRMABLE：工作包状态为 {}",
+            candidate.state
+        ));
+    }
+    if task.status != "queued" || task.stop_pending || task.final_blocked {
+        blockers.push(format!(
+            "TASK_NOT_CONFIRMABLE：任务状态 {}，停止中={}，最终阻断={}",
+            task.status, task.stop_pending, task.final_blocked
+        ));
+    }
+
+    let stored = read_package(conn, project_id, &candidate.id, candidate.revision)?;
+    if stored.project_id != task.project_id
+        || stored.feature_id != task.feature_id.as_deref().unwrap_or_default()
+    {
+        blockers.push("TASK_PACKAGE_SCOPE_MISMATCH：项目或Feature绑定不一致".into());
+    }
+    let manifest =
+        match authority::validate_package(conn, project_id, &candidate.id, candidate.revision) {
+            Ok(manifest) => Some(manifest),
+            Err(error) => {
+                blockers.push(format!("PACKAGE_SOURCE_INVALID：{error}"));
+                None
+            }
+        };
+    let root = authority::project_root(conn, project_id);
+
+    let mut stories = Vec::new();
+    for story in &stored.stories {
+        let feature_id = task.feature_id.clone().unwrap_or_default();
+        if story.story_id == task.story_id && story.disposition != "execute" {
+            blockers.push(format!(
+                "TASK_STORY_NOT_EXECUTABLE：{} 的工作包处置为 {}",
+                story.story_id, story.disposition
+            ));
+        }
+        let source = manifest.as_ref().and_then(|manifest| {
+            manifest.stories.iter().find(|source| {
+                source.node.as_ref().is_some_and(|node| {
+                    node.entity_id == story.story_id
+                        && node.parent_id.as_deref() == Some(feature_id.as_str())
+                })
+            })
+        });
+        let (source_uri, source_text) = match (source, root.as_ref()) {
+            (Some(source), Ok(root))
+                if source.document_hash.as_deref() == Some(story.source_hash.as_str())
+                    && is_plan_story_uri(&source.relative_uri) =>
+            {
+                match super::projects::read_requirement_source(
+                    root,
+                    &source.source_uri,
+                    Some(&story.source_hash),
+                ) {
+                    Ok(content)
+                        if is_plan_story_uri(&content.source.relative_uri)
+                            && content.source.node.as_ref().is_some_and(|node| {
+                                node.entity_id == story.story_id
+                                    && node.parent_id.as_deref() == Some(feature_id.as_str())
+                                    && matches!(node.kind.as_str(), "story" | "bug")
+                            }) =>
+                    {
+                        (Some(source.source_uri.clone()), Some(content.content))
+                    }
+                    Ok(_) => {
+                        blockers.push(format!("STORY_SOURCE_SCOPE_MISMATCH：{}", story.story_id));
+                        (None, None)
+                    }
+                    Err(error) => {
+                        blockers.push(format!("STORY_SOURCE_INVALID：{}：{error}", story.story_id));
+                        (None, None)
+                    }
+                }
+            }
+            _ => {
+                blockers.push(format!(
+                    "STORY_SOURCE_CHANGED_OR_MISSING：{}",
+                    story.story_id
+                ));
+                (None, None)
+            }
+        };
+        stories.push(TaskPackageStoryPreview {
+            story_id: story.story_id.clone(),
+            feature_id,
+            source_hash: story.source_hash.clone(),
+            disposition: story.disposition.clone(),
+            reason_ref: story.reason_ref.clone(),
+            source_uri,
+            source_text,
+        });
+    }
+
+    let mut obligations = Vec::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT obligationId,ownerStoryId,kind,sourceLocator,sourceHash,applicability, \
+                    applicabilityBasisRef,methodRef,manifestItemHash \
+             FROM execution_obligation WHERE projectId=?1 AND packageId=?2 AND packageRevision=?3 \
+             ORDER BY obligationId",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![project_id, candidate.id, candidate.revision],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, String>(8)?,
+                ))
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let stored_obligations = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    if manifest
+        .as_ref()
+        .is_some_and(|m| stored_obligations.len() != m.obligations.len())
+    {
+        blockers.push("OBLIGATION_DENOMINATOR_MISMATCH：读取到的义务不等于当前完整源清单".into());
+    }
+    for (id, owner, kind, locator, source_hash, applicability, basis, method, item_hash) in
+        stored_obligations
+    {
+        let source_obligation = manifest.as_ref().and_then(|m| {
+            m.obligations.iter().find(|item| {
+                item.obligation_id == id
+                    && item.owner_story_id == owner
+                    && item.source_hash == source_hash
+                    && item.item_hash == item_hash
+            })
+        });
+        let text = source_obligation.map(|item| item.text.clone());
+        if text.is_none() {
+            blockers.push(format!("OBLIGATION_SOURCE_MISMATCH_OR_MISSING：{id}"));
+        }
+        if applicability == "required"
+            && method
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+        {
+            blockers.push(format!("OBLIGATION_METHOD_MISSING：{id}"));
+        }
+        obligations.push(TaskPackageObligationPreview {
+            obligation_id: id,
+            owner_story_id: owner,
+            kind,
+            source_locator: locator,
+            source_hash,
+            text,
+            applicability,
+            applicability_basis_ref: basis,
+            method_ref: method,
+        });
+    }
+    if stored.coverage.required == 0 {
+        blockers.push("OBLIGATION_REQUIRED_EMPTY：没有可验证的必需义务".into());
+    }
+    for id in &stored.coverage.missing_method {
+        blockers.push(format!("OBLIGATION_METHOD_MISSING：{id}"));
+    }
+    for id in &stored.coverage.missing_mapping {
+        blockers.push(format!("OBLIGATION_MAPPING_MISSING：{id}"));
+    }
+    blockers.sort();
+    blockers.dedup();
+
+    Ok(TaskPackagePreview {
+        project_id: project_id.into(),
+        task_id: task.id,
+        feature_id: task.feature_id,
+        task_revision: task.revision,
+        history_revisions,
+        current_revision,
+        displayed_revision: Some(displayed_revision),
+        package_id: Some(candidate.id.clone()),
+        package_revision: Some(candidate.revision),
+        package_state: Some(candidate.state.clone()),
+        package_hash: Some(candidate.package_hash.clone()),
+        source_manifest_hash: Some(candidate.source_manifest_hash.clone()),
+        stories,
+        obligations,
+        can_confirm: blockers.is_empty()
+            && Some(displayed_revision) == current_revision
+            && candidate.state == "prepared"
+            && stored.coverage.ready
+            && task.status == "queued"
+            && !task.stop_pending
+            && !task.final_blocked,
+        blockers,
+    })
+}
+
+fn confirm_task_package(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    package_id: &str,
+    revision: i64,
+    expected_package_hash: &str,
+) -> Result<PackageView, String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let preview = task_package_preview(&tx, project_id, task_id, None)?;
+    if preview.package_id.as_deref() != Some(package_id)
+        || preview.package_revision != Some(revision)
+        || preview.package_hash.as_deref() != Some(expected_package_hash)
+    {
+        return Err(format!(
+            "TASK_PACKAGE_CHANGED：请重新预览当前工作包；{}",
+            preview.blockers.join("；")
+        ));
+    }
+    if !preview.can_confirm {
+        return Err(format!(
+            "TASK_PACKAGE_NOT_CONFIRMABLE：{}",
+            preview.blockers.join("；")
+        ));
+    }
+    confirm_package_record(&tx, project_id, package_id, revision)?;
+    let result = read_package(&tx, project_id, package_id, revision)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(result)
 }
 
 // ---------------- M0 fake runner：调度循环 ----------------
@@ -1710,9 +2381,15 @@ pub struct DispatchOnceInput {
     pub max_attempts: i64,
 }
 
-fn default_max_tasks() -> i64 { 4 }
-fn default_lease_ms() -> i64 { 30_000 }
-fn default_max_attempts() -> i64 { 2 }
+fn default_max_tasks() -> i64 {
+    4
+}
+fn default_lease_ms() -> i64 {
+    30_000
+}
+fn default_max_attempts() -> i64 {
+    2
+}
 
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -1756,7 +2433,9 @@ pub fn dispatch_once(
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([&input.project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map([&input.project_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .map_err(|e| e.to_string())?;
         rows.filter_map(Result::ok).collect()
     };
@@ -1921,7 +2600,33 @@ pub fn dispatch_once(
 
 #[tauri::command]
 pub fn execution_dispatch_once(input: DispatchOnceInput) -> Result<DispatchOnceSummary, String> {
-    with_conn(|conn| dispatch_once(conn, &input, now_ms()))
+    with_conn(|conn| {
+        require_isolated_smoke(conn)?;
+        dispatch_once(conn, &input, now_ms())
+    })
+}
+
+/// Fake state injection belongs exclusively to the application's isolated smoke database.
+/// A caller-provided project, revision or fence does not authorize a production transition.
+fn require_isolated_smoke(conn: &Connection) -> Result<(), String> {
+    if std::env::var("TAURI_SMOKE").as_deref() != Ok("1") {
+        return Err("SIMULATION_DISABLED：正式任务只能由受管worker和证据门禁推进".into());
+    }
+    let file: String = conn
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name='main'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if std::path::Path::new(&file)
+        .file_name()
+        .and_then(|p| p.to_str())
+        != Some("workbench-smoke.db")
+    {
+        return Err("SIMULATION_DATABASE_REQUIRED：模拟仅允许隔离冒烟库".into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1940,11 +2645,20 @@ pub fn map_obligation(
     conn: &Connection,
     input: &MapObligationInput,
 ) -> Result<PackageView, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let value = map_obligation_record(&tx, input)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
+fn map_obligation_record(
+    conn: &Connection,
+    input: &MapObligationInput,
+) -> Result<PackageView, String> {
     if input.validation_item_id.trim().is_empty() {
         return Err("验证项 validationItemId 不能为空".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let owner_story: String = tx
+    let owner_story: String = conn
         .query_row(
             "SELECT ownerStoryId FROM execution_obligation \
              WHERE projectId=?1 AND packageId=?2 AND packageRevision=?3 AND obligationId=?4",
@@ -1957,7 +2671,7 @@ pub fn map_obligation(
             |r| r.get(0),
         )
         .map_err(|_| format!("义务 {} 不存在于该工作包", input.obligation_id))?;
-    let (task_project, task_story): (String, String) = tx
+    let (task_project, task_story): (String, String) = conn
         .query_row(
             "SELECT projectId, storyId FROM execution_task WHERE id=?1",
             [&input.task_id],
@@ -1986,7 +2700,7 @@ pub fn map_obligation(
             .as_bytes()
         )
     );
-    tx.execute(
+    conn.execute(
         "INSERT OR REPLACE INTO execution_obligation_mapping \
          (packageId, packageRevision, projectId, obligationId, taskId, validationItemId, mappingHash) \
          VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -2001,7 +2715,6 @@ pub fn map_obligation(
         ],
     )
     .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
     read_package(
         conn,
         &input.project_id,
@@ -2114,19 +2827,21 @@ pub fn execution_task_list(
 }
 
 #[tauri::command]
+pub fn execution_task_package_preview(
+    project_id: String,
+    task_id: String,
+    revision: Option<i64>,
+) -> Result<TaskPackagePreview, String> {
+    with_conn(|conn| task_package_preview(conn, &project_id, &task_id, revision))
+}
+
+#[tauri::command]
 pub fn execution_event_list(
     project_id: String,
     task_id: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<EventView>, String> {
-    with_conn(|conn| {
-        list_events(
-            conn,
-            &project_id,
-            task_id.as_deref(),
-            limit.unwrap_or(100),
-        )
-    })
+    with_conn(|conn| list_events(conn, &project_id, task_id.as_deref(), limit.unwrap_or(100)))
 }
 
 // ---------------- 执行计划与授权（G-PLAN） ----------------
@@ -2195,6 +2910,14 @@ pub struct PlanAuthorizationView {
     pub created_at: i64,
 }
 
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrustedPlanAuthorizationInput {
+    pub project_id: String,
+    pub plan_id: String,
+    pub expires_at: Option<i64>,
+}
+
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanCheckView {
@@ -2204,7 +2927,17 @@ pub struct PlanCheckView {
     pub ready: bool,
 }
 
-const PLAN_SELECT: &str = "SELECT id, projectId, taskId, phase, planHash, hashRuleVersion, requirementHash, \
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPlanCheckView {
+    #[serde(flatten)]
+    check: PlanCheckView,
+    runtime: Option<worker::FrozenRuntimeView>,
+    authorization_state: &'static str,
+}
+
+const PLAN_SELECT: &str =
+    "SELECT id, projectId, taskId, phase, planHash, hashRuleVersion, requirementHash, \
     designHash, acHash, authorizationRef, selectedCli, modelRef, effort, permissionPolicyHash, \
     capabilityManifestHash, createdAt FROM execution_plan";
 
@@ -2245,8 +2978,14 @@ pub fn create_plan(conn: &Connection, input: &CreatePlanInput) -> Result<PlanVie
         ("acHash", input.ac_hash.as_str()),
         ("selectedCli", input.selected_cli.as_str()),
         ("modelRef", input.model_ref.as_str()),
-        ("permissionPolicyHash", input.permission_policy_hash.as_str()),
-        ("capabilityManifestHash", input.capability_manifest_hash.as_str()),
+        (
+            "permissionPolicyHash",
+            input.permission_policy_hash.as_str(),
+        ),
+        (
+            "capabilityManifestHash",
+            input.capability_manifest_hash.as_str(),
+        ),
     ] {
         if value.trim().is_empty() {
             return Err(format!("执行计划缺少 {name}"));
@@ -2315,7 +3054,10 @@ pub fn authorize_plan(
     conn: &Connection,
     input: &AuthorizePlanInput,
 ) -> Result<PlanAuthorizationView, String> {
-    if input.actor_ref.trim().is_empty() || input.source.trim().is_empty() || input.scope.trim().is_empty() {
+    if input.actor_ref.trim().is_empty()
+        || input.source.trim().is_empty()
+        || input.scope.trim().is_empty()
+    {
         return Err("授权必须包含 actorRef、source 与 scope".into());
     }
     let plan = read_plan(conn, &input.project_id, &input.plan_id)?;
@@ -2502,6 +3244,10 @@ pub struct ProcessAdapter {
     args: Vec<String>,
     cwd: Option<std::path::PathBuf>,
     child: Option<std::process::Child>,
+    stdout: Option<std::thread::JoinHandle<Vec<u8>>>,
+    stderr: Option<std::thread::JoinHandle<Vec<u8>>>,
+    captured_stdout: Vec<u8>,
+    captured_stderr: Vec<u8>,
 }
 
 #[allow(dead_code)]
@@ -2512,6 +3258,10 @@ impl ProcessAdapter {
             args,
             cwd: None,
             child: None,
+            stdout: None,
+            stderr: None,
+            captured_stdout: Vec::new(),
+            captured_stderr: Vec::new(),
         }
     }
 
@@ -2521,20 +3271,28 @@ impl ProcessAdapter {
         self
     }
 
-    /// 启动子进程，stdin 关闭、stdout 丢弃、stderr 保留供诊断。
+    /// 启动子进程并持续排空两条输出管道，避免子进程因缓冲区写满而挂死。
     pub fn launch_process(&mut self) -> Result<String, String> {
         use std::process::{Command, Stdio};
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
-        let child = command.spawn().map_err(|e| format!("启动进程失败：{e}"))?;
+        let mut child = command.spawn().map_err(|e| format!("启动进程失败：{e}"))?;
         let handle = format!("pid-{}", child.id());
+        self.stdout = child
+            .stdout
+            .take()
+            .map(|pipe| std::thread::spawn(move || drain_bounded(pipe, 64 * 1024)));
+        self.stderr = child
+            .stderr
+            .take()
+            .map(|pipe| std::thread::spawn(move || drain_bounded(pipe, 64 * 1024)));
         self.child = Some(child);
         Ok(handle)
     }
@@ -2547,23 +3305,128 @@ impl ExecutionAdapter for ProcessAdapter {
 
     fn wait(&mut self, _handle: &str) -> Result<AdapterOutcome, String> {
         let mut child = self.child.take().ok_or("没有在运行的子进程")?;
-        let status = child.wait().map_err(|e| format!("等待进程失败：{e}"))?;
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(error) => {
+                self.child = Some(child);
+                return Err(format!("等待进程失败，writer状态未知：{error}"));
+            }
+        };
+        self.captured_stdout = join_capture(self.stdout.take())?;
+        self.captured_stderr = join_capture(self.stderr.take())?;
         if status.success() {
             Ok(AdapterOutcome::Succeeded)
         } else {
+            let diagnostic = String::from_utf8_lossy(&self.captured_stderr);
+            let diagnostic = diagnostic.trim();
             Ok(AdapterOutcome::Failed(format!(
-                "exit {}",
-                status.code().unwrap_or(-1)
+                "exit {}{}{}",
+                status.code().unwrap_or(-1),
+                if diagnostic.is_empty() { "" } else { ": " },
+                diagnostic
             )))
         }
     }
 
-    fn stop(&mut self, _handle: &str) -> Result<(), String> {
+    fn stop(&mut self, handle: &str) -> Result<(), String> {
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let pid = child.id();
+            let tree_result = terminate_process_tree(&mut child);
+            if let Err(error) = tree_result {
+                self.child = Some(child);
+                return Err(format!("{error}; 进程仍保留在监督器中，不能确认停止"));
+            }
+            let status = child
+                .wait()
+                .map_err(|e| format!("等待已停止进程失败：{e}"))?;
+            if !status.success() && status.code().is_none() {
+                return Err(format!("停止进程状态无法核验：{handle} (pid {pid})"));
+            }
+            let _ = join_capture(self.stdout.take());
+            let _ = join_capture(self.stderr.take());
         }
         Ok(())
+    }
+}
+
+impl ProcessAdapter {
+    pub fn captured_stdout(&self) -> &[u8] {
+        &self.captured_stdout
+    }
+    pub fn captured_stderr(&self) -> &[u8] {
+        &self.captured_stderr
+    }
+}
+
+const PROCESS_CAPTURE_LIMIT: usize = 64 * 1024;
+
+fn drain_bounded(mut input: impl std::io::Read, limit: usize) -> Vec<u8> {
+    use std::io::Read;
+    let mut captured = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match input.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                let remaining = limit.saturating_sub(captured.len());
+                captured.extend_from_slice(&buffer[..count.min(remaining)]);
+            }
+        }
+    }
+    captured
+}
+
+fn join_capture(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> Result<Vec<u8>, String> {
+    handle
+        .map(|thread| {
+            thread
+                .join()
+                .map_err(|_| "读取子进程输出线程异常退出".to_string())
+        })
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+/// Stop the complete direct-child tree where the host provides a verified facility.
+/// A failed tree stop is returned; callers must keep the writer/lock state unknown.
+fn terminate_process_tree(child: &mut std::process::Child) -> Result<(), String> {
+    match child
+        .try_wait()
+        .map_err(|e| format!("检查子进程状态失败：{e}"))?
+    {
+        Some(_) => return Err("主进程已退出但子进程树未由受管监督器确认，writer状态未知".into()),
+        None => {}
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let system_root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let status = std::process::Command::new(system_root.join("System32").join("taskkill.exe"))
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x08000000)
+            .status()
+            .map_err(|e| format!("无法启动进程树停止器：{e}"))?;
+        if status.success() || child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            return Ok(());
+        }
+        Err(format!("进程树停止器失败，exit={:?}", status.code()))
+    }
+    #[cfg(unix)]
+    {
+        // The process is not started in a new session/process group, so killing a PID
+        // cannot prove descendant termination. Report this unsupported boundary.
+        let _ = child;
+        Err("当前 Unix 适配器未建立独立进程组，不能证明子进程树已停止".into())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = child;
+        Err("当前平台没有受支持的进程树停止机制".into())
     }
 }
 
@@ -2593,6 +3456,21 @@ pub fn prepare_task_worktree(
     worktree_root: &std::path::Path,
     task_id: &str,
 ) -> Result<WorktreeInfo, String> {
+    prepare_task_worktree_at(repo_root, worktree_root, task_id, "HEAD")
+}
+
+fn prepare_task_worktree_at(
+    repo_root: &std::path::Path,
+    worktree_root: &std::path::Path,
+    task_id: &str,
+    revision: &str,
+) -> Result<WorktreeInfo, String> {
+    if revision != "HEAD"
+        && (![40, 64].contains(&revision.len())
+            || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("WORKTREE_REVISION_INVALID".into());
+    }
     if !repo_root.join(".git").exists() {
         return Err("项目根不是 Git 仓库".into());
     }
@@ -2608,7 +3486,7 @@ pub fn prepare_task_worktree(
         .arg(repo_root)
         .args(["worktree", "add", "-b", &branch])
         .arg(&path)
-        .arg("HEAD")
+        .arg(revision)
         .output()
         .map_err(|e| format!("运行 git 失败：{e}"))?;
     if !output.status.success() {
@@ -2660,8 +3538,8 @@ pub fn run_isolated_command(
     args: Vec<String>,
 ) -> Result<IsolatedRunResult, String> {
     let info = prepare_task_worktree(repo_root, worktree_root, task_id)?;
-    let mut adapter = ProcessAdapter::new(program, args)
-        .with_cwd(std::path::PathBuf::from(&info.path));
+    let mut adapter =
+        ProcessAdapter::new(program, args).with_cwd(std::path::PathBuf::from(&info.path));
     let outcome = match adapter.launch_process() {
         Ok(handle) => adapter.wait(&handle),
         Err(error) => Err(error),
@@ -2750,10 +3628,7 @@ pub fn build_cli_invocation(plan: &PlanView, prompt: &str) -> Result<CliInvocati
             })
         }
         "grok" => {
-            let mut args = vec![
-                "--output-format".to_string(),
-                "streaming-json".to_string(),
-            ];
+            let mut args = vec!["--output-format".to_string(), "streaming-json".to_string()];
             if let Some(effort) = plan.effort.as_deref() {
                 args.push("--reasoning-effort".to_string());
                 args.push(effort.to_string());
@@ -2777,6 +3652,10 @@ pub struct CliAdapter {
     program_override: Option<String>,
     cwd: Option<std::path::PathBuf>,
     child: Option<std::process::Child>,
+    stdout: Option<std::thread::JoinHandle<Vec<u8>>>,
+    stderr: Option<std::thread::JoinHandle<Vec<u8>>>,
+    captured_stdout: Vec<u8>,
+    captured_stderr: Vec<u8>,
 }
 
 impl CliAdapter {
@@ -2787,6 +3666,10 @@ impl CliAdapter {
             program_override: None,
             cwd: None,
             child: None,
+            stdout: None,
+            stderr: None,
+            captured_stdout: Vec::new(),
+            captured_stderr: Vec::new(),
         }
     }
 
@@ -2804,15 +3687,16 @@ impl CliAdapter {
     pub fn spawn_plan(&mut self) -> Result<String, String> {
         use std::process::{Command, Stdio};
         let invocation = build_cli_invocation(&self.plan, &self.prompt)?;
-        let program = self
-            .program_override
-            .clone()
-            .unwrap_or(invocation.program);
+        let program = self.program_override.clone().unwrap_or(invocation.program);
         let mut command = Command::new(&program);
         command
             .args(&invocation.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdin(if self.plan.selected_cli == "codex" {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (key, value) in &invocation.env {
             command.env(key, value);
@@ -2820,8 +3704,26 @@ impl CliAdapter {
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
-        let child = command.spawn().map_err(|e| format!("启动 CLI 失败：{e}"))?;
+        let mut child = command.spawn().map_err(|e| format!("启动 CLI 失败：{e}"))?;
+        if self.plan.selected_cli == "codex" {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().ok_or("Codex stdin 管道未创建")?;
+            if let Err(error) = stdin.write_all(self.prompt.as_bytes()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("无法向 Codex 写入 prompt：{error}"));
+            }
+            drop(stdin);
+        }
         let handle = format!("pid-{}", child.id());
+        self.stdout = child
+            .stdout
+            .take()
+            .map(|pipe| std::thread::spawn(move || drain_bounded(pipe, PROCESS_CAPTURE_LIMIT)));
+        self.stderr = child
+            .stderr
+            .take()
+            .map(|pipe| std::thread::spawn(move || drain_bounded(pipe, PROCESS_CAPTURE_LIMIT)));
         self.child = Some(child);
         Ok(handle)
     }
@@ -2834,23 +3736,50 @@ impl ExecutionAdapter for CliAdapter {
 
     fn wait(&mut self, _handle: &str) -> Result<AdapterOutcome, String> {
         let mut child = self.child.take().ok_or("没有在运行的 CLI 进程")?;
-        let status = child.wait().map_err(|e| format!("等待 CLI 失败：{e}"))?;
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(error) => {
+                self.child = Some(child);
+                return Err(format!("等待CLI失败，writer状态未知：{error}"));
+            }
+        };
+        self.captured_stdout = join_capture(self.stdout.take())?;
+        self.captured_stderr = join_capture(self.stderr.take())?;
         if status.success() {
             Ok(AdapterOutcome::Succeeded)
         } else {
+            let diagnostic = String::from_utf8_lossy(&self.captured_stderr);
+            let diagnostic = diagnostic.trim();
             Ok(AdapterOutcome::Failed(format!(
-                "exit {}",
-                status.code().unwrap_or(-1)
+                "exit {}{}{}",
+                status.code().unwrap_or(-1),
+                if diagnostic.is_empty() { "" } else { ": " },
+                diagnostic
             )))
         }
     }
 
     fn stop(&mut self, _handle: &str) -> Result<(), String> {
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let tree_result = terminate_process_tree(&mut child);
+            if let Err(error) = tree_result {
+                self.child = Some(child);
+                return Err(format!("{error}; CLI仍保留在监督器中，不能确认停止"));
+            }
+            let _ = child.wait().map_err(|e| format!("等待停止CLI失败：{e}"))?;
+            let _ = join_capture(self.stdout.take());
+            let _ = join_capture(self.stderr.take());
         }
         Ok(())
+    }
+}
+
+impl CliAdapter {
+    pub fn captured_stdout(&self) -> &[u8] {
+        &self.captured_stdout
+    }
+    pub fn captured_stderr(&self) -> &[u8] {
+        &self.captured_stderr
     }
 }
 
@@ -2865,8 +3794,8 @@ pub fn run_task_cli_dryrun(
     program_override: Option<&str>,
 ) -> Result<IsolatedRunResult, String> {
     let info = prepare_task_worktree(repo_root, worktree_root, task_id)?;
-    let mut adapter = CliAdapter::new(plan, prompt.to_string())
-        .with_cwd(std::path::PathBuf::from(&info.path));
+    let mut adapter =
+        CliAdapter::new(plan, prompt.to_string()).with_cwd(std::path::PathBuf::from(&info.path));
     if let Some(program) = program_override {
         adapter = adapter.with_program(program);
     }
@@ -3045,10 +3974,7 @@ pub fn run_task_with_adapter_checked<A: ExecutionAdapter>(
     let plan_view = plan_status_for_task(conn, project_id, task_id, now)?
         .ok_or("PLAN_MISSING：任务没有冻结执行计划")?;
     if !plan_view.ready {
-        return Err(format!(
-            "PLAN_BLOCKED：{}",
-            plan_view.blockers.join(", ")
-        ));
+        return Err(format!("PLAN_BLOCKED：{}", plan_view.blockers.join(", ")));
     }
     if require_approval {
         ensure_approvals_cleared(conn, project_id, &plan_view.plan.plan_hash, now)?;
@@ -3072,66 +3998,9 @@ pub fn run_task_with_adapter_checked<A: ExecutionAdapter>(
         "running",
         None,
     )?;
-    let handle = adapter.launch(&running, &plan_view.plan)?;
-    let outcome = match adapter.wait(&handle) {
-        Ok(outcome) => outcome,
+    let handle = match adapter.launch(&running, &plan_view.plan) {
+        Ok(handle) => handle,
         Err(error) => {
-            let _ = adapter.stop(&handle);
-            transition_task(
-                conn,
-                project_id,
-                task_id,
-                running.revision,
-                running.fencing_token,
-                "failed",
-                Some(&format!("ADAPTER_ERROR: {error}")),
-            )?;
-            return Err(error);
-        }
-    };
-    match outcome {
-        AdapterOutcome::Succeeded => {
-            let verifying = transition_task(
-                conn,
-                project_id,
-                task_id,
-                running.revision,
-                running.fencing_token,
-                "verifying",
-                None,
-            )?;
-            transition_task(
-                conn,
-                project_id,
-                task_id,
-                verifying.revision,
-                verifying.fencing_token,
-                "succeeded",
-                None,
-            )
-        }
-        AdapterOutcome::Failed(reason) => {
-            let verifying = transition_task(
-                conn,
-                project_id,
-                task_id,
-                running.revision,
-                running.fencing_token,
-                "verifying",
-                None,
-            )?;
-            transition_task(
-                conn,
-                project_id,
-                task_id,
-                verifying.revision,
-                verifying.fencing_token,
-                "queued",
-                Some(&reason),
-            )
-        }
-        AdapterOutcome::TimedOut => {
-            let _ = adapter.stop(&handle);
             transition_task(
                 conn,
                 project_id,
@@ -3139,7 +4008,74 @@ pub fn run_task_with_adapter_checked<A: ExecutionAdapter>(
                 running.revision,
                 running.fencing_token,
                 "blocked",
-                Some("ADAPTER_TIMEOUT"),
+                Some(&format!("LAUNCH_UNKNOWN: {error}")),
+            )?;
+            return Err(error);
+        }
+    };
+    let outcome = match adapter.wait(&handle) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let stopped = adapter.stop(&handle);
+            transition_task(
+                conn,
+                project_id,
+                task_id,
+                running.revision,
+                running.fencing_token,
+                "blocked",
+                Some(&format!("ADAPTER_ERROR: {error}; stop={stopped:?}")),
+            )?;
+            if stopped.is_err() {
+                conn.execute(
+                    "UPDATE execution_task SET stopPending=1 WHERE id=?1 AND projectId=?2",
+                    rusqlite::params![task_id, project_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            return Err(error);
+        }
+    };
+    match outcome {
+        AdapterOutcome::Succeeded => transition_task(
+            conn,
+            project_id,
+            task_id,
+            running.revision,
+            running.fencing_token,
+            "verifying",
+            None,
+        ),
+        AdapterOutcome::Failed(reason) => transition_task(
+            conn,
+            project_id,
+            task_id,
+            running.revision,
+            running.fencing_token,
+            "blocked",
+            Some(&reason),
+        ),
+        AdapterOutcome::TimedOut => {
+            let stopped = adapter.stop(&handle);
+            if stopped.is_err() {
+                conn.execute(
+                    "UPDATE execution_task SET stopPending=1 WHERE id=?1 AND projectId=?2",
+                    rusqlite::params![task_id, project_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            transition_task(
+                conn,
+                project_id,
+                task_id,
+                running.revision,
+                running.fencing_token,
+                "blocked",
+                Some(if stopped.is_ok() {
+                    "ADAPTER_TIMEOUT_STOPPED"
+                } else {
+                    "ADAPTER_TIMEOUT_STOP_UNKNOWN"
+                }),
             )
         }
     }
@@ -3176,7 +4112,8 @@ pub struct ApprovalView {
     pub expires_at: Option<i64>,
 }
 
-const APPROVAL_SELECT: &str = "SELECT id, projectId, planHash, taskId, toolCallId, finalArgsHash, risk, \
+const APPROVAL_SELECT: &str =
+    "SELECT id, projectId, planHash, taskId, toolCallId, finalArgsHash, risk, \
     decision, decidedBy, createdAt, decidedAt, expiresAt FROM execution_approval";
 
 fn row_to_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalView> {
@@ -3225,9 +4162,7 @@ pub fn request_approval(
     }
     if let Some(existing) = conn
         .query_row(
-            &format!(
-                "{APPROVAL_SELECT} WHERE projectId=?1 AND planHash=?2 AND toolCallId=?3"
-            ),
+            &format!("{APPROVAL_SELECT} WHERE projectId=?1 AND planHash=?2 AND toolCallId=?3"),
             rusqlite::params![input.project_id, input.plan_hash, input.tool_call_id],
             row_to_approval,
         )
@@ -3303,7 +4238,10 @@ pub fn decide_approval(
     }
     let current = read_approval(conn, project_id, approval_id)?;
     if current.decision != "pending" {
-        return Err(format!("审批已处于 {} 状态，不能重复决定", current.decision));
+        return Err(format!(
+            "审批已处于 {} 状态，不能重复决定",
+            current.decision
+        ));
     }
     if current.expires_at.map(|at| at <= now).unwrap_or(false) {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -3381,6 +4319,13 @@ fn with_conn<T>(f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, S
 
 #[tauri::command]
 pub fn execution_batch_create(input: CreateBatchInput) -> Result<BatchView, String> {
+    if input
+        .idempotency_key
+        .starts_with(dispatch_preparation::REQUEST_PREFIX)
+        || dispatch_preparation::is_managed_digest(&input.request_digest)
+    {
+        return Err("MANAGED_DISPATCH_IDENTITY_RESERVED".into());
+    }
     with_conn(|conn| create_batch(conn, &input))
 }
 
@@ -3404,6 +4349,7 @@ pub fn execution_task_claim(
     runner_epoch: String,
 ) -> Result<ClaimView, String> {
     with_conn(|conn| {
+        require_isolated_smoke(conn)?;
         claim_task(
             conn,
             &project_id,
@@ -3426,6 +4372,7 @@ pub fn execution_task_transition(
     reason: Option<String>,
 ) -> Result<TaskView, String> {
     with_conn(|conn| {
+        require_isolated_smoke(conn)?;
         transition_task(
             conn,
             &project_id,
@@ -3440,7 +4387,10 @@ pub fn execution_task_transition(
 
 #[tauri::command]
 pub fn execution_checkpoint_save(input: CheckpointInput) -> Result<CheckpointView, String> {
-    with_conn(|conn| save_checkpoint(conn, &input))
+    with_conn(|conn| {
+        require_isolated_smoke(conn)?;
+        save_checkpoint(conn, &input)
+    })
 }
 
 #[tauri::command]
@@ -3453,16 +4403,41 @@ pub fn execution_checkpoint_latest(
 
 #[tauri::command]
 pub fn execution_package_create(input: CreatePackageInput) -> Result<PackageView, String> {
-    with_conn(|conn| create_package(conn, &input))
+    with_conn(|conn| {
+        if let Some(batch) = input.batch_id.as_deref() {
+            if dispatch_preparation::is_managed_batch(conn, &input.project_id, batch)? {
+                return Err("MANAGED_DISPATCH_PACKAGE_IMMUTABLE".into());
+            }
+        }
+        authority::validate_input(conn, &input)?;
+        create_package(conn, &input)
+    })
 }
 
 #[tauri::command]
 pub fn execution_package_confirm(
+    window: tauri::Window,
     project_id: String,
     package_id: String,
     revision: i64,
+    task_id: Option<String>,
+    expected_package_hash: Option<String>,
 ) -> Result<PackageView, String> {
-    with_conn(|conn| confirm_package(conn, &project_id, &package_id, revision))
+    if window.label() != "main" {
+        return Err("TRUSTED_MAIN_WINDOW_REQUIRED".into());
+    }
+    with_conn(
+        |conn| match (task_id.as_deref(), expected_package_hash.as_deref()) {
+            (Some(task_id), Some(hash)) => {
+                confirm_task_package(conn, &project_id, task_id, &package_id, revision, hash)
+            }
+            (None, None) if require_isolated_smoke(conn).is_ok() => {
+                authority::validate_package(conn, &project_id, &package_id, revision)?;
+                confirm_package(conn, &project_id, &package_id, revision)
+            }
+            _ => Err("TASK_PACKAGE_CONFIRMATION_REQUIRED：请使用当前任务和工作包指纹确认".into()),
+        },
+    )
 }
 
 #[tauri::command]
@@ -3476,7 +4451,19 @@ pub fn execution_package_get(
 
 #[tauri::command]
 pub fn execution_obligation_map(input: MapObligationInput) -> Result<PackageView, String> {
-    with_conn(|conn| map_obligation(conn, &input))
+    with_conn(|conn| {
+        let batch: Option<String> = conn.query_row(
+            "SELECT batchId FROM execution_work_package WHERE projectId=?1 AND id=?2 AND revision=?3",
+            rusqlite::params![input.project_id, input.package_id, input.package_revision],
+            |row| row.get(0),
+        ).optional().map_err(|e| e.to_string())?.flatten();
+        if let Some(batch) = batch.as_deref() {
+            if dispatch_preparation::is_managed_batch(conn, &input.project_id, batch)? {
+                return Err("MANAGED_DISPATCH_PACKAGE_IMMUTABLE".into());
+            }
+        }
+        map_obligation(conn, &input)
+    })
 }
 
 #[tauri::command]
@@ -3490,8 +4477,69 @@ pub fn execution_plan_get(project_id: String, plan_id: String) -> Result<PlanVie
 }
 
 #[tauri::command]
-pub fn execution_plan_authorize(input: AuthorizePlanInput) -> Result<PlanAuthorizationView, String> {
-    with_conn(|conn| authorize_plan(conn, &input))
+pub fn execution_plan_authorize(
+    window: tauri::Window,
+    input: TrustedPlanAuthorizationInput,
+) -> Result<PlanAuthorizationView, String> {
+    if window.label() != "main" {
+        return Err("TRUSTED_MAIN_WINDOW_REQUIRED".into());
+    }
+    with_conn(|conn| {
+        if require_isolated_smoke(conn).is_ok() {
+            return authorize_plan_as_local_user(conn, &input);
+        }
+        let plan = read_plan(conn, &input.project_id, &input.plan_id)?;
+        let task = read_task(conn, &input.project_id, &plan.task_id)?;
+        let current =
+            task_plan_status(conn, &input.project_id, &plan.task_id)?.ok_or("PLAN_MISSING")?;
+        if current.check.plan.id != input.plan_id
+            || current.runtime.is_none()
+            || !current
+                .check
+                .blockers
+                .iter()
+                .all(|b| b == "NO_AUTHORIZATION")
+            || task.status != "queued"
+            || task.stop_pending
+            || task.final_blocked
+        {
+            return Err("PLAN_NOT_AUTHORIZABLE：请重新核对当前冻结计划".into());
+        }
+        let package = current_confirmed_task_package(conn, &task)?;
+        let source =
+            authority::validate_package(conn, &input.project_id, &package.id, package.revision)?;
+        if plan.requirement_hash != source.manifest_hash {
+            return Err("PLAN_SOURCE_CHANGED：请重新核对工作包与计划".into());
+        }
+        match current.authorization_state {
+            "valid" => {
+                return current
+                    .check
+                    .authorization
+                    .ok_or_else(|| "AUTHORIZATION_UNKNOWN".into())
+            }
+            "missing" => (),
+            _ => return Err("PLAN_AUTHORIZATION_INVALID：请核对组合并冻结新计划".into()),
+        }
+        authorize_plan_as_local_user(conn, &input)
+    })
+}
+
+fn authorize_plan_as_local_user(
+    conn: &Connection,
+    input: &TrustedPlanAuthorizationInput,
+) -> Result<PlanAuthorizationView, String> {
+    authorize_plan(
+        conn,
+        &AuthorizePlanInput {
+            project_id: input.project_id.clone(),
+            plan_id: input.plan_id.clone(),
+            actor_ref: "local-user".into(),
+            source: "user".into(),
+            scope: "task".into(),
+            expires_at: input.expires_at,
+        },
+    )
 }
 
 #[tauri::command]
@@ -3508,8 +4556,51 @@ pub fn execution_plan_check(project_id: String, plan_id: String) -> Result<PlanC
 pub fn execution_plan_task_status(
     project_id: String,
     task_id: String,
-) -> Result<Option<PlanCheckView>, String> {
-    with_conn(|conn| plan_status_for_task(conn, &project_id, &task_id, now_ms()))
+) -> Result<Option<TaskPlanCheckView>, String> {
+    with_conn(|conn| task_plan_status(conn, &project_id, &task_id))
+}
+
+fn task_plan_status(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Option<TaskPlanCheckView>, String> {
+    let Some(mut check) = plan_status_for_task(conn, project_id, task_id, now_ms())? else {
+        return Ok(None);
+    };
+    let runtime = worker::read_frozen_runtime(conn, &check.plan)?;
+    let authorization_state = match check.authorization.as_ref() {
+        Some(a) if a.source != "user" || a.scope != "task" || a.actor_ref != "local-user" => {
+            "unverified"
+        }
+        Some(_) if check.blockers.iter().any(|b| b == "AUTHORIZATION_EXPIRED") => "expired",
+        Some(_) => "valid",
+        None => {
+            let revoked: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM execution_plan_authorization WHERE projectId=?1 AND planHash=?2 AND revokedAt IS NOT NULL)",
+                rusqlite::params![project_id, check.plan.plan_hash], |r| r.get(0),
+            ).map_err(|e| e.to_string())?;
+            if revoked {
+                "revoked"
+            } else {
+                "missing"
+            }
+        }
+    };
+    if runtime.is_none() {
+        check.blockers.push("RUNTIME_NOT_FROZEN".into());
+    }
+    if authorization_state == "unverified" {
+        check
+            .blockers
+            .push("TRUSTED_TASK_AUTHORIZATION_REQUIRED".into());
+    }
+    check.ready = check.blockers.is_empty();
+    Ok(Some(TaskPlanCheckView {
+        check,
+        runtime,
+        authorization_state,
+    }))
 }
 
 #[tauri::command]
@@ -3591,7 +4682,9 @@ mod tests {
 
         let mut changed = input.clone();
         changed.request_digest = "other".into();
-        assert!(create_batch(&conn, &changed).unwrap_err().contains("幂等键"));
+        assert!(create_batch(&conn, &changed)
+            .unwrap_err()
+            .contains("幂等键"));
     }
 
     #[test]
@@ -3626,20 +4719,55 @@ mod tests {
             required_artifact_key: "artifact".into(),
         }];
         let batch = create_batch(&conn, &batch_input(&["STORY-1", "STORY-2"], deps)).unwrap();
-        let first = batch.tasks.iter().find(|t| t.story_id == "STORY-1").unwrap();
-        let second = batch.tasks.iter().find(|t| t.story_id == "STORY-2").unwrap();
+        let first = batch
+            .tasks
+            .iter()
+            .find(|t| t.story_id == "STORY-1")
+            .unwrap();
+        let second = batch
+            .tasks
+            .iter()
+            .find(|t| t.story_id == "STORY-2")
+            .unwrap();
 
         // 后继任务在前置完成前不可领取。
-        assert!(claim_task(&conn, "p1", &second.id, "owner", second.revision, 60_000, "epoch").is_err());
+        assert!(claim_task(
+            &conn,
+            "p1",
+            &second.id,
+            "owner",
+            second.revision,
+            60_000,
+            "epoch"
+        )
+        .is_err());
 
-        let claim = claim_task(&conn, "p1", &first.id, "owner", first.revision, 60_000, "epoch").unwrap();
+        let claim = claim_task(
+            &conn,
+            "p1",
+            &first.id,
+            "owner",
+            first.revision,
+            60_000,
+            "epoch",
+        )
+        .unwrap();
         assert_eq!(claim.task.status, "preparing");
         assert_eq!(claim.task_fence, 1);
 
         // 旧 revision 再次领取必须失败。
-        assert!(claim_task(&conn, "p1", &first.id, "other", first.revision, 60_000, "epoch").is_err());
+        assert!(claim_task(
+            &conn,
+            "p1",
+            &first.id,
+            "other",
+            first.revision,
+            60_000,
+            "epoch"
+        )
+        .is_err());
 
-        // 推进前置到 succeeded 后，后继可领取。
+        // A legacy succeeded flag has no source-bound artifact proof.
         let mut rev = claim.task.revision;
         let mut fence = claim.task_fence;
         for status in ["running", "verifying", "succeeded"] {
@@ -3647,7 +4775,17 @@ mod tests {
             rev = t.revision;
             fence = t.fencing_token;
         }
-        assert!(claim_task(&conn, "p1", &second.id, "owner", second.revision, 60_000, "epoch").is_ok());
+        assert!(claim_task(
+            &conn,
+            "p1",
+            &second.id,
+            "owner",
+            second.revision,
+            60_000,
+            "epoch"
+        )
+        .unwrap_err()
+        .contains("DEPENDENCY_TRUSTED_DECLARATION_REQUIRED"));
     }
 
     #[test]
@@ -3656,17 +4794,51 @@ mod tests {
         let batch = create_batch(&conn, &batch_input(&["STORY-1"], vec![])).unwrap();
         let task = &batch.tasks[0];
 
-        assert!(transition_task(&conn, "p1", &task.id, task.revision, task.fencing_token, "succeeded", None).is_err());
+        assert!(transition_task(
+            &conn,
+            "p1",
+            &task.id,
+            task.revision,
+            task.fencing_token,
+            "succeeded",
+            None
+        )
+        .is_err());
 
-        let claim = claim_task(&conn, "p1", &task.id, "owner", task.revision, 60_000, "epoch").unwrap();
+        let claim = claim_task(
+            &conn,
+            "p1",
+            &task.id,
+            "owner",
+            task.revision,
+            60_000,
+            "epoch",
+        )
+        .unwrap();
         // 旧 fence 写入被拒。
-        assert!(transition_task(&conn, "p1", &task.id, claim.task.revision, claim.task_fence - 1, "running", None)
-            .unwrap_err()
-            .contains("LEASE_LOST"));
+        assert!(transition_task(
+            &conn,
+            "p1",
+            &task.id,
+            claim.task.revision,
+            claim.task_fence - 1,
+            "running",
+            None
+        )
+        .unwrap_err()
+        .contains("LEASE_LOST"));
         assert_eq!(
-            transition_task(&conn, "p1", &task.id, claim.task.revision, claim.task_fence, "running", None)
-                .unwrap()
-                .status,
+            transition_task(
+                &conn,
+                "p1",
+                &task.id,
+                claim.task.revision,
+                claim.task_fence,
+                "running",
+                None
+            )
+            .unwrap()
+            .status,
             "running"
         );
     }
@@ -3676,7 +4848,16 @@ mod tests {
         let conn = fixture();
         let batch = create_batch(&conn, &batch_input(&["STORY-1"], vec![])).unwrap();
         let task = &batch.tasks[0];
-        let claim = claim_task(&conn, "p1", &task.id, "owner", task.revision, 60_000, "epoch").unwrap();
+        let claim = claim_task(
+            &conn,
+            "p1",
+            &task.id,
+            "owner",
+            task.revision,
+            60_000,
+            "epoch",
+        )
+        .unwrap();
 
         let input = CheckpointInput {
             project_id: "p1".into(),
@@ -3702,7 +4883,9 @@ mod tests {
 
         let mut stale = input.clone();
         stale.task_fence = 999;
-        assert!(save_checkpoint(&conn, &stale).unwrap_err().contains("LEASE_LOST"));
+        assert!(save_checkpoint(&conn, &stale)
+            .unwrap_err()
+            .contains("LEASE_LOST"));
     }
 
     fn package_input(obligations: Vec<ObligationInput>) -> CreatePackageInput {
@@ -3741,7 +4924,8 @@ mod tests {
     #[test]
     fn package_confirm_requires_method_for_required_obligations() {
         let conn = fixture();
-        let missing = create_package(&conn, &package_input(vec![obligation("AC-1", None)])).unwrap();
+        let missing =
+            create_package(&conn, &package_input(vec![obligation("AC-1", None)])).unwrap();
         assert!(!missing.coverage.ready);
         assert_eq!(missing.coverage.missing_method, vec!["AC-1".to_string()]);
         assert!(confirm_package(&conn, "p1", &missing.id, missing.revision).is_err());
@@ -3754,7 +4938,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(!ready.coverage.ready, "只有验证方法、没有任务映射不得 ready");
+        assert!(
+            !ready.coverage.ready,
+            "只有验证方法、没有任务映射不得 ready"
+        );
         assert_eq!(ready.coverage.missing_mapping, vec!["AC-1".to_string()]);
         assert!(confirm_package(&conn, "p1", &ready.id, ready.revision).is_err());
 
@@ -3821,7 +5008,16 @@ mod tests {
     fn blocked_with_checkpoint(conn: &Connection) -> (String, i64, i64) {
         let batch = create_batch(conn, &batch_input(&["STORY-1"], vec![])).unwrap();
         let task = &batch.tasks[0];
-        let claim = claim_task(conn, "p1", &task.id, "owner", task.revision, 60_000, "epoch").unwrap();
+        let claim = claim_task(
+            conn,
+            "p1",
+            &task.id,
+            "owner",
+            task.revision,
+            60_000,
+            "epoch",
+        )
+        .unwrap();
         let running = transition_task(
             conn,
             "p1",
@@ -3878,7 +5074,9 @@ mod tests {
             now_ms(),
         )
         .unwrap();
-        assert!(pre.blockers.contains(&"OLD_WRITER_MAY_BE_ALIVE".to_string()));
+        assert!(pre
+            .blockers
+            .contains(&"OLD_WRITER_MAY_BE_ALIVE".to_string()));
         assert!(!pre.resumable);
 
         let mut second = batch_input(&["STORY-2"], vec![]);
@@ -3965,8 +5163,11 @@ mod tests {
         let now = 1_000_000;
 
         let first = dispatch_once(&conn, &input, now).unwrap();
-        // 同一轮可级联：前置成功后，后继的依赖 gate 才放行。
-        assert_eq!(first.succeeded.len(), 2, "依赖满足后的后继可在同轮执行");
+        assert_eq!(
+            first.succeeded.len(),
+            1,
+            "legacy fake success is not a verified artifact revision"
+        );
         let order: Vec<(i64, String)> = {
             let mut stmt = conn
                 .prepare("SELECT seq, taskId FROM execution_event WHERE eventType='task.succeeded' ORDER BY seq")
@@ -3974,7 +5175,7 @@ mod tests {
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
             rows.filter_map(Result::ok).collect()
         };
-        assert_eq!(order.len(), 2);
+        assert_eq!(order.len(), 1);
         let story1 = batch
             .tasks
             .iter()
@@ -3983,7 +5184,10 @@ mod tests {
             .id
             .clone();
         assert_eq!(order[0].1, story1, "前置任务必须先成功");
-        assert!(dispatch_once(&conn, &input, now).unwrap().succeeded.is_empty());
+        assert!(dispatch_once(&conn, &input, now)
+            .unwrap()
+            .succeeded
+            .is_empty());
     }
 
     #[test]
@@ -4021,7 +5225,16 @@ mod tests {
         let conn = fixture();
         let batch = create_batch(&conn, &batch_input(&["STORY-1"], vec![])).unwrap();
         let task = &batch.tasks[0];
-        let claim = claim_task(&conn, "p1", &task.id, "owner", task.revision, 60_000, "epoch").unwrap();
+        let claim = claim_task(
+            &conn,
+            "p1",
+            &task.id,
+            "owner",
+            task.revision,
+            60_000,
+            "epoch",
+        )
+        .unwrap();
         let mut rev = claim.task.revision;
         let mut fence = claim.task_fence;
         for status in ["running", "verifying", "succeeded"] {
@@ -4034,7 +5247,10 @@ mod tests {
         assert_eq!(tasks[0].status, "succeeded");
 
         let events = list_events(&conn, "p1", Some(&task.id), 10).unwrap();
-        assert!(events.len() >= 4, "应包含 claimed/running/verifying/succeeded 事件");
+        assert!(
+            events.len() >= 4,
+            "应包含 claimed/running/verifying/succeeded 事件"
+        );
         assert_eq!(events.first().unwrap().event_type, "task.claimed");
         assert_eq!(events.last().unwrap().event_type, "task.succeeded");
     }
@@ -4044,7 +5260,16 @@ mod tests {
         let conn = fixture();
         let batch = create_batch(&conn, &batch_input(&["STORY-1"], vec![])).unwrap();
         let task = &batch.tasks[0];
-        let claim = claim_task(&conn, "p1", &task.id, "owner", task.revision, 60_000, "epoch").unwrap();
+        let claim = claim_task(
+            &conn,
+            "p1",
+            &task.id,
+            "owner",
+            task.revision,
+            60_000,
+            "epoch",
+        )
+        .unwrap();
         conn.execute(
             "UPDATE execution_attempt SET leaseUntil=1 WHERE id=?1",
             [&claim.attempt_id],
@@ -4075,11 +5300,23 @@ mod tests {
         let conn = fixture();
         let batch = create_batch(&conn, &batch_input(&["STORY-1"], vec![])).unwrap();
         let task = &batch.tasks[0];
-        let claim = claim_task(&conn, "p1", &task.id, "owner", task.revision, 60_000, "epoch").unwrap();
+        let claim = claim_task(
+            &conn,
+            "p1",
+            &task.id,
+            "owner",
+            task.revision,
+            60_000,
+            "epoch",
+        )
+        .unwrap();
 
         let recovered = recover_interrupted(&conn, now_ms()).unwrap();
         assert_eq!(recovered, 0);
-        assert_eq!(read_task(&conn, "p1", &task.id).unwrap().status, "preparing");
+        assert_eq!(
+            read_task(&conn, "p1", &task.id).unwrap().status,
+            "preparing"
+        );
         let attempt_status: String = conn
             .query_row(
                 "SELECT status FROM execution_attempt WHERE id=?1",
@@ -4177,10 +5414,14 @@ mod tests {
         let conn = fixture();
         let batch = create_batch(&conn, &batch_input(&["STORY-1"], vec![])).unwrap();
         let task_id = batch.tasks[0].id.clone();
-        assert!(plan_status_for_task(&conn, "p1", &task_id, now_ms()).unwrap().is_none());
+        assert!(plan_status_for_task(&conn, "p1", &task_id, now_ms())
+            .unwrap()
+            .is_none());
 
         let plan = create_plan(&conn, &plan_input(&task_id)).unwrap();
-        let pending = plan_status_for_task(&conn, "p1", &task_id, now_ms()).unwrap().unwrap();
+        let pending = plan_status_for_task(&conn, "p1", &task_id, now_ms())
+            .unwrap()
+            .unwrap();
         assert_eq!(pending.plan.id, plan.id);
         assert!(!pending.ready);
 
@@ -4196,7 +5437,9 @@ mod tests {
             },
         )
         .unwrap();
-        let ready = plan_status_for_task(&conn, "p1", &task_id, now_ms()).unwrap().unwrap();
+        let ready = plan_status_for_task(&conn, "p1", &task_id, now_ms())
+            .unwrap()
+            .unwrap();
         assert!(ready.ready, "blockers: {:?}", ready.blockers);
     }
 
@@ -4227,7 +5470,14 @@ mod tests {
 
         let mut adapter = ScriptedAdapter::new(vec![AdapterOutcome::Succeeded]);
         let missing = run_task_with_adapter(
-            &conn, "p1", &task_id, "runner", 60_000, "epoch", &mut adapter, now_ms(),
+            &conn,
+            "p1",
+            &task_id,
+            "runner",
+            60_000,
+            "epoch",
+            &mut adapter,
+            now_ms(),
         )
         .unwrap_err();
         assert!(missing.contains("PLAN_MISSING"));
@@ -4236,7 +5486,14 @@ mod tests {
         create_plan(&conn, &plan_input(&task_id)).unwrap();
         let mut blocked = ScriptedAdapter::new(vec![AdapterOutcome::Succeeded]);
         let err = run_task_with_adapter(
-            &conn, "p1", &task_id, "runner", 60_000, "epoch", &mut blocked, now_ms(),
+            &conn,
+            "p1",
+            &task_id,
+            "runner",
+            60_000,
+            "epoch",
+            &mut blocked,
+            now_ms(),
         )
         .unwrap_err();
         assert!(err.contains("PLAN_BLOCKED"));
@@ -4251,10 +5508,17 @@ mod tests {
         ready_plan(&conn, &task_id, "sha256:plan-ok");
         let mut adapter = ScriptedAdapter::new(vec![AdapterOutcome::Succeeded]);
         let done = run_task_with_adapter(
-            &conn, "p1", &task_id, "runner", 60_000, "epoch", &mut adapter, now_ms(),
+            &conn,
+            "p1",
+            &task_id,
+            "runner",
+            60_000,
+            "epoch",
+            &mut adapter,
+            now_ms(),
         )
         .unwrap();
-        assert_eq!(done.status, "succeeded");
+        assert_eq!(done.status, "verifying", "进程成功不能代替交付验收");
         assert_eq!(adapter.launched.len(), 1);
 
         let mut second = batch_input(&["STORY-2"], vec![]);
@@ -4265,10 +5529,17 @@ mod tests {
         ready_plan(&conn, &other_task, "sha256:plan-fail");
         let mut failing = ScriptedAdapter::new(vec![AdapterOutcome::Failed("simulated".into())]);
         let failed = run_task_with_adapter(
-            &conn, "p1", &other_task, "runner", 60_000, "epoch", &mut failing, now_ms(),
+            &conn,
+            "p1",
+            &other_task,
+            "runner",
+            60_000,
+            "epoch",
+            &mut failing,
+            now_ms(),
         )
         .unwrap();
-        assert_eq!(failed.status, "queued", "可修复失败回到 queued");
+        assert_eq!(failed.status, "blocked", "失败可能已写入文件，不能自动重放");
     }
 
     #[test]
@@ -4279,7 +5550,14 @@ mod tests {
         ready_plan(&conn, &task_id, "sha256:plan-timeout");
         let mut adapter = ScriptedAdapter::new(vec![AdapterOutcome::TimedOut]);
         let blocked = run_task_with_adapter(
-            &conn, "p1", &task_id, "runner", 60_000, "epoch", &mut adapter, now_ms(),
+            &conn,
+            "p1",
+            &task_id,
+            "runner",
+            60_000,
+            "epoch",
+            &mut adapter,
+            now_ms(),
         )
         .unwrap();
         assert_eq!(blocked.status, "blocked");
@@ -4304,10 +5582,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn process_adapter_stop_terminates_child() {
-        let mut adapter = ProcessAdapter::new(
-            "cmd",
-            vec!["/C".into(), "ping -n 20 127.0.0.1 >NUL".into()],
-        );
+        let mut adapter =
+            ProcessAdapter::new("cmd", vec!["/C".into(), "ping -n 20 127.0.0.1 >NUL".into()]);
         adapter.launch_process().unwrap();
         adapter.stop("handle").unwrap();
         assert!(adapter.wait("handle").is_err(), "停止后不应再有子进程");
@@ -4377,11 +5653,8 @@ mod tests {
     fn process_adapter_respects_working_directory() {
         let dir = std::env::temp_dir().join(format!("cwd-test-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut adapter = ProcessAdapter::new(
-            "cmd",
-            vec!["/C".into(), "echo hi > out.txt".into()],
-        )
-        .with_cwd(dir.clone());
+        let mut adapter = ProcessAdapter::new("cmd", vec!["/C".into(), "echo hi > out.txt".into()])
+            .with_cwd(dir.clone());
         adapter.launch_process().unwrap();
         assert_eq!(adapter.wait("handle").unwrap(), AdapterOutcome::Succeeded);
         assert!(dir.join("out.txt").exists(), "命令应在指定工作目录中执行");
@@ -4396,7 +5669,8 @@ mod tests {
         init_git_repo(&repo);
 
         let result =
-            run_isolated_command(&repo, &worktrees, "task-iso", "git", vec!["status".into()]).unwrap();
+            run_isolated_command(&repo, &worktrees, "task-iso", "git", vec!["status".into()])
+                .unwrap();
         assert_eq!(result.outcome, AdapterOutcome::Succeeded);
         assert_eq!(result.branch, "task/task-iso");
         assert!(
@@ -4406,7 +5680,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    fn approval_input(plan_hash: &str, tool_call_id: &str, expires_at: Option<i64>) -> ApprovalRequestInput {
+    fn approval_input(
+        plan_hash: &str,
+        tool_call_id: &str,
+        expires_at: Option<i64>,
+    ) -> ApprovalRequestInput {
         ApprovalRequestInput {
             project_id: "p1".into(),
             plan_hash: plan_hash.into(),
@@ -4426,7 +5704,9 @@ mod tests {
         let mut input = approval_input("sha256:plan-1", "tool-1", None);
         input.task_id = Some(task_id.clone());
 
-        assert!(request_approval(&conn, &input).unwrap_err().contains("执行计划"));
+        assert!(request_approval(&conn, &input)
+            .unwrap_err()
+            .contains("执行计划"));
         create_plan(&conn, &plan_input(&task_id)).unwrap();
         let first = request_approval(&conn, &input).unwrap();
         let again = request_approval(&conn, &input).unwrap();
@@ -4452,7 +5732,8 @@ mod tests {
         let mut first_input = approval_input("sha256:plan-1", "tool-1", None);
         first_input.task_id = Some(task_id.clone());
         let pending = request_approval(&conn, &first_input).unwrap();
-        let approved = decide_approval(&conn, "p1", &pending.id, "approved", "user:1", now_ms()).unwrap();
+        let approved =
+            decide_approval(&conn, "p1", &pending.id, "approved", "user:1", now_ms()).unwrap();
         assert_eq!(approved.decision, "approved");
         assert!(decide_approval(&conn, "p1", &pending.id, "rejected", "user:1", now_ms()).is_err());
         let decided: i64 = conn
@@ -4467,10 +5748,15 @@ mod tests {
         let mut expired_input = approval_input("sha256:plan-1", "tool-2", Some(1));
         expired_input.task_id = Some(task_id.clone());
         let expired = request_approval(&conn, &expired_input).unwrap();
-        assert!(decide_approval(&conn, "p1", &expired.id, "approved", "user:1", now_ms())
-            .unwrap_err()
-            .contains("过期"));
-        assert_eq!(read_approval(&conn, "p1", &expired.id).unwrap().decision, "expired");
+        assert!(
+            decide_approval(&conn, "p1", &expired.id, "approved", "user:1", now_ms())
+                .unwrap_err()
+                .contains("过期")
+        );
+        assert_eq!(
+            read_approval(&conn, "p1", &expired.id).unwrap().decision,
+            "expired"
+        );
 
         let pending_list = list_pending_approvals(&conn, "p1", now_ms()).unwrap();
         assert!(pending_list.is_empty(), "已决定与过期都不应出现在待批列表");
@@ -4488,7 +5774,15 @@ mod tests {
         let pending = request_approval(&conn, &input).unwrap();
         let mut blocked = ScriptedAdapter::new(vec![AdapterOutcome::Succeeded]);
         let err = run_task_with_adapter_checked(
-            &conn, "p1", &task_id, "runner", 60_000, "epoch", &mut blocked, now_ms(), true,
+            &conn,
+            "p1",
+            &task_id,
+            "runner",
+            60_000,
+            "epoch",
+            &mut blocked,
+            now_ms(),
+            true,
         )
         .unwrap_err();
         assert!(err.contains("APPROVAL_PENDING"));
@@ -4497,10 +5791,18 @@ mod tests {
         decide_approval(&conn, "p1", &pending.id, "approved", "user:1", now_ms()).unwrap();
         let mut allowed = ScriptedAdapter::new(vec![AdapterOutcome::Succeeded]);
         let done = run_task_with_adapter_checked(
-            &conn, "p1", &task_id, "runner", 60_000, "epoch", &mut allowed, now_ms(), true,
+            &conn,
+            "p1",
+            &task_id,
+            "runner",
+            60_000,
+            "epoch",
+            &mut allowed,
+            now_ms(),
+            true,
         )
         .unwrap();
-        assert_eq!(done.status, "succeeded");
+        assert_eq!(done.status, "verifying");
         assert_eq!(allowed.launched.len(), 1);
     }
 
@@ -4521,7 +5823,15 @@ mod tests {
 
         let mut adapter = ScriptedAdapter::new(vec![AdapterOutcome::Succeeded]);
         let err = run_task_with_adapter_checked(
-            &conn, "p1", &task_id, "runner", 60_000, "epoch", &mut adapter, now_ms(), true,
+            &conn,
+            "p1",
+            &task_id,
+            "runner",
+            60_000,
+            "epoch",
+            &mut adapter,
+            now_ms(),
+            true,
         )
         .unwrap_err();
         assert!(err.contains("APPROVAL_REJECTED"));
@@ -4561,7 +5871,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn run_task_real_cli_is_disabled_by_default_and_cleans_worktree() {
-        let base = std::env::temp_dir().join(format!("realcombo-{}", uuid::Uuid::new_v4().simple()));
+        let base =
+            std::env::temp_dir().join(format!("realcombo-{}", uuid::Uuid::new_v4().simple()));
         let repo = base.join("repo");
         let worktrees = base.join("worktrees");
         init_git_repo(&repo);
@@ -4578,7 +5889,10 @@ mod tests {
             Some(script.to_str().unwrap()),
         );
         assert!(disabled.unwrap_err().contains("REAL_CLI_DISABLED"));
-        assert!(!worktrees.join("task-real-disabled").exists(), "失败后也应清理 worktree");
+        assert!(
+            !worktrees.join("task-real-disabled").exists(),
+            "失败后也应清理 worktree"
+        );
 
         let enabled = run_task_real_cli(
             &repo,
@@ -4617,14 +5931,21 @@ mod tests {
         let codex_plan = create_plan(&conn, &codex).unwrap();
         let invocation = build_cli_invocation(&codex_plan, "do work").unwrap();
         assert_eq!(invocation.program, "codex");
-        assert!(invocation.args.iter().any(|arg| arg.contains("model_reasoning_effort")));
+        assert!(invocation
+            .args
+            .iter()
+            .any(|arg| arg.contains("model_reasoning_effort")));
 
         let mut unknown = plan_input(&task_id);
         unknown.plan_hash = "sha256:plan-unknown".into();
         unknown.selected_cli = "unknown-cli".into();
         let unknown_plan = create_plan(&conn, &unknown).unwrap();
-        assert!(build_cli_invocation(&unknown_plan, "x").unwrap_err().contains("不支持"));
-        assert!(build_cli_invocation(&plan, "   ").unwrap_err().contains("prompt"));
+        assert!(build_cli_invocation(&unknown_plan, "x")
+            .unwrap_err()
+            .contains("不支持"));
+        assert!(build_cli_invocation(&plan, "   ")
+            .unwrap_err()
+            .contains("prompt"));
     }
 
     fn manual_plan() -> PlanView {
@@ -4668,7 +5989,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.outcome, AdapterOutcome::Succeeded);
-        assert!(!std::path::Path::new(&result.worktree).exists(), "运行后应清理 worktree");
+        assert!(
+            !std::path::Path::new(&result.worktree).exists(),
+            "运行后应清理 worktree"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

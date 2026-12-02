@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 2,
+  "kind": "software-deployment",
+  "name": "Synthetic protocol vector only",
+  "remoteRoot": "/srv/vector",
+  "releaseId": "v1",
+  "targetRequirements": {
+    "os": "linux",
+    "architectures": [
+      "x86_64"
+    ],
+    "requiredTools": [
+      "sh",
+      "setsid"
+    ],
+    "privilege": "current-user",
+    "minimumFreeBytes": 67108864,
+    "supervisor": "setsid"
+  },
+  "artifacts": [
+    {
+      "sourcePath": "dist/app",
+      "relativePath": "bin/app",
+      "mode": "0700"
+    }
+  ],
+  "steps": [
+    {
+      "stepId": "install",
+      "phase": "install",
+      "script": "test -x bin/app",
+      "cwd": "release",
+      "env": {},
+      "timeoutMs": 10000,
+      "expectedExitCodes": [
+        0
+      ],
+      "changes": "write this release only",
+      "reversibility": "reversible",
+      "cancelPolicy": "after-current-step"
+    }
+  ],
+  "service": {
+    "kind": "custom",
+    "identity": "vector-app",
+    "definition": "",
+    "startScript": "./bin/app",
+    "statusScript": "./bin/app status-identity",
+    "stopScript": "./bin/app stop",
+    "ownership": {
+      "marker": "release-manifest",
+      "expectedReleaseId": "v1"
+    }
+  },
+  "healthChecks": [
+    {
+      "checkId": "health-1",
+      "kind": "script",
+      "url": null,
+      "expectedStatus": null,
+      "expectedBodySha256": null,
+      "identityProof": "service-identity-json-v1",
+      "expectedRelease": "v1",
+      "script": "./bin/app health-identity",
+      "attemptTimeoutMs": 1000,
+      "totalTimeoutMs": 10000,
+      "consecutiveSuccesses": 2
+    }
+  ],
+  "rollback": {
+    "requireRollback": false,
+    "script": "",
+    "timeoutMs": 10000,
+    "residualChanges": [],
+    "verifyPreviousHealth": false
+  },
+  "executionBudgetMs": 60000,
+  "retentionDays": 14
+}

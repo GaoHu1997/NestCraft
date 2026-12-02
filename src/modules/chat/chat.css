@@ -72,6 +72,7 @@
 .chat-breakpoint-tag { font-size: 10px; line-height: 1; padding: 3px 6px; border-radius: 4px; font-weight: 600; }
 .chat-breakpoint-tag.good { background: var(--blue-bg, var(--soft)); color: var(--blue-ink, var(--accent)); }
 .chat-breakpoint-tag.bad { background: var(--danger-bg); color: var(--danger-deep); }
+.chat-breakpoint-tag.pending { background: var(--tag-bg); color: var(--tag-ink); }
 .chat-breakpoint-reason { font-size: 11px; color: var(--notice-ink); margin-top: 2px; word-break: break-word; }
 
 /* ---------- CR-037 SR-02：绑定阻塞横幅（blocked） ---------- */

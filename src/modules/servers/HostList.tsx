@@ -1,10 +1,30 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { serverList, serverDelete, serverDisconnect, type ServerHost } from "@/api";
 import { Icon } from "@/components/icons";
 import { useToast, Empty, Confirm } from "@/components/ui";
 import { useApp } from "@/store/app";
 import { HostForm, errText } from "./HostForm";
 import { hostAddress, lastSeenText, osLabel, osLogoSrc, pctText } from "./hostVisual";
+
+/** Reconcile once after subscribing, including writes committed during registration. */
+export function observeServerChanges(refresh: () => void) {
+  let active = true;
+  let stop: (() => void) | undefined;
+  const release = (unlisten: () => void) => {
+    void Promise.resolve().then(unlisten).catch(error => console.warn("服务器变更通知解除失败", error));
+  };
+  void listen("servers-changed", () => { if (active) refresh(); }).then(unlisten => {
+    if (!active) { release(unlisten); return; }
+    stop = unlisten;
+    refresh();
+  }).catch(error => {
+    if (!active) return;
+    console.warn("服务器变更通知订阅失败", error);
+    refresh();
+  });
+  return () => { active = false; if (stop) release(stop); stop = undefined; };
+}
 
 /**
  * 服务器列表（CR-075）：主机对象卡片 + 最近采样。
@@ -24,18 +44,22 @@ export function HostList() {
   const [editing, setEditing] = useState<ServerHost | null>(null);
   const [delTarget, setDelTarget] = useState<ServerHost | null>(null);
 
+  const loadSequence = useRef(0);
   const reload = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     try {
       const list = await serverList();
+      if (sequence !== loadSequence.current) return;
       setHosts(list);
       setLoadErr(null);
     } catch (e) {
-      setLoadErr(errText(e));
+      if (sequence === loadSequence.current) setLoadErr(errText(e));
     }
   }, []);
 
   useEffect(() => {
-    void reload();
+    const stop = observeServerChanges(() => { void reload(); });
+    return () => { stop(); loadSequence.current++; };
   }, [reload]);
 
   const confirmDelete = async () => {
@@ -51,7 +75,6 @@ export function HostList() {
       }
       await serverDelete(h.id);
       toast(`已删除 ${h.name}`);
-      await reload();
     } catch (e) {
       toast(`删除失败：${errText(e)}`, "err");
     }
@@ -198,7 +221,6 @@ export function HostList() {
           onClose={() => setFormOpen(false)}
           onSaved={() => {
             toast(editing ? "主机已更新" : "主机已创建");
-            void reload();
           }}
         />
       )}

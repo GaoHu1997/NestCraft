@@ -1,0 +1,18 @@
+import { invoke as rawInvoke } from './index';
+import type { ArchiveEntry, PublicationSummary, PublicationPreview, PublicationPage, VerifiedChunk } from './artifact-publication-contract';
+export type { ArchiveEntry, PublicationSummary, PublicationPreview, PublicationPage, VerifiedChunk } from './artifact-publication-contract';
+// PUB-CONTRACT-2 keeps the existing JSON numeric fields. Never approve a
+// rounded i64 fence/revision: values outside JS exact integers fail visibly.
+async function invoke<T>(command:string,args:Record<string,unknown>):Promise<T>{const value=await rawInvoke<T>(command,args);const exact=(v:unknown):void=>{if(typeof v==='number'&&!Number.isSafeInteger(v))throw Error('PUBLICATION_IDENTITY_INTEGER_NOT_EXACT');if(Array.isArray(v))v.forEach(exact);else if(v&&typeof v==='object')Object.values(v).forEach(exact)};exact(value);return value}
+export interface PublicationDetail {summary:PublicationSummary;entries:ArchiveEntry[];totalEntries:number;nextCursor:string|null;readAllowed:boolean;blockers:{code:string;message:string;relatedIds:string[]}[];consumerTaskIds:string[];events:{eventId:string;kind:string;actorRef:string;source:string;decisionRef:string;reason:string;createdAt:string}[]}
+export interface PublicationOperation {operationId:string;state:'published'|'revoked'|'failed'|'unknown'|'notFound';publication:PublicationSummary|null;error:string|null}
+export interface CandidateView {artifactKey:string;preview:PublicationPreview|null;blockers:string[]}
+export const publicationCandidates=(projectId:string,taskId:string)=>invoke<{items:CandidateView[];operation:PublicationOperation|null}>('artifact_publication_candidates',{projectId,taskId});
+export const previewPublication=(projectId:string,taskId:string,artifactKey:string)=>invoke<PublicationPreview>('artifact_publication_preview',{projectId,taskId,artifactKey});
+export const publishPublication=(p:PublicationPreview,requestId:string)=>invoke<PublicationOperation>('artifact_publication_publish',{projectId:p.projectId,taskId:p.taskId,artifactKey:p.artifactKey,previewHash:p.previewHash,expectedRevision:p.expectedRevision,requestId,decision:'approveExactSnapshot'});
+export const listPublications=(projectId:string,filter:{producerStoryId?:string;artifactKey?:string;cursor?:string;limit?:number}={})=>invoke<PublicationPage>('artifact_publication_list',{projectId,filter});
+export const detailPublication=(projectId:string,p:PublicationSummary,cursor:string|null=null)=>invoke<PublicationDetail>('artifact_publication_detail',{projectId,publicationId:p.publicationId,expectedPublicationHash:p.publicationHash,cursor});
+export const readPublication=(projectId:string,p:PublicationSummary,e:ArchiveEntry,offset=0)=>invoke<VerifiedChunk>('artifact_publication_read',{projectId,publicationId:p.publicationId,expectedPublicationHash:p.publicationHash,expectedRevision:p.revisionId,fileId:e.fileId,offset,length:256*1024});
+export const readPreview=(p:PublicationPreview,e:ArchiveEntry,offset=0)=>invoke<VerifiedChunk>('artifact_publication_read_preview',{projectId:p.projectId,taskId:p.taskId,artifactKey:p.artifactKey,previewHash:p.previewHash,fileId:e.fileId,offset,length:256*1024});
+export const publicationOperation=(projectId:string,requestId:string)=>invoke<PublicationOperation>('artifact_publication_operation',{projectId,requestId});
+export const revokePublication=(projectId:string,p:PublicationSummary,requestId:string,reason:string)=>invoke<PublicationOperation>('artifact_publication_revoke',{projectId,publicationId:p.publicationId,expectedPublicationHash:p.publicationHash,requestId,reason,decision:'revokeExactSnapshot'});

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal, useToast } from "@/components/ui";
-import { serverSave, serverTestConnection, type ServerHost } from "@/api";
+import { serverHostKeyProbe, serverSave, serverTestConnection, type HostKeyChallenge, type ServerHost } from "@/api";
+import { HostKeyTrustDialog } from "./HostKeyTrustDialog";
 
 /**
  * 主机新建/编辑弹窗（CR-075）。
@@ -48,13 +49,19 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [test, setTest] = useState<TestState>(null);
   const [saving, setSaving] = useState(false);
+  const [trustChallenge, setTrustChallenge] = useState<HostKeyChallenge | null>(null);
+  const [identityProbe, setIdentityProbe] = useState<{ phase: "loading" } | { phase: "error"; message: string } | null>(null);
 
   const alive = useRef(true);
   const busyRef = useRef(false);
+  const probeSeq = useRef(0);
+  const pendingTest = useRef<{ seq: number; draft: ReturnType<typeof collectDraft> } | null>(null);
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      probeSeq.current += 1;
+      pendingTest.current = null;
     };
   }, []);
 
@@ -83,7 +90,12 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
 
   /** 地址、端口、用户名、认证方式变化后，上次测试结果不再成立。 */
   const invalidateTest = useCallback(() => {
-    setTest((current) => (current && current.phase === "testing" ? current : null));
+    probeSeq.current += 1;
+    pendingTest.current = null;
+    busyRef.current = false;
+    setTest(null);
+    setIdentityProbe(null);
+    setTrustChallenge(null);
   }, []);
 
   const validate = (forTest: boolean): FieldErrors => {
@@ -111,27 +123,64 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
     };
   };
 
-  const runTest = async () => {
-    if (busyRef.current) return;
-    const nextErrors = validate(true);
+  const runTest = async (originalDraft?: ReturnType<typeof collectDraft>) => {
+    if (!alive.current || busyRef.current) return;
+    const nextErrors = originalDraft ? {} : validate(true);
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length) {
       setTest(null);
       return;
     }
     busyRef.current = true;
+    const seq = ++probeSeq.current;
+    const draft = originalDraft ?? collectDraft();
+    pendingTest.current = { seq, draft };
+    let probingIdentity = true;
     setTest({ phase: "testing" });
+    setIdentityProbe({ phase: "loading" });
     try {
-      const result = await serverTestConnection(collectDraft());
-      if (!alive.current) return;
+      // Probe only the public key; first-time trust never sends saved or typed login credentials.
+      const challenge = await serverHostKeyProbe({ host: draft.host, port: draft.port, username: draft.username });
+      if (!alive.current || seq !== probeSeq.current) return;
+      probingIdentity = false;
+      setIdentityProbe(null);
+      if (challenge.status === "untrusted" || challenge.status === "changed") {
+        setTrustChallenge(challenge);
+        setTest(null);
+        return;
+      }
+      const result = await serverTestConnection(draft);
+      if (!alive.current || seq !== probeSeq.current) return;
       setTest({ phase: "ok", os: result.os });
     } catch (e) {
-      if (!alive.current) return;
-      setTest({ phase: "fail", message: errText(e) });
+      if (!alive.current || seq !== probeSeq.current) return;
+      if (probingIdentity) {
+        setTest(null);
+        setIdentityProbe({ phase: "error", message: errText(e) });
+      } else {
+        setTest({ phase: "fail", message: errText(e) });
+      }
     } finally {
-      busyRef.current = false;
+      if (seq === probeSeq.current) busyRef.current = false;
     }
   };
+
+  const cancelIdentityProbe = () => {
+    invalidateTest();
+  };
+
+  const continueTrustedTest = async () => {
+    const action = pendingTest.current;
+    if (!alive.current || !action || action.seq !== probeSeq.current) return;
+    setTrustChallenge(null);
+    if (!trustChallenge || trustChallenge.target.host !== action.draft.host.trim().replace(/^\[|\]$/g, "").toLowerCase() || trustChallenge.target.port !== action.draft.port || trustChallenge.target.username !== action.draft.username) {
+      setTest(null);
+      return;
+    }
+    await runTest(action.draft);
+  };
+
+  const closeForm = () => { invalidateTest(); onClose(); };
 
   const submit = async () => {
     if (busyRef.current || saving) return;
@@ -180,7 +229,7 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
       <Modal
         title={editing ? "编辑主机" : "新建主机"}
         onClose={() => {
-          if (!saving) onClose();
+          if (!saving) closeForm();
         }}
         width={520}
         footer={
@@ -192,7 +241,7 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
               {testResult}
             </div>
             <div className="srv-form-acts">
-              <button className="btn" onClick={onClose} disabled={saving}>
+              <button className="btn" onClick={closeForm} disabled={saving}>
                 取消
               </button>
               <button className="btn primary" onClick={() => void submit()} disabled={locked}>
@@ -295,7 +344,7 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
                     setPassword("");
                     setKeyPath("");
                     setPassphrase("");
-                    setTest(null);
+                    invalidateTest();
                   }}
                 >
                   {value === "password" ? "密码" : value === "key" ? "私钥" : "免认证"}
@@ -315,7 +364,7 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
                 onChange={(e) => {
                   setPassword(e.target.value);
                   if (errors.password) setErrors((prev) => ({ ...prev, password: undefined }));
-                  setTest(null);
+                  invalidateTest();
                 }}
                 placeholder={keepsStoredSecret ? "已保存，留空不修改" : "登录密码"}
                 autoComplete="new-password"
@@ -335,7 +384,7 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
                   onChange={(e) => {
                     setKeyPath(e.target.value);
                     if (errors.keyPath) setErrors((prev) => ({ ...prev, keyPath: undefined }));
-                    setTest(null);
+                    invalidateTest();
                   }}
                   placeholder={keepsStoredSecret ? "已保存，留空不修改" : "~/.ssh/id_ed25519"}
                 />
@@ -350,7 +399,7 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
                   value={passphrase}
                   onChange={(e) => {
                     setPassphrase(e.target.value);
-                    setTest(null);
+                    invalidateTest();
                   }}
                   placeholder="可留空"
                   autoComplete="new-password"
@@ -360,6 +409,8 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
           )}
         </div>
       </Modal>
+      {identityProbe && <HostKeyTrustDialog key="identity-probe" probeState={identityProbe} onClose={cancelIdentityProbe} onRefresh={() => {}} onRetry={() => { const action = pendingTest.current; if (alive.current && action?.seq === probeSeq.current) void runTest(action.draft); }} />}
+      {trustChallenge && <HostKeyTrustDialog key={trustChallenge.challengeId} challenge={trustChallenge} onClose={cancelIdentityProbe} onRefresh={next => { if (alive.current && pendingTest.current?.seq === probeSeq.current) setTrustChallenge(next); }} onTrusted={() => void continueTrustedTest()} />}
     </div>
   );
 }

@@ -648,15 +648,29 @@ pub struct EffortResolution {
     pub vision: Option<bool>,
     pub image_gen: Option<bool>,
     pub modality_source: Option<String>,
+    pub modality_sources: ModalitySources,
+    pub vendor_unavailable: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModalitySources {
+    pub text: &'static str,
+    pub vision: &'static str,
+    pub image_gen: &'static str,
 }
 
 fn modality_signal(row: &serde_json::Value) -> (Option<bool>, Option<bool>, Option<bool>) {
     let flag = |names: &[&str]| names.iter().find_map(|name| row.get(*name).and_then(|v| v.as_bool())
         .or_else(|| row.get("capabilities").and_then(|c| c.get(*name)).and_then(|v| v.as_bool())));
-    let array = |key: &str| row.get(key).or_else(|| row.get("architecture").and_then(|v| v.get(key)))
-        .and_then(|v| v.as_array()).filter(|a| !a.is_empty() && a.iter().all(|v| v.is_string()));
+    fn valid_modalities(value: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
+        value.as_array().filter(|a| !a.is_empty() && a.iter().all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())))
+    }
+    let array = |key: &str| row.get(key).and_then(valid_modalities)
+        .or_else(|| row.get("architecture").and_then(|v| v.get(key)).and_then(valid_modalities));
     let has = |items: Option<&Vec<serde_json::Value>>, kind: &str| items.map(|a| a.iter().any(|v| v.as_str() == Some(kind)));
-    (flag(&["text", "supports_text"]).or_else(|| has(array("input_modalities"), "text")),
+    // 文生图也可接收文字提示，只有文本输出才对应会话的「文本」能力。
+    (flag(&["text", "supports_text"]).or_else(|| has(array("output_modalities"), "text")),
      flag(&["vision", "supports_vision"]).or_else(|| has(array("input_modalities"), "image")),
      flag(&["imageGen", "image_gen", "supports_image_generation"]).or_else(|| has(array("output_modalities"), "image")))
 }
@@ -692,19 +706,64 @@ fn generic_ladder() -> EffortMap {
         .into_iter().map(|(k, v)| (k.to_string(), v.map(str::to_string))).collect()
 }
 
+/// 只按登记模型 ID 模式及完整边界匹配；等长命中不同条目时能力未知。
+fn modality_library_entry<'a>(model_id: &str, entries: &'a [crate::commands::think_kb::Entry]) -> Option<&'a crate::commands::think_kb::Entry> {
+    use crate::commands::think_kb::normalize;
+    let haystack = format!(" {} ", normalize(model_id));
+    let mut best = None;
+    let mut best_len = 0;
+    let mut ambiguous = false;
+    for entry in entries {
+        for pattern in entry.patterns {
+            let needle = normalize(pattern);
+            if needle.is_empty() || !haystack.contains(&format!(" {needle} ")) { continue; }
+            if needle.len() > best_len {
+                best = Some(entry);
+                best_len = needle.len();
+                ambiguous = false;
+            } else if needle.len() == best_len && best.is_some_and(|found| found.id != entry.id) {
+                ambiguous = true;
+            }
+        }
+    }
+    if ambiguous { None } else { best }
+}
+
 /// 解析一批模型（先供应商信号，再内置知识库）；未命中返回 efforts 空并标 source=none，不猜。
 fn resolve_efforts(ids: &[String], rows: &[serde_json::Value]) -> Vec<EffortResolution> {
     ids.iter().map(|model_id| {
         let row = rows.iter().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(model_id.as_str()));
         let display = row.and_then(|r| r.get("display_name").and_then(|v| v.as_str())).unwrap_or(model_id);
         let signal = row.and_then(reasoning_signal);
-        let (text, vision, image_gen) = row.map(modality_signal).unwrap_or((None, None, None));
-        let modality_source = if text.is_some() || vision.is_some() || image_gen.is_some() { Some("vendor".to_string()) } else { None };
+        let (vendor_text, vision, vendor_image) = row.map(modality_signal).unwrap_or((None, None, None));
+        // 当前库只结构化标记独立生图模型。生成器把缺标记写成 false，不能当作负向证据。
+        // 这组独立生图条目不能用于文本会话；图片输入没有结构化信息，仍为未知。
+        let image_only = (vendor_text.is_none() || vendor_image.is_none())
+            && modality_library_entry(model_id, crate::commands::think_kb::KNOWLEDGE).is_some_and(|e| e.image_gen);
+        let library_text = (image_only && vendor_image != Some(false)).then_some(false);
+        let library_image = image_only.then_some(true);
+        let field_source = |vendor: Option<bool>, library: Option<bool>| {
+            if vendor.is_some() { "vendor" } else if library.is_some() { "knowledge" } else { "unknown" }
+        };
+        let modality_sources = ModalitySources {
+            text: field_source(vendor_text, library_text),
+            vision: field_source(vision, None),
+            image_gen: field_source(vendor_image, library_image),
+        };
+        let text = vendor_text.or(library_text);
+        let image_gen = vendor_image.or(library_image);
+        let sources = [modality_sources.text, modality_sources.vision, modality_sources.image_gen];
+        let has_vendor = sources.contains(&"vendor");
+        let has_library = sources.contains(&"knowledge");
+        let modality_source = match (has_vendor, has_library) {
+            (true, true) => Some("vendor+knowledge".into()), (true, false) => Some("vendor".into()),
+            (false, true) => Some("knowledge".into()), _ => None,
+        };
         if signal == Some(false) {
             return EffortResolution {
                 model_id: model_id.clone(), efforts: EffortMap::new(), default_effort: None,
                 context_window: None, max_tokens: None, source: "vendor".into(),
-                note: Some("上游明确声明不支持推理".into()), text, vision, image_gen, modality_source,
+                note: Some("上游明确声明不支持推理".into()), text, vision, image_gen, modality_source, modality_sources, vendor_unavailable: false,
             };
         }
         if let Some(entry) = crate::commands::think_kb::match_entry(model_id, display) {
@@ -717,22 +776,67 @@ fn resolve_efforts(ids: &[String], rows: &[serde_json::Value]) -> Vec<EffortReso
                 max_tokens: entry.max_tokens,
                 efforts,
                 source: if signal == Some(true) { "vendor+knowledge".into() } else { "knowledge".into() },
-                note: entry.note.map(str::to_string), text, vision, image_gen, modality_source,
+                note: entry.note.map(str::to_string), text, vision, image_gen, modality_source, modality_sources, vendor_unavailable: false,
             };
         }
         if signal == Some(true) {
             return EffortResolution {
                 model_id: model_id.clone(), efforts: generic_ladder(), default_effort: None,
                 context_window: None, max_tokens: None, source: "vendor".into(),
-                note: Some("上游确认支持推理，使用通用阶梯（中置信），请核实下发拼写".into()), text, vision, image_gen, modality_source,
+                note: Some("上游确认支持推理，使用通用阶梯（中置信），请核实下发拼写".into()), text, vision, image_gen, modality_source, modality_sources, vendor_unavailable: false,
             };
         }
         EffortResolution {
             model_id: model_id.clone(), efforts: EffortMap::new(), default_effort: None,
             context_window: None, max_tokens: None, source: "none".into(),
-            note: Some("供应商与内置知识库均未提供可信档位，请手动配置".into()), text, vision, image_gen, modality_source,
+            note: Some("供应商与内置知识库均未提供可信档位，请手动配置".into()), text, vision, image_gen, modality_source, modality_sources, vendor_unavailable: false,
         }
     }).collect()
+}
+
+#[cfg(test)]
+mod cr108_tests {
+    use super::*;
+
+    #[test]
+    fn cr108_modalities_are_independent_and_fall_back_per_field() {
+        let ids = ["gpt-image-1", "gpt-5.2", "unknown-vision-image", "explicit-false"].map(String::from);
+        let rows = vec![serde_json::json!({"id":"gpt-image-1","supports_reasoning":false,"text":false,"imageGen":"invalid"}),
+            serde_json::json!({"id":"gpt-5.2","vision":true}),
+            serde_json::json!({"id":"explicit-false","text":false,"vision":false,"imageGen":false})];
+        let hits = resolve_efforts(&ids, &rows);
+        assert_eq!((hits[0].text, hits[0].vision, hits[0].image_gen), (Some(false), None, Some(true)));
+        assert!(hits[0].efforts.is_empty());
+        assert_eq!(hits[0].modality_sources.text, "vendor"); assert_eq!(hits[0].modality_sources.image_gen, "knowledge");
+        assert_eq!(hits[1].vision, Some(true)); assert_eq!(hits[1].image_gen, None); assert!(!hits[1].efforts.is_empty());
+        assert_eq!(hits[2].modality_source, None); assert_eq!(hits[2].image_gen, None);
+        assert_eq!((hits[3].text, hits[3].vision, hits[3].image_gen), (Some(false), Some(false), Some(false)));
+        let explicit = resolve_efforts(&["gpt-image-1".into()], &[serde_json::json!({"id":"gpt-image-1","imageGen":false})]);
+        assert_eq!(explicit[0].image_gen, Some(false)); assert_eq!(explicit[0].modality_sources.image_gen, "vendor");
+        let missing = resolve_efforts(&["gpt-image-1".into()], &[]);
+        assert_eq!(missing[0].image_gen, Some(true)); assert_eq!(missing[0].text, Some(false)); assert!(missing[0].vision.is_none());
+        let alias = resolve_efforts(&["unknown-model".into()], &[serde_json::json!({"id":"unknown-model","display_name":"gpt-image-1"})]);
+        assert_eq!(alias[0].image_gen, None, "display alias cannot change stable ID modality ownership");
+    }
+
+    #[test]
+    fn cr108_modality_library_ignores_equal_length_conflicts_and_partial_names() {
+        use crate::commands::think_kb::Entry;
+        let entry = |id, patterns, image_gen| Entry { id, patterns, image_gen, efforts: &[], default_effort: None, context_window: None, max_tokens: None, note: None };
+        let entries = [entry("image", &["alias", "alias image"], true), entry("chat", &["alias"], false)];
+        assert!(modality_library_entry("gateway/alias-1", &entries).is_none());
+        assert!(modality_library_entry("gateway/malias", &entries).is_none());
+        assert_eq!(modality_library_entry("gateway/alias-image-1", &entries).map(|e| e.id), Some("image"));
+    }
+
+    #[test]
+    fn cr108_image_prompt_is_not_text_output_and_missing_image_support_stays_unknown() {
+        let signal = |row| modality_signal(&row);
+        assert_eq!(signal(serde_json::json!({"input_modalities":["text"],"output_modalities":["image"]})), (Some(false), Some(false), Some(true)));
+        assert_eq!(signal(serde_json::json!({"input_modalities":["text","image"]})), (None, Some(true), None));
+        assert_eq!(signal(serde_json::json!({"output_modalities":false,"architecture":{"output_modalities":["text"]}})), (Some(true), None, Some(false)));
+        assert_eq!(signal(serde_json::json!({"output_modalities":[""]})), (None, None, None));
+    }
 }
 
 /// 模型发现并把上游返回行（含推理信号）一起带回，供前端批量补齐档位使用。
@@ -744,8 +848,10 @@ pub async fn provider_resolve_efforts(
 ) -> Result<Vec<EffortResolution>, String> {
     if model_ids.len() > MAX_DISCOVERED_MODELS { return Err("模型数量过多".into()); }
     // 上游信号失败不阻塞：按知识库解析，信号为未知。
-    let rows = provider_listing_rows(&app, &provider_id).await.unwrap_or_default();
-    Ok(resolve_efforts(&model_ids, &rows))
+    let rows = provider_listing_rows(&app, &provider_id).await;
+    let mut results = resolve_efforts(&model_ids, rows.as_deref().unwrap_or_default());
+    if rows.is_err() { for row in &mut results { row.vendor_unavailable = true; } }
+    Ok(results)
 }
 
 

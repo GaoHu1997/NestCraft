@@ -1055,6 +1055,32 @@ fn recycle_now() -> i64 {
     std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// AI restore preflight only: read the existing recycle entry without creating
+/// the recycle root or touching the payload. The restore action revalidates
+/// while holding its exclusive handles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AiRecyclePreflightError {
+    InvalidLibrary,
+    InvalidId,
+    Missing,
+    Corrupt,
+    Unsupported,
+}
+
+pub(super) fn ai_recycle_preflight(store: &Path, library_id: &str, recycle_id: &str) -> Result<(), AiRecyclePreflightError> {
+    library_key(library_id).map_err(|_| AiRecyclePreflightError::InvalidLibrary)?;
+    if !uuid_like(recycle_id) { return Err(AiRecyclePreflightError::InvalidId); }
+    let bucket = store.join("kb-recycle").join(library_id).join(recycle_id);
+    let text = fs::read_to_string(bucket.join("meta.json")).map_err(|_| AiRecyclePreflightError::Missing)?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| AiRecyclePreflightError::Corrupt)?;
+    if value["id"].as_str() != Some(recycle_id) { return Err(AiRecyclePreflightError::Corrupt); }
+    let rel = value["relativeUri"].as_str().ok_or(AiRecyclePreflightError::Corrupt)?;
+    if value["isDir"].as_bool() != Some(false) || !markdown(Path::new(rel)) { return Err(AiRecyclePreflightError::Unsupported); }
+    if relative(rel).map_err(|_| AiRecyclePreflightError::Corrupt)?.is_empty() { return Err(AiRecyclePreflightError::Corrupt); }
+    if !bucket.join("payload").is_file() { return Err(AiRecyclePreflightError::Missing); }
+    Ok(())
+}
+
 pub(super) fn recycle_put(store: &Path, library_id: &str, root: &mut SafeRoot, rel: &str) -> Result<RecycleItem, String> {
     let (path, is_dir) = locate_entry(root, rel)?;
     let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
@@ -1078,6 +1104,70 @@ pub(super) fn recycle_put(store: &Path, library_id: &str, root: &mut SafeRoot, r
         return Err("回收记录写入失败，已尝试放回原处".into());
     }
     Ok(item)
+}
+
+/// CR-107 AI recycle is deliberately narrower than owner recycle: only one
+/// Markdown regular file and its current actual-byte revision may be moved.
+pub(super) fn recycle_markdown_checked(store:&Path,library_id:&str,root:&mut SafeRoot,rel:&str,expected:&str)->Result<RecycleItem,String>{
+    if !markdown(Path::new(rel)){return Err("AI回收仅允许Markdown文件".into());}
+    #[cfg(not(windows))]
+    { let _=(store,library_id,root,rel,expected); Err("当前平台尚无排它原子回收守护；未修改原文件".into()) }
+    #[cfg(windows)]
+    {
+        let path=root.file(rel)?;
+        // Keep the exclusive source handle from CAS through create-only move.
+        let mut source=open_exclusive(&path,false)?;
+        let bytes=limited_read(&mut source,TEXT_LIMIT)?;
+        if hash(&bytes)!=expected{return Err("文件已被外部修改：hash冲突，未回收，请重新读取".into());}
+        if std::str::from_utf8(&bytes).is_err() || bytes.contains(&0){return Err("Markdown不是有效UTF-8文本".into());}
+        let id=uuid::Uuid::new_v4().to_string();
+        let bucket=recycle_dir(store,library_id)?.join(&id);
+        fs::create_dir(&bucket).map_err(|_|"无法建立回收项")?;
+        let mut target_root=SafeRoot::new(&bucket)?;
+        let item=RecycleItem{id,name:rel.rsplit('/').next().unwrap_or(rel).into(),relative_uri:rel.into(),deleted_at:recycle_now(),is_dir:false};
+        let meta=serde_json::json!({"id":item.id,"name":item.name,"relativeUri":item.relative_uri,"deletedAt":item.deleted_at,"isDir":false});
+        let metadata=bucket.join("meta.json");
+        let mut output=new_file(&metadata)?;
+        output.write_all(meta.to_string().as_bytes()).and_then(|_|output.sync_all()).map_err(|_|"回收记录写入失败；原文件保留")?;
+        drop(output);
+        root.verify()?;target_root.verify()?;
+        if rename_guarded(&source,&bucket.join("payload")).is_err(){
+            let _=fs::remove_file(&metadata);let _=fs::remove_dir(&bucket);
+            return Err("无法安全移动到回收站（可能跨磁盘）；原文件保留，不自动复制删除".into());
+        }
+        root.verify()?;target_root.verify()?;
+        Ok(item)
+    }
+}
+
+/// AI restore pins the payload and uses a create-only native rename.
+pub(super) fn restore_markdown_checked(store:&Path,library_id:&str,root:&mut SafeRoot,recycle_id:&str)->Result<NoteNode,String>{
+    #[cfg(not(windows))]
+    {let _=(store,library_id,root,recycle_id);Err("当前平台尚无排它原子恢复守护；回收原件保留".into())}
+    #[cfg(windows)]
+    {
+        library_key(library_id)?;
+        if !uuid_like(recycle_id){return Err("回收项标识无效".into());}
+        let bucket=recycle_dir(store,library_id)?.join(recycle_id);
+        let mut source_root=SafeRoot::new(&bucket)?;
+        let metadata=bucket.join("meta.json");
+        let value:serde_json::Value=serde_json::from_str(&fs::read_to_string(&metadata).map_err(|_|"回收项不存在")?).map_err(|_|"回收记录损坏")?;
+        let rel=value["relativeUri"].as_str().ok_or("回收记录缺少原路径")?;
+        if value["isDir"].as_bool()!=Some(false) || !markdown(Path::new(rel)){return Err("AI恢复仅允许单个Markdown文件".into());}
+        let parts=relative(rel)?;
+        if parts.is_empty(){return Err("不能恢复到知识库根".into());}
+        let parent=parts[..parts.len()-1].join("/");
+        ensure_folders(root,String::new(),&parts[..parts.len()-1].iter().map(|s|(*s).to_string()).collect::<Vec<_>>())?;
+        let target=root.parent(&parent)?.join(parts[parts.len()-1]);
+        let source=open_exclusive(&source_root.file("payload")?,false)?;
+        root.verify()?;source_root.verify()?;
+        rename_guarded(&source,&target).map_err(|_|"原位置已有同名文件或恢复失败，未覆盖；回收原件保留")?;
+        drop(source);
+        root.verify()?;
+        drop(source_root);
+        let _=fs::remove_file(&metadata);let _=fs::remove_dir(&bucket);
+        Ok(node_for(rel,false))
+    }
 }
 
 pub(super) fn recycle_list(store: &Path, library_id: &str) -> Result<Vec<RecycleItem>, String> {

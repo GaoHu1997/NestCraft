@@ -731,6 +731,29 @@ fn call_extraction_model(protocol: &str, url: &str, api_key: &str, model_id: &st
         .ok_or_else(|| "MEMORY_MODEL_INVALID：模型响应缺少文本正文".to_string())
 }
 
+fn extraction_messages(conn: &Connection, session_id: &str, limit: i64) -> Result<Vec<(String, String)>, String> {
+    // Match platform history ordering, including messages with equal timestamps.
+    // Legacy messages without a lifecycle row stay eligible.
+    let mut stmt = conn.prepare(
+        "SELECT m.role, m.content FROM message m
+         LEFT JOIN platform_turn_lifecycle turn ON turn.sessionId=m.sessionId
+            AND turn.turnId=CASE WHEN m.role='user' THEN m.id ELSE (
+                SELECT u.id FROM message u
+                WHERE u.sessionId=m.sessionId AND u.role='user' AND u.createdAt<=m.createdAt
+                  AND (u.createdAt<m.createdAt OR u.rowid<=m.rowid)
+                ORDER BY u.createdAt DESC, u.rowid DESC LIMIT 1
+            ) END
+         WHERE m.sessionId=?1 AND m.role IN ('user','assistant')
+            AND (turn.state IS NULL OR turn.state='completed')
+         ORDER BY m.createdAt DESC, m.rowid DESC LIMIT ?2",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(rusqlite::params![session_id, limit], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut messages = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    messages.reverse();
+    Ok(messages)
+}
+
 /// 会话结束后台抽取：取消息 → 平台模型抽取 → merge → rebuild_profile。
 /// 模型通道不可用时返回明确 Err，由调用方只记日志。
 pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, String> {
@@ -754,24 +777,10 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
         (project_id, provider_id, model_id)
     };
 
-    let messages: Vec<(String, String)> = {
+    let messages = {
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT role, content FROM message
-                 WHERE sessionId=?1 AND role IN ('user','assistant')
-                 ORDER BY createdAt DESC, rowid DESC LIMIT ?2",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(rusqlite::params![session_id, MAX_MESSAGES], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| e.to_string())?;
-        let mut collected = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
-        collected.reverse();
-        collected
+        extraction_messages(conn, session_id, MAX_MESSAGES)?
     };
     if messages.is_empty() {
         return Err("MEMORY_EXTRACTION_EMPTY：会话没有可抽取的用户/助手消息".into());
@@ -842,6 +851,42 @@ pub fn sync_personal_at(conn:&Connection,root:&Path) -> Result<usize,String> {
 #[cfg(test)]
 mod scope_fix_tests {
     use super::*;
+
+    #[test]
+    fn extraction_excludes_entire_unfinished_turns_before_message_limit() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE session(id TEXT PRIMARY KEY);
+             CREATE TABLE message(id TEXT PRIMARY KEY,sessionId TEXT NOT NULL REFERENCES session(id),
+                 role TEXT NOT NULL,content TEXT NOT NULL,createdAt INTEGER NOT NULL);
+             CREATE INDEX idx_message_session ON message(sessionId, createdAt);
+             INSERT INTO session VALUES ('s'),('other');
+             INSERT INTO message VALUES
+               ('u1','s','user','legacy user',10),('a1','s','assistant','legacy answer',10),
+               ('u2','s','user','completed user',20),('foreign','other','user','other pending',20),
+               ('a2','s','assistant','completed answer',20),
+               ('u3','s','user','interrupted user',20),('t3','s','tool_result','tool result',20),
+               ('a3','s','assistant','interrupted answer',20),
+               ('u4','s','user','accepted user',21),('a4','s','assistant','partial answer',21);",
+        ).unwrap();
+        crate::commands::platform_turn_lifecycle::migrate(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO platform_turn_lifecycle(sessionId,turnId,state,ownerEpoch,scopeHash,inputHash,createdAt,updatedAt)
+             VALUES ('s','u2','completed','epoch','scope','hash',20,20),
+                    ('s','u3','interrupted','epoch','scope','hash',20,20),
+                    ('s','u4','accepted','epoch','scope','hash',21,21),
+                    ('other','foreign','accepted','epoch','scope','hash',20,20);",
+        ).unwrap();
+        let rows = extraction_messages(&conn, "s", 4).unwrap();
+        assert_eq!(rows.iter().map(|(role, text)| (role.as_str(), text.as_str())).collect::<Vec<_>>(), vec![
+            ("user", "legacy user"), ("assistant", "legacy answer"),
+            ("user", "completed user"), ("assistant", "completed answer"),
+        ]);
+        assert_eq!(extraction_messages(&conn, "s", 1).unwrap(), vec![("assistant".into(), "completed answer".into())]);
+        assert!(extraction_messages(&conn, "other", 4).unwrap().is_empty());
+    }
+
     struct Fixture { c:Connection, root:std::path::PathBuf }
     impl Fixture {
         fn new()->Self {

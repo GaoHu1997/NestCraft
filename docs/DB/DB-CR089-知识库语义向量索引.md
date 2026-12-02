@@ -38,3 +38,9 @@ CREATE INDEX IF NOT EXISTS kb_embed_library ON kb_embed(libraryId, noteId);
 - 仅新增表，无历史数据迁移；`db::migrate()` 中 `CREATE TABLE IF NOT EXISTS`。
 - 回退：`DROP TABLE kb_embed` 并关闭语义开关，检索自动回落关键词（`semantic: unavailable`），其余功能不受影响。
 - 向量不参与权限判定；AI 授权仍以 `project_library_grant` 与库启用状态为准。
+
+## CR-107：核验网关使用的修订约束（2026-11-27）
+
+FEAT-008 / AC-STORY-009-CR107-02 的 AI 语义消费复用本派生表，不新增表结构或迁移。新保存及后台重建的 `revision` 必须为编码原件实际 UTF-8 字节的 `sha256:<64hex>`；旧 `onnx-int8-v1`、FNV 或未知修订行不能视为已绑定当前原件。仅模型 ID、版本和维度匹配的行可参与候选召回。正常重建逐篇覆盖旧行；未重建前明确回落已核验关键词。
+
+候选按 noteId、sourcePath 与 SHA 绑定活动快照／当前旧代原件身份，`preview` 不进入 AI 核验网关输出。候选是文档级召回，规范片段、hitRef、字节位置与原件 SHA 均由原有网关生成和复核；向量不授予权限，也不替代源文件核验。源不兼容时返回降级状态，不猜最新原件。方案与验证入口见 [K107-12](../LLD/LLD-CR107-FEAT008-受管知识读写.md#k107-12ai-语义候选纳入原件核验网关实施中)。

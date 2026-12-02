@@ -1,0 +1,100 @@
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import * as api from '@/api/artifact-publications';
+import type { PublicationPreview, PublicationSummary, ArchiveEntry, VerifiedChunk, PublicationDetail, PublicationOperation } from '@/api/artifact-publications';
+import './artifact-publications.css';
+
+const label={current:'当前修订',historical:'历史修订',revoked:'已撤销',corrupt:'封存损坏',unavailable:'封存不可读取'};
+const size=(v:number)=>v>=1048576?`${(v/1048576).toFixed(1)} MiB`:v>=1024?`${(v/1024).toFixed(1)} KiB`:`${v} B`;
+const date=(s:string)=>/^\d+$/.test(s)?new Date(Number(s)).toLocaleString():s;
+type PublicationModal='preview'|'detail'|'original'|'revoke'|null;
+type FocusReturn={element:HTMLElement|null;key:string|null};
+const panelFocusKey='publication:panel';
+const candidateFocusKey=(key:string)=>`publication:preview:${key}`;
+const publicationFocusKey=(id:string)=>`publication:detail:${id}`;
+const fileFocusKey=(source:'preview'|'detail',scope:string,fileId:string)=>`publication:file:${source}:${scope}:${fileId}`;
+const revokeFocusKey=(id:string)=>`publication:revoke:${id}`;
+const focusKeyOf=(element:HTMLElement|null)=>element?.getAttribute('data-pub-focus-key')??null;
+const focusable=(element:HTMLElement|null|undefined):element is HTMLElement=>Boolean(element?.isConnected&&!(element as HTMLButtonElement).disabled);
+function focusByKey(key:string|null){if(!key)return null;return [...document.querySelectorAll<HTMLElement>('[data-pub-focus-key]')].find(element=>element.getAttribute('data-pub-focus-key')===key&&focusable(element))??null}
+function restorePublicationFocus(target:FocusReturn){const next=focusable(target.element)?target.element:focusByKey(target.key)??focusByKey(panelFocusKey);next?.focus({preventScroll:true})}
+const requests=new Map<string,{id:string;state:'pending'|'unknown'|'settled'}>();
+function remember(scope:string,value:{id:string;state:'pending'|'unknown'|'settled'}){requests.set(scope,value);try{const key=`publication-request:${scope}`;if(value.state==='settled')localStorage.removeItem(key);else localStorage.setItem(key,JSON.stringify(value))}catch{/* The host operation lookup also recovers committed requests. */}}
+function remembered(scope:string){const memory=requests.get(scope);if(memory)return memory;try{const raw=localStorage.getItem(`publication-request:${scope}`);if(raw){const v:unknown=JSON.parse(raw);if(v&&typeof v==='object'&&'id'in v&&typeof v.id==='string'&&v.id.length<=200){const r={id:v.id,state:'unknown' as const};requests.set(scope,r);return r}}}catch{/* Storage unavailable: keep the current host query visible. */}return undefined}
+function Notice({children,kind=''}:{children:ReactNode;kind?:string}){return <div className={`pub-notice ${kind}`} role={kind==='fail'?'alert':'status'}>{children}</div>}
+function Button({children,onClick,disabled=false,kind='',focusKey}:{children:ReactNode;onClick:(event:ReactMouseEvent<HTMLButtonElement>)=>void;disabled?:boolean;kind?:string;focusKey?:string}){return <button type="button" className={`pub-button ${kind}`} data-pub-focus-key={focusKey} onClick={onClick} disabled={disabled}>{children}</button>}
+function Modal({title,children,footer,close,busy,focusKey,original=false}:{title:string;children:ReactNode;footer:ReactNode;close:()=>void;busy:boolean;focusKey:string|null;original?:boolean}){
+ const ref=useRef<HTMLDialogElement>(null);const heading=useRef<HTMLHeadingElement>(null);
+ useEffect(()=>{const dialog=ref.current;if(!dialog)return;if(!dialog.open)dialog.showModal();(focusByKey(focusKey)??heading.current)?.focus({preventScroll:true});return()=>{if(dialog.open)dialog.close()}},[focusKey]);
+ return <dialog ref={ref} className={original ? "pub-dialog pub-dialog-original" : "pub-dialog"} aria-label={title} aria-modal="true" onCancel={e=>{e.preventDefault();if(!busy)close()}}><div className="pub-dialog-shell"><header className="pub-dialog-head"><h2 ref={heading} tabIndex={-1}>{title}</h2><Button onClick={close} disabled={busy}>×</Button></header><div className="pub-dialog-body" tabIndex={0}>{children}</div><footer className="pub-dialog-foot">{footer}</footer></div></dialog>
+}
+function Identity({value}:{value:object}){return <details className="pub-full-id"><summary>展开完整生产与验证身份</summary><pre className="pub-hash">{JSON.stringify(value,null,2)}</pre></details>}
+function Files({entries,open,allowed,source,scope}:{entries:ArchiveEntry[];open:(e:ArchiveEntry,opener:HTMLElement)=>void;allowed:boolean;source:'preview'|'detail';scope:string}){return <div className="pub-files" tabIndex={0} aria-label="完整文件与必要证明清单">{entries.map(e=><div className="pub-file" key={e.fileId}><strong>{e.relativeUri}</strong><Button focusKey={fileFocusKey(source,scope,e.fileId)} disabled={!allowed} onClick={event=>open(e,event.currentTarget)}>打开原件</Button><span className="pub-small">{e.role} · {size(e.bytes)} · {e.sha256}</span></div>)}</div>}
+
+export function ArtifactPublications({projectId,taskId,active}:{projectId:string;taskId:string;active:boolean}){
+ const [items,setItems]=useState<PublicationSummary[]>([]),[cursor,setCursor]=useState<string|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState('');
+ const [candidates,setCandidates]=useState<api.CandidateView[]>([]),[preview,setPreview]=useState<PublicationPreview|null>(null),[detail,setDetail]=useState<PublicationDetail|null>(null),[file,setFile]=useState<{entry:ArchiveEntry;source:'preview'|'detail';chunk:VerifiedChunk;focusKey:string|null}|null>(null);
+ const [modal,setModal]=useState<PublicationModal>(null),[checked,setChecked]=useState(false),[busy,setBusy]=useState(false),[reason,setReason]=useState(''),[operation,setOperation]=useState<PublicationOperation|null>(null);
+ const generation=useRef(0),live=useRef({projectId,taskId,active});live.current={projectId,taskId,active};
+ const rootReturn=useRef<FocusReturn|null>(null),pendingReturn=useRef<FocusReturn|null>(null),nextFocusKey=useRef<string|null>(null),modalRef=useRef<PublicationModal>(null),modalSerial=useRef(0);
+ const scope=`${projectId}:${taskId}`;
+ const current=(g:number)=>g===generation.current&&live.current.projectId===projectId&&live.current.taskId===taskId;
+ function showModal(kind:Exclude<PublicationModal,null>,focusKey:string|null=null){pendingReturn.current=null;nextFocusKey.current=focusKey;modalRef.current=kind;modalSerial.current++;setModal(kind)}
+ function dismissModal(restore:boolean){if(restore)pendingReturn.current=rootReturn.current;nextFocusKey.current=null;modalRef.current=null;modalSerial.current++;setModal(null)}
+ async function load(next=false){const g=generation.current;setLoading(true);try{const p=await api.listPublications(projectId,next&&cursor?{cursor}:{ });if(!current(g))return;setItems(old=>next?[...old,...p.items]:p.items);setCursor(p.nextCursor);setError('')}catch(e){if(current(g))setError(String(e))}finally{if(current(g))setLoading(false)}}
+ async function loadCandidates(){const g=generation.current;try{const r=await api.publicationCandidates(projectId,taskId);if(current(g)){setCandidates(r.items);const pending=remembered(scope);if(r.operation&&(!pending||pending.state==='settled'||pending.id===r.operation.operationId)){setOperation(r.operation);remember(scope,{id:r.operation.operationId,state:r.operation.state==='unknown'||r.operation.state==='notFound'?'unknown':'settled'})}}}catch(e){if(current(g))setError(String(e))}}
+ useEffect(()=>{generation.current++;rootReturn.current=null;pendingReturn.current=null;nextFocusKey.current=null;modalRef.current=null;modalSerial.current++;setPreview(null);setDetail(null);setFile(null);setModal(null);setChecked(false);setReason('');setItems([]);setCandidates([]);setError('');setBusy(false);const r=remembered(scope);setOperation(r&&r.state!=='settled'?{operationId:r.id,state:'unknown',publication:null,error:null}:null);if(active){void load();void loadCandidates()}return()=>{generation.current++;modalRef.current=null;modalSerial.current++}},[scope,active]);
+ useEffect(()=>{if(modal!==null||busy||!pendingReturn.current)return;const target=pendingReturn.current;pendingReturn.current=null;restorePublicationFocus(target)},[modal,busy]);
+ async function beginPreview(key:string,opener:HTMLElement){const g=generation.current,serial=modalSerial.current;rootReturn.current={element:opener,key:focusKeyOf(opener)};setBusy(true);setError('');try{const p=await api.previewPublication(projectId,taskId,key);if(current(g)&&modalSerial.current===serial){setPreview(p);setChecked(false);showModal('preview')}}catch(e){if(current(g))setError(String(e))}finally{if(current(g))setBusy(false)}}
+ async function openDetail(p:PublicationSummary,opener:HTMLElement){const g=generation.current,serial=modalSerial.current;rootReturn.current={element:opener,key:focusKeyOf(opener)};setBusy(true);try{const d=await api.detailPublication(projectId,p);if(current(g)&&modalSerial.current===serial){setDetail(d);showModal('detail');setError('')}}catch(e){if(current(g))setError(String(e))}finally{if(current(g))setBusy(false)}}
+ async function moreEntries(){if(!detail?.nextCursor)return;const g=generation.current;setBusy(true);try{const d=await api.detailPublication(projectId,detail.summary,detail.nextCursor);if(current(g))setDetail(old=>old?{...d,entries:[...old.entries,...d.entries]}:d)}catch(e){if(current(g))setError(String(e))}finally{if(current(g))setBusy(false)}}
+ async function openFile(e:ArchiveEntry,offset=0,source:'preview'|'detail'='detail',opener:HTMLElement|null=null){if(source==='preview'?!preview:!detail)return;const g=generation.current,serial=modalSerial.current,opensModal=offset===0&&!!opener,expectedModal:PublicationModal=opensModal?source:'original';setBusy(true);try{const chunk=source==='preview'?await api.readPreview(preview!,e,offset):await api.readPublication(projectId,detail!.summary,e,offset);if(current(g)&&modalSerial.current===serial&&modalRef.current===expectedModal){if(opensModal){setFile({entry:e,source,chunk,focusKey:focusKeyOf(opener)});showModal('original')}else setFile(old=>old?{...old,entry:e,chunk}:null)}}catch(e){if(current(g))setError(String(e))}finally{if(current(g))setBusy(false)}}
+ async function mutate(kind:'publish'|'revoke'){
+  if(!checked||busy||requests.get(scope)?.state==='unknown'||requests.get(scope)?.state==='pending')return;
+  const id=crypto.randomUUID(),g=generation.current;remember(scope,{id,state:'pending'});setBusy(true);setError('');
+  const pending:PublicationOperation={operationId:id,state:'unknown',publication:null,error:null};setOperation(pending);
+  try{const o=kind==='publish'&&preview?await api.publishPublication(preview,id):kind==='revoke'&&detail?await api.revokePublication(projectId,detail.summary,id,reason):null;
+   if(!o)throw Error('发布上下文已变化');remember(scope,{id,state:o.state==='unknown'?'unknown':'settled'});if(current(g)){setOperation(o);dismissModal(true);if(o.state!=='unknown'){setReason('');void load()}}}
+  catch(e){remember(scope,{id,state:'unknown'});if(current(g)){setOperation({...pending,error:String(e)});dismissModal(true);setError('提交结果未知；请查询原请求。')}}finally{if(current(g))setBusy(false)}
+ }
+ async function reconcile(){if(!operation)return;const g=generation.current;setBusy(true);try{const o=await api.publicationOperation(projectId,operation.operationId);if(current(g)){setOperation(o);remember(scope,{id:o.operationId,state:o.state==='unknown'||o.state==='notFound'?'unknown':'settled'});if(o.state==='published'||o.state==='revoked')void load()}}catch(e){if(current(g))setError(String(e))}finally{if(current(g))setBusy(false)}}
+ function openRevoke(){if(!detail)return;setChecked(false);showModal('revoke')}
+ function cancelRevoke(){if(!detail)return;setChecked(false);showModal('detail',revokeFocusKey(detail.summary.publicationId))}
+ function backToSource(){if(!file)return;showModal(file.source,file.focusKey)}
+ function close(){dismissModal(true);setChecked(false)}
+ const unknown=operation?.state==='unknown'||operation?.state==='notFound';
+ return <section className="pub-panel" tabIndex={-1} data-pub-focus-key={panelFocusKey} data-design-version="UI-CR111-FEAT020-PUB-v1"><header className="pub-section-head"><h2>可复用产物</h2><span className="pub-tag">技术验证与业务验收分别记录</span></header>
+  <Notice>批准精确快照以供后续任务复用，业务验收和外部部署仍分别记录。</Notice>
+  {error&&<Notice kind="fail">{error}</Notice>}
+  {candidates.map(c=><div className="pub-candidate" key={c.artifactKey}><strong>{c.artifactKey}</strong>{c.preview?<><span className="pub-muted">{c.preview.entries.filter(e=>e.role==='artifact').length} 个产物 · {c.preview.entries.filter(e=>e.role!=='artifact').length} 个必要证明 · {size(c.preview.budget.actualBytes)}</span><span className="pub-small">{c.preview.identity.producerStoryId} · {c.preview.identity.producerFeatureId} · {c.preview.identity.producerBatchId}</span><span className="pub-hash">{c.preview.expectedRevision}</span></>:c.blockers.map(e=><Notice kind="warn" key={e}>{e}</Notice>)}<div className="pub-actions"><Button focusKey={candidateFocusKey(c.artifactKey)} onClick={event=>void beginPreview(c.artifactKey,event.currentTarget)} disabled={busy||!c.preview||!!unknown} kind="primary">查看发布预览</Button></div></div>)}{!loading&&!candidates.length&&<p className="pub-small">当前没有可读取的已声明命名产物；原任务记录保留。</p>}
+  {operation&&<div className="pub-candidate"><strong>{({published:'精确修订已发布',revoked:'发布已撤销',failed:'发布明确失败',unknown:'提交结果未知',notFound:'原请求暂无已确认记录'})[operation.state]}</strong><span className="pub-small">原请求 {operation.operationId}</span>{operation.error&&<Notice kind="warn">{operation.error}</Notice>}{unknown&&<><Notice kind="warn">先查原请求，不重复发布或重跑生产者。</Notice><Button onClick={()=>void reconcile()} disabled={busy}>查询原请求</Button></>}</div>}
+  <header className="pub-section-head"><h3>已发布修订</h3><Button onClick={()=>{void load();void loadCandidates()}} disabled={loading||busy}>刷新</Button></header>
+  {loading&&<p role="status">正在读取发布目录…</p>}
+  <div className="pub-list" tabIndex={0} aria-label="发布目录">{items.map(p=><div className="pub-row" key={p.publicationId}><div><h3>{p.title} · {p.revisionId}</h3><p className="pub-small">{p.producerStoryId} · {p.producerFeatureId} · {p.producerBatchId}</p></div><Button focusKey={publicationFocusKey(p.publicationId)} onClick={event=>void openDetail(p,event.currentTarget)} disabled={busy}>查看修订</Button><div className="pub-row-info"><span className="pub-tag">{label[p.status]}</span><span className="pub-tag">{p.archiveIntegrity==='verified'?'封存可核验':p.archiveIntegrity==='corrupt'?'封存损坏':'封存不可读'}</span><span className="pub-small">{p.fileCount} 文件 / {p.proofCount} 证明 · {date(p.publishedAt)}</span></div>{p.historicalReason&&<p className="pub-small">{p.historicalReason}</p>}</div>)}{!loading&&!items.length&&<div className="pub-empty">尚无可枚举的发布记录。候选、加载和失败不计为已发布。</div>}</div>
+  {cursor&&<Button onClick={()=>void load(true)} disabled={loading||busy}>更多修订</Button>}
+  {modal==='preview'&&preview&&<Modal title="批准精确产物快照" close={close} busy={busy} focusKey={nextFocusKey.current} footer={<><Button onClick={close} disabled={busy}>取消</Button><Button onClick={()=>void mutate('publish')} kind="primary" disabled={busy||!checked||preview.blockers.length>0||Date.now()>=Number(preview.expiresAt)}>批准并封存</Button></>}>
+   <Notice>将当前精确修订与必要证明封存为可复用版本。此操作不替代业务验收。</Notice><dl className="pub-kv"><dt>产物 / 修订</dt><dd>{preview.artifactKey} · {preview.expectedRevision}</dd><dt>技术等级</dt><dd>技术验证通过，待业务验收</dd><dt>预览绑定</dt><dd className="pub-hash">{preview.previewHash}</dd><dt>封存预算</dt><dd>{size(preview.budget.actualBytes)} / {size(preview.budget.totalBytesLimit)} · {preview.budget.actualFiles}/{preview.budget.fileLimit} 项 · 单文件≤{size(preview.budget.singleFileLimit)}</dd></dl><Identity value={preview.identity}/>
+   {preview.blockers.map(b=><Notice kind="warn" key={b.code}>{b.code}：{b.message}</Notice>)}<h3>完整文件与必要证明</h3><Files entries={preview.entries} allowed={!busy} source="preview" scope={preview.artifactKey} open={(e,opener)=>void openFile(e,0,'preview',opener)}/><p className="pub-small">预览清单为完整批准范围，当前预览未产生发布。</p><label className="pub-check"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>我批准当前预览绑定的精确快照供本项目复用；业务验收仍另行记录。</label>
+  </Modal>}
+  {modal==='detail'&&detail&&<Modal title={`${detail.summary.title} · ${detail.summary.publicationId}`} close={close} busy={busy} focusKey={nextFocusKey.current} footer={<><Button onClick={close}>关闭</Button><Button focusKey={revokeFocusKey(detail.summary.publicationId)} kind="danger" disabled={busy||detail.summary.status==='revoked'||!!unknown} onClick={openRevoke}>撤销发布</Button></>}>
+   <div className="pub-sealed-state"><span className="pub-tag">{label[detail.summary.status]}</span><span className="pub-tag">{detail.summary.archiveIntegrity}</span><span className="pub-tag">技术验证通过，待业务验收</span></div>{detail.summary.historicalReason&&<Notice kind="warn">{detail.summary.historicalReason}</Notice>}{detail.blockers.map(b=><Notice kind="fail" key={b.code}>{b.message}</Notice>)}<dl className="pub-kv"><dt>发布时间</dt><dd>{date(detail.summary.publishedAt)}</dd><dt>源时效</dt><dd>{detail.summary.sourceCurrency}</dd><dt>冻结消费影响</dt><dd>{detail.consumerTaskIds.length?detail.consumerTaskIds.join('、'):'暂无已冻结消费者'}</dd></dl><Identity value={detail.summary}/><h3>原件与必要证明 · {detail.entries.length}/{detail.totalEntries}</h3><Files entries={detail.entries} allowed={detail.readAllowed&&!busy} source="detail" scope={detail.summary.publicationId} open={(e,opener)=>void openFile(e,0,'detail',opener)}/>{detail.nextCursor&&<Button onClick={()=>void moreEntries()} disabled={busy}>继续读取完整清单</Button>}<h3>发布与撤销记录</h3><ol className="pub-events">{detail.events.map(e=><li key={e.eventId}><strong>{e.kind==='published'?'可信用户批准发布':'可信用户撤销发布'} · {date(e.createdAt)}</strong><span className="pub-small">{e.actorRef} · {e.source} · {e.decisionRef}</span>{e.reason&&<span>{e.reason}</span>}</li>)}</ol><p className="pub-small">后续任务需选择明确修订。历史确认只影响新消费计划，不重写原生产者或已冻结输入。</p>
+  </Modal>}
+  {modal==='original'&&file&&<Modal original title={`原件 · ${file.entry.relativeUri}`} close={close} busy={busy} focusKey={nextFocusKey.current} footer={<><Button disabled={busy} onClick={backToSource}>返回清单</Button><Button disabled={busy} onClick={close}>关闭</Button></>}>
+   <dl className="pub-kv pub-original-meta">
+    <dt>fileId / 版本</dt><dd>{file.entry.fileId} · {file.chunk.revisionId}</dd>
+    <dt>整文件核验</dt><dd className="pub-hash">{file.chunk.fileSha256} · {size(file.chunk.fileBytes)}</dd>
+    <dt>读取编码</dt><dd>{file.chunk.encoding === 'utf8' ? 'UTF-8' : 'base64'} · 当前字节偏移 {file.chunk.offset}</dd>
+   </dl>
+   <pre key={`${file.entry.fileId}:${file.chunk.offset}`} id="file-content" tabIndex={0} aria-label="完整原件分段内容">{file.chunk.content}</pre>
+   <div className="pub-navigation">
+    <span>{file.chunk.nextOffset === null ? '原件内容已全部读取。' : '当前仅展示本页，继续读取下一段。'}</span>
+    <Button disabled={busy || file.chunk.nextOffset === null} onClick={() => {
+     const next = file.chunk.nextOffset;
+     if (next !== null) void openFile(file.entry, next, file.source);
+    }}>下一段</Button>
+   </div>
+  </Modal>}
+  {modal==='revoke'&&detail&&<Modal title="撤销该发布修订" close={close} busy={busy} focusKey={nextFocusKey.current} footer={<><Button disabled={busy} onClick={cancelRevoke}>取消</Button><Button kind="danger" disabled={busy||!checked||!reason.trim()||reason.length>2000} onClick={()=>void mutate('revoke')}>确认撤销</Button></>}>
+   <Notice kind="warn">撤销为单向事件，历史和已消费来源保留。新读取与新启动将阻断；运行中消费者按原任务停止并对账。</Notice><dl className="pub-kv"><dt>精确发布</dt><dd className="pub-hash">{detail.summary.publicationId} · {detail.summary.publicationHash}</dd><dt>冻结消费影响</dt><dd>{detail.consumerTaskIds.join('、')||'暂无已冻结消费者'}</dd></dl><label className="pub-field">撤销理由（必填，最多2000字）<textarea id="revoke-reason" value={reason} onChange={e=>setReason(e.target.value)} maxLength={2000}/></label><label className="pub-check"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>我确认撤销精确发布及其后续复用权限，保留历史与已消费来源。</label><p className="pub-small">取消保留未提交理由；不能使用原批准直接替换为新修订。</p>
+  </Modal>}
+ </section>
+}

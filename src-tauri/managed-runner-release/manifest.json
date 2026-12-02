@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "releaseId": "nestcraft-runner-0.1.0-linux-x86_64-v1",
+  "architecture": "x86_64",
+  "target": "x86_64-unknown-linux-musl",
+  "protocol": {
+    "deployment": 2,
+    "receipt": 1,
+    "health": "service-identity-json-v1"
+  },
+  "binarySha256": "2d849487503daafa449c661d951311b859d14ee1e568ff0778fa4fa101a6c17d",
+  "sizeBytes": 2765720,
+  "filename": "nestcraft-deployment-runner",
+  "mode": "0700"
+}

@@ -6,6 +6,9 @@ pub mod dispatch;
 pub mod examples_seed;
 pub mod demo_seed;
 pub mod execution;
+pub(crate) mod execution_artifact_publications;
+pub mod execution_evidence_host;
+pub mod execution_verification;
 pub mod chat;
 pub mod chat_binding;
 // CR-099：模拟客户端身份（仅客户端身份头，不触碰凭证）
@@ -27,6 +30,7 @@ pub mod tool_groups;
 pub mod model_probe;
 pub mod platform_agent;
 pub(crate) mod platform_context;
+pub(crate) mod platform_turn_lifecycle;
 pub mod projects;
 pub(crate) mod model_route;
 pub mod image_gen;

@@ -10,6 +10,13 @@ use std::path::{Path, PathBuf};
 
 #[path = "requirement_sources.rs"]
 mod sources;
+#[path = "requirement_semantics.rs"]
+mod semantics;
+pub use semantics::{RequirementCriterion, RequirementScenario, ScenarioArtifactDependency, ScenarioArtifactOutput, ScenarioDesign, ScenarioDesigns, ScenarioVerification,
+    acceptance_criteria, parse_scenarios, validate_ai_requirement_status, validate_ai_requirement_edit};
+pub use sources::{collect_requirement_sources, requirement_sources_for_project, read_requirement_source,
+    compile_feature_manifest, RequirementSources, RequirementSource, RequirementSourceContent,
+    RequirementFeatureManifest, RequirementObligation, RequirementFrozenSource};
 pub use sources::read_requirement_sources;
 pub use sources::__cmd__read_requirement_sources;
 pub use sources::__tauri_command_name_read_requirement_sources;

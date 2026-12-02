@@ -198,10 +198,17 @@ function HomeView() {
 /** 逐项目 IPC 不是事务：失败保留未保存勾选，仅将成功项推进到新基线。 */
 export function GrantDialog({ library, onClose, onSaved, visible = true }: { library: KnowledgeLibrary; onClose: () => void; onSaved?: () => void; visible?: boolean }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [baseline, setBaseline] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  type Permissions = { read: boolean; write: boolean; recycle: boolean };
+  const empty: Permissions = { read: false, write: false, recycle: false };
+  const [baseline, setBaseline] = useState<Record<string, Permissions>>({});
+  const [selected, setSelected] = useState<Record<string, Permissions>>({});
+  const managed = library.enabled && library.sourceKind === "managed-directory";
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [pendingOperations, setPendingOperations] = useState<api.KnowledgePendingOperation[]>([]);
+  const [pendingTotal, setPendingTotal] = useState(0);
+  type ReviewDecision = "verified-no-effect" | "verified-result";
+  const [reviewing, setReviewing] = useState<{ key: string; decision: ReviewDecision } | null>(null);
   const busy = useRef(false);
   const visibility = useRef(visible);
   visibility.current = visible;
@@ -214,13 +221,17 @@ export function GrantDialog({ library, onClose, onSaved, visible = true }: { lib
     setProjects(null);
     setError(null);
     try {
-      const [ps, gs] = await Promise.all([api.listProjects(), api.kbGrants()]);
+      const [ps, gs, pending] = await Promise.all([api.listProjects(), api.kbGrants(), api.kbOperationsPending(library.id)]);
       if (generation.current !== seq) return;
-      const granted = new Set(gs.filter((g) => g.libraryId === library.id && g.projectId && g.readAllowed).map((g) => g.projectId as string));
+      const granted: Record<string, Permissions> = Object.fromEntries(gs.filter((g) => g.libraryId === library.id && g.projectId).map((g) => [g.projectId as string, {
+        read: g.readAllowed, write: g.readAllowed && !!g.writeAllowed, recycle: g.readAllowed && !!g.recycleAllowed,
+      }]));
       loaded.current = true;
       setProjects(ps);
       setBaseline(granted);
-      setSelected(new Set(granted));
+      setSelected({ ...granted });
+      setPendingOperations(pending.items);
+      setPendingTotal(pending.total);
     } catch (e) {
       if (generation.current === seq) setError("授权状态加载失败，未更改任何权限：" + errText(e));
     }
@@ -237,15 +248,16 @@ export function GrantDialog({ library, onClose, onSaved, visible = true }: { lib
     setSaving(true);
     setError(null);
     const seq = generation.current;
-    const next = new Set(baseline);
+    const next = { ...baseline };
     const failures: string[] = [];
     // 只处理本次列出的现有项目；不创建通配权限，不将缺失记录当授权。
     for (const p of projects) {
-      const allowed = selected.has(p.id);
-      if (allowed === baseline.has(p.id)) continue;
+      const allowed = selected[p.id] ?? empty;
+      const before = baseline[p.id] ?? empty;
+      if (allowed.read === before.read && allowed.write === before.write && allowed.recycle === before.recycle) continue;
       try {
-        await api.kbGrantSet(p.id, library.id, allowed);
-        if (allowed) next.add(p.id); else next.delete(p.id);
+        await api.kbGrantPermissionsSet(p.id, library.id, allowed.read, allowed.write, allowed.recycle);
+        next[p.id] = { ...allowed };
       } catch (e) {
         failures.push(`${p.name}：${errText(e)}`);
       }
@@ -259,20 +271,62 @@ export function GrantDialog({ library, onClose, onSaved, visible = true }: { lib
     else onClose();
   };
 
+  const reconcile = async (operation: api.KnowledgePendingOperation, decision: ReviewDecision) => {
+    if (reviewing || saving) return;
+    setReviewing({ key: `${operation.projectId}:${operation.requestId}`, decision });
+    setError(null);
+    const seq = generation.current;
+    try {
+      await api.kbOperationReconcile(operation, decision);
+      const pending = await api.kbOperationsPending(library.id);
+      if (generation.current === seq) { setPendingOperations(pending.items); setPendingTotal(pending.total); }
+    } catch (e) {
+      if (generation.current === seq) setError("核对未完成，操作仍保持阻断：" + errText(e));
+    } finally { setReviewing(null); }
+  };
+
   if (!visible) return null;
   return (
-    <div className="kb-dialog kb-dialog-fit">
-      <Modal title="授权知识库" width={620} onClose={() => { if (!busy.current) onClose(); }} footer={<><button className="btn" disabled={saving} onClick={onClose}>取消</button><button className="btn primary" disabled={saving || projects === null} onClick={() => void save()}>{saving ? "保存中…" : "保存授权"}</button></>}>
+    <div className="kb-dialog kb-dialog-fit kb-grants-dialog">
+      <Modal title="授权知识库" width={700} onClose={() => { if (!busy.current) onClose(); }} footer={<><button className="btn" disabled={saving} onClick={onClose}>取消</button><button className="btn primary" disabled={saving || projects === null} onClick={() => void save()}>{saving ? "保存中…" : "保存授权"}</button></>}>
         <div className="kb-grant-box">
-          <b>{library.name}</b>
-          <p className="muted small">选择可以访问该知识库的项目，可多选。未选中的项目保持默认拒绝。</p>
-          {projects === null ? (error ? <button className="btn" onClick={() => void load()}>重新加载授权</button> : <p className="muted small">授权状态加载中…</p>) : projects.length === 0 ? <Empty title="暂无项目" desc="先创建项目，再为其授权知识库。" /> : (
+          <b className="kb-grant-title">{library.name}</b>
+          <p className="muted small">访问权限按项目分别设置。保存前的选择只保留在草稿中。</p>
+          {projects === null ? (error ? <button className="btn kb-grant-retry" onClick={() => void load()}>重新加载授权</button> : <p className="muted small" role="status">授权状态加载中…</p>) : projects.length === 0 ? <Empty title="暂无项目" desc="先创建项目，再为其授权知识库。" /> : (
             <div className="kb-grant-list" role="group" aria-label="可授权的项目列表">
-              {projects.map((p) => <label key={p.id} className="kb-grant-row"><input type="checkbox" checked={selected.has(p.id)} disabled={saving} onChange={(e) => { const checked = e.target.checked; setSelected((prev) => { const next = new Set(prev); if (checked) next.add(p.id); else next.delete(p.id); return next; }); }} /><ProjectIconTile project={p} size={26} /><span className="kb-grant-main"><b>{p.name}</b><span>{p.id} · {p.kind === "work" ? "办公" : "编码"}</span></span></label>)}
+              {projects.map((p) => {
+                const permissions = selected[p.id] ?? empty;
+                const change = (key: keyof Permissions, checked: boolean) => setSelected((prev) => {
+                  const current = prev[p.id] ?? empty;
+                  return { ...prev, [p.id]: key === "read" && !checked ? { ...empty } : { ...current, [key]: checked } };
+                });
+                return <div key={p.id} className={`kb-grant-row kb-grant-permissions${permissions.read ? " selected" : ""}`}>
+                  <div className="kb-grant-project"><ProjectIconTile project={p} size={26} /><span className="kb-grant-main"><b>{p.name}</b><span>{p.id} · {p.kind === "work" ? "办公" : "编码"}</span></span></div>
+                  <label><input aria-label={`${p.name} 读取`} type="checkbox" checked={permissions.read} disabled={saving || (!library.enabled && !permissions.read)} onChange={(e) => change("read", e.target.checked)} />读取</label>
+                  <label title={!managed ? "仅已启用的受管目录知识库可写入" : !permissions.read ? "请先授予读取权限" : "允许 AI 创建和更新 Markdown"}><input aria-label={`${p.name} 写入`} type="checkbox" checked={permissions.write} disabled={saving || !permissions.read || !managed} onChange={(e) => change("write", e.target.checked)} />写入</label>
+                  <label title={!managed ? "仅已启用的受管目录知识库可回收" : !permissions.read ? "请先授予读取权限" : "允许 AI 回收；恢复还需写入权限"}><input aria-label={`${p.name} 回收`} type="checkbox" checked={permissions.recycle} disabled={saving || !permissions.read || !managed} onChange={(e) => change("recycle", e.target.checked)} />回收</label>
+                </div>;
+              })}
             </div>
           )}
           <div className="kb-grant-all"><div><b>所有项目开放</b><span className="muted small">暂不可用：当前接口不支持持久的全项目权限，新建项目不会自动获得访问权。</span></div><button className="switch" role="switch" aria-label="所有项目开放（当前接口不支持）" aria-checked={false} disabled /></div>
-          <div className="kb-grant-note">授权仅用于只读检索与引用，不授予写入、命令执行或未授权目录访问；现有接口返回整篇 Markdown，尚无有界切片读取。</div>
+          {pendingOperations.length > 0 && <section className="kb-pending-operations" aria-label="待核对操作"><h3>待核对操作</h3><p className="muted small">此项目在本库的 AI 写入已暂停。请先核对原件与回收站；核对只解除阻断，不重试旧操作。</p>
+            {pendingOperations.map((operation) => {
+              const key = `${operation.projectId}:${operation.requestId}`;
+              const active = reviewing?.key === key ? reviewing.decision : null;
+              return <article className="kb-pending-operation" key={key} aria-busy={!!active}>
+                <b>{operation.projectName} · {({ create: "创建文档", update: "更新文档", recycle: "回收文档", restore: "恢复文档" } as Record<string, string>)[operation.operation] ?? operation.operation}</b>
+                <small>请求 {operation.requestId}{operation.relativeUri && ` · ${operation.relativeUri}`}</small>
+                <p>{operation.note}</p>
+                <div className="kb-pending-actions">
+                  <button className="btn" disabled={!!reviewing || saving} onClick={() => void reconcile(operation, "verified-no-effect")}>{active === "verified-no-effect" ? "核对中…" : "已确认未发生"}</button>
+                  <button className="btn" disabled={!!reviewing || saving} onClick={() => void reconcile(operation, "verified-result")}>{active === "verified-result" ? "核对中…" : "已核对实际结果"}</button>
+                </div>
+              </article>;
+            })}
+            {pendingTotal > pendingOperations.length && <p className="muted small">还有 {pendingTotal - pendingOperations.length} 条待核对操作，处理当前列表后继续显示。</p>}
+          </section>}
+          <div className="kb-grant-note">知识读取始终核验项目授权与原件版本。写入以当前原件版本为条件；回收可恢复，恢复同时需要写入权限。写入与回收须先开启读取，撤销读取会同时清除两项权限。AI 工具不能自行提高授权。{!managed && " 当前知识库仅可授予读取权限。"}</div>
           {error && <p className="kb-form-error" role="alert">{error}</p>}
         </div>
       </Modal>

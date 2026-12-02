@@ -1,0 +1,14 @@
+/* UI-CR111-FEAT025-TURN-v1：只影响明确选择的平台轮中断演示。 */
+html[data-turn-design="true"] .review,html[data-turn-design="true"] .stage{display:none}
+.turn-stage{padding:18px;max-width:960px;margin:0 auto}
+.turn-review{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-bottom:12px;font-size:11px;color:var(--muted)}
+.turn-review b{color:var(--accent);font-size:12px}
+.turn-review select{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:3px 6px}
+.turn-canvas{max-width:720px;margin:auto}
+.turn-canvas .sidebar{height:570px}
+.turn-canvas .platform-interruption{max-width:92%;align-self:flex-start}
+.turn-canvas .bp-reason{overflow-wrap:anywhere}
+.turn-canvas .turn-history{display:contents}
+.turn-canvas .composer textarea{height:72px;min-height:72px;overflow-y:auto}
+.turn-canvas .composer textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media(max-width:480px){.turn-stage{padding:12px}.turn-canvas .sidebar{height:640px}.turn-review{gap:8px}.turn-canvas .sb-head{flex-wrap:wrap}.turn-canvas .cap{overflow-wrap:anywhere}}

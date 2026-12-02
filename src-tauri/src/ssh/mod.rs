@@ -3,10 +3,15 @@
 //! 文件 = SFTP。注意：TermX 无开源许可证，本模块按机制重实现，未复制其代码。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::MutexGuard as AsyncMutexGuard;
+
+pub mod trust;
+pub mod managed;
+pub(crate) mod deployment;
 
 /// 锁等待与通道开启的暂定预算（毫秒）。需同机分段实测后才能冻结，
 /// 这里只保证“慢/失败辅助 I/O 不会无限期占住公共锁”，不作为提速倍数依据。
@@ -19,27 +24,68 @@ const TERM_WRITE_WAIT_MS: u64 = 3_000;
 /// 让界面拿到可重试错误而不是无限加载。预算为暂定值，需实测后复核。
 const SFTP_OP_MS: u64 = 30_000;
 
-pub struct SshHandler;
+pub struct SshHandler {
+    session_open: Arc<AtomicBool>,
+    expected_fingerprint: Option<String>,
+    observed_fingerprint: Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for SshHandler {
+    fn drop(&mut self) {
+        self.session_open.store(false, Ordering::Release);
+    }
+}
 
 #[async_trait::async_trait]
 impl russh::client::Handler for SshHandler {
     type Error = russh::Error;
 
-    // TODO：主机指纹校验（known_hosts）；当前默认接受，供内网使用
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh::keys::key::PublicKey,
+        server_public_key: &russh::keys::key::PublicKey,
     ) -> Result<bool, Self::Error> {
-        Ok(true)
+        let fingerprint = format!("SHA256:{}", server_public_key.fingerprint());
+        if let Ok(mut observed) = self.observed_fingerprint.lock() { *observed = Some(fingerprint.clone()); }
+        Ok(self.expected_fingerprint.as_deref() == Some(fingerprint.as_str()))
     }
 }
 
 pub struct SshConnection {
     pub handle: AsyncMutex<russh::client::Handle<SshHandler>>,
     pub connected_at: i64,
+    target: (String, String, u16),
+    fingerprint: String,
+    trust_revision: String,
+    session_open: Arc<AtomicBool>,
+    revoked: Arc<AtomicBool>,
 }
 
-static CONNECTIONS: Mutex<BTreeMap<String, Arc<SshConnection>>> = Mutex::new(BTreeMap::new());
+impl SshConnection {
+    fn is_open(&self) -> bool {
+        !self.revoked.load(Ordering::Acquire) && self.session_open.load(Ordering::Acquire)
+            && self.handle.try_lock().map(|handle| !handle.is_closed()).unwrap_or(true)
+    }
+    fn ensure_active(&self)->Result<(),String>{
+        if self.revoked.load(Ordering::Acquire){Err("SSH连接已由用户断开或撤销，未提交新的I/O".into())}else{Ok(())}
+    }
+    /// Validate the already pinned connection; never resolve a mutable host ID here.
+    pub(crate) fn require_identity(&self, username:&str, host:&str, port:u16, fingerprint:&str, revision:&str)->Result<(),String>{
+        self.ensure_active()?;
+        if self.target.0!=username || !self.target.1.eq_ignore_ascii_case(host) || self.target.2!=port
+            || self.fingerprint!=fingerprint || self.trust_revision!=revision || !self.is_open() {
+            return Err("受管连接与冻结目标身份不一致或已关闭，未提交新的I/O".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct ConnectionSlot {
+    generation: u64,
+    target: Option<(String, String, u16)>,
+    connection: Option<Arc<SshConnection>>,
+}
+static CONNECTIONS: Mutex<BTreeMap<String, ConnectionSlot>> = Mutex::new(BTreeMap::new());
 /// 终端会话：termId -> Channel（读取任务持有；写入走 handle.data）
 static TERMS: Mutex<BTreeMap<String, TermSession>> = Mutex::new(BTreeMap::new());
 
@@ -49,11 +95,8 @@ pub struct TermSession {
     pub closed: bool,
 }
 
-/// 按主机记录 id 判断连接状态（与 user@host:port 键分开维护）。
-static CONNECTED_HOSTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
-
 pub fn is_connected(host_id: &str) -> bool {
-    CONNECTED_HOSTS.lock().unwrap().contains_key(host_id)
+    CONNECTIONS.lock().unwrap().get(host_id).and_then(|slot|slot.connection.as_ref()).is_some_and(|connection| connection.is_open())
 }
 
 pub async fn connect(
@@ -62,25 +105,74 @@ pub async fn connect(
     port: u16,
     username: &str,
     auth: &crate::commands::servers::HostAuth,
+    expected_fingerprint: &str,
+    expected_revision: &str,
 ) -> Result<(), String> {
-    let key = format!("{}@{}:{}", username, host, port);
+    // Record before the first await. Disconnect invalidates in-flight authentication too.
+    let (generation, previous) = {
+        let mut slots = CONNECTIONS.lock().map_err(|_| "SSH连接表不可用")?;
+        let slot = slots.entry(host_id.to_string()).or_default();
+        slot.generation = slot.generation.checked_add(1).ok_or("SSH连接世代溢出")?;
+        slot.target = Some((username.to_string(),host.to_string(),port));
+        let old=slot.connection.take();
+        if let Some(ref old) = old { old.revoked.store(true,Ordering::Release); }
+        (slot.generation,old)
+    };
+    if let Some(previous)=previous {best_effort_disconnect(&previous).await;}
     let config = Arc::new(russh::client::Config {
         inactivity_timeout: Some(std::time::Duration::from_secs(600)),
         keepalive_interval: Some(std::time::Duration::from_secs(15)),
         keepalive_max: 4,
         ..Default::default()
     });
-    let addr = format!("{}:{}", host, port);
-    let mut handle = russh::client::connect(config, addr.clone(), SshHandler)
-        .await
-        .map_err(|e| format!("SSH 连接失败（{}）：{}", addr, e))?;
-    authenticate(&mut handle, username, auth).await?;
-    CONNECTIONS.lock().unwrap().insert(
-        key.clone(),
-        Arc::new(SshConnection { handle: AsyncMutex::new(handle), connected_at: crate::models::now_ms() }),
-    );
-    CONNECTED_HOSTS.lock().unwrap().insert(host_id.to_string(), key);
+    let connection = open_connection(config, host, port, username, auth, expected_fingerprint).await?;
+    if !connection.is_open() {
+        return Err("SSH 连接在认证后已关闭".into());
+    }
+    let connection = Arc::new(SshConnection { trust_revision: expected_revision.to_string(), ..connection });
+    let published = {
+        let mut slots=CONNECTIONS.lock().map_err(|_|"SSH连接表不可用")?;
+        let slot=slots.get_mut(host_id).ok_or("SSH连接已撤销")?;
+        if slot.generation==generation {slot.connection=Some(connection.clone());true} else {false}
+    };
+    if !published {
+        connection.revoked.store(true,Ordering::Release);
+        best_effort_disconnect(&connection).await;
+        return Err("SSH_CONNECT_CANCELLED：连接期间已断开或由新连接取代".into());
+    }
     Ok(())
+}
+
+async fn open_connection(
+    config: Arc<russh::client::Config>,
+    host: &str,
+    port: u16,
+    username: &str,
+    auth: &crate::commands::servers::HostAuth,
+    expected_fingerprint: &str,
+) -> Result<SshConnection, String> {
+    if expected_fingerprint.is_empty() { return Err("SSH_HOST_UNTRUSTED: 尚未确认主机身份".into()); }
+    let session_open = Arc::new(AtomicBool::new(true));
+    let observed = Arc::new(Mutex::new(None));
+    let handler = SshHandler { session_open: session_open.clone(), expected_fingerprint: Some(expected_fingerprint.into()), observed_fingerprint: observed.clone() };
+    let mut handle = russh::client::connect(config, (host, port), handler)
+        .await
+        .map_err(|error| {
+            match observed.lock().ok().and_then(|v| v.clone()) {
+                Some(actual) if actual != expected_fingerprint => format!("SSH_HOST_KEY_CHANGED: 主机公钥与已确认指纹不一致，连接已阻止（当前 {actual}）"),
+                _ => format!("SSH 连接失败（{host}:{port}）：{error}"),
+            }
+        })?;
+    authenticate(&mut handle, username, auth).await?;
+    Ok(SshConnection {
+        handle: AsyncMutex::new(handle),
+        connected_at: crate::models::now_ms(),
+        target: (username.to_string(), host.to_string(), port),
+        fingerprint: expected_fingerprint.into(),
+        trust_revision: "legacy".into(),
+        session_open,
+        revoked: Arc::new(AtomicBool::new(false)),
+    })
 }
 
 /// 认证（none / password / publickey）。connect 与 test_connect 共用同一实现，
@@ -119,16 +211,17 @@ const TEST_CONNECT_TIMEOUT_SECS: u64 = 10;
 /// 测试连接探测远端系统名；非 Linux（无 /etc/os-release）回退 uname -s。
 const TEST_OS_CMD: &str = "cat /etc/os-release 2>/dev/null | grep -E '^PRETTY_NAME=' || uname -s";
 
-/// 一次性连接测试：建连并认证后立即断开；不写入 CONNECTIONS / CONNECTED_HOSTS，
+/// 一次性连接测试：建连并认证后立即断开；不写入连接表，
 /// 因此不会把主机标记为已连接。返回 (系统名文本, 耗时毫秒)。
 pub async fn test_connect(
     host: &str,
     port: u16,
     username: &str,
     auth: &crate::commands::servers::HostAuth,
+    expected_fingerprint: &str,
+    expected_revision: &str,
 ) -> Result<(String, i64), String> {
     let started = std::time::Instant::now();
-    let addr = format!("{}:{}", host, port);
     let config = Arc::new(russh::client::Config {
         inactivity_timeout: Some(Duration::from_secs(30)),
         keepalive_interval: Some(Duration::from_secs(15)),
@@ -136,20 +229,11 @@ pub async fn test_connect(
         ..Default::default()
     });
     // 建连 + 认证整段限时；超时后未返回的 handle 由 Drop 回收，不会注册到任何全局表。
-    let establish = async {
-        let mut handle = russh::client::connect(config, addr.clone(), SshHandler)
-            .await
-            .map_err(|e| format!("SSH 连接失败（{}）：{}", addr, e))?;
-        authenticate(&mut handle, username, auth).await?;
-        Ok::<ClientHandle, String>(handle)
-    };
-    let handle = tokio::time::timeout(Duration::from_secs(TEST_CONNECT_TIMEOUT_SECS), establish)
-        .await
-        .map_err(|_| format!("连接超时（{}s）", TEST_CONNECT_TIMEOUT_SECS))??;
-    // 临时连接对象只存在于本栈帧，不进入 CONNECTIONS（不注册 = 不影响连接状态）。
-    let conn = SshConnection {
-        handle: AsyncMutex::new(handle),
-        connected_at: crate::models::now_ms(),
+    let establish = open_connection(config, host, port, username, auth, expected_fingerprint);
+    let conn = match tokio::time::timeout(Duration::from_secs(TEST_CONNECT_TIMEOUT_SECS), establish).await {
+        Err(_) => return Err(format!("连接超时（{}s）", TEST_CONNECT_TIMEOUT_SECS)),
+        Ok(Err(error)) => return Err(error),
+        Ok(Ok(connection)) => SshConnection { trust_revision: expected_revision.to_string(), ..connection },
     };
     let probe = exec_command(&conn, TEST_OS_CMD, 10).await;
     // 探测失败也要先尽力断开，再把原始错误返回（不因断开失败改变结论）。
@@ -174,43 +258,54 @@ fn parse_os_name(output: &str) -> String {
 
 /// 一次性连接的断开：锁等待与发送都限时，任何失败都忽略。
 async fn best_effort_disconnect(conn: &SshConnection) {
-    if let Ok(handle) = lock_conn(conn, "测试连接断开", LOCK_WAIT_MS).await {
+    if let Ok(handle) = lock_conn(conn, "断开连接", LOCK_WAIT_MS).await {
         let _ = tokio::time::timeout(
             Duration::from_millis(LOCK_WAIT_MS),
-            handle.disconnect(russh::Disconnect::ByApplication, "test", "en"),
+            handle.disconnect(russh::Disconnect::ByApplication, "client disconnect", "en"),
         )
         .await;
     }
 }
 
-pub fn conn_key(username: &str, host: &str, port: u16) -> String {
-    format!("{}@{}:{}", username, host, port)
-}
-
-pub async fn disconnect(host_id: &str, username: &str, host: &str, port: u16) {
-    let key = CONNECTED_HOSTS
-        .lock()
-        .unwrap()
-        .remove(host_id)
-        .unwrap_or_else(|| conn_key(username, host, port));
-    // 先在独立作用域取出连接（MutexGuard 不能跨 await）
-    let conn = { CONNECTIONS.lock().unwrap().remove(&key) };
+pub async fn disconnect(host_id: &str) {
+    let conn = {
+        let mut slots=CONNECTIONS.lock().unwrap();
+        let slot=slots.entry(host_id.to_string()).or_default();
+        slot.generation=slot.generation.saturating_add(1);
+        let connection=slot.connection.take();
+        if let Some(ref connection)=connection {connection.revoked.store(true,Ordering::Release);}
+        connection
+    };
     if let Some(conn) = conn {
-        // 断开同样不能让辅助 I/O 无限期拖延：锁等待与发送都限时。
-        if let Ok(handle) = lock_conn(&conn, "断开连接", LOCK_WAIT_MS).await {
-            let _ = tokio::time::timeout(
-                Duration::from_millis(LOCK_WAIT_MS),
-                handle.disconnect(russh::Disconnect::ByApplication, "user disconnect", "en"),
-            )
-            .await;
-        }
+        best_effort_disconnect(&conn).await;
     }
-    let _ = host_id;
 }
 
-pub fn get_connection(username: &str, host: &str, port: u16) -> Option<Arc<SshConnection>> {
-    let key = conn_key(username, host, port);
-    CONNECTIONS.lock().unwrap().get(&key).cloned()
+pub fn get_connection(host_id: &str, username: &str, host: &str, port: u16, expected_fingerprint: &str, expected_revision: &str) -> Option<Arc<SshConnection>> {
+    let connection = CONNECTIONS.lock().unwrap().get(host_id)?.connection.clone()?;
+    let (connected_user, connected_host, connected_port) = &connection.target;
+    (connected_user == username && connected_host.eq_ignore_ascii_case(host) && *connected_port == port && connection.fingerprint == expected_fingerprint && connection.trust_revision == expected_revision && connection.is_open())
+        .then_some(connection)
+}
+
+/// Only reads the public host key. The handler rejects the handshake before authentication.
+pub async fn probe_host_key(host: &str, port: u16) -> Result<String,String> {
+    let observed = Arc::new(Mutex::new(None));
+    let handler = SshHandler { session_open: Arc::new(AtomicBool::new(true)), expected_fingerprint: None, observed_fingerprint: observed.clone() };
+    let config = Arc::new(russh::client::Config::default());
+    let outcome = tokio::time::timeout(Duration::from_secs(10),russh::client::connect(config,(host,port),handler)).await;
+    let fingerprint = observed.lock().map_err(|_| "SSH 指纹探测锁不可用")?.clone();
+    if let Some(fingerprint) = fingerprint { return Ok(fingerprint); }
+    match outcome {
+        Err(_) => Err("读取主机指纹超时（10s）；未发送登录凭据".into()),
+        Ok(Err(error)) => Err(format!("读取主机指纹失败：{error}；未发送登录凭据")),
+        Ok(Ok(_)) => Err("主机未提供可核验的公钥；未发送登录凭据".into()),
+    }
+}
+
+pub async fn disconnect_target(target: &trust::HostKeyTarget) {
+    let ids = CONNECTIONS.lock().map(|connections| connections.iter().filter(|(_,slot)| slot.target.as_ref().is_some_and(|(user,host,port)| user == &target.username && host.eq_ignore_ascii_case(&target.host) && *port == target.port)).map(|(id,_)| id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    for id in ids { disconnect(&id).await; }
 }
 
 type ClientHandle = russh::client::Handle<SshHandler>;
@@ -239,9 +334,12 @@ async fn lock_conn<'a>(
 /// 只在锁内完成通道开启（含服务端确认等待，且受超时约束），返回前释放句柄；
 /// 之后的 SFTP 目录读取、命令等待、终端读写都不再持有公共锁。
 async fn open_channel(conn: &SshConnection, stage: &str) -> Result<ClientChannel, String> {
+    if !conn.is_open() {return Err(format!("{stage}：SSH连接已断开或撤销"));}
     let handle = lock_conn(conn, stage, LOCK_WAIT_MS).await?;
+    if conn.revoked.load(Ordering::Acquire) {return Err(format!("{stage}：SSH连接已撤销"));}
     match tokio::time::timeout(Duration::from_millis(CHANNEL_OPEN_MS), handle.channel_open_session()).await {
-        Ok(Ok(channel)) => Ok(channel),
+        Ok(Ok(channel)) if !conn.revoked.load(Ordering::Acquire) => Ok(channel),
+        Ok(Ok(_)) => Err(format!("{stage}：SSH连接已撤销")),
         Ok(Err(e)) => Err(format!("{stage}：打开 SSH 通道失败：{e}")),
         Err(_) => Err(format!("{stage}：打开 SSH 通道超时（{CHANNEL_OPEN_MS}ms）")),
     }
@@ -306,12 +404,13 @@ pub async fn open_terminal(
 }
 
 /// 向终端写入输入。
-pub async fn term_write(username: &str, host: &str, port: u16, term_id: &str, data: &str) -> Result<(), String> {
-    let conn = get_connection(username, host, port).ok_or("连接已断开")?;
+pub async fn term_write(host_id: &str, username: &str, host: &str, port: u16, term_id: &str, data: &str) -> Result<(), String> {
+    let trusted = trust::required_global(&trust::HostKeyTarget::new(host,port,username)?)?;
+    let conn = get_connection(host_id, username, host, port, &trusted.fingerprint, &trusted.revision).ok_or("连接已断开")?;
     let channel_id = {
         let terms = TERMS.lock().unwrap();
         let t = terms.get(term_id).ok_or("终端不存在")?;
-        if t.closed {
+        if t.closed || t.host_id != host_id {
             return Err("终端已关闭".into());
         }
         t.channel_id
@@ -326,10 +425,9 @@ pub async fn term_write(username: &str, host: &str, port: u16, term_id: &str, da
     .map_err(|_| "终端输入：写入失败".to_string())
 }
 
-pub async fn term_resize(username: &str, host: &str, port: u16, term_id: &str, cols: u32, rows: u32) -> Result<(), String> {
+pub async fn term_resize(host_id: &str, username: &str, host: &str, port: u16, term_id: &str, cols: u32, rows: u32) -> Result<(), String> {
     // 通道窗口变更通过 shell 输入 stty 实现（避免与读取任务争锁）
-    let _ = term_id;
-    term_write(username, host, port, term_id, &format!("stty cols {} rows {}\n", cols, rows)).await
+    term_write(host_id, username, host, port, term_id, &format!("stty cols {} rows {}\n", cols, rows)).await
 }
 
 pub fn close_terminal(term_id: &str) {
@@ -343,6 +441,7 @@ pub async fn exec_command(
     timeout_secs: u64,
 ) -> Result<(String, i32), String> {
     let mut channel = open_channel(conn, "命令执行").await?;
+    if conn.revoked.load(Ordering::Acquire) {return Err("命令尚未提交，SSH连接已撤销".into());}
     tokio::time::timeout(
         Duration::from_millis(CHANNEL_SETUP_MS),
         channel.exec(true, command),
@@ -351,7 +450,7 @@ pub async fn exec_command(
     .map_err(|_| format!("命令执行：提交命令超时（{CHANNEL_SETUP_MS}ms）"))?
     .map_err(|e| format!("命令执行：提交命令失败：{e}"))?;
     let mut out = Vec::new();
-    let mut code = 0;
+    let mut code = None;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
     loop {
         let msg = tokio::time::timeout_at(deadline, channel.wait()).await;
@@ -360,17 +459,20 @@ pub async fn exec_command(
             Ok(None) => break,
             Ok(Some(russh::ChannelMsg::Data { ref data })) => out.extend_from_slice(data),
             Ok(Some(russh::ChannelMsg::ExtendedData { ref data, .. })) => out.extend_from_slice(data),
-            Ok(Some(russh::ChannelMsg::ExitStatus { exit_status })) => code = exit_status as i32,
-            Ok(Some(russh::ChannelMsg::Close)) | Ok(None) => break,
+            Ok(Some(russh::ChannelMsg::ExitStatus { exit_status })) => code = Some(exit_status as i32),
+            Ok(Some(russh::ChannelMsg::Close)) => break,
             Ok(Some(_)) => {}
         }
     }
+    let code = code.ok_or("SSH 命令通道已关闭，未收到退出状态")?;
     Ok((decode_bytes(&out), code))
 }
 
 /// SFTP 列目录。
 pub async fn sftp_list(conn: &SshConnection, path: &str) -> Result<Vec<(String, bool, u64)>, String> {
     let channel = open_channel(conn, "SFTP 目录").await?;
+    tokio::time::timeout(Duration::from_millis(CHANNEL_SETUP_MS),channel.request_subsystem(true,"sftp"))
+        .await.map_err(|_| "SFTP：请求子系统超时".to_string())?.map_err(|e|format!("SFTP子系统请求失败：{e}"))?;
     // 通道确认后即释放公共锁：目录读取可能很慢，不能挡住终端打开与输入。
     let sftp = tokio::time::timeout(
         Duration::from_millis(CHANNEL_SETUP_MS),
@@ -401,6 +503,8 @@ pub async fn sftp_list(conn: &SshConnection, path: &str) -> Result<Vec<(String, 
 /// SFTP 读文件（UTF-8）。
 pub async fn sftp_read(conn: &SshConnection, path: &str) -> Result<String, String> {
     let channel = open_channel(conn, "SFTP 读取").await?;
+    tokio::time::timeout(Duration::from_millis(CHANNEL_SETUP_MS),channel.request_subsystem(true,"sftp"))
+        .await.map_err(|_| "SFTP：请求子系统超时".to_string())?.map_err(|e|format!("SFTP子系统请求失败：{e}"))?;
     let sftp = tokio::time::timeout(
         Duration::from_millis(CHANNEL_SETUP_MS),
         russh_sftp::client::SftpSession::new(channel.into_stream()),
@@ -427,10 +531,55 @@ pub fn decode_bytes(data: &[u8]) -> String {
 }
 
 pub mod testserver;
+#[cfg(test)]
+pub(crate) mod sftp_fixture;
 
 #[cfg(test)]
 mod timeout_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn normal_sftp_reads_and_managed_transfer_use_real_subsystem(){
+        let (port,_)=sftp_fixture::start(Duration::ZERO).await;
+        let key=probe_host_key("127.0.0.1",port).await.unwrap();
+        let auth=crate::commands::servers::HostAuth::Password{password:"smoke-pass".into()};
+        connect("cr107-sftp","127.0.0.1",port,"smoke",&auth,&key,"fixture").await.unwrap();
+        let conn=get_connection("cr107-sftp","smoke","127.0.0.1",port,&key,"fixture").unwrap();
+        let listing=sftp_list(&conn,"/srv/site").await.unwrap();
+        assert_eq!(listing,vec![("readme.txt".to_string(),false,12)]);
+        assert_eq!(sftp_read(&conn,"/srv/site/readme.txt").await.unwrap(),"fixture body");
+        managed::upload(&conn,"/srv/site","artifact.txt",b"upload payload").await.unwrap();
+        assert_eq!(managed::download(&conn,"/srv/site","artifact.txt").await.unwrap(),b"upload payload");
+        assert!(managed::upload(&conn,"/srv/site","artifact.txt",b"overwrite").await.is_err());
+        disconnect("cr107-sftp").await;
+        assert!(sftp_read(&conn,"/srv/site/readme.txt").await.is_err(),"retained Arc must not issue new I/O after disconnect");
+    }
+
+    #[tokio::test]
+    async fn disconnect_during_authentication_prevents_late_registration(){
+        let (port,attempts)=sftp_fixture::start(Duration::from_millis(250)).await;
+        let key=probe_host_key("127.0.0.1",port).await.unwrap();
+        let task=tokio::spawn(async move{let auth=crate::commands::servers::HostAuth::Password{password:"smoke-pass".into()};connect("cr107-race","127.0.0.1",port,"smoke",&auth,&key,"fixture").await});
+        tokio::time::timeout(Duration::from_secs(5),async{while attempts.load(Ordering::SeqCst)==0{tokio::task::yield_now().await;}}).await.unwrap();
+        disconnect("cr107-race").await;
+        assert!(task.await.unwrap().unwrap_err().contains("SSH_CONNECT_CANCELLED"));
+        assert!(!is_connected("cr107-race"));
+    }
+
+    #[tokio::test]
+    async fn untrusted_probe_and_changed_key_never_send_password() {
+        let (port,attempts)=testserver::start_with_auth_counter().await.unwrap();
+        let expected=probe_host_key("127.0.0.1",port).await.unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst),0,"公钥探测不得认证");
+        let auth=crate::commands::servers::HostAuth::Password{password:"smoke-pass".into()};
+        assert!(connect("cr107-key-mismatch","127.0.0.1",port,"smoke",&auth,"SHA256:wrong-key","r1").await.unwrap_err().contains("SSH_HOST_KEY_CHANGED"));
+        assert_eq!(attempts.load(Ordering::SeqCst),0,"变更公钥必须在发送密码前拒绝");
+        connect("cr107-trusted","127.0.0.1",port,"smoke",&auth,&expected,"r1").await.unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst),1);
+        assert!(get_connection("cr107-trusted","smoke","127.0.0.1",port,&expected,"r2").is_none(),"撤销重信任后不能复用旧revision");
+        assert!(get_connection("cr107-trusted","another-user","127.0.0.1",port,&expected,"r1").is_none());
+        disconnect("cr107-trusted").await;
+    }
 
     /// 锁被长期占用时必须按预算返回可读错误，而不是无限期等待（AC-STORY-035-CR068-02）。
     #[tokio::test]
@@ -456,16 +605,19 @@ mod timeout_tests {
             let host = "127.0.0.1";
             let user = "smoke";
             let host_id = "cr068-lock-wait-test";
+            let expected = probe_host_key(host,port).await.expect("仅读取本机夹具公钥");
             connect(
                 host_id,
                 host,
                 port,
                 user,
                 &crate::commands::servers::HostAuth::Password { password: "smoke-pass".to_string() },
+                &expected,
+                "test-revision",
             )
             .await
             .expect("连接本机测试服务器");
-            let conn = get_connection(user, host, port).expect("取得连接");
+            let conn = get_connection(host_id, user, host, port, &expected, "test-revision").expect("取得连接");
 
             // 模拟辅助 I/O 长期占用共享句柄：终端打开必须在锁等待预算内失败并给出原因。
             let held = conn.handle.lock().await;
@@ -482,7 +634,7 @@ mod timeout_tests {
                 .await
                 .expect("释放锁后终端应可打开");
             close_terminal(&term);
-            disconnect(host_id, user, host, port).await;
+            disconnect(host_id).await;
         };
         tokio::time::timeout(Duration::from_secs(30), run).await.expect("测试整体超时");
     }

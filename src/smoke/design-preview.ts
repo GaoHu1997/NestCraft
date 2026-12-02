@@ -295,6 +295,7 @@ let avatarImage: { path: string; hash: string } | null = null;
   const grants = new Map<string, Set<string>>([
     ["PRJ-1042", new Set(["KB-01", "KB-02"])], ["PRJ-1031", new Set()], ["PRJ-1018", new Set(["KB-02"])], ["PRJ-1009", new Set()],
   ]);
+  const knowledgeWriteGrants = new Map<string, { writeAllowed: boolean; recycleAllowed: boolean }>();
   const noteSeeds: Record<string, [string, string, string, string][]> = {
     "KB-01": [
       ["KD-011", "研发交付指南", "流程/交付.md", "## 派发前\n确认需求、设计版本与 AC。\n\n## 执行中\n失败保留记录，高风险行为逐次审批。\n\n## 交付\n技术验证不等于用户验收。"],
@@ -1589,9 +1590,17 @@ let avatarImage: { path: string; hash: string } | null = null;
   on("kb_search", a => searchNotes(strings(a.libIds, "libIds"), str(a, "query")));
   on("kb_grants", a => {
     const pid = a.projectId == null ? null : projectById(str(a, "projectId")).id;
-    const result: LibraryGrant[] = libraries.map(l => ({ libraryId: l.id, libraryName: l.name, projectId: pid, readAllowed: pid !== null && (grants.get(pid)?.has(l.id) ?? false) })); return result;
+    const result: LibraryGrant[] = libraries.flatMap(l => (pid === null ? projects : [projectById(pid)]).map(p => ({ libraryId: l.id, libraryName: l.name, projectId: p.id, readAllowed: grants.get(p.id)?.has(l.id) ?? false, writeAllowed: knowledgeWriteGrants.get(`${p.id}:${l.id}`)?.writeAllowed ?? false, recycleAllowed: knowledgeWriteGrants.get(`${p.id}:${l.id}`)?.recycleAllowed ?? false }))); return result;
   });
-  on("kb_grant_set", a => { const p = projectById(str(a, "projectId")), l = library(str(a, "libraryId")), allowed = bool(a.readAllowed, "readAllowed"); const set = grants.get(p.id) ?? new Set<string>(); if (allowed) set.add(l.id); else set.delete(l.id); grants.set(p.id, set); return null; });
+  on("kb_grant_set", a => { const p = projectById(str(a, "projectId")), l = library(str(a, "libraryId")), allowed = bool(a.readAllowed, "readAllowed"); const set = grants.get(p.id) ?? new Set<string>(); if (allowed) set.add(l.id); else set.delete(l.id); grants.set(p.id, set); knowledgeWriteGrants.delete(`${p.id}:${l.id}`); return null; });
+  on("kb_grant_permissions_set", a => {
+    const p = projectById(str(a, "projectId")), l = library(str(a, "libraryId"));
+    const readAllowed = bool(a.readAllowed, "readAllowed"), writeAllowed = bool(a.writeAllowed, "writeAllowed"), recycleAllowed = bool(a.recycleAllowed, "recycleAllowed");
+    if (!readAllowed && (writeAllowed || recycleAllowed)) fail("写入和回收须先开启读取");
+    if ((writeAllowed || recycleAllowed) && (!l.enabled || l.sourceKind !== "managed-directory")) fail("仅已启用受管知识库可写");
+    const set = grants.get(p.id) ?? new Set<string>(); if (readAllowed) set.add(l.id); else set.delete(l.id); grants.set(p.id, set);
+    knowledgeWriteGrants.set(`${p.id}:${l.id}`, { writeAllowed, recycleAllowed }); return null;
+  });
   on("kb_gateway", gateway);
 
   on("git_status", a => gitStatus(projectByRoot(a.repoPath)));
@@ -1814,6 +1823,10 @@ export async function installDesignPreview(): Promise<void> {
       const value = await mockedInvoke(command, args, options);
       if (command === "plugin:event|unlisten" && value === undefined) return null; // 官方 void，显式成功。
       if (value === undefined) fail(`命令 ${command} 返回 undefined；已拒绝`);
+      // The isolated fixture mirrors the desktop event only after a successful host mutation.
+      if (command === "server_save" || command === "server_delete") {
+        await mockedInvoke("plugin:event|emit", { event: "servers-changed", payload: null });
+      }
       return value;
     };
     // 不使用 mockConvertFileSrc 的 asset.localhost URL，避免哪怕意外的外部资源请求。

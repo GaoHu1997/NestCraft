@@ -611,6 +611,10 @@ window.UI = (function () {
   function captureView(w, captureDom) {
     if (!w) return;
     if (captureDom) {
+      const aiInput = $("#ai-input");
+      if (aiInput && document.activeElement === aiInput) {
+        store.aiInputSelection = { start: aiInput.selectionStart, end: aiInput.selectionEnd, direction: aiInput.selectionDirection, scrollTop: aiInput.scrollTop };
+      }
       const code = $("#code-editor"), design = $("#design-editor"), term = $("#term-input");
       if (code && store.codeEdit) store.codeDraft = code.value;
       if (design && store.designEdit) store.designDraft = design.value;
@@ -640,6 +644,11 @@ window.UI = (function () {
     store.active = id;
     if (window.OfficeAI) window.OfficeAI.activate(next);
     applyView(next);
+    // UI-CR111-FEAT001-v1：窄屏进入项目时先保留正文和项目页签。
+    if (next.kind === "project" && window.innerWidth <= 960) {
+      store.aiOpen = false;
+      if (next.viewStates) next.viewStates.aiOpen = false;
+    }
     renderedWindowId = null; restoreView = true;
     document.body.classList.remove("nav-open");
     render();
@@ -700,7 +709,7 @@ window.UI = (function () {
     if (w.kind === "home") return store.homePage === "knowledge" ? "知识库" : store.homePage === "servers" ? "服务器管理" : store.homePage === "projects" ? "项目管理" : "概览";
     if (w.kind === "project") { const p = D.projects.find(x => x.id === w.refId); return p ? "项目管理 / " + p.name : "项目"; }
     if (w.kind === "library") { const l = D.knowledge.libraries.find(x => x.id === w.refId); return l ? "知识库 / " + l.name : "知识库"; }
-    if (w.kind === "server") return "服务器管理";
+    if (w.kind === "server") { const s = D.servers.find(x => x.id === w.refId); return s ? s.name : "服务器"; }
     return "概览";
   }
   function navItem(page, iconName, label, count) {
@@ -887,7 +896,25 @@ window.UI = (function () {
       }
     }
     if (window.PaneResize) window.PaneResize.afterRender();
+    if (showAI && window.innerWidth <= 960) {
+      const panel = $(".ai-panel");
+      if (panel) {
+        panel.classList.remove("pane-collapsed");
+        panel.style.setProperty("width", "min(392px, calc(100vw - 18px))", "important");
+      }
+    }
     if (window.AIPanel && window.AIPanel.afterRender) window.AIPanel.afterRender();
+    if (showAI && store.aiInputSelection && $("#ai-input")) {
+      const input = $("#ai-input"), selection = store.aiInputSelection;
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(selection.start, selection.end, selection.direction);
+      input.scrollTop = selection.scrollTop;
+      store.aiInputSelection = null;
+    }
+    if (!showAI && store.aiInputSelection) {
+      const toggle = $(".ws-tabs .ai-toggle-btn");
+      if (toggle) toggle.focus({ preventScroll: true });
+    }
     const oldMenu = document.getElementById("req-menu");
     if (oldMenu) oldMenu.remove();
     if (store.reqMenu && window.Screens && Screens.reqMenuHtml) document.body.insertAdjacentHTML("beforeend", Screens.reqMenuHtml());

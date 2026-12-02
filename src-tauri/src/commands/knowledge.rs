@@ -1,5 +1,5 @@
 //! CR-045: managed local library files, derived Markdown index, explicit user writes.
-//! AI gateway remains read-only and rechecks project grants + enabled libraries every call.
+//! AI reads recheck source/grants; managed writes require separate owner permissions.
 
 use crate::db;
 use crate::models::{now_ms, new_id, KnowledgeHit, KnowledgeLibrary, LibraryGrant, NoteContent, NoteNode};
@@ -28,6 +28,8 @@ pub mod snapshot;
 pub mod transfers;
 #[path = "kb_preview.rs"]
 pub mod preview;
+#[path = "kb_ai.rs"]
+pub mod ai;
 #[path = "memory_sync.rs"]
 pub(crate) mod memory_sync;
 pub use files::{ExportResult, ImportOutcome, KnowledgeFileData, KnowledgeFileInfo, RecycleItem, UploadItem, UploadResult};
@@ -161,7 +163,8 @@ fn publish_note(conn: &Connection, id: &str, rel: &str, content: &str) -> Result
     // CR-089：语义向量与正文解耦；编码失败只记日志，不影响已保存的正文。
     if is_md {
         let chunks = semantic::chunk_text(content);
-        if let Err(error) = semantic::upsert_embeddings(conn, id, &note_id, rel, &hash, &chunks) {
+        let semantic_revision = semantic::source_revision(content.as_bytes());
+        if let Err(error) = semantic::upsert_embeddings(conn, id, &note_id, rel, &semantic_revision, &chunks) {
             eprintln!("[CR-089] 语义索引更新失败（正文已保存）：{error}");
         }
     }
@@ -315,7 +318,8 @@ pub fn kb_create_library(name: String) -> Result<String, String> {
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let root = crate::commands::general::knowledge_root(conn)?;
     let dir = provision_library_dir(&root, name.trim())?;
-    kb_save_inner(name.trim(), &dir.to_string_lossy())
+    let root = files::SafeRoot::new(&dir)?;
+    register_library(conn, name.trim(), &root)
 }
 #[tauri::command]
 pub fn kb_save(app: tauri::AppHandle, name: String, source_ref: String) -> Result<String, String> {
@@ -329,10 +333,14 @@ pub(crate) fn kb_save_inner(name: &str, source_ref: &str) -> Result<String, Stri
     let root = files::SafeRoot::new(Path::new(source_ref))?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    register_library(conn, name.trim(), &root)
+}
+
+fn register_library(conn: &Connection, name: &str, root: &files::SafeRoot) -> Result<String, String> {
     let id = new_id("kb");
     conn.execute(
         "INSERT INTO knowledge_library(id,name,sourceKind,sourceRef,revision,enabled,createdAt) VALUES(?1,?2,'managed-directory',?3,0,1,?4)",
-        rusqlite::params![id,name.trim(),root.path.to_string_lossy(),now_ms()],
+        rusqlite::params![id,name,root.path.to_string_lossy(),now_ms()],
     ).map_err(|e| e.to_string())?;
     Ok(id)
 }
@@ -585,6 +593,7 @@ pub async fn kb_import_docs(id: String, parent_relative_uri: String) -> Result<I
     if initial.path != enabled_root(conn, &id)?.path { return Err("选择期间知识库根发生变化，未导入".into()); }
     let outcome = files::import_file(&mut enabled_root(conn, &id)?, &parent_relative_uri, &paths[0])?;
     for rel in &outcome.created { note_imported(conn, &id, rel); }
+    preview::warm_imported(&id, outcome.created.iter().map(String::as_str));
     Ok(outcome)
 }
 #[tauri::command]
@@ -675,6 +684,7 @@ fn upload_selected(conn: &Connection, id: &str, parent: &str, paths: Option<Vec<
             Err(error) => item.error = Some(error),
             Ok(rels) => {
                 item.success = !rels.is_empty();
+                preview::warm_imported(id, rels.iter().map(String::as_str));
                 if let Some(rel) = rels.first() {
                     item.note_id = Some(files::file_id(rel));
                     item.relative_uri = Some(rel.clone());
@@ -762,6 +772,10 @@ fn search_candidates_bounded(
     }
     let parsed = crate::commands::kb_index::parse_query(query)?;
     if parsed.is_empty() { return Ok((vec![], false)); }
+    // Keep normal long natural-language questions available to semantic
+    // retrieval without feeding an oversized expression to FTS or falling
+    // through to the snapshot literal scan path.
+    if parsed.keyword_limited { return Ok((vec![], true)); }
     let mut merged: Vec<(KnowledgeHit, bool, f64, crate::commands::kb_index::RawHit)> = vec![];
     let mut incomplete = false;
     for lib in libs {
@@ -836,32 +850,54 @@ pub fn kb_search(lib_ids: Vec<String>, query: String) -> Result<Vec<KnowledgeHit
 pub fn kb_grants(project_id: Option<String>) -> Result<Vec<LibraryGrant>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    ai::migrate(conn)?;
     let mut stmt = conn.prepare(
-        "SELECT l.id,l.name,g.projectId,COALESCE(g.readAllowed,0) FROM knowledge_library l
-         LEFT JOIN project_library_grant g ON g.libraryId=l.id AND (?1 IS NULL OR g.projectId=?1) ORDER BY l.name",
+        "SELECT l.id,l.name,g.projectId,COALESCE(g.readAllowed,0),
+         CASE WHEN g.readAllowed=1 THEN COALESCE(w.writeAllowed,0) ELSE 0 END,
+         CASE WHEN g.readAllowed=1 THEN COALESCE(w.recycleAllowed,0) ELSE 0 END FROM knowledge_library l
+         LEFT JOIN project_library_grant g ON g.libraryId=l.id AND (?1 IS NULL OR g.projectId=?1)
+         LEFT JOIN kb_project_write_grant w ON w.libraryId=l.id AND w.projectId=g.projectId ORDER BY l.name",
     ).map_err(|e| e.to_string())?;
     let rows = stmt.query_map([project_id.as_deref()],|r| Ok(LibraryGrant { library_id:r.get(0)?,library_name:r.get(1)?,
-        project_id:r.get(2)?,read_allowed:r.get::<_,i64>(3)? != 0 }))
+        project_id:r.get(2)?,read_allowed:r.get::<_,i64>(3)? != 0,
+        write_allowed:r.get::<_,i64>(4)? != 0,recycle_allowed:r.get::<_,i64>(5)? != 0 }))
         .map_err(|e| e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string());
     rows
 }
 #[tauri::command]
 pub fn kb_grant_set(project_id: String, library_id: String, read_allowed: bool) -> Result<(), String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    if read_allowed {
-        enabled_root(conn,&library_id)?;
-    }
-    // CR-037：授权写路径同事务递增 revision（每次变化 +1），撤权保留历史行（readAllowed=0），
-    // 不再删除行——侧栏原生绑定的授权复检依赖 revision 失配检测（DB-FEAT-001 CR-037 节）。
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    tx.execute(
-        "INSERT INTO project_library_grant(projectId,libraryId,readAllowed,revision,updatedAt,actor) VALUES(?1,?2,?3,1,?4,'owner')
-         ON CONFLICT(projectId,libraryId) DO UPDATE SET readAllowed=?3, revision=revision+1, updatedAt=?4",
-        rusqlite::params![project_id,library_id,if read_allowed {1} else {0},now_ms()],
-    ).map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(())
+    // Legacy read-only caller cannot grant writes or resurrect them after revoke.
+    ai::set_grant(&project_id, &library_id, read_allowed, false, false)
+}
+
+/// CR-107：可信所有者 UI 的分权写入。AI 工具不得注册或调用此命令。
+#[tauri::command]
+pub fn kb_grant_permissions_set(project_id: String, library_id: String, read_allowed: bool, write_allowed: bool, recycle_allowed: bool) -> Result<(), String> {
+    ai::set_grant(&project_id, &library_id, read_allowed, write_allowed, recycle_allowed)
+}
+
+/// Trusted owner UI only; unknown operations may never approve their own replay.
+#[tauri::command]
+pub fn kb_operations_pending(library_id:String)->Result<serde_json::Value,String>{ai::pending_operations(&library_id)}
+
+#[tauri::command]
+pub fn kb_operation_reconcile(project_id:String,library_id:String,request_id:String,expected_revision:String,decision:String)->Result<(),String>{
+    ai::reconcile(&project_id,&library_id,&request_id,&expected_revision,&decision)
+}
+
+/// CR-107 FEAT-023 的只读知识接线契约。上下文project id由调用者从宿主绑定传入，
+/// 不接受模型自行提供的projectId。每条读路径使用源核验/权限复检网关。
+pub(crate) fn ai_gateway(project_id: &str, tool: &str, args: &serde_json::Value) -> Result<serde_json::Value,String> {
+    ai::gateway(project_id, tool, args)
+}
+
+/// CR-107：受管 Markdown 写操作。调用方必须传宿主绑定的项目身份和稳定幂等requestId。
+pub(crate) fn ai_mutate(project_id: &str, operation: &str, args: &serde_json::Value) -> Result<serde_json::Value,String> {
+    ai::mutate(project_id, operation, args)
+}
+
+pub(crate) fn ai_operation_status(project_id:&str, library_id:&str, request_id:&str)->Result<serde_json::Value,String>{
+    ai::operation_status(project_id,library_id,request_id)
 }
 pub(crate) fn authorized(conn: &Connection, project_id: Option<&str>) -> Result<Vec<String>, String> {
     let Some(pid) = project_id else { return Ok(vec![]); };

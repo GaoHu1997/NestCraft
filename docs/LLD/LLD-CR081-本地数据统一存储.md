@@ -60,4 +60,16 @@
 
 单测见 `storage_layout::tests`（分类落位、不覆盖、幂等、无关文件不动、同根跳过）。全量后端 510 通过；设计侧 10/10 断言、0 JS 异常、2 张截图；`tsc`、`npm run build`、`cargo build` 通过并确认新 exe 含该设置文案。真实安装环境的一次性迁移、改根重启迁移、深色／窄屏与软件成对视觉对照未验证。
 
+## V10-ISO-01：smoke 启动来源惰性隔离提案（2026-11-29）
+
+- 身份与层级：`projectId=NestCraft@D:/work/NestCraft`、FEAT-001、STORY-099／BUG-001 缺陷增量，关联 [CR-111](../PRD/CR-111-Agent能力补全与真实链路验收.md)。用户本次授权完整真实源码提案，但明确正式源码冻结、无 sourceGO 不 apply；本节是提案方案，不代表软件已修复。
+- 唯一写树：`D:/work/NestCraft-cr107-integration`。仅写本节、Story 增量、新本域报告与 `docs/tmp/CR111-feat001-smoke-isolation-source-proposal/`。README／需求汇总／UI 入口归根，登记同步请求而不代写；不建代理、不占 native lane、不执行 Cargo／Rust 编译／构建，不打开真实用户数据或改动其目录。
+- 根因：现行 `lib.rs` 在读取 `TAURI_SMOKE` 之前，已调用 `previous_root()`、系统 `app_data_dir()` 和迁移。更改 APPDATA 不能作为 Known Folder 隔离证明。另查明 setup 无条件调用的 `updater::cleanup()` 内部也解析 `app_data_dir()` 并清理旧更新暂存，必须在该调用点一并加 smoke 门控。
+- 选定方案：setup 首先一次性读取既有 smoke／keep 标志；`StartupMode` 保持 `std::env::var("TAURI_SMOKE").is_ok()` 原语义（空串、`0` 等有效字符串仍为 smoke，非 Unicode 或未设置仍非 smoke），`SMOKE_KEEP_DB` 仍仅 `1` 保留。将两个旧源 resolver 作为 `FnOnce` 闭包传入 `migrate_startup_sources`；smoke 在调用任一 resolver／迁移前返回空清单。正常路径仍先 previous、后 legacy，沿用原 `migrate_on_startup` 分类／合并／不覆盖／后台续传逻辑，核心迁移后才开数据库。smoke 不调用更新清理或后台迁移入口。
+- DB 结论：复用 [DB-FEAT-001](../DB/DB-FEAT-001-知识授权与工作台数据设计.md) 与 `db::init`，无需 schema、迁移脚本、新依赖或配置。只提取既有测试库文件选择与清理为可测试方法；保留 workbench-smoke.db／-shm／-wal 的既有清理顺序和忽略删除错误行为，正常 workbench.db 不清理。保留 IPC、真实 SQLite 与生产业务组件；不伪造能力或放宽权限。
+- UI／UI-SCROLL-001：不适用。本提案仅后端启动来源、测试库策略与 smoke 更新清理门控，无页面、文案、控件或滚动区域变化；不修改 UI 资源。
+- 边界：当前根解析保持原样，仍可读取复制候选旁的 storage-root.txt；因此后续驱动必须使用自建目录、核对无指向真实目录的指针和链接，不能宣称任意启动位置均全盘隔离。测试密钥／mockbin 入口权限不变；本包不设置真实凭据，不运行 driver，不绕过拒绝。
+- 验证设计：真实 Rust 行为测试覆盖双 resolver 调用数严格 0、synthetic 禁止源内容与目标不变、正常 resolver 次序与实际迁移先后、分类／扁平来源优先级、不覆盖／续传／同根／来源缺失、smoke 保留／清库及 SQLite 重启持久性。新增夹具只在提案内专用目录创建。所有 Rust 测试先写 tmp，当前不运行，不能记通过。包一致性与补丁重建检查可运行，但仅证明交付字节一致。
+- 交接：根独审后另行 sourceGO，按最小 patch 受检集成，lib 其他 Feature 挂载必须逐项保留；base 失配禁止整文件覆盖。根统一 v17 新构建与对应全库后，FEAT-023 用新候选／新驱动重 pin v10，v16 旧证据不签新结果。具体文件、SHA、义务及未验证项见提案 handoff 与本域新报告。
+
 

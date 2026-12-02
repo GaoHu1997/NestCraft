@@ -1784,14 +1784,9 @@ fn probe_responses_api(target: &Target, model: &str) -> ProbeOutcome {
         "input": "请只输出大写 OK 两个字母。"
     });
     let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(45)).build();
-    let mut request = agent
-        .post(&url)
+    let request = apply_auth(agent.post(&url)
         .set("Content-Type", "application/json")
-        .set("Accept", "text/event-stream");
-    for (name, value) in &target.extra_headers {
-        request = request.set(name, value);
-    }
-    let request = request.set("Authorization", &format!("Bearer {}", target.key));
+        .set("Accept", "text/event-stream"), target);
     let response = match request.send_bytes(&serde_json::to_vec(&body).unwrap_or_default()) {
         Ok(r) => r,
         Err(ureq::Error::Status(code, _)) => {
@@ -2419,7 +2414,26 @@ fn chat_url(base: &str, protocol: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+/// CR-108：每轮仅在开始时读取，凭证/组织头仍由供应商配置决定。
+fn identity_snapshot(conn: &rusqlite::Connection, existing: &[(String, String)]) -> (Vec<(String, String)>, &'static str) {
+    use crate::commands::client_identity::{self, ClientIdentity};
+    let raw = conn.query_row("SELECT value FROM setting_default WHERE scope='global' AND key='chat.clientIdentity'", [], |r| r.get::<_, String>(0)).ok();
+    match client_identity::resolve(raw.as_deref()) {
+        Some(identity) => {
+            let preset = client_identity::headers(identity);
+            let untouched = existing.iter().filter(|(name, _)| !preset.iter().any(|(modeled, _)| name.eq_ignore_ascii_case(modeled))).cloned().collect::<Vec<_>>();
+            (client_identity::merge(&untouched, preset), match identity { ClientIdentity::Codex => "codex", ClientIdentity::Claude => "claude" })
+        }
+        None => (existing.to_vec(), "default"),
+    }
+}
+
+#[cfg(test)]
+#[path = "model_probe_cr108_tests.rs"]
+mod cr108_tests;
+
 struct RunContext {
+    client_identity: String,
     target: Target,
     provider_id: String,
     provider_name: String,
@@ -2440,7 +2454,7 @@ pub async fn model_probe_run(
     channel: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
     // 1. 读取供应商配置快照（锁内只读，密钥正文不出本函数）。
-    let (url, protocol, disabled, model_display, model_vision, key_refs, extra_headers) = {
+    let (url, protocol, disabled, model_display, model_vision, key_refs, extra_headers, client_identity) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         let (protocol, disabled, headers): (String, bool, Option<String>) = conn
@@ -2486,7 +2500,8 @@ pub async fn model_probe_run(
             }
             extra_headers.push((name.clone(), value.clone()));
         }
-        (chat_url(&base, &protocol)?, protocol, disabled, model_display, model_vision, refs, extra_headers)
+        let (extra_headers, identity) = identity_snapshot(conn, &extra_headers);
+        (chat_url(&base, &protocol)?, protocol, disabled, model_display, model_vision, refs, extra_headers, identity.to_string())
     };
     if disabled {
         return Err("供应商已停用，请先启用后再检测".into());
@@ -2508,7 +2523,9 @@ pub async fn model_probe_run(
             .unwrap_or_else(|_| provider_id.clone())
     };
 
+    let _ = channel.send(json!({ "type": "identity", "clientIdentity": client_identity }));
     let ctx = RunContext {
+        client_identity,
         target: Target { url, protocol, key, extra_headers },
         provider_id,
         provider_name,
@@ -2711,7 +2728,7 @@ fn finish(
         .collect();
     let history_id = new_id("mpr");
     let attribution_json = attribution.as_ref().map(|a| a.to_json()).unwrap_or(Value::Null);
-    let result_json = serde_json::to_string(&json!({ "items": items, "attribution": attribution_json })).map_err(|e| e.to_string())?;
+    let result_json = serde_json::to_string(&json!({ "items": items, "attribution": attribution_json, "clientIdentity": ctx.client_identity })).map_err(|e| e.to_string())?;
     // 3. 入库（保留最近 10 条）；结果不含密钥与请求头值。
     {
         let guard = db::conn()?;
@@ -2745,6 +2762,7 @@ fn finish(
     }
     let report = json!({
         "type": "report",
+        "clientIdentity": ctx.client_identity,
         "historyId": history_id,
         "providerId": ctx.provider_id,
         "providerName": ctx.provider_name,
@@ -2790,6 +2808,7 @@ pub fn model_probe_history_list() -> Result<Vec<Value>, String> {
                 "summary": r.get::<_, String>(9)?,
                 "durationMs": r.get::<_, i64>(10)?,
                 "items": serde_json::from_str::<Value>(&result_json).ok().and_then(|v| v.get("items").cloned()).unwrap_or(json!([])),
+                "clientIdentity": serde_json::from_str::<Value>(&result_json).ok().and_then(|v| v.get("clientIdentity").cloned()).unwrap_or(Value::Null),
                 "attribution": serde_json::from_str::<Value>(&result_json).ok().and_then(|v| v.get("attribution").cloned()).unwrap_or(Value::Null),
                 "createdAt": r.get::<_, i64>(12)?,
             }))

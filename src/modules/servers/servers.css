@@ -128,7 +128,7 @@
 .srv-wb { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .srv-wb-head {
   flex: 0 0 auto;
-  height: 44px;
+  height: 50px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -139,18 +139,19 @@
 }
 .srv-wb-os {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
-  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  border: 1px solid var(--line);
   background: #fff;
   overflow: hidden;
 }
 .srv-wb-os img { width: 16px; height: 16px; display: block; }
-.srv-wb-os.unknown { background: var(--panel-2); color: var(--muted); }
-.srv-wb-head b { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.srv-wb-os.unknown { color: var(--muted); }
+html[data-theme="dark"] .srv-wb-os { border-color: #4a505a; }
+.srv-wb-head b { min-width: 0; font-size: 13px; font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srv-wb-addr { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srv-wb-conn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
 .srv-wb-conn.ok { color: var(--success); }
@@ -378,6 +379,17 @@
 .mon-offline { padding: 20px 14px; color: var(--muted); font-size: 12px; }
 
 /* 受限命令执行 */
+.srv-trust-content{display:grid;gap:14px;font-size:12px;line-height:1.65}.srv-trust-content p{margin:0}.srv-trust-content dl{display:grid;gap:6px;margin:0}.srv-trust-content dt{color:var(--muted)}.srv-trust-content dd{margin:0;overflow-wrap:anywhere;font-family:Consolas,'Cascadia Mono',monospace}.srv-trust-warning{color:var(--warn-deep);background:var(--warn-bg);padding:10px 12px;border:1px solid var(--warn-line);border-radius:6px}.srv-trust-content label{display:flex;align-items:flex-start;gap:8px}.srv-trust-content input{margin-top:4px}
+.srv-trust-dialog .modal{max-width:calc(100vw - 48px)!important;max-height:calc(100dvh - 150px)!important;border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 56px #0002;font:13px system-ui;color:var(--ink);background:var(--paper)}
+.srv-trust-dialog .modal-head,.srv-trust-dialog .modal-foot{padding:16px 20px;gap:8px}
+.srv-trust-dialog .modal-head{border-bottom:1px solid var(--line-soft)}
+.srv-trust-dialog .modal-head h2{font-size:15px;margin:0;flex:1}
+.srv-trust-dialog .modal-body{padding:20px}
+.srv-trust-dialog .modal-foot{border-top:1px solid var(--line-soft)}
+.srv-trust-dialog .btn{padding:6px 12px}
+.srv-trust-error{color:var(--danger);font-size:12px;overflow-wrap:anywhere}
+.srv-trust-dialog .modal-close{width:auto;height:32px;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:var(--paper);font:12px system-ui;color:var(--ink)}
+/* /受限命令执行 */
 .exec-row { display: flex; gap: 6px; }
 .exec-note { font-size: 11px; color: var(--demo-ink); line-height: 1.5; }
 .approval-card {

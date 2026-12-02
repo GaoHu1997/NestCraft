@@ -120,7 +120,7 @@
       <aside class="set-nav">
         <div class="set-user">${avatarHtml("md", "")}<div><b>${esc(g.profile.name)}</b><span>${esc(g.profile.email)}</span></div></div>
         <div class="set-nav-list">${SET_NAV.map(([k, label, ic]) => `<button class="s-item" aria-selected="${tab === k}" data-act="settings-tab" data-tab="${k}">${icon(ic, "ico-14")}${label}</button>`).join("")}</div>
-        <div class="set-nav-f"><span class="caption">设计演示 · ${esc(window.CR091General?.version || "UI-CR085-v1")}</span></div>
+        <div class="set-nav-f"><span class="caption">设计演示 · ${esc(["general", "models", "probe"].includes(tab) ? "UI-CR108-v2" : window.CR091General?.version || "UI-CR085-v1")}</span></div>
       </aside>
       <section class="set-body">
         <button class="icon-btn settings-close" data-act="close-dialog" aria-label="关闭设置" title="关闭设置">${icon("x", "ico-18")}</button>
@@ -573,7 +573,7 @@
     const defaultOpts = ["跟随记忆", "不下发"].concat(m.levels.length ? m.levels : []);
     return `<div class="model-form">
       <div class="two-col"><div><label>模型 ID</label><input class="input mono" id="m-id" value="${esc(m.id)}"></div><div><label>显示名称</label><input class="input" id="m-name" value="${esc(m.name)}"></div></div>
-      <div><label>支持模态</label><div class="chips">${["文本", "图片", "生图"].map(x => `<button class="chip ${m.modalities.includes(x) ? "on" : ""}" data-act="model-modality" data-v="${x}">${x}</button>`).join("")}</div>${m.visionUnknown ? `<div class="caption">上游未提供视觉能力，当前为未知；可点「图片」明确。</div>` : ""}</div>
+      <div><label>支持模态</label><div class="chips">${["文本", "图片", "生图"].map(x => `<button class="chip ${m.modalities.includes(x) ? "on" : ""}" data-act="model-modality" data-v="${x}" aria-pressed="${m.modalities.includes(x)}">${x}</button>`).join("")}</div><div class="caption c108-modality-source">模态来源：${[["text", "文本"], ["vision", "图片"], ["imageGen", "生图"]].map(([key, label]) => `${label} · ${esc(m.modalitiesManual ? "手动" : m.modalitySources?.[key] || "未知")}`).join("；")}</div>${m.visionUnknown ? `<div class="caption">上游和模态库均未提供图片能力，保留当前值。</div>` : ""}</div>
       <div class="row thinking-row"><label>思考</label><button class="switch" aria-checked="${m.thinking}" data-act="model-thinking" aria-label="思考开关"></button><span class="spacer"></span><button class="link-btn" data-act="model-auto-level">一键获取</button></div>
       ${m.thinking ? `
       ${m.levelSource ? `<div class="caption">档位来源：${esc(m.levelSource)}${m.levelNote ? " · " + esc(m.levelNote) : ""}</div>` : ""}
@@ -588,7 +588,7 @@
      r8：整行可点击展开/收起（不只末尾箭头）；行内按钮（拖动/删除/箭头）点击不触发展开。 */
   function providerModels(p) {
     const keyHint = p.keys.length > 1 ? " · 保存后自动探测每个密钥支持的模型" : "";
-    return `<div class="row between model-toolbar"><span class="caption">${p.models.length} 个模型 · 拖动手柄排序 · 点击行展开${keyHint}</span><span class="row"><button class="link-btn" data-act="model-auto-level-all">自动获取思考等级</button><button class="link-btn" data-act="model-add-manual">手动添加</button><button class="link-btn strong" data-act="model-pick-open">获取模型</button></span></div>
+    return `<div class="row between model-toolbar"><span class="caption">${p.models.length} 个模型 · 拖动手柄排序 · 点击行展开${keyHint}</span><span class="row"><button class="link-btn" title="同时获取文本、图片输入和生图模态；上游缺项时查模态库" data-act="model-auto-level-all">自动获取思考等级</button><button class="link-btn" data-act="model-add-manual">手动添加</button><button class="link-btn strong" data-act="model-pick-open">获取模型</button></span></div>
       <div class="model-list model-sort-list" aria-label="模型列表（可拖动排序）">${p.models.map(x => {
         const open = store.modelOpen === x.id;
         return `<div class="model-item ${open ? "open" : ""}" data-model-card="${esc(x.id)}">

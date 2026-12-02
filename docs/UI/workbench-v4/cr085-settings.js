@@ -21,7 +21,7 @@ window.CR085Settings = (() => {
     const selectors = ['.f-label > span','.set-actions > .caption','.model-form-actions > .caption','.key-pop-note','.key-pop-h','.pm-f > .caption','.probe-head > div:first-child','.probe-run-hint','.route-note','.cli-load-note'];
     selectors.forEach(s => t.content.querySelectorAll(s).forEach(n => n.remove()));
     t.content.querySelectorAll('small, .modal-h p, .dlg-sub').forEach(n => n.remove());
-    if(kind === 'model') t.content.querySelectorAll('.model-form > .caption,.model-form > div > .caption, summary > .caption,.model-toolbar > .caption').forEach(n => n.remove());
+    if(kind === 'model') t.content.querySelectorAll('.model-form > .caption,.model-form > div > .caption:not(.c108-modality-source), summary > .caption,.model-toolbar > .caption').forEach(n => n.remove());
     return t.innerHTML;
   }
   function keyEditor(p,k,i) {
@@ -50,6 +50,10 @@ window.CR085Settings = (() => {
     const t=document.createElement('template');t.innerHTML=clean(L.probeSection(),'probe');
     t.content.querySelectorAll('#probe-model option[value]').forEach(o=>{const p=D.settings.providers.find(p=>p.id===store.probe.providerId),m=p?.models.find(m=>m.id===o.value);if(m)o.textContent=m.name;});
     const result=t.content.querySelector('.probe-result'), st=Screens.probeState(), r=st.result;
+    const identity = st.phase === 'running' || st.phase === 'done' ? st.requestIdentity : D.settings.general.chat?.identity;
+    const mode = st.phase === 'history' ? '未记录（历史记录）' : identity?.enabled === true
+      ? ({codex: 'Codex', claude: 'Claude'}[identity.preset] || '默认（未模拟）') : '默认（未模拟）';
+    t.content.querySelector('.probe-pick')?.insertAdjacentHTML('afterend', `<div class="caption c108-probe-identity">客户端身份：${esc(mode)}</div>`);
     if(result){result.className='probe-result c85-result';result.innerHTML=`<div class="c85-result-grid"><div><span class="c85-result-label" data-fixed-label="status">状态</span><b>${st.phase==='running'?'检测中':r?'已检测':'待检测'}</b></div><div><span class="c85-result-label" data-fixed-label="score">评分</span><b>${r?esc(r.score):'—'} <small>/ 100</small></b></div><div><span class="c85-result-label" data-fixed-label="grade">等级</span><b>${r?esc(r.grade):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="verdict">真伪</span><b>${r?esc(r.verdict):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="channel">渠道</span><b>${r?esc(r.channel):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="duration">耗时</span><b>${r?esc(r.duration):'—'}</b></div></div><div class="c85-result-summary">${esc(st.phase==='running'?`已检测 ${st.done} / 20`:r?.summary||'')}</div>${st.phase==='running'?`<progress class="c85-probe-progress" max="20" value="${st.done}" aria-label="检测进度"></progress>`:''}`;}
     return t.innerHTML;
   }
@@ -110,11 +114,17 @@ window.CR085Settings = (() => {
   const tab=A['provider-tab'];A['provider-tab']=el=>{preserve();store.c85Key=null;tab(el);};
   const modelSelect=A['model-select'];A['model-select']=(el,e)=>{const p=pNow(),m=p?.models.find(m=>m.id===el.dataset.id);if(m&&!modelSnapshots.has(p.id+'/'+m.id))modelSnapshots.set(p.id+'/'+m.id,copy(m));modelSelect(el,e);};
   A['model-discard']=()=>{const p=pNow(),m=p?.models.find(m=>m.id===store.modelOpen),s=m&&modelSnapshots.get(p.id+'/'+m.id);if(s)Object.assign(m,copy(s));store.modelOpen=null;refresh();};
-  function modalities(){const p=pNow();if(!p)return;p.models.forEach(m=>{const signal=D.settings.endpointSignals[m.id],knowledge=D.settings.thinkKnowledge.find(k=>k.id===m.id),known=signal?.modalities||knowledge?.modalities;if(known&&!m.modalitiesManual){m.modalities=[...known];m.visionUnknown=false;} });refresh();}
   const modalityAction=A['model-modality'];A['model-modality']=el=>{const m=pNow()?.models.find(m=>m.id===store.modelEdit);if(m)m.modalitiesManual=true;modalityAction(el);};
-  ['model-auto-level','model-auto-level-all'].forEach(a=>{const old=A[a];A[a]=(...args)=>{old(...args);modalities();};});
   const pick=Screens.modelPickDialog;Screens.modelPickDialog=p=>{pick(p);const d=document.getElementById('dialog2');d.querySelectorAll('.modal-h p,.caption:not(.model-pick-row .caption),.discovery-status p').forEach(n=>n.remove());};
   const image=Screens.imageGenDialog;Screens.imageGenDialog=()=>{image();const d=document.getElementById('dialog2');d.querySelectorAll('.caption,.note-box,.modal-h p').forEach(n=>n.remove());};
   const param=new URLSearchParams(location.search).get('settings');if(param)Screens.openSettings(param);
-  return {version:'UI-CR085-v1',content,mask,preserve,clean};
+  function canSortModels(id, order) {
+    const stored = snapshots.get(id)?.models;
+    return Boolean(stored && stored.length === order.length && order.every(key => stored.some(m => m.id === key)));
+  }
+  function saveModelOrder(id, order) {
+    const stored = snapshots.get(id);
+    if (canSortModels(id, order)) stored.models = order.map(key => stored.models.find(m => m.id === key));
+  }
+  return {version:'UI-CR085-v1',content,mask,preserve,clean,canSortModels,saveModelOrder};
 })();

@@ -48,6 +48,7 @@ const fmtDuration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` :
 const fmtTime = (createdAt: number) =>
   new Date(createdAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const verdictTone = (verdict: string) => (verdict === "真实" ? "good" : verdict === "存疑" ? "warn" : "bad");
+const identityLabel = (value?: string | null) => value === "default" ? "默认（未模拟）" : value === "codex" ? "Codex" : value === "claude" ? "Claude" : value === "loading" ? "正在读取…" : value === "unavailable" ? "读取失败，开始时由后端确认" : "未记录（历史记录）";
 
 function Dot({ slot }: { slot: Slot }) {
   const cls = slot.phase === "running" ? "running" : slot.phase === "settled" ? slot.status || "skip" : "pending";
@@ -108,6 +109,8 @@ export function SettingsModelProbe() {
   const [report, setReport] = useState<ProbeReport | null>(null);
   const [running, setRunning] = useState(false);
   const [runningLabel, setRunningLabel] = useState("");
+  const [savedIdentity, setSavedIdentity] = useState<api.ProbeClientIdentity | "loading" | "unavailable">("loading");
+  const [runIdentity, setRunIdentity] = useState<api.ProbeClientIdentity | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<ProbeHistoryItem[]>([]);
   const [historyState, setHistoryState] = useState<"loading" | "ready" | "error">("loading");
@@ -118,6 +121,14 @@ export function SettingsModelProbe() {
   const modelIdRef = useRef(modelId); modelIdRef.current = modelId;
   const runningRef = useRef(running); runningRef.current = running;
   const reloadTimer = useRef<number | undefined>(undefined);
+  const loadIdentity = useCallback(async () => {
+    try {
+      const raw = await api.getSetting("chat.clientIdentity");
+      let value: unknown; try { value = JSON.parse(raw || "null"); } catch { value = null; }
+      const identity = value as { enabled?: unknown; preset?: unknown } | null;
+      setSavedIdentity(identity?.enabled === true && (identity.preset === "codex" || identity.preset === "claude") ? identity.preset : "default");
+    } catch { setSavedIdentity("unavailable"); }
+  }, []);
 
   /* CR-068 P01：检测页必须读取配置权威，并订阅供应商增删启停事件；读取失败保留旧候选并可重试。 */
   const loadProviders = useCallback(async () => {
@@ -164,8 +175,10 @@ export function SettingsModelProbe() {
   useEffect(() => {
     void loadProviders();
     void loadHistory();
+    void loadIdentity();
     const onChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ keys?: string[]; command?: string }>).detail;
+      if (detail?.keys?.includes("chat.clientIdentity") || detail?.command === "set_setting") void loadIdentity();
       const relevant = detail?.keys?.includes("providers") || /^provider_(save|delete|set_disabled)$/.test(detail?.command || "");
       if (!relevant) return;
       if (reloadTimer.current) window.clearTimeout(reloadTimer.current);
@@ -176,7 +189,7 @@ export function SettingsModelProbe() {
       window.removeEventListener("app:settings-changed", onChanged);
       if (reloadTimer.current) window.clearTimeout(reloadTimer.current);
     };
-  }, [loadProviders, loadHistory]);
+  }, [loadProviders, loadHistory, loadIdentity]);
 
   const provider = providers.find(p => p.id === providerId);
   const models = (provider?.models || []).filter(m => !m.imageGen);
@@ -209,6 +222,7 @@ export function SettingsModelProbe() {
   }, [historyOpen]);
 
   const onEvent = (ev: ProbeProgressEvent) => {
+    if (ev.type === "identity") { setRunIdentity(ev.clientIdentity); return; }
     if (ev.type !== "probe") return;
     setSlots(prev => prev.map((slot, i) => (i === ev.index ? (ev.phase === "running" ? { phase: "running" } : { phase: "settled", status: ev.status, ms: ev.ms, note: ev.note }) : slot)));
     if (ev.phase === "running") setRunningLabel(`${ev.code} ${ev.name}`);
@@ -225,6 +239,7 @@ export function SettingsModelProbe() {
   const run = async () => {
     if (!providerId || !modelId || running) return;
     setRunning(true);
+    setRunIdentity(null);
     setViewing(null);
     setSlots(freshSlots());
     setItems(EMPTY_ITEMS);
@@ -287,17 +302,18 @@ export function SettingsModelProbe() {
     </div>
 
     <div className="probe-pick">
-      <select className="select" aria-label="选择供应商" value={providerId} disabled={running || (providerState === "loading" && !providers.length)} onChange={e => { setProviderNotice(""); setProviderId(e.target.value); setModelId(""); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); }}>
+      <select className="select" aria-label="选择供应商" value={providerId} disabled={running || (providerState === "loading" && !providers.length)} onChange={e => { setProviderNotice(""); setProviderId(e.target.value); setModelId(""); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); setRunIdentity(null); }}>
         <option value="" disabled>选择供应商</option>
         {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
-      <select className="select" aria-label="选择模型" value={modelId} disabled={!provider || running} onChange={e => { setProviderNotice(""); setModelId(e.target.value); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); }}>
+      <select className="select" aria-label="选择模型" value={modelId} disabled={!provider || running} onChange={e => { setProviderNotice(""); setModelId(e.target.value); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); setRunIdentity(null); }}>
         <option value="" disabled>{provider ? "选择模型" : "先选择供应商"}</option>
         {models.map(m => <option key={m.modelId} value={m.modelId}>{m.displayName || m.modelId}</option>)}
       </select>
       <button className="btn sm primary" disabled={!providerId || !modelId || running || providerState === "error"} onClick={() => void run()}>{running ? "检测中…" : "开始检测"}</button>
-      {viewing && <button className="btn sm" onClick={() => { setViewing(null); setItems(EMPTY_ITEMS); setSlots(freshSlots()); }}>退出历史回看</button>}
+      {viewing && <button className="btn sm" onClick={() => { setViewing(null); setItems(EMPTY_ITEMS); setSlots(freshSlots()); setRunIdentity(null); }}>退出历史回看</button>}
     </div>
+    <div className="set-caption cr108-probe-identity" role="status">客户端身份：{running ? runIdentity ? identityLabel(runIdentity) : "正在确认…" : shown ? identityLabel(shown.clientIdentity) : identityLabel(runIdentity ?? savedIdentity)}</div>
     {providerState === "error" && <div className="set-note probe-error" role="alert">
       <span>供应商配置读取失败：{providerError}</span>
       <button className="btn sm" disabled={running} onClick={() => void loadProviders()}>重试</button>
