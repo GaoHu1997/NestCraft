@@ -216,7 +216,9 @@ impl SafeRoot {
             }
         }
         let canonical = normal_absolute(&fs::canonicalize(&original).map_err(|_| "知识库目录不可访问")?)?;
-        if canonical != original { return Err("知识库路径已变化或存在链接".into()); }
+        // 链接/重解析点（含 junction/symlink）已在上方逐组件 pin() 中拒绝；
+        // 这里仅把 8.3 短名、大小写等纯词法差异归一化为真实路径，
+        // 不再因字面路径不同而误报“路径已变化或存在链接”（如 Windows 临时目录短名）。
         root.path = canonical;
         root.verify()?;
         Ok(root)
