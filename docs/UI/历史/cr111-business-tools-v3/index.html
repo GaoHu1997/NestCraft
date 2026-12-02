@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作台工具 · CR-125 设计</title>
+<link rel="stylesheet" href="../workbench-v4/base.css">
+<link rel="stylesheet" href="catalog.css">
+<script defer src="../workbench-v4/scrollbar.js"></script>
+<script defer src="baseline.js"></script>
+<script defer src="tools.js"></script>
+<script defer src="catalog.js"></script>
+<body><main>
+  <header><h1>能力管理</h1><label>主题 <select id="theme"><option value="light">浅色</option><option value="dark">深色</option></select></label></header>
+  <div class="tabs" role="tablist" aria-label="设计场景"><button id="tools-tab" role="tab" aria-selected="true">工具</button><button id="chat-tab" role="tab" aria-selected="false">聊天标签</button></div>
+  <section id="tools" role="tabpanel" aria-labelledby="tools-tab">
+    <div class="tool-controls"><b>AI 工作台工具</b><button id="master" type="button" class="switch" role="switch" aria-checked="true" aria-label="启用 AI 工作台工具"></button></div>
+    <div class="fixture"><label>评审样例 <select id="sample"><option value="full">完整目录（71内置+11合成MCP）</option><option value="empty">空目录</option><option value="loading">加载中</option><option value="error">加载失败</option><option value="disabled">工具停用</option><option value="pending">单项处理中</option><option value="master-pending">总闸处理中</option></select></label></div>
+    <div id="catalog" class="set-scroll" tabindex="0" aria-label="工具目录"></div>
+  </section>
+  <section id="chat" role="tabpanel" aria-labelledby="chat-tab" hidden>
+    <div class="tool-controls"><label>工具 <select id="chat-tool"></select></label><label>回执 <select id="chat-state"><option value="pending">审批待处理</option><option value="error">权限拒绝</option><option value="unknown">原任务未知</option><option value="running">运行中</option><option value="ready">返回结果</option><option value="chunk">原件分块</option></select></label></div>
+    <div id="messages" class="messages" tabindex="0" aria-label="聊天消息">
+      <p class="user-message">查看当前项目的工具回执和原任务状态。</p>
+      <details open><summary id="meta"></summary><pre id="result" tabindex="0" aria-label="工具原始结果"></pre></details>
+      <p class="muted">设计示例使用合成回执，保留原样状态和文本。</p>
+    </div>
+    <textarea id="draft" rows="2" aria-label="消息草稿" placeholder="输入消息"></textarea>
+  </section>
+</main></body></html>
+
+

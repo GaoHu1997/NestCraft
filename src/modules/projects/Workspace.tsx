@@ -15,6 +15,7 @@ import { OfficeViewer } from "@/modules/office/OfficeViewer";
 import { locateFile as officeLocateFile } from "@/modules/office/office-model";
 import { ensureOfficeProjectSample, OfficeArtifacts } from "@/modules/office";
 import { ProjectHome } from "./ProjectHome";
+import { ReverseReview } from "./ReverseReview";
 import type { ChatController } from "@/modules/chat/ChatPanel";
 import { Workbench, emptyAuxState } from "@/modules/workbench/Workbench";
 import type { AuxTarget, WorkbenchAuxState } from "@/modules/workbench/Workbench";
@@ -25,6 +26,8 @@ import { flattenRequirements, mergeRequirementSources, normalizedSource } from "
 import { PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
 import "./projects.css";
+import { TaskExecutionDetail } from "./TaskExecutionDetail";
+import { RequirementsDispatch } from "./RequirementsDispatch";
 import "@/modules/office/office.css";
 
 type Tab = "workbench" | "requirements" | "design" | "tasks" | "code";
@@ -48,6 +51,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
   const [reqFocus, setReqFocus] = useState<string | null>(null);
   /* UI-CR066 r2：从需求导图打开模型文档时，定位「设计 → 数据库」的对应文件。 */
   const [designFocus, setDesignFocus] = useState<{ section: DesignSection; path: string } | null>(null);
+  const [dispatchTaskId, setDispatchTaskId] = useState<string | null>(null);
   /* CR-054：辅助栏状态按项目记忆（切页签后仍保留）。 */
   const [auxByProject, setAuxByProject] = useState<Record<string, WorkbenchAuxState>>({});
   const auxState = auxByProject[props.projectId] ?? emptyAuxState();
@@ -139,9 +143,9 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
         />
       </section>
       {project.kind === "code" ? <>
-        <VisitedPane key={`${scope}:requirements`} selected={tab === "requirements"} active={active && tab === "requirements"}><RequirementsPane project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)} onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} /></VisitedPane>
+        <VisitedPane key={`${scope}:requirements`} selected={tab === "requirements"} active={active && tab === "requirements"}><RequirementsPane active={active && tab === "requirements"} project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)} onPrepared={taskId => { setDispatchTaskId(taskId); changeTab("tasks"); }} onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} /></VisitedPane>
         <VisitedPane key={`${scope}:design`} selected={tab === "design"} active={active && tab === "design"}><DesignPane project={project} focus={designFocus} /></VisitedPane>
-        <VisitedPane key={`${scope}:tasks`} selected={tab === "tasks"} active={active && tab === "tasks"}><TasksPane project={project} onRequirements={() => changeTab("requirements")} /></VisitedPane>
+        <VisitedPane key={`${scope}:tasks`} selected={tab === "tasks"} active={active && tab === "tasks"}><TasksPane project={project} active={active && tab === "tasks"} targetTaskId={dispatchTaskId} onTaskLocated={() => setDispatchTaskId(null)} onRequirements={() => changeTab("requirements")} /></VisitedPane>
         <VisitedPane key={`${scope}:code`} selected={tab === "code"} active={active && tab === "code"}><CodePane project={project} visible={active && tab === "code"} /></VisitedPane>
       </> : <OfficeWorkspace project={project} tab={tab} active={active} onOpenFile={() => changeTab("code")} />}
     </div>
@@ -168,8 +172,9 @@ function normalizePath(path: string) { return path.replace(/\\/g, "/").replace(/
 
 /* ============ 需求 ============ */
 
-function RequirementsPane(props: { project: api.Project; focusEntityId?: string | null; onFocusDone?: () => void; onOpenModel?: (model: import("./requirementModels").DesignModel) => void }) {
+function RequirementsPane(props: { project: api.Project; focusEntityId?: string | null; onFocusDone?: () => void; onPrepared: (taskId: string) => void; onOpenModel?: (model: import("./requirementModels").DesignModel) => void; active?: boolean }) {
   const { project } = props;
+  const [reverseOpen, setReverseOpen] = useState(false);
   const [tree, setTree] = useState<RequirementNode[]>([]);
   const [manifest, setManifest] = useState<api.RequirementSources | null>(null);
   const [loading, setLoading] = useState(true);
@@ -203,6 +208,9 @@ function RequirementsPane(props: { project: api.Project; focusEntityId?: string 
   const [panelCreate, setPanelCreate] = useState<{ parent: RequirementNode | null; kind: RequirementNode["kind"] } | null>(null);
   const closePanel = useCallback(() => { setPanelEdit(null); setPanelCreate(null); }, []);
   return <>
+    <div hidden={reverseOpen} className="reverse-workspace-entry"><button className="btn" onClick={() => setReverseOpen(true)}>源码逆向</button></div>
+    <div hidden={!reverseOpen} style={{flex:1,minHeight:0,display:reverseOpen?"flex":"none"}}><ReverseReview key={project.id} project={project} active={!!props.active && reverseOpen} onClose={() => setReverseOpen(false)} onAccepted={() => void reload()} /></div>
+    <div hidden={reverseOpen} style={{flex:1,minHeight:0,display:reverseOpen?"none":"contents"}}>
     <RequirementsReading key={JSON.stringify([project.id, project.rootUri])} project={project} sources={sources} loading={loading} errors={errors} warnings={manifest?.warnings ?? []} complete={manifest !== null} revision={revision}
       focusEntityId={props.focusEntityId} onFocusDone={props.onFocusDone} onReload={() => void reload()} onNew={() => addChild(null)} onAddChild={addChild} onEdit={setEditTarget} onDelete={setDelTarget} onDispatch={setDispatchTarget} onOpenModel={props.onOpenModel}
       panelEdit={panelEdit}
@@ -212,10 +220,11 @@ function RequirementsPane(props: { project: api.Project; focusEntityId?: string 
       onPanelEdit={node => { setPanelCreate(null); setPanelEdit(node); }}
       onPanelCreate={(parent, kind) => { setPanelEdit(null); setPanelCreate({ parent, kind }); }}
     />
+    </div>
     {editTarget && <DocEditModal project={project} node={editTarget} onClose={() => setEditTarget(null)} onSaved={() => { setEditTarget(null); void reload(); }} />}
     {createOpen && <CreateNodeModal project={project} parent={createParent} tree={tree} onClose={() => setCreateOpen(false)} onCreated={() => { setCreateOpen(false); void reload(); }} />}
     {delTarget && <DeleteNodeModal project={project} node={delTarget} onClose={() => setDelTarget(null)} onDeleted={() => { setDelTarget(null); void reload(); }} />}
-    {dispatchTarget && <DispatchModal project={project} tree={tree} node={dispatchTarget} onClose={() => setDispatchTarget(null)} />}
+    {dispatchTarget && <DispatchModal project={project} tree={tree} node={dispatchTarget} onClose={() => setDispatchTarget(null)} onPrepared={taskId => { setDispatchTarget(null); props.onPrepared(taskId); }} />}
   </>;
 }
 
@@ -293,27 +302,15 @@ function DeleteNodeModal({ project, node, onClose }: { project: api.Project; nod
   </Modal>;
 }
 
-function DispatchModal({ project, tree, node, onClose }: { project: api.Project; tree: RequirementNode[]; node: RequirementNode; onClose: () => void }) {
-  const { setFeatureTarget } = useApp();
-  const stories = flattenRequirements([node]).filter(n => n.kind === "story" || n.kind === "bug");
+function DispatchModal({ project, tree, node, newPlanFromTaskId, onClose, onPrepared }: { project: api.Project; tree: RequirementNode[]; node: RequirementNode; newPlanFromTaskId?: string; onClose: () => void; onPrepared: (taskId: string) => void }) {
   // CR-047：从所选范围直接解析唯一Feature；Story上溯Feature，Feature即自身；Epic/全范围不猜一个Feature。
   const feature = node.kind === "feature" ? node : node.kind === "story" || node.kind === "bug"
     ? findAncestorFeature(tree, node.entityId) : null;
   const featureBlocked = !feature || node.kind === "epic" || node.kind === "vision";
-  const useFeature = () => {
-    if (!feature) return;
-    setFeatureTarget(project.id, { featureId: feature.entityId, featureTitle: feature.title });
-    window.dispatchEvent(new CustomEvent("app:new-execution-session", { detail: { projectId: project.id, featureId: feature.entityId } }));
-    onClose();
-  };
-  return <Modal title="派发预检" onClose={onClose} width={760} footer={<><button className="btn" onClick={onClose}>关闭</button>{feature && <button className="btn primary" onClick={useFeature}>为 {feature.entityId} 创建执行会话</button>}</>}>
-    <div className="requirement-note">任务执行器与派发 API 尚未接入。本步骤只把所选特性设为 AI 新建执行会话的归属，不创建 Run、不推进需求状态或伪造执行成功。</div>
-    <h3>{node.entityId} · {node.title}</h3>
-    {feature && <p className="small"><b>执行特性：</b>{feature.entityId} · {feature.title}（本执行会话仅实现该Feature）</p>}
-    {!feature && <p className="requirement-note" role="alert">当前范围不能确定唯一执行特性：{node.kind === "epic" ? "Epic 下可能有多个特性，请逐特性派发或新建独立执行会话，不能合并到一个会话。" : "Story 的父链缺失或不是特性，请先修复源关系。"}</p>}
-    {stories.map(n => <div key={n.entityId} className="dispatch-item"><span className="req-id">{n.entityId}</span><span className="grow">{n.title}</span>{statusTag(n.status)}</div>)}
-    {!stories.length && <Empty title="范围内没有 Story" />}
+  if (featureBlocked || !feature) return <Modal title="派发预检" onClose={onClose} width={760} footer={<button className="btn primary" onClick={onClose}>返回需求</button>}>
+    <div className="requirement-note" role="alert">{node.kind === "epic" ? "不能把多个 Feature 合并到一次受管执行。请选择单个 Feature 或它下面的 Story。" : "无法从当前 Story 确定唯一 Feature，请先修复需求父级关系。"}</div>
   </Modal>;
+  return <RequirementsDispatch project={project} node={node} feature={feature} newPlanFromTaskId={newPlanFromTaskId} onClose={onClose} onPrepared={onPrepared} />;
 }
 
 function DocEditModal(props: { project: api.Project; node: RequirementNode; onClose: () => void; onSaved: () => void }) {
@@ -628,19 +625,16 @@ function projectRelativePath(root: string, path: string): string {
   return normalized.toLowerCase().startsWith(`${base.toLowerCase()}/`) ? normalized.slice(base.length + 1) : normalized;
 }
 
-const PLAN_BLOCKER: Record<string, string> = {
-  NO_AUTHORIZATION: "未授权",
-  AUTHORIZATION_EXPIRED: "授权过期",
-  TASK_NOT_READY: "任务状态不可执行",
-};
-
 const TASK_STATUS: Record<string, { label: string; cls: string }> = {
+  stopping: { label: "停止中", cls: "wait" },
+  stopped: { label: "已确认停止", cls: "queued" },
+  unknown: { label: "结果未知", cls: "fail" },
   queued: { label: "排队", cls: "queued" },
   waiting_dependency: { label: "等待依赖", cls: "wait" },
   waiting_resource: { label: "等待资源", cls: "wait" },
   preparing: { label: "准备中", cls: "run" },
   running: { label: "运行中", cls: "run" },
-  verifying: { label: "验证中", cls: "verify" },
+  verifying: { label: "待验证", cls: "verify" },
   integrating: { label: "集成中", cls: "verify" },
   succeeded: { label: "已完成", cls: "ok" },
   retry_wait: { label: "等待重试", cls: "wait" },
@@ -650,10 +644,8 @@ const TASK_STATUS: Record<string, { label: string; cls: string }> = {
   failed: { label: "失败", cls: "fail" },
 };
 
-function taskClock(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+function taskStatus(phase: string) {
+  return TASK_STATUS[phase] ?? { label: phase, cls: "queued" };
 }
 
 function eventDescription(event: api.ExecutionEvent): string {
@@ -685,40 +677,45 @@ function eventDescription(event: api.ExecutionEvent): string {
   }
 }
 
-function TasksPane({ project, onRequirements }: { project: api.Project; onRequirements: () => void }) {
+function TasksPane({ project, onRequirements, active, targetTaskId, onTaskLocated }: { project: api.Project; onRequirements: () => void; active: boolean; targetTaskId: string | null; onTaskLocated: () => void }) {
+  const [inputPlan, setInputPlan] = useState<{ tree: RequirementNode[]; feature: RequirementNode; taskId: string } | null>(null);
+  const openNewInputPlan = async (task: api.ExecutionTask, isCurrent: () => boolean) => {
+    if (task.projectId !== project.id || !task.featureId) throw new Error("原任务不属于当前项目或缺少执行特性。");
+    const tree = await api.readRequirements(project.id);
+    if (!isCurrent()) return;
+    const features = flattenRequirements(tree).filter(node => node.kind === "feature" && node.entityId === task.featureId);
+    if (features.length !== 1) throw new Error("无法唯一核对原任务所属 Feature，请先修复需求关系。");
+    setInputPlan({ tree, feature: features[0], taskId: task.id });
+  };
   const [view, setView] = useState<"tree" | "detail" | "sync">("tree");
   const rootRef = useRef<HTMLDivElement>(null), detailRef = useRef<HTMLElement>(null), listRef = useRef<HTMLElement>(null);
-  const detailPane = usePaneWidth(`project:${project.id}`, "task-detail", { default: 360, min: 240, max: 520, side: "right", containerRef: rootRef, reserve: 88, minCenter: 320, overlayInset: 56 });
+  const detailPane = usePaneWidth(`project:${project.id}`, "task-detail", { default: 520, min: 360, max: 520, side: "right", containerRef: rootRef, reserve: 88, minCenter: 320, overlayInset: 56 });
   const [tasks, setTasks] = useState<api.ExecutionTask[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [events, setEvents] = useState<api.ExecutionEvent[]>([]);
+  const [phases, setPhases] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [plan, setPlan] = useState<api.PlanCheck | null | undefined>(undefined);
-  const [approvals, setApprovals] = useState<api.ApprovalView[]>([]);
-
-  const reload = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    api.executionTaskList(project.id)
-      .then(list => {
-        setTasks(list);
-        setSelected(prev => (prev && list.some(t => t.id === prev) ? prev : (list[0]?.id ?? null)));
-      })
-      .catch(e => setError(String(e)))
-      .finally(() => setLoading(false));
-  }, [project.id]);
-
-  useEffect(() => { reload(); }, [reload]);
+  const [reloadKey, refresh] = useState(0);
 
   useEffect(() => {
-    if (!selected) { setEvents([]); return; }
+    if (!active) return;
     let alive = true;
-    api.executionEventList(project.id, selected, 50)
-      .then(list => { if (alive) setEvents(list); })
-      .catch(() => { if (alive) setEvents([]); });
+    setLoading(true); setError(null);
+    api.executionTaskList(project.id).then(list => {
+      if (!alive) return;
+      setTasks(list);
+      setPhases({});
+      setSelected(prev => targetTaskId && list.some(t => t.id === targetTaskId) ? targetTaskId : prev && list.some(t => t.id === prev) ? prev : list[0]?.id ?? null);
+      if (targetTaskId && list.some(t => t.id === targetTaskId)) { setView("detail"); detailPane.setVisible(true); onTaskLocated(); }
+      else if (targetTaskId) setError("本次回执对应的任务尚未出现在账本列表中，请重新读取；未替换为其他任务。");
+    }).catch(e => { if (alive) setError(String(e)); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [project.id, selected]);
+  }, [active, project.id, reloadKey, targetTaskId]);
+
+  const updateTask = useCallback((fresh: api.ExecutionTask, phase: string) => {
+    setTasks(list => list.map(t => t.id === fresh.id && t.projectId === fresh.projectId && fresh.revision >= t.revision && fresh.fencingToken >= t.fencingToken ? fresh : t));
+    setPhases(prev => prev[fresh.id] === phase ? prev : { ...prev, [fresh.id]: phase });
+  }, []);
 
   const batches = useMemo(() => {
     const map = new Map<string, api.ExecutionTask[]>();
@@ -733,50 +730,20 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
   const counts = useMemo(() => ({
     batches: batches.length,
     tasks: tasks.length,
-    running: tasks.filter(t => ["preparing", "running", "verifying", "integrating"].includes(t.status)).length,
+    running: tasks.filter(t => ["preparing", "running", "stopping", "verifying", "integrating"].includes(phases[t.id] ?? t.status)).length,
     waiting: tasks.filter(t => ["queued", "waiting_dependency", "waiting_resource", "retry_wait"].includes(t.status)).length,
     done: tasks.filter(t => t.status === "succeeded").length,
-  }), [tasks, batches.length]);
+  }), [tasks, batches.length, phases]);
 
-  const current = tasks.find(t => t.id === selected) ?? null;
-  const approvalRisk = approvals.some(item => item.risk === "high")
-    ? "高风险"
-    : approvals.some(item => item.risk === "medium")
-      ? "中风险"
-      : approvals.length
-        ? "低风险"
-        : null;
-
-  useEffect(() => {
-    const taskId = current?.id;
-    if (!taskId) { setPlan(undefined); return; }
-    let alive = true;
-    setPlan(undefined);
-    api.planTaskStatus(project.id, taskId)
-      .then(value => { if (alive) setPlan(value); })
-      .catch(() => { if (alive) setPlan(null); });
-    return () => { alive = false; };
-  }, [project.id, current?.id]);
-
-  useEffect(() => {
-    const taskId = current?.id;
-    if (!taskId) { setApprovals([]); return; }
-    let alive = true;
-    api.approvalPending(project.id)
-      .then(list => {
-        if (alive) setApprovals(list.filter(item => item.taskId === taskId || item.taskId === null));
-      })
-      .catch(() => { if (alive) setApprovals([]); });
-    return () => { alive = false; };
-  }, [project.id, current?.id]);
+  const current = !loading && !error ? tasks.find(t => t.id === selected) ?? null : null;
 
   const selectView = (next: "tree" | "detail" | "sync") => {
     setView(next);
-    if (next === "detail") detailPane.setVisible(view !== "detail" || !detailPane.visible);
+    if (next === "detail") detailPane.setVisible(true);
     requestAnimationFrame(() => (next === "detail" ? detailRef.current : listRef.current)?.focus({ preventScroll: true }));
   };
 
-  return <div ref={rootRef} className="task-workspace" data-task-view={view} data-ui-version="UI-FEAT-019-v1">
+  return <div ref={rootRef} className="task-workspace" data-task-view={view} data-ui-version="UI-FEAT-019-v2">
     <nav className="req-rail" aria-label="任务工作区">
       <button className={`rail-btn ${view === "tree" ? "on" : ""}`} aria-label="派发树" aria-pressed={view === "tree"} onClick={() => selectView("tree")}><Icon name="workflow" size={18} /><span>派发树</span></button>
       <button className={`rail-btn ${view === "detail" ? "on" : ""}`} aria-label="任务详情" aria-pressed={view === "detail"} onClick={() => selectView("detail")}><Icon name="fileText" size={18} /><span>详情</span></button>
@@ -786,18 +753,18 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
       {view === "sync" ? <SyncPane project={project} /> : (<>
       <div className="task-stats">
         {([["派发批次", counts.batches], ["任务", counts.tasks], ["运行中", counts.running], ["等待", counts.waiting], ["已完成", counts.done]] as const).map(([label, value]) => (
-          <div key={label}><span className="small muted">{label}</span><b>{value}</b></div>
+          <div key={label}><span className="small muted">{label}</span><b>{loading || error ? "—" : value}</b></div>
         ))}
       </div>
       <div className="task-body">
         <section ref={listRef} className="task-list-pane" tabIndex={-1}>
-          <div className="task-pane-head"><h3>派发树</h3><span className="small muted">{project.name} · 只读</span></div>
-          {loading ? <Empty title="读取任务…" /> : error ? (
-            <Empty title="无法读取任务" desc={error} action={<button className="btn sm" onClick={reload}>重试</button>} />
+          <div className="task-pane-head"><h3>派发树</h3><span className="small muted">{project.name}</span></div>
+          {loading ? <Empty title="正在读取任务…" /> : error ? (
+            <Empty title="无法读取任务" desc={error} action={<button className="btn sm" onClick={() => refresh(v => v + 1)}>重试</button>} />
           ) : !tasks.length ? (
             <Empty
-              title="该项目还没有可读取的运行"
-              desc="任务执行账本已就绪，但真实 CLI runner 尚未接入。派发、暂停、重试与验收在 runner 与审批界面完成前保持不可用。"
+              title="该项目还没有任务"
+              desc="从需求页选择就绪的 Story 派发后，回到这里核对执行计划。"
               action={<button className="btn primary" onClick={onRequirements}>查看需求</button>}
             />
           ) : (
@@ -806,14 +773,15 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
                 <div className="task-batch" key={batchId}>
                   <div className="task-batch-head"><span>{batchId}</span><span className="small muted">{list.length} 任务</span></div>
                   {list.map(task => {
-                    const meta = TASK_STATUS[task.status] ?? { label: task.status, cls: "queued" };
+                    const meta = taskStatus(phases[task.id] ?? (task.stopPending ? "stopping" : task.status));
                     return <button
                       key={task.id}
                       className={`task-row ${task.id === selected ? "sel" : ""}`}
+                      aria-current={task.id === selected || undefined}
                       onClick={() => { setSelected(task.id); selectView("detail"); }}
                     >
                       <span className="task-id">{task.id.replace(/^task-/, "").slice(0, 8)}</span>
-                      <span className="task-name">{task.storyId}</span>
+                      <strong className="task-name">{task.storyId}</strong>
                       <span className={`task-badge ${meta.cls}`}>{meta.label}</span>
                     </button>;
                   })}
@@ -824,53 +792,12 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
         </section>
         <aside {...detailPane.paneProps} ref={detailRef} className={`task-detail-pane ${detailPane.paneProps.className}`} tabIndex={-1}>
           <ResizeHandle pane={detailPane} label="任务详情" />
-          {!current ? <Empty title="未选择任务" desc="从左侧选择任务查看状态与事件。" /> : (
-            <div className="task-detail">
-              <div className="task-detail-head">
-                <div><h3>{current.storyId}</h3><p className="small muted">{current.id} · {current.featureId ?? "未绑定特性"}</p></div>
-                <span className={`task-badge ${(TASK_STATUS[current.status] ?? { cls: "queued" }).cls}`}>{(TASK_STATUS[current.status] ?? { label: current.status }).label}</span>
-              </div>
-              <div className="task-detail-grid">
-                <div className="task-cell"><span className="small muted">状态</span><b>{current.status}</b></div>
-                <div className="task-cell"><span className="small muted">Fence</span><b>{current.fencingToken}</b></div>
-                <div className="task-cell"><span className="small muted">Revision</span><b>{current.revision}</b></div>
-                <div className="task-cell"><span className="small muted">活动键</span><b>{current.activeKeyHeld ? "持有" : "释放"}</b></div>
-              </div>
-              {current.blockedReason && <div className="task-callout warn">{current.blockedReason}</div>}
-              <div className="task-section-title">执行计划</div>
-              {plan === undefined ? <p className="small muted">读取执行计划…</p> : plan === null ? (
-                <div className="task-plan-card"><span className="small muted">尚未冻结执行计划；真实执行前必须有不可变计划与有效授权。</span></div>
-              ) : (
-                <div className="task-plan-card">
-                  <div><span className="small muted">计划 hash</span><b>{plan.plan.planHash.slice(0, 18)}…</b></div>
-                  <div><span className="small muted">CLI · 档位</span><b>{plan.plan.selectedCli}{plan.plan.effort ? ` · ${plan.plan.effort}` : ""}</b></div>
-                  <div><span className="small muted">授权</span><b className={plan.ready ? "task-plan-ok" : "task-plan-warn"}>{plan.ready ? "有效" : plan.blockers.map(item => PLAN_BLOCKER[item] ?? item).join(" / ")}</b></div>
-                </div>
-              )}
-              {approvals.length > 0 && (
-                <div className="task-approval-line">
-                  <span className="task-badge wait">待审批 {approvals.length}</span>
-                  {approvalRisk && (
-                    <span className={`task-badge ${approvalRisk === "高风险" ? "fail" : "wait"}`}>{approvalRisk}</span>
-                  )}
-                  <span className="small muted">高风险命令需人工确认后才能执行</span>
-                </div>
-              )}
-              <div className="task-section-title">事件时间线</div>
-              {events.length ? <div className="task-timeline">{events.slice().reverse().map(event => (
-                <div className="task-event" key={event.seq}>
-                  <span className="t">{taskClock(event.createdAt)}</span>
-                  <span className="type">{event.eventType}</span>
-                  <span className="desc">{eventDescription(event)}</span>
-                </div>
-              ))}</div> : <p className="small muted">暂无事件</p>}
-              <div className="task-callout info">只读视图：暂停、取消与重试需 runner 控制通道与审批界面，当前不可用。</div>
-            </div>
-          )}
+          {current ? <TaskExecutionDetail key={current.id} projectId={project.id} task={current} active={active} onTask={updateTask} onRequirements={onRequirements} onNewInputPlan={openNewInputPlan} statusLabel={taskStatus} describeEvent={eventDescription} /> : <div className="te-empty"><strong>未选择任务</strong><p className="muted">从派发树选择任务后查看详情。</p></div>}
         </aside>
       </div>
       </>)}
     </div>
+    {inputPlan && <DispatchModal project={project} tree={inputPlan.tree} node={inputPlan.feature} newPlanFromTaskId={inputPlan.taskId} onClose={() => setInputPlan(null)} onPrepared={taskId => { setInputPlan(null); setSelected(taskId); refresh(value => value + 1); }} />}
   </div>;
 }
 

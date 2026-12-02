@@ -59,6 +59,11 @@ html[data-theme="dark"] .g-dirty { color: #e0a04a; }
 
 /* ---------- 数据目录分类 ---------- */
 .g-dirs { display: flex; flex-wrap: wrap; gap: 5px; }
+.g-path-row { display: flex; gap: 8px; align-items: center; width: 100%; min-width: 0; }
+.g-path-row .input { flex: 1; min-width: 0; }
+.g-path-row .btn { flex: none; }
+.g-general .g-path-row .g-readonly-path { height: auto; min-height: 32px; padding-block: 7px; resize: none; field-sizing: content; overflow-wrap: anywhere; font-family: var(--mono, ui-monospace, monospace); }
+[data-active-dir] { overflow-wrap: anywhere; }
 .g-dir { font-family: var(--mono, ui-monospace, monospace); font-size: 10.5px; color: var(--set-ink-2); background: var(--set-surface-2); border: 1px solid var(--set-line-soft); border-radius: 5px; padding: 2px 7px; }
 
 /* ---------- 关于 ---------- */
@@ -102,4 +107,6 @@ html[data-density="compact"] .g-group-h { padding: 8px 16px; }
   .g-bar .btn { order: 2; }
   .g-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .g-label { padding-top: 0; }
+  .g-path-row { flex-wrap: wrap; }
+  .g-path-row .input { flex: 1 1 100%; font-size: 11px; }
 }

@@ -93,6 +93,10 @@ export function SettingsGeneral() {
   const [attempt, setAttempt] = useState(0);
   const [errors, setErrors] = useState<Partial<Record<keyof Form | "dataDir", string>>>({});
   const [restartRequired, setRestartRequired] = useState(false);
+  const [storage, setStorage] = useState<api.StorageLocation | null>(null);
+  const [storageError, setStorageError] = useState("");
+  const [storageRefreshing, setStorageRefreshing] = useState(false);
+  const [creatingTarget, setCreatingTarget] = useState(false);
   const [version, setVersion] = useState("");
   const [active, setActive] = useState("identity");
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -101,21 +105,22 @@ export function SettingsGeneral() {
     let alive = true;
     setLoading(true); setError("");
     const reads = (Object.keys(KEYS) as SettingField[]).map(async field => ({ field, value: await getSetting(KEYS[field]) }));
-    const identityRead = getSetting("chat.clientIdentity").catch(() => null);
     Promise.all([
-      ...reads,
-      api.storageDataDir().then(location => ["dataDir", location.path] as const).catch(() => ["dataDir", ""] as const),
+      Promise.all(reads),
+      api.storageDataDir().then(location => ({ location, error: "" })).catch(e => ({ location: null, error: errMsg(e) })),
       getVersion().catch(() => ""),
-      identityRead,
-    ]).then(values => {
+      getSetting("chat.clientIdentity").catch(() => null),
+    ]).then(([values, result, appVersion, rawIdentity]) => {
       if (!alive) return;
-      const lastValue = values[values.length - 1];
-      const next: Form = { ...DEFAULTS, themeMode };
-      const appVersion = values.find(item => typeof item === "string");
-      if (typeof appVersion === "string") setVersion(appVersion);
+      const next: Form = { ...DEFAULTS, themeMode, dataDir: saved?.dataDir || "" };
+      setVersion(appVersion);
+      setStorageError(result.error);
+      if (result.location) {
+        setStorage(result.location);
+        next.dataDir = result.location.path;
+        setRestartRequired(Boolean(result.location.restartRequired));
+      }
       for (const entry of values) {
-        if (typeof entry === "string" || entry == null) continue;
-        if (!("field" in entry)) continue;
         const field = entry.field as SettingField;
         const value = entry.value as string | null;
         if (value == null) continue;
@@ -127,7 +132,6 @@ export function SettingsGeneral() {
         else (next as unknown as Record<string, unknown>)[field] = String(value);
       }
       // 身份 JSON 单独解析：非法或缺失都按关闭处理，不影响其它设置读取。
-      const rawIdentity = lastValue as string | null;
       if (rawIdentity) {
         try {
           const parsed = JSON.parse(rawIdentity) as { enabled?: boolean; preset?: string };
@@ -136,10 +140,29 @@ export function SettingsGeneral() {
         } catch { /* 忽略非法值 */ }
       }
       setForm(next); setSaved(next);
-      api.storageDataDir().then(location => { if (alive) setRestartRequired(Boolean(location.restartRequired)); }).catch(() => {});
     }).catch(e => { if (alive) setError(errMsg(e)); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [attempt]);
+
+  async function refreshStorage() {
+    if (storageRefreshing || saving) return;
+    setStorageRefreshing(true);
+    try {
+      const location = await api.storageDataDir();
+      setStorage(location); setStorageError("");
+      setRestartRequired(Boolean(location.restartRequired));
+      // 刷新路径不能丢掉用户尚未保存的目标或其它表单草稿。
+      setForm(previous => previous.dataDir === saved?.dataDir || !previous.dataDir ? { ...previous, dataDir: location.path } : previous);
+      setSaved(previous => previous ? { ...previous, dataDir: location.path } : previous);
+    } catch (e) { setStorageError(errMsg(e)); }
+    finally { setStorageRefreshing(false); }
+  }
+
+  async function copyPath(path: string) {
+    if (!path) return;
+    try { await navigator.clipboard.writeText(path); toast("路径已复制"); }
+    catch { toast("复制失败", "err"); }
+  }
 
   const dirty = useMemo(() => {
     if (!saved) return false;
@@ -186,11 +209,12 @@ export function SettingsGeneral() {
     if (!Number.isInteger(port) || port < 1 || port > 65535) result.port = "端口需为 1–65535 的整数";
     if (next.defaultUser.trim() && !/^[A-Za-z0-9._-]{1,32}$/.test(next.defaultUser.trim())) result.defaultUser = "用户名只允许字母、数字与 . _ -";
     if (!TZ.includes(next.timezone)) result.timezone = "未知的时区";
+    if (next.dataDir !== saved?.dataDir && !/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(next.dataDir.trim())) result.dataDir = "请输入绝对路径，或选择目录";
     return result;
   }
 
   async function save() {
-    if (saving || loading || !saved) return;
+    if (saving || loading || storageRefreshing || !saved) return;
     const found = validate(form);
     if (Object.keys(found).length) {
       setErrors(found);
@@ -214,10 +238,15 @@ export function SettingsGeneral() {
       await setThemeMode(normalized.themeMode);
       // CR-099：身份模拟存单键 JSON；关闭时也写回，避免残留上次的预设。
       await setSetting("chat.clientIdentity", JSON.stringify({ enabled: normalized.identityEnabled, preset: normalized.identityPreset }));
-      await api.storageSetDataDir(normalized.dataDir || null);
-      const location = await api.storageDataDir().catch(() => null);
+      if (normalized.dataDir !== saved.dataDir) {
+        setCreatingTarget(true);
+        try { await api.storageSetDataDir(normalized.dataDir); }
+        finally { setCreatingTarget(false); }
+      }
+      const location = await api.storageDataDir().catch(e => { setStorageError(errMsg(e)); return null; });
+      if (location) { setStorage(location); setStorageError(""); }
       setForm(normalized); setSaved(normalized); setErrors({});
-      setRestartRequired(Boolean(location?.restartRequired));
+      setRestartRequired(location ? Boolean(location.restartRequired) : (activeDataDir ? normalized.dataDir !== activeDataDir : restartRequired));
       window.dispatchEvent(new CustomEvent("app:settings-changed", {
         detail: {
           profile: { name: normalized.name, email: normalized.email, role: normalized.role, timezone: normalized.timezone },
@@ -226,6 +255,7 @@ export function SettingsGeneral() {
       }));
       toast(location?.restartRequired ? "设置已保存；数据位置将在重启后迁移生效" : "设置已保存");
     } catch (e) {
+      if (form.dataDir !== saved.dataDir) setErrors(previous => ({ ...previous, dataDir: errMsg(e) }));
       toast(`保存未全部完成，请重试：${errMsg(e)}`, "err");
     } finally { setSaving(false); }
   }
@@ -277,10 +307,17 @@ export function SettingsGeneral() {
 
   const codeDark = (form.codeTheme === "auto" ? resolveTheme(form.themeMode) : form.codeTheme) === "dark";
   const dataChanged = Boolean(saved) && form.dataDir.trim() !== (saved as Form).dataDir.trim();
+  const activeDataDir = storage?.activePath || (storage?.restartRequired ? "" : storage?.path) || "";
+  const joinDir = (root: string, child: string) => root ? `${root.replace(/[\\/]+$/, "")}${root.includes("\\") ? "\\" : "/"}${child}` : "";
+  const knowledgeDir = storage?.knowledgeRoot || joinDir(activeDataDir, "knowledge");
+  const logsDir = storage?.logsRoot || joinDir(activeDataDir, "logs");
+  const state = storage?.dataStatus;
+  const storageHint = dataChanged ? "这是待保存的目标位置。保存并重启后生效。" : restartRequired ? "目标位置已保存，重启后生效。" : "默认使用应用程序所在目录下的 data；安装版与免安装版均适用。";
   const timezoneOptions = TZ.includes(form.timezone) ? TZ : [form.timezone, ...TZ];
   const input = (key: keyof Form, extra?: { type?: string; num?: boolean; short?: boolean; mono?: boolean; aria?: string; min?: number; max?: number }) =>
     <input className={`input${extra?.num ? " g-num" : ""}${extra?.short ? " g-short" : ""}`} id={`g-${String(key)}`} value={String(form[key])}
       type={extra?.type} aria-label={extra?.aria} min={extra?.min} max={extra?.max}
+      readOnly={key === "dataDir" && saving}
       aria-invalid={Boolean(errors[key])} style={extra?.mono ? { fontFamily: "var(--mono, ui-monospace, monospace)" } : undefined}
       onChange={event => update(key, event.target.value as never)} />;
 
@@ -293,7 +330,7 @@ export function SettingsGeneral() {
       <span className="g-bar-space" />
       <span className="g-dirty" data-clean={dirtyCount === 0}>{dirtyCount ? `${dirtyCount} 项未保存` : "已保存"}</span>
       <button className="btn" type="button" disabled={!dirty || saving} onClick={discard}>放弃</button>
-      <button className="btn primary" type="button" disabled={!dirty || saving} onClick={() => void save()}>{saving ? "保存中…" : "保存"}</button>
+      <button className="btn primary" type="button" disabled={!dirty || saving || storageRefreshing} onClick={() => void save()}>{saving ? "保存中…" : "保存"}</button>
     </div>
 
     <Group group={GROUPS[0]} tag="仅用于显示">
@@ -358,7 +395,7 @@ export function SettingsGeneral() {
       </Row>
       {/* CR-099：模拟客户端身份——只改客户端身份标识，不伪造凭证、账号与计费。 */}
       <Row label="模拟客户端身份"
-        hint="开启后，平台 runtime 请求模型时按所选 CLI 携带客户端身份标识；不改变凭证、账号与计费归属，也不影响 CLI 会话自身的启动参数。">
+        hint="开启后，平台 runtime 与模型检测按已保存的所选 CLI 身份请求；不改变凭证、账号与计费归属，也不影响 CLI 会话自身的启动参数。">
         <div className="g-identity">
           <Switch checked={form.identityEnabled} onChange={value => update("identityEnabled", value)} label="模拟客户端身份" />
           <div className="g-identity-presets" role="radiogroup" aria-label="模拟身份" data-disabled={!form.identityEnabled}>
@@ -390,20 +427,28 @@ export function SettingsGeneral() {
     </Group>
 
     <Group group={GROUPS[4]} tag={dataChanged ? "重启后生效" : (restartRequired ? "待重启" : undefined)}>
-      <Row label="数据存储位置"
-        hint={dataChanged ? "已改为新位置：保存并重启后迁移生效，旧目录保留不删除。" : `默认位于安装目录下的 data；知识库根目录 ${form.dataDir ? `${form.dataDir}${form.dataDir.includes("\\") ? "\\" : "/"}knowledge` : "（加载中）"}`}>
-        <div className="row" style={{ gap: 8, width: "100%" }}>
+      <Row label="数据存储位置" error={errors.dataDir}>
+        {storage || form.dataDir ? <div className="g-path-row">
           {input("dataDir", { aria: "数据存储位置", mono: true })}
-          <button className="btn" type="button" onClick={() => void api.pickProjectDirectory().then(path => { if (path) update("dataDir", path); }).catch(e => toast(errMsg(e), "err"))}>选择目录</button>
-          <button className="btn" type="button" onClick={() => void navigator.clipboard?.writeText(form.dataDir || "").then(() => toast("路径已复制")).catch(() => toast("复制失败", "err"))}>复制路径</button>
-        </div>
+          <button className="btn" type="button" disabled={saving} onClick={() => void api.pickProjectDirectory().then(path => { if (path) update("dataDir", path); }).catch(e => toast(errMsg(e), "err"))}>选择目录</button>
+          <button className="btn" type="button" disabled={!form.dataDir} onClick={() => void copyPath(form.dataDir)}>复制路径</button>
+        </div> : <span className="g-err" role="alert">无法定位应用目录</span>}
+        {(storage || form.dataDir) && <span className="g-hint" data-storage-hint>{storageHint}</span>}
+        {activeDataDir && (dataChanged || restartRequired) && <span className="g-hint" data-active-dir>当前使用：<code>{activeDataDir}</code></span>}
+        {(creatingTarget || state?.state === "creating") && <span className="g-hint" role="status">正在创建目录，可先复制路径。</span>}
+        {state?.state === "missing" && <span className="g-hint">目录尚未创建，可先复制路径。</span>}
+        {state?.state === "error" && <span className="g-err" role="alert">{state.error || "目录暂不可用"}；可选择其他可写目录。</span>}
+        {storageError && <span className="g-err" role="alert">{storage ? "路径刷新失败，保留最后确认的位置" : "路径定位失败"}：{storageError}</span>}
+        {(storageError || state?.state === "missing" || state?.state === "creating" || state?.state === "error") && <button className="btn sm" type="button" disabled={storageRefreshing || saving} onClick={() => void refreshStorage()}>{storageRefreshing ? "刷新中…" : "重试"}</button>}
+        {!storage && !form.dataDir && <button className="btn" type="button" onClick={() => void api.pickProjectDirectory().then(path => { if (path) update("dataDir", path); }).catch(e => toast(errMsg(e), "err"))}>选择目录</button>}
       </Row>
       <Row label="位置分类" hint="各分类位于上述数据目录下；占用统计尚未接入，可到目录自行查看。">
         <span className="g-dirs">{DIRS.map(dir => <span className="g-dir" key={dir}>{dir}</span>)}</span>
       </Row>
-      <Row label="知识库目录" hint="可直接把文件拷进该文件夹，刷新后进入索引；不在此处修改。">
-        <input className="input" readOnly aria-label="知识库目录" style={{ fontFamily: "var(--mono, ui-monospace, monospace)" }}
-          value={form.dataDir ? `${form.dataDir}${form.dataDir.includes("\\") ? "\\" : "/"}knowledge` : ""} />
+      <Row label="知识库目录" hint="这是当前使用的知识库目录。目录就绪后可拷入文件，再刷新索引。">
+        {knowledgeDir ? <div className="g-path-row"><textarea className="input g-readonly-path" rows={1} readOnly aria-label="知识库目录" value={knowledgeDir} />
+          <button className="btn" type="button" onClick={() => void copyPath(knowledgeDir)}>复制路径</button></div> : <span className="g-hint">等待确认应用目录</span>}
+        {storage?.knowledgeStatus?.state === "error" && <span className="g-err" role="alert">{storage.knowledgeStatus.error}</span>}
       </Row>
     </Group>
 
@@ -415,12 +460,12 @@ export function SettingsGeneral() {
           <button className="btn sm" type="button" onClick={() => void checkUpdate()}><Icon name="refresh" size={14} />检查更新</button>
         </span>
       </Row>
-      <Row label="日志目录" hint="诊断或反馈问题时附上该目录内的最近日志。">
-        <div className="row" style={{ gap: 8, width: "100%" }}>
-          <input className="input" readOnly aria-label="日志目录" style={{ fontFamily: "var(--mono, ui-monospace, monospace)" }}
-            value={form.dataDir ? `${form.dataDir}${form.dataDir.includes("\\") ? "\\" : "/"}logs` : ""} />
-          <button className="btn" type="button" onClick={() => void navigator.clipboard?.writeText(form.dataDir ? `${form.dataDir}${form.dataDir.includes("\\") ? "\\" : "/"}logs` : "").then(() => toast("路径已复制")).catch(() => toast("复制失败", "err"))}>复制路径</button>
-        </div>
+      <Row label="日志目录" hint="这是当前使用的日志目录。目录可用后才能打开。">
+        {logsDir ? <div className="g-path-row">
+          <textarea className="input g-readonly-path" rows={1} readOnly aria-label="日志目录" value={logsDir} />
+          <button className="btn" type="button" disabled={storage?.logsStatus?.state !== "ready"} onClick={() => void api.storageOpenLogs().catch(e => toast(errMsg(e), "err"))}>打开</button>
+        </div> : <span className="g-hint">等待确认应用目录</span>}
+        {storage?.logsStatus?.state === "error" && <span className="g-err" role="alert">{storage.logsStatus.error}</span>}
       </Row>
       <Row label="本页设置" hint="只影响通用页；恢复后仍需点击保存才写入。">
         <button className="btn" type="button" onClick={restoreDefaults}>恢复本页默认值</button>

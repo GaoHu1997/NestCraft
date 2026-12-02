@@ -35,18 +35,56 @@ fn save_failure(c: &rusqlite::Connection, fail: &StreamFailure, requested: Optio
 #[test]
 fn cr124_draft_reuse_preserves_configuration_and_excludes_started_scopes() {
     let c=fixture();
-    c.execute_batch("UPDATE session SET draft='保留草稿',runner='cli',cliId='codex',modelId='chosen' WHERE id='s';
+    c.execute_batch("UPDATE session SET draft='保留草稿',runner='cli',cliId='codex',modelId='chosen',permissionMode='plan' WHERE id='s';
         INSERT INTO session(id,projectId,createdAt,updatedAt) VALUES('newer','p',10,10);
         INSERT INTO session(id,projectId,createdAt,updatedAt) VALUES('other','q',20,20);
         INSERT INTO session(id,projectId,serverId,createdAt,updatedAt) VALUES('server','p','host',30,30);
         INSERT INTO session(id,projectId,sessionRole,featureId,createdAt,updatedAt) VALUES('exec','p','executor','F',40,40);").unwrap();
     for _ in 0..5 { assert_eq!(reusable_project_draft(&c,"p").unwrap().as_deref(),Some("s")); }
-    assert_eq!(c.query_row("SELECT draft||':'||runner||':'||modelId FROM session WHERE id='s'",[],|r|r.get::<_,String>(0)).unwrap(),"保留草稿:cli:chosen");
+    assert_eq!(c.query_row("SELECT draft||':'||runner||':'||modelId||':'||permissionMode FROM session WHERE id='s'",[],|r|r.get::<_,String>(0)).unwrap(),"保留草稿:cli:chosen:plan");
     c.execute("INSERT INTO message VALUES('u','s','user','发送',NULL,NULL,NULL,1)",[]).unwrap();
     assert_eq!(reusable_project_draft(&c,"p").unwrap().as_deref(),Some("newer"));
     c.execute("INSERT INTO execution_session_turn(id,sessionId,createdAt) VALUES('t','newer',2)",[]).unwrap();
     assert!(reusable_project_draft(&c,"p").unwrap().is_none());
     assert_eq!(reusable_project_draft(&c,"q").unwrap().as_deref(),Some("other"));
+}
+
+#[test]
+fn cr125_create_persists_platform_permission_and_keeps_legacy_callers() {
+    let c = fixture();
+    let read = |id: &str| {
+        c.query_row("SELECT runner,permissionMode FROM session WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        }).unwrap()
+    };
+    for platform_mode in ["readonly", "limited", "full"] {
+        let id = create_or_reuse_session(&c, SessionCreateOptions {
+            runner: Some("platform"), permission_id: Some(platform_mode), ..Default::default()
+        }).unwrap();
+        assert_eq!(read(&id), ("platform".into(), Some(platform_mode.into())));
+    }
+    let legacy_id = create_or_reuse_session(&c, SessionCreateOptions::default()).unwrap();
+    assert_eq!(read(&legacy_id), ("cli".into(), None));
+    let rows = |conn: &rusqlite::Connection| conn.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = rows(&c);
+    for (runner, invalid) in [("platform", "plan"), ("cli", "readonly"), ("cli", "limited"), ("platform", "")] {
+        assert!(create_or_reuse_session(&c, SessionCreateOptions {
+            runner: Some(runner), permission_id: Some(invalid), ..Default::default()
+        }).is_err());
+    }
+    assert_eq!(rows(&c), before);
+}
+
+#[test]
+fn cr125_reused_project_draft_keeps_its_saved_permission() {
+    let c = fixture();
+    c.execute("UPDATE session SET runner='platform', permissionMode='readonly', draft='未发草稿' WHERE id='s'", []).unwrap();
+    let id = create_or_reuse_session(&c, SessionCreateOptions {
+        project_id: Some("p"), runner: Some("platform"), permission_id: Some("full"), ..Default::default()
+    }).unwrap();
+    assert_eq!(id, "s");
+    assert_eq!(c.query_row("SELECT permissionMode||':'||draft FROM session WHERE id=?1", [&id], |r| r.get::<_, String>(0)).unwrap(), "readonly:未发草稿");
+    assert_eq!(c.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
 }
 
 #[test]

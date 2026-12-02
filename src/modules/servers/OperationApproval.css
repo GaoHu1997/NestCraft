@@ -1,0 +1,65 @@
+.srv-operation-approvals .modal {
+  width: 560px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 48px);
+  background: var(--surface);
+  border-radius: 13px;
+  box-shadow: 0 18px 54px rgba(15, 23, 42, .2);
+  color: var(--ink);
+  font: 13px/1.6 var(--font);
+  overflow: hidden;
+}
+.srv-operation-approvals .modal::backdrop { background: rgba(15, 23, 42, .44); }
+.srv-operation-approvals .modal ::selection { background: rgba(43, 108, 246, .18); }
+.srv-operation-approvals .modal-head, .srv-operation-approvals .modal-foot { gap: 9px; }
+.srv-operation-approvals .modal-head h2 { margin: 0; font-size: 16px; font-weight: 700; line-height: inherit; }
+.srv-operation-approvals .modal-head span, .srv-operation-approvals .modal-foot > span { color: var(--muted); font-size: 11px; }
+.srv-operation-approvals .modal-close { width: auto; height: auto; font-size: 20px; line-height: inherit; }
+.srv-operation-approvals .modal .modal-body {
+  flex: 1 1 auto;
+  max-height: none;
+  padding: 12px 18px;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  overscroll-behavior: contain;
+}
+.srv-operation-approvals .modal .modal-body:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: var(--r-xs); }
+.srv-operation-approvals .approval-card { border: 1px solid var(--line); border-radius: 9px; padding: 12px; display: grid; gap: 9px; background: var(--surface); min-width: 0; }
+.srv-operation-approvals .approval-card:focus-within { border-color: var(--line-strong); }
+.srv-operation-approvals .srv-approval-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.srv-operation-approvals .srv-approval-heading > div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.srv-operation-approvals .srv-approval-heading span { color: var(--muted); font-size: 10px; }
+.srv-operation-approvals .srv-approval-heading i { color: var(--danger); background: var(--danger-soft); padding: 3px 8px; border-radius: 999px; font-size: 10px; font-style: normal; }
+.srv-operation-approvals .srv-approval-heading i.state { color: var(--warning); background: var(--warning-soft); }
+.srv-operation-approvals .srv-approval-heading i.terminal { color: var(--muted); background: var(--surface-3); }
+.srv-operation-approvals .srv-approval-field { display: grid; gap: 3px; min-width: 0; }
+.srv-operation-approvals .srv-approval-field span { color: var(--muted); font-size: 10px; }
+.srv-operation-approvals .srv-approval-field code, .srv-operation-approvals .srv-approval-field pre { font: 11px/1.55 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; margin: 0; padding: 7px 9px; background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 6px; min-width: 0; }
+.srv-operation-approvals .srv-approval-warning { padding: 8px 10px; color: var(--ink-2); border-left: 2px solid var(--warning); background: var(--surface-2); font-size: 10px; line-height: inherit; margin: 0; }
+.srv-operation-approvals .srv-approval-result { margin: 0; padding: 7px 9px; border-radius: 6px; font-size: 11px; line-height: inherit; overflow-wrap: anywhere; }
+.srv-operation-approvals .srv-approval-result.success { background: var(--success-soft); color: var(--success); }
+.srv-operation-approvals .srv-approval-result.failed { background: var(--danger-soft); color: var(--danger); }
+.srv-operation-approvals .srv-approval-result.unknown { background: var(--warning-soft); color: var(--warning); }
+.srv-operation-approvals .srv-approval-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.srv-operation-approvals .srv-approval-actions span { margin-right: auto; color: var(--muted); font-size: 10px; }
+.srv-operation-approvals .btn { min-height: 0; border: 1px solid var(--line-strong); border-radius: 7px; padding: 7px 12px; font: 550 13px/16px var(--font); color: var(--ink-2); background: var(--surface); }
+.srv-operation-approvals .btn.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+.srv-operation-approvals .btn.danger:hover { background: var(--danger-soft); border-color: #f2c3c1; }
+.srv-operation-approvals .decision { min-width: 76px; }
+.srv-operation-approvals .decision:disabled { opacity: .5; cursor: default; }
+.srv-operation-approvals .decision:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.srv-operation-approvals .modal-foot { align-items: center; justify-content: space-between; padding: 10px 18px; border-color: var(--line); }
+
+@media (max-width: 640px) {
+  .srv-operation-approvals .modal { max-height: calc(100dvh - 24px); }
+  .srv-operation-approvals .modal-head, .srv-operation-approvals .modal-foot { padding-inline: 12px; }
+  .srv-operation-approvals .modal .modal-body { padding: 10px 12px; }
+  .srv-operation-approvals .approval-card { padding: 10px; gap: 8px; }
+  .srv-operation-approvals .srv-approval-actions span { flex-basis: 100%; }
+  .srv-operation-approvals .decision { flex: 1 1 110px; }
+  .srv-operation-approvals .srv-approval-heading { gap: 5px; }
+}
+
+/* UI-CR111-FEAT017-v1: no new scroll owner; long recipe wraps in modal body. */
+.srv-operation-approvals .srv-approval-heading i { flex: 0 0 auto; max-width: 88px; white-space: normal; }

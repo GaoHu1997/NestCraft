@@ -1,5 +1,5 @@
 //! CR-045: managed local library files, derived Markdown index, explicit user writes.
-//! AI gateway remains read-only and rechecks project grants + enabled libraries every call.
+//! AI reads recheck source/grants; managed writes require separate owner permissions.
 
 use crate::db;
 use crate::models::{now_ms, new_id, KnowledgeHit, KnowledgeLibrary, LibraryGrant, NoteContent, NoteNode};
@@ -44,6 +44,8 @@ pub mod edit;
 pub mod plugins;
 #[path = "kb_onlyoffice.rs"]
 pub mod onlyoffice;
+#[path = "kb_ai.rs"]
+pub mod ai;
 #[path = "memory_sync.rs"]
 pub(crate) mod memory_sync;
 pub use files::{ExportResult, ImportOutcome, KnowledgeFileData, KnowledgeFileInfo, RecycleItem, UploadItem, UploadResult};
@@ -815,6 +817,10 @@ fn search_candidates_bounded(
     }
     let parsed = crate::commands::kb_index::parse_query(query)?;
     if parsed.is_empty() { return Ok((vec![], false)); }
+    // Keep normal long natural-language questions available to semantic
+    // retrieval without feeding an oversized expression to FTS or falling
+    // through to the snapshot literal scan path.
+    if parsed.keyword_limited { return Ok((vec![], true)); }
     let mut merged: Vec<(KnowledgeHit, bool, f64, crate::commands::kb_index::RawHit)> = vec![];
     let mut incomplete = false;
     for lib in libs {
@@ -893,15 +899,46 @@ pub fn kb_grants(project_id: Option<String>) -> Result<Vec<LibraryGrant>, String
         "SELECT l.id,l.name,g.projectId,COALESCE(g.readAllowed,0),COALESCE(g.writeAllowed,0),COALESCE(g.deleteAllowed,0) FROM knowledge_library l
          LEFT JOIN project_library_grant g ON g.libraryId=l.id AND (?1 IS NULL OR g.projectId=?1) ORDER BY l.name",
     ).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([project_id.as_deref()],|r| Ok(LibraryGrant { library_id:r.get(0)?,library_name:r.get(1)?,
-        project_id:r.get(2)?,read_allowed:r.get::<_,i64>(3)? != 0,write_allowed:r.get::<_,i64>(4)? != 0,delete_allowed:r.get::<_,i64>(5)? != 0 }))
+    let rows = stmt.query_map([project_id.as_deref()], |r| {
+        let delete_allowed = r.get::<_, i64>(5)? != 0;
+        Ok(LibraryGrant {
+            library_id: r.get(0)?, library_name: r.get(1)?, project_id: r.get(2)?,
+            read_allowed: r.get::<_, i64>(3)? != 0, write_allowed: r.get::<_, i64>(4)? != 0,
+            delete_allowed, recycle_allowed: delete_allowed,
+        })
+    })
         .map_err(|e| e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string());
     rows
 }
 #[tauri::command]
 pub fn kb_grant_set(project_id: String, library_id: String, read_allowed: bool, write_allowed: Option<bool>, delete_allowed: Option<bool>) -> Result<(), String> {
+    let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     permissions::set(guard.as_ref().ok_or("db not initialized")?, &project_id, &library_id, read_allowed, write_allowed, delete_allowed)
+}
+
+/// CR-107：可信所有者 UI 的分权写入。AI 工具不得注册或调用此命令。
+#[tauri::command]
+pub fn kb_grant_permissions_set(project_id: String, library_id: String, read_allowed: bool, write_allowed: bool, recycle_allowed: bool) -> Result<(), String> {
+    kb_grant_set(project_id, library_id, read_allowed, Some(write_allowed), Some(recycle_allowed))
+}
+
+/// Trusted owner UI only; unknown operations may never approve their own replay.
+#[tauri::command]
+pub fn kb_operations_pending(library_id:String)->Result<serde_json::Value,String>{ai::pending_operations(&library_id)}
+
+#[tauri::command]
+pub fn kb_operation_reconcile(project_id:String,library_id:String,request_id:String,expected_revision:String,decision:String)->Result<(),String>{
+    ai::reconcile(&project_id,&library_id,&request_id,&expected_revision,&decision)
+}
+
+/// CR-107：受管 Markdown 写操作。调用方必须传宿主绑定的项目身份和稳定幂等requestId。
+pub(crate) fn ai_mutate(project_id: &str, operation: &str, args: &serde_json::Value) -> Result<serde_json::Value,String> {
+    ai::mutate(project_id, operation, args)
+}
+
+pub(crate) fn ai_operation_status(project_id:&str, library_id:&str, request_id:&str)->Result<serde_json::Value,String>{
+    ai::operation_status(project_id,library_id,request_id)
 }
 pub(crate) fn authorized(conn: &Connection, project_id: Option<&str>) -> Result<Vec<String>, String> {
     let Some(pid) = project_id else { return Ok(vec![]); };
@@ -957,10 +994,20 @@ pub(crate) fn ai_gateway(project:&str,tool:&str,args:&serde_json::Value)->Result
 }
 fn gateway_request(conn:&Connection,project:Option<&str>,tool:&str,args:&serde_json::Value)->Result<serde_json::Value,String>{
     let _ai=if tool=="knowledge.list"{None}else{Some(verified::gateway_permit()?)};
+    gateway_request_conn(conn, project, tool, args)
+}
+fn gateway_request_conn(conn:&Connection,project:Option<&str>,tool:&str,args:&serde_json::Value)->Result<serde_json::Value,String>{
+    if !args.is_object(){return Err("知识请求必须是对象".into());}
     match tool {
         "knowledge.list"=>gateway_list_conn(conn,project),
         "knowledge.search"=>{
-            let libraries=args.get("libIds").filter(|v|!v.is_null()).map(|v|v.as_array().ok_or("libIds必须为数组").and_then(|a|a.iter().map(|v|v.as_str().map(str::to_string).ok_or("libIds必须为字符串数组")).collect::<Result<Vec<_>,_>>())).transpose()?;
+            let libraries = args.get("libIds").filter(|value| !value.is_null())
+                .or_else(|| args.get("libraryIds").filter(|value| !value.is_null()))
+                .map(|value| {
+                    value.as_array().ok_or("libIds必须为数组")?.iter().map(|id| {
+                        id.as_str().map(str::to_string).ok_or("libIds必须为字符串数组")
+                    }).collect::<Result<Vec<_>, _>>()
+                }).transpose()?;
             verified::search_scoped(conn,project,args.get("query").and_then(|v|v.as_str()).ok_or("缺少query")?,libraries.as_deref())
         },
         "knowledge.read"=>verified::read_request(conn,project,args),
@@ -968,7 +1015,8 @@ fn gateway_request(conn:&Connection,project:Option<&str>,tool:&str,args:&serde_j
             let notes=args.get("notes").or_else(||args.get("items")).and_then(|v|v.as_array()).ok_or("缺少notes/items")?;
             verified::read_many(conn,project,notes)
         },
-        _=>Err("未知知识工具；AI不提供文件写入操作".into()),
+        "knowledge.links"=>verified::links(conn,project,args),
+        _=>Err("未知知识读取工具".into()),
     }
 }
 #[tauri::command]

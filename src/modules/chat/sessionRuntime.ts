@@ -656,6 +656,41 @@ const WORKBENCH_TOOL_LABELS: Record<string, string> = {
   list_projects: "工作台·项目清单",
   create_project: "工作台·创建项目",
   update_project: "工作台·更新项目",
+  requirement_sources: "工作台·完整需求源清单",
+  requirement_manifest: "工作台·需求义务清单",
+  reverse_generate: "工作台·生成逆向草稿",
+  reverse_list: "工作台·逆向草稿清单",
+  reverse_read: "工作台·读取逆向草稿",
+  reverse_document: "工作台·读取逆向文档",
+  reverse_source_snapshot: "工作台·获取安全源码快照",
+  reverse_source_read: "工作台·分页读取安全源码",
+  reverse_propose_assisted: "工作台·提交辅助逆向候选",
+  reverse_revision_read: "工作台·读取逆向修订",
+  execution_task_list: "工作台·任务清单",
+  execution_event_list: "工作台·任务事件",
+  execution_status: "工作台·执行状态与制品",
+  execution_start: "工作台·启动已授权任务",
+  execution_stop: "工作台·停止受管任务",
+  server_prepare_upload: "工作台·准备上传审批",
+  server_prepare_download: "工作台·准备下载审批",
+  server_prepare_deploy: "工作台·准备站点发布审批",
+  server_operation_status: "工作台·受管操作状态",
+  server_prepare_software_deployment: "工作台·准备软件部署",
+  server_request_deployment_approval: "工作台·申请软件部署审批",
+  server_deployment_plan: "工作台·读取软件部署计划",
+  server_deployment_status: "工作台·查询软件部署任务",
+  server_reconcile_deployment: "工作台·对账原部署任务",
+  server_cancel_deployment: "工作台·请求取消部署任务",
+  artifact_publication_list: "工作台·列出已发布产物",
+  artifact_publication_detail: "工作台·读取发布产物详情",
+  artifact_publication_read: "工作台·分块读取发布原件",
+  discover_tools: "工作台·发现工具",
+  enable_tool_group: "工作台·加载工具组",
+  knowledge_create: "工作台·创建知识文档",
+  knowledge_update: "工作台·更新知识文档",
+  knowledge_recycle: "工作台·回收知识文档",
+  knowledge_restore: "工作台·恢复知识文档",
+  knowledge_operation_status: "工作台·知识操作状态",
   get_requirements: "工作台·需求树",
   read_requirement_doc: "工作台·读需求文档",
   write_requirement_doc: "工作台·写需求文档",
@@ -688,7 +723,8 @@ const WORKBENCH_TOOL_LABELS: Record<string, string> = {
 export function toolDisplayName(name: string | null | undefined): string | null {
   if (!name) return name ?? null;
   const m = /^mcp__workbench__(.+)$/.exec(name);
-  if (m && WORKBENCH_TOOL_LABELS[m[1]]) return WORKBENCH_TOOL_LABELS[m[1]];
+  const key = m?.[1] ?? name;
+  if (Object.prototype.hasOwnProperty.call(WORKBENCH_TOOL_LABELS, key)) return WORKBENCH_TOOL_LABELS[key];
   return name;
 }
 

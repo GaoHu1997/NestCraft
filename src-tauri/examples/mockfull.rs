@@ -44,8 +44,13 @@ async fn variant_select(name: &str) {
         .spawn()
         .expect("spawn");
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all("你好
-".as_bytes()).await;
+        let _ = stdin
+            .write_all(
+                "你好
+"
+                .as_bytes(),
+            )
+            .await;
         let _ = stdin.flush().await;
         drop(stdin);
     }
@@ -137,7 +142,10 @@ async fn variant_chat_exact(name: &str) {
         match tokio::time::timeout_at(deadline, stdout.read_line(&mut line)).await {
             Err(_) => {
                 let st = child.try_wait().ok().flatten().map(|s| s.code());
-                println!("[{name}] 读超时 lines={lines} child={st:?} stderr={}", err_shared.lock().unwrap());
+                println!(
+                    "[{name}] 读超时 lines={lines} child={st:?} stderr={}",
+                    err_shared.lock().unwrap()
+                );
                 let _ = child.kill().await;
                 return;
             }
@@ -148,7 +156,10 @@ async fn variant_chat_exact(name: &str) {
             Ok(Ok(0)) => break,
             Ok(Ok(_)) => {
                 lines += 1;
-                println!("[{name}] 行{lines}: {}", line.trim().chars().take(80).collect::<String>());
+                println!(
+                    "[{name}] 行{lines}: {}",
+                    line.trim().chars().take(80).collect::<String>()
+                );
             }
         }
     }
@@ -161,7 +172,8 @@ fn variant_std(name: &str) {
     use std::io::{BufRead, Write};
     let mut child = std::process::Command::new(EXE);
     child.args(claude_args()).arg("smoke-model");
-    child.stdin(std::process::Stdio::piped())
+    child
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .current_dir(CWD);

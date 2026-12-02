@@ -136,6 +136,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .sb-status .pill.warn{background:var(--warn-bg);color:var(--warn-deep)}
 .sb-status .pill.bad{background:var(--danger-bg);color:var(--danger-deep)}
 </style>
+<link rel="stylesheet" href="platform-turn-interruption.css">
 </head>
 <body>
 <div class="review">
@@ -299,6 +300,32 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   </div>
 </div>
 
+<section id="platform-turn-stage" class="turn-stage" hidden aria-label="平台上一轮中断设计">
+  <div class="turn-review">
+    <b>UI-CR111-FEAT025-TURN-v1</b>
+    <label>场景 <select id="turn-scene"><option value="interrupted">接受后退出</option><option value="tool-unknown">工具结果待核实</option><option value="long">长消息与草稿</option><option value="new-message">新输入正常</option><option value="completed">已完成轮次</option></select></label>
+    <span>合成故障演示 · 不发送模型或执行工具</span>
+  </div>
+  <div class="turn-canvas canvas">
+    <div class="sidebar">
+      <div class="sb-head"><span class="dot"></span><b>平台会话</b><span class="spacer"></span><span class="sb-status"><span class="pill">可输入新消息</span></span></div>
+      <div class="sb-msgs stage-scroll" id="turn-messages" tabindex="0" aria-label="平台会话消息">
+        <div class="msg user"><div class="who">我 · 14:02</div><div class="bubble">检查登录超时的处理，并说明当前行为。</div></div>
+        <div class="turn-history" id="turn-history"></div>
+        <div class="breakpoint platform-interruption" id="turn-notice" role="note" aria-label="上一轮中断">
+          <div class="bp-ico" aria-hidden="true">!</div>
+          <div class="bp-main"><div class="bp-title">上一轮已中断<span class="tag">未完成</span></div><div class="bp-reason" id="turn-reason">应用在上一轮回复完成前退出。原问题已保留，未自动重新发送。可输入新的消息继续。</div></div>
+        </div>
+        <div class="msg user" id="turn-new-user" hidden><div class="who">我 · 14:05</div><div class="bubble">先说明当前登录超时的行为。</div></div>
+        <div class="msg assistant" id="turn-new-answer" hidden><div class="who">模型 · 14:05</div><div class="bubble">这是新输入的演示回复；上一轮没有自动重新发送。</div></div>
+        <div class="msg assistant" id="turn-completed-answer" hidden><div class="who">模型 · 14:02</div><div class="bubble">上一轮已经完成并保存，不显示中断提示。</div></div>
+      </div>
+      <div class="composer"><textarea class="stage-scroll" id="turn-draft" aria-label="平台新消息草稿" placeholder="描述你想构建的内容…">先说明当前登录超时的行为。</textarea><div class="row"><span class="foot">Enter 发送 · Shift+Enter 换行</span><button class="send" id="turn-send">发送</button></div></div>
+    </div>
+    <div class="cap">原消息与未发送草稿保留。中断提示不提供重试执行入口；已有未知工具结果继续按原操作身份对账。</div>
+  </div>
+</section>
+
 <script>
 function setTheme(t){document.documentElement.dataset.theme=t;
   document.getElementById('th-light').classList.toggle('on',t==='light');
@@ -320,13 +347,14 @@ document.getElementById('reason').addEventListener('change',function(){
   document.getElementById('bn-reason').textContent='原因：'+text+'。历史记录仍可查看；未发送草稿已保留。';
   document.getElementById('kv-reason').textContent=text;});
 // UI-SCROLL-001：仅实际滚动时显示，停止 700ms 后隐藏（与正式规范一致的取样行为）
-var timer=null;
 document.querySelectorAll('.stage-scroll').forEach(function(el){
+  var timer=null;
   el.addEventListener('scroll',function(){
     el.classList.add('scrollbar-active');
     if(timer)clearTimeout(timer);
     timer=setTimeout(function(){el.classList.remove('scrollbar-active');},700);
   },{passive:true});});
 </script>
+<script src="platform-turn-interruption.js"></script>
 </body>
 </html>

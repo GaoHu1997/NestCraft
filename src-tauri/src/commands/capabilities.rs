@@ -390,7 +390,7 @@ pub fn skill_scan_sources(app: tauri::AppHandle) -> Result<Vec<SkillScanGroup>, 
 // ---------- Tool（内置只读注册表） ----------
 
 /// CR-059：pub(crate) 供 ai_tools 单测校验「注册表 ↔ 工具目录」两侧不漂移。
-pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 45] = [
+pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 80] = [
     ("browser.tabs", "会话浏览器标签页", "low", "read"),
     ("browser.navigate", "导航已授权网页", "low", "read"),
     ("browser.snapshot", "观察网页无障碍树", "low", "read"),
@@ -399,6 +399,41 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 45] = [
     ("browser.screenshot", "截取网页图片", "low", "read"),
     ("browser.diagnostics", "网页错误摘要", "low", "read"),
     ("fs.read", "读取项目内文件", "low", "read"),
+    ("workbench.discover_tools", "发现工具组及当前可见工具，不改变业务权限", "low", "read"),
+    ("workbench.enable_tool_group", "按会话加载工具组，不增加任何业务授权", "low", "read"),
+    ("workbench.get_context", "获取当前会话绑定的项目上下文", "low", "config"),
+    ("workbench.generate_image", "AI 生成图片（按配置顺序尝试生图模型，失败自动顺延）", "medium", "config"),
+    ("workbench.read_skill", "AI 读取已启用技能的正文（任务匹配时先读再执行）", "low", "config"),
+    ("workbench.open_panel", "AI 请求打开右侧预览面板（文件/需求/知识/办公文件）", "low", "config"),
+    ("workbench.memory_search", "AI 检索个人记忆（只读，返回摘要不含原文对话）", "low", "read"),
+    ("workbench.memory_save", "AI 写入一条长期有用记忆（自动去重合并，≤1KB）", "medium", "config"),
+    ("workbench.memory_list", "AI 列出记忆条目（可按 kind/status 过滤）", "low", "read"),
+    ("workbench.memory_forget", "AI 软删除一条记忆", "medium", "config"),
+    ("workbench.profile_get", "AI 读取用户画像摘要与结构化字段", "low", "read"),
+    // 搜索
+    ("fs.grep", "AI 在授权本地目录内按正则检索文件内容（只读）", "low", "read"),
+    ("fs.glob", "AI 在授权本地目录内按文件名/路径 glob 查找（只读）", "low", "read"),
+    ("web.search", "AI 联网搜索（默认免 key 抓取，可配 Tavily）", "low", "read"),
+    ("web.fetch", "AI 抓取网页并转为 Markdown 正文", "low", "read"),
+    // 项目与需求
+    ("workbench.requirement_sources", "读取完整需求源与场景/AC清单；包括未形成树节点的旧文档和问题", "low", "read"),
+    ("workbench.requirement_manifest", "编译特性完整义务与缺口，不产生执行授权", "low", "read"),
+    ("workbench.reverse_generate", "从当前代码生成待审草稿；不写正式需求、不替用户接纳", "medium", "config"),
+    ("workbench.reverse_list", "列出当前项目逆向待审草稿", "low", "read"),
+    ("workbench.reverse_read", "读取代码证据、候选需求及未知项，不自动验收", "low", "read"),
+    ("workbench.reverse_document", "读取待审候选文档正文，不接纳草稿", "low", "read"),
+    ("workbench.list_projects", "列出项目清单", "low", "config"),
+    ("workbench.create_project", "创建项目（重名与目录校验与界面一致）", "medium", "config"),
+    ("workbench.update_project", "更新项目名称/根目录/图标", "medium", "config"),
+    ("workbench.get_requirements", "读取项目需求树", "low", "config"),
+    ("workbench.read_requirement_doc", "读取需求文档正文", "low", "config"),
+    ("workbench.write_requirement_doc", "创建/更新需求文档（自动编号）", "medium", "config"),
+    ("workbench.dispatch_work", "AI 派发编码类工作给受管执行（只建批次与任务，不启动执行、不代表完成）", "medium", "config"),
+    ("workbench.reverse_source_snapshot", "冻结安全源码并分页返回清单；仅用于当前会话辅助分析。", "low", "config"),
+    ("workbench.reverse_source_read", "用快照、清单和原件哈希分页读源码；不接受绝对路径。", "low", "read"),
+    ("workbench.reverse_propose_assisted", "提交带源码证据的辅助待审候选；须由用户审核接纳。", "medium", "config"),
+    ("workbench.reverse_revision_read", "读取指定逆向候选修订及审核状态。", "low", "read"),
+    // 知识库
     ("knowledge.list", "列出项目已授权知识库", "low", "read"),
     ("knowledge.search", "在已授权知识库内检索", "low", "read"),
     ("knowledge.read", "读取知识库笔记正文", "low", "read"),
@@ -406,45 +441,41 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 45] = [
     ("knowledge.links", "查询笔记出链与反向链接（只读）", "low", "read"),
     ("knowledge.graph", "展开知识图谱邻域（只读）", "low", "read"),
     ("knowledge.entities", "查询知识实体图（有界只读）", "low", "read"),
-    ("ssh-exec", "在服务器上执行命令（需连接、授权与逐次审批）", "high", "exec"),
-    // CR-059：内置工作台工具集（MCP 服务器 workbench；与 ai_tools.rs 工具目录一致）
-    ("workbench.get_context", "AI 获取当前会话绑定的项目上下文", "low", "config"),
-    ("workbench.list_projects", "AI 列出项目清单", "low", "config"),
-    ("workbench.create_project", "AI 创建项目（重名与目录校验与界面一致）", "medium", "config"),
-    ("workbench.update_project", "AI 更新项目名称/根目录/图标", "medium", "config"),
-    ("workbench.get_requirements", "AI 读取项目需求树", "low", "config"),
-    ("workbench.read_requirement_doc", "AI 读取需求文档正文", "low", "config"),
-    ("workbench.write_requirement_doc", "AI 创建/更新需求文档（自动编号与 front matter）", "medium", "config"),
-    ("workbench.list_kbs", "AI 列出知识库与授权状态", "low", "config"),
-    ("workbench.create_kb", "AI 创建受管知识库（仅建库，不写知识内容）", "medium", "config"),
     ("knowledge.write", "按独立写权限与版本更新Markdown", "high", "write"),
     ("knowledge.delete", "按独立删权限移入回收站", "high", "write"),
-    ("workbench.list_servers", "AI 列出服务器主机（不含密钥）", "low", "config"),
-    ("workbench.save_server", "AI 新建/更新服务器主机配置（密钥只入受管密钥文件）", "medium", "config"),
-    // CR-059 G4：生图（多模型有序、失败顺延；随 workbench MCP 注入）
-    ("workbench.generate_image", "AI 生成图片（按配置顺序尝试生图模型，失败自动顺延）", "medium", "config"),
-    // CR-086：技能正文读取（CLI 通道与平台 runtime 共用；无 name 时列出技能）
-    ("workbench.read_skill", "AI 读取已启用技能的正文（任务匹配时先读再执行）", "low", "config"),
-    // CR-054 / STORY-073：AI 请求打开工作台右栏（只读预览，不获得额外权限）
-    ("workbench.open_panel", "AI 请求打开右侧预览面板（文件/需求/知识/办公文件）", "low", "config"),
-    // CR-059 二期：查询 ssh_exec 高风险命令的跨进程审批结论
+    ("knowledge.create", "需用户写授权，创建 Markdown 文档并返回原件与索引状态", "medium", "config"),
+    ("knowledge.update", "需用户写授权，按读取 hash 条件更新文档", "medium", "config"),
+    ("knowledge.recycle", "需用户回收授权，逻辑回收文档，不永久删除", "medium", "config"),
+    ("knowledge.restore", "需用户写及回收授权，从回收站恢复文档", "medium", "config"),
+    ("knowledge.operation_status", "复检当前授权后查询保存、索引或未知状态", "low", "read"),
+    ("workbench.list_kbs", "列出知识库与授权状态", "low", "config"),
+    ("workbench.create_kb", "创建受管知识库，不自动授予访问", "medium", "config"),
+    // 服务器
+    ("ssh-exec", "在服务器上执行命令（需连接、授权与逐次审批）", "high", "exec"),
+    ("workbench.server_prepare_upload", "冻结项目制品上传计划并提交用户审批，不立即上传", "medium", "config"),
+    ("workbench.server_prepare_download", "冻结校验下载计划并提交用户审批，不覆盖本地文件", "medium", "config"),
+    ("workbench.server_prepare_deploy", "冻结单主机静态站点版本与健康检查，提交用户审批", "medium", "config"),
+    ("workbench.server_operation_status", "查询受管计划的真实执行状态；批准不等成功", "low", "read"),
+    ("workbench.list_servers", "列出服务器主机（不含密钥）", "low", "config"),
+    ("workbench.save_server", "新建/更新服务器主机配置", "medium", "config"),
     ("workbench.ssh_exec_status", "AI 查询服务器命令审批结论与执行结果", "low", "config"),
-    // CR-105：AI 侧连接/断开主机（凭据只走受管密钥文件，AI 不经手密码/私钥）
     ("workbench.ssh_connect", "AI 连接服务器主机（凭据由受管密钥文件提供，AI 不经手密码/私钥）", "medium", "exec"),
     ("workbench.ssh_disconnect", "AI 断开服务器主机连接（未连接时幂等）", "medium", "exec"),
-    // CR-069 / STORY-091：派发工作给受管执行（只建批次与任务，不执行、不推进状态）
-    ("workbench.dispatch_work", "AI 派发编码类工作给受管执行（只建批次与任务，不启动执行、不代表完成）", "medium", "config"),
-    // CR-093：AI 本地与联网搜索工具
-    ("fs.grep", "AI 在授权本地目录内按正则检索文件内容（只读）", "low", "read"),
-    ("fs.glob", "AI 在授权本地目录内按文件名/路径 glob 查找（只读）", "low", "read"),
-    ("web.search", "AI 联网搜索（默认免 key 抓取，可配 Tavily）", "low", "read"),
-    ("web.fetch", "AI 抓取网页并转为 Markdown 正文", "low", "read"),
-    // CR-092 / FEAT-026：个人记忆工具（scope 由 projectId 派生；global 或 project:<id>）
-    ("workbench.memory_search", "AI 检索个人记忆（只读，返回摘要不含原文对话）", "low", "read"),
-    ("workbench.memory_save", "AI 写入一条长期有用记忆（自动去重合并，≤1KB）", "medium", "config"),
-    ("workbench.memory_list", "AI 列出记忆条目（可按 kind/status 过滤）", "low", "read"),
-    ("workbench.memory_forget", "AI 软删除一条记忆", "medium", "config"),
-    ("workbench.profile_get", "AI 读取用户画像摘要与结构化字段", "low", "read"),
+    ("workbench.server_prepare_software_deployment", "冻结软件部署配方与制品；不连接主机、不安装。", "medium", "config"),
+    ("workbench.server_request_deployment_approval", "向用户申请冻结部署计划的审批；批准不等于完成。", "medium", "config"),
+    ("workbench.server_deployment_plan", "读取原冻结部署计划；不发起连接。", "low", "read"),
+    ("workbench.server_deployment_status", "读取原部署任务及回执；未知状态不触发重放。", "low", "read"),
+    ("workbench.server_reconcile_deployment", "显式查询原部署运行并对账；需要现有可信连接。", "medium", "exec"),
+    ("workbench.server_cancel_deployment", "请求取消原部署任务；等待实际退出凭证。", "medium", "exec"),
+    // 其他
+    ("workbench.execution_task_list", "列出绑定项目的真实任务状态", "low", "read"),
+    ("workbench.execution_event_list", "读取绑定项目的任务事件", "low", "read"),
+    ("workbench.execution_status", "读取执行收据、制品与验收阻塞", "low", "read"),
+    ("workbench.execution_start", "仅启动已被用户授权的冻结任务；未就绪拒绝", "medium", "exec"),
+    ("workbench.execution_stop", "请求受管任务停止；未确认退出保持未知", "medium", "exec"),
+    ("workbench.artifact_publication_list", "列出当前项目有权发现的持久发布产物。", "low", "read"),
+    ("workbench.artifact_publication_detail", "按发布哈希与修订查看目录及当前权限状态。", "low", "read"),
+    ("workbench.artifact_publication_read", "按发布、修订、文件身份与偏移分块读取原件。", "low", "read"),
 ];
 
 #[tauri::command]
@@ -453,14 +484,7 @@ pub fn tool_list() -> Result<Vec<ToolEntry>, String> {
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut out = Vec::new();
     for (id, desc, risk, _) in BUILTIN_TOOLS.iter() {
-        let enabled: bool = conn
-            .query_row(
-                "SELECT enabled FROM capability WHERE kind='tool' AND name=?1",
-                [id],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|v| v != 0)
-            .unwrap_or(true);
+        let enabled = crate::commands::ai_tools::tool_enabled(conn, id);
         out.push(ToolEntry {
             builtin: true,
             description: Some(desc.to_string()),
@@ -477,20 +501,30 @@ pub fn tool_list() -> Result<Vec<ToolEntry>, String> {
 pub fn tool_set_enabled(name: String, enabled: bool) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let changed = conn
+    let revoke_approvals = !enabled && matches!(name.as_str(),
+        "ssh-exec" | "workbench.server_prepare_upload" | "workbench.server_prepare_download" | "workbench.server_prepare_deploy"
+    );
+    if revoke_approvals {
+        crate::commands::servers::approvals::migrate(conn)?;
+    }
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let changed = tx
         .execute(
             "UPDATE capability SET enabled=?2 WHERE kind='tool' AND name=?1",
             rusqlite::params![name, enabled as i64],
         )
         .map_err(|e| e.to_string())?;
     if changed == 0 {
-        conn.execute(
+        tx.execute(
             "INSERT INTO capability (id, kind, name, risk, enabled, builtin, createdAt) VALUES (?1,'tool',?2,'low',?3,1,?4)",
             rusqlite::params![new_id("cap"), name, enabled as i64, now_ms()],
         )
         .map_err(|e| e.to_string())?;
     }
-    Ok(())
+    if revoke_approvals {
+        crate::commands::servers::approvals::invalidate_tool_requests(&tx, &name, now_ms())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 // ---------- MCP ----------
@@ -1356,25 +1390,59 @@ pub(crate) fn mcp_cached_tools(conn: &rusqlite::Connection) -> Vec<McpCachedTool
     out
 }
 
-/// 从 MCP 结果提取可读文本：优先 content[].text，否则返回 result/error 的 JSON。
-fn mcp_result_text(value: &serde_json::Value) -> String {
-    let Some(result) = value.get("result") else {
-        return value
-            .get("error")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({"error": "unknown"}))
-            .to_string();
-    };
-    if let Some(items) = result.get("content").and_then(|c| c.as_array()) {
-        let text: Vec<String> = items
-            .iter()
-            .filter_map(|i| i.get("text").and_then(|t| t.as_str()).map(str::to_string))
-            .collect();
-        if !text.is_empty() {
-            return text.join("\n");
+/// MCP 执行结果完整保留协议字段（包括非文本 content 与 structuredContent）。
+#[derive(Debug, Clone)]
+pub(crate) struct McpCallOutcome { pub content: String, pub is_error: bool }
+fn mcp_result_outcome(value: &serde_json::Value) -> Result<McpCallOutcome, String> {
+    if let Some(error) = value.get("error") {
+        if value.get("result").is_some() || error.get("code").and_then(serde_json::Value::as_i64).is_none() || error.get("message").and_then(serde_json::Value::as_str).is_none() {
+            return Err("MCP 响应的协议错误结构无效".into());
         }
+        return Ok(McpCallOutcome { content: serde_json::json!({"protocolError": error}).to_string(), is_error: true });
     }
-    result.to_string()
+    let result = value.get("result").filter(|v| v.is_object()).ok_or("MCP 响应缺少有效 result/error")?;
+    let is_error = match result.get("isError") { Some(flag)=>flag.as_bool().ok_or("MCP isError 必须为布尔值")?,None=>false };
+    if !result.get("content").is_some_and(serde_json::Value::is_array)
+        && !result.get("structuredContent").is_some_and(serde_json::Value::is_object) {
+        return Err("MCP 响应缺少内容块和结构化结果".into());
+    }
+    Ok(McpCallOutcome { content: result.to_string(), is_error })
+}
+
+#[cfg(test)]
+mod cr107_mcp_results {
+    use super::*;
+    #[test]
+    fn error_and_structured_blocks_survive() {
+        let value=serde_json::json!({"result":{"isError":true,"content":[{"type":"text","text":"failed"},{"type":"image","data":"fixture","mimeType":"image/png"}],"structuredContent":{"code":"FAILED"}}});
+        let outcome=mcp_result_outcome(&value).unwrap(); assert!(outcome.is_error);
+        let kept:serde_json::Value=serde_json::from_str(&outcome.content).unwrap(); assert_eq!(kept,value["result"]);
+        assert!(mcp_result_outcome(&serde_json::json!({"error":{"code":-32603,"message":"error"}})).unwrap().is_error);
+        assert!(mcp_result_outcome(&serde_json::json!({})).is_err());
+        assert!(mcp_result_outcome(&serde_json::json!({"result":{"isError":"false","content":[]}})).is_err());
+        assert!(mcp_result_outcome(&serde_json::json!({"result":{}})).is_err());
+        assert!(!mcp_result_outcome(&serde_json::json!({"result":{"content":[]}})).unwrap().is_error);
+    }
+
+    fn fixture_request(stream:&mut std::net::TcpStream)->String {
+        use std::io::Read;
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut bytes=Vec::new();loop{let mut chunk=[0;4096];let n=stream.read(&mut chunk).unwrap();if n==0{break;}bytes.extend_from_slice(&chunk[..n]);
+            if let Some(end)=bytes.windows(4).position(|w|w==b"\r\n\r\n") {let head=String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();let len=head.lines().find_map(|line|line.strip_prefix("content-length:").and_then(|s|s.trim().parse::<usize>().ok())).unwrap_or(0);if bytes.len()>=end+4+len{break;}}
+        }String::from_utf8(bytes).unwrap()
+    }
+    fn fixture_reply(stream:&mut std::net::TcpStream,body:&str){use std::io::Write;write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();}
+    #[test] fn http_disconnect_after_call_preserves_unknown(){
+        let listener=std::net::TcpListener::bind(("127.0.0.1",0)).unwrap();let url=format!("http://{}/mcp",listener.local_addr().unwrap());
+        let server=std::thread::spawn(move||{let(mut stream,_)=listener.accept().unwrap();assert!(fixture_request(&mut stream).contains("initialize"));fixture_reply(&mut stream,r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);drop(stream);let(mut stream,_)=listener.accept().unwrap();assert!(fixture_request(&mut stream).contains("tools/call"));/* Effect happened; no response can prove the outcome. */});
+        let(_tx,abort)=tokio::sync::watch::channel(false);let phase=std::sync::atomic::AtomicU8::new(0);
+        assert!(mcp_http_call(&url,None,false,"write",serde_json::json!({}),&abort,&phase).unwrap_err().contains("MCP_UNKNOWN"));assert_eq!(phase.load(std::sync::atomic::Ordering::SeqCst),1);server.join().unwrap();
+    }
+    #[test] fn http_cancel_during_initialize_never_sends_call(){
+        let listener=std::net::TcpListener::bind(("127.0.0.1",0)).unwrap();let url=format!("http://{}/mcp",listener.local_addr().unwrap());
+        let(tx,abort)=tokio::sync::watch::channel(false);let server=std::thread::spawn(move||{let(mut stream,_)=listener.accept().unwrap();assert!(fixture_request(&mut stream).contains("initialize"));tx.send(true).unwrap();fixture_reply(&mut stream,r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);drop(stream);listener.set_nonblocking(true).unwrap();std::thread::sleep(std::time::Duration::from_millis(80));assert!(listener.accept().is_err());});
+        let phase=std::sync::atomic::AtomicU8::new(0);let error=mcp_http_call(&url,None,false,"write",serde_json::json!({}),&abort,&phase).unwrap_err();assert!(error.contains("MCP_CANCELLED"));assert!(!error.contains("UNKNOWN"));assert_eq!(phase.load(std::sync::atomic::Ordering::SeqCst),0);server.join().unwrap();
+    }
 }
 
 async fn read_json_line_until(
@@ -1412,8 +1480,8 @@ async fn mcp_stdio_call(
     env: &std::collections::BTreeMap<String, String>,
     tool: &str,
     arguments: serde_json::Value,
-) -> Result<String, String> {
-    use tokio::io::AsyncBufReadExt;
+    abort: &tokio::sync::watch::Receiver<bool>,
+) -> Result<McpCallOutcome, String> {
     let mut cmd = tokio::process::Command::new(crate::util::resolve_command(command));
     cmd.args(args);
     for (k, v) in env.iter() {
@@ -1433,37 +1501,42 @@ async fn mcp_stdio_call(
         .map_err(|e| format!("MCP 进程启动失败：{}", e))?;
     let mut stdin = child.stdin.take().ok_or("MCP stdin 不可用")?;
     let mut stdout = tokio::io::BufReader::new(child.stdout.take().ok_or("MCP stdout 不可用")?);
-    send_msg(&mut stdin, rpc(1, "initialize", serde_json::json!({
-        "protocolVersion": "2025-06-18",
-        "capabilities": {},
-        "clientInfo": { "name": "agent-workbench", "version": "0.1.0" }
-    })))
-    .await?;
-    let init = read_json_line_until(&mut stdout, 1, 10).await;
-    let init = match init {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = child.kill().await;
-            return Err(e);
-        }
+    // Drain stderr without retaining private output or allowing a full pipe to deadlock.
+    let stderr_task=child.stderr.take().map(|mut stderr|tokio::spawn(async move {
+        let _=tokio::io::copy(&mut stderr,&mut tokio::io::sink()).await;
+    }));
+    let mut stopped = abort.clone();
+    let cancelled = async {loop {if *stopped.borrow(){break;} if stopped.changed().await.is_err(){std::future::pending::<()>().await;}}};
+    let mut call_started=false;
+    let exchange=async {
+        send_msg(&mut stdin,rpc(1,"initialize",serde_json::json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"agent-workbench","version":"0.1.0"}}))).await?;
+        let init=read_json_line_until(&mut stdout,1,10).await?;
+        if let Some(error)=init.get("error"){return Err(format!("MCP 初始化错误：{error}"));}
+        send_msg(&mut stdin,serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string()).await?;
+        // Mark before writing: cancellation during a partial write has unknown outcome.
+        call_started=true;
+        send_msg(&mut stdin,rpc(2,"tools/call",serde_json::json!({"name":tool,"arguments":arguments}))).await?;
+        read_json_line_until(&mut stdout,2,120).await
     };
-    if let Some(err) = init.get("error") {
-        let _ = child.kill().await;
-        return Err(format!("MCP 初始化错误：{}", err));
-    }
-    let _ = send_msg(
-        &mut stdin,
-        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
-    )
-    .await;
-    send_msg(&mut stdin, rpc(2, "tools/call", serde_json::json!({
-        "name": tool,
-        "arguments": arguments
-    })))
-    .await?;
-    let value = read_json_line_until(&mut stdout, 2, 120).await;
-    let _ = child.kill().await;
-    Ok(mcp_result_text(&value?))
+    let value=tokio::select! {
+        value=exchange=>value,
+        _=cancelled=>Err("MCP_CANCELLED".into()),
+    };
+    let value=match value {
+        Err(error) if error=="MCP_CANCELLED"=>{
+            if call_started {
+                let _=tokio::time::timeout(std::time::Duration::from_millis(200),send_msg(&mut stdin,
+                    serde_json::json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"用户停止"}}).to_string())).await;
+                Err("MCP_CANCELLED_UNKNOWN：已传播取消并终止本地进程；远端副作用需对账，未自动重放".into())
+            } else {Err("MCP_CANCELLED：初始化已停止，尚未发送工具调用".into())}
+        },
+        Err(error) if call_started=>Err(format!("MCP_UNKNOWN：{error}；工具结果需对账，未自动重放")),
+        value=>value,
+    };
+    let _=child.start_kill();
+    let _=tokio::time::timeout(std::time::Duration::from_secs(2),child.wait()).await;
+    if let Some(task)=stderr_task {task.abort();}
+    mcp_result_outcome(&value?).map_err(|error|format!("MCP_UNKNOWN：{error}；工具响应无法核验，未自动重放"))
 }
 
 /// HTTP MCP：initialize → initialized → tools/call，沿用服务端下发会话头。
@@ -1473,7 +1546,11 @@ fn mcp_http_call(
     allow_insecure_local_tls: bool,
     tool: &str,
     arguments: serde_json::Value,
-) -> Result<String, String> {
+    abort: &tokio::sync::watch::Receiver<bool>,
+    phase: &std::sync::atomic::AtomicU8,
+) -> Result<McpCallOutcome, String> {
+    let check_cancel = || if *abort.borrow() { Err("MCP_CANCELLED：尚未发送工具调用".to_string()) } else { Ok(()) };
+    check_cancel()?;
     if !is_allowed_mcp_http_url(url) {
         return Err("HTTP MCP地址必须是HTTPS或本机loopback".into());
     }
@@ -1484,7 +1561,11 @@ fn mcp_http_call(
         "clientInfo": { "name": "agent-workbench", "version": "0.1.0" }
     }));
     let (session, text) = mcp_http_rpc(&agent, url, bearer, None, &init)?;
+    check_cancel()?;
     let value = mcp_http_payload(&text)?;
+    if value.get("id").and_then(serde_json::Value::as_i64) != Some(1) {
+        return Err("MCP初始化响应标识不匹配".into());
+    }
     if let Some(error) = value.get("error") {
         return Err(format!("MCP初始化错误：{}", error));
     }
@@ -1492,9 +1573,20 @@ fn mcp_http_call(
         let initialized = serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string();
         let _ = mcp_http_rpc(&agent, url, bearer, Some(session), &initialized);
     }
+    check_cancel()?;
     let call = rpc(2, "tools/call", serde_json::json!({"name": tool, "arguments": arguments}));
-    let (_, text) = mcp_http_rpc(&agent, url, bearer, session.as_deref(), &call)?;
-    Ok(mcp_result_text(&mcp_http_payload(&text)?))
+    // From the first possible transmitted byte, an unverified response cannot
+    // establish that a remote side effect did not happen.
+    phase.compare_exchange(0, 1, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
+        .map_err(|_| "MCP_CANCELLED：尚未发送工具调用".to_string())?;
+    check_cancel()?;
+    let response = (|| {
+        let (_, text) = mcp_http_rpc(&agent, url, bearer, session.as_deref(), &call)?;
+        let value=mcp_http_payload(&text)?;
+        if value.get("id").and_then(serde_json::Value::as_i64)!=Some(2){return Err("MCP工具响应标识不匹配".to_string());}
+        mcp_result_outcome(&value)
+    })();
+    response.map_err(|error| format!("MCP_UNKNOWN：{error}；调用已开始，实际结果需对账，未自动重放"))
 }
 
 /// CR-086：平台 runtime 调用指定 MCP 服务器上的工具。
@@ -1504,7 +1596,10 @@ pub(crate) async fn mcp_call_tool(
     server_id: &str,
     tool: &str,
     arguments: serde_json::Value,
-) -> Result<String, String> {
+    abort: &tokio::sync::watch::Receiver<bool>,
+    session_id: Option<&str>,
+) -> Result<McpCallOutcome, String> {
+    if *abort.borrow(){return Err("MCP_CANCELLED：未开始工具调用".into());}
     let (transport, command, args, env, url, auth_mode, tls) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -1531,15 +1626,27 @@ pub(crate) async fn mcp_call_tool(
             let args_v: Vec<String> = serde_json::from_str(&args.unwrap_or_default()).unwrap_or_default();
             let env_v: std::collections::BTreeMap<String, String> =
                 serde_json::from_str(&env.unwrap_or_default()).unwrap_or_default();
-            mcp_stdio_call(&command, &args_v, &env_v, tool, arguments).await
+            let _guard=session_id.map(crate::commands::platform_agent::track_background).transpose()?;
+            mcp_stdio_call(&command, &args_v, &env_v, tool, arguments, abort).await
         }
         "http" => {
             let url = url.ok_or("http 服务器缺少 URL")?;
             let bearer = mcp_http_bearer(app, server_id, &auth_mode)?;
             let tool = tool.to_string();
-            tokio::task::spawn_blocking(move || mcp_http_call(&url, bearer.as_deref(), tls, &tool, arguments))
-                .await
-                .map_err(|e| e.to_string())?
+            // 0=initializing, 1=call may have been sent, 2=cancelled before send.
+            let phase=std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+            let started=phase.clone();
+            let request_abort=abort.clone();
+            let guard=session_id.map(crate::commands::platform_agent::track_background).transpose()?;
+            let task=tokio::task::spawn_blocking(move || {let _guard=guard;mcp_http_call(&url,bearer.as_deref(),tls,&tool,arguments,&request_abort,&started)});
+            let mut stopped=abort.clone();
+            let cancelled=async {loop {if *stopped.borrow(){break;}if stopped.changed().await.is_err(){std::future::pending::<()>().await;}}};
+            tokio::select! {
+                result=task=>result.map_err(|e|format!("MCP_UNKNOWN：HTTP调用任务异常：{e}"))?,
+                _=cancelled=>if phase.compare_exchange(0,2,std::sync::atomic::Ordering::SeqCst,std::sync::atomic::Ordering::SeqCst).is_err_and(|phase|phase==1) {
+                    Err("MCP_CANCELLED_UNKNOWN：HTTP工具结果未知，不能保证远端停止；未自动重放，请核实外部实际结果".into())
+                } else { Err("MCP_CANCELLED：初始化已停止，尚未发送工具调用".into()) }
+            }
         }
         other => Err(format!("未知传输类型：{}", other)),
     }
@@ -2048,5 +2155,30 @@ mod oauth_tests {
         assert_eq!(client_id, "local-test-client");
         assert_eq!(client_secret, None);
         handle.join().unwrap();
+    }
+}
+#[cfg(test)]
+mod cr107_stdio_cancel_tests {
+    use super::*;
+    #[tokio::test]
+    async fn cancellation_stops_initialization_without_sending_a_call() {
+        let (sender,abort)=tokio::sync::watch::channel(false);
+        let script="process.stdin.resume();setInterval(()=>{},1000)";
+        let args=vec!["-e".into(),script.into()];let env=Default::default();
+        let task=mcp_stdio_call("node",&args,&env,"mock",serde_json::json!({}),&abort);
+        let stop=async {tokio::time::sleep(std::time::Duration::from_millis(100)).await;sender.send(true).unwrap();};
+        let (result,_)=tokio::join!(task,stop);
+        let message=result.err().unwrap();assert!(message.contains("MCP_CANCELLED"));assert!(!message.contains("UNKNOWN"));
+    }
+    #[tokio::test]
+    async fn cancellation_after_call_reports_unknown_and_tears_down() {
+        let marker=std::env::temp_dir().join(format!("mcp-call-{}",uuid::Uuid::new_v4()));
+        let script=format!("const fs=require('fs');require('readline').createInterface({{input:process.stdin}}).on('line',line=>{{const m=JSON.parse(line);if(m.method==='initialize')console.log(JSON.stringify({{jsonrpc:'2.0',id:1,result:{{}}}}));if(m.method==='tools/call')fs.writeFileSync({},'called');}});",serde_json::to_string(&marker.to_string_lossy()).unwrap());
+        let (sender,abort)=tokio::sync::watch::channel(false);
+        let args=vec!["-e".into(),script];let env=Default::default();
+        let task=mcp_stdio_call("node",&args,&env,"mock",serde_json::json!({}),&abort);
+        let stop=async {for _ in 0..200 {if marker.exists(){sender.send(true).unwrap();return;}tokio::time::sleep(std::time::Duration::from_millis(10)).await;}panic!("mock call not received");};
+        let (result,_)=tokio::join!(task,stop);assert!(result.err().unwrap().contains("MCP_CANCELLED_UNKNOWN"));
+        std::fs::remove_file(marker).unwrap();
     }
 }

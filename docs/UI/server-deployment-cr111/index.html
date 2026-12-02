@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>服务器软件部署 · UI-CR111-FEAT016-v5-candidate-r2</title>
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../workbench-v4/base.css">
+  <link rel="stylesheet" href="deployment.css">
+  <link rel="stylesheet" href="scope-binding.css">
+  <script src="../workbench-v4/scrollbar.js" defer></script>
+  <script src="deployment.js" defer></script>
+  <script src="scope-binding.js" defer></script>
+</head>
+<body>
+  <div class="design-controls" aria-label="设计演示控制">
+    <span class="design-label">设计演示</span>
+    <label for="scene">场景</label><select id="scene" aria-label="演示场景"></select>
+    <button type="button" class="design-button" id="theme">切换主题</button>
+    <button type="button" class="design-button" id="advance">下一阶段</button>
+    <button type="button" class="design-button" id="append-log">追加仿真日志</button>
+    <span class="design-note">合成情景 · 候选 v5-r2 · 不连接或执行远程命令</span>
+  </div>
+  <main class="deployment-shell" id="deployment-shell">
+    <header class="host-header">
+      <div class="host-object"><span class="host-mark" aria-hidden="true">▤</span><div><strong>研发验证主机</strong><span>deploy@192.0.2.17:22 · 合成目标</span></div><span class="connection" id="connection">选择范围不建立连接</span></div>
+      <nav class="host-tabs" aria-label="服务器工作台视图"><span>终端</span><span class="selected" aria-current="page">部署</span><span>文件</span><span>监控</span></nav>
+    </header>
+    <div class="deployment-workspace">
+      <aside class="deployment-history" aria-label="此主机部署记录">
+        <div class="history-heading"><strong>部署记录</strong><button class="icon-button" id="new-plan" type="button" aria-label="新建部署计划">＋</button></div>
+        <div class="history-scroll" id="history-scroll" tabindex="0" aria-label="部署记录列表"></div>
+        <div class="history-foot">仅当前项目与主机 · 记录均为仿真</div>
+      </aside>
+      <section class="deployment-content" aria-label="部署详情">
+        <div class="deployment-topline"><div><span class="eyebrow">服务器 / 软件部署</span><h1 id="page-title">部署计划</h1></div><div class="topline-actions"><button type="button" class="deploy-button history-toggle" data-action="history">部署记录</button><span id="state-badge" class="deploy-badge">草稿</span></div></div>
+        <div class="detail-scroll" id="detail-scroll" tabindex="0" aria-label="部署计划与执行详情"></div>
+        <footer class="deployment-actions" id="deployment-actions"></footer>
+      </section>
+    </div>
+  </main>
+  <dialog id="deployment-dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-button" id="dialog-x" aria-label="关闭" type="button">×</button></div><div class="dialog-body" id="dialog-body" tabindex="0" aria-label="部署确认内容"></div><div class="dialog-actions" id="dialog-actions"></div></dialog>
+  <div class="design-toast" id="toast" role="status" hidden></div>
+  <dialog id="scope-dialog" aria-labelledby="scope-title"><div class="dialog-head"><h2 id="scope-title">选择部署会话</h2><button class="icon-button" data-scope-close aria-label="关闭" type="button">×</button></div><div class="dialog-body" tabindex="0"><p>选择此主机关联或尚未关联主机的项目会话。会话权限保持原设置，选择不会建立服务器连接。</p><div id="scope-candidates" class="scope-candidates" tabindex="0" aria-label="本机部署候选会话"></div><p id="scope-result" role="status"></p></div><div class="dialog-actions"><button class="deploy-button" data-scope-close type="button">返回</button><button class="deploy-button primary" id="scope-confirm" disabled type="button">使用此会话</button></div></dialog>
+</body>
+</html>

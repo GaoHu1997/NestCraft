@@ -1,0 +1,44 @@
+.rd-published{display:grid;gap:9px;border:1px solid var(--line);border-radius:7px;padding:10px;background:var(--surface)}.rd-published .rd-heading{align-items:center;gap:8px}.rd-published .rd-heading h3{font-size:13px;line-height:1.6}.rd-published-row{display:grid;gap:7px;min-width:0;padding:9px;border:1px solid var(--line);border-radius:6px}.rd-published-entry{display:grid;gap:7px;min-width:0}.rd-published-row>header,.rd-published-entry>header{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.rd-published-row>header strong,.rd-published-entry>header strong{flex:1 1 180px;overflow-wrap:anywhere}.rd-published-meta{display:flex;gap:4px 8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.rd-published-meta span{overflow-wrap:anywhere}.rd-published-choice{display:grid;gap:5px}.rd-published details{font-size:12px}.rd-published-choice select{width:100%;min-width:0;min-height:29px;border:1px solid var(--line);border-radius:6px;padding:4px 5px;background:var(--surface);color:var(--ink)}.rd-published-source{min-width:0;font-size:12px}.rd-published-source summary{cursor:pointer}.rd-published-source dl{display:grid;grid-template-columns:112px minmax(0,1fr);gap:5px 8px;padding:8px;margin:6px 0 0;background:var(--surface-2);border:1px solid var(--line);border-radius:6px}.rd-published-source dt{color:var(--muted)}.rd-published-source dd{margin:0;overflow-wrap:anywhere}.rd-published-source code{font-family:var(--font-mono,monospace);overflow-wrap:anywhere}.rd-published-check{display:flex;gap:8px;align-items:flex-start;font-size:12px}.rd-published-check input{flex:none;margin-top:4px}.rd-published-notes{display:grid;gap:5px;font-size:12px}.rd-published-notes textarea{width:100%;min-height:68px;max-height:150px;resize:vertical;padding:7px;border:1px solid var(--line);border-radius:5px;background:var(--surface);color:var(--ink);font:12px/1.6 var(--font);scrollbar-width:thin}.rd-published-notes textarea:focus{outline:1px solid var(--primary)}.rd-published-files{max-height:175px;overflow:auto;overscroll-behavior:contain;display:grid;border:1px solid var(--line);border-radius:6px}.rd-published-files>div{display:grid;gap:5px;padding:8px;min-width:0;border-bottom:1px solid var(--line)}.rd-published-files span{font-size:11px;color:var(--muted);overflow-wrap:anywhere}.rd-published-files pre{max-height:240px;overflow:auto;overscroll-behavior:contain;margin:0;padding:8px;border-radius:5px;background:var(--surface-2);white-space:pre-wrap;overflow-wrap:anywhere}.rd-published .rd-published-source,.rd-published .rd-published-source pre,.rd-published .rd-published-source code{overflow-wrap:anywhere}@media(max-width:430px){.rd-published .rd-heading h3{flex-basis:100%}.rd-published-source dl{grid-template-columns:74px minmax(0,1fr)}.rd-published-row{padding:8px}}
+.rd-cons-dialog{padding:0}.rd-cons-main{overflow:auto;overscroll-behavior:contain;min-height:0;padding:16px 18px;display:grid;gap:10px}.rd-cons-main>*{min-width:0}.rd-cons-main h3{font-size:13px}.rd-cons-row{border:1px solid var(--line);border-radius:6px;padding:9px;display:grid;gap:7px;min-width:0}.rd-cons-row p{margin:0;overflow-wrap:anywhere}.rd-cons-row code{font:11px/1.55 var(--mono,monospace);overflow-wrap:anywhere}.rd-cons-row dl{display:grid;grid-template-columns:90px minmax(0,1fr);gap:4px 8px;margin:0;font-size:12px}.rd-cons-row dt{color:var(--muted)}.rd-cons-row dd{margin:0;overflow-wrap:anywhere}.rd-cons-json,.rd-cons-copy{max-height:240px;overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.7 var(--mono,monospace);padding:10px;background:var(--surface-2);border:1px solid var(--line);border-radius:6px;margin:0}.rd-cons-dialog .rd-published-files{display:block}.rd-cons-dialog .rd-message{font-size:12px}.rd-cons-dialog .rd-published-source summary{font-size:12px}@media(max-width:430px){.rd-cons-main{padding:12px}.rd-cons-row{padding:8px}.rd-cons-row dl{grid-template-columns:72px minmax(0,1fr)}}
+.rd-published-candidates{max-height:210px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:6px}.rd-published-candidates>article{padding:8px 10px;display:grid;gap:4px;min-width:0;border-bottom:1px solid var(--line)}.rd-published-candidates span{font-size:12px;color:var(--muted);overflow-wrap:anywhere}.rd-published-candidates summary{font-size:12px}.rd-published-notes textarea{max-height:100px}@media(max-width:430px){.rd-published-candidates{max-height:190px}}
+
+/* CONS-v2.1: the installed copy keeps its unbreakable lines inside the pre. */
+.rd-cons-copy{min-width:0;max-width:100%;overflow-wrap:normal;word-break:normal}
+.rd-cons-row:has(.rd-cons-copy){grid-template-columns:minmax(0,1fr)}
+.rd-cons-main>p[role=status],.rd-cons-main>.rd-message{margin:0}
+.rd-published-row:has(.rd-published-directory){grid-template-columns:minmax(0,1fr)}
+.rd-published-directory{min-width:0;display:grid;gap:7px}
+.rd-published-directory>p{margin:0}
+.rd-published-directory .rd-published-files>div{grid-template-columns:minmax(0,1fr);gap:3px;padding:7px 9px;font-size:12px}
+.rd-cons-dialog .rd-published-files>div{gap:3px;padding:7px 9px}
+.rd-published-directory .rd-published-files>div:last-child,.rd-published-candidates>article:last-child{border-bottom:0}
+.rd-published-directory code,.rd-candidate-source code{font:11px/1.55 var(--mono,monospace);overflow-wrap:anywhere}
+.rd-published-directory .rd-published-files span,.rd-cons-dialog .rd-published-files>div>span{font-size:11px}
+.rd-published-directory .btn{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:3px 10px;font-weight:600;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+.rd-published-directory .btn:hover:not(:disabled){background:var(--surface-3)}
+.rd-published-directory .btn:disabled{opacity:.56}
+.rd-candidate-source{font-size:12px;overflow-wrap:anywhere}
+.rd-candidate-source dl{display:grid;grid-template-columns:90px minmax(0,1fr);gap:4px 8px;margin:0}
+.rd-candidate-source dt{color:var(--muted)}
+.rd-candidate-source dd{margin:0}
+.rd-published-candidates>article>strong{font-size:12px;overflow-wrap:anywhere}
+.rd-published-candidates .rd-candidate-badge{display:inline-block;border:1px solid var(--warn-line,var(--line));border-radius:999px;padding:0 7px;color:var(--warning);background:var(--warning-soft);font-size:11px;font-weight:650}
+.rd-published-candidates .rd-candidate-badge.current{color:var(--success);background:var(--success-soft);border-color:var(--line)}
+@media(max-width:430px){.rd-candidate-source dl{grid-template-columns:72px minmax(0,1fr)}}
+
+.rd-published-picked{display:grid;gap:7px;min-width:0}
+.rd-cons-main>p.rd-message.error,.rd-published-directory>p.rd-message.error{border-color:var(--line)}
+.rd-published-candidates>article{font-size:12px}
+
+/* Match the existing shared text-selection color without changing selection behavior. */
+.rd-cons-copy::selection,.rd-cons-json::selection{background:rgba(43,108,246,.18)}
+
+/* v10 (CR111-019-C02/C03): align the published-input block with UI-CR111-FEAT019-CONS-v2.2.
+   The new-plan notice belongs inside the published-input block (design: #cons-inputs top),
+   and the review-notes textarea uses the design's 3 rows so the narrow-screen block height matches. */
+.rd-published-note{margin:0}
+.rd-published-notes textarea{min-height:74px}
+.rd-published .rd-published-live-hint{color:var(--ink)}
+
+/* CONS-v2.3: the task replacement reason precedes errors in normal body ink. */
+.rd-cons-main>.rd-cons-plan-reason{margin:0;font-size:12px;color:var(--ink)}

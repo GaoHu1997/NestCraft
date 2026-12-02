@@ -1,0 +1,26 @@
+body{margin:0;background:var(--bg,#f4f6fa);color:var(--text,#202633);font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+[data-theme=dark] body{background:#181b21;color:#e8ebf0}
+main{margin:24px auto;width:min(970px,calc(100% - 24px));border:1px solid var(--border,#dce2ea);border-radius:12px;background:var(--panel,#fff)}
+header,.tool-controls,.fixture,.tabs{padding:10px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.tool-controls{justify-content:space-between}h1{margin:0;font-size:18px}
+.tabs{border-bottom:1px solid var(--border,#dce2ea)} button,select,textarea{color:inherit;font:inherit}button,select{border:1px solid var(--border,#dce2ea);background:var(--panel,#fff);border-radius:6px;padding:4px 8px}button{cursor:pointer}.tabs [aria-selected=true]{color:var(--accent,#3563dd)}
+[data-theme=dark] main,[data-theme=dark] button,[data-theme=dark] select,[data-theme=dark] textarea{background:#22262d;border-color:#393f49}
+.fixture{color:var(--muted,#657182);font-size:12px;padding-block:3px 8px}
+.set-scroll,.messages{overflow:auto;height:clamp(260px,calc(100vh - 204px),610px);margin:0 12px 12px;scrollbar-gutter:stable}
+.tree{border:1px solid var(--border,#dce2ea);border-radius:8px;margin:0 2px 8px 0;padding:5px 0}.tree summary{padding:5px 10px;cursor:pointer}.tree summary span{margin-left:5px;color:var(--muted,#657182);font-size:12px}
+.tree-tool{display:flex;align-items:center;gap:8px;margin:2px 6px 2px 18px;padding:7px 10px;border-radius:6px;line-height:1.6}.tree-tool:hover{background:var(--hover,#edf2f9)}
+.tree-name{font:600 12px/1.6 var(--mono,monospace);overflow-wrap:anywhere;min-width:0}.tree-desc{flex:1;min-width:0;overflow-wrap:anywhere}.muted,.tree-desc{color:var(--muted,#657182)}
+.risk,.unavailable{font-size:10.5px;font-weight:600;border-radius:4px;padding:0 5px;white-space:nowrap}.risk{background:#e7f6eb;color:#246841}.risk.medium,.unavailable{background:#fff1cb;color:#785410}
+[data-theme=dark] .risk{background:#183e31;color:#a3e4b5}[data-theme=dark] .risk.medium,[data-theme=dark] .unavailable{background:#48391d;color:#f5d28b}
+.switch{flex:0 0 34px;width:34px;height:20px;position:relative;border:0;padding:0;border-radius:10px;background:#8691a0}.switch::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;background:white;border-radius:50%}.switch[aria-checked=true]{background:#376df0}.switch[aria-checked=true]::after{transform:translateX(14px)}.switch:disabled{opacity:1;cursor:default}.tree-empty{padding:8px 18px;color:var(--muted,#657182)}
+.messages{height:clamp(260px,calc(100vh - 295px),560px);padding:0 12px}.user-message{padding:10px;border-radius:8px;background:var(--hover,#edf2f9)}.messages summary{font-size:12.5px;line-height:1.75;cursor:pointer}pre{margin:5px 0;padding:8px;overflow:auto;max-height:150px;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-gutter:stable;border:1px solid var(--border,#dce2ea);border-radius:6px;font-size:12px}textarea{margin:0 12px 12px;width:calc(100% - 24px);box-sizing:border-box;padding:7px;resize:vertical;border:1px solid var(--border,#dce2ea);border-radius:8px;background:inherit}
+@media(max-width:580px){main{margin:8px auto;width:calc(100% - 12px)}header,.tool-controls,.fixture,.tabs{padding-inline:10px}.set-scroll,.messages{margin-inline:6px}.tree-tool{margin-left:10px;flex-wrap:wrap}.tree-name{width:calc(100% - 80px)}.tree-desc{flex:1 0 100%;order:4}.tree-tool .unavailable{order:5}.tree-tool .switch{margin-left:auto}.messages select,#chat-tool{max-width:260px}}
+:root{--muted-2:#788597;--primary:#3563dd;--mono:"Cascadia Mono",Consolas,monospace}
+:root[data-theme=dark]{--muted-2:#9aa7bb;--muted:#bbc4d2;--hover:#2e3540;--border:#414956;--primary:#93b5ff;--accent:#93b5ff}
+.overflow-fixture::after{content:"";display:block;height:75%;pointer-events:none}
+pre{overscroll-behavior:contain}
+
+:root[data-theme=dark] .switch:not([aria-checked=true]){background:#667487}
+.risk.high{background:#fde5e5;color:#963535}
+[data-theme=dark] .risk.high{background:#4d2b31;color:#f7b0b0}
+.switch.pending{opacity:1}

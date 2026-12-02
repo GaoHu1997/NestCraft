@@ -20,7 +20,81 @@
     resources['orchestration'] = 'orchestration-cr121/index.html';
     resources['model-routing'] = 'workbench-v4/index.html?settings=routes';
     resources['model-fingerprint'] = 'workbench-v4/index.html?settings=probe&cr120=ranked';
-    location.replace(Object.prototype.hasOwnProperty.call(resources, scene) ? resources[scene] : 'workbench-v4/index.html');
+    resources['cr107-approvals'] = 'workbench-v4/cr107-approvals/index.html';
+    resources['cr107-ssh'] = 'ssh-trust/index.html';
+    resources['cr107-knowledge-grants'] = 'knowledge-ai-permissions/index.html';
+    resources['cr107-platform'] = 'platform-runtime/index.html';
+    resources['cr109-reader'] = 'knowledge-reader-cr109/index.html';
+    resources['cr107-task-execution'] = 'task-execution-status/cr107/index.html';
+    resources['cr107-dispatch-preparation'] = 'task-execution-status/dispatch/index.html';
+    resources['cr107-task-verification'] = 'task-verification/index.html';
+    resources['cr107-evidence-phase'] = 'evidence-phase/index.html';
+    resources['cr107-evidence-phase-embedded'] = 'evidence-phase/embedded/index.html';
+    resources['cr107-chat-thinking'] = 'chat-thinking-stream/index.html';
+    resources['cr111-deployment-approvals'] = 'server-deployment-approvals-cr111/index.html';
+    resources['cr111-artifact-consumption'] = 'artifact-consumption-cr111/index.html';
+    resources['cr111-artifact-publications'] = 'artifact-publications-cr111/index.html';
+    resources['cr111-deployment'] = 'server-deployment-cr111/index.html';
+    resources['cr111-reverse-review'] = 'reverse-review-cr111/index.html';
+    resources['cr111-platform-turn'] = 'chat-resume-design/index.html';
+    resources['cr111-business-tools'] = 'feat023-tools-cr111/index.html';
+    if (scene === 'cr111-deployment' && new URLSearchParams(location.search).get('scene') === 'terminal-results') resources['cr111-deployment'] = 'server-deployment-cr111/terminal-results.html';
+    const target = new URL(Object.prototype.hasOwnProperty.call(resources, scene) ? resources[scene] : 'workbench-v4/index.html', location.href);
+    if (scene === 'cr109-reader') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['format', 'state', 'theme', 'narrow']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'cr107-approvals') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['theme', 'scenario', 'tools']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'cr107-dispatch-preparation' || scene === 'cr107-task-verification' || scene === 'cr107-evidence-phase' || scene === 'cr107-evidence-phase-embedded') {
+      const theme = new URLSearchParams(location.search).get('theme');
+      if (theme === 'light' || theme === 'dark') target.searchParams.set('theme', theme);
+    }
+    if (scene === 'cr107-task-verification') {
+      const fixture = new URLSearchParams(location.search).get('fixture');
+      if (['uninstalled', 'invalidInstall', 'missingMethod', 'ready', 'unauthorized', 'expired', 'running', 'stopping', 'passed', 'failed', 'timeout', 'truncated', 'captureFailed', 'unknown', 'taskUnknown', 'stale', 'finalMissing', 'visual', 'evidenceOnly', 'noPermission', 'loading', 'error'].includes(fixture)) {
+        target.searchParams.set('fixture', fixture);
+      }
+    }
+    if (scene === 'cr107-evidence-phase-embedded') {
+      const query = new URLSearchParams(location.search);
+      if (query.get('projection') === 'contract') target.searchParams.set('projection', 'contract');
+      const fixture = query.get('fixture');
+      if (['pending', 'ready', 'knownFailed', 'commandPassed', 'visualIncomplete', 'integratedMissing'].includes(fixture)) target.searchParams.set('fixture', fixture);
+    }
+    if (scene === 'cr107-chat-thinking') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['theme', 'scenario']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (['cr111-deployment-approvals', 'cr111-artifact-consumption', 'cr111-artifact-publications', 'cr111-deployment', 'cr111-reverse-review'].includes(scene)) {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['theme', 'scenario', 'scene', 'fixture', 'inputFixture']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'cr111-platform-turn') {
+      const query = new URLSearchParams(location.search);
+      if (query.get('scenario') === 'platform-interrupted') target.searchParams.set('scenario', 'platform-interrupted');
+      if (query.get('theme') === 'light' || query.get('theme') === 'dark') target.searchParams.set('theme', query.get('theme'));
+      if (['interrupted', 'tool-unknown', 'long', 'new-message', 'completed'].includes(query.get('state'))) {
+        target.searchParams.set('state', query.get('state'));
+      }
+    }
+    if (!scene) {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['settings', 'storageDemo', 'sortDemo', 'modelDemo']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    location.replace(target.href);
   </script>
   <noscript><meta http-equiv="refresh" content="0; url=workbench-v4/index.html"></noscript>
   <title>仿真原型UI · 栖造 NestCraft</title>

@@ -88,7 +88,7 @@ window.CR099 = (() => {
      全局开关 + 身份二选一。开启后平台 runtime 调用模型时统一携带该 CLI 的
      客户端身份标识；不伪造凭证、账号与计费头。 */
   function identityBlock() {
-    const id = identity();
+    const id = window.CR091General.identity();
     const presets = [["codex", "Codex"], ["claude", "Claude"]];
     return `<div class="c95-identity">
       <div class="c95-identity-top">
@@ -99,7 +99,7 @@ window.CR099 = (() => {
             aria-checked="${id.preset === v}" data-c95="identity-preset" data-v="${v}" ${id.enabled ? "" : "disabled"}>${icon(v === "codex" ? "terminal" : "layers", "ico-14")}${t}</button>`).join("")}
         </div>
       </div>
-      <span class="c95-identity-hint">开启后，平台 runtime 请求模型时按所选 CLI 携带客户端身份标识；<b>不改变凭证、账号与计费归属</b>，也不影响 CLI 会话自身的启动参数。</span>
+      <span class="c95-identity-hint">保存后，平台会话和下一次模型检测使用选定的客户端身份；<b>不改变凭证、账号与计费归属</b>。</span>
     </div>`;
   }
 
@@ -400,9 +400,9 @@ window.CR099 = (() => {
         </span>
       </div>
       <div class="model-list model-sort-list" aria-label="草稿模型列表">
-        ${models.length ? models.map(m => `<div class="model-item">
+        ${models.length ? models.map(m => `<div class="model-item" data-model-card="${esc(m.id)}">
           <div class="model-head">
-            <button class="drag-handle sm" type="button" aria-label="拖动排序模型 ${esc(m.name)}">${icon("drag", "ico-14")}</button>
+            <button class="drag-handle sm" type="button" data-drag-model="${esc(m.id)}" title="拖动排序 · Alt+↑/↓" aria-label="拖动排序模型 ${esc(m.name)}">${icon("drag", "ico-14")}</button>
             <span class="m-name">${esc(m.name)}</span>
             <span class="m-id mono">${esc(m.id)}</span>
             <span class="m-tags">${(m.modalities || []).map(t => `<span class="tag gray">${esc(t)}</span>`).join("")}</span>
@@ -483,6 +483,13 @@ window.CR099 = (() => {
       }
     });
   }
+
+  const runProbe = S.probeRun;
+  S.probeRun = () => {
+    const run = S.probeState();
+    if (run.phase !== "running" && run.providerId && run.modelId) run.requestIdentity = { ...identity() };
+    runProbe();
+  };
 
   /* SDK 与 CLI：权限下拉按 CLI 已验证定义重做；模型下拉为空时给出原因。 */
   function patchCli() {
@@ -584,8 +591,12 @@ window.CR099 = (() => {
     const a = el.dataset.c95;
     e.preventDefault(); e.stopImmediatePropagation();
     if (a === "ability-tab") { st.abilityTab = el.dataset.tab; store.settingsTab = st.abilityTab; patchAbilities(); patchHead(); patchNav(); return; }
-    if (a === "identity-toggle") { const id = identity(); id.enabled = !id.enabled; S.refreshSettings(); patchAll(); return; }
-    if (a === "identity-preset") { const id = identity(); id.preset = el.dataset.v; S.refreshSettings(); patchAll(); return; }
+    if (a === "identity-toggle" || a === "identity-preset") {
+      const general = window.CR091General;
+      const selector = `[data-c95="${a}"]${a === "identity-preset" ? `[data-v="${el.dataset.v}"]` : ""}`;
+      general.editIdentity(a === "identity-toggle" ? "identityEnabled" : "identityPreset", a === "identity-toggle" ? !general.identity().enabled : el.dataset.v);
+      patchAll(); document.querySelector(selector)?.focus({ preventScroll: true }); return;
+    }
     if (a === "toggle-disabled") {
       st.showDisabled = !st.showDisabled;
       const fold = el.closest("[data-c95-fold]");

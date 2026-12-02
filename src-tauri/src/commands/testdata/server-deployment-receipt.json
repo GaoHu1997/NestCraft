@@ -1,0 +1,165 @@
+{
+  "schemaVersion": 1,
+  "binding": {
+    "schemaVersion": 1,
+    "jobId": "job-vector",
+    "planId": "plan-vector",
+    "remoteRunId": "run-vector",
+    "releaseId": "v1",
+    "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "targetHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "instanceNonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "runnerHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "revision": 4,
+  "sequence": 4,
+  "state": "succeeded",
+  "phase": "terminal",
+  "stepId": null,
+  "occurredAtMs": 1,
+  "runner": {
+    "pid": 123,
+    "startTicks": "1000",
+    "bootId": "12345678-1234-1234-1234-123456789abc"
+  },
+  "child": null,
+  "service": {
+    "pid": 123,
+    "startTicks": "1000",
+    "bootId": "12345678-1234-1234-1234-123456789abc"
+  },
+  "childExitConfirmed": true,
+  "cancelAck": null,
+  "lockReleased": true,
+  "installResult": {
+    "state": "passed",
+    "stepId": null,
+    "exitCode": 0,
+    "reasonCode": "synthetic-test-only",
+    "verifiedReleaseId": "v1"
+  },
+  "serviceResult": {
+    "state": "passed",
+    "stepId": null,
+    "exitCode": 0,
+    "reasonCode": "synthetic-test-only",
+    "verifiedReleaseId": "v1"
+  },
+  "healthResult": {
+    "state": "passed",
+    "stepId": null,
+    "exitCode": 0,
+    "reasonCode": "synthetic-test-only",
+    "verifiedReleaseId": "v1"
+  },
+  "compensationResult": {
+    "state": "not-started",
+    "stepId": null,
+    "exitCode": null,
+    "reasonCode": "not-needed",
+    "verifiedReleaseId": null
+  },
+  "changes": [
+    "write this release only"
+  ],
+  "residualChanges": [],
+  "reasonCode": null,
+  "stdoutBytes": 0,
+  "stderrBytes": 0,
+  "outputTruncated": false,
+  "logSequence": 0,
+  "healthAttempts": 2,
+  "healthObservations": [
+    {
+      "checkId": "health-1",
+      "attempt": 2,
+      "expected": {
+        "schemaVersion": 1,
+        "jobId": "job-vector",
+        "planId": "plan-vector",
+        "remoteRunId": "run-vector",
+        "releaseId": "v1",
+        "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "targetHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "instanceNonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "runnerHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "before": {
+        "pid": 123,
+        "startTicks": "1000",
+        "bootId": "12345678-1234-1234-1234-123456789abc"
+      },
+      "after": {
+        "pid": 123,
+        "startTicks": "1000",
+        "bootId": "12345678-1234-1234-1234-123456789abc"
+      },
+      "instanceOwned": true,
+      "actual": {
+        "schemaVersion": 1,
+        "healthy": true,
+        "releaseId": "v1",
+        "remoteRunId": "run-vector",
+        "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "instanceNonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "servicePid": 123,
+        "serviceStartTicks": "1000",
+        "bootId": "12345678-1234-1234-1234-123456789abc"
+      },
+      "bodySha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "httpStatus": null,
+      "contentType": null,
+      "scriptExit": 0,
+      "code": "passed",
+      "consecutive": 2,
+      "recovery": false
+    }
+  ],
+  "healthCheckResults": {
+    "health-1": {
+      "checkId": "health-1",
+      "attempt": 2,
+      "expected": {
+        "schemaVersion": 1,
+        "jobId": "job-vector",
+        "planId": "plan-vector",
+        "remoteRunId": "run-vector",
+        "releaseId": "v1",
+        "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "targetHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "instanceNonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "runnerHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "before": {
+        "pid": 123,
+        "startTicks": "1000",
+        "bootId": "12345678-1234-1234-1234-123456789abc"
+      },
+      "after": {
+        "pid": 123,
+        "startTicks": "1000",
+        "bootId": "12345678-1234-1234-1234-123456789abc"
+      },
+      "instanceOwned": true,
+      "actual": {
+        "schemaVersion": 1,
+        "healthy": true,
+        "releaseId": "v1",
+        "remoteRunId": "run-vector",
+        "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "instanceNonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "servicePid": 123,
+        "serviceStartTicks": "1000",
+        "bootId": "12345678-1234-1234-1234-123456789abc"
+      },
+      "bodySha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "httpStatus": null,
+      "contentType": null,
+      "scriptExit": 0,
+      "code": "passed",
+      "consecutive": 2,
+      "recovery": false
+    }
+  },
+  "lockError": null
+}

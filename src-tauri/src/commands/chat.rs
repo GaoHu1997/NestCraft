@@ -11,6 +11,7 @@
 
 use crate::db;
 use crate::models::*;
+use super::platform_turn_lifecycle as lifecycle;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::process::{Child, Command};
@@ -35,13 +36,38 @@ fn release_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, 
     }
 }
 
-pub(crate) struct RunningTurn { session_id: String, turn_id: String }
+pub(crate) struct RunningTurn { session_id: String, turn_id: String, platform_user_id: Option<String> }
 impl RunningTurn {
     fn turn_id(&self) -> &str { &self.turn_id }
+    pub(crate) fn bind_platform_user(&mut self, user_id: &str) { self.platform_user_id=Some(user_id.to_string()); }
+
+    fn release(&self) {
+        if let Ok(mut running) = RUNNING.lock() {
+            release_turn(&mut running, &self.session_id, &self.turn_id);
+        }
+    }
+
+    fn close_then_release(&self, close: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+        let result = close();
+        self.release();
+        result
+    }
 }
 impl Drop for RunningTurn {
     fn drop(&mut self) {
-        if let Ok(mut running) = RUNNING.lock() { release_turn(&mut running, &self.session_id, &self.turn_id); }
+        if let Some(user_id) = self.platform_user_id.as_deref() {
+            if let Ok(guard) = db::conn() {
+                if let Some(conn) = guard.as_ref() {
+                    // Keep the DB -> RUNNING order and the DB guard through release.
+                    // If this write fails, admission rejects the durable accepted row.
+                    let _ = self.close_then_release(|| {
+                        lifecycle::interrupt_aborted(conn, &self.session_id, user_id, lifecycle::owner_epoch())
+                    });
+                    return;
+                }
+            }
+        }
+        self.release();
     }
 }
 
@@ -53,12 +79,20 @@ fn insert_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, e
 
 pub(crate) fn reserve_turn(session_id: &str) -> Result<(RunningTurn, watch::Receiver<bool>), String> {
     // 锁顺序统一 DB -> RUNNING，与修改/删除会话及项目更换根目录互斥。
-    let _db_guard = db::conn()?;
+    let guard = db::conn()?;
+    reserve_turn_on(guard.as_ref().ok_or("db not initialized")?, session_id)
+}
+
+fn reserve_turn_on(conn: &rusqlite::Connection, session_id: &str) -> Result<(RunningTurn, watch::Receiver<bool>), String> {
     let mut running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+    if running.contains_key(session_id) {
+        return Err("会话已有进行中的发送，请等待或停止".into());
+    }
+    lifecycle::require_settled_current_epoch(conn, session_id)?;
     let turn_id = new_id("turn");
     let (abort, receiver) = watch::channel(false);
     insert_turn(&mut running, session_id, RunningEntry { turn_id: turn_id.clone(), abort })?;
-    Ok((RunningTurn { session_id: session_id.to_string(), turn_id }, receiver))
+    Ok((RunningTurn { session_id: session_id.to_string(), turn_id, platform_user_id:None }, receiver))
 }
 
 #[tauri::command]
@@ -337,47 +371,74 @@ pub fn chat_session_create(
     effort: Option<String>,
     feature_id: Option<String>,
     runner: Option<String>,
+    permission_id: Option<String>,
 ) -> Result<SessionMeta, String> {
-    let mut id = new_id("sess");
-    let now = now_ms();
-    {
+    let id = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        let binding = resolve_execution_feature(conn, project_id.as_deref(), feature_id.as_deref())?;
-        // CR-124：跨入口、分页与进程的原子草稿复用；保留已有运行通道及草稿。
-        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        if binding.feature_id.is_none() && server_id.is_none() {
-            if let Some(project) = project_id.as_deref() {
-                if let Some(existing) = reusable_project_draft(&tx, project)? {
-                    id = existing;
-                    tx.commit().map_err(|e| e.to_string())?;
-                    drop(guard);
-                    return chat_session_get(id);
-                }
+        create_or_reuse_session(conn, SessionCreateOptions {
+            project_id: project_id.as_deref(), server_id: server_id.as_deref(),
+            cli_id: cli_id.as_deref(), provider_id: provider_id.as_deref(),
+            model_id: model_id.as_deref(), effort: effort.as_deref(),
+            feature_id: feature_id.as_deref(), runner: runner.as_deref(),
+            permission_id: permission_id.as_deref(),
+        })?
+    };
+    chat_session_get(id)
+}
+
+#[derive(Default)]
+struct SessionCreateOptions<'a> {
+    project_id: Option<&'a str>,
+    server_id: Option<&'a str>,
+    cli_id: Option<&'a str>,
+    provider_id: Option<&'a str>,
+    model_id: Option<&'a str>,
+    effort: Option<&'a str>,
+    feature_id: Option<&'a str>,
+    runner: Option<&'a str>,
+    permission_id: Option<&'a str>,
+}
+
+fn create_or_reuse_session(conn: &rusqlite::Connection, options: SessionCreateOptions<'_>) -> Result<String, String> {
+    let SessionCreateOptions { project_id, server_id, cli_id, provider_id, model_id, effort, feature_id, runner, permission_id } = options;
+    let binding = resolve_execution_feature(conn, project_id, feature_id)?;
+    // CR-124：跨入口、分页与进程的原子草稿复用。已有草稿保留运行通道和权限。
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if binding.feature_id.is_none() && server_id.is_none() {
+        if let Some(project) = project_id {
+            if let Some(existing) = reusable_project_draft(&tx, project)? {
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok(existing);
             }
         }
-        let role = if binding.feature_id.is_some() { "executor" } else { "ordinary" };
-        let title = binding.feature_id.as_ref().map(|id| match &binding.feature_title {
-            Some(name) => format!("执行 {id} · {name}"),
-            None => format!("执行 {id}"),
-        }).unwrap_or_else(|| "新会话".into());
-        // CR-069：默认必须是 cli——平台通道是显式选择，不得改变所有既有会话行为。
-        let runner = match runner.as_deref() {
-            None | Some("") => "cli",
-            Some("cli") => "cli",
-            Some("platform") => "platform",
-            Some(other) => return Err(format!("未知会话运行通道：{other}")),
-        };
-        tx.execute(
-            "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, runner)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',?9,?9,?10,?11,?12,?13,?14)",
-            rusqlite::params![id, project_id, server_id, title, cli_id, provider_id, model_id, effort, now, binding.feature_id, binding.feature_title, binding.feature_source_hash, role, runner],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
     }
-    chat_session_get(id)
+    let role = if binding.feature_id.is_some() { "executor" } else { "ordinary" };
+    let title = binding.feature_id.as_ref().map(|id| match &binding.feature_title {
+        Some(name) => format!("执行 {id} · {name}"),
+        None => format!("执行 {id}"),
+    }).unwrap_or_else(|| "新会话".into());
+    // CR-069：未传通道的既有调用继续默认为 CLI。
+    let runner = match runner {
+        None | Some("") => "cli",
+        Some("cli") => "cli",
+        Some("platform") => "platform",
+        Some(other) => return Err(format!("未知会话运行通道：{other}")),
+    };
+    let permission_mode = permission_id
+        .map(|mode| validate_session_permission(runner, mode))
+        .transpose()?;
+    let id = new_id("sess");
+    let now = now_ms();
+    tx.execute(
+        "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, runner, permissionMode)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',?9,?9,?10,?11,?12,?13,?14,?15)",
+        rusqlite::params![id, project_id, server_id, title, cli_id, provider_id, model_id, effort, now, binding.feature_id, binding.feature_title, binding.feature_source_hash, role, runner, permission_mode],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 fn reusable_project_draft(conn: &rusqlite::Connection, project: &str) -> Result<Option<String>, String> {
@@ -415,14 +476,21 @@ pub fn chat_session_get(id: String) -> Result<SessionMeta, String> {
     .map_err(|e| e.to_string())
 }
 
-/// CR-104：把会话权限档位持久化到 session。档位语义沿用 CLI 既有白名单
-/// （default/plan/agent/auto/full）；未知值拒绝，不静默回落。
+fn validate_session_permission<'a>(runner: &str, permission_id: &'a str) -> Result<&'a str, String> {
+    let next = permission_id.trim();
+    let valid = if runner == "platform" {
+        matches!(next, "readonly" | "limited" | "full")
+    } else {
+        matches!(next, "default" | "plan" | "agent" | "auto" | "full")
+    };
+    if valid { Ok(next) } else { Err(format!("未知会话权限档位：{next}")) }
+}
+
+/// CR-104：把对应运行通道的会话权限档位持久化到 session，拒绝未知值。
 #[tauri::command]
 pub fn chat_session_set_permission(id: String, permission_id: String) -> Result<SessionMeta, String> {
-    let next = permission_id.trim();
-    if !matches!(next, "default" | "plan" | "agent" | "auto" | "full") {
-        return Err(format!("未知会话权限档位：{next}"));
-    }
+    let runner = chat_session_get(id.clone())?.runner;
+    let next = validate_session_permission(&runner, &permission_id)?;
     {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -431,6 +499,7 @@ pub fn chat_session_set_permission(id: String, permission_id: String) -> Result<
             rusqlite::params![id, next],
         )
         .map_err(|e| e.to_string())?;
+        crate::commands::platform_agent::invalidate_approvals(&id);
     }
     chat_session_get(id)
 }
@@ -569,47 +638,55 @@ pub fn chat_session_fork(id: String) -> Result<SessionMeta, String> {
 
 /// CR-065：分叉实现（命令与单测共用）。复制元信息与消息，不继承原生线程绑定。
 fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String> {
-    let (role, project_id, server_id, cli_id, provider_id, model_id, effort, title, feature_id, feature_title, feature_hash): (
-        String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, Option<String>, Option<String>,
+    let (role, project_id, server_id, cli_id, provider_id, model_id, effort, title, feature_id, feature_title, feature_hash, runner, permission_mode): (
+        String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>,
     ) = conn
         .query_row(
-            "SELECT sessionRole, projectId, serverId, cliId, providerId, modelId, effort, title, featureId, featureTitle, featureSourceHash FROM session WHERE id=?1",
+            "SELECT sessionRole, projectId, serverId, cliId, providerId, modelId, effort, title, featureId, featureTitle, featureSourceHash, runner, permissionMode FROM session WHERE id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?)),
         )
         .map_err(|_| "会话不存在".to_string())?;
     if role != "ordinary" {
         return Err("执行会话暂不支持分叉".into());
     }
+    lifecycle::reconcile_old_epoch(conn, id, lifecycle::owner_epoch())?;
+    lifecycle::require_settled_current_epoch(conn, id)?;
 
     let new_session_id = new_id("sess");
     let now = now_ms();
     let forked_title = format!("分叉 · {title}");
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let interruptions: BTreeMap<_, _> = lifecycle::interrupted_for_session(&tx, id)?
+        .into_iter().map(|record| (record.turn_id.clone(), record)).collect();
     tx.execute(
-        "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, unread, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, nativeBindingRevision)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',NULL,?9,?9,?10,?11,?12,'ordinary',0)",
-        rusqlite::params![&new_session_id, project_id, server_id, forked_title, cli_id, provider_id, model_id, effort, now, feature_id, feature_title, feature_hash],
+        "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, unread, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, nativeBindingRevision, runner, permissionMode)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',NULL,?9,?9,?10,?11,?12,'ordinary',0,?13,?14)",
+        rusqlite::params![&new_session_id, project_id, server_id, forked_title, cli_id, provider_id, model_id, effort, now, feature_id, feature_title, feature_hash, runner.as_deref().unwrap_or("cli"), permission_mode],
     )
     .map_err(|e| e.to_string())?;
 
     {
         let mut stmt = tx
-            .prepare("SELECT role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
+            .prepare("SELECT id, role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
             .map_err(|e| e.to_string())?;
-        let rows: Vec<(String, String, Option<String>, Option<String>, Option<String>, i64)> = stmt
-            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))
+        let rows: Vec<(String, String, String, Option<String>, Option<String>, Option<String>, i64)> = stmt
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)))
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
         drop(stmt);
-        for (role, content, meta_json, refs_json, git_json, created_at) in rows {
+        for (source_id, role, content, meta_json, refs_json, git_json, created_at) in rows {
+            let message_id = new_id("msg");
             tx.execute(
                 "INSERT INTO message (id, sessionId, role, content, metaJson, refsJson, gitContextJson, createdAt) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                rusqlite::params![new_id("msg"), &new_session_id, role, content, meta_json, refs_json, git_json, created_at],
+                rusqlite::params![&message_id, &new_session_id, role, content, meta_json, refs_json, git_json, created_at],
             )
             .map_err(|e| e.to_string())?;
+            if let Some(record) = interruptions.get(&source_id) {
+                lifecycle::copy_interruption(&tx, &new_session_id, &message_id, record)?;
+            }
         }
     }
     tx.commit().map_err(|e| e.to_string())?;
@@ -621,6 +698,10 @@ fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String>
 pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    crate::commands::platform_turn_lifecycle::reconcile_old_epoch(conn,&session_id,
+        crate::commands::platform_turn_lifecycle::owner_epoch())?;
+    let interrupted: std::collections::BTreeMap<_,_>=crate::commands::platform_turn_lifecycle::interrupted_for_session(conn,&session_id)?
+        .into_iter().map(|record|(record.turn_id.clone(),record)).collect();
     let mut stmt = conn
         .prepare("SELECT id, sessionId, role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
         .map_err(|e| e.to_string())?;
@@ -638,12 +719,22 @@ pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
             })
         })
         .map_err(|e| e.to_string())?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    let rows=rows.filter_map(|r|r.ok()).collect::<Vec<_>>();
+    let mut messages=Vec::with_capacity(rows.len()+interrupted.len());
+    for message in rows {
+        let turn=if message.role=="user" {interrupted.get(&message.id)} else {None};
+        messages.push(message.clone());
+        if let Some(record)=turn {
+            messages.push(crate::commands::platform_turn_lifecycle::projection_message(conn,&session_id,record)?);
+        }
+    }
+    Ok(messages)
 }
 
 #[tauri::command]
 pub fn chat_abort(session_id: String) -> Result<(), String> {
     crate::commands::model_routing_gateway::cancel_session(&session_id);
+    crate::commands::platform_agent::invalidate_approvals(&session_id);
     if let Some(entry) = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?.get(&session_id) {
         let _ = entry.abort.send(true);
     }
@@ -652,8 +743,27 @@ pub fn chat_abort(session_id: String) -> Result<(), String> {
 
 /// 工具确认（本轮适配器为非交互模式：审批由 permission-mode 决定；此命令保留契约）。
 #[tauri::command]
-pub fn chat_approve_tool(_request_id: String, _decision: String) -> Result<(), String> {
+pub fn chat_approve_tool(session_id: String, _request_id: String, _decision: String) -> Result<(), String> {
+    if _request_id.starts_with("platform-approval-") {
+        return crate::commands::platform_agent::approve_platform_tool(&session_id, &_request_id, &_decision);
+    }
     Err("当前 CLI 适配器为非交互模式，工具权限由 permission-mode 决定；本命令暂无待审请求".into())
+}
+
+/// Trusted UI query/reconciliation. Never part of the AI tool registry.
+#[tauri::command]
+pub fn chat_platform_operations(session_id:String)->Result<Vec<serde_json::Value>,String>{
+    if chat_session_get(session_id.clone())?.runner!="platform"{return Err("仅平台助理会话支持操作对账".into());}
+    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+    crate::commands::platform_agent::unknown_operations(conn,&session_id)
+}
+#[tauri::command]
+pub fn chat_platform_operation_reconcile(session_id:String,turn_id:String,operation_hash:String,evidence:String,confirmed:bool)->Result<(),String>{
+    if chat_session_get(session_id.clone())?.runner!="platform"{return Err("仅平台助理会话支持操作对账".into());}
+    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+    let running=RUNNING.lock().map_err(|_|"会话运行状态不可用")?;
+    if running.contains_key(&session_id){return Err("会话仍在执行，请先停止并等待本轮结束".into());}
+    crate::commands::platform_agent::reconcile_operation(conn,&session_id,&turn_id,&operation_hash,&evidence,confirmed)
 }
 
 // ---------- 发送 ----------
@@ -3015,11 +3125,83 @@ mod tests {
         let sid = new_id("unit-session");
         RUNNING.lock().unwrap().insert(sid.clone(), entry("turn"));
         let result: Result<(), String> = (|| {
-            let _turn = RunningTurn { session_id: sid.clone(), turn_id: "turn".into() };
+            let _turn = RunningTurn { session_id: sid.clone(), turn_id: "turn".into(), platform_user_id: None };
             Err("spawn failed".into())
         })();
         assert!(result.is_err());
         assert!(!chat_status(sid));
+    }
+
+    #[test]
+    fn cr111_close_is_durable_before_release_and_new_admission() {
+        let c = page_conn();
+        let sid = new_id("unit-close-session");
+        seed(&c, &sid, None, None, "close", 1);
+        c.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('u',?1,'user','interrupted-secret',1)", [&sid]).unwrap();
+        lifecycle::accept(&c, &sid, "u", "scope", lifecycle::owner_epoch()).unwrap();
+        let (turn, _) = reserve_test_active(&sid);
+        turn.close_then_release(|| {
+            // This is the old cleanup window: another sender still sees busy.
+            assert!(reserve_turn_on(&c, &sid).err().unwrap().contains("进行中的发送"));
+            let closed = lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())?;
+            assert!(is_running(&sid));
+            assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "interrupted");
+            Ok(closed)
+        }).unwrap();
+        assert!(!is_running(&sid));
+        let stamp = super::super::platform_context::ScopeStamp { session_id: sid.clone(), project_id: None, value: "scope".into() };
+        assert!(super::super::platform_context::load_history(&c, &stamp).unwrap().is_empty());
+        let (next, _) = reserve_turn_on(&c, &sid).unwrap();
+        assert!(is_running(&sid));
+        drop(next);
+        drop(turn);
+    }
+
+    fn reserve_test_active(session_id: &str) -> (RunningTurn, watch::Receiver<bool>) {
+        let turn_id = new_id("unit-active-turn");
+        let (abort, receiver) = watch::channel(false);
+        insert_turn(&mut RUNNING.lock().unwrap(), session_id, RunningEntry { turn_id: turn_id.clone(), abort }).unwrap();
+        (RunningTurn { session_id: session_id.into(), turn_id, platform_user_id: None }, receiver)
+    }
+
+    #[test]
+    fn cr111_failed_close_blocks_next_send_and_fork_without_stuck_busy() {
+        let c = page_conn();
+        let sid = new_id("unit-failed-close-session");
+        seed(&c, &sid, None, None, "close", 1);
+        c.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('u',?1,'user','old intent',1)", [&sid]).unwrap();
+        lifecycle::accept(&c, &sid, "u", "scope", lifecycle::owner_epoch()).unwrap();
+        c.execute_batch("CREATE TRIGGER fail_close BEFORE UPDATE OF state ON platform_turn_lifecycle BEGIN SELECT RAISE(ABORT,'injected-close-failure'); END;").unwrap();
+        let (turn, _) = reserve_test_active(&sid);
+        let error = turn.close_then_release(|| lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())).unwrap_err();
+        assert!(error.contains("injected-close-failure"));
+        assert!(!is_running(&sid));
+        assert!(reserve_turn_on(&c, &sid).err().unwrap().contains("未能记录结束状态"));
+        assert!(fork_session(&c, &sid).unwrap_err().contains("未能记录结束状态"));
+        assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "accepted");
+        assert_eq!(c.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        c.execute_batch("DROP TRIGGER fail_close").unwrap();
+        lifecycle::reconcile_old_epoch(&c, &sid, "next-host").unwrap();
+        assert!(reserve_turn_on(&c, &sid).is_ok());
+        drop(turn);
+    }
+
+    #[test]
+    fn cr111_completed_and_cli_cleanup_leave_history_eligible() {
+        let c = page_conn();
+        let sid = new_id("unit-completed-session");
+        seed(&c, &sid, None, None, "completed", 1);
+        c.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('u',?1,'user','completed question',1)", [&sid]).unwrap();
+        lifecycle::accept(&c, &sid, "u", "scope", lifecycle::owner_epoch()).unwrap();
+        lifecycle::complete(&c, &sid, "u", lifecycle::owner_epoch()).unwrap();
+        let (turn, _) = reserve_turn_on(&c, &sid).unwrap();
+        assert!(!turn.close_then_release(|| lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())).unwrap());
+        assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "completed");
+        drop(turn);
+        let (cli, _) = reserve_turn_on(&c, &sid).unwrap();
+        drop(cli);
+        assert!(!is_running(&sid));
+        assert!(lifecycle::interrupted_for_session(&c, &sid).unwrap().is_empty());
     }
 
     #[test]
@@ -3128,6 +3310,7 @@ mod tests {
              CREATE TABLE execution_session_turn (id TEXT PRIMARY KEY, sessionId TEXT NOT NULL, outcome TEXT, reasonCode TEXT, createdAt INTEGER NOT NULL);",
         )
         .unwrap();
+        super::super::platform_context::migrate(&c).unwrap();
         c
     }
 
@@ -3280,7 +3463,7 @@ mod tests {
     fn cr065_fork_copies_messages_without_native_binding() {
         let c = page_conn();
         c.execute(
-            "INSERT INTO session (id, projectId, title, createdAt, updatedAt, sessionRole, nativeThreadRef, nativeBindingRevision) VALUES ('src','p1','原标题',1,1,'ordinary','ref-x',3)",
+            "INSERT INTO session (id, projectId, title, createdAt, updatedAt, sessionRole, nativeThreadRef, nativeBindingRevision, runner, permissionMode) VALUES ('src','p1','原标题',1,1,'ordinary','ref-x',3,'platform','readonly')",
             [],
         )
         .unwrap();
@@ -3299,6 +3482,8 @@ mod tests {
         assert_eq!(role, "ordinary");
         assert_eq!(native, None);
         assert_eq!(rev, 0);
+        let copied_mode:(String,String)=c.query_row("SELECT runner,permissionMode FROM session WHERE id=?1",[&new_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(copied_mode,("platform".into(),"readonly".into()));
 
         let copied: Vec<String> = {
             let mut stmt = c.prepare("SELECT content FROM message WHERE sessionId=?1 ORDER BY createdAt").unwrap();
@@ -3309,6 +3494,101 @@ mod tests {
             c.query_row("SELECT COUNT(*) FROM message WHERE sessionId='src'", [], |r| r.get::<_, i64>(0)).unwrap(),
             2
         );
+    }
+
+    fn cr111_fork_fixture() -> rusqlite::Connection {
+        let c = page_conn();
+        c.execute_batch("PRAGMA foreign_keys=ON;
+            CREATE TABLE platform_operation(sessionId TEXT,turnId TEXT,operationHash TEXT,tool TEXT,state TEXT,startedAt INTEGER,finishedAt INTEGER,
+                PRIMARY KEY(sessionId,turnId,operationHash));
+            CREATE TABLE platform_operation_reconciliation(sessionId TEXT,turnId TEXT,operationHash TEXT,evidence TEXT,confirmedAt INTEGER,
+                PRIMARY KEY(sessionId,turnId,operationHash));
+            CREATE TABLE platform_turn_checkpoint(sessionId TEXT,turnId TEXT,scopeHash TEXT,userHash TEXT,transcriptJson TEXT,receiptJson TEXT,checkpointHash TEXT,createdAt INTEGER,updatedAt INTEGER);
+            INSERT INTO session(id,title,createdAt,updatedAt,runner) VALUES('src','fork',1,1,'platform');
+            INSERT INTO message(id,sessionId,role,content,createdAt) VALUES
+                ('old-user','src','user','legacy question',1),
+                ('old-assistant','src','assistant','legacy answer',1),
+                ('completed-user','src','user','completed question',2),
+                ('completed-assistant','src','assistant','completed answer',2),
+                ('interrupted-user','src','user','interrupted request SECRET',3),
+                ('interrupted-assistant','src','assistant','partial answer SECRET',3),
+                ('call','src','tool_use','list_projects',3),
+                ('result','src','tool_result','unknown SECRET',3);
+            UPDATE message SET refsJson='[{\"kind\":\"file\",\"uri\":\"SECRET\"}]',metaJson='{\"inputTag\":\"SECRET\"}' WHERE id='interrupted-user';
+            UPDATE message SET metaJson='{\"toolId\":\"original-call\",\"input\":\"{}\"}' WHERE id='call';
+            UPDATE message SET metaJson='{\"toolId\":\"original-call\",\"isError\":true}' WHERE id='result';
+            INSERT INTO platform_operation(sessionId,turnId,operationHash,tool,state,startedAt) VALUES('src','interrupted-user','hash','list_projects','unknown',3);
+            INSERT INTO platform_turn_checkpoint VALUES('src','interrupted-user','original-scope','user-hash','tool transcript','original receipt','checkpoint-hash',3,3);").unwrap();
+        lifecycle::accept(&c, "src", "completed-user", "original-scope", lifecycle::owner_epoch()).unwrap();
+        lifecycle::complete(&c, "src", "completed-user", lifecycle::owner_epoch()).unwrap();
+        lifecycle::accept(&c, "src", "interrupted-user", "original-scope", "old-host").unwrap();
+        let stamp = super::super::platform_context::ScopeStamp { session_id: "src".into(), project_id: None, value: "original-scope".into() };
+        super::super::platform_context::save_transcript(&c, &stamp, "interrupted-user", &[
+            super::super::platform_agent::ChatMsg::User("interrupted request SECRET".into()),
+            super::super::platform_agent::ChatMsg::Assistant { text: "partial answer SECRET".into(), tool_calls: vec![super::super::platform_agent::ToolCall { id: "original-call".into(), name: "list_projects".into(), arguments: "{}".into() }], raw_blocks: vec![] },
+            super::super::platform_agent::ChatMsg::Tool { call_id: "original-call".into(), content: "unknown SECRET".into(), is_error: true },
+        ]).unwrap();
+        c
+    }
+
+    #[test]
+    fn cr111_fork_rebinds_interruption_without_replay_or_authority() {
+        let c = cr111_fork_fixture();
+        let original: (String, String) = c.query_row("SELECT transcriptJson,sourceHash FROM session_context_turn WHERE sessionId='src'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let fork = fork_session(&c, "src").unwrap();
+        let records = lifecycle::interrupted_for_session(&c, &fork).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_ne!(records[0].turn_id, "interrupted-user");
+        let forked_user = &records[0].turn_id;
+        let (fork_state, fork_scope, source_input, fork_input): (String, String, String, String) = c.query_row(
+            "SELECT f.state,f.scopeHash,s.inputHash,f.inputHash FROM platform_turn_lifecycle f JOIN platform_turn_lifecycle s ON s.sessionId='src' AND s.turnId='interrupted-user' WHERE f.sessionId=?1",
+            [&fork], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).unwrap();
+        assert_eq!(fork_state, "interrupted");
+        assert!(fork_scope.is_empty());
+        assert_ne!(source_input, fork_input);
+        let original_messages: Vec<(String, String, Option<String>, Option<String>, Option<String>, i64)> = c.prepare("SELECT role,content,metaJson,refsJson,gitContextJson,createdAt FROM message WHERE sessionId='src' ORDER BY createdAt,rowid").unwrap()
+            .query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap().collect::<Result<_,_>>().unwrap();
+        let fork_messages: Vec<(String, String, Option<String>, Option<String>, Option<String>, i64)> = c.prepare("SELECT role,content,metaJson,refsJson,gitContextJson,createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt,rowid").unwrap()
+            .query_map([&fork], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap().collect::<Result<_,_>>().unwrap();
+        assert_eq!(original_messages, fork_messages);
+        for table in ["session_context_turn", "session_context_block", "session_context_scope_transition", "platform_operation", "platform_turn_checkpoint"] {
+            assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table} WHERE sessionId=?1"), [&fork], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
+        }
+        let stamp = super::super::platform_context::ScopeStamp { session_id: fork.clone(), project_id: None, value: "new-scope".into() };
+        let history = super::super::platform_context::load_history(&c, &stamp).unwrap();
+        assert_eq!(history.len(), 2); // Legacy and completed remain usable.
+        assert!(!serde_json::to_string(&history.iter().flat_map(|t| t.projected.clone()).collect::<Vec<_>>()).unwrap().contains("SECRET"));
+        assert_eq!(super::super::platform_context::search_context(&history, &[], "SECRET").unwrap()["hits"], serde_json::json!([]));
+        assert!(super::super::platform_context::read_context(&history, &[], forked_user, 0, 128).is_err());
+        assert!(lifecycle::projection_message(&c, &fork, &records[0]).unwrap().content.contains("未自动重新发送"));
+        assert!(reserve_turn_on(&c, &fork).is_ok());
+        assert_eq!(lifecycle::reconcile_old_epoch(&c, &fork, "another-host").unwrap(), 0);
+        let fork2 = fork_session(&c, &fork).unwrap();
+        assert_eq!(lifecycle::interrupted_for_session(&c, &fork2).unwrap().len(), 1);
+        assert_eq!(original, c.query_row("SELECT transcriptJson,sourceHash FROM session_context_turn WHERE sessionId='src'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
+        c.execute("DELETE FROM message WHERE sessionId=?1 AND id=?2", rusqlite::params![fork, forked_user]).unwrap();
+        assert!(lifecycle::interrupted_for_session(&c, &fork).unwrap().is_empty());
+        assert_eq!(lifecycle::interrupted_for_session(&c, "src").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cr111_fork_interruption_copy_failure_rolls_back_all_new_rows() {
+        let c = cr111_fork_fixture();
+        c.execute_batch("CREATE TRIGGER fail_fork BEFORE INSERT ON platform_turn_lifecycle WHEN NEW.sessionId<>'src' BEGIN SELECT RAISE(ABORT,'injected-fork-failure'); END;").unwrap();
+        assert!(fork_session(&c, "src").unwrap_err().contains("injected-fork-failure"));
+        assert_eq!(c.query_row("SELECT count(*) FROM session WHERE id<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(c.query_row("SELECT count(*) FROM message WHERE sessionId<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(lifecycle::interrupted_for_session(&c, "src").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cr111_fork_rejects_changed_input_instead_of_copying_unverified_fact() {
+        let c = cr111_fork_fixture();
+        c.execute("UPDATE platform_turn_lifecycle SET ownerEpoch='old-host' WHERE sessionId='src' AND turnId='interrupted-user'", []).unwrap();
+        c.execute("UPDATE message SET refsJson='[]' WHERE id='interrupted-user'", []).unwrap();
+        assert!(fork_session(&c, "src").unwrap_err().contains("原输入已变化"));
+        assert_eq!(c.query_row("SELECT count(*) FROM session WHERE id<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
     }
 
     #[test]

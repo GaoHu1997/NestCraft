@@ -43,6 +43,7 @@ pub(crate) fn run(project:&str,tool:&str,args:&Value)->Result<Value,String>{
 fn write(conn:&Connection,project:&str,library:&str,note:&str,expected:&str,content:&str)->Result<Value,String>{
     let tx=rusqlite::Transaction::new_unchecked(conn,rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
     authorize(&tx,project,library,Operation::Write)?;
+    super::ai::ensure_reconciled(&tx, project, library, None)?;
     let mut root=super::writable_diagram_root(&tx,library)?;let (rel,_)=super::resolve(&tx,&mut root,library,note)?;
     let hash=files::save_markdown(&mut root,&rel,expected,content)?;
     tx.commit().map_err(|e|format!("文件已保存，授权锁释放失败：{e}"))?;
@@ -52,6 +53,7 @@ fn write(conn:&Connection,project:&str,library:&str,note:&str,expected:&str,cont
 fn delete(conn:&Connection,project:&str,library:&str,note:&str,expected:&str,store:&std::path::Path)->Result<Value,String>{
     let tx=rusqlite::Transaction::new_unchecked(conn,rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
     authorize(&tx,project,library,Operation::Delete)?;
+    super::ai::ensure_reconciled(&tx, project, library, None)?;
     let mut root=super::writable_diagram_root(&tx,library)?;let (rel,_)=super::resolve(&tx,&mut root,library,note)?;
     let item=files::recycle_checked(store,library,&mut root,&rel,expected)?;
     // 原件已移入回收站。旧派生快照保留至显式更新，但源核验会拒绝旧正文。
@@ -64,9 +66,9 @@ mod tests{
     struct Fixture{conn:Connection,path:std::path::PathBuf,note:String}
     impl Fixture{fn new()->Self{
         let path=std::env::temp_dir().join(format!("nestcraft-bug021-{}",uuid::Uuid::new_v4()));std::fs::create_dir_all(&path).unwrap();
-        let conn=Connection::open_in_memory().unwrap();conn.execute_batch("CREATE TABLE project(id TEXT PRIMARY KEY);INSERT INTO project VALUES('p');CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,name TEXT,sourceRef TEXT,sourceKind TEXT,enabled INTEGER,revision INTEGER);CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,updatedAt INTEGER,actor TEXT,PRIMARY KEY(projectId,libraryId));CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT,contentHash TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId),UNIQUE(libraryId,relativeUri));INSERT INTO project_library_grant VALUES('p','lib',1,4,0,'owner');").unwrap();
+        let conn=Connection::open_in_memory().unwrap();conn.execute_batch("CREATE TABLE project(id TEXT PRIMARY KEY,name TEXT);INSERT INTO project VALUES('p','fixture');CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,name TEXT,sourceRef TEXT,sourceKind TEXT,enabled INTEGER,revision INTEGER);CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,updatedAt INTEGER,actor TEXT,PRIMARY KEY(projectId,libraryId));CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT,contentHash TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId),UNIQUE(libraryId,relativeUri));INSERT INTO project_library_grant VALUES('p','lib',1,4,0,'owner');").unwrap();
         conn.execute("INSERT INTO knowledge_library VALUES('lib','fixture',?1,'managed-directory',1,0)",[path.to_str().unwrap()]).unwrap();
-        std::fs::write(path.join("test.md"),"# 原文\n").unwrap();let note=files::file_id("test.md");conn.execute("INSERT INTO knowledge_note_index VALUES('lib',?1,'test','test.md','old',0)",[&note]).unwrap();migrate(&conn).unwrap();Self{conn,path,note}
+        std::fs::write(path.join("test.md"),"# 原文\n").unwrap();let note=files::file_id("test.md");conn.execute("INSERT INTO knowledge_note_index VALUES('lib',?1,'test','test.md','old',0)",[&note]).unwrap();migrate(&conn).unwrap();super::super::ai::migrate(&conn).unwrap();Self{conn,path,note}
     }}
     impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.path);}}
     #[test] fn migration_preserves_read_and_never_grants_write_delete(){let f=Fixture::new();migrate(&f.conn).unwrap();assert_eq!(f.conn.query_row("SELECT readAllowed,writeAllowed,deleteAllowed,revision FROM project_library_grant",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))).unwrap(),(1,0,0,4));assert!(f.conn.execute("UPDATE project_library_grant SET writeAllowed=2",[]).is_err());}
@@ -75,6 +77,22 @@ mod tests{
     #[cfg(windows)]
     #[test] fn sha256_read_revision_is_accepted_for_cas_and_recycle(){use sha2::{Digest,Sha256};let f=Fixture::new();set(&f.conn,"p","lib",true,Some(true),Some(true)).unwrap();let digest=Sha256::digest("# 原文\n".as_bytes());let expected=format!("sha256:{}",digest.iter().map(|b|format!("{b:02x}")).collect::<String>());write(&f.conn,"p","lib",&f.note,&expected,"").unwrap();let digest=Sha256::digest(b"");let expected=format!("sha256:{}",digest.iter().map(|b|format!("{b:02x}")).collect::<String>());let store=f.path.join("recycle");delete(&f.conn,"p","lib",&f.note,&expected,&store).unwrap();assert!(!f.path.join("test.md").exists());}
     #[test] fn unauthorized_mutations_do_not_touch_original(){let f=Fixture::new();let expected=files::hash("# 原文\n".as_bytes());assert!(write(&f.conn,"p","lib",&f.note,&expected,"modified").is_err());assert!(delete(&f.conn,"p","lib",&f.note,&expected,&f.path.join("recycle")).is_err());assert_eq!(std::fs::read_to_string(f.path.join("test.md")).unwrap(),"# 原文\n");}
+    #[test]
+    fn legacy_write_and_delete_observe_the_managed_operation_hold() {
+        let fixture = Fixture::new();
+        set(&fixture.conn, "p", "lib", false, Some(true), Some(true)).unwrap();
+        fixture.conn.execute(
+            "INSERT INTO kb_ai_operation VALUES('p','lib','req','update','digest','executing',NULL,0,0)",
+            [],
+        ).unwrap();
+        let original = "# 原文\n";
+        let revision = files::hash(original.as_bytes());
+        let write_error = write(&fixture.conn, "p", "lib", &fixture.note, &revision, "modified").unwrap_err();
+        let delete_error = delete(&fixture.conn, "p", "lib", &fixture.note, &revision, &fixture.path.join("recycle")).unwrap_err();
+        assert!(write_error.starts_with("OPERATION_UNKNOWN"));
+        assert!(delete_error.starts_with("OPERATION_UNKNOWN"));
+        assert_eq!(std::fs::read_to_string(fixture.path.join("test.md")).unwrap(), original);
+    }
     #[cfg(windows)]
     #[test] fn authorized_write_requires_current_hash_and_delete_is_recoverable(){let f=Fixture::new();set(&f.conn,"p","lib",false,Some(true),Some(true)).unwrap();let expected=files::hash("# 原文\n".as_bytes());assert!(write(&f.conn,"p","lib",&f.note,"wrong","bad").is_err());let result=write(&f.conn,"p","lib",&f.note,&expected,"# 更新\n").unwrap();assert_eq!(std::fs::read_to_string(f.path.join("test.md")).unwrap(),"# 更新\n");let store=f.path.parent().unwrap().join(format!("nestcraft-bug021-recycle-{}",uuid::Uuid::new_v4()));assert!(delete(&f.conn,"p","lib",&f.note,&expected,&store).is_err());let deleted=delete(&f.conn,"p","lib",&f.note,result["hash"].as_str().unwrap(),&store).unwrap();assert!(!f.path.join("test.md").exists());let mut root=files::SafeRoot::new(&f.path).unwrap();files::recycle_restore(&store,"lib",&mut root,deleted["recycleId"].as_str().unwrap()).unwrap();assert_eq!(std::fs::read_to_string(f.path.join("test.md")).unwrap(),"# 更新\n");let _=std::fs::remove_dir_all(store);}
 }

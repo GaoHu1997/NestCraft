@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 独立验证与交付评审</title>
+  <link rel="icon" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../workbench-v4/base.css">
+  <link rel="stylesheet" href="verification.css">
+  <script src="../workbench-v4/scrollbar.js" defer></script>
+  <script src="verification.js" defer></script>
+</head>
+<body>
+  <div class="tv-app" data-ui-version="UI-CR107-FEAT020-v2">
+    <header class="tv-head">
+      <a class="tv-brand" href="../仿真原型UI.html" aria-label="返回仿真工作台"><img src="../brand-assets-v2/favicon.png" alt=""><strong>栖造</strong></a>
+      <span class="tv-sep"></span><strong>预约服务平台</strong><span class="tv-badge">离线设计演示</span>
+      <button class="tv-button" id="theme" type="button">切换深色</button>
+    </header>
+    <nav class="tv-tabs" aria-label="项目页面"><span>工作台</span><span>需求</span><span>设计</span><span aria-current="page">任务</span><span>编码</span></nav>
+    <main class="tv-workspace">
+      <aside class="tv-task-list" aria-label="当前派发批次">
+        <header><h2>派发树</h2><span class="tv-small">1 个任务</span></header>
+        <div class="tv-batch"><span class="tv-small">BATCH-DEMO-03 · 合成情景</span><button class="tv-task-row" aria-current="true" type="button"><span class="tv-small">STORY-042</span><strong>验证与交付门禁</strong><span class="tv-badge violet">待验证</span></button></div>
+        <p class="tv-list-note">实现进程已退出。验证计划和授权独立记录，结果可供后续交付评审。</p>
+      </aside>
+      <section class="tv-detail" id="detail" tabindex="-1" aria-label="任务详情">
+        <header class="tv-detail-head"><div><span class="tv-small">STORY-042 · 自动验证与结果交付</span><h1>验证与交付门禁</h1><p class="tv-muted">TASK-DEMO-042 · 第 1 次尝试</p></div><span class="tv-badge violet" id="task-status">待验证</span></header>
+        <div class="tv-facts"><div><span>工作包</span><strong>PACKAGE-DEMO-03 · 修订 3</strong></div><div><span>已封存产物</span><strong>2 个文件 · 当前候选</strong></div></div>
+        <section class="tv-panel" aria-labelledby="verification-title">
+          <header class="tv-section-head"><h2 id="verification-title">独立验证</h2><span class="tv-badge" id="verification-status">未配置</span></header>
+          <div id="state-notice" role="status"></div>
+          <div class="tv-installation"><div><strong id="installation-status">验证环境未登记</strong><p class="tv-small" id="installation-description">先核验本机受管验证组件的身份，再准备验证计划。</p></div><button class="tv-button" id="installation" type="button">登记验证环境</button></div>
+          <div class="tv-section-head"><h3>本任务的验证项</h3><span class="tv-small" id="coverage"></span></div>
+          <div class="tv-obligations" id="obligations" aria-label="本任务完整验证义务"></div>
+          <div class="tv-plan-summary" id="plan-summary" hidden></div>
+          <div class="tv-actions" id="main-actions"></div>
+        </section>
+        <section class="tv-panel" aria-labelledby="review-title"><header class="tv-section-head"><h2 id="review-title">交付评审</h2><span class="tv-badge" id="review-status">缺少评审</span></header><p class="tv-muted" id="review-description">检查当前候选的完整差异和证据。评审记录与本次源、设计和产物版本绑定。</p><div class="tv-review-items" id="review-items"></div><div class="tv-actions"><button class="tv-button" id="manual-review" type="button">登记人工与方法评审</button><button class="tv-button" id="visual-review" type="button">登记成对视觉证据</button><button class="tv-button" id="final-review" type="button">审查最终差异</button></div></section>
+        <section class="tv-panel" aria-labelledby="history-title"><header class="tv-section-head"><h2 id="history-title">验证记录</h2><span class="tv-small">历史保留，当前有效性会复检</span></header><ol class="tv-history" id="history" aria-label="验证历史记录"></ol></section>
+      </section>
+    </main>
+    <footer class="tv-demo"><label for="fixture">情景演示</label><select id="fixture"><option value="uninstalled">未登记验证环境</option><option value="invalidInstall">组件身份不合格</option><option value="missingMethod">缺少验证方法</option><option value="ready">可准备计划</option><option value="unauthorized">计划未授权</option><option value="expired">独立授权已过期</option><option value="running">验证运行中</option><option value="stopping">撤回后等待停止</option><option value="passed">命令通过，待评审</option><option value="failed">验证失败</option><option value="timeout">验证超时</option><option value="truncated">日志只有截断样本</option><option value="captureFailed">输出捕获失败</option><option value="unknown">执行结果未知</option><option value="taskUnknown">任务未知，无可枚举计划</option><option value="stale">源或产物变化</option><option value="finalMissing">全部验证通过，缺最终审查</option><option value="visual">动态视觉待审查</option><option value="multiReview">多命令与多视觉义务</option><option value="reviewOnly">实现候选仅需评审</option><option value="evidenceOnly">纯证据计划尚未支持</option><option value="noPermission">无可信操作权限</option><option value="loading">状态加载中</option><option value="error">状态读取失败</option></select><span>UI-CR107-FEAT020-v2</span></footer>
+  </div>
+  <dialog class="tv-dialog" id="dialog" aria-labelledby="dialog-title"><div class="tv-dialog-shell" id="dialog-shell"></div></dialog>
+  <span class="sr-only" id="announcement" aria-live="polite" role="status"></span>
+</body>
+</html>

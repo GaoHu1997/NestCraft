@@ -45,8 +45,8 @@
   function tabIcon(id) {
     const s = D.servers.find((x) => x.id === id);
     const meta = s && osMeta(s.os);
-    if (!meta) return icon("server", "ico-14");
-    return `<img class="c075-tab-os" src="os-logos/${meta.file}" alt="">`;
+    if (!meta) return `<span class="c075-tab-os-unknown" role="img" aria-label="系统未知">${icon("server", "ico-14")}</span>`;
+    return `<img class="c075-tab-os" src="os-logos/${meta.file}" alt="${esc(meta.label)} 标识">`;
   }
 
   /* ---------------- 工具 ---------------- */
@@ -182,7 +182,7 @@
     return `<div class="c075-wb">
       <header class="c075-wb-head">
         ${osTile(s.os, "sm")}
-        <b>${esc(s.name)}</b>
+        <b title="${esc(s.name)}">${esc(s.name)}</b>
         <span class="c075-wb-addr">${esc(hostAddr(s))}</span>
         <span class="spacer"></span>
         <span class="c075-conn ${connCls}">${state}${connLabel}${phase === "connected" ? `<span class="caption"> · ${esc(s.os || "系统未知")}</span>` : ""}</span>
@@ -386,6 +386,8 @@
         authType: d.authType,
         os: os || s.os || "",
       });
+      // CR107-F016-TITLE-01：对象身份不变，已打开页签同步已保存名称。
+      store.windows.forEach((w) => { if (w.kind === "server" && w.refId === s.id) w.title = s.name; });
       closeDialog();
       render();
       toast(`已保存 ${s.name}`);

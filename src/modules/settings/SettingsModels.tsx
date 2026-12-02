@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api";
-import type { EffortMap, KeyProbeOutcome, Provider, ProviderDraft } from "@/api";
+import type { EffortMap, EffortResolution, KeyProbeOutcome, Provider, ProviderDraft } from "@/api";
 import { Field, useToast } from "@/components/ui";
 import { EFFORT_LEVELS, errMsg } from "./shared";
 import { SettingsConfirm, SettingsDialog, SettingsIcon, SettingsSwitch } from "./SettingsDialog";
 import { SettingsImageGen } from "./SettingsImageGen";
 import { capacityError, capacityLabel, compileEffortMap, formatCapacity, parseCapacity } from "./modelCapacity";
-import { dropIndex, maskKey, moveItem, resolvedModalities } from "./modelManagement";
+import { dropIndex, maskKey, modalityConflict, moveItem, moveGroupItem, resolvedModalities, modalitySourceLabel } from "./modelManagement";
+import { preserveSortFocus, usePointerSort } from "./usePointerSort";
 import { ModelProtocolMenu } from "./ModelProtocolMenu";
 import "./cr085-models.css";
 
@@ -21,7 +22,7 @@ interface KeyDraft {
 }
 interface EndpointDraft { id?: string; protocol: string; baseUrl: string; enabled: boolean }
 interface ModelDraft {
-  localId: string; modalityManual?: boolean; modalitySource?: string | null;
+  localId: string; modalityManual?: boolean; modalitySource?: string | null; modalitySources?: EffortResolution["modalitySources"];
   id?: string; modelId: string; displayName: string; text: boolean; vision: boolean | null; imageGen: boolean;
   efforts: EffortMap; defaultEffort: string | null; contextWindow: string; maxTokens: string; thinking?: boolean | null;
   /** CR-068：全量七档映射草稿（仅编辑态；未选档也可编辑）。 */
@@ -172,7 +173,14 @@ export function SettingsModels() {
   const [protocolMenu, setProtocolMenu] = useState<{ index: number; anchor: HTMLElement } | null>(null);
   const closeProtocol = useCallback(() => setProtocolMenu(null), []);
   const [endpointOpen, setEndpointOpen] = useState<Record<string, boolean>>({});
-  const [dropTarget, setDropTarget] = useState<{ kind: "provider" | "model"; index: number; after: boolean } | null>(null);
+  const sort = usePointerSort((group, source, target, after) => {
+    if (busy || lock.current) return;
+    if (group.startsWith("provider:")) return moveProvider(source, target, after);
+    if (group !== `model:${openId}` || !d) return;
+    const from = d.models.findIndex(m => m.localId === source), at = d.models.findIndex(m => m.localId === target);
+    if (from < 0 || at < 0) return;
+    return moveModel(from, dropIndex(from, at, after));
+  });
   const [busy, setBusy] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [imageOpen, setImageOpen] = useState(false);
@@ -183,7 +191,16 @@ const [saveError, setSaveError] = useState("");
   const [picker, setPicker] = useState<{ id: string; loading: boolean; error: boolean; errorMsg?: string; models: DiscoveredModel[]; selected: string[] } | null>(null);
   const discoveryRequest = useRef(0);
   const recoveryIds = useRef(new Set<string>());
-  const dragRef = useRef<{ kind: "provider" | "model"; index: number } | null>(null);
+  const openIdRef = useRef(openId); openIdRef.current = openId;
+  const draftsRef = useRef(drafts); draftsRef.current = drafts;
+  const resolutionRequest = useRef(0);
+  const resolutionActive = useRef(false);
+  const invalidateResolution = () => {
+    resolutionRequest.current++;
+    resolutionActive.current = false;
+    setResolving(false);
+  };
+  useEffect(() => () => { resolutionRequest.current++; resolutionActive.current = false; }, []);
 
   useEffect(() => () => { discoveryRequest.current++; keyRequest.current++; }, []);
   const refresh = useCallback(async () => {
@@ -206,9 +223,17 @@ const [saveError, setSaveError] = useState("");
   const d = openId ? drafts[openId] : undefined;
   const update = (patch: Partial<EditorDraft>) => { if (openId && !busy) setDrafts(prev => ({ ...prev, [openId]: { ...prev[openId], ...patch } })); };
   const updateKey = (index: number, patch: Partial<KeyDraft>) => d && update({ keys: d.keys.map((k, i) => i === index ? { ...k, ...patch } : k) });
-  const updateModel = (id: string, patch: Partial<ModelDraft>) => d && update({ models: d.models.map(m => m.localId === id ? { ...m, ...patch } : m) });
+  const updateModel = (id: string, patch: Partial<ModelDraft>) => {
+    if (!openId || busy) return;
+    setDrafts(prev => {
+      const draft = prev[openId];
+      if (!draft) return prev;
+      return { ...prev, [openId]: { ...draft, models: draft.models.map(m => m.localId === id ? { ...m, ...patch } : m) } };
+    });
+  };
   const open = (p: Provider | null) => {
     if (busy) return;
+    invalidateResolution();
     const id = p?.id || NEW;
     if (openId === id) { keyRequest.current++; setKeyLoading(false); closeProtocol(); setKeyEdit(null); setKeyValue(""); setOpenId(null); return; }
     try { if (!drafts[id]) setDrafts(prev => ({ ...prev, [id]: p ? toDraft(p) : emptyDraft() })); }
@@ -228,6 +253,7 @@ const [saveError, setSaveError] = useState("");
   });
   const notify = () => window.dispatchEvent(new CustomEvent("app:settings-changed", { detail: { keys: ["providers"] } }));
   const persist = async (draft: EditorDraft, oldId: string): Promise<{ id: string; draft: EditorDraft } | null> => {
+    invalidateResolution();
     const fail = (message: string) => { setSaveError(message); toast(message, "warn"); return null; };
     if (recoveryIds.current.has(oldId)) return fail("上次保存后刷新失败，请先重新读取供应商配置");
     let built: ProviderDraft | string;
@@ -254,7 +280,7 @@ const [saveError, setSaveError] = useState("");
       const canonical = toDraft(saved);
       canonical.models = canonical.models.map(m => {
         const original = draft.models.find(x => x.modelId === m.modelId);
-        return { ...m, localId: original?.localId || m.localId, vision: original?.vision === null ? null : m.vision, modalityManual: original?.modalityManual, modalitySource: original?.modalitySource };
+        return { ...m, localId: original?.localId || m.localId, vision: original?.vision === null ? null : m.vision, modalityManual: original?.modalityManual, modalitySource: original?.modalitySource, modalitySources: original?.modalitySources };
       });
       setDrafts(prev => ({ ...prev, [id]: canonical }));
       return { id, draft: canonical };
@@ -358,74 +384,56 @@ const [saveError, setSaveError] = useState("");
     } catch { toast("模型保存失败，所选项已保留", "err"); }
     finally { lock.current = false; setBusy(false); }
   };
-  /* CR-059 G1：批量补齐——只处理尚未配置档位且非生图的模型。 */
-  const resolveAll = async () => {
-    if (!d || !openId || lock.current || resolving) return;
+  /* CR-108：能力发现只回填草稿，不夹带保存用户正在编辑的其他字段。 */
+  const acquire = async (only?: ModelDraft) => {
+    if (!d || !openId || lock.current || resolutionActive.current) return;
+    if (!d.id) return toast("请先保存供应商，再获取思考等级与模态", "warn");
     if (keyEdit) return toast("请先保存密钥行草稿或取消", "warn");
-    const targets = d.models.filter(m => !m.imageGen);
-    if (!targets.length) return toast("所有模型都已配置思考档位");
-    lock.current = true; setResolving(true);
+    const providerId = openId, targets = only ? [only] : d.models;
+    if (!targets.length) return toast("请先添加模型", "warn");
+    const request = ++resolutionRequest.current;
+    resolutionActive.current = true;
+    setResolving(true);
     try {
-      const saved = await persist(d, openId);
-      if (!saved) return;
-      const results = await api.providerResolveEfforts(saved.id, targets.map(m => m.modelId));
-      let resolved = 0;
+      const results = await api.providerResolveEfforts(d.id, targets.map(m => m.modelId));
+      if (request !== resolutionRequest.current || openIdRef.current !== providerId) return;
+      const baseline = new Map(targets.map(m => [m.localId, m]));
+      const byModel = new Map(results.map(hit => [hit.modelId, hit]));
       setDrafts(prev => {
-        const draft = prev[saved.id]; if (!draft) return prev;
-        const models = draft.models.map(m => {
-          const hit = results.find(r => r.modelId === m.modelId);
-          if (!hit) return m;
+        const draft = prev[providerId]; if (!draft) return prev;
+        return { ...prev, [providerId]: { ...draft, models: draft.models.map(m => {
+          const before = baseline.get(m.localId);
+          if (!before || before.modelId !== m.modelId) return m;
+          const hit = byModel.get(m.modelId); if (!hit) return m;
           const known = resolvedModalities(m, hit);
-          if (!Object.keys(hit.efforts).length) return known;
-          resolved++;
-          return {
-            ...known,
-            efforts: Object.keys(m.efforts).length ? m.efforts : { ...hit.efforts },
-            mappings: mergeResolvedMappings(m.mappings, hit.efforts),
-            defaultEffort: m.defaultEffort ?? hit.defaultEffort,
-            thinking: true,
-            contextWindow: m.contextWindow || formatCapacity(hit.contextWindow),
-            maxTokens: m.maxTokens || formatCapacity(hit.maxTokens),
-          };
-        });
-        return { ...prev, [saved.id]: { ...draft, models } };
+          if (known.imageGen || m.thinking === false || !Object.keys(hit.efforts).length) return known;
+          const unchanged = m.efforts === before.efforts && m.mappings === before.mappings
+            && m.defaultEffort === before.defaultEffort && m.thinking === before.thinking;
+          if (!unchanged || Object.keys(m.efforts).length) return known;
+          return { ...known, efforts: { ...hit.efforts }, mappings: mergeResolvedMappings(m.mappings, hit.efforts),
+            defaultEffort: m.defaultEffort ?? hit.defaultEffort, thinking: true,
+            contextWindow: m.contextWindow || formatCapacity(hit.contextWindow), maxTokens: m.maxTokens || formatCapacity(hit.maxTokens) };
+        }) } };
       });
-      const missing = results.filter(r => !Object.keys(r.efforts).length).length;
-      toast(missing
-        ? `已为 ${targets.length - missing} 个模型回显思考等级；${missing} 个未找到可信档位，请手动配置`
-        : `已为 ${targets.length} 个模型回显思考等级`);
-    } catch (e) { toast(errMsg(e), "err"); }
-    finally { lock.current = false; setResolving(false); }
-  };
-  /* CR-059 G1：单模型「一键获取」（只取当前模型）。 */
-  const resolveOne = async (model: ModelDraft) => {
-    if (!d || !openId || lock.current) return;
-    if (keyEdit) return toast("请先保存密钥行草稿或取消", "warn");
-    lock.current = true; setBusy(true);
-    try {
-      const saved = await persist(d, openId);
-      if (!saved) return;
-      const [hit] = await api.providerResolveEfforts(saved.id, [model.modelId]);
-      if (!hit) return;
-      const apply = (patch: Partial<ModelDraft>) => setDrafts(prev => {
-        const current = prev[saved.id]; if (!current) return prev;
-        return { ...prev, [saved.id]: { ...current, models: current.models.map(m => m.modelId === model.modelId
-          ? { ...resolvedModalities({ ...m, modalityManual: model.modalityManual }, hit), ...patch } : m) } };
+      const modalities = results.filter(r => r.modalitySource || (r.modalitySources && Object.values(r.modalitySources).some(v => v !== "unknown"))).length;
+      const efforts = results.filter(r => Object.keys(r.efforts).length && !r.imageGen).length;
+      const conflicts = draftsRef.current[providerId]?.models.some(m => {
+        const hit = byModel.get(m.modelId);
+        return baseline.get(m.localId)?.modelId === m.modelId && hit && modalityConflict(m, hit);
       });
-      if (!Object.keys(hit.efforts).length) {
-        apply({});
-        toast(hit?.note || "未找到可信档位，请手动配置；不会按名称猜测", "warn");
-        return;
+      const notice = results.some(r => r.vendorUnavailable) ? "上游模型清单不可用，已查模态库。" : "";
+      const conflict = conflicts ? "文本与生图冲突的值已保留，请手动核对。" : "";
+      toast(`${notice}找到模态 ${modalities}/${targets.length} 个、思考档位 ${efforts}/${targets.length} 个；未知项与手动值保留，修改后请保存供应商。${conflict}`, (!modalities && !efforts) || conflicts ? "warn" : undefined);
+    } catch (e) { if (request === resolutionRequest.current) toast(errMsg(e), "err"); }
+    finally {
+      if (request === resolutionRequest.current) {
+        resolutionActive.current = false;
+        setResolving(false);
       }
-      apply({
-        efforts: { ...hit.efforts }, mappings: mergeResolvedMappings(model.mappings, hit.efforts), defaultEffort: hit.defaultEffort, thinking: true,
-        contextWindow: model.contextWindow || formatCapacity(hit.contextWindow),
-        maxTokens: model.maxTokens || formatCapacity(hit.maxTokens),
-      });
-      toast(`已获取该模型 ${Object.keys(hit.efforts).length} 个档位`);
-    } catch (e) { toast(errMsg(e), "err"); }
-    finally { lock.current = false; setBusy(false); }
+    }
   };
+  const resolveAll = () => acquire();
+  const resolveOne = (model: ModelDraft) => acquire(model);
   const toggle = async (p: Provider, enabled: boolean) => {
     if (lock.current) return;
     lock.current = true; setBusy(true);
@@ -437,6 +445,7 @@ const [saveError, setSaveError] = useState("");
   };
   const removeProvider = async () => {
     if (!deleteProvider || lock.current) return;
+    if (deleteProvider.id === openId) invalidateResolution();
     lock.current = true; setBusy(true);
     try {
       await api.providerDelete(deleteProvider.id);
@@ -450,6 +459,7 @@ const [saveError, setSaveError] = useState("");
   /* CR-059 G2：供应商级放弃修改——丢弃草稿，回到最近保存快照。 */
   const discard = () => {
     if (!openId) return;
+    invalidateResolution();
     const saved = list.find(p => p.id === openId);
     setDrafts(prev => ({ ...prev, [openId]: saved ? toDraft(saved) : emptyDraft() }));
     keyRequest.current++; setKeyLoading(false); closeProtocol(); setEndpointOpen({});
@@ -459,8 +469,9 @@ const [saveError, setSaveError] = useState("");
   /* CR-059 G3：模型拖动排序（指针 + 键盘等价）。 */
   const moveModel = async (from: number, to: number) => {
     if (!d || !openId || lock.current) return;
-    const models = moveItem(d.models, from, to).map((m, sortOrder) => ({ ...m, sortOrder }));
-    if (from === to || to < 0 || to >= d.models.length) return;
+    const moved = moveItem(d.models, from, to);
+    if (moved === d.models) return;
+    const models = moved.map((m, sortOrder) => ({ ...m, sortOrder }));
     const originalId = openId, original = d.models;
     update({ models });
     // 已保存行独立落序；未保存新增/删除只保留在草稿中，不能提交整个表单。
@@ -470,23 +481,47 @@ const [saveError, setSaveError] = useState("");
     try {
       await api.providerModelsReorder(originalId, models.map(m => m.id!));
       setList(prev => prev.map(p => p.id === originalId ? { ...p, models: models.map(m => stored.find(s => s.id === m.id)!) } : p));
-      notify(); toast("模型顺序已保存");
-      try { setList(await api.providerList()); } catch { toast("顺序已保存，回读失败；请重试读取配置", "warn"); }
+      notify();
+      try {
+        const canonical = await api.providerList(); setList(canonical);
+        const saved = canonical.find(p => p.id === originalId)?.models;
+        if (saved?.length === models.length && saved.every((row, i) => row.id === models[i].id)) toast("模型顺序已保存");
+        else toast("顺序已提交，回读未核实；请重试读取配置", "warn");
+      } catch { toast("顺序已保存，回读失败；请重试读取配置", "warn"); }
     } catch {
-      setDrafts(prev => ({ ...prev, [originalId]: { ...prev[originalId], models: original } }));
+      setDrafts(prev => {
+        const current = prev[originalId]; if (!current) return prev;
+        const latest = new Map(current.models.map(m => [m.localId, m]));
+        return { ...prev, [originalId]: { ...current, models: original.map(m => ({ ...(latest.get(m.localId) ?? m), sortOrder: m.sortOrder })) } };
+      });
       toast("模型排序失败，已恢复原顺序", "err");
     } finally { lock.current = false; setBusy(false); }
   };
-  const moveProvider = async (from: number, to: number) => {
-    if (lock.current || from === to || to < 0 || to >= list.length) return;
-    const original = list, next = moveItem(list, from, to);
+  const moveProvider = async (source: string, target: string, after: boolean) => {
+    if (lock.current) return;
+    const original = list, next = moveGroupItem(list, source, target, after);
+    if (next === list) return;
     lock.current = true; setBusy(true); setList(next);
-    try { await api.providerReorder(next.map(p => p.id)); notify(); toast("供应商顺序已保存");
-      try { setList(await api.providerList()); } catch { toast("顺序已保存，回读失败；请重试读取配置", "warn"); }
+    try { await api.providerReorder(next.map(p => p.id)); notify();
+      try {
+        const canonical = await api.providerList(); setList(canonical);
+        if (canonical.length === next.length && canonical.every((row, i) => row.id === next[i].id)) toast("供应商顺序已保存");
+        else toast("顺序已提交，回读未核实；请重试读取配置", "warn");
+      } catch { toast("顺序已保存，回读失败；请重试读取配置", "warn"); }
     }
     catch { setList(original); toast("供应商排序失败，已恢复原顺序", "err"); }
     finally { lock.current = false; setBusy(false); }
   };
+  const keyboardSort = (kind: "provider" | "model", id: string, delta: number) => preserveSortFocus(async () => {
+    if (kind === "model") {
+      const from = d?.models.findIndex(m => m.localId === id) ?? -1;
+      if (from >= 0) await moveModel(from, from + delta);
+    } else {
+      const provider = list.find(p => p.id === id); if (!provider) return;
+      const group = list.filter(p => p.disabled === provider.disabled), from = group.findIndex(p => p.id === id);
+      const to = group[from + delta]; if (to) await moveProvider(id, to.id, delta > 0);
+    }
+  });
   const editKey = async (index: number) => {
     if (!d || keyLoading) return;
     const key = d.keys[index], token = ++keyRequest.current;
@@ -569,7 +604,7 @@ const [saveError, setSaveError] = useState("");
           <div className="row set-model-toolbar">
             <span className="set-caption">{d.models.length} 个模型</span>
             <span className="spacer" />
-            <button className="set-link" disabled={resolving} onClick={resolveAll}>{resolving ? "获取中…" : "自动获取思考等级"}</button>
+            <button className="set-link" disabled={resolving} title="同时获取思考等级与文本、图片输入、生图模态" onClick={resolveAll}>{resolving ? "获取中…" : "自动获取思考等级"}</button>
             <button className="set-link" onClick={() => { const model = emptyModel(d.models.length); update({ models: [...d.models, model] }); setOpenModel(model.localId); }}>手动添加</button>
             <button className="set-link strong" onClick={discover}>获取模型</button>
           </div>
@@ -579,14 +614,11 @@ const [saveError, setSaveError] = useState("");
             const thinkingOn = m.thinking === false ? false : m.thinking === true || Object.keys(m.efforts).length > 0;
             const ctxError = capacityError(m.contextWindow);
             const maxError = capacityError(m.maxTokens);
-            return <div className={`set-model-item ${dropTarget?.kind === "model" && dropTarget.index === index ? `cr085-drop-${dropTarget.after ? "after" : "before"}` : ""}`} key={key}
-              onDragOver={e => { if (dragRef.current?.kind !== "model") return; e.preventDefault(); e.stopPropagation(); const rect = e.currentTarget.getBoundingClientRect(); setDropTarget({ kind: "model", index, after: e.clientY > rect.top + rect.height / 2 }); }}
-              onDrop={e => { if (dragRef.current?.kind !== "model") return; e.preventDefault(); e.stopPropagation(); const rect = e.currentTarget.getBoundingClientRect(); void moveModel(dragRef.current.index, dropIndex(dragRef.current.index, index, e.clientY > rect.top + rect.height / 2)); dragRef.current = null; setDropTarget(null); }}>
-              <div className="set-model-head">
-                <button className="set-drag cr085-drag" disabled={busy} draggable={!busy} title="拖动排序 · Alt+↑/↓" aria-label={`排序模型 ${m.displayName || m.modelId}`}
-                  onDragStart={e => { e.stopPropagation(); dragRef.current = { kind: "model", index }; e.dataTransfer.setData("text/plain", key); }}
-                  onDragEnd={() => { dragRef.current = null; setDropTarget(null); }}
-                  onKeyDown={e => { if (e.altKey && ["ArrowUp", "ArrowDown"].includes(e.key)) { e.preventDefault(); void moveModel(index, index + (e.key === "ArrowUp" ? -1 : 1)); } }}><SettingsIcon name="drag" /></button>
+            return <div className={"set-model-item " + (sort.target?.group === "model:" + openId && sort.target.id === key ? "cr085-drop-" + (sort.target.after ? "after" : "before") : "")} key={key} data-model-id={key}>
+              <div className="set-model-head" data-sort-head data-sort-group={"model:" + openId} data-sort-id={key}>
+                <button className="set-drag cr085-drag" disabled={busy} title="拖动排序 · Alt+↑/↓" aria-label={"排序模型 " + (m.displayName || m.modelId)}
+                  onPointerDown={e => sort.begin(e, "model:" + openId, key)}
+                  onKeyDown={e => { if (e.altKey && ["ArrowUp", "ArrowDown"].includes(e.key)) { e.preventDefault(); void keyboardSort("model", key, e.key === "ArrowUp" ? -1 : 1); } }}><SettingsIcon name="drag" /></button>
                 <button className="set-model-select" aria-expanded={opened} onClick={() => setOpenModel(opened ? null : key)}>
                   <b>{m.displayName || m.modelId || "新模型"}</b>
                   <span className="mono set-model-id">{m.modelId || "待填写 ID"}</span>
@@ -609,8 +641,8 @@ const [saveError, setSaveError] = useState("");
                   else if (field === "imageGen") updateModel(key, { modalityManual: true, modalitySource: "manual", imageGen: !m.imageGen, text: !m.imageGen ? false : m.text, vision: !m.imageGen ? false : m.vision });
                   else updateModel(key, { modalityManual: true, modalitySource: "manual", vision: m.vision !== true, imageGen: m.vision !== true ? false : m.imageGen });
                 }}>{label}</button>)}</div></Field>
-                <span className="set-caption">模态来源：{m.modalitySource === "manual" ? "手动" : m.modalitySource === "vendor" ? "供应商" : m.modalitySource === "knowledge" ? "知识库" : "未知"}</span>
-                <div className="row set-thinking-row"><b className="small">思考</b><SettingsSwitch checked={thinkingOn} label="思考开关" onChange={() => updateModel(key, { thinking: !thinkingOn })} /><span className="spacer" /><button className="set-link" onClick={() => resolveOne(m)}>一键获取</button></div>
+                <span className="set-caption cr108-modality-sources">模态来源：{([['text', '文本'], ['vision', '图片'], ['imageGen', '生图']] as const).map(([field, label], i) => <span key={field}>{i ? " · " : ""}{label}：{modalitySourceLabel(m.modalityManual ? "manual" : m.modalitySources?.[field] ?? m.modalitySource)}</span>)}</span>
+                <div className="row set-thinking-row"><b className="small">思考</b><SettingsSwitch checked={thinkingOn} label="思考开关" onChange={() => updateModel(key, { thinking: !thinkingOn })} /><span className="spacer" /><button className="set-link" disabled={resolving} title="同时获取当前模型的思考等级与模态" onClick={() => resolveOne(m)}>一键获取</button></div>
                 {thinkingOn && <>
                   <Field label="支持档位" >
                     <div className="set-chips">{EFFORT_LEVELS.map(level => {
@@ -642,6 +674,7 @@ const [saveError, setSaveError] = useState("");
                 </div>
                 {(ctxError || maxError) && <p className="set-field-error" role="alert">{ctxError ? `上下文窗口：${ctxError}` : `最大输出：${maxError}`}</p>}
                 <div className="row set-form-actions"><span className="spacer" /><button className="btn sm" onClick={() => {
+                  invalidateResolution();
                   const saved = list.find(p => p.id === d.id)?.models.find(x => x.modelId === m.modelId);
                   if (saved) {
                     const canonical = toDraft(list.find(p => p.id === d.id)!).models.find(x => x.modelId === m.modelId)!;
@@ -662,13 +695,11 @@ const [saveError, setSaveError] = useState("");
      顺序固定：在用列表 → 查看停用供应商 → 新增供应商 → 新供应商草稿。 */
   const activeProviders = list.filter(p => !p.disabled);
   const disabledProviders = list.filter(p => p.disabled);
-  const providerCard = (p: Provider, index: number) => <div key={p.id} className={`set-provider-card ${openId === p.id ? "open" : ""} ${dropTarget?.kind === "provider" && dropTarget.index === index ? `cr085-drop-${dropTarget.after ? "after" : "before"}` : ""}`}
-    onDragOver={e => { if (dragRef.current?.kind !== "provider") return; e.preventDefault(); const rect = e.currentTarget.getBoundingClientRect(); setDropTarget({ kind: "provider", index, after: e.clientY > rect.top + rect.height / 2 }); }}
-    onDrop={e => { if (dragRef.current?.kind !== "provider") return; e.preventDefault(); const rect = e.currentTarget.getBoundingClientRect(); void moveProvider(dragRef.current.index, dropIndex(dragRef.current.index, index, e.clientY > rect.top + rect.height / 2)); dragRef.current = null; setDropTarget(null); }}>
-    <div className="set-provider-head">
-      <button className="set-drag cr085-drag" disabled={busy} draggable={!busy} title="拖动排序 · Alt+↑/↓" aria-label={`排序供应商 ${p.name}`}
-        onDragStart={e => { dragRef.current = { kind: "provider", index }; e.dataTransfer.setData("text/plain", p.id); }} onDragEnd={() => { dragRef.current = null; setDropTarget(null); }}
-        onKeyDown={e => { if (e.altKey && ["ArrowUp", "ArrowDown"].includes(e.key)) { e.preventDefault(); void moveProvider(index, index + (e.key === "ArrowUp" ? -1 : 1)); } }}><SettingsIcon name="drag" /></button>
+  const providerCard = (p: Provider) => <div key={p.id} data-provider-id={p.id} className={"set-provider-card " + (openId === p.id ? "open " : "") + (sort.target?.group === "provider:" + p.disabled && sort.target.id === p.id ? "cr085-drop-" + (sort.target.after ? "after" : "before") : "")}>
+    <div className="set-provider-head" data-sort-head data-sort-group={"provider:" + p.disabled} data-sort-id={p.id}>
+      <button className="set-drag cr085-drag" disabled={busy} title="拖动排序 · Alt+↑/↓" aria-label={"排序供应商 " + p.name}
+        onPointerDown={e => sort.begin(e, "provider:" + p.disabled, p.id)}
+        onKeyDown={e => { if (e.altKey && ["ArrowUp", "ArrowDown"].includes(e.key)) { e.preventDefault(); void keyboardSort("provider", p.id, e.key === "ArrowUp" ? -1 : 1); } }}><SettingsIcon name="drag" /></button>
       <button className="set-provider-select" disabled={busy} onClick={() => open(p)} aria-expanded={openId === p.id}>
         <span className="set-provider-info"><b>{p.name}</b><span>{p.protocol} · {p.keys.length} 个密钥 · {p.endpoints.length} 个端点 · {p.models.length} 个模型</span></span>
       </button>
@@ -680,7 +711,7 @@ const [saveError, setSaveError] = useState("");
   return <>
     {loading && <p className="set-caption">加载供应商中…</p>}
     {error && <div className="set-note" role="alert">供应商读取失败，已有草稿保留。<button className="btn sm" disabled={busy} onClick={refresh}>重试</button></div>}
-    {activeProviders.map((p, index) => providerCard(p, index))}
+    {activeProviders.map(p => providerCard(p))}
     {!loading && !error && !activeProviders.length && !drafts[NEW] && <div className="set-empty">尚无在用供应商，请新建。</div>}
 
     {/* 停用供应商：默认折叠，入口在在用列表下方、新增供应商上方。 */}
@@ -689,7 +720,7 @@ const [saveError, setSaveError] = useState("");
         <SettingsIcon name={showDisabled ? "up" : "down"} />查看停用供应商（{disabledProviders.length}）
       </button>
       {showDisabled && <div className="cr099-disabled-list" role="region" aria-label="停用供应商">
-        {disabledProviders.map(p => providerCard(p, list.findIndex(x => x.id === p.id)))}
+        {disabledProviders.map(p => providerCard(p))}
       </div>}
     </div>}
 

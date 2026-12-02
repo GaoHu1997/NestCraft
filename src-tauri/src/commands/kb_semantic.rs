@@ -20,6 +20,7 @@
 //! 本模块按此读写。
 
 use rusqlite::{Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -558,6 +559,71 @@ fn dot_i8(a: &[i8], b: &[i8]) -> i64 {
     a.iter().zip(b.iter()).map(|(x, y)| *x as i64 * *y as i64).sum()
 }
 
+/// CR-107: this identity is only a ranking hint. Its body must be obtained from
+/// the versioned index and protected original by kb_verified, never from preview.
+pub(super) struct VerifiedCandidate {
+    pub note_id: String,
+    pub source_path: String,
+    pub revision: String,
+    score: f64,
+}
+pub(super) struct VerifiedCandidates {
+    pub hits: Vec<VerifiedCandidate>,
+    pub rejected_rows: bool,
+}
+pub(super) fn source_revision(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+pub(super) fn verified_candidates(
+    conn: &Connection, library_id: &str, query: &str, limit: usize,
+) -> Result<VerifiedCandidates, String> {
+    if query.trim().is_empty() { return Ok(VerifiedCandidates { hits: vec![], rejected_rows: false }); }
+    // Check model availability even if an Engine was initialized earlier. A
+    // missing installation must not be reported as a healthy semantic channel.
+    ensure_model()?;
+    let vector = embed_texts(&[query.trim().to_string()])?.into_iter().next()
+        .ok_or_else(|| infer_failed("query 编码返回空向量"))?;
+    rank_verified_candidates(conn, library_id, &vector, limit)
+}
+
+fn rank_verified_candidates(
+    conn: &Connection, library_id: &str, query: &[i8], limit: usize,
+) -> Result<VerifiedCandidates, String> {
+    let mut statement = conn.prepare(
+        "SELECT noteId,sourcePath,revision,modelId,modelVersion,dim,vector FROM kb_embed WHERE libraryId=?1",
+    ).map_err(|_| "SEMANTIC_INDEX_UNAVAILABLE: 语义索引尚未建立".to_string())?;
+    let mut rows = statement.query([library_id]).map_err(|e| e.to_string())?;
+    let mut hits = Vec::new();
+    let mut rejected_rows = false;
+    let query_norm = query.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let revision: String = row.get(2).map_err(|e| e.to_string())?;
+        let model: String = row.get(3).map_err(|e| e.to_string())?;
+        let version: String = row.get(4).map_err(|e| e.to_string())?;
+        let dim: usize = row.get(5).map_err(|e| e.to_string())?;
+        let blob: Vec<u8> = row.get(6).map_err(|e| e.to_string())?;
+        let valid_hash = revision.strip_prefix("sha256:").is_some_and(|s|
+            s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !valid_hash || model != MODEL_ID || version != MODEL_VERSION || dim != EMBED_DIM
+            || blob.len() != dim || query.len() != dim {
+            rejected_rows = true; continue;
+        }
+        let vector = blob_to_vector(&blob);
+        let norm = vector.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
+        if norm == 0.0 || query_norm == 0.0 { rejected_rows = true; continue; }
+        hits.push(VerifiedCandidate { note_id: row.get(0).map_err(|e| e.to_string())?,
+            source_path: row.get(1).map_err(|e| e.to_string())?, revision,
+            score: dot_i8(query, &vector) as f64 / (query_norm * norm) });
+    }
+    hits.sort_by(|a,b| b.score.total_cmp(&a.score).then(a.note_id.cmp(&b.note_id))
+        .then(a.source_path.cmp(&b.source_path)).then(a.revision.cmp(&b.revision)));
+    let mut seen = std::collections::HashSet::new();
+    hits.retain(|hit| seen.insert(hit.note_id.clone()));
+    hits.truncate(limit);
+    Ok(VerifiedCandidates { hits, rejected_rows })
+}
+
 /// 语义检索：query 编码 → 对 kb_embed 该库所有行暴力余弦（i8 点积）→ TopN。
 /// 模型不可用时返回 SEMANTIC_INFER_FAILED/SEMANTIC_MODEL_UNAVAILABLE；kb_embed 为空返回空列表。
 pub fn semantic_search(
@@ -827,22 +893,6 @@ pub fn rebuild_library_embeddings(
     // Own connection: no shared business DB guard spans filesystem IO or inference.
     let conn = crate::db::knowledge_connection()?;
     worker::rebuild(&conn, library_id, cancel, progress, &mut |texts| embed_texts(texts))
-}
-
-/// 安全拼接：拒绝绝对路径与 `..` 越界。
-fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
-    let rel_path = Path::new(rel);
-    if rel_path.is_absolute() {
-        return None;
-    }
-    for comp in rel_path.components() {
-        match comp {
-            std::path::Component::Normal(_) => {}
-            std::path::Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    Some(root.join(rel_path))
 }
 
 // ==================== 状态 ====================

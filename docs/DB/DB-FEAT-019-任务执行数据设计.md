@@ -1,5 +1,17 @@
 # DB-FEAT-019：任务执行数据设计
 
+## CR-107：可信依赖消费增量
+
+本轮可信技术结算复用既有 `execution_task`、`execution_attempt`、`execution_worker_receipt` 和只追加 `execution_event`，无需新增表/迁移。`task.technical_settled` 的稳定 JSON 记录当前 workerReceiptId、attempt/fence、planHash、deliveryBindingHash、artifactManifestHash，以及 `storyStatus=待验收`；它与本域 `task.succeeded` CAS、回执 assessment 同一个短写事务提交。幂等核对需精确匹配该可信事件并重核现行交付证据，普通终态旗标不作为补签依据。历史事件只追踪；撤权、旧源、变动制品或未知结果均拒绝重提。业务 Story 正文和用户验收状态不在此事务写入。
+
+2026-11-27，FEAT-019 专属实施包；代码变更前登记。`execution_dependency` 新增 nullable `expectedRevision TEXT`，仅接受正式源声明的 `sha256:<64 lowercase hex>`；旧行保留 NULL，NULL 表示未指定逻辑修订而非任意文件可通过。创建表后用 `PRAGMA table_info` 检测并幂等 ALTER，不重建/回填旧记录。`execution_batch` 新增 nullable `dependencyManifestJson TEXT`，保存本次宿主派发的规范依赖图（含 expectedRevision）；v2 requestDigest 绑定其完整内容及工作包/Git 基线。旧 v1 无图快照仅允许空依赖，新增或缺少边均拒绝。迁移失败返回错误而非退回旧门禁。
+
+可信 revision/append-only consumption 继续由 FEAT-020 的 `execution_artifact_revision` / `execution_artifact_consumption` 管理，唯一键为 `(projectId,consumerTaskId,consumerPlanHash,predecessorTaskId,artifactKey)`，不另造消费权威表。领取事务内逐边核验并冻结实际修订后再递增 fence/写 attempt；失败整体回滚。expected 与 actual 分别保存，旧消费不同修订必须新计划，不原地覆盖。
+
+`execution_worker_receipt` 新增 nullable `dependencyJson TEXT`，记录本次 task/attempt/fence/plan、准确逻辑修订和专用消费路径；工作树 `.nestcraft-dependencies/manifest.json` 保存同一受管清单及摘要。只存结构化映射，不保存业务正文。运行前、运行中和最终封存前重核生产者当前交付、授权/源和消费副本；旧计划/源/fence、改文件/链接/unknown 继续阻断。专用目录不得碰撞已有路径、不得计成生产者新输出。恢复不重用未知 partial 或从目录猜修订。
+
+兼容/回退：无依赖任务保持原有路径；有边但无可信声明或快照的旧任务不能领取。停止新 worker 后保留历史表/列只读，不删除新账本或把新任务降级到仅检查 succeeded。数据库/文件不跨介质原子，部分写入保留供对账，失败不启动；实际迁移、复制及恢复验证随交接记录登记。本次不执行生产数据迁移。
+
 > 2026-11-21设计增量：[DB-CR047§2.2](DB-CR047-工作包义务与检查点.md#22-源变更重确认关联新批次和替代task)规定源变化重确认创建关联新批次／替代Task，仅受影响Story执行，旧快照和Task归属不可变、独立兄弟继续；新增替代关系与Task.budgetRootTaskId，沿同一逻辑根预算累计，不清零。本文UNIQUE(batchId,storyId)及原Task.snapshotId约束保持，增量r3独立逻辑评审通过，未迁移。
 
 > CR-031现行r2以[事件审批与产物记录](DB-CR031-事件审批与产物记录.md)细化：完整InvocationBinding/普通sessionTurn、根调用每Attempt唯一而子Job共享父Attempt、子generation不改Task fence/currentAttemptId；暂停/可恢复blocked保activeKey，资源锁另判；原seq全局主键与项目cursor、内部Parent结果与外部通知、最终参数/effect去重和报告封存。本文Attempt/Task为业务根权威，子工作不得创建同Task并行Attempt。普通会话的资源/effect/budget按r2明确扩来源，不造Task；完整正文文件职责沿CR-028。[需求/WP与G-PLAN](../PRD/CR-031-受管执行可靠性需求与实施分解.md)、[契约](../LLD/LLD-CR031-受管执行可靠性契约.md)、[测试](../Test/TEST-CR031-受管执行可靠性验证.md)；只文档，表/迁移均未实施。

@@ -1,0 +1,23 @@
+/* UI-CR107-FEAT020-PHASE-EMBED-v2: only the task-detail embedding shell. */
+.ep-embedded{height:auto;max-width:1100px;margin:0 auto;background:var(--surface);container-type:inline-size;container-name:evidence-phase}
+.ep-parent-context{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);font-size:12px}
+.ep-parent-context button{margin-left:auto}
+.ep-embedded .ep-workspace{height:640px;flex:none;padding:12px;grid-template-columns:264px minmax(0,1fr)}
+.ep-plan-inputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.ep-plan-inputs select,.ep-plan-inputs input{width:100%;min-width:0;height:32px;border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:5px 8px;color:var(--ink)}
+.source-item .source-actions{display:flex;justify-content:flex-end;margin-top:6px}
+.source-item button{height:28px;min-height:28px;font-size:11px}
+.ep-proof-table{display:grid;gap:6px}
+.ep-proof-table>div{border:1px solid var(--line);border-radius:6px;background:var(--surface-2);padding:8px;font-size:12px;overflow-wrap:anywhere}
+@media(max-width:700px){.ep-embedded .ep-workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);padding:8px;gap:8px}.ep-plan-inputs{grid-template-columns:minmax(0,1fr)}}
+
+.ep-embedded .ep-scope-title,#confirm-obligations h4{margin:4px 0;padding:6px 8px;color:var(--muted);font-size:12px;border-bottom:1px solid var(--line)}
+.ep-embedded .obligation[data-scope=package]>.badge{justify-self:end;align-self:start;white-space:nowrap}
+
+/* 嵌入父详情时按实际容器宽度继承窄版，不能只看整个窗口。 */
+@container evidence-phase (max-width:700px){
+  .ep-embedded .ep-workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);padding:8px;gap:8px}
+  .ep-aside{padding:9px;overflow:visible}.ep-aside>p,.ep-package,.ep-aside>h2{display:none}
+  .ep-stage-nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.ep-stage-nav button{padding:6px;font-size:11px;min-height:46px}.ep-stage-nav small{display:none}
+  .ep-detail{padding:10px}.ep-title{gap:7px}h1{font-size:17px}.facts,.ep-plan-inputs,.resource-pair{grid-template-columns:minmax(0,1fr)}.panel{padding:9px}
+}
