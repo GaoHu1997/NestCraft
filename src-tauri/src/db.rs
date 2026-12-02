@@ -23,6 +23,8 @@ fn init_connection(path:&Path,recover:bool)->Result<(),String>{
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
     migrate(&conn)?;
+    crate::commands::servers::deployment::migrate(&conn)?;
+    crate::commands::servers::deployment::recover_after_restart(&conn)?;
     crate::commands::knowledge::performance::migrate(&conn)?;
     crate::commands::knowledge::snapshot::migrate(&conn)?;
     crate::commands::knowledge::entities::migrate(&conn)?;
@@ -38,6 +40,17 @@ fn init_connection(path:&Path,recover:bool)->Result<(),String>{
     // CR-051 r6：登记应用数据目录（workbench.db 所在目录），供头像等受管文件使用。
     *DB_DIR.lock().unwrap() = path.parent().map(|p| p.to_path_buf());
     *CONN.lock().unwrap() = Some(conn);
+    Ok(())
+}
+
+/// Attach a previously authenticated read-only stdio connection without
+/// migrations, recovery or opening a second database.
+pub(crate) fn attach_consumer_stdio(conn: Connection) -> Result<(), String> {
+    let mut active=CONN.lock().map_err(|e|e.to_string())?;
+    if active.is_some() || !conn.is_readonly(rusqlite::DatabaseName::Main).map_err(|e|e.to_string())? {
+        return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());
+    }
+    *active=Some(conn);
     Ok(())
 }
 
@@ -326,6 +339,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_cr051_display_icons(conn)?;
     migrate_cr037_native_binding(conn)?;
     crate::commands::knowledge::permissions::migrate(conn)?;
+    crate::commands::knowledge::ai::migrate(conn)?;
     // CR-063：会话历史分页索引（DB-CR063）。
     migrate_cr063_session_page_index(conn)?;
     // CR-065：会话置顶字段与索引重建（DB-CR064）。
@@ -356,8 +370,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     crate::commands::sync::ensure_schema(conn)?;
     // CR-092 / FEAT-026：个人记忆派生表 memory_item / memory_profile（DB-FEAT-026）。纯新增、幂等。
     crate::commands::memory_store::ensure_schema(conn)?;
-    // CR-047：重启后回收过期租约，把可能已中断的运行置为 blocked，不自动重跑。
-    crate::commands::execution::recover_interrupted(conn, now_ms_static())?;
+    // CR-107：运行恢复由 GUI 受管宿主初始化执行；普通 MCP 辅助进程打开数据库不触发恢复。
 
     let now = chrono::Utc::now().timestamp_millis();
     conn.execute(

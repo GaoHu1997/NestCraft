@@ -205,7 +205,7 @@ html[data-theme="dark"] .c075-seg button[aria-pressed="true"] { box-shadow: 0 1p
   border-bottom: 1px solid var(--line);
   min-width: 0;
 }
-.c075-wb-head b { font-size: 13px; color: var(--ink); white-space: nowrap; }
+.c075-wb-head b { min-width: 0; font-size: 13px; font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c075-wb-addr {
   font-family: var(--mono);
   font-size: 11px;
@@ -272,6 +272,7 @@ html[data-theme="dark"] .c075-seg button[aria-pressed="true"] { box-shadow: 0 1p
   object-fit: contain;
   flex: 0 0 auto;
 }
+.c075-tab-os-unknown { display: inline-flex; flex: 0 0 auto; }
 
 @media (max-width: 1180px) {
   .c075-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

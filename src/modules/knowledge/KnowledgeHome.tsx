@@ -192,17 +192,36 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [cancelled, setCancelled] = useState(false);
+  const [pendingOperations, setPendingOperations] = useState<api.KnowledgePendingOperation[]>([]);
+  const [pendingTotal, setPendingTotal] = useState(0);
+  const [pendingError, setPendingError] = useState<string | null>(null);
+  type ReviewDecision = "verified-no-effect" | "verified-result";
+  const [reviewing, setReviewing] = useState<{ key: string; decision: ReviewDecision } | null>(null);
+  const reviewBusy = useRef(false);
   const busy = useRef(false);
   const visibility = useRef(visible);
   visibility.current = visible;
   const loaded = useRef(false);
   const generation = useRef(0);
 
+  const loadPending = useCallback(async (seq = generation.current) => {
+    setPendingError(null);
+    try {
+      const pending = await api.kbOperationsPending(library.id);
+      if (generation.current !== seq) return;
+      setPendingOperations(pending.items);
+      setPendingTotal(pending.total);
+    } catch (e) {
+      if (generation.current === seq) setPendingError("待核对操作加载失败：" + errText(e));
+    }
+  }, [library.id]);
+
   const load = useCallback(async () => {
     if (!visibility.current) return;
     const seq = ++generation.current;
     setProjects(null);
     setError(null);
+    void loadPending(seq);
     try {
       const [ps, gs] = await Promise.all([api.listProjects(), api.kbGrants()]);
       if (generation.current !== seq) return;
@@ -214,10 +233,15 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
     } catch (e) {
       if (generation.current === seq) setError("授权状态加载失败，未更改任何权限：" + errText(e));
     }
-  }, [library.id]);
+  }, [library.id, loadPending]);
   useEffect(() => {
     loaded.current = false;
     busy.current = false;
+    reviewBusy.current = false;
+    setReviewing(null);
+    setPendingOperations([]);
+    setPendingTotal(0);
+    setPendingError(null);
     setSaving(false);
     setSaved(false);
     setCancelled(false);
@@ -226,7 +250,7 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
   useEffect(() => { if (visible && !loaded.current) void load(); }, [load, visible]);
 
   const save = async () => {
-    if (busy.current || !projects || !visibility.current || disabled || !library.enabled) return;
+    if (busy.current || reviewBusy.current || !projects || !visibility.current || disabled || !library.enabled) return;
     busy.current = true;
     setSaving(true);
     onBusyChange?.(true);
@@ -258,9 +282,33 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
   };
 
   const unavailable = disabled || !library.enabled;
+  const reconcile = async (operation: api.KnowledgePendingOperation, decision: ReviewDecision) => {
+    if (reviewBusy.current || busy.current || unavailable || !visibility.current) return;
+    reviewBusy.current = true;
+    onBusyChange?.(true);
+    setReviewing({ key: `${operation.projectId}:${operation.requestId}`, decision });
+    setError(null);
+    const seq = generation.current;
+    try {
+      await api.kbOperationReconcile(operation, decision);
+      if (generation.current !== seq) return;
+      setPendingOperations((items) => items.filter((item) => item.projectId !== operation.projectId || item.requestId !== operation.requestId));
+      setPendingTotal((total) => Math.max(0, total - 1));
+      await loadPending(seq);
+    } catch (e) {
+      if (generation.current === seq) setError("核对未完成，操作仍保持阻断：" + errText(e));
+    } finally {
+      if (generation.current === seq) {
+        reviewBusy.current = false;
+        setReviewing(null);
+        onBusyChange?.(false);
+      }
+    }
+  };
+
   const dirty = !!projects?.some((p) => !sameRights(selected.get(p.id) ?? emptyRights(),baseline.get(p.id) ?? emptyRights()));
   const inline = !onCancel;
-  const cancel = () => { if (!busy.current) { setSelected(new Map(baseline)); setError(null); setSaved(false); setCancelled(true); onCancel?.(); } };
+  const cancel = () => { if (!busy.current && !reviewBusy.current) { setSelected(new Map(baseline)); setError(null); setSaved(false); setCancelled(true); onCancel?.(); } };
   if (!visible) return null;
   return (
         <section className="kb-grant-box kw-tool-info-card" aria-label="项目授权">
@@ -276,7 +324,24 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
               </div>;})}
             </div>
           )}
-          {(!!projects?.length || !inline) && <div className={inline ? "kw-cr111-actions" : "row"}><button className="btn primary" disabled={saving || unavailable || !projects?.length || (!inline && !dirty)} onClick={() => void save()}>{saving ? "正在保存…" : "保存授权"}</button><button className="btn" disabled={saving || (inline && unavailable)} onClick={cancel}>取消修改</button></div>}
+          {pendingError && <><p className="kb-form-error" role="alert">{pendingError}</p><button className="btn sm" disabled={!!reviewing} onClick={() => void loadPending()}>重试读取待核对操作</button></>}
+          {pendingOperations.length > 0 && <section className="kb-pending-operations" aria-label="待核对操作"><h3>待核对操作</h3><p className="muted small">此项目在本库的 AI 写入已暂停。请先核对原件与回收站；核对只解除阻断，不重试旧操作。</p>
+            {pendingOperations.map((operation) => {
+              const key = `${operation.projectId}:${operation.requestId}`;
+              const active = reviewing?.key === key ? reviewing.decision : null;
+              return <article className="kb-pending-operation" key={key} aria-busy={!!active}>
+                <b>{operation.projectName} · {({ create: "创建文档", update: "更新文档", recycle: "回收文档", restore: "恢复文档" } as Record<string, string>)[operation.operation] ?? operation.operation}</b>
+                <small>请求 {operation.requestId}{operation.relativeUri && ` · ${operation.relativeUri}`}</small>
+                <p>{operation.note}</p>
+                <div className="kb-pending-actions">
+                  <button className="btn" disabled={!!reviewing || saving || unavailable} onClick={() => void reconcile(operation, "verified-no-effect")}>{active === "verified-no-effect" ? "核对中…" : "已确认未发生"}</button>
+                  <button className="btn" disabled={!!reviewing || saving || unavailable} onClick={() => void reconcile(operation, "verified-result")}>{active === "verified-result" ? "核对中…" : "已核对实际结果"}</button>
+                </div>
+              </article>;
+            })}
+            {pendingTotal > pendingOperations.length && <p className="muted small">还有 {pendingTotal - pendingOperations.length} 条待核对操作，处理当前列表后继续显示。</p>}
+          </section>}
+          {(!!projects?.length || !inline) && <div className={inline ? "kw-cr111-actions" : "row"}><button className="btn primary" disabled={saving || !!reviewing || unavailable || !projects?.length || (!inline && !dirty)} onClick={() => void save()}>{saving ? "正在保存…" : "保存授权"}</button><button className="btn" disabled={saving || !!reviewing || (inline && unavailable)} onClick={cancel}>取消修改</button></div>}
           {error && projects !== null ? <p className="kb-form-error kb-grant-feedback" role="alert">{error}</p> : <p role="status" className="muted small kb-grant-feedback">{saved ? "授权已保存" : cancelled ? "已取消修改，原授权保持。" : dirty && !saving ? "有未保存的授权修改" : ""}</p>}
         </section>
   );

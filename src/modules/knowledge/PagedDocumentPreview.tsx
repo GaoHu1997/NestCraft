@@ -80,7 +80,7 @@ export function previewFailure(error: unknown): { title: string; message: string
 /** UI-CR048-KB-v7: continuous pages, bounded canvas window and IPC range reads. */
 export function PagedDocumentPreview({ libraryId, info, visible, exporting, onExport, onNavigation, requestedPage, onRefreshDirectory }: {
   libraryId: string; info: KnowledgeFileInfo; visible: boolean; exporting?: boolean; onExport: () => void;
-  onNavigation: (state: PreviewNavigation | null) => void; requestedPage?: { page: number; fraction?: number; itemId?: string };
+  onNavigation: (state: PreviewNavigation | null) => void; requestedPage?: { page: number; fraction?: number; itemId?: string; sequence?: number; focus?: boolean };
   onRefreshDirectory: () => void;
 
 }) {
@@ -228,7 +228,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
     stage.scrollTop += rect.top - stage.getBoundingClientRect().top + rect.height * fraction - 12;
     scrollState();
   }, [scrollState]);
-  useLayoutEffect(() => { if (phase === 'ready' && requestedPage) { outlineAnchor.current = requestedPage; jump(requestedPage.page, requestedPage.fraction); } }, [phase, requestedPage, jump]);
+  useLayoutEffect(() => { if (phase === 'ready' && requestedPage) { outlineAnchor.current = requestedPage; jump(requestedPage.page, requestedPage.fraction); if (requestedPage.focus) stageRef.current?.focus({ preventScroll: true }); } }, [phase, requestedPage, jump]);
   useLayoutEffect(() => {
     if (zoomAnchor.current) { const anchor = zoomAnchor.current; zoomAnchor.current = null; jump(anchor.page, anchor.fraction); }
     else if (outlineAnchor.current) jump(outlineAnchor.current.page, outlineAnchor.current.fraction);

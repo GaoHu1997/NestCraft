@@ -37,6 +37,10 @@
 .set-sub-dialog .set-pick-main b,.set-sub-dialog .set-pick-main .mono{flex:1;min-width:0;line-height:20px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .set-sub-dialog .set-pick-main b{font-size:12px}.set-sub-dialog .set-pick-main .mono,.set-sub-dialog .set-pick-ctx{font-size:11px}
 .cr085-drag{border:0;background:transparent;padding:0;color:inherit;flex:0 0 auto;cursor:grab}
+.cr085-drag{touch-action:none;user-select:none;-webkit-user-drag:none}
+.cr085-drag:active{cursor:grabbing}
+.cr108-modality-sources{display:block;line-height:1.6;overflow-wrap:anywhere}
+.cr108-probe-identity{margin-top:8px;overflow-wrap:anywhere}
 .set-provider-card,.set-model-item{position:relative}
 .cr085-drop-before:before,.cr085-drop-after:after{content:"";position:absolute;left:0;right:0;height:2px;background:var(--set-primary);pointer-events:none;z-index:1}
 .cr085-drop-before:before{top:-2px}.cr085-drop-after:after{bottom:-2px}

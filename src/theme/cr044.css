@@ -21,6 +21,8 @@
    标题 flex 收缩并以 … 截断，图标与关闭按钮不参与压缩，页签高度不变。 */
 .nc-window-tab .nc-tab-focus { display: flex; flex: 1; align-items: center; justify-content: flex-start; gap: 6px; min-width: 0; height: 100%; padding: 0 12px; overflow: hidden; }
 .nc-window-tab .nc-tab-focus > .ico { flex: 0 0 auto; }
+.nc-tab-server-os { width: 16px; height: 16px; padding: 1px; box-sizing: border-box; border-radius: 4px; background: #fff; object-fit: contain; flex: 0 0 auto; }
+.nc-tab-server-os.unknown { display: inline-flex; align-items: center; justify-content: center; padding: 0; background: var(--surface-3); color: var(--muted); }
 .nc-window-tab .nc-tab-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nc-window-tab .nc-tab-close { width: 28px; height: 28px; padding: 0; margin: auto 4px auto 0; display: grid; place-items: center; border-radius: 4px; color: var(--muted); flex: 0 0 28px; }
 .nc-window-tab .nc-tab-close:hover { background: var(--danger-soft); color: var(--danger); }
@@ -34,5 +36,7 @@
   .nc-topbar .brand-copy { display: flex; }
   .nc-topbar .nc-avatar, .nc-topbar [aria-label='通知'], .nc-window-sep { display: none; }
   .nc-window-drag { min-width: 4px; }
-  .nc-chat-host { top: 96px; }
 }
+/* UI-CR111-FEAT001-v1：项目浮层从44px工作页签下缘开始，开关保持可达。
+   相对于nc-project-window，不使用整窗顶栏坐标，不影响其他业务pane。 */
+.nc-project-window > .nc-chat-host.pane-overlay { top: 44px; }

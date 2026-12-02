@@ -151,6 +151,20 @@ pub(crate) fn resolve_for_cli<'a>(
     cli_id: &str,
     model_id: &str,
 ) -> Result<ResolvedRoute<'a>, String> {
+    resolve_route(providers,provider_id,"",model_id,None,Some(cli_id))
+}
+
+/// Shared eligibility for an explicit protocol and (optionally) exact endpoint.
+/// Does not resolve CLI, MCP, secrets, sessions or dispatch configuration.
+pub(crate) fn resolve_for_protocol<'a>(
+    providers: &'a [Provider], provider_id: &str, protocol: &str,
+    model_id: &str, endpoint_id: Option<&str>,
+) -> Result<ResolvedRoute<'a>, String> {
+    resolve_route(providers,provider_id,protocol,model_id,endpoint_id,None)
+}
+
+fn resolve_route<'a>(providers: &'a [Provider], provider_id: &str, protocol: &str,
+    model_id: &str, endpoint_id: Option<&str>, cli_id: Option<&str>) -> Result<ResolvedRoute<'a>, String> {
     let provider = providers
         .iter()
         .find(|provider| provider.id == provider_id)
@@ -162,7 +176,9 @@ pub(crate) fn resolve_for_cli<'a>(
         ));
     }
 
-    let protocol = cli_protocol(cli_id)?;
+    let protocol=if let Some(cli)=cli_id {cli_protocol(cli)?} else {
+        match protocol {"openai"=>"openai","anthropic"=>"anthropic",_=>return Err("不支持的模型协议".into())}
+    };
     let model_id = model_id.trim();
     if model_id.is_empty() {
         return Err("会话未选择模型，无法解析供应商调用资格；请先选择模型".into());
@@ -190,10 +206,26 @@ pub(crate) fn resolve_for_cli<'a>(
         ));
     }
 
-    let endpoint = endpoint_for_protocol(provider, protocol)
-        .ok_or_else(|| endpoint_diagnostic(provider, protocol, cli_id))?;
-    let key = key_for_protocol(provider, protocol, model_id)
-        .ok_or_else(|| key_diagnostic(provider, protocol, cli_id, model_id))?;
+    let endpoint = match endpoint_id {
+        Some(id) => provider.endpoints.iter().find(|endpoint| {
+            endpoint.id == id
+                && endpoint.enabled
+                && endpoint.protocol == protocol
+                && !endpoint.base_url.trim().is_empty()
+        }),
+        None => endpoint_for_protocol(provider, protocol),
+    }
+    .ok_or_else(|| match cli_id {
+        Some(cli) => endpoint_diagnostic(provider, protocol, cli),
+        None => format!("供应商「{}」没有启用且地址非空的 {} 端点", provider.name, protocol),
+    })?;
+    let key = key_for_protocol(provider, protocol, model_id).ok_or_else(|| match cli_id {
+        Some(cli) => key_diagnostic(provider, protocol, cli, model_id),
+        None => format!(
+            "供应商「{}」没有启用的 {} 密钥覆盖模型「{}」，请补充密钥或调整协议/模型范围",
+            provider.name, protocol, model_id
+        ),
+    })?;
 
     Ok(ResolvedRoute {
         protocol,

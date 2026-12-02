@@ -584,4 +584,6 @@ pub struct LibraryGrant {
     pub library_name: String,
     pub project_id: Option<String>,
     pub read_allowed: bool,
+    #[serde(default)]
+    pub recycle_allowed: bool,
 }

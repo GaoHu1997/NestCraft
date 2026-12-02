@@ -61,6 +61,8 @@ jobs:
         # STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139)。正式构建不使用该变量。
         # --test-threads=1：本套 lib 测试含大量进程/文件系统/本地 loopback HTTP 集成用例，
         # 并发运行在 CI（多核、计时更敏感）上会互相干扰；串行可复现且稳定。
+        # Windows 独立验证器集成测试由受控宿主单独运行，需要固定签名版本的 MXC、
+        # 同目录验证器和测试夹具。通用 CI 仍运行其余测试并检查所有目标的编译。
         env:
           NESTCRAFT_TEST_MANIFEST: "1"
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1 --skip commands::execution::delivery::verifier::tests::

@@ -3,3 +3,45 @@
 .cr085-skills .set-cap-row{height:84px;min-height:84px;padding:12px;gap:10px}.cr085-skills .set-cap-main{min-width:0;flex:1}.cr085-skills .set-cap-main>b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cr085-skills .cr085-skill-description{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:18px;max-height:36px}.cr085-skill-editor{max-height:280px;overflow:auto}.cr085-field-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .cr085-mcp-list .set-cap-row{min-height:86px;gap:10px}.cr085-mcp-list .set-cap-main{min-width:0;flex:1}.cr085-mcp-target{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px}.cr085-mcp-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.cr085-mcp-state{display:block;font-size:11px;color:var(--muted);margin-top:3px}.cr085-mcp-state.error{color:var(--danger)}.cr085-json{max-height:260px;overflow:auto}.cr085-json-preview{display:grid;gap:8px}.cr085-import-row{display:flex;align-items:center;gap:10px;padding:8px;border:1px solid var(--line);border-radius:var(--r-sm)}.cr085-import-row>span{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cr085-import-row label{display:flex;gap:6px}.cr085-tools .tree-root{min-height:44px}.cr085-tools .tree-desc{min-width:0}.cr085-tools .tree-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:720px){.set-modal .set-head{height:58px;min-height:58px;flex-basis:58px}.cr085-head-actions{gap:3px}.cr085-head-actions .btn{font-size:11px;padding:0 6px;white-space:nowrap}.cr085-skills .set-cap-row{height:96px;min-height:96px;gap:7px;padding:10px}.cr085-skills .set-cap-icon{display:none}.cr085-skills .set-cap-main>b .mono{display:none}.cr085-field-pair{grid-template-columns:minmax(0,1fr)}.cr085-mcp-list .set-cap-row{flex-wrap:wrap}.cr085-mcp-actions{width:100%;justify-content:flex-end}.cr085-tools .tree-tool{display:flex;flex-wrap:wrap}.cr085-tools .tree-desc{order:5;flex-basis:100%}.cr085-import-row{flex-wrap:wrap}}
+
+/* CR107 FEAT023: inherited tool-row design. UI-SCROLL-001 keeps native overflow/gutters and 700ms ownership. */
+.cr085-tools .tree-children { padding: 2px 14px 10px 40px; display: grid; gap: 4px; border-top: 0; background: transparent; }
+.cr085-tools .tree-tool { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 0; border-radius: var(--r-sm); font-size: 12px; }
+.cr085-tools .tree-tool:hover { background: var(--surface-2); }
+.cr085-tools .tree-name { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr085-tools .tree-desc { flex: 1; min-width: 0; font-size: 11.5px; overflow: visible; text-overflow: clip; white-space: normal; }
+.cr085-tools .tree-tool .risk { flex: 0 0 auto; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--success-soft); color: var(--success); }
+.cr085-tools .tree-tool .risk.warn { background: var(--warning-soft); color: var(--warning); }
+.cr085-tools .tree-tool .risk.bad { background: var(--danger-soft); color: var(--danger); }
+.cr085-tools .tree-tool .switch { width: 34px; height: 20px; border-radius: 999px; background: var(--line-strong); transition: background .16s var(--ease); flex: 0 0 auto; }
+.cr085-tools .tree-tool .switch[aria-checked="true"] { background: var(--primary); }
+.cr085-tools .tree-tool .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .16s var(--ease); }
+.cr085-tools .tree-tool .switch[aria-checked="true"]::after { left: 2px; transform: translateX(14px); }
+@media (max-width: 720px) {
+  .cr085-tools .tree-children { padding-left: 20px; }
+  .cr085-tools .tree-tool { flex-wrap: wrap; gap: 6px; }
+  .cr085-tools .tree-name { width: calc(100% - 80px); }
+  .cr085-tools .tree-desc { flex: 1; order: 4; flex-basis: 100%; }
+}
+
+/* CR111 FEAT023: the AI-workbench master is outside the tree; retain the effective 34x20 design. */
+.set-modal .set-builtin-switch .switch { width: 34px; height: 20px; border-radius: 999px; background: var(--line-strong); transition: background .16s var(--ease); flex: 0 0 auto; }
+.set-modal .set-builtin-switch .switch[aria-checked="true"] { background: var(--primary); }
+.set-modal .set-builtin-switch .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .16s var(--ease); }
+.set-modal .set-builtin-switch .switch[aria-checked="true"]::after { left: 2px; transform: translateX(14px); }
+
+/* CR111 FEAT023: pending remains natively disabled while matching the effective full-opacity design. */
+.cr085-tools .tree-tool .switch:disabled { opacity: 1; }
+.set-modal .set-builtin-switch .switch:disabled { opacity: 1; }
+
+/* CR111 FEAT023 visual repair proposal: match the registered UI-v5 tool-row baseline. */
+.cr085-tools .tree-name { font-family: var(--mono); }
+.cr085-tools .tree-tool { line-height: 1.6; }
+.cr085-tools .tree-root .tag { margin-left: 5px; }
+.cr085-tools .tree-empty .link-btn { margin-left: 8px; color: var(--set-muted); }
+
+/* CR111 FEAT023 pending-width：对齐 UI-v5.1 设置壳在窄屏保持的 24px 正文外缘。 */
+.set-modal:has(.cr085-tools) { max-width: calc(100vw - 24px); }
+@media (max-width: 720px) {
+  .set-modal:has(.cr085-tools) .set-scroll { padding-left: 24px; padding-right: 24px; }
+}

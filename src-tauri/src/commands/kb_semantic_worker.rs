@@ -60,7 +60,7 @@ fn source(conn:&Connection, library:&str)->Result<(String,i64),String> {
     conn.query_row("SELECT sourceRef,revision FROM knowledge_library WHERE id=?1 AND enabled=1 AND sourceKind IN ('managed-directory','personal-memory')",
         [library], |r| Ok((r.get(0)?,r.get(1)?))).map_err(|_|"SEMANTIC_SOURCE_CHANGED: 库已禁用或根不可用".into())
 }
-fn read_source(root:&mut files::SafeRoot, rel:&str)->Result<(String,String),String> {
+fn read_source(root:&mut files::SafeRoot, rel:&str)->Result<(String,String,String),String> {
     let file=files::open_snapshot(root,rel)?;
     if file.metadata().map_err(|e|e.to_string())?.len()>SOURCE_LIMIT { return Err("SEMANTIC_SOURCE_TOO_LARGE: 语义原件超过8MiB，关键词仍可用".into()); }
     let mut bytes=Vec::new();
@@ -68,9 +68,10 @@ fn read_source(root:&mut files::SafeRoot, rel:&str)->Result<(String,String),Stri
     root.verify()?;
     if bytes.len() as u64>SOURCE_LIMIT {return Err("SEMANTIC_SOURCE_TOO_LARGE".into());}
     let hash=files::hash(&bytes);
+    let semantic_revision=source_revision(&bytes);
     let text=String::from_utf8(bytes).map_err(|_|"SEMANTIC_SOURCE_ENCODING".to_string())?;
     if text.contains('\0') {return Err("SEMANTIC_SOURCE_ENCODING".into());}
-    Ok((text,hash))
+    Ok((text,hash,semantic_revision))
 }
 fn current(conn:&Connection,library:&str,root:&str,epoch:i64,note:&Note)->Result<bool,String> {
     conn.query_row("SELECT EXISTS(SELECT 1 FROM knowledge_library l JOIN knowledge_note_index n ON n.libraryId=l.id WHERE l.id=?1 AND l.enabled=1 AND l.sourceRef=?2 AND l.revision=?3 AND n.noteId=?4 AND n.relativeUri=?5 AND n.contentHash=?6)",
@@ -83,7 +84,7 @@ fn invalidate(conn:&Connection,library:&str,root:&str,epoch:i64,note:&Note)->Res
     }
     tx.commit().map_err(|e|e.to_string())
 }
-fn complete(conn:&Connection,library:&str,note:&Note,chunks:&[(String,String)])->Result<bool,String> {
+fn complete(conn:&Connection,library:&str,note:&Note,semantic_revision:&str,chunks:&[(String,String)])->Result<bool,String> {
     let mut stmt=conn.prepare("SELECT chunkKey,revision,modelId,modelVersion,dim,length(vector),sourcePath FROM kb_embed WHERE libraryId=?1 AND noteId=?2 ORDER BY chunkKey").map_err(|e|e.to_string())?;
     let mut rows=stmt.query(params![library,note.id]).map_err(|e|e.to_string())?;
     // Lookup by key instead of lexical ordering (b10000 sorts before b9999).
@@ -91,7 +92,7 @@ fn complete(conn:&Connection,library:&str,note:&Note,chunks:&[(String,String)])-
     let mut count=0;
     while let Some(r)=rows.next().map_err(|e|e.to_string())? {
         let key:String=r.get(0).map_err(|e|e.to_string())?;
-        let valid=keys.contains(key.as_str()) && r.get::<_,String>(1).map_err(|e|e.to_string())?==note.hash
+        let valid=keys.contains(key.as_str()) && r.get::<_,String>(1).map_err(|e|e.to_string())?==semantic_revision
             && r.get::<_,String>(2).map_err(|e|e.to_string())?==MODEL_ID
             && r.get::<_,String>(3).map_err(|e|e.to_string())?==MODEL_VERSION
             && r.get::<_,usize>(4).map_err(|e|e.to_string())?==EMBED_DIM
@@ -129,7 +130,7 @@ pub(super) fn rebuild(
             let (now_root,epoch)=source(conn,library)?;
             if now_root!=root_path {return Err("SEMANTIC_SOURCE_CHANGED".into());}
             let result=(||->Result<bool,String>{
-                let (content,hash)=match read_source(&mut root,&note.rel) {
+                let (content,hash,semantic_revision)=match read_source(&mut root,&note.rel) {
                     Ok(v)=>v,
                     Err(error)=>{
                         // Unreadable/missing sources cannot retain a searchable stale vector.
@@ -144,7 +145,7 @@ pub(super) fn rebuild(
                     return Err("SEMANTIC_SOURCE_CHANGED: 等待原件索引更新".into());
                 }
                 let chunks=chunk_text(&content); drop(content);
-                if complete(conn,library,&note,&chunks)? {return Ok(false);}
+                if complete(conn,library,&note,&semantic_revision,&chunks)? {return Ok(false);}
                 conn.execute("DELETE FROM semantic_stage",[]).map_err(|e|e.to_string())?;
                 for batch in chunks.chunks(MAX_BATCH) {
                     check(cancel)?;
@@ -159,13 +160,13 @@ pub(super) fn rebuild(
                 check(cancel)?;
                 // Save commands use MUTATION; don't wait while holding another resource.
                 let _mutation=files::MUTATION.try_lock().map_err(|_|"SEMANTIC_SOURCE_BUSY".to_string())?;
-                let (_,fresh_hash)=read_source(&mut root,&note.rel)?;
-                if fresh_hash!=note.hash {return Err("SEMANTIC_SOURCE_CHANGED".into());}
+                let (_,fresh_hash,fresh_semantic_revision)=read_source(&mut root,&note.rel)?;
+                if fresh_hash!=note.hash || fresh_semantic_revision!=semantic_revision {return Err("SEMANTIC_SOURCE_CHANGED".into());}
                 let tx=rusqlite::Transaction::new_unchecked(conn,rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
                 if !current(&tx,library,&root_path,epoch,&note)? {return Err("SEMANTIC_SOURCE_CHANGED".into());}
                 tx.execute("DELETE FROM kb_embed WHERE libraryId=?1 AND noteId=?2",params![library,note.id]).map_err(|e|e.to_string())?;
                 tx.execute("INSERT INTO kb_embed(libraryId,noteId,chunkKey,sourcePath,revision,modelId,modelVersion,dim,vector,preview,updatedAt) SELECT ?1,?2,chunkKey,?3,?4,?5,?6,?7,vector,preview,?8 FROM semantic_stage",
-                    params![library,note.id,note.rel,note.hash,MODEL_ID,MODEL_VERSION,EMBED_DIM,crate::models::now_ms()]).map_err(|e|e.to_string())?;
+                    params![library,note.id,note.rel,semantic_revision,MODEL_ID,MODEL_VERSION,EMBED_DIM,crate::models::now_ms()]).map_err(|e|e.to_string())?;
                 tx.commit().map_err(|e|e.to_string())?;
                 Ok(true)
             })();

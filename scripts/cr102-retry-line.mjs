@@ -23,6 +23,7 @@ const chatErrors = load('src/modules/chat/chatErrors.ts');
 
 // 依赖桩：只提供 MessageList 用到的导出名；Icon 渲染为空 i 元素。
 const stubs = {
+  '@/api': { chatApproveTool: async () => { throw new Error('静态渲染不得提交真实审批'); } },
   '@/components/icons': { Icon: (p) => React.createElement('i', { className: p?.className }) },
   '@/components/ui': {
     renderMarkdown: (text) => React.createElement('div', { className: 'md' }, text),

@@ -15,6 +15,13 @@ pub use sources::__cmd__read_requirement_sources_ipc;
 pub use sources::__tauri_command_name_read_requirement_sources_ipc;
 #[path = "requirement_scan.rs"]
 mod requirement_scan;
+#[path = "requirement_semantics.rs"]
+mod semantics;
+pub use semantics::{RequirementCriterion, RequirementScenario, ScenarioArtifactDependency, ScenarioArtifactOutput, ScenarioDesign, ScenarioDesigns, ScenarioVerification,
+    acceptance_criteria, parse_scenarios, validate_ai_requirement_status, validate_ai_requirement_edit};
+pub use sources::{collect_requirement_sources, requirement_sources_for_project, read_requirement_source,
+    compile_feature_manifest, RequirementSources, RequirementSource, RequirementSourceContent,
+    RequirementFeatureManifest, RequirementObligation, RequirementFrozenSource};
 
 /// CR-051 r6：项目与知识库共用的 50 个内置图标（6 组，可清空回类型默认）。
 pub const PROJECT_ICON_IDS: [&str; 50] = [

@@ -80,7 +80,7 @@ async fn cr130_one_shot_approval_settles_every_path() {
                     assert!(id.starts_with(APPROVAL_PREFIX));
                     assert!(answer(id, "allowAlways").is_err());
                     if let Some(decision) = decision {
-                        super::super::super::chat::chat_approve_tool(id.to_string(), decision.to_string()).unwrap();
+                        super::super::super::chat::chat_approve_tool(String::new(), id.to_string(), decision.to_string()).unwrap();
                     }
                     if stop { stop_sender.send(true).unwrap(); }
                 }

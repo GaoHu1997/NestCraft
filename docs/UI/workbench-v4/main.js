@@ -588,19 +588,19 @@
     },
     /* #2：模型级放弃修改——折叠当前模型，丢弃其草稿。 */
     "model-discard": () => { store.modelOpen = null; S().refreshSettings(); toast("已放弃该模型的修改"); },
-    /* #1：批量自动获取思考等级——只处理「档位未配置」的模型（不含生图）。 */
+    /* CR-108：模态对全部模型解析；思考等级仍只补未配置的非生图项。 */
     "model-auto-level-all": () => {
       const p = D.settings.providers.find(x => x.id === store.providerOpen);
       if (!p) return;
+      const modalities = window.CR108Modalities.apply(p.models);
       const pending = p.models.filter(m => !m.modalities.includes("生图") && !m.levels.length);
-      if (!pending.length) return toast("所有模型都已配置思考档位");
       let hit = 0, miss = 0;
       pending.forEach(m => {
         const r = resolveThinkingLevels(m);
         if (r) { applyThinkingLevels(m, r); hit++; } else miss++;
       });
       S().refreshSettings();
-      toast(`已为 ${hit} 个模型回显思考等级${miss ? `；${miss} 个未找到可信档位，需手动配置` : ""}`, miss ? "alert" : undefined);
+      toast(`已回显 ${modalities.updated} 个模型的模态、${hit} 个模型的思考等级${modalities.unknown ? `；${modalities.unknown} 个模态未知，保留原值` : ""}${miss ? `；${miss} 个未找到可信思考档位` : ""}`, miss || modalities.unknown ? "alert" : undefined);
     },
     "provider-key-add": () => { const p = D.settings.providers.find(x => x.id === store.providerOpen); if (p) { p.keys.push({ label: "新密钥", masked: "sk-****0000", on: true, scope: "全部模型" }); S().refreshSettings(); } },
     "provider-key-toggle": el => { const p = D.settings.providers.find(x => x.id === store.providerOpen); const k = p && p.keys[Number(el.dataset.idx)]; if (k) { k.on = !k.on; S().refreshSettings(); } },
@@ -623,8 +623,14 @@
       const p = D.settings.providers.find(x => x.id === store.providerOpen);
       const m = p && p.models.find(x => x.id === (store.modelOpen || store.modelEdit));
       if (!m) return;
+      const modalities = window.CR108Modalities.apply([m]);
+      if (m.modalities.includes("生图") && !m.levels.length) {
+        S().refreshSettings(); toast("模态已回显：生图；未配置思考等级，修改待保存"); return;
+      }
       const r = resolveThinkingLevels(m);
-      if (!r) return toast("供应商与本地知识库均未找到可信档位，请手动配置；不会按名称猜测", "alert");
+      if (!r) {
+        S().refreshSettings(); toast(`${modalities.updated ? "模态已回显；" : "模态未命中，保留原值；"}未找到可信思考档位`, "alert"); return;
+      }
       applyThinkingLevels(m, r);
       S().refreshSettings(); toast(`已获取该模型 ${r.levels.length} 个档位（来源：${r.source}）`);
     },
@@ -1468,93 +1474,13 @@
     }
   });
 
-  /* A5：供应商拖动排序——指针拖动手柄，插入指示线，松手保存顺序；键盘 Alt+↑/↓ 等价。 */
-  let dragProvider = null;
-  function providerCards() { return Array.from(document.querySelectorAll("[data-provider-card]")); }
-  function clearDropMarks() { providerCards().forEach(c => c.classList.remove("drop-before", "drop-after")); }
-  function moveProvider(id, dir) {
-    const list = D.settings.providers;
-    const i = list.findIndex(p => p.id === id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= list.length) return false;
-    const [p] = list.splice(i, 1);
-    list.splice(j, 0, p);
-    return true;
-  }
-  document.addEventListener("pointerdown", e => {
-    const handle = e.target.closest("[data-drag-provider]");
-    if (!handle) return;
-    dragProvider = { id: handle.dataset.dragProvider, startY: e.clientY, moved: false };
-    handle.setPointerCapture && handle.setPointerCapture(e.pointerId);
-    e.preventDefault();
-  });
-  document.addEventListener("pointermove", e => {
-    if (!dragProvider) return;
-    if (Math.abs(e.clientY - dragProvider.startY) > 4) dragProvider.moved = true;
-    if (!dragProvider.moved) return;
-    const cards = providerCards();
-    clearDropMarks();
-    const target = cards.find(c => {
-      const r = c.getBoundingClientRect();
-      return e.clientY >= r.top && e.clientY <= r.bottom && c.dataset.providerCard !== dragProvider.id;
-    });
-    if (target) {
-      const r = target.getBoundingClientRect();
-      target.classList.add(e.clientY < r.top + r.height / 2 ? "drop-before" : "drop-after");
-      dragProvider.target = target.dataset.providerCard;
-      dragProvider.before = e.clientY < r.top + r.height / 2;
-    } else { dragProvider.target = null; }
-  });
-  document.addEventListener("pointerup", () => {
-    if (!dragProvider) return;
-    const d = dragProvider; dragProvider = null;
-    clearDropMarks();
-    if (!d.moved || !d.target) return;
-    const list = D.settings.providers;
-    const from = list.findIndex(p => p.id === d.id);
-    let to = list.findIndex(p => p.id === d.target);
-    if (from < 0 || to < 0) return;
-    const [p] = list.splice(from, 1);
-    to = list.findIndex(x => x.id === d.target);
-    list.splice(d.before ? to : to + 1, 0, p);
-    S().refreshSettings(); toast("供应商顺序已保存（演示）");
-  });
-  document.addEventListener("keydown", e => {
-    const handle = e.target.closest && e.target.closest("[data-drag-provider]");
-    if (!handle || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-    e.preventDefault();
-    if (moveProvider(handle.dataset.dragProvider, e.key === "ArrowUp" ? -1 : 1)) {
-      S().refreshSettings();
-      const again = document.querySelector(`[data-drag-provider="${handle.dataset.dragProvider}"]`);
-      if (again) again.focus();
-      toast("供应商顺序已保存（键盘）");
-    }
-  });
-
-  /* ================= CR-059 r3：模型与生图列表拖动排序（复用同一套指针/键盘模式） ================= */
-  const modelList = () => {
-    const p = D.settings.providers.find(x => x.id === store.providerOpen);
-    return p ? p.models : null;
-  };
-  function moveInList(list, id, dir, keyOf) {
-    if (!list) return false;
-    const i = list.findIndex(x => keyOf(x) === id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= list.length) return false;
-    const [x] = list.splice(i, 1);
-    list.splice(j, 0, x);
-    return true;
-  }
+  /* CR-059：生图优先顺序。设置模型管理排序由 cr108-sort.js 负责。 */
   let dragRow = null;
   document.addEventListener("pointerdown", e => {
-    if (dragProvider) return;
-    const mh = e.target.closest("[data-drag-model]");
     const ih = e.target.closest("[data-drag-ig]");
-    if (!mh && !ih) return;
-    dragRow = mh
-      ? { kind: "model", id: mh.dataset.dragModel, startY: e.clientY, moved: false, attr: "data-model-card" }
-      : { kind: "ig", id: ih.dataset.dragIg, startY: e.clientY, moved: false, attr: "data-ig-model" };
-    (mh || ih).setPointerCapture && (mh || ih).setPointerCapture(e.pointerId);
+    if (!ih) return;
+    dragRow = { id: ih.dataset.dragIg, startY: e.clientY, moved: false, attr: "data-ig-model" };
+    ih.setPointerCapture && ih.setPointerCapture(e.pointerId);
     e.preventDefault();
   });
   document.addEventListener("pointermove", e => {
@@ -1578,41 +1504,19 @@
   document.addEventListener("pointerup", () => {
     if (!dragRow) return;
     const d = dragRow; dragRow = null;
-    document.querySelectorAll(".drop-before, .drop-after").forEach(r => r.classList.remove("drop-before", "drop-after"));
+    document.querySelectorAll("[data-ig-model]").forEach(r => r.classList.remove("drop-before", "drop-after"));
     if (!d.moved || !d.target) return;
-    if (d.kind === "model") {
-      const list = modelList(); if (!list) return;
-      const from = list.findIndex(m => m.id === d.id);
-      let to = list.findIndex(m => m.id === d.target);
-      if (from < 0 || to < 0) return;
-      const [m] = list.splice(from, 1);
-      to = list.findIndex(x => x.id === d.target);
-      list.splice(d.before ? to : to + 1, 0, m);
-      S().refreshSettings(); toast("模型顺序已保存（演示）");
-    } else {
-      const c = D.settings.imageGen;
-      const from = c.order.indexOf(d.id);
-      if (from < 0) return;
-      const [key] = c.order.splice(from, 1);
-      let to = c.order.indexOf(d.target);
-      if (to < 0) { c.order.push(key); } else { c.order.splice(d.before ? to : to + 1, 0, key); }
-      S().imageGenDialog(); toast("生图模型优先顺序已更新（演示）");
-    }
+    const c = D.settings.imageGen;
+    const from = c.order.indexOf(d.id);
+    if (from < 0) return;
+    const [key] = c.order.splice(from, 1);
+    let to = c.order.indexOf(d.target);
+    if (to < 0) { c.order.push(key); } else { c.order.splice(d.before ? to : to + 1, 0, key); }
+    S().imageGenDialog(); toast("生图模型优先顺序已更新（演示）");
   });
   document.addEventListener("keydown", e => {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     const dir = e.key === "ArrowUp" ? -1 : 1;
-    const mh = e.target.closest && e.target.closest("[data-drag-model]");
-    if (mh) {
-      e.preventDefault();
-      if (moveInList(modelList(), mh.dataset.dragModel, dir, m => m.id)) {
-        S().refreshSettings();
-        const again = document.querySelector(`[data-drag-model="${mh.dataset.dragModel}"]`);
-        if (again) again.focus();
-        toast("模型顺序已保存（键盘）");
-      }
-      return;
-    }
     const ih = e.target.closest && e.target.closest("[data-drag-ig]");
     if (ih) {
       e.preventDefault();
@@ -1658,11 +1562,11 @@
     if (row) { const bar = row.querySelector(".mini-progress i"), num = row.querySelector(".num"); if (bar) bar.style.width = t.progress + "%"; if (num) num.textContent = t.progress + "%"; }
   }, 4000);
 
-  if (window.innerWidth < 960) store.aiOpen = false;
+  if (window.innerWidth <= 960) store.aiOpen = false;
   let lastWidth = window.innerWidth;
   window.addEventListener("resize", () => {
     const w = window.innerWidth;
-    if (w < 960 && lastWidth >= 960 && store.aiOpen) { store.aiOpen = false; render(); }
+    if (w <= 960 && lastWidth > 960 && store.aiOpen) { store.aiOpen = false; render(); }
     lastWidth = w;
   });
 
@@ -1692,6 +1596,8 @@
     if (pid) { UI.openWindow("project", pid, D.projects.find(p => p.id === pid)?.name || pid); store.aiOpen = true; }
     store.aiAgent = agentParam;
   }
+  // 窄屏初次进入详情先显示正文；通过页签右侧开关显式展开AI。
+  if (window.innerWidth <= 960) store.aiOpen = false;
   render();
 })();
 

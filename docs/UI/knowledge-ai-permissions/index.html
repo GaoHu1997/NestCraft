@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>CR-107 知识权限设计 v4</title>
+<style>
+:root{font:13px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:#202733;background:#eef0f3;--p:#fff;--line:#dadee4;--ink:#202733;--muted:#707986;--accent:#4269e8;--soft:#edf2ff;--notice:#f3f6fb;--danger:#a22822;--switch:#d4d9e2;--shadow:0 18px 56px #10182733;--thumb:#a4abb5;--thumb-hover:#86909c}
+html[data-theme=dark]{color-scheme:dark;--p:#20242b;--line:#343a44;--ink:#e6e9ee;--muted:#a0a9b5;--accent:#8ca3ff;--soft:#292f40;--notice:#292e37;--danger:#ffb6ad;--switch:#3d4655;--shadow:0 18px 56px #0009;--thumb:#7d8794;--thumb-hover:#9aa3ae}
+*{box-sizing:border-box}body{margin:0;padding:14px;min-height:100dvh;color:var(--ink);background:var(--soft)}
+.toolbar{position:absolute;top:14px;left:14px;right:14px;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;color:var(--muted)}
+.btn,.toolbar select{border:1px solid var(--line);background:var(--p);color:var(--ink);padding:6px 12px;border-radius:6px;font:inherit}.btn.primary{background:var(--accent);border-color:var(--accent);color:white}.btn:disabled{opacity:.55}.btn:focus-visible,input:focus-visible,.toolbar select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dialog{position:fixed;inset:0;margin:auto;width:700px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 40px);height:fit-content;background:var(--p);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);display:flex;flex-direction:column}.dialog[hidden]{display:none}
+.head,.foot{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;flex:none}.head{border-bottom:1px solid var(--line)}.head h1{font-size:17px;margin:0}.head .close{font-size:16px;padding:0 7px;border:0;background:none;color:var(--muted)}.foot{justify-content:flex-end;gap:8px;border-top:1px solid var(--line)}
+.body{padding:16px 18px;overflow:auto;min-height:0;max-height:min(62vh,560px);flex:0 1 auto}.grant-content{display:grid;gap:12px}.lib{font-size:14px;font-weight:650}.sub,.status{font-size:12px;color:var(--muted);margin:0}.error{color:var(--danger);font-size:12px;white-space:pre-wrap;margin:0}.state{display:grid;gap:8px;justify-items:start}.state:empty{display:none}.empty{justify-items:center;padding:12px 0}.empty b{font-size:14px}
+.grants{display:grid;gap:8px;max-height:300px;overflow:auto}.grants[hidden]{display:none}.project{display:grid;grid-template-columns:minmax(0,1.15fr) repeat(3,minmax(0,1fr));align-items:center;gap:12px;border:1px solid var(--line);border-radius:8px;padding:11px 12px}.project.selected{background:var(--notice)}.identity{display:flex;align-items:center;gap:8px;min-width:0}.glyph{inline-size:26px;block-size:26px;display:grid;place-items:center;flex:0 0 auto;border-radius:7px;color:var(--accent);background:var(--soft);font-size:12px}.glyph.work{color:#b36711;background:#e0a63829}.name{min-width:0;line-height:1.35;overflow-wrap:anywhere}.name b,.name span{display:block}.name b{font-size:13px;font-weight:550}.name span{font-size:11px;color:var(--muted)}.grant{display:flex;gap:6px;align-items:center;font-size:12px}.grant input{width:15px;height:15px;flex:0 0 auto;accent-color:var(--accent)}.grant:has(input:disabled){opacity:.5}
+.all-projects,.pending-operation,.note{padding:10px 12px;border:1px solid var(--line);border-radius:6px;font-size:12px}.all-projects{display:flex;align-items:center;justify-content:space-between;gap:12px}.all-projects b,.all-projects span,.pending-operation small{display:block}.all-projects span,.pending-operation small{color:var(--muted);line-height:1.5}.all-projects .switch{position:relative;width:34px;height:20px;flex:0 0 auto;border:0;border-radius:10px;background:var(--switch);cursor:default}.switch::after{content:"";position:absolute;inset:2px auto auto 2px;width:16px;height:16px;background:#fff;border-radius:50%}.pending-operation,.note{background:var(--notice);overflow-wrap:anywhere}.pending-operation{margin-top:12px}.pending-operation p{margin:6px 0}.pending-actions{display:flex;gap:8px;flex-wrap:wrap}.pending h2{font-size:13px;margin:0}.pending[hidden]{display:none}.note{color:var(--muted);margin:0}
+.grants,.body{scrollbar-width:thin;scrollbar-color:transparent transparent}.grants.is-scrolling,.body.is-scrolling{scrollbar-color:var(--thumb) transparent}.grants::-webkit-scrollbar,.body::-webkit-scrollbar{width:10px;height:10px}.grants::-webkit-scrollbar-track,.body::-webkit-scrollbar-track,.grants::-webkit-scrollbar-corner,.body::-webkit-scrollbar-corner{background:transparent}.grants::-webkit-scrollbar-thumb,.body::-webkit-scrollbar-thumb{background:transparent;border:3px solid transparent;background-clip:padding-box;border-radius:8px}.grants.is-scrolling::-webkit-scrollbar-thumb,.body.is-scrolling::-webkit-scrollbar-thumb{background-color:var(--thumb)}.grants.is-scrolling::-webkit-scrollbar-thumb:hover,.body.is-scrolling::-webkit-scrollbar-thumb:hover{background-color:var(--thumb-hover)}
+@media(max-width:600px){.body{padding-inline:12px}.project{grid-template-columns:minmax(0,1fr) repeat(3,54px);gap:4px;padding:9px 6px}.glyph,.toolbar>span:first-child{display:none}.toolbar{font-size:12px}.toolbar .btn,.toolbar select{padding-inline:8px}.toolbar .status{flex-basis:100%;text-align:center}}
+</style>
+</head>
+<body>
+<div class="toolbar"><span>UI-CR107-FEAT008-v4 · 合成项目夹具</span><select id="scenario" aria-label="演示情景"><option value="normal">正常授权</option><option value="loading">加载中</option><option value="load-error">加载失败</option><option value="empty">无项目</option><option value="save-error">部分保存失败</option><option value="readonly">库仅可读取</option><option value="inactive">库停用</option><option value="review">待核对操作</option><option value="review-busy">核对中</option><option value="review-error">核对失败</option><option value="review-limit">超量与长标识</option></select><button class="btn" id="pending-demo">显示未知操作</button><button class="btn" id="theme">切换浅/深主题</button><button class="btn" id="open" type="button">打开授权弹窗</button><span class="status" id="status" aria-live="polite"></span></div>
+<section class="dialog" role="dialog" aria-modal="true" aria-labelledby="title">
+  <header class="head"><h1 id="title">授权知识库</h1><button class="btn close" id="close" aria-label="关闭">×</button></header>
+  <div class="body"><div class="grant-content">
+    <b class="lib">工程知识库</b><p class="sub">访问权限按项目分别设置。保存前的选择只保留在草稿中。</p>
+    <div class="state" id="state"></div><div class="grants" id="list" role="group" aria-label="项目读写回收授权"></div>
+    <div class="all-projects"><div><b>所有项目开放</b><span>暂不可用：当前接口不支持持久的全项目权限，新建项目不会自动获得访问权。</span></div><button class="switch" role="switch" aria-label="所有项目开放（当前接口不支持）" aria-checked="false" disabled></button></div>
+    <section class="pending" aria-label="待核对操作" hidden><h2>待核对操作</h2><p class="sub">此项目在本库的 AI 写入已暂停。请先核对原件与回收站；核对只解除阻断，不重试旧操作。</p><article class="pending-operation"><b>项目 Alpha · 创建文档</b><small id="request">请求 interrupted-create · note.md</small><p>操作曾开始，尚无持久终态；实际结果未知。</p><div class="pending-actions"><button class="btn" data-review>已确认未发生</button><button class="btn" data-review>已核对实际结果</button></div></article><p class="sub" id="more" hidden>还有 1 条待核对操作，处理当前列表后继续显示。</p></section>
+    <p class="note">知识读取始终核验项目授权与原件版本。写入以当前原件版本为条件；回收可恢复，恢复同时需要写入权限。写入与回收须先开启读取，撤销读取会同时清除两项权限。AI 工具不能自行提高授权。<span id="readonly" hidden> 当前知识库仅可授予读取权限。</span></p>
+    <p class="error" id="error" role="alert" hidden></p>
+  </div></div>
+  <footer class="foot"><button class="btn" id="cancel">取消</button><button class="btn primary" id="save">保存授权</button></footer>
+</section>
+<script>
+const $=s=>document.querySelector(s);
+const rows=[['Alpha','PRJ-1042',false,true,true,false],['Beta','PRJ-1018',false,true,false,false],['Gamma','PRJ-1103',true,false,false,false],['Delta','PRJ-1067',false,true,false,false],['Epsilon','PRJ-1131',true,true,false,false],['Zeta','PRJ-1170',false,false,false,false],['Eta','PRJ-1182',false,true,true,true],['Theta','PRJ-1201',true,true,false,false],['Iota','PRJ-1210',false,true,false,false],['Kappa','PRJ-1220',true,false,false,false]];
+const list=$('#list'), state=$('#state'), select=$('#scenario'), dialog=$('.dialog'), pending=$('.pending'), body=$('.body'), names=['读取','写入','回收'];
+let mode='normal', draft=[], saved=[], pendingVisible=false, loadTimer;
+list.innerHTML=rows.map(([name,id,work],i)=>`<div class="project"><div class="identity"><span class="glyph${work?' work':''}" aria-hidden="true">${work?'▣':'‹›'}</span><span class="name"><b>项目 ${name}</b><span>${id} · ${work?'办公':'编码'}</span></span></div>${names.map((label,k)=>`<label class="grant"><input aria-label="项目 ${name} ${label}" data-i="${i}" data-k="${k}" type="checkbox">${label}</label>`).join('')}</div>`).join('');
+function readOnly(){return mode==='readonly'||mode==='inactive'}
+function refreshRow(i){const line=list.children[i], row=draft[i];line.classList.toggle('selected',row[0]);line.querySelectorAll('input').forEach((box,k)=>{box.checked=row[k];box.disabled=k===0?mode==='inactive'&&!row[0]:readOnly()||!row[0];box.parentElement.title=k===0?'':readOnly()?'仅已启用的受管目录知识库可写入':!row[0]?'请先授予读取权限':k===1?'允许 AI 创建和更新 Markdown':'允许 AI 回收；恢复还需写入权限';});}
+function error(text=''){$('#error').textContent=text;$('#error').hidden=!text;}
+function setMode(next){
+ clearTimeout(loadTimer);mode=next;select.value=next;dialog.hidden=false;$('#status').textContent='';body.scrollTop=0;list.scrollTop=0;
+ saved=rows.map(r=>r.slice(3));draft=saved.map(r=>r.slice());if(mode==='save-error')draft[1][1]=true;rows.forEach((_,i)=>refreshRow(i));
+ list.hidden=['loading','load-error','empty'].includes(mode);state.classList.toggle('empty',mode==='empty');
+ state.innerHTML=mode==='loading'?'<p class="sub">授权状态加载中…</p>':mode==='load-error'?'<button class="btn" id="retry">重新加载授权</button>':mode==='empty'?'<b>暂无项目</b><p class="sub">先创建项目，再为其授权知识库。</p>':'';
+ if($('#retry'))$('#retry').onclick=()=>{setMode('loading');loadTimer=setTimeout(()=>setMode('normal'),400);};
+ $('#save').disabled=mode==='loading'||mode==='load-error';$('#readonly').hidden=!readOnly();
+ pendingVisible=mode.startsWith('review');pending.hidden=!pendingVisible;
+ const reviewing=mode==='review-busy';
+ const card=pending.querySelector('article');card.setAttribute('aria-busy',String(reviewing));
+ card.querySelectorAll('[data-review]').forEach((button,i)=>{button.disabled=reviewing;button.textContent=i===0?(reviewing?'核对中…':'已确认未发生'):'已核对实际结果';});
+ $('#request').textContent=mode==='review-limit'?'请求 interrupted-create-'+ 'long-segment-'.repeat(11)+' · notes/briefing.md':'请求 interrupted-create · note.md';
+ $('#more').hidden=mode!=='review-limit';
+ error(mode==='load-error'?'授权状态加载失败，未更改任何权限：合成加载失败':mode==='save-error'?'部分项目保存失败；成功项已生效，失败项保留勾选，可重试：\n项目 Beta：合成保存失败':mode==='review-error'?'核对未完成，操作仍保持阻断：合成核对失败':'');
+}
+function close(text){dialog.hidden=true;draft=saved.map(r=>r.slice());rows.forEach((_,i)=>refreshRow(i));$('#status').textContent=text+'（演示）';$('#open').focus({preventScroll:true});}
+list.addEventListener('change',event=>{const box=event.target,i=+box.dataset.i,k=+box.dataset.k;draft[i][k]=box.checked;if(k===0&&!box.checked)draft[i]=[false,false,false];refreshRow(i);});
+$('#scenario').onchange=event=>setMode(event.target.value);$('#cancel').onclick=$('#close').onclick=()=>close('已取消，授权保持原样');$('#open').onclick=()=>{dialog.hidden=false;$('#close').focus({preventScroll:true});};
+$('#save').onclick=()=>{saved=draft.map(r=>r.slice());error();close('授权已保存');};
+$('#theme').onclick=()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark';
+$('#pending-demo').onclick=()=>setMode(pendingVisible?'normal':'review');
+document.querySelectorAll('[data-review]').forEach(button=>button.onclick=()=>{pending.hidden=true;pendingVisible=false;error();$('#status').textContent='核对已记录，未重试旧操作（演示）';});
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!dialog.hidden)close('已取消，授权保持原样');});
+for(const node of [body,list]){let timer;node.addEventListener('scroll',()=>{node.classList.add('is-scrolling');clearTimeout(timer);timer=setTimeout(()=>node.classList.remove('is-scrolling'),700);},{passive:true});}
+setMode('normal');
+$('#close').focus({preventScroll:true});
+</script>
+</body>
+</html>

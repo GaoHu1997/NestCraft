@@ -26,7 +26,7 @@ try {
  const shot=async name=>writeFile(join(out,name+'.png'),Buffer.from((await cdp('Page.captureScreenshot',{format:'png'})).data,'base64'));
  const until=async e=>{for(let i=0;i<250;i++){if(await js(`Boolean(${e})`))return;await delay(100);}console.log(await js('document.body.innerText'));await shot('failure');throw Error('未出现 '+e);};
  await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
- void cdp('Page.navigate',{url:`http://127.0.0.1:${staticPort}/docs/tmp/bug034-static.html?preview=design`}).catch(e=>console.log('导航通知',String(e))); 
+ void cdp('Page.navigate',{url:`http://127.0.0.1:${staticPort}/docs/tmp/bug034-static.html?preview=design`}).catch(e=>console.log('导航通知',String(e)));
  await until(`Boolean(window.__b034?.controller()?.sessions.length)`);
  await js(`window.__b034.controller().openSession(window.__b034.controller().sessions[0])`);
  await until(`Boolean(document.querySelector('.chat-ta'))`);

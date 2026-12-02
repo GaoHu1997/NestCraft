@@ -578,15 +578,17 @@ function ToolBlock({ pair, part }: ToolItem) {
       <div className={`chat-toolblock ${status}`}>
         <details className="chat-tool-detail">
           <summary className="chat-tool-summary" aria-label={summary.text}><ProcessIcon kind={summary.category} failed={failed} /><span>{summary.text}</span><Icon className="chat-tool-chevron" name="chevronRight" size={14} /></summary>
-          <div className="chat-toolblock-head">
-            <span className="chat-tool-name">{toolDisplayName(pair.name) ?? pair.name ?? "工具调用"}{part === "result" && " · 结果"}</span>
-            <span className={`chat-tool-state st-${status}`}>{statusText}{exitCode != null && ` · 退出码 ${exitCode}`}</span>
+          <div className="chat-toolblock-body">
+            <div className="chat-toolblock-head">
+              <span className="chat-tool-name">{toolDisplayName(pair.name) ?? pair.name ?? "工具调用"}{part === "result" && " · 结果"}</span>
+              {" · "}<span className={`chat-tool-state st-${status}`}>{statusText}{exitCode != null && ` · 退出码 ${exitCode}`}</span>
+            </div>
+            {failureSummary && <div className="chat-tool-fail-summary" title={pair.result?.content}>{failureSummary}</div>}
+            {command !== null ? <pre className="chat-tool-command">{command || "（命令未记录）"}</pre> : inputText !== null && <pre>{inputText}</pre>}
+            {parametersText && parametersText !== "{}" && <pre title="输入参数">{parametersText}</pre>}
+            {output != null && <pre className={failed ? "chat-tool-err" : ""}>{output || "（无输出）"}</pre>}
+            {exitCode != null && <div className="chat-tool-exit">退出码 {exitCode}</div>}
           </div>
-          {failureSummary && <div className="chat-tool-fail-summary" title={pair.result?.content}>{failureSummary}</div>}
-          {command !== null ? <pre className="chat-tool-command">{command || "（命令未记录）"}</pre> : inputText !== null && <pre>{inputText}</pre>}
-          {parametersText && parametersText !== "{}" && <pre title="输入参数">{parametersText}</pre>}
-          {output != null && <pre className={failed ? "chat-tool-err" : ""}>{output || "（无输出）"}</pre>}
-          {exitCode != null && <div className="chat-tool-exit">退出码 {exitCode}</div>}
         </details>
       </div>
     </div>
@@ -652,7 +654,7 @@ function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuratio
   }, [working, visible, startedAt]);
   const steps: (UiMessage | ToolItem | ToolItem[])[] = [];
   for (const block of blocks) {
-    if ("pair" in block && classifyTool(block.pair.name) !== null) {
+    if ("pair" in block) {
       const last = steps[steps.length - 1];
       if (Array.isArray(last)) last.push(block);
       else steps.push([block]);
@@ -1153,6 +1155,22 @@ function MessageRow(props: {
             >复制错误详情</button>
           </div>
         </details>
+      </div>
+    );
+  }
+  if (m.role === "system" && m.kind === "platform-turn-interrupted") {
+    return (
+      <div className="chat-msg">
+        <div className="chat-breakpoint platform-turn-interrupted" role="note" aria-label="上一轮中断">
+          <span className="chat-breakpoint-ico" aria-hidden>!</span>
+          <div className="chat-breakpoint-main">
+            <div className="chat-breakpoint-title">
+              上一轮已中断
+              <span className="chat-breakpoint-tag pending">未完成</span>
+            </div>
+            <div className="chat-breakpoint-reason">{m.content}</div>
+          </div>
+        </div>
       </div>
     );
   }

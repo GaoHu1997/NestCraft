@@ -58,6 +58,12 @@
 .kb-grant-all .switch { flex: 0 0 auto; }
 .kb-grant-note { font-size: 12px; color: var(--notice-ink); background: var(--notice-bg); border: 1px solid var(--notice-line); border-radius: 6px; padding: 8px 12px; }
 .kb-form-error { color: var(--danger); font-size: 12px; white-space: pre-wrap; }
+.kb-pending-operations h3 { margin: 0; font-size: 13px; line-height: 1.55; }
+.kb-pending-operation { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--notice-bg); font-size: 12px; overflow-wrap: anywhere; }
+.kb-pending-operation small { display: block; color: var(--muted); line-height: 1.5; }
+.kb-pending-operation p { margin: 6px 0; line-height: 1.55; }
+.kb-pending-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.kb-pending-actions .btn { font-size: 12px; }
 /* 阅读：260px 树、中间正文 max 780、220px 目录，栏内独立滚动。 */
 .kb-reader { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr) 220px; background: var(--paper); }
 .kb-reader > * { min-height: 0; min-width: 0; }

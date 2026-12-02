@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>终态分项结果 · UI-CR111-FEAT016-v4-s2</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../workbench-v4/base.css">
+  <link rel="stylesheet" href="deployment.css">
+  <script src="../workbench-v4/scrollbar.js" defer></script>
+  <style>
+    html { height: 100%; overflow: hidden; }
+    body { height: 100%; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; color: var(--ink); background: var(--bg); }
+    .supplement { max-width: 1040px; margin: 0 auto; padding: 24px 26px 64px; }
+    .supplement h1 { font-size: 15px; font-weight: 600; margin-bottom: 4px; color: inherit; }
+    .supplement .lead { color: var(--muted); font-size: 11.5px; margin-bottom: 16px; }
+    .boundary { border: 1px solid var(--warning-line, var(--line)); background: var(--warning-soft); border-radius: 7px; padding: 11px 13px; margin-bottom: 18px; font-size: 11px; line-height: 1.75; color: var(--ink-2); }
+    .boundary strong { color: var(--warning); font-size: 11.5px; }
+    .boundary ul { margin: 5px 0 0; padding-left: 16px; }
+    .semantics { border: 1px solid var(--line); background: var(--surface); border-radius: 7px; padding: 10px 13px; margin-bottom: 8px; font-size: 10.8px; line-height: 1.75; color: var(--ink-2); }
+    .semantics strong { display: block; color: var(--ink); font-size: 11px; margin-bottom: 4px; }
+    .semantics ul { margin: 0; padding-left: 16px; }
+    .semantics code { font: 10px/1.6 var(--mono); }
+    .supplement h2 { font-size: 12px; font-weight: 600; margin: 20px 0 8px; color: inherit; }
+    .supplement h2 .tag { color: var(--muted); font-size: 10.5px; font-weight: 400; margin-left: 6px; }
+    .supplement .outcome strong { color: inherit; }
+    .supplement .outcomes { margin-bottom: 4px; }
+    .supplement .note { color: var(--muted); font-size: 10.5px; line-height: 1.7; }
+    .supplement footer { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 10.5px; }
+    @media (max-width: 520px) { .supplement { padding: 16px 16px 48px; } }
+  </style>
+</head>
+<body>
+  <main class="supplement">
+    <h1>终态分项结果展示 · 补充设计</h1>
+    <p class="lead">UI-CR111-FEAT016-v4-s2 · 仅演示结果卡文案与四组终态语义；不修改正式 v4 资源，不连接或执行。</p>
+
+    <section class="boundary" aria-label="合成回执边界">
+      <strong>合成回执边界</strong>
+      <ul>
+        <li>本页只呈现终态结果卡的主文案与原因小字；回执数据全部为合成夹具，不连接主机、不读取生产数据、不执行安装。</li>
+        <li>cancelled／failed 携带历史 running 的两组是宿主合同允许的边界夹具，不是当前 runner 的真实输出；原始回执仍应在技术详情只读保留。</li>
+        <li>不改变结果卡布局、颜色或业务规则；设计检查通过不代表软件、真实部署或 AC12 已通过。</li>
+      </ul>
+    </section>
+
+    <section class="semantics" aria-label="四组终态语义">
+      <strong>四组终态语义（只读说明，不改变结果卡）</strong>
+      <ul>
+        <li><b>cancelled · 当前 runner 真实回执</b>：安装 <code>failed</code> / <code>cancel_requested</code> → 随任务取消；服务与健康 <code>not-started</code> → 未触发；补偿 <code>passed</code> / <code>approved_compensation_completed</code> → 已核验，原因小字只写“详见阶段记录”，不把该回执写成 <code>no_business_changes</code>。</li>
+        <li><b>cancelled · 合同边界历史 running</b>：终态任务上的历史 <code>running</code> 安装 → 取消后未确认；服务与健康 <code>not-started</code> → 未触发；补偿子结果按原回执展示，本页不补作通过。</li>
+        <li><b>failed · 合同边界历史 running</b>：终态任务上的历史 <code>running</code> 安装 → 阶段待核验；服务与健康 <code>not-started</code> → 未触发；补偿子结果按原回执展示，本页不补作通过。</li>
+        <li><b>succeeded · 三项均已核验</b>：安装、服务归属与健康均 <code>passed</code> → 本版本健康；补偿 <code>not-started</code> / <code>not_needed</code> → 未触发恢复。</li>
+      </ul>
+    </section>
+
+    <h2>cancelled · 当前 runner 真实回执<span class="tag">安装步中断 → failed/cancel_requested</span></h2>
+    <div class="outcomes">
+      <div class="outcome"><span>安装结果</span><strong>随任务取消</strong><small>取消请求已确认，当前步骤停止</small></div>
+      <div class="outcome"><span>服务归属与健康</span><strong>尚未达到新版本健康</strong><small>服务：未触发 · 健康：未触发</small></div>
+      <div class="outcome"><span>失败恢复</span><strong>已核验</strong><small>详见阶段记录 · 不承诺任意安装步骤可逆</small></div>
+    </div>
+    <p class="note">顶部通知仍为「取消已确认」；安装分项不再声称当前执行。</p>
+
+    <h2>cancelled · 合同边界历史 running<span class="tag">合同边界夹具，非当前 runner 输出</span></h2>
+    <div class="outcomes">
+      <div class="outcome"><span>安装结果</span><strong>取消后未确认</strong><small>见阶段记录</small></div>
+      <div class="outcome"><span>服务归属与健康</span><strong>尚未达到新版本健康</strong><small>服务：未触发 · 健康：未触发</small></div>
+      <div class="outcome"><span>失败恢复</span><strong>已核验</strong><small>详见阶段记录 · 不承诺任意安装步骤可逆</small></div>
+    </div>
+    <p class="note">不得把历史 running 改写成 passed 或 cancelled；原始回执在技术详情只读保留。</p>
+
+    <h2>failed · 合同边界历史 running<span class="tag">合同边界夹具，非当前 runner 输出</span></h2>
+    <div class="outcomes">
+      <div class="outcome"><span>安装结果</span><strong>阶段待核验</strong><small>见阶段记录</small></div>
+      <div class="outcome"><span>服务归属与健康</span><strong>尚未达到新版本健康</strong><small>服务：未触发 · 健康：未触发</small></div>
+      <div class="outcome"><span>失败恢复</span><strong>已核验</strong><small>详见阶段记录 · 不承诺任意安装步骤可逆</small></div>
+    </div>
+    <p class="note">失败终态下 running 是历史阶段，不显示「执行中」。</p>
+
+    <h2>succeeded · 三项均已核验</h2>
+    <div class="outcomes">
+      <div class="outcome"><span>安装结果</span><strong>已核验</strong><small>安装步骤已核验</small></div>
+      <div class="outcome"><span>服务归属与健康</span><strong>本版本健康</strong><small>服务：已核验 · 健康：已核验</small></div>
+      <div class="outcome"><span>失败恢复</span><strong>未触发</strong><small>未触发恢复 · 不承诺任意安装步骤可逆</small></div>
+    </div>
+    <p class="note">只有安装、服务归属、健康三项全部 passed 才显示「本版本健康」。</p>
+
+    <footer>UI-CR111-FEAT016-v4-s2 · 设计补充，待根登记与软件接入；正式 v4 资源未改。本页自身为滚动容器（UI-SCROLL-001：静止透明、实际滚动显示、末次 700ms 隐藏、保宽）。无编辑区与嵌套滚动区，现部署主视图另行验证。</footer>
+  </main>
+  <script>const t = new URLSearchParams(location.search).get('theme'); if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;</script>
+</body>
+</html>

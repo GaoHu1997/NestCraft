@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-ui-version="UI-FEAT-019-D1-v3">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 可信需求派发预检设计</title>
+  <link rel="icon" href="../../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../../workbench-v4/base.css">
+  <link rel="stylesheet" href="../cr107/task.css">
+  <link rel="stylesheet" href="dispatch.css">
+  <script src="../../workbench-v4/scrollbar.js" defer></script>
+  <script src="dispatch.js" defer></script>
+</head>
+<body>
+  <div class="task-app">
+    <header class="project-head">
+      <a class="brand" href="../../仿真原型UI.html" aria-label="返回仿真工作台"><span class="brand-mark"><img src="../../brand-assets-v2/favicon.png" alt=""></span><span class="brand-copy"><b>栖造</b><span>NestCraft</span></span></a>
+      <span class="top-sep"></span><strong class="project-name">预约服务平台</strong><span class="badge wait">离线设计演示</span>
+      <button class="control theme" id="theme" type="button">切换深色</button>
+    </header>
+    <nav class="project-tabs" aria-label="项目页面"><span>工作台</span><button type="button" id="requirements-tab" aria-current="page">需求</button><span>设计</span><a href="../../仿真原型UI.html?design=cr107-task-execution">任务</a><span>编码</span></nav>
+    <main class="dispatch-page" aria-label="项目需求">
+      <aside class="dispatch-tree">
+        <div class="section-head"><h2>需求树</h2><span class="muted">预约服务平台</span></div>
+        <div class="tree-epic"><span>EPIC-002</span> 研发需求与交付 <button class="control" id="open-epic" type="button">派发范围</button></div>
+        <div class="tree-feature"><span>FEAT-019</span> 依赖调度与受管执行 <button class="control" id="open-feature" type="button">派发范围</button></div>
+        <div id="tree-stories"></div>
+      </aside>
+      <section class="dispatch-reader" aria-labelledby="reader-title">
+        <span class="muted">研发需求与交付 / FEAT-019</span>
+        <h1 id="reader-title">依赖调度与受管执行</h1>
+        <p>先逐项核对本次要做的 Story 和验收依据，再将准备好的批次交给任务页。</p>
+        <button class="control primary" id="open-reader" type="button">派发范围</button>
+      </section>
+    </main>
+    <footer class="demo-footer"><label for="fixture">情景演示</label><select id="fixture"><option value="ready">可准备</option><option value="methods">验证方法缺失／不唯一</option><option value="baseline">Git 基线不可用</option><option value="incomplete">来源不完整</option><option value="readError">预检读取失败</option><option value="changed">提交时来源或基线变化</option><option value="active">Story 已有活动任务</option><option value="unknown">提交结果未知（可刷新恢复）</option><option value="storageFailure">原请求保存失败</option><option value="storageInvalid">原记录不可恢复</option><option value="denied">提交时权限不足</option></select><span>UI-FEAT-019-D1 v3</span></footer>
+  </div>
+  <dialog id="dispatch-dialog" aria-labelledby="dispatch-title">
+    <div class="dispatch-shell">
+      <div class="dispatch-head"><h2 id="dispatch-title" tabindex="-1">派发预检</h2><button type="button" id="close-icon" class="dispatch-close" aria-label="关闭">×</button></div>
+      <div class="dispatch-main" id="dispatch-main" tabindex="-1"></div>
+      <div class="dispatch-foot" id="dispatch-foot"></div>
+    </div>
+  </dialog>
+  <span class="sr-only" id="dispatch-status" role="status" aria-live="polite"></span>
+</body>
+</html>

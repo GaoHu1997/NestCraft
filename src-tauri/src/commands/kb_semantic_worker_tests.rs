@@ -34,7 +34,28 @@ fn unchanged_restart_is_zero_inference_and_zero_writes() {
     // TEMP stage cleanup can increment changes only if rows remained from the first run.
     assert_eq!(f.c.total_changes(),before);
     let revision:String=f.c.query_row("SELECT revision FROM kb_embed",[],|r|r.get(0)).unwrap();
-    assert_eq!(revision,files::hash("退款流程说明".as_bytes()));
+    assert_eq!(revision,source_revision("退款流程说明".as_bytes()));
+}
+
+#[test]
+fn legacy_vector_is_rebuilt_for_verified_ai_candidates() {
+    let _serial=SERIAL.lock().unwrap();
+    let f=Fixture::new();
+    let content="退款流程说明";
+    f.note("a",content);
+    assert_eq!(f.run(&mut fake).unwrap(),1);
+    f.c.execute("UPDATE kb_embed SET revision=?1",[files::hash(content.as_bytes())]).unwrap();
+    let query=[1;EMBED_DIM];
+    let stale=rank_verified_candidates(&f.c,"l",&query,10).unwrap();
+    assert!(stale.rejected_rows && stale.hits.is_empty());
+
+    assert_eq!(f.run(&mut fake).unwrap(),1);
+    let rebuilt=rank_verified_candidates(&f.c,"l",&query,10).unwrap();
+    assert!(!rebuilt.rejected_rows);
+    assert_eq!(rebuilt.hits.len(),1);
+    assert_eq!(rebuilt.hits[0].note_id,"a");
+    assert_eq!(rebuilt.hits[0].source_path,"a.md");
+    assert_eq!(rebuilt.hits[0].revision,source_revision(content.as_bytes()));
 }
 #[test]
 fn changed_partial_old_model_empty_and_deleted_sources() {
@@ -54,7 +75,7 @@ fn stale_publication_is_rejected_for_db_and_external_file_changes() {
     f.note("a","新内容");let mut changed=false;
     assert!(f.run(&mut |t| {if !changed {f.note("a","又变化了");changed=true;}fake(t)}).is_err());
     let revision:String=f.c.query_row("SELECT revision FROM kb_embed",[],|r|r.get(0)).unwrap();
-    assert_eq!(revision,files::hash("旧内容".as_bytes()));
+    assert_eq!(revision,source_revision("旧内容".as_bytes()));
     assert!(f.run(&mut |t|{std::fs::write(f.root.join("a.md"),"外部新内容").unwrap();fake(t)}).is_err());
     assert_eq!(f.count(),1);
 }
@@ -138,7 +159,7 @@ fn invalidation_cannot_delete_a_new_source_revision() {
     let old=Note{id:"a".into(),rel:"a.md".into(),hash:files::hash("旧内容".as_bytes())};
     f.note("a","新内容");f.run(&mut fake).unwrap();
     invalidate(&f.c,"l",f.root.to_str().unwrap(),0,&old).unwrap();assert_eq!(f.count(),1);
-    let revision:String=f.c.query_row("SELECT revision FROM kb_embed",[],|r|r.get(0)).unwrap();assert_eq!(revision,files::hash("新内容".as_bytes()));
+    let revision:String=f.c.query_row("SELECT revision FROM kb_embed",[],|r|r.get(0)).unwrap();assert_eq!(revision,source_revision("新内容".as_bytes()));
 }
 #[test]
 fn busy_inference_fails_fast_without_loading_model() {

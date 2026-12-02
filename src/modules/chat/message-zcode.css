@@ -76,11 +76,29 @@
 .chat-msgs.chat-zcode-messages .chat-tool-group-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 0 4px 24px; }
 .chat-msgs.chat-zcode-messages .chat-toolblock,
 .chat-msgs.chat-zcode-messages .chat-toolblock.fail { max-width: 100%; width: 100%; min-width: 0; border: 0; border-left: 0; border-radius: 0; background: transparent; padding: 0; box-shadow: none; }
-.chat-msgs.chat-zcode-messages .chat-toolblock-head { display: flex; gap: 8px; min-height: 24px; flex-wrap: wrap; color: var(--chat-message-secondary); font: 400 12.5px/1.7 var(--font, system-ui, sans-serif); }
+.chat-msgs.chat-zcode-messages .chat-toolblock-head { display: block; color: var(--chat-message-secondary); font: 400 12.5px/1.75 var(--font, system-ui, sans-serif); }
 .chat-msgs.chat-zcode-messages .chat-tool-name { overflow-wrap: anywhere; }
-.chat-msgs.chat-zcode-messages .chat-tool-state { font-size: 12px; color: var(--chat-message-secondary); }
+.chat-msgs.chat-zcode-messages .chat-tool-state { font-size: 12.5px; color: var(--chat-message-secondary); }
 .chat-msgs.chat-zcode-messages .chat-tool-detail > summary { color: var(--chat-message-secondary); margin-top: 3px; font: 400 12.5px/1.7 var(--font, system-ui, sans-serif); }
 .chat-msgs.chat-zcode-messages .chat-tool-detail pre { margin: 8px 0 0; max-height: 180px; overflow: auto; padding: 12px 16px; border: 1px solid var(--chat-message-line); border-radius: 10px; background: var(--chat-message-surface); color: var(--chat-message-ink); font: 12px/1.7 var(--mono, ui-monospace, Consolas, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* CR111 FEAT-023: mirror the reference hierarchy. The result card owns the
+   inset, border and surface; its pre is natural-height up to a 240px cap. */
+.chat-msgs.chat-zcode-messages .chat-tool-group > .chat-tool-group-body { padding: 12px 0 0 24px; }
+.chat-msgs.chat-zcode-messages .chat-toolblock-body {
+  box-sizing: border-box; min-width: 0; max-width: 100%; margin: 12px 0 0 24px;
+  padding: 14px 16px; border: 1px solid var(--chat-message-line); border-radius: 12px;
+  background: var(--chat-message-surface);
+}
+.chat-msgs.chat-zcode-messages .chat-toolblock-body > .chat-toolblock-head {
+  margin-top: 0;
+}
+.chat-msgs.chat-zcode-messages .chat-toolblock-body > pre {
+  box-sizing: border-box; width: 100%; max-width: 100%; margin: 10px 0;
+  padding: 0; border: 0; border-radius: 0; background: transparent;
+  font: 12px/20px var(--mono, ui-monospace, Consolas, monospace);
+  max-height: 240px;
+}
+.chat-msgs.chat-zcode-messages .chat-toolblock-body > .chat-tool-fail-summary { margin-left: 0; }
 .chat-msgs.chat-zcode-messages .chat-tool-fail-summary { color: var(--chat-message-secondary); font-size: 12.5px; line-height: 1.7; margin: 4px 0 0 24px; }
 .chat-msgs.chat-zcode-messages .chat-tool-exit { color: var(--chat-message-secondary); font-size: 12px; margin-top: 8px; }
 .chat-msgs.chat-zcode-messages .chat-thinking-block { border: 0; background: transparent; margin: 0 0 14px; padding: 0; color: var(--chat-message-secondary); }
@@ -141,11 +159,13 @@ html[data-theme='dark'] .chat-msgs.chat-zcode-messages .chat-agent-cli-mark:is([
 .chat-msgs.chat-zcode-messages .chat-tool-detail > .chat-toolblock-head { margin-top: 8px; }
 /* CR-096 R1：删除宽容器（≥960px）把正文升 18px、摘要升 16px 的分级。
    统一阅读尺度：助手正文与用户气泡同为 12.5px，不随容器宽度放大。 */
-}
 /* 思考流式单行摘要：仅流式思考时出现，单行省略并做「扫光」高亮；
    非流式仍保留脑图标 + 真实时长，不伪造。 */
 /* BUG-032：流式思考摘要固定单行，省略号只在行尾；摘要从思考开头显示。
    移除原先会淡化行尾省略号的右缘 mask，保留扫光动画。 */
+.chat-msgs.chat-zcode-messages .chat-thinking-block > summary > span:not(.chat-think-live) { flex: 0 0 auto; white-space: nowrap; }
+.chat-msgs.chat-zcode-messages .chat-thinking-block > summary > .chat-thinking-chevron { flex: 0 0 14px; }
+
 .chat-msgs.chat-zcode-messages .chat-thinking-block > summary > span.chat-think-live {
   flex: 1 1 0;
   min-width: 0;

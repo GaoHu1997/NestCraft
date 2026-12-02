@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none';object-src 'none';base-uri 'none';form-action 'none'">
+  <title>栖造 · 可复用产物设计</title>
+  <link rel="icon" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css"><link rel="stylesheet" href="../workbench-v4/base.css">
+  <link rel="stylesheet" href="publication.css">
+  <script src="../workbench-v4/scrollbar.js" defer></script><script src="publication.js" defer></script>
+</head>
+<body>
+<div class="pub-app" data-ui-version="UI-CR111-FEAT020-PUB-v1.1">
+  <header class="pub-head"><a class="pub-brand" href="../仿真原型UI.html"><img src="../brand-assets-v2/favicon.png" alt=""><strong>栖造</strong></a><span class="pub-sep"></span><strong>预约服务平台</strong><span class="pub-tag">合成设计演示</span><button class="pub-button" id="theme" type="button">切换深色</button></header>
+  <nav class="pub-tabs" aria-label="项目页面"><span>工作台</span><span>需求</span><span>设计</span><span aria-current="page">任务</span><span>编码</span></nav>
+  <main class="pub-workspace">
+    <aside class="pub-task-list" aria-label="当前批次"><header><h2>派发树</h2><span class="pub-small">1 个任务</span></header><div class="pub-batch"><span class="pub-small">BATCH-DEMO-03 · 合成情景</span><button class="pub-task" aria-current="true" type="button"><span class="pub-small">STORY-DEMO-042</span><strong>预约接口与领域契约</strong><span class="pub-tag ok">技术验证通过</span></button></div><p class="pub-small pub-task-note">当前候选与验证证据已封存，业务验收另行记录。</p></aside>
+    <section class="pub-detail" id="publication-detail" tabindex="-1" aria-label="任务详情">
+      <header class="pub-title"><div><span class="pub-small">FEAT-DEMO-020 · TASK-DEMO-042 · 第 1 次尝试</span><h1>预约接口与领域契约</h1><p class="pub-small" id="task-summary">工作包修订 3 · 技术验证通过，待业务验收</p></div><span class="pub-tag ok" id="task-grade">候选已核验</span></header>
+      <div class="pub-facts"><div><span>独立验证</span><strong id="verification-summary">规定验证与最终差异评审已记录</strong></div><div><span>已封存产物</span><strong id="artifact-summary">命名产物 booking.contract · 修订 3</strong></div></div>
+      <section class="pub-panel"><header class="pub-section-head"><h2>可复用产物</h2><span class="pub-tag" id="candidate-state"></span></header><div id="notice" role="status"></div><div id="candidate"></div><div class="pub-actions" id="candidate-actions"></div></section>
+      <section class="pub-panel"><header class="pub-section-head"><h2>已发布修订</h2><span class="pub-small" id="count"></span></header><p class="pub-small">保存精确文件及必要证明。后续任务选择明确版本；批准复用不替代业务验收。</p><div id="publication-list" class="pub-list" tabindex="0" aria-label="发布目录"></div></section>
+      <section class="pub-panel"><header class="pub-section-head"><h2>发布与撤销记录</h2><span class="pub-small">事件保留</span></header><ol id="events" class="pub-events"></ol></section>
+      <section class="pub-panel"><h2>源时效与封存状态</h2><p class="pub-muted">源已变化或原目录已清理时，保留原验证时刻，显示历史。封存文件仍能核验时可审阅；消费历史版本需在新计划明确确认。已撤销、损坏或缺失的封存内容不能继续用于新任务。</p></section>
+    </section>
+  </main>
+  <footer class="pub-demo"><label for="fixture">情景演示</label><select id="fixture"></select><span>UI-CR111-FEAT020-PUB-v1.1 · 不执行真实发布</span></footer>
+</div>
+<dialog class="pub-dialog" id="dialog" aria-labelledby="dialog-title"><div id="dialog-shell" class="pub-dialog-shell"></div></dialog>
+<span class="sr-only" id="announcement" aria-live="polite"></span>
+</body></html>

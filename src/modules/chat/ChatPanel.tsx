@@ -36,6 +36,7 @@ import "./chat.css";
 import "./chat-actions.css";
 // CR-100 / UI-CR100-v1：窄侧栏容器适配，必须在所有会话样式之后加载。
 import "./chat-narrow.css";
+import "./platform-reconcile.css";
 // CR-116 / UI-CR116-v2：阅读列、过程图标与间距；须排在会话与窄栏样式之后，
 // 以便用容器查询覆盖中／窄档留白。
 import "./chat-reading-column.css";
@@ -252,6 +253,7 @@ function Panel(props: PanelProps) {
   const [lastModel, setLastModel] = useState<ReturnType<typeof lastModelPreference>>(null);
   const platformPermission = cur ? platformSessionPermission(cur.permissionMode) : savedPlatformPermission;
   const currentPermission = cur?.permissionMode ?? (cur ? "default" : savedCliPermissions[currentCliId ?? ""] ?? "default");
+
   // CR-079：worktree 开关。本轮仅界面开关与提示，真实独立工作区执行由执行层后续接入。
   const [worktree, setWorktree] = useState(false);
   const [gitBranch, setGitBranch] = useState<string | null>(null);
@@ -272,6 +274,15 @@ function Panel(props: PanelProps) {
   const displayedModel = cur?.modelId ?? initialModel?.modelId ?? null;
   const displayedEffort = cur ? cur.effort : lastModel?.effort && matchedInitial && effectiveEfforts(matchedInitial.efforts).includes(lastModel.effort)
     ? lastModel.effort : matchedInitial?.defaultEffort ?? null;
+  const [platformApproval, setPlatformApproval] = useState<{ requestId: string; sessionId: string; toolName: string; inputJson: string } | null>(null);
+  const [reconciliation, setReconciliation] = useState<{sessionId:string; rows:api.PlatformOperation[]; loading:boolean; error:string} | null>(null);
+  const [reconcileInputs,setReconcileInputs] = useState<Record<string,{note:string;checked:boolean;busy:boolean}>>({});
+  async function loadReconciliation(sessionId:string, open = true){
+    if(open) setReconciliation({sessionId,rows:[],loading:true,error:""});
+    try {const rows=await api.chatPlatformOperations(sessionId);setReconciliation(current=>current?.sessionId===sessionId?{sessionId,rows,loading:false,error:""}:current);}
+    catch(error){setReconciliation(current=>current?.sessionId===sessionId?{...current,loading:false,error:String(error)}:current);}
+  }
+
   // CR-104：会话级搜索授权弹窗（默认项目根 + 本会话额外目录）。
   const [searchGrantOpen, setSearchGrantOpen] = useState(false);
   const [sendMode, setSendMode] = useState<"queue" | "immediate">("queue");
@@ -366,6 +377,7 @@ function Panel(props: PanelProps) {
     try {
       await saveDraftNow();
       if (!viewing(sessionId) || await api.chatStatus(sessionId)) return;
+      // CLI 有自己的权限档位，切换 CLI 的新会话沿用既有 CLI 默认行为。
       const created = await api.chatSessionCreate({
         runner: "cli",
         ordinaryDefaults: meta.sessionRole === "ordinary" && !meta.featureId,
@@ -522,6 +534,7 @@ function Panel(props: PanelProps) {
       ...(featureId && previous?.effort ? { effort: previous.effort } : {}),
       ordinaryDefaults: !featureId,
       ...(featureId ? { featureId } : {}),
+      ...(runner === "platform" && platformPermission ? { permissionId: previous ? "limited" : platformPermission } : {}),
       runner,
     };
     const work = (async () => {
@@ -911,6 +924,8 @@ function Panel(props: PanelProps) {
   const finalize = async (turn: Turn, error?: string, stopped = false, failure?: { turnId?: string; detail?: string | null }) => {
     if (turn.finished || !isCurrentTurn(turn.sid, turn.generation)) return;
     liveStatsFor(turn.sid).finish(String(turn.generation));
+    setPlatformApproval(current => current?.sessionId === turn.sid ? null : current);
+
     flush(turn);
     const failedTool = getRuntime(turn.sid).steps.some(s => s.state === "failed");
     if (!finishOnce(turn.sid, turn.generation, error || stopped || failedTool ? "failed" : "success")) return;
@@ -1099,6 +1114,7 @@ function Panel(props: PanelProps) {
           projectPlan(plan, ev);
           bumpRt(); break;
         case "toolResult": {
+          setPlatformApproval(current => current?.sessionId === request.sid ? null : current);
           flush(turn);
           const resultId = `tr-${generation}-${ev.toolId}`;
           if (turn.msgs.some(m => m.id === resultId)) break;
@@ -1129,7 +1145,20 @@ function Panel(props: PanelProps) {
         }
         case "approvalRequest":
           flush(turn);
+          // 旧 CLI 不提供平台审批绑定，保留其只读的待处理提示。
+          if (!ev.sessionId) {
+            setStatus(request.sid, "pending");
+            turn.msgs.push(mkMsg({ id: `approval-${ev.requestId}`, role: "system", content: `待处理：${ev.toolName}。当前非交互CLI适配器未提供可用的人工审批流程，未自动放行。` })); publish(turn); bumpRt(); break;
+          }
+          if (ev.sessionId !== request.sid || !ev.toolName || !ev.inputJson) {
+            toast("审批请求与当前会话不匹配，已忽略", "err");
+            break;
+          }
           setStatus(request.sid, "pending");
+          if (ev.requestId.startsWith("platform-approval-")) {
+            setPlatformApproval({ requestId: ev.requestId, sessionId: ev.sessionId ?? turn.sid, toolName: ev.toolName, inputJson: ev.inputJson });
+            publish(turn); bumpRt(); break;
+          }
           if (!turn.msgs.some(m => m.id === `approval-${ev.requestId}`)) {
             turn.msgs.push(mkMsg({ id: `approval-${ev.requestId}`, role: "system", kind: "grokApproval",
               approvalId: ev.requestId, approvalStatus: "pending", toolName: ev.toolName,
@@ -1140,6 +1169,7 @@ function Panel(props: PanelProps) {
           turn.msgs = turn.msgs.map(m => m.id === `approval-${ev.requestId}`
             ? { ...m, approvalStatus: ev.status, inputJson: null, content: "" } : m);
           publish(turn); bumpRt(); break;
+
         case "retrying": {
           // CR-102：每轮单实例 upsert——无色块一行「正在重试 n/m · 原因」，原始错误进折叠详情。
           flush(turn);
@@ -1254,6 +1284,7 @@ function Panel(props: PanelProps) {
       }
       // CR-104：优先沿用本会话已持久化的权限档位，再回退到前端最近一次选择。
       const request: PendingSend = { sid: meta.id, text, refs: enriched.map(r => ({ ...r })), atts: atts.map(a => ({ ...a })), model: meta.modelId, providerId: meta.providerId, effort: meta.effort, runner: sessionRunner, cliId: meta.cliId ?? null, permissionId: permissionId ?? null, scope: targetScope };
+
       const active = turns.current.get(meta.id);
       if ((active && !active.finished) || await api.chatStatus(meta.id)) {
         if (sendMode === "queue") {
@@ -1470,6 +1501,7 @@ function Panel(props: PanelProps) {
   const applyCfg = async (patch: { providerId?: string; modelId?: string; effort?: string; permissionId?: string }) => {
     if (cfgLock.current || sendLock.current || executionLocked || createPromise.current) {
       toast("当前会话仍有运行中的请求或子任务，配置已锁定；完成后再调整", "warn"); return;
+
     }
     cfgLock.current = true; setCfgBusy(true);
     try {
@@ -1569,6 +1601,7 @@ function Panel(props: PanelProps) {
       <span className="spacer" />{cur?.sessionRole === "executor" && cur.featureId && <span className="chat-scope-tag" title={`执行特性：${cur.featureTitle ?? cur.featureId}；本会话仅实现该Feature`} aria-label={`执行特性：${cur.featureTitle ?? cur.featureId}，单特性执行会话`}>FEAT · <b>{cur.featureId}</b></span>}{props.variant !== "workbench" && newButton}
     </div>
     <div className="chat-fade" />
+    {cur?.runner === "platform" && <div className="row" style={{justifyContent:"flex-end",padding:"0 12px 4px"}}><button type="button" className="btn" onClick={()=>{setReconcileInputs({});void loadReconciliation(cur.id);}}>操作对账</button></div>}
     {/* 后端只读运行态横幅：仅在有真实数据时显示，空则不渲染。 */}
     {actionStatus && (actionStatus.runtimeExit || actionStatus.quota || actionStatus.pendingCommands.length > 0) && <div className="chat-action-banners" aria-label="运行状态横幅">
       {actionStatus.runtimeExit && <div className="chat-action-banner runtime-exit" role="alert"><b>运行时已退出</b><span>{actionStatus.runtimeExit.reason}：{actionStatus.runtimeExit.detail}</span></div>}
@@ -1624,6 +1657,7 @@ function Panel(props: PanelProps) {
         <button type="button" onClick={cancelEditUserMessage}>取消编辑</button>
       </div>}
       <Composer scopeKey={`${scope}:${cur?.id ?? "new"}`} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running} disabled={composerLocked} editingMessage={!!editingMsg} runner={currentRunner} hat={{ branch: gitBranch, branches: gitBranches, worktree, locked: executionLocked || cfgBusy, onWorktreeChange: changeWorktree }} cliId={currentCliId} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await startSend(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={currentCliId} providerId={displayedProvider} modelId={displayedModel} effort={displayedEffort} cliCandidates={cliCands} models={models} permissionId={currentPermission} locked={executionLocked || cfgBusy} onChange={applyCfg} runner={currentRunner} onRuntimeChange={target => { void switchRuntime(target); }} platformPermission={platformPermission} onPlatformPermissionChange={permissionId => { void applyCfg({ permissionId }); }} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
+
       {goalDraft !== null && <Modal title="创建目标" onClose={() => setGoalDraft(null)} footer={<>
         <button type="button" className="btn" onClick={() => setGoalDraft(null)}>取消</button>
         <button type="submit" form="chat-goal-create" className="btn primary" disabled={!goalDraft.trim()}>创建目标</button>
@@ -1631,6 +1665,32 @@ function Panel(props: PanelProps) {
         <form id="chat-goal-create" className="chat-goal-create" onSubmit={e => { e.preventDefault(); void createGoal(goalDraft); }}>
           <textarea aria-label="目标内容" ref={element => element?.setAttribute("autofocus", "")} rows={3} value={goalDraft} onChange={e => setGoalDraft(e.target.value)} />
         </form>
+      </Modal>}
+      {platformApproval && platformApproval.sessionId === cur?.id && <Modal title="允许本次工具操作？" onClose={() => { void api.chatApproveTool(platformApproval.requestId, "reject", platformApproval.sessionId).catch(() => {}); setPlatformApproval(null); }} width={420}>
+        <div className="platform-approval-body"><p><strong>工具：</strong>{platformApproval.toolName}</p><p><strong>参数（只读）：</strong></p><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 240, overflow: "auto", font: "12px/1.6 ui-monospace,Consolas,monospace" }}>{platformApproval.inputJson}</pre><div className="row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
+          <button type="button" className="btn" onClick={() => { void stopSend(); }}>停止本轮</button>
+          <button type="button" className="btn" onClick={() => { void api.chatApproveTool(platformApproval.requestId, "reject", platformApproval.sessionId).catch(() => {}); setPlatformApproval(null); }}>取消</button>
+          <button type="button" className="btn primary" onClick={() => { void api.chatApproveTool(platformApproval.requestId, "approve", platformApproval.sessionId).then(() => setPlatformApproval(null)).catch(e => { toast(String(e), "warn"); setPlatformApproval(null); }); }}>确认</button>
+        </div></div>
+      </Modal>}
+      {reconciliation && reconciliation.sessionId === cur?.id && <Modal title="操作对账" onClose={()=>setReconciliation(null)} width={420}>
+        <div className="platform-reconcile">
+        <p>核对外部实际结果后记录依据。原未知事实保留，不自动重跑工具。</p>
+        {reconciliation.loading && <div role="status">正在查询…</div>}
+        {reconciliation.error && <div role="alert">{reconciliation.error}</div>}
+        {!reconciliation.loading && !reconciliation.error && reconciliation.rows.length===0 && <div role="status">本会话没有未知操作。</div>}
+        <div className="platform-reconcile-list">{reconciliation.rows.map(row=>{
+          const sid=reconciliation.sessionId;
+          const key=`${sid}:${row.turnId}:${row.operationHash}`;
+          const input=reconcileInputs[key]??{note:"",checked:false,busy:false};
+          const update=(patch:Partial<typeof input>)=>setReconcileInputs(current=>({...current,[key]:{...(current[key]??input),...patch}}));
+          return <div className="platform-reconcile-item" key={key}>
+          <strong>{row.tool}</strong><p>{row.turnId}<br/>{row.operationHash}<br/>{new Date(row.startedAt).toLocaleString()}</p>
+          {row.confirmedAt ? <p>已记录对账：{row.evidence}</p> : row.state==="started" ? <p>操作仍在收敛，暂不能记录对账。</p> : <div><label>核实依据<textarea rows={4} value={input.note} onChange={event=>update({note:event.target.value})} /></label>
+          <p><label><input type="checkbox" checked={input.checked} onChange={event=>update({checked:event.target.checked})} /> 已核对外部结果，确认没有仍运行的操作</label></p>
+          <button type="button" className="btn primary" disabled={!input.checked || input.note.trim().length<8 || running || input.busy} onClick={()=>{update({busy:true});void api.chatPlatformOperationReconcile(sid,row.turnId,row.operationHash,input.note,input.checked).then(()=>loadReconciliation(sid,false)).catch(error=>setReconciliation(current=>current?.sessionId===sid?{...current,error:String(error)}:current)).finally(()=>update({busy:false}));}}>记录对账</button></div>}
+        </div>;})}</div>
+        </div>
       </Modal>}
       {cliSwitchTarget && <Confirm
         title="切换 CLI 将另建会话"

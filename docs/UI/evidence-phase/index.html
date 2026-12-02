@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 阶段证据计划</title>
+  <link rel="icon" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="phase.css">
+  <script src="scrollbar.js" defer></script><script src="phase.js" defer></script>
+</head>
+<body>
+<div class="ep-app">
+  <header class="ep-head"><a class="ep-brand" href="../仿真原型UI.html"><img src="../brand-assets-v2/logo-sail.png" alt=""><strong>栖造</strong></a><span class="ep-divider"></span><strong>预约服务平台</strong><span class="badge">离线设计演示</span><button id="theme">切换深色</button></header>
+  <nav class="ep-tabs" aria-label="项目页面"><span>工作台</span><span>需求</span><span>设计</span><span aria-current="page">任务</span><span>编码</span></nav>
+  <main class="ep-workspace">
+    <aside class="ep-aside"><h2>阶段证据</h2><p class="muted">基于受检来源审查，结果按阶段记录</p><div class="ep-stage-nav"><button data-stage="designGate" aria-current="page"><strong>设计就绪审查</strong><small>需求 · 设计 · AC 快照</small></button><button data-stage="artifactDelivery"><strong>产物验证</strong><small>原候选 · 原执行回执</small></button><button data-stage="integratedReview"><strong>集成审查</strong><small>真实集成记录 · 消费基线</small></button></div><div class="ep-package"><small>PACKAGE-DEMO-E20 · 修订 3</small><strong>FEAT-020 验证与交付</strong><p>3 个执行 Story · 30 项义务</p><p>STORY-045 延期演示，仍在 Feature 清单中</p></div><p class="muted">情景数据不替代真实需求编译。演示不创建 Task、进程、业务制品或验收记录。</p></aside>
+    <section id="detail" class="ep-detail" tabindex="-1" aria-label="阶段证据详情">
+      <header class="ep-title"><div><small>FEAT-020 · TASK-DEMO-E20</small><h1 id="stage-title">设计就绪审查</h1><p id="stage-description" class="muted"></p></div><span id="stage-status" class="badge"></span></header>
+      <div id="notice" role="status"></div>
+      <section class="panel"><header><h2>受检对象与来源</h2><span id="subject-badge" class="badge"></span></header><dl id="subject" class="facts"></dl><details id="sources-details"><summary>查看完整来源与冻结版本 <span id="source-count" class="muted">5 个来源 · 无遗漏</span></summary><div id="source-list" class="source-list" tabindex="0"></div></details><p class="muted">原 AC 的业务验证方法保留，阶段就绪审查不会替代行为验证。</p></section>
+      <section class="panel"><header><h2>本阶段计划</h2><span id="auth-status" class="badge"></span></header><div id="plan-facts" class="facts"></div><div id="actions" class="actions"></div></section>
+      <section class="panel"><header><h2>完整义务与逐项审查</h2><span id="coverage" class="muted"></span></header><p class="muted" id="method-note"></p><div id="obligations" class="obligations" tabindex="0" aria-label="30 项完整义务"></div><div class="actions"><button id="settle" class="primary">汇总本阶段</button></div></section>
+      <section class="panel"><header><h2>结果与验收</h2><span class="badge">分别记录</span></header><div id="outcome" class="facts"></div><p id="outcome-note" class="notice"></p></section>
+      <section class="panel"><header><h2>历史与当前有效性</h2><span class="muted">旧记录只读保留</span></header><ol id="history" class="history" tabindex="0"></ol></section>
+    </section>
+  </main>
+  <footer class="ep-demo"><label for="fixture">情景演示</label><select id="fixture"></select><small>UI-CR107-FEAT020-PHASE-v1</small></footer>
+</div>
+<dialog id="dialog"><div class="dialog-shell"><header><div><h2 id="dialog-title"></h2><p id="dialog-caption" class="muted"></p></div><button id="dialog-close" aria-label="关闭弹窗">×</button></header><div class="dialog-main" id="dialog-main" tabindex="0"></div><footer id="dialog-footer" class="actions"></footer></div></dialog>
+</body></html>

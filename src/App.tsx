@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as api from "@/api";
 import { useApp, routeKey } from "@/store/app";
 import type { Route } from "@/store/app";
@@ -19,6 +19,10 @@ import { onLocate } from "@/modules/locate";
 import * as ProjectsModule from "@/modules/projects";
 import * as KnowledgeModule from "@/modules/knowledge";
 import * as ServersModule from "@/modules/servers";
+import { observeServerChanges } from "@/modules/servers/HostList";
+import { osLabel, osLogoSrc } from "@/modules/servers/hostVisual";
+import { OperationApprovals, type ApprovalReceipt } from "@/modules/servers/OperationApproval";
+import { requestDeploymentSelection } from "@/modules/servers/deploymentSelection";
 import { SettingsCenter } from "@/modules/settings";
 import { UpdateBadge } from "@/modules/update/UpdateBadge";
 
@@ -48,19 +52,39 @@ export default function App() {
      工具进程把待批请求写入共享 SQLite，这里轮询并在界面弹出审批卡片。 */
   const [approvals, setApprovals] = useState<api.PendingApproval[]>([]);
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
+  const [approvalQueueOpen, setApprovalQueueOpen] = useState(false);
+  const [approvalReceipts, setApprovalReceipts] = useState<ApprovalReceipt[]>([]);
+  const [approvalLoadState, setApprovalLoadState] = useState<"loading" | "ready" | "error">("loading");
+  const [approvalReload, setApprovalReload] = useState(0);
+  const approvalInFlight = useRef<string | null>(null);
+  const approvalRevision = useRef(0);
+  const observedApprovals = useRef(new Set<string>());
   const [closingTab, setClosingTab] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const navigation = usePaneWidth("home", "navigation", { default: 224, min: 176, max: 320, side: "left", containerRef: bodyRef, minCenter: 480, disabled: routeKey(route) !== "home" });
 
+  const hostRefreshSequence = useRef(0);
+  const refreshHosts = useCallback(() => {
+    const sequence = ++hostRefreshSequence.current;
+    void api.serverList().then(list => {
+      if (sequence === hostRefreshSequence.current) setHosts(list);
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const stop = observeServerChanges(refreshHosts);
+    return () => { stop(); hostRefreshSequence.current++; };
+  }, [refreshHosts]);
+
   const refresh = useCallback(() => {
     api.listProjects().then(setProjects).catch(() => {});
     api.kbList().then(setLibraries).catch(() => {});
-    api.serverList().then(setHosts).catch(() => {});
+    refreshHosts();
     api.getAvatarStyle().then(style => setAvatarStyle(normalizeAvatarStyle(style))).catch(() => {});
     api.getAvatarImage().then(img => setAvatarPhoto(api.avatarPhotoSrc(img?.path))).catch(() => {});
     Promise.all([api.getSetting("user.name"), api.getSetting("user.email"), api.getSetting("user.role")])
       .then(([name, email, role]) => setProfile({ name: name || "未设置", email: email || "", role: role || "个人工作台" })).catch(() => {});
-  }, []);
+  }, [refreshHosts]);
 
   useEffect(() => {
     refresh();
@@ -107,29 +131,58 @@ export default function App() {
   /* CR-059 二期：轮询待审批命令（3 秒）。失败静默——审批不是主流程，不打扰用户。 */
   useEffect(() => {
     let alive = true;
+    let requested = 0;
+    let applied = 0;
     const poll = () => {
+      const sequence = ++requested;
+      const revision = approvalRevision.current;
       api.serverPendingApprovals()
-        .then(list => { if (alive) setApprovals(previous => (JSON.stringify(previous) === JSON.stringify(list) ? previous : list)); })
-        .catch(() => {});
+        .then(list => {
+          if (!alive || sequence <= applied || revision !== approvalRevision.current) return;
+          applied = sequence;
+          setApprovalLoadState("ready");
+          if (list.some(item => !observedApprovals.current.has(item.id))) setApprovalQueueOpen(true);
+          observedApprovals.current = new Set(list.map(item => item.id));
+          setApprovals(previous => {
+            const inFlight = previous.find(item => item.id === approvalInFlight.current);
+            const next = inFlight && !list.some(item => item.id === inFlight.id) ? [...list, inFlight] : list;
+            return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+          });
+        })
+        .catch(() => { if (alive) setApprovalLoadState("error"); });
     };
     poll();
     const timer = window.setInterval(poll, 3000);
     return () => { alive = false; window.clearInterval(timer); };
-  }, []);
+  }, [approvalReload]);
 
   const decideApproval = async (item: api.PendingApproval, decision: "approve" | "reject") => {
-    if (approvalBusy) return;
+    if (approvalInFlight.current) return;
+    approvalInFlight.current = item.id;
     setApprovalBusy(item.id);
+    let receipt: ApprovalReceipt;
     try {
-      await api.serverDecideApproval(item.id, decision);
-      setApprovals(previous => previous.filter(entry => entry.id !== item.id));
+      const outcome = await api.serverDecideApproval(item.id, decision);
+      const result = outcome.result as { message?: unknown; exitCode?: unknown } | null | undefined;
+      const message = typeof result?.message === "string" ? result.message
+        : outcome.status === "failed" && typeof result?.exitCode === "number" ? `退出码 ${result.exitCode}` : undefined;
+      receipt = { item, status: outcome.status, message, deployment: outcome.deployment };
     } catch (e) {
-      // 过期/已处理：从列表移除并如实提示。
-      setApprovals(previous => previous.filter(entry => entry.id !== item.id));
-      window.alert(String(e instanceof Error ? e.message : e));
+      const message = String(e instanceof Error ? e.message : e);
+      // 未返回结构化结果时不推断远端执行状态，也不在界面提供重试。
+      receipt = { item, status: message === "主机目标、信任或凭据已变化，旧审批失效；请重新申请" ? "invalidated" : "unconfirmed", message };
     } finally {
+      approvalRevision.current += 1;
+      approvalInFlight.current = null;
       setApprovalBusy(null);
     }
+    setApprovals(previous => previous.filter(entry => entry.id !== item.id));
+    setApprovalReceipts(previous => [receipt, ...previous.filter(entry => entry.item.id !== item.id)].slice(0, 20));
+  };
+
+  const closeApprovalQueue = () => {
+    setApprovalQueueOpen(false);
+    // Keep the queue DOM and receipts: closing is not a decision or deletion.
   };
 
   const activePage = route.page === "project" ? "projects" : route.page === "knowledge-lib" ? "knowledge" : route.page === "server" ? "servers" : route.page;
@@ -148,6 +201,16 @@ export default function App() {
   const windowTabSig = windowTabItems.map(item => `${item.key}:${item.label}:${item.active ? 1 : 0}`).join("|");
   const topTabs = useTopWindowTabs({ tabSelector: ".nc-window-tab", items: windowTabItems, deps: [windowTabSig] });
   const hiddenTabItems = windowTabItems.filter(item => topTabs.hiddenKeys.includes(item.key));
+  const tabServerVisual = (item: typeof openWindows[number]) => {
+    if (item.route.page !== "server") return null;
+    const hostId = item.route.hostId;
+    const os = hosts.find(host => host.id === hostId)?.os;
+    const logo = osLogoSrc(os);
+    return logo
+      ? <img className="nc-tab-server-os" src={logo} alt={`${osLabel(os)} 标识`} />
+      : <span className="nc-tab-server-os unknown" role="img" aria-label="系统未知"><Icon name="server" size={14} /></span>;
+  };
+
   const preview = (window as Window & { __DESIGN_PREVIEW__?: boolean }).__DESIGN_PREVIEW__ === true;
   const detail = routeKey(route) !== "home";
 
@@ -164,7 +227,7 @@ export default function App() {
           {openWindows.map(window => (
             <div key={window.key} data-tab-key={window.key} className={`nc-window-tab ${window.key === "home" ? "home-tab" : "object-tab"} ${routeKey(route) === window.key ? "active" : ""}`}>
               <button className="nc-tab-focus" onClick={() => activateWindow(window.key)} title={window.key === "home" ? "首页" : windowTitle(window.route)} aria-label={window.key === "home" ? "首页" : undefined} aria-current={routeKey(route) === window.key ? "page" : undefined}>
-                <Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : "server"} size={window.key === "home" ? 15 : 14} />
+                {tabServerVisual(window) ?? <Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : "server"} size={window.key === "home" ? 15 : 14} />}
                 {window.key !== "home" && <span className="nc-tab-label">{windowTitle(window.route)}</span>}
               </button>
               {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭此Tab，保留内存状态" onClick={() => setClosingTab(window.key)}><Icon name="close" size={12} /></button>}
@@ -176,7 +239,7 @@ export default function App() {
         <div className="nc-topbar-actions">
           <UpdateBadge />
           <button className="chat-iconbtn" aria-label="切换主题" title="切换主题" onClick={toggleTheme}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
-          <button className="chat-iconbtn" aria-label="通知" title="通知" onClick={() => setNotificationsOpen(true)}><Icon name="bell" /></button>
+          <button className="chat-iconbtn" aria-label="通知" title="通知" onClick={() => { if (approvals.length || approvalReceipts.length || approvalLoadState !== "ready") setApprovalQueueOpen(true); else setNotificationsOpen(true); }}><Icon name="bell" /></button>
           {/* CR-070：顶栏右上角头像删除；设置与头像编辑统一走侧栏底部头像入口。 */}
           <span className="nc-window-sep" />
           <div className="nc-window-controls" aria-label={chrome.native ? "窗口控制" : "窗口控制（预览）"}>
@@ -187,6 +250,7 @@ export default function App() {
         </div>
       </header>
       {topTabs.dropdownOpen && hiddenTabItems.length > 0 && <TopWindowTabsDropdown anchorRef={topTabs.moreRef} items={hiddenTabItems} onPick={key => activateWindow(key)} onCloseTab={key => setClosingTab(key)} onClose={topTabs.closeDropdown} />}
+
       <div className="nc-body pane-container" ref={bodyRef}>
         <aside {...navigation.paneProps} className={`${navigation.paneProps.className} sidebar nc-sidebar`} hidden={detail || !navigation.visible} style={{ ...navigation.style, flexBasis: navigation.width }}>
           <div className="nav-label">工作空间</div>
@@ -227,19 +291,17 @@ export default function App() {
       {chrome.closeToken && <Modal title="关闭栖造窗口？" width={460} onClose={() => void chrome.cancelClose()} footer={<><button className="btn" onClick={() => void chrome.cancelClose()}>取消，继续编辑</button><button className="btn danger" onClick={() => void chrome.confirmClose()}>确认退出</button></>}><p>退出会结束当前应用，尚未保存的编辑和内存仿真草稿可能丢失，正在运行的本机会话也会随进程结束。此操作不会删除项目目录。若需要保存，请取消并先保存。</p>{chrome.error && <p role="alert">{chrome.error}</p>}</Modal>}
       {chrome.error && !chrome.closeToken && <div className="nc-window-error" role="status">{chrome.error}<button aria-label="关闭窗口操作提示" onClick={chrome.clearError}><Icon name="close" size={14} /></button></div>}
       {notificationsOpen && <Modal title="通知" width={460} onClose={() => setNotificationsOpen(false)}><p>目前没有可读取的系统通知。项目的待处理需求在工作台中查看。</p></Modal>}
-      {/* CR-059 二期：内置 AI 工具提交的高风险命令待审批。批准即执行，故给出完整命令与主机。 */}
-      {approvals.length > 0 && <Modal title="高风险命令待审批" width={560} onClose={() => { /* 审批必须显式决定，不允许静默关闭 */ }} footer={<span className="small muted">批准后立即在对应主机执行一次；拒绝不执行。</span>}>
-        <p className="small">AI 通过内置工具提交了 {approvals.length} 条高风险命令，需要你逐条决定。</p>
-        {approvals.map(item => <div key={item.id} className="approval-card" style={{ marginBottom: 10 }}>
-          <b>{item.hostName ?? item.hostId} · 高风险</b>
-          <pre className="mono small" style={{ whiteSpace: "pre-wrap", margin: "6px 0" }}>{item.command}</pre>
-          <div className="row">
-            <button className="btn danger sm" disabled={approvalBusy === item.id} onClick={() => void decideApproval(item, "approve")}>{approvalBusy === item.id ? "处理中…" : "批准执行"}</button>
-            <button className="btn sm" disabled={approvalBusy === item.id} onClick={() => void decideApproval(item, "reject")}>拒绝</button>
-            <span className="small muted">提交于 {new Date(item.createdAt).toLocaleTimeString()}，10 分钟内有效</span>
-          </div>
-        </div>)}
-      </Modal>}
+      <OperationApprovals items={approvals} busy={approvalBusy} receipts={approvalReceipts} open={approvalQueueOpen}
+        loadState={approvalLoadState} onReload={() => {setApprovalLoadState("loading");setApprovalReload(n=>n+1);}}
+        onOpenDeployment={view => {if (!view.jobId || !view.remoteRunId) return;
+          // FEAT016 owns this stored, one-consumer readonly intent and Workbench guard.
+          if (![view.requestId,view.projectId,view.sessionId,view.hostId,view.planId,view.jobId].every(v=>typeof v==="string"&&v.length>0&&v.length<=128)) {
+            throw new Error("部署任务缺少原审批项目及会话绑定，无法定位");
+          }
+          requestDeploymentSelection({requestId:view.requestId,projectId:view.projectId,sessionId:view.sessionId,
+            hostId:view.hostId,planId:view.planId,jobId:view.jobId});
+          setApprovalQueueOpen(false);openObject({page:"server",hostId:view.hostId});}}
+        decide={(item, decision) => void decideApproval(item, decision)} onClose={closeApprovalQueue} />
     </div>
   );
 }
@@ -261,17 +323,30 @@ function HomeWindow({ route, visible }: { route: Route; visible: boolean }) {
 }
 
 function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Extract<Route, { page: "project" }>["tab"]; visible: boolean }) {
-  const { aiVisible, aiWidth, setAiWidth, featureTargets } = useApp();
+  const { aiVisible, aiWidth, setAiWidth, projectAiOverlay, featureTargets } = useApp();
   const [project, setProject] = useState<api.Project | null>(null);
   const officeVersion = useOfficeVersion();
   const [chatController, setChatController] = useState<ChatController | null>(null);
   const [workbenchChatSlot, setWorkbenchChatSlot] = useState<HTMLDivElement | null>(null);
   const [sidebarChatSlot, setSidebarChatSlot] = useState<HTMLDivElement | null>(null);
   const layoutRef = useRef<HTMLDivElement>(null);
+  const sidebarDraftSelection = useRef<{ element: HTMLTextAreaElement; value: string; start: number; end: number; direction: "forward" | "backward" | "none" } | null>(null);
+  const restoreSidebarDraft = useRef(false);
+  const rememberSidebarDraft = useCallback(() => {
+    const element = layoutRef.current?.querySelector<HTMLTextAreaElement>(".project-chat-surface textarea.chat-ta");
+    if (element) sidebarDraftSelection.current = { element, value: element.value, start: element.selectionStart, end: element.selectionEnd, direction: element.selectionDirection };
+  }, []);
+  useEffect(() => {
+    window.addEventListener("resize", rememberSidebarDraft, true);
+    return () => window.removeEventListener("resize", rememberSidebarDraft, true);
+  }, [rememberSidebarDraft]);
   const preferencesRef = useRef({ visible: aiVisible, width: aiWidth });
   if (visible) preferencesRef.current = { visible: aiVisible, width: aiWidth };
   const preferences = preferencesRef.current;
-  const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 468, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376, visible: preferences.visible, disabled: !visible });
+  const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 468, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376,
+    overlay: projectAiOverlay, overlayInset: projectAiOverlay ? 70 : 16,
+    maxAvailable: projectAiOverlay ? () => Math.min(window.innerWidth <= 720 ? 372 : 392, Math.max(0, window.innerWidth - 70)) : undefined,
+    visible: preferences.visible, disabled: !visible });
   useEffect(() => {
     let alive = true;
     api.listProjects().then(projects => { if (alive) setProject(projects.find(project => project.id === projectId) ?? null); }).catch(() => {});
@@ -287,8 +362,30 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Ex
      只改变同一portal容器的位置，隐藏页面与关闭侧栏不卸载会话。 */
   const onWorkbench = tab === "workbench";
   const showSidebar = preferences.visible && ai.visible && !onWorkbench;
+  useLayoutEffect(() => {
+    if (!visible || !showSidebar || !restoreSidebarDraft.current) return;
+    restoreSidebarDraft.current = false;
+    const frame = window.requestAnimationFrame(() => {
+      const snapshot = sidebarDraftSelection.current;
+      if (!snapshot) return;
+      const element = snapshot.element;
+      if (!element.isConnected || !element.getClientRects().length) return;
+      if (element.value === snapshot.value) element.setSelectionRange(snapshot.start, snapshot.end, snapshot.direction);
+      element.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [visible, showSidebar]);
   return (
-    <div className="nc-project-window pane-container" ref={layoutRef}>
+    <div className="nc-project-window pane-container" ref={layoutRef}
+      onPointerDownCapture={event => {
+        if (event.target instanceof Element && event.target.closest(".pw-ai-toggle") && showSidebar) rememberSidebarDraft();
+      }}
+      onClickCapture={event => {
+        if (event.target instanceof Element && event.target.closest(".pw-ai-toggle")) {
+          if (showSidebar) rememberSidebarDraft();
+          restoreSidebarDraft.current = !showSidebar;
+        }
+      }}>
       <div className="nc-project-content"><ProjectsModule.Workspace projectId={projectId} tab={tab} visible={visible} chatController={chatController} chatSlotRef={setWorkbenchChatSlot} /></div>
       {project && <aside {...ai.paneProps} hidden={!showSidebar} className={`${ai.paneProps.className} nc-chat-host`} style={ai.style}>
         <ResizeHandle pane={ai} label="AI 侧栏" />
@@ -300,7 +397,6 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Ex
           variant={onWorkbench ? "workbench" : "sidebar"} className={onWorkbench ? "wb-chat-panel" : undefined}
           onController={setChatController} featureTarget={featureTargets[project.id] ?? null} />
       </ProjectChatHost>}
-      {project && onWorkbench && preferences.visible && <div className="pane-controls"><span className="nc-workbench-note" title="工作台已包含会话区，此页签不显示独立 AI 侧栏">会话区已合并在工作台</span></div>}
     </div>
   );
 }

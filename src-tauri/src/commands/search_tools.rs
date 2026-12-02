@@ -15,7 +15,7 @@
 //! 未验证：真实网络抓取（DuckDuckGo/Bing/Tavily 结果页结构随版本变化）需实际联网复验；
 //! SSRF 仅做主机名/字面 IP 黑名单，未做 DNS 解析防重绑定（见 LLD 限制）。
 
-use crate::commands::ai_tools::ToolContext;
+use crate::commands::ai_tools::{file_scope::{AccessPolicy, PathProof}, ToolContext};
 use crate::db;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -76,12 +76,14 @@ fn write_secrets(data_dir: &Path, map: &BTreeMap<String, String>) -> Result<(), 
 
 // ---------- 项目与授权目录 ----------
 fn resolve_project(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+    let bound = ctx.project_id.as_deref().filter(|v| !v.trim().is_empty())
+        .ok_or("本地搜索要求可信项目绑定；模型参数不能建立或切换项目")?;
     if let Some(pid) = args.get("projectId").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) {
-        return Ok(pid.to_string());
+        if pid != bound {
+            return Err("搜索项目与会话绑定不一致".into());
+        }
     }
-    ctx.project_id
-        .clone()
-        .ok_or_else(|| "会话未绑定项目且未提供 projectId".to_string())
+    Ok(bound.to_owned())
 }
 
 fn scope_for_session(session_id: &str) -> String {
@@ -359,6 +361,35 @@ fn rel_display(root: &Path, p: &Path) -> String {
         .unwrap_or_else(|_| p.to_string_lossy().replace('\\', "/"))
 }
 
+fn current_search_scope(
+    ctx: &ToolContext,
+    project: &str,
+    roots: &[PathBuf],
+    policy: &AccessPolicy,
+) -> Result<(), String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    policy.ensure_current(conn, ctx)?;
+    if search_roots(conn, ctx, project)? != roots {
+        return Err("FILE_SCOPE_CHANGED: 会话搜索范围已变化，请重新检索".into());
+    }
+    Ok(())
+}
+
+fn finish_search(
+    ctx: &ToolContext,
+    project: &str,
+    roots: &[PathBuf],
+    policy: &AccessPolicy,
+    proofs: &[PathProof],
+) -> Result<(), String> {
+    current_search_scope(ctx, project, roots, policy)?;
+    for proof in proofs {
+        proof.verify(policy)?;
+    }
+    current_search_scope(ctx, project, roots, policy)
+}
+
 /// fs_grep：在项目授权目录内按正则检索文件内容。
 pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let project_id = resolve_project(ctx, args)?;
@@ -384,16 +415,19 @@ pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, Str
         None => None,
     };
 
-    let (roots, starts) = {
+    let (authorized_roots, roots, starts, policy) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        let roots = search_roots(conn, ctx, &project_id)?;
+        let authorized_roots = search_roots(conn, ctx, &project_id)?;
+        let policy = AccessPolicy::load(conn, ctx, &project_id)?;
+        let roots: Vec<_> = authorized_roots.iter().filter(|root| policy.visible_entry(root)).cloned().collect();
         let mut starts: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut scope_miss = false;
         let mut last_err: Option<String> = None;
         for root in &roots {
             match start_under_root(root, sub_path) {
-                Ok(start) => starts.push((root.clone(), start)),
+                Ok(start) if policy.visible_entry(&start) => starts.push((root.clone(), start)),
+                Ok(_) => last_err = Some("KNOWLEDGE_OR_PRIVATE_SCOPE_DENIED: 搜索起点不在允许读取的范围内".into()),
                 Err(e) if e == "OUT_OF_SCOPE" => scope_miss = true,
                 Err(e) => last_err = Some(e),
             }
@@ -405,15 +439,18 @@ pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, Str
                 last_err.unwrap_or_else(|| "没有可搜索的目录".into())
             });
         }
-        (roots, starts)
+        (authorized_roots, roots, starts, policy)
     };
 
     let mut matches: Vec<Value> = Vec::new();
+    let mut proofs = Vec::new();
     let mut truncated = false;
     'outer: for (root, start) in &starts {
+        let filter = policy.clone();
         let walker = ignore::WalkBuilder::new(start)
             .standard_filters(true)
             .follow_links(false)
+            .filter_entry(move |entry| filter.visible_entry(entry.path()))
             .build();
         for ent in walker.flatten() {
             if matches.len() >= max_results {
@@ -430,29 +467,28 @@ pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, Str
                     continue;
                 }
             }
-            let meta = match std::fs::metadata(path) {
-                Ok(m) => m,
+            current_search_scope(ctx, &project_id, &authorized_roots, &policy)?;
+            let file = match policy.open(root, path) {
+                Ok(file) => file,
                 Err(_) => continue,
             };
-            if meta.len() > MAX_FILE_BYTES {
-                continue;
-            }
-            let mut sample = vec![0u8; 8192];
-            let mut f = match std::fs::File::open(path) {
-                Ok(f) => f,
-                Err(_) => continue,
+            let bytes = match file.bytes(MAX_FILE_BYTES) {
+                Ok(bytes) if !is_probably_binary(&bytes) => bytes,
+                _ => continue,
             };
-            let n = f.read(&mut sample).unwrap_or(0);
-            if is_probably_binary(&sample[..n]) {
-                continue;
-            }
-            drop(f);
-            let content = match std::fs::read_to_string(path) {
+            let content = match String::from_utf8(bytes) {
                 Ok(c) => c,
                 Err(_) => continue,
             };
+            file.verify()?;
+            current_search_scope(ctx, &project_id, &authorized_roots, &policy)?;
+            let mut recorded = false;
             for (i, line) in content.lines().enumerate() {
                 if re.is_match(line) {
+                    if !recorded {
+                        proofs.push(file.proof_bytes(content.as_bytes()));
+                        recorded = true;
+                    }
                     matches.push(json!({
                         "path": path.to_string_lossy().to_string(),
                         "relative": rel_display(root, path),
@@ -467,6 +503,7 @@ pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, Str
             }
         }
     }
+    finish_search(ctx, &project_id, &authorized_roots, &policy, &proofs)?;
     Ok(json!({
         "matches": matches,
         "count": matches.len(),
@@ -495,18 +532,27 @@ pub(crate) fn tool_fs_glob(ctx: &ToolContext, args: &Value) -> Result<Value, Str
         .map_err(|e| format!("glob 无效：{e}"))?;
     let matcher = glob.compile_matcher();
 
-    let roots = {
+    let (authorized_roots, roots, policy) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        search_roots(conn, ctx, &project_id)?
+        let authorized = search_roots(conn, ctx, &project_id)?;
+        let policy = AccessPolicy::load(conn, ctx, &project_id)?;
+        let roots: Vec<_> = authorized.iter().filter(|root| policy.visible_entry(root)).cloned().collect();
+        if roots.is_empty() {
+            return Err("KNOWLEDGE_OR_PRIVATE_SCOPE_DENIED: 当前搜索根没有允许读取的范围".into());
+        }
+        (authorized, roots, policy)
     };
 
     let mut files: Vec<Value> = Vec::new();
+    let mut proofs = Vec::new();
     let mut truncated = false;
     'outer: for root in &roots {
+        let filter = policy.clone();
         let walker = ignore::WalkBuilder::new(root)
             .standard_filters(true)
             .follow_links(false)
+            .filter_entry(move |entry| filter.visible_entry(entry.path()))
             .build();
         for ent in walker.flatten() {
             if files.len() >= max_results {
@@ -520,6 +566,13 @@ pub(crate) fn tool_fs_glob(ctx: &ToolContext, args: &Value) -> Result<Value, Str
             let rel = rel_display(root, path);
             let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if matcher.is_match(rel.as_str()) || matcher.is_match(fname) {
+                current_search_scope(ctx, &project_id, &authorized_roots, &policy)?;
+                let file = match policy.open(root, path) {
+                    Ok(file) => file,
+                    Err(_) => continue,
+                };
+                file.verify()?;
+                proofs.push(file.proof());
                 files.push(json!({
                     "path": path.to_string_lossy().to_string(),
                     "relative": rel,
@@ -527,6 +580,7 @@ pub(crate) fn tool_fs_glob(ctx: &ToolContext, args: &Value) -> Result<Value, Str
             }
         }
     }
+    finish_search(ctx, &project_id, &authorized_roots, &policy, &proofs)?;
     Ok(json!({
         "files": files,
         "count": files.len(),

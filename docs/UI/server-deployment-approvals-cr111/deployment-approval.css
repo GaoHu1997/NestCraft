@@ -1,0 +1,19 @@
+.dialog, .dialog-body, .approval, .approval-title > div { min-width: 0; }
+.approval-title i { flex: 0 0 auto; white-space: normal; max-width: 88px; }
+.dialog-body:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: var(--r-xs); }
+.deployment-meta { display: grid; gap: 5px; font: 10px/1.55 var(--mono); overflow-wrap: anywhere; }
+.deployment-meta div { display: grid; grid-template-columns: 74px minmax(0,1fr); gap: 7px; }
+.deployment-meta dt { color: var(--muted); }
+.deployment-recipe { border: 1px solid var(--line-soft); border-radius: 6px; background: var(--surface-2); min-width: 0; }
+.deployment-recipe summary { cursor: pointer; padding: 7px 9px; font-size: 11px; }
+.deployment-recipe pre { margin: 0; border: 0; border-top: 1px solid var(--line-soft); background: transparent; padding: 8px 9px; font: 10px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.deployment-job { border: 1px solid var(--line-soft); border-radius: 6px; padding: 8px 9px; display: grid; gap: 6px; }
+.deployment-job .job-state { font-size: 11px; color: var(--ink-2); }
+.deployment-job .btn { justify-self: start; font-size: 11px; padding: 5px 9px; }
+.job-detail { margin-top: 16px; }
+.job-detail pre { font: 11px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.queue-message { padding: 16px 4px; color: var(--muted); font-size: 12px; }
+.queue-message .btn { margin-top: 10px; }
+.fixture { background: var(--surface); padding: 4px 7px; border: 1px solid var(--line); border-radius: 7px; }
+.server-page { min-width: 0; }
+@media (max-width:640px) { .deployment-meta div { grid-template-columns: 62px minmax(0,1fr); gap: 5px; } .fixture { right: 6px; justify-content: space-between; } .fixture select { max-width: 160px; } }

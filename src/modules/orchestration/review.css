@@ -17,4 +17,3 @@ html[data-theme="dark"] .orch-review,html[data-theme="dark"] .orch-review-config
 .orch-review-member-fields input,.orch-review-member-fields select[aria-label$=" 模型"]{font-size:13px;border-color:var(--rv-line);border-radius:5px}.orch-review-remove{padding:5px 10px}
 .orch-review-result{margin-bottom:0}.orch-review-result summary{cursor:pointer;font-weight:600}.orch-review-result-body{margin-top:10px}.orch-review-result-body p{margin:1em 0;line-height:1.5}
 @media(max-width:760px){.orch-review{padding:12px;overflow:visible;}.orch-review-member-card{min-width:150px;}.orch-review-thread{max-height:440px;}.orch-review-vote{border-radius:8px;}.orch-review-message-head{gap:5px;}}
-

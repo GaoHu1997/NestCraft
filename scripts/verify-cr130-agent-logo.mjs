@@ -81,4 +81,3 @@ try {
   await writeFile(join(out,"results.json"),JSON.stringify({results,exceptions},null,2));
   console.log(JSON.stringify({results,exceptions}));
 }
-
