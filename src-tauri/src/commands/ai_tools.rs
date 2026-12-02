@@ -549,7 +549,7 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
         ToolDef {
             name: "knowledge_entities",
             registry_id: "knowledge.entities",
-            description: "按类型查询项目已授权知识库中的实体图；节点≤50、边≤100、证据≤2、引文≤400字符，结构化且只读。",
+            description: "查询项目已授权知识库的实体关系图。应用启动、保存、导入和外部变更后自动同步，无需用户手动重建；支持实体搜索、邻域、有向路径与逐字来源证据。节点≤50、边≤100、证据≤2、引文≤400字符，只读。",
             schema: schema_obj(json!({
                 "libraryId": {"type":"string"}, "libId":{"type":"string"},
                 "kind":{"type":"string","enum":["overview","search","neighborhood","path"]},
@@ -567,7 +567,7 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
         ToolDef {
             name: "knowledge_graph",
             registry_id: "knowledge.graph",
-            description: "展开知识图谱邻域：depth 1-3，节点≤50、边≤100；只读结构，不返回正文。",
+            description: "展开 Markdown 文档双链图邻域：depth 1-3，节点≤50、边≤100；只读结构，不返回正文。查询实体关系、关系路径或来源证据请用 knowledge_entities。",
             schema: schema_obj(json!({
                 "noteId": { "type": "string", "description": "中心笔记 ID；省略则整库概览" },
                 "depth": { "type": "integer", "minimum": 1, "maximum": 3 },

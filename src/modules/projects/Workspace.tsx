@@ -24,10 +24,12 @@ import { blankNodeForm, frontMatter, patchFrontMatter, stripFrontMatter, acSecti
 import { flattenRequirements, mergeRequirementSources, normalizedSource } from "./requirementSources";
 import { PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
+import { OrchestrationPanel } from "@/modules/orchestration/OrchestrationPanel";
+import { OrchestrationArtifacts } from "@/modules/orchestration/OrchestrationArtifacts";
 import "./projects.css";
 import "@/modules/office/office.css";
 
-type Tab = "workbench" | "requirements" | "design" | "tasks" | "code";
+type Tab = "workbench" | "requirements" | "design" | "tasks" | "code" | "orchestration";
 
 /** UI-BUG023-v1：未访问页不执行其effect；首次进入后只隐藏，不销毁编辑与滚动实例。 */
 function VisitedPane({ selected, active, children }: { selected: boolean; active: boolean; children: ReactNode }) {
@@ -79,7 +81,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
      CR-082：页签形态由纯图标改为「电脑（显示器）图标 + 文字『工作台』」。 */
   const pwTabList: [Tab, string][] = project?.kind === "code"
     ? [["workbench", "工作台"], ["requirements", "需求"], ["design", "设计"], ["tasks", "任务"], ["code", "编码"]]
-    : [["workbench", "工作台"], ["code", "文档"], ["design", "成果"]];
+    : [["workbench", "工作台"], ["code", "文档"], ["orchestration", "编排"], ["design", "成果"]];
   const pwTabItems = pwTabList.map(([key, label]) => ({ key, label, active: tab === key }));
   const pwTabSig = pwTabItems.map(item => `${item.key}:${item.label}:${item.active ? 1 : 0}`).join("|");
   const pwTabsOverflow = useTabOverflow({ tabSelector: ".pw-tab", items: pwTabItems, deps: [pwTabSig] });
@@ -141,7 +143,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
       {project.kind === "code" ? <>
         <VisitedPane key={`${scope}:requirements`} selected={tab === "requirements"} active={active && tab === "requirements"}><RequirementsPane project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)} onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} /></VisitedPane>
         <VisitedPane key={`${scope}:design`} selected={tab === "design"} active={active && tab === "design"}><DesignPane project={project} focus={designFocus} /></VisitedPane>
-        <VisitedPane key={`${scope}:tasks`} selected={tab === "tasks"} active={active && tab === "tasks"}><TasksPane project={project} onRequirements={() => changeTab("requirements")} /></VisitedPane>
+        <VisitedPane key={`${scope}:tasks`} selected={tab === "tasks"} active={active && tab === "tasks"}><TaskViews project={project} active={active && tab === "tasks"} onRequirements={() => changeTab("requirements")} /></VisitedPane>
         <VisitedPane key={`${scope}:code`} selected={tab === "code"} active={active && tab === "code"}><CodePane project={project} visible={active && tab === "code"} /></VisitedPane>
       </> : <OfficeWorkspace project={project} tab={tab} active={active} onOpenFile={() => changeTab("code")} />}
     </div>
@@ -160,8 +162,26 @@ function OfficeWorkspace({ project, tab, active, onOpenFile }: { project: api.Pr
         <div className="pane-controls"><PaneToggle pane={filePane} label="办公文件" /></div>
       </div>
     </section>
-    <section className="pw-pane" hidden={tab !== "design"}><OfficeArtifacts projectId={project.id} onOpenFile={fileId => { officeLocateFile(project.id, fileId); onOpenFile(); }} /></section>
+    <VisitedPane selected={tab === "orchestration"} active={active && tab === "orchestration"}><OrchestrationPanel project={project} active={active && tab === "orchestration"} /></VisitedPane>
+    <section className="pw-pane" hidden={tab !== "design"}><OrchestrationArtifacts project={project} active={active && tab === "design"} /><OfficeArtifacts projectId={project.id} onOpenFile={fileId => { officeLocateFile(project.id, fileId); onOpenFile(); }} /></section>
   </>;
+}
+
+/** CR-121：两个子页首次访问后保活；切换不清任务筛选、已选批次或编排草稿。 */
+function TaskViews({ project, active, onRequirements }: { project: api.Project; active: boolean; onRequirements: () => void }) {
+  const [section, setSection] = useState<"records" | "orchestration">("records");
+  const [visited, setVisited] = useState({ records: true, orchestration: false });
+  const select = (next: "records" | "orchestration") => { setSection(next); setVisited(old => ({ ...old, [next]: true })); };
+  return <div className="orch-task-host"><div className="orch-task-shell">
+    <nav className="orch-task-nav" aria-label="任务二级菜单">
+      <button className={section === "records" ? "on" : ""} aria-current={section === "records" ? "page" : undefined} onClick={() => select("records")}><Icon name="list" size={14} />任务记录</button>
+      <button className={section === "orchestration" ? "on" : ""} aria-current={section === "orchestration" ? "page" : undefined} onClick={() => select("orchestration")}><Icon name="workflow" size={14} />编排</button>
+      <select aria-label="任务二级菜单" value={section} onChange={e => select(e.target.value as "records" | "orchestration")}><option value="records">任务记录</option><option value="orchestration">编排</option></select>
+      <p className="orch-task-nav-note">任务记录保留原查看入口。流程编排与运行在本项目内独立管理。</p>
+    </nav>
+    <div className="orch-task-content" hidden={section !== "records"}>{visited.records && <TasksPane project={project} onRequirements={onRequirements} />}</div>
+    <div className="orch-task-content" hidden={section !== "orchestration"}>{visited.orchestration && <OrchestrationPanel project={project} active={active && section === "orchestration"} />}</div>
+  </div></div>;
 }
 
 function normalizePath(path: string) { return path.replace(/\\/g, "/").replace(/^\/\/?\?\//, "").replace(/\/$/, "").toLowerCase(); }
@@ -702,8 +722,10 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
     setError(null);
     api.executionTaskList(project.id)
       .then(list => {
-        setTasks(list);
-        setSelected(prev => (prev && list.some(t => t.id === prev) ? prev : (list[0]?.id ?? null)));
+        // CR-121：编排节点账本使用内部执行键，其用户视图在「编排 → 运行」，不冒充研发 Story。
+        const records = list.filter(task => !task.storyId.startsWith("flow:"));
+        setTasks(records);
+        setSelected(prev => (prev && records.some(t => t.id === prev) ? prev : (records[0]?.id ?? null)));
       })
       .catch(e => setError(String(e)))
       .finally(() => setLoading(false));

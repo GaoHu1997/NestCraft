@@ -278,6 +278,20 @@ pub(crate) fn stats(
         }
     }
 
+    // CR-121：编排是独立受管调用，不伪造聊天message；未知计量不记为零用量。
+    let mut orchestration_unknown = std::collections::BTreeSet::new();
+    let has_orchestration: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='orchestration_usage')", [], |r|r.get(0)).unwrap_or(false);
+    if has_orchestration {
+        let mut stmt = conn.prepare("SELECT createdAt,inputTokens,outputTokens,cacheTokens,modelId,providerId,cliId FROM orchestration_usage WHERE createdAt>=?1 AND createdAt<?2").map_err(|e|e.to_string())?;
+        let mapped = stmt.query_map([from_ms,to_ms],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?))).map_err(|e|e.to_string())?;
+        for row in mapped {
+            let(created,input,output,cache,model,provider,cli)=row.map_err(|e|e.to_string())?;
+            let local=chrono::Local.timestamp_millis_opt(created).single().ok_or("时间戳无效")?;
+            let day=local.format("%Y-%m-%d").to_string();
+            let(Some(input),Some(output))=(input,output)else{if day>=from_day{orchestration_unknown.insert(cli);}continue;};
+            rows.push(Row{day,hour:local.format("%H").to_string().parse().unwrap_or(0),input,output,cache:cache.unwrap_or(0),model:Some(model),provider:Some(provider),cli:Some(cli),source:"orchestration"});
+        }
+    }
     let mut totals = UsageTotals { input_tokens: 0, output_tokens: 0, cache_tokens: 0, requests: 0, cache_hit_rate: None };
     let mut days: std::collections::BTreeMap<String, UsageDay> = std::collections::BTreeMap::new();
     let mut hours: Vec<UsageHour> = (0..24)
@@ -388,7 +402,7 @@ pub(crate) fn stats(
         hours,
         models,
         providers,
-        unknown_sources: 0, // 有记录的行都带来源；无记录处由空列表表达
+        unknown_sources: orchestration_unknown.len() as i64,
     })
 }
 

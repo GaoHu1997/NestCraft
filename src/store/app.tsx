@@ -4,7 +4,7 @@ import * as api from "@/api";
 export type Route =
   | { page: "workbench" }
   | { page: "projects" }
-  | { page: "project"; projectId: string; tab: "workbench" | "requirements" | "design" | "tasks" | "code" }
+  | { page: "project"; projectId: string; tab: "workbench" | "requirements" | "design" | "tasks" | "code" | "orchestration" }
   | { page: "knowledge" }
   | { page: "knowledge-lib"; libId: string; noteId?: string }
   | { page: "servers" }
@@ -62,7 +62,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [aiPreferences, setAiPreferences] = useState<Record<string, { visible: boolean; width: number }>>({});
   const [featureTargets, setFeatureTargets] = useState<Record<string, { featureId: string; featureTitle: string } | null>>({});
   const route = windows.find(window => window.key === activeKey)?.route ?? windows[0].route;
-  const aiPreference = aiPreferences[activeKey] ?? { visible: true, width: 520 };
+  const aiPreference = aiPreferences[activeKey] ?? { visible: true, width: 468 };
 
   useEffect(() => {
     api.getTheme().then(value => {
@@ -124,7 +124,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setAiVisible = useCallback((visible: boolean) => {
     setAiPreferences(previous => ({
       ...previous,
-      [activeKey]: { width: previous[activeKey]?.width ?? 520, visible },
+      [activeKey]: { width: previous[activeKey]?.width ?? 468, visible },
     }));
   }, [activeKey]);
   const setAiWidth = useCallback((width: number) => {

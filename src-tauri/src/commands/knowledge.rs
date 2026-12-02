@@ -32,6 +32,8 @@ pub mod compile_host;
 pub(crate) mod parser;
 #[path = "kb_snapshot.rs"]
 pub mod snapshot;
+#[path = "kb_auto.rs"]
+pub mod auto;
 #[path = "kb_entities.rs"]
 pub mod entities;
 #[path = "kb_transfers.rs"]
@@ -151,6 +153,29 @@ fn filename(rel: &str) -> String {
     rel.rsplit('/').next().unwrap_or_default().to_string()
 }
 
+fn fence_source_tx(conn: &Connection, id: &str) -> Result<(), String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_snap_control')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if exists {
+        snapshot::invalidate_source_tx(conn, id)?;
+    }
+    Ok(())
+}
+
+fn touch_source(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE knowledge_library SET revision=revision+1 WHERE id=?1 AND enabled=1",
+        [id],
+    )
+    .map_err(|error| error.to_string())?;
+    fence_source_tx(conn, id)
+}
+
 /// CR-030-D1：保存/上传发布事务。同一事务内完成：
 /// ① md 登记 note_index（保持 noteCount 语义 = Markdown 篇数，前端展示不变）；
 /// ② 切片 + chunk/词项替换 + indexEpoch++（kb_index::republish_note_tx）；
@@ -178,8 +203,9 @@ fn publish_note(conn: &Connection, id: &str, rel: &str, content: &str) -> Result
         links::ensure_schema(&tx)?;
         links::replace_for_note(&tx, id, &note_id, rel, content)?;
     }
-    tx.execute("UPDATE knowledge_library SET revision=revision+1 WHERE id=?1 AND enabled=1", [id]).map_err(|e| e.to_string())?;
+    touch_source(&tx, id)?;
     tx.commit().map_err(|e| e.to_string())?;
+    auto::schedule(id, "保存知识正文");
     // CR-089：语义向量与正文解耦；编码失败只记日志，不影响已保存的正文。
     if is_md {
         // BUG-016: never infer while the save command holds MUTATION/shared DB.
@@ -191,8 +217,11 @@ fn publish_note(conn: &Connection, id: &str, rel: &str, content: &str) -> Result
 fn saved_note(conn: &Connection, id: &str, rel: &str, content: String, fallback_id: Option<&str>) -> NoteContent {
     let (note_id, error) = match publish_note(conn,id,rel,&content) {
         Ok(id) => (id,None),
-        Err(e) => (fallback_id.map(str::to_string).unwrap_or_else(|| files::file_id(rel)),
-            Some(format!("文件已保存，但派生索引更新失败；请重建索引，不要重复创建：{e}"))),
+        Err(e) => {
+            auto::schedule(id, "保存后派生索引失败，自动修复");
+            (fallback_id.map(str::to_string).unwrap_or_else(|| files::file_id(rel)),
+                Some(format!("文件已保存，派生索引将在后台自动修复；不要重复创建：{e}")))
+        },
     };
     NoteContent { note_id, title: title(rel,&content), relative_uri: rel.into(), hash: Some(files::hash(content.as_bytes())), content, index_error: error }
 }
@@ -239,8 +268,9 @@ fn scan_notes(conn: &Connection, id: &str, root: &mut files::SafeRoot) -> Result
     crate::commands::kb_index::republish_library_tx(&tx, id, &library_files)?;
     links::ensure_schema(&tx)?;
     links::rebuild_tx(&tx, id, root)?;
-    tx.execute("UPDATE knowledge_library SET revision=revision+1 WHERE id=?1 AND enabled=1",[id]).map_err(|e| e.to_string())?;
+    touch_source(&tx, id)?;
     tx.commit().map_err(|e| e.to_string())?;
+    auto::schedule(id, "重新扫描知识库");
     Ok(md_count)
 }
 
@@ -307,6 +337,7 @@ fn provision_library_dir(knowledge_root: &Path, name: &str) -> Result<PathBuf, S
 pub fn kb_update_meta(id: String, name: Option<String>, owner: Option<String>, description: Option<String>) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    let mut source_changed = false;
     if let Some(n) = name {
         let n = n.trim();
         if n.is_empty() { return Err("知识库名称不能为空".into()); }
@@ -319,6 +350,7 @@ pub fn kb_update_meta(id: String, name: Option<String>, owner: Option<String>, d
             if dest.exists() { return Err("同名知识库目录已存在，未改名".into()); }
             std::fs::rename(&source_path, &dest).map_err(|_| "无法按新名称移动知识库目录，未改名".to_string())?;
             conn.execute("UPDATE knowledge_library SET sourceRef=?2 WHERE id=?1", rusqlite::params![id, dest.to_string_lossy().as_ref()]).map_err(|e| e.to_string())?;
+            source_changed = true;
         }
         conn.execute("UPDATE knowledge_library SET name=?2 WHERE id=?1", rusqlite::params![id, n]).map_err(|e| e.to_string())?;
     }
@@ -327,6 +359,10 @@ pub fn kb_update_meta(id: String, name: Option<String>, owner: Option<String>, d
     }
     if let Some(d) = description {
         conn.execute("UPDATE knowledge_library SET description=?2 WHERE id=?1", rusqlite::params![id, d]).map_err(|e| e.to_string())?;
+    }
+    if source_changed {
+        touch_source(conn, &id)?;
+        auto::schedule(&id, "知识库目录重命名");
     }
     Ok(())
 }
@@ -357,6 +393,7 @@ pub(crate) fn kb_save_inner(name: &str, source_ref: &str) -> Result<String, Stri
         "INSERT INTO knowledge_library(id,name,sourceKind,sourceRef,revision,enabled,createdAt) VALUES(?1,?2,'managed-directory',?3,0,1,?4)",
         rusqlite::params![id,name.trim(),root.path.to_string_lossy(),now_ms()],
     ).map_err(|e| e.to_string())?;
+    auto::schedule(&id, "新建知识库");
     Ok(id)
 }
 /// CR-051：设置知识库内置图标。None/空串=清空（展示层回来源默认）；其余必须命中共用 50 个白名单。
@@ -483,7 +520,10 @@ pub fn kb_create_folder(id: String, parent_relative_uri: String, name: String) -
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    files::create_folder(&mut enabled_root(conn,&id)?,&parent_relative_uri,&name)
+    let node = files::create_folder(&mut enabled_root(conn,&id)?,&parent_relative_uri,&name)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "新建知识目录");
+    Ok(node)
 }
 #[tauri::command]
 pub fn kb_create_markdown(id: String, parent_relative_uri: String, name: String, content: String) -> Result<NoteContent, String> {
@@ -507,6 +547,8 @@ pub fn kb_save_markdown(id: String, note_id: String, expected_hash: String, cont
         crate::commands::memory_store::update_content(conn,&memory_id,&body,None)?;
         crate::commands::memory::rebuild_profile(conn,"global")?;
         memory_sync::sync_locked(conn,&id)?;
+        touch_source(conn, &id)?;
+        auto::schedule(&id, "保存个人记忆正文");
         return read_note(conn,&id,&note_id);
     }
     Ok(saved_note(conn,&id,&rel,content,Some(&note_id)))
@@ -530,6 +572,8 @@ pub fn kb_create_diagram(id: String, parent_relative_uri: String, name: String, 
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let rel = files::create_diagram(&mut writable_diagram_root(conn, &id)?, &parent_relative_uri, &name, &content)?;
     let hash = files::hash(content.as_bytes());
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "新建知识图文件");
     Ok(rich_note(&rel, content, hash))
 }
 
@@ -542,6 +586,8 @@ pub fn kb_save_diagram(id: String, note_id: String, relative_uri: String, expect
     let (rel, _) = resolve(conn, &mut root, &id, &note_id)?;
     if rel != relative_uri || files::file_id(&rel) != note_id { return Err(identity_error(&note_id, "绘图原件路径已改变")); }
     let hash = files::save_diagram(&mut root, &rel, &expected_hash, &content)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "保存知识图文件");
     Ok(rich_note(&rel, content, hash))
 }
 /// 富文本只落盘，不调用索引发布。AI 网关仍只读 Markdown。
@@ -551,6 +597,8 @@ pub fn kb_create_richtext(id: String, parent_relative_uri: String, name: String,
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let rel = files::create_richtext(&mut enabled_root(conn,&id)?,&parent_relative_uri,&name,&content)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "新建富文本");
     Ok(rich_note(&rel, content.clone(), files::hash(content.as_bytes())))
 }
 #[tauri::command]
@@ -561,6 +609,8 @@ pub fn kb_save_richtext(id: String, note_id: String, expected_hash: String, cont
     let mut root = enabled_root(conn,&id)?;
     let (rel,_) = resolve(conn,&mut root,&id,&note_id)?;
     let hash = files::save_richtext(&mut root,&rel,&expected_hash,&content)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "保存富文本");
     Ok(rich_note(&rel, content, hash))
 }
 #[tauri::command]
@@ -574,6 +624,8 @@ pub fn kb_rename_doc(id: String, relative_uri: String, name: String) -> Result<N
     if let Err(error) = links::apply_move(conn, &id, &mut root, &relative_uri, &node.relative_uri) {
         eprintln!("[CR-088] 重命名后链接更新失败（文件已改名）：{error}");
     }
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "重命名知识文件");
     Ok(node)
 }
 #[tauri::command]
@@ -589,12 +641,16 @@ pub fn kb_delete_doc(id: String, relative_uri: String) -> Result<(), String> {
         crate::commands::memory_store::soft_delete(conn,&memory_id)?;
         crate::commands::memory::rebuild_profile(conn,"global")?;
         memory_sync::sync_locked(conn,&id)?;
+        touch_source(conn, &id)?;
+        auto::schedule(&id, "删除个人记忆正文");
         return Ok(());
     }
     conn.execute("DELETE FROM knowledge_note_index WHERE libraryId=?1 AND relativeUri=?2", [&id, &relative_uri]).map_err(|e| e.to_string())?;
     if let Err(error) = links::rebuild_from_root(conn, &id, &mut root) {
         eprintln!("[CR-088] 删除后链接索引重建失败：{error}");
     }
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "删除知识文件");
     Ok(())
 }
 #[tauri::command]
@@ -607,6 +663,8 @@ pub fn kb_move_doc(id: String, relative_uri: String, parent_relative_uri: String
     if let Err(error) = links::apply_move(conn, &id, &mut root, &relative_uri, &node.relative_uri) {
         eprintln!("[CR-088] 移动后链接更新失败（文件已移动）：{error}");
     }
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "移动知识文件");
     Ok(node)
 }
 fn recycle_store(conn: &Connection) -> Result<PathBuf, String> {
@@ -638,6 +696,8 @@ pub async fn kb_import_docs(id: String, parent_relative_uri: String) -> Result<I
     if initial.path != enabled_root(conn, &id)?.path { return Err("选择期间知识库根发生变化，未导入".into()); }
     let outcome = files::import_file(&mut enabled_root(conn, &id)?, &parent_relative_uri, &paths[0])?;
     for rel in &outcome.created { note_imported(conn, &id, rel); }
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "导入知识文件");
     Ok(outcome)
 }
 #[tauri::command]
@@ -647,6 +707,8 @@ pub fn kb_copy_doc(id: String, relative_uri: String, parent_relative_uri: String
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let node = files::copy_entry(&mut enabled_root(conn, &id)?, &relative_uri, &parent_relative_uri)?;
     note_imported(conn, &id, &node.relative_uri);
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "复制知识文件");
     Ok(node)
 }
 #[tauri::command]
@@ -686,7 +748,10 @@ pub fn kb_write_media(id: String, parent_relative_uri: String, name: String, bas
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, base64_data.trim())
         .map_err(|_| "附件内容不是有效 Base64".to_string())?;
-    files::write_media(&mut enabled_root(conn, &id)?, &parent_relative_uri, &name, &bytes)
+    let rel = files::write_media(&mut enabled_root(conn, &id)?, &parent_relative_uri, &name, &bytes)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "写入知识附件");
+    Ok(rel)
 }
 #[tauri::command]
 pub async fn kb_file_info(id: String, note_id: String) -> Result<KnowledgeFileInfo, String> {
@@ -765,7 +830,10 @@ pub async fn kb_upload_files(id: String, parent_relative_uri: String) -> Result<
     let conn = guard.as_ref().ok_or("db not initialized")?;
     initial_root.verify()?;
     if initial_root.path != enabled_root(conn,&id)?.path { return Err("选择期间知识库根发生变化，未复制文件".into()); }
-    upload_selected(conn,&id,&parent_relative_uri,paths)
+    let outcome = upload_selected(conn,&id,&parent_relative_uri,paths)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "上传知识文件");
+    Ok(outcome)
 }
 #[tauri::command]
 pub async fn kb_export_file(id: String, note_id: String) -> Result<ExportResult, String> {
@@ -867,7 +935,7 @@ fn usable_libraries(lib_ids: &[String]) -> Result<Vec<String>, String> {
         }
     }
     if usable.is_empty() && !lib_ids.is_empty() {
-        return Err("知识索引重建失败，本轮检索不可用；请检查原件后重新扫描索引".into());
+        return Err("知识索引尚未就绪，后台自动同步正在重试；请稍后重新检索".into());
     }
     Ok(usable)
 }

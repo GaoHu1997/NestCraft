@@ -6,6 +6,7 @@ pub mod dispatch;
 pub mod examples_seed;
 pub mod demo_seed;
 pub mod execution;
+pub mod orchestration;
 pub mod chat;
 pub mod chat_binding;
 pub(crate) mod chat_recovery;

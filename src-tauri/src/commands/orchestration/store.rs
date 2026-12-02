@@ -1,0 +1,157 @@
+//! CR-121 增量迁移、项目边界与追加事件；无真实进程工作。
+use crate::models::{new_id, now_ms};
+use rusqlite::{params, Connection};
+use serde_json::Value;
+pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(r#"
+    CREATE TABLE IF NOT EXISTS orchestration_flow (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES project(id) ON DELETE RESTRICT,
+        scope TEXT NOT NULL CHECK(scope IN ('code','work')), name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), draftRevision INTEGER NOT NULL CHECK(draftRevision>=1),
+        draftJson TEXT NOT NULL CHECK(json_valid(draftJson)), publishedVersionId TEXT,
+        lastPlannedAt INTEGER, nextPlannedAt INTEGER, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+        UNIQUE(id,projectId), UNIQUE(projectId,scope,name),
+        FOREIGN KEY(publishedVersionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE TABLE IF NOT EXISTS orchestration_flow_version (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, flowId TEXT NOT NULL, versionNo INTEGER NOT NULL CHECK(versionNo>0),
+        definitionJson TEXT NOT NULL CHECK(json_valid(definitionJson)), definitionHash TEXT NOT NULL,
+        publishedAt INTEGER NOT NULL, publishedBy TEXT NOT NULL,
+        UNIQUE(id,projectId), UNIQUE(flowId,versionNo),
+        FOREIGN KEY(flowId,projectId) REFERENCES orchestration_flow(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE TRIGGER IF NOT EXISTS orchestration_version_immutable BEFORE UPDATE ON orchestration_flow_version BEGIN SELECT RAISE(ABORT,'已发布版本不可变'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_version_nodelete BEFORE DELETE ON orchestration_flow_version BEGIN SELECT RAISE(ABORT,'已发布版本保留用于追溯'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_published_owner BEFORE UPDATE OF publishedVersionId ON orchestration_flow
+      WHEN NEW.publishedVersionId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM orchestration_flow_version v WHERE v.id=NEW.publishedVersionId AND v.projectId=NEW.projectId AND v.flowId=NEW.id)
+      BEGIN SELECT RAISE(ABORT,'发布版本不属于该流程'); END;
+    CREATE TABLE IF NOT EXISTS orchestration_run (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, flowId TEXT NOT NULL, versionId TEXT NOT NULL,
+        trigger TEXT NOT NULL CHECK(trigger IN ('manual','cron','catchup')), plannedAt INTEGER,
+        startedAt INTEGER, endedAt INTEGER, status TEXT NOT NULL CHECK(status IN ('queued','running','stopping','succeeded','failed','cancelled','waiting_human')),
+        reason TEXT, edgesJson TEXT NOT NULL CHECK(json_valid(edgesJson)), inputSnapshotsJson TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(inputSnapshotsJson)),
+        createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+        UNIQUE(id,projectId), UNIQUE(projectId,flowId,plannedAt),
+        FOREIGN KEY(flowId,projectId) REFERENCES orchestration_flow(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(versionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_run_flow ON orchestration_run(flowId,createdAt DESC);
+    CREATE TRIGGER IF NOT EXISTS orchestration_run_version_owner BEFORE INSERT ON orchestration_run
+      WHEN NOT EXISTS(SELECT 1 FROM orchestration_flow_version v WHERE v.id=NEW.versionId AND v.projectId=NEW.projectId AND v.flowId=NEW.flowId)
+      BEGIN SELECT RAISE(ABORT,'运行版本不属于该流程'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_run_source_immutable BEFORE UPDATE OF projectId,flowId,versionId,inputSnapshotsJson ON orchestration_run
+      BEGIN SELECT RAISE(ABORT,'运行来源与快照不可变'); END;
+    CREATE TABLE IF NOT EXISTS orchestration_node_run (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, runId TEXT NOT NULL, nodeId TEXT NOT NULL, type TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','ready','running','waiting_human','succeeded','failed','cancelled','skipped','blocked')),
+        attempt INTEGER NOT NULL CHECK(attempt>0), startedAt INTEGER, endedAt INTEGER, reason TEXT, failureClass TEXT,
+        executionTaskId TEXT, executionAttemptId TEXT, inputText TEXT, outputText TEXT,
+        consumedJson TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(consumedJson)), usageJson TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(usageJson)), artifactJson TEXT CHECK(artifactJson IS NULL OR json_valid(artifactJson)),
+        createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+        UNIQUE(id,projectId), UNIQUE(runId,nodeId,attempt),
+        FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(executionTaskId,projectId) REFERENCES execution_task(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_nodes_run ON orchestration_node_run(runId,status);
+    CREATE TRIGGER IF NOT EXISTS orchestration_terminal_node_immutable BEFORE UPDATE ON orchestration_node_run
+      WHEN OLD.status IN ('succeeded','failed','cancelled','skipped','blocked')
+      BEGIN SELECT RAISE(ABORT,'终态尝试不可覆盖，请创建新尝试'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_attempt_insert BEFORE INSERT ON orchestration_node_run
+      WHEN NEW.executionAttemptId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM execution_attempt a WHERE a.id=NEW.executionAttemptId AND a.projectId=NEW.projectId AND a.taskId=NEW.executionTaskId)
+      BEGIN SELECT RAISE(ABORT,'执行尝试不属于当前项目任务'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_attempt_update BEFORE UPDATE OF executionTaskId,executionAttemptId,projectId ON orchestration_node_run
+      WHEN NEW.executionAttemptId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM execution_attempt a WHERE a.id=NEW.executionAttemptId AND a.projectId=NEW.projectId AND a.taskId=NEW.executionTaskId)
+      BEGIN SELECT RAISE(ABORT,'执行尝试不属于当前项目任务'); END;
+    CREATE TABLE IF NOT EXISTS orchestration_request (
+      projectId TEXT NOT NULL REFERENCES project(id) ON DELETE RESTRICT, requestId TEXT NOT NULL,
+      flowId TEXT NOT NULL, runId TEXT NOT NULL, createdAt INTEGER NOT NULL,
+      PRIMARY KEY(projectId,requestId),
+      FOREIGN KEY(flowId,projectId) REFERENCES orchestration_flow(id,projectId),
+      FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId)
+    );
+    CREATE TABLE IF NOT EXISTS orchestration_event (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, eventId TEXT NOT NULL UNIQUE, projectId TEXT NOT NULL REFERENCES project(id) ON DELETE RESTRICT,
+        flowId TEXT, runId TEXT, nodeRunId TEXT, eventType TEXT NOT NULL,
+        payloadJson TEXT NOT NULL CHECK(json_valid(payloadJson)), createdAt INTEGER NOT NULL,
+        FOREIGN KEY(flowId,projectId) REFERENCES orchestration_flow(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(nodeRunId,projectId) REFERENCES orchestration_node_run(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_events_run ON orchestration_event(runId,seq);
+    CREATE TRIGGER IF NOT EXISTS orchestration_event_immutable BEFORE UPDATE ON orchestration_event BEGIN SELECT RAISE(ABORT,'事件只追加'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_event_nodelete BEFORE DELETE ON orchestration_event BEGIN SELECT RAISE(ABORT,'事件只追加'); END;
+    CREATE TABLE IF NOT EXISTS orchestration_authorization (
+        projectId TEXT PRIMARY KEY REFERENCES project(id) ON DELETE RESTRICT, enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),
+        actor TEXT NOT NULL, reason TEXT NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, rootUri TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS orchestration_usage (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, runId TEXT NOT NULL, nodeRunId TEXT NOT NULL, callKey TEXT NOT NULL,
+        cliId TEXT NOT NULL, modelId TEXT NOT NULL, providerId TEXT NOT NULL,
+        inputTokens INTEGER, outputTokens INTEGER, cacheTokens INTEGER, cost REAL, createdAt INTEGER NOT NULL,
+        UNIQUE(nodeRunId,callKey),
+        FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(nodeRunId,projectId) REFERENCES orchestration_node_run(id,projectId) ON DELETE RESTRICT
+    );
+    "#).map_err(|e|e.to_string())?;
+    let has_root = conn
+        .prepare("PRAGMA table_info(orchestration_authorization)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .any(|name| name == "rootUri");
+    if !has_root {
+        conn.execute_batch("ALTER TABLE orchestration_authorization ADD COLUMN rootUri TEXT NOT NULL DEFAULT ''; UPDATE orchestration_authorization SET enabled=0;").map_err(|e|e.to_string())?;
+    }
+    super::review::ensure_schema(conn)
+}
+pub fn project(conn: &Connection, id: &str, scope: Option<&str>) -> Result<String, String> {
+    let (kind, root): (String, String) = conn
+        .query_row("SELECT type,rootUri FROM project WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|_| "项目不存在或已删除".to_string())?;
+    if scope.is_some_and(|s| s != kind) {
+        return Err("项目类型与流程入口不符".into());
+    }
+    Ok(root)
+}
+pub fn authorized(conn: &Connection, id: &str) -> Result<(), String> {
+    let root = project(conn, id, None)?;
+    let yes = conn
+        .query_row(
+            "SELECT enabled=1 AND rootUri=?2 FROM orchestration_authorization WHERE projectId=?1",
+            params![id, root],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    if !yes {
+        return Err("permission_denied：项目未授权编排执行，请先在编排页授权项目执行".into());
+    }
+    Ok(())
+}
+pub fn event(
+    conn: &Connection,
+    project_id: &str,
+    flow_id: Option<&str>,
+    run_id: Option<&str>,
+    node_id: Option<&str>,
+    kind: &str,
+    payload: Value,
+) -> Result<(), String> {
+    conn.execute("INSERT INTO orchestration_event(eventId,projectId,flowId,runId,nodeRunId,eventType,payloadJson,createdAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![new_id("flowevt"),project_id,flow_id,run_id,node_id,kind,payload.to_string(),now_ms()]).map_err(|e|e.to_string())?;
+    Ok(())
+}
+pub fn hash(text: impl AsRef<[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256:{:x}", Sha256::digest(text.as_ref()))
+}
+
+#[cfg(test)]
+pub fn test_db() -> Connection {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE project(id TEXT PRIMARY KEY,type TEXT NOT NULL,rootUri TEXT NOT NULL); INSERT INTO project VALUES('p','code','.'); INSERT INTO project VALUES('q','code','.');").unwrap();
+    crate::commands::execution::ensure_schema(&c).unwrap();
+    ensure_schema(&c).unwrap();
+    c
+}

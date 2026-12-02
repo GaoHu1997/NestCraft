@@ -645,7 +645,7 @@ fn bug017_image_disabled_after_request_is_rejected_in_both_protocols() {
 
 #[test]
 fn mock_global_tool_switch_is_rechecked_before_execution_and_next_request() {
-    let (c,s)=fixture(0,32768);
+    let (c,s)=fixture(0,262144);
     c.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT);INSERT INTO setting_default VALUES('global','aiTools.enabled','1');").unwrap();
     let mut p=context_runtime::Prepared::load(&c,s,"q".into()).unwrap();let (_,abort)=tokio::sync::watch::channel(false);
     p.accept(&c,&payload(),&abort).unwrap();

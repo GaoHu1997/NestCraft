@@ -48,8 +48,6 @@ function HomeView() {
   // CR-072：编辑知识库信息（负责人/描述/名称）。
   const [metaTarget, setMetaTarget] = useState<KnowledgeLibrary | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [scanningId, setScanningId] = useState<string | null>(null);
-  const scanBusy = useRef(false);
   const loadSeq = useRef(0);
 
   const reloadGrants = useCallback(async () => {
@@ -82,26 +80,6 @@ function HomeView() {
   }, [reload, reloadGrants]);
   // CR-072：项目名映射（授权标签展示）。
   useEffect(() => { api.listProjects().then(setProjects).catch(() => {}); }, []);
-
-  const rescan = async (lib?: KnowledgeLibrary) => {
-    if (scanBusy.current || !libs) return;
-    scanBusy.current = true;
-    let failed = 0;
-    for (const item of lib ? [lib] : libs) {
-      setScanningId(item.id);
-      try {
-        const n = await api.kbScan(item.id);
-        toast(`「${item.name}」已索引 ${n} 篇 Markdown`);
-      } catch (e) {
-        failed += 1;
-        toast(`「${item.name}」扫描失败：${errText(e)}`, "err");
-      }
-    }
-    scanBusy.current = false;
-    setScanningId(null);
-    void reload();
-    if (failed) toast(`${failed} 个库扫描失败，原件未修改`, "warn");
-  };
 
   const doDelete = async () => {
     const t = delTarget;
@@ -138,9 +116,6 @@ function HomeView() {
           <p className="muted small">本地多格式文件为原件；授权到项目后，AI 才能检索并读取有界片段。</p>
         </div>
         <div className="row kb-page-actions">
-          <button className="btn" disabled={!libs?.length || scanningId !== null} onClick={() => void rescan()}>
-            {scanningId ? "索引中…" : "重新索引"}
-          </button>
           <button className="btn primary" onClick={() => setCreateOpen(true)}>新建知识库</button>
         </div>
       </div>
@@ -151,7 +126,7 @@ function HomeView() {
           {[0, 1, 2].map((i) => <div key={i} className="card kb-card kb-skel-card"><div className="kb-skel" /><div className="kb-skel" /></div>)}
         </div>
       ) : libs.length === 0 ? (
-        <Empty title="还没有知识库" desc="新建后会在数据目录的 knowledge/名称 下建立明文文件夹。直接拷入文件，刷新目录即可使用。" action={<button className="btn primary" onClick={() => setCreateOpen(true)}>新建知识库</button>} />
+        <Empty title="还没有知识库" desc="新建后会在数据目录的 knowledge/名称 下建立明文文件夹。直接拷入文件，系统会自动扫描、更新全文、引用与知识图谱，无需手动更新。" action={<button className="btn primary" onClick={() => setCreateOpen(true)}>新建知识库</button>} />
       ) : (
         <div className="kb-cards kb-list">
           {libs.map((lib) => {
@@ -182,7 +157,6 @@ function HomeView() {
                       <summary className="icon-btn" aria-label="更多操作" title="更多操作"><Icon name="more" size={14} /></summary>
                       <div className="kb-card-menu" role="menu">
                         <button type="button" role="menuitem" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setMetaTarget(lib); }}><Icon name="edit" size={13} />编辑</button>
-                        <button type="button" role="menuitem" disabled={scanningId !== null} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); void rescan(lib); }}><Icon name="refresh" size={13} />{scanningId === lib.id ? "扫描中…" : "重新扫描"}</button>
                         <button type="button" role="menuitem" className="danger" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setDelTarget(lib); }}><Icon name="trash" size={13} />删除</button>
                       </div>
                     </details>
@@ -348,7 +322,6 @@ function MetaDialog({ library, onClose, onSaved }: { library: KnowledgeLibrary; 
 
 function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {  const toast = useToast();  const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
-  const [createdId, setCreatedId] = useState<string | null>(null);
   const [root, setRoot] = useState("");
   const busy = useRef(false);
   const canSave = name.trim().length > 0 && !saving;
@@ -358,25 +331,21 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
     if (!canSave || busy.current) return;
     busy.current = true;
     setSaving(true);
-    let id = createdId;
     try {
-      id = id ?? await api.kbCreateLibrary(name.trim());
-      setCreatedId(id);
+      await api.kbCreateLibrary(name.trim());
       onCreated();
-      const n = await api.kbScan(id);
-      toast(`知识库已创建，已索引 ${n} 篇 Markdown`);
-      onCreated();
+      toast("知识库已创建，自动同步已在后台开始");
       onClose();
     } catch (e) {
-      toast((id ? "知识库已创建，但扫描失败；重试不会重复创建：" : "创建失败：") + errText(e), "err");
+      toast("创建失败：" + errText(e), "err");
     } finally {
       busy.current = false;
       setSaving(false);
     }
   };
   return (
-    <div className="kb-dialog"><Modal title="新建知识库" onClose={() => { if (!busy.current) onClose(); }} width={620} heightRatio={0.42} footer={<><button className="btn" disabled={saving} onClick={onClose}>取消</button><button className="btn primary" disabled={!canSave} onClick={() => void submit()}>{saving ? "扫描中…" : createdId ? "重试扫描" : "创建并扫描"}</button></>}>
-      <div className="col"><Field label="名称"><input className="input" value={name} disabled={saving || !!createdId} onChange={(e) => setName(e.target.value)} placeholder="例如：产品协作约定" autoFocus /></Field><p className="muted small">明文目录：{root || "数据目录/knowledge"}/{name.trim() || "名称"}。直接把文件拷进该文件夹，刷新目录即可使用，不必走上传。</p></div>
+    <div className="kb-dialog"><Modal title="新建知识库" onClose={() => { if (!busy.current) onClose(); }} width={620} heightRatio={0.42} footer={<><button className="btn" disabled={saving} onClick={onClose}>取消</button><button className="btn primary" disabled={!canSave} onClick={() => void submit()}>{saving ? "创建中…" : "创建知识库"}</button></>}>
+      <div className="col"><Field label="名称"><input className="input" value={name} disabled={saving} onChange={(e) => setName(e.target.value)} placeholder="例如：产品协作约定" autoFocus /></Field><p className="muted small">明文目录：{root || "数据目录/knowledge"}/{name.trim() || "名称"}。直接把文件拷进该文件夹，系统会自动同步全文、引用与知识图谱，不必上传或手动更新。</p></div>
     </Modal></div>
   );
 }

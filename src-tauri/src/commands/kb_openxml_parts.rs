@@ -2,6 +2,140 @@
 //! Graphics are inspected as XML, never inserted into the host document.
 use std::{collections::{HashMap, HashSet}, io::BufRead};
 
+pub(super) fn is_embedding(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["word/embeddings/", "ppt/embeddings/", "xl/embeddings/"].iter().any(|root| lower.starts_with(root))
+}
+
+pub(super) fn embedded_format(name: &str) -> Option<&'static str> {
+    if !is_embedding(name) { return None; }
+    match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "docx" => Some("docx"), "pptx" => Some("pptx"), "xlsx" => Some("xlsx"), _ => None,
+    }
+}
+
+pub(super) fn embedded_relationship_source(name: &str) -> Option<String> {
+    let (parent, filename) = name.rsplit_once("/_rels/")?;
+    let source = format!("{parent}/{}", filename.strip_suffix(".rels")?);
+    embedded_format(&source)?;
+    Some(source)
+}
+
+fn package_type(format: &str) -> &'static str {
+    match format {
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }
+}
+
+/// 与check_xml共用OPC相对路径规则；目标只可以是实际文件，不能是目录。
+pub(super) fn relationship_target(name: &str, target: &str, names: &HashSet<String>) -> Result<Option<String>, String> {
+    let parent = if name == "_rels/.rels" { "" } else {
+        name.rsplit_once("/_rels/").map(|v| v.0).ok_or("CORRUPT: 关系部件路径无效")?
+    };
+    if target.contains(':') || target.contains('\\') || target.starts_with("//") || target.contains('%') {
+        return Err("UNSUPPORTED_RESTRICTED: 文档关系目标不是受检包内路径".into());
+    }
+    let path = target.split('#').next().unwrap_or("");
+    if path.is_empty() { return Ok(None); }
+    let mut parts: Vec<&str> = if path.starts_with('/') { Vec::new() } else { parent.split('/').filter(|p| !p.is_empty()).collect() };
+    for part in path.split('/') {
+        match part {
+            "" | "." => {},
+            ".." => { if parts.pop().is_none() { return Err("UNSUPPORTED_RESTRICTED: 包关系越界".into()); } },
+            _ => parts.push(part),
+        }
+    }
+    let resolved = parts.join("/");
+    if !names.contains(&resolved) { return Err("CORRUPT: 文档关系指向不存在的包部件".into()); }
+    Ok(Some(resolved))
+}
+
+fn relationship_is(kind: &str, suffix: &str) -> bool {
+    ["http://schemas.openxmlformats.org/officeDocument/2006/relationships/", "http://purl.oclc.org/ooxml/officeDocument/relationships/"]
+        .iter().any(|prefix| kind.strip_prefix(prefix) == Some(suffix))
+}
+
+/// externalData也是本包图表工作簿的标准元素；只有关联关系能决定是否外部。
+pub(super) fn embedded_reference(name: &str, tag: &str) -> Result<Option<(String, bool)>, String> {
+    let element = tag.split_ascii_whitespace().next().unwrap_or("").trim_end_matches('/').rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+    if !["externaldata", "oleobject", "oleobj"].contains(&element.as_str()) { return Ok(None); }
+    let attrs = super::xml_attributes(tag)?;
+    if attrs.get("type").is_some_and(|v| v.eq_ignore_ascii_case("Link")) {
+        return Err(restricted(name, "部件包含宏、活动对象或外部更新字段"));
+    }
+    // 命名空间前缀可能由Office重写；只接受一个带前缀的关系id，拒绝歧义。
+    let ids: Vec<_> = attrs.iter().filter(|(key, _)| key.ends_with(":id")).map(|(_, value)| value).collect();
+    if ids.len() != 1 || ids[0].is_empty() {
+        return Err(restricted(name, "部件包含宏、活动对象或外部更新字段"));
+    }
+    Ok(Some((ids[0].clone(), element == "externaldata")))
+}
+
+#[derive(Default)]
+pub(super) struct EmbeddedLinks {
+    relationships: HashMap<(String, String), (String, Option<String>)>,
+    references: Vec<(String, String, bool)>,
+}
+impl EmbeddedLinks {
+    pub(super) fn record(&mut self, name: &str, tag: &str, names: &HashSet<String>) -> Result<(), String> {
+        if name.ends_with(".rels") {
+            let element = tag.split_ascii_whitespace().next().unwrap_or("").trim_end_matches('/').rsplit(':').next().unwrap_or("");
+            if element != "Relationship" { return Ok(()); }
+            let attrs = super::xml_attributes(tag)?;
+            let Some(id) = attrs.get("id") else { return Err("CORRUPT: 文档关系缺少Id".into()); };
+            let kind = attrs.get("type").cloned().unwrap_or_default();
+            let target = relationship_target(name, attrs.get("target").ok_or("CORRUPT: 关系缺少Target")?, names)?;
+            if relationship_is(&kind, "package") || relationship_is(&kind, "oleObject") {
+                if target.as_ref().and_then(|path| embedded_format(path)).is_none() {
+                    return Err(restricted(name, "部件包含宏、活动对象或外部更新字段"));
+                }
+            }
+            if self.relationships.insert((name.into(), id.clone()), (kind, target)).is_some() {
+                return Err("CORRUPT: 文档关系Id重复".into());
+            }
+        } else if let Some((id, chart)) = embedded_reference(name, tag)? {
+            self.references.push((name.into(), id, chart));
+        }
+        Ok(())
+    }
+    pub(super) fn validate(&self) -> Result<(), String> {
+        for (source, id, chart) in &self.references {
+            let (parent, filename) = source.rsplit_once('/').unwrap_or(("", source));
+            let rels = if parent.is_empty() { format!("_rels/{filename}.rels") } else { format!("{parent}/_rels/{filename}.rels") };
+            let valid = self.relationships.get(&(rels, id.clone())).is_some_and(|(kind, target)| {
+                let format = target.as_ref().and_then(|path| embedded_format(path));
+                format.is_some() && if *chart {
+                    format == Some("xlsx") && relationship_is(kind, "package")
+                } else { relationship_is(kind, "package") || relationship_is(kind, "oleObject") }
+            });
+            if !valid { return Err(restricted(source, "部件包含宏、活动对象或外部更新字段")); }
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct EmbeddedTemp {
+    file: Option<std::fs::File>,
+    path: std::path::PathBuf,
+}
+impl EmbeddedTemp {
+    pub(super) fn new() -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("nestcraft-openxml-{}.tmp", uuid::Uuid::new_v4()));
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)
+            .map_err(|_| "READ_FAILED: 无法创建嵌入文档检查副本")?;
+        Ok(Self { file: Some(file), path })
+    }
+    pub(super) fn file(&mut self) -> &mut std::fs::File { self.file.as_mut().unwrap() }
+}
+impl Drop for EmbeddedTemp {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 pub(super) fn restricted(name: &str, reason: &str) -> String {
     // Only an already validated package-relative name; no local source path or body.
     let name: String = name.chars().filter(|c| !c.is_control()).take(240).collect();
@@ -49,6 +183,13 @@ impl ContentTypes {
     pub(super) fn kind(&self, name: &str) -> Option<&str> {
         self.overrides.get(name).or_else(|| name.rsplit_once('.').and_then(|(_, ext)| self.defaults.get(&ext.to_ascii_lowercase()))).map(String::as_str)
     }
+    pub(super) fn validate_embedded_main(&self, name: &str, format: &str) -> Result<(), String> {
+        let expected = format!("{}.main+xml", package_type(format));
+        if self.kind(name) != Some(expected.as_str()) {
+            return Err(restricted(name, "部件内容类型与用途不符或缺失"));
+        }
+        Ok(())
+    }
     pub(super) fn validate(&self, names: &HashSet<String>, printers: &HashSet<String>) -> Result<(), String> {
         for name in names {
             let lower = name.to_ascii_lowercase();
@@ -56,7 +197,12 @@ impl ContentTypes {
             if ["vbaproject", "macroenabled", "oleobject", "activex"].iter().any(|v| kind.contains(v)) {
                 return Err(restricted(name, "部件声明包含宏或活动对象，当前不支持打开"));
             }
-            let expected = if let Some(kind) = printer_type(name) { Some(kind) }
+            let expected = if let Some(format) = embedded_format(name) { Some(package_type(format)) }
+                else if let Some(source) = embedded_relationship_source(name) {
+                    if !names.contains(&source) { return Err("CORRUPT: 嵌入文档关系缺少来源部件".into()); }
+                    Some("application/vnd.openxmlformats-package.relationships+xml")
+                }
+                else if let Some(kind) = printer_type(name) { Some(kind) }
                 else if lower.ends_with(".svg") { Some("image/svg+xml") }
                 else if lower.ends_with(".vml") { Some("application/vnd.openxmlformats-officedocument.vmldrawing") }
                 else { None };

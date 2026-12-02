@@ -39,6 +39,8 @@ fn scope(window: &WebviewWindow, root: &Path) -> String { format!("{}\n{}", wind
 pub struct Entry { pub name:String, pub path:String, pub is_dir:bool, pub size:Option<u64> }
 struct Directory { owner:String, path:PathBuf, revision:String, entries:Vec<Entry>, touched:Instant, bytes:usize }
 static DIRECTORIES: OnceLock<Mutex<HashMap<String, Directory>>> = OnceLock::new();
+#[cfg(test)]
+static DIRECTORY_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct DirectoryPage { pub items:Vec<Entry>, pub next_cursor:Option<String>, pub directory_revision:String, pub complete:bool }
@@ -54,7 +56,8 @@ fn directory_page(owner:String, root:String, relative:String, cursor:Option<Stri
             let item=item.map_err(|e|format!("DIRECTORY_INCOMPLETE: {e}"))?;
             let name=item.file_name().to_string_lossy().into_owned();
             if HIDDEN.contains(&name.as_str()) || name.starts_with(".nestcraft-editor-") { continue; }
-            let meta=fs::symlink_metadata(item.path()).map_err(|e|format!("DIRECTORY_CHANGED: {e}"))?;
+            // DirEntry metadata does not follow links; Windows reuses read_dir metadata.
+            let meta=item.metadata().map_err(|e|format!("DIRECTORY_CHANGED: {e}"))?;
             if reparse(&meta) { continue; }
             let path=item.path().to_string_lossy().into_owned(); bytes+=name.len()+path.len()+128;
             if bytes>SNAPSHOT_BYTES { return Err("DIRECTORY_TOO_LARGE: 目录快照超过32MiB，未截断成成功结果".into()); }
@@ -218,6 +221,7 @@ pub fn fs_perf_cancel(window:WebviewWindow,root_uri:String,request_id:String)->R
 mod tests {
     use super::*;
     #[test] fn directory_pages_are_bounded_and_scoped(){
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();
         let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir(&root).unwrap();
         for i in 0..405{fs::write(root.join(format!("item-{i:04}.ts")),"x").unwrap();}
         let r=root.to_string_lossy().into_owned();let first=directory_page("one".into(),r.clone(),"".into(),None,200).unwrap();assert_eq!(first.items.len(),200);
@@ -229,5 +233,142 @@ mod tests {
         fs::write(&path,format!("{}跨块命中\nnext\n", "a".repeat(65534))).unwrap();
         let search=Search{owner:"test".into(),cancel:AtomicBool::new(false),state:Mutex::new(SearchState{batches:VecDeque::new(),next_seq:0,status:"running".into(),error:None,files:0,bytes:0,skipped:0,limited:false,touched:Instant::now()})};
         let mut count=0;scan_file(&path,"跨块命中",&search,&mut count).unwrap();assert_eq!(count,1);assert_eq!(search.state.lock().unwrap().batches[0].hits[0].line_no,1);fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod cr125_directory_tests {
+    use super::*;
+
+    struct Fixture { root: PathBuf, owner: String }
+    impl Fixture {
+        fn new() -> Self {
+            let name=format!("cr125-native-{}",uuid::Uuid::new_v4());
+            let root=std::env::temp_dir().join(&name);
+            fs::create_dir(&root).unwrap();
+            Self{root,owner:name}
+        }
+        fn text(&self) -> String { self.root.to_string_lossy().into_owned() }
+        fn page(&self,cursor:Option<String>,limit:usize)->Result<DirectoryPage,String>{
+            directory_page(self.owner.clone(),self.text(),"".into(),cursor,limit)
+        }
+        fn files(&self,n:usize){for i in 0..n{fs::write(self.root.join(format!("item-{i:05}.ts")),b"sample\n").unwrap();}}
+        fn snapshot(&self,entries:Vec<Entry>,bytes:usize,touched:Instant)->String{
+            let id=uuid::Uuid::new_v4().to_string();
+            let target=fs::canonicalize(&self.root).unwrap();
+            let revision=fingerprint(&fs::metadata(&target).unwrap());
+            DIRECTORIES.get_or_init(Default::default).lock().unwrap().insert(id.clone(),Directory{owner:self.owner.clone(),path:target,revision,entries,touched,bytes});
+            format!("{id}:0")
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self){
+            if let Ok(mut map)=DIRECTORIES.get_or_init(Default::default).lock(){map.retain(|_,d|d.owner!=self.owner);}
+            // Test cleanup is restricted to the exact freshly created temp child.
+            if let (Ok(root),Ok(base))=(fs::canonicalize(&self.root),fs::canonicalize(std::env::temp_dir())){
+                assert_eq!(root.parent(),Some(base.as_path()));
+                assert_eq!(root.file_name().unwrap().to_string_lossy(),self.owner);
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
+    }
+    fn failure(result:Result<DirectoryPage,String>,prefix:&str){
+        match result{Err(error)=>assert!(error.starts_with(prefix),"{error}"),Ok(_)=>panic!("expected {prefix}")}
+    }
+    fn entry(path:String)->Entry{Entry{name:"fixture.ts".into(),path,is_dir:false,size:Some(7)}}
+
+    #[test]
+    fn pages_200_201_10000_have_no_loss_or_duplicates(){
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();
+        for size in [200,201,10000]{
+            let f=Fixture::new();f.files(size);let mut cursor=None;let mut paths=std::collections::HashSet::new();let mut pages=0;
+            loop{let page=f.page(cursor,200).unwrap();assert!(page.items.len()<=200);pages+=1;
+                for item in page.items{assert!(paths.insert(item.path));assert_eq!(item.size,Some(7));}
+                assert_eq!(page.complete,page.next_cursor.is_none());
+                if page.complete{break;}cursor=page.next_cursor;
+            }
+            assert_eq!(paths.len(),size);assert_eq!(pages,(size+199)/200);
+            assert!(!DIRECTORIES.get().unwrap().lock().unwrap().values().any(|d|d.owner==f.owner));
+        }
+    }
+
+    #[test]
+    fn sorting_hidden_entries_and_sizes_match_contract(){
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();let f=Fixture::new();
+        for name in ["z-folder","A-folder","node_modules",".git","target","dist"]{fs::create_dir(f.root.join(name)).unwrap();}
+        for name in ["b.ts","A.ts",".nestcraft-editor-fixture"]{fs::write(f.root.join(name),b"sample\n").unwrap();}
+        let page=f.page(None,999).unwrap();
+        assert!(page.complete);assert_eq!(page.items.iter().map(|e|e.name.as_str()).collect::<Vec<_>>(),vec!["A-folder","z-folder","A.ts","b.ts"]);
+        assert!(page.items[..2].iter().all(|e|e.is_dir&&e.size.is_none()));assert!(page.items[2..].iter().all(|e|!e.is_dir&&e.size==Some(7)));
+    }
+
+    #[test]
+    fn owner_path_and_invalid_cursor_remain_rejected(){
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();let f=Fixture::new();f.files(201);
+        let first=f.page(None,200).unwrap();let cursor=first.next_cursor.unwrap();
+        failure(directory_page("different-window".into(),f.text(),"".into(),Some(cursor.clone()),200),"CURSOR_SCOPE");
+        fs::create_dir(f.root.join("child")).unwrap();
+        failure(directory_page(f.owner.clone(),f.text(),"child".into(),Some(cursor.clone()),200),"CURSOR_SCOPE");
+        failure(f.page(Some("invalid".into()),200),"CURSOR_INVALID");
+        let id=cursor.rsplit_once(':').unwrap().0;
+        failure(f.page(Some(format!("{id}:99999")),200),"DIRECTORY_CHANGED");
+        let cursor=f.page(None,200).unwrap().next_cursor.unwrap();let id=cursor.rsplit_once(':').unwrap().0;
+        failure(f.page(Some(format!("{id}:99999")),200),"CURSOR_INVALID");
+        failure(f.page(Some("absent:0".into()),200),"CURSOR_EXPIRED");
+    }
+
+    #[test]
+    fn expired_and_changed_snapshots_are_not_successful_pages(){
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();let f=Fixture::new();
+        let expired=f.snapshot(vec![entry("fixture.ts".into())],200,Instant::now()-TTL-Duration::from_secs(1));
+        failure(f.page(Some(expired),200),"DIRECTORY_CHANGED");
+        let cursor=f.snapshot(vec![entry("fixture.ts".into())],200,Instant::now());
+        {let id=cursor.rsplit_once(':').unwrap().0.to_owned();DIRECTORIES.get().unwrap().lock().unwrap().get_mut(&id).unwrap().revision="old".into();}
+        failure(f.page(Some(cursor),200),"DIRECTORY_CHANGED");
+    }
+
+    #[test]
+    fn snapshot_count_and_total_memory_limits_remain_enforced(){
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();let f=Fixture::new();
+        for _ in 0..32{f.snapshot(Vec::new(),1,Instant::now());}
+        failure(f.page(None,200),"BUSY_RETRY");
+        DIRECTORIES.get().unwrap().lock().unwrap().retain(|_,d|d.owner!=f.owner);
+        f.snapshot(Vec::new(),64*1024*1024,Instant::now());
+        fs::write(f.root.join("one.ts"),b"x").unwrap();failure(f.page(None,200),"BUSY_RETRY");
+        assert_eq!(SNAPSHOT_BYTES,32*1024*1024);assert_eq!(TTL,Duration::from_secs(60));
+    }
+
+    #[test]
+    fn response_bytes_and_page_size_stay_bounded(){
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();let f=Fixture::new();
+        let rows=(0..8).map(|i|entry(format!("{i}{}","x".repeat(60000)))).collect();
+        let cursor=f.snapshot(rows,480000,Instant::now());let page=f.page(Some(cursor),200).unwrap();
+        assert!(!page.complete);assert!(page.items.len()<8);
+        assert!(page.items.iter().map(|item|serde_json::to_vec(item).unwrap().len()).sum::<usize>()+256<=PAGE_BYTES);
+        let cursor=f.snapshot(vec![entry("x".repeat(PAGE_BYTES))],PAGE_BYTES,Instant::now());failure(f.page(Some(cursor),200),"FIELD_TOO_LARGE");
+        let cursor=f.snapshot(vec![entry("a".into()),entry("b".into())],300,Instant::now());assert_eq!(f.page(Some(cursor),0).unwrap().items.len(),1);
+    }
+
+    #[test]
+    fn root_escape_and_parent_traversal_are_rejected(){
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();let f=Fixture::new();let other=Fixture::new();
+        failure(directory_page(f.owner.clone(),f.text(),"../outside".into(),None,200),"PATH_ESCAPE");
+        failure(directory_page(f.owner.clone(),f.text(),other.text(),None,200),"PATH_ESCAPE");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_entries_and_traversal_remain_rejected(){
+        use std::process::Command;
+        let _serial=DIRECTORY_TEST_LOCK.lock().unwrap();let f=Fixture::new();let target=Fixture::new();
+        fs::write(target.root.join("secret.ts"),b"fixture").unwrap();
+        let link=f.root.join("junction");
+        let output=Command::new("powershell").args(["-NoProfile","-NonInteractive","-Command","& { param($link,$target) New-Item -ItemType Junction -Path $link -Target $target -ErrorAction Stop | Out-Null }",&link.to_string_lossy(),&target.root.to_string_lossy()]).output().unwrap();
+        assert!(output.status.success(),"junction fixture creation failed: {}",String::from_utf8_lossy(&output.stderr));
+        let meta=fs::read_dir(&f.root).unwrap().next().unwrap().unwrap().metadata().unwrap();assert!(reparse(&meta));
+        let page=f.page(None,200).unwrap();assert!(page.items.is_empty());
+        failure(directory_page(f.owner.clone(),f.text(),"junction".into(),None,200),"PATH_LINK");
+        // Remove only the junction itself; the target fixture must still exist.
+        fs::remove_dir(&link).unwrap();assert!(target.root.join("secret.ts").is_file());
     }
 }

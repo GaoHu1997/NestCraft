@@ -235,8 +235,8 @@ fn query_graph_conn_with(conn:&Connection,project_id:&str,library_id:&str,reques
     };
     let source_incomplete=graph.message.contains("来源复核达到");
     let source_stale=graph.status=="stale";
-    if source_stale && !source_incomplete { return Err("KB_ENTITY_SOURCE_STALE：来源已变化，请更新知识库".into()); }
-    let result = query_graph(graph, &query).map_err(|e|if source_incomplete{"KB_ENTITY_AI_BUDGET：来源复核不完整，无法断言没有结果".into()}else if source_stale{"KB_ENTITY_SOURCE_STALE：来源已变化，请更新知识库".into()}else{e})?;
+    if source_stale && !source_incomplete { return Err("KB_ENTITY_SOURCE_STALE：来源已变化，系统正在自动重建；旧证据不再作为当前事实".into()); }
+    let result = query_graph(graph, &query).map_err(|e|if source_incomplete{"KB_ENTITY_AI_BUDGET：来源复核不完整，无法断言没有结果".into()}else if source_stale{"KB_ENTITY_SOURCE_STALE：来源已变化，系统正在自动重建；旧证据不再作为当前事实".into()}else{e})?;
     if request.kind=="path"&&result.found&&(result.path_nodes.len()>request.node_limit||result.path_edges.len()>request.edge_limit){return Err("KB_ENTITY_AI_BUDGET：完整路径超过显示预算，请缩小查询".into());}
     let mut projected = project_result(result);
     let mention_ids: Vec<_> = projected.nodes.iter().map(|n| n.mention_id.clone()).collect();

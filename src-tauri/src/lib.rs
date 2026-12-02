@@ -150,6 +150,9 @@ pub fn run() {
                 if let Err(error) = commands::demo_seed::ensure_seeded(app.handle()) {
                     eprintln!("demo seed failed: {error}");
                 }
+                // CR-126：示例与演示数据落库后启动无人值守同步；启动补跑、写操作
+                // 与外部文件轮询共用同一原子快照发布链路。
+                commands::knowledge::auto::start(app.handle().clone());
             }
             if smoke {
                 use tauri::Manager;
@@ -172,6 +175,7 @@ pub fn run() {
                 let _ = commands::smoke::smoke_instrument(app.get_webview_window("main").unwrap());
             }
             // 窗口与数据库就绪后再做后台续传，避免和启动同步段争 IO。
+            commands::orchestration::scheduler::start(app.handle().clone());
             storage_layout::log_startup(&dir, "setup finished; window ready");
             storage_layout::spawn_deferred_migration(dir.clone(), deferred);
             Ok(())
@@ -181,6 +185,24 @@ pub fn run() {
             browser::browser_image,
             // 通用
             commands::general::ping,
+            commands::orchestration::orchestration_capabilities,
+            commands::orchestration::orchestration_authorize,
+            commands::orchestration::orchestration_flow_list,
+            commands::orchestration::orchestration_flow_get,
+            commands::orchestration::orchestration_flow_validate,
+            commands::orchestration::orchestration_flow_save,
+            commands::orchestration::orchestration_flow_publish,
+            commands::orchestration::orchestration_flow_schedule,
+            commands::orchestration::orchestration_cron_preview,
+            commands::orchestration::orchestration_run_now,
+            commands::orchestration::orchestration_run_list,
+            commands::orchestration::orchestration_run_get,
+            commands::orchestration::orchestration_run_cancel,
+            commands::orchestration::orchestration_run_retry,
+            commands::orchestration::orchestration_review_decide,
+            commands::orchestration::orchestration_end_decide,
+            commands::orchestration::orchestration_files,
+            commands::orchestration::orchestration_artifacts,
             // CR-057：内置示例安装（setup 已自动执行；此命令供前端查询 / 手动补装，幂等）
             commands::examples_seed::seed_example_workspace,
             // CR-044：所有 main 原生关闭来源统一使用一次性 token 门控
@@ -511,6 +533,8 @@ pub fn run() {
             commands::knowledge::snapshot::kb_index_rebuild_sqlite,
             commands::knowledge::snapshot::kb_index_status,
             commands::knowledge::snapshot::kb_index_cancel,
+            commands::knowledge::auto::kb_auto_status,
+            commands::knowledge::auto::kb_auto_check,
             // CR-055 FEAT-008: bounded GB-scale original transfer tasks (progress/cancel; index stays pending).
             commands::knowledge::transfers::kb_transfer_import,
             commands::knowledge::transfers::kb_transfer_export,

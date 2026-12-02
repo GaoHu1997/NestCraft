@@ -28,7 +28,9 @@ import { javascript } from "@codemirror/lang-javascript";
 import { python } from "@codemirror/lang-python";
 import { json } from "@codemirror/lang-json";
 import * as api from "@/api";
+import { directoryPage } from "@/api/editor-performance";
 import { Confirm, Empty, renderMarkdown, useToast } from "@/components/ui";
+import { Icon } from "@/components/icons";
 import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { FileTree } from "./FileTree";
 import { EditorTabs, baseName } from "./EditorTabs";
@@ -45,6 +47,7 @@ import { DirtyTracker, SaveQueue } from "./performance-model";
 import { loadDocument, DocumentSaveSession } from "./document-session";
 import { lineEndings, preserveLineEndings } from "./line-endings";
 import { WindowPreview } from "./WindowPreview";
+import { DirectoryTreeSession } from "./directory-session";
 import "./CodeArea.css";
 
 const DEFAULT_FONT_SIZE = 13;
@@ -231,7 +234,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   const containerRef = useRef<HTMLDivElement | null>(null);
   const treeId = useId();
   const treePane = usePaneWidth(`code:${projectId ?? rootUri}:${rootUri}`, "files", {
-    default: 260, min: 180, max: 480, side: "left", containerRef, minCenter: 320,
+    default: 351, min: 180, max: 480, side: "left", containerRef, minCenter: 320,
     visible: hideTree ? false : undefined, disabled: !visible || hideTree,
   });
   const [closeTarget, setCloseTarget] = useState<string | null>(null);
@@ -265,6 +268,14 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   const [singleClickOpen, setSingleClickOpen] = useState<boolean>(() => {
     try { return localStorage.getItem("cda.singleClickOpen") === "1"; } catch { return false; }
   });
+  const [toolsMenu, setToolsMenu] = useState<{ x: number; y: number } | null>(null);
+  // 会话实例由CodeArea而非文件树DOM持有，折叠/切页复用；根或项目变化隔离并释放旧I/O。
+  const directorySession = useMemo(() => new DirectoryTreeSession((path, cursor) => directoryPage(rootUri, path, cursor)), [rootUri, projectId]);
+  useEffect(() => () => directorySession.dispose(), [directorySession]);
+  const changeSingleClickOpen = (value: boolean) => {
+    setSingleClickOpen(value);
+    try { localStorage.setItem("cda.singleClickOpen", value ? "1" : "0"); } catch { /* 忽略存储失败 */ }
+  };
 
   const langComp = useRef(new Compartment()).current;
   const themeComp = useRef(new Compartment()).current;
@@ -311,7 +322,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     (u: ViewUpdate) => {
       const path = activeRef.current;
       const tab = path ? tabsRef.current.find(t => t.path === path) : null;
-      if (!tab || tab.binary) return;
+      if (!tab || tab.binary || tab.windowOnly || tab.suspended) return;
       tab.state = u.state;
       if (u.docChanged || u.selectionSet) {
         // 面包屑跟随光标/文档，200ms 节流，避免每次光标移动都整块重渲染（CR-090）。
@@ -439,7 +450,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   useEffect(() => {
     const key = JSON.stringify([projectId ?? "", rootUri]); activeScope.current = key;
     rootUriRef.current = rootUri; fileRequestRef.current++; openingRef.current.clear();
-    setCloseTarget(null); setDiscardTarget(null); setOpeningStatus(null);
+    setCloseTarget(null); setDiscardTarget(null); setOpeningStatus(null); setToolsMenu(null);
     const parked = parkedSessions.get(key); parkedSessions.delete(key);
     tabsRef.current = parked?.tabs ?? []; activeRef.current = parked?.active ?? null;
     liveSessions.set(sessionOwner, () => tabsRef.current);
@@ -841,7 +852,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   }, [visible, showEditor, activeTab]);
 
   return (
-    <div ref={containerRef} className={`cda ${className ?? ""}`} data-ui-version="UI-CR055-FEAT007-v1">
+    <div ref={containerRef} className={`cda ${className ?? ""}`} data-ui-version="UI-CR125-v2">
       <aside {...treePane.paneProps} id={treeId} className={`cda-aside ${treePane.paneProps.className}`} aria-label="文件树">
         {treePane.overlay && <PaneClose pane={treePane} label="文件树" className="cda-tree-close btn sm" />}
         <FileTree
@@ -851,11 +862,18 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
           onPathRenamed={handlePathRenamed}
           singleClickOpen={singleClickOpen}
           previewOpen={singleClickOpen}
+          onSingleClickOpenChange={changeSingleClickOpen}
+          session={directorySession}
         />
-        <ResizeHandle pane={treePane} label="编码文件栏" controls={treeId} />
+        <ResizeHandle pane={treePane} label="编码文件栏" controls={treeId} title="拖动调整；方向键8px，Shift32px；Home/End到边界，双击恢复351px" onKeyDown={event => {
+          if (treePane.disabled || event.altKey || event.ctrlKey || event.metaKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+          event.preventDefault(); event.stopPropagation();
+          const step = event.shiftKey ? 32 : 8;
+          treePane.setWidth(Math.max(treePane.min, Math.min(treePane.max, treePane.effective + (event.key === "ArrowRight" ? step : -step))));
+        }} />
       </aside>
       <section className="cda-main">
-        <EditorTabs
+        <div className="cda-tabs-wrap"><EditorTabs
           tabs={tabs.map(t => ({ path: t.path, dirty: t.dirty, preview: t.isPreview }))}
           active={active}
           onSelect={p => void openFile(p)}
@@ -863,21 +881,12 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
           onReorder={reorderTabs}
           onKeep={keepTab}
         />
-        <div className="cda-editor-bar">
+        <div className="cda-tab-tools">
           {!hideTree && !treePane.visible && <PaneToggle pane={treePane} label="文件树" controls={treeId} className="btn sm" />}
-          <span className="mono ellipsis" title={active ?? ""}>{active ?? "未打开文件"}</span><span className="spacer" />
-          <label className="small cda-open-mode" title="单击文件即打开（否则单击选中、双击打开）">
-            <input type="checkbox" checked={singleClickOpen} onChange={e => { const v = e.target.checked; setSingleClickOpen(v); try { localStorage.setItem("cda.singleClickOpen", v ? "1" : "0"); } catch { /* 忽略存储失败 */ } }} /> 单击打开
-          </label>
-          {isMarkdown && <div className="segment cda-mode" role="group" aria-label="Markdown模式">
-            <button type="button" aria-pressed={showReading} onClick={() => changeMode("reading")}>阅读</button>
-            <button type="button" aria-pressed={showEditor} onClick={() => changeMode("editing")}>编辑</button>
-          </div>}
-          {activeTab && !activeTab.binary && <span className="small muted" role="status">{activeTab.windowOnly ? "大文件窗口" : activeTab.saving ? "保存中…" : activeTab.saveError ? "保存失败 · 内容已保留" : activeTab.dirty ? "未保存" : "已保存"}</span>}
+          {activeTab && !activeTab.binary && <span className="cda-save-state small muted" role="status" title={activeTab.windowOnly ? "大文件只读窗口" : activeTab.saveError ?? undefined}>{activeTab.windowOnly ? "大文件窗口" : activeTab.saving ? "保存中…" : activeTab.saveError ? "保存失败 · 内容已保留" : activeTab.dirty ? "未保存" : "已保存"}</span>}
           {activeTab?.saveError && <button className="btn sm" onClick={() => void saveActive()}>重试</button>}
-          {canEdit && !showWindow && <button className="btn sm" onClick={() => { if (activeTab) { activeTab.preview = true; rerender(); } }}>窗口预览</button>}
-          <button className="btn sm" disabled={!activeTab?.dirty || activeTab.saving} onClick={() => { if (active) setDiscardTarget(active); }}>取消修改</button>
-        </div>
+          <button className="btn icon sm ghost" type="button" aria-label="编辑器更多操作" title="更多操作" aria-haspopup="menu" aria-expanded={!!toolsMenu} onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setToolsMenu({ x: r.right - 196, y: r.bottom + 4 }); }}><Icon name="more" size={14} /></button>
+        </div></div>
         {active && activeTab && !activeTab.binary && (
           <Breadcrumbs
             path={active}
@@ -887,12 +896,16 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
             onNavigate={(line, col) => { if (active) void locateTarget(active, line, col); }}
           />
         )}
+        {isMarkdown && <div className="cda-mode-bar"><span>Markdown</span><span className="spacer" /><div className="segment cda-mode" role="group" aria-label="Markdown模式">
+          <button type="button" aria-pressed={showReading} onClick={() => changeMode("reading")}>阅读</button>
+          <button type="button" aria-pressed={showEditor} onClick={() => changeMode("editing")}>编辑</button>
+        </div></div>}
         {isMarkdown && <div className="cda-reading-note">当前编辑缓冲 · 不执行HTML／脚本，不自动读取本地或外联资源</div>}
         {openingStatus && <div className="cda-perf-notice" role="status">{openingStatus} · 当前文档仍可编辑</div>}
         {activeTab?.saveError && <div className="cda-perf-notice error" role="alert">{activeTab.saveError} · 当前草稿已保留。</div>}
         <div className="cda-stage">
           <div className={`cda-editor ${showEditor ? "" : "hide"}`} ref={hostRef} aria-hidden={!showEditor} />
-          {showWindow && activeTab && <WindowPreview key={activeTab.path} rootUri={rootUri} path={activeTab.path} buffer={activeTab.state?.doc} onClose={() => { if (activeTab.windowOnly) removeTab(activeTab.path); else { activeTab.preview = false; rerender(); } }} />}
+          {showWindow && activeTab && <WindowPreview key={activeTab.path} rootUri={rootUri} path={activeTab.path} buffer={activeTab.windowOnly ? undefined : activeTab.state?.doc} onClose={() => { if (activeTab.windowOnly) removeTab(activeTab.path); else { activeTab.preview = false; rerender(); } }} />}
           {showReading && activeTab && <MarkdownReading key={activeTab.path} tab={activeTab} source={readingSource} />}
           {!active && (
             <div className="cda-empty-fill">
@@ -906,6 +919,17 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
           )}
         </div>
       </section>
+      {toolsMenu && <FileContextMenu x={toolsMenu.x} y={toolsMenu.y} entries={[
+        { kind: "item", key: "preview", label: showWindow ? "返回编辑" : "窗口预览", icon: "eye", disabled: !canEdit },
+        { kind: "item", key: "discard", label: "取消修改", icon: "undo", disabled: !activeTab?.dirty || activeTab.saving },
+        { kind: "sep" },
+        { kind: "item", key: "tree", label: "显示文件树", icon: "folder", disabled: hideTree },
+      ]} onClose={() => setToolsMenu(null)} onSelect={key => {
+        setToolsMenu(null);
+        if (key === "preview" && canEdit && activeTab) { activeTab.preview = !activeTab.preview; rerender(); }
+        else if (key === "discard" && active && activeTab?.dirty && !activeTab.saving) setDiscardTarget(active);
+        else if (key === "tree" && !hideTree) treePane.setVisible(true);
+      }} />}
       <GotoPopup open={picker.open} title={picker.title} targets={picker.targets} onPick={pickGotoTarget} onClose={closeGotoPicker} />
       {editorMenu && (
         <FileContextMenu

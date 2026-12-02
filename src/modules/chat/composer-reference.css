@@ -107,13 +107,17 @@
   max-width: 100%;
   margin-left: auto;
   justify-content: flex-end;
+  /* UI-CR125-v2：模型／档位／发送同组，窄栏也保持6px，不跟随左组压缩。 */
+  gap: 6px;
 }
 
 .chat-composer-wrap .chat-composer .chat-controls-trailing > .chat-ctl-chip.model {
   margin: 0;
-  flex: 0 1 290px;
+  flex: 0 1 auto;
   max-width: 290px;
   min-width: 0;
+  justify-content: flex-end;
+  text-align: right;
 }
 
 .chat-composer-wrap .chat-composer .chat-controls-trailing > .chat-send {
@@ -123,22 +127,19 @@
 
 @media (max-width: 560px) {
   .chat-composer-wrap .chat-composer > .chat-tools,
-  .chat-composer-wrap .chat-composer .chat-controls-leading,
-  .chat-composer-wrap .chat-composer .chat-controls-trailing { gap: 8px; }
+  .chat-composer-wrap .chat-composer .chat-controls-leading { gap: 8px; }
 }
 
 /* Query the card, not the row itself, so narrow desktop sidebars also get compact spacing. */
 @container (max-width: 560px) {
   .chat-composer-wrap .chat-composer > .chat-tools,
-  .chat-composer-wrap .chat-composer .chat-controls-leading,
-  .chat-composer-wrap .chat-composer .chat-controls-trailing { gap: 8px; }
+  .chat-composer-wrap .chat-composer .chat-controls-leading { gap: 8px; }
 }
 
 /* UI-CR122-v1：窄侧栏只压缩名称与间距，运行时、档位和发送保持同一行。 */
 @container (max-width: 400px) {
   .chat-composer-wrap .chat-composer > .chat-tools,
-  .chat-composer-wrap .chat-composer .chat-controls-leading,
-  .chat-composer-wrap .chat-composer .chat-controls-trailing { gap: 5px; }
+  .chat-composer-wrap .chat-composer .chat-controls-leading { gap: 5px; }
   .chat-composer-wrap .chat-composer .chat-ctl-chip.cli,
   .chat-composer-wrap .chat-composer .chat-ctl-chip.perm { padding-left: 4px; padding-right: 4px; }
   .chat-composer-wrap .chat-composer .chat-ctl-chip.model { padding-left: 0; padding-right: 0; }

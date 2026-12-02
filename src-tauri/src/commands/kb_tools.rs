@@ -116,7 +116,7 @@ pub fn specs() -> Vec<KbToolSpec> {
         },
         KbToolSpec {
             name: "knowledge_graph",
-            description: "按笔记展开知识图谱邻域（节点/边），depth 1..3，节点≤50、边≤100，超限截断并标记。只读。",
+            description: "按笔记展开 Markdown 双链图邻域（节点/边），depth 1..3，节点≤50、边≤100，超限截断并标记。只读；需要实体关系或来源证据时使用 knowledge_entities。",
             parameters: schema_obj(
                 json!({
                     "noteId": { "type": "string", "description": "中心笔记 ID；省略时返回库内整体概览图（受同一预算）" },

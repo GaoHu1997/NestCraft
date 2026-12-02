@@ -23,6 +23,9 @@ const MAX_SLOTS: usize = 32;
 
 #[path = "kb_openxml_parts.rs"]
 mod openxml_parts;
+#[cfg(test)]
+#[path = "kb_openxml_embedded_tests.rs"]
+mod embedded_tests;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -670,13 +673,13 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
     // Validate the resolved type of actual parts after loading all declarations.
     if name == "[Content_Types].xml" { return Ok(()); }
     let decoded = xml_unescape(text)?.to_ascii_lowercase();
-    for feature in ["vnd.ms-office.vbaproject", "macroenabled", "oleobject", "activex", "ddeauto", "dde ", "includepicture ", "includetext ", " altchunk", ":altchunk", "attachedtemplate", "externaldata"] {
+    for feature in ["vnd.ms-office.vbaproject", "macroenabled", "activex", "ddeauto", "dde ", "includepicture ", "includetext ", " altchunk", ":altchunk", "attachedtemplate"] {
         if decoded.contains(feature) { return Err(openxml_parts::restricted(name,"部件包含宏、活动对象或外部更新字段")); }
     }
-    if !name.ends_with(".rels") { return Ok(()); }
-    let parent = if name == "_rels/.rels" { "" } else {
-        name.rsplit_once("/_rels/").map(|v| v.0).ok_or("CORRUPT: 关系部件路径无效")?
-    };
+    if !name.ends_with(".rels") {
+        openxml_parts::embedded_reference(name, text.trim_start_matches('<').trim_end_matches('>'))?;
+        return Ok(());
+    }
     let mut rest = text;
     while let Some(at) = rest.find('<') {
         rest = &rest[at + 1..]; let end = rest.find('>').ok_or("CORRUPT: XML标签未结束")?;
@@ -688,18 +691,7 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
             if !mode.eq_ignore_ascii_case("Internal") { return Err(openxml_parts::restricted(name,"文档包含外部或未知关系模式，未联网打开")); }
         }
         let target = attrs.get("target").ok_or("CORRUPT: 关系缺少Target")?;
-        if target.contains(':') || target.contains('\\') || target.starts_with("//") || target.contains('%') {
-            return Err("UNSUPPORTED_RESTRICTED: 文档关系目标不是受检包内路径".into());
-        }
-        let path = target.split('#').next().unwrap_or(""); if path.is_empty() { continue; }
-        // OPC package-root targets such as /xl/worksheets/sheet1.xml are valid.
-        let (mut parts, path): (Vec<&str>, &str) = if let Some(root_relative) = path.strip_prefix('/') {
-            (vec![], root_relative)
-        } else {
-            (parent.split('/').filter(|p| !p.is_empty()).collect(), path)
-        };
-        for part in path.split('/') { match part { "" | "." => {}, ".." => { if parts.pop().is_none() { return Err("UNSUPPORTED_RESTRICTED: 包关系越界".into()); } }, _ => parts.push(part) } }
-        if !names.contains(&parts.join("/")) { return Err("CORRUPT: 文档关系指向不存在的包部件".into()); }
+        openxml_parts::relationship_target(name, target, names)?;
     }
     Ok(())
 }
@@ -710,11 +702,20 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
+    // 累计展开预算与实际源大小成比例，不恢复曾移除的Office文件大小上限。
+    let source_bytes = file.metadata().map_err(|_| "READ_FAILED")?.len();
+    let mut budget = source_bytes.saturating_mul(1000).max(1024 * 1024);
+    check_openxml_package(file, format, 0, &mut budget)
+}
+
+fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &mut u64) -> Result<(), String> {
+    if depth > 8 { return Err("UNSUPPORTED_RESTRICTED: OpenXML嵌套层数异常".into()); }
     file.seek(SeekFrom::Start(0)).map_err(|_|"READ_FAILED")?;
     let mut archive=zip::ZipArchive::new(&mut *file).map_err(|_|"CORRUPT: OpenXML包目录无效")?;
     let directory=archive.central_directory_start();
     let mut ranges=Vec::new();
     let mut names=HashSet::new();
+    let mut entries=HashSet::new();
     for index in 0..archive.len() {
         let part=archive.by_index_raw(index).map_err(|_|"CORRUPT: OpenXML部件无效")?;
         // OpenXML 包内路径越界/符号链接按“受限包”处理，与宏/嵌入对象同一契约；
@@ -726,10 +727,16 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
         if start>=directory||end>directory {return Err("CORRUPT: OpenXML部件与目录重叠".into());}
         ranges.push((start,end));
         let name=part.name().to_string();
-        if !names.insert(name.clone()) {return Err("CORRUPT: OpenXML路径重复".into());}
+        if !entries.insert(name.clone()) {return Err("CORRUPT: OpenXML路径重复".into());}
+        if part.is_dir() {
+            if part.size() != 0 { return Err("CORRUPT: OpenXML目录包含非空数据".into()); }
+            continue;
+        }
+        names.insert(name.clone());
+        *budget = budget.checked_sub(part.size()).ok_or("UNSUPPORTED_RESTRICTED: OpenXML压缩膨胀率异常")?;
         let lower=name.to_ascii_lowercase();
         let reason=if lower.contains("vbaproject") {Some("文档包含宏，当前不支持打开")}
-            else if lower.contains("/embeddings/") {Some("文档包含嵌入对象，当前不支持打开")}
+            else if lower.contains("/embeddings/") && openxml_parts::embedded_format(&name).is_none() && openxml_parts::embedded_relationship_source(&name).is_none() {Some("文档包含嵌入对象，当前不支持打开")}
             else if lower.contains("/activex/") {Some("文档包含活动控件，当前不支持打开")}
             else if lower.contains("/externallinks/") {Some("文档包含外部更新关系，当前不支持打开")}
             else if lower.ends_with(".bin")&&openxml_parts::printer_type(&name).is_none() {Some("文档包含未支持的二进制部件")}
@@ -748,10 +755,27 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
     if !names.contains("[Content_Types].xml")||!names.contains("_rels/.rels")||!names.contains(main) {return Err("CORRUPT: OpenXML主部件缺失".into());}
     let mut content_types=openxml_parts::ContentTypes::default();
     let mut printers=HashSet::new();
+    let mut embedded_links=openxml_parts::EmbeddedLinks::default();
     for index in 0..archive.len() {
         let mut part=archive.by_index(index).map_err(|_|"CORRUPT: OpenXML无法解压")?;
         let name=part.name().to_string();
         let lower=name.to_ascii_lowercase();
+        if part.is_dir() {
+            // 空目录仍读至EOF，以校验压缩流／CRC；不能仅相信目录声明。
+            if std::io::copy(&mut part, &mut std::io::sink()).map_err(|_| "CORRUPT: OpenXML目录CRC无效")? != 0 {
+                return Err("CORRUPT: OpenXML目录包含非空数据".into());
+            }
+            continue;
+        }
+        if let Some(embedded_format)=openxml_parts::embedded_format(&name) {
+            let mut temporary=openxml_parts::EmbeddedTemp::new()?;
+            let size=part.size();
+            let copied=std::io::copy(&mut part,temporary.file()).map_err(|_|openxml_parts::restricted(&name,"嵌入文档内容或CRC无效"))?;
+            if copied!=size {return Err(openxml_parts::restricted(&name,"嵌入文档内容或CRC无效"));}
+            check_openxml_package(temporary.file(),embedded_format,depth+1,budget)
+                .map_err(|error|openxml_parts::restricted(&name,&error))?;
+            continue;
+        }
         if openxml_parts::printer_type(&name).is_some() {
             let mut prefix=[0u8;8];let read=part.read(&mut prefix).map_err(|_|"CORRUPT: 打印设置无法读取")?;
             if read==0||prefix.starts_with(b"MZ")||prefix.starts_with(b"PK\x03\x04")||prefix==[0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1] {
@@ -780,6 +804,7 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
                     let element=tag.split_ascii_whitespace().next().unwrap_or("").trim_end_matches('/').rsplit(':').next().unwrap_or("");
                     field=element.eq_ignore_ascii_case("instrText");
                     if name=="[Content_Types].xml" {content_types.record(tag)?;}
+                    embedded_links.record(&name,tag,&names)?;
                     if name.ends_with(".rels") {
                         let attrs=xml_attributes(tag)?;
                         if attrs.get("type").is_some_and(|v|v=="http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"||v=="http://purl.oclc.org/ooxml/officeDocument/relationships/printerSettings") {
@@ -806,6 +831,8 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
         }
     }
     content_types.validate(&names,&printers)?;
+    if depth > 0 { content_types.validate_embedded_main(main,format)?; }
+    embedded_links.validate()?;
     let count=archive.len();drop(archive);
     file.seek(SeekFrom::Start(directory)).map_err(|_|"READ_FAILED")?;
     // zip's name table deduplicates entries. Reject any extra record it omitted.

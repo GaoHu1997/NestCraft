@@ -247,7 +247,7 @@ function HomeWindow({ route, visible }: { route: Route; visible: boolean }) {
   </div>;
 }
 
-function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: "workbench" | "requirements" | "design" | "tasks" | "code"; visible: boolean }) {
+function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Extract<Route, { page: "project" }>["tab"]; visible: boolean }) {
   const { aiVisible, aiWidth, setAiWidth, featureTargets } = useApp();
   const [project, setProject] = useState<api.Project | null>(null);
   const officeVersion = useOfficeVersion();
@@ -258,7 +258,7 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: "w
   const preferencesRef = useRef({ visible: aiVisible, width: aiWidth });
   if (visible) preferencesRef.current = { visible: aiVisible, width: aiWidth };
   const preferences = preferencesRef.current;
-  const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 520, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376, visible: preferences.visible, disabled: !visible });
+  const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 468, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376, visible: preferences.visible, disabled: !visible });
   useEffect(() => {
     let alive = true;
     api.listProjects().then(projects => { if (alive) setProject(projects.find(project => project.id === projectId) ?? null); }).catch(() => {});

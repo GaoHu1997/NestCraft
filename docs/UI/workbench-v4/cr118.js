@@ -1,4 +1,4 @@
-/* UI-CR118-v3：仅合成设计，不读写磁盘、网络、凭据或真实会话。 */
+/* UI-CR118-v4：路由组在模型切换中只显示一个原名称；仅合成设计。 */
 window.CR118=(()=>{
   const {D,esc,store}=UI;
   const rules={order:'顺序',rotate:'轮流',speed:'速度（流速）'};
@@ -12,14 +12,23 @@ window.CR118=(()=>{
   const baseCatalog=()=>{
     const providers=sourceCatalog().filter(p=>!p.routeGroup);
     const routes=state.groups.filter(g=>g.enabled).flatMap(g=>{
-      const matching=g.members.filter(m=>info(m)?.valid).flatMap(m=>providers.flatMap(p=>p.id===m.providerId?p.models.filter(model=>model.modelId===m.modelId):[]));
-      const protocols=[...new Set(matching.map(m=>m.protocol))];
-      return protocols.map(protocol=>{
-        const rows=matching.filter(m=>m.protocol===protocol);
+      const matching=g.members.filter(m=>info(m)?.valid).flatMap(member=>{
+        const p=D.settings.providers.find(p=>p.id===member.providerId),m=p.models.find(m=>m.id===member.modelId);
+        const protocols=/anthropic/i.test(p.protocol)?['anthropic','openai']:['openai','anthropic'];
+        const wire=value=>/anthropic/i.test(value)?'anthropic':'openai';
+        return protocols.filter(protocol=>(store.aiRunner==='platform'||protocol===(store.aiCli==='claude'?'anthropic':'openai'))&&p.endpoints.some(e=>e.on!==false&&e.url&&wire(e.protocol)===protocol)&&p.keys.some(k=>k.on&&(!k.protocol||wire(k.protocol)===protocol)&&(!(k.models||[]).length||k.models.includes(m.id)))).map(protocol=>({...m,protocol,ctx:m.context?m.context/1000+'K':'—',vision:(m.modalities||[]).includes('图片')}));
+      });
+      const protocols=[...new Set(matching.map(m=>m.protocol.toLowerCase()))];
+      const selected=D.ai.modelCatalog.current;
+      const saved=selected.providerId==='__route_groups__'&&selected.modelId?.startsWith(g.id+'::')?selected.modelId.split('::')[1]:null;
+      const protocol=protocols.includes(saved)?saved:protocols[0];
+      if(!protocol)return [];
+      return [protocol].map(protocol=>{
+        const rows=matching.filter(m=>m.protocol.toLowerCase()===protocol);
         const windows=rows.map(m=>Number(String(m.ctx||'').replace(/\D/g,''))*({K:1000,M:1000000}[(String(m.ctx||'').match(/[KM]$/i)||[])[0]?.toUpperCase()]||1)).filter(n=>Number.isFinite(n)&&n>0);
         const levels=(rows[0].levels||[]).filter(level=>rows.every(m=>(m.levels||[]).includes(level)));
         const windowSize=windows.length?Math.min(...windows):32768;
-        return {name:g.name+(protocols.length>1?' · '+(protocol==='anthropic'?'Anthropic':'OpenAI'):''),id:g.id+'::'+protocol,routeGroup:true,protocol,ctx:windowSize/1000+'K',contextWindow:windowSize,vision:rows.every(m=>m.vision),thinking:levels.length>0,levels,on:true};
+        return {name:g.name,id:g.id+'::'+protocol,routeGroup:true,protocol,ctx:windowSize/1000+'K',contextWindow:windowSize,vision:rows.every(m=>m.vision),thinking:levels.length>0,levels,on:true};
       });
     });    return routes.length?[...providers,{id:'__route_groups__',name:'路由组',routeGroup:true,enabled:true,models:routes}]:providers;
   };
@@ -62,7 +71,7 @@ window.CR118=(()=>{
     store.aiPop=null;UI.render();
   };
   const start=()=>{if(new URLSearchParams(location.search).get('settings')==='routes')Screens.openSettings('routes');};setTimeout(start,30);
-  return {version:'UI-CR118-v3',content,state,options,sync,baseCatalog};
+  return {version:'UI-CR118-v4',content,state,options,sync,baseCatalog};
 })();
 
 

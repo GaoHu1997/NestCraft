@@ -1285,6 +1285,8 @@ export const getAvatarStyle = () => invoke<string>("get_avatar_style");
 export const setAvatarStyle = (style: string) => invoke<void>("set_avatar_style", { style });
 export const kbDelete = (id: string) => invoke<void>("kb_delete", { id });
 export const kbScan = (id: string) => invoke<number>("kb_scan", { id });
+/** CR-126: re-check one library through the unattended scheduler; never a manual full rebuild. */
+export const kbAutoCheck = (id: string) => invoke<void>("kb_auto_check", { libraryId: id });
 export const kbTree = (id: string) => invoke<NoteNode[]>("kb_tree", { id });
 export const kbRead = (libId: string, noteId: string) => invoke<NoteContent>("kb_read", { libId, noteId });
 export const kbCreateFolder = (id: string, parentRelativeUri: string, name: string) =>

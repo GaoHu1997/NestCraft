@@ -266,12 +266,16 @@ pub(crate) fn candidates(
                 })
             })
             .collect();
-        let protocols: std::collections::BTreeSet<String> =
-            members.iter().map(|m| m.protocol.clone()).collect();
+        // 保留组成员顺序及真实候选的上游协议偏好，不按协议名称排序。
+        let mut protocols = Vec::new();
+        for member in &members {
+            if !protocols.contains(&member.protocol) {
+                protocols.push(member.protocol.clone());
+            }
+        }
         if members.is_empty() {
             continue;
         }
-        let multiple_protocols = protocols.len() > 1;
         for protocol in protocols {
             let compatible: Vec<&&ModelCandidate> =
                 members.iter().filter(|m| m.protocol == protocol).collect();
@@ -285,19 +289,7 @@ pub(crate) fn candidates(
                 protocol: protocol.clone(),
                 model_row_id: format!("{}:{}:{}", ROUTE_PROVIDER_ID, group.id, protocol),
                 model_id: format!("{}::{}", group.id, protocol),
-                display_name: if multiple_protocols {
-                    format!(
-                        "{} · {}",
-                        group.name,
-                        if protocol == "anthropic" {
-                            "Anthropic"
-                        } else {
-                            "OpenAI"
-                        }
-                    )
-                } else {
-                    group.name.clone()
-                },
+                display_name: group.name.clone(),
                 vision: compatible.iter().all(|m| m.vision),
                 default_effort: common_default(&compatible),
                 efforts: common_efforts(&compatible_refs),
@@ -491,8 +483,12 @@ mod persistence_tests {
         let mut second = first.clone();
         second.protocol = "anthropic".into();
         second.context_window = Some(200000);
-        let rows = candidates(&conn, &[first.clone(), second]).unwrap();
+        let rows = candidates(&conn, &[first.clone(), second.clone()]).unwrap();
         assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].protocol, "openai", "遵循上游偏好，不按协议字母排序");
+        assert!(rows.iter().all(|r| r.display_name == "测试组"));
+        let reversed = candidates(&conn, &[second, first.clone()]).unwrap();
+        assert_eq!(reversed[0].protocol, "anthropic");
         assert!(rows
             .iter()
             .any(|r| r.model_id == "route-test::openai" && r.context_window == Some(32768)));
@@ -503,6 +499,54 @@ mod persistence_tests {
         assert!(parse_model_id("route-test::anthropic", "openai").is_err());
         first.provider_id = "other".into();
         assert!(candidates(&conn, &[first]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cr122_route_candidates_follow_member_order_and_keep_original_name() {
+        let conn = fixture();
+        let mut config = read_config(&conn).unwrap();
+        config.groups[0].name = "OpenAI 与 Anthropic 备用".into();
+        config.groups[0].members.push(RouteMember {
+            provider_id: "second-provider".into(), model_id: "second-model".into(),
+        });
+        let write_config = |config: &RouteConfig| {
+            conn.execute("UPDATE setting_default SET value=?1", [serde_json::to_string(config).unwrap()]).unwrap();
+        };
+        write_config(&config);
+        let first = ModelCandidate {
+            provider_id: "deleted-provider".into(), provider_name: "上游A".into(),
+            protocol: "openai".into(), model_row_id: "m1".into(), model_id: "removed-model".into(),
+            display_name: "真实模型A".into(), vision: true, default_effort: Some("high".into()),
+            efforts: [("high".into(), Some("high".into()))].into(),
+            context_window: Some(128000), max_tokens: Some(8192),
+        };
+        let mut second = first.clone();
+        second.provider_id = "second-provider".into();
+        second.model_id = "second-model".into();
+        second.model_row_id = "m2".into();
+        second.protocol = "anthropic".into();
+        second.context_window = Some(64000);
+        second.vision = false;
+        let mut first_anthropic = first.clone();
+        first_anthropic.protocol = "anthropic".into();
+        // 全部候选可按供应商顺序排列，组内首成员仍决定协议偏好。
+        let real = vec![second, first, first_anthropic];
+        let rows = candidates(&conn, &real).unwrap();
+        assert_eq!(rows.iter().map(|r| r.protocol.as_str()).collect::<Vec<_>>(), ["openai", "anthropic"]);
+        assert!(rows.iter().all(|r| r.display_name == "OpenAI 与 Anthropic 备用"));
+        assert_eq!(rows[0].model_id, "route-test::openai");
+        assert_eq!(rows[1].model_id, "route-test::anthropic");
+        assert_eq!(rows[0].context_window, Some(128000));
+        assert_eq!(rows[1].context_window, Some(64000));
+        assert!(rows[0].vision);
+        assert!(!rows[1].vision);
+        assert_eq!(rows[1].default_effort.as_deref(), Some("high"));
+        config.groups[0].members.swap(0, 1);
+        write_config(&config);
+        assert_eq!(candidates(&conn, &real).unwrap()[0].protocol, "anthropic");
+        config.groups[0].enabled = false;
+        write_config(&config);
+        assert!(candidates(&conn, &real).unwrap().is_empty());
     }
 
     #[test]

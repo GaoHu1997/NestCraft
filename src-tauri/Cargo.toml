@@ -1,6 +1,6 @@
 [package]
 name = "agent-workbench"
-version = "0.0.8"
+version = "0.0.9"
 description = "个人 Agent 工作台"
 authors = ["Agent Workbench"]
 edition = "2021"
