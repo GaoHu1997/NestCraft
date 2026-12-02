@@ -63,3 +63,14 @@
 - 实现文件：SettingsModels.tsx、ModelProtocolMenu.tsx、model_route.rs；设计资源为workbench-v4/cr085-settings.js、cr099.js与chat-review-cr122/prototype.js。未改变页面结构或滚动CSS。
 - UI-SCROLL-001适用设置正文；协议菜单四项在正常1440×900视口无溢出，不制造额外滚动。正文动态及同条件软件对照列入[工作包](../../Test/WORK-CR122-通用密钥纠正.md)。浅/深、相同数据和1440×900、缩放100%验证；本轮不冒称关闭CR122原有其它视觉差异。
 - v2资源指纹、设计实测与截图见[本轮设计证据](../../Test/screenshots/cr122-universal-design/results.json)。旧[基线](../../Test/cr122-design-baseline.json)中上述3资源的v1 hash为历史，不再用于放行本次密钥菜单与错误场景；其余旧证据不被覆盖。
+
+## BUG-031：子智能体结果在主会话直接交付（2026-12-02）
+
+- 版本：UI-BUG031-v2；用户同日「授权修复」。v1独立卡片候选被v2替代，采用现有普通助手正文排版，不增加专用卡片、按钮或文件交付状态推断。
+- 可操作资源：[唯一入口](../仿真原型UI.html?design=subagent-delivery) → [bug031-subagent-summary.html](../workbench-v4/bug031-subagent-summary.html)。模型总结失败／成功、混合失败取消、空回报、长文可切换，支持浅深。
+- SC-BUG031-01：主会话展示“子智能体执行回报（平台记录）”，逐CLI列任务、执行状态与有界原始回报。明确执行结束不等于产物交付；未知保持未知，不按自然语言关键词猜任务成功。
+- SC-BUG031-02：主代理正常总结与宿主回报分开；总结失败时宿主回报仍在过程折叠之外，后接真实失败原因。重新载入也保留来源与正文。不把后端system消息注入模型系统权限。
+- SC-BUG031-03：只显示本轮实际派发／续接的运行，不串旧轮；取消、超时、失败、无正文及长回报均可读；单代理上限2000字，截断明确说明，不能据此声称全量已读。
+- SC-BUG031-04／UI-SCROLL-001：沿[UI-CR049-v1](UI-CR049-滚动条按需显示.md)，停止700ms隐藏；主消息区长文滚动、初始隐藏、连续／停止、嵌套隔离、草稿／焦点／选区保持须验证。现有CSS与scrollbar规则复用，无额外滚动容器。
+- 实现对应：platform_agent.rs／platform_context_runtime.rs；共享事件适配ChatPanel与MessageList仅消费FEAT-025新增宿主回报及其kind，不承担其它Feature业务变更。失败卡样式由CR-127既有工作提供，本轮不改。
+- 设计／软件截图与hash见本次报告；未验证项不能标通过。无新表，复用message及metaJson(kind=subagentSummary/source=host)，失败沿turnFailure，二者与本轮输出及回放在同一事务保存。

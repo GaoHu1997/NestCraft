@@ -2,6 +2,7 @@ import { Icon } from "@/components/icons";
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
+import { FileContextMenu, type ContextMenuEntry } from "./FileContextMenu";
 import "./editor-tabs-drag.css";
 /**
  * 编辑器页签（CR-014 AC-09）：文件名、脏标记圆点、× 关闭。
@@ -10,11 +11,17 @@ import "./editor-tabs-drag.css";
  * CR-090 / SC-090-05、06：预览态（斜体）与指针拖拽排序（Pointer Events，不用 HTML5 DnD）。
  */
 
+export type TabCloseAction = "close" | "others" | "left" | "right" | "all" | "unmodified";
+
 export interface TabInfo {
   path: string;
   dirty: boolean;
   /** 预览页签（UI-CR090 SC-090-05）：斜体表达，可被下一次预览替换。 */
   preview?: boolean;
+  canCloseClean: boolean;
+  canPreview: boolean;
+  showingPreview: boolean;
+  canDiscard: boolean;
 }
 
 export function baseName(p: string): string {
@@ -34,11 +41,19 @@ export function EditorTabs({
   onClose,
   onReorder,
   onKeep,
+  visible,
+  onTogglePreview,
+  onDiscard,
+  onShowTree,
 }: {
   tabs: TabInfo[];
   active: string | null;
   onSelect: (path: string) => void;
-  onClose: (path: string) => void;
+  onClose: (path: string, action?: TabCloseAction) => void;
+  visible: boolean;
+  onTogglePreview: (path: string) => void;
+  onDiscard: (path: string) => void;
+  onShowTree?: () => void;
   /** 拖拽完成回调：from/to 为 tabs 数组下标，to 为「重排后」的位置（把 tabs[from] 插入到 to）。 */
   onReorder?: (from: number, to: number) => void;
   /** 双击页签：预览转正式。 */
@@ -47,6 +62,30 @@ export function EditorTabs({
   const items = tabs.map(t => ({ key: t.path, label: baseName(t.path), active: active === t.path }));
   const sig = items.map(item => `${item.key}:${item.label}:${item.active ? 1 : 0}`).join("|");
   const overflow = useTabOverflow({ tabSelector: ".cda-tab", items, deps: [sig] });
+
+  const [menu, setMenu] = useState<{ path: string; x: number; y: number; trigger: HTMLElement } | null>(null);
+  const menuIndex = menu ? tabs.findIndex(tab => tab.path === menu.path) : -1;
+  const menuTab = tabs[menuIndex];
+  useEffect(() => {
+    if (!visible || menuIndex < 0) setMenu(null);
+  }, [visible, menuIndex]);
+  const dismissMenu = (restoreFocus = false) => {
+    setMenu(null);
+    if (restoreFocus) menu?.trigger.focus({ preventScroll: true });
+  };
+  const menuEntries: ContextMenuEntry[] = menuTab ? [
+    { kind: "item", key: "close", label: "关闭" },
+    { kind: "item", key: "others", label: "关闭其他", disabled: tabs.length < 2 },
+    { kind: "item", key: "left", label: "关闭左侧", disabled: menuIndex === 0 },
+    { kind: "item", key: "right", label: "关闭右侧", disabled: menuIndex === tabs.length - 1 },
+    { kind: "item", key: "all", label: "关闭全部" },
+    { kind: "item", key: "unmodified", label: "关闭未修改", disabled: !tabs.some(tab => tab.canCloseClean) },
+    { kind: "sep" },
+    { kind: "item", key: "preview", label: menuTab.showingPreview ? "返回编辑" : "窗口预览", disabled: !menuTab.canPreview },
+    { kind: "item", key: "discard", label: "取消修改", disabled: !menuTab.canDiscard },
+    { kind: "sep" },
+    ...(onShowTree ? [{ kind: "item", key: "tree", label: "显示文件树" }] as const : []),
+  ] : [];
 
   // 拖拽状态：dragIndex 让被拖页签半透明；drop 渲染插入指示线。
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -156,7 +195,7 @@ export function EditorTabs({
   }, [overflow.barRef]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>, index: number) => {
-    if (e.button !== 0) return; // 仅左键
+    if (e.button !== 0 || menu) return; // 仅左键
     const target = e.target as HTMLElement;
     if (target.closest(".cda-tab-close")) return; // 关闭按钮独立命中，不参与拖拽
     if (dragRef.current) return; // 已有拖拽会话
@@ -175,11 +214,41 @@ export function EditorTabs({
               key={t.path}
               role="tab"
               aria-selected={active === t.path}
+              aria-haspopup="menu"
+              aria-expanded={visible && menu?.path === t.path}
+              tabIndex={active === t.path ? 0 : -1}
               aria-grabbed={isDragging || undefined}
               data-index={i}
               title={t.path}
               className={`cda-tab clickable ${active === t.path ? "active" : ""} ${t.preview ? "cda-tab-preview" : ""} ${isDragging ? "cda-tab-dragging" : ""} ${dropSide === "before" ? "cda-tab-drop-before" : ""} ${dropSide === "after" ? "cda-tab-drop-after" : ""}`}
               onPointerDown={e => handlePointerDown(e, i)}
+              onContextMenu={event => {
+                event.preventDefault();
+                overflow.closeDropdown();
+                const bottom = overflow.barRef.current?.getBoundingClientRect().bottom ?? event.clientY;
+                setMenu({ path: t.path, x: event.clientX, y: bottom + 4, trigger: event.currentTarget });
+              }}
+              onKeyDown={event => {
+                if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                  event.preventDefault();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  overflow.closeDropdown();
+                  setMenu({ path: t.path, x: rect.left, y: rect.bottom + 4, trigger: event.currentTarget });
+                  return;
+                }
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onSelect(t.path);
+                } else if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+                  event.preventDefault();
+                  const visibleTabs = Array.from(overflow.barRef.current?.querySelectorAll<HTMLElement>(".cda-tab:not([hidden])") ?? []);
+                  const current = visibleTabs.indexOf(event.currentTarget);
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? visibleTabs.length - 1
+                    : (current + (event.key === "ArrowRight" ? 1 : -1) + visibleTabs.length) % visibleTabs.length;
+                  visibleTabs[next]?.focus();
+                }
+              }}
               onClick={() => {
                 if (Date.now() < suppressClickUntilRef.current) return; // 拖拽后不触发选中
                 onSelect(t.path);
@@ -205,6 +274,25 @@ export function EditorTabs({
         })}
         {tabs.length > 0 && <button {...overflow.moreProps}><TabMoreIcon /></button>}
       </div>
+      {visible && menu && menuTab && <FileContextMenu
+        x={menu.x} y={menu.y} entries={menuEntries}
+        heading={`页签：${baseName(menu.path)}`} label="页签操作"
+        onClose={dismissMenu}
+        onSelect={key => {
+          dismissMenu(true);
+          if (key === "preview") onTogglePreview(menu.path);
+          else if (key === "discard") onDiscard(menu.path);
+          else if (key === "tree") onShowTree?.();
+          else {
+            onClose(menu.path, key as TabCloseAction);
+            requestAnimationFrame(() => {
+              if (!menu.trigger.isConnected && document.activeElement === document.body) {
+                overflow.barRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
+              }
+            });
+          }
+        }}
+      />}
       {overflow.dropdownOpen && <TabMoreDropdown anchorRef={overflow.moreRef} items={items} onPick={onSelect} onClose={overflow.closeDropdown} />}
     </>
   );

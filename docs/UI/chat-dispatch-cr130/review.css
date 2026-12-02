@@ -1,0 +1,20 @@
+.dispatch-process > summary {
+  min-height: 32px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.dispatch-process .process-body { padding: 16px 0 0; gap: 16px; }
+.dispatch-card > summary { min-height: 28px; gap: 8px; flex-wrap: nowrap; }
+.dispatch-card .task-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dispatch-card .kind { color: var(--muted); flex: none; }
+.dispatch-card .cli-mark { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 20px; width: 20px; height: 20px; border-radius: 4px; }
+.dispatch-card .cli-mark img { width: 16px; height: 16px; object-fit: contain; }
+.dispatch-card .cli-mark svg { width: 14px; height: 14px; }
+html[data-theme="dark"] .dispatch-card[data-cli="codex"] .cli-mark,
+html[data-theme="dark"] .dispatch-card[data-cli="grok"] .cli-mark { background: #dce0e5; }
+.dispatch-card .raw pre { max-height: 9rem; }
+.dispatch-answer { margin-top: 16px; }
+.dispatch-answer h3 { margin-top: 0; }
+.dispatch-answer li { margin-bottom: 4px; }
+.dispatch-answer .note { color: var(--muted); }

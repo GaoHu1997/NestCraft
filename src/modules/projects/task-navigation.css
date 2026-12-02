@@ -1,0 +1,48 @@
+/* UI-CR126-v1：任务导航集成，仅覆盖本工作区；滚动继承UI-SCROLL-001。 */
+.orch-task-shell[data-ui-version="UI-CR126-v1"] > .orch-task-nav { width:168px; padding:10px 8px; gap:4px; }
+.orch-task-shell[data-ui-version="UI-CR126-v1"] > .orch-task-nav > button { display:flex; gap:9px; padding:10px 12px; font-size:13px; }
+.task-dispatch-workspace { flex:1; container-type:inline-size; }
+.task-dispatch-workspace > .tasks-pane { padding:0; gap:0; overflow:auto; }
+.task-dispatch-workspace > .tasks-pane > .task-stats { gap:0; border-bottom:1px solid var(--line); flex-shrink:0; }
+.task-dispatch-workspace > .tasks-pane > .task-stats > div { gap:2px; padding:10px 18px; border:0; border-right:1px solid var(--line-soft); border-radius:0; }
+.task-dispatch-workspace > .tasks-pane > .task-stats > div:last-child { border-right:0; }
+.task-dispatch-workspace .task-body { position:relative; border:0; border-radius:0; min-height:220px; }
+.task-dispatch-workspace .task-detail-pane { display:flex; flex-direction:column; }
+.task-dispatch-workspace .task-detail { flex:1; }
+.task-dispatch-workspace .task-detail > * { flex-shrink:0; }
+.task-dispatch-workspace .task-detail-head h3, .task-dispatch-workspace .task-detail-head p { overflow-wrap:anywhere; }
+.task-dispatch-workspace .task-detail-back { display:none; flex-shrink:0; margin:10px 14px 0; }
+.dispatch-sync-records { flex:0 0 auto; border-top:1px solid var(--line); background:var(--paper); }
+.dispatch-sync-records > summary { padding:12px 16px; color:var(--muted); font-size:12px; cursor:pointer; }
+.dispatch-sync-records[open] > summary { color:var(--ink); border-bottom:1px solid var(--line-soft); }
+.dispatch-sync-content { display:flex; flex-direction:column; gap:12px; padding:16px; max-height:440px; overflow:auto; }
+.dispatch-sync-content > .task-stats { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.dispatch-sync-content > .task-stats > div { padding:8px; }
+.dispatch-sync-content .sync-body { min-height:240px; flex-shrink:0; grid-template-columns:minmax(150px,24%) minmax(0,1fr); }
+.dispatch-sync-content .sync-batch-list, .dispatch-sync-content .sync-detail { max-height:340px; }
+@container (max-width:720px) {
+  .orch-task-shell[data-ui-version="UI-CR126-v1"] { flex-direction:column; }
+  .orch-task-shell[data-ui-version="UI-CR126-v1"] > .orch-task-nav { width:auto; flex-direction:row; border-right:0; border-bottom:1px solid var(--line); padding:6px 8px; }
+  .orch-task-shell[data-ui-version="UI-CR126-v1"] > .orch-task-nav > button { width:auto; min-width:80px; justify-content:center; }
+}
+@container (max-width:650px) {
+  .task-dispatch-workspace > .tasks-pane > .task-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .task-dispatch-workspace .task-body { flex:none; flex-direction:column; overflow:visible; }
+  .task-dispatch-workspace .task-list-pane { flex:none; max-height:320px; }
+  .task-dispatch-workspace .task-detail-pane.resizable-pane { position:relative!important; inset:auto; width:100%!important; max-width:100%!important; flex:none; box-shadow:none; border-left:0; border-top:1px solid var(--line); }
+  .task-dispatch-workspace .task-detail-pane > .pane-handle { display:none; }
+  .task-dispatch-workspace .task-detail { flex:none; max-height:560px; }
+  .task-dispatch-workspace .task-detail-back { display:block; text-align:left; }
+  .task-dispatch-workspace .task-pane-head { flex-wrap:wrap; }
+  .task-dispatch-workspace .task-detail-head { flex-wrap:wrap; }
+  .dispatch-sync-content .sync-body { display:flex; flex-direction:column; }
+  .dispatch-sync-content .sync-batch-list { flex:none; max-height:180px; border-right:0; border-bottom:1px solid var(--line); }
+  .dispatch-sync-content .sync-diff { grid-template-columns:minmax(0,1fr); }
+  .dispatch-sync-content .sync-target { grid-template-columns:minmax(0,1fr) auto; }
+  .dispatch-sync-content .sync-target-hash { grid-column:1 / -1; }
+}
+@media (max-width:720px) {
+  .orch-task-shell[data-ui-version="UI-CR126-v1"] { flex-direction:column; }
+  .orch-task-shell[data-ui-version="UI-CR126-v1"] > .orch-task-nav { width:auto; flex-direction:row; border-right:0; border-bottom:1px solid var(--line); padding:6px 8px; }
+  .orch-task-shell[data-ui-version="UI-CR126-v1"] > .orch-task-nav > button { width:auto; min-width:80px; justify-content:center; }
+}

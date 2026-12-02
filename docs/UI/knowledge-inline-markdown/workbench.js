@@ -20,6 +20,7 @@
 
   function setActivity(next) {
     activity = next;
+    if (next !== 'manage') window.kbGraphDesign?.unmount();
     activities.forEach(name => {
       const button = $('side-' + name), panel = $('left-' + name);
       const active = name === next;
@@ -40,37 +41,36 @@
     $('workspace-view').hidden = false;
     $('workspace-tool').hidden = false;
     if (next === 'manage') renderManage(manageView);
-    if (next === 'plugins') renderPlugin(selectedPlugin);
+    if (next === 'plugins') {
+      $('workspace-detail').dataset.tool = 'plugins';
+      renderPlugin(selectedPlugin);
+    }
   }
 
-  function setManageView(view, options = {}) {
+  function setManageView(view) {
     manageView = view;
     setActivity('manage');
     document.querySelectorAll('[data-manage-view]').forEach(button => {
       button.setAttribute('aria-current', button.dataset.manageView === view ? 'page' : 'false');
     });
-    renderManage(view);
-    if (options.startIndex) startIndex();
   }
 
-  function graphDetail() { return window.kbReview.graph(); }
-  function indexDetail() { return window.kbReview.update(); }
-  function compileDetail() { return `<div class="detail-wrap compile-detail"><div class="detail-kicker">管理 / 知识编纂</div><div class="compile-head"><div><h1>候选编纂</h1><p class="detail-lead">把已发布来源整理为可审阅的摘要、实体页和主题页；原件不被修改。</p></div><span class="status-pill" data-state="review">待审阅 3</span></div><div class="compile-toolbar"><button id="compile-start" class="primary" type="button">开始更新知识</button><label>筛选 <select id="compile-filter"><option value="all">全部候选</option><option value="conflict">有冲突</option><option value="source-summary">来源摘要</option></select></label><span class="muted small">最近来源代：r18 · 3页候选 · 2份来源</span></div><div class="compile-grid"><div class="compile-list" aria-label="编纂候选列表"><button class="compile-item selected" data-candidate="summary"><span><b>支付流程 · 来源摘要</b><small>2个来源 · 4分钟前生成</small></span><em class="status-pill" data-state="review">待审阅</em></button><button class="compile-item" data-candidate="entity"><span><b>支付服务 · 实体页</b><small>跨文档候选 · 1个冲突</small></span><em class="status-pill" data-state="conflict">冲突</em></button><button class="compile-item" data-candidate="topic"><span><b>退款与账期 · 主题页</b><small>3条关系候选 · 证据完整</small></span><em class="status-pill" data-state="ready">可发布</em></button></div><article class="compile-preview"><div class="preview-head"><div><span class="tag">source-summary · draft</span><h2 id="compile-title">支付流程 · 来源摘要</h2></div><button id="compile-evidence">查看来源证据</button></div><div class="diff-summary"><span>+ 12 行</span><span>~ 3 行</span><span>来源支持 2 / 2</span><span>模型候选 · 待核验</span></div><div class="diff-body" id="compile-diff"><p class="diff-add">+ 支付流程由订单创建、风险检查和账单确认三个阶段组成。</p><p class="diff-context">　原文：产品计划.md · 退款政策.md · §支付流程</p><p class="diff-change">~ “支付服务”保留两个来源的不同称呼，未自动合并为事实。</p><p class="diff-note">生成内容不能替代原文；发布后仍保留逐条来源与当前版本。</p></div><div class="compile-actions"><button id="compile-reject">拒绝候选</button><button id="compile-retry">重新生成</button><button id="compile-accept" class="primary">接受并发布</button></div><p id="compile-status" class="status-line" role="status">候选未修改；接受前会重新检查源版本和目标文件。</p></article></div><aside class="compile-evidence" id="compile-evidence-panel" hidden><div class="sidebar-head"><b>来源证据</b><button id="compile-evidence-close" class="icon" aria-label="关闭来源证据">×</button></div><div class="sidebar-scroll"><div class="evidence-card"><b>产品计划.md · §支付流程</b><p>支付流程由订单创建、风险检查和账单确认三个阶段组成。</p><small>sourceHash fnv…a9 · generation 18 · 已验证</small></div><div class="evidence-card"><b>退款政策.md · §账单确认</b><p>账单确认后可按退款政策进入人工审核。</p><small>sourceHash fnv…e1 · generation 18 · 已验证</small></div></div></aside></div>`; }
 
   function renderManage(view = manageView) {
     manageView = view;
-    $('view-title').textContent = ({graph:'知识图谱', compile:'编纂审阅', index:'知识库更新', grant:'AI 授权', recycle:'回收站'})[view] || '管理';
+    window.kbGraphDesign.unmount();
+    $('view-title').textContent = ({graph:'知识图谱', grant:'AI 授权', recycle:'回收站'})[view];
     const detail = $('workspace-detail');
-    if (view === 'graph') detail.innerHTML = graphDetail();
-    else if (view === 'compile') detail.innerHTML = compileDetail();
-    else if (view === 'index') detail.innerHTML = indexDetail();
+    detail.dataset.tool = view;
+    if (view === 'graph') {
+      detail.innerHTML = window.kbGraphDesign.render();
+      window.kbGraphDesign.mount(detail);
+    }
     else if (view === 'grant') detail.innerHTML = window.kbReview.grant();
     else detail.innerHTML = `<div class="detail-wrap"><div class="detail-kicker">管理 / 回收站</div><h1>回收站</h1><div class="empty-detail">回收站为空。删除的知识库文件会在此保留，之后可以恢复。</div></div>`;
-    wireDetail(view);
+    if (view === 'grant') window.kbReview.wire(view);
   }
 
-  function wireDetail(view) { window.kbReview?.wire(view); if (view !== 'compile') return; const panel = $('compile-evidence-panel'); $('compile-evidence')?.addEventListener('click', () => { panel.hidden = false; }); $('compile-evidence-close')?.addEventListener('click', () => { panel.hidden = true; }); $('compile-start')?.addEventListener('click', () => { $('compile-status').textContent = '正在分析来源…候选生成不会覆盖原件。'; setTimeout(() => { $('compile-status').textContent = '已生成3个候选；源版本已锁定，等待审阅。'; }, 420); }); $('compile-accept')?.addEventListener('click', () => { $('compile-status').textContent = '已接受候选；正在复检sourceHash与目标文件版本…'; setTimeout(() => { $('compile-status').textContent = '已发布 · 原件未修改，来源证据仍可查看。'; }, 520); }); $('compile-reject')?.addEventListener('click', () => { $('compile-status').textContent = '已拒绝候选；候选保留在审阅记录中。'; }); $('compile-retry')?.addEventListener('click', () => { $('compile-status').textContent = '已加入重试队列；旧候选和原件保持不变。'; }); document.querySelectorAll('.compile-item').forEach(item => item.addEventListener('click', () => { document.querySelectorAll('.compile-item').forEach(v => v.classList.remove('selected')); item.classList.add('selected'); $('compile-title').textContent = item.querySelector('b').textContent; })); }
-  function startIndex() { window.kbReview?.start(); }
 
   function pluginActionLabel(p) { return p.state === 'missing' ? '立即下载' : p.state === 'error' ? '重试' : p.state === 'ready' ? '卸载' : p.state === 'uninstalling' ? '卸载中…' : '进行中…'; }
   function renderPlugin(kind = selectedPlugin) {
@@ -117,7 +117,6 @@
   document.querySelectorAll('[data-manage-view]').forEach(button => button.addEventListener('click', () => setManageView(button.dataset.manageView)));
   const ooCard = document.createElement('button'); ooCard.className = 'plugin-list-card'; ooCard.dataset.plugin = 'onlyoffice'; ooCard.setAttribute('role', 'option'); ooCard.innerHTML = '<span class="plugin-logo office-logo">O</span><span class="plugin-list-copy"><b>ONLYOFFICE</b><span>Office 内嵌阅读与编辑</span><em data-plugin-status="onlyoffice">未安装</em></span>'; document.querySelector('.plugin-list').prepend(ooCard);
   document.querySelectorAll('[data-plugin]').forEach(card => card.addEventListener('click', () => { selectedPlugin = card.dataset.plugin; setActivity('plugins'); renderPlugin(selectedPlugin); }));
-  $('index-quick')?.addEventListener('click', () => setManageView('index', { startIndex: true }));
   $('back-to-document')?.addEventListener('click', () => setActivity('outline'));
   $('detail-side-toggle')?.addEventListener('click', () => shell.classList.toggle('panel-open'));
   $('left-close')?.addEventListener('click', () => shell.classList.remove('panel-open'));
@@ -129,9 +128,13 @@
   $('plugin-search')?.addEventListener('input', e => { const value = e.target.value.toLowerCase(); document.querySelectorAll('[data-plugin]').forEach(card => { card.hidden = !card.textContent.toLowerCase().includes(value); }); });
   $('file-search')?.addEventListener('input', e => { const value = e.target.value.toLowerCase(); document.querySelectorAll('#file-list [data-format]').forEach(card => { card.hidden = !card.textContent.toLowerCase().includes(value); }); });
 
-  const editPreview=document.createElement('button');editPreview.textContent='CSV / Office 编辑状态';document.querySelector('.review').append(editPreview);editPreview.onclick=()=>{setActivity('manage');$('view-title').textContent='文件编辑';$('workspace-detail').innerHTML='<div class="detail-wrap"><h1>CSV 表格编辑</h1><p>在单元格中编辑；保存时核对原件版本，冲突保留草稿。</p><div class="detail-actions"><button id="csv-save-demo" class="primary">保存表格</button><button id="csv-conflict-demo">外部修改冲突</button></div><table class="design-table"><tr><th>项目</th><th>编号（文本）</th></tr><tr><td><input value="产品计划"></td><td><input value="00123"></td></tr></table><p id="csv-status-demo" role="status">有未保存修改</p><h2>Office 原格式编辑</h2><p>用本机 Office 组件编辑工作副本；请在本机编辑器保存并关闭文档，再提交。</p><div class="detail-actions"><button id="office-open-demo" class="primary">在本机应用编辑副本</button><button id="office-save-demo">保存回知识库</button><button id="office-discard-demo">结束编辑</button></div><p id="office-state-demo" role="status">尚未创建编辑副本</p></div>';$('csv-save-demo').onclick=()=>{$('csv-status-demo').textContent='已保存 · 原件版本已更新';};$('csv-conflict-demo').onclick=()=>{$('csv-status-demo').textContent='保存冲突 · 草稿保留，原件未覆盖';};$('office-open-demo').onclick=()=>{$('office-state-demo').textContent='编辑副本已打开；请先在本机应用保存并关闭文件，再提交。';};$('office-save-demo').onclick=()=>{$('office-state-demo').textContent='已提交原件；可返回连续阅读';};$('office-discard-demo').onclick=()=>{$('office-state-demo').textContent='编辑已结束；未提交的副本仍可找回';};};
-  window.workspaceFixture={plugin(kind,state){clearInterval(pluginState[kind].timer);pluginState[kind].state=state;renderPlugin(kind);}, index(){return window.kbReview?.inspect();}};
-  window.knowledgeDesign = { openManage(view = 'graph') { if (['graph','compile','index','grant','recycle'].includes(view)) setManageView(view); }, openDocument() { setActivity('outline'); } };
+  const editPreview=document.createElement('button');editPreview.textContent='CSV / Office 编辑状态';document.querySelector('.review').append(editPreview);editPreview.onclick=()=>{setActivity('manage');window.kbGraphDesign.unmount();$('workspace-detail').dataset.tool='file-edit-demo';$('view-title').textContent='文件编辑';$('workspace-detail').innerHTML='<div class="detail-wrap"><h1>CSV 表格编辑</h1><p>在单元格中编辑；保存时核对原件版本，冲突保留草稿。</p><div class="detail-actions"><button id="csv-save-demo" class="primary">保存表格</button><button id="csv-conflict-demo">外部修改冲突</button></div><table class="design-table"><tr><th>项目</th><th>编号（文本）</th></tr><tr><td><input value="产品计划"></td><td><input value="00123"></td></tr></table><p id="csv-status-demo" role="status">有未保存修改</p><h2>Office 原格式编辑</h2><p>用本机 Office 组件编辑工作副本；请在本机编辑器保存并关闭文档，再提交。</p><div class="detail-actions"><button id="office-open-demo" class="primary">在本机应用编辑副本</button><button id="office-save-demo">保存回知识库</button><button id="office-discard-demo">结束编辑</button></div><p id="office-state-demo" role="status">尚未创建编辑副本</p></div>';$('csv-save-demo').onclick=()=>{$('csv-status-demo').textContent='已保存 · 原件版本已更新';};$('csv-conflict-demo').onclick=()=>{$('csv-status-demo').textContent='保存冲突 · 草稿保留，原件未覆盖';};$('office-open-demo').onclick=()=>{$('office-state-demo').textContent='编辑副本已打开；请先在本机应用保存并关闭文件，再提交。';};$('office-save-demo').onclick=()=>{$('office-state-demo').textContent='已提交原件；可返回连续阅读';};$('office-discard-demo').onclick=()=>{$('office-state-demo').textContent='编辑已结束；未提交的副本仍可找回';};};
+  window.workspaceFixture={plugin(kind,state){clearInterval(pluginState[kind].timer);pluginState[kind].state=state;renderPlugin(kind);}};
+  window.knowledgeDesign = {
+    openManage(view = 'graph') { if (['graph','grant','recycle'].includes(view)) setManageView(view); },
+    refreshGraph() { if (activity === 'manage' && manageView === 'graph') renderManage('graph'); },
+    openDocument() { setActivity('outline'); }
+  };
   syncPluginCards();
   setActivity('outline');
 })();

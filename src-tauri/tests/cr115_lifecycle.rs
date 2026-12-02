@@ -129,6 +129,39 @@ fn assert_no_stderr(rows: &[AgentSnapshot], events: &[Value]) {
         .unwrap()
         .contains("PRIVATE_STDERR"));
 }
+
+#[tokio::test]
+async fn bug037_approval_is_visible_in_parent_and_scoped_to_one_request() {
+    use agent_workbench_lib::commands::chat::chat_approve_tool;
+    let fixture = Fixture::new();
+    let (_stop, abort) = watch::channel(false);
+    for (decision, status) in [("allowOnce", "completed"), ("deny", "failed"), ("stop", "stopped")] {
+        fixture.events.lock().unwrap().clear();
+        let agent = fixture.spawn("grok", "status=approval\nlabel=approval", &abort);
+        let request = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(event) = fixture.events.lock().unwrap().iter().find(|event| event["type"] == "approvalRequest").cloned() {
+                    break event;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("父会话收到审批请求");
+        let id = request["requestId"].as_str().unwrap().to_owned();
+        assert!(request["agentTask"].is_string());
+        assert!(request["inputJson"].as_str().unwrap().contains("diagnostic"));
+        if decision == "stop" {
+            stop_subagent(&fixture.session, &agent.id).unwrap();
+        } else {
+            assert!(chat_approve_tool(id.clone(), "allowAlways".into()).is_err());
+            chat_approve_tool(id.clone(), decision.into()).unwrap();
+        }
+        let rows = fixture.done(&abort).await;
+        let row = rows.iter().find(|row| row.id == agent.id).unwrap();
+        assert_eq!(row.status, status, "{}", row.output);
+        if decision == "deny" { assert!(row.output.contains("已拒绝 Grok")); }
+        assert!(chat_approve_tool(id, "allowOnce".into()).is_err());
+    }
+}
 #[tokio::test]
 async fn cr115_parallel_cli_processes_and_native_resume() {
     let f = Fixture::new();
@@ -402,7 +435,7 @@ async fn cr115_single_stop_parent_abort_and_process_tree_cleanup() {
     assert!(!Path::new(&marker).exists(), "Windows 停止必须终止孙进程");
 }
 #[tokio::test]
-async fn cr115_failures_timeout_validation_and_bounded_output() {
+async fn cr115_failures_validation_and_bounded_output() {
     let f = Fixture::new();
     let (_tx, abort) = watch::channel(false);
     for cli in ["claude", "codex", "grok"] {
@@ -420,21 +453,6 @@ async fn cr115_failures_timeout_validation_and_bounded_output() {
     ] {
         assert!(spawn_cli_subagent(&f.ctx, &f.session, &bad, &f.channel, &abort, None).is_err());
     }
-    let run = AgentRun {
-        agent_id: "test-timeout".into(),
-        task_summary: "timeout".into(),
-        cli: "codex".into(),
-        model: "cr115-model".into(),
-        provider_id: "cr115-provider".into(),
-        effort: "medium".into(),
-        permission: "agent".into(),
-        timeout: Duration::from_millis(80),
-        prompt: "delay=10000\nlabel=timeout-partial".into(),
-        resume_ref: None,
-    };
-    let timeout = run_agent(&f.ctx, &run, &f.channel, &abort).await.unwrap();
-    assert_eq!(timeout.status, "failed");
-    assert!(timeout.output.contains("超时"));
     {
         let c = db::conn().unwrap();
         c.as_ref()
@@ -451,6 +469,46 @@ async fn cr115_failures_timeout_validation_and_bounded_output() {
         None
     )
     .is_err());
+}
+
+#[tokio::test]
+async fn bug035_legacy_timeout_and_wait_expiry_do_not_stop_cli() {
+    let f = Fixture::new();
+    let (_tx, abort) = watch::channel(false);
+    // 旧代码将 1 秒夹到 30 秒，夹具必须越过旧上限才能验证真实执行行为。
+    let agent = spawn_cli_subagent(
+        &f.ctx,
+        &f.session,
+        &json!({"cli":"codex","task":"delay=31000\nlabel=finished-after-legacy-limit","timeoutSec":1}),
+        &f.channel,
+        &abort,
+        None,
+    )
+    .unwrap();
+    let target = [agent.id];
+    let pending = wait_subagents(
+        &f.session,
+        Some(&target),
+        Some(Duration::from_millis(100)),
+        &abort,
+    )
+    .await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].status, "running");
+
+    let finished = wait_subagents(
+        &f.session,
+        Some(&target),
+        Some(Duration::from_secs(45)),
+        &abort,
+    )
+    .await;
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].status, "completed", "{}", finished[0].output);
+    assert_eq!(finished[0].generation, pending[0].generation);
+    assert!(finished[0]
+        .output
+        .contains("label=finished-after-legacy-limit"));
 }
 
 #[tokio::test]

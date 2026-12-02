@@ -52,9 +52,127 @@ pub(super) fn relationship_target(name: &str, target: &str, names: &HashSet<Stri
     Ok(Some(resolved))
 }
 
-fn relationship_is(kind: &str, suffix: &str) -> bool {
+pub(super) fn relationship_is(kind: &str, suffix: &str) -> bool {
     ["http://schemas.openxmlformats.org/officeDocument/2006/relationships/", "http://purl.oclc.org/ooxml/officeDocument/relationships/"]
         .iter().any(|prefix| kind.strip_prefix(prefix) == Some(suffix))
+}
+
+pub(super) fn chart_part(name: &str) -> bool {
+    ["ppt/charts/", "word/charts/", "xl/charts/"].iter().any(|root| {
+        name.strip_prefix(root).is_some_and(|file| !file.contains('/') && file.ends_with(".xml"))
+    })
+}
+
+pub(super) fn relationship_source(name: &str) -> Option<String> {
+    let (parent, file) = name.rsplit_once("/_rels/")?;
+    Some(format!("{parent}/{}", file.strip_suffix(".rels")?))
+}
+
+pub(super) fn cached_external_relation(name: &str, attrs: &HashMap<String, String>) -> bool {
+    attrs.get("targetmode").is_some_and(|mode| mode.eq_ignore_ascii_case("External"))
+        && relationship_source(name).is_some_and(|source| chart_part(&source))
+        && attrs.get("type").is_some_and(|kind| relationship_is(kind, "oleObject") || relationship_is(kind, "package"))
+        && attrs.get("target").is_some_and(|target| !target.trim().is_empty() && !target.chars().any(char::is_control))
+}
+
+pub(super) fn workbook_link_part(name: &str) -> bool {
+    name.strip_prefix("xl/externalLinks/externalLink").and_then(|tail|tail.strip_suffix(".xml"))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|c|c.is_ascii_digit()))
+}
+pub(super) fn workbook_link_relation(name: &str, attrs: &HashMap<String, String>) -> bool {
+    attrs.get("targetmode").is_some_and(|mode|mode.eq_ignore_ascii_case("External"))
+        && relationship_source(name).is_some_and(|source|workbook_link_part(&source))
+        && attrs.get("type").is_some_and(|kind|relationship_is(kind,"externalLinkPath"))
+        && attrs.get("target").is_some_and(|target|!target.trim().is_empty()&&!target.chars().any(char::is_control))
+}
+
+/// 只散列图表已经保存的数值缓存，不读取公式所指向的Excel。
+#[derive(Default)]
+pub(super) struct ChartCache {
+    depth: usize,
+    numeric_depth: Option<usize>,
+    point: Option<String>,
+    value: Option<String>,
+    series: Vec<Vec<(String, String)>>,
+}
+impl ChartCache {
+    pub(super) fn event(&mut self, event: &quick_xml::events::Event<'_>) -> Result<(), String> {
+        use quick_xml::events::Event;
+        match event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                let local = tag.local_name();
+                let local = local.as_ref();
+                if local == b"numCache" {
+                    if self.numeric_depth.is_some() { return Err("CORRUPT: 图表缓存嵌套无效".into()); }
+                    self.numeric_depth = Some(self.depth);
+                    self.series.push(Vec::new());
+                }
+                if self.numeric_depth.is_some() && local == b"pt" {
+                    let tag = std::str::from_utf8(tag).map_err(|_| "CORRUPT: 图表缓存编码无效")?;
+                    self.point = super::xml_attributes(tag)?.get("idx").cloned();
+                }
+                if self.numeric_depth.is_some() && local == b"v" { self.value = Some(String::new()); }
+                if matches!(event, Event::Start(_)) { self.depth += 1; }
+                else {
+                    match local {
+                        b"numCache" => self.numeric_depth = None,
+                        b"pt" => self.finish_point()?,
+                        _ => {}
+                    }
+                }
+            }
+            Event::Text(text) => if let Some(value) = &mut self.value {
+                value.push_str(&text.decode().map_err(|_| "CORRUPT: 图表缓存编码无效")?);
+            },
+            Event::End(tag) => {
+                self.depth = self.depth.checked_sub(1).ok_or("CORRUPT: 图表缓存结构无效")?;
+                match tag.local_name().as_ref() {
+                    b"pt" => self.finish_point()?,
+                    b"numCache" => self.numeric_depth = None,
+                    _ => {},
+                }
+            }
+            _ => {},
+        }
+        Ok(())
+    }
+    fn finish_point(&mut self) -> Result<(), String> {
+        let Some(index) = self.point.take() else { return Ok(()) };
+        let value = self.value.take().unwrap_or_default();
+        let value = value.trim();
+        let canonical = if value.is_empty() || ["#N/A", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!", "#SPILL!", "#CALC!"].contains(&value) {
+            value.to_string()
+        } else {
+            let number: f64 = value.parse().map_err(|_| "CORRUPT: 图表数值缓存无效")?;
+            if !number.is_finite() { return Err("CORRUPT: 图表数值缓存无效".into()); }
+            number.to_bits().to_string()
+        };
+        let index: u64 = index.parse().map_err(|_| "CORRUPT: 图表缓存索引无效")?;
+        if let Some(series) = self.series.last_mut() {
+            series.push((index.to_string(), canonical));
+        }
+        Ok(())
+    }
+    pub(super) fn signature(&self) -> Option<String> {
+        self.digest(false)
+    }
+    pub(super) fn comparable_signature(&self) -> Option<String> {
+        self.digest(true)
+    }
+    fn digest(&self, normalize_gap: bool) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        if self.series.iter().all(Vec::is_empty) { return None; }
+        let mut series = self.series.clone();
+        for points in &mut series {
+            if normalize_gap {
+                for (_, value) in points.iter_mut() {
+                    if value == "#N/A" { value.clear(); }
+                }
+            }
+            points.sort();
+        }
+        Some(format!("{:x}", Sha256::digest(serde_json::to_vec(&series).ok()?)))
+    }
 }
 
 /// externalData也是本包图表工作簿的标准元素；只有关联关系能决定是否外部。
@@ -77,8 +195,15 @@ pub(super) fn embedded_reference(name: &str, tag: &str) -> Result<Option<(String
 pub(super) struct EmbeddedLinks {
     relationships: HashMap<(String, String), (String, Option<String>)>,
     references: Vec<(String, String, bool)>,
+    external: HashSet<(String, String)>,
+    caches: HashMap<String, String>,
+    workbook_external: HashSet<(String, String)>,
+    workbook_references: HashSet<(String, String)>,
 }
 impl EmbeddedLinks {
+    pub(super) fn cache(&mut self, name: &str, cache: &ChartCache) {
+        if let Some(signature) = cache.signature() { self.caches.insert(name.into(), signature); }
+    }
     pub(super) fn record(&mut self, name: &str, tag: &str, names: &HashSet<String>) -> Result<(), String> {
         if name.ends_with(".rels") {
             let element = tag.split_ascii_whitespace().next().unwrap_or("").trim_end_matches('/').rsplit(':').next().unwrap_or("");
@@ -86,8 +211,14 @@ impl EmbeddedLinks {
             let attrs = super::xml_attributes(tag)?;
             let Some(id) = attrs.get("id") else { return Err("CORRUPT: 文档关系缺少Id".into()); };
             let kind = attrs.get("type").cloned().unwrap_or_default();
-            let target = relationship_target(name, attrs.get("target").ok_or("CORRUPT: 关系缺少Target")?, names)?;
-            if relationship_is(&kind, "package") || relationship_is(&kind, "oleObject") {
+            let workbook_external = workbook_link_relation(name, &attrs);
+            let external = cached_external_relation(name, &attrs) || workbook_external;
+            let target = if external {
+                if workbook_external { self.workbook_external.insert((name.into(),id.clone())); }
+                else { self.external.insert((name.into(), id.clone())); }
+                None
+            } else { relationship_target(name, attrs.get("target").ok_or("CORRUPT: 关系缺少Target")?, names)? };
+            if !external && (relationship_is(&kind, "package") || relationship_is(&kind, "oleObject")) {
                 if target.as_ref().and_then(|path| embedded_format(path)).is_none() {
                     return Err(restricted(name, "部件包含宏、活动对象或外部更新字段"));
                 }
@@ -95,16 +226,35 @@ impl EmbeddedLinks {
             if self.relationships.insert((name.into(), id.clone()), (kind, target)).is_some() {
                 return Err("CORRUPT: 文档关系Id重复".into());
             }
-        } else if let Some((id, chart)) = embedded_reference(name, tag)? {
-            self.references.push((name.into(), id, chart));
+        } else {
+            let element=tag.split_ascii_whitespace().next().unwrap_or("").trim_end_matches('/').rsplit(':').next().unwrap_or("");
+            if workbook_link_part(name) && ["ddeLink","oleLink"].contains(&element) {
+                return Err(restricted(name,"工作簿包含活动外部对象"));
+            }
+            if workbook_link_part(name) && element=="externalBook" {
+                let attrs=super::xml_attributes(tag)?;
+                let id=attrs.iter().find(|(key,_)|key.ends_with(":id")).map(|(_,v)|v.clone()).ok_or("CORRUPT: 外链工作簿缺少关系Id")?;
+                let (parent,file)=name.rsplit_once('/').ok_or("CORRUPT")?;
+                self.workbook_references.insert((format!("{parent}/_rels/{file}.rels"),id));
+            }
+            if let Some((id, chart)) = embedded_reference(name, tag)? { self.references.push((name.into(), id, chart)); }
         }
         Ok(())
     }
     pub(super) fn validate(&self) -> Result<(), String> {
+        let mut used_external = HashSet::new();
         for (source, id, chart) in &self.references {
             let (parent, filename) = source.rsplit_once('/').unwrap_or(("", source));
             let rels = if parent.is_empty() { format!("_rels/{filename}.rels") } else { format!("{parent}/_rels/{filename}.rels") };
-            let valid = self.relationships.get(&(rels, id.clone())).is_some_and(|(kind, target)| {
+            let key = (rels, id.clone());
+            if self.external.contains(&key) {
+                if !chart || !chart_part(source) || !self.caches.contains_key(source) {
+                    return Err(restricted(source, "外链图表缺少可离线使用的数据缓存"));
+                }
+                used_external.insert(key);
+                continue;
+            }
+            let valid = self.relationships.get(&key).is_some_and(|(kind, target)| {
                 let format = target.as_ref().and_then(|path| embedded_format(path));
                 format.is_some() && if *chart {
                     format == Some("xlsx") && relationship_is(kind, "package")
@@ -112,6 +262,8 @@ impl EmbeddedLinks {
             });
             if !valid { return Err(restricted(source, "部件包含宏、活动对象或外部更新字段")); }
         }
+        if self.external != used_external { return Err("UNSUPPORTED_RESTRICTED: 外部关系没有对应的缓存图表".into()); }
+        if self.workbook_external!=self.workbook_references { return Err("UNSUPPORTED_RESTRICTED: 外链工作簿关系不完整".into()); }
         Ok(())
     }
 }
@@ -128,6 +280,7 @@ impl EmbeddedTemp {
         Ok(Self { file: Some(file), path })
     }
     pub(super) fn file(&mut self) -> &mut std::fs::File { self.file.as_mut().unwrap() }
+    pub(super) fn path(&self) -> &std::path::Path { &self.path }
 }
 impl Drop for EmbeddedTemp {
     fn drop(&mut self) {
@@ -238,8 +391,9 @@ fn graphic_value(value: &str) -> bool {
 
 pub(super) fn check_graphic<R: BufRead>(input: R, name: &str) -> Result<(), String> {
     use quick_xml::events::Event;
+    use quick_xml::name::ResolveResult;
     let svg = name.to_ascii_lowercase().ends_with(".svg");
-    let mut reader = quick_xml::Reader::from_reader(input);
+    let mut reader = quick_xml::NsReader::from_reader(input);
     let mut buffer = Vec::new();
     let mut root = false;
     let mut depth = 0usize;
@@ -265,13 +419,22 @@ pub(super) fn check_graphic<R: BufRead>(input: R, name: &str) -> Result<(), Stri
                     if root || (svg && local != "svg") || (!svg && local != "xml") { return Err(restricted(name, "图形根元素无效")); }
                     root = true;
                 }
+                let vml_shadow = !svg && local == "shadow" && matches!(
+                    reader.resolve_element(tag_name).0,
+                    ResolveResult::Bound(namespace) if namespace.as_ref() == b"urn:schemas-microsoft-com:vml"
+                );
                 for attr in tag.attributes() {
                     let attr = attr.map_err(|_| restricted(name, "图形属性无效"))?;
                     let key = std::str::from_utf8(attr.key.as_ref()).map_err(|_| restricted(name, "图形编码无效"))?.to_ascii_lowercase();
                     let key_local = key.rsplit(':').next().unwrap_or("");
                     let value = attr.decode_and_unescape_value(reader.decoder()).map_err(|_| restricted(name, "图形实体无效"))?;
                     if key == "xmlns" || key.starts_with("xmlns:") { continue; }
-                    if key_local.starts_with("on") || ["href","src"].contains(&key_local) && !value.starts_with('#') || !graphic_value(&value) {
+                    let shadow_switch = vml_shadow && attr.key.as_ref() == b"on"
+                        && matches!(value.as_ref(), "t" | "f" | "true" | "false" | "1" | "0");
+                    if (key_local.starts_with("on") && !shadow_switch)
+                        || (["href", "src"].contains(&key_local) && !value.starts_with('#'))
+                        || !graphic_value(&value)
+                    {
                         return Err(restricted(name, "图形包含脚本或外部资源"));
                     }
                     if local == "clientdata" && key_local == "objecttype" && !value.eq_ignore_ascii_case("note") {

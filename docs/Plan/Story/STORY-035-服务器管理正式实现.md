@@ -63,3 +63,13 @@
 - 实现位置：`src/modules/servers/{HostList,HostForm,Workbench,MonitorPane,TerminalPane}.tsx`、`hostVisual.ts`、`servers.css`、`src/api/index.ts`、`src/store/app.tsx`、`src-tauri/src/ssh/mod.rs`、`src-tauri/src/commands/servers.rs`、`public/brand/os/`。
 - 下一步：接入真实 SSH 主机验证测试连接与"自动连接／关闭断开"端到端；在 Tauri 桌面窗口复验视觉与滚动条动序列；补屏幕阅读器与 200% 缩放检查后进入验收。
 
+## BUG-042 平台会话 SSH 工具异常
+
+2026-12-02，用户反馈同一服务器从工作台能连接，而平台会话调用 `ssh_connect` 失败。本缺陷是 CR-105 在 FEAT-016 下的后端增量，由主代理负责，优先级 P1。用户明确「修复这个问题，授权编码」。[诊断与执行工作包](../../LLD/LLD-CR105-服务器连接工具.md#bug-042平台会话-ssh-工具执行异常)
+
+- **AC-BUG042-01** 平台内置 SSH 工具在应用运行时完成连接、命令与断开，可复用工作台已有连接。通过平台工具循环和本地 SSH 验证。
+- **AC-BUG042-02** 独立 stdio 工具在两个请求间保有活跃连接。远端关闭后清单报告断开，工具可再次连接。认证读取会话指定数据根下的受管凭据。通过隔离 MCP 请求和本地 SSH 验证。
+- **AC-BUG042-03** 无效主机、认证被拒绝、未连接均保留可读原因。停用的工具不执行，高风险命令提交原逐次审批。通过定向错误和审批回归验证。
+
+状态：源码已修复、技术验证通过、待用户验收。AC-01～03 的隔离本地验证均通过，22 项不同测试与 Rust 全目标检查通过；未替换便携版，实际远程环境与子进程端到端未验。[验证报告](../../Test/REPORT-BUG042-SSH工具运行时修复验证.md)。
+

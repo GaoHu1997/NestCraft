@@ -66,6 +66,9 @@ pub trait SourceVerifier {
     fn authorize_write(&self, library: &str) -> Result<(), String>;
     fn config(&self, library: &str) -> Result<Config, String>;
     fn verify_source(&self, source: &SourceRef) -> Result<(), String>;
+    fn verify_candidate_source(&self, _task: &str, source: &SourceRef) -> Result<(), String> {
+        self.verify_source(source)
+    }
 }
 #[derive(Debug)]
 pub struct Completion { pub text: String, pub output_tokens: usize }
@@ -301,7 +304,7 @@ impl<'a> Compiler<'a> {
         let rows=self.conn.prepare("SELECT sourceJson FROM kb_compile_source WHERE libraryId=?1 AND candidateId=?2 ORDER BY sourceId").map_err(err)?.query_map(params![library,candidate],|r|r.get::<_,String>(0)).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
         c.sources=rows.iter().map(|s|serde_json::from_str(s).map_err(err)).collect::<Result<_,_>>()?;
         let mut valid=Vec::new();let mut stale=false;
-        for source in &c.sources {if self.verify(host,library,std::slice::from_ref(source)).is_ok(){valid.push(source.clone());}else{stale=true;host.authorize_write(library)?;self.conn.execute("UPDATE kb_compile_source SET status='stale' WHERE libraryId=?1 AND candidateId=?2 AND sourceId=?3",params![library,candidate,source.id]).map_err(err)?;}}
+        for source in &c.sources {if source.library_id==library&&host.verify_candidate_source(&c.task_id,source).is_ok(){valid.push(source.clone());}else{stale=true;host.authorize_write(library)?;self.conn.execute("UPDATE kb_compile_source SET status='stale' WHERE libraryId=?1 AND candidateId=?2 AND sourceId=?3",params![library,candidate,source.id]).map_err(err)?;}}
         if stale {host.authorize_write(library)?;self.conn.execute("UPDATE kb_compile_candidate SET status='stale',updatedAt=CURRENT_TIMESTAMP WHERE libraryId=?1 AND candidateId=?2",params![library,candidate]).map_err(err)?;c.status="stale".into();}
         c.sources=valid;
         host.authorize(library)?;Ok(c)
@@ -355,6 +358,37 @@ impl<'a> Compiler<'a> {
         tx.commit().map_err(err)?;Ok(receipt)
     }
     /// Durable operation identity for the actual host's asynchronous CAS/snapshot flow.
+    /// Only a trusted host's newly registered task may call this. Historical candidates
+    /// keep their review workflow; this method neither finds nor accepts other tasks.
+    pub fn begin_automatic_publication(&self,host:&impl SourceVerifier,library:&str,task:&str,candidate:&str,key:&str,actor:&str)->Result<Publication,String>{
+        host.authorize_write(library)?;
+        self.config(host,library,task)?;
+        let (c,body)=self.preview(host,library,candidate)?;
+        if c.task_id!=task{return Err("COMPILE_AUTO_TASK_MISMATCH".into());}
+        if c.sources.is_empty(){return Err("COMPILE_AUTO_SOURCE_REQUIRED".into());}
+        if !["draft","accepted","published"].contains(&c.status.as_str()){return Err("COMPILE_AUTO_CANDIDATE_STATE".into());}
+        let reason="CR-129: current task automatic publication after source and target verification";
+        let digest=hash(&serde_json::json!([candidate,"publish",reason]).to_string());
+        if let Some((op,old_digest))=self.conn.query_row("SELECT opId,requestDigest FROM kb_compile_op WHERE libraryId=?1 AND idempotencyKey=?2",params![library,key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(err)?{
+            if old_digest!=digest{return Err("COMPILE_IDEMPOTENCY_CONFLICT".into());}
+            return Ok(Publication{candidate:c,content:body,operation_id:op});
+        }
+        if c.status!="draft"{return Err("COMPILE_AUTO_CANDIDATE_STATE".into());}
+        let blocked:i64=self.conn.query_row("SELECT COUNT(*) FROM kb_review_item WHERE libraryId=?1 AND candidateId=?2 AND type IN ('source_conflict','temporal_update','stale_source','model_uncertain','duplicate_entity')",params![library,candidate],|r|r.get(0)).map_err(err)?;
+        if blocked!=0{return Err("COMPILE_AUTO_CONFLICT".into());}
+        self.check_target(&c)?;
+        self.verify(host,library,&c.sources)?;
+        host.authorize_write(library)?;
+        if key.is_empty()||key.len()>200||actor.is_empty(){return Err("COMPILE_ACTION".into());}
+        let tx=self.conn.unchecked_transaction().map_err(err)?;
+        let pending:i64=tx.query_row("SELECT COUNT(*) FROM kb_compile_op WHERE libraryId=?1 AND candidateId=?2 AND status='pending'",params![library,candidate],|r|r.get(0)).map_err(err)?;
+        if pending>0{return Err("COMPILE_OPERATION_PENDING".into());}
+        let op=id();
+        tx.execute("INSERT INTO kb_compile_op(libraryId,opId,candidateId,action,expectedHash,requestDigest,idempotencyKey,status,actor,reason) VALUES(?1,?2,?3,'publish',?4,?5,?6,'pending',?7,?8)",params![library,op,candidate,c.base_hash,digest,key,actor,reason]).map_err(err)?;
+        tx.execute("UPDATE kb_compile_candidate SET status='accepted',updatedAt=CURRENT_TIMESTAMP WHERE libraryId=?1 AND candidateId=?2 AND status='draft'",params![library,candidate]).map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(Publication{candidate:Candidate{status:"accepted".into(),..c},content:body,operation_id:op})
+    }
     pub fn begin_publication(&self,host:&impl SourceVerifier,library:&str,candidate:&str,key:&str,actor:&str,reason:&str)->Result<Publication,String>{
         host.authorize_write(library)?;
         if key.trim().is_empty()||key.len()>200||actor.is_empty()||reason.len()>4000{return Err("COMPILE_ACTION".into());}

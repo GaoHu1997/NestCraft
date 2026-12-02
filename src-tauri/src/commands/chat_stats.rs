@@ -49,7 +49,7 @@ impl TurnStats {
             session_id: session_id.into(), turn_id: turn_id.into(), complete: false, closed_steps: vec![] }
     }
     fn valid(&self, session_id: &str, turn_id: &str) -> bool {
-        self.schema == STEP_SCHEMA && self.rule == "dsh" && self.source == "platform"
+        self.schema == STEP_SCHEMA && self.rule == "dsh" && matches!(self.source.as_str(), "platform" | "cli")
             && self.session_id == session_id && self.turn_id == turn_id
             && self.closed_steps.iter().all(|step| step.event_type == "step/end"
                 && step.session_id == session_id && step.turn_id == turn_id && !step.step_id.trim().is_empty()
@@ -97,6 +97,7 @@ pub(crate) struct SessionStats {
     pub scope: &'static str,
     pub complete: bool,
     pub rounds: Option<usize>,
+    pub accepted_rounds: usize,
     pub steps: Option<usize>,
     pub observed_turns: usize,
     pub unobserved_turns: usize,
@@ -119,6 +120,7 @@ pub(crate) fn read_session(conn: &Connection, session_id: &str) -> Result<Sessio
     let mut unobserved = 0usize;
     let mut complete = true;
     let mut last = None;
+    let mut cli_source = false;
     for row in rows {
         let (turn_id, raw) = row.map_err(|e| e.to_string())?;
         last = None;
@@ -128,6 +130,7 @@ pub(crate) fn read_session(conn: &Connection, session_id: &str) -> Result<Sessio
             .filter(|v| v.valid(session_id, &turn_id));
         let Some(marker) = marker else { unobserved += 1; complete = false; continue; };
         observed += 1;
+        cli_source |= marker.source == "cli";
         complete &= marker.complete;
         for step in marker.closed_steps {
             turns.insert(step.turn_id.clone());
@@ -144,9 +147,9 @@ pub(crate) fn read_session(conn: &Connection, session_id: &str) -> Result<Sessio
         (Some(output), Some(ms)) if output >= 0 && ms > 0 => Some((output as f64 * 10_000.0 / ms as f64).round() / 10.0),
         _ => None,
     });
-    Ok(SessionStats { schema: SNAPSHOT_SCHEMA, rule: "dsh", source: if observed > 0 {"platform"} else {"unknown"},
+    Ok(SessionStats { schema: SNAPSHOT_SCHEMA, rule: "dsh", source: if observed == 0 {"unknown"} else if cli_source {"observed"} else {"platform"},
         session_id: session_id.into(), scope: if observed == 0 {"unknown"} else if complete {"session"} else {"partial"},
-        complete, rounds: (observed > 0).then_some(turns.len()), steps: (observed > 0).then_some(all.len()),
+        complete, rounds: (observed > 0).then_some(turns.len()), accepted_rounds: observed + unobserved, steps: (observed > 0).then_some(all.len()),
         observed_turns: observed, unobserved_turns: unobserved, model_ms, ttft_ms, tps })
 }
 
@@ -172,6 +175,25 @@ mod tests {
     }
     fn timing() -> ModelTiming {
         ModelTiming { started_at: 0, finished_at: 10, model_ms: 10, ttft_ms: Some(2), decode_ms: Some(8), output_tokens: Some(5) }
+    }
+
+    #[test]
+    fn bug041_cli_rounds_available_without_step_boundaries_and_persisted_steps_remain_scoped() {
+        let c = conn();
+        let unknown = read_session(&c, "s1").unwrap();
+        assert_eq!(unknown.accepted_rounds, 2);
+        assert_eq!(unknown.steps, None);
+        let mut marker = TurnStats::new("s1", "t1");
+        marker.source = "cli".into();
+        marker.closed_steps.push(step("t1", "cli1", "completed"));
+        save_turn(&c, &marker, true).unwrap();
+        save_turn(&c, &marker, true).unwrap();
+        let observed = read_session(&c, "s1").unwrap();
+        assert_eq!(observed.accepted_rounds, 2);
+        assert_eq!(observed.steps, Some(1));
+        assert_eq!(observed.source, "observed");
+        assert_eq!(observed.scope, "partial");
+        assert_eq!(read_session(&c, "s2").unwrap().accepted_rounds, 0);
     }
     fn step(turn: &str, id: &str, outcome: &str) -> ClosedStep {
         ClosedStep { event_type: "step/end".into(), session_id: "s1".into(), turn_id: turn.into(), step_id: id.into(),
@@ -248,6 +270,17 @@ mod tests {
         assert_eq!(v["thinking"], json!("keep"));
         assert_eq!(v["usage"]["inputTokens"], json!(1));
         assert!(v.get("sessionStats").is_some());
+    }
+
+    #[test]
+    fn cli_stats_accept_plain_user_message_without_metadata() {
+        let c = conn();
+        c.execute("UPDATE message SET metaJson=NULL WHERE id='t1'", []).unwrap();
+        let mut marker = TurnStats::new("s1", "t1");
+        marker.source = "cli".into();
+        marker.closed_steps.push(step("t1", "1", "completed"));
+        save_turn(&c, &marker, true).unwrap();
+        assert_eq!(read_session(&c, "s1").unwrap().steps, Some(1));
     }
 
     #[test]

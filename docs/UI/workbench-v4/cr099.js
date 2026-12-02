@@ -77,12 +77,19 @@ window.CR099 = (() => {
       { id: "full", name: "完全访问", desc: "跳过沙箱与审批；仅在已核验隔离环境使用。", enabled: true }
     ],
     grok: [
-      { id: "default", name: "默认模式", desc: "逐次确认每次操作。", enabled: true },
-      { id: "agent", name: "代理模式", desc: "按会话允许范围执行，不逐次确认。", enabled: true },
+      { id: "default", name: "默认模式", desc: "需要额外授权的操作在会话内确认。", enabled: true },
+      { id: "agent", name: "代理模式", desc: "按已有授权执行，其他操作需确认。", enabled: true },
       { id: "full", name: "完全访问", desc: "全部允许；仅在已核验隔离环境使用。", enabled: true }
     ]
   };
   const permissionsOf = cliId => PERMISSIONS[cliId] || PERMISSIONS.claude;
+
+  /* AI 侧栏权限弹窗与「SDK 与 CLI」同源：按当前 CLI 的已验证档位渲染，
+     不出现「未核验」灰项；不支持 auto/plan 的无头 CLI 直接少这几档。 */
+  Object.defineProperty(D.ai, "permissions", {
+    configurable: true,
+    get: () => permissionsOf(store.aiCli).map(p => ({ ...p, available: p.enabled !== false, icon: "shield" }))
+  });
 
   /* ---------------- 通用：模拟客户端身份 ----------------
      全局开关 + 身份二选一。开启后平台 runtime 调用模型时统一携带该 CLI 的

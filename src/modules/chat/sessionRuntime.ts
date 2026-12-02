@@ -68,6 +68,8 @@ export interface SubagentEvent {
 export interface SubagentRow {
   id: string;
   cli: string | null;
+  /** 同一运行代次已收到进程启动证据的 CLI，目标配置和失败通知不能补造。 */
+  startedCli?: string | null;
   title: string;
   model: string | null;
   duration: string | null;
@@ -271,6 +273,7 @@ export function hasBlockingChildren(sid: string): boolean {
 export interface SubagentInput {
   id: string; task: string; status: string;
   cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null;
+  actualCli?: string | null; processStarted?: boolean | null;
   output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null;
   kind?: string | null; toolName?: string | null; isError?: boolean | null;
   taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null;
@@ -295,12 +298,19 @@ export function upsertSubagent(sid: string, input: SubagentInput) {
   const staleGeneration = generation < (prior?.generation ?? generation);
   const staleSequence = generation === prior?.generation && input.sequence != null && input.sequence < (prior.lastSequence ?? 0);
   const restarting = !!prior && generation > (prior.generation ?? 1);
+  // 同代次终态不被迟到的运行／待确认事件重新唤醒。
+  if (prior && !restarting && ["成功", "失败", "已停止"].includes(prior.status) && ["运行中", "待确认"].includes(status)) return prior;
   const now = Date.now();
   const statusChanged = !prior || restarting || prior.status !== status;
   const events = prior?.events ?? [];
+  const knownCli = (value: unknown): string | null => value === "codex" || value === "claude" || value === "grok" ? value : null;
+  const startedCli = (input.processStarted === true ? knownCli(input.actualCli) ?? knownCli(input.cli) : null)
+    ?? (input.processStarted !== false && (input.status === "running" || (input.id.startsWith("codex-native:") && status === "成功")) ? knownCli(input.cli) : null)
+    ?? (restarting ? null : prior?.startedCli ?? null);
   const row: SubagentRow = {
     id: input.id,
     cli: input.cli ?? prior?.cli ?? null,
+    startedCli,
     title: input.taskName?.trim() || prior?.title || subagentTaskName(null, input.fullTask || input.task),
     model: input.model ?? prior?.model ?? null,
     duration: input.durationMs != null ? formatDur(input.durationMs) : restarting || input.durationMs === null ? null : prior?.duration ?? null,
@@ -315,7 +325,7 @@ export function upsertSubagent(sid: string, input: SubagentInput) {
     generation,
     eventIds: prior?.eventIds ?? [],
     lastSequence: input.sequence ?? (restarting ? 0 : prior?.lastSequence),
-    startedAt: restarting ? now : prior?.startedAt ?? now,
+    startedAt: restarting ? status === "运行中" ? now : undefined : prior?.startedAt ?? (status === "运行中" ? now : undefined),
     endedAt: status === "运行中" || status === "待确认" ? undefined : prior?.endedAt ?? now,
   };
   if (prior) { if (!staleGeneration && !staleSequence) Object.assign(prior, row); } else rt.subagents.push(row);
@@ -685,8 +695,16 @@ const WORKBENCH_TOOL_LABELS: Record<string, string> = {
   dispatch_work: "工作台·派发工作",
 };
 
+const CODEX_COLLAB_LABELS: Record<string, string> = {
+  codex_spawn_agent: "派发子智能体",
+  codex_wait_agent: "等待子智能体",
+  codex_send_input: "向子智能体发送消息",
+  codex_close_agent: "关闭子智能体",
+};
+
 export function toolDisplayName(name: string | null | undefined): string | null {
   if (!name) return name ?? null;
+  if (Object.prototype.hasOwnProperty.call(CODEX_COLLAB_LABELS, name)) return CODEX_COLLAB_LABELS[name];
   const m = /^mcp__workbench__(.+)$/.exec(name);
   if (m && WORKBENCH_TOOL_LABELS[m[1]]) return WORKBENCH_TOOL_LABELS[m[1]];
   return name;

@@ -4,6 +4,7 @@ import { ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EffortMap, ModelCandidate, SdkState } from "@/api";
 import { EFFORT_ORDER, protocolAllowed } from "@/modules/settings/modelCapacity";
+import { permissionLabel, permissionOptions as cliPermissionOptions, type PermissionId } from "@/modules/settings/cliCapabilities";
 import type { CSSProperties, ReactNode } from "react";
 import "./model-picker.css";
 import { ChatConfigPopup, useChatOverlay } from "./overlay";
@@ -21,20 +22,9 @@ export function effectiveEfforts(efforts?: EffortMap): string[] {
 export function supportsThinking(efforts?: EffortMap): boolean {
   return effectiveEfforts(efforts).some(k => k.toLowerCase() !== "off" && typeof efforts![k] === "string" && !!efforts![k]?.trim());
 }
-export type PermissionId = "default" | "plan" | "agent" | "auto" | "full";
-export function permissionSupported(cliId?: string | null): boolean { return cliId === "claude" || cliId === "codex"; }
-function permissionOptions(cliId: string | null | undefined) {
-  const known = cliId === "claude" || cliId === "codex";
-  return [
-    { id: "default" as const, name: "默认模式", desc: "保留 CLI 原生审批边界", enabled: known },
-    { id: "plan" as const, name: "规划模式", desc: cliId === "claude" ? "Claude plan：只读规划语义" : "Codex read-only sandbox：只读执行", enabled: known },
-    { id: "agent" as const, name: "代理模式", desc: cliId === "claude" ? "Claude acceptEdits：自动接受编辑" : "Codex workspace-write：保留沙箱", enabled: known },
-    { id: "auto" as const, name: "自动审核", desc: "当前版本未核验原生审查通道", enabled: false },
-    { id: "full" as const, name: "完全访问", desc: "需要已核验隔离与托管策略", enabled: false },
-  ];
-}
-
-const PERMISSIONS = permissionOptions;
+/** BUG-035：对话框权限与「设置 → SDK 与 CLI」同源（cliCapabilities），不再维护第二份表。 */
+export type { PermissionId };
+export { permissionSupported } from "@/modules/settings/cliCapabilities";
 
 /** CR-079：助理（平台主代理）专属权限档位，由平台工具白名单与运行策略决定，与 CLI 档位分开。 */
 export type PlatformPermissionId = "readonly" | "limited" | "full";
@@ -77,7 +67,7 @@ export function ModelPicker(props: {
   providerId: string | null;
   modelId: string | null;
   effort: string | null;
-  permissionId?: PermissionId;
+  permissionId?: string;
   cliCandidates: SdkState[];
   models: ModelCandidate[];
   locked?: boolean;
@@ -86,7 +76,7 @@ export function ModelPicker(props: {
   runner?: "cli" | "platform";
   onRuntimeChange: (target: { runner: "platform" } | { runner: "cli"; cliId: string }) => void;
   /** CR-079：助理专属权限档位。 */
-  platformPermission?: PlatformPermissionId;
+  platformPermission?: PlatformPermissionId | null;
   onPlatformPermissionChange?: (next: PlatformPermissionId) => void;
 }) {
   const overlay = useChatOverlay();
@@ -136,15 +126,20 @@ export function ModelPicker(props: {
   const modelStale = !!props.modelId && !curModel;
   const effortLabel = effortStale ? `${displayEffort(selectedEffort)}（失效）` : !curModel ? "未配置" : effortKeys.length ? selectedEffort ? displayEffort(selectedEffort) : "未选择档位" : "默认";
   const providerLabel = curModel?.providerName ?? props.models.find(m => m.providerId === props.providerId)?.providerName ?? (props.providerId === "__route_groups__" ? "路由组" : props.providerId) ?? "未配置";
-  const modelLabel = `${curModel?.displayName || rememberedRoute?.displayName || (props.providerId === "__route_groups__" ? "已失效的路由组" : props.modelId) || "未配置"}${modelStale ? "（失效）" : ""}`;
+  const modelLabel = `${curModel?.displayName || rememberedRoute?.displayName || (props.providerId === "__route_groups__" ? "已失效的路由组" : props.modelId) || "未配置"}${modelStale || !curModel && platformRunner ? "（不可用）" : ""}`;
   const fullModelLabel = `${providerLabel} · ${modelLabel} ${effortLabel}`;
   const currentProvider = groups.find(g => g.id === provider) ?? groups[0];
   const rows = currentProvider?.models.filter(m => `${m.displayName} ${m.modelId}`.toLowerCase().includes(query.toLowerCase())) ?? [];
   const currentPermission = props.permissionId ?? "default";
-  const permissions = PERMISSIONS(props.cliId);
-  const selectedPermission = permissions.find(p => p.id === currentPermission) ?? permissions[0];
-  const nativePermission = selectedPermission?.desc ?? "当前 CLI 权限映射未验证";
-  const platformPermission = PLATFORM_PERMISSIONS.find(p => p.id === (props.platformPermission ?? "limited")) ?? PLATFORM_PERMISSIONS[1];
+  // BUG-035：只取当前 CLI 已验证的档位；不可用项不出现（与设置页 PermissionSelect 同源）。
+  const permissions = cliPermissionOptions(props.cliId).filter(p => p.enabled);
+  const selectedPermission = permissions.find(p => p.id === currentPermission) ?? null;
+  const permissionStale = props.permissionId !== undefined && !selectedPermission;
+  const permissionName = selectedPermission?.name ?? "请选择权限";
+  const nativePermission = selectedPermission?.desc ?? (permissionStale ? "当前档位不属于该 CLI，请重新选择" : "当前 CLI 没有已验证的权限档位");
+  const permissionDisabled = props.locked || !permissions.length;
+  const platformPermissionId = props.platformPermission === undefined ? "limited" : props.platformPermission;
+  const platformPermission = PLATFORM_PERMISSIONS.find(p => p.id === platformPermissionId);
   return <>
     <div className="chat-controls-leading">
       {props.addControl}
@@ -152,8 +147,8 @@ export function ModelPicker(props: {
       {platformRunner ? <NestCraftLogo size={16} /> : <CliLogo id={props.cliId ?? "unknown"} size={16} />}
     </button>
     {platformRunner
-      ? <button ref={permissionRef} className="chat-ctl-chip perm" data-chat-overlay-trigger="perm" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-perm`} disabled={props.locked} aria-label="助理权限" title={props.locked ? "运行快照已锁定" : `助理权限：${platformPermission?.desc ?? "受限"}`} aria-expanded={overlay.activeOverlay === "perm"} onClick={e => overlay.toggle("perm", e.currentTarget)}><ShieldIcon />{platformPermission.name}</button>
-      : <button ref={permissionRef} className="chat-ctl-chip perm" data-chat-overlay-trigger="perm" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-perm`} disabled={props.locked} aria-label="权限模式" title={props.locked ? "运行快照已锁定" : nativePermission} aria-expanded={overlay.activeOverlay === "perm"} onClick={e => overlay.toggle("perm", e.currentTarget)}><ShieldIcon />{selectedPermission?.name ?? "未配置"}</button>}
+      ? <button ref={permissionRef} className="chat-ctl-chip perm" data-chat-overlay-trigger="perm" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-perm`} disabled={props.locked} aria-label="助理权限" title={props.locked ? "运行快照已锁定" : platformPermission?.desc ?? "请选择平台会话权限"} aria-expanded={overlay.activeOverlay === "perm"} onClick={e => overlay.toggle("perm", e.currentTarget)}><ShieldIcon />{platformPermission?.name ?? "请选择权限"}</button>
+      : <button ref={permissionRef} className={`chat-ctl-chip perm ${permissionStale ? "stale" : ""}`} data-chat-overlay-trigger="perm" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-perm`} disabled={permissionDisabled} aria-label="权限模式" title={props.locked ? "运行快照已锁定" : nativePermission} aria-expanded={overlay.activeOverlay === "perm"} onClick={e => overlay.toggle("perm", e.currentTarget)}><ShieldIcon />{permissionName}</button>}
     </div>
     <div className="chat-controls-trailing">
     <button ref={modelRef} className={`chat-ctl-chip model ${modelStale || effortStale ? "stale" : ""}`} data-chat-overlay-trigger="model" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-model`} disabled={props.locked} aria-label={`选择模型：${fullModelLabel}`} title={`${fullModelLabel}${props.locked ? " · 运行／审批快照已锁定" : ""}`} aria-expanded={overlay.activeOverlay === "model"} onClick={e => overlay.toggle("model", e.currentTarget)}>
@@ -175,9 +170,12 @@ export function ModelPicker(props: {
     </ChatConfigPopup>}
     {overlay.activeOverlay === "perm" && <ChatConfigPopup name="perm" className="chat-perm-pop" label={platformRunner ? "助理权限" : "权限模式"}><div className="chat-pop-head">{platformRunner ? "助理权限" : "权限模式"}<button className="chat-iconbtn chat-pop-close" aria-label="关闭权限选择" onClick={() => overlay.close(true)}><Icon name="x" size={14} /></button></div>
       {platformRunner
-        ? PLATFORM_PERMISSIONS.map(p => <button className={`chat-menu-row perm ${p.id === (props.platformPermission ?? "limited") ? "sel" : ""}`} key={p.id} disabled={props.locked} title={p.desc} onClick={() => { props.onPlatformPermissionChange?.(p.id); overlay.close(true); }}><ShieldIcon /><span className="chat-menu-main"><b>{p.name}</b><span>{p.desc}</span></span>{p.id === (props.platformPermission ?? "limited") && <Icon name="check" size={14} />}</button>)
-        : permissions.map(p => <button className={`chat-menu-row perm ${p.id === currentPermission ? "sel" : ""}`} key={p.id} disabled={!p.enabled || props.locked} title={p.enabled ? p.desc : `不可用：${p.desc}`} onClick={() => { if (p.enabled) void props.onChange({ permissionId: p.id }); overlay.close(true); }}><ShieldIcon /><span className="chat-menu-main"><b>{p.name}</b><span>{p.desc}{p.enabled ? "" : " · 暂未核验"}</span></span>{p.id === currentPermission && <Icon name="check" size={14} />}</button>)}
-      <div className="chat-menu-hint">{platformRunner ? "助理权限由平台工具白名单与运行策略决定；不套用 CLI 档位。" : "权限语义由当前 CLI、版本证据和后端能力决定；不可用项不会静默回落。"}</div>
+        ? PLATFORM_PERMISSIONS.map(p => <button className={`chat-menu-row perm ${p.id === platformPermissionId ? "sel" : ""}`} key={p.id} disabled={props.locked} title={p.desc} onClick={() => { props.onPlatformPermissionChange?.(p.id); overlay.close(true); }}><ShieldIcon /><span className="chat-menu-main"><b>{p.name}</b><span>{p.desc}</span></span>{p.id === platformPermissionId && <Icon name="check" size={14} />}</button>)
+        : permissions.map(p => <button className={`chat-menu-row perm ${p.id === currentPermission ? "sel" : ""}`} key={p.id} disabled={props.locked} title={p.desc} onClick={() => { void props.onChange({ permissionId: p.id }); overlay.close(true); }}><ShieldIcon /><span className="chat-menu-main"><b>{p.name}</b><span>{p.desc}</span></span>{p.id === currentPermission && <Icon name="check" size={14} />}</button>)}
+      {platformRunner && !platformPermission && <div className="chat-menu-hint" role="status">请选择平台会话权限。</div>}
+      {!platformRunner && permissionStale && <div className="chat-menu-hint" role="status">{currentPermission ? `当前档位「${permissionLabel(props.cliId, currentPermission)}」不属于该 CLI，请重新选择。` : "请选择当前 CLI 的会话权限。"}</div>}
+      {!platformRunner && !permissions.length && <div className="chat-menu-hint">当前 CLI 没有已验证的权限档位。</div>}
+      <div className="chat-menu-hint">{platformRunner ? "助理权限由平台工具白名单与运行策略决定；不套用 CLI 档位。" : "按当前 CLI 已验证的档位显示；不支持的档位不出现。"}</div>
     </ChatConfigPopup>}
     {overlay.activeOverlay === "model" && <ChatConfigPopup name="model" className="chat-model-pop" label="选择模型">
       <div className="chat-pop-head">模型 <span title={fullModelLabel}><b>{modelLabel}</b> {providerLabel}</span><button className="chat-iconbtn chat-pop-close" aria-label="关闭模型选择" onClick={() => overlay.close(true)}><Icon name="x" size={14} /></button></div>

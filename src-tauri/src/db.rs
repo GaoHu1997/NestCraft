@@ -13,6 +13,12 @@ static DB_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 /// 打开（或创建）数据库并执行迁移。多线程共享一个连接（rusqlite 单写者足够）。
 pub fn init(path: &Path) -> Result<(), String> {
+    init_connection(path,true)
+}
+/// MCP clients attach to the live desktop DB; they do not own its workers and
+/// must never mark the desktop's in-flight snapshot/publication interrupted.
+pub(crate) fn init_client(path:&Path)->Result<(),String>{init_connection(path,false)}
+fn init_connection(path:&Path,recover:bool)->Result<(),String>{
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
@@ -24,8 +30,10 @@ pub fn init(path: &Path) -> Result<(), String> {
     // CR-117：编纂候选账本与发布 journal（幂等建表；不改动已有 user/知识表）。
     crate::commands::knowledge::compile::migrate(&conn)?;
     crate::commands::knowledge::compile_host::migrate(&conn)?;
-    crate::commands::knowledge::performance::recover_interrupted(&conn)?;
-    crate::commands::knowledge::snapshot::recover_interrupted(&conn)?;
+    if recover {
+        crate::commands::knowledge::performance::recover_interrupted(&conn)?;
+        crate::commands::knowledge::snapshot::recover_interrupted(&conn)?;
+    }
     *DB_PATH.lock().map_err(|_| "数据库路径锁不可用")? = Some(path.to_path_buf());
     // CR-051 r6：登记应用数据目录（workbench.db 所在目录），供头像等受管文件使用。
     *DB_DIR.lock().unwrap() = path.parent().map(|p| p.to_path_buf());

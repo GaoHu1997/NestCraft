@@ -1,0 +1,41 @@
+import {mkdtemp,mkdir,readFile,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+const out=resolve('docs/Test/bug034-design');await mkdir(out,{recursive:true});
+const profile=await mkdtemp(join(tmpdir(),'nestcraft-bug034-'));
+const chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore',windowsHide:true});
+let ws;const results=[],pending=new Map();let seq=0;
+try {
+ let port;for(let i=0;i<80&&!port;i++){try{port=Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);}catch{await delay(100);}}
+ const pages=await(await fetch(`http://127.0.0.1:${port}/json/list`)).json();ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
+ await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});
+ ws.onmessage=({data})=>{const m=JSON.parse(data);if(m.id)pending.get(m.id)?.(m);if(m.method==='Runtime.exceptionThrown')results.push(m.params.exceptionDetails);};
+ const cdp=(method,params={})=>new Promise((r,j)=>{const id=++seq,t=setTimeout(()=>j(Error(method)),10000);pending.set(id,m=>{clearTimeout(t);pending.delete(id);m.error?j(Error(JSON.stringify(m.error))):r(m.result)});ws.send(JSON.stringify({id,method,params}))});
+ const js=async expression=>{const r=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.text);return r.result.value};
+ const check=async(name,expression)=>{if(!await js(expression))throw Error(name);results.push(name)};
+ const shot=async name=>writeFile(join(out,name+'.png'),Buffer.from((await cdp('Page.captureScreenshot',{format:'png'})).data,'base64'));
+ await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+ await cdp('Page.navigate',{url:pathToFileURL(resolve('docs/UI/仿真原型UI.html')).href+'?design=cli-runtime'});
+ for(let i=0;i<30&&!await js(`Boolean(document.querySelector('[data-call]'))`);i++)await delay(100);
+ await check('唯一入口、三条派发记录',`document.querySelectorAll('[data-call]').length===3&&document.querySelector('#agent-count').textContent==='3 子智能体'`);
+ await js(`document.querySelector('#agent-trigger').click()`);
+ await check('三个实际执行器均为 Codex',`[...document.querySelectorAll('.agent-main small')].every(e=>e.textContent.startsWith('codex'))`);await shot('agents-light');
+ await js(`document.querySelector('.agent-row').click()`);
+ await check('只读详情说明缺少子过程',`document.querySelector('#child-messages').textContent.includes('暂无过程记录')&&!document.querySelector('#readonly').hidden`);
+ await js(`document.querySelector('#readonly button').click();const s=document.querySelector('#scenario');s.value='idle';s.dispatchEvent(new Event('change'));document.querySelector('#draft').value='保留草稿';document.querySelector('#draft').setSelectionRange(1,3)`);
+ await check('长时提醒，保留停止',`!document.querySelector('#runtime-watch').hidden&&document.querySelector('.send').title==='停止当前运行'`);await shot('watch-light');
+ await js(`document.querySelector('[data-action=inspect]').click()`);
+ await check('查看过程与草稿选区',`document.querySelector('.process').open&&document.querySelector('#draft').value==='保留草稿'&&document.querySelector('#draft').selectionStart===1`);
+ await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await js(`document.querySelector('[data-action=layout]').click();document.querySelector('[data-action=theme]').click()`);await shot('watch-dark-390');
+ await js(`document.querySelector('.send').click()`);await check('仅主动停止结束提示',`document.querySelector('#runtime-watch').hidden&&document.querySelector('.process summary').textContent.includes('已停止')`);
+ await js(`const s2=document.querySelector('#scenario');s2.value='long';s2.dispatchEvent(new Event('change'));document.querySelector('#agent-trigger').click()`);
+ await check('列表初始滚动条隐藏',`getComputedStyle(document.querySelector('.agent-list')).scrollbarColor==='rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)'`);
+ const rect=await js(`(()=>{const r=document.querySelector('.agent-list').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+60}})()`);
+ await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',...rect,deltaX:0,deltaY:127});await delay(120);
+ await check('实际滚动激活独立列表',`document.querySelector('.agent-list').scrollTop>0&&document.querySelector('.agent-list').classList.contains('scrollbar-active')&&!document.querySelector('#parent-messages').classList.contains('scrollbar-active')`);await shot('list-scrolling');await delay(720);
+ await check('停止后隐藏',`!document.querySelector('.agent-list').classList.contains('scrollbar-active')`);await shot('list-idle');
+ if(results.some(x=>typeof x!=='string'))throw Error('检测到页面异常');
+} finally {ws?.close();chrome.kill();await writeFile(join(out,'results.json'),JSON.stringify(results,null,2));console.log(JSON.stringify(results));}

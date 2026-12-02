@@ -35,20 +35,33 @@ impl OwnerCapability{
  fn label(&self)->&str{self.window.label()}
 }
 #[derive(Clone)]
-struct Host { owner:OwnerCapability }
+struct Host { owner:OwnerCapability, grant: Option<AutomaticGrant> }
+impl Host {
+    fn from_window(window: tauri::WebviewWindow) -> Result<Self, String> {
+        Ok(Self { owner: OwnerCapability::from_window(window)?, grant: None })
+    }
+
+    fn project(&self) -> Option<&str> { self.grant.as_ref().map(|grant| grant.project.as_str()) }
+}
 impl SourceVerifier for Host{
- fn authorize(&self,library:&str)->Result<(),String>{self.owner.recheck()?;let conn=db::knowledge_connection()?;performance::source_ref(&conn,library)?;Ok(())}
+ fn authorize(&self,library:&str)->Result<(),String>{self.owner.recheck()?;let conn=db::knowledge_connection()?;performance::source_ref(&conn,library)?;if let Some(grant)=self.grant.as_ref(){grant.recheck(&conn,library)?;}Ok(())}
  fn authorize_write(&self,library:&str)->Result<(),String>{self.authorize(library)}
  fn config(&self,library:&str)->Result<core::Config,String>{self.authorize(library)?;let conn=db::knowledge_connection()?;let cfg=read_config(&conn,library)?;if cfg.enabled{resolve_route(&self.owner.window.app_handle().clone(),&conn,&cfg)?;}Ok(cfg)}
- fn verify_source(&self,source:&core::SourceRef)->Result<(),String>{self.authorize(&source.library_id)?;let conn=db::knowledge_connection()?;super::super::verify_canonical_source(&conn,None,source)?;self.owner.recheck()}
+ fn verify_source(&self,source:&core::SourceRef)->Result<(),String>{self.authorize(&source.library_id)?;let conn=db::knowledge_connection()?;super::super::verify_canonical_source(&conn,self.project(),source)?;self.authorize(&source.library_id)}
+ fn verify_candidate_source(&self,task:&str,source:&core::SourceRef)->Result<(),String>{
+     if self.grant.is_some(){return self.verify_source(source);}
+     let conn=db::knowledge_connection()?;
+     let scoped=Self{owner:self.owner.clone(),grant:automatic_grant(&conn,&source.library_id,task)?};
+     scoped.verify_source(source)
+ }
 }
 impl super::super::entities::OwnerAuthority for Host{
  fn authorize_owner(&self,library:&str)->Result<String,String>{self.authorize_write(library)?;Ok(self.owner.actor.clone())}
 }
 #[tauri::command]
-pub async fn kb_compile_canonical_candidates(window:tauri::WebviewWindow,library_id:String,limit:usize)->Result<Vec<super::super::entities::CanonicalCandidate>,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{host.authorize_write(&library_id)?;super::super::entities::canonical_candidates_conn(&conn,&library_id,&host,limit)}).await}
+pub async fn kb_compile_canonical_candidates(window:tauri::WebviewWindow,library_id:String,limit:usize)->Result<Vec<super::super::entities::CanonicalCandidate>,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{host.authorize_write(&library_id)?;super::super::entities::canonical_candidates_conn(&conn,&library_id,&host,limit)}).await}
 #[tauri::command]
-pub async fn kb_compile_canonical_resolve(window:tauri::WebviewWindow,library_id:String,request:super::super::entities::ResolutionActionRequest)->Result<super::super::entities::ResolutionReceipt,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{host.authorize_write(&library_id)?;super::super::entities::apply_owner_resolution(&conn,&library_id,&host,&request)}).await}
+pub async fn kb_compile_canonical_resolve(window:tauri::WebviewWindow,library_id:String,request:super::super::entities::ResolutionActionRequest)->Result<super::super::entities::ResolutionReceipt,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{host.authorize_write(&library_id)?;super::super::entities::apply_owner_resolution(&conn,&library_id,&host,&request)}).await}
 fn default_config()->core::Config{core::Config{enabled:false,provider_id:String::new(),model_id:String::new(),provider_protocol:"openai".into(),send_body_consent:false,input_char_budget:100_000,output_token_budget:4096,max_requests:4,purpose:None,schema:None}}
 fn read_config(conn:&Connection,library:&str)->Result<core::Config,String>{migrate(conn)?;let raw:Option<String>=conn.query_row("SELECT configJson FROM kb_compile_host_config WHERE libraryId=?1",[library],|r|r.get(0)).optional().map_err(|e|e.to_string())?;raw.map(|v|serde_json::from_str(&v).map_err(|_|"COMPILE_CONFIG_INVALID".to_string())).unwrap_or_else(||Ok(default_config()))}
 struct Route { model:core::http::HttpModel, fingerprint:String }
@@ -103,7 +116,7 @@ fn active_chunk_key(conn:&Connection,library:&str,note:&str,ordinal:i64)->Result
 }
 fn selection_inputs(conn:&Connection,host:&Host,library:&str,selection:&[SourceSelection])->Result<Vec<core::SourceInput>,String>{
  host.authorize_write(library)?;if selection.is_empty()||selection.len()>128{return Err("COMPILE_SELECTION_BUDGET".into());}
- let mut sources=Vec::new();for item in selection{let key=active_chunk_key(conn,library,&item.note_id,item.ordinal)?;sources.push(super::super::canonical_source_input(conn,None,library,&item.note_id,key).map_err(|_|"COMPILE_SELECTION_STALE".to_string())?);}Ok(sources)
+ let mut sources=Vec::new();for item in selection{let key=active_chunk_key(conn,library,&item.note_id,item.ordinal)?;sources.push(super::super::canonical_source_input(conn,host.project(),library,&item.note_id,key).map_err(|_|"COMPILE_SELECTION_STALE".to_string())?);}Ok(sources)
 }
 fn roots(conn:&Connection,library:&str)->Result<(PathBuf,PathBuf),String>{
  let root=enabled_root(conn,library)?.path;let staging=crate::storage_layout::category("index")?.join("compile").join(core::hash(library).replace("sha256:",""));
@@ -116,18 +129,76 @@ struct Worker {owner:String,cancel:Arc<AtomicBool>}
 static WORKERS:OnceLock<Mutex<HashMap<String,Worker>>>=OnceLock::new();
 fn workers()->&'static Mutex<HashMap<String,Worker>>{WORKERS.get_or_init(||Mutex::new(HashMap::new()))}
 fn worker_key(library:&str,task:&str)->String{format!("{library}\0{task}")}
+fn publish_current_task(host:&Host, library:&str, task:&str, cancel:&AtomicBool)->Result<(), String>{
+    let conn=db::knowledge_connection()?;
+    let (staging, root)=roots(&conn,library)?;
+    let compiler=core::Compiler::new_with_roots(&conn,&staging,&root)?;
+    let candidates=conn.prepare("SELECT candidateId FROM kb_compile_candidate WHERE libraryId=?1 AND taskId=?2 ORDER BY path")
+        .map_err(|e|e.to_string())?.query_map(params![library,task],|row|row.get::<_,String>(0))
+        .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    if candidates.is_empty(){return Err("COMPILE_NO_FILES".into());}
+    // Validate the full candidate set before touching a destination. Existing
+    // protected pages and conflicting batches stay in the staging area.
+    let mut publications=Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let key=format!("cr129-auto-{task}-{candidate}");
+        let actor=format!("project:{}",host.project().ok_or("COMPILE_AUTO_PROJECT_DENIED")?);
+        publications.push(compiler.begin_automatic_publication(host,library,task,&candidate,&key,&actor)?);
+    }
+    conn.execute("UPDATE kb_compile_host_auto SET state='publishing' WHERE libraryId=?1 AND taskId=?2",params![library,task]).map_err(|e|e.to_string())?;
+    for publication in publications {
+        if cancel.load(Ordering::Acquire){return Err("COMPILE_CANCELLED".into());}
+        save_accepted(&conn,host,host.owner.label(),&staging,&publication)?;
+        let op=&publication.operation_id;
+        let started=std::time::Instant::now();
+        loop {
+            host.authorize_write(library)?;
+            match tauri::async_runtime::block_on(start_index(host.owner.window.clone(),library.to_string(),op.clone())) {
+                Ok(_)=>break,
+                Err(error) if error.starts_with("BUSY_RETRY")&&started.elapsed()<std::time::Duration::from_secs(90)=>std::thread::sleep(std::time::Duration::from_millis(400)),
+                Err(error)=>{mark_recovery(&conn,library,op,safe_error(&error,"COMPILE_INDEX_START_FAILED"))?;return Err(error);}
+            }
+        }
+        let waited=std::time::Instant::now();
+        loop {
+            let outcome=(||{
+                host.authorize_write(library)?;
+                let status=tauri::async_runtime::block_on(index_status(host.owner.window.clone(),library.to_string(),op.clone()))?;
+                reconcile(&conn,host,host.owner.label(),&publication,&status)
+            })();
+            match outcome {
+                Ok(state) if state.state=="published"=>break,
+                Ok(state) if state.state=="recoveryRequired"=>return Err(state.error_code.unwrap_or_else(||"COMPILE_INDEX_FAILED".into())),
+                Ok(_) if waited.elapsed()<std::time::Duration::from_secs(300)=>std::thread::sleep(std::time::Duration::from_millis(450)),
+                Ok(_)=>{mark_recovery(&conn,library,op,"COMPILE_INDEX_TIMEOUT")?;return Err("COMPILE_INDEX_TIMEOUT".into());}
+                Err(error)=>{mark_recovery(&conn,library,op,safe_error(&error,"COMPILE_PUBLICATION_RECHECK_FAILED"))?;return Err(error);}
+            }
+        }
+    }
+    let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+    tx.execute("UPDATE kb_compile_host_auto SET state='published',errorCode=NULL WHERE libraryId=?1 AND taskId=?2",params![library,task]).map_err(|e|e.to_string())?;
+    tx.execute("UPDATE kb_compile_task SET status='published',errorCode=NULL,updatedAt=CURRENT_TIMESTAMP WHERE libraryId=?1 AND taskId=?2",params![library,task]).map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e|e.to_string())?;
+    super::super::auto::schedule(library,"编纂自动发布");
+    Ok(())
+}
 fn start_worker(host:Host,library:String,task:String)->Result<(),String>{
  let key=worker_key(&library,&task);let cancel=Arc::new(AtomicBool::new(false));
  {let mut all=workers().lock().map_err(|_|"COMPILE_WORKER_LOCK")?;if all.contains_key(&key){return Ok(());}if all.len()>=1{return Err("COMPILE_WORKER_BUSY".into());}all.insert(key.clone(),Worker{owner:host.owner.actor.clone(),cancel:cancel.clone()});}
  let failure_key=key.clone();let spawned=std::thread::Builder::new().name("kb-compile".into()).spawn(move||{
   let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
    let conn=db::knowledge_connection()?;let(staging,root)=roots(&conn,&library)?;let compiler=core::Compiler::new_with_roots(&conn,&staging,&root)?;
+   let host=Host{owner:host.owner.clone(),grant:automatic_grant(&conn,&library,&task)?};
+   if host.grant.is_some(){return Err("COMPILE_USE_PROJECT_PUBLICATION".into());}
    let raw:String=conn.query_row("SELECT selectionJson FROM kb_compile_host_selection WHERE libraryId=?1 AND taskId=?2",params![library,task],|r|r.get(0)).map_err(|_|"COMPILE_SELECTION_MISSING")?;
    let selection:Vec<SourceSelection>=serde_json::from_str(&raw).map_err(|_|"COMPILE_SELECTION_INVALID")?;let inputs=selection_inputs(&conn,&host,&library,&selection)?;
    let config=host.config(&library)?;config.validate()?;let route_hash=resolve_route(&host.owner.window.app_handle().clone(),&conn,&config)?.fingerprint;
-   let mut model=BoundModel{host:host.clone(),library:library.clone(),config,route_hash};compiler.run(&host,&mut model,&library,&task,&inputs,&cancel)?;Ok::<(),String>(())
+   let mut model=BoundModel{host:host.clone(),library:library.clone(),config,route_hash};
+   let result=compiler.run(&host,&mut model,&library,&task,&inputs,&cancel)?;
+   if host.grant.is_some()&&result.status=="ready"{publish_current_task(&host,&library,&task,&cancel)?;}
+   Ok::<(),String>(())
   })).unwrap_or_else(|_|Err("COMPILE_WORKER_PANIC".into()));
-  if let Err(error)=outcome{if let Ok(conn)=db::knowledge_connection(){let code=if error.starts_with("COMPILE_"){error}else{"COMPILE_WORKER_FAILED".into()};let _=conn.execute("UPDATE kb_compile_task SET status='failed',errorCode=?3 WHERE libraryId=?1 AND taskId=?2 AND status IN ('queued','running')",params![library,task,code]);}}
+  if let Err(error)=outcome{if let Ok(conn)=db::knowledge_connection(){let code=safe_error(&error,"COMPILE_WORKER_FAILED");let _=conn.execute("UPDATE kb_compile_host_auto SET state='failed',errorCode=?3 WHERE libraryId=?1 AND taskId=?2 AND state!='published'",params![library,task,code]);let _=conn.execute("UPDATE kb_compile_task SET status=CASE WHEN status='ready' THEN 'ready' ELSE 'failed' END,errorCode=?3 WHERE libraryId=?1 AND taskId=?2 AND (status IN ('queued','running') OR (status='ready' AND EXISTS(SELECT 1 FROM kb_compile_host_auto WHERE libraryId=?1 AND taskId=?2)))",params![library,task,code]);}}
   if let Ok(mut all)=workers().lock(){all.remove(&key);}
  });
  if spawned.is_err(){workers().lock().map_err(|_|"COMPILE_WORKER_LOCK")?.remove(&failure_key);return Err("COMPILE_WORKER_UNAVAILABLE".into());}Ok(())
@@ -136,45 +207,64 @@ fn make_diff(candidate_text:String,target_text:Option<String>,base_hash:Option<S
  let target_hash=target_text.as_ref().map(|s|core::hash(s));let is_new=target_text.is_none();let conflict=!is_new&&target_hash!=base_hash;CandidateDiff{candidate_text,target_text,target_hash,base_hash,conflict,is_new}
 }
 #[tauri::command]
-pub async fn kb_compile_diff(window:tauri::WebviewWindow,library_id:String,candidate_id:String)->Result<CandidateDiff,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{host.authorize_write(&library_id)?;let(staging,library_root)=roots(&conn,&library_id)?;let compiler=core::Compiler::new_with_roots(&conn,&staging,&library_root)?;let(candidate,candidate_text)=compiler.preview(&host,&library_id,&candidate_id)?;if candidate_text.len()>64*1024{return Err("COMPILE_DIFF_TOO_LARGE".into());}let mut root=enabled_root(&conn,&library_id)?;let target_text=match root.file(&candidate.path){Ok(_)=>{match files::read_text(&mut root,&candidate.path){Ok((text,_))if text.len()<=64*1024=>Some(text),Ok((_text,_))=>return Err("COMPILE_DIFF_TOO_LARGE".into()),Err(_)=>None}},Err(_)=>None};host.authorize_write(&library_id)?;Ok(make_diff(candidate_text,target_text,candidate.base_hash))}).await}
+pub async fn kb_compile_diff(window:tauri::WebviewWindow,library_id:String,candidate_id:String)->Result<CandidateDiff,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{host.authorize_write(&library_id)?;let(staging,library_root)=roots(&conn,&library_id)?;let compiler=core::Compiler::new_with_roots(&conn,&staging,&library_root)?;let(candidate,candidate_text)=compiler.preview(&host,&library_id,&candidate_id)?;if candidate_text.len()>64*1024{return Err("COMPILE_DIFF_TOO_LARGE".into());}let mut root=enabled_root(&conn,&library_id)?;let target_text=match root.file(&candidate.path){Ok(_)=>{match files::read_text(&mut root,&candidate.path){Ok((text,_))if text.len()<=64*1024=>Some(text),Ok((_text,_))=>return Err("COMPILE_DIFF_TOO_LARGE".into()),Err(_)=>None}},Err(_)=>None};host.authorize_write(&library_id)?;Ok(make_diff(candidate_text,target_text,candidate.base_hash))}).await}
 #[tauri::command]
-pub async fn kb_compile_structure_lint(window:tauri::WebviewWindow,library_id:String)->Result<Vec<StructureLintItem>,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{host.authorize_write(&library_id)?;super::super::links::ensure_schema(&conn)?;let mut root=enabled_root(&conn,&library_id)?;let index_text=match root.file("index.md"){Ok(_)=>{let(text,_)=files::read_text(&mut root,"index.md")?;if text.len()>64*1024{return Err("COMPILE_LINT_BUDGET".into());}text},Err(_)=>String::new()};let items=structure_lint_rows(&conn,&library_id,&index_text)?;host.authorize_write(&library_id)?;Ok(items)}).await}
+pub async fn kb_compile_structure_lint(window:tauri::WebviewWindow,library_id:String)->Result<Vec<StructureLintItem>,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{host.authorize_write(&library_id)?;super::super::links::ensure_schema(&conn)?;let mut root=enabled_root(&conn,&library_id)?;let index_text=match root.file("index.md"){Ok(_)=>{let(text,_)=files::read_text(&mut root,"index.md")?;if text.len()>64*1024{return Err("COMPILE_LINT_BUDGET".into());}text},Err(_)=>String::new()};let items=structure_lint_rows(&conn,&library_id,&index_text)?;host.authorize_write(&library_id)?;Ok(items)}).await}
 #[tauri::command]
-pub async fn kb_compile_semantic_lint(window:tauri::WebviewWindow,library_id:String)->Result<serde_json::Value,String>{let host=Host{owner:OwnerCapability::from_window(window)?};host.authorize_write(&library_id)?;Err("COMPILE_SEMANTIC_LINT_UNCONFIGURED".into())}
+pub async fn kb_compile_semantic_lint(window:tauri::WebviewWindow,library_id:String)->Result<serde_json::Value,String>{let host=Host::from_window(window)?;host.authorize_write(&library_id)?;Err("COMPILE_SEMANTIC_LINT_UNCONFIGURED".into())}
 #[tauri::command]
-pub async fn kb_compile_research(window:tauri::WebviewWindow,library_id:String,query:String)->Result<serde_json::Value,String>{let host=Host{owner:OwnerCapability::from_window(window)?};host.authorize_write(&library_id)?;let _=query;Err("COMPILE_RESEARCH_UNAVAILABLE".into())}
+pub async fn kb_compile_research(window:tauri::WebviewWindow,library_id:String,query:String)->Result<serde_json::Value,String>{let host=Host::from_window(window)?;host.authorize_write(&library_id)?;let _=query;Err("COMPILE_RESEARCH_UNAVAILABLE".into())}
 #[tauri::command]
-pub async fn kb_compile_config_get(window:tauri::WebviewWindow,library_id:String)->Result<core::Config,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{host.authorize(&library_id)?;read_config(&conn,&library_id)}).await}
+pub async fn kb_compile_config_get(window:tauri::WebviewWindow,library_id:String)->Result<core::Config,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{host.authorize(&library_id)?;read_config(&conn,&library_id)}).await}
 #[tauri::command]
-pub async fn kb_compile_config_save(window:tauri::WebviewWindow,library_id:String,config:core::Config)->Result<(),String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{host.authorize_write(&library_id)?;config.validate_preferences()?;if config.enabled{config.validate()?;resolve_route(&host.owner.window.app_handle().clone(),&conn,&config)?;}migrate(&conn)?;conn.execute("INSERT INTO kb_compile_host_config(libraryId,configJson) VALUES(?1,?2) ON CONFLICT(libraryId) DO UPDATE SET configJson=excluded.configJson",params![library_id,serde_json::to_string(&config).map_err(|_|"COMPILE_CONFIG_INVALID")?]).map_err(|e|e.to_string())?;Ok(())}).await}
+pub async fn kb_compile_config_save(window:tauri::WebviewWindow,library_id:String,config:core::Config)->Result<(),String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{host.authorize_write(&library_id)?;config.validate_preferences()?;if config.enabled{config.validate()?;resolve_route(&host.owner.window.app_handle().clone(),&conn,&config)?;}migrate(&conn)?;conn.execute("INSERT INTO kb_compile_host_config(libraryId,configJson) VALUES(?1,?2) ON CONFLICT(libraryId) DO UPDATE SET configJson=excluded.configJson",params![library_id,serde_json::to_string(&config).map_err(|_|"COMPILE_CONFIG_INVALID")?]).map_err(|e|e.to_string())?;Ok(())}).await}
 #[tauri::command]
-pub async fn kb_compile_start(window:tauri::WebviewWindow,library_id:String,request_id:String,selection:Vec<SourceSelection>)->Result<core::Task,String>{
- let host=Host{owner:OwnerCapability::from_window(window)?};let setup_host=host.clone();let lib=library_id.clone();
- let task=performance::blocking(move|conn|{migrate(&conn)?;let inputs=selection_inputs(&conn,&setup_host,&lib,&selection)?;let(staging,root)=roots(&conn,&lib)?;let compiler=core::Compiler::new_with_roots(&conn,&staging,&root)?;let task=compiler.enqueue(&setup_host,&lib,&request_id,&inputs)?;conn.execute("INSERT OR IGNORE INTO kb_compile_host_selection(libraryId,taskId,selectionJson) VALUES(?1,?2,?3)",params![lib,task.id,serde_json::to_string(&selection).map_err(|_|"COMPILE_SELECTION_INVALID")?]).map_err(|e|e.to_string())?;Ok(task)}).await?;
+pub async fn kb_compile_start(window:tauri::WebviewWindow,library_id:String,request_id:String,selection:Vec<SourceSelection>,project_id:Option<String>)->Result<core::Task,String>{
+ // CR-129 project publication uses the staged single-page tool. The historical
+ // multi-file CAS path cannot provide the same activation/authorization fence.
+ if project_id.is_some(){return Err("COMPILE_USE_PROJECT_PUBLICATION".into());}
+ let host=Host::from_window(window)?;let setup_host=host.clone();let lib=library_id.clone();
+ let task=performance::blocking(move|conn|{
+     migrate(&conn)?;
+     let grant=project_id.as_deref().map(|project|AutomaticGrant::from_project(&conn,&lib,project)).transpose()?;
+     let setup_host=Host{grant, ..setup_host};
+     let inputs=selection_inputs(&conn,&setup_host,&lib,&selection)?;
+     let(staging,root)=roots(&conn,&lib)?;
+     let compiler=core::Compiler::new_with_roots(&conn,&staging,&root)?;
+     let request_id=project_id.as_ref().map_or(request_id.clone(),|project|format!("cr129:{}",core::hash(&serde_json::json!([project,request_id]).to_string())));
+     let task=compiler.enqueue(&setup_host,&lib,&request_id,&inputs)?;
+     conn.execute("INSERT OR IGNORE INTO kb_compile_host_selection(libraryId,taskId,selectionJson) VALUES(?1,?2,?3)",params![lib,task.id,serde_json::to_string(&selection).map_err(|_|"COMPILE_SELECTION_INVALID")?]).map_err(|e|e.to_string())?;
+     if task.status=="queued"{if let Some(grant)=setup_host.grant.as_ref(){
+         conn.execute("INSERT OR IGNORE INTO kb_compile_host_auto(libraryId,taskId,projectId,grantRevision) VALUES(?1,?2,?3,?4)",params![lib,task.id,grant.project,grant.revision]).map_err(|e|e.to_string())?;
+         let registered=automatic_grant(&conn,&lib,&task.id)?;
+         if registered.as_ref()!=Some(grant){return Err("COMPILE_AUTO_GRANT_CHANGED".into());}
+     }}
+     Ok(task)
+ }).await?;
  if task.status=="queued"{start_worker(host,library_id,task.id.clone())?;}Ok(task)
 }
 #[tauri::command]
-pub async fn kb_compile_task(window:tauri::WebviewWindow,library_id:String,task_id:String)->Result<core::Task,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.task(&host,&library_id,&task_id)}).await}
+pub async fn kb_compile_task(window:tauri::WebviewWindow,library_id:String,task_id:String)->Result<core::Task,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.task(&host,&library_id,&task_id)}).await}
 #[tauri::command]
-pub async fn kb_compile_cancel(window:tauri::WebviewWindow,library_id:String,task_id:String)->Result<core::Task,String>{let host=Host{owner:OwnerCapability::from_window(window)?};if let Some(worker)=workers().lock().map_err(|_|"COMPILE_WORKER_LOCK")?.get(&worker_key(&library_id,&task_id)){if worker.owner!=host.owner.actor{return Err("COMPILE_OWNER_REQUIRED".into());}worker.cancel.store(true,Ordering::Release);}performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.cancel(&host,&library_id,&task_id)}).await}
+pub async fn kb_compile_cancel(window:tauri::WebviewWindow,library_id:String,task_id:String)->Result<core::Task,String>{let host=Host::from_window(window)?;if let Some(worker)=workers().lock().map_err(|_|"COMPILE_WORKER_LOCK")?.get(&worker_key(&library_id,&task_id)){if worker.owner!=host.owner.actor{return Err("COMPILE_OWNER_REQUIRED".into());}worker.cancel.store(true,Ordering::Release);}performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.cancel(&host,&library_id,&task_id)}).await}
 #[tauri::command]
-pub async fn kb_compile_retry(window:tauri::WebviewWindow,library_id:String,task_id:String)->Result<core::Task,String>{let host=Host{owner:OwnerCapability::from_window(window)?};let h=host.clone();let lib=library_id.clone();let task=performance::blocking(move|conn|{let(staging,root)=roots(&conn,&lib)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.retry_task(&h,&lib,&task_id)}).await?;if task.status=="queued"{start_worker(host,library_id,task.id.clone())?;}Ok(task)}
+pub async fn kb_compile_retry(window:tauri::WebviewWindow,library_id:String,task_id:String)->Result<core::Task,String>{let host=Host::from_window(window)?;let h=host.clone();let lib=library_id.clone();let task=performance::blocking(move|conn|{let(staging,root)=roots(&conn,&lib)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.retry_task(&h,&lib,&task_id)}).await?;if task.status=="queued"{start_worker(host,library_id,task.id.clone())?;}Ok(task)}
 #[tauri::command]
-pub async fn kb_compile_candidates(window:tauri::WebviewWindow,library_id:String)->Result<Vec<core::Candidate>,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.list(&host,&library_id)}).await}
+pub async fn kb_compile_candidates(window:tauri::WebviewWindow,library_id:String)->Result<Vec<core::Candidate>,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.list(&host,&library_id)}).await}
 #[tauri::command]
-pub async fn kb_compile_preview(window:tauri::WebviewWindow,library_id:String,candidate_id:String)->Result<(core::Candidate,String),String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.preview(&host,&library_id,&candidate_id)}).await}
+pub async fn kb_compile_preview(window:tauri::WebviewWindow,library_id:String,candidate_id:String)->Result<(core::Candidate,String),String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.preview(&host,&library_id,&candidate_id)}).await}
 #[tauri::command]
-pub async fn kb_compile_reviews(window:tauri::WebviewWindow,library_id:String)->Result<Vec<core::ReviewItem>,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.reviews(&host,&library_id)}).await}
+pub async fn kb_compile_reviews(window:tauri::WebviewWindow,library_id:String)->Result<Vec<core::ReviewItem>,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.reviews(&host,&library_id)}).await}
 #[tauri::command]
-pub async fn kb_compile_review_action(window:tauri::WebviewWindow,library_id:String,candidate_id:String,action:String,idempotency_key:String,reason:String)->Result<String,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.action(&host,&library_id,&candidate_id,&action,&idempotency_key,&host.owner.actor,&reason)}).await}
+pub async fn kb_compile_review_action(window:tauri::WebviewWindow,library_id:String,candidate_id:String,action:String,idempotency_key:String,reason:String)->Result<String,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.action(&host,&library_id,&candidate_id,&action,&idempotency_key,&host.owner.actor,&reason)}).await}
 fn source_displays(conn:&Connection,sources:&[core::SourceRef])->Result<serde_json::Map<String,serde_json::Value>,String>{let mut out=serde_json::Map::new();for source in sources{let row:Option<(String,String)>=conn.query_row("SELECT title,relativeUri FROM knowledge_note_index WHERE libraryId=?1 AND noteId=?2",params![source.library_id,source.note_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;if let Some((title,path))=row{let location=source.locator.get("startLine").and_then(|v|v.as_i64()).map(|start|{let end=source.locator.get("endLine").and_then(|v|v.as_i64()).unwrap_or(start);if end==start{format!("行 {start}")}else{format!("行 {start}-{end}")}});let mut display=serde_json::Map::new();display.insert("title".into(),serde_json::Value::String(title));display.insert("path".into(),serde_json::Value::String(path));if let Some(location)=location{display.insert("location".into(),serde_json::Value::String(location));}out.insert(source.id.clone(),serde_json::Value::Object(display));}}Ok(out)}
 #[tauri::command]
-pub async fn kb_compile_source_manifest(window:tauri::WebviewWindow,library_id:String,cursor:Option<String>,limit:usize)->Result<serde_json::Value,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{host.authorize(&library_id)?;let(sources,next)=super::super::canonical_source_manifest(&conn,None,&library_id,cursor.as_deref(),limit)?;let displays=source_displays(&conn,&sources.iter().map(|s|s.reference.clone()).collect::<Vec<_>>())?;host.owner.recheck()?;Ok(serde_json::json!({"sources":sources.iter().map(|s|&s.reference).collect::<Vec<_>>(),"sourceDisplays":displays,"nextCursor":next}))}).await}
+pub async fn kb_compile_source_manifest(window:tauri::WebviewWindow,library_id:String,cursor:Option<String>,limit:usize)->Result<serde_json::Value,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{host.authorize(&library_id)?;let(sources,next)=super::super::canonical_source_manifest(&conn,None,&library_id,cursor.as_deref(),limit)?;let displays=source_displays(&conn,&sources.iter().map(|s|s.reference.clone()).collect::<Vec<_>>())?;host.owner.recheck()?;Ok(serde_json::json!({"sources":sources.iter().map(|s|&s.reference).collect::<Vec<_>>(),"sourceDisplays":displays,"nextCursor":next}))}).await}
 #[tauri::command]
-pub async fn kb_compile_submit_generated(window:tauri::WebviewWindow,library_id:String,kind:String,title:String,body:String,sources:Vec<core::SourceRef>,idempotency_key:String)->Result<String,String>{let host=Host{owner:OwnerCapability::from_window(window)?};performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.submit_generated(&host,&library_id,&kind,&title,&body,&sources,&idempotency_key)}).await}
+pub async fn kb_compile_submit_generated(window:tauri::WebviewWindow,library_id:String,kind:String,title:String,body:String,sources:Vec<core::SourceRef>,idempotency_key:String)->Result<String,String>{let host=Host::from_window(window)?;performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library_id)?;core::Compiler::new_with_roots(&conn,&staging,&root)?.submit_generated(&host,&library_id,&kind,&title,&body,&sources,&idempotency_key)}).await}
 #[tauri::command]
 pub async fn kb_compile_publish(window:tauri::WebviewWindow,library_id:String,candidate_id:String,idempotency_key:String,reason:String)->Result<PublicationState,String>{
- let owner=OwnerCapability::from_window(window.clone())?;let host=Host{owner:owner.clone()};let library=library_id.clone();
+ let owner=OwnerCapability::from_window(window.clone())?;let host=Host{owner:owner.clone(),grant:None};let library=library_id.clone();
  let publication=performance::blocking(move|conn|{let(staging,root)=roots(&conn,&library)?;let compiler=core::Compiler::new_with_roots(&conn,&staging,&root)?;let publication=compiler.begin_publication(&host,&library,&candidate_id,&idempotency_key,&owner.actor,&reason)?;save_accepted(&conn,&host,owner.label(),&staging,&publication)?;Ok(publication)}).await?;
  OwnerCapability::from_window(window.clone())?.recheck()?;
  start_index(window,library_id,publication.operation_id).await
@@ -187,7 +277,7 @@ fn publication_for(conn:&Connection,host:&Host,library:&str,op:&str)->Result<Pub
 }
 #[tauri::command]
 pub async fn kb_compile_publication_status(window:tauri::WebviewWindow,library_id:String,operation_id:String)->Result<PublicationState,String>{
- let host=Host{owner:OwnerCapability::from_window(window.clone())?};
+ let host=Host::from_window(window.clone())?;
  let before={let conn=db::knowledge_connection()?;host.authorize(&library_id)?;row(&conn,&library_id,&operation_id,host.owner.label())?};
  if before.index_task_id.is_none(){return Ok(before);}
  let result=index_status(window,library_id.clone(),operation_id.clone()).await;
@@ -195,7 +285,7 @@ pub async fn kb_compile_publication_status(window:tauri::WebviewWindow,library_i
 }
 #[tauri::command]
 pub async fn kb_compile_publication_retry(window:tauri::WebviewWindow,library_id:String,operation_id:String)->Result<PublicationState,String>{
- let host=Host{owner:OwnerCapability::from_window(window.clone())?};let library=library_id.clone();let op=operation_id.clone();
+ let host=Host::from_window(window.clone())?;let library=library_id.clone();let op=operation_id.clone();
  performance::blocking(move|conn|{host.authorize_write(&library)?;let before=row(&conn,&library,&op,host.owner.label())?;if before.state!="recoveryRequired"{return Err("COMPILE_RECOVERY_NOT_REQUIRED".into());}
   let p=publication_for(&conn,&host,&library,&op)?;let(staging,_)=roots(&conn,&library)?;save_accepted(&conn,&host,host.owner.label(),&staging,&p)?;
   conn.execute("UPDATE kb_compile_host_publication SET state='fileCommitted',indexAttempt=indexAttempt+1,indexTaskId=NULL,indexRequestId=NULL,receipt=NULL,errorCode=NULL WHERE libraryId=?1 AND operationId=?2 AND ownerLabel=?3",params![library,op,host.owner.label()]).map_err(|e|e.to_string())?;Ok(())}).await?;
@@ -203,7 +293,7 @@ pub async fn kb_compile_publication_retry(window:tauri::WebviewWindow,library_id
 }
 #[tauri::command]
 pub async fn kb_compile_recover(window:tauri::WebviewWindow,library_id:String)->Result<usize,String>{
- let host=Host{owner:OwnerCapability::from_window(window)?};
+ let host=Host::from_window(window)?;
  let active:Vec<String>=workers().lock().map_err(|_|"COMPILE_WORKER_LOCK")?.keys().cloned().collect();
  performance::blocking(move|conn|{host.authorize_write(&library_id)?;migrate(&conn)?;let tasks=conn.prepare("SELECT taskId FROM kb_compile_task WHERE libraryId=?1 AND status='running'").map_err(|e|e.to_string())?.query_map([&library_id],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;let mut count=0;for task in tasks{if !active.contains(&worker_key(&library_id,&task)){count+=conn.execute("UPDATE kb_compile_task SET status='failed',errorCode='COMPILE_INTERRUPTED' WHERE libraryId=?1 AND taskId=?2 AND status='running'",params![library_id,task]).map_err(|e|e.to_string())?;}}Ok(count)}).await
 }

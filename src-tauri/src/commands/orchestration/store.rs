@@ -1,6 +1,6 @@
 //! CR-121 增量迁移、项目边界与追加事件；无真实进程工作。
 use crate::models::{new_id, now_ms};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(r#"
@@ -101,8 +101,15 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         .filter_map(Result::ok)
         .any(|name| name == "rootUri");
     if !has_root {
-        conn.execute_batch("ALTER TABLE orchestration_authorization ADD COLUMN rootUri TEXT NOT NULL DEFAULT ''; UPDATE orchestration_authorization SET enabled=0;").map_err(|e|e.to_string())?;
+        conn.execute_batch("ALTER TABLE orchestration_authorization ADD COLUMN rootUri TEXT NOT NULL DEFAULT ''; DELETE FROM orchestration_authorization;").map_err(|e|e.to_string())?;
     }
+    // 旧版 rootUri 迁移曾把历史记录统一写成 enabled=0；它来自默认未授权，不是用户显式撤销。
+    // 清除这类无目录的禁用记录，回到“无记录即默认授权”；显式撤销始终记录当前项目根目录。
+    conn.execute(
+        "DELETE FROM orchestration_authorization WHERE enabled=0 AND rootUri=''",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
     super::review::ensure_schema(conn)
 }
 pub fn project(conn: &Connection, id: &str, scope: Option<&str>) -> Result<String, String> {
@@ -118,15 +125,18 @@ pub fn project(conn: &Connection, id: &str, scope: Option<&str>) -> Result<Strin
 }
 pub fn authorized(conn: &Connection, id: &str) -> Result<(), String> {
     let root = project(conn, id, None)?;
-    let yes = conn
+    let granted = conn
         .query_row(
             "SELECT enabled=1 AND rootUri=?2 FROM orchestration_authorization WHERE projectId=?1",
             params![id, root],
             |r| r.get::<_, bool>(0),
         )
-        .unwrap_or(false);
-    if !yes {
-        return Err("permission_denied：项目未授权编排执行，请先在编排页授权项目执行".into());
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if granted == Some(false) {
+        return Err(
+            "permission_denied：项目编排执行已撤销或授权目录已变更，请在编排页重新授权".into(),
+        );
     }
     Ok(())
 }

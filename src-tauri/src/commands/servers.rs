@@ -7,12 +7,6 @@ use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// 受管密钥存储（服务器密码/密钥口令），与 providers 同一文件约定但独立键空间。
-fn secrets_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    let _ = app;
-    secrets_file_at(&crate::storage_layout::category("secrets")?)
-}
-
 /// CR-059：数据根参数版（内置 AI 工具 save_server 复用同一受管密钥文件）。
 /// dir 是统一数据根；密钥文件固定在其 secrets 分类下。
 pub(crate) fn secrets_file_at(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -21,19 +15,11 @@ pub(crate) fn secrets_file_at(dir: &std::path::Path) -> Result<std::path::PathBu
     Ok(secrets_dir.join("server-secrets.json"))
 }
 
-fn secrets_read(app: &tauri::AppHandle) -> BTreeMap<String, String> {
-    secrets_read_at(&secrets_file(app).unwrap_or_default())
-}
-
 fn secrets_read_at(file: &std::path::Path) -> BTreeMap<String, String> {
     std::fs::read_to_string(file)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
-}
-
-fn secrets_write(app: &tauri::AppHandle, map: &BTreeMap<String, String>) -> Result<(), String> {
-    secrets_write_at(&secrets_file(app)?, map)
 }
 
 fn secrets_write_at(file: &std::path::Path, map: &BTreeMap<String, String>) -> Result<(), String> {
@@ -193,14 +179,25 @@ fn host_auth_from(secrets: &BTreeMap<String, String>, host: &ServerHost) -> Resu
     }
 }
 
-fn host_auth(app: &tauri::AppHandle, host: &ServerHost) -> Result<HostAuth, String> {
-    host_auth_from(&secrets_read(app), host)
-}
-
-/// CR-105：数据目录版凭据读取（AI 工具进程无 AppHandle；与 GUI 同一受管密钥文件）。
-fn host_auth_at_dir(host: &ServerHost) -> Result<HostAuth, String> {
-    let dir = crate::storage_layout::root().map_err(|e| e.to_string())?;
-    host_auth_from(&secrets_read_at(&secrets_file_at(&dir)?), host)
+fn host_auth_at_dir(data_dir: &std::path::Path, host: &ServerHost) -> Result<HostAuth, String> {
+    if host.auth_type == "none" {
+        return Ok(HostAuth::None);
+    }
+    let path = secrets_file_at(data_dir)?;
+    let mut secrets = secrets_read_at(&path);
+    let primary_key = if host.auth_type == "key" {
+        format!("{}:keypath", host.id)
+    } else {
+        host.id.clone()
+    };
+    if !secrets.contains_key(&primary_key) {
+        // 兼容曾由工作台从多一层 secrets 的目录读取的旧配置。
+        let legacy = data_dir.join("secrets").join("secrets").join("server-secrets.json");
+        for (key, value) in secrets_read_at(&legacy) {
+            secrets.entry(key).or_insert(value);
+        }
+    }
+    host_auth_from(&secrets, host)
 }
 
 fn find_host(app: &tauri::AppHandle, host_id: &str) -> Result<ServerHost, String> {
@@ -214,7 +211,7 @@ pub async fn server_connect(app: tauri::AppHandle, host_id: String) -> Result<()
     if ssh::is_connected(&host_id) {
         return Ok(());
     }
-    let auth = host_auth(&app, &host)?;
+    let auth = host_auth_at_dir(&crate::storage_layout::root()?, &host)?;
     ssh::connect(&host_id, &host.host, host.port as u16, &host.username, &auth).await
 }
 
@@ -280,7 +277,7 @@ pub async fn server_test_connection(app: tauri::AppHandle, draft: TestDraft) -> 
             }
             .into());
         }
-        host_auth(&app, &saved)?
+        host_auth_at_dir(&crate::storage_layout::root()?, &saved)?
     } else if draft.auth_type == "key" {
         return Err("请填写私钥路径".into());
     } else {
@@ -538,11 +535,8 @@ pub async fn server_decide_approval(
     Ok(serde_json::json!({ "status": "approved", "executed": true, "result": serde_json::from_str::<serde_json::Value>(&note).unwrap_or(serde_json::Value::Null) }))
 }
 
-/// 同步执行一条已通过风险分类的命令（内置 AI 工具在 stdio 进程内调用）。
-///
-/// stdio 进程没有 Tauri AppHandle；这里用共享 SQLite 读出主机信息并复用进程内的 SSH 连接表。
-/// 与 GUI 路径 `server_exec` 使用同一 `ssh::exec_command`，不扩大任何权限。
-pub(crate) fn exec_ai_command_blocking(
+/// 执行已通过风险分类的命令。平台与 stdio 分别由长期存活的运行时驱动。
+pub(crate) async fn exec_ai_command(
     host_id: &str,
     command: &str,
 ) -> Result<(String, i32), String> {
@@ -558,17 +552,13 @@ pub(crate) fn exec_ai_command_blocking(
     };
     let conn = ssh::get_connection(&username, &host, port as u16)
         .ok_or("主机未连接：请先在服务器工作台建立连接后再试")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("无法创建执行运行时：{e}"))?;
-    runtime.block_on(ssh::exec_command(&conn, command, 30))
+    ssh::exec_command(&conn, command, 30).await
 }
 
 /// CR-105：AI 工具侧建立连接（无 AppHandle）。凭据只从受管密钥文件读取，AI 全程
-/// 不经手密码/私钥；连接写入本进程 SSH 连接表，随后 exec_ai_command_blocking 即可复用。
+/// 不经手密码/私钥；连接写入本进程 SSH 连接表，随后 exec_ai_command 即可复用。
 /// 已连接时幂等返回。不登录交互、不接受 AI 提供的凭据。
-pub(crate) fn connect_ai_command_blocking(host_id: &str) -> Result<serde_json::Value, String> {
+pub(crate) async fn connect_ai_command(data_dir: &std::path::Path, host_id: &str) -> Result<serde_json::Value, String> {
     let row: Option<(String, String, i64, String, String)> = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -601,17 +591,13 @@ pub(crate) fn connect_ai_command_blocking(host_id: &str) -> Result<serde_json::V
         mem_pct: None,
         disk_pct: None,
     };
-    let auth = host_auth_at_dir(&host)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("无法创建执行运行时：{e}"))?;
-    runtime.block_on(ssh::connect(host_id, &addr, port as u16, &host.username, &auth))?;
+    let auth = host_auth_at_dir(data_dir, &host)?;
+    ssh::connect(host_id, &addr, port as u16, &host.username, &auth).await?;
     Ok(serde_json::json!({ "hostId": host_id, "name": host.name, "host": addr, "connected": true }))
 }
 
 /// CR-105：AI 工具侧断开连接（无 AppHandle）；未连接时幂等返回。
-pub(crate) fn disconnect_ai_command_blocking(host_id: &str) -> Result<serde_json::Value, String> {
+pub(crate) async fn disconnect_ai_command(host_id: &str) -> Result<serde_json::Value, String> {
     let row: Option<(String, String, i64, String)> = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -626,11 +612,7 @@ pub(crate) fn disconnect_ai_command_blocking(host_id: &str) -> Result<serde_json
     let Some((name, addr, port, username)) = row else {
         return Err(format!("主机不存在：{host_id}"));
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("无法创建执行运行时：{e}"))?;
-    runtime.block_on(ssh::disconnect(host_id, &username, &addr, port as u16));
+    ssh::disconnect(host_id, &username, &addr, port as u16).await;
     Ok(serde_json::json!({ "hostId": host_id, "name": name, "connected": false }))
 }
 

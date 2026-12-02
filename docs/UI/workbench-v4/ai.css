@@ -42,6 +42,10 @@
 .msg-think .mt-mark { display: inline-flex; color: var(--violet, var(--ink-2)); }
 .msg-think .mt-meta { color: var(--muted-2); font-size: 10px; }
 .msg-think .mt-body { margin: 0 0 6px 9px; padding: 6px 10px 7px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; max-height: 240px; overflow-y: auto; }
+/* BUG-032：流式思考摘要固定单行，省略号只出现在行尾；摘要行不折行，折叠箭头始终留在行尾。
+   完整思考仍在 details 正文中，摘要只做定位提示。 */
+.msg-think > summary { flex-wrap: nowrap; }
+.msg-think .mt-live { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted-2, var(--muted)); font-size: 11px; }
 /* 回复操作：默认淡出，悬停或键盘聚焦时显示 */
 .msg-acts { display: flex; gap: 6px; margin-top: 6px; opacity: 0; transition: opacity .14s ease; }
 .msg.assistant:hover .msg-acts, .msg-acts:focus-within { opacity: 1; }

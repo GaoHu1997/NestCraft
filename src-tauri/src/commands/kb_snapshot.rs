@@ -100,6 +100,7 @@ fn fts_name(generation: i64) -> Result<String, String> {
 }
 
 pub fn migrate(conn: &Connection) -> Result<(), String> {
+    super::compile_host::project::migrate(conn)?;
     conn.execute_batch(r#"
     CREATE TABLE IF NOT EXISTS kb_snap_control (
       libraryId TEXT PRIMARY KEY REFERENCES knowledge_library(id) ON DELETE CASCADE,
@@ -452,6 +453,9 @@ async fn start_index_task(window:tauri::WebviewWindow,library_id:String,request_
 pub(crate) async fn start_auto_index_task(app:tauri::AppHandle,owner:String,library_id:String,request_id:String)->Result<IndexTask,String>{
     start_index_task_for_owner(app,owner,library_id,request_id,Engine::Tantivy).await
 }
+pub(crate) async fn start_project_publication(app:tauri::AppHandle,library:String,operation:String)->Result<IndexTask,String>{
+    start_index_task_for_owner(app,"kb-project-publish".into(),library,format!("project-{operation}"),Engine::Tantivy).await
+}
 pub(crate) fn auto_task_status(conn:&Connection,owner:&str,library_id:&str,task_id:&str)->Result<IndexTask,String>{
     task_row(conn,owner,library_id,task_id)
 }
@@ -484,6 +488,11 @@ async fn start_index_task_for_owner(app:tauri::AppHandle,owner:String,library_id
             return Err(e);
         }};
         if let Some(active)=lock_runtime()?.build.as_mut(){active.id=spec.id.clone();}
+        if owner=="kb-project-publish" {
+            let binding=request_id.strip_prefix("project-").ok_or_else(||"COMPILE_PUBLICATION_ID".to_string())
+                .and_then(|op|super::compile_host::project::bind(&conn,&library_id,op,&spec.id));
+            if let Err(error)=binding{lock_runtime()?.build=None;let _=terminal(&conn,&spec,"failed",&error);return Err(error);}
+        }
         if let Err(error)=conn.execute("UPDATE kb_snap_job SET coordinated=1 WHERE id=?1",[&spec.id]){lock_runtime()?.build=None;let error=db_error(error);let _=terminal(&conn,&spec,"failed",&error);return Err(error);}
         let initial=match task_row(&conn,&owner,&library_id,&spec.id){Ok(task)=>task,Err(e)=>{lock_runtime()?.build=None;let _=terminal(&conn,&spec,"failed",&e);return Err(e);}};
         let spawned_spec=spec.clone();
@@ -604,7 +613,7 @@ fn unsafe_entry(meta:&fs::Metadata)->bool{
     #[cfg(windows)]{use std::os::windows::fs::MetadataExt;meta.file_type().is_symlink()||meta.file_attributes()&0x400!=0}
     #[cfg(not(windows))]{meta.file_type().is_symlink()}
 }
-fn stat_token(meta:&fs::Metadata)->String{
+pub(super) fn stat_token(meta:&fs::Metadata)->String{
     let modified=meta.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|t|t.as_nanos()).unwrap_or(0);
     let created=meta.created().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|t|t.as_nanos()).unwrap_or(0);
     #[cfg(unix)]{use std::os::unix::fs::MetadataExt;return format!("{}:{modified}:{created}:{}:{}",meta.len(),meta.dev(),meta.ino());}
@@ -758,7 +767,10 @@ impl<'a> Builder<'a>{
         self.flush()?;self.phase("hashing",false)?;
         self.term_cache=None; // pending is empty: the next file owns a fresh title/heading cache.
         let mut root=files::SafeRoot::new(Path::new(&self.spec.root))?;
-        let mut file=files::open_snapshot(&mut root,relative)?;
+        let mut file=match super::compile_host::project::overlay(self.conn,&self.spec.id)? {
+            Some((path,staged)) if path==relative=>fs::File::open(staged).map_err(|e|e.to_string())?,
+            _=>files::open_snapshot(&mut root,relative)?,
+        };
         let initial_stat=stat_token(&file.metadata().map_err(|e|e.to_string())?);
         let cancel=self.cancel;
         let hash={
@@ -889,11 +901,14 @@ fn validate_manifest(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool)->Resul
     #[cfg(test)] let _timer=StageTimer::new(Stage::Validation);
     let mut heartbeat=Instant::now();
     let mut seen=0i64;
-    walk_files(Path::new(&spec.root),"",0,cancel,&mut |relative|{
+    walk_build_files(conn,spec,cancel,&mut |relative|{
         ensure_build(conn,spec,cancel)?;
         let expected:String=conn.prepare_cached("SELECT statIdentity FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 AND relativeUri=?3").map_err(db_error)?.query_row(params![spec.library,spec.generation,relative],|r|r.get(0)).map_err(|_|"SOURCE_CHANGED: 源集合新增或身份变化".to_string())?;
         let mut root=files::SafeRoot::new(Path::new(&spec.root))?;
-        let file=files::open_snapshot(&mut root,relative)?;
+        let file=match super::compile_host::project::overlay(conn,&spec.id)? {
+            Some((path,staged)) if path==relative=>fs::File::open(staged).map_err(|e|e.to_string())?,
+            _=>files::open_snapshot(&mut root,relative)?,
+        };
         if stat_token(&file.metadata().map_err(|e|e.to_string())?)!=expected{return Err("SOURCE_CHANGED: 源集合版本改变".into());}
         let (expected_chunks,actual_chunks,min_ordinal,max_ordinal):(i64,i64,Option<i64>,Option<i64>)=conn.prepare_cached("SELECT m.chunkCount,COUNT(c.chunkKey),MIN(c.ordinal),MAX(c.ordinal) FROM kb_snap_member m LEFT JOIN kb_snap_chunk c ON c.libraryId=m.libraryId AND c.noteId=m.noteId AND c.parseGeneration=m.parseGeneration WHERE m.libraryId=?1 AND m.generation=?2 AND m.relativeUri=?3 GROUP BY m.noteId").map_err(db_error)?.query_row(params![spec.library,spec.generation,relative],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(db_error)?;
         if expected_chunks<1||actual_chunks!=expected_chunks||min_ordinal!=Some(0)||max_ordinal!=Some(expected_chunks-1){return Err("MANIFEST_CHUNK_MISMATCH".into());}
@@ -976,8 +991,11 @@ fn publish(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,digest:&str,files
     #[cfg(test)] let _timer=StageTimer::new(Stage::Publish);
     ensure_build(conn,spec,cancel)?;
     if spec.engine==Engine::Tantivy && !seal_hash.is_some_and(|h|h.strip_prefix("sha256:").is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))){return Err("INDEX_SEAL_UNTRUSTED: 发布缺可信封存SHA".into());}
-    let tx=conn.unchecked_transaction().map_err(db_error)?;
+    super::compile_host::project::verify_precommit(conn,&spec.id)?;
+    let mutation=if super::compile_host::project::overlay(conn,&spec.id)?.is_some(){Some(files::MUTATION.lock().map_err(|_|"COMPILE_MUTATION_LOCK")?)}else{None};
+    let tx=rusqlite::Transaction::new_unchecked(conn,rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
     ensure_build(&tx,spec,cancel)?;
+    let project_file=super::compile_host::project::commit_file(&tx,&spec.id,mutation)?;
     if coordinated(&tx,spec)?{
         tx.execute("DELETE FROM knowledge_note_index WHERE libraryId=?1",[&spec.library]).map_err(db_error)?;
         tx.execute("INSERT INTO knowledge_note_index(libraryId,noteId,title,relativeUri,contentHash,updatedAt) SELECT libraryId,noteId,title,relativeUri,legacyHash,?3 FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 AND (lower(relativeUri) LIKE '%.md' OR lower(relativeUri) LIKE '%.markdown')",params![spec.library,spec.generation,now_ms()]).map_err(db_error)?;
@@ -994,7 +1012,17 @@ fn publish(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,digest:&str,files
     let activated=tx.execute("UPDATE kb_snap_generation SET state='active',publishedEpoch=?2,completedAt=?3,manifestDigest=?4,fileCount=?5,chunkCount=?6,logicalBytes=?7,engineSealHash=?8 WHERE id=?1 AND libraryId=?9 AND state='building'",params![spec.generation,spec.base_epoch+1,now_ms(),digest,files,chunks,logical as i64,seal_hash,spec.library]).map_err(db_error)?;
     if activated!=1{return Err("SNAPSHOT_CAS_CONFLICT".into());}
     tx.execute("UPDATE kb_snap_job SET phase='completed',processedFiles=?2,coverage='metadata_and_text',snapshotEpoch=?3,updatedAt=?4 WHERE id=?1",params![spec.id,files,(spec.base_epoch+1).to_string(),now_ms()]).map_err(db_error)?;
-    tx.commit().map_err(db_error)
+    tx.commit().map_err(db_error)?;
+    if let Some(file)=project_file{file.committed();}
+    Ok(())
+}
+fn walk_build_files(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,visit:&mut impl FnMut(&str)->Result<(),String>)->Result<(),String>{
+    let overlay=super::compile_host::project::overlay(conn,&spec.id)?;
+    walk_files(Path::new(&spec.root),"",0,cancel,&mut |relative|{
+        if overlay.as_ref().is_some_and(|(path,_)|path==relative){return Err("COMPILE_TARGET_CONFLICT".into());}
+        visit(relative)
+    })?;
+    if let Some((path,_))=overlay{visit(&path)?;}Ok(())
 }
 #[cfg(test)]
 fn build_snapshot(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,limits:&Limits)->Result<(),String>{build_snapshot_with_app(conn,spec,cancel,limits,None)}
@@ -1003,7 +1031,7 @@ fn build_snapshot_with_app(conn:&Connection,spec:&BuildSpec,cancel:&AtomicBool,l
     let result=(||{
     builder.disk.check(conn,limits,0,true)?;
     builder.phase("discovering",true)?;
-    walk_files(Path::new(&spec.root),"",0,cancel,&mut |relative|builder.file(relative))?;
+    walk_build_files(conn,spec,cancel,&mut |relative|builder.file(relative))?;
     builder.flush()?;
     let unified=coordinated(conn,spec)?;
 
@@ -1396,6 +1424,64 @@ mod snapshot_tests {
         fn search(&self,q:&str)->(Vec<RawHit>,bool){search_library(&self.conn,&self.lib,&kb_index::parse_query(q).unwrap()).unwrap().unwrap()}
     }
     impl Drop for Fixture {fn drop(&mut self){let conn=std::mem::replace(&mut self.conn,Connection::open_in_memory().unwrap());drop(conn);let _=fs::remove_dir_all(&self.root);}}
+    fn project_fixture()->(Fixture,PathBuf,serde_json::Value){
+        let f=Fixture::new();f.write("source.md","# 来源\n可靠原件正文。\n");f.build();
+        f.conn.execute_batch("CREATE TABLE project(id TEXT PRIMARY KEY);INSERT INTO project VALUES('project');CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER,writeAllowed INTEGER,revision INTEGER);").unwrap();
+        f.conn.execute("INSERT INTO project_library_grant VALUES('project',?1,1,1,1)",[&f.lib]).unwrap();
+        let stage=f.root.with_extension("stage");fs::create_dir(&stage).unwrap();
+        let args=serde_json::json!({"libraryId":f.lib,"title":"派生主题","content":"# 派生主题\n合成分析结果。","sources":[{"noteId":files::file_id("source.md"),"ordinal":0,"sourceHash":format!("sha256:{:x}",Sha256::digest(b"# \xe6\x9d\xa5\xe6\xba\x90\n\xe5\x8f\xaf\xe9\x9d\xa0\xe5\x8e\x9f\xe4\xbb\xb6\xe6\xad\xa3\xe6\x96\x87\xe3\x80\x82\n"))}]});
+        (f,stage,args)
+    }
+    fn project_build(f:&Fixture,op:&str)->Result<(),String>{
+        let spec=begin_build(&f.conn,"project-test",&f.lib,&new_id("projectreq"))?;
+        super::super::compile_host::project::bind(&f.conn,&f.lib,op,&spec.id)?;
+        build_snapshot(&f.conn,&spec,&AtomicBool::new(false),&Limits{logical_bytes:16*1024*1024,disk_bytes:u64::MAX,check_space:false})
+    }
+    #[test]fn cr129_project_publication_staged_snapshot_and_idempotency(){
+        let(f,stage,args)=project_fixture();let first=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();
+        assert!(!f.root.join(first["path"].as_str().unwrap()).exists());assert_eq!(f.search("合成分析").0.len(),0);
+        let repeat=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();assert_eq!(first["operationId"],repeat["operationId"]);
+        project_build(&f,first["operationId"].as_str().unwrap()).unwrap();
+        assert!(f.root.join(first["path"].as_str().unwrap()).is_file());assert_eq!(f.search("合成分析").0.len(),1);assert!(f.search("可靠原件").0.iter().any(|hit|hit.relative_uri=="source.md"));
+        assert_eq!(super::super::compile_host::project::status(&f.conn,"project",first["operationId"].as_str().unwrap()).unwrap()["state"],"published");
+        let repeat=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();assert_eq!(repeat["operationId"],first["operationId"]);fs::remove_dir_all(stage).unwrap();
+    }
+    #[test]fn cr129_project_readonly_wrong_project_and_stale_selection_refused(){
+        let(f,stage,mut args)=project_fixture();assert!(super::super::compile_host::project::submit_conn(&f.conn,"wrong",&args,&stage).is_err());
+        f.conn.execute("UPDATE project_library_grant SET writeAllowed=0",[]).unwrap();assert!(super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).is_err());
+        f.conn.execute("UPDATE project_library_grant SET writeAllowed=1",[]).unwrap();args["sources"][0]["sourceHash"]=serde_json::json!("stale");assert_eq!(super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap_err(),"COMPILE_SOURCE_CHANGED");
+        assert_eq!(f.conn.query_row("SELECT COUNT(*) FROM kb_compile_project",[],|r|r.get::<_,i64>(0)).unwrap(),0);fs::remove_dir_all(stage).unwrap();
+    }
+    #[test]fn cr129_project_revocation_at_activation_preserves_old_snapshot(){
+        let(f,stage,args)=project_fixture();let old=active_snapshot(&f.conn,&f.lib).unwrap().unwrap();let queued=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();
+        BEFORE_PUBLISH.with(|hook|*hook.borrow_mut()=Some(Box::new(|conn,_|{conn.execute("UPDATE project_library_grant SET writeAllowed=0,revision=revision+1",[]).unwrap();})));
+        assert!(project_build(&f,queued["operationId"].as_str().unwrap()).is_err());assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);assert!(!f.root.join(queued["path"].as_str().unwrap()).exists());assert_eq!(f.search("可靠原件").0.len(),1);fs::remove_dir_all(stage).unwrap();
+    }
+    #[test]fn cr129_project_index_commit_failure_removes_new_file_and_preserves_history(){
+        let(f,stage,args)=project_fixture();let old=active_snapshot(&f.conn,&f.lib).unwrap().unwrap();let queued=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();
+        super::super::compile::migrate(&f.conn).unwrap();
+        f.conn.execute("INSERT INTO kb_compile_task(libraryId,taskId,status,sourceManifestHash,configHash,sourcesJson,requestKey) VALUES(?1,'old-task','ready','h','c','[]','old-key')",[&f.lib]).unwrap();
+        f.conn.execute("INSERT INTO kb_compile_candidate(libraryId,candidateId,taskId,kind,path,candidatePath,contentHash,status,generated,modelId,ruleVersion) VALUES(?1,'history','old-task','concept','generated/concept/old.md','old.md','h','draft',1,'old','old')",[&f.lib]).unwrap();
+        f.conn.execute_batch("CREATE TRIGGER cr129_fail BEFORE UPDATE OF activeGeneration ON kb_snap_control BEGIN SELECT RAISE(ABORT,'cr129 injected');END;").unwrap();
+        assert!(project_build(&f,queued["operationId"].as_str().unwrap()).unwrap_err().contains("cr129 injected"));
+        assert!(!f.root.join(queued["path"].as_str().unwrap()).exists());assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);assert_eq!(f.search("可靠原件").0.len(),1);assert_eq!(f.conn.query_row("SELECT status FROM kb_compile_candidate WHERE candidateId='history'",[],|r|r.get::<_,String>(0)).unwrap(),"draft");fs::remove_dir_all(stage).unwrap();
+    }
+    #[test]fn cr129_project_source_change_before_activation_is_not_published(){
+        let(f,stage,args)=project_fixture();let old=active_snapshot(&f.conn,&f.lib).unwrap().unwrap();let queued=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();
+        BEFORE_PUBLISH.with(|hook|*hook.borrow_mut()=Some(Box::new(|_,spec|{fs::write(Path::new(&spec.root).join("source.md"),"用户已修改原件").unwrap();})));
+        assert!(project_build(&f,queued["operationId"].as_str().unwrap()).is_err());assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);assert!(!f.root.join(queued["path"].as_str().unwrap()).exists());assert_eq!(fs::read_to_string(f.root.join("source.md")).unwrap(),"用户已修改原件");fs::remove_dir_all(stage).unwrap();
+    }
+    #[test]fn cr129_project_crash_recovery_removes_only_own_unpublished_bytes(){
+        for manual in [false,true]{let(f,stage,args)=project_fixture();let queued=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();let spec=begin_build(&f.conn,"project-test",&f.lib,"interrupted").unwrap();super::super::compile_host::project::bind(&f.conn,&f.lib,queued["operationId"].as_str().unwrap(),&spec.id).unwrap();
+        let(_,staged)=super::super::compile_host::project::overlay(&f.conn,&spec.id).unwrap().unwrap();let path=f.root.join(queued["path"].as_str().unwrap());fs::create_dir_all(path.parent().unwrap()).unwrap();fs::copy(staged,&path).unwrap();if manual{fs::write(&path,"人工修改").unwrap();}
+        recover_interrupted(&f.conn).unwrap();super::super::compile_host::project::recover(&f.conn).unwrap();if manual{assert_eq!(fs::read_to_string(path).unwrap(),"人工修改");}else{assert!(!path.exists());}
+        assert_eq!(super::super::compile_host::project::status(&f.conn,"project",queued["operationId"].as_str().unwrap()).unwrap()["state"],"failed");fs::remove_dir_all(stage).unwrap();}
+    }
+    #[test]fn cr129_project_target_collision_and_staging_tamper_are_not_published(){
+        for collision in [true,false]{let(f,stage,args)=project_fixture();let old=active_snapshot(&f.conn,&f.lib).unwrap().unwrap();let queued=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();let path=f.root.join(queued["path"].as_str().unwrap());
+        if collision{fs::create_dir_all(path.parent().unwrap()).unwrap();fs::write(&path,"人工内容").unwrap();}else{let staged:String=f.conn.query_row("SELECT stagedPath FROM kb_compile_project",[],|r|r.get(0)).unwrap();fs::write(staged,"changed").unwrap();}
+        assert!(project_build(&f,queued["operationId"].as_str().unwrap()).is_err());assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);if collision{assert_eq!(fs::read_to_string(path).unwrap(),"人工内容");}else{assert!(!path.exists());}fs::remove_dir_all(stage).unwrap();}
+    }
     #[test]
     fn canonical_pdf_docx_search_locator_reuse_both_engines(){
         for engine in [Engine::Sqlite,Engine::Tantivy]{

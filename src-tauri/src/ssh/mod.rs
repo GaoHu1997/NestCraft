@@ -3,7 +3,7 @@
 //! 文件 = SFTP。注意：TermX 无开源许可证，本模块按机制重实现，未复制其代码。
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::MutexGuard as AsyncMutexGuard;
@@ -19,7 +19,11 @@ const TERM_WRITE_WAIT_MS: u64 = 3_000;
 /// 让界面拿到可重试错误而不是无限加载。预算为暂定值，需实测后复核。
 const SFTP_OP_MS: u64 = 30_000;
 
-pub struct SshHandler;
+#[derive(Default)]
+pub struct SshHandler {
+    // russh 持有 handler，连接后台任务退出时释放。查询状态不需要抢用 SSH 句柄。
+    lifetime: Arc<()>,
+}
 
 #[async_trait::async_trait]
 impl russh::client::Handler for SshHandler {
@@ -37,6 +41,7 @@ impl russh::client::Handler for SshHandler {
 pub struct SshConnection {
     pub handle: AsyncMutex<russh::client::Handle<SshHandler>>,
     pub connected_at: i64,
+    lifetime: Weak<()>,
 }
 
 static CONNECTIONS: Mutex<BTreeMap<String, Arc<SshConnection>>> = Mutex::new(BTreeMap::new());
@@ -53,7 +58,8 @@ pub struct TermSession {
 static CONNECTED_HOSTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 pub fn is_connected(host_id: &str) -> bool {
-    CONNECTED_HOSTS.lock().unwrap().contains_key(host_id)
+    let key = CONNECTED_HOSTS.lock().unwrap().get(host_id).cloned();
+    key.is_some_and(|key| live_connection(&key).is_some())
 }
 
 pub async fn connect(
@@ -71,13 +77,15 @@ pub async fn connect(
         ..Default::default()
     });
     let addr = format!("{}:{}", host, port);
-    let mut handle = russh::client::connect(config, addr.clone(), SshHandler)
+    let handler = SshHandler::default();
+    let lifetime = Arc::downgrade(&handler.lifetime);
+    let mut handle = russh::client::connect(config, addr.clone(), handler)
         .await
         .map_err(|e| format!("SSH 连接失败（{}）：{}", addr, e))?;
     authenticate(&mut handle, username, auth).await?;
     CONNECTIONS.lock().unwrap().insert(
         key.clone(),
-        Arc::new(SshConnection { handle: AsyncMutex::new(handle), connected_at: crate::models::now_ms() }),
+        Arc::new(SshConnection { handle: AsyncMutex::new(handle), connected_at: crate::models::now_ms(), lifetime }),
     );
     CONNECTED_HOSTS.lock().unwrap().insert(host_id.to_string(), key);
     Ok(())
@@ -136,8 +144,10 @@ pub async fn test_connect(
         ..Default::default()
     });
     // 建连 + 认证整段限时；超时后未返回的 handle 由 Drop 回收，不会注册到任何全局表。
+    let handler = SshHandler::default();
+    let lifetime = Arc::downgrade(&handler.lifetime);
     let establish = async {
-        let mut handle = russh::client::connect(config, addr.clone(), SshHandler)
+        let mut handle = russh::client::connect(config, addr.clone(), handler)
             .await
             .map_err(|e| format!("SSH 连接失败（{}）：{}", addr, e))?;
         authenticate(&mut handle, username, auth).await?;
@@ -150,6 +160,7 @@ pub async fn test_connect(
     let conn = SshConnection {
         handle: AsyncMutex::new(handle),
         connected_at: crate::models::now_ms(),
+        lifetime,
     };
     let probe = exec_command(&conn, TEST_OS_CMD, 10).await;
     // 探测失败也要先尽力断开，再把原始错误返回（不因断开失败改变结论）。
@@ -209,8 +220,15 @@ pub async fn disconnect(host_id: &str, username: &str, host: &str, port: u16) {
 }
 
 pub fn get_connection(username: &str, host: &str, port: u16) -> Option<Arc<SshConnection>> {
-    let key = conn_key(username, host, port);
-    CONNECTIONS.lock().unwrap().get(&key).cloned()
+    live_connection(&conn_key(username, host, port))
+}
+
+fn live_connection(key: &str) -> Option<Arc<SshConnection>> {
+    let mut connections = CONNECTIONS.lock().unwrap();
+    if connections.get(key).is_some_and(|conn| conn.lifetime.strong_count() == 0) {
+        connections.remove(key);
+    }
+    connections.get(key).cloned()
 }
 
 type ClientHandle = russh::client::Handle<SshHandler>;

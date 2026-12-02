@@ -127,6 +127,53 @@ fn sink()->(tauri::ipc::Channel<Value>,Arc<Mutex<Vec<Value>>>) {
 }
 
 #[test]
+fn bug031_failure_and_host_summary_survive_history_reload() {
+    let (conn, session) = fixture(0,32768);
+    let mut prepared = context_runtime::Prepared::load(&conn,session,"生成三张图".into()).unwrap();
+    let (_sender,abort) = tokio::sync::watch::channel(false);
+    prepared.accept(&conn,&payload(),&abort).unwrap();
+    let mut outcome = StreamOutcome::default();
+    outcome.push_text("已派发。");
+    outcome.push_host_summary("子智能体执行回报（平台记录）\nCodex：无生图工具，未创建文件。");
+    let transcript = vec![ChatMsg::User("生成三张图".into()),ChatMsg::Assistant{text:outcome.assistant_text.clone(),tool_calls:vec![]}];
+    prepared.persist_terminal(&conn,&outcome,&transcript,Some("模型未返回正文")).unwrap();
+    let saved:(String,String) = conn.query_row(
+        "SELECT content,metaJson FROM message WHERE sessionId='s' AND json_extract(metaJson,'$.kind')='turnFailure'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(saved.0,"模型未返回正文");
+    assert_eq!(serde_json::from_str::<Value>(&saved.1).unwrap()["turnId"], prepared.user_id);
+    let host:String = conn.query_row("SELECT content FROM message WHERE json_extract(metaJson,'$.kind')='subagentSummary'",[],|r|r.get(0)).unwrap();
+    assert!(host.contains("无生图工具"));
+    let restored = memory::load_history(&conn,&prepared.scope).unwrap();
+    assert_eq!(restored.len(),1,"额外宿主结果和失败消息不破坏回放完整性");
+    assert!(restored[0].source.iter().any(|row|row.content.contains("无生图工具")));
+    assert!(!restored[0].messages.iter().any(|m|matches!(m,ChatMsg::Assistant{text,..} if text.contains("无生图工具"))));
+}
+
+#[test]
+fn bug031_summary_only_includes_runs_from_current_turn() {
+    let sid = crate::models::new_id("bug031-test");
+    let mut current = crate::commands::subagent::AgentSnapshot {
+        id:"current-agent".into(), generation:1, cli:"codex".into(), task:"生成图片".into(),
+        status:"completed".into(), output:String::new(), tokens:None, duration_ms:None,
+    };
+    current.output = "无生图工具".into();
+    crate::commands::subagent::seed_notification(&sid,current.clone());
+    let mut old = current.clone(); old.id="old-agent".into(); old.output="不应混入旧结果".into();
+    crate::commands::subagent::seed_notification(&sid,old);
+    let mut outcome=StreamOutcome::default();
+    outcome.push_tool_use("spawn".into(),"subagent".into(),"{}".into());
+    outcome.push_tool_result("spawn".into(),json!({"agentId":current.id,"generation":current.generation}).to_string(),false,None);
+    let summary=current_turn_subagent_summary(&sid,&outcome).unwrap();
+    assert!(summary.contains("无生图工具") && summary.contains("交付待核验"));
+    assert!(!summary.contains("不应混入旧结果"));
+    outcome.tool_results[0].2=true;
+    outcome.tool_results[0].1="CLI 未安装".into();
+    let rejected=current_turn_subagent_summary(&sid,&outcome).unwrap();
+    assert!(rejected.contains("派发失败") && rejected.contains("CLI 未安装"));
+    assert!(!rejected.contains("无生图工具"),"派发失败不借用已有子任务");
+}
+
+#[test]
 fn mock_auto_summary_answer_persist_and_restart_both_protocols() {
     for protocol in ["openai","anthropic"] {
         let wire=protocol.to_string();

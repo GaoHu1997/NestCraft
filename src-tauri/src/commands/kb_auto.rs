@@ -123,6 +123,7 @@ pub fn start(app: AppHandle) {
         return;
     }
     let _ = APP.set(app);
+    if let Ok(conn)=db::knowledge_connection(){if let Err(error)=super::compile_host::project::recover(&conn){eprintln!("[CR129] publication recovery: {error}");STARTED.store(false,Ordering::Release);return;}}
     // A job left in queued/running belongs to the previous process. Keep its
     // published generation usable and let the startup pass reconcile sources.
     if let Ok(guard) = db::conn() {
@@ -209,6 +210,8 @@ fn tick(last_external_scan: &mut Instant) -> Result<(), String> {
         poll_active(&library, &task_id, &last_phase, &fingerprint)?;
         return Ok(());
     }
+
+    super::compile_host::project::pump(&app);
 
     if last_external_scan.elapsed() >= EXTERNAL_SCAN {
         *last_external_scan = Instant::now();

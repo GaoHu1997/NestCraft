@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>任务编排 · 设计稿 UI-CR121-v2</title>
+<title>任务编排 · 设计稿 UI-CR121-v3</title>
 <link rel="stylesheet" href="orchestration.css">
 </head>
 <body>
@@ -19,6 +19,7 @@
       <button data-view="run">运行</button>
       <button data-view="review">评审</button>
     </div>
+    <div class="auth-control" id="authControl" role="group" aria-label="项目编排授权"></div>
     <span class="simflag" title="本页为设计仿真，无真实调度与模型调用">仿真样例</span>
     <button class="chip host" id="themeBtn" title="切换浅色 / 深色"><span class="dot"></span>浅色</button>
   </header>

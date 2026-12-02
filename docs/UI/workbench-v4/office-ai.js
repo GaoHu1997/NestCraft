@@ -4,7 +4,7 @@ window.OfficeAI = (function () {
   const { D, store, esc, icon } = UI;
   const codeAI = D.ai, projects = new Map(), codeState = {};
   const defaults = { aiHistory: false, aiTop: null, aiBgOpen: null, aiMenu: null, aiMenuQuery: "", aiStats: null, aiMenuTab: "add", aiBusy: false, aiGen: 0, aiPermission: "默认模式", aiCli: "claude", aiInput: "", aiStick: true, aiQueue: [], aiPop: null, aiModelQuery: "", aiModelMenu: false, aiPermissionMenu: false, aiCliMenu: false, aiSubagents: false, aiBackground: false, aiContext: false, aiTokens: false };
-  const keys = [...Object.keys(defaults), "aiMessages", "aiSession", "aiOpen"];
+  const keys = [...Object.keys(defaults), "aiMessages", "aiSession", "aiOpen", "aiRunner", "platformPermission"];
   let pid = null, serial = 0;
   const clone = x => structuredClone(x);
   const selected = p => p.data.sessions.find(s => s.id === p.sessionId);
@@ -66,6 +66,7 @@ window.OfficeAI = (function () {
     D.ai.modelCatalog.providers = codeAI.modelCatalog.providers;
     D.ai.modelCatalog.levels = codeAI.modelCatalog.levels;
     apply(s.state);
+    window.CR130?.restoreSession(s);
     if (Office.restoreSession) Office.restoreSession(projectId, s.office);
     store.aiOpen = Office.isOpen(projectId);
   }
@@ -85,7 +86,9 @@ window.OfficeAI = (function () {
   function newSession() {
     if (!pid) return false;
     save(); const p = ensure(pid), s = session(pid, 0, false); p.data.sessions.unshift(s); p.sessionId = s.id;
-    load(pid); UI.toast("已新建会话，原会话已保留在历史中"); UI.render(); return true;
+    load(pid);
+    window.CR130?.startSession(s);
+    UI.toast("已新建会话，原会话已保留在历史中"); UI.render(); return true;
   }
   function referenceItems() {
     if (!pid) return null;

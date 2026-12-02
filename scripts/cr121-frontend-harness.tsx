@@ -59,7 +59,7 @@ if (scenario === "end-human" || scenario === "end-error") {
 const calls: { cmd: string; args: any }[] = [];
 let failValidation = false;
 (window as any).cr121Fixture = { calls, invalidate: () => { failValidation = true; }, getFlows: () => flows, getRun: () => run };
-const capability = () => ({ authorized, root: project.rootUri, scope, reasons: authorized ? [] : ["本项目尚未授权"], reviewClis: ["claude"], note: "仅在应用运行期间触发" });
+const capability = () => ({ authorized, root: project.rootUri, scope, reasons: authorized ? [] : ["项目编排执行已撤销或授权目录已变更；请在编排页重新授权"], reviewClis: ["claude"], note: "仅在应用运行期间触发" });
 const invoke = async (cmd: string, args: any = {}) => {
   calls.push({ cmd, args: structuredClone(args) });
   if (cmd === "get_theme") return theme;
@@ -93,6 +93,7 @@ const invoke = async (cmd: string, args: any = {}) => {
   throw `隔离夹具未实现命令：${cmd}`;
 };
 (window as any).__TAURI_INTERNALS__ = { invoke, transformCallback: () => 1, unregisterCallback: () => undefined };
+(window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
 installScrollbarReveal();
 function WorkspaceFixture() {
   const { route, go } = useApp();

@@ -54,6 +54,18 @@
 - 回退：停用compile工具和UI，保留原件、旧索引、实体旧代及候选账本；不删除用户页，不恢复SQLite覆盖新写入。
 ## 7. 当前验证状态
 
+### CR-129 当前任务的自动发布（早期方案，已替代）
+
+本节保留早期实施记录。现行方案改用 [LLD-CR129](LLD-CR129-知识库管理与三维图谱方案.md) 的宿主项目工具、库外暂存与单个新页面的快照提交；旧多候选项目自动发布分支拒绝进入。正式验证见 [REPORT-CR129-FEAT029](../Test/REPORT-CR129-FEAT029-自动发布验证.md)。
+
+2026-12-02 用户已授权编码；本独立执行上下文只处理 FEAT-029。现有编纂是主窗口所有者显式启动的操作，配置、来源清单及正文发送同意由该操作固定；现有 API 未绑定项目 ID。项目 AI 的普通知识写入已经走 `kb_permissions` 的宿主绑定项目和独立写授权。不得从“库里存在写授权”猜测此次编纂属于哪个项目。
+
+本次可独立实现的范围：只对本版本新建、由所有者显式启动并登记自动发布上下文的任务，生成后直接执行既有来源与目标校验、文件 CAS、共同索引和回执确认，移除该轮候选的人工接受门。自动发布账本绑定任务、来源和所有者，不调用人工 `accept` 动作；已有候选、旧任务重试和生成回答提交不自动加入。仅一个任务的候选可进入此流程，每条来源仍有效且没有冲突才执行；失败记录确切原因，候选不冒充发布成功。
+
+外发请求继续沿用已保存模型、显式正文发送同意、来源清单与累计预算。该改动不主动发起全库编纂、不自动挑选项目、不把所有者授权转成项目 AI 写授权。无人值守编纂的触发方式、模型配置的可达入口和对应项目绑定仍须由协调层确定；不能以后台发布管道实现替代该缺口的验收。
+
+数据增量仅为 `kb_compile_host_auto`：`libraryId + taskId` 唯一，绑定 `ownerLabel + actor` 和本次任务的候选 IDs，状态用于后台结果/错误记录。迁移不为任何旧任务登记自动模式。UI 不新增可见控件，UI-SCROLL-001 对本后端范围不适用，原界面滚动义务由入口与图谱执行包验证。
+
 - 已验证（对应旧代码版本）：`cargo +1.95.0 check --manifest-path src-tauri/Cargo.toml --lib`，job `pwsh-ab332351036947d6` exit 0；`cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --test kb_compile_contract -- --nocapture`，job `pwsh-11a0148325cc42b7` exit 0，22 passed/0 failed。
 - 后续未验证代码：Config的可选`purpose/schema`、selection改用FEAT-008 `canonical_chunk_key_by_ordinal`、owner URL单测修复；已补回归用例，等待FEAT-008释放共享Cargo窗口。
 - host journal四项合成测试位于`src-tauri/tests/kb_compile_host_contract.rs`，正式命令：`cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --test kb_compile_host_contract -- --nocapture`。该测试依赖`commands::knowledge::{compile,compile_host,snapshot}`公共模块，不依赖`tauri::generate_handler!`注册；窗口驱动IPC/真实provider则需要主代理将全部IPC导出接入invoke handler后做独立集成验证。

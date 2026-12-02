@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 原生子代理与持续运行</title>
+  <link rel="icon" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="review-bar" aria-label="设计评审工具栏">
+    <strong>BUG-034 · 子代理与持续运行</strong><span>合成样例 · 仅设计</span>
+    <button data-action="layout">切换侧栏</button>
+    <button data-action="theme">深色</button>
+    <label>侧栏宽 <input id="width" type="range" min="320" max="620" step="4" value="520"><output id="width-value">520px</output></label>
+    <select id="scenario" aria-label="评审场景"><option value="normal">三项原生 Codex 已完成</option><option value="idle">运行 42 分钟／暂时无输出</option><option value="empty">空会话</option><option value="long">长列表与长输出</option><option value="loading">加载中</option><option value="missing">记录不可用</option><option value="config">Anthropic 配置错误</option></select>
+  </div>
+  <header class="app-head"><img src="../brand-assets-v2/favicon.png" alt=""><b>栖造 NestCraft</b><span>项目 / 会话交互评审</span><span class="push"></span><span class="muted">工作台　需求　设计　任务　编码</span></header>
+  <main class="workspace" data-layout="workbench">
+    <aside class="history"><div class="history-head"><b>会话</b><button class="icon-btn" data-action="new" aria-label="新会话" title="新会话" data-icon="plus"></button></div><button class="history-row active">核验随机数汇总与展示</button><button class="history-row">检查 API 返回格式</button><div class="history-foot">当前项目</div></aside>
+    <section class="project-content" hidden><div class="project-tabs">编码 <span class="muted">/ README.md</span></div><article><h2>会话交互评审</h2><p>侧栏与工作台共用当前会话。</p><p>拖动评审工具栏的宽度滑杆，可检查 320–620px 下模型选择和运行时入口。</p></article></section>
+    <section class="conversation" aria-label="AI 会话">
+      <div class="chat-head">
+        <div class="head-left"><button class="icon-btn sidebar-history" data-action="history" aria-label="会话历史" title="会话历史" data-icon="history"></button></div>
+        <div class="agent-anchor"><button id="agent-trigger" data-action="agents" aria-expanded="false"><span data-icon="agents"></span><span id="agent-count">3 子智能体</span><span data-icon="down"></span></button>
+          <div id="agent-menu" class="popover agent-menu" role="dialog" aria-label="子智能体" hidden><header><b>子智能体</b><span class="muted">仅本会话</span></header><div class="agent-list"></div></div>
+        </div>
+        <nav class="child-crumb" hidden><button class="icon-btn" data-action="back" title="返回主会话" aria-label="返回主会话" data-icon="back"></button><button data-action="back">主会话</button><span>/</span><b id="child-title"></b></nav>
+        <div class="head-right"><span id="child-status" hidden></span><button class="icon-btn sidebar-new" data-action="new" title="新会话" aria-label="新会话" data-icon="plus"></button><button class="icon-btn tool-toggle" data-action="tools" title="打开侧边栏" aria-label="打开侧边栏" aria-expanded="false" data-icon="sidebar"></button></div>
+      </div>
+      <div id="child-meta" class="child-meta muted" hidden></div>
+      <div class="message-area"><nav class="turn-ticks" aria-label="轮次"><button title="第 1 轮" aria-label="第 1 轮"></button></nav><div id="parent-messages" class="messages" tabindex="0"></div><div id="child-messages" class="messages" tabindex="0" hidden></div></div>
+      <div id="runtime-watch" class="runtime-watch" role="status" hidden><span>仍在运行 · 已运行 42 分钟 · 6 分钟没有新输出 · 最近工具：浏览器读取</span><button data-action="inspect">查看过程</button><span class="muted">需要时可使用原有停止按钮</span></div><div id="composer-wrap" class="composer-wrap">
+        <div class="composer"><div class="composer-hat"><span class="push"></span><span data-icon="branch"></span>main <span class="muted">·</span> worktree</div><textarea id="draft" rows="2" placeholder="描述你想构建的内容，/ 调用指令，@ 文件或对话" aria-label="消息输入"></textarea><div class="composer-tools"><div class="leading"><button class="icon-btn add" aria-label="添加引用" title="添加引用" data-action="add" data-icon="plus"></button><button class="runtime" title="选择运行时" aria-label="选择运行时" data-action="runtime"><img src="../brand-assets-v2/favicon.png" alt="栖造"><span data-icon="down"></span></button><button title="权限模式" aria-label="权限模式" data-action="permission" data-icon="shield"></button></div><div class="trailing"><button class="model" data-action="model" title="路由组 · auto · High"><span id="model-label">路由组 · auto</span><span class="effort">High</span><span data-icon="down"></span></button><button class="send" data-action="send" title="演示发送" aria-label="演示发送" data-icon="up"></button></div></div></div>
+        <div class="stats"><button data-stat="context"><span data-icon="context"></span>18%</button><button data-stat="session"><span data-icon="gauge"></span>2 轮 6 步</button><button data-stat="tokens"><span data-icon="tokens"></span>28.6K tok · 缓存 42%</button></div>
+      </div>
+      <footer id="readonly" class="readonly" hidden><span data-icon="eye"></span>只读<button data-action="back">返回主会话</button></footer>
+    </section>
+    <aside class="aux" hidden><header><b>工具</b><span class="push"></span><button class="icon-btn" data-action="tools" aria-label="关闭侧边栏" data-icon="close"></button></header><div class="project-tabs">浏览器</div><div class="aux-demo"><span data-icon="browser"></span><p>浏览器内容区</p><span class="muted">本场景仅评审侧栏入口图标</span></div></aside>
+  </main>
+  <div id="config-popup" class="popover config-popup" role="dialog" hidden></div>
+  <div id="stat-popup" class="popover stat-popup" role="dialog" hidden></div>
+  <div id="toast" role="status" hidden></div>
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="prototype.js"></script>
+</body>
+</html>

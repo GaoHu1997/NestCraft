@@ -51,12 +51,23 @@ window.CR069 = (function () {
     if (store.aiBusy || store.aiRuntimeBusy) return;
     const session = window.AIPanel?.activeSession();
     const next = id === "platform" ? "platform" : "cli";
+    if (next === store.aiRunner && (next === "platform" || id === store.aiCli)) {
+      store.aiPop = null;
+      render();
+      return;
+    }
     if (next !== store.aiRunner && session?.messages?.length) {
       toast("已有消息的会话不能切换运行通道；请新建会话"); return;
     }
+    const modelRef = window.CR130?.currentRef();
     store.aiRunner = next;
-    if (next === "cli") store.aiCli = id;
+    store.aiCli = next === "cli" ? id : null;
     if (session) { session.runner = next; session.cli = store.aiCli; }
+    if (window.CR130) {
+      CR130.applyPermission(session, id);
+      D.ai.modelCatalog.current = CR130.resolveModel(modelRef ?? undefined);
+      if (session) session.modelChoice = { ...D.ai.modelCatalog.current };
+    }
     store.aiPop = null;
     document.body.classList.remove("wb-borrow-ai");
     render();

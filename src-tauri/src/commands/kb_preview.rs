@@ -23,6 +23,8 @@ const MAX_SLOTS: usize = 32;
 
 #[path = "kb_openxml_parts.rs"]
 mod openxml_parts;
+#[path = "kb_office_chart_links.rs"]
+pub(super) mod chart_links;
 #[cfg(test)]
 #[path = "kb_openxml_embedded_tests.rs"]
 mod embedded_tests;
@@ -688,7 +690,10 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
         if element != "Relationship" { continue; }
         let attrs = xml_attributes(tag)?;
         if let Some(mode) = attrs.get("targetmode") {
-            if !mode.eq_ignore_ascii_case("Internal") { return Err(openxml_parts::restricted(name,"文档包含外部或未知关系模式，未联网打开")); }
+            if !mode.eq_ignore_ascii_case("Internal") {
+                if openxml_parts::cached_external_relation(name,&attrs)||openxml_parts::workbook_link_relation(name,&attrs) { continue; }
+                return Err(openxml_parts::restricted(name,"文档包含外部或未知关系模式，未联网打开"));
+            }
         }
         let target = attrs.get("target").ok_or("CORRUPT: 关系缺少Target")?;
         openxml_parts::relationship_target(name, target, names)?;
@@ -738,7 +743,7 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
         let reason=if lower.contains("vbaproject") {Some("文档包含宏，当前不支持打开")}
             else if lower.contains("/embeddings/") && openxml_parts::embedded_format(&name).is_none() && openxml_parts::embedded_relationship_source(&name).is_none() {Some("文档包含嵌入对象，当前不支持打开")}
             else if lower.contains("/activex/") {Some("文档包含活动控件，当前不支持打开")}
-            else if lower.contains("/externallinks/") {Some("文档包含外部更新关系，当前不支持打开")}
+            else if lower.contains("/externallinks/") && !(depth>0 && format=="xlsx" && (openxml_parts::workbook_link_part(&name)||openxml_parts::relationship_source(&name).is_some_and(|source|openxml_parts::workbook_link_part(&source)))) {Some("文档包含外部更新关系，当前不支持打开")}
             else if lower.ends_with(".bin")&&openxml_parts::printer_type(&name).is_none() {Some("文档包含未支持的二进制部件")}
             else if lower.contains("encryptedpackage") {Some("文档包含加密部件")}
             else if [".html",".htm",".js",".exe",".dll"].iter().any(|suffix|lower.ends_with(suffix)) {Some("文档包含未支持的活动部件")}
@@ -791,9 +796,12 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
         if !name.ends_with(".xml")&&!name.ends_with(".rels") {continue;}
         let mut reader=quick_xml::Reader::from_reader(std::io::BufReader::with_capacity(65536,part));
         let mut buffer=Vec::new();let mut trailing=String::new();let mut field=false;
+        let mut chart_cache=openxml_parts::ChartCache::default();
         loop {
             use quick_xml::events::Event;
-            match reader.read_event_into(&mut buffer).map_err(|_|"CORRUPT: XML结构或CRC无效")? {
+            let event=reader.read_event_into(&mut buffer).map_err(|_|"CORRUPT: XML结构或CRC无效")?;
+            if openxml_parts::chart_part(&name) { chart_cache.event(&event)?; }
+            match event {
                 Event::Eof=>break,
                 Event::DocType(_)=>return Err("UNSUPPORTED_RESTRICTED: 拒绝XML外部实体或DOCTYPE".into()),
                 Event::Start(tag)|Event::Empty(tag)=>{
@@ -829,6 +837,7 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
             }
             buffer.clear();
         }
+        if openxml_parts::chart_part(&name) { embedded_links.cache(&name,&chart_cache); }
     }
     content_types.validate(&names,&printers)?;
     if depth > 0 { content_types.validate_embedded_main(main,format)?; }

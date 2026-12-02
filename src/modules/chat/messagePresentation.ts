@@ -128,6 +128,10 @@ export function workDurationMs(start?: number, end?: number): number | null {
   return start != null && end != null && Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
 }
 
+export function formatWorkDuration(ms: number): string {
+  return ms >= 0 && ms < 1000 ? "不到 1 秒" : formatMessageDuration(ms);
+}
+
 export function formatMessageDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;

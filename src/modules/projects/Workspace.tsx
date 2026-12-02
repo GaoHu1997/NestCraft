@@ -27,6 +27,7 @@ import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-o
 import { OrchestrationPanel } from "@/modules/orchestration/OrchestrationPanel";
 import { OrchestrationArtifacts } from "@/modules/orchestration/OrchestrationArtifacts";
 import "./projects.css";
+import "./task-navigation.css";
 import "@/modules/office/office.css";
 
 type Tab = "workbench" | "requirements" | "design" | "tasks" | "code" | "orchestration";
@@ -172,12 +173,10 @@ function TaskViews({ project, active, onRequirements }: { project: api.Project; 
   const [section, setSection] = useState<"records" | "orchestration">("records");
   const [visited, setVisited] = useState({ records: true, orchestration: false });
   const select = (next: "records" | "orchestration") => { setSection(next); setVisited(old => ({ ...old, [next]: true })); };
-  return <div className="orch-task-host"><div className="orch-task-shell">
+  return <div className="orch-task-host"><div className="orch-task-shell" data-ui-version="UI-CR126-v1">
     <nav className="orch-task-nav" aria-label="任务二级菜单">
-      <button className={section === "records" ? "on" : ""} aria-current={section === "records" ? "page" : undefined} onClick={() => select("records")}><Icon name="list" size={14} />任务记录</button>
-      <button className={section === "orchestration" ? "on" : ""} aria-current={section === "orchestration" ? "page" : undefined} onClick={() => select("orchestration")}><Icon name="workflow" size={14} />编排</button>
-      <select aria-label="任务二级菜单" value={section} onChange={e => select(e.target.value as "records" | "orchestration")}><option value="records">任务记录</option><option value="orchestration">编排</option></select>
-      <p className="orch-task-nav-note">任务记录保留原查看入口。流程编排与运行在本项目内独立管理。</p>
+      <button className={section === "records" ? "on" : ""} aria-current={section === "records" ? "page" : undefined} onClick={() => select("records")}><Icon name="workflow" size={16} />派发</button>
+      <button className={section === "orchestration" ? "on" : ""} aria-current={section === "orchestration" ? "page" : undefined} onClick={() => select("orchestration")}><Icon name="git" size={16} />编排</button>
     </nav>
     <div className="orch-task-content" hidden={section !== "records"}>{visited.records && <TasksPane project={project} onRequirements={onRequirements} />}</div>
     <div className="orch-task-content" hidden={section !== "orchestration"}>{visited.orchestration && <OrchestrationPanel project={project} active={active && section === "orchestration"} />}</div>
@@ -706,9 +705,9 @@ function eventDescription(event: api.ExecutionEvent): string {
 }
 
 function TasksPane({ project, onRequirements }: { project: api.Project; onRequirements: () => void }) {
-  const [view, setView] = useState<"tree" | "detail" | "sync">("tree");
+  const [syncVisited, setSyncVisited] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null), detailRef = useRef<HTMLElement>(null), listRef = useRef<HTMLElement>(null);
-  const detailPane = usePaneWidth(`project:${project.id}`, "task-detail", { default: 360, min: 240, max: 520, side: "right", containerRef: rootRef, reserve: 88, minCenter: 320, overlayInset: 56 });
+  const detailPane = usePaneWidth(`project:${project.id}`, "task-detail", { default: 360, min: 240, max: 520, side: "right", containerRef: rootRef, visible: true, reserve: 0, minCenter: 320 });
   const [tasks, setTasks] = useState<api.ExecutionTask[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [events, setEvents] = useState<api.ExecutionEvent[]>([]);
@@ -792,20 +791,15 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
     return () => { alive = false; };
   }, [project.id, current?.id]);
 
-  const selectView = (next: "tree" | "detail" | "sync") => {
-    setView(next);
-    if (next === "detail") detailPane.setVisible(view !== "detail" || !detailPane.visible);
-    requestAnimationFrame(() => (next === "detail" ? detailRef.current : listRef.current)?.focus({ preventScroll: true }));
+  const focusDetail = () => {
+    requestAnimationFrame(() => {
+      detailRef.current?.focus({ preventScroll: true });
+      if (rootRef.current && rootRef.current.clientWidth <= 650) detailRef.current?.scrollIntoView({ block: "nearest" });
+    });
   };
 
-  return <div ref={rootRef} className="task-workspace" data-task-view={view} data-ui-version="UI-FEAT-019-v1">
-    <nav className="req-rail" aria-label="任务工作区">
-      <button className={`rail-btn ${view === "tree" ? "on" : ""}`} aria-label="派发树" aria-pressed={view === "tree"} onClick={() => selectView("tree")}><Icon name="workflow" size={18} /><span>派发树</span></button>
-      <button className={`rail-btn ${view === "detail" ? "on" : ""}`} aria-label="任务详情" aria-pressed={view === "detail"} onClick={() => selectView("detail")}><Icon name="fileText" size={18} /><span>详情</span></button>
-      <button className={`rail-btn ${view === "sync" ? "on" : ""}`} aria-label="同步批次" aria-pressed={view === "sync"} onClick={() => selectView("sync")}><Icon name="git" size={18} /><span>同步</span></button>
-    </nav>
+  return <div ref={rootRef} className="task-workspace task-dispatch-workspace" data-ui-version="UI-CR126-v1">
     <div className="tasks-pane">
-      {view === "sync" ? <SyncPane project={project} /> : (<>
       <div className="task-stats">
         {([["派发批次", counts.batches], ["任务", counts.tasks], ["运行中", counts.running], ["等待", counts.waiting], ["已完成", counts.done]] as const).map(([label, value]) => (
           <div key={label}><span className="small muted">{label}</span><b>{value}</b></div>
@@ -832,7 +826,9 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
                     return <button
                       key={task.id}
                       className={`task-row ${task.id === selected ? "sel" : ""}`}
-                      onClick={() => { setSelected(task.id); selectView("detail"); }}
+                      aria-pressed={task.id === selected}
+                      data-task-id={task.id}
+                      onClick={() => { setSelected(task.id); focusDetail(); }}
                     >
                       <span className="task-id">{task.id.replace(/^task-/, "").slice(0, 8)}</span>
                       <span className="task-name">{task.storyId}</span>
@@ -846,6 +842,11 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
         </section>
         <aside {...detailPane.paneProps} ref={detailRef} className={`task-detail-pane ${detailPane.paneProps.className}`} tabIndex={-1}>
           <ResizeHandle pane={detailPane} label="任务详情" />
+          <button className="btn sm task-detail-back" onClick={() => {
+            const selectedRow = listRef.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+            (selectedRow ?? listRef.current)?.scrollIntoView({ block: "nearest" });
+            (selectedRow ?? listRef.current)?.focus({ preventScroll: true });
+          }}>返回派发列表</button>
           {!current ? <Empty title="未选择任务" desc="从左侧选择任务查看状态与事件。" /> : (
             <div className="task-detail">
               <div className="task-detail-head">
@@ -891,7 +892,10 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
           )}
         </aside>
       </div>
-      </>)}
+      <details className="dispatch-sync-records" onToggle={e => { if (e.currentTarget.open) setSyncVisited(true); }}>
+        <summary>同步记录</summary>
+        <div className="dispatch-sync-content">{syncVisited && <SyncPane project={project} />}</div>
+      </details>
     </div>
   </div>;
 }

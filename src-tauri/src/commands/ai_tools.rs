@@ -82,7 +82,7 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
         .ok_or("未提供 --app-mcp-stdio")?
         .map_err(|e| e)?;
     let db_file = ctx.data_dir.join("db").join("workbench.db");
-    db::init(&db_file)?;
+    db::init_client(&db_file)?;
     {
         let guard = db::conn()?;
         if let Some(conn) = guard.as_ref() {
@@ -90,6 +90,7 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
             let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
         }
     }
+    let ssh_runtime = stdio_ssh_runtime()?;
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
     let stdout = std::io::stdout();
@@ -107,7 +108,7 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
         }
         // 单请求 panic 不结束进程：转为 JSON-RPC internal error。
         let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            handle_line(&ctx, trimmed)
+            handle_line(&ctx, &ssh_runtime, trimmed)
         }))
         .unwrap_or_else(|_| {
             Some(json!({"jsonrpc": "2.0", "id": null,
@@ -121,8 +122,17 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn stdio_ssh_runtime() -> Result<tokio::runtime::Runtime, String> {
+    // russh 会启动独立 I/O 任务。stdin 等待下一行时，运行时仍需在后台推进连接。
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .map_err(|e| format!("无法创建 SSH 工具运行时：{e}"))
+}
+
 /// 处理一行请求：通知不响应；其余返回 JSON-RPC 响应。
-fn handle_line(ctx: &ToolContext, line: &str) -> Option<Value> {
+fn handle_line(ctx: &ToolContext, ssh_runtime: &tokio::runtime::Runtime, line: &str) -> Option<Value> {
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
@@ -130,10 +140,10 @@ fn handle_line(ctx: &ToolContext, line: &str) -> Option<Value> {
                 "error": {"code": -32700, "message": "请求不是合法 JSON"}}));
         }
     };
-    handle_message_value(ctx, &msg)
+    handle_message_value(ctx, ssh_runtime, &msg)
 }
 
-pub(crate) fn handle_message_value(ctx: &ToolContext, msg: &Value) -> Option<Value> {
+fn handle_message_value(ctx: &ToolContext, ssh_runtime: &tokio::runtime::Runtime, msg: &Value) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     // JSON-RPC 通知（无 id）与 MCP notifications/* 一律不响应。
     let id = match msg.get("id") {
@@ -158,7 +168,7 @@ pub(crate) fn handle_message_value(ctx: &ToolContext, msg: &Value) -> Option<Val
                 "protocolVersion": requested,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "workbench", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "工作台内置工具：创建/查询项目、读写需求文档（Epic/Feature/Story）、知识库与授权、服务器主机配置。删除类操作不提供。",
+                "instructions": "NestCraft 工作台通过 tools/list 发布已启用工具。询问工具时，以本轮发现的工具为准。若已发现 get_context 并支持 includeTools，可传 true 核对工作台清单。MCP 资源为空也可以有工具。",
             })))
         }
         "ping" => Some(respond(json!({}))),
@@ -169,7 +179,7 @@ pub(crate) fn handle_message_value(ctx: &ToolContext, msg: &Value) -> Option<Val
         "tools/call" => {
             let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
             let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
-            Some(respond(call_tool(ctx, name, &args)))
+            Some(respond(call_tool(ctx, ssh_runtime, name, &args)))
         }
         other => Some(respond_err(-32601, &format!("未知方法：{other}"))),
     }
@@ -199,7 +209,7 @@ fn schema_obj(props: Value, required: &[&str]) -> Value {
 /// 13 个工作台业务工具 + 6 个原有内置工具（BUG-CR059-01）+ 1 个右栏请求工具（CR-054／STORY-073）
 /// + 1 个派发工具（CR-069／STORY-091：只建批次与任务，不执行、不推进状态）
 /// + 2 个服务器连接工具（CR-105：ssh_connect / ssh_disconnect）。
-const TOOL_COUNT: usize = 45;
+const TOOL_COUNT: usize = 46;
 
 pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
     [
@@ -213,8 +223,8 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
         ToolDef {
             name: "get_context",
             registry_id: "workbench.get_context",
-            description: "获取当前会话绑定的项目上下文与项目总数。涉及『当前项目』的操作前先调用本工具。",
-            schema: schema_obj(json!({}), &[]),
+            description: "获取当前会话绑定的项目上下文与项目总数。涉及『当前项目』的操作前先调用本工具。询问可用工具时传 includeTools=true，可核对本工作台服务发布的已启用工具。",
+            schema: schema_obj(json!({"includeTools": {"type": "boolean", "description": "是否返回工作台服务的工具名清单，默认 false。"}}), &[]),
             risk: "low",
         },
         ToolDef {
@@ -331,6 +341,11 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
             name: "knowledge_delete", registry_id: "knowledge.delete",
             description: "按项目独立删权限将当前版本单文件移入回收站；必须提供expectedHash，不永久删除。",
             schema: schema_obj(json!({"libraryId":{"type":"string"},"noteId":{"type":"string"},"expectedHash":{"type":"string"},"projectId":{"type":"string"}}), &["libraryId","noteId","expectedHash"]), risk:"high",
+        },
+        ToolDef {
+            name: "knowledge_publish", registry_id: "knowledge.publish",
+            description: "将当前项目的派生知识发布为新的 Markdown 页面，需知识库读写授权。sources 提供此前查到的源笔记及正文块序号，从 0 开始。首次调用排队，使用返回的 operationId 查询状态。",
+            schema: schema_obj(json!({"operationId":{"type":"string"},"libraryId":{"type":"string"},"title":{"type":"string"},"content":{"type":"string"},"sources":{"type":"array","items":{"type":"object","properties":{"noteId":{"type":"string"},"ordinal":{"type":"integer","minimum":0},"sourceHash":{"type":"string"}},"required":["noteId","ordinal","sourceHash"]}}}), &[]), risk:"high",
         },
         ToolDef {
             name: "list_servers",
@@ -734,6 +749,7 @@ pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
     ("list_kbs", "工作台·知识库清单"),
     ("create_kb", "工作台·创建知识库"),
     ("knowledge_write", "知识库·写入正文"),
+    ("knowledge_publish", "知识库·发布派生知识"),
     ("knowledge_delete", "知识库·移入回收站"),
     ("list_servers", "工作台·服务器清单"),
     ("save_server", "工作台·保存服务器"),
@@ -776,24 +792,21 @@ pub(crate) fn tool_enabled(conn: &rusqlite::Connection, registry_id: &str) -> bo
     .unwrap_or(true)
 }
 
+fn enabled_workbench_tools(conn: &rusqlite::Connection) -> impl Iterator<Item = ToolDef> + '_ {
+    workbench_tools().into_iter().filter(|def| tool_enabled(conn, def.registry_id))
+}
+
 fn list_tools() -> Result<Vec<Value>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let mut out = Vec::new();
-    for def in workbench_tools() {
-        if !tool_enabled(conn, def.registry_id) {
-            continue;
-        }
-        out.push(json!({
+    Ok(enabled_workbench_tools(conn).map(|def| json!({
             "name": def.name,
             "description": def.description,
             "inputSchema": def.schema,
-        }));
-    }
-    Ok(out)
+    })).collect())
 }
 
-fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
+fn call_tool(ctx: &ToolContext, ssh_runtime: &tokio::runtime::Runtime, name: &str, args: &Value) -> Value {
     if name=="set_kb_grant" {return tool_error("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作");}
     let def = workbench_tools().into_iter().find(|d| d.name == name);
     let Some(def) = def else {
@@ -806,7 +819,12 @@ fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
         return tool_error(&format!("工具 {name} 已在设置中停用"));
     }
     let payload = if args.is_object() { args } else { &Value::Null };
-    match run_tool(ctx, name, payload) {
+    let result = if is_async_ssh_tool(name) {
+        ssh_runtime.block_on(run_ssh_tool(ctx, name, payload))
+    } else {
+        run_tool(ctx, name, payload)
+    };
+    match result {
         Ok(v) => json!({ "content": crate::browser::images::content_at(&ctx.data_dir,&v), "isError": false }),
         Err(e) => tool_error(&e),
     }
@@ -827,7 +845,7 @@ fn with_project(ctx: &ToolContext, args: &Value) -> Result<Value,String> {
 pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
     if name.starts_with("browser_") { return crate::browser::tool(ctx,name,args); }
     match name {
-        "get_context" => tool_get_context(ctx),
+        "get_context" => tool_get_context(ctx, args),
         "list_projects" => crate::commands::projects::list_projects()
             .map(|p| json!({ "projects": p })),
         "create_project" => tool_create_project(args),
@@ -839,6 +857,7 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
         "create_kb" => tool_create_kb(ctx, args),
         "set_kb_grant" => Err("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作".into()),
         "knowledge_write" | "knowledge_delete" => {let project=knowledge_project_id(ctx,args)?;crate::commands::knowledge::permissions::run(&project,name,args)},
+        "knowledge_publish" => {let project=knowledge_project_id(ctx,args)?;crate::commands::knowledge::compile_host::project::submit(&project,args)},
         "list_servers" => tool_list_servers(),
         "save_server" => tool_save_server(ctx, args),
         "generate_image" => tool_generate_image(ctx, args),
@@ -850,9 +869,6 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
         "knowledge_read" => tool_knowledge_read(ctx, args),
         "knowledge_read_many" => tool_knowledge_read_many(ctx, args),
         "knowledge_entities" => tool_knowledge_entities(ctx,args),
-        "ssh_exec" => tool_ssh_exec(args),
-        "ssh_connect" => crate::commands::servers::connect_ai_command_blocking(req_str(args, "hostId")?.trim()),
-        "ssh_disconnect" => crate::commands::servers::disconnect_ai_command_blocking(req_str(args, "hostId")?.trim()),
         "ssh_exec_status" => tool_ssh_exec_status(args),
         "open_panel" => tool_open_panel(args),
         "knowledge_links" => crate::commands::knowledge::tools::kb_tool_links(Some(with_project(ctx, args)?)),
@@ -993,27 +1009,36 @@ fn project_root_uri(conn: &rusqlite::Connection, project_id: &str) -> Result<Pat
 
 // ---------- 项目域 ----------
 
-fn tool_get_context(ctx: &ToolContext) -> Result<Value, String> {
+fn tool_get_context(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let include_tools = match args.get("includeTools") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("includeTools 必须为布尔值")?,
+    };
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let total: i64 = conn
         .query_row("SELECT COUNT(*) FROM project", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    match &ctx.project_id {
+    let mut result = match &ctx.project_id {
         Some(pid) => {
             let (name, kind, root): (String, String, String) = conn
                 .query_row("SELECT name, type, rootUri FROM project WHERE id=?1", [pid], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })
                 .map_err(|_| format!("当前会话绑定的项目不存在或已删除：{pid}"))?;
-            Ok(json!({ "projectId": pid, "name": name, "kind": kind, "rootUri": root, "projectsTotal": total }))
+            json!({ "projectId": pid, "name": name, "kind": kind, "rootUri": root, "projectsTotal": total })
         }
-        None => Ok(json!({
+        None => json!({
             "projectId": Value::Null,
             "hint": "会话未绑定项目；请先调用 workbench_list_projects，用返回的 projectId 操作指定项目，或用 workbench_create_project 新建",
             "projectsTotal": total,
-        })),
+        }),
+    };
+    if include_tools {
+        let names: Vec<_> = enabled_workbench_tools(conn).map(|tool| tool.name).collect();
+        result["workbenchTools"] = json!(names);
     }
+    Ok(result)
 }
 
 fn tool_create_project(args: &Value) -> Result<Value, String> {
@@ -1516,14 +1541,27 @@ fn tool_knowledge_entities(ctx:&ToolContext,args:&Value)->Result<Value,String>{
     if serde_json::to_vec(&value).map_err(|e|e.to_string())?.len()>16*1024{return Err("实体图响应超过16KiB预算".into());}
     Ok(value)
 }
+pub(crate) fn is_async_ssh_tool(name: &str) -> bool {
+    matches!(name, "ssh_connect" | "ssh_disconnect" | "ssh_exec")
+}
+
+pub(crate) async fn run_ssh_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
+    let host_id = req_str(args, "hostId")?;
+    match name {
+        "ssh_connect" => crate::commands::servers::connect_ai_command(&ctx.data_dir, host_id.trim()).await,
+        "ssh_disconnect" => crate::commands::servers::disconnect_ai_command(host_id.trim()).await,
+        "ssh_exec" => tool_ssh_exec(&host_id, args).await,
+        other => Err(format!("未知 SSH 工具：{other}")),
+    }
+}
+
 /// ssh.exec：高风险命令走**跨进程审批**——待批请求写入共享 SQLite，主应用轮询后
 /// 弹出审批卡片，用户在 GUI 批准/拒绝；工具进程只读结论，绝不自己执行高风险命令。
-fn tool_ssh_exec(args: &Value) -> Result<Value, String> {
-    let host_id = req_str(args, "hostId")?;
+async fn tool_ssh_exec(host_id: &str, args: &Value) -> Result<Value, String> {
     let command = req_str(args, "command")?;
     let risk = crate::commands::servers::classify_command_risk(&command);
     if risk == "high" {
-        let request_id = crate::commands::servers::submit_tool_approval(&host_id, &command)?;
+        let request_id = crate::commands::servers::submit_tool_approval(host_id, &command)?;
         return Ok(json!({
             "needsApproval": true,
             "requestId": request_id,
@@ -1533,7 +1571,7 @@ fn tool_ssh_exec(args: &Value) -> Result<Value, String> {
             "note": "高风险命令未执行。审批请求已送到应用内待审批列表，请让用户在界面批准或拒绝；批准后结果会在下次审批查询中返回。AI 不得重试绕过审批。",
         }));
     }
-    let output = crate::commands::servers::exec_ai_command_blocking(&host_id, &command)?;
+    let output = crate::commands::servers::exec_ai_command(host_id, &command).await?;
     Ok(json!({
         "needsApproval": false,
         "exitCode": output.1,
@@ -1666,7 +1704,9 @@ mod tests {
     }
 
     fn call(ctx: &ToolContext, name: &str, args: Value) -> (bool, Value) {
-        let resp = call_tool(ctx, name, &args);
+        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        let runtime = RUNTIME.get_or_init(|| stdio_ssh_runtime().unwrap());
+        let resp = call_tool(ctx, runtime, name, &args);
         let is_err = resp.get("isError").and_then(Value::as_bool).unwrap_or(true);
         let text = resp.pointer("/content/0/text").and_then(Value::as_str).unwrap_or("").to_string();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(json!(text));
@@ -1809,7 +1849,8 @@ mod tests {
         // requestId 非空且能在 tool_approval 表查到 pending（主应用轮询后弹出审批卡片）。
         let db = TestDb::new("ssh-approval");
         let args = json!({ "hostId": "h1", "command": "rm -rf /tmp/x" });
-        let out = tool_ssh_exec(&args).unwrap();
+        let (error, out) = call(&ctx(&db, None), "ssh_exec", args);
+        assert!(!error, "{out}");
         assert_eq!(out.get("needsApproval").unwrap(), &Value::Bool(true));
         let request_id = out.get("requestId").and_then(Value::as_str).expect("必须返回可批准的 requestId");
         assert!(!request_id.is_empty());
@@ -1851,7 +1892,7 @@ mod tests {
     #[test]
     fn knowledge_tools_reject_project_override_before_db_access() {
         let mut ctx=ToolContext{project_id:Some("p1".into()),data_dir:PathBuf::new(),execution_feature_id:None,session_id:None};
-        for tool in ["knowledge_list","knowledge_search","knowledge_read","knowledge_read_many","knowledge_entities","knowledge_write","knowledge_delete","knowledge_links","knowledge_graph","list_kbs"] {
+        for tool in ["knowledge_list","knowledge_search","knowledge_read","knowledge_read_many","knowledge_entities","knowledge_write","knowledge_publish","knowledge_delete","knowledge_links","knowledge_graph","list_kbs"] {
             let error=run_tool(&ctx,tool,&json!({"projectId":"p2"})).unwrap_err();
             assert!(error.starts_with("KNOWLEDGE_DENIED"),"{tool}: {error}");
         }
@@ -1879,32 +1920,42 @@ mod tests {
     fn protocol_roundtrip_and_disabled_filter() {
         let db = TestDb::new("proto");
         let c = ctx(&db, None);
+        let runtime = stdio_ssh_runtime().unwrap();
         // initialize 回显版本
-        let init = handle_message_value(&c, &json!({
+        let init = handle_message_value(&c, &runtime, &json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": { "protocolVersion": "2025-06-18" }
         })).unwrap();
         assert_eq!(init.pointer("/result/protocolVersion").unwrap(), "2025-06-18");
         assert_eq!(init.pointer("/result/serverInfo/name").unwrap(), "workbench");
         // 通知不响应
-        assert!(handle_message_value(&c, &json!({
+        assert!(handle_message_value(&c, &runtime, &json!({
             "jsonrpc": "2.0", "method": "notifications/initialized"
         })).is_none());
         // tools/list 默认 TOOL_COUNT 个（13 工作台业务 + 6 原有内置）
-        let list = handle_message_value(&c, &json!({
+        let list = handle_message_value(&c, &runtime, &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/list"
         })).unwrap();
         let tools = list.pointer("/result/tools").unwrap().as_array().unwrap();
         assert_eq!(tools.len(), TOOL_COUNT);
         assert!(tools.iter().all(|t| t.get("inputSchema").is_some()));
+        let (_, plain) = call(&c, "get_context", json!({}));
+        assert!(plain.get("workbenchTools").is_none());
+        let check_inventory = |tools: &[Value]| {
+            let (error, context) = call(&c, "get_context", json!({"includeTools":true}));
+            assert!(!error, "{context}");
+            let published: Vec<_> = tools.iter().map(|t| &t["name"]).collect();
+            assert_eq!(context["workbenchTools"], json!(published));
+        };
+        check_inventory(tools);
         // ping
-        let ping = handle_message_value(&c, &json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })).unwrap();
+        let ping = handle_message_value(&c, &runtime, &json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })).unwrap();
         assert!(ping.get("result").is_some());
         // 未知方法
-        let unknown = handle_message_value(&c, &json!({ "jsonrpc": "2.0", "id": 4, "method": "bogus" })).unwrap();
+        let unknown = handle_message_value(&c, &runtime, &json!({ "jsonrpc": "2.0", "id": 4, "method": "bogus" })).unwrap();
         assert!(unknown.get("error").is_some());
         // 非法 JSON 行
-        let bad = handle_line(&c, "not-json");
+        let bad = handle_line(&c, &runtime, "not-json");
         assert_eq!(bad.unwrap().pointer("/error/code").unwrap(), -32700);
         // 停用工具后 tools/list 过滤 + tools/call 拒绝
         {
@@ -1913,9 +1964,10 @@ mod tests {
                 .execute("INSERT OR REPLACE INTO capability (id, kind, name, risk, enabled, builtin, createdAt) VALUES ('cap-t','tool','workbench.create_project','medium',0,1,1)", [])
                 .unwrap();
         }
-        let list2 = handle_message_value(&c, &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" })).unwrap();
+        let list2 = handle_message_value(&c, &runtime, &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" })).unwrap();
         let tools2 = list2.pointer("/result/tools").unwrap().as_array().unwrap();
         assert_eq!(tools2.len(), TOOL_COUNT - 1);
+        check_inventory(tools2);
         let (is_err, _) = call(&c, "create_project", json!({}));
         assert!(is_err, "停用工具调用必须 isError");
     }
@@ -2130,6 +2182,78 @@ mod tests {
             "name": "坏类型", "host": "h", "port": 22, "username": "u", "authType": "agent-forward"
         }));
         assert!(err, "认证类型白名单必须拒绝");
+    }
+
+    #[test]
+    fn bug042_stdio_ssh_connection_survives_separate_requests() {
+        let db = TestDb::new("ssh-stdio-lifetime");
+        let context = ctx(&db, None);
+        let server_runtime = stdio_ssh_runtime().unwrap();
+        let port = server_runtime.block_on(crate::ssh::testserver::start()).unwrap();
+        let runtime = stdio_ssh_runtime().unwrap();
+        let request = |name: &str, arguments: Value| {
+            let line = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":name, "arguments":arguments}}).to_string();
+            let response = handle_line(&context, &runtime, &line).unwrap();
+            let result = &response["result"];
+            assert!(!result.is_null(), "{response}");
+            let text = result["content"][0]["text"].as_str().unwrap();
+            (result["isError"].as_bool().unwrap(), serde_json::from_str::<Value>(text)
+                .unwrap_or_else(|_| json!(text)))
+        };
+        let (error, saved) = request("save_server", json!({"name":"本地 SSH", "host":"127.0.0.1",
+            "port":port, "username":"smoke", "authType":"password", "secret":"smoke-pass"}));
+        assert!(!error, "{saved}");
+        let host_id = saved["serverId"].as_str().unwrap();
+        let host = json!({"hostId":host_id});
+        let command = json!({"hostId":host_id,"command":"uname -s"});
+        let (error, result) = request("ssh_connect", json!({"hostId":"missing"}));
+        assert!(error && result.as_str().unwrap().contains("主机不存在"), "{result}");
+        {
+            let db = db::conn().unwrap();
+            db.as_ref().unwrap().execute(
+                "INSERT INTO capability (id,kind,name,enabled,createdAt) VALUES ('ssh-test','tool','workbench.ssh_connect',0,1)", [],
+            ).unwrap();
+        }
+        let (error, result) = request("ssh_connect", host.clone());
+        assert!(error && result.as_str().unwrap().contains("已在设置中停用"), "{result}");
+        db::conn().unwrap().as_ref().unwrap().execute("DELETE FROM capability WHERE id='ssh-test'", []).unwrap();
+        assert_eq!(request("list_servers", json!({})).1["servers"][0]["connected"], false);
+        let (error, _) = request("save_server", json!({"serverId":host_id,"name":"本地 SSH", "host":"127.0.0.1",
+            "port":port, "username":"smoke", "authType":"password", "secret":"wrong-fixture-password"}));
+        assert!(!error);
+        let (error, result) = request("ssh_connect", host.clone());
+        assert!(error && result.as_str().unwrap().contains("认证被拒绝"), "{result}");
+        let (error, _) = request("save_server", json!({"serverId":host_id,"name":"本地 SSH", "host":"127.0.0.1",
+            "port":port, "username":"smoke", "authType":"password", "secret":"smoke-pass"}));
+        assert!(!error);
+        assert_eq!(request("ssh_connect", host.clone()).1["connected"], true);
+        assert_eq!(request("ssh_connect", host.clone()).1["alreadyConnected"], true);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (error, result) = request("ssh_exec", command.clone());
+        assert!(!error, "{result}");
+        assert_eq!(result["exitCode"], 0);
+        assert!(result["output"].as_str().unwrap().contains("Linux smoke-host"));
+        assert_eq!(request("ssh_disconnect", host.clone()).1["connected"], false);
+        assert!(request("ssh_exec", command.clone()).0);
+        assert_eq!(request("ssh_connect", host.clone()).1["connected"], true);
+
+        drop(server_runtime);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while request("list_servers", json!({})).1["servers"][0]["connected"] == true {
+            assert!(std::time::Instant::now() < deadline, "远端关闭后清单仍报告已连接");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(request("ssh_exec", command).0);
+        let (error, result) = request("ssh_connect", host.clone());
+        assert!(error && result.as_str().unwrap().contains("SSH 连接失败"), "{result}");
+        let server_runtime = stdio_ssh_runtime().unwrap();
+        let port = server_runtime.block_on(crate::ssh::testserver::start()).unwrap();
+        let (error, _) = request("save_server", json!({"serverId":host_id,"name":"本地 SSH", "host":"127.0.0.1",
+            "port":port, "username":"smoke", "authType":"password"}));
+        assert!(!error);
+        assert_eq!(request("ssh_connect", host.clone()).1["connected"], true);
+        assert_eq!(request("ssh_disconnect", host).1["connected"], false);
     }
 
     #[test]

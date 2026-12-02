@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>栖造 · AI 会话实时统计评审</title>
+<link rel="stylesheet" href="../workbench-v4/tokens.css">
+<link rel="stylesheet" href="../chat-runtime-bug034/style.css">
+<link rel="stylesheet" href="live.css">
+<body>
+  <div class="review-bar" aria-label="设计评审工具栏">
+    <strong>会话实时统计</strong><span>合成事件演示</span>
+    <select id="scenario" aria-label="评审场景">
+      <option value="dispatch">CLI 会话派发子智能体</option>
+      <option value="direct">普通 CLI 会话</option>
+      <option value="limited">CLI 仅提供整轮边界</option>
+      <option value="long">多条派发记录</option>
+      <option value="empty">新会话</option>
+    </select>
+    <button id="play" type="button">回放</button><button id="next" type="button">下一事件</button>
+    <button id="layout" type="button">切换侧栏</button><button id="theme" type="button">深色</button>
+  </div>
+  <main class="workspace" data-layout="workbench">
+    <section class="project-content"><div class="project-tabs">项目</div></section>
+    <section class="conversation" aria-label="AI 会话">
+      <header class="chat-head">
+        <div class="agent-anchor" hidden>
+          <button id="agent-trigger" type="button" aria-expanded="false" aria-controls="agent-menu"><span data-symbol="agents"></span><span id="agent-count"></span></button>
+          <div id="agent-menu" class="popover agent-menu" role="dialog" aria-label="子智能体" hidden>
+            <header><b>子智能体</b><span class="muted" id="agent-summary"></span></header>
+            <div class="agent-list" tabindex="0" aria-label="派发记录"></div>
+            <details class="agent-detail" hidden><summary>派发详情</summary><span></span></details>
+          </div>
+        </div>
+      </header>
+      <div class="message-area">
+        <div class="messages" tabindex="0" aria-label="会话消息">
+          <div class="message user-message"><div class="user-block"><div class="user-bubble"></div></div></div>
+          <details class="process" open>
+            <summary><span id="work-state"></span><span data-symbol="down"></span></summary>
+            <div class="process-body"><p id="activity"></p><div id="calls"></div></div>
+          </details>
+          <p id="reply" hidden></p>
+        </div>
+      </div>
+      <div class="composer-wrap">
+        <div class="composer">
+          <div class="composer-hat"><span class="push"></span><label><input type="checkbox"> worktree</label></div>
+          <textarea id="draft" rows="2" aria-label="消息输入" placeholder="描述你想构建的内容"></textarea>
+          <div class="composer-tools">
+            <div class="leading"><span class="icon-btn" data-symbol="plus"></span><span class="cli-mark">CLI</span></div>
+            <div class="trailing"><span class="muted">Codex</span><button id="stop" class="send" type="button" aria-label="停止演示运行"><span data-symbol="stop"></span></button></div>
+          </div>
+        </div>
+        <div class="stats" hidden><button id="stats-trigger" type="button" aria-label="会话统计" aria-expanded="false" aria-controls="stat-popup"><span data-symbol="gauge"></span><span id="stat-inline"></span></button></div>
+        <div id="stat-popup" class="popover stat-popup" role="dialog" aria-label="会话统计" hidden>
+          <header><b>会话统计</b><span class="muted" id="stat-scope"></span></header>
+          <dl class="stat-rows"></dl>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="live.js"></script>
+</body>
+</html>

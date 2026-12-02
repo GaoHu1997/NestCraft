@@ -1,6 +1,6 @@
 //! 仅测试：真实子进程、stdin EOF、工作目录、三种协议、原生续接参数与进程树。
 use std::{
-    io::{Read, Write},
+    io::{BufRead, Read, Write},
     time::Duration,
 };
 fn q(s: &str) -> String {
@@ -11,6 +11,30 @@ fn q(s: &str) -> String {
             .replace('\n', "\\n")
             .replace('\r', "\\r")
     )
+}
+
+fn grok_prompt(stdin: &mut impl BufRead) -> String {
+    let mut line = String::new();
+    for (method, result) in [("initialize", r#"{"protocolVersion":1}"#), ("session/new", r#"{"sessionId":"fixture-grok"}"#)] {
+        line.clear();
+        assert!(stdin.read_line(&mut line).unwrap() > 0 && line.contains(method));
+        let id = if method == "initialize" { 1 } else { 2 };
+        println!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#);
+        std::io::stdout().flush().unwrap();
+    }
+    line.clear();
+    assert!(stdin.read_line(&mut line).unwrap() > 0 && line.contains("session/prompt"));
+    let value = line.split_once("\"text\":\"").unwrap().1;
+    let mut prompt = String::new();
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => break,
+            '\\' => prompt.push(match chars.next().unwrap() { 'n' => '\n', 'r' => '\r', 't' => '\t', ch => ch }),
+            ch => prompt.push(ch),
+        }
+    }
+    prompt
 }
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -71,8 +95,15 @@ fn main() {
     if cli == "codex" && resume.is_some() && args.iter().any(|a| a == "--sandbox") {
         std::process::exit(9);
     }
-    let mut prompt = String::new();
-    std::io::stdin().read_to_string(&mut prompt).unwrap();
+    let mut stdin = std::io::stdin().lock();
+    let prompt = if cli == "grok" {
+        assert_eq!(args.last().map(String::as_str), Some("stdio"));
+        grok_prompt(&mut stdin)
+    } else {
+        let mut prompt = String::new();
+        stdin.read_to_string(&mut prompt).unwrap();
+        prompt
+    };
     let field = |key: &str| {
         prompt
             .lines()
@@ -133,11 +164,23 @@ fn main() {
             }
         }
         _ => {
-            println!("{{\"type\":\"text\",\"data\":{}}}", q(&text));
-            if status == "error" {
-                println!("{{\"type\":\"error\",\"data\":\"fixture failure\"}}");
+            if status == "approval" {
+                println!(r#"{{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{{"sessionId":"fixture-grok","toolCall":{{"toolCallId":"fixture-tool","title":"Fixture command","kind":"execute","rawInput":{{"command":"diagnostic"}}}},"options":[{{"kind":"allow_always","optionId":"permanent"}},{{"kind":"allow_once","optionId":"one"}},{{"kind":"reject_once","optionId":"no"}}]}}}}"#);
+                std::io::stdout().flush().unwrap();
+                let mut decision = String::new();
+                stdin.read_line(&mut decision).unwrap();
+                if !decision.contains("\"optionId\":\"one\"") {
+                    assert!(decision.contains("\"optionId\":\"no\""));
+                    println!(r#"{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"cancelled"}}}}"#);
+                    return;
+                }
             }
-            println!("{{\"type\":\"end\",\"sessionId\":\"fixture-grok\"}}");
+            println!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"fixture-grok","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}}}}}"#, q(&text));
+            if status == "error" {
+                println!(r#"{{"jsonrpc":"2.0","id":3,"error":{{"code":-32603,"message":"fixture failure"}}}}"#);
+            } else {
+                println!(r#"{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"end_turn"}}}}"#);
+            }
         }
     }
 }

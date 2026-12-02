@@ -7,7 +7,7 @@ import { Icon } from "@/components/icons";
 import { UserAvatar, normalizeAvatarStyle, type AvatarStyleId } from "@/components/icon-tiles";
 import { AvatarHoverEdit } from "@/components/avatar";
 import { usePaneWidth, ResizeHandle, PaneToggle } from "@/components/pane-resize";
-import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
+import { TopWindowTabsDropdown, useTopWindowTabs } from "@/components/top-window-tabs";
 import { useWindowChrome } from "@/store/window-chrome";
 import { OverviewHome } from "@/modules/overview/OverviewHome";
 import { ChatPanel } from "@/modules/chat/ChatPanel";
@@ -136,11 +136,18 @@ export default function App() {
   const windowTitle = (item: Route) => item.page === "project" ? projects.find(project => project.id === item.projectId)?.name ?? "项目"
     : item.page === "knowledge-lib" ? libraries.find(library => library.id === item.libId)?.name ?? "知识库"
       : item.page === "server" ? hosts.find(host => host.id === item.hostId)?.name ?? "服务器" : "概览";
-  // CR-052 / UI-TAB-001：对象窗口页签溢出统一走共享「更多」下拉，不出现横向滚动条。
+  // CR-128：窗口标签页内嵌顶栏 Logo 右侧，移除原面包屑与下方独立页签行；
+  // 定义固定「收起边界」，标签排到该边界溢出时折叠按钮固定贴右端边界、仅列出被折叠的标签页。
   const openWindows = windows.filter(window => window.open !== false);
-  const windowTabItems = openWindows.map(window => ({ key: window.key, label: window.key === "home" ? "首页" : windowTitle(window.route), active: routeKey(route) === window.key }));
+  const windowTabItems = openWindows.map(window => ({
+    key: window.key,
+    label: window.key === "home" ? "首页" : windowTitle(window.route),
+    active: routeKey(route) === window.key,
+    kind: window.key === "home" ? "home" : window.route.page,
+  }));
   const windowTabSig = windowTabItems.map(item => `${item.key}:${item.label}:${item.active ? 1 : 0}`).join("|");
-  const windowTabsOverflow = useTabOverflow<HTMLElement>({ tabSelector: ".nc-window-tab", items: windowTabItems, deps: [windowTabSig] });
+  const topTabs = useTopWindowTabs({ tabSelector: ".nc-window-tab", items: windowTabItems, deps: [windowTabSig] });
+  const hiddenTabItems = windowTabItems.filter(item => topTabs.hiddenKeys.includes(item.key));
   const preview = (window as Window & { __DESIGN_PREVIEW__?: boolean }).__DESIGN_PREVIEW__ === true;
   const detail = routeKey(route) !== "home";
 
@@ -152,28 +159,34 @@ export default function App() {
           <span className="brand-copy"><b>栖造</b><span>NESTCRAFT</span></span>
         </div>
         <span className="nc-top-sep" />
-        {/* CR-087：面包屑第一段由固定文案「个人工作台」改为小房子（home）图标；可读名称由 aria-label/title 提供。 */}
-        <span className="nc-context"><span className="nc-context-home" role="img" aria-label="个人工作台" title="个人工作台"><Icon name="home" size={14} /></span><span>/</span>{route.page === "project" || route.page === "server" || route.page === "knowledge-lib" ? windowTitle(route) : NAV_ITEMS.find(item => item.page === activePage)?.label}</span>
+        {/* CR-128：窗口标签栏移至 Logo 右侧（首页仅小房子图标）；原顶栏面包屑与下方独立页签行已移除。 */}
+        <nav ref={topTabs.navRef} className="nc-window-tabs" aria-label="首页与打开的对象">
+          {openWindows.map(window => (
+            <div key={window.key} data-tab-key={window.key} className={`nc-window-tab ${window.key === "home" ? "home-tab" : "object-tab"} ${routeKey(route) === window.key ? "active" : ""}`}>
+              <button className="nc-tab-focus" onClick={() => activateWindow(window.key)} title={window.key === "home" ? "首页" : windowTitle(window.route)} aria-label={window.key === "home" ? "首页" : undefined} aria-current={routeKey(route) === window.key ? "page" : undefined}>
+                <Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : "server"} size={window.key === "home" ? 15 : 14} />
+                {window.key !== "home" && <span className="nc-tab-label">{windowTitle(window.route)}</span>}
+              </button>
+              {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭此Tab，保留内存状态" onClick={() => setClosingTab(window.key)}><Icon name="close" size={12} /></button>}
+            </div>
+          ))}
+          <button {...topTabs.moreProps}><Icon name="chevronsDown" size={14} /></button>
+        </nav>
         <div className="nc-window-drag" title={chrome.native ? "拖动窗口；双击最大化或还原" : "窗口拖动热区（预览）"} onPointerDown={event => { if (event.button === 0 && event.detail < 2) void chrome.act("drag"); }} onDoubleClick={() => void chrome.act("maximize")} />
-        <UpdateBadge />
-        <button className="chat-iconbtn" aria-label="切换主题" title="切换主题" onClick={toggleTheme}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
-        <button className="chat-iconbtn" aria-label="通知" title="通知" onClick={() => setNotificationsOpen(true)}><Icon name="bell" /></button>
-        {/* CR-070：顶栏右上角头像删除；设置与头像编辑统一走侧栏底部头像入口。 */}
-        <span className="nc-window-sep" />
-        <div className="nc-window-controls" aria-label={chrome.native ? "窗口控制" : "窗口控制（预览）"}>
-          <button className="nc-window-control" aria-label="最小化" title="最小化" onClick={() => void chrome.act("minimize")}><Icon name="minimize" size={14} /></button>
-          <button className="nc-window-control" aria-label={chrome.maximized ? "还原" : "最大化"} title={chrome.maximized ? "还原" : "最大化"} onClick={() => void chrome.act("maximize")}><Icon name={chrome.maximized ? "restore" : "maximize"} size={14} /></button>
-          <button className="nc-window-control window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => void chrome.act("close")}><Icon name="close" size={14} /></button>
+        <div className="nc-topbar-actions">
+          <UpdateBadge />
+          <button className="chat-iconbtn" aria-label="切换主题" title="切换主题" onClick={toggleTheme}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
+          <button className="chat-iconbtn" aria-label="通知" title="通知" onClick={() => setNotificationsOpen(true)}><Icon name="bell" /></button>
+          {/* CR-070：顶栏右上角头像删除；设置与头像编辑统一走侧栏底部头像入口。 */}
+          <span className="nc-window-sep" />
+          <div className="nc-window-controls" aria-label={chrome.native ? "窗口控制" : "窗口控制（预览）"}>
+            <button className="nc-window-control" aria-label="最小化" title="最小化" onClick={() => void chrome.act("minimize")}><Icon name="minimize" size={14} /></button>
+            <button className="nc-window-control" aria-label={chrome.maximized ? "还原" : "最大化"} title={chrome.maximized ? "还原" : "最大化"} onClick={() => void chrome.act("maximize")}><Icon name={chrome.maximized ? "restore" : "maximize"} size={14} /></button>
+            <button className="nc-window-control window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => void chrome.act("close")}><Icon name="close" size={14} /></button>
+          </div>
         </div>
       </header>
-      <nav ref={windowTabsOverflow.barRef} className="nc-window-tabs" aria-label="首页与打开的对象">
-        {openWindows.map(window => <div key={window.key} className={`nc-window-tab ${window.key === "home" ? "home-tab" : ""} ${routeKey(route) === window.key ? "active" : ""}`}>
-          <button className="nc-tab-focus" onClick={() => activateWindow(window.key)} title={window.key === "home" ? "首页" : windowTitle(window.route)}><Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : "server"} size={14} /><span className="nc-tab-label">{window.key === "home" ? "首页" : windowTitle(window.route)}</span></button>
-          {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭此Tab，保留内存状态" onClick={() => setClosingTab(window.key)}><Icon name="close" size={13} /></button>}
-        </div>)}
-        <button {...windowTabsOverflow.moreProps}><TabMoreIcon /></button>
-      </nav>
-      {windowTabsOverflow.dropdownOpen && <TabMoreDropdown anchorRef={windowTabsOverflow.moreRef} items={windowTabItems} onPick={key => activateWindow(key)} onClose={windowTabsOverflow.closeDropdown} />}
+      {topTabs.dropdownOpen && hiddenTabItems.length > 0 && <TopWindowTabsDropdown anchorRef={topTabs.moreRef} items={hiddenTabItems} onPick={key => activateWindow(key)} onCloseTab={key => setClosingTab(key)} onClose={topTabs.closeDropdown} />}
       <div className="nc-body pane-container" ref={bodyRef}>
         <aside {...navigation.paneProps} className={`${navigation.paneProps.className} sidebar nc-sidebar`} hidden={detail || !navigation.visible} style={{ ...navigation.style, flexBasis: navigation.width }}>
           <div className="nav-label">工作空间</div>

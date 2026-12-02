@@ -189,3 +189,11 @@
 - AC-STORY-036-117-04：canonical chunk对未来FEAT-028/029只读输出`libraryId/noteId/sourceHash/parseGeneration/chunkId/heading/text/locator/coverage`，调用方不接触原件路径、不绕过授权与代际。
 - AC-STORY-036-117-05：隔离夹具覆盖中文PDF文本层、坏/空/扫描/加密边界、DOCX/PPTX/XLSX基础正文与定位、跨chunk和Unicode边界；不读取用户库、不运行真实Office或外发模型。
 - 依赖与取舍：OOXML优先复用已存在`zip`并新增最小XML解析依赖；PDF需固定Rust文本层解析器、版本与许可证后实现，若覆盖不足则明确失败而不回退metadata-only冒充正文。结果和未验证项在`docs/Test/cr117-feat008-checkpoint.md`登记。
+
+## CR-129 自动同步入口精简与发布刷新
+
+- AC-STORY-036-129-01：管理菜单仅保留知识图谱、AI授权与回收站，目录区不再提供同步状态捷径。后台同步不变，同步小标识由当前库图谱按代际状态显示。
+- AC-STORY-036-129-02：后台索引监测按当前知识库实例运行，版本成功发布后刷新正文搜索版本和已展开目录。不同知识库的发布消息不串接。自动更新失败及不可见窗口不执行用户界面刷新。
+- 实际修改：`src/modules/knowledge/Reader.tsx` 删除 index/compile 管理视图路由、`KnowledgeCompile` 面板挂载与同步按钮；`KnowledgeIndexStatus` 保留为不可见、仅负责按库事件及周期监测的内部发布观察器。发布回调在界面可见时增加版本状态，刷新目录根，原有 `searchEpoch` 消费者继续更新正文与检索。知识图谱主区使用 full-bleed 滚动容器与无宽度上限画布布局，为 UI-CR129 提供完整可用空间。
+- UI-SCROLL-001：full-bleed 图谱容器没有内层滚动，使用空间与滚动分别交由图谱 WebGL 与 FEAT-028 节点详情滚动区。详情动态滚动、父级隔离、触摸和输入适用状态归 FEAT-028。
+- 已通过前端构建与隔离桌面验证。AC-01 的三个管理入口与快捷入口移除已验证。AC-02 已在两库夹具验证后台发现外部文件、发布后更新目录及检索、隔离另一库的发布代。来源不可用后保留旧图，恢复来源自动重试成功。不可见窗口仍待动态验证。采用 UI-CR129-v1，状态维持验证中。[软件集成验证](../../Test/REPORT-CR129-知识库软件集成验证.md)

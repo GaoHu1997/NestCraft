@@ -1,4 +1,4 @@
-/* UI-CR121-v2 设计稿：任务编排入口与画布（纯静态仿真，无网络、无真实调度） */
+/* UI-CR121-v3 设计稿：任务编排入口与画布（纯静态仿真，无网络、无真实调度） */
 (() => {
   "use strict";
 
@@ -120,6 +120,14 @@
   const projName = document.getElementById("projName");
 
   function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+  function renderAuthControl() {
+    const el = document.getElementById("authControl");
+    if (!el) return;
+    el.className = `auth-control ${state.authorized ? "ok" : "off"}`;
+    el.innerHTML = `<span class="auth-state"><span class="auth-dot"></span>${state.authorized ? "项目执行已授权" : "项目执行未授权"}</span><button class="btn" data-action="authorize">${state.authorized ? "撤销授权" : "授权执行"}</button>`;
+    el.title = state.authorized ? "编排执行默认已授权；撤销后阻止新的执行" : "编排执行已撤销；授权后恢复";
+  }
 
   function renderTabs() {
     tabsEl.innerHTML = (state.mode === "code"
@@ -312,6 +320,7 @@
   }
 
   function render() {
+    renderAuthControl();
     renderTabs();
     if (state.view === "artifacts") {
       const hints={empty:'尚无流程成果草稿。',loading:'正在读取草稿…',error:'草稿读取失败，请重试。'};
@@ -326,7 +335,7 @@
         (state.mode === "code" ? sidebarHtml() : "") +
         `<div class="list-col">
           <div class="list-head"><h2>流程</h2><button class="btn primary" data-action="new">+ 新建</button></div><button class="btn" data-action="template">从周报模板新建</button>
-          <div class="list">${flowListHtml()}</div><div class="auth-note"><span>${state.authorized ? "已授权此项目编排" : "项目尚未授权执行"}</span><button class="btn ghost" data-action="authorize">${state.authorized ? "查看／撤销授权" : "授权项目执行"}</button></div>
+          <div class="list">${flowListHtml()}</div>
         </div>
         <div class="canvas-col">
           <div class="canvas-bar"><span class="title">${esc(flow.name)}</span>
@@ -403,7 +412,7 @@
     if(name==='records'){state.record=true;render();return;}
     if(name==='orchestration'){state.record=false;render();return;}
     if(name==='authorize'){
-      const dialog=document.createElement('dialog');dialog.className='flow-dialog';dialog.innerHTML=`<form method="dialog"><h3>${state.authorized?'项目编排授权':'授权项目执行'}</h3><p>仅限当前项目中的已发布流程；使用节点选择的 CLI 和权限挡位，不扩大项目目录或知识库访问范围。</p><p>编码目录：项目当前根目录。定时执行仅在应用运行期间；费用计入所选供应商。</p>${field('授权／撤销说明','<input id="authReason" required placeholder="例如：允许本项目每周汇总资料">')}<button class="btn" value="cancel">关闭</button><button class="btn primary" id="authAccept" value="ok">${state.authorized?'撤销执行授权':'确认授权'}</button></form>`;document.body.append(dialog);dialog.showModal();dialog.querySelector('#authAccept').onclick=()=>{if(!dialog.querySelector('#authReason').value.trim())return;state.authorized=!state.authorized;state.scenario=state.authorized?'normal':'readonly';state.notice=state.authorized?'本项目编排授权已记录（仿真）':'授权已撤销（仿真），禁止新增调用；已有运行需要取消时请进入运行详情';};dialog.onclose=()=>{dialog.remove();render();document.querySelector('[data-action="authorize"]')?.focus();};return;
+      const dialog=document.createElement('dialog');dialog.className='flow-dialog';dialog.innerHTML=`<form method="dialog"><h3>${state.authorized?'撤销项目编排授权':'授权项目编排执行'}</h3><p>本项目默认已授权编排执行；撤销后阻止新的手动与 cron 执行，可随时重新授权。</p><p>仅限当前项目中的已发布流程；使用节点选择的 CLI 和权限挡位，不扩大项目目录或知识库访问范围。</p><p>编码目录：项目当前根目录。定时执行仅在应用运行期间；费用计入所选供应商。</p>${field('授权／撤销说明','<input id="authReason" required placeholder="例如：允许本项目每周汇总资料">')}<button class="btn" value="cancel">关闭</button><button class="btn primary" id="authAccept" value="ok">${state.authorized?'确认撤销':'确认授权'}</button></form>`;document.body.append(dialog);dialog.showModal();const accept=dialog.querySelector('#authAccept'),reason=dialog.querySelector('#authReason');accept.disabled=true;reason.oninput=()=>{accept.disabled=!reason.value.trim();};accept.onclick=()=>{if(!reason.value.trim())return;state.authorized=!state.authorized;state.scenario=state.authorized?'normal':'readonly';state.notice=state.authorized?'本项目编排授权已恢复（仿真）':'授权已撤销（仿真），禁止新增调用；已有运行需要取消时请进入运行详情';};dialog.onclose=()=>{dialog.remove();render();document.querySelector('[data-action="authorize"]')?.focus();};return;
     }
     if(name==='reload'){state.scenario='normal';render();return;}
     if(name==='focus'){state.node='start';state.drawer=true;render();document.getElementById('cronInput')?.focus();return;}

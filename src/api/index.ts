@@ -917,6 +917,9 @@ export interface ChatMessage {
 }
 
 export type ChatEvent =
+  | { type: "turnStarted"; turnId: string; startedAt: number }
+  | { type: "turnAccepted"; userMessageId: string }
+  | { type: "generationStep"; id: string; phase: "start" | "end"; modelMs?: number | null; ttftMs?: number | null }
   /** FEAT-012：已接纳/已持久化真实平台步骤后通知，只刷新统计，不修改消息。 */
   | { type: "sessionStats"; sessionId: string }
   | { type: "delta"; delta: string }
@@ -925,16 +928,19 @@ export type ChatEvent =
   | { type: "toolUpdate"; toolId: string; content: string }
   | { type: "planUpdate"; items: { text: string; status: "pending" | "in_progress" | "completed" }[] }
   | { type: "toolResult"; toolId: string; content: string; isError: boolean; exitCode?: number | null }
-  | { type: "approvalRequest"; requestId: string; toolName: string; inputJson: string; risk: string }
+  | { type: "approvalRequest"; requestId: string; toolName: string; inputJson: string; risk: string; toolTitle?: string; agentTask?: string | null }
+  | { type: "approvalSettled"; requestId: string; status: "allowed" | "denied" | "ended" }
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens: number }
   | { type: "subagent"; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null; taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null; generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null; toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null }
   /** CR-102：detail 为内核/平台原始错误全文；delayMs 内核重连未知时为 null。 */
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number | null; reason: string; detail?: string | null }
-  | { type: "error"; message: string; persisted?: boolean }
+  | { type: "hostSummary"; content: string; turnId: string }
+  | { type: "error"; message: string; persisted?: boolean; turnId?: string; detail?: string | null; workDurationMs?: number }
   /** CR-037：done 不再携带原 sessionRef；判定结果 + 脱敏指纹，前端据此更新绑定状态。 */
   | {
       type: "done";
       turnId?: string;
+      workDurationMs?: number;
       nativeResumed?: boolean;
       freshContext?: boolean;
       blocked?: boolean;
@@ -1009,9 +1015,20 @@ export const chatSessionCreate = (args: {
   effort?: string;
   /** CR-047：显式绑定执行特性；绑定后不可更改。 */
   featureId?: string;
-  /** CR-069：新会话运行通道；缺省 cli（与后端 migrate_session_runner 默认一致）。 */
+  /** CR-069：既有调用缺省 cli。CR-130 普通新会话由调用方显式使用默认值。 */
   runner?: "cli" | "platform";
+  ordinaryDefaults?: boolean;
 }) => invoke<SessionMeta>("chat_session_create", args);
+
+/** CR-130：原子配置普通会话并返回数据库快照；模型的显式配置同时更新全局偏好。 */
+export const chatSessionConfigure = (args: {
+  id: string;
+  runner?: "cli" | "platform";
+  cliId?: string;
+  providerId?: string;
+  modelId?: string;
+  effort?: string;
+}) => invoke<SessionMeta>("chat_session_update", { ...args, ordinaryConfiguration: true });
 export const chatSessionGet = (id: string) => invoke<SessionMeta>("chat_session_get", { id });
 export const chatSessionUpdate = (args: {
   id: string;

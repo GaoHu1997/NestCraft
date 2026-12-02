@@ -1,0 +1,254 @@
+//! Grok ACP 客户端。每个 NestCraft 轮次独占连接与权限请求。
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
+use tauri::ipc::Channel;
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, process::Child, sync::{oneshot, watch}};
+
+static PENDING: Mutex<BTreeMap<String, oneshot::Sender<bool>>> = Mutex::new(BTreeMap::new());
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+const APPROVAL_LIMIT: usize = 16 * 1024;
+
+/// npm 的启动脚本会优先命中 GROK_HOME/bin。将版本缓存独立于会话配置。
+pub fn launch_binary(registered: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(registered);
+    #[cfg(windows)]
+    if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("cmd")) {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::process::CommandExt;
+        let Some(parent) = path.parent() else { return Ok(path) };
+        let package = parent.join("node_modules/@xai-official/grok/package.json");
+        if !package.is_file() { return Ok(path); }
+        let metadata: Value = std::fs::read(&package).ok().and_then(|data| serde_json::from_slice(&data).ok())
+            .ok_or("无法读取已安装 Grok 的版本")?;
+        let version = metadata["version"].as_str().filter(|version| {
+            version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                && version.len() <= 64 && version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+        }).ok_or("已安装 Grok 的版本无效")?;
+        let source = format!("{:x}", Sha256::digest(package.to_string_lossy().as_bytes()));
+        let cache = crate::storage_layout::root()?.join("chat/grok-cli-bin").join(source).join(version);
+        let binary = cache.join("bin").join(format!("grok-{version}.exe"));
+        static BOOTSTRAP: Mutex<()> = Mutex::new(());
+        let _guard = BOOTSTRAP.lock().map_err(|_| "Grok 版本缓存不可用")?;
+        if !binary.is_file() {
+            let output = std::process::Command::new(&path).arg("--version")
+                .env("GROK_HOME", &cache).env("GROK_NO_AUTO_UPDATE", "1")
+                .creation_flags(0x08000000).output().map_err(|_| "无法启动已安装的 Grok")?;
+            let actual = String::from_utf8_lossy(&output.stdout);
+            if !output.status.success() || actual.split_whitespace().nth(1) != Some(version) || !binary.is_file() {
+                return Err("Grok 软件包与启动版本不一致，请在 SDK 与 CLI 中检查安装。".into());
+            }
+        }
+        return Ok(binary);
+    }
+    Ok(path)
+}
+
+pub fn answer(id: &str, decision: &str) -> Result<(), String> {
+    let allow = match decision {
+        "allowOnce" => true,
+        "deny" => false,
+        _ => return Err("无效的工具审批决定".into()),
+    };
+    PENDING.lock().map_err(|_| "审批状态不可用")?.remove(id)
+        .ok_or("该审批请求已结束")?.send(allow).map_err(|_| "该审批请求已结束".into())
+}
+
+struct Pending<'a> { id: String, channel: &'a Channel<Value>, status: &'static str }
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = PENDING.lock() { pending.remove(&self.id); }
+        let _ = self.channel.send(json!({"type":"approvalSettled", "requestId":self.id,"status":self.status}));
+    }
+}
+
+fn selected(params: &Value, kind: &str) -> Value {
+    params["options"].as_array().and_then(|options| options.iter().find_map(|option| {
+        (option["kind"].as_str() == Some(kind)).then(|| option["optionId"].as_str()).flatten()
+    })).map(|option| json!({"outcome":"selected","optionId":option}))
+        .unwrap_or_else(|| json!({"outcome":"cancelled"}))
+}
+
+async fn decide(channel: &Channel<Value>, task: Option<&str>, params: &Value) -> (Value, Option<&'static str>) {
+    let tool = &params["toolCall"];
+    let name = tool.pointer("/_meta/x.ai~1tool/name").and_then(Value::as_str)
+        .or_else(|| tool["kind"].as_str()).unwrap_or("工具");
+    let title = tool["title"].as_str().unwrap_or(name);
+    let input = &tool["rawInput"];
+    let raw = serde_json::to_string_pretty(input).unwrap_or_default();
+    // 授权前必须能完整审阅参数。疑似凭证不能透过审批事件发送到前端。
+    if input.is_null() || raw.len() > APPROVAL_LIMIT || title.len() > APPROVAL_LIMIT
+        || super::chat::sanitize_error_detail(raw.trim()).as_deref() != Some(raw.trim())
+        || super::chat::sanitize_error_detail(title.trim()).as_deref() != Some(title.trim())
+        || selected(params, "allow_once")["outcome"] == "cancelled" {
+        return (selected(params, "reject_once"), Some("Grok 无法展示完整的工具审批信息，操作未执行。"));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let (send, receive) = oneshot::channel();
+    if PENDING.lock().map(|mut requests| requests.insert(id.clone(), send)).is_err() {
+        return (selected(params, "reject_once"), Some("Grok 工具审批状态不可用，操作未执行。"));
+    }
+    let mut pending = Pending { id, channel, status: "ended" };
+    if channel.send(json!({"type":"approvalRequest","requestId":pending.id,"toolName":name,
+        "inputJson":raw,"risk":"工具操作","toolTitle":title,"agentTask":task})).is_err() {
+        return (selected(params, "reject_once"), Some("Grok 无法显示工具审批，操作未执行。"));
+    }
+    match tokio::time::timeout(Duration::from_secs(300), receive).await {
+        Ok(Ok(true)) => { pending.status = "allowed"; (selected(params,"allow_once"), None) }
+        Ok(Ok(false)) => { pending.status = "denied"; (selected(params,"reject_once"), Some("已拒绝 Grok 请求的工具操作。")) }
+        _ => (selected(params,"reject_once"), Some("Grok 工具审批已过期，操作未执行。")),
+    }
+}
+
+async fn write(stdin: &mut tokio::process::ChildStdin, value: Value) -> Result<(), String> {
+    let mut line = serde_json::to_vec(&value).map_err(|_| "无法编码 Grok 请求")?;
+    line.push(b'\n');
+    stdin.write_all(&line).await.map_err(|_| "无法写入 Grok 请求".into())
+}
+
+fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+pub async fn stream(
+    child: &mut Child, abort: &mut watch::Receiver<bool>, cwd: &Path, prompt: &str,
+    channel: &Channel<Value>, task: Option<&str>, mut frame: impl FnMut(Value) -> Result<(), String>,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    let cwd = {
+        let path = cwd.to_string_lossy();
+        if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            std::path::PathBuf::from(format!(r"\\{unc}"))
+        } else {
+            std::path::PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path))
+        }
+    };
+    let work = async {
+        let mut stdin = child.stdin.take().ok_or("Grok 输入管道不可用")?;
+        let mut stdout = BufReader::new(child.stdout.take().ok_or("Grok 输出管道不可用")?);
+        write(&mut stdin, request(1,"initialize",json!({"protocolVersion":1,"clientCapabilities":{},
+            "clientInfo":{"name":"NestCraft","version":env!("CARGO_PKG_VERSION")}}))).await?;
+        let mut session = None::<String>;
+        let mut expected = 1;
+        let mut denied = None;
+        let mut line = Vec::new();
+        let mut tools = BTreeMap::<String, String>::new();
+        let mut startup_deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+        loop {
+            line.clear();
+            let mut bounded = (&mut stdout).take((MAX_FRAME + 1) as u64);
+            let read = tokio::select! {
+                result = bounded.read_until(b'\n', &mut line) => result.map_err(|_| "Grok 输出读取中断")?,
+                _ = tokio::time::sleep_until(startup_deadline), if expected != 3 => return Err("Grok 会话初始化超时".into()),
+            };
+            if read == 0 { return Err(denied.unwrap_or("Grok 进程退出前未返回本轮结果").into()); }
+            if line.len() > MAX_FRAME { return Err("Grok 单条输出超过上限".into()); }
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+            let method = v["method"].as_str();
+            let id = v.get("id");
+            let params = &v["params"];
+            if let (Some(method), Some(id)) = (method, id) {
+                if method == "session/request_permission" {
+                    let (outcome, reason) = if expected == 3 && params["sessionId"].as_str() == session.as_deref() {
+                        tokio::select! {
+                            // 审批期间进程异常退出时，立即释放旧请求。
+                            status = child.wait() => {
+                                let _ = status;
+                                return Err("Grok 等待工具审批时退出，操作未执行。".into());
+                            }
+                            decision = decide(channel, task, params) => decision,
+                        }
+                    } else { (json!({"outcome":"cancelled"}), None) };
+                    denied = reason.or(denied);
+                    write(&mut stdin,json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})).await?;
+                } else {
+                    write(&mut stdin,json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Client method not supported"}})).await?;
+                }
+                continue;
+            }
+            if id.and_then(Value::as_u64) == Some(expected) && method.is_none() {
+                if let Some(error) = v.get("error") {
+                    let msg = super::chat::sanitize_error_detail(error["message"].as_str().unwrap_or_default());
+                    frame(json!({"type":"error","message":msg.unwrap_or_else(|| "Grok 请求失败".into())}))?;
+                    return Err(denied.unwrap_or("Grok 请求失败，已保留本轮输出。").into());
+                }
+                let result = &v["result"];
+                match expected {
+                    1 => {
+                        if result["protocolVersion"].as_u64() != Some(1) { return Err("Grok 返回了不兼容的会话协议".into()); }
+                        expected = 2;
+                        startup_deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+                        write(&mut stdin, request(2,"session/new",json!({"cwd":cwd,"mcpServers":[]}))).await?;
+                    }
+                    2 => {
+                        let sid = result["sessionId"].as_str().filter(|id| !id.is_empty()).ok_or("Grok 未返回会话标识")?;
+                        session = Some(sid.into());
+                        expected = 3;
+                        write(&mut stdin, request(3,"session/prompt",json!({"sessionId":sid,"prompt":[{"type":"text","text":prompt}]}))).await?;
+                    }
+                    _ => {
+                        let reason = result["stopReason"].as_str().unwrap_or("unknown");
+                        if let Some(reason) = denied { return Err(reason.into()); }
+                        frame(json!({"type":"end","stopReason":reason,"sessionId":session}))?;
+                        return Ok(());
+                    }
+                }
+                continue;
+            }
+            if !matches!(method, Some("session/update" | "_x.ai/session/update" | "x.ai/session/update")) || params["sessionId"].as_str() != session.as_deref() { continue; }
+            forward_update(&params["update"], &mut tools, &mut frame)?;
+        }
+    };
+    if *abort.borrow() { return Ok(true); }
+    let result = tokio::select! { biased;
+        _ = abort.changed() => Ok(true),
+        result = work => result.map(|()| false),
+    };
+    // stdin 的拥有者在上面的返回/取消时已释放，正常结束给 CLI 时间写会话日志。
+    if *abort.borrow() || tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+    }
+    result
+}
+
+fn forward_update(update: &Value, tools: &mut BTreeMap<String, String>, frame: &mut impl FnMut(Value) -> Result<(), String>) -> Result<(), String> {
+    match update["sessionUpdate"].as_str() {
+        Some(kind @ ("agent_message_chunk" | "agent_thought_chunk")) => {
+            if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
+                frame(json!({"type":if kind == "agent_message_chunk" { "text" } else { "thought" }, "data":text}))?;
+            }
+        }
+        Some("tool_call") => {
+            if let Some(id) = update["toolCallId"].as_str() {
+                let name = update.pointer("/_meta/x.ai~1tool/name").and_then(Value::as_str)
+                    .or_else(|| update["title"].as_str()).unwrap_or("工具");
+                if tools.insert(id.into(), name.into()).is_none() {
+                    frame(json!({"type":"tool_call","id":id,"name":name}))?;
+                }
+            }
+        }
+        Some("tool_call_update") => {
+            if let (Some(id), Some(status @ ("completed" | "failed"))) = (update["toolCallId"].as_str(), update["status"].as_str()) {
+                if tools.remove(id).is_some() {
+                    let text = update["content"].as_array().into_iter().flatten()
+                        .filter_map(|part| part.pointer("/content/text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
+                    frame(json!({"type":"tool_result","id":id,"isError":status=="failed","data":text,
+                        "exitCode":update.pointer("/rawOutput/exit_code")}))?;
+                }
+            }
+        }
+        Some("turn_completed") => {
+            if let Some(usage) = update.get("usage").filter(|v| !v.is_null()) { frame(json!({"type":"usage","usage":usage}))?; }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn stop_error(frame: &Value) -> Option<&'static str> {
+    match frame["stopReason"].as_str() {
+        Some("end_turn") => None,
+        Some("cancelled" | "canceled" | "permission_cancelled") => Some("Grok 取消了本轮操作，已保留产生的内容。"),
+        Some("max_turn_requests" | "max_tokens") => Some("Grok 达到本轮执行上限，已保留产生的内容。"),
+        _ => Some("Grok 未正常完成本轮，已保留产生的内容。"),
+    }
+}

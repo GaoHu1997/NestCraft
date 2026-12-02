@@ -17,9 +17,6 @@ use tauri::ipc::Channel;
 use tokio::process::Child;
 use tokio::sync::watch;
 
-const DEFAULT_TIMEOUT_SECS: u64 = 300;
-const MIN_TIMEOUT_SECS: u64 = 30;
-const MAX_TIMEOUT_SECS: u64 = 1800;
 const MAX_TASK_CHARS: usize = 16_000;
 const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_RESULT_CHARS: usize = 8_000;
@@ -60,7 +57,6 @@ struct Params {
     task_name: String,
     model: String,
     permission: String,
-    timeout: Duration,
 }
 
 /// 参数校验全部在启动进程之前完成；未知 CLI、空任务、非法权限档直接拒绝。
@@ -71,6 +67,7 @@ fn parse_params(args: &Value) -> Result<Params, String> {
             return Err(format!("{key} 必须是字符串"));
         }
     }
+    // 兼容历史工具参数，仅校验类型，不用于进程生命周期。
     if object
         .get("timeoutSec")
         .is_some_and(|value| value.as_u64().is_none())
@@ -140,18 +137,12 @@ fn parse_params(args: &Value) -> Result<Params, String> {
         .to_string();
     crate::commands::chat::validate_permission(&cli, Some(permission.as_str()))
         .map_err(|e| format!("permission 不受该 CLI 支持：{e}"))?;
-    let timeout_secs = args
-        .get("timeoutSec")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_TIMEOUT_SECS)
-        .clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
     Ok(Params {
         cli,
         task,
         task_name,
         model,
         permission,
-        timeout: Duration::from_secs(timeout_secs),
     })
 }
 
@@ -210,6 +201,7 @@ fn platform_selections(
     ctx: &ToolContext,
     session_id: &str,
     params: &Params,
+    codex_host_dispatch: bool,
 ) -> Result<Vec<ModelSelection>, String> {
     if ctx.session_id.as_deref() != Some(session_id) {
         return Err("子代理会话身份与工具上下文不一致".into());
@@ -217,7 +209,7 @@ fn platform_selections(
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let (provider, model, effort, project): (Option<String>, Option<String>, Option<String>, Option<String>) = conn.query_row(
-        "SELECT providerId, modelId, effort, projectId FROM session WHERE id=?1 AND runner='platform'", [session_id],
+        "SELECT providerId, modelId, effort, projectId FROM session WHERE id=?1 AND (runner='platform' OR (?2=1 AND runner='cli' AND cliId='codex'))", rusqlite::params![session_id,codex_host_dispatch],
         |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).map_err(|_|"子代理所属平台会话不存在".to_string())?;
     if project != ctx.project_id {
@@ -288,9 +280,11 @@ fn prepare_model(
     cancel: &watch::Receiver<bool>,
     params: &Params,
     app: Option<&tauri::AppHandle>,
+    codex_host_dispatch: bool,
 ) -> Result<(ModelSelection, crate::commands::dispatch::DispatchConfig), String> {
+    let root = project_root(ctx)?;
     let mut reasons = Vec::new();
-    for mut selection in platform_selections(ctx, session_id, params)? {
+    for mut selection in platform_selections(ctx, session_id, params, codex_host_dispatch)? {
         if selection.provider_id.trim().is_empty() || selection.model.trim().is_empty() {
             reasons.push("未配置可用的 CLI 模型，主会话也未绑定供应商或模型".into());
             continue;
@@ -315,18 +309,37 @@ fn prepare_model(
                 }
             }
         }
-        match crate::commands::dispatch::resolve_subagent_provider_config(
-            &params.cli,
-            session_id,
-            agent_id,
-            generation,
-            cancel,
-            &selection.provider_id,
-            &selection.model,
-            &selection.effort,
-            &ctx.data_dir,
-            app,
-        ) {
+        let dispatch = match app {
+            Some(app) => crate::commands::dispatch::resolve_cli_subagent_provider_config(
+                &params.cli,
+                session_id,
+                agent_id,
+                generation,
+                cancel,
+                ctx.project_id.as_deref(),
+                ctx.execution_feature_id.as_deref(),
+                &selection.provider_id,
+                &selection.model,
+                &selection.effort,
+                &ctx.data_dir,
+                Some(app),
+                Some(&root),
+                codex_host_dispatch,
+            ),
+            None => crate::commands::dispatch::resolve_subagent_provider_config(
+                &params.cli,
+                session_id,
+                agent_id,
+                generation,
+                cancel,
+                &selection.provider_id,
+                &selection.model,
+                &selection.effort,
+                &ctx.data_dir,
+                None,
+            ),
+        };
+        match dispatch {
             Ok(dispatch) => return Ok((selection, dispatch)),
             Err(error) => reasons.push(error),
         }
@@ -340,12 +353,12 @@ fn prepare_model(
 }
 
 #[cfg(windows)]
-struct AgentProcessJob(windows_sys::Win32::Foundation::HANDLE);
+pub(crate) struct AgentProcessJob(windows_sys::Win32::Foundation::HANDLE);
 #[cfg(windows)]
 unsafe impl Send for AgentProcessJob {}
 #[cfg(windows)]
 impl AgentProcessJob {
-    fn assign(child: &Child) -> Result<Self, String> {
+    pub(crate) fn assign(child: &Child) -> Result<Self, String> {
         use windows_sys::Win32::System::JobObjects::*;
         let process = child.raw_handle().ok_or("子代理进程已退出")?;
         unsafe {
@@ -475,6 +488,7 @@ fn emit_payload(
 
 #[derive(Default)]
 struct Sink {
+    observed_usage: std::collections::HashMap<String, (i64, i64, i64)>,
     output: String,
     usage: Option<(i64, i64, i64)>,
     failed: Option<String>,
@@ -663,6 +677,38 @@ fn usage_tokens(v: &Value) -> Option<(i64, i64, i64)> {
 
 /// 解析一行 CLI 输出为待上报的事件载荷（`subagent` 事件除 id/task/status/cli 外的字段）。
 fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
+    let before = sink.usage;
+    let mut events = parse_line_content(v, cli, sink);
+    let child = v.get("parent_tool_use_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
+    if cli == "claude" && !child {
+        let typ = v["type"].as_str().unwrap_or("");
+        let event = if typ == "stream_event" { &v["event"] } else { v };
+        let id = event.pointer("/message/id").and_then(Value::as_str).map(str::to_owned)
+            .unwrap_or_else(|| sink.current_message.clone());
+        if !id.is_empty() && matches!(event["type"].as_str(), Some("message_start" | "message_delta" | "assistant")) {
+            let usage = event.pointer("/message/usage").or_else(|| event.get("usage"));
+            if let Some(usage) = usage {
+                let prior = sink.observed_usage.get(&id).copied();
+                let input = usage["input_tokens"].as_i64().filter(|value| *value >= 0).or(prior.map(|v| v.0));
+                let output = usage["output_tokens"].as_i64().filter(|value| *value >= 0).or(prior.map(|v| v.1));
+                let cache = usage["cache_read_input_tokens"].as_i64().filter(|value| *value >= 0).or(prior.map(|v| v.2)).unwrap_or(0);
+                if let (Some(input), Some(output)) = (input, output) {
+                    sink.observed_usage.insert(id, (input, output, cache));
+                    sink.usage = sink.observed_usage.values().try_fold((0i64,0i64,0i64), |sum, value|
+                        Some((sum.0.checked_add(value.0)?, sum.1.checked_add(value.1)?, sum.2.checked_add(value.2)?)));
+                }
+            }
+        }
+    }
+    if sink.usage != before {
+        if let Some((input, output, _)) = sink.usage {
+            if let Some(tokens) = input.checked_add(output) { events.push(json!({"kind":"usage","tokens":tokens})); }
+        }
+    }
+    events
+}
+
+fn parse_line_content(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
     let mut events = Vec::new();
     let typ = v.get("type").and_then(Value::as_str).unwrap_or("");
     if cli == "grok" {
@@ -674,8 +720,25 @@ fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
                 events.extend(sink.text_event(id, kind, text, "delta"));
             }
             "usage" => sink.usage = usage_tokens(v),
+            "tool_call" => {
+                if let (Some(id), Some(name)) = (v["id"].as_str(), v["name"].as_str()) {
+                    events.extend(sink.tool_event(id, name, &json!({})));
+                }
+            }
+            "tool_result" => {
+                if let Some(id) = v["id"].as_str() {
+                    if sink.seen_results.insert(id.into()) {
+                        events.push(json!({"kind":"tool_result","toolCallId":id,
+                            "content":clipped(v["data"].as_str().unwrap_or_default(),MAX_EVENT_CHARS),
+                            "isError":v["isError"],"exitCode":v["exitCode"]}));
+                    }
+                }
+            }
             "end" => {
                 sink.completed_frame = true;
+                if let Some(message) = super::grok::stop_error(v) {
+                    sink.failed = Some(message.into());
+                }
                 sink.resume_ref = v
                     .get("sessionId")
                     .and_then(Value::as_str)
@@ -970,7 +1033,6 @@ pub struct AgentRun {
     pub provider_id: String,
     pub effort: String,
     pub permission: String,
-    pub timeout: Duration,
     pub prompt: String,
     /// CLI 原生会话引用；`Some` 表示续接（claude `--resume` / codex `exec resume`）。
     pub resume_ref: Option<String>,
@@ -1011,23 +1073,40 @@ async fn run_agent_with_dispatch(
     let root = project_root(ctx)?;
     let started = Instant::now();
     let mut abort_rx = abort.clone();
-    let deadline = tokio::time::Instant::now() + run.timeout;
 
     // 生命周期覆盖进程读取与退出；Drop 仅删除本次含凭证临时配置，原生线程目录保留。
     let dispatch = match prepared {
         Some(dispatch) => dispatch,
-        None => crate::commands::dispatch::resolve_subagent_provider_config(
-            &run.cli,
-            &identity.parent_session_id,
-            &run.agent_id,
-            identity.generation,
-            abort,
-            &run.provider_id,
-            &run.model,
-            &run.effort,
-            &ctx.data_dir,
-            app,
-        )?,
+        None => match app {
+            Some(app) => crate::commands::dispatch::resolve_cli_subagent_provider_config(
+                &run.cli,
+                &identity.parent_session_id,
+                &run.agent_id,
+                identity.generation,
+                abort,
+                ctx.project_id.as_deref(),
+                ctx.execution_feature_id.as_deref(),
+                &run.provider_id,
+                &run.model,
+                &run.effort,
+                &ctx.data_dir,
+                Some(app),
+                Some(&root),
+                false,
+            )?,
+            None => crate::commands::dispatch::resolve_subagent_provider_config(
+                &run.cli,
+                &identity.parent_session_id,
+                &run.agent_id,
+                identity.generation,
+                abort,
+                &run.provider_id,
+                &run.model,
+                &run.effort,
+                &ctx.data_dir,
+                None,
+            )?,
+        },
     };
 
     let mut child = crate::commands::chat::spawn_cli(
@@ -1049,7 +1128,7 @@ async fn run_agent_with_dispatch(
         }
     };
 
-    emit(channel, run, identity, sequence, "running", json!({}));
+    emit(channel, run, identity, sequence, "running", json!({"processStarted":true}));
 
     // stderr 只收集不返回：可能包含路径、凭证或私有正文。
     let stderr_buf = Arc::new(Mutex::new(String::new()));
@@ -1072,9 +1151,20 @@ async fn run_agent_with_dispatch(
         });
     }
 
+    let mut sink = Sink::default();
+    let grok = run.cli == "grok";
     let mut aborted = *abort_rx.borrow();
-    let mut timed_out = false;
-    if !aborted {
+    if !aborted && grok {
+        match super::grok::stream(&mut child, &mut abort_rx, &root, &run.prompt, channel, Some(&run.task_summary), |value| {
+            for payload in parse_line(&value, &run.cli, &mut sink) {
+                emit(channel, run, identity, sequence, "running", payload);
+            }
+            Ok(())
+        }).await {
+            Ok(stopped) => aborted = stopped,
+            Err(error) => sink.failed = Some(error),
+        }
+    } else if !aborted {
         tokio::select! {
             result = write_prompt(&mut child, &run.prompt) => {
                 result?;
@@ -1082,19 +1172,15 @@ async fn run_agent_with_dispatch(
             _ = abort_rx.changed() => {
                 aborted = *abort_rx.borrow();
             }
-            _ = tokio::time::sleep_until(deadline) => {
-                timed_out = true;
-            }
         }
     }
-    if aborted || timed_out {
+    if aborted {
         #[cfg(windows)]
         process_job.terminate();
         let _ = child.kill().await;
     }
 
-    let mut sink = Sink::default();
-    if !aborted && !timed_out {
+    if !aborted && !grok {
         let mut stdout =
             tokio::io::BufReader::new(child.stdout.take().ok_or("子代理输出管道不可用")?);
         use tokio::io::{AsyncBufReadExt, AsyncReadExt};
@@ -1109,13 +1195,6 @@ async fn run_agent_with_dispatch(
                 break;
             }
             tokio::select! {
-                _ = tokio::time::sleep_until(deadline) => {
-                    timed_out = true;
-                    #[cfg(windows)]
-                    process_job.terminate();
-                    let _ = child.kill().await;
-                    break;
-                }
                 _ = abort_rx.changed() => {
                     if *abort_rx.borrow() {
                         aborted = true;
@@ -1159,8 +1238,8 @@ async fn run_agent_with_dispatch(
 
     let mut status = if aborted {
         "stopped"
-    } else if timed_out {
-        "failed"
+    } else if grok {
+        if sink.completed_frame && sink.failed.is_none() { "done" } else { "failed" }
     } else {
         match tokio::select! {
             waited = child.wait() => Some(waited),
@@ -1171,13 +1250,6 @@ async fn run_agent_with_dispatch(
                 aborted = true;
                 None
             }
-            _ = tokio::time::sleep_until(deadline) => {
-                #[cfg(windows)]
-                process_job.terminate();
-                let _ = child.kill().await;
-                timed_out = true;
-                None
-            }
         } {
             Some(Ok(exit)) if exit.success() => "done",
             _ => "failed",
@@ -1185,8 +1257,6 @@ async fn run_agent_with_dispatch(
     };
     if aborted {
         status = "stopped";
-    } else if timed_out {
-        status = "failed";
     }
     if status == "done" && !sink.completed_frame && sink.failed.is_none() {
         sink.failed = Some("子代理输出缺少完成帧，未确认成功".into());
@@ -1204,8 +1274,6 @@ async fn run_agent_with_dispatch(
     let tokens = sink.usage.map(|(input, output, _)| input + output);
     let reason = if status == "stopped" {
         Some("子代理已停止".to_string())
-    } else if timed_out {
-        Some(format!("子代理执行超时（{}ms）", run.timeout.as_millis()))
     } else if status == "failed" {
         Some(
             sink.failed
@@ -1314,7 +1382,6 @@ struct AgentEntry {
     provider_id: String,
     effort: String,
     permission: String,
-    timeout: Duration,
     status: AgentStatus,
     output: String,
     tokens: Option<i64>,
@@ -1582,6 +1649,21 @@ pub fn spawn_cli_subagent_for_tool(
     abort: &watch::Receiver<bool>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<AgentSnapshot, String> {
+    spawn_cli_subagent_for_tool_scoped(ctx,session_id,parent_tool_call_id,args,channel,abort,app,false)
+}
+
+/// 仅本轮宿主桥接可调用；普通 MCP 不拥有此入口，也不能传入调用主体开关。
+pub(crate) fn spawn_codex_host_subagent(
+    ctx: &ToolContext, session_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
+    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+) -> Result<AgentSnapshot, String> {
+    spawn_cli_subagent_for_tool_scoped(ctx,session_id,parent_tool_call_id,args,channel,abort,app,true)
+}
+
+fn spawn_cli_subagent_for_tool_scoped(
+    ctx: &ToolContext, session_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
+    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>, codex_host_dispatch: bool,
+) -> Result<AgentSnapshot, String> {
     if *abort.borrow() {
         return Err("主会话已停止，不能派发子代理".into());
     }
@@ -1600,7 +1682,7 @@ pub fn spawn_cli_subagent_for_tool(
             ..
         },
         dispatch,
-    ) = prepare_model(ctx, session_id, &agent_id, 1, &cancel_rx, &params, app)?;
+    ) = prepare_model(ctx, session_id, &agent_id, 1, &cancel_rx, &params, app, codex_host_dispatch)?;
     if *abort.borrow() || *cancel_rx.borrow() {
         return Err("主会话已停止，不能派发子代理".into());
     }
@@ -1619,7 +1701,6 @@ pub fn spawn_cli_subagent_for_tool(
         provider_id: provider_id.clone(),
         effort: effort.clone(),
         permission: params.permission.clone(),
-        timeout: params.timeout,
         prompt: params.task.clone(),
         resume_ref: None,
     };
@@ -1632,7 +1713,6 @@ pub fn spawn_cli_subagent_for_tool(
         provider_id,
         effort,
         permission: params.permission.clone(),
-        timeout: params.timeout,
         status: AgentStatus::Running,
         output: String::new(),
         tokens: None,
@@ -1733,7 +1813,6 @@ pub fn send_subagent_message(
         provider_id: entry.provider_id.clone(),
         effort: entry.effort.clone(),
         permission: entry.permission.clone(),
-        timeout: entry.timeout,
         prompt: message.to_string(),
         resume_ref: Some(resume_ref),
     };
@@ -1912,7 +1991,6 @@ pub(crate) fn seed_notification(session_id: &str, snapshot: AgentSnapshot) {
                 provider_id: String::new(),
                 effort: String::new(),
                 permission: "agent".into(),
-                timeout: Duration::from_secs(30),
                 status: AgentStatus::Done,
                 output: snapshot.output.clone(),
                 tokens: snapshot.tokens,
@@ -1997,14 +2075,16 @@ mod tests {
     }
 
     #[test]
-    fn cr115_defaults_and_timeout_clamp() {
-        let p = parse_params(&json!({"cli": "codex", "task": "跑一下测试"})).unwrap();
-        assert_eq!(p.permission, "agent");
-        assert_eq!(p.timeout, Duration::from_secs(DEFAULT_TIMEOUT_SECS));
-        let low = parse_params(&json!({"cli": "claude", "task": "x", "timeoutSec": 1})).unwrap();
-        assert_eq!(low.timeout, Duration::from_secs(MIN_TIMEOUT_SECS));
-        let high = parse_params(&json!({"cli": "grok", "task": "x", "timeoutSec": 99999})).unwrap();
-        assert_eq!(high.timeout, Duration::from_secs(MAX_TIMEOUT_SECS));
+    fn cr115_defaults_and_legacy_timeout_parameter() {
+        let defaults = parse_params(&json!({"cli": "claude", "task": "x"})).unwrap();
+        assert_eq!(defaults.permission, "agent");
+        for seconds in [0, 1, 99999] {
+            let legacy = parse_params(&json!({"cli": "claude", "task": "x", "timeoutSec": seconds})).unwrap();
+            assert_eq!(legacy.permission, defaults.permission);
+            assert_eq!(legacy.task, defaults.task);
+            assert_eq!(legacy.cli, defaults.cli);
+        }
+        assert!(parse_params(&json!({"cli": "claude", "task": "x", "timeoutSec": "bad"})).is_err());
     }
 
     #[test]
@@ -2155,7 +2235,6 @@ mod tests {
             provider_id: "p".into(),
             effort: String::new(),
             permission: "agent".into(),
-            timeout: Duration::from_secs(30),
             prompt: "完整任务".into(),
             resume_ref: None,
         };
@@ -2232,6 +2311,21 @@ mod tests {
         parse_line(&result, "claude", &mut sink);
         assert_eq!(sink.usage, Some((10, 5, 2)));
         assert_eq!(sink.output, "你好");
+    }
+
+    #[test]
+    fn bug041_claude_child_usage_streams_before_result_and_dedups_snapshots() {
+        let mut sink = Sink::default();
+        let start = json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":0}}}});
+        assert_eq!(parse_line(&start,"claude",&mut sink).last().unwrap()["tokens"],10);
+        let delta = json!({"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":5}}});
+        assert_eq!(parse_line(&delta,"claude",&mut sink).last().unwrap()["tokens"],15);
+        assert!(parse_line(&delta,"claude",&mut sink).is_empty());
+        let final_message = json!({"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"output_tokens":5}}});
+        assert!(parse_line(&final_message,"claude",&mut sink).is_empty());
+        let start2 = json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m2","usage":{"input_tokens":20,"output_tokens":0}}}});
+        assert_eq!(parse_line(&start2,"claude",&mut sink).last().unwrap()["tokens"],35);
+        assert!(!sink.completed_frame);
     }
 
     #[test]
@@ -2378,6 +2472,19 @@ mod tests {
     }
 
     #[test]
+    fn bug031_grok_cancellation_is_not_completed_success() {
+        let mut sink = Sink::default();
+        parse_line(&json!({"type":"text","data":"准备调用工具"}),"grok",&mut sink);
+        parse_line(&json!({"type":"end","stopReason":"cancelled","sessionId":"grok-thread"}),"grok",&mut sink);
+        assert!(sink.completed_frame);
+        assert!(sink.failed.as_deref().is_some_and(|reason|reason.contains("取消")));
+        assert_eq!(sink.output,"准备调用工具");
+        let mut success=Sink::default();
+        parse_line(&json!({"type":"end","stopReason":"end_turn"}),"grok",&mut success);
+        assert!(success.completed_frame && success.failed.is_none());
+    }
+
+    #[test]
     fn cr115_outcome_tool_text_is_truncated() {
         let outcome = CliSubagentOutcome {
             agent_id: "agent-1".into(),
@@ -2407,7 +2514,6 @@ mod tests {
             provider_id: String::new(),
             effort: String::new(),
             permission: "agent".into(),
-            timeout: Duration::from_secs(30),
             status: AgentStatus::Running,
             output: String::new(),
             tokens: None,
@@ -2487,7 +2593,6 @@ mod tests {
             provider_id: String::new(),
             effort: String::new(),
             permission: "agent".into(),
-            timeout: Duration::from_secs(30),
             prompt: "原任务".into(),
             resume_ref: None,
         };
@@ -2505,7 +2610,6 @@ mod tests {
             provider_id: String::new(),
             effort: String::new(),
             permission: "agent".into(),
-            timeout: Duration::from_secs(30),
             prompt: "original".into(),
             resume_ref: None,
         };

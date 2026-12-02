@@ -854,6 +854,66 @@ fn ledger_claim_fence_attempt_owner_and_project_root_grant() {
 }
 
 #[test]
+fn project_orchestration_authorization_defaults_to_granted_until_revoked() {
+    let c = store::test_db();
+    assert!(store::authorized(&c, "q").is_ok());
+    c.execute("UPDATE project SET rootUri='changed' WHERE id='q'", [])
+        .unwrap();
+    assert!(store::authorized(&c, "q").is_ok());
+    c.execute("INSERT INTO orchestration_authorization(projectId,enabled,actor,reason,rootUri,createdAt,updatedAt) VALUES('q',0,'local-user','撤销测试','changed',0,0)", []).unwrap();
+    assert!(store::authorized(&c, "q").is_err());
+    c.execute(
+        "UPDATE orchestration_authorization SET enabled=1,reason='恢复测试' WHERE projectId='q'",
+        [],
+    )
+    .unwrap();
+    assert!(store::authorized(&c, "q").is_ok());
+    c.execute("UPDATE project SET rootUri='again' WHERE id='q'", [])
+        .unwrap();
+    assert!(store::authorized(&c, "q").is_err());
+}
+
+#[test]
+fn legacy_authorization_migration_returns_to_default_grant() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "PRAGMA foreign_keys=ON;
+         CREATE TABLE project(id TEXT PRIMARY KEY,type TEXT NOT NULL,rootUri TEXT NOT NULL);
+         INSERT INTO project VALUES('p','code','.');
+         CREATE TABLE orchestration_authorization (
+           projectId TEXT PRIMARY KEY REFERENCES project(id) ON DELETE RESTRICT,
+           enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),
+           actor TEXT NOT NULL, reason TEXT NOT NULL,
+           createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL
+         );
+         INSERT INTO orchestration_authorization VALUES('p',0,'local-user','历史未授权',0,0);",
+    )
+    .unwrap();
+    store::ensure_schema(&c).unwrap();
+    assert!(store::authorized(&c, "p").is_ok());
+    let count: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM orchestration_authorization",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn stale_migration_disable_does_not_override_explicit_revoke() {
+    let c = store::test_db();
+    c.execute("INSERT INTO orchestration_authorization(projectId,enabled,actor,reason,rootUri,createdAt,updatedAt) VALUES('q',0,'local-user','历史迁移','',0,0)", []).unwrap();
+    assert!(store::authorized(&c, "q").is_err());
+    store::ensure_schema(&c).unwrap();
+    assert!(store::authorized(&c, "q").is_ok());
+    c.execute("INSERT INTO orchestration_authorization(projectId,enabled,actor,reason,rootUri,createdAt,updatedAt) VALUES('q',0,'local-user','显式撤销','.',0,0) ON CONFLICT(projectId) DO UPDATE SET enabled=0,reason='显式撤销',rootUri='.'", []).unwrap();
+    store::ensure_schema(&c).unwrap();
+    assert!(store::authorized(&c, "q").is_err());
+}
+
+#[test]
 fn branch_expression_is_data_only() {
     for bad in [
         "verdict = pass",

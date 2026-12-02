@@ -30,18 +30,15 @@ import { json } from "@codemirror/lang-json";
 import * as api from "@/api";
 import { directoryPage } from "@/api/editor-performance";
 import { Confirm, Empty, renderMarkdown, useToast } from "@/components/ui";
-import { Icon } from "@/components/icons";
 import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { FileTree } from "./FileTree";
-import { EditorTabs, baseName } from "./EditorTabs";
-import { Breadcrumbs } from "./navigation/Breadcrumbs";
+import { EditorTabs, baseName, type TabCloseAction } from "./EditorTabs";
 import { GotoPopup } from "./navigation/GotoPopup";
 import { navigationExtension, onGotoPicker, pickGotoTarget, closeGotoPicker, gotoImplementationsAt, gotoSupertypesAt } from "./navigation/goto";
 import type { GotoPickerState, GotoDeps } from "./navigation/goto";
 import { inheritanceGutter } from "./navigation/InheritanceGutter";
 import { FileContextMenu, type ContextMenuEntry } from "./FileContextMenu";
 import { sharedIndex, resetSharedIndex } from "./navigation/symbols";
-import type { SymbolIndex } from "./navigation/symbols";
 import { historyBack, historyForward, clearHistory } from "./navigation/history";
 import { DirtyTracker, SaveQueue } from "./performance-model";
 import { loadDocument, DocumentSaveSession } from "./document-session";
@@ -237,7 +234,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     default: 351, min: 180, max: 480, side: "left", containerRef, minCenter: 320,
     visible: hideTree ? false : undefined, disabled: !visible || hideTree,
   });
-  const [closeTarget, setCloseTarget] = useState<string | null>(null);
+  const [closeTarget, setCloseTarget] = useState<{ tabs: Tab[]; reviewed: Map<Tab, Text | undefined>; batch: boolean } | null>(null);
   const [openingStatus, setOpeningStatus] = useState<string | null>(null);
   const [discardTarget, setDiscardTarget] = useState<string | null>(null);
   const visibleRef = useRef(visible);
@@ -258,17 +255,11 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   const openFileRef = useRef<(path: string, opts?: { preview?: boolean }) => Promise<void>>(async () => {});
   /** locateTarget 的转发 ref：编辑器扩展在渲染期创建，早于 locateTarget 定义（CR-090 导航）。 */
   const locateTargetRef = useRef<(path: string, line?: number, col?: number) => Promise<void>>(async () => {});
-  const [navIndex, setNavIndex] = useState<SymbolIndex | null>(null);
-  const [navText, setNavText] = useState<string | null>(null);
-  const [navLine, setNavLine] = useState(1);
-  const [navTick, setNavTick] = useState(0);
-  const navTickTimer = useRef<number | undefined>(undefined);
   const [picker, setPicker] = useState<GotoPickerState>({ open: false, title: "", targets: [] });
   const [editorMenu, setEditorMenu] = useState<{ x: number; y: number; offset: number } | null>(null);
   const [singleClickOpen, setSingleClickOpen] = useState<boolean>(() => {
     try { return localStorage.getItem("cda.singleClickOpen") === "1"; } catch { return false; }
   });
-  const [toolsMenu, setToolsMenu] = useState<{ x: number; y: number } | null>(null);
   // 会话实例由CodeArea而非文件树DOM持有，折叠/切页复用；根或项目变化隔离并释放旧I/O。
   const directorySession = useMemo(() => new DirectoryTreeSession((path, cursor) => directoryPage(rootUri, path, cursor)), [rootUri, projectId]);
   useEffect(() => () => directorySession.dispose(), [directorySession]);
@@ -324,11 +315,6 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       const tab = path ? tabsRef.current.find(t => t.path === path) : null;
       if (!tab || tab.binary || tab.windowOnly || tab.suspended) return;
       tab.state = u.state;
-      if (u.docChanged || u.selectionSet) {
-        // 面包屑跟随光标/文档，200ms 节流，避免每次光标移动都整块重渲染（CR-090）。
-        window.clearTimeout(navTickTimer.current);
-        navTickTimer.current = window.setTimeout(() => setNavTick(n => n + 1), 200);
-      }
       if (!u.docChanged) return;
       tab.tracker?.update(u.state.doc);
       window.clearTimeout(tab.autoSaveTimer);
@@ -450,7 +436,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   useEffect(() => {
     const key = JSON.stringify([projectId ?? "", rootUri]); activeScope.current = key;
     rootUriRef.current = rootUri; fileRequestRef.current++; openingRef.current.clear();
-    setCloseTarget(null); setDiscardTarget(null); setOpeningStatus(null); setToolsMenu(null);
+    setCloseTarget(null); setDiscardTarget(null); setOpeningStatus(null);
     const parked = parkedSessions.get(key); parkedSessions.delete(key);
     tabsRef.current = parked?.tabs ?? []; activeRef.current = parked?.active ?? null;
     liveSessions.set(sessionOwner, () => tabsRef.current);
@@ -512,7 +498,6 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
         }
       }
       rerender();
-      setNavTick(n => n + 1);
     },
     [extensions, applyCompartments, rerender, saveTab]
   );
@@ -612,29 +597,69 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     rerender();
   }, [rerender]);
 
-  const removeTab = useCallback(
-    (path: string) => {
-      const idx = tabsRef.current.findIndex(t => t.path === path);
-      if (idx < 0) return;
-      const removed = tabsRef.current[idx];
-      if (removed.saving || removed.queue?.busy || removed.saveSession?.unresolved) { toast("文件仍在保存，请等待结果；草稿已保留", "warn"); return; }
-      window.clearTimeout(removed.autoSaveTimer); removed.tracker?.dispose(); removed.queue?.dispose();
-      const rest = tabsRef.current.filter(t => t.path !== path);
-      tabsRef.current = rest;
-      if (activeRef.current === path) {
-        const next = rest[idx] ?? rest[idx - 1] ?? null;
-        activeRef.current = null; // 关闭动作不再回存状态
-        activate(next ? next.path : null);
-      } else {
-        rerender();
-      }
-    },
-    [activate, rerender, toast]
-  );
+  const savePending = (tab: Tab) => !!(tab.saving || tab.queue?.busy || tab.saveSession?.unresolved);
+  const hasDraft = (tab: Tab) => tab.dirty || !!tab.saveError;
 
-  const closeTab = (path: string) => {
-    const tab = tabsRef.current.find(t => t.path === path);
-    if (tab?.dirty) setCloseTarget(path); else removeTab(path);
+  const removeTabs = useCallback((targets: Tab[]) => {
+    const original = tabsRef.current;
+    const removing = new Set(targets);
+    if (!targets.length || targets.some(tab => !original.includes(tab))) return;
+    if (targets.some(savePending)) {
+      toast("文件保存尚未结束，页签和草稿已保留", "warn");
+      return;
+    }
+    const index = original.findIndex(tab => tab.path === activeRef.current);
+    for (const tab of targets) {
+      window.clearTimeout(tab.autoSaveTimer);
+      tab.tracker?.dispose();
+      tab.queue?.dispose();
+    }
+    tabsRef.current = original.filter(tab => !removing.has(tab));
+    if (index >= 0 && removing.has(original[index])) {
+      const next = original.slice(index + 1).find(tab => !removing.has(tab))
+        ?? original.slice(0, index).reverse().find(tab => !removing.has(tab));
+      activeRef.current = null;
+      activate(next?.path ?? null);
+      if (next?.suspended) void openFileRef.current(next.path);
+    } else {
+      rerender();
+    }
+  }, [activate, rerender, toast]);
+
+  const removeTab = useCallback((path: string) => {
+    const tab = tabsRef.current.find(item => item.path === path);
+    if (tab) removeTabs([tab]);
+  }, [removeTabs]);
+
+  const requestClose = (path: string, action: TabCloseAction = "close") => {
+    const tabs = tabsRef.current;
+    const index = tabs.findIndex(tab => tab.path === path);
+    if (index < 0) return;
+    let targets: Tab[];
+    switch (action) {
+      case "close": targets = [tabs[index]]; break;
+      case "others": targets = tabs.filter((_, i) => i !== index); break;
+      case "left": targets = tabs.slice(0, index); break;
+      case "right": targets = tabs.slice(index + 1); break;
+      case "all": targets = tabs.slice(); break;
+      case "unmodified": targets = tabs.filter(tab => !hasDraft(tab) && !savePending(tab)); break;
+    }
+    if (targets.some(savePending)) {
+      toast("文件保存尚未结束，页签和草稿已保留", "warn");
+      return;
+    }
+    const reviewed = new Map(targets.filter(hasDraft).map(tab => [tab, tab.state?.doc]));
+    if (reviewed.size) setCloseTarget({ tabs: targets, reviewed, batch: action !== "close" });
+    else removeTabs(targets);
+  };
+
+  const confirmClose = () => {
+    if (!closeTarget) return;
+    const changed = closeTarget.tabs.some(tab => hasDraft(tab)
+      && (!closeTarget.reviewed.has(tab) || closeTarget.reviewed.get(tab) !== tab.state?.doc));
+    if (changed) toast("未保存内容已变化，请重新选择关闭操作", "warn");
+    else removeTabs(closeTarget.tabs);
+    setCloseTarget(null);
   };
 
   /* ---------- CR-090：页签重排 / 预览转正 / 文件增删改联动 ---------- */
@@ -659,7 +684,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     for (const p of paths) {
       const tab = tabsRef.current.find(t => t.path === p);
       if (!tab) continue;
-      if (tab.dirty || tab.saving || tab.saveSession?.unresolved) toast(`「${baseName(p)}」有未保存修改，已保留页签`, "warn");
+      if (hasDraft(tab) || savePending(tab)) toast(`「${baseName(p)}」有未保存修改，已保留页签`, "warn");
       else removeTab(p);
     }
   }, [removeTab, toast]);
@@ -676,29 +701,12 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   useEffect(() => {
     resetSharedIndex();
     clearHistory();
-    let alive = true;
-    setNavIndex(null);
-    setNavText(null);
-    const timer = window.setTimeout(() => {
-      sharedIndex(rootUri).then(idx => { if (alive) setNavIndex(idx); }).catch(() => {});
-    }, 800);
-    return () => { alive = false; window.clearTimeout(timer); };
+    const timer = window.setTimeout(() => { void sharedIndex(rootUri).catch(() => {}); }, 800);
+    return () => window.clearTimeout(timer);
   }, [rootUri]);
 
   // 多目标选择器：goto.ts 通过订阅驱动，只有 pickGotoTarget 才记录历史并跳转。
   useEffect(() => onGotoPicker(setPicker), []);
-
-  // 面包屑数据：只在节流 tick / 索引就绪 / 显隐变化时读取文档文本。
-  useEffect(() => {
-    const path = activeRef.current;
-    const tab = path ? tabsRef.current.find(t => t.path === path) : null;
-    const view = viewRef.current;
-    if (!path || !tab || tab.binary || tab.windowOnly || !view) { setNavText(null); setNavLine(1); return; }
-    try {
-      setNavText(view.state.doc.toString());
-      setNavLine(view.state.doc.lineAt(view.state.selection.main.head).number);
-    } catch { setNavText(null); }
-  }, [navTick, navIndex, visible]);
 
   // CR-094：Ctrl+Alt+B 跳实现、Ctrl+U 跳父类型（IntelliJ 键位）。
   // 允许 CodeMirror 的 contenteditable 接收，但排除真实输入框与已打开的弹窗。
@@ -852,7 +860,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   }, [visible, showEditor, activeTab]);
 
   return (
-    <div ref={containerRef} className={`cda ${className ?? ""}`} data-ui-version="UI-CR125-v2">
+    <div ref={containerRef} className={`cda ${className ?? ""}`} data-ui-version="UI-CR132-v1">
       <aside {...treePane.paneProps} id={treeId} className={`cda-aside ${treePane.paneProps.className}`} aria-label="文件树">
         {treePane.overlay && <PaneClose pane={treePane} label="文件树" className="cda-tree-close btn sm" />}
         <FileTree
@@ -874,35 +882,44 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       </aside>
       <section className="cda-main">
         <div className="cda-tabs-wrap"><EditorTabs
-          tabs={tabs.map(t => ({ path: t.path, dirty: t.dirty, preview: t.isPreview }))}
+          key={JSON.stringify([projectId, rootUri])}
+          visible={visible}
+          tabs={tabs.map(tab => ({
+            path: tab.path, dirty: hasDraft(tab), preview: tab.isPreview,
+            canCloseClean: !hasDraft(tab) && !savePending(tab),
+            canPreview: !tab.binary && !tab.windowOnly && !tab.suspended,
+            showingPreview: tab.preview,
+            canDiscard: hasDraft(tab) && !savePending(tab) && !!tab.state,
+          }))}
           active={active}
-          onSelect={p => void openFile(p)}
-          onClose={closeTab}
+          onSelect={path => {
+            const tab = tabsRef.current.find(item => item.path === path);
+            if (tab) void openFile(path, { preview: tab.isPreview });
+          }}
+          onClose={requestClose}
           onReorder={reorderTabs}
           onKeep={keepTab}
+          onTogglePreview={path => {
+            const tab = tabsRef.current.find(item => item.path === path);
+            if (!tab || tab.binary || tab.windowOnly || tab.suspended) return;
+            tab.preview = !tab.preview;
+            activate(path);
+          }}
+          onDiscard={setDiscardTarget}
+          onShowTree={!hideTree && !treePane.visible ? () => treePane.setVisible(true) : undefined}
         />
-        <div className="cda-tab-tools">
-          {!hideTree && !treePane.visible && <PaneToggle pane={treePane} label="文件树" controls={treeId} className="btn sm" />}
-          {activeTab && !activeTab.binary && <span className="cda-save-state small muted" role="status" title={activeTab.windowOnly ? "大文件只读窗口" : activeTab.saveError ?? undefined}>{activeTab.windowOnly ? "大文件窗口" : activeTab.saving ? "保存中…" : activeTab.saveError ? "保存失败 · 内容已保留" : activeTab.dirty ? "未保存" : "已保存"}</span>}
-          {activeTab?.saveError && <button className="btn sm" onClick={() => void saveActive()}>重试</button>}
-          <button className="btn icon sm ghost" type="button" aria-label="编辑器更多操作" title="更多操作" aria-haspopup="menu" aria-expanded={!!toolsMenu} onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setToolsMenu({ x: r.right - 196, y: r.bottom + 4 }); }}><Icon name="more" size={14} /></button>
-        </div></div>
-        {active && activeTab && !activeTab.binary && (
-          <Breadcrumbs
-            path={active}
-            text={navText}
-            index={navIndex}
-            line={navLine}
-            onNavigate={(line, col) => { if (active) void locateTarget(active, line, col); }}
-          />
-        )}
+          {!hideTree && !treePane.visible && <PaneToggle pane={treePane} label="文件树" controls={treeId} className="btn sm cda-tree-toggle" />}
+        </div>
         {isMarkdown && <div className="cda-mode-bar"><span>Markdown</span><span className="spacer" /><div className="segment cda-mode" role="group" aria-label="Markdown模式">
           <button type="button" aria-pressed={showReading} onClick={() => changeMode("reading")}>阅读</button>
           <button type="button" aria-pressed={showEditor} onClick={() => changeMode("editing")}>编辑</button>
         </div></div>}
         {isMarkdown && <div className="cda-reading-note">当前编辑缓冲 · 不执行HTML／脚本，不自动读取本地或外联资源</div>}
         {openingStatus && <div className="cda-perf-notice" role="status">{openingStatus} · 当前文档仍可编辑</div>}
-        {activeTab?.saveError && <div className="cda-perf-notice error" role="alert">{activeTab.saveError} · 当前草稿已保留。</div>}
+        {activeTab?.saveError && <div className="cda-perf-notice error cda-save-error">
+          <span role="alert">{activeTab.saveError} · 当前草稿已保留。</span>
+          <button className="btn sm" type="button" onClick={() => void saveActive()}>重试</button>
+        </div>}
         <div className="cda-stage">
           <div className={`cda-editor ${showEditor ? "" : "hide"}`} ref={hostRef} aria-hidden={!showEditor} />
           {showWindow && activeTab && <WindowPreview key={activeTab.path} rootUri={rootUri} path={activeTab.path} buffer={activeTab.windowOnly ? undefined : activeTab.state?.doc} onClose={() => { if (activeTab.windowOnly) removeTab(activeTab.path); else { activeTab.preview = false; rerender(); } }} />}
@@ -919,17 +936,6 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
           )}
         </div>
       </section>
-      {toolsMenu && <FileContextMenu x={toolsMenu.x} y={toolsMenu.y} entries={[
-        { kind: "item", key: "preview", label: showWindow ? "返回编辑" : "窗口预览", icon: "eye", disabled: !canEdit },
-        { kind: "item", key: "discard", label: "取消修改", icon: "undo", disabled: !activeTab?.dirty || activeTab.saving },
-        { kind: "sep" },
-        { kind: "item", key: "tree", label: "显示文件树", icon: "folder", disabled: hideTree },
-      ]} onClose={() => setToolsMenu(null)} onSelect={key => {
-        setToolsMenu(null);
-        if (key === "preview" && canEdit && activeTab) { activeTab.preview = !activeTab.preview; rerender(); }
-        else if (key === "discard" && active && activeTab?.dirty && !activeTab.saving) setDiscardTarget(active);
-        else if (key === "tree" && !hideTree) treePane.setVisible(true);
-      }} />}
       <GotoPopup open={picker.open} title={picker.title} targets={picker.targets} onPick={pickGotoTarget} onClose={closeGotoPicker} />
       {editorMenu && (
         <FileContextMenu
@@ -940,11 +946,15 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
           onClose={() => setEditorMenu(null)}
         />
       )}
-      {closeTarget && visible && <Confirm title="关闭未保存文件" message={`「${baseName(closeTarget)}」有未保存修改。关闭将丢弃当前草稿；取消会完整保留内容、选择和滚动位置。`} danger onCancel={() => setCloseTarget(null)} onOk={() => { removeTab(closeTarget); setCloseTarget(null); }} />}
+      {closeTarget && visible && <Confirm
+        title={closeTarget.batch ? "关闭多个未保存文件" : "关闭未保存文件"}
+        message={`将丢弃 ${closeTarget.reviewed.size} 个文件的未保存草稿：${[...closeTarget.reviewed.keys()].slice(0, 5).map(tab => baseName(tab.path)).join("、")}${closeTarget.reviewed.size > 5 ? ` 等 ${closeTarget.reviewed.size} 个文件` : ""}。取消会完整保留内容、选区和滚动位置。`}
+        danger onCancel={() => setCloseTarget(null)} onOk={confirmClose}
+      />}
       {discardTarget && visible && <Confirm title="取消文件修改" message={`丢弃「${baseName(discardTarget)}」的未保存修改并恢复已保存内容？`} danger onCancel={() => setDiscardTarget(null)} onOk={() => {
         const tab = tabsRef.current.find(t => t.path === discardTarget);
-        if (tab?.saveSession?.unresolved) { toast("文件仍在保存，请等待结果；草稿已保留", "warn"); }
-        else if (tab && !tab.saving) { window.clearTimeout(tab.autoSaveTimer); tab.state = tab.savedState ?? EditorState.create({ doc: tab.saved, extensions }); tab.tracker?.update(tab.saved); tab.saveError = null; tab.dirty = false; if (activeRef.current === tab.path && viewRef.current) { viewRef.current.setState(tab.state); applyCompartments(viewRef.current, tab.path); } rerender(); }
+        if (tab && savePending(tab)) { toast("文件仍在保存，请等待结果；草稿已保留", "warn"); }
+        else if (tab && hasDraft(tab)) { window.clearTimeout(tab.autoSaveTimer); tab.state = tab.savedState ?? EditorState.create({ doc: tab.saved, extensions }); tab.tracker?.update(tab.saved); tab.saveError = null; tab.dirty = false; if (activeRef.current === tab.path && viewRef.current) { viewRef.current.setState(tab.state); applyCompartments(viewRef.current, tab.path); } rerender(); }
         setDiscardTarget(null);
       }} />}
     </div>

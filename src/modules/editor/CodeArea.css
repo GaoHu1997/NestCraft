@@ -38,9 +38,8 @@
 /* CR-052：文件页签条不出现横向滚动条；溢出由共享 tab-overflow「更多」下拉承接。 */
 .cda-tabs-wrap { display: flex; align-items: stretch; height: 40px; flex: 0 0 40px; min-width: 0; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); }
 .cda-tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px; height: 39px; flex: 1 1 0; min-width: 0; overflow: hidden; }
-.cda-tab-tools { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 8px 0 4px; min-width: 0; flex: 0 1 auto; }
-.cda-tab-tools > .btn { flex: 0 0 auto; }
-.cda-save-state { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.cda-tree-toggle { align-self: center; flex: none; margin-right: 8px; }
+.cda-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .cda-mode-bar { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 5px 12px; border-bottom: 1px solid var(--line-soft); font-size: 11px; }
 .cda-tabs-empty { align-self: center; padding: 0 4px; }
 .cda-tab { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; max-width: 200px; height: 28px; flex: 0 0 auto; border: 1px solid transparent; border-radius: 5px; font-size: 11.5px; user-select: none; }
@@ -100,3 +99,6 @@
 .cda-window { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; background: var(--paper); }
 .cda-window-tools { padding: 8px 12px; display: flex; align-items: center; gap: 8px; font-size: 11px; flex: 0 0 auto; flex-wrap: wrap; }
 .cda-window-text { flex: 1; min-height: 0; overflow: auto; padding: 12px; margin: 0; font: 13px/1.6 Consolas, "Cascadia Mono", monospace; white-space: pre; }
+
+.cda-save-error { display: flex; align-items: center; gap: 7px; }
+.cda-save-error .btn { flex: none; color: inherit; }

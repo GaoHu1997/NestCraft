@@ -39,6 +39,12 @@
 
 ## 5. host配置与验证状态
 
+## CR-129 项目派生知识自动发布增量
+
+`kb_compile_project` 是新的单成果队列。`operationId` 主键，`projectId + libraryId + digest` 唯一；绑定授权版本、目标路径、库外暂存路径、内容 SHA-256、当前来源清单、快照 taskId、状态和回执。状态为 queued/building/published/failed。来源由已绑定项目的 canonical 来源适配器取得，必须携带读到的 sourceHash；generated 不能成为来源。新工具仅创建 `generated/topic/<operationId>.md`，不得覆盖已有目标。
+
+全文快照通过该 taskId 读取暂存覆盖，不改现行活动代；最后的激活事务内复核授权版本和来源原件，保存新文件，同时更新快照指针与发布回执。任何正常失败回滚数据库并删除刚创建且哈希一致的目标；重启时中断快照触发队列恢复，检查并删除该任务新建的未发布文件。不存在文件与 SQLite 的跨介质原子提交承诺：进程断电后在恢复运行前可能留有新文件，恢复依据账本清理；从不删除或覆盖历史原件。旧候选、审阅记录和人工发布账本无迁移，新增表幂等创建。
+
 `kb_compile_host_config(libraryId,configJson)`存储`purpose?:string|null`与`schema?:string|null`偏好字段；旧配置缺字段时默认为`null`。purpose最多4000、schema最多16000 Unicode scalar，拒绝NUL；两字段参加配置fingerprint和模型输入预算，作为普通preferences数据传递，不能覆盖系统安全/来源协议。
 
 已验证：共享库检查`pwsh-ab332351036947d6` exit 0；旧配置/新字段定向回归计划加入，但尚未在最新代码执行。未验证：host publication journal真实文件/snapshot集成四项测试，命令为`cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --test kb_compile_host_contract -- --nocapture`；需等FEAT-008稳定canonical来源验证与共享Cargo窗口可用后执行。此前22项核心契约通过不覆盖当前ordinal resolver及purpose/schema变更。

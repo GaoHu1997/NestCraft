@@ -168,7 +168,8 @@ window.UI = (function () {
 <symbol id="tokenUsage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="6" width="15" height="12" rx="2"/><path d="M8 10h8"/><path d="M8 13.5h5"/></symbol>
 <symbol id="contextUsage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4.5" width="10" height="8" rx="1.5"/><path d="M4.5 9.5v6A1.5 1.5 0 0 0 6 17h8.5"/></symbol>
 <symbol id="aiMark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 19 7.4 5l3.9 14"/><path d="M5.1 14.2h4.6"/><path d="M14.3 5h4.4"/><path d="M16.5 5v14"/><path d="M14.3 19h4.4"/></symbol>
-<symbol id="aiBot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="7.5" width="15" height="10.5" rx="3"/><path d="M12 7.5V4.8"/><circle cx="12" cy="3.7" r="1"/><path d="M9.2 11.2v1.8"/><path d="M14.8 11.2v1.8"/><path d="M9.5 15.3h5"/></symbol>`;
+<symbol id="aiBot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="7.5" width="15" height="10.5" rx="3"/><path d="M12 7.5V4.8"/><circle cx="12" cy="3.7" r="1"/><path d="M9.2 11.2v1.8"/><path d="M14.8 11.2v1.8"/><path d="M9.5 15.3h5"/></symbol>
+<symbol id="chevronsDown" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 5 5 5-5"/><path d="m7 13 5 5 5-5"/></symbol>`;
   if (!document.getElementById("cr051-inline-sprite")) {
     document.body.insertAdjacentHTML("afterbegin",
       `<svg id="cr051-inline-sprite" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">${SPRITE_INLINE}</svg>`);
@@ -626,8 +627,17 @@ window.UI = (function () {
     (viewKeys[w.kind] || []).forEach(k => { store[k] = structuredClone(v[k]); });
     if (w.kind === "project") {
       store.projectId = w.refId;
+      const office = window.OfficeAI?.projectId() === w.refId;
+      if (office) store.aiSession = OfficeAI.currentSessionId();
       const session = D.ai.sessions.find(s => s.id === store.aiSession);
-      if (session) store.aiMessages = session.messages;
+      if (session) {
+        store.aiMessages = session.messages;
+        if (!office) {
+          store.aiRunner = session.runner || (session.messages?.length ? "cli" : "platform");
+          store.aiCli = session.cli ?? (store.aiRunner === "cli" ? "claude" : null);
+        }
+        window.CR130?.restoreSession(session);
+      }
     }
     if (w.kind === "library") store.kbId = w.refId;
     if (w.kind === "server") store.serverId = w.refId;
@@ -741,14 +751,41 @@ window.UI = (function () {
     </button>`;
   }
 
+  function topWindowTabs() {
+    const home = store.windows.find(w => w.id === "home");
+    const objects = store.windows.filter(w => w.kind !== "home");
+    if (!home) return "";
+    const homeCurrent = store.active === home.id;
+    const homeHtml = `<div class="wtab home-tab ${homeCurrent ? "active" : ""}" role="presentation">
+      <button class="wtab-focus" type="button" data-act="switch-window" data-id="${esc(home.id)}" role="tab" aria-selected="${homeCurrent}" aria-current="${homeCurrent ? "page" : "false"}" aria-label="首页" title="首页">${icon("home", "ico-15")}</button>
+    </div>`;
+    const objectHtml = objects.map(w => {
+      const label = w.title || w.refId;
+      const iconName = w.kind === "project" ? "folder" : w.kind === "library" ? "book" : "server";
+      /* CR-075：服务器页签用检测到的系统官方标识；未知系统回退统一服务器图标。 */
+      const tabIcon = w.kind === "server" && window.C075 && window.C075.tabIcon ? window.C075.tabIcon(w.refId) : icon(iconName, "ico-14");
+      const current = store.active === w.id;
+      return `<div class="wtab object-tab ${current ? "active" : ""}" role="presentation" data-window-id="${esc(w.id)}">
+        <button class="wtab-focus" type="button" data-act="switch-window" data-id="${esc(w.id)}" role="tab" aria-selected="${current}" aria-current="${current ? "page" : "false"}" title="${esc(label)}${w.reopened ? " · 已恢复对象视图" : ""}">${tabIcon}<span class="ellipsis">${esc(label)}</span></button>
+        <button class="w-close" type="button" data-act="close-window" data-id="${esc(w.id)}" aria-label="关闭 ${esc(label)}" title="关闭 ${esc(label)}">${icon("close", "ico-12")}</button>
+      </div>`;
+    }).join("");
+    return `<nav class="top-window-tabs" role="tablist" aria-label="首页与打开的对象">
+      ${homeHtml}
+      ${objectHtml}
+      <button class="top-tabs-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="显示折叠的标签页" title="显示折叠的标签页" hidden>${icon("chevronsDown", "ico-14")}</button>
+    </nav>`;
+  }
+
   function topbar() {
     const dark = store.theme === "dark";
     return `<header class="topbar" data-window-state="${esc(store.windowState)}">
       ${activeWindow().kind === "home" ? `<button class="icon-btn nav-toggle" data-act="nav-toggle" aria-label="管理导航">${icon("menu")}</button>` : ""}
       <div class="brand"><span class="brand-mark"><img src="../brand-assets-v2/logo-sail.png" alt=""></span>
         <span class="brand-copy"><b>栖造</b><span>NESTCRAFT</span></span></div>
-      <span class="top-sep"></span>
-      <div class="top-context"><span class="chip-workspace" role="img" aria-label="个人工作台" title="个人工作台">${icon("home", "ico-14")}</span><span class="muted">/</span><span>${esc(topContext())}</span></div>
+      <span class="top-sep top-brand-sep" aria-hidden="true"></span>
+      <!-- CR-128：移除顶栏面包屑，窗口标签栏移至 Logo 右侧；首页仅小房子图标，溢出末尾显示双向下折叠按钮。 -->
+      ${topWindowTabs()}
       <div class="top-spacer window-drag-guide" data-act="window-drag-guide" title="窗口拖动热区（浏览器原型只展示引导；双击模拟最大化／还原）" aria-label="窗口拖动热区"><span>拖动窗口 · 仿真</span></div>
       <div class="top-actions">
         ${updateBadge()}
@@ -786,32 +823,9 @@ window.UI = (function () {
       </div>
     </aside>`;
   }
-  /* UI-CR050（方案 E）：窗口页签条按需出现。
-     只有首页、没有打开对象时不渲染整条；打开对象后在内容区顶部出现 40px 胶囊条，
-     首页与对象同规格，末尾「全部窗口」下拉兜底溢出；首页固定不可关闭。 */
+  /* CR-128：顶栏下方独立 40px 窗口页签行已移入顶栏 Logo 右侧，此处返回空串，--tabbar-h 归零。 */
   function tabbar() {
-    const home = store.windows.find(w => w.id === "home");
-    const objects = store.windows.filter(w => w.kind !== "home");
-    if (!home || !objects.length) return "";
-    const tab = (w, isHome) => {
-      const label = isHome ? "首页" : (w.title || w.refId);
-      const iconName = isHome ? "home" : w.kind === "project" ? "folder" : w.kind === "library" ? "book" : "server";
-      /* CR-075：服务器页签用检测到的系统官方标识；未知系统回退统一服务器图标。 */
-      const tabIcon = w.kind === "server" && window.C075 && window.C075.tabIcon ? window.C075.tabIcon(w.refId) : icon(iconName, "ico-14");
-      const current = store.active === w.id;
-      return `<div class="wtab ${isHome ? "home-tab" : "object-tab"} ${current ? "active" : ""}" role="presentation">
-        <button class="wtab-focus" data-act="switch-window" data-id="${esc(w.id)}" role="tab" aria-selected="${current}" aria-current="${current ? "page" : "false"}" title="${esc(label)}${w.reopened ? " · 已恢复对象视图" : ""}">${tabIcon}<span class="ellipsis">${esc(label)}</span></button>
-        ${isHome ? "" : `<button class="w-close" data-act="close-window" data-id="${esc(w.id)}" aria-label="关闭 ${esc(label)}">${icon("close", "ico-12")}</button>`}
-      </div>`;
-    };
-    return `<nav class="tabbar" aria-label="窗口页签">
-      ${tab(home, true)}
-      <span class="wtab-sep" aria-hidden="true"></span>
-      ${objects.map(w => tab(w, false)).join("")}
-      <button class="tabbar-all" data-act="window-tabs-menu" aria-haspopup="menu" aria-expanded="false" title="全部窗口">
-        ${icon("layers", "ico-14")}<span class="tabbar-all-label">全部窗口</span><span class="tabbar-all-n">${objects.length + 1}</span>
-      </button>
-    </nav>`;
+    return "";
   }
 
   function openDialog(html, cls) {

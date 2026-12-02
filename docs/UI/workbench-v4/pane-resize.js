@@ -86,6 +86,16 @@
   function refreshGroup(group) {
     const available = group.spec.overlay ? window.innerWidth : group.root.getBoundingClientRect().width;
     if (!available || !group.root.isConnected) return;
+    // CR-126：窄屏派发采用列表／详情上下排列，不按桌面剩余宽度压缩详情。
+    if (group.spec.root === ".task-body" && group.root.closest(".task-navigation") && window.innerWidth <= 720) {
+      group.records.forEach(r => {
+        r.pane.classList.remove("pane-collapsed", "pane-overlay");
+        r.pane.style.setProperty("width", "100%", "important");
+        r.pane.style.setProperty("max-width", "100%", "important");
+        r.pane.style.setProperty("min-width", "0", "important");
+      });
+      return;
+    }
     const fixed = available <= 600 ? Math.min(group.spec.fixed, 48) : group.spec.fixed;
     let budget = Math.max(0, available - fixed - Math.min(group.spec.min, available - fixed));
     group.records.forEach(r => {

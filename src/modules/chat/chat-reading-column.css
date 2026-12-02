@@ -122,6 +122,8 @@ html[data-theme='dark'] .chat-panel .chat-ico-agent { color: #6cc4b2; }
   color: var(--chat-message-secondary);
   list-style: none;
 }
+/* BUG-032：思考摘要行不折行，摘要单行省略、箭头固定在行尾；其他过程行仍按需换行。 */
+.chat-panel .chat-msgs.chat-zcode-messages .chat-thinking-block > summary { flex-wrap: nowrap; }
 /* 过程折叠头保留底部细分隔线，与正文形成层级。 */
 .chat-panel .chat-msgs.chat-zcode-messages .chat-turn-process > summary { padding-bottom: 7px; }
 /* 图标包在 span 后，旧「首个子 svg 随 open 旋转」规则不再作用于类型图标；chevron 仍由类选择器旋转。 */

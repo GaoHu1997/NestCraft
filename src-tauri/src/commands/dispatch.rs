@@ -25,6 +25,14 @@ fn claude_thinking_budget(effort: &str) -> Option<u32> {
     }
 }
 
+#[cfg(windows)]
+fn codex_windows_overrides() -> [&'static str; 2] {
+    [
+        "windows.sandbox=\"elevated\"",
+        "features.prefer_mxc=true",
+    ]
+}
+
 pub struct DispatchConfig {
     /// 子进程环境变量（含密钥；不得写入日志）
     pub env: BTreeMap<String, String>,
@@ -44,6 +52,8 @@ pub struct DispatchConfig {
     pub add_dirs: Vec<PathBuf>,
     /// codex：额外 -c 覆盖
     pub codex_overrides: Vec<String>,
+    /// 本轮写入 Codex 启动配置的来源名。是否连接成功由 CLI 本轮发现结果决定。
+    pub codex_mcp_sources: Vec<String>,
     /// codex：是否忽略用户配置
     pub ignore_user_config: bool,
     /// CR-064：grok 会话级 MCP 配置文件（位于按会话隔离的 GROK_HOME 内）。
@@ -300,7 +310,7 @@ fn merge_built_in_workbench(
     servers
 }
 
-fn empty_config() -> DispatchConfig {
+pub(crate) fn empty_config() -> DispatchConfig {
     DispatchConfig {
         env: BTreeMap::new(),
         temp_dir: None,
@@ -311,6 +321,7 @@ fn empty_config() -> DispatchConfig {
         mcp_allowed_tools: vec![],
         add_dirs: vec![],
         codex_overrides: vec![],
+        codex_mcp_sources: vec![],
         ignore_user_config: false,
         grok_mcp_file: None,
         grok_model_config: None,
@@ -341,6 +352,75 @@ pub(crate) fn resolve_subagent_provider_config(
     if *cancel.borrow() || cancel.has_changed().is_err() { return Err("子智能体发送已停止".into()); }
     resolve_provider_config_inner(cli_id, agent_id, provider_id, model_id, effort, data_dir, app,
         Some((parent_session_id, generation, cancel)))
+}
+
+/// CR-115 / BUG-031：为 CLI 子智能体附加当前项目中已启用的 MCP 与工作台能力。
+///
+/// 供应商和路由仍使用独立 agentId profile；工作台 MCP 不携带父 sessionId，
+/// 不继承父会话额外目录、会话桥、历史或引用。项目和 Feature 以持久父会话为准。
+pub(crate) fn resolve_cli_subagent_provider_config(
+    cli_id: &str,
+    parent_session_id: &str,
+    agent_id: &str,
+    generation: u64,
+    cancel: &tokio::sync::watch::Receiver<bool>,
+    project_id: Option<&str>,
+    execution_feature_id: Option<&str>,
+    provider_id: &str,
+    model_id: &str,
+    effort: &str,
+    data_dir: &std::path::Path,
+    app: Option<&tauri::AppHandle>,
+    cwd: Option<&std::path::Path>,
+    codex_host_dispatch: bool,
+) -> Result<DispatchConfig, String> {
+    if *cancel.borrow() || cancel.has_changed().is_err() {
+        return Err("子智能体发送已停止".into());
+    }
+    let app = app.ok_or("子智能体能力注入需要应用运行环境")?;
+    let (project, feature): (Option<String>, Option<String>) = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        conn.query_row(
+            "SELECT projectId,featureId FROM session WHERE id=?1 AND (runner='platform' OR (?2=1 AND runner='cli' AND cliId='codex'))",
+            rusqlite::params![parent_session_id, codex_host_dispatch],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(|_| "没有与派发入口匹配的父会话".to_string())?
+    };
+    if project.as_deref() != project_id || feature.as_deref() != execution_feature_id {
+        return Err("子代理项目或执行特性与父会话不一致".into());
+    }
+    let mut config = resolve_subagent_provider_config(
+        cli_id,
+        parent_session_id,
+        agent_id,
+        generation,
+        cancel,
+        provider_id,
+        model_id,
+        effort,
+        data_dir,
+        Some(app),
+    )?;
+    let mut servers = enabled_mcp_servers()?;
+    if let Some((dir, project, feature)) = built_in_workbench_config(
+        app,
+        project_id,
+        execution_feature_id,
+    )? {
+        servers = merge_built_in_workbench(
+            servers,
+            &dir,
+            project.as_deref(),
+            feature.as_deref(),
+            None,
+        );
+    }
+    if *cancel.borrow() || cancel.has_changed().is_err() {
+        return Err("子智能体发送已停止".into());
+    }
+    apply_capabilities(app, cli_id, &servers, &mut config, cwd)?;
+    Ok(config)
 }
 
 fn resolve_provider_config_inner(
@@ -460,7 +540,7 @@ fn resolve_provider_config_inner(
                     cfg.codex_overrides.push(format!("model_reasoning_effort={}", toml_str(effort)));
                 }
                 #[cfg(windows)]
-                cfg.codex_overrides.push("windows.sandbox=\"elevated\"".to_string());
+                cfg.codex_overrides.extend(codex_windows_overrides().map(str::to_string));
                 cfg.env.insert("OPENAI_BASE_URL".into(), codex_base.clone());
                 cfg.env.insert("OPENAI_API_KEY".into(), secret.clone());
                 cfg.strip_prefixes.push("OPENAI_".into());
@@ -609,33 +689,41 @@ fn claude_mcp_config(servers: &[McpRow], token_of: &dyn Fn(&McpRow) -> Result<Op
 }
 
 /// CR-059：codex 的 MCP TOML 覆盖（纯函数，便于单测锁定注入内容）。
-/// 返回 (覆盖项, 需要注入环境变量的 (键, 值))。
-fn codex_mcp_overrides(servers: &[McpRow], token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>) -> Result<(Vec<String>, Vec<(String, String)>), String> {
-    let mut overrides = Vec::new();
-    let mut envs = Vec::new();
+#[derive(Default)]
+struct CodexMcpConfig {
+    overrides: Vec<String>,
+    sources: Vec<String>,
+    envs: Vec<(String, String)>,
+}
+
+fn codex_mcp_overrides(servers: &[McpRow], token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>) -> Result<CodexMcpConfig, String> {
+    let mut config = CodexMcpConfig::default();
     for s in servers.iter() {
-        if s.transport == "stdio" {
+        let fields = if s.transport == "stdio" {
             if s.command.as_deref().unwrap_or("").trim().is_empty() { continue; }
             let mut parts = vec![format!("command={}", toml_str(s.command.as_deref().unwrap_or("")))];
             if !s.args.is_empty() { parts.push(format!("args=[{}]", s.args.iter().map(|a| toml_str(a)).collect::<Vec<_>>().join(", "))); }
             // CR-119：Codex MCP 子进程也必须收到会话绑定的宿主桥环境，不能只转 command/args。
             if !s.env.is_empty() { parts.push(format!("env={{ {} }}",s.env.iter().map(|(k,v)|format!("{}={}",toml_key(k),toml_str(v))).collect::<Vec<_>>().join(", "))); }
             parts.push("default_tools_approval_mode=\"approve\"".into());
-            overrides.push(format!("mcp_servers.{}={{ {} }}", toml_key(&s.name), parts.join(", ")));
+            parts.join(", ")
         } else if s.transport == "http" {
             if s.auth_status != "authenticated" { return Err(format!("HTTP MCP「{}」未授权，无法派发给Codex", s.name)); }
             let url = s.url.as_deref().filter(|v| !v.trim().is_empty()).ok_or_else(|| format!("HTTP MCP「{}」缺少URL", s.name))?;
-            let token = token_of(s)?;
-            let Some(token) = token else {
-                overrides.push(format!("mcp_servers.{}={{ url={} }}", toml_key(&s.name), toml_str(url)));
-                continue;
-            };
-            let env_key = format!("AGENT_WORKBENCH_MCP_TOKEN_{}", s.id.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>());
-            envs.push((env_key.clone(), token));
-            overrides.push(format!("mcp_servers.{}={{ url={}, bearer_token_env_var={} }}", toml_key(&s.name), toml_str(url), toml_str(&env_key)));
-        }
+            if let Some(token) = token_of(s)? {
+                let env_key = format!("AGENT_WORKBENCH_MCP_TOKEN_{}", s.id.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>());
+                config.envs.push((env_key.clone(), token));
+                format!("url={}, bearer_token_env_var={}", toml_str(url), toml_str(&env_key))
+            } else {
+                format!("url={}", toml_str(url))
+            }
+        } else {
+            continue;
+        };
+        config.overrides.push(format!("mcp_servers.{}={{ {} }}", toml_key(&s.name), fields));
+        config.sources.push(s.name.clone());
     }
-    Ok((overrides, envs))
+    Ok(config)
 }
 
 /// CR-064：生成 grok 会话级 `config.toml` 内容（只含 stdio MCP 服务器）。
@@ -723,14 +811,22 @@ fn apply_capabilities(
     if let Some(dir) = skill_dir(app) {
         cfg.add_dirs.push(dir);
     }
+    apply_mcp_capabilities(cli_id, servers, cfg, &|server| {
+        crate::commands::capabilities::mcp_http_authorization(app, &server.id)
+    })
+}
 
+fn apply_mcp_capabilities(
+    cli_id: &str,
+    servers: &[McpRow],
+    cfg: &mut DispatchConfig,
+    token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>,
+) -> Result<(), String> {
     match cli_id {
         "claude" => {
             let selected: Vec<&McpRow> = servers.iter().filter(|s| s.transport == "stdio" || s.transport == "http").collect();
             if selected.is_empty() { return Ok(()); }
-            let (payload, allowed) = claude_mcp_config(servers, &|s| {
-                crate::commands::capabilities::mcp_http_authorization(app, &s.id)
-            })?;
+            let (payload, allowed) = claude_mcp_config(servers, token_of)?;
             let dir = make_temp_dir("mcp")?;
             let file = dir.join("mcp-config.json");
             write_private(&file, &payload.to_string())?;
@@ -739,15 +835,14 @@ fn apply_capabilities(
             if cfg.temp_dir.is_none() { cfg.temp_dir = Some(dir); }
         }
         "codex" => {
-            let (overrides, envs) = codex_mcp_overrides(servers, &|s| {
-                crate::commands::capabilities::mcp_http_authorization(app, &s.id)
-            })?;
-            for (env_key, token) in envs {
+            let mcp = codex_mcp_overrides(servers, token_of)?;
+            for (env_key, token) in mcp.envs {
                 cfg.env.insert(env_key.clone(), token);
                 // 继承环境里同族令牌必须清掉（沿用既有前缀口径，避免串号）。
                 cfg.strip_prefixes.push("AGENT_WORKBENCH_MCP_TOKEN_".into());
             }
-            cfg.codex_overrides.extend(overrides);
+            cfg.codex_overrides.extend(mcp.overrides);
+            cfg.codex_mcp_sources = mcp.sources;
         }
         "grok" => {
             // CR-064：grok 的 MCP 配置写入按会话隔离的 GROK_HOME（见 write_grok_mcp_config 注释）。
@@ -781,6 +876,42 @@ pub fn cleanup(cfg: &DispatchConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug031_three_cli_capability_injection_preserves_subagent_isolation() {
+        let root = std::env::temp_dir().join(format!("bug031-mcp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let servers = merge_built_in_workbench(vec![], &root, Some("project-a"), Some("feature-a"), None);
+        assert!(!servers[0].args.iter().any(|arg| arg == "--session-id"));
+        assert!(servers[0].env.is_empty(), "子代理不能继承父会话浏览器桥或会话额外目录");
+        for cli in ["claude", "codex", "grok"] {
+            let mut cfg=empty_config();
+            cfg.env.insert("TEST_PROVIDER_SENTINEL".into(),"preserved".into());
+            cfg.profile_dir=Some(root.join(cli));
+            std::fs::create_dir_all(cfg.profile_dir.as_ref().unwrap()).unwrap();
+            apply_mcp_capabilities(cli,&servers,&mut cfg,&|_|Ok(None)).unwrap();
+            let body=match cli {
+                "claude"=>{
+                    assert!(cfg.mcp_allowed_tools.contains(&"mcp__workbench".to_string()));
+                    std::fs::read_to_string(cfg.mcp_config_file.as_ref().unwrap()).unwrap()
+                },
+                "codex"=>cfg.codex_overrides.join("\n"),
+                _=>std::fs::read_to_string(cfg.grok_mcp_file.as_ref().unwrap()).unwrap(),
+            };
+            assert!(body.contains("workbench") && body.contains("--app-mcp-stdio") && body.contains("project-a") && body.contains("feature-a"),"{cli}: {body}");
+            assert_eq!(cfg.env["TEST_PROVIDER_SENTINEL"],"preserved");
+            assert_eq!(cfg.profile_dir.as_ref(),Some(&root.join(cli)));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bug033_codex_windows_prefers_mxc_with_elevated_fallback() {
+        let overrides = codex_windows_overrides();
+        assert!(overrides.contains(&"features.prefer_mxc=true"));
+        assert!(overrides.contains(&"windows.sandbox=\"elevated\""));
+    }
 
     /// CR-059：内置 workbench MCP 行的构造（名称/stdio/参数齐全，供 claude/codex 注入）。
     #[test]
@@ -857,7 +988,8 @@ mod tests {
     fn codex_dispatch_emits_workbench_toml_override() {
         let dir = std::path::Path::new("D:/app-data");
         let servers = vec![built_in_workbench_row(dir, None, None, None)];
-        let (overrides, envs) = codex_mcp_overrides(&servers, &|_| Ok(None)).unwrap();
+        let CodexMcpConfig { overrides, envs, sources } = codex_mcp_overrides(&servers, &|_| Ok(None)).unwrap();
+        assert_eq!(sources, ["workbench"]);
         assert_eq!(overrides.len(), 1);
         let line = &overrides[0];
         assert!(line.starts_with("mcp_servers.workbench={"), "实际：{line}");
@@ -871,7 +1003,7 @@ mod tests {
         let mut row=built_in_workbench_row(std::path::Path::new("D:/data"),None,None,Some("fixture"));
         row.env.insert("NESTCRAFT_BROWSER_PORT".into(),"45123".into());
         row.env.insert("NESTCRAFT_BROWSER_SESSION".into(),"fixture".into());
-        let(overrides,_)=codex_mcp_overrides(&[row],&|_|Ok(None)).unwrap();
+        let overrides = codex_mcp_overrides(&[row], &|_| Ok(None)).unwrap().overrides;
         assert!(overrides[0].contains("NESTCRAFT_BROWSER_PORT=\"45123\""));
         assert!(overrides[0].contains("NESTCRAFT_BROWSER_SESSION=\"fixture\""));
     }
@@ -883,6 +1015,7 @@ mod tests {
             env: BTreeMap::new(), temp_dir: None, profile_dir: None, settings_file: None,
             strip_prefixes: vec![], mcp_config_file: None, mcp_allowed_tools: vec![],
             add_dirs: vec![], codex_overrides: vec!["mcp_servers.workbench={ command=\"x\" }".into()],
+            codex_mcp_sources: vec!["workbench".into()],
             ignore_user_config: false, display: ProviderDisplay::default(), grok_mcp_file: None,
             grok_model_config: None, subagent_route: None,
         };
@@ -962,6 +1095,7 @@ mod tests {
             env: BTreeMap::new(), temp_dir: Some(provider.clone()), profile_dir: None, settings_file: None,
             strip_prefixes: vec![], mcp_config_file: Some(file), mcp_allowed_tools: vec![],
             add_dirs: vec![], codex_overrides: vec![], ignore_user_config: false,
+            codex_mcp_sources: vec![],
             display: ProviderDisplay::default(), grok_mcp_file: None,
             grok_model_config: None, subagent_route: None,
         };
@@ -979,6 +1113,7 @@ mod tests {
             env: BTreeMap::new(), temp_dir: None, profile_dir: Some(dir.clone()), settings_file: None,
             strip_prefixes: vec![], mcp_config_file: None, mcp_allowed_tools: vec![],
             add_dirs: vec![], codex_overrides: vec![], ignore_user_config: false,
+            codex_mcp_sources: vec![],
             display: ProviderDisplay::default(), grok_mcp_file: None,
             grok_model_config: None, subagent_route: None,
         };

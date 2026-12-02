@@ -13,6 +13,9 @@ import type {
   GitStatus, GitChange, BranchEntry, CommitEntry, CommitFileEntry,
 } from "../api/index";
 import { PROJECT_ICON_IDS, KB_ICON_IDS, ICON_COLORS } from "@/components/icon-tiles";
+import { cliDefaultPermission, lastModelPreference, platformPermissionChoice } from "@/modules/chat/sessionDefaults";
+import { permissionOptions } from "@/modules/settings/cliCapabilities";
+import { protocolAllowed } from "@/modules/settings/modelCapacity";
 import type { DocBlock, OfficeFile, OfficeProjectState } from "../modules/office/office-model";
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 
@@ -594,6 +597,23 @@ let avatarImage: { path: string; hash: string } | null = null;
     list.push(m); s.messageCount = list.length; s.updatedAt = m.createdAt;
     return m;
   }
+  function previewDefaultPermission(s: SessionMeta): string {
+    if (s.runner === "platform") {
+      const value = platformPermissionChoice(settings.get("chat.defaultPlatformPermission") ?? "limited");
+      return `platform:${value ?? "invalid"}`;
+    }
+    return s.cliId ? cliDefaultPermission(settings.get(`cli.preferences.${s.cliId}`) ?? null, s.cliId) : "";
+  }
+  function eligibleSessionModels(s: SessionMeta): ModelCandidate[] {
+    return candidates().filter(m => protocolAllowed(m.protocol, s.runner === "platform" ? null : s.cliId));
+  }
+  function previewInitializeModel(s: SessionMeta, choice: ReturnType<typeof lastModelPreference>): void {
+    const rows = eligibleSessionModels(s);
+    const match = choice ? rows.find(m => m.providerId === choice.providerId && m.modelId === choice.modelId) : rows[0];
+    s.providerId = choice?.providerId ?? match?.providerId ?? null;
+    s.modelId = choice?.modelId ?? match?.modelId ?? null;
+    s.effort = choice?.effort != null && (!match || choice.effort in match.efforts) ? choice.effort : match?.defaultEffort ?? null;
+  }
   function newSession(a: Args, id = uid("SESSION")): SessionMeta {
     const projectId = a.projectId == null ? null : projectById(str(a, "projectId")).id;
     const serverId = a.serverId == null ? null : text(a.serverId, "serverId");
@@ -609,18 +629,31 @@ let avatarImage: { path: string; hash: string } | null = null;
       if (!epic || epic.kind !== "epic") fail("执行特性缺少所属Epic；源关系不完整");
       featureTitle = node.title; featureSourceHash = `preview:${featureId}`;
     }
+    const useDefaults = a.ordinaryDefaults === true && !featureId;
+    if (useDefaults && projectId && !serverId) {
+      const reusable = sessions.filter(s => s.projectId === projectId && !s.serverId && s.sessionRole === "ordinary" && !s.binding && !s.messageCount && !turns.has(s.id))
+        .sort((a, b) => Number(!!b.draft) - Number(!!a.draft) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))[0];
+      if (reusable) return reusable;
+    }
     const providerId = a.providerId == null ? "PRV-MAGPIE" : str(a, "providerId");
-    const selectedModel = a.modelId == null ? provider(providerId).models.find(m => m.text && !m.imageGen) : provider(providerId).models.find(m => m.modelId === a.modelId);
+    const selectedModel = useDefaults ? null : a.modelId == null ? provider(providerId).models.find(m => m.text && !m.imageGen) : provider(providerId).models.find(m => m.modelId === a.modelId);
     // 指定供应商但未指定模型时从该供应商取默认，不能跨供应商套用 deepseek id。
     const defaultModel = a.providerId == null && a.modelId == null ? "deepseek-v4.1-flash" : selectedModel?.modelId ?? null;
     const selectedEffort = a.effort == null ? (a.modelId == null && a.providerId == null ? "high" : selectedModel?.defaultEffort ?? null) : str(a, "effort");
     if (a.runner != null && a.runner !== "platform" && a.runner !== "cli") fail("无效的仿真运行时");
-    const runner = a.runner === "platform" ? "platform" : "cli";
+    const runner = a.runner === "platform" || (useDefaults && a.runner == null) ? "platform" : "cli";
     const s: SessionMeta = { id, projectId, serverId, runner, title: "新会话", cliId: a.cliId == null ? (runner === "platform" ? null : "claude") : str(a, "cliId"),
       providerId, modelId: a.modelId == null ? defaultModel : str(a, "modelId"),
       effort: selectedEffort, draft: "", unread: null, createdAt: now(), updatedAt: now(), messageCount: 0, pinnedAt: 0,
       featureId, featureTitle, featureSourceHash: featureId ? `preview:${featureId}` : null, sessionRole: featureId ? "executor" : "ordinary" };
-    validateSession(s); sessions.push(s); messages.set(s.id, []); return s;
+    if (useDefaults) {
+      if (runner === "platform") s.cliId = null;
+      const explicit = typeof a.providerId === "string" && typeof a.modelId === "string";
+      const choice = explicit ? { providerId: s.providerId!, modelId: s.modelId!, effort: s.effort } : lastModelPreference(settings.get("chat.lastModel") ?? null);
+      previewInitializeModel(s, choice);
+      s.permissionMode = previewDefaultPermission(s);
+    } else validateSession(s);
+    sessions.push(s); messages.set(s.id, []); return s;
   }
   function validateSession(s: SessionMeta): void {
     if (s.cliId) sdk(s.cliId);
@@ -1493,7 +1526,41 @@ let avatarImage: { path: string; hash: string } | null = null;
       if (a[k] === null && k !== "title" && k !== "draft") next[k] = null;
       else { const v = text(a[k], k, k !== "title", k === "draft" ? 20000 : 500); if (k === "title" || k === "draft") next[k] = v; else next[k] = v || null; }
     }
+    if (a.ordinaryConfiguration === true) {
+      if (s.sessionRole !== "ordinary") fail("该会话不使用普通会话默认设置");
+      if (next.runner === "platform") next.cliId = null;
+      const switching = (s.runner ?? "cli") !== (next.runner ?? "cli") || next.runner === "cli" && s.cliId !== next.cliId;
+      if (switching) {
+        if (s.binding) fail("已有绑定的会话不能切换运行时");
+        if (next.runner === "cli" && (!next.cliId || !sdk(next.cliId).enabled || sdk(next.cliId).installState !== "installed")) fail("请重新选择已安装且启用的 CLI");
+        const choice = s.providerId && s.modelId ? { providerId: s.providerId, modelId: s.modelId, effort: s.effort } : null;
+        previewInitializeModel(next, choice);
+        next.permissionMode = previewDefaultPermission(next);
+      }
+      if (a.providerId !== undefined || a.modelId !== undefined || a.effort !== undefined) {
+        const match = eligibleSessionModels(next).find(m => m.providerId === next.providerId && m.modelId === next.modelId);
+        if (!match || (next.effort && !(next.effort in match.efforts))) fail("会话模型或思考档位已失效，请重新选择");
+        settings.set("chat.lastModel", JSON.stringify({ providerId: next.providerId, modelId: next.modelId, effort: next.effort }));
+      }
+      Object.assign(s, next, { updatedAt: now() });
+      return copy(s);
+    }
     validateSession(next); Object.assign(s, next, { updatedAt: now() }); return null;
+  });
+  // BUG-035：会话权限档位持久化（对应 Rust chat_session_set_permission 的仿真等价）。
+  on("chat_session_set_permission", a => {
+    const s = session(str(a, "id"));
+    const value = str(a, "permissionId");
+    if (turns.has(s.id)) fail("合成发送中不能修改执行配置");
+    if (s.runner === "platform") {
+      if (s.sessionRole !== "ordinary" || !platformPermissionChoice(value)) fail("请选择平台会话权限");
+      s.permissionMode = `platform:${value}`;
+    } else {
+      if (!permissionOptions(s.cliId).some(p => p.enabled && p.id === value)) fail("请选择当前 CLI 支持的权限模式");
+      s.permissionMode = value;
+    }
+    s.updatedAt = now();
+    return copy(s);
   });
   on("chat_session_delete", a => { const s = session(str(a, "id")); if (turns.has(s.id)) fail("先停止活动合成会话再删除"); sessions.splice(sessions.indexOf(s), 1); messages.delete(s.id); return null; });
   on("chat_messages", a => { const s = session(str(a, "sessionId")); return copy(messages.get(s.id)!); });

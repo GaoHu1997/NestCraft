@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 编码区页签菜单 UI-CR132-v1</title>
+  <link rel="icon" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="review-bar" aria-label="设计评审工具">
+    <strong>UI-CR132-v1</strong><span>合成样例 · 仅设计</span>
+    <select id="scenario" aria-label="评审场景">
+      <option value="normal">正常（单页签）</option>
+      <option value="tabs">多页签</option>
+      <option value="dirty">未保存页签</option>
+      <option value="save-error">保存失败</option>
+      <option value="menu">页签菜单（打开）</option>
+      <option value="menu-disabled">页签菜单（禁用态）</option>
+      <option value="batch-confirm">批量关闭确认</option>
+      <option value="markdown">Markdown 页签</option>
+      <option value="window">大文件只读窗口</option>
+      <option value="many-tabs">多页签溢出</option>
+    </select>
+    <button id="open-menu">打开页签菜单</button>
+    <button id="theme">深色</button>
+  </div>
+  <header class="app-head"><img src="../brand-assets-v2/favicon.png" alt=""><b>栖造 NestCraft</b><span class="project-name">页签菜单演示</span><span class="push"></span><button class="icon-button" id="ai-toggle" title="切换 AI 侧栏" aria-label="切换 AI 侧栏">✦</button></header>
+  <nav class="project-tabs" aria-label="项目页面"><button>工作台</button><button>需求</button><button>设计</button><button>任务</button><button class="on" aria-current="page">编码</button></nav>
+  <div class="workspace" id="workspace">
+    <nav class="rail" aria-label="编码工具"><button class="on" id="tree-toggle" title="文件" aria-label="切换文件树" data-icon="folder"></button><button title="Git 管理" aria-label="Git 管理" data-inherit="git" data-icon="branch"></button><button title="外部编辑器" aria-label="外部编辑器" data-inherit="external" data-icon="external"></button></nav>
+    <aside class="tree-pane" id="tree-pane" aria-label="文件树">
+      <div class="tree-head"><b>文件</b><span class="push"></span><button class="icon-button" id="tree-refresh" aria-label="刷新目录" title="刷新目录" data-icon="refresh"></button><button class="icon-button" id="tree-more" aria-label="文件树更多操作" aria-expanded="false" title="更多操作" data-icon="more"></button><button class="icon-button tree-close" id="tree-close" aria-label="关闭文件树" data-icon="close"></button></div>
+      <div id="tree-feedback" class="tree-feedback" role="status" hidden></div>
+      <div class="tree" id="tree" role="tree" tabindex="0" aria-label="项目文件"><div id="tree-space" class="tree-space"></div></div>
+      <div id="tree-resize" class="resize-handle" role="separator" aria-label="调整编码文件栏宽度" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="480" aria-valuenow="351" tabindex="0" title="拖动调整；方向键微调；Home最小、End最大；双击恢复351px"></div>
+    </aside>
+    <main class="editor-main">
+      <div class="tabs-wrap">
+        <div class="editor-tabs" id="editor-tabs" role="tablist" aria-label="打开的文件"></div>
+      </div>
+      <div class="notice error" id="save-error" role="alert" hidden>保存失败，内容已保留。<button id="retry-save-detail">重试</button></div>
+      <div class="notice" id="mode-bar" hidden><span id="mode-label">Markdown</span><span class="push"></span><button id="read-mode" aria-pressed="false">阅读</button><button id="edit-mode" aria-pressed="true">编辑</button></div>
+      <div class="code-stage" id="code-stage"><div class="line-numbers" id="line-numbers" aria-hidden="true"></div><textarea id="code-editor" aria-label="代码编辑区" spellcheck="false" wrap="off"></textarea><div class="empty-editor" id="empty-editor" hidden><b>未打开文件</b><span>从左侧文件树选择文件</span></div></div>
+      <article id="markdown-reader" class="markdown-reader" tabindex="0" hidden></article>
+      <section id="window-preview" class="window-preview" hidden><div class="window-tools"><b>只读窗口</b><span>当前片段</span><span class="push"></span><button id="back-edit">返回编辑</button></div><pre id="window-text" tabindex="0"></pre></section>
+    </main>
+    <section class="ai-panel" id="ai-panel" aria-label="AI 侧栏">
+      <header class="ai-head"><button class="icon-button" title="历史" aria-label="会话历史" data-icon="history" data-inherit="history"></button><span class="push"></span><button class="icon-button" title="新会话" aria-label="新会话" data-inherit="new" data-icon="plus"></button><button class="icon-button ai-close" id="ai-close" aria-label="关闭 AI 侧栏" data-icon="close"></button></header>
+      <div class="messages" id="messages" tabindex="0"><div class="user-message">帮我检查这个连接配置的类型定义。</div><article class="reply"><p>这段接口定义包含三个参数：</p><ul><li><code>instanceName</code>：实例名称</li><li><code>dbName</code>：数据库名称</li><li><code>queryLimit</code>：查询条数</li></ul><p>可以在左侧选择文件，继续查看相关定义。</p></article></div>
+      <div class="composer-wrap"><div class="composer"><div class="hat"><span class="push"></span><span data-icon="branch"></span><span>main</span><label><input type="checkbox" id="worktree">worktree</label></div><textarea id="draft" aria-label="消息输入" placeholder="描述你想构建的内容，/ 调用指令，@ 文件或对话" rows="2"></textarea><div class="composer-tools"><div class="leading"><button class="icon-button add" aria-label="添加上下文" data-inherit="add" data-icon="plus"></button><button class="runtime" aria-label="切换运行时" data-inherit="runtime">栖造 <span data-icon="down"></span></button><button class="permission" aria-label="权限模式" data-inherit="permission" data-icon="shield"></button></div><div class="trailing"><button id="model-trigger" class="model-trigger" aria-label="选择模型" aria-haspopup="dialog" aria-expanded="false"><span id="model-name">演示供应商 · gpt-6</span><span class="effort" id="effort-label">High</span><span data-icon="down"></span></button><button class="send" id="send" aria-label="发送消息" data-icon="up"></button></div></div></div><div class="stats"><span>1 轮 · 1 步</span><span>2.4K tok</span><span>2%</span></div></div>
+    </section>
+  </div>
+  <div class="menu" id="tree-menu" role="menu" aria-label="文件树操作" hidden><button role="menuitemcheckbox" aria-checked="false" id="single-open">单击打开 <span id="single-mark"></span></button><hr><button role="menuitem" id="new-file">新建文件</button><button role="menuitem" id="new-dir">新建文件夹</button><button role="menuitem" id="menu-refresh">刷新目录</button></div>
+  <div class="menu" id="tab-menu" role="menu" aria-label="页签操作" hidden>
+    <div class="tab-menu-tip" id="tab-menu-tip"></div>
+    <button role="menuitem" id="tab-close">关闭</button>
+    <button role="menuitem" id="tab-close-others">关闭其他</button>
+    <button role="menuitem" id="tab-close-left">关闭左侧</button>
+    <button role="menuitem" id="tab-close-right">关闭右侧</button>
+    <button role="menuitem" id="tab-close-all">关闭全部</button>
+    <button role="menuitem" id="tab-close-unmodified">关闭未修改</button>
+    <hr>
+    <button role="menuitem" id="tab-preview">窗口预览</button>
+    <button role="menuitem" id="tab-discard">取消修改</button>
+    <hr>
+    <button role="menuitem" id="tab-restore-tree">显示文件树</button>
+  </div>
+  <div class="menu" id="file-menu" role="menu" aria-label="文件操作" hidden><button role="menuitem" id="context-open">在编辑器中打开</button><button role="menuitem" id="context-rename">重命名</button><button role="menuitem" id="context-delete">删除</button></div>
+  <section class="model-pop" id="model-pop" role="dialog" aria-label="选择模型" hidden><header><b>模型</b><span class="push"></span><button class="icon-button" id="model-close" aria-label="关闭模型选择" data-icon="close"></button></header><input id="model-search" class="model-search" placeholder="搜索模型" aria-label="搜索模型"><div class="model-grid"><div class="providers" id="providers" tabindex="0"></div><div class="model-list" id="model-list" tabindex="0"></div></div><div class="effort-row"><label for="effort">思考等级</label><span class="push"></span><output id="effort-output">High</output></div><input id="effort" type="range" min="0" max="3" step="1" value="3" aria-label="思考等级"><div class="effort-labels"><span>Off</span><span>Low</span><span>Medium</span><span>High</span></div></section>
+  <dialog id="confirm"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-text"></p><label id="name-label" hidden>名称<input id="name-input" autocomplete="off"><small id="name-error" role="alert"></small></label><div class="dialog-actions"><button value="cancel">取消</button><button id="confirm-ok" value="ok">确认</button></div></form></dialog>
+  <div id="toast" role="status" hidden></div>
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="prototype.js"></script>
+</body>
+</html>

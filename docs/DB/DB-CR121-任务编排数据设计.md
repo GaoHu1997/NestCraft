@@ -1,7 +1,7 @@
 # DB-CR121：任务编排数据设计
 
 - 关联：[CR-121](../PRD/CR-121-任务编排与定时流程.md)、[EPIC-010](../Plan/Epic/EPIC-010-任务编排与流程自动化.md)、FEAT-031／032、STORY-132～137、[LLD-CR121](../LLD/LLD-CR121-任务编排实现方案.md)。
-- 状态：v2，2026-12-01 已授权实施；新增表、约束及隔离数据库验证已完成，待验收，实际结果见[实现报告](../Test/REPORT-CR121-任务编排实现与集成验证.md)。用户真实数据库迁移未执行。
+- 状态：v3，2026-12-01 已授权实施；2026-12-02 按用户要求改为项目默认授权并保留显式撤销，未新增表和字段。真实便携版启动后授权表为空、界面显示默认已授权；未执行显式撤销／恢复写入，安装版回退未验证。隔离数据库验证与待验收边界见[实现报告](../Test/REPORT-CR121-任务编排实现与集成验证.md)。
 - 复用边界：[DB-FEAT-019](DB-FEAT-019-任务执行数据设计.md) 的 `execution_batch/task/step/attempt/event` 为**执行权威**，本设计只新增「编排定义 + 流程运行投影」，节点实际执行通过引用 `execution_*` 记录，不新建第二套执行状态机、不复制租约与 fence 字段。
 
 ## 1. 存储与约定
@@ -124,7 +124,7 @@ orchestration_flow 1─n orchestration_flow_version
 | run | 状态 queued/running/stopping/succeeded/failed/cancelled/waiting_human；edgesJson 保存入边判定，inputSnapshotsJson 一次冻结全部节点引用。来源、版本、快照禁止 UPDATE；计划唯一键为 projectId/flowId/plannedAt。 |
 | node_run | 每次重试追加 `(runId,nodeId,attempt)`；终态行禁止 UPDATE。consumedJson 保存上游消费引用；有界 inputText/outputText 保存节点输入输出；usageJson 可含未知计量，artifactJson 引用新草稿。executionTaskId 复合外键，executionAttemptId 插入/更新触发器验证同项目同任务。 |
 | request | `(projectId,requestId)` 主键，关联 flowId/runId，实现手动点击幂等；重复请求用于另一流程明确报冲突。 |
-| authorization | 每项目一行，enabled/actor/reason/rootUri/createdAt/updatedAt；授权绑定目录，目录变化后失效。授权与撤销事件另记。旧表若缺 rootUri 列，新增后清除旧 enabled，防止旧授权跨目录沿用。 |
+| authorization | 每项目至多一行，enabled/actor/reason/rootUri/createdAt/updatedAt。无记录表示项目默认已授权；显式撤销写 enabled=0，恢复写 enabled=1 并绑定当前项目目录；存在记录时 enabled/rootUri 必须同时匹配才放行，目录变化后显式授权失效。授权与撤销事件另记。旧表若缺 rootUri 列，新增后删除授权表旧记录，按无记录默认授权处理；此后每次 schema 初始化清理 `enabled=0 AND rootUri=''` 的旧迁移伪撤销记录。显式撤销始终保存当前项目根目录，不会被清理。 |
 | usage | 每实际调用一行，`(nodeRunId,callKey)` 唯一；保存 cli/model/provider、input/output/cache token 和 cost，可空表示未知；失败调用也保留已知用量。 |
 | review_session | 每 nodeRunId/项目唯一；stateJson 为带 revision 的完整协议状态，含冻结输入、pendingCalls、消息、模型结论和独立 humanDecision；其余列是可查询投影，CAS revision 避免迟到覆盖。 |
 | review_message | requestId 幂等；每 session/round/member 唯一，同一轮只发一次。保存结构化意见、失败原因、可空用量及执行账本引用；UTF-8 正文上限128KiB，超限记失败。 |
@@ -132,7 +132,7 @@ orchestration_flow 1─n orchestration_flow_version
 
 规模限制：评审输入上限512KiB、单条回复128KiB；运行快照与节点文本目前以有界正文存 SQLite，未实现“全部正文外置”或历史自动归档，首版该项仅为后续容量方向。草稿是项目内独立 Markdown 文件并附 SHA-256；不会覆盖原件。原生 Office/PDF 转换不属于当前可执行输入。
 
-迁移只新增表、索引、触发器，不重写用户既有业务表。已在临时库执行幂等、跨项目/任务拒绝、发布版本不可变、消息事件只追加和恢复测试。回退采用停用入口/调度并保留数据，未提供会删除非空历史的 down 脚本。真实用户库迁移与安装版回退未在本次测试。
+迁移新增表、索引、触发器；旧库补 `rootUri` 列时删除授权表旧记录并清理无目录禁用记录，不重写项目、会话等既有业务表。已在临时库执行幂等、跨项目/任务拒绝、发布版本不可变、消息事件只追加、默认授权、旧迁移清理、显式撤销与恢复测试（后端定向52/52）。真实便携版启动后授权表为空且界面显示默认已授权；未在真实库执行撤销／恢复写入，安装版更新与回退未测。回退采用停用入口/调度并保留数据，未提供会删除非空历史的 down 脚本。
 
 ### 9.1 人工结束、通知与重启恢复补记
 

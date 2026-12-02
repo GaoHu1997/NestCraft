@@ -1,0 +1,326 @@
+/* CR-128：顶部窗口标签页移至 Logo 右侧、移除面包屑与双向下折叠按钮。
+   设计基线 UI-CR128-v1，方案 LLD-CR128。仅调整顶栏窗口标签相关样式，不改业务状态。
+   UI-SCROLL-001：折叠下拉滚动条按需显示，本文件不新增常显样式。 */
+
+:root,
+.nc-app {
+  --tabbar-h: 0px;
+}
+
+/* 旧的顶栏面包屑移除（DOM 已删除，这里兜底）。 */
+.nc-topbar .nc-context {
+  display: none !important;
+}
+
+/* 品牌与窗口标签之间的竖向分隔线 */
+.nc-topbar .nc-top-sep {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--line);
+}
+
+/* ============ 顶栏内嵌窗口标签栏 ============ */
+.nc-topbar .nc-window-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  overflow: hidden;
+}
+
+.nc-topbar .nc-window-tab {
+  flex: 0 0 auto;
+  height: 32px;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 0 5px 0 10px;
+  max-width: 188px;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1;
+  box-shadow: none;
+  position: relative;
+  transition: background-color .12s var(--ease, ease), color .12s var(--ease, ease), border-color .12s var(--ease, ease);
+}
+
+.nc-topbar .nc-window-tab::after {
+  content: none !important;
+}
+
+/* 首页：固定仅小房子图标，32×32 圆角按钮，无文字、不可关闭 */
+.nc-topbar .nc-window-tab.home-tab {
+  width: 32px;
+  min-width: 32px;
+  max-width: 32px;
+  padding: 0;
+  justify-content: center;
+}
+
+.nc-topbar .nc-window-tab:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.nc-topbar .nc-window-tab.active {
+  background: var(--primary-soft);
+  border-color: var(--primary-line);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.nc-topbar .nc-window-tab .nc-tab-focus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  overflow: hidden;
+}
+
+.nc-topbar .nc-window-tab.home-tab .nc-tab-focus {
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+.nc-topbar .nc-window-tab .nc-tab-focus .ico {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.nc-topbar .nc-window-tab:hover .nc-tab-focus .ico {
+  color: var(--ink-2);
+}
+
+.nc-topbar .nc-window-tab.active .nc-tab-focus .ico {
+  color: var(--primary);
+}
+
+.nc-topbar .nc-window-tab .nc-tab-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-topbar .nc-window-tab .nc-tab-close {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  flex: 0 0 18px;
+  margin: 0 0 0 2px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-2);
+  opacity: 0;
+  transition: opacity .12s var(--ease, ease), background-color .12s var(--ease, ease), color .12s var(--ease, ease);
+}
+
+.nc-topbar .nc-window-tab:hover .nc-tab-close,
+.nc-topbar .nc-window-tab.active .nc-tab-close,
+.nc-topbar .nc-window-tab:focus-within .nc-tab-close {
+  opacity: 1;
+}
+
+.nc-topbar .nc-window-tab .nc-tab-close:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* 双箭头向下折叠按钮：仅溢出时出现，靠右固定贴标签区右端边界 */
+.nc-topbar .nc-tabs-more {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid transparent;
+  border-left: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color .12s var(--ease, ease), color .12s var(--ease, ease), border-color .12s var(--ease, ease);
+}
+
+.nc-topbar .nc-tabs-more[hidden] {
+  display: none !important;
+}
+
+.nc-topbar .nc-tabs-more:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.nc-topbar .nc-tabs-more[aria-expanded="true"] {
+  background: var(--primary-soft);
+  border-color: var(--primary-line);
+  color: var(--primary);
+}
+
+/* 右侧操作区容器：更新徽标 / 主题 / 通知 / 分隔线 / 窗口控制 */
+.nc-topbar .nc-topbar-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 窗口拖动热区：紧随标签栏之后，保证桌面窗口可拖拽 */
+.nc-topbar .nc-window-drag {
+  flex: 1 1 48px;
+  min-width: 24px;
+}
+
+/* ============ 「折叠的标签页」下拉 ============ */
+.nc-tabs-pop {
+  position: fixed;
+  z-index: 95;
+  min-width: 210px;
+  max-width: 300px;
+  max-height: 320px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-pop, 0 12px 32px rgba(17, 24, 39, .14));
+}
+
+.nc-tabs-pop-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 6px;
+  margin-bottom: 3px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.nc-tabs-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  height: 32px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  transition: background-color .1s var(--ease, ease), color .1s var(--ease, ease);
+}
+
+.nc-tabs-pop-row:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.nc-tabs-pop-row.on {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.nc-tabs-pop-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.nc-tabs-pop-pick .ico {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.nc-tabs-pop-row:hover .nc-tabs-pop-pick .ico {
+  color: var(--ink-2);
+}
+
+.nc-tabs-pop-row.on .nc-tabs-pop-pick .ico {
+  color: var(--primary);
+}
+
+.nc-tabs-pop-pick .ellipsis {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-tabs-pop-close {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-2);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.nc-tabs-pop-row:hover .nc-tabs-pop-close,
+.nc-tabs-pop-row:focus-within .nc-tabs-pop-close {
+  opacity: 1;
+}
+
+.nc-tabs-pop-close:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* ============ 窄屏适配 ============ */
+@media (max-width: 720px) {
+  .nc-topbar .nc-window-tab.object-tab {
+    max-width: 124px;
+    padding: 0 4px 0 8px;
+  }
+  .nc-topbar .nc-window-drag {
+    flex: 1 1 8px;
+    min-width: 8px;
+  }
+}

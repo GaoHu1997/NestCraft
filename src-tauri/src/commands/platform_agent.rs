@@ -14,6 +14,16 @@ use std::io::{BufRead, Read};
 
 #[path = "platform_context_runtime.rs"]
 mod context_runtime;
+#[path = "platform_permission.rs"]
+mod permission;
+
+pub(crate) fn uses_platform_approval(request_id: &str) -> bool {
+    request_id.starts_with(permission::APPROVAL_PREFIX)
+}
+
+pub(crate) fn answer_platform_approval(request_id: &str, decision: &str) -> Result<(), String> {
+    permission::answer(request_id, decision)
+}
 
 /// 平台会话的默认输出上限（两协议一致；Anthropic 的 max_tokens 必填）。
 const MAX_OUTPUT_TOKENS: u64 = 4096;
@@ -97,7 +107,7 @@ pub(crate) const PLATFORM_SYSTEM_PROMPT: &str = "\
 3. 不要在工具参数中猜测对象编号；不确定时先查询。
 4. 派发成功不代表工作完成；不要声称已完成、已验证或已通过。
 5. 回答用户时使用简体中文。
-6. 可以用 subagent 工具异步派发 CLI 子智能体（claude / codex / grok），立即返回 agentId；子代理在后台运行，完成后你会收到 <task-notification>。用 wait_subagent 等待结果、list_subagents 查看状态、stop_subagent 停止；需要让已结束的子代理继续工作时用 send_message（需 CLI 支持续接）。平台主代理只负责派发，不代替执行、不递归派发平台自己的子代理；子代理看不到本会话上下文，任务说明必须自包含（目标、输入、验收与输出要求写全）。";
+6. 可以用 subagent 工具异步派发 CLI 子智能体（claude / codex / grok），立即返回 agentId；子代理在后台运行，完成后你会收到 <task-notification>。用 wait_subagent 等待结果、list_subagents 查看状态、stop_subagent 停止；需要让已结束的子代理继续工作时用 send_message（需 CLI 支持续接）。平台主代理只负责派发，不代替执行、不递归派发平台自己的子代理；子代理看不到本会话上下文，任务说明必须自包含（目标、输入、验收与输出要求写全）。收到终态后向用户交代各任务的结果、阻塞原因与已核验的产物。";
 
 // ---------------------------------------------------------------------------
 // 请求 URL（复制 model_probe.rs::chat_url 的规则，语义为对话地址而非探针地址）
@@ -613,6 +623,14 @@ fn business_tools_enabled(conn: &rusqlite::Connection)->bool {
     crate::commands::dispatch::ai_tools_enabled_from_setting(value.flatten())
 }
 
+fn platform_tool_enabled(conn: &rusqlite::Connection, name: &str) -> bool {
+    business_tools_enabled(conn)
+        && (matches!(name, "subagent" | "wait_subagent" | "list_subagents" | "stop_subagent" | "send_message")
+            || crate::commands::ai_tools::workbench_tools().into_iter().find(|tool| tool.name == name)
+                .is_some_and(|tool| crate::commands::ai_tools::tool_enabled(conn, tool.registry_id))
+            || resolve_mcp_tool(conn, name).is_some())
+}
+
 /// CR-086：MCP 工具名 `mcp__<server>__<tool>`，server 名净化到可作函数名的字符集。
 fn mcp_tool_name(server_name: &str, tool: &str) -> String {
     let safe: String = server_name
@@ -676,8 +694,7 @@ pub(crate) fn subagent_tool_def() -> PlatformTool {
                 "task": {"type": "string", "description": "自包含任务说明（最多 16000 字符）；子代理看不到本会话上下文"},
                 "taskName": {"type": "string", "maxLength": 80, "description": "具体任务短名称，建议2～40字，如「检查登录回归」；完整任务仍放task中"},
                 "model": {"type": "string", "description": "可选：仅在用户点名模型时指定平台配置中的模型 ID 或供应商ID/模型ID。省略则按该 CLI 的任务模型槽和兜底模型选择，端点与密钥由平台注入。"},
-                "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "可选：权限档，默认 agent（codex workspace-write / claude acceptEdits）；grok 只支持 default/agent/full"},
-                "timeoutSec": {"type": "integer", "description": "可选：子代理硬超时秒数，默认 300，范围 30-1800"}
+                "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "可选：权限档，默认 agent（codex workspace-write / claude acceptEdits）；grok 只支持 default/agent/full"}
             },
             "required": ["cli", "task"],
             "additionalProperties": false
@@ -748,6 +765,28 @@ fn execute_tool_safely(
     execute_tool_with(ctx, call, |ctx, name, args| {
         crate::commands::ai_tools::run_tool(ctx, name, args)
     })
+}
+
+async fn execute_platform_tool(
+    ctx: &crate::commands::ai_tools::ToolContext,
+    call: &ToolCall,
+) -> ToolOutcome {
+    use crate::commands::ai_tools::{is_async_ssh_tool, run_ssh_tool};
+    if !is_async_ssh_tool(&call.name) {
+        return execute_tool_safely(ctx, call);
+    }
+    let args: Value = match serde_json::from_str(&call.arguments) {
+        Ok(value) => value,
+        Err(e) => return ToolOutcome { content: format!("参数不是有效 JSON：{e}"), is_error: true },
+    };
+    let ctx = ctx.clone();
+    let name = call.name.clone();
+    // SSH 的 I/O 任务沿用宿主运行时。通过 JoinError 保留原有的 panic 隔离语义。
+    match tokio::spawn(async move { run_ssh_tool(&ctx, &name, &args).await }).await {
+        Ok(Ok(value)) => ToolOutcome { content: value.to_string(), is_error: false },
+        Ok(Err(error)) => ToolOutcome { content: error, is_error: true },
+        Err(_) => ToolOutcome { content: "工具执行异常终止".into(), is_error: true },
+    }
 }
 
 fn execute_tool_with(
@@ -884,12 +923,14 @@ fn resolve_platform_turn(
 pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: tauri::ipc::Channel<Value>) -> Result<(),String> {
     let (running,abort)=crate::commands::chat::reserve_turn(&payload.session_id)?;
     let session=crate::commands::chat::chat_session_get(payload.session_id.clone())?;
+    let policy = permission::Policy::from_session(&session, payload.permission_id.as_deref())?;
     let prompt=crate::commands::chat::build_prompt(&app,&payload,session.project_id.as_deref())?;
     let (turn,mut prepared,mut defs)={
         let guard=crate::db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
         (resolve_platform_turn(conn,&app,&session)?,context_runtime::Prepared::load(conn,session.clone(),prompt)?,platform_tool_defs(conn))
     };
     defs.extend(crate::commands::platform_context::tool_defs().into_iter().map(PlatformTool::from));
+    policy.filter(&mut defs);
     // CR-099：system 能力目录与本轮实际下发的 tools 同源。
     prepared.set_tool_names(&defs, true);
     let data_dir=crate::storage_layout::root().map_err(|e| e.to_string())?;
@@ -902,23 +943,34 @@ pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: t
         if let Err(error)=prepared.accept(conn,&payload,&abort) {send_usage(&channel,prepared.usage);return Err(error);}
     }
     let ctx=crate::commands::ai_tools::ToolContext {project_id:session.project_id.clone(),data_dir,execution_feature_id:session.feature_id.clone(),session_id:Some(session.id.clone())};
+    let _=channel.send(json!({"type":"turnAccepted","userMessageId":prepared.user_id}));
     let _=channel.send(json!({"type":"sessionStats","sessionId":session.id}));
     // CR-086：MCP 调用需要 AppHandle（HTTP 凭据与进程解析），在 spawn 前克隆。
     let app_for_tools=app.clone();
+    let work_started=std::time::Instant::now();
+    let _=channel.send(json!({"type":"turnStarted","turnId":prepared.user_id,"startedAt":crate::models::now_ms()}));
     tokio::spawn(async move {
         let mut messages=prepared.messages();
         prepared.base_len=messages.len();
         let mut outcome=StreamOutcome::default();
         outcome.usage=prepared.usage;
-        let result=run_tool_loop_context(&turn,&ctx,&mut messages,&channel,&abort,&mut outcome,Some(&mut prepared),Some(&app_for_tools)).await;
+        let result=run_tool_loop_context(&turn,&ctx,&mut messages,&channel,&abort,&mut outcome,Some(&mut prepared),Some(&app_for_tools),policy).await;
         if let Err(error)=&result {close_pending_pairs(&mut messages,&mut outcome,error);}
+        if let Some(summary) = current_turn_subagent_summary(&turn.session_id, &outcome) {
+            // 宿主回报进入可见历史，不作为助手推理或工具通知送回模型。
+            let text = format!("\n\n{summary}");
+            outcome.push_host_summary(&text);
+            let _=channel.send(json!({"type":"hostSummary","content":text,"turnId":prepared.user_id}));
+        }
+        let work_duration_ms=work_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        outcome.set_work_timing(&prepared.user_id,&prepared.user_id,work_duration_ms);
         let persist={
             match crate::db::conn() {
                 Ok(guard)=>match guard.as_ref() {
                     Some(conn)=>{
                         let transcript=messages.get(prepared.base_len.saturating_sub(1)..).unwrap_or(&[]);
                         let transcript=persistable_transcript(transcript);
-                        prepared.persist(conn,&outcome,&transcript)
+                        prepared.persist_terminal(conn,&outcome,&transcript,result.as_ref().err().map(String::as_str))
                     }
                     None=>Err("db not initialized".into()),
                 },
@@ -928,9 +980,9 @@ pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: t
         drop(running);
         send_usage(&channel,outcome.usage);
         match (result,persist) {
-            (_,Err(error))=>{let _=channel.send(json!({"type":"error","message":format!("回复保存失败：{error}")}));}
-            (Err(error),_)=>{let _=channel.send(json!({"type":"error","message":error}));}
-            (Ok(()),Ok(()))=>{let _=channel.send(json!({"type":"done","sessionRef":Value::Null}));}
+            (_,Err(error))=>{let _=channel.send(json!({"type":"error","message":format!("回复保存失败：{error}"),"turnId":prepared.user_id,"persisted":false,"workDurationMs":work_duration_ms}));}
+            (Err(error),_)=>{let _=channel.send(json!({"type":"error","message":error,"turnId":prepared.user_id,"persisted":true,"workDurationMs":work_duration_ms}));}
+            (Ok(()),Ok(()))=>{let _=channel.send(json!({"type":"done","turnId":prepared.user_id,"workDurationMs":work_duration_ms}));}
         }
     });
     Ok(())
@@ -982,6 +1034,12 @@ async fn wait_for_abort(rx: &mut tokio::sync::watch::Receiver<bool>) {
 async fn request_model_captured(turn: &PlatformTurn, messages: &[ChatMsg], defs: &[PlatformTool],
     channel: Option<&tauri::ipc::Channel<Value>>, abort: &tokio::sync::watch::Receiver<bool>,
     budget: &crate::commands::platform_context::ContextBudget) -> Result<ModelReply,ModelFailure> {
+    request_model_observed(turn, messages, defs, channel, abort, budget, None).await
+}
+
+async fn request_model_observed(turn: &PlatformTurn, messages: &[ChatMsg], defs: &[PlatformTool],
+    channel: Option<&tauri::ipc::Channel<Value>>, abort: &tokio::sync::watch::Receiver<bool>,
+    budget: &crate::commands::platform_context::ContextBudget, step: Option<usize>) -> Result<ModelReply,ModelFailure> {
     let body=budgeted_body(turn,messages,defs,budget).and_then(|b|{budget.check(&b)?;Ok(b)});
     let body=match body {Ok(b)=>b,Err(message)=>return Err(ModelFailure {message,partial:ModelReply::default()})};
     if *abort.borrow() { return Err(ModelFailure {message:"发送已停止".into(),partial:ModelReply::default()}); }
@@ -1005,6 +1063,9 @@ async fn request_model_captured(turn: &PlatformTurn, messages: &[ChatMsg], defs:
             if c.closed {return Err("发送已停止".into());}
             c.started=Some(std::time::Instant::now());
             c.started_at=Some(crate::models::now_ms());
+        }
+        if let (Some(step), Some(channel)) = (step, &sink) {
+            let _ = channel.send(json!({"type":"generationStep","id":step.to_string(),"phase":"start"}));
         }
         let response=match request.send_bytes(&payload) {
             Ok(response)=>response,
@@ -1103,13 +1164,69 @@ async fn request_model(turn: &PlatformTurn,messages: &[ChatMsg],defs: &[Platform
 /// 工具循环入口保留既有行为测试；生产平台轮次使用带上下文的同一实现。
 async fn run_tool_loop(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome) -> Result<(),String> {
-    run_tool_loop_context(turn,ctx,messages,channel,abort,outcome,None,None).await
+    run_tool_loop_context(turn,ctx,messages,channel,abort,outcome,None,None,permission::Policy::Legacy).await
 }
 
 fn merge_reply(outcome: &mut StreamOutcome, reply: &ModelReply) {
     outcome.push_thinking(&reply.thinking);
     outcome.push_text(&reply.text);
     context_runtime::add_usage(&mut outcome.usage,reply.usage);
+}
+
+/// 只收集本轮实际派发／续接成功的运行身份，不混入此前轮次的子任务。
+fn current_turn_subagent_summary(session_id: &str, outcome: &StreamOutcome) -> Option<String> {
+    let mut runs = std::collections::BTreeMap::new();
+    let mut rejected = Vec::new();
+    for (call_id, name, _) in &outcome.tool_uses {
+        if !matches!(name.as_str(), "subagent" | "send_message") { continue; }
+        let Some((_, text, is_error)) = outcome.tool_results.iter().find(|row| &row.0 == call_id) else { continue; };
+        if *is_error {
+            let action = if name == "subagent" { "子任务派发失败" } else { "子任务续接失败" };
+            rejected.push((action, text));
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(text) else { continue; };
+        if let Some(id) = value.get("agentId").and_then(Value::as_str) {
+            runs.insert(id.to_string(), value.get("generation").and_then(Value::as_u64).unwrap_or(1));
+        }
+    }
+    let rows: Vec<_> = crate::commands::subagent::list_subagents(session_id).into_iter()
+        .filter(|row| runs.get(&row.id).is_some_and(|generation| row.generation >= *generation)).collect();
+    if rows.is_empty() && rejected.is_empty() { return None; }
+    let mut text = String::from("**子智能体执行回报（平台记录）**\n\n以下为各子任务的实际回报。产物交付状态以核验结果为准。\n");
+    for row in rows {
+        let state = match row.status.as_str() {
+            "completed" | "done" => "执行已结束 · 交付待核验",
+            "failed" => "执行失败",
+            "stopped" => "已停止",
+            _ => "结果待确认",
+        };
+        let task = row.task.replace(['\r', '\n'], " ");
+        text.push_str(&format!("\n**{} · {}：{}**\n\n", row.cli, literal_summary_text(&task), state));
+        if row.output.trim().is_empty() {
+            text.push_str("子任务未返回结果正文。\n");
+        } else {
+            let excerpt: String = row.output.chars().take(2_000).collect();
+            text.push_str(&literal_summary_text(&excerpt));
+            if row.output.chars().count() > 2_000 { text.push_str("\n（回报过长，此处截取前 2000 字；完整结果见子任务记录）"); }
+            text.push('\n');
+        }
+    }
+    for (action, error) in rejected {
+        let excerpt: String = error.chars().take(1_000).collect();
+        text.push_str(&format!("\n**{action}**\n\n{}\n", literal_summary_text(&excerpt)));
+    }
+    Some(text)
+}
+
+/// 子进程原文作为引述，防止被当成 Markdown 图片、链接或 HTML 自动加载。
+fn literal_summary_text(value: &str) -> String {
+    let mut text = String::new();
+    for ch in value.chars() {
+        if ch.is_ascii_punctuation() { text.push('\\'); }
+        text.push(ch);
+    }
+    text
 }
 
 /// 后台通知属于当前模型轮次的临时输入。回放只保存初始用户消息和助手／工具交换，
@@ -1218,8 +1335,8 @@ fn with_platform_connection<T>(database: Option<&std::sync::Arc<std::sync::Mutex
 
 async fn run_tool_loop_context(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
-    context: Option<&mut context_runtime::Prepared>, app: Option<&tauri::AppHandle>) -> Result<(),String> {
-    let result=run_tool_loop_database(turn,ctx,messages,channel,abort,outcome,context,None,app).await;
+    context: Option<&mut context_runtime::Prepared>, app: Option<&tauri::AppHandle>, policy: permission::Policy) -> Result<(),String> {
+    let result=run_tool_loop_with_policy(turn,ctx,messages,channel,abort,outcome,context,None,app,policy).await;
     if result.is_err() {
         // 父轮失败或停止也要回收已派发进程，不能把它们留给一个已经结束的通道。
         for agent in crate::commands::subagent::list_subagents(&turn.session_id) {
@@ -1231,11 +1348,19 @@ async fn run_tool_loop_context(turn: &PlatformTurn,ctx: &crate::commands::ai_too
     result
 }
 
-/// 唯一循环实现；隔离连接仅用于上下文工具测试，不是可由模型选择的运行配置。
+#[cfg(test)]
 async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
-    mut context: Option<&mut context_runtime::Prepared>, database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
+    context: Option<&mut context_runtime::Prepared>, database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
     app: Option<&tauri::AppHandle>) -> Result<(),String> {
+    run_tool_loop_with_policy(turn,ctx,messages,channel,abort,outcome,context,database,app,permission::Policy::Legacy).await
+}
+
+/// 唯一循环实现；隔离连接仅用于测试。权限在 reserve_turn 后冻结。
+async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
+    channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
+    mut context: Option<&mut context_runtime::Prepared>, database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
+    app: Option<&tauri::AppHandle>, policy: permission::Policy) -> Result<(),String> {
     // 无会话上下文（内部循环 / 单元测试）时使用宽松预算，避免 mock 多轮累积被默认 32K 窗口误拦；
     // 真实会话始终由 Prepared 携带的真实模型窗口约束。
     let budget=context.as_ref().map(|c|c.budget.clone()).unwrap_or_else(||crate::commands::platform_context::ContextBudget::from_model(Some(262_144),None));
@@ -1256,13 +1381,14 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
         }
         let mut defs=with_platform_connection(database,|conn|Ok(platform_tool_defs(conn)))?;
         if context.is_some() {defs.extend(crate::commands::platform_context::tool_defs().into_iter().map(PlatformTool::from));}
+        policy.filter(&mut defs);
         // CR-099：工具启停或项目绑定可能在本轮变化，能力目录与本轮 tools 一起刷新后再投影消息。
         if let Some(c)=context.as_deref_mut() {
             c.set_tool_names(&defs, true);
             with_platform_connection(database,|conn|{c.refresh_projection(messages);Ok(())})?;
         }
         let body=budgeted_body(turn,messages,&defs,&budget)?;
-        let captured=request_model_captured(turn,messages,&defs,Some(channel),abort,&budget).await;
+        let captured=request_model_observed(turn,messages,&defs,Some(channel),abort,&budget,context.as_ref().map(|_| round)).await;
         // 每次已进入生成调用恰一次闭合；工具数量和外层done不参与计数。
         let (observed,status)=match &captured {
             Ok(reply)=>(reply,if matches!(reply.finish_reason.as_deref(),Some("length"|"max_tokens")){"max_tokens"}else{"completed"}),
@@ -1275,6 +1401,9 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
                 outcome:status.into(),timing:observed.timing.clone(),usage:observed.usage,
             });
             if context.is_some() {
+                if let Some(timing) = &observed.timing {
+                    let _ = channel.send(json!({"type":"generationStep","id":round.to_string(),"phase":"end","modelMs":timing.model_ms,"ttftMs":timing.ttft_ms}));
+                }
                 // 实时持久观察不改变transcript；最终complete标记与回放在Prepared.persist同一事务。
                 with_platform_connection(database,|conn|crate::commands::chat::stats::save_turn(conn,stats,false))?;
                 let _=channel.send(json!({"type":"sessionStats","sessionId":turn.session_id}));
@@ -1331,20 +1460,26 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
             return Err(format!("累计工具调用超过 {MAX_TOOL_CALLS_TOTAL} 次；本轮未完成，请缩小任务或更换可用工具后重试"));
         }
         if reply.tool_calls.iter().any(|c|c.id.is_empty() || !call_ids.insert(c.id.clone())) {return Err("模型工具调用ID无效或重复".into());}
-        messages.push(ChatMsg::Assistant{text:reply.text,tool_calls:reply.tool_calls.clone()});
+        let calls: Vec<_> = reply.tool_calls.into_iter().map(|mut call| {
+            use permission::Action;
+            let action = policy.action(&call.name);
+            let review = (action == Action::Ask).then(|| permission::reviewable_input(&call.arguments));
+            match &review {
+                Some(Ok(input)) => call.arguments = input.clone(),
+                Some(Err(_)) => call.arguments = "{}".into(),
+                None if action == Action::Deny => call.arguments = "{}".into(),
+                None => {}
+            }
+            (call, action, review)
+        }).collect();
+        messages.push(ChatMsg::Assistant{text:reply.text,tool_calls:calls.iter().map(|(call, _, _)| call.clone()).collect()});
         let mut round_calls=0usize;
         let mut round_errors=0usize;
-        for call in reply.tool_calls {
+        for (call, action, review) in calls {
             if *abort.borrow() {outcome.aborted=true;close_pending_pairs(messages,outcome,"发送已停止");return Err("发送已停止".into());}
             let internal=context.is_some() && crate::commands::platform_context::CONTEXT_TOOLS.contains(&call.name.as_str());
-            // CR-086：可见性以本轮下发的工具定义为准（内置目录 + MCP），不再用固定白名单。
-            let allowed=internal || defs.iter().any(|d|d.name==call.name);
-            let enabled=internal || (allowed && with_platform_connection(database,|conn|Ok(
-                business_tools_enabled(conn)
-                    && (matches!(call.name.as_str(), "subagent" | "wait_subagent" | "list_subagents" | "stop_subagent" | "send_message")
-                        || crate::commands::ai_tools::workbench_tools().into_iter().find(|d|d.name==call.name).is_some_and(|d|crate::commands::ai_tools::tool_enabled(conn,d.registry_id))
-                        || resolve_mcp_tool(conn,&call.name).is_some())
-            ))?);
+            let allowed=defs.iter().any(|d|d.name==call.name);
+            let enabled=allowed && (internal || with_platform_connection(database,|conn|Ok(platform_tool_enabled(conn,&call.name)))?);
             let key=format!("round:{round}:{}:{}",call.name,call.arguments);
             let repeat_key=format!("{}:{}",call.name,call.arguments);
             let duplicate=is_side_effect_tool(&call.name) && !executed.insert(key);
@@ -1358,7 +1493,38 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
             let source_check=if context.is_some() && !internal {
                 with_platform_connection(database,|conn|validate_platform_read(conn,ctx,&call))
             } else {Ok(())};
-            let mut result=if let Err(error)=source_check {ToolOutcome{content:error,is_error:true}}
+            let authorization = match action {
+                permission::Action::Deny => Err("当前平台会话为只读，工具未执行".to_string()),
+                permission::Action::Ask if allowed && enabled && !duplicate && !exhausted && source_check.is_ok()
+                    && validate_subagent_control(&call).is_ok() => {
+                    if defs.iter().filter(|d| d.name == call.name).count() != 1 {
+                        Err("工具身份不唯一，操作未执行".into())
+                    } else {
+                        match review {
+                            Some(Ok(input)) => {
+                                let binding = with_platform_connection(database, |conn| Ok(resolve_mcp_tool(conn, &call.name)))?;
+                                match permission::approve(channel, abort, &call.name, &input).await {
+                                    Err(error) => Err(error.to_string()),
+                                    Ok(()) if *abort.borrow() => Err("会话已停止，工具未执行".into()),
+                                    Ok(()) => with_platform_connection(database, |conn| {
+                                        if let Some(context) = context.as_deref() { context.verify(conn)?; }
+                                        if !internal && (!platform_tool_enabled(conn, &call.name)
+                                            || resolve_mcp_tool(conn, &call.name) != binding)
+                                        {
+                                            return Err("工具配置已变更，操作未执行".into());
+                                        }
+                                        Ok(())
+                                    }),
+                                }
+                            }
+                            Some(Err(error)) => Err(error.to_string()),
+                            None => Err("工具缺少审批信息，操作未执行".into()),
+                        }
+                    }
+                }
+                _ => Ok(()),
+            };
+            let mut result=if let Err(error)=authorization.and(source_check) {ToolOutcome{content:error,is_error:true}}
             else if !allowed || !enabled {
                 ToolOutcome{content:format!("工具 {} 不可用（未在允许清单或已停用）",call.name),is_error:true}
             } else if exhausted {
@@ -1430,7 +1596,7 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
                 } else {
                     match crate::commands::subagent::send_subagent_message(ctx,&turn.session_id,&agent_id,&message,channel,abort,app) {
                         Ok((snapshot,delivery))=>ToolOutcome{content:json!({
-                            "status":"success","agentId":snapshot.id,"delivery":delivery,"state":snapshot.status
+                            "status":"success","agentId":snapshot.id,"generation":snapshot.generation,"delivery":delivery,"state":snapshot.status
                         }).to_string(),is_error:false},
                         Err(error)=>ToolOutcome{content:error,is_error:true},
                     }
@@ -1443,7 +1609,7 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
                     None=>Err("当前运行环境不支持 MCP 调用".into()),
                 };
                 match outcome {Ok(text)=>ToolOutcome{content:text,is_error:false},Err(e)=>ToolOutcome{content:e,is_error:true}}
-            } else {execute_tool_safely(ctx,&call)};
+            } else {execute_platform_tool(ctx,&call).await};
             if let Some(c)=context.as_deref() {
                 if let Err(error)=with_platform_connection(database,|conn|c.verify(conn)) {result=ToolOutcome{content:error,is_error:true};}
             }
@@ -1456,6 +1622,11 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
             outcome.push_tool_result(call.id.clone(),result.content.clone(),result.is_error,None);
             let _=channel.send(json!({"type":"toolResult","toolId":call.id,"content":result.content,"isError":result.is_error}));
             messages.push(ChatMsg::Tool{call_id:call.id,content:wire_content,is_error:result.is_error});
+            if action == permission::Action::Ask && *abort.borrow() {
+                outcome.aborted = true;
+                close_pending_pairs(messages, outcome, "发送已停止");
+                return Err("发送已停止".into());
+            }
             if result.is_error {
                 *call_failures.entry(repeat_key).or_insert(0)+=1;
                 round_errors+=1;
@@ -2219,6 +2390,62 @@ mod tests {
     }
 
     #[test]
+    fn bug042_platform_ssh_tools_use_the_application_runtime() {
+        let data_dir = std::env::temp_dir().join(crate::models::new_id("bug042-platform"));
+        std::fs::create_dir_all(data_dir.join("db")).unwrap();
+        crate::db::init(&data_dir.join("db").join("workbench.db")).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2)
+            .enable_all().build().unwrap();
+        let port = runtime.block_on(crate::ssh::testserver::start()).unwrap();
+        let host_id = crate::commands::servers::server_save_at(&data_dir, crate::commands::servers::HostDraft {
+            id: None, name: "本地 SSH".into(), host: "127.0.0.1".into(), port: i64::from(port),
+            username: "smoke".into(), auth_type: "password".into(), secret: Some("smoke-pass".into()),
+            key_path: None, group_tag: None, os: None,
+        }).unwrap();
+        let ctx = crate::commands::ai_tools::ToolContext {
+            project_id: None, data_dir, execution_feature_id: None, session_id: None,
+        };
+        let host = json!({"hostId":host_id}).to_string();
+        let command = json!({"hostId":host_id,"command":"uname -s"}).to_string();
+        let (base, _log) = spawn_mock_model(vec![
+            sse(openai_tool_call_sse(&[openai_tool_call(0, "connect", "ssh_connect", &host)])),
+            sse(openai_tool_call_sse(&[openai_tool_call(0, "command", "ssh_exec", &command)])),
+            sse(openai_tool_call_sse(&[openai_tool_call(0, "disconnect", "ssh_disconnect", &host)])),
+            sse(openai_text_sse(&["已检查"])),
+        ]);
+        let turn = PlatformTurn {
+            session_id: "bug042".into(), project_id: None, protocol: "openai".into(),
+            base_url: platform_chat_url(&base, "openai").unwrap(), api_key: "mock-key".into(),
+            model_id: "mock-model".into(), effort: None, efforts: EffortMap::new(),
+            extra_headers: Vec::new(), client_identity: None,
+        };
+        runtime.block_on(async {
+            let channel = tauri::ipc::Channel::<Value>::new(|_| Ok(()));
+            let (_, abort) = tokio::sync::watch::channel(false);
+            let mut messages = vec![ChatMsg::User("检查本地 SSH".into())];
+            let mut outcome = StreamOutcome::default();
+            run_tool_loop(&turn, &ctx, &mut messages, &channel, &abort, &mut outcome).await.unwrap();
+            assert_eq!(outcome.tool_results.len(), 3);
+            assert!(outcome.tool_results.iter().all(|row| !row.2), "{:?}", outcome.tool_results);
+            assert!(outcome.tool_results[1].1.contains("Linux smoke-host"));
+            assert!(!crate::ssh::is_connected(&host_id));
+
+            // 直接走工作台使用的连接函数，再让平台执行，不重新认证。
+            let auth = crate::commands::servers::HostAuth::Password { password: "smoke-pass".into() };
+            crate::ssh::connect(&host_id, "127.0.0.1", port, "smoke", &auth).await.unwrap();
+            let connect = execute_platform_tool(&ctx, &ToolCall {
+                id: "reuse".into(), name: "ssh_connect".into(), arguments: host,
+            }).await;
+            assert!(!connect.is_error && connect.content.contains(r#""alreadyConnected":true"#), "{}", connect.content);
+            let exec = execute_platform_tool(&ctx, &ToolCall {
+                id: "reuse-exec".into(), name: "ssh_exec".into(), arguments: command,
+            }).await;
+            assert!(!exec.is_error && exec.content.contains("Linux smoke-host"), "{}", exec.content);
+            crate::ssh::disconnect(&host_id, "smoke", "127.0.0.1", port).await;
+        });
+    }
+
+    #[test]
     fn mock_openai_text_stream_roundtrip() {
         let (base, _log) = spawn_mock_model(vec![sse(openai_text_sse(&["你好", "！"]))]);
         let turn = PlatformTurn {
@@ -2303,6 +2530,66 @@ mod tests {
         assert!(err.contains("HTTP 401"), "实际错误：{err}");
         assert!(err.contains("Invalid API key"), "应透出上游错误信息：{err}");
         assert!(!err.contains("wrong-key"), "错误信息不得包含密钥：{err}");
+    }
+
+    #[test]
+    fn cr130_platform_round_applies_policy_to_catalog_and_execution() {
+        use permission::Policy;
+        use std::sync::{Arc, Mutex};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let ctx = test_ctx();
+        let args = r#"{"kind":"file","key":"project/readme.md"}"#;
+        for (policy, decision, show, execute) in [
+            (Policy::Readonly, None, false, false),
+            (Policy::Limited, Some("deny"), true, false),
+            (Policy::Limited, Some("allowOnce"), true, true),
+            (Policy::Full, None, true, true),
+            (Policy::Legacy, None, true, true),
+        ] {
+            let (base, log) = spawn_mock_model(vec![
+                sse(openai_tool_call_sse(&[openai_tool_call(0, "panel", "open_panel", args)])),
+                sse(openai_text_sse(&["收到"])),
+            ]);
+            let turn = PlatformTurn {
+                session_id: "cr130-platform-policy".into(), project_id: None, protocol: "openai".into(),
+                base_url: platform_chat_url(&base, "openai").unwrap(), api_key: "mock-key".into(), model_id: "mock-model".into(),
+                effort: None, efforts: EffortMap::new(), extra_headers: Vec::new(), client_identity: None,
+            };
+            let database = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let events = captured.clone();
+            let channel = tauri::ipc::Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                    let event: Value = serde_json::from_str(&raw).unwrap();
+                    if event["type"] == "approvalRequest" {
+                        let request_id = event["requestId"].as_str().unwrap().to_string();
+                        assert_eq!(serde_json::from_str::<Value>(event["inputJson"].as_str().unwrap()).unwrap(), serde_json::from_str::<Value>(args).unwrap());
+                        super::super::chat::chat_approve_tool(request_id, decision.expect("unexpected approval").into()).unwrap();
+                    }
+                    events.lock().unwrap().push(event);
+                }
+                Ok(())
+            });
+            let (_abort_tx, abort) = tokio::sync::watch::channel(false);
+            let mut messages = vec![ChatMsg::User("本地合成审批验证".into())];
+            let mut outcome = StreamOutcome::default();
+            runtime.block_on(run_tool_loop_with_policy(&turn, &ctx, &mut messages, &channel, &abort,
+                &mut outcome, None, Some(&database), None, policy)).unwrap();
+            let request: Value = serde_json::from_str(&log.lock().unwrap()[0]).unwrap();
+            let defs = request["tools"].as_array().unwrap();
+            assert!(defs.iter().any(|tool| tool["function"]["name"] == "get_context"));
+            assert_eq!(defs.iter().any(|tool| tool["function"]["name"] == "open_panel"), show, "{policy:?}");
+            assert_eq!(outcome.tool_results.len(), 1, "{policy:?}");
+            assert_eq!(!outcome.tool_results[0].2, execute, "{policy:?}");
+            let events = captured.lock().unwrap();
+            let statuses: Vec<_> = events.iter().filter(|event| event["type"] == "approvalSettled")
+                .map(|event| event["status"].as_str().unwrap()).collect();
+            match decision {
+                Some("deny") => assert_eq!(statuses, ["denied"]),
+                Some("allowOnce") => assert_eq!(statuses, ["allowed"]),
+                _ => assert!(statuses.is_empty()),
+            }
+        }
     }
 
     /// 工具循环全场景（合并在一个测试内：全局 DB 只初始化一次，场景串行）。

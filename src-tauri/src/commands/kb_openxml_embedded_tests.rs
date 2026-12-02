@@ -171,9 +171,227 @@ fn bug022_office_save_relationship_sidecars_are_validated() {
 }
 
 #[test]
+fn bug022_vml_shadow_switch_in_saved_workbook_is_not_an_event() {
+    let part = "xl/drawings/vmlDrawing1.vml";
+    let mut workbook = Package::new("xlsx");
+    workbook.declaration(part, "application/vnd.openxmlformats-officedocument.vmlDrawing");
+    let graphic = |namespace, attribute| format!(
+        r#"<xml xmlns:v="{namespace}"><v:shape><v:shadow {attribute}/></v:shape></xml>"#
+    );
+    let vml = "urn:schemas-microsoft-com:vml";
+    workbook.put(part, graphic(vml, r#"on="t""#));
+    check(&chart_host("pptx", &workbook.bytes()).bytes(), "pptx").unwrap();
+    for (namespace, attribute) in [
+        (vml, r#"onclick="text""#),
+        (vml, r#"on="not-a-boolean""#),
+        ("urn:another-namespace", r#"on="t""#),
+    ] {
+        workbook.put(part, graphic(namespace, attribute));
+        assert!(check(&chart_host("pptx", &workbook.bytes()).bytes(), "pptx").is_err());
+    }
+}
+
+#[test]
 #[ignore = "需要通过BUG022_SAVED_FIXTURE指定真实隔离Office保存输出"]
 fn bug022_optional_native_saved_fixture_regression() {
     // 可复查真实内核输出，不把环境中不存在的文件假装成已验证样件。
     let path = std::env::var("BUG022_SAVED_FIXTURE").expect("需要真实保存输出路径");
     super::check_office(&mut File::open(path).unwrap(), "pptx").unwrap();
+}
+
+fn cached_external_chart(target: &str, kind: &str, mode: &str, cached: bool) -> Package {
+    let mut host = Package::new("pptx");
+    let cache = if cached { r#"<c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>12</c:v></c:pt><c:pt idx="1"><c:v>34</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>"# } else { "" };
+    host.put("ppt/charts/chart2.xml", format!(r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{cache}<c:externalData r:id="rId1"><c:autoUpdate val="1"/></c:externalData></c:chartSpace>"#));
+    host.put("ppt/charts/_rels/chart2.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}{kind}" Target="{target}" TargetMode="{mode}"/></Relationships>"#));
+    host
+}
+
+#[test]
+fn bug022_cached_external_chart_sources_are_not_executed() {
+    for target in ["file:///C:/missing/book.xlsx", "https://example.invalid/book.xlsx", "file://server/share/book.xlsx", "../book.xlsx"] {
+        for kind in ["oleObject", "package"] {
+            check(&cached_external_chart(target, kind, "External", true).bytes(), "pptx").unwrap();
+        }
+    }
+}
+
+#[test]
+fn bug022_external_chart_exceptions_require_cache_type_and_real_reference() {
+    check(&cached_external_chart("file:///C:/missing.xlsx", "oleObject", "External", true).bytes(), "pptx").unwrap();
+    for (kind, mode, cache) in [("oleObject", "External", false), ("image", "External", true), ("oleObject", "Maybe", true)] {
+        assert!(check(&cached_external_chart("file:///C:/missing.xlsx", kind, mode, cache).bytes(), "pptx").is_err());
+    }
+    let mut host = cached_external_chart("file:///C:/missing.xlsx", "oleObject", "External", true);
+    host.put("ppt/charts/_rels/chart2.xml.rels", format!(r#"<Relationships><Relationship Id="unreferenced" Type="{REL}oleObject" Target="file:///C:/missing.xlsx" TargetMode="External"/></Relationships>"#));
+    assert!(check(&host.bytes(), "pptx").is_err());
+}
+
+#[test]
+fn bug022_excel_error_cache_values_are_normal_chart_gaps() {
+    for token in ["#N/A", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!", ""] {
+        let mut host = cached_external_chart("file:///C:/missing.xlsx", "oleObject", "External", true);
+        let chart=host.0.iter_mut().find(|(name,_)|name=="ppt/charts/chart2.xml").unwrap();
+        chart.1=String::from_utf8(chart.1.clone()).unwrap().replace("<c:v>12</c:v>",&format!("<c:v>{token}</c:v>")).into_bytes();
+        check(&host.bytes(),"pptx").unwrap();
+    }
+}
+
+#[test]
+fn bug022_offline_copy_and_save_preserve_external_connection() {
+    let directory = std::env::temp_dir().join(format!("nestcraft-offline-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    let source = directory.join("source.pptx");
+    let offline = directory.join("offline.pptx");
+    let restored = directory.join("restored.pptx");
+    let bytes = cached_external_chart("file:///C:/missing.xlsx", "oleObject", "External", true).bytes();
+    std::fs::write(&source, &bytes).unwrap();
+    let plan = chart_links::prepare(&source, &offline, "pptx").unwrap();
+    assert!(!plan.is_empty());
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    let mut zip = zip::ZipArchive::new(File::open(&offline).unwrap()).unwrap();
+    for name in ["ppt/charts/chart2.xml", "ppt/charts/_rels/chart2.xml.rels"] {
+        let mut content = String::new(); zip.by_name(name).unwrap().read_to_string(&mut content).unwrap();
+        assert!(!content.contains("externalData") && !content.contains("missing.xlsx") && !content.contains("External"), "{content}");
+    }
+    drop(zip);
+    chart_links::restore(&plan, &offline, &restored, "pptx").unwrap();
+    let mut zip = zip::ZipArchive::new(File::open(&restored).unwrap()).unwrap();
+    let mut chart = String::new(); zip.by_name("ppt/charts/chart2.xml").unwrap().read_to_string(&mut chart).unwrap();
+    let mut relation = String::new(); zip.by_name("ppt/charts/_rels/chart2.xml.rels").unwrap().read_to_string(&mut relation).unwrap();
+    assert!(chart.contains("externalData") && chart.contains("<c:v>12</c:v>") && chart.contains("<c:v>34</c:v>"));
+    assert!(relation.contains("file:///C:/missing.xlsx") && relation.contains("External"));
+    drop(zip);
+    let second = directory.join("second.pptx");
+    let plan2 = chart_links::prepare(&restored, &second, "pptx").unwrap();
+    assert!(!plan2.is_empty());
+    for file in [source, offline, restored, second] { std::fs::remove_file(file).unwrap(); }
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn bug022_offline_save_conflict_keeps_edited_copy() {
+    let directory = std::env::temp_dir().join(format!("nestcraft-offline-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    let source = directory.join("source.pptx"); let offline = directory.join("offline.pptx"); let output = directory.join("output.pptx");
+    let host = cached_external_chart("file:///C:/missing.xlsx", "oleObject", "External", true);
+    std::fs::write(&source, host.bytes()).unwrap();
+    let plan = chart_links::prepare(&source, &offline, "pptx").unwrap();
+    let changed = Package::new("pptx").bytes(); std::fs::write(&offline, &changed).unwrap();
+    assert!(chart_links::restore(&plan, &offline, &output, "pptx").unwrap_err().contains("原件未覆盖"));
+    assert_eq!(std::fs::read(&offline).unwrap(), changed);
+    assert!(!output.exists());
+    for file in [source, offline] { std::fs::remove_file(file).unwrap(); }
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn bug022_saved_missing_points_and_duplicate_charts_keep_their_own_links() {
+    let directory = std::env::temp_dir().join(format!("nestcraft-gap-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    let source = directory.join("source.pptx");
+    let offline = directory.join("offline.pptx");
+    let saved = directory.join("saved.pptx");
+    let restored = directory.join("restored.pptx");
+    let mut host = cached_external_chart("file:///C:/first.xlsx", "oleObject", "External", true);
+    let chart = host.0.iter().find(|(name, _)| name == "ppt/charts/chart2.xml").unwrap().1.clone();
+    let chart = String::from_utf8(chart).unwrap().replace("<c:v>12</c:v>", "<c:v>#N/A</c:v>");
+    for number in [1, 2] {
+        host.put(&format!("ppt/charts/chart{number}.xml"), &chart);
+        host.put(&format!("ppt/charts/_rels/chart{number}.xml.rels"), format!(
+            r#"<Relationships><Relationship Id="rId1" Type="{REL}oleObject" Target="file:///C:/book{number}.xlsx" TargetMode="External"/></Relationships>"#
+        ));
+    }
+    let slide = |swap: bool| {
+        let mut xml = String::from(r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree>"#);
+        for number in [1, 2] {
+            let relation = if swap { 3 - number } else { number };
+            xml.push_str(&format!(r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr name="same-name"/></p:nvGraphicFramePr><p:xfrm><a:off x="{}" y="200"/><a:ext cx="1000" cy="800"/></p:xfrm><a:graphic><a:graphicData><c:chart r:id="rChart{relation}"/></a:graphicData></a:graphic></p:graphicFrame>"#, number * 100));
+        }
+        xml.push_str("</p:spTree></p:cSld></p:sld>");
+        xml
+    };
+    host.put("ppt/slides/slide1.xml", slide(false));
+    host.put("ppt/slides/_rels/slide1.xml.rels", format!(r#"<Relationships><Relationship Id="rChart1" Type="{REL}chart" Target="../charts/chart1.xml"/><Relationship Id="rChart2" Type="{REL}chart" Target="../charts/chart2.xml"/></Relationships>"#));
+    std::fs::write(&source, host.bytes()).unwrap();
+    let plan = chart_links::prepare(&source, &offline, "pptx").unwrap();
+    let mut archive = zip::ZipArchive::new(File::open(&offline).unwrap()).unwrap();
+    let mut edited = Package(Vec::new());
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().to_string();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name.starts_with("ppt/charts/") && name.ends_with(".xml") {
+            data = String::from_utf8(data).unwrap().replace("<c:pt idx=\"0\"><c:v>#N/A</c:v></c:pt>", "<c:pt idx=\"0\"/>").into_bytes();
+        }
+        edited.put(&name, data);
+    }
+    drop(archive);
+    edited.put("ppt/slides/slide1.xml", slide(true));
+    std::fs::write(&saved, edited.bytes()).unwrap();
+    chart_links::restore(&plan, &saved, &restored, "pptx").unwrap();
+    let mut archive = zip::ZipArchive::new(File::open(&restored).unwrap()).unwrap();
+    for number in [1, 2] {
+        let mut relations = String::new();
+        archive.by_name(&format!("ppt/charts/_rels/chart{number}.xml.rels")).unwrap().read_to_string(&mut relations).unwrap();
+        assert!(relations.contains(&format!("file:///C:/book{}.xlsx", 3 - number)));
+        let mut chart = String::new();
+        archive.by_name(&format!("ppt/charts/chart{number}.xml")).unwrap().read_to_string(&mut chart).unwrap();
+        assert!(chart.contains("<c:v>#N/A</c:v>"));
+    }
+    drop(archive);
+    let no_positions: Vec<_> = edited.0.iter().filter(|(name, _)| !name.starts_with("ppt/slides/")).cloned().collect();
+    std::fs::write(&saved, Package(no_positions).bytes()).unwrap();
+    assert!(chart_links::restore(&plan, &saved, &restored, "pptx").unwrap_err().contains("原件未覆盖"));
+    edited.put("ppt/slides/slide1.xml", slide(true));
+    for (name, bytes) in &mut edited.0 {
+        if name.starts_with("ppt/charts/") && name.ends_with(".xml") {
+            *bytes = String::from_utf8(bytes.clone()).unwrap().replace("<c:v>34</c:v>", "<c:v>35</c:v>").into_bytes();
+        }
+    }
+    std::fs::write(&saved, edited.bytes()).unwrap();
+    assert!(chart_links::restore(&plan, &saved, &restored, "pptx").unwrap_err().contains("原件未覆盖"));
+    for file in [source, offline, saved, restored] { std::fs::remove_file(file).unwrap(); }
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+#[ignore = "需要BUG022_USER_SNAPSHOT指定失败会话只读快照，仅在隔离副本复核"]
+fn bug022_user_external_chart_snapshot_is_offline_compatible() {
+    let source = std::env::var("BUG022_USER_SNAPSHOT").expect("只读会话快照");
+    let offline = openxml_parts::EmbeddedTemp::new().unwrap();
+    let plan = chart_links::prepare(Path::new(&source), offline.path(), "pptx").unwrap();
+    assert!(!plan.is_empty());
+    super::check_office(&mut File::open(offline.path()).unwrap(), "pptx").unwrap();
+}
+
+#[test]
+fn bug022_embedded_workbook_external_formulas_use_values_and_restore_original() {
+    let mut book=Package::new("xlsx");
+    book.put("xl/workbook.xml",br#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalReferences><externalReference r:id="rLink"/></externalReferences></workbook>"#);
+    book.put("xl/_rels/workbook.xml.rels",format!(r#"<Relationships><Relationship Id="rLink" Type="{REL}externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>"#));
+    book.put("xl/externalLinks/externalLink1.xml",br#"<externalLink xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalBook r:id="rPath"><sheetNames><sheetName val="Sheet1"/></sheetNames></externalBook></externalLink>"#);
+    book.put("xl/externalLinks/_rels/externalLink1.xml.rels",format!(r#"<Relationships><Relationship Id="rPath" Type="{REL}externalLinkPath" Target="file:///C:/never-open.xlsx" TargetMode="External"/></Relationships>"#));
+    book.put("xl/worksheets/sheet1.xml",br#"<worksheet><sheetData><row r="1"><c r="A1"><f>[1]Sheet1!A1</f><v>12</v></c></row></sheetData></worksheet>"#);
+    let original_book=book.bytes();
+    let mut host=chart_host("pptx",&original_book);
+    let cached=cached_external_chart("file:///C:/unused.xlsx","oleObject","External",true);
+    let chart=cached.0.iter().find(|(name,_)|name=="ppt/charts/chart2.xml").unwrap();
+    host.put("ppt/charts/chart1.xml",String::from_utf8(chart.1.clone()).unwrap().replace("rId1","rData"));
+    check(&host.bytes(),"pptx").unwrap();
+    let directory=std::env::temp_dir().join(format!("nestcraft-nested-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&directory).unwrap();
+    let source=directory.join("source.pptx");let offline=directory.join("offline.pptx");let restored=directory.join("restored.pptx");
+    std::fs::write(&source,host.bytes()).unwrap();
+    let plan=chart_links::prepare(&source,&offline,"pptx").unwrap();assert!(!plan.is_empty());
+    let path="ppt/embeddings/Microsoft_Office_Excel_2007____.xlsx";
+    let mut zip=zip::ZipArchive::new(File::open(&offline).unwrap()).unwrap();let mut bytes=Vec::new();zip.by_name(path).unwrap().read_to_end(&mut bytes).unwrap();drop(zip);
+    let mut nested=zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert!(!nested.file_names().any(|name|name.contains("externalLink")));
+    let mut sheet=String::new();nested.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut sheet).unwrap();
+    assert!(!sheet.contains("<f>")&&sheet.contains("<v>12</v>"));drop(nested);
+    chart_links::restore(&plan,&offline,&restored,"pptx").unwrap();
+    let mut zip=zip::ZipArchive::new(File::open(&restored).unwrap()).unwrap();let mut actual=Vec::new();zip.by_name(path).unwrap().read_to_end(&mut actual).unwrap();drop(zip);
+    assert_eq!(actual,original_book);
+    for file in [source,offline,restored]{std::fs::remove_file(file).unwrap();}std::fs::remove_dir(directory).unwrap();
 }

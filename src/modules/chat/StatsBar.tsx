@@ -34,6 +34,9 @@ export interface StatsData {
   liveTps?: number | null;
   /** true 表示 liveTps 由字符折算估算，展示必须带 `~` 且在详情标注估算。 */
   liveEstimated?: boolean;
+  activeSteps?: number;
+  running?: boolean;
+  scopeLabel?: string;
 }
 
 /** 只在展示层归一化；未知/非法值不参与求和，不以0替代未知。 */
@@ -185,7 +188,7 @@ export function StatsBar(props: { data: StatsData }) {
   return (
     <div className="chat-stats cr074-stats">
       {session && (
-      <span className="chat-stat-wrap">
+      <span className="chat-stat-wrap chat-session-stat-wrap">
         <button
           className={`chat-stat-btn ${open === "session" ? "on" : ""}`}
           aria-label="会话统计"
@@ -200,14 +203,14 @@ export function StatsBar(props: { data: StatsData }) {
           <div className="chat-stat-pop" data-chat-overlay="session" role="dialog" aria-label="会话统计详情">
             <div className="chat-stat-pop-head">
               <b>会话统计</b>
-              <span className="muted">{data.msgs != null ? `${data.msgs} 条消息` : unknown}</span>
+              <span className="muted">{props.data.scopeLabel ? `${props.data.scopeLabel}${props.data.running ? " · 运行中" : ""}` : data.msgs != null ? `${data.msgs} 条消息` : unknown}</span>
             </div>
             <div className="chat-stat-pop-body">
             <div className="chat-stat-rows">
-              <Row label="会话轮次" value={data.rounds != null ? `${data.rounds} 轮` : unknown} />
-              <Row label="执行步数" value={data.steps != null ? `${data.steps} 步` : unknown} />
-              <Row label="模型用时" value={data.modelMs != null ? formatDur(data.modelMs) : unknown} />
-              <Row label="工具调用用时" value={data.toolMs != null ? `${formatDur(data.toolMs)}（估算）` : unknown} />
+              <Row label="会话轮次" value={data.rounds != null ? `${data.rounds} 轮${props.data.running ? "（本轮进行中）" : ""}` : unknown} />
+              <Row label="执行步数" value={data.steps != null ? `${data.steps} 步${props.data.running ? `已闭合${props.data.activeSteps ? ` · ${props.data.activeSteps} 步进行中` : ""}` : ""}` : unknown} />
+              <Row label="模型用时" value={data.modelMs != null ? `${formatDur(data.modelMs)}${props.data.running ? "（已观测）" : ""}` : unknown} />
+              <Row label="工具调用用时" value={data.toolMs != null ? `${formatDur(data.toolMs)}（${props.data.scopeLabel ? "已观测" : "估算"}）` : unknown} />
               <Row label="本轮首 token（TTFT）" value={data.ttftMs != null ? formatDur(data.ttftMs) : unknown} />
               <Row label="输出速度（TPS）" value={tpsLabel ?? unknown} />
             </div>

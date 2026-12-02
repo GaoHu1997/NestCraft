@@ -27,7 +27,8 @@ window.WorkbenchUI = (function () {
       const list = window.OfficeAI && OfficeAI.sessionsOf ? OfficeAI.sessionsOf() : [];
       if (list.length) return list;
     }
-    return (D.ai && D.ai.sessions) || [];
+    const id = project()?.id;
+    return (D.ai?.sessions || []).filter(s => !s.projectId || s.projectId === id);
   }
   function currentId() {
     if (isOfficeProject() && window.OfficeAI && OfficeAI.currentSessionId) {
@@ -468,18 +469,7 @@ window.WorkbenchUI = (function () {
       store.wbDrawer = null;
       UI.render();
     },
-    "wb-new": () => {
-      if (isOfficeProject() && window.OfficeAI && OfficeAI.newSession) {
-        OfficeAI.newSession();
-        return;
-      }
-      const n = sessions().length + 1;
-      const s = { id: "S-WB-" + n, title: "新会话", status: "read", updated: "刚刚", tokens: "—", duration: "—", messages: [], tasks: [] };
-      AI().selectCodeSession(s);
-      D.ai.sessions.unshift(s);
-      toast("已新建会话（仅主动新建时创建）");
-      UI.render();
-    },
+    "wb-new": () => AI().newSession(),
     "wb-aux-toggle": () => {
       const a = aux();
       a.open = !a.open;

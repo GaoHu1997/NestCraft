@@ -22,6 +22,8 @@ use std::{
 use tauri::Emitter;
 
 const VERSION: &str = "10.0.0.169";
+// The bundled Windows service can take more than 20 seconds to cold start.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 const PACKAGE_SIZE: u64 = 916_210_008;
 const PACKAGE_HASH: &str = "5106656fe128828f17d636bd784c2a24ae1be5d95563635df7fcce1e531d1cc5";
 const TOOL_HASH: &str = "078ddb005aa17e669f0b5545980bff92200f7401418174172dca0d75f9e5d8f0";
@@ -491,7 +493,7 @@ fn start_runtime() -> Result<(), String> {
         return Err(format!("无法管理Office进程：{e}"));
     }
     let alive = Arc::new(AtomicBool::new(true));
-    let rt = Runtime {
+    let mut rt = Runtime {
         child,
         proxy,
         origin: origin.clone(),
@@ -501,19 +503,29 @@ fn start_runtime() -> Result<(), String> {
         #[cfg(windows)]
         _job: job,
     };
-    let deadline = Instant::now();
-    while !agent()
-        .get(&format!("{origin}/healthcheck"))
-        .timeout(Duration::from_secs(1))
-        .call()
-        .and_then(|r| r.into_string().map_err(Into::into))
-        .map(|s| s.trim() == "true")
-        .unwrap_or(false)
-    {
-        if deadline.elapsed() > Duration::from_secs(20) {
-            return Err("ONLYOFFICE启动失败，请查看插件安装位置中的runtime.log".into());
+    let startup_error = "ONLYOFFICE启动失败，请查看插件安装位置中的runtime.log";
+    let health = format!("{origin}/healthcheck");
+    let http = agent();
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        if rt.child.try_wait().map_err(|_| startup_error)?.is_some()
+            || rt.proxy.try_wait().map_err(|_| startup_error)?.is_some()
+        {
+            return Err(startup_error.into());
         }
-        std::thread::sleep(Duration::from_millis(200));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(startup_error.into());
+        }
+        let healthy = http.get(&health)
+            .timeout(remaining.min(Duration::from_secs(1)))
+            .call()
+            .and_then(|response| response.into_string().map_err(Into::into))
+            .is_ok_and(|body| body.trim() == "true");
+        if healthy {
+            break;
+        }
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(200)));
     }
     bridge_start(bridge_listener, alive, origin, secret)?;
     *runtime().lock().map_err(|_|"Office运行锁不可用")? = Some(rt);
@@ -609,6 +621,7 @@ struct Session {
     source_entity: String,
     source_root: PathBuf,
     input: PathBuf,
+    offline_charts: super::preview::chart_links::OfflineCharts,
     format: String,
     edit: bool,
     work: PathBuf,
@@ -733,7 +746,10 @@ pub async fn kb_onlyoffice_open(
         if converted&&!convert_copy{return Err("CONVERT_COPY_REQUIRED: 编辑此文件需要先转换副本，旧原件保留".into());}
         let work_root=base()?.join("sessions");fs::create_dir_all(&work_root).map_err(|e|e.to_string())?;let _pins=files::SnapshotPins::new(&work_root)?;
         let sid=uuid::Uuid::new_v4().to_string();let work=work_root.join(&sid);fs::create_dir(&work).map_err(|e|e.to_string())?;
-        let input=work.join(format!("source.{source_format}"));let (source_hash,source_entity)=files::office_stream::snapshot(&mut root,&rel,&input)?;drop(guard);super::preview::check_office(&mut fs::File::open(&input).map_err(|e|e.to_string())?,&source_format)?;
+        let input=work.join(format!("source.{source_format}"));let (source_hash,source_entity)=files::office_stream::snapshot(&mut root,&rel,&input)?;drop(guard);
+        let offline_input=work.join(format!("offline.{source_format}"));
+        let offline_charts=super::preview::chart_links::prepare(&input,&offline_input,&source_format)?;
+        let input=if offline_charts.is_empty(){input}else{offline_input};
         let (origin,bridge,secret)={let rt=runtime().lock().map_err(|_|"Office运行锁不可用")?;let r=rt.as_ref().ok_or("Office服务不可用")?;(r.origin.clone(),r.bridge.clone(),r.secret.clone())};
         let output_format=if converted{target(&source_format).to_string()}else{source_format.clone()};
         let output_rel=if converted{Path::new(&rel).with_extension(&output_format).to_string_lossy().replace('\\',"/")}else{rel.clone()};
@@ -741,7 +757,7 @@ pub async fn kb_onlyoffice_open(
         let view=SessionView{session_id:sid.clone(),url,phase:"loading".into(),error:String::new(),relative_uri:output_rel.clone(),hash:source_hash.clone(),saved:0,converted};
         let document_type=match output_format.as_str(){"xls"|"xlsx"=>"cell","ppt"|"pps"|"pot"|"pptx"=>"slide",_=>"word"};
         let config=json!({"document":{"fileType":output_format,"key":key,"title":Path::new(&output_rel).file_name().and_then(|s|s.to_str()).unwrap_or("Office"),"url":format!("{bridge}/session/{sid}/file"),"permissions":{"edit":editing,"download":false,"print":false,"comment":editing,"review":editing}},"documentType":document_type,"type":"desktop","width":"100%","height":"100%","editorConfig":{"mode":if editing{"edit"}else{"view"},"lang":"zh","callbackUrl":format!("{bridge}/session/{sid}/callback"),"user":{"id":"local-owner","name":"本机用户"},"customization":{"autosave":true,"forcesave":true,"plugins":false,"macros":false,"comments":editing,"integrationMode":"embed"}}});
-        let session=Arc::new(Mutex::new(Session{view:view.clone(),owner,library:id,note:note_id,source_rel:rel,source_hash,source_entity,source_root,input,format:output_format,edit:editing,work,config,secret:secret.clone(),origin:origin.clone(),closed:false,last_output:String::new(),opened:Instant::now()}));
+        let session=Arc::new(Mutex::new(Session{view:view.clone(),owner,library:id,note:note_id,source_rel:rel,source_hash,source_entity,source_root,input,offline_charts,format:output_format,edit:editing,work,config,secret:secret.clone(),origin:origin.clone(),closed:false,last_output:String::new(),opened:Instant::now()}));
         sessions().lock().map_err(|_|"Office会话锁不可用")?.insert(sid.clone(),session.clone());
         if converted {
             let conversion=json!({"async":false,"filetype":source_format,"key":uuid::Uuid::new_v4().to_string(),"outputtype":session.lock().map_err(|_|"Office会话锁不可用")?.format,"url":format!("{bridge}/session/{sid}/file")});let mut request=conversion.clone();request["token"]=json!(signed(&conversion,&secret)?);
@@ -1099,6 +1115,13 @@ fn commit(s: &mut Session, url: &str) -> Result<(), String> {
     let output = s.work.join(format!("output-{}.{}", uuid::Uuid::new_v4(), s.format));
     let hash = local_download(&s.origin, url, &output)?;
     super::preview::check_office(&mut fs::File::open(&output).map_err(|e| e.to_string())?, &s.format)?;
+    let (output, hash) = if s.offline_charts.is_empty() { (output, hash) } else {
+        let restored=s.work.join(format!("restored-{}.{}",uuid::Uuid::new_v4(),s.format));
+        super::preview::chart_links::restore(&s.offline_charts,&output,&restored,&s.format)?;
+        let mut file=fs::File::open(&restored).map_err(|_|"READ_FAILED")?;
+        let hash=files::office_stream::copy_hash(&mut file,&mut std::io::sink())?;
+        (restored,hash)
+    };
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;

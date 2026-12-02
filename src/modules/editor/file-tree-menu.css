@@ -57,6 +57,27 @@
 .ft-menu-check-space { width: 14px; flex: 0 0 14px; }
 .ft-menu-sep { height: 1px; margin: 4px 6px; background: var(--line-soft, #eceef1); }
 
+/* CR-132：用相同菜单机制呈现紧凑的文件页签操作。 */
+.cda-tab-menu {
+  width: 196px;
+  max-width: calc(100vw - 16px);
+  min-width: 0;
+  max-height: min(380px, calc(100vh - 16px));
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+.cda-tab-menu-heading {
+  padding: 6px 9px 4px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.cda-tab-menu .ft-menu-sep { margin: 3px; }
+.cda-tab-menu .ft-menu-item { padding: 7px 9px; line-height: 20px; }
+.cda-tab-menu .ft-menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
 /* ---------- 行内输入（新建 / 重命名） ---------- */
 .ft-inline-row { z-index: 4; }
 .ft-inline-wrap { position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: center; }

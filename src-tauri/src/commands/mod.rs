@@ -8,6 +8,7 @@ pub mod demo_seed;
 pub mod execution;
 pub mod orchestration;
 pub mod chat;
+pub(crate) mod grok;
 pub mod chat_binding;
 pub(crate) mod chat_recovery;
 // CR-099：模拟客户端身份（仅客户端身份头，不触碰凭证）
@@ -27,6 +28,7 @@ pub mod tool_groups;
 pub mod model_probe;
 // CR-115：平台主代理派发 CLI 子智能体（只启动 CLI，平台 runtime 不执行）
 pub mod subagent;
+pub(crate) mod codex_child_dispatch;
 pub mod platform_agent;
 pub(crate) mod platform_context;
 pub mod projects;

@@ -150,8 +150,28 @@ impl Prepared {
     }
 
     pub fn persist(&self, conn: &Connection, outcome: &StreamOutcome, transcript: &[ChatMsg]) -> Result<(),String> {
+        self.persist_terminal(conn, outcome, transcript, None)
+    }
+
+    /// 把模型终态和子任务宿主回报与同一轮 transcript 原子保存，刷新后仍能解释结果。
+    pub fn persist_terminal(
+        &self,
+        conn: &Connection,
+        outcome: &StreamOutcome,
+        transcript: &[ChatMsg],
+        terminal_error: Option<&str>,
+    ) -> Result<(),String> {
         let tx=conn.unchecked_transaction().map_err(|e| e.to_string())?;
         crate::commands::chat::insert_assistant_messages(&tx,&self.session.id,outcome).map_err(|e| e.to_string())?;
+        if let Some(error) = terminal_error.filter(|text| !text.trim().is_empty()) {
+            persist_terminal_system_message(
+                &tx,
+                &self.session.id,
+                &self.user_id,
+                "turnFailure",
+                error,
+            )?;
+        }
         if let Some(stats)=&outcome.session_stats {
             if stats.session_id!=self.session.id || stats.turn_id!=self.user_id {return Err("步骤统计会话身份冲突".into());}
             crate::commands::chat::stats::save_turn(&tx,stats,true)?;
@@ -229,6 +249,25 @@ impl Prepared {
             _ => Err("未知上下文工具".into()),
         }
     }
+}
+
+fn persist_terminal_system_message(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+    turn_id: &str,
+    kind: &str,
+    content: &str,
+) -> Result<(), String> {
+    let id = format!("msg-{turn_id}-failure");
+    let meta = serde_json::json!({"kind":kind,"turnId":turn_id,"source":"host","isError":true});
+    tx.execute(
+        "INSERT INTO message(id,sessionId,role,content,metaJson,createdAt) VALUES(?1,?2,'system',?3,?4,?5)
+         ON CONFLICT(id) DO UPDATE SET content=excluded.content,metaJson=excluded.metaJson
+         WHERE message.sessionId=excluded.sessionId AND message.role='system'",
+        rusqlite::params![id,session_id,content,meta.to_string(),crate::models::now_ms()],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 pub(crate) fn add_usage(total: &mut Option<(i64,i64,i64)>, usage: Option<(i64,i64,i64)>) {

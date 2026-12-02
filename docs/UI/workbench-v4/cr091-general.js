@@ -25,7 +25,7 @@ window.CR091General = (() => {
     name: "", email: "", role: "", timezone: "Asia/Shanghai",
     themeMode: "system", density: "standard",
     codeTheme: "auto", fontSize: "13", tabSize: "2", wrap: true,
-    sendMode: "queue", notifyDone: true, restoreLastWindow: true,
+    sendMode: "queue", notifyDone: true, restoreLastWindow: true, defaultPermission: "limited",
     port: "22", defaultUser: "", auth: "key",
     dataDir: "",
   };
@@ -58,6 +58,7 @@ window.CR091General = (() => {
       fontSize: String(g.code.fontSize ?? 13), tabSize: String(g.code.tabSize ?? 2), wrap: Boolean(g.code.wrap),
       sendMode: g.sendMode || "queue",
       notifyDone: g.chat.notifyDone !== false, restoreLastWindow: g.chat.restoreLastWindow !== false,
+      defaultPermission: g.chat.defaultPermission ?? DEFAULTS.defaultPermission,
       port: String(g.server.port ?? 22), defaultUser: g.server.defaultUser || "", auth: authKey(g.server.auth),
       dataDir: g.dataDir || "",
     };
@@ -122,6 +123,7 @@ window.CR091General = (() => {
     if (!["system", "light", "dark"].includes(d.themeMode)) e.themeMode = "未知的界面主题";
     if (!["standard", "compact"].includes(d.density)) e.density = "未知的界面密度";
     if (!["auto", "light", "dark"].includes(d.codeTheme)) e.codeTheme = "未知的代码主题";
+    if (!(window.CR079?.platformPermissions || []).some(p => p.id === d.defaultPermission)) e.defaultPermission = "请选择平台会话的默认权限";
     if (!["immediate", "queue"].includes(d.sendMode)) e.sendMode = "未知的发送行为";
     if (!["key", "password", "jump"].includes(d.auth)) e.auth = "未知的默认认证方式";
     if (!TZ.includes(d.timezone)) e.timezone = "未知的时区";
@@ -154,6 +156,7 @@ window.CR091General = (() => {
     g.sendMode = draft.sendMode;
     g.chat.notifyDone = draft.notifyDone;
     g.chat.restoreLastWindow = draft.restoreLastWindow;
+    g.chat.defaultPermission = draft.defaultPermission;
     g.server.port = Number(draft.port);
     g.server.defaultUser = draft.defaultUser.trim();
     g.server.auth = AUTH_LABEL[draft.auth];
@@ -238,7 +241,11 @@ window.CR091General = (() => {
   }
 
   function bodyBehavior() {
-    return row("生成中再次发送", seg("sendMode", SEND, draft.sendMode) + `<span class="c91-hint">立即发送会打断当前生成；排队等当前回合结束后再发。</span>`)
+    const permissions = window.CR079?.platformPermissions || [];
+    const permissionOptions = permissions.map(p => `<option value="${esc(p.id)}"${draft.defaultPermission === p.id ? " selected" : ""}>${esc(p.name)}</option>`).join("");
+    const permissionMissing = permissions.some(p => p.id === draft.defaultPermission) ? "" : '<option value="" selected disabled>请选择权限</option>';
+    return row("默认权限", `<select class="select" data-c91-field="defaultPermission" aria-label="默认权限" aria-describedby="c91-default-permission-hint">${permissionMissing}${permissionOptions}</select>${err("defaultPermission")}<span class="c91-hint" id="c91-default-permission-hint">用于新建的平台会话。外部 CLI 使用各自在「SDK 与 CLI」中保存的权限。</span>`)
+      + row("生成中再次发送", seg("sendMode", SEND, draft.sendMode) + `<span class="c91-hint">立即发送会打断当前生成；排队等当前回合结束后再发。</span>`)
       + row("完成后通知", toggle("notifyDone", draft.notifyDone, "完成后通知") + `<span class="c91-hint">偏好已保存；提示通道尚未接入，当前不会弹出系统通知。</span>`)
       + row("启动时恢复窗口", toggle("restoreLastWindow", draft.restoreLastWindow, "启动时恢复窗口") + `<span class="c91-hint">偏好已保存；启动恢复逻辑尚未接入，当前启动固定打开工作台。</span>`);
   }

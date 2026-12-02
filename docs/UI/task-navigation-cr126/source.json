@@ -1,0 +1,14 @@
+{
+  "version": "UI-CR126-v1",
+  "createdAt": "2026-12-02T02:17:26.164Z",
+  "purpose": "两菜单组合评审；编排业务原稿继续由原目录维护",
+  "source": {
+    "orchestration-cr121/orchestration.js": "e1575e60ef17f4c7bb0f98dd0c8f8eee7e5ce834373f8e174173061472dc814a",
+    "orchestration-cr121/orchestration.css": "9b2c20eeca35dc4cb91123959445c7a69f1d93d9383116715c550890dcfae131"
+  },
+  "snapshot": {
+    "orchestration-demo.js": "72f8f6d558c676cf941173d66af6776d1d4f5b483385f3dd0a8171e5e5704c11",
+    "orchestration-demo.css": "6f63a53d98c966c83518517c181ae37dfe19fa2eb52bc6ee2ca12dbaff744209"
+  },
+  "updatedAt": "2026-12-02T02:41:45.186Z"
+}

@@ -161,4 +161,5 @@
 <symbol id="contextUsage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4.5" width="10" height="8" rx="1.5"/><path d="M4.5 9.5v6A1.5 1.5 0 0 0 6 17h8.5"/></symbol>
 <symbol id="aiMark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 19 7.4 5l3.9 14"/><path d="M5.1 14.2h4.6"/><path d="M14.3 5h4.4"/><path d="M16.5 5v14"/><path d="M14.3 19h4.4"/></symbol>
 <symbol id="aiBot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="7.5" width="15" height="10.5" rx="3"/><path d="M12 7.5V4.8"/><circle cx="12" cy="3.7" r="1"/><path d="M9.2 11.2v1.8"/><path d="M14.8 11.2v1.8"/><path d="M9.5 15.3h5"/></symbol>
+<symbol id="chevronsDown" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 5 5 5-5"/><path d="m7 13 5 5 5-5"/></symbol>
 </svg>

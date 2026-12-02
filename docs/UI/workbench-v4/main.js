@@ -895,7 +895,12 @@
     "ai-image-view": el => AIPanel.imageView(el),
     "ai-ref-remove": el => AIPanel.removeRef(Number(el.dataset.index)),
     "ai-permission": () => { store.aiPop = store.aiPop === "perm" ? null : "perm"; store.aiMenu = null; render(); },
-    "ai-perm-set": el => { store.aiPermission = el.dataset.name; store.aiPop = null; toast("权限模式：" + el.dataset.name); render(); },
+    "ai-perm-set": el => {
+      if (window.CR130) CR130.choosePermission(el.dataset.name, false);
+      else store.aiPermission = el.dataset.name;
+      store.aiPop = null;
+      render();
+    },
     "ai-search-grant": () => { store.aiPop = store.aiPop === "searchgrant" ? null : "searchgrant"; store.aiMenu = null; render(); },
     "ai-search-grant-add": () => {
       const demo = "D:\\github\\shared-libs";

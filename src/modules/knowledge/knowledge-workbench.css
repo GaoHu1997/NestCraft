@@ -17,6 +17,9 @@
 .knowledge-workspace .kw-tool-head { display:flex; align-items:center; gap:8px; height:44px; flex:none; padding:0 16px; border-bottom:1px solid var(--line); font-size:13px; }
 .knowledge-workspace .kw-tool-scroll { min-height:0; flex:1; overflow:auto; padding:20px clamp(16px,4vw,42px) 50px; }
 .knowledge-workspace .kw-tool-content { max-width:1120px; margin:0 auto; }
+.knowledge-workspace .kw-tool-scroll-graph { display:flex; overflow:hidden; padding:0; }
+.knowledge-workspace .kw-tool-content-graph { display:flex; flex:1; min-height:0; min-width:0; max-width:none; margin:0; }
+.knowledge-workspace .kw-tool-content-graph>div:not([hidden]) { display:flex; flex:1; min-height:0; min-width:0; }
 .knowledge-workspace .kw-tool-content h1 { font-size:22px; margin:0 0 9px; }
 .knowledge-workspace .kw-tool-content h2 { font-size:14px; margin:24px 0 12px; }
 .knowledge-workspace .kw-tool-content p { color:var(--muted); font-size:12px; line-height:1.75; }

@@ -7,6 +7,7 @@ import { useToast } from "@/components/ui";
 import { AvatarButton, useAvatarChoice } from "@/components/avatar";
 import { AVATAR_STYLE_LABELS } from "@/components/icon-tiles";
 import { useApp, type ThemeMode } from "@/store/app";
+import { PLATFORM_PERMISSIONS, type PlatformPermissionId } from "@/modules/chat/ModelPicker";
 import { errMsg } from "./shared";
 import "./general.css";
 
@@ -20,6 +21,7 @@ type Form = {
   themeMode: ThemeMode; density: Density;
   codeTheme: CodeTheme; fontSize: string; tabSize: string; wrap: boolean;
   sendMode: SendMode; notifyDone: boolean; restoreLastWindow: boolean;
+  defaultPlatformPermission: PlatformPermissionId | "";
   port: string; defaultUser: string; auth: Auth;
   dataDir: string;
   /** CR-099：模拟客户端身份（只改客户端身份标识，不伪造凭证）。 */
@@ -31,16 +33,19 @@ const DEFAULTS: Form = {
   themeMode: "system", density: "standard",
   codeTheme: "auto", fontSize: "13", tabSize: "2", wrap: true,
   sendMode: "queue", notifyDone: true, restoreLastWindow: true,
+  defaultPlatformPermission: "limited",
   port: "22", defaultUser: "", auth: "key",
   dataDir: "",
   identityEnabled: false, identityPreset: "codex",
 };
 
-type SettingField = "name" | "email" | "role" | "timezone" | "codeTheme" | "fontSize" | "tabSize" | "wrap" | "sendMode" | "density" | "notifyDone" | "restoreLastWindow" | "port" | "defaultUser" | "auth";
+const DEFAULT_PLATFORM_PERMISSION_KEY = "chat.defaultPlatformPermission";
+type SettingField = "name" | "email" | "role" | "timezone" | "codeTheme" | "fontSize" | "tabSize" | "wrap" | "sendMode" | "density" | "notifyDone" | "restoreLastWindow" | "defaultPlatformPermission" | "port" | "defaultUser" | "auth";
 const KEYS: Record<SettingField, string> = {
   name: "user.name", email: "user.email", role: "user.role", timezone: "user.timezone",
   codeTheme: "editor.theme", fontSize: "editor.fontSize", tabSize: "editor.tabSize", wrap: "editor.wrap",
   sendMode: "chat.sendMode", density: "ui.density", notifyDone: "chat.notifyDone", restoreLastWindow: "ui.restoreLastWindow",
+  defaultPlatformPermission: DEFAULT_PLATFORM_PERMISSION_KEY,
   port: "server.port", defaultUser: "server.defaultUser", auth: "server.auth",
 };
 const TZ = ["Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore", "Europe/London", "America/New_York", "UTC"];
@@ -63,9 +68,9 @@ const authKey = (value: string | null): Auth => value === "password" || value ==
 const resolveTheme = (mode: ThemeMode): "light" | "dark" =>
   mode === "system" ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light") : mode;
 
-function Row({ label, children, hint, error }: { label: string; children: ReactNode; hint?: ReactNode; error?: string }) {
+function Row({ label, children, hint, error, descriptionId }: { label: string; children: ReactNode; hint?: ReactNode; error?: string; descriptionId?: string }) {
   return <div className="g-row"><div className="g-label"><b>{label}</b></div><div className="g-control">{children}
-    {error ? <p className="g-err" role="alert">{error}</p> : hint && <span className="g-hint">{hint}</span>}
+    {error ? <p className="g-err" id={descriptionId} role="alert">{error}</p> : hint && <span className="g-hint" id={descriptionId}>{hint}</span>}
   </div></div>;
 }
 function Group({ group, tag, children }: { group: typeof GROUPS[number]; tag?: string; children: ReactNode }) {
@@ -124,6 +129,7 @@ export function SettingsGeneral() {
         else if (field === "auth") next.auth = authKey(String(value));
         else if (field === "density") next.density = String(value) === "compact" ? "compact" : "standard";
         else if (field === "sendMode") next.sendMode = String(value) === "immediate" ? "immediate" : "queue";
+        else if (field === "defaultPlatformPermission") next.defaultPlatformPermission = PLATFORM_PERMISSIONS.find(option => option.id === value)?.id ?? "";
         else (next as unknown as Record<string, unknown>)[field] = String(value);
       }
       // 身份 JSON 单独解析：非法或缺失都按关闭处理，不影响其它设置读取。
@@ -186,6 +192,7 @@ export function SettingsGeneral() {
     if (!Number.isInteger(port) || port < 1 || port > 65535) result.port = "端口需为 1–65535 的整数";
     if (next.defaultUser.trim() && !/^[A-Za-z0-9._-]{1,32}$/.test(next.defaultUser.trim())) result.defaultUser = "用户名只允许字母、数字与 . _ -";
     if (!TZ.includes(next.timezone)) result.timezone = "未知的时区";
+    if (!next.defaultPlatformPermission) result.defaultPlatformPermission = "请选择平台会话的默认权限";
     return result;
   }
 
@@ -199,6 +206,7 @@ export function SettingsGeneral() {
       toast(`${Object.keys(found).length} 项需要修正`, "warn");
       return;
     }
+    const defaultPermissionChanged = form.defaultPlatformPermission !== saved.defaultPlatformPermission;
     setSaving(true);
     try {
       const normalized: Form = {
@@ -208,20 +216,24 @@ export function SettingsGeneral() {
         fontSize: String(Number(form.fontSize)), tabSize: String(form.tabSize), port: String(Number(form.port)),
       };
       for (const key of Object.keys(KEYS) as SettingField[]) {
-        const value = normalized[key];
-        await setSetting(KEYS[key], typeof value === "boolean" ? String(value) : String(value));
+        if (key === "defaultPlatformPermission") continue;
+        await setSetting(KEYS[key], String(normalized[key]));
       }
       await setThemeMode(normalized.themeMode);
       // CR-099：身份模拟存单键 JSON；关闭时也写回，避免残留上次的预设。
       await setSetting("chat.clientIdentity", JSON.stringify({ enabled: normalized.identityEnabled, preset: normalized.identityPreset }));
       await api.storageSetDataDir(normalized.dataDir || null);
       const location = await api.storageDataDir().catch(() => null);
+      if (defaultPermissionChanged) {
+        await setSetting(DEFAULT_PLATFORM_PERMISSION_KEY, normalized.defaultPlatformPermission);
+      }
       setForm(normalized); setSaved(normalized); setErrors({});
       setRestartRequired(Boolean(location?.restartRequired));
       window.dispatchEvent(new CustomEvent("app:settings-changed", {
         detail: {
           profile: { name: normalized.name, email: normalized.email, role: normalized.role, timezone: normalized.timezone },
           general: normalized, avatarStyle: avatar.style,
+          ...(defaultPermissionChanged ? { keys: [DEFAULT_PLATFORM_PERMISSION_KEY] } : {}),
         },
       }));
       toast(location?.restartRequired ? "设置已保存；数据位置将在重启后迁移生效" : "设置已保存");
@@ -346,6 +358,22 @@ export function SettingsGeneral() {
     </Group>
 
     <Group group={GROUPS[2]}>
+      <Row label="默认权限" descriptionId="g-default-platform-permission-description"
+        hint="用于新建的平台会话。外部 CLI 使用各自在「SDK 与 CLI」中保存的权限。"
+        error={errors.defaultPlatformPermission}>
+        <select className="select" id="g-defaultPlatformPermission" aria-label="默认权限"
+          aria-describedby="g-default-platform-permission-description" aria-invalid={Boolean(errors.defaultPlatformPermission)}
+          disabled={saving} value={form.defaultPlatformPermission} style={{ width: 140, maxWidth: "100%" }}
+          onChange={event => {
+            const option = PLATFORM_PERMISSIONS.find(item => item.id === event.currentTarget.value);
+            if (!option) return;
+            update("defaultPlatformPermission", option.id);
+            setErrors(previous => ({ ...previous, defaultPlatformPermission: undefined }));
+          }}>
+          {!form.defaultPlatformPermission && <option value="" disabled>请选择权限</option>}
+          {PLATFORM_PERMISSIONS.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+        </select>
+      </Row>
       <Row label="生成中再次发送" hint="立即发送会打断当前生成；排队等当前回合结束后再发。">
         <Seg<SendMode> label="生成中再次发送" value={form.sendMode} onChange={value => update("sendMode", value)}
           options={[["immediate", "立即发送"], ["queue", "排队"]]} />

@@ -29,7 +29,7 @@ fn capabilities(conn: &Connection, pid: &str) -> Result<Value, String> {
     let authorized = store::authorized(conn, pid).is_ok();
     let mut reasons = vec![];
     if !authorized {
-        reasons.push("项目未授权编排执行；请在编排页点击授权".to_string());
+        reasons.push("项目编排执行已撤销或授权目录已变更；请在编排页重新授权".to_string());
     }
     if !std::path::Path::new(&root).is_dir() {
         reasons.push("项目目录不存在；请检查项目设置".into());

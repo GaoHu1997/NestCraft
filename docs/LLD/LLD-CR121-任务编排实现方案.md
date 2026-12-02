@@ -1,5 +1,7 @@
 # LLD-CR121：任务编排实现方案
 
+> 导航增量（2026-12-02）：[CR-126](../PRD/CR-126-任务侧栏仅保留派发与编排.md)／[UI-CR126-v1](../UI/文档/UI-CR126-派发与编排两菜单.md)只保留「派发／编排」菜单。用户后续「授权修复」后，TaskViews负责唯一导航，TasksPane移除内部rail，SyncPane在派发页展开复用，OrchestrationPanel按原数据组件保活；不改变IPC、数据表、调度或权限。设计原型采用隔离演示快照，正式软件不得复制演示数据。菜单切换不得卸载草稿；UI-SCROLL-001与同条件视觉另需验证。本增量源码已修，17项组件与构建通过，完整宿主／全页视觉未验；[本轮报告](../Test/REPORT-CR126-两菜单正式修复验证.md)限定范围，旧实现结果保留。
+
 - 关联需求：[CR-121](../PRD/CR-121-任务编排与定时流程.md)、[EPIC-010](../Plan/Epic/EPIC-010-任务编排与流程自动化.md)、FEAT-031／032、STORY-132～137。
 - 本次设计范围：编排层（流程定义与版本）、调度层（cron 触发与 DAG 推进）、评审协议、运行观测、两处入口与前端模块划分。不改变既有执行账本、需求派发与验收语义。
 - 调研依据：[RESEARCH-019](../调研/RESEARCH-019-任务编排与多智能体评审调研.md)。
@@ -42,7 +44,7 @@ src/modules/orchestration/
 
 ```
 ┌─────────────────────────────────────────────┐
-│ 入口层  code: 任务页「任务记录/编排」         │
+│ 入口层  code: 任务页「派发/编排」（CR-126）   │
 │         work: 页签「文档/编排/成果」          │
 ├─────────────────────────────────────────────┤
 │ 编排层  流程定义 + 版本 + 画布 + 校验          │
@@ -241,14 +243,21 @@ PRD §5.1与初始UI已定义结束状态“待人工”，集成审查发现后
 ### 13.5 项目并发槽确定语义
 同项目活跃运行（running/waiting_human/stopping）的 start.parallelism 取最小值，queued未开始不参与；全部执行及评审调用共用项目计数。新低上限加入时不终止已开始调用，后续调用等到计数低于有效上限再启动；运行终止后不再施加该上限。选此方案是为了兑现AC134-04的项目上限；按调用方各自阈值会让8槽流程突破另一个活跃2槽流程的限制，因此不采用。等待期间执行节点ready，评审节点保留phase并在reason说明等待项目并发槽，不能声称成员进程已启动。无需新增数据库字段或项目设置。
 
+### 13.6 项目默认授权与显式撤销（2026-12-02）
+用户明确要求编排执行默认可用，不需要先手动授权，并反馈授权／撤销入口不可见。授权判断改为：`orchestration_authorization` 无项目记录时视为已授权；存在记录时仍要求 `enabled=1` 且 `rootUri` 与项目当前根目录一致。显式撤销写 `enabled=0` 并保留理由、操作者、时间和目录；恢复写 `enabled=1`。撤销后执行、发布、人工决定、cron 启动均继续走既有 `store::authorized` 拒绝路径，已有运行按运行记录处理。默认授权不新增表或字段，也不自动写入授权记录；执行账本仍记录 `authorization_ref=orchestration-project:{pid}`。前端把状态与撤销／恢复按钮放在编排模块栏常驻位置，编辑、运行、评审视图均可见；流程列表底部不再重复入口。
+
+迁移处理：旧表缺 `rootUri` 列时，新增列后删除授权表旧记录；此后每次 schema 初始化清理 `enabled=0 AND rootUri=''` 的记录。原因是旧版默认拒绝曾把项目历史授权统一写成 `enabled=0`，升级后无法从无目录记录区分用户当时是否主动撤销；若保留，会把旧默认拒绝永久误当作用户撤销。显式撤销始终写入当前项目根目录，不会被该清理命中。升级前确曾主动撤销的旧记录因无目录而无法区分，本方案按历史默认拒绝迁移处理为无记录默认授权，用户可再次撤销；不在迁移中伪造目录或推断用户意图。这是已知兼容假设，不涉及表结构破坏或业务表重写。
+
+验证覆盖无记录默认放行、旧迁移置零记录恢复默认授权、显式撤销拒绝、恢复放行、显式授权目录变化失效；后端定向测试52/52。真实便携版已核编辑／运行常驻入口与撤销对话框，但未实际撤销或执行流程；技术验证通过，用户验收未完成。
+
 ## 14. 现行 IPC 契约
 
-源定义：[mod.rs](../../src-tauri/src/commands/orchestration/mod.rs)、[types.rs](../../src-tauri/src/commands/orchestration/types.rs)、[api.ts](../../src/modules/orchestration/api.ts)。所有读取/变更含项目归属核对，执行/发布/人工决定另验项目授权；前端禁用不替代后端校验。时间为Unix毫秒，显示用本地时区。
+源定义：[mod.rs](../../src-tauri/src/commands/orchestration/mod.rs)、[types.rs](../../src-tauri/src/commands/orchestration/types.rs)、[api.ts](../../src/modules/orchestration/api.ts)。所有读取/变更含项目归属核对；项目默认获得编排执行授权，显式撤销后执行/发布/人工决定被拒绝。前端禁用不替代后端校验。时间为Unix毫秒，显示用本地时区。
 
 | 命令 | 参数 | 返回 |
 | --- | --- | --- |
-| `orchestration_capabilities` | projectId | Capabilities，含authorized、reasons、reviewClis及运行边界 |
-| `orchestration_authorize` | projectId, enabled, reason | Capabilities，授权绑定项目rootUri |
+| `orchestration_capabilities` | projectId | Capabilities，含authorized、reasons、reviewClis及运行边界；无授权记录时为已授权 |
+| `orchestration_authorize` | projectId, enabled, reason | Capabilities；enabled=false 为显式撤销，enabled=true 为恢复并绑定当前项目rootUri |
 | `orchestration_flow_list` | projectId, scope | FlowSummary[] |
 | `orchestration_flow_get` | projectId, flowId | FlowDetail，含definition/publishedDefinition及revision |
 | `orchestration_flow_validate` | definition | ValidationIssue[]，含code/message/focus |

@@ -29,7 +29,34 @@ fn output() -> StreamOutcome {
     out
 }
 fn save_failure(c: &rusqlite::Connection, fail: &StreamFailure, requested: Option<&str>, revision: i64, grant: i64) -> Result<(),String> {
-    persist_failure_with_conn(c,"s",fail,"turn-test",requested,revision,grant,"key",true,"codex",None)
+    persist_failure_with_conn(c,"s",fail,"turn-test",requested,revision,grant,"key",true,"codex",None,None)
+}
+
+#[test]
+fn bug040_terminal_timing_survives_success_failure_and_stop_persistence() {
+    for terminal in ["success", "failure", "stop"] {
+        let c = fixture();
+        c.execute("INSERT INTO message(id,sessionId,role,content,metaJson,createdAt) VALUES('user-timing','s','user','check','{\"attachments\":[1]}',1)",[]).unwrap();
+        let mut out = output();
+        out.set_work_timing("user-timing", "turn-test", 114703);
+        match terminal {
+            "failure" => {
+                let mut fail = StreamFailure::new("failed", false);
+                fail.partial = Box::new(out);
+                save_failure(&c, &fail, None, 0, 0).unwrap();
+            }
+            "stop" => {
+                out.aborted = true;
+                insert_assistant_messages(&c, "s", &out).unwrap();
+            }
+            _ => insert_assistant_messages(&c, "s", &out).unwrap(),
+        }
+        let (raw, created): (String, i64) = c.query_row("SELECT metaJson,createdAt FROM message WHERE id='user-timing'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(meta["workDurationMs"], 114703, "{terminal}");
+        assert_eq!(meta["attachments"], json!([1]));
+        assert_eq!(created, 1);
+    }
 }
 
 #[test]
@@ -83,6 +110,8 @@ fn cr124_checkpoint_and_failure_are_idempotent_keep_order_and_single_usage() {
     assert_eq!(rows.iter().filter(|r|r.2.get("usage").is_some()).count(),1);
     assert_eq!(rows[3].2["usage"]["inputTokens"],20);
     assert_eq!(rows[4].2["kind"],"turnFailure");
+    let failure_id:String=c.query_row("SELECT id FROM message WHERE role='system'",[],|r|r.get(0)).unwrap();
+    assert_eq!(failure_id,"msg-turn-test-failure");
     let (reason,ref_,revision):(String,String,i64)=c.query_row("SELECT t.reasonCode,s.nativeThreadRef,s.nativeBindingRevision FROM session s JOIN execution_session_turn t ON t.sessionId=s.id",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!((reason.as_str(),ref_.as_str(),revision),("STREAM_FAILED","thread-test",1));
 }
@@ -160,34 +189,108 @@ fn cr124_real_codex_0172_stdout_replays_into_history() {
 }
 
 #[cfg(windows)]
-async fn process(script: &str,timeout: u64, stop: bool, reject_checkpoint: bool) -> Result<StreamOutcome,StreamFailure> {
+async fn process(script: &str, stop: bool, reject_checkpoint: bool) -> Result<StreamOutcome,StreamFailure> {
     let mut cmd=tokio::process::Command::new("powershell.exe");
     cmd.args(["-NoProfile","-NonInteractive","-Command",script]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     spawn_cmd(&mut cmd);
     let child=cmd.spawn().unwrap();let (tx,rx)=watch::channel(false);
     if stop { let abort=tx.clone();tokio::spawn(async move {tokio::time::sleep(std::time::Duration::from_millis(1300)).await;let _=abort.send(true);}); }
-    run_cli_stream_inner(child,rx,"codex","synthetic","test-process",&tauri::ipc::Channel::new(|_|Ok(())),std::time::Duration::from_millis(timeout),|_|if reject_checkpoint {Err("模拟磁盘写入失败".into())}else {Ok(())}).await
+    run_cli_stream_inner(child,rx,"codex","synthetic","test-process",&tauri::ipc::Channel::new(|_|Ok(())),|_|if reject_checkpoint {Err("模拟磁盘写入失败".into())}else {Ok(())}).await
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn cr124_process_nonzero_and_error_frame_keep_partial() {
-    let fail=process("Write-Output '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"partial\"}}'; Write-Output '{\"type\":\"turn.failed\",\"error\":{\"message\":\"invalid_request\"}}'; exit 1",5000,false,false).await.err().expect("失败结果");
+    let fail=process("Write-Output '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"partial\"}}'; Write-Output '{\"type\":\"turn.failed\",\"error\":{\"message\":\"invalid_request\"}}'; exit 1",false,false).await.err().expect("失败结果");
     assert_eq!(fail.partial.assistant_text,"partial");assert!(fail.message.contains("模型服务拒绝"));
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn cr124_process_partial_line_survives_checkpoint_ticks() {
-    let out=process("[Console]::Write('{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",'); Start-Sleep -Milliseconds 1300; [Console]::WriteLine('\"text\":\"whole-line\"}}')",5000,false,false).await.ok().expect("完整半行");
+    let out=process("[Console]::Write('{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",'); Start-Sleep -Milliseconds 1300; [Console]::WriteLine('\"text\":\"whole-line\"}}')",false,false).await.ok().expect("完整半行");
     assert_eq!(out.assistant_text,"whole-line");
 }
 
 #[cfg(windows)]
 #[tokio::test]
-async fn cr124_process_timeout_stop_and_storage_failure_preserve_partial() {
+async fn cr124_process_stop_and_storage_failure_preserve_partial() {
     let script="Write-Output '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"partial\"}}'; Start-Sleep -Seconds 8";
-    let fail=process(script,1600,false,false).await.err().expect("超时");assert!(fail.timed_out);assert_eq!(fail.partial.assistant_text,"partial");
-    let out=process(script,5000,true,false).await.ok().expect("已停止");assert!(out.aborted);assert!(out.assistant_text.starts_with("partial"));
-    let fail=process(script,5000,false,true).await.err().expect("磁盘失败");assert!(fail.message.contains("磁盘"));assert_eq!(fail.partial.assistant_text,"partial");
+    let out=process(script,true,false).await.ok().expect("已停止");assert!(out.aborted);assert!(out.assistant_text.starts_with("partial"));
+    let fail=process(script,false,true).await.err().expect("磁盘失败");assert!(fail.message.contains("磁盘"));assert_eq!(fail.partial.assistant_text,"partial");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn bug035_cli_can_stay_quiet_then_complete() {
+    let script = "Write-Output '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"before\"}}'; Start-Sleep -Milliseconds 2100; Write-Output '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"-after\"}}'";
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), process(script, false, false))
+        .await.expect("测试进程应自行退出").ok().expect("暂停输出后应照常完成");
+    assert_eq!(result.assistant_text, "before-after");
+    assert!(!result.aborted);
+}
+
+#[test]
+fn bug034_codex_collaboration_reaches_channel_and_history_once() {
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = captured.clone();
+    let channel = tauri::ipc::Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(text) = body {
+            sink.lock().unwrap().push(serde_json::from_str::<serde_json::Value>(&text).unwrap());
+        }
+        Ok(())
+    });
+    let mut out = output();
+    let item = |id, tool, status, receivers, states| json!({
+        "type":"collab_tool_call","id":id,"tool":tool,"status":status,
+        "sender_thread_id":"parent","receiver_thread_ids":receivers,"agents_states":states,
+        "prompt":"从 1 到 10 选一个数"
+    });
+    let frames = [
+        ("item.completed", item("item_0", "spawn_agent", "failed", json!([]), json!({}))),
+        ("item.started", item("item_1", "spawn_agent", "in_progress", json!([]), json!({}))),
+        ("item.completed", item("item_1", "spawn_agent", "completed", json!(["a"]), json!({"a":{"status":"pending_init"}}))),
+        ("item.completed", item("item_2", "spawn_agent", "completed", json!(["b"]), json!({"b":{"status":"running"}}))),
+        ("item.completed", item("item_3", "spawn_agent", "completed", json!(["c"]), json!({"c":{"status":"running"}}))),
+        ("item.completed", item("item_4", "wait", "completed", json!(["a","b","c"]), json!({"a":{"status":"completed","message":"7"},"b":{"status":"running"},"c":{"status":"errored","message":"失败"}}))),
+        ("item.completed", item("item_4", "wait", "completed", json!(["a","b","c"]), json!({"a":{"status":"completed","message":"7"}}))),
+        ("item.completed", item("item_5", "close_agent", "completed", json!(["a","b"]), json!({"a":{"status":"shutdown"},"b":{"status":"shutdown"}}))),
+    ];
+    for (stage, item) in frames { parse_cli_line(&json!({"type":stage,"item":item}), "codex", &mut out, &channel); }
+    let events = captured.lock().unwrap();
+    let agents = events.iter().filter(|e| e["type"] == "subagent").collect::<Vec<_>>();
+    assert_eq!(agents.iter().filter(|e| e["status"] == "running").map(|e| e["id"].as_str().unwrap()).collect::<std::collections::HashSet<_>>().len(), 3);
+    assert!(agents.iter().all(|e| e["cli"] == "codex"));
+    assert!(agents.iter().any(|e| e["status"] == "done" && e["output"] == "7"));
+    assert_eq!(out.codex_agents["codex-native:a"].status, "done");
+    assert_eq!(out.codex_agents["codex-native:b"].status, "stopped");
+    assert_eq!(out.codex_agents["codex-native:c"].status, "failed");
+    assert_eq!(out.tool_uses.len(), 6);
+    assert_eq!(out.tool_results.len(), 6);
+    assert!(out.tool_results[0].2);
+    let c = fixture();
+    persist_assistant_with_conn(&c, "s", &out).unwrap();
+    persist_assistant_with_conn(&c, "s", &out).unwrap();
+    let stored = rows(&c);
+    assert_eq!(stored.iter().filter(|r| r.0 == "tool_use").count(), 6);
+    assert_eq!(stored.iter().filter(|r| r.0 == "tool_result").count(), 6);
+}
+
+#[test]
+fn bug034_real_codex_0172_collab_stdout_replays_without_inventing_completion() {
+    let mut out = output();
+    let channel = tauri::ipc::Channel::new(|_| Ok(()));
+    for line in include_str!("../../tests/fixtures/bug034-codex-0172-collab.jsonl").lines() {
+        parse_cli_line(&serde_json::from_str(line).unwrap(), "codex", &mut out, &channel);
+    }
+    assert_eq!(out.codex_agents.len(), 3);
+    assert_eq!(out.codex_agents.values().filter(|agent| agent.status == "done").count(), 2);
+    assert_eq!(out.codex_agents.values().filter(|agent| agent.status == "running").count(), 1);
+    assert!(out.codex_agents.values().filter(|agent| agent.status == "done")
+        .all(|agent| agent.output.as_deref() == Some("合成子线程选择数字 7。")));
+    assert_eq!(out.tool_uses.len(), 4);
+    assert_eq!(out.tool_results.len(), 4);
+    let conn = fixture();
+    persist_assistant_with_conn(&conn, "s", &out).unwrap();
+    assert_eq!(rows(&conn).iter().filter(|row| row.0 == "tool_use").count(), 4);
 }

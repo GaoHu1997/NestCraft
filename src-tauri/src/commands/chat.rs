@@ -4,13 +4,13 @@
 //! - claude：`claude -p --output-format stream-json --verbose --include-partial-messages`
 //!   stdout JSONL：system/assistant/user/result；stream_event 携带增量
 //! - codex：`codex exec --json -m <model>`，`-c model_reasoning_effort="<effort>"`
-//! - grok（CR-064/BUG-002）：stdin prompt + `--output-format streaming-json`，
-//!   `[--reasoning-effort <effort>]`；1.0.x 无 `--print`/`--json` 参数（实测报错）
+//! - grok：`grok agent stdio`，ACP 流式输出与一次性工具审批。
 //!
 //! 运行快照语义（CR-012）：会话开始时锁定 cli/model/effort；运行中禁止原地切换。
 
 use crate::db;
 use crate::models::*;
+use regex::Regex;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::process::{Child, Command};
@@ -18,6 +18,13 @@ use tokio::sync::watch;
 
 #[path = "chat_stats.rs"]
 pub(crate) mod stats;
+#[path = "chat_codex_dispatch.rs"]
+mod codex_dispatch;
+#[path = "chat_work_timing.rs"]
+mod work_timing;
+#[path = "chat_cr130.rs"]
+mod defaults;
+pub(crate) use defaults::stored_platform_permission;
 
 /// 每个注册项带独立 turn ID；旧任务的清理不得移除新代次。
 struct RunningEntry {
@@ -126,6 +133,11 @@ fn session_row(row: &rusqlite::Row) -> rusqlite::Result<SessionMeta> {
     let id: String = row.get(0)?;
     // BUG-004：运行态参与绑定派生；运行中的会话不显示「待确认重建」也不锁输入。
     let running = is_running(&id);
+    session_row_with_running(row, id, running)
+}
+
+// 调用方持有 RUNNING guard 时传入已核验的状态，防止重复获取同一把锁。
+fn session_row_with_running(row: &rusqlite::Row, id: String, running: bool) -> rusqlite::Result<SessionMeta> {
     let session_role = row.get::<_, Option<String>>(16)?.unwrap_or_else(|| "ordinary".into());
     // CR-037：绑定派生视图只含状态/原因/脱敏指纹/期望修订，原引用永不出后端。
     let thread_ref: Option<String> = row.get(17)?;
@@ -337,6 +349,7 @@ pub fn chat_session_create(
     effort: Option<String>,
     feature_id: Option<String>,
     runner: Option<String>,
+    ordinary_defaults: Option<bool>,
 ) -> Result<SessionMeta, String> {
     let mut id = new_id("sess");
     let now = now_ms();
@@ -362,17 +375,30 @@ pub fn chat_session_create(
             Some(name) => format!("执行 {id} · {name}"),
             None => format!("执行 {id}"),
         }).unwrap_or_else(|| "新会话".into());
-        // CR-069：默认必须是 cli——平台通道是显式选择，不得改变所有既有会话行为。
+        let use_defaults = role == "ordinary" && ordinary_defaults == Some(true);
         let runner = match runner.as_deref() {
-            None | Some("") => "cli",
-            Some("cli") => "cli",
+            None | Some("") if use_defaults => "platform",
+            None | Some("") | Some("cli") => "cli",
             Some("platform") => "platform",
             Some(other) => return Err(format!("未知会话运行通道：{other}")),
         };
+        let cli_id = if use_defaults && runner == "platform" { None } else { cli_id };
+        let (provider_id, model_id, effort, permission) = if use_defaults {
+            let choice = match (provider_id, model_id) {
+                (Some(provider_id), Some(model_id)) => Some(defaults::ModelChoice { provider_id, model_id, effort }),
+                _ => defaults::last_model(&tx)?,
+            };
+            let selected = defaults::initialize_model(&defaults::candidates(&tx)?, runner, cli_id.as_deref(), choice);
+            let permission = Some(defaults::default_permission(&tx, runner, cli_id.as_deref())?);
+            match selected {
+                Some(choice) => (Some(choice.provider_id), Some(choice.model_id), choice.effort, permission),
+                None => (None, None, None, permission),
+            }
+        } else { (provider_id, model_id, effort, None) };
         tx.execute(
-            "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, runner)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',?9,?9,?10,?11,?12,?13,?14)",
-            rusqlite::params![id, project_id, server_id, title, cli_id, provider_id, model_id, effort, now, binding.feature_id, binding.feature_title, binding.feature_source_hash, role, runner],
+            "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, runner, permissionMode)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',?9,?9,?10,?11,?12,?13,?14,?15)",
+            rusqlite::params![id, project_id, server_id, title, cli_id, provider_id, model_id, effort, now, binding.feature_id, binding.feature_title, binding.feature_source_hash, role, runner, permission],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -419,20 +445,23 @@ pub fn chat_session_get(id: String) -> Result<SessionMeta, String> {
 /// （default/plan/agent/auto/full）；未知值拒绝，不静默回落。
 #[tauri::command]
 pub fn chat_session_set_permission(id: String, permission_id: String) -> Result<SessionMeta, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+    if running.contains_key(&id) { return Err("会话运行中或有待审操作，禁止修改执行配置".into()); }
+    let sql = format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS);
+    let current = conn.query_row(&sql, [&id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
     let next = permission_id.trim();
-    if !matches!(next, "default" | "plan" | "agent" | "auto" | "full") {
-        return Err(format!("未知会话权限档位：{next}"));
-    }
-    {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.execute(
-            "UPDATE session SET permissionMode=?2 WHERE id=?1",
-            rusqlite::params![id, next],
-        )
+    let stored = if current.runner == "platform" {
+        if current.session_role != "ordinary" { return Err("执行会话权限由执行计划决定".into()); }
+        defaults::platform_snapshot(next)?
+    } else {
+        validate_permission(current.cli_id.as_deref().ok_or("会话未选择 CLI")?, Some(next))?;
+        next
+    };
+    conn.execute("UPDATE session SET permissionMode=?2 WHERE id=?1", rusqlite::params![id, stored])
         .map_err(|e| e.to_string())?;
-    }
-    chat_session_get(id)
+    conn.query_row(&sql, [&id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -446,10 +475,15 @@ pub fn chat_session_update(
     effort: Option<String>,
     unread: Option<String>,
     runner: Option<String>,
-) -> Result<(), String> {
+    ordinary_configuration: Option<bool>,
+) -> Result<Option<SessionMeta>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+    if ordinary_configuration == Some(true) {
+        if running.contains_key(&id) { return Err("会话运行中或有待审操作，禁止修改执行配置".into()); }
+        return configure_ordinary_session(conn, &id, runner, cli_id, provider_id, model_id, effort).map(Some);
+    }
     // 运行中禁止修改执行配置（运行快照锁定）
     if running.contains_key(&id)
         && (cli_id.is_some() || provider_id.is_some() || model_id.is_some() || effort.is_some() || runner.is_some())
@@ -513,7 +547,69 @@ pub fn chat_session_update(
         rusqlite::params![id, now_ms(), title, draft, cli_id, provider_id, model_id, effort, unread, runner],
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(None)
+}
+
+/// CR-130：配置和全局模型偏好在同一事务提交，回执读取同一快照。
+fn configure_ordinary_session(
+    conn: &rusqlite::Connection, id: &str, runner: Option<String>, cli_id: Option<String>,
+    provider_id: Option<String>, model_id: Option<String>, effort: Option<String>,
+) -> Result<SessionMeta, String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let sql = format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS);
+    let current = tx.query_row(&sql, [id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
+    if current.session_role != "ordinary" || current.feature_id.is_some() {
+        return Err("该会话不使用普通会话默认设置".into());
+    }
+    let current_runner = current.runner.as_str();
+    let target_runner = runner.as_deref().unwrap_or(current_runner);
+    let target_cli = match target_runner {
+        "platform" => None,
+        "cli" => cli_id.as_deref().or(current.cli_id.as_deref()),
+        _ => return Err("未知会话运行通道".into()),
+    };
+    let switching = current_runner != target_runner || target_runner == "cli" && target_cli != current.cli_id.as_deref();
+    if switching {
+        let bound: bool = tx.query_row("SELECT nativeThreadRef IS NOT NULL OR nativeConfirmedTurnId IS NOT NULL FROM session WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if current.message_count > 0 || bound {
+            return Err("已有消息或绑定的会话不能切换运行时，请新建会话".into());
+        }
+        if target_runner == "cli" && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cli_sdk WHERE id=?1 AND enabled=1 AND installState='installed')",
+            [target_cli], |r| r.get::<_, bool>(0),
+        ).map_err(|e| e.to_string())? {
+            return Err("请重新选择已安装且启用的 CLI".into());
+        }
+    }
+    let explicit_model = provider_id.is_some() || model_id.is_some() || effort.is_some();
+    let current_model = current.provider_id.clone().zip(current.model_id.clone())
+        .map(|(provider_id, model_id)| defaults::ModelChoice { provider_id, model_id, effort: current.effort.clone() });
+    let choice = if explicit_model {
+        let choice = defaults::ModelChoice {
+            provider_id: provider_id.or_else(|| current.provider_id.clone()).ok_or("请先选择可用模型")?,
+            model_id: model_id.or_else(|| current.model_id.clone()).ok_or("请先选择可用模型")?,
+            effort: effort.filter(|s| !s.is_empty()),
+        };
+        let models = defaults::candidates(&tx)?;
+        let model = defaults::match_model(&models, target_runner, target_cli, &choice).ok_or("会话模型已失效，请重新选择可用模型")?;
+        if choice.effort.as_deref().is_some_and(|value| !defaults::supports_effort(model, value)) {
+            return Err("思考档位已失效，请重新选择".into());
+        }
+        defaults::remember_model(&tx, &choice)?;
+        Some(choice)
+    } else if switching {
+        defaults::initialize_model(&defaults::candidates(&tx)?, target_runner, target_cli, current_model)
+    } else { current_model };
+    let permission = if switching { Some(defaults::default_permission(&tx, target_runner, target_cli)?) }
+        else { current.permission_mode.clone() };
+    tx.execute("UPDATE session SET updatedAt=?2, runner=?3, cliId=?4, providerId=?5, modelId=?6, effort=?7, permissionMode=?8 WHERE id=?1",
+        rusqlite::params![id, now_ms(), target_runner, target_cli, choice.as_ref().map(|m| &m.provider_id),
+            choice.as_ref().map(|m| &m.model_id), choice.as_ref().and_then(|m| m.effort.as_deref()), permission])
+        .map_err(|e| e.to_string())?;
+    let updated = tx.query_row(&sql, [id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -638,7 +734,14 @@ pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
             })
         })
         .map_err(|e| e.to_string())?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    let mut messages: Vec<_> = rows.filter_map(|r| r.ok()).collect();
+    let legacy_timing = work_timing::legacy_timing_input(conn, &session_id, &messages);
+    drop(stmt);
+    drop(guard);
+    if let (Some(input), Ok(root)) = (legacy_timing, crate::storage_layout::root()) {
+        work_timing::restore_legacy_duration(input, &session_id, &root, &mut messages);
+    }
+    Ok(messages)
 }
 
 #[tauri::command]
@@ -650,10 +753,14 @@ pub fn chat_abort(session_id: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 工具确认（本轮适配器为非交互模式：审批由 permission-mode 决定；此命令保留契约）。
+/// 一次性工具审批。请求只在当前运行实例存活时有效。
 #[tauri::command]
-pub fn chat_approve_tool(_request_id: String, _decision: String) -> Result<(), String> {
-    Err("当前 CLI 适配器为非交互模式，工具权限由 permission-mode 决定；本命令暂无待审请求".into())
+pub fn chat_approve_tool(request_id: String, decision: String) -> Result<(), String> {
+    if super::platform_agent::uses_platform_approval(&request_id) {
+        super::platform_agent::answer_platform_approval(&request_id, &decision)
+    } else {
+        super::grok::answer(&request_id, &decision)
+    }
 }
 
 // ---------- 发送 ----------
@@ -684,7 +791,29 @@ pub async fn chat_send(
     let (running_turn, abort_rx) = reserve_turn(&session_id)?;
     // 会话与执行配置
     let session = chat_session_get(session_id.clone())?;
+    if session.runner == "platform" { return Err("运行时已变更，请重新发送，草稿已保留".into()); }
     let cli_id = session.cli_id.clone().ok_or("会话未选择 CLI")?;
+    let ordinary = session.session_role == "ordinary";
+    let permission_id = if ordinary {
+        match (&session.permission_mode, &payload.permission_id) {
+            (Some(saved), Some(requested)) if saved != requested => return Err("会话权限已变更，请重新检查权限，草稿已保留".into()),
+            (Some(saved), _) => Some(saved.clone()),
+            (None, requested) => requested.clone(), // 保留未配置旧会话的 IPC 兼容行为
+        }
+    } else { payload.permission_id.clone() };
+    validate_permission(&cli_id, permission_id.as_deref())?;
+    if ordinary {
+        if let Some((provider_id, model_id)) = session.provider_id.as_ref().zip(session.model_id.as_ref()) {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            let models = defaults::candidates(conn)?;
+            let choice = defaults::ModelChoice { provider_id: provider_id.clone(), model_id: model_id.clone(), effort: session.effort.clone() };
+            let model = defaults::match_model(&models, "cli", Some(&cli_id), &choice).ok_or("会话模型已失效，请重新选择可用模型，草稿已保留")?;
+            if choice.effort.as_deref().is_some_and(|value| !value.is_empty() && !defaults::supports_effort(model, value)) {
+                return Err("思考档位已失效，请重新选择，草稿已保留".into());
+            }
+        }
+    }
     let mut model_id = session.model_id.clone().unwrap_or_default();
     let mut effort = session.effort.clone().unwrap_or_default();
     // CR-059 D3：任务模型路由在派发链路消费。只在会话未显式锁定模型时按任务类型改派，
@@ -744,7 +873,6 @@ pub async fn chat_send(
         return Err(format!("CLI「{}」未安装或未启用，请先在设置 → SDK 管理中安装", cli_id));
     }
 
-    validate_permission(&cli_id, payload.permission_id.as_deref())?;
     // 知识和文件引用必须由后端复核归属/授权，技能读取真实正文。
     let prompt = build_prompt(&app, &payload, session.project_id.as_deref())?;
 
@@ -762,6 +890,12 @@ pub async fn chat_send(
         // dispatch 的旧目录暴露包括停用技能；仅允许本轮显式引用的正文注入。
         config.add_dirs.clear();
     }
+    let prompt = if cli_id == "codex" {
+        let sources = dispatch.0.as_ref().map(|cfg| cfg.codex_mcp_sources.as_slice()).unwrap_or_default();
+        codex_dispatch::codex_user_prompt(&payload.content, &prompt, sources)?
+    } else {
+        prompt
+    };
 
     // CR-037 / AC-05/06：普通会话的原生绑定解析（执行会话不绑定；解析失败在持久化用户消息前拒绝，
     // 草稿保留）。原引用只存在于后端内存，错误信息只带原因码。
@@ -827,8 +961,14 @@ pub async fn chat_send(
         }?
     };
     if *abort_rx.borrow() { return Err("发送已停止".into()); }
-    let permission_id = payload.permission_id.clone();
+    let bridge = codex_dispatch::prepare(
+        &cli_id, &payload.content, &session, &turn_id, permission_id.as_deref(),
+        &mut dispatch.0, &channel, &abort_rx, &app,
+    )?;
+    let prompt = if bridge.is_some() { codex_dispatch::dispatch_prompt(&prompt) } else { prompt };
     let images = CliImages::prepare(&cli_id, &payload.attachments)?;
+    let work_started = std::time::Instant::now();
+    let work_started_at = now_ms();
     let child = spawn_cli(&cli_id, &model_id, &effort, project_root.as_deref(), dispatch.0.as_ref(), permission_id.as_deref(), requested_resume.as_deref(), &images.paths)?;
 
     // 持久化用户消息
@@ -873,6 +1013,8 @@ pub async fn chat_send(
         let conn = guard.as_ref().ok_or("db not initialized")?;
         crate::commands::chat_binding::grant_revision_snapshot(conn, session.project_id.as_deref())?
     };
+    let _ = channel.send(serde_json::json!({"type":"turnAccepted","userMessageId":msg_id}));
+    let _ = channel.send(serde_json::json!({"type":"turnStarted","turnId":turn_id,"startedAt":work_started_at}));
     tokio::spawn(async move {
         // RAII 在成功、错误、任务取消或 panic 时都只清理本代次。
         let _running_turn = running_turn;
@@ -881,10 +1023,14 @@ pub async fn chat_send(
         let max_attempts: i64 = 2;
         let mut attempt: i64 = 0;
         let mut current_child = child;
-        let result = loop {
-            let run = run_cli_stream(current_child, abort_rx.clone(), &cli_id2, &prompt, &session_id2, &turn_id, &channel).await;
+        let mut result = loop {
+            let run = if cli_id2 == "grok" {
+                run_grok_stream(current_child, abort_rx.clone(), project_root.as_deref(), &prompt, &session_id2, &turn_id, &channel).await
+            } else {
+                run_cli_stream(current_child, abort_rx.clone(), &cli_id2, &prompt, &session_id2, &turn_id, &channel).await
+            };
             match run {
-                Err(fail) if attempt < max_attempts && retry_reason(&fail).is_some() && !*abort_rx.borrow() => {
+                Err(fail) if bridge.is_none() && attempt < max_attempts && retry_reason(&fail).is_some() && !*abort_rx.borrow() => {
                     attempt += 1;
                     let delay_ms = 750_i64 * (1_i64 << (attempt - 1));
                     let reason = retry_reason(&fail).unwrap_or("供应商暂时不可用");
@@ -908,6 +1054,24 @@ pub async fn chat_send(
                 other => break other,
             }
         };
+        let dispatch_rows = match bridge {
+            Some(bridge) => bridge.finish().await,
+            None => Vec::new(),
+        };
+        let work_duration_ms = work_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let completed_outcome = match &mut result { Ok(out) => out, Err(fail) => &mut fail.partial };
+        codex_dispatch::record_results(completed_outcome, &turn_id, dispatch_rows, &channel);
+        completed_outcome.set_work_timing(&msg_id, &turn_id, work_duration_ms);
+        if !completed_outcome.cli_closed_steps.is_empty() {
+            let mut marker = stats::TurnStats::new(&session_id2, &msg_id);
+            marker.source = "cli".into();
+            marker.complete = !completed_outcome.is_error && !completed_outcome.aborted && completed_outcome.claude_generation.is_none();
+            marker.closed_steps = completed_outcome.cli_closed_steps.iter().enumerate().map(|(index, timing)| stats::ClosedStep {
+                event_type: "step/end".into(), session_id: session_id2.clone(), turn_id: msg_id.clone(), step_id: index.to_string(),
+                outcome: "completed".into(), timing: Some(timing.clone()), usage: None,
+            }).collect();
+            completed_outcome.session_stats = Some(marker);
+        }
         drop(_dispatch_holder);
         // CR-037：结算与消息持久化在同一连接窗口完成，且先于 RUNNING 释放与 done 事件。
         let settle = match &result {
@@ -915,12 +1079,12 @@ pub async fn chat_send(
                 if !out.aborted {
                     match persist_and_settle(&session_id2, out, &turn_id, turn_mode, requested_resume.as_deref(), binding_revision, grant_revision, Some(compat_key.clone()), ordinary, cli_id2.as_str()) {
                         Ok(done) => Some(done),
-                        Err(e) => { let _ = channel.send(serde_json::json!({ "type": "error", "message": e, "persisted": false })); None }
+                        Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
                     }
                 } else {
                     match archive_turn(&session_id2, out, &turn_id, requested_resume.as_deref(), binding_revision, grant_revision, &compat_key, ordinary, &cli_id2) {
                         Ok(done) => Some(done),
-                        Err(e) => { let _ = channel.send(serde_json::json!({ "type": "error", "message": e, "persisted": false })); None }
+                        Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
                     }
                 }
             }
@@ -928,7 +1092,7 @@ pub async fn chat_send(
                 match failure_turn(&session_id2, fail, &turn_id, requested_resume.as_deref(), binding_revision, grant_revision, &compat_key, ordinary, cli_id2.as_str()) {
                     Ok(Some(done)) => Some(done),
                     Ok(None) => None,
-                    Err(e) => { let _ = channel.send(serde_json::json!({ "type": "error", "message": e, "persisted": false })); None }
+                    Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
                 }
             }
         };
@@ -942,9 +1106,9 @@ pub async fn chat_send(
         };
         if let Some(u) = unread { set_session_unread(&session_id2, u); }
         match (&result, settle) {
-            (_, Some(done)) => { let _ = channel.send(done); }
+            (_, Some(mut done)) => { done["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(done); }
             (Ok(_), None) => {}
-            (Err(fail), None) => { let _ = channel.send(serde_json::json!({ "type": "error", "message": fail.message.clone(), "persisted": false })); }
+            (Err(fail), None) => { let mut error = error_payload(&turn_id, &fail.message, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); }
         }
     });
     Ok(())
@@ -1011,8 +1175,11 @@ fn archive_turn(
 ) -> Result<serde_json::Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
-    let tx = conn.unchecked_transaction().map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
-    insert_assistant_messages(&tx, session_id, out).map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
+    // 先取得写锁再读取并合并消息元数据，避免 WAL 读快照在此轮升级写锁时失效。
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| log_turn_persistence_failure("开始", error))?;
+    insert_assistant_messages(&tx, session_id, out)
+        .map_err(|error| log_turn_persistence_failure("消息写入", error))?;
     if ordinary {
         let mode = if requested_resume.is_some() { "resume" } else { "create" };
         record_refused_row_tx(&tx, session_id, turn_id, mode, binding_revision, grant_revision, "STOPPED")?;
@@ -1023,7 +1190,7 @@ fn archive_turn(
             )?;
         }
     }
-    tx.commit().map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
+    tx.commit().map_err(|error| log_turn_persistence_failure("提交", error))?;
     Ok(serde_json::json!({
         "type": "done",
         "turnId": turn_id,
@@ -1091,8 +1258,10 @@ fn persist_and_settle(
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
     tx_debug(conn, "persist_and_settle-begin");
-    let tx = conn.unchecked_transaction().map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
-    insert_assistant_messages(&tx, session_id, out).map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| log_turn_persistence_failure("开始", error))?;
+    insert_assistant_messages(&tx, session_id, out)
+        .map_err(|error| log_turn_persistence_failure("消息写入", error))?;
     let payload = if ordinary && crate::commands::chat_binding::cli_supported(cli_id) {
         let verdict = crate::commands::chat_binding::judge_turn(
             requested_resume,
@@ -1136,6 +1305,11 @@ fn persist_and_settle(
     Ok(payload)
 }
 
+fn log_turn_persistence_failure(phase: &str, error: rusqlite::Error) -> String {
+    eprintln!("[chat] 轮次结算阶段 {phase} 失败，SQLite 状态 {:?}，错误类别 {:?}", error.sqlite_error(), std::mem::discriminant(&error));
+    "回复保存失败，流式内容保留但未持久化".to_string()
+}
+
 /// CR-124：失败也保存部分输出与错误；线程身份核验独立于任务成功。
 fn failure_turn(
     session_id: &str,
@@ -1149,26 +1323,55 @@ fn failure_turn(
     cli_id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
     let last_confirmed = first_confirmed_settled_at(session_id)?;
+    let detail_source = fail.detail.as_deref().filter(|value| !value.trim().is_empty()).unwrap_or(&fail.stderr);
+    let error_detail = sanitize_error_detail(detail_source);
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
     persist_failure_with_conn(conn, session_id, fail, turn_id, requested_resume, binding_revision,
-        grant_revision, compat_key, ordinary, cli_id, last_confirmed)?;
-    Ok(Some(serde_json::json!({ "type":"error", "message":fail.message, "persisted":true })))
+        grant_revision, compat_key, ordinary, cli_id, last_confirmed, error_detail.as_deref())?;
+    Ok(Some(error_payload_with_detail(turn_id, &fail.message, true, error_detail.as_deref())))
+}
+
+fn error_payload(turn_id: &str, message: &str, persisted: bool) -> serde_json::Value {
+    error_payload_with_detail(turn_id, message, persisted, None)
+}
+
+/// CR-127：detail 只承载已脱敏的原始失败输出；没有真实内容时不生成空字段。
+fn error_payload_with_detail(
+    turn_id: &str,
+    message: &str,
+    persisted: bool,
+    detail: Option<&str>,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "type": "error",
+        "message": message,
+        "persisted": persisted,
+        "turnId": turn_id,
+    });
+    if let Some(detail) = detail.filter(|value| !value.trim().is_empty()) {
+        payload["detail"] = serde_json::Value::String(detail.to_string());
+    }
+    payload
 }
 
 fn persist_failure_with_conn(
     conn: &rusqlite::Connection, session_id: &str, fail: &StreamFailure, turn_id: &str,
     requested: Option<&str>, binding_revision: i64, grant_revision: i64, compat_key: &str,
-    ordinary: bool, cli_id: &str, last_confirmed: Option<i64>,
+    ordinary: bool, cli_id: &str, last_confirmed: Option<i64>, error_detail: Option<&str>,
 ) -> Result<(), String> {
     let error = |_| "回复保存失败，流式内容保留但未持久化".to_string();
     let tx = conn.unchecked_transaction().map_err(error)?;
     insert_assistant_messages(&tx, session_id, &fail.partial).map_err(error)?;
+    let mut meta = serde_json::json!({"kind":"turnFailure","isError":true,"turnId":turn_id});
+    if let Some(detail) = error_detail.filter(|value| !value.trim().is_empty()) {
+        meta["errorDetail"] = serde_json::Value::String(detail.to_string());
+    }
     tx.execute(
         "INSERT INTO message(id,sessionId,role,content,metaJson,createdAt) VALUES(?1,?2,'system',?3,?4,?5)
          ON CONFLICT(id) DO NOTHING",
         rusqlite::params![format!("msg-{turn_id}-failure"),session_id,fail.message,
-            serde_json::json!({"kind":"turnFailure","isError":true,"turnId":turn_id}).to_string(),now_ms()],
+            meta.to_string(),now_ms()],
     ).map_err(error)?;
     if ordinary {
         let verdict = crate::commands::chat_binding::judge_turn(requested, fail.partial.emitted_ref.as_deref(), true, false, &fail.stderr, last_confirmed);
@@ -1533,6 +1736,7 @@ pub(crate) fn build_prompt(app: &tauri::AppHandle, payload: &SendPayload, projec
 
 enum TurnSegment {
     Text(String),
+    HostSummary(String),
     Thinking(String),
     ToolUse(usize),
     ToolResult(usize, Option<i64>),
@@ -1551,10 +1755,16 @@ pub(crate) struct StreamOutcome {
     // CR-124：同一轮检查点和终态共用消息身份，不把失败转换成空输出。
     persistence_key: Option<(String, i64)>,
     terminal_error: Option<String>,
+    /// CR-127：CLI 终态错误原文，脱敏后进入失败详情；与摘要分开保存。
+    terminal_error_detail: Option<String>,
     claude_streamed: std::collections::HashSet<u64>,
     claude_tool: Option<ClaudeToolBlock>,
+    claude_generation: Option<(String, std::time::Instant)>,
+    claude_finished_generations: std::collections::HashSet<String>,
+    cli_closed_steps: Vec<stats::ModelTiming>,
     segments: Vec<TurnSegment>,
     command_output: std::collections::HashMap<String, String>,
+    codex_agents: std::collections::HashMap<String, CodexAgentProgress>,
     pub assistant_text: String,
     pub thinking_text: String,
     pub tool_uses: Vec<(String, String, String)>,  // id, name, input
@@ -1574,9 +1784,14 @@ pub(crate) struct StreamOutcome {
     pub thinking_started: Option<std::time::Instant>,
     /// CR-056：思考阶段耗时（毫秒），0 表示尚未确定。落库进 metaJson.thinkingMs。
     pub thinking_ms: u64,
+    /// BUG-040：整轮单调计时和唯一用户消息；消息排序时间不能替代运行时长。
+    pub(crate) work_timing: Option<(String, String, u64)>,
 }
 
 impl StreamOutcome {
+    pub(crate) fn set_work_timing(&mut self, user_id: &str, turn_id: &str, elapsed_ms: u64) {
+        self.work_timing = Some((user_id.to_string(), turn_id.to_string(), elapsed_ms));
+    }
     fn has_progress(&self) -> bool {
         self.emitted_ref.is_some() || !self.segments.is_empty() || !self.assistant_text.is_empty()
             || !self.thinking_text.is_empty() || !self.tool_uses.is_empty() || !self.tool_results.is_empty()
@@ -1590,6 +1805,10 @@ impl StreamOutcome {
             Some(TurnSegment::Text(tail)) => tail.push_str(text),
             _ => self.segments.push(TurnSegment::Text(text.into())),
         }
+    }
+
+    pub(crate) fn push_host_summary(&mut self, text: &str) {
+        self.segments.push(TurnSegment::HostSummary(text.into()));
     }
 
     pub(crate) fn push_thinking(&mut self, text: &str) {
@@ -1634,10 +1853,15 @@ impl Default for StreamOutcome {
         Self {
             persistence_key: None,
             terminal_error: None,
+            terminal_error_detail: None,
             claude_streamed: Default::default(),
             claude_tool: None,
+            claude_generation: None,
+            claude_finished_generations: Default::default(),
+            cli_closed_steps: vec![],
             segments: vec![],
             command_output: Default::default(),
+            codex_agents: Default::default(),
             assistant_text: String::new(),
             thinking_text: String::new(),
             tool_uses: vec![],
@@ -1650,6 +1874,7 @@ impl Default for StreamOutcome {
             aborted: false,
             thinking_started: None,
             thinking_ms: 0,
+            work_timing: None,
         }
     }
 }
@@ -1658,13 +1883,14 @@ impl Default for StreamOutcome {
 struct StreamFailure {
     message: String,
     stderr: String,
+    detail: Option<String>,
     timed_out: bool,
     partial: Box<StreamOutcome>,
 }
 
 impl StreamFailure {
     fn new(message: impl Into<String>, timed_out: bool) -> Self {
-        Self { message: message.into(), stderr: String::new(), timed_out, partial: Box::default() }
+        Self { message: message.into(), stderr: String::new(), detail: None, timed_out, partial: Box::default() }
     }
 }
 
@@ -1836,12 +2062,9 @@ pub(crate) fn spawn_cli_scoped(
             c
         }
         "grok" => {
-            // CR-064 / BUG-002：grok 1.0.x 没有 `--print`/`--json`（实测 `--json` 直接报
-            // unexpected argument，会话根本起不来）。正确用法：prompt 经 stdin 写入，
-            // 输出格式用 `--output-format streaming-json`（JSONL 事件流）。
-            // 仍为单轮通道，无线程续接（CR-037 登记不变）。
-            let mut c = Command::new(&cli_bin);
-            c.arg("--output-format").arg("streaming-json");
+            let binary = super::grok::launch_binary(&cli_bin)?;
+            let mut c = Command::new(binary);
+            c.args(["agent", "--no-leader"]);
             if !model_id.is_empty() {
                 c.arg("--model").arg(model_id);
             }
@@ -1849,11 +2072,11 @@ pub(crate) fn spawn_cli_scoped(
             if !effort.is_empty() && effort != "off" {
                 c.arg("--reasoning-effort").arg(effort);
             }
-            // CR-099：Grok 只有 default / agent / full 三档；
-            // full 对应 always-approve（界面已就风险单独提示）。
+            // 默认和代理保留原生规则；剩余审批由 ACP 转交发起会话。
             if permission_id == Some("full") {
                 c.arg("--always-approve");
             }
+            c.arg("stdio");
             c
         }
         other => return Err(format!("未知 CLI：{}", other)),
@@ -1958,17 +2181,46 @@ async fn run_cli_stream(
     turn_id: &str,
     channel: &tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<StreamOutcome, StreamFailure> {
-    let smoke_fast = std::env::var_os("SMOKE_MOCKBIN").is_some()
-        && std::env::var("SMOKE_REAL_CLI").map(|v| v != "1").unwrap_or(true);
     run_cli_stream_inner(child, abort_rx, cli_id, prompt, turn_id, channel,
-        std::time::Duration::from_secs(if smoke_fast { 20 } else { 30 * 60 }),
         |out| checkpoint_output(session_id, out)).await
+}
+
+async fn run_grok_stream(
+    mut child: Child, mut abort: watch::Receiver<bool>, cwd: Option<&str>, prompt: &str,
+    session_id: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
+) -> Result<StreamOutcome, StreamFailure> {
+    let mut out = StreamOutcome::default();
+    out.persistence_key = Some((turn_id.to_owned(), now_ms()));
+    let cwd = cwd.map(std::path::PathBuf::from).or_else(|| std::env::current_dir().ok())
+        .ok_or_else(|| StreamFailure::new("Grok 工作目录不可用", false))?;
+    #[cfg(windows)]
+    let _job = super::subagent::AgentProcessJob::assign(&child)
+        .map_err(|_| StreamFailure::new("无法托管 Grok 进程树", false))?;
+    let stderr = child.stderr.take().map(|mut stderr| tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+    }));
+    let mut last_checkpoint = std::time::Instant::now();
+    let result = super::grok::stream(&mut child, &mut abort, &cwd, prompt, channel, None, |value| {
+        parse_cli_line(&value, "grok", &mut out, channel);
+        if out.has_progress() && last_checkpoint.elapsed().as_secs() >= 1 {
+            checkpoint_output(session_id, &out)?;
+            last_checkpoint = std::time::Instant::now();
+        }
+        Ok(())
+    }).await;
+    if let Some(stderr) = stderr { stderr.abort(); }
+    let failure = match result {
+        Ok(true) => { out.aborted = true; out.push_text("\n\n[已停止]"); return Ok(out); }
+        Ok(false) if out.terminal_error.is_none() => return Ok(out),
+        Ok(false) => out.terminal_error.clone().unwrap_or_default(),
+        Err(failure) => failure,
+    };
+    Err(StreamFailure { detail: out.terminal_error_detail.clone(), partial: Box::new(out), ..StreamFailure::new(failure, false) })
 }
 
 async fn run_cli_stream_inner(
     mut child: Child, mut abort_rx: watch::Receiver<bool>, cli_id: &str,
     prompt: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
-    timeout: std::time::Duration,
     mut save_checkpoint: impl FnMut(&StreamOutcome) -> Result<(), String>,
 ) -> Result<StreamOutcome, StreamFailure> {
     let mut out = StreamOutcome::default();
@@ -1977,7 +2229,7 @@ async fn run_cli_stream_inner(
         let _ = child.kill().await;
         out.push_text("[已停止]"); out.aborted = true; return Ok(out);
     }
-    let deadline = tokio::time::Instant::now() + timeout;
+    // 进程寿命由真实退出或取消信号决定。界面的长时观察不会终止进程。
     tokio::select! {
         result = write_stdin(&mut child, prompt) => {
             if result.is_err() {
@@ -1988,10 +2240,6 @@ async fn run_cli_stream_inner(
         _ = abort_rx.changed() => {
             let _ = child.kill().await;
             out.push_text("[已停止]"); out.aborted = true; return Ok(out);
-        }
-        _ = tokio::time::sleep_until(deadline) => {
-            let _ = child.kill().await;
-            return Err(StreamFailure { partial: Box::new(out), ..StreamFailure::new("CLI 执行超时", true) });
         }
     }
     let Some(stdout) = child.stdout.take() else {
@@ -2026,12 +2274,8 @@ async fn run_cli_stream_inner(
     loop {
         if *abort_rx.borrow() { out.aborted = true; let _ = child.kill().await; break; }
         tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => {
-                failure = Some(StreamFailure::new("CLI 执行超时，已产生的内容仍会保留", true));
-                let _ = child.kill().await; break;
-            }
             _ = abort_rx.changed() => {
-                if *abort_rx.borrow() { out.aborted = true; let _ = child.kill().await; break; }
+                out.aborted = true; let _ = child.kill().await; break;
             }
             _ = checkpoint.tick(), if dirty => {
                 if let Err(error) = save_checkpoint(&out) {
@@ -2064,10 +2308,6 @@ async fn run_cli_stream_inner(
             let _ = child.kill().await;
             out.push_text("\n\n[已停止]"); out.aborted = true; return Ok(out);
         }
-        _ = tokio::time::sleep_until(deadline) => {
-            let _ = child.kill().await;
-            return Err(StreamFailure { partial: Box::new(out), ..StreamFailure::new("CLI 执行超时", true) });
-        }
     };
     match status {
         Ok(status) if status.success() && !out.is_error && out.terminal_error.is_none() => Ok(out),
@@ -2076,7 +2316,8 @@ async fn run_cli_stream_inner(
                 Ok(status) => format!("CLI 退出码 {}，执行未成功", status.code().unwrap_or(-1)),
                 Err(_) => "CLI 等待退出失败".into(),
             });
-            Err(StreamFailure { message, stderr: stderr_shared.lock().unwrap().clone(), timed_out: false, partial: Box::new(out) })
+            let detail = out.terminal_error_detail.clone();
+            Err(StreamFailure { message, stderr: stderr_shared.lock().unwrap().clone(), detail, timed_out: false, partial: Box::new(out) })
         }
     }
 }
@@ -2087,12 +2328,45 @@ fn checkpoint_output(session_id: &str, out: &StreamOutcome) -> Result<(), String
     persist_assistant_with_conn(conn, session_id, out)
 }
 
+/// CR-127：最终失败详情只向界面提供脱敏后的 stderr，避免把请求头、密钥或 URL 凭据写进消息库。
+pub(crate) fn sanitize_error_detail(raw: &str) -> Option<String> {
+    const MAX_CHARS: usize = 16_384;
+    let text = Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").ok()?.replace_all(raw, "").into_owned();
+    let rules = [
+        (r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@", "$1[已隐藏]@"),
+        (r"(?i)(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s,;]+", "$1[已隐藏]"),
+        (r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+", "$1[已隐藏]"),
+        (r"\bsk-[A-Za-z0-9_-]{8,}\b", "[已隐藏]"),
+        (r"\b(?:ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}\b", "[已隐藏]"),
+        (r#"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|x-api-key|password|secret|token)\b\s*[:=：]\s*)(["']?)([^"'\s,;}\]]+)(["']?)"#, "$1$2[已隐藏]$4"),
+        (r"(?i)(--?(?:api[-_]?key|token|secret|password)\s+)\S+", "$1[已隐藏]"),
+    ];
+    let mut sanitized = text;
+    for (pattern, replacement) in rules {
+        if let Ok(regex) = Regex::new(pattern) {
+            sanitized = regex.replace_all(&sanitized, replacement).into_owned();
+        }
+    }
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() { return None; }
+    let mut chars = trimmed.chars();
+    let mut preview = String::new();
+    for _ in 0..MAX_CHARS {
+        let Some(ch) = chars.next() else { break };
+        preview.push(ch);
+    }
+    if chars.next().is_some() {
+        preview.push_str("\n…（错误详情已截断）");
+    }
+    Some(preview)
+}
+
 fn cli_failure_message(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("invalid_request") || lower.contains("invalid request") {
-        "模型服务拒绝了本次请求，请检查模型配置后重试。".into()
+        "模型服务拒绝了本次请求，请检查模型配置后重新发送。".into()
     } else if lower.contains("429") || lower.contains("rate limit") {
-        "模型服务暂时限流，请稍后重试。".into()
+        "模型服务暂时限流，请稍后重新发送。".into()
     } else if lower.contains("401") || lower.contains("403") || lower.contains("authentication") {
         "模型服务鉴权失败，请检查供应商配置。".into()
     } else {
@@ -2163,9 +2437,30 @@ fn parse_cli_line(
                 return;
             }
             "end" => {
-                // 无头单轮运行的终帧；会话引用留在后端内存，供续接判定。
+                if let Some(message) = super::grok::stop_error(v) {
+                    out.is_error = true;
+                    out.terminal_error = Some(message.into());
+                    out.terminal_error_detail = v["stopReason"].as_str().map(str::to_owned);
+                }
                 if let Some(sid) = v.get("sessionId").and_then(|s| s.as_str()) {
                     out.emitted_ref = Some(sid.to_string());
+                }
+                return;
+            }
+            "tool_call" => {
+                if let (Some(id), Some(name)) = (v["id"].as_str(), v["name"].as_str()) {
+                    out.push_tool_use(id.into(), name.into(), "{}".into());
+                    send(channel, serde_json::json!({"type":"toolUse","toolId":id,"name":name,"inputJson":"{}"}));
+                }
+                return;
+            }
+            "tool_result" => {
+                if let Some(id) = v["id"].as_str() {
+                    let text = v["data"].as_str().unwrap_or_default();
+                    let failed = v["isError"].as_bool().unwrap_or(false);
+                    let code = v["exitCode"].as_i64();
+                    out.push_tool_result(id.into(), text.into(), failed, code);
+                    send(channel, serde_json::json!({"type":"toolResult","toolId":id,"content":text,"isError":failed,"exitCode":code}));
                 }
                 return;
             }
@@ -2177,6 +2472,7 @@ fn parse_cli_line(
                     .unwrap_or("未知错误");
                 out.is_error = true;
                 out.terminal_error = Some(cli_failure_message(msg));
+                out.terminal_error_detail = Some(msg.to_string());
                 return;
             }
             // available_commands 等元信息帧：不进正文。
@@ -2199,6 +2495,9 @@ fn parse_cli_line(
             if et == "message_start" {
                 out.claude_streamed.clear();
                 out.claude_tool = None;
+            }
+            if cli_id == "claude" {
+                if let Some(event) = claude_generation_events(et, &ev, out) { send(channel, event); }
             }
             let index = ev["index"].as_u64().unwrap_or(0);
             if et == "content_block_start" && ev["content_block"]["type"] == "tool_use" {
@@ -2354,7 +2653,9 @@ fn parse_cli_line(
             // CR-037：exit 0 不可信；result.is_error 才是 API 失败轮的判定依据。
             if v.get("is_error").and_then(|b| b.as_bool()).unwrap_or(false) {
                 out.is_error = true;
-                out.terminal_error = Some(cli_failure_message(v["result"].as_str().unwrap_or("")));
+                let raw = v["result"].as_str().unwrap_or("");
+                out.terminal_error = Some(cli_failure_message(raw));
+                out.terminal_error_detail = Some(raw.to_string());
             }
             if !out.is_error && out.assistant_text.is_empty() {
                 if let Some(r) = v.get("result").and_then(|r| r.as_str()) {
@@ -2409,6 +2710,9 @@ fn parse_cli_line(
                 "mcp_tool_call" => {
                     for event in codex_mcp_events(typ, item, out) { send(channel, event); }
                 }
+                "collab_tool_call" => {
+                    for event in codex_collab_events(typ, item, out) { send(channel, event); }
+                }
                 _ => {}
             }
         }
@@ -2416,6 +2720,7 @@ fn parse_cli_line(
             out.is_error = true;
             let message = v.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("CLI 本次执行失败");
             out.terminal_error = Some(cli_failure_message(message));
+            out.terminal_error_detail = Some(message.to_string());
         }
         (_, "turn.completed") | (_, "thread.completed") => {
             if let Some(u) = v.get("usage") {
@@ -2444,6 +2749,7 @@ fn parse_cli_line(
             }
             out.is_error = true;
             out.terminal_error = Some(cli_failure_message(msg));
+            out.terminal_error_detail = Some(msg.to_string());
         }
         // ---------- 通用回退 ----------
         _ => {
@@ -2457,8 +2763,112 @@ fn parse_cli_line(
     }
 }
 
+struct CodexAgentProgress {
+    spawn_id: String,
+    task: String,
+    status: &'static str,
+    output: Option<String>,
+}
+
+fn claude_generation_events(stage: &str, event: &serde_json::Value, out: &mut StreamOutcome) -> Option<serde_json::Value> {
+    use serde_json::json;
+    match stage {
+        "message_start" => {
+            let id = event.pointer("/message/id").and_then(|v| v.as_str()).filter(|id| !id.is_empty())?;
+            if out.claude_finished_generations.contains(id) || out.claude_generation.as_ref().is_some_and(|(current, _)| current == id) { return None; }
+            out.claude_generation = Some((id.to_string(), std::time::Instant::now()));
+            Some(json!({"type":"generationStep","id":id,"phase":"start"}))
+        }
+        "message_stop" => {
+            let (id, started) = out.claude_generation.take()?;
+            out.claude_finished_generations.insert(id.clone());
+            let model_ms = started.elapsed().as_millis() as u64;
+            let finished_at = now_ms();
+            out.cli_closed_steps.push(stats::ModelTiming { started_at: finished_at.saturating_sub(model_ms as i64), finished_at, model_ms, ttft_ms: None, decode_ms: None, output_tokens: None });
+            Some(json!({"type":"generationStep","id":id,"phase":"end","modelMs":model_ms}))
+        }
+        _ => None,
+    }
+}
+
+fn codex_collab_events(stage: &str, item: &serde_json::Value, out: &mut StreamOutcome) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let Some(raw_id) = item["id"].as_str().filter(|id| !id.is_empty()) else { return vec![]; };
+    let (action, name) = match item["tool"].as_str() {
+        Some("spawn_agent") => ("spawn_agent", "codex_spawn_agent"),
+        Some("wait") => ("wait", "codex_wait_agent"),
+        Some("send_input") => ("send_input", "codex_send_input"),
+        Some("close_agent") => ("close_agent", "codex_close_agent"),
+        _ => return vec![],
+    };
+    // exec JSON 的 item_0 等标识会在下一个进程重用。先按工作台轮次限定身份。
+    let turn_id = out.persistence_key.as_ref().map_or("unbound", |(turn, _)| turn.as_str());
+    let id = format!("codex-collab:{turn_id}:{raw_id}");
+    if out.tool_results.iter().any(|(tool, _, _)| tool == &id) { return vec![]; }
+    let task = item["prompt"].as_str().unwrap_or("");
+    let receivers = item["receiver_thread_ids"].as_array().into_iter().flatten()
+        .filter_map(|id| id.as_str().filter(|id| !id.is_empty())).collect::<Vec<_>>();
+    let mut events = vec![];
+    if !out.tool_uses.iter().any(|(tool, _, _)| tool == &id) {
+        let input = json!({"source":"codex_collab","tool":action,"cli":"codex","task":task,"taskName":agent_task_summary(task),
+            "receiverThreadIds":receivers}).to_string();
+        out.push_tool_use(id.clone(), name.into(), input.clone());
+        events.push(json!({"type":"toolUse","toolId":id,"name":name,"inputJson":input}));
+    }
+    if stage != "item.completed" { return events; }
+
+    let status = item["status"].as_str().unwrap_or("unknown");
+    let spawned = action == "spawn_agent" && status == "completed";
+    let agent_id = receivers.first().copied().filter(|_| spawned);
+    let content = json!({"source":"codex_collab","tool":action,"cli":"codex","status":status,
+        "agentId":agent_id,"receiverThreadIds":receivers,"agentsStates":item["agents_states"],
+        "error":item.get("error")}).to_string();
+    let failed = status == "failed";
+    out.push_tool_result(id.clone(), content.clone(), failed, None);
+    events.push(json!({"type":"toolResult","toolId":id,"content":content,"isError":failed}));
+    if failed { return events; }
+
+    for receiver in receivers {
+        let agent_key = format!("codex-native:{receiver}");
+        let state = &item["agents_states"][receiver];
+        let next = match state["status"].as_str() {
+            Some("pending_init" | "running") => "running",
+            Some("completed") => "done",
+            Some("errored") => "failed",
+            Some("interrupted" | "shutdown") => "stopped",
+            _ if spawned && state.is_null() => "running",
+            _ => "pending",
+        };
+        let output = state["message"].as_str().filter(|text| !text.is_empty());
+        if spawned && !out.codex_agents.contains_key(&agent_key) {
+            out.codex_agents.insert(agent_key.clone(), CodexAgentProgress {
+                spawn_id: id.clone(), task: task.into(), status: "pending", output: None,
+            });
+        }
+        let Some(agent) = out.codex_agents.get_mut(&agent_key) else { continue; };
+        // 关闭只处理已知状态。关闭已成功的代理时，保留它的成功及回报。
+        if next == "pending" && agent.status != "pending" {
+            continue;
+        }
+        if matches!(agent.status, "done" | "failed" | "stopped") && agent.status != next && action != "send_input" {
+            continue;
+        }
+        agent.status = next;
+        if action == "send_input" && next == "running" { agent.output = None; }
+        if let Some(output) = output { agent.output = Some(output.into()); }
+        events.push(json!({"type":"subagent","id":agent_key,"cli":"codex","status":next,
+            "task":agent.task,"taskName":agent_task_summary(&agent.task),"fullTask":agent.task,"parentToolCallId":agent.spawn_id,
+            "eventId":format!("{id}:{receiver}"),"output":agent.output}));
+    }
+    events
+}
+
 fn codex_mcp_events(stage: &str, item: &serde_json::Value, out: &mut StreamOutcome) -> Vec<serde_json::Value> {
     use serde_json::json;
+    if item["server"] == "nestcraft_dispatch" && item["tool"] == "dispatch_cli" {
+        // The host records the final receipt with the same ID as its live child events.
+        return Vec::new();
+    }
     let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else { return vec![] };
     if out.tool_results.iter().any(|(tool, _, _)| tool == id) { return vec![] }
     let mut events = vec![];
@@ -2588,6 +2998,15 @@ fn set_session_unread(session_id: &str, unread: &str) {
 
 /// 消息落库（无事务）：由 persist_assistant_with_conn 或结算事务复用，禁止嵌套开事务。
 pub(crate) fn insert_assistant_messages(conn: &rusqlite::Connection, session_id: &str, out: &StreamOutcome) -> Result<(), rusqlite::Error> {
+    if let Some(marker) = out.session_stats.as_ref().filter(|marker| marker.source == "cli") {
+        stats::save_turn(conn, marker, marker.complete).map_err(|e| {
+            eprintln!("[chat] CLI 步骤统计无法保存：{e}");
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e)))
+        })?;
+    }
+    if let Some((user_id, turn_id, elapsed_ms)) = &out.work_timing {
+        work_timing::persist_duration(conn, session_id, user_id, turn_id, *elapsed_ms)?;
+    }
     let now = out.persistence_key.as_ref().map(|(_, at)| *at).unwrap_or_else(now_ms);
     if !out.segments.is_empty() {
         let last_text = out.segments.iter().rposition(|s| matches!(s, TurnSegment::Text(_)))
@@ -2595,9 +3014,13 @@ pub(crate) fn insert_assistant_messages(conn: &rusqlite::Connection, session_id:
         let mut first_thinking = true;
         for (index, segment) in out.segments.iter().enumerate() {
             let (role, content, meta) = match segment {
-                TurnSegment::Text(text) | TurnSegment::Thinking(text) => {
+                TurnSegment::Text(text) | TurnSegment::Thinking(text) | TurnSegment::HostSummary(text) => {
                     let thinking = matches!(segment, TurnSegment::Thinking(_));
                     let mut meta = serde_json::json!({});
+                    if matches!(segment, TurnSegment::HostSummary(_)) {
+                        meta["kind"] = serde_json::json!("subagentSummary");
+                        meta["source"] = serde_json::json!("host");
+                    }
                     if thinking {
                         meta["thinking"] = serde_json::json!(text);
                         if first_thinking && out.thinking_ms > 0 {
@@ -2766,10 +3189,53 @@ pub fn chat_action_status(session_id: String) -> Result<ChatActionStatus, String
 #[cfg(test)]
 #[path = "chat_cr124_tests.rs"]
 mod cr124_tests;
+#[cfg(test)]
+#[path = "chat_cr130_tests.rs"]
+mod cr130_tests;
+
+#[cfg(test)]
+#[path = "chat_bug041_tests.rs"]
+mod bug041_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug033_error_event_carries_turn_identity_and_persistence() {
+        let event = error_payload("turn-fixture", "模型服务拒绝了本次请求", true);
+        assert_eq!(event["type"], "error");
+        assert_eq!(event["turnId"], "turn-fixture");
+        assert_eq!(event["message"], "模型服务拒绝了本次请求");
+        assert_eq!(event["persisted"], true);
+        assert!(event.get("detail").is_none());
+    }
+
+    #[test]
+    fn cr127_error_detail_is_optional_and_sanitized() {
+        let detail = sanitize_error_detail(
+            "HTTP 403 permission_error\nAuthorization: Bearer sk-live-secret123456\n\
+             api_key=\"sk-abc123456789\"\nrequest id: req_fixture_7f3a\n\
+             url: https://user:pass@example.test/v1/chat/completions?api_key=sk-query123456",
+        ).unwrap();
+        assert!(detail.contains("HTTP 403"));
+        assert!(detail.contains("req_fixture_7f3a"));
+        assert!(detail.contains("[已隐藏]"));
+        assert!(!detail.contains("live-secret"));
+        assert!(!detail.contains("abc123456789"));
+        assert!(!detail.contains("sk-query123456"));
+        assert!(!detail.contains("user:pass"));
+
+        let event = error_payload_with_detail("turn-fixture", "请求失败", true, Some(&detail));
+        assert_eq!(event["detail"], detail);
+        assert!(sanitize_error_detail("  \n ").is_none());
+    }
+
+    #[test]
+    fn cr127_cli_failure_copy_does_not_point_to_removed_retry_button() {
+        assert_eq!(cli_failure_message("invalid_request"), "模型服务拒绝了本次请求，请检查模型配置后重新发送。");
+        assert_eq!(cli_failure_message("429 rate limit"), "模型服务暂时限流，请稍后重新发送。");
+    }
 
     // CR-102：内核重连通知识别与摘要。
     #[test]
