@@ -1,5 +1,7 @@
 # LLD-CR137：知识卡片层实现方案
 
+> **2026-12-04 P3 模型抽取（feature/FEAT-045-knowledge-cards-p3）**：新增 `kb_cards_extract_model`，按块调用模型输出 `{cards:[type,title,body,qualifier,quote]}`，逐卡校验类型/长度/引文逐字命中后以 `origin=model,status=proposed` 入库；未配置时返回 `KB_CARD_MODEL_UNCONFIGURED`。本机用 `http://127.0.0.1:3425`（OpenAI/Anthropic 双协议，模型 `group/glm-5.3-flash`）直连实测：5 张候选卡、5/5 引文逐字命中；Rust 命令已编译，未在 Tauri 内执行。模型配置当前通过 `KB_CARD_MODEL_ENDPOINT/KEY/NAME/PROTOCOL` 环境变量注入，尚未接入供应商设置页。
+
 > **2026-12-04 P1/P2 增量（feature/FEAT-045-knowledge-cards-p2）**：新增确定性规则抽取（定义句/步骤段/表格行/结论句/案例段/问答六类候选，去重并生成同文档 supports 建议）、卡片检索（枢纽优先、无枢纽回退标记）、质量统计（锚点实时复核/孤儿/重复/枢纽覆盖）、枢纽面数据；前端新增规则抽取、搜索、质量、面面板。`cargo check --lib --tests` 与 `npm run build` 通过；Rust 测试仍受本机 `0xc0000139` 未执行。P3 模型增强抽取与 AI 工具接线未实现。
 
 > **2026-12-04 P0 实现（独立工作区 feature/FEAT-045-knowledge-cards）**：已落地卡片文件（`.cards/*.card.md`）与 SQLite 投影、逐字锚点校验、跨文档枢纽约束（`contradicts`/`rebuts` 例外）、枢纽成员增删、待审阅队列、卡片星链与详情浮层、新建卡片入口。`cargo check --lib` 与 `npm run build`（tsc + vite）通过；4 项 Rust 单元测试已编译，但本机 `cargo test` 进程启动即报 `0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND`（既有 `kb_links` 测试同样失败，属环境问题），**测试未执行**。未做真实 Tauri/WebView2、真实库迁移与用户验收。
