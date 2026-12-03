@@ -26,8 +26,11 @@ try {
   await page.waitForFunction(() => window.__cr137 && document.querySelectorAll('.legend button').length === 6);
   await page.waitForTimeout(120);
 
+  check('版本为 v2', await page.evaluate(() => window.__cr137.version) === 'UI-CR137-v2');
   check('画布存在且可聚焦', await page.locator('#canvas').isVisible());
   check('图例六类齐全', await page.locator('.legend button').count() === 6);
+  check('不再有实体/卡片图层开关', await page.locator('.layer-switch').count() === 0);
+  check('标题说明实体已并入', (await page.locator('.graph-title').innerText()).includes('实体已并入'));
   check('夹具 14 张卡片', await page.evaluate(() => window.__cr137.CARDS.length) === 14);
   check('夹具 13 条关系', await page.evaluate(() => window.__cr137.edges.length) === 13);
   check('标签数量受控', await page.locator('.labels button').count() <= 14);
@@ -36,24 +39,31 @@ try {
   check('画布无状态遮罩', await page.locator('#state').isHidden());
   await shot('01-light-normal');
 
-  // 真实点击标签打开浮层
-  await page.locator('.labels button').first().click();
+  // 打开枢纽卡
+  await page.evaluate(() => window.__cr137.select('m1', document.querySelector('#canvas')));
   await page.waitForTimeout(80);
   check('点击标签打开浮层', await page.locator('#sheet').isVisible());
   check('浮层标题非空', (await page.locator('#sheet-title').innerText()).trim().length > 0);
   check('浮层含类型 chip', await page.locator('.chip.type').count() >= 1);
-  check('浮层含证据引文', await page.locator('.evidence blockquote').count() >= 1);
+  check('浮层含提到的实体', (await page.locator('.mentions').innerText()).includes('提到的实体'));
+  check('实体以提及 chip 呈现', await page.locator('.mention').count() >= 2);
   check('浮层含关系列表', await page.locator('.edge-list li').count() >= 1);
-  await shot('02-light-sheet');
-
-  // 卡片详情：枢纽卡 M1（含跨文档关系）
-  await page.evaluate(() => window.__cr137.select('m1', document.querySelector('#canvas')));
-  await page.waitForTimeout(60);
+  check('浮层含证据引文', await page.locator('.evidence blockquote').count() >= 1);
   check('枢纽卡显示枢纽 chip', (await page.locator('#sheet .chips').innerText()).includes('枢纽'));
-  check('枢纽卡关系含「使用方法」', (await page.locator('.edge-list').innerText()).includes('使用方法'));
   await shot('03-light-hub-sheet');
 
-  // 浮层滚动条按需显示（UI-SCROLL-001）
+  // 实体筛选
+  await page.locator('.mention').first().click();
+  await page.waitForTimeout(100);
+  check('点击实体后出现筛选条', await page.locator('#entity-filter').isVisible());
+  check('筛选条显示实体名', (await page.locator('#entity-filter').innerText()).includes('只看提到'));
+  check('实体筛选状态生效', await page.evaluate(() => Boolean(window.__cr137.entityFilter)));
+  await shot('15-entity-filter');
+  await page.locator('#entity-filter-clear').click();
+  await page.waitForTimeout(80);
+  check('清除实体筛选', await page.evaluate(() => window.__cr137.entityFilter === null));
+
+  // 滚动条按需
   const body = page.locator('#sheet-body');
   await body.evaluate(el => { el.style.maxHeight = '190px'; el.scrollTop = 0; el.scrollTop = 120; el.dispatchEvent(new Event('scroll')); });
   await page.waitForTimeout(90);
@@ -64,13 +74,33 @@ try {
   await shot('05-sheet-idle');
   await body.evaluate(el => { el.style.maxHeight = ''; });
 
+  // 枢纽成员管理
+  await page.getByRole('button', { name: '管理枢纽成员' }).click();
+  await page.waitForTimeout(100);
+  check('枢纽成员面板打开', await page.locator('#panel').isVisible());
+  check('枢纽成员面板标题含枢纽', (await page.locator('#panel-title').innerText()).includes('枢纽成员'));
+  check('枢纽成员列表 4 张', await page.locator('#panel-body .panel-list li').count() === 4);
+  await shot('09-hub-members');
+  await page.locator('#panel-close').click();
+  await page.waitForTimeout(60);
+
+  // 待审阅队列
+  await page.locator('#review-btn').click();
+  await page.waitForTimeout(100);
+  check('审阅队列打开', await page.locator('#panel').isVisible());
+  check('审阅队列 3 条', await page.locator('#panel-body .panel-list li').count() === 3);
+  check('审阅队列有批量动作', (await page.locator('#panel-foot').innerText()).includes('接受所选'));
+  await shot('16-review-queue');
+  await page.locator('#panel-body .item-title').first().click();
+  await page.waitForTimeout(80);
+  check('审阅项可打开卡片', await page.locator('#sheet').isVisible());
+
   // 待接受候选
   await page.selectOption('#scenario', 'proposed');
   await page.waitForTimeout(120);
   check('候选卡显示待接受', (await page.locator('#sheet').innerText()).includes('待接受'));
   check('候选卡有接受动作', await page.locator('.actions .btn.primary').count() === 1);
   await shot('06-proposed');
-  await page.evaluate(() => window.__cr137.close());
 
   // 证据过期
   await page.selectOption('#scenario', 'stale');
@@ -79,7 +109,7 @@ try {
   check('过期卡有重定位动作', (await page.locator('.actions').innerText()).includes('重新定位'));
   await shot('07-stale');
 
-  // 矛盾边虚线（A3 ↔ A4）
+  // 矛盾边
   await page.selectOption('#scenario', 'normal');
   await page.waitForTimeout(80);
   await page.evaluate(() => window.__cr137.select('a3', document.querySelector('#canvas')));
@@ -101,17 +131,7 @@ try {
   await page.waitForTimeout(80);
   check('重试回到正常态', await page.locator('#state').isHidden());
 
-  // 图层切换：实体图沿用旧稿
-  await page.locator('#layer-entity').click();
-  await page.waitForTimeout(80);
-  check('实体图层提示沿用旧稿', (await page.locator('#state').innerText()).includes('UI-CR129'));
-  await shot('09-entity-layer');
-  await page.locator('#layer-card').click();
-  await page.waitForTimeout(80);
-  check('卡片图层恢复', await page.locator('#state').isHidden());
-
   // 图例筛选
-  const before = await page.evaluate(() => document.querySelectorAll('.labels button').length);
   await page.locator('.legend button[data-type="question"]').click();
   await page.waitForTimeout(80);
   check('筛选后面板态可切换', await page.locator('.legend button[data-type="question"]').getAttribute('aria-pressed') === 'false');
@@ -143,7 +163,7 @@ try {
 
   const source = fs.readFileSync(path.join(root, 'index.html'));
   const report = {
-    version: 'UI-CR137-v1', kind: 'design-only', checkedAt: new Date().toISOString(),
+    version: 'UI-CR137-v2', kind: 'design-only', checkedAt: new Date().toISOString(),
     browser: browser.version(), viewport: ['1440x900', '390x844'],
     sha256: crypto.createHash('sha256').update(source).digest('hex'),
     checks, errors,

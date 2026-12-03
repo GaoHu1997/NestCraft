@@ -1,7 +1,7 @@
 # DB-CR137：知识卡片数据设计
 
 - 关联：[CR-137 需求](../PRD/CR-137-知识卡片层与卡片盒语义网络.md)、[LLD-CR137](../LLD/LLD-CR137-知识卡片层实现方案.md)、[FEAT-045](../Plan/Feature/FEAT-045-知识卡片层.md)。
-- 状态：**草案，待评审**。未执行 DDL、未迁移任何真实库。
+- 状态：**草案，待评审**；2026-12-03 用户已确认 10 项范围决策（不允许跨库、内置+自定义 subtype、星链卡片图、显式拆卡、进回收站不进原文索引、**实体并入卡片**、枢纽成员管理、批量审阅、六类颜色）。未执行 DDL、未迁移任何真实库。
 - 权威边界：**卡片正文是库内文件（`.cards/**/*.card.md`），SQLite 只存投影与关系**。原文档仍是唯一原始证据；卡片不取代原件，实体图不被改写。
 
 ## 1. 为什么卡片是文件、而关系在库
@@ -191,20 +191,49 @@ CREATE INDEX IF NOT EXISTS idx_kb_card_hub_card ON kb_card_hub(libraryId, cardId
 
 不设 `role` 字段：第一版只有「归属/不归属」，层级与排序由视图层按谓词与创建时间决定。加入 `role` 会诱导过早建模层级。
 
-### 3.5 卡片提及实体
+### 3.5 卡片提及实体（合并后不再有实体节点）
 
 ```sql
 CREATE TABLE IF NOT EXISTS kb_card_entity (
   libraryId TEXT NOT NULL,
   cardId TEXT NOT NULL,
-  entityId TEXT NOT NULL,
+  entityKey TEXT NOT NULL,            -- 规范化名称或既有 mention ID
+  entityLabel TEXT NOT NULL,
+  promotedCardId TEXT,                -- 该实体由哪张概念卡承接；NULL 表示纯标签
   status TEXT NOT NULL CHECK(status IN ('proposed','accepted')),
   createdAt INTEGER NOT NULL,
-  PRIMARY KEY(libraryId, cardId, entityId)
+  PRIMARY KEY(libraryId, cardId, entityKey)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_card_entity_key ON kb_card_entity(libraryId, entityKey);
+CREATE INDEX IF NOT EXISTS idx_kb_card_entity_promoted ON kb_card_entity(libraryId, promotedCardId);
+```
+
+**实体不是图节点**。`kb_card_entity` 只承担两个作用：① 卡片提到了哪些实体（检索过滤与加权）；② 需要独立讨论的实体由哪张概念卡承接（`promotedCardId`）。
+
+`entityKey` 优先使用既有实体图的 mention ID；没有对应 mention 时用规范化名称（trim + Unicode 小写 + 空白折叠）。**不建实体表、不建实体边表、不新增实体图投影。**
+
+### 3.5.1 实体提升为概念卡
+
+```sql
+CREATE TABLE IF NOT EXISTS kb_entity_promotion (
+  libraryId TEXT NOT NULL,
+  entityKey TEXT NOT NULL,
+  cardId TEXT NOT NULL,               -- 承接它的概念卡
+  method TEXT NOT NULL CHECK(method IN ('manual','rule','model')),
+  status TEXT NOT NULL CHECK(status IN ('proposed','accepted','rejected')),
+  reason TEXT NOT NULL DEFAULT '',
+  createdAt INTEGER NOT NULL,
+  PRIMARY KEY(libraryId, entityKey)
 );
 ```
 
-`entityId` 引用现有实体图的 mention ID（`kb_entity_generation.graphJson` 内），**不新建实体表、不改写实体图**。实体图换代时，旧 `entityId` 自然解析不到，卡片侧只显示「实体已过期」，不静默改指向。
+提升候选规则（只在需要时建卡，不批量生成）：
+
+1. 该实体在 ≥3 张卡片中出现，或连接 ≥3 个其他实体；
+2. 正文中存在定义句（「X 是/指/称为…」）；
+3. 用户显式要求「为这个实体建卡」。
+
+达标只生成 `proposed` 候选，owner 接受后才建概念卡并回填 `promotedCardId`。被提升的实体，其卡片上的 chip 变成可跳转的概念卡链接；未提升的实体仍是纯标签。
 
 ### 3.6 类型专属属性
 
@@ -291,19 +320,22 @@ CREATE TABLE IF NOT EXISTS kb_card_subtype (
   questionTemplate TEXT NOT NULL,
   hubEligible INTEGER NOT NULL DEFAULT 0 CHECK(hubEligible IN (0,1)),
   builtin INTEGER NOT NULL DEFAULT 0 CHECK(builtin IN (0,1)),
+  disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)),
   createdAt INTEGER NOT NULL,
   PRIMARY KEY(libraryId, cardType, subtype)
 );
 ```
 
-内置六类在迁移时按库幂等写入（`builtin=1`）；库级自定义最多 12 个，`builtin` 行不可被用户删除，只能停用（另加 `disabled INTEGER`，此处略）。
+内置六类在迁移时按库幂等写入（`builtin=1`）；库级自定义最多 12 个，`builtin` 行不可被用户删除，只能置 `disabled=1`。被停用的 subtype 不再允许新建卡片，但既有卡片保留原值，不追改。`subtype` 为空表示只使用基础类型。
 
 ## 4. 权限、失效与恢复
 
+- **不跨库**：`kb_card`／`kb_card_anchor`／`kb_card_link`／`kb_card_hub`／`kb_card_entity`／`kb_entity_promotion` 全部以 `libraryId` 为联合主键首列，写事务校验所有端点同库；跨库引用直接拒绝（D1）。
+- **实体不单独出图**：没有实体节点表；`kb_card_entity` 只是卡片属性。原 `kb_entity_generation` 保留为抽取来源与审计，不再被图谱读取接口消费（D6）。
 - 所有读取先校验 `knowledge_library.enabled` 与 `project_library_grant.readAllowed`；未授权时不返回卡片、边、计数、证据。卡片属于库，不单独授权。
 - 撤权后 `kb_card_anchor.verifiedGeneration` 不清理（证据是事实），但项目侧读取一律过滤；恢复授权后按当前代重新校验锚点。
 - 原文删除：`knowledge_note_index` 行移除 → 锚点无法校验 → 卡片 `stale`；不级联删除卡片。
-- 卡片文件删除：投影行标记 `retracted` 并保留 30 天，期间可在回收站恢复；关系保留但不可读，避免恢复后边全丢。
+- 卡片文件删除：投影行标记 `retracted` 并保留 30 天，期间可在回收站恢复（D5）；关系保留但不可读，避免恢复后边全丢。卡片不进入原文全文索引命名空间。
 - 迁移为幂等 `CREATE TABLE IF NOT EXISTS`，不修改任何既有表；回退只需停用卡片读取路径，文件与既有索引不受影响。
 - 未在真实库执行迁移与清理；正式迁移前需备份并做一次 1 万卡规模的写入/查询压测。
 
