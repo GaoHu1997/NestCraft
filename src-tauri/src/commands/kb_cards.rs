@@ -671,6 +671,376 @@ pub fn kb_card_review_queue(library_id: String) -> Result<Vec<Card>, String> {
     Ok(cards.into_iter().filter(|card| card.status == "proposed").collect())
 }
 
+// ---------- CR-137 P1：规则抽取（无需模型） ----------
+
+#[derive(Debug, Clone)]
+struct ChunkRow {
+    note_id: String,
+    relative_uri: String,
+    title: String,
+    heading: String,
+    text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractSummary {
+    pub created: usize,
+    pub skipped: usize,
+    pub by_type: BTreeMap<String, usize>,
+}
+
+fn current_chunks(conn: &Connection, library_id: &str, note_id: Option<&str>) -> Result<Vec<ChunkRow>, String> {
+    let sql = "SELECT c.noteId,c.relativeUri,c.title,c.heading,c.text
+               FROM kb_chunk c
+               JOIN knowledge_note_index n ON n.libraryId=c.libraryId AND n.noteId=c.noteId
+               WHERE c.libraryId=?1 AND c.sourceHash=n.contentHash AND c.kind='body'
+                 AND (?2 IS NULL OR c.noteId=?2)
+               ORDER BY c.noteId,c.ordinal";
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![library_id, note_id], |row| Ok(ChunkRow {
+        note_id: row.get(0)?, relative_uri: row.get(1)?, title: row.get(2)?, heading: row.get(3)?, text: row.get(4)?,
+    })).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+fn first_sentence(text: &str) -> String {
+    let trimmed = text.trim();
+    for (index, ch) in trimmed.char_indices() {
+        if matches!(ch, '。' | '！' | '？' | '；' | '\n') {
+            let sentence = trimmed[..index + ch.len_utf8()].trim();
+            if sentence.chars().count() >= 8 { return sentence.to_string(); }
+        }
+    }
+    trimmed.chars().take(120).collect()
+}
+
+fn clip_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit { return text.to_string(); }
+    text.chars().take(limit).collect::<String>() + "…"
+}
+
+struct Candidate { card_type: &'static str, subtype: &'static str, title: String, body: String, quote: String }
+
+fn rule_candidates(chunk: &ChunkRow) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
+    let lines: Vec<&str> = chunk.text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let heading = chunk.heading.trim();
+    let topic = if heading.is_empty() { clip_chars(&chunk.title, 30) } else { clip_chars(heading, 30) };
+    let has = |keywords: &[&str], value: &str| keywords.iter().any(|keyword| value.contains(keyword));
+
+    // 定义句 → 概念
+    if let Some(line) = lines.iter().find(|line| {
+        let count = line.chars().count();
+        count >= 12 && count <= 200 && !line.starts_with('#') && !line.starts_with('|')
+            && has(&["是指", "定义为", "称为", " refers to ", " means "], line)
+    }) {
+        let quote = first_sentence(line);
+        out.push(Candidate {
+            card_type: "concept", subtype: "concept/term",
+            title: format!("概念：{}", clip_chars(line, 28)),
+            body: clip_chars(line, 400), quote,
+        });
+    }
+
+    // 步骤/流程 → 方法
+    let ordered = lines.iter().filter(|line| {
+        let bytes = line.as_bytes();
+        bytes.first().map(|byte| byte.is_ascii_digit()).unwrap_or(false)
+            && (line.contains(". ") || line.contains("、") || line.contains("）"))
+    }).count();
+    if ordered >= 2 || has(&["步骤", "流程", "操作步骤", "如何做", "操作方法"], heading) {
+        let quote = first_sentence(&chunk.text);
+        out.push(Candidate {
+            card_type: "method", subtype: "method/sop",
+            title: format!("方法：{}", topic),
+            body: clip_chars(&chunk.text, 800), quote,
+        });
+    }
+
+    // 表格行 → 数据
+    if let Some(line) = lines.iter().find(|line| line.starts_with('|') && line.matches('|').count() >= 3 && !line.contains("---")) {
+        let quote = first_sentence(line);
+        if quote.chars().count() >= 8 {
+            out.push(Candidate {
+                card_type: "data", subtype: "data/table",
+                title: format!("数据：{}", clip_chars(line.trim_matches('|'), 30)),
+                body: clip_chars(line, 400), quote,
+            });
+        }
+    }
+
+    // 结论句 → 主张
+    if let Some(line) = lines.iter().find(|line| has(&["因此", "综上", "结论", "表明", "由此可见", "这说明"], line) && line.chars().count() >= 12) {
+        let quote = first_sentence(line);
+        out.push(Candidate {
+            card_type: "claim", subtype: "claim/conclusion",
+            title: format!("结论：{}", clip_chars(line, 28)),
+            body: clip_chars(line, 400), quote,
+        });
+    }
+
+    // 案例/复盘段 → 案例
+    if has(&["案例", "复盘", "实践", "实验", "事故"], heading) {
+        let quote = first_sentence(&chunk.text);
+        out.push(Candidate {
+            card_type: "case", subtype: "case/review",
+            title: format!("案例：{}", topic),
+            body: clip_chars(&chunk.text, 800), quote,
+        });
+    }
+
+    // 问答 → 问题
+    if let Some(line) = lines.iter().find(|line| has(&["问题：", "问：", "Q：", "Q:"], line)) {
+        let quote = first_sentence(line);
+        out.push(Candidate {
+            card_type: "question", subtype: "question/open",
+            title: format!("问题：{}", clip_chars(line.trim_start_matches(|c: char| c == '问' || c == '题' || c == '：' || c == ':'), 28)),
+            body: clip_chars(&chunk.text, 400), quote,
+        });
+    }
+
+    out.truncate(2);
+    out
+}
+
+fn insert_proposed(conn: &Connection, library_id: &str, chunk: &ChunkRow, candidate: &Candidate) -> Result<bool, String> {
+    let assertion = assertion_hash(candidate.card_type, &candidate.title, &candidate.body, "");
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM kb_card WHERE libraryId=?1 AND assertionHash=?2 AND status<>'retracted'",
+        params![library_id, assertion], |row| row.get(0)).map_err(|e| e.to_string())?;
+    if exists > 0 { return Ok(false); }
+    let card_id = format!("c_{}", new_id("card"));
+    let now = now_ms();
+    let content = digest(&[candidate.card_type, &candidate.title, &candidate.body, "", "proposed"]);
+    conn.execute(
+        "INSERT INTO kb_card (libraryId,cardId,relativeUri,cardType,subtype,title,body,qualifier,origin,status,assertionHash,contentHash,revision,createdAt,updatedAt)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,'','rule','proposed',?8,?9,0,?10,?10)",
+        params![library_id, card_id, format!("{CARD_DIR}/_proposed/{card_id}.card.md"), candidate.card_type, candidate.subtype, candidate.title, candidate.body, assertion, content, now],
+    ).map_err(|e| e.to_string())?;
+    let _ = insert_anchor(conn, library_id, &card_id, &chunk.note_id, &candidate.quote);
+    conn.execute("INSERT OR IGNORE INTO kb_card_entity (libraryId,cardId,entityKey,entityLabel,status,createdAt) VALUES (?1,?2,?3,?3,'accepted',?4)",
+        params![library_id, card_id, chunk.title.to_lowercase(), chunk.title, now]).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+pub fn extract_rules(conn: &Connection, library_id: &str, note_id: Option<&str>) -> Result<ExtractSummary, String> {
+    ensure_schema(conn)?;
+    ensure_access(conn, library_id, None)?;
+    let chunks = current_chunks(conn, library_id, note_id)?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut summary = ExtractSummary { created: 0, skipped: 0, by_type: BTreeMap::new() };
+    let mut per_note: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for chunk in chunks.iter().take(400) {
+        for candidate in rule_candidates(chunk) {
+            if summary.created >= 200 { break; }
+            if insert_proposed(&tx, library_id, chunk, &candidate)? {
+                summary.created += 1;
+                *summary.by_type.entry(candidate.card_type.to_string()).or_insert(0) += 1;
+                per_note.entry(chunk.note_id.clone()).or_default().push((candidate.card_type.to_string(), candidate.title.clone()));
+            } else { summary.skipped += 1; }
+        }
+    }
+    // 同文档候选：结论与数据/案例成对生成「支持」建议，仍需人工确认。
+    for (note, items) in per_note {
+        let claims: Vec<&(String, String)> = items.iter().filter(|(kind, _)| kind == "claim").collect();
+        let evidences: Vec<&(String, String)> = items.iter().filter(|(kind, _)| kind == "data" || kind == "case").collect();
+        for claim in claims.iter().take(10) {
+            for evidence in evidences.iter().take(10) {
+                if claim.1 == evidence.1 { continue; }
+                let rationale = "同文档中结论与数据/案例相邻出现，建议确认是否支持";
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO kb_card_link (linkId,libraryId,fromCardId,predicate,toCardId,rationale,scope,hubCardId,origin,status,createdAt,updatedAt)
+                     SELECT ?1,?2,a.cardId,'supports',b.cardId,?3,'intra',NULL,'rule','proposed',?4,?4
+                     FROM kb_card a JOIN kb_card b ON a.libraryId=b.libraryId
+                     WHERE a.libraryId=?2 AND a.title=?5 AND a.cardType='claim' AND b.libraryId=?2 AND b.title=?6 AND b.cardType IN ('data','case')
+                     LIMIT 1",
+                    params![new_id("link"), library_id, rationale, now_ms(), claim.1, evidence.1],
+                );
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(summary)
+}
+
+// ---------- CR-137 P2：卡片检索与质量/面数据 ----------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardSearchResult {
+    pub query: String,
+    pub hubs: Vec<Card>,
+    pub cards: Vec<Card>,
+    pub fallback: bool,
+}
+
+fn matches_query(card: &Card, needles: &[String]) -> i32 {
+    let title = card.title.to_lowercase();
+    let body = card.body.to_lowercase();
+    let entities = card.entities.join(" ").to_lowercase();
+    let mut score = 0;
+    for needle in needles {
+        if needle.is_empty() { continue; }
+        if title.contains(needle) { score += 5; }
+        if entities.contains(needle) { score += 4; }
+        if body.contains(needle) { score += 1; }
+    }
+    score
+}
+
+pub fn search(conn: &Connection, library_id: &str, query: &str, project_id: Option<&str>) -> Result<CardSearchResult, String> {
+    ensure_schema(conn)?;
+    ensure_access(conn, library_id, project_id)?;
+    let mut cards = list_cards(conn, library_id)?;
+    if project_id.is_some() { cards.retain(|card| matches!(card.status.as_str(), "active" | "stale" | "superseded")); }
+    let needles: Vec<String> = query.split_whitespace().map(|part| part.to_lowercase()).filter(|part| !part.is_empty()).collect();
+    let mut scored: Vec<(i32, Card)> = cards.into_iter().filter_map(|card| {
+        let score = matches_query(&card, &needles);
+        if score > 0 { Some((score, card)) } else { None }
+    }).collect();
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.title.cmp(&right.1.title)));
+    let mut hubs: Vec<Card> = scored.iter().filter(|(_, card)| matches!(card.card_type.as_str(), "method" | "concept")).take(5).map(|(_, card)| card.clone()).collect();
+    let hub_ids: BTreeSet<String> = hubs.iter().map(|card| card.card_id.clone()).collect();
+    let mut seen: BTreeSet<String> = hub_ids.clone();
+    let mut result: Vec<Card> = hubs.drain(..).collect();
+    if !hub_ids.is_empty() {
+        for (_, card) in scored.iter() {
+            if seen.contains(&card.card_id) { continue; }
+            if card.hub_ids.iter().any(|id| hub_ids.contains(id)) {
+                seen.insert(card.card_id.clone());
+                result.push(card.clone());
+                if result.len() >= 20 { break; }
+            }
+        }
+    }
+    if result.len() <= hub_ids.len() {
+        for (_, card) in scored.iter() {
+            if seen.insert(card.card_id.clone()) { result.push(card.clone()); }
+            if result.len() >= 20 { break; }
+        }
+    }
+    let fallback = hub_ids.is_empty();
+    Ok(CardSearchResult { query: query.to_string(), hubs: result.iter().filter(|card| hub_ids.contains(&card.card_id)).cloned().collect(), cards: result, fallback })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardQuality {
+    pub total: usize,
+    pub active: usize,
+    pub proposed: usize,
+    pub stale: usize,
+    pub orphan: usize,
+    pub duplicate_assertions: usize,
+    pub anchor_current_rate: f64,
+    pub hub_coverage: f64,
+}
+
+pub fn quality(conn: &Connection, library_id: &str) -> Result<CardQuality, String> {
+    let cards = list_cards(conn, library_id)?;
+    let links = links(conn, library_id)?;
+    let total = cards.len();
+    let active = cards.iter().filter(|card| card.status == "active").count();
+    let proposed = cards.iter().filter(|card| card.status == "proposed").count();
+    let stale = cards.iter().filter(|card| card.status == "stale").count();
+    let orphan = cards.iter().filter(|card| {
+        card.status == "active"
+            && card.hub_ids.is_empty()
+            && !links.iter().any(|link| link.from_card_id == card.card_id || link.to_card_id == card.card_id)
+    }).count();
+    let mut anchor_total = 0usize;
+    let mut anchor_current = 0usize;
+    for card in cards.iter().filter(|card| card.status == "active") {
+        for anchor in &card.anchors {
+            anchor_total += 1;
+            if locate_anchor(conn, library_id, &anchor.note_id, &anchor.quote).is_ok() { anchor_current += 1; }
+        }
+    }
+    let mut assertion_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for card in &cards {
+        let assertion = assertion_hash(&card.card_type, &card.title, &card.body, &card.qualifier);
+        *assertion_counts.entry(assertion).or_insert(0) += 1;
+    }
+    let duplicates = assertion_counts.values().filter(|count| **count > 1).count();
+    let cross: Vec<&CardLink> = links.iter().filter(|link| link.scope == "bridge" && link.status == "asserted").collect();
+    let with_hub = cross.iter().filter(|link| link.hub_card_id.is_some()).count();
+    Ok(CardQuality {
+        total, active, proposed, stale, orphan, duplicate_assertions: duplicates,
+        anchor_current_rate: if anchor_total == 0 { 1.0 } else { anchor_current as f64 / anchor_total as f64 },
+        hub_coverage: if cross.is_empty() { 1.0 } else { with_hub as f64 / cross.len() as f64 },
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubFace {
+    pub hub_id: String,
+    pub title: String,
+    pub card_type: String,
+    pub member_count: usize,
+    pub predicates: Vec<(String, usize)>,
+    pub time_buckets: Vec<(String, usize)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Faces {
+    pub hubs: Vec<HubFace>,
+    pub uncategorized: usize,
+}
+
+pub fn faces(conn: &Connection, library_id: &str) -> Result<Faces, String> {
+    let cards = list_cards(conn, library_id)?;
+    let links = links(conn, library_id)?;
+    let hubs: Vec<&Card> = cards.iter().filter(|card| matches!(card.card_type.as_str(), "method" | "concept")).collect();
+    let categorized: BTreeSet<String> = cards.iter().flat_map(|card| card.hub_ids.clone()).collect();
+    let mut result = Vec::new();
+    for hub in hubs {
+        let members: Vec<&Card> = cards.iter().filter(|card| card.hub_ids.iter().any(|id| id == &hub.card_id)).collect();
+        let mut predicates: BTreeMap<String, usize> = BTreeMap::new();
+        let mut buckets: BTreeMap<String, usize> = BTreeMap::new();
+        for link in links.iter().filter(|link| link.hub_card_id.as_deref() == Some(hub.card_id.as_str())) {
+            *predicates.entry(link.predicate.clone()).or_insert(0) += 1;
+        }
+        for card in &members {
+            let bucket = (card.created_at / (1000 * 60 * 60 * 24 * 30)).to_string();
+            *buckets.entry(bucket).or_insert(0) += 1;
+        }
+        result.push(HubFace {
+            hub_id: hub.card_id.clone(), title: hub.title.clone(), card_type: hub.card_type.clone(),
+            member_count: members.len(),
+            predicates: predicates.into_iter().collect(),
+            time_buckets: buckets.into_iter().collect(),
+        });
+    }
+    Ok(Faces { hubs: result, uncategorized: cards.len().saturating_sub(categorized.len()) })
+}
+
+#[tauri::command]
+pub fn kb_cards_extract(library_id: String, note_id: Option<String>) -> Result<ExtractSummary, String> {
+    let conn = db::knowledge_connection()?;
+    extract_rules(&conn, &library_id, note_id.as_deref())
+}
+
+#[tauri::command]
+pub fn kb_cards_search(library_id: String, query: String, project_id: Option<String>) -> Result<CardSearchResult, String> {
+    let conn = db::knowledge_connection()?;
+    search(&conn, &library_id, &query, project_id.as_deref())
+}
+
+#[tauri::command]
+pub fn kb_cards_quality(library_id: String) -> Result<CardQuality, String> {
+    let conn = db::knowledge_connection()?;
+    quality(&conn, &library_id)
+}
+
+#[tauri::command]
+pub fn kb_cards_faces(library_id: String) -> Result<Faces, String> {
+    let conn = db::knowledge_connection()?;
+    faces(&conn, &library_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -723,6 +1093,33 @@ mod tests {
         let b = create(&conn, "lib", input("claim", "主张乙", "n2", "另一个不同的案例")).unwrap();
         let link = create_link(&conn, "lib", &a.card_id, "contradicts", &b.card_id, "两者结论相反", None).unwrap();
         assert_eq!(link.scope, "bridge");
+    }
+    #[test]
+    fn rule_extraction_produces_proposals() {
+        let conn = conn();
+        conn.execute("UPDATE kb_chunk SET text='知识卡片是指把一条可独立检验的断言写成卡片。因此卡片必须带逐字证据。' WHERE chunkKey=1", []).unwrap();
+        let summary = extract_rules(&conn, "lib", Some("n1")).unwrap();
+        assert!(summary.created >= 1);
+        let proposed: i64 = conn.query_row("SELECT COUNT(*) FROM kb_card WHERE libraryId='lib' AND status='proposed'", [], |row| row.get(0)).unwrap();
+        assert!(proposed >= 1);
+    }
+    #[test]
+    fn search_returns_hub_before_members() {
+        let conn = conn();
+        let hub = create(&conn, "lib", CardInput { card_type: "method".into(), subtype: String::new(), title: "知识组织方法".into(), body: "一段足够长的方法说明正文，用于检索。".into(), qualifier: String::new(), note_id: "n1".into(), relative_uri: String::new(), quote: "可以独立检验的断言".into(), entities: vec![], hub_card_id: None }).unwrap();
+        let member = create(&conn, "lib", input("case", "知识组织案例", "n2", "另一个不同的案例")).unwrap();
+        conn.execute("INSERT INTO kb_card_hub VALUES('lib',?1,?2,'owner',0)", params![hub.card_id, member.card_id]).unwrap();
+        let result = search(&conn, "lib", "知识组织", None).unwrap();
+        assert!(result.hubs.iter().any(|card| card.card_id == hub.card_id));
+        assert!(!result.fallback);
+    }
+    #[test]
+    fn quality_reports_orphans() {
+        let conn = conn();
+        create(&conn, "lib", input("claim", "孤立主张", "n1", "可以独立检验的断言")).unwrap();
+        let quality = quality(&conn, "lib").unwrap();
+        assert!(quality.total >= 1);
+        assert!(quality.orphan >= 1);
     }
     #[test]
     fn project_without_grant_is_denied() {

@@ -88,3 +88,15 @@ export const kbCardHubMembers = (libraryId: string, hubCardId: string) =>
 
 export const kbCardReviewQueue = (libraryId: string) =>
   invoke<KnowledgeCard[]>('kb_card_review_queue', { libraryId });
+export interface ExtractSummary { created: number; skipped: number; byType: Record<string, number>; }
+export interface CardSearchResult { query: string; hubs: KnowledgeCard[]; cards: KnowledgeCard[]; fallback: boolean; }
+export interface CardQuality { total: number; active: number; proposed: number; stale: number; orphan: number; duplicateAssertions: number; anchorCurrentRate: number; hubCoverage: number; }
+export interface HubFace { hubId: string; title: string; cardType: CardType; memberCount: number; predicates: [string, number][]; timeBuckets: [string, number][]; }
+export interface CardFaces { hubs: HubFace[]; uncategorized: number; }
+
+export const kbCardsExtract = (libraryId: string, noteId?: string | null) =>
+  invoke<ExtractSummary>('kb_cards_extract', { libraryId, noteId: noteId ?? null });
+export const kbCardsSearch = (libraryId: string, query: string, projectId?: string) =>
+  invoke<CardSearchResult>('kb_cards_search', { libraryId, query, projectId: projectId ?? null });
+export const kbCardsQuality = (libraryId: string) => invoke<CardQuality>('kb_cards_quality', { libraryId });
+export const kbCardsFaces = (libraryId: string) => invoke<CardFaces>('kb_cards_faces', { libraryId });
