@@ -500,22 +500,24 @@ function Panel(props: PanelProps) {
     if (automaticIntent !== undefined && !fence.autoSelects(automaticIntent, currentIdRef.current, !!createPromise.current)) return;
     const intent = automaticIntent ?? fence.begin();
     const targetScope = scope, token = ++loadSerial.current;
-    await saveDraftNow();
-    if (!mounted.current || scopeRef.current !== targetScope || token !== loadSerial.current || !fence.accepts(intent)) return;
-    if (automaticIntent !== undefined && !fence.autoSelects(intent, currentIdRef.current, !!createPromise.current)) return;
-    setCurrent(meta, drafts.get(`${scope}:${meta.id}`) ?? meta.draft ?? "");
-    setMsgs(messageCache.current.get(meta.id) ?? []);
+    const accepts = () => mounted.current && scopeRef.current === targetScope && token === loadSerial.current && fence.accepts(intent)
+      && (automaticIntent === undefined || fence.autoSelects(intent, currentIdRef.current, !!createPromise.current));
     const gen = getRuntime(meta.id).generation;
     try {
       const ms = await api.chatMessages(meta.id);
-      if (!viewing(meta.id, targetScope) || token !== loadSerial.current || getRuntime(meta.id).generation !== gen) return;
+      if (!accepts()) return;
+      void saveDraftNow(targetScope);
+      setCurrent(meta, drafts.get(`${targetScope}:${meta.id}`) ?? meta.draft ?? "");
       const local = turns.current.get(meta.id);
       if (local && (!local.finished || local.unsaved)) setMsgs(local.msgs);
+      else if (getRuntime(meta.id).generation !== gen) setMsgs(messageCache.current.get(meta.id) ?? []);
       else setMsgs(syncMessages(meta.id, ms));
-      if (await api.chatStatus(meta.id)) setRunningIds(prev => prev.includes(meta.id) ? prev : [...prev, meta.id]);
-      else if (viewing(meta.id, targetScope)) setRunningIds(prev => prev.filter(id => id !== meta.id));
+      const active = await api.chatStatus(meta.id);
+      if (!viewing(meta.id, targetScope) || token !== loadSerial.current) return;
+      if (active) setRunningIds(prev => prev.includes(meta.id) ? prev : [...prev, meta.id]);
+      else setRunningIds(prev => prev.filter(id => id !== meta.id));
       await markRead(meta, targetScope); bumpRt();
-    } catch (e) { if (viewing(meta.id, targetScope)) toast(String(e), "err"); }
+    } catch (e) { if (accepts() || viewing(meta.id, targetScope) && token === loadSerial.current) toast(String(e), "err"); }
   };
   const createSession = (preserveNewDraft = false, featureId?: string | null): Promise<SessionMeta> => {
     if (createPromise.current) return createPromise.current;

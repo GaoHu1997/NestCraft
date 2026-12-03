@@ -234,7 +234,7 @@ function locateToTargets(detail: LocateDetail, project: api.Project): AuxTarget[
     if (detail.projectId && detail.projectId !== project.id) return [];
     return [{ kind: "knowledge", key: `kb:${detail.libraryId}:${detail.noteId}`, title: detail.noteId }];
   }
-  if (detail.projectId !== project.id) return [];
+  if (detail.kind !== "office-file" || detail.projectId !== project.id) return [];
   return [{ kind: "office-file", key: `office:${detail.fileId}`, title: detail.fileId }];
 }
 

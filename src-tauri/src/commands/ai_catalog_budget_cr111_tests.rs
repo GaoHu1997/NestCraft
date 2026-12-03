@@ -246,24 +246,23 @@ fn cr111_catalog_budget_real_mcp_discover_enable_persistence_gates_and_unbound_6
     let defaults = cb_rpc_names(&context);
     assert_eq!(
         defaults,
-        crate::commands::tool_groups::allowed_tool_names("code")
+        crate::commands::tool_groups::all_tool_names()
             .into_iter()
             .map(str::to_owned)
             .collect::<std::collections::BTreeSet<_>>()
     );
-    for name in ["discover_tools", "enable_tool_group"] {
-        assert!(defaults.contains(name));
-    }
     for name in [
+        "discover_tools",
+        "enable_tool_group",
         "list_projects",
         "reverse_source_snapshot",
         "server_deployment_status",
     ] {
-        assert!(!defaults.contains(name));
+        assert!(defaults.contains(name));
     }
     assert!(
-        cr111_raw(&context, "list_projects", json!({})).0,
-        "unloaded group must be enforced by real calls"
+        !cr111_raw(&context, "list_projects", json!({})).0,
+        "all enabled tools must be callable without loading a group"
     );
     let discovery = cr111_ok(&context, "discover_tools", json!({}));
     assert_eq!(discovery["authorizationChanged"], false);
@@ -273,10 +272,7 @@ fn cr111_catalog_budget_real_mcp_discover_enable_persistence_gates_and_unbound_6
     );
     for group in crate::commands::tool_groups::TOOL_GROUPS {
         let found = cb_group(&discovery, group.id);
-        assert_eq!(
-            found["loaded"],
-            crate::commands::tool_groups::default_group_ids("code").contains(&group.id)
-        );
+        assert_eq!(found["loaded"], true, "all groups are schema-visible: {}", group.id);
         assert_eq!(
             found["tools"],
             json!(group.tools),

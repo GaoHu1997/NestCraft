@@ -68,3 +68,6 @@
   .te-detail { padding: 9px; }
 }
 @media (max-width: 430px) { .te-obligations { max-height: 205px; } }
+
+.te-process-messages { max-height: 340px; overflow: auto; padding-inline-start: 1.5rem; }
+.te-process-messages p { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -22,14 +22,6 @@
 .knowledge-workspace .kw-row-actions { display: flex; flex: 0 0 auto; visibility: hidden; }
 .knowledge-workspace .kw-row-actions .icon-btn { width: 24px; height: 26px; }
 .knowledge-workspace .kw-folder-row:hover .kw-row-actions, .knowledge-workspace .kw-folder-row:focus-within .kw-row-actions, .knowledge-workspace .kw-row-actions.visible { visibility: visible; }
-.knowledge-workspace .kw-tree-tools { display: flex; align-items: center; gap: 6px; padding: 2px 2px 5px; color: var(--muted); font-size: 11px; }
-.knowledge-workspace .kw-tree-tools span { flex: 1; min-width: 0; }
-.knowledge-workspace .kw-tree-tools .icon-btn { width: 24px; height: 24px; }
-.knowledge-workspace .kw-row-state { display: grid; place-items: center; flex: 0 0 auto; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--muted); }
-.knowledge-workspace .kw-row-state.error { color: var(--danger); cursor: pointer; }
-.knowledge-workspace .kw-row-state .ico { animation: kw-row-spin .9s linear infinite; }
-.knowledge-workspace .kw-row-state.error .ico { animation: none; }
-@keyframes kw-row-spin { to { transform: rotate(360deg); } }
 .knowledge-workspace .kw-folder-menu { position: absolute; z-index: 12; right: 3px; top: 30px; width: 170px; padding: 5px; border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow-pop); border-radius: var(--r-sm); }
 .knowledge-workspace .kw-folder-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 6px; text-align: left; font-size: 12px; border-radius: var(--r-xs); }
 .knowledge-workspace .kw-folder-menu button:hover { background: var(--surface-2); }
@@ -134,7 +126,7 @@
   .knowledge-workspace > [data-pane="kb-tree"] { display: none; }
   .knowledge-workspace .kw-tree-mobile { display: inline-flex; flex-shrink: 0; }
   .knowledge-workspace .kb-nav-h > .kw-tree-mobile { position: absolute; right: 6px; top: 8px; }
-  .knowledge-workspace.kw-show-tree > [data-pane="kb-tree"] { display: flex; position: absolute; left: 0; top: 0; bottom: 0; z-index: 25; max-width: 90%; width: 260px; background: var(--surface); box-shadow: var(--shadow-pop); }
+  .knowledge-workspace.kw-show-tree > [data-pane="kb-tree"] { display: flex !important; position: absolute; left: 0; top: 0; bottom: 0; z-index: 25; max-width: 90%; width: 260px; background: var(--surface); box-shadow: var(--shadow-pop); }
   .knowledge-workspace .kw-document-head { padding: 5px 10px; }
   .knowledge-workspace .kw-toolbar { padding: 6px 10px; gap: 5px; }
   .knowledge-workspace .kw-toolbar > .ellipsis { flex: 1 1 100%; }

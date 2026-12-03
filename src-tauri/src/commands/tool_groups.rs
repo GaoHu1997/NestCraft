@@ -80,6 +80,12 @@ pub fn allowed_tool_names(kind: &str) -> std::collections::HashSet<&'static str>
     set
 }
 
+/// CR-095 修订：普通会话的 schema 不再按组裁剪。工具组只用于系统提示分组和
+/// `discover_tools` 目录展示；是否真正可调用仍由总闸、单项开关和业务授权决定。
+pub fn all_tool_names() -> HashSet<&'static str> {
+    TOOL_GROUPS.iter().flat_map(|group| group.tools.iter().copied()).collect()
+}
+
 fn load_key(session_id: &str) -> String {
     format!("aiTools.loadedGroups:{session_id}")
 }
@@ -156,5 +162,29 @@ mod tests {
         conn.execute("INSERT INTO setting_default VALUES('global',?1,?2,0)",
             rusqlite::params![load_key("a"), r#"["unknown"]"#]).unwrap();
         assert!(loaded_group_ids(&conn, Some("a")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn all_tool_names_are_independent_of_default_groups() {
+        let names = all_tool_names();
+        for group in TOOL_GROUPS {
+            for name in group.tools {
+                assert!(names.contains(name), "missing {}", name);
+            }
+        }
+        assert!(names.contains("ssh_exec"));
+        assert!(names.contains("list_servers"));
+    }
+
+    #[test]
+    fn all_tool_names_cover_the_workbench_catalog() {
+        let names = all_tool_names();
+        for def in crate::commands::ai_tools::workbench_tools() {
+            assert!(
+                names.contains(def.name),
+                "tool group catalog is missing enabled workbench tool {}",
+                def.name
+            );
+        }
     }
 }

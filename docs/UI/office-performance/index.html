@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'">
+<title>Office 打开状态</title>
+<style>
+  :root{color-scheme:light dark;font:14px system-ui,sans-serif;background:Canvas;color:CanvasText}
+  body{margin:0;min-height:100vh;display:grid;grid-template-rows:auto 1fr}
+  header{padding:14px 18px;border-bottom:1px solid color-mix(in srgb,CanvasText 18%,Canvas);display:flex;gap:10px;flex-wrap:wrap}
+  main{display:grid;place-items:center;min-width:0}
+  section{box-sizing:border-box;text-align:center;max-width:620px;padding:24px;line-height:1.8;overflow-wrap:anywhere}
+  h2{font-size:18px;margin:0} p{margin:8px 0} button,select{font:inherit;padding:5px 11px;border:1px solid color-mix(in srgb,CanvasText 23%,Canvas);border-radius:6px;background:Canvas;color:CanvasText}
+  button{margin:6px;cursor:pointer} button[data-primary]{background:#315fd5;color:white;border-color:transparent}
+  aside{align-self:start;width:100%;border-bottom:1px solid color-mix(in srgb,CanvasText 18%,Canvas);padding:6px 12px;box-sizing:border-box}
+</style>
+<header><strong>投资策略展望.pptx</strong><label>仿真场景 <select id="scene"><option value="prepare">准备文档</option><option value="render">读取文档</option><option value="stopped">已取消</option><option value="timeout">读取失败</option><option value="ready">阅读</option></select></label></header>
+<main id="content"></main>
+<script>
+  const scene = document.querySelector('#scene');
+  const content = document.querySelector('#content');
+  const states = {
+    prepare: ['正在准备文档…', '正在检查文档及图表。', '取消打开'],
+    render: ['正在读取文档…', '本机文档服务正在加载正文。', '取消打开'],
+    stopped: ['已取消打开', '', '重新打开文档'],
+    timeout: ['无法打开文档', '文档未能在规定时间内就绪，请重新打开。', '重新打开文档'],
+  };
+  function render() {
+    content.replaceChildren();
+    if (scene.value === 'ready') {
+      const bar = document.createElement('aside'); bar.textContent = '阅读 · ONLYOFFICE · 本机'; content.append(bar); return;
+    }
+    const [title, message, action] = states[scene.value];
+    const panel = document.createElement('section'); panel.setAttribute('role', scene.value === 'timeout' ? 'alert' : 'status');
+    const heading = document.createElement('h2'); heading.textContent = title; panel.append(heading);
+    if (message) { const detail = document.createElement('p'); detail.textContent = message; panel.append(detail); }
+    const button = document.createElement('button'); button.textContent = action;
+    if (action.startsWith('重新')) button.dataset.primary = '';
+    button.onclick = () => { scene.value = action === '取消打开' ? 'stopped' : 'prepare'; render(); }; panel.append(button);
+    if (action.startsWith('重新')) { const exportButton = document.createElement('button'); exportButton.textContent = '下载原件'; exportButton.disabled = true; panel.append(exportButton); }
+    content.append(panel);
+  }
+  scene.onchange = render; render();
+</script>
+</html>

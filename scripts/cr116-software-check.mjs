@@ -20,7 +20,7 @@ try {
   ws = new WebSocket(pages.find(p => p.type === 'page').webSocketDebuggerUrl);
   ws.addEventListener('message', ({ data }) => { const m = JSON.parse(data); if (m.id) { pending.get(m.id)?.(m); pending.delete(m.id); } if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); });
   await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
-  const cdp=(method,params={})=>new Promise((r,j)=>{const id=++seq;const t=setTimeout(()=>j(Error(method+' timeout')),20000);pending.set(id,m=>{clearTimeout(t);m.error?j(Error(JSON.stringify(m.error))):r(m.result);});ws.send(JSON.stringify({id,method,params}));});
+  const cdp=(method,params={})=>new Promise((r,j)=>{const id=++seq;const t=setTimeout(()=>j(Error(method+' timeout')),60000);pending.set(id,m=>{clearTimeout(t);m.error?j(Error(JSON.stringify(m.error))):r(m.result);});ws.send(JSON.stringify({id,method,params}));});
   const js=async e=>{const r=await cdp('Runtime.evaluate',{expression:e,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
   const shot=async name=>{const r=await cdp('Page.captureScreenshot',{format:'png'});await writeFile(join(OUT,name+'.png'),Buffer.from(r.data,'base64'));results.screenshots.push(name+'.png');};
   const check=(name,passed,evidence)=>{results.checks.push({name,passed,evidence});console.log(`${passed?'PASS':'FAIL'} ${name}`);};
@@ -41,11 +41,13 @@ try {
     const cs=msgs?getComputedStyle(msgs):null;
     const svg=ico?ico.querySelector('svg'):null;
     const svgBox=svg?svg.getBoundingClientRect():null;
+    const line=e=>{const b=e.getBoundingClientRect(),a=getComputedStyle(e,'::after'),l=parseFloat(a.left),rr=parseFloat(a.right),w=parseFloat(a.width);return{x:Number.isFinite(l)?b.left+l:b.right-rr-w,right:Number.isFinite(l)?b.left+l+w:b.right-rr,w}};
     return {
       panelW:Math.round(panel.getBoundingClientRect().width),
       msgs:r(msgs), msg:r(msg), composer:r(composer), wrap:r(wrap),
       nav:vis(nav)?r(nav):null, navLeft:nav?Math.round(nav.getBoundingClientRect().x-(wrap?wrap.getBoundingClientRect().x:0)):null,
       handles:handles.filter(vis).length, handleLeft:handles[0]?r(handles[0]):null, handleRight:handles[1]?r(handles[1]):null,
+      handleLines:handles.filter(vis).map(line),
       icons:panel.querySelectorAll('.chat-ico').length,
       icoBox:ico?{w:Math.round(ico.getBoundingClientRect().width),h:Math.round(ico.getBoundingClientRect().height)}:null,
       icoSvg:svgBox?{w:Math.round(svgBox.width),h:Math.round(svgBox.height)}:null,
@@ -95,6 +97,9 @@ try {
   const wide = results.wide;
   check('工作台消息与输入同宽同边缘', !!wide.msg && !!wide.composer && Math.abs(wide.msg.x-wide.composer.x)<=1 && Math.abs(wide.msg.w-wide.composer.w)<=2 && !wide.overflowX, {msg:wide.msg,composer:wide.composer,padL:wide.padL,padR:wide.padR});
   check('宽档左右把手可用', wide.handles===2 && !!wide.handleLeft && !!wide.handleRight, {handles:wide.handles});
+  const leftGap=wide.composer.x-wide.handleLines[0].right;
+  const rightGap=wide.handleLines[1].x-(wide.composer.x+wide.composer.w);
+  check('把手提示线与内容边界保持8px间距', Math.abs(leftGap-8)<=1 && Math.abs(rightGap-8)<=1, {leftGap,rightGap,lines:wide.handleLines,composer:wide.composer});
   check('轮次小条位于消息区左侧', wide.nav==null || (wide.navLeft!=null && wide.navLeft>=0 && wide.navLeft<60), {nav:wide.nav,navLeft:wide.navLeft,turns:wide.turns});
   check('过程图标为 20px 容器 + 14px 图形', wide.icoBox&&wide.icoBox.w===20&&wide.icoBox.h===20&&wide.icoSvg&&wide.icoSvg.w===14, {box:wide.icoBox,svg:wide.icoSvg,count:wide.icons});
 

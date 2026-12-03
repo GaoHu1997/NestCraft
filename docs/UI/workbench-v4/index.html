@@ -52,6 +52,8 @@
   <link rel="stylesheet" href="cr091-general.css">
   <!-- CR-099：设置中心评审二轮与能力管理合并（左栏五项、模型管理入口重排、检测归因并入、能力四 tab）。 -->
   <link rel="stylesheet" href="cr099.css">
+  <!-- CR-135：模型管理 · 供应商拖动落点提示与列表顶部留白（仅设计演示）。 -->
+  <link rel="stylesheet" href="cr135-settings.css">
   <link rel="stylesheet" href="message-reference.css">
   <!-- CR-096：AI 会话字号与聊天区视觉校正（字号统一、消息区背景、帽子灰底、轮次概览浮框、工作台隐藏侧栏开关）。
        必须排在 message-reference.css 之后：本版要收敛该资源定义的 16/18px 正文与 #f8f8f8 灰底。 -->
@@ -131,6 +133,8 @@
   <script src="cr130-chat-defaults.js"></script>
   <script src="cr108-modalities.js"></script>
   <script src="cr108-sort.js"></script>
+  <!-- CR-135：只显示拖动落点提示，排序仍由 CR-108 完成。 -->
+  <script src="cr135-sort.js"></script>
 
   <script src="cr120.js"></script>
   <!-- CR-096：轮次概览浮框（R2）挂载与滚动高亮；依赖 ai.js 的 AIPanel 与 core.js 的 UI.render，须在其后加载。 -->

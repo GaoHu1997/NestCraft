@@ -97,6 +97,7 @@ pub fn validate(
         .collect();
     let mut identifiers = BTreeSet::new();
     let mut evidence_count = 0usize;
+    let mut evidence_by_file = BTreeMap::<&str, Vec<(&EvidenceRef, Provenance)>>::new();
     let claims: BTreeMap<_, _> = proposal.claims.iter().map(|c| (c.id.as_str(), c)).collect();
     if claims.len() != proposal.claims.len() {
         return Err(invalid());
@@ -143,21 +144,46 @@ pub fn validate(
             {
                 return Err(evidence_error());
             }
-            let file = files
-                .get(evidence.file_id.as_str())
-                .ok_or_else(evidence_error)?;
-            if evidence.source_hash != file.summary.source_hash
-                || !valid_hash(&evidence.excerpt_hash)
+            if !files.contains_key(evidence.file_id.as_str()) || !valid_hash(&evidence.excerpt_hash)
             {
                 return Err(evidence_error());
             }
-            let excerpt =
-                snapshot.excerpt(&evidence.file_id, evidence.start_line, evidence.end_line)?;
+            evidence_by_file
+                .entry(&evidence.file_id)
+                .or_default()
+                .push((evidence, claim.provenance));
+        }
+    }
+    for (id, references) in evidence_by_file {
+        let file = snapshot.file_view(id)?;
+        for (evidence, provenance) in references {
+            if evidence.source_hash != file.summary.source_hash {
+                return Err(if snapshot.is_live() {
+                    AnalysisError::safe("ANALYSIS_SCOPE_CHANGED", AnalysisPhase::Submit)
+                } else {
+                    evidence_error()
+                });
+            }
+            if evidence.start_line == 0
+                || evidence.end_line < evidence.start_line
+                || evidence.end_line > file.summary.line_count
+            {
+                return Err(AnalysisError::safe(
+                    "ANALYSIS_SOURCE_RANGE",
+                    AnalysisPhase::Read,
+                ));
+            }
+            let excerpt: String = file
+                .content
+                .split_inclusive('\n')
+                .skip((evidence.start_line - 1) as usize)
+                .take((evidence.end_line - evidence.start_line + 1) as usize)
+                .collect();
             if bytes_hash(excerpt.as_bytes()) != evidence.excerpt_hash || excerpt.trim().is_empty()
             {
                 return Err(evidence_error());
             }
-            if claim.provenance == Provenance::Observed
+            if provenance == Provenance::Observed
                 && file
                     .redactions
                     .iter()

@@ -695,7 +695,7 @@ async function suite(): Promise<void> {
   await t("会话", "chat_session_create", async () => {
     // 本用例验证 CLI 协议解析与持久化，不绑定供应商（mock CLI 自带输出）
     const s = await api.chatSessionCreate({ projectId, cliId: "claude", modelId: "smoke-model", effort: "low" });
-    expect(s.id.startsWith("sess-"), "应有 id");
+    expect(s.id.startsWith("user-"), "新聊天 ID 应以 user- 开头");
     expect(s.cliId === "claude", "cliId 应一致");
     claudeSessionId = s.id;
     return s.id;
@@ -1611,7 +1611,7 @@ async function suite(): Promise<void> {
     await api.chatAbort(claudeSessionId).catch(() => {});
     await new Promise((r) => setTimeout(r, 500));
     await api.chatSessionDelete(claudeSessionId);
-    await expectError(api.chatSessionGet(claudeSessionId), "no rows", "删除后查询应失败");
+    await expectError(api.chatSessionGet(claudeSessionId), "会话不存在", "删除后查询应失败");
     return "ok";
   });
   await t("清理", "kb_delete / skill_delete / provider_delete", async () => {

@@ -12,6 +12,7 @@ pub use read::*;
 pub use save::*;
 pub fn destroyed(label: &str) {
     if let Some(instance) = guard::destroy(label) {
+        super::performance::destroy_instance(&instance);
         read::destroy_instance(&instance);
         save::destroy_instance(&instance);
     }

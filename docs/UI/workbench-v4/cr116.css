@@ -1,9 +1,10 @@
-/* UI-CR115-v1（设计稿）：AI 会话区宽窄收敛、左右可拖动、轮次记录移到左侧、过程图标与间距重做。
+/* UI-CR116-v3（设计稿）：AI 会话区宽窄收敛、左右可拖动、轮次记录移到左侧、过程图标与间距重做。
    仅设计原型，不改正式软件；不接真实业务数据。
 
    五项：
    B1 会话列收敛：消息列与输入卡片不再铺满宽容器，默认约 780px 居中，宽屏可读性接近侧栏；
-   B2 左右可拖动：会话区左右各一个 8px 命中把手，拖动改变两侧留白（列宽随之变化），双击恢复默认；
+   B2 左右可拖动：会话区左右各一个 10px 命中把手，提示线与正文保持 8px 间距；
+      拖动改变两侧留白（列宽随之变化），双击恢复默认；
    B3 轮次记录移到左侧：取代 CR-096 的右侧刻度浮层，改为左侧常驻「轮次记录」列表（当前轮高亮、点击跳转）；
    B4 过程图标重做：思考 / 子智能体 / 工具调用 / 工具组统一一套 14px 线性图标 + 20px 浅底容器；
    B5 间距优化：摘要行、过程块、正文与消息之间的垂直节奏统一，展开箭头改为随行的 CSS 箭头。
@@ -92,21 +93,23 @@
   touch-action: none;
   pointer-events: auto;
 }
-.c116-gutter-l { left: var(--c116-l); transform: translateX(-50%); }
-.c116-gutter-r { right: var(--c116-r); transform: translateX(50%); }
+/* UI-CR116-v3：1px 提示线与正文保持 8px 间距；10px 命中区向留白侧外移，
+   仅压入内容边界 1px，避免“线已外移但鼠标落点仍在文字边”的错位。 */
+.c116-gutter-l { left: calc(var(--c116-l) - 9px); }
+.c116-gutter-r { right: calc(var(--c116-r) - 9px); }
 /* 静息不画线；悬停、拖动、键盘聚焦时给一条 1px 主色提示线（与 UI-CR045 的把手视觉同源）。 */
 .c116-gutter::after {
   content: "";
   position: absolute;
   top: 8px;
   bottom: 8px;
-  left: 50%;
   width: 1px;
-  transform: translateX(-50%);
   background: transparent;
   border-radius: 1px;
   transition: background-color .12s ease;
 }
+.c116-gutter-l::after { left: 0; }
+.c116-gutter-r::after { right: 0; }
 .c116-gutter:hover::after,
 .c116-gutter:focus-visible::after,
 .c116-gutter.is-drag::after { background: var(--primary); opacity: .45; }

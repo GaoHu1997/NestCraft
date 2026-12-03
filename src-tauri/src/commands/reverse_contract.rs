@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const CONTRACT_VERSION: &str = "source-only-contract-v1";
 pub const SOURCE_POLICY_VERSION: &str = "semantic-source-v1";
+pub const LIVE_SOURCE_POLICY_VERSION: &str = "semantic-source-live-v1";
 pub const NORMALIZER_VERSION: &str = "utf8-lf-redacted-v1";
 pub const MAX_SOURCE_PAGE_BYTES: usize = 24 * 1024;
 pub const MAX_SOURCE_PAGE_LINES: u32 = 200;
@@ -77,6 +78,53 @@ pub trait FrozenSourceReader: Send + Sync {
         file_id: &str,
         start_line: u32,
         end_line: u32,
+    ) -> Result<SourceLines, AnalysisError> {
+        if start_line == 0
+            || end_line < start_line
+            || end_line - start_line >= MAX_SOURCE_PAGE_LINES
+        {
+            return Err(AnalysisError::safe(
+                "ANALYSIS_SOURCE_RANGE",
+                AnalysisPhase::Read,
+            ));
+        }
+        self.analysis_source_lines(file_id, start_line, end_line, MAX_SOURCE_PAGE_BYTES)
+            .map_err(|error| {
+                if error.code == "ANALYSIS_SOURCE_LINE_TOO_LARGE" {
+                    AnalysisError::safe("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read)
+                } else {
+                    error
+                }
+            })
+    }
+    fn file_for_path(&self, _path: &str) -> Option<SourceFileSummary> {
+        None
+    }
+    fn read_analysis_page(
+        &self,
+        summary: &SourceFileSummary,
+        start: u32,
+        end: u32,
+        max_bytes: usize,
+    ) -> Result<(SourceFileSummary, Option<SourceLines>), AnalysisError> {
+        let page = if start > summary.line_count {
+            None
+        } else {
+            Some(self.analysis_source_lines(
+                &summary.file_id,
+                start,
+                end.min(summary.line_count),
+                max_bytes,
+            )?)
+        };
+        Ok((summary.clone(), page))
+    }
+    fn analysis_source_lines(
+        &self,
+        file_id: &str,
+        start_line: u32,
+        end_line: u32,
+        max_bytes: usize,
     ) -> Result<SourceLines, AnalysisError>;
 }
 
@@ -586,6 +634,11 @@ pub(crate) fn test_issue_analysis_consent(
     intent: &AnalysisIntent,
     budget: AnalysisBudget,
 ) -> AnalysisConsent {
-    AnalysisConsent::issue(intent, budget, "isolated-local-test".into(), crate::models::now_ms() + 60_000)
-        .expect("test intent must be valid")
+    AnalysisConsent::issue(
+        intent,
+        budget,
+        "isolated-local-test".into(),
+        crate::models::now_ms() + 60_000,
+    )
+    .expect("test intent must be valid")
 }

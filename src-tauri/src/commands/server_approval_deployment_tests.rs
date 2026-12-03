@@ -781,9 +781,9 @@ fn boundary_legacy_stdio_normal_and_feature_cannot_reach_approval() {
         let mut cmd = child(mode);
         if feature { cmd.env(FEATURE, "1"); }
         let mut proc = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        // First use must pass the unloaded-directory gate; reconnects must retain
-        // this same session's persisted group. Real enable is idempotent and
-        // must never grant authorization in either case.
+        // Ordinary sessions see all enabled tools from the first turn. A
+        // Feature-scoped stdio session keeps the group boundary and only gains
+        // the server directory after its own compatible registration.
         let requests = [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"CR111-test","version":"1"}}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -804,10 +804,10 @@ fn boundary_legacy_stdio_normal_and_feature_cannot_reach_approval() {
         let reply = |id| replies.iter().find(|value| value["id"] == id).unwrap_or_else(|| panic!("missing JSON-RPC reply {id}: {stdout}"));
         assert_eq!(reply(1)["result"]["protocolVersion"], "2024-11-05", "{stdout}");
         let server_loaded = reply(2)["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "ssh_exec");
-        if reconnect {
-            assert!(server_loaded, "{mode} session={session} call={invocation}: reconnect must retain loaded server group: {stdout}");
+        if mode == "feature-stdio" && !reconnect {
+            assert!(!server_loaded, "{mode} session={session} call={invocation}: feature-scoped stdio must not inherit the ordinary catalog: {stdout}");
         } else {
-            assert!(!server_loaded, "{mode} session={session} call={invocation}: server group should start unloaded: {stdout}");
+            assert!(server_loaded, "{mode} session={session} call={invocation}: ssh_exec must be visible from the first turn or a retained group: {stdout}");
         }
         assert_eq!(reply(3)["result"]["isError"], false, "{stdout}");
         let loaded: Value = serde_json::from_str(reply(3)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();

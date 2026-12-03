@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>BUG-043 · 设计资料目录分页</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">N</span><b>栖造</b><span>NESTCRAFT</span></div>
+    <nav class="tabs" aria-label="项目页签">
+      <span>工作台</span><span>需求</span><span class="active">设计</span><span>任务</span><span>编码</span>
+    </nav>
+    <span class="top-spacer"></span>
+    <span class="demo-tag">BUG-043 · 可操作设计</span>
+  </header>
+
+  <main class="design-shell">
+    <nav class="design-rail" aria-label="设计资料">
+      <button class="rail active" data-section="PRD"><span>文</span>PRD</button>
+      <button class="rail" data-section="UI"><span>界</span>UI</button>
+      <button class="rail" data-section="LLD"><span>案</span>方案</button>
+      <button class="rail" data-section="DB"><span>库</span>模型</button>
+    </nav>
+
+    <section class="document-pane">
+      <div class="document-toolbar">
+        <div class="current-path"><span class="file-badge">MD</span><span id="current-path">docs/PRD/PRD-001-个人Agent界面需求.md</span></div>
+        <span class="toolbar-spacer"></span>
+        <button class="btn quiet" id="toggle-files" aria-pressed="true">资料目录</button>
+        <button class="btn quiet" id="edit-doc">编辑</button>
+        <button class="btn quiet">导出</button>
+      </div>
+      <article class="document scroll-region" id="document">
+        <p class="eyebrow">产品需求文档</p>
+        <h1 id="document-title">PRD-001 · 个人 Agent 界面需求</h1>
+        <p class="lead">设计资料按目录分页读取。进入分区只请求当前目录第一页，展开目录或继续滚动时才读取后续内容。</p>
+        <h2>目标</h2>
+        <p>大型本地项目也能直接打开设计资料，不再因为其他分区、测试证据或临时资料过大而阻断当前文档。</p>
+        <h2>交互规则</h2>
+        <ul>
+          <li>每个分类使用独立目录会话，切换分类不会重扫整个 <code>docs</code>。</li>
+          <li>每页最多 200 项；滚动接近底部或点击“加载更多”再取下一页。</li>
+          <li>刷新失败保留最近有效目录、当前文档、阅读位置与编辑草稿。</li>
+          <li>已知深层路径可直接打开，不要求先翻到该文件所在页。</li>
+        </ul>
+        <h2>边界</h2>
+        <p>目录读取与正文读取分开；目录宿主读取权限仍以项目根为边界。缓存只保存可重建的派生数据。</p>
+        <div class="long-copy">
+          <h2>验收提示</h2>
+          <p>右侧文件区可滚动。实际滚动时出现细滑块，停止 700 ms 后隐藏；悬停或聚焦不唤醒。</p>
+          <h2>长文滚动证据</h2>
+          <p>正文容器保留原生滚动和固定占位。以下内容用于验证实际滚动时只唤醒正文滑块，停止后恢复透明。</p>
+          <p>本地设计资料不要求用户缩小目录范围。目录元数据分页读取，正文只在选择文件或已知精确路径时读取。</p>
+          <p>刷新失败时，文件区显示局部错误，当前正文、阅读位置和编辑草稿继续保留。空目录则显示独立空态。</p>
+          <h2>嵌套滚动隔离</h2>
+          <p>资料文件列表、本页目录、正文和编辑区各自维护滚动状态，不共享单一的全局到期计时器。</p>
+          <h2>编辑状态</h2>
+          <p>编辑区沿用原生 textarea。滚动、刷新或分页加载都不会替换控件实例，也不清空焦点、选区和草稿。</p>
+          <h2>分页状态</h2>
+          <p>加载下一页时旧目录仍可点击；新一页抵达后原位追加。游标过期时从同一目录的新代次重新读取。</p>
+          <h2>安全边界</h2>
+          <p>分类根固定在 <code>docs/PRD</code>、<code>docs/UI</code>、<code>docs/LLD</code> 和 <code>docs/DB</code>，路径仍由宿主项目根校验。</p>
+          <h2>可操作性</h2>
+          <p>目录项支持键盘聚焦和点击，滚动接近底部会自动读取下一页，同时保留“加载更多”作为显式入口。</p>
+          <h2>响应式</h2>
+          <p>窄屏资料栏成为浮层，浮层标题栏中的关闭按钮始终可见，不依赖被遮挡的顶栏按钮。</p>
+          <h2>证据边界</h2>
+          <p>本页为可操作设计样例，不对应真实项目数据。软件动态验证结果由独立验证记录保存。</p>
+          <h2>术语</h2>
+          <p>“正文”指当前选中的 Markdown 或源码文件；“目录”指文件浏览器；“章节”指正文中的标题导航。</p>
+          <h2>滚动槽</h2>
+          <p>滚动条初始滑块透明，保留原生占位，不通过改变 overflow、宽度或隐藏滚动条来模拟按需显示。</p>
+          <h2>停止后隐藏</h2>
+          <p>最后一次实际滚动事件后 700 ms 移除着色类。悬停、聚焦和内容变化本身都不是唤醒条件。</p>
+          <h2>失败恢复</h2>
+          <p>读取失败不得清空最近有效列表，也不得把权限拒绝伪装为空目录；用户可在当前分区重试。</p>
+          <h2>结尾</h2>
+          <p>这一节位于正文末尾，用于确认页面初始隐藏的滚动条在真实滚动后出现，并在停止后按时恢复透明。</p>
+        </div>
+      </article>
+      <section class="editor-pane" id="editor-pane" hidden>
+        <textarea class="editor-text scroll-region" id="editor-text" spellcheck="false" aria-label="设计文档编辑区"># PRD-001 · 个人 Agent 界面需求
+
+## 目标
+
+大型本地项目也能直接打开设计资料，不再因为其他分区、测试证据或临时资料过大而阻断当前文档。
+
+## 交互规则
+
+每页最多 200 项；滚动接近底部或点击“加载更多”再取下一页。
+
+刷新失败保留最近有效目录、当前文档、阅读位置与编辑草稿。
+
+## 长文编辑滚动证据
+
+这一行用于确认编辑区域会随正文增长而出现真实滚动。
+
+本地目录元数据只按当前目录分页，不请求整个 docs 树。
+
+正文读取与目录读取分开，路径继续由宿主以项目根为安全边界。
+
+滚动条只在编辑区实际滚动时出现，停止 700 ms 后隐藏。
+
+刷新目录或继续加载下一页不能替换 textarea 控件实例。
+
+因此当前焦点、光标、选区和未保存草稿都应继续保留。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+这一行用于确认编辑内容超过容器高度并形成可滚动区域。
+
+## 结尾
+
+编辑区初始隐藏的滚动条在实际滚动时出现，并在停止后按时恢复透明。</textarea>
+        <div class="editor-actions"><button class="btn">保存</button><button class="btn quiet">取消</button><span>未保存草稿</span></div>
+      </section>
+      <section class="large-window" id="large-window" hidden>
+        <div class="large-window-tools">
+          <span><b>只读窗口</b> · 大文本按需读取 · <span id="large-range">原件字节 0–65536 / 134217728</span></span>
+          <span class="toolbar-spacer"></span>
+          <span id="large-position">第 1 段</span>
+          <button class="btn quiet" id="large-previous" disabled>上一段</button>
+          <button class="btn quiet" id="large-next">下一段</button>
+        </div>
+        <div class="large-window-note">当前片段独立渲染；未加载的其余正文不会进入编辑器或 Markdown 解析器。最近 32 段保留为有界缓存，上一段只复用已读窗口。</div>
+        <pre class="large-window-text scroll-region" id="large-text"># 超大设计资料
+
+这是只读窗口中的第一个源文件片段。
+
+目录已经分页，正文也按固定窗口读取。单一 JavaScript 字符串不会覆盖整篇文件，Markdown 也会在超大正文时切换为源码窗口阅读。
+
+用户可以继续读取下一段；上一段从最近 32 段的有界缓存恢复，不会重新载入整篇文件。
+
+窗口滚动条只在用户实际滚动当前片段时显示。
+
+停止 700 ms 后滚动条恢复透明，滚动槽与正文宽度保持不变。
+
+大文本片段不会替换目录列表、当前文件身份或其他文档的草稿。
+
+下一段读取期间保留当前片段，不把空白页当成新版本。
+
+读取失败时显示局部错误，并允许关闭后重新打开原件窗口。
+
+切换文档会释放旧文档租约，迟到窗口不能写入当前文档。
+
+Windows、UTF-8 边界和多字节字符由一个连续游标维护。
+
+窗口只负责阅读；完整排版编辑属于单独的大文件编辑能力。
+
+按章节或字节直接定位属于后续行索引能力；本轮只保证连续前后翻阅，不冒充全文编辑。
+
+这一行用于确认只读窗口正文超过容器高度并形成实际滚动区域。
+
+这一行用于确认只读窗口正文超过容器高度并形成实际滚动区域。
+
+这一行用于确认只读窗口正文超过容器高度并形成实际滚动区域。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。
+
+这一段用于补充窗口内容高度，确保滚动测试依赖真实溢出而不是临时样式。</pre>
+      </section>
+    </section>
+
+    <aside class="side-pane" id="side-pane">
+      <section class="file-browser">
+        <div class="pane-head">
+          <b>设计文件</b>
+          <span class="spacer"></span>
+          <button class="icon-btn" id="refresh" title="刷新当前目录" aria-label="刷新当前目录">↻</button>
+          <button class="icon-btn pane-close" id="close-files" title="收起资料目录" aria-label="收起资料目录">×</button>
+        </div>
+        <div class="browser-path" id="browser-path">docs/PRD/</div>
+        <button class="parent-row" id="parent" hidden>↰ 返回上级</button>
+        <div class="file-list scroll-region" id="file-list" role="tree" aria-label="设计文件目录"></div>
+        <button class="more-row" id="more" hidden>加载更多…</button>
+        <div class="browser-state" id="browser-state" role="status"></div>
+      </section>
+      <section class="toc-info">
+        <div class="pane-head"><b>文档信息</b><span class="tag">r1</span></div>
+        <dl>
+          <div><dt>更新</dt><dd>2026-12-03</dd></div>
+          <div><dt>负责人</dt><dd>主代理</dd></div>
+          <div><dt>关联 Story</dt><dd>STORY-016</dd></div>
+        </dl>
+      </section>
+      <section class="toc">
+        <div class="pane-head"><b>本页目录</b></div>
+        <div class="toc-list scroll-region" id="toc-list">
+          <button>目标</button><button>交互规则</button><button>边界</button><button>验收提示</button>
+          <button>目录读取</button><button>正文读取</button><button>刷新恢复</button><button>深路径直达</button>
+          <button>分页预算</button><button>权限边界</button><button>空目录</button><button>读取错误</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <details class="scenario-panel">
+    <summary>设计状态演示</summary>
+    <div class="scenario-actions">
+      <button data-state="normal">正常</button>
+      <button data-state="loading">加载下一页</button>
+      <button data-state="empty">空目录</button>
+      <button data-state="error">失败但保留旧列表</button>
+      <button data-state="large">超大文本窗口</button>
+      <button data-theme-toggle>切换主题</button>
+    </div>
+    <p>所有目录、文档与计数均为合成设计样例，不是项目实测。</p>
+  </details>
+  <script src="app.js"></script>
+</body>
+</html>

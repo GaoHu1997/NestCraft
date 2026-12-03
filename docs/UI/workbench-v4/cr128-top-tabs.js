@@ -10,8 +10,9 @@ window.CR128TopTabs = (function () {
   "use strict";
   const { D, store, esc, icon } = UI;
 
-  const TAB_GAP = 4;
+  const TAB_GAP = 0; // UI-CR128-v4：相连式标签彼此贴合，分隔由 1px 竖线承担
   const MORE_BTN_SPACE = 32; // 28px 按钮 + 4px 间距
+  const RAIL_PAD = 2; // UI-CR128-v4：标签槽左右内边距
   let hiddenWindowIds = [];
   let pop = null;
 
@@ -65,7 +66,7 @@ window.CR128TopTabs = (function () {
     bar.style.flex = "0 0 auto";
     bar.style.width = boundary + "px";
 
-    const usable = Math.max(widths[0] || 32, boundary - MORE_BTN_SPACE);
+    const usable = Math.max(widths[0] || 30, boundary - MORE_BTN_SPACE - RAIL_PAD * 2);
     const keep = new Set([0]); // 索引 0 为首页小房子，始终保留
     let used = widths[0] || 32;
 

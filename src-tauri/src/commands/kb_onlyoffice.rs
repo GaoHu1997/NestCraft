@@ -9,7 +9,7 @@ use sha2::Sha256;
 use std::{
     collections::HashMap,
     fs,
-    io::{Read, Write},
+    io::Read,
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -20,6 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::Emitter;
+
+#[path = "kb_office_open_task.rs"]
+pub(super) mod open_task;
 
 const VERSION: &str = "10.0.0.169";
 // The bundled Windows service can take more than 20 seconds to cold start.
@@ -161,6 +164,7 @@ struct Runtime {
     bridge: String,
     secret: String,
     alive: Arc<AtomicBool>,
+    read_keys: Arc<Mutex<ReadKeys>>,
     #[cfg(windows)]
     _job: ProcessJob,
 }
@@ -500,6 +504,7 @@ fn start_runtime() -> Result<(), String> {
         bridge,
         secret: secret.clone(),
         alive: alive.clone(),
+        read_keys: Arc::new(Mutex::new(ReadKeys::default())),
         #[cfg(windows)]
         _job: job,
     };
@@ -610,6 +615,7 @@ pub struct SessionView {
     hash: String,
     saved: u64,
     converted: bool,
+    ready: bool,
 }
 struct Session {
     view: SessionView,
@@ -621,16 +627,61 @@ struct Session {
     source_entity: String,
     source_root: PathBuf,
     input: PathBuf,
-    offline_charts: super::preview::chart_links::OfflineCharts,
+    prepared: Arc<open_task::Prepared>,
     format: String,
     edit: bool,
-    work: PathBuf,
+    work: open_task::WorkDir,
     config: Value,
     secret: String,
     origin: String,
     closed: bool,
     last_output: String,
     opened: Instant,
+    request_id: String,
+    read_key: Option<ReadKey>,
+}
+
+#[derive(Default)]
+struct ReadKeys(HashMap<String, (String, Instant)>);
+
+impl ReadKeys {
+    fn get(&mut self, identity: &str) -> Option<String> {
+        self.0.retain(|_, (_, used)| used.elapsed() < Duration::from_secs(15 * 60));
+        let (key, used) = self.0.get_mut(identity)?;
+        *used = Instant::now();
+        Some(key.clone())
+    }
+
+    fn remember(&mut self, identity: String, key: String) {
+        self.0.insert(identity, (key, Instant::now()));
+        if self.0.len() > 16 {
+            if let Some(oldest) = self.0.iter().min_by_key(|(_, (_, used))| *used).map(|(id, _)| id.clone()) {
+                self.0.remove(&oldest);
+            }
+        }
+    }
+
+    fn invalidate(&mut self, identity: &str, key: &str) {
+        if self.0.get(identity).is_some_and(|(active, _)| active == key) {
+            self.0.remove(identity);
+        }
+    }
+}
+
+struct ReadKey {
+    keys: Arc<Mutex<ReadKeys>>,
+    identity: String,
+    key: String,
+}
+
+impl ReadKey {
+    fn remember(&self) {
+        if let Ok(mut keys) = self.keys.lock() { keys.remember(self.identity.clone(), self.key.clone()); }
+    }
+
+    fn invalidate(&self) {
+        if let Ok(mut keys) = self.keys.lock() { keys.invalidate(&self.identity, &self.key); }
+    }
 }
 type Sessions = HashMap<String, Arc<Mutex<Session>>>;
 static SESSIONS: OnceLock<Mutex<Sessions>> = OnceLock::new();
@@ -728,45 +779,157 @@ fn target(format: &str) -> &str {
     }
 }
 #[tauri::command]
+pub async fn kb_onlyoffice_cancel_open(webview: tauri::Webview, request_id: String) -> Result<(), String> {
+    open_task::cancel(webview.label(), request_id)
+}
+
+#[tauri::command]
 pub async fn kb_onlyoffice_open(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     id: String,
     note_id: String,
     editing: bool,
     convert_copy: bool,
+    request_id: Option<String>,
 ) -> Result<SessionView, String> {
-    let owner = window.label().to_string();
-    tauri::async_runtime::spawn_blocking(move||{
-        let _lease=super::plugins::lease("onlyoffice")?;start()?;
-        if sessions().lock().map_err(|_|"Office会话锁不可用")?.len()>=16{return Err("已有16份Office会话，请先关闭其中一份".into());}
-        let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-        let mut root=if editing{writable_diagram_root(conn,&id)?}else{super::enabled_root(conn,&id)?};
-        let source_root=root.path.clone();let (rel,_)=resolve(conn,&mut root,&id,&note_id)?;let source_format=format(&rel)?;
-        let converted=editing&&target(&source_format)!=source_format;
-        if converted&&!convert_copy{return Err("CONVERT_COPY_REQUIRED: 编辑此文件需要先转换副本，旧原件保留".into());}
-        let work_root=base()?.join("sessions");fs::create_dir_all(&work_root).map_err(|e|e.to_string())?;let _pins=files::SnapshotPins::new(&work_root)?;
-        let sid=uuid::Uuid::new_v4().to_string();let work=work_root.join(&sid);fs::create_dir(&work).map_err(|e|e.to_string())?;
-        let input=work.join(format!("source.{source_format}"));let (source_hash,source_entity)=files::office_stream::snapshot(&mut root,&rel,&input)?;drop(guard);
-        let offline_input=work.join(format!("offline.{source_format}"));
-        let offline_charts=super::preview::chart_links::prepare(&input,&offline_input,&source_format)?;
-        let input=if offline_charts.is_empty(){input}else{offline_input};
-        let (origin,bridge,secret)={let rt=runtime().lock().map_err(|_|"Office运行锁不可用")?;let r=rt.as_ref().ok_or("Office服务不可用")?;(r.origin.clone(),r.bridge.clone(),r.secret.clone())};
-        let output_format=if converted{target(&source_format).to_string()}else{source_format.clone()};
-        let output_rel=if converted{Path::new(&rel).with_extension(&output_format).to_string_lossy().replace('\\',"/")}else{rel.clone()};
-        let key=uuid::Uuid::new_v4().to_string();let url=format!("{bridge}/session/{sid}/host");
-        let view=SessionView{session_id:sid.clone(),url,phase:"loading".into(),error:String::new(),relative_uri:output_rel.clone(),hash:source_hash.clone(),saved:0,converted};
-        let document_type=match output_format.as_str(){"xls"|"xlsx"=>"cell","ppt"|"pps"|"pot"|"pptx"=>"slide",_=>"word"};
-        let config=json!({"document":{"fileType":output_format,"key":key,"title":Path::new(&output_rel).file_name().and_then(|s|s.to_str()).unwrap_or("Office"),"url":format!("{bridge}/session/{sid}/file"),"permissions":{"edit":editing,"download":false,"print":false,"comment":editing,"review":editing}},"documentType":document_type,"type":"desktop","width":"100%","height":"100%","editorConfig":{"mode":if editing{"edit"}else{"view"},"lang":"zh","callbackUrl":format!("{bridge}/session/{sid}/callback"),"user":{"id":"local-owner","name":"本机用户"},"customization":{"autosave":true,"forcesave":true,"plugins":false,"macros":false,"comments":editing,"integrationMode":"embed"}}});
-        let session=Arc::new(Mutex::new(Session{view:view.clone(),owner,library:id,note:note_id,source_rel:rel,source_hash,source_entity,source_root,input,offline_charts,format:output_format,edit:editing,work,config,secret:secret.clone(),origin:origin.clone(),closed:false,last_output:String::new(),opened:Instant::now()}));
-        sessions().lock().map_err(|_|"Office会话锁不可用")?.insert(sid.clone(),session.clone());
-        if converted {
-            let conversion=json!({"async":false,"filetype":source_format,"key":uuid::Uuid::new_v4().to_string(),"outputtype":session.lock().map_err(|_|"Office会话锁不可用")?.format,"url":format!("{bridge}/session/{sid}/file")});let mut request=conversion.clone();request["token"]=json!(signed(&conversion,&secret)?);
-            let converted_result=(||{let response=agent().post(&format!("{origin}/ConvertService.ashx")).send_json(request).map_err(|e|e.to_string())?;let result:Value=response.into_json().map_err(|e|e.to_string())?;let output=result["fileUrl"].as_str().ok_or_else(||format!("Office副本转换失败：{}",result["error"]))?;let output_path=session.lock().map_err(|_|"Office会话锁不可用")?.work.join(format!("converted.{}",target(&source_format)));local_download(&origin,output,&output_path)?;Ok::<_,String>(output_path)})();
-            match converted_result {Ok(path)=>{let mut s=session.lock().map_err(|_|"Office会话锁不可用")?;s.input=path;},Err(e)=>{sessions().lock().map_err(|_|"Office会话锁不可用")?.remove(&sid);return Err(e);}}
+    // The workspace may have child browser WebViews. Bind the request to the
+    // calling WebView, rather than assuming its native window contains just one.
+    let owner = webview.label().to_string();
+    let request_id = request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let admission = open_task::Admission::begin(owner.clone(), request_id.clone())?;
+    let permit = open_task::slot(&admission.task).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let opened = admission.task.started();
+        let result = open_task::checked(admission.task.clone(), || {
+            open_document(owner, id, note_id, editing, convert_copy, &request_id, opened)
+        });
+        if result.is_err() {
+            eprintln!("office_open {request_id} failed ms={}", opened.elapsed().as_millis());
         }
-        Ok(view)
-    }).await.map_err(|e|e.to_string())?
+        result
+    }).await.map_err(|e| e.to_string())?
 }
+
+fn open_document(
+    owner: String, id: String, note_id: String, editing: bool, convert_copy: bool,
+    request_id: &str, opened: Instant,
+) -> Result<SessionView, String> {
+    open_task::checkpoint()?;
+    let resolve_source = |conn: &rusqlite::Connection| -> Result<_, String> {
+        let mut root = if editing { writable_diagram_root(conn, &id)? } else { super::enabled_root(conn, &id)? };
+        let (rel, _) = resolve(conn, &mut root, &id, &note_id)?;
+        Ok((root, rel))
+    };
+    // File resolution can consult the directory registry or walk a legacy library.
+    // Use a dedicated connection so either path leaves the shared app lock free.
+    let (mut root, rel) = resolve_source(&db::knowledge_connection()?)?;
+    let source_root = root.path.clone();
+    let source_format = format(&rel)?;
+    let converted = editing && target(&source_format) != source_format;
+    if converted && !convert_copy {
+        return Err("CONVERT_COPY_REQUIRED: 编辑此文件需要先转换副本，旧原件保留".into());
+    }
+    let mut file = files::open_snapshot(&mut root, &rel)?;
+    let source_entity = files::snapshot_entity_id(&file)?;
+    eprintln!("office_open {request_id} resolved ms={}", opened.elapsed().as_millis());
+    let prepared = open_task::prepare(&mut file, &source_format, request_id)?;
+    root.verify()?;
+    open_task::checkpoint()?;
+
+    let service_started = Instant::now();
+    if !kb_onlyoffice_state()?.running {
+        let _lease = super::plugins::lease("onlyoffice")?;
+        start()?;
+    }
+    eprintln!("office_open {request_id} service_ready ms={}", service_started.elapsed().as_millis());
+    let (mut current_root, current_rel) = resolve_source(&db::knowledge_connection()?)?;
+    if current_root.path != source_root || current_rel != rel ||
+        files::snapshot_entity_id(&files::open_snapshot(&mut current_root, &rel)?)? != source_entity {
+        return Err("Office原件或知识库已变化，请重新打开".into());
+    }
+    open_task::checkpoint()?;
+    // Legacy conversion must keep the service running until it receives the output.
+    let _lease = if converted { Some(super::plugins::lease("onlyoffice")?) } else { None };
+    let sid = uuid::Uuid::new_v4().to_string();
+    let work = open_task::WorkDir::new(&base()?.join("sessions-v2"))?;
+    let output_format = if converted { target(&source_format).to_owned() } else { source_format.clone() };
+    let output_rel = if converted {
+        Path::new(&rel).with_extension(&output_format).to_string_lossy().replace('\\', "/")
+    } else { rel.clone() };
+    let (view, session, origin, bridge, secret) = {
+        let runtime = runtime().lock().map_err(|_| "Office运行锁不可用")?;
+        let r = runtime.as_ref().ok_or("Office服务不可用")?;
+        let (origin, bridge, secret) = (r.origin.clone(), r.bridge.clone(), r.secret.clone());
+        let view = SessionView {
+            session_id: sid.clone(), url: format!("{bridge}/session/{sid}/host"),
+            phase: "loading".into(), error: String::new(), relative_uri: output_rel.clone(),
+            hash: prepared.hash.clone(), saved: 0, converted, ready: false,
+        };
+        let document_type = match output_format.as_str() {
+            "xls" | "xlsx" => "cell", "ppt" | "pps" | "pot" | "pptx" => "slide", _ => "word",
+        };
+        let read_key = if editing { None } else {
+            let identity = json!([id, source_root, rel, source_entity, prepared.revision]).to_string();
+            let cached = r.read_keys.lock().map_err(|_| "Office只读缓存不可用")?.get(&identity);
+            if cached.is_some() {
+                eprintln!("office_open {request_id} reader_key_hit ms={}", opened.elapsed().as_millis());
+            }
+            Some(ReadKey { keys: r.read_keys.clone(), identity, key: cached.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()) })
+        };
+        let key = read_key.as_ref().map(|cache| cache.key.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mut config = json!({
+            "document": {"fileType":output_format,"key":key,
+                "title":Path::new(&output_rel).file_name().and_then(|s|s.to_str()).unwrap_or("Office"),
+                "url":format!("{bridge}/session/{sid}/file"),
+                "permissions":{"edit":editing,"download":false,"print":false,"comment":editing,"review":editing}},
+            "documentType":document_type,"type":"desktop","width":"100%","height":"100%",
+            "editorConfig":{"mode":if editing{"edit"}else{"view"},"lang":"zh",
+                "user":{"id":if editing { "local-owner".into() } else { sid.clone() },"name":"本机用户"},
+                "customization":{"autosave":editing,"forcesave":editing,"plugins":false,"macros":false,"comments":editing,"integrationMode":"embed"}}
+        });
+        if editing { config["editorConfig"]["callbackUrl"] = json!(format!("{bridge}/session/{sid}/callback")); }
+        let session = Arc::new(Mutex::new(Session {
+            view: view.clone(), owner, library:id, note:note_id, source_rel:rel,
+            source_hash:prepared.hash.clone(), source_entity, source_root, input:prepared.input.clone(),
+            prepared, format: output_format.clone(), edit:editing, work, config,
+            secret:secret.clone(), origin:origin.clone(), closed:false, last_output:String::new(),
+            opened, request_id:request_id.into(), read_key,
+        }));
+        let mut all = sessions().lock().map_err(|_| "Office会话锁不可用")?;
+        open_task::checkpoint()?;
+        if all.len() >= 16 { return Err("已有16份Office会话，请先关闭其中一份".into()); }
+        all.insert(sid.clone(), session.clone());
+        (view, session, origin, bridge, secret)
+    };
+    drop(file);
+    let result = (|| {
+        if converted {
+            let conversion = json!({"async":false,"filetype":source_format,"key":uuid::Uuid::new_v4().to_string(),
+                "outputtype":output_format,"url":format!("{bridge}/session/{sid}/file")});
+            let mut request = conversion.clone();
+            request["token"] = json!(signed(&conversion,&secret)?);
+            let response = agent().post(&format!("{origin}/ConvertService.ashx")).send_json(request).map_err(|e| e.to_string())?;
+            let result: Value = response.into_json().map_err(|e| e.to_string())?;
+            let output = result["fileUrl"].as_str().ok_or_else(|| format!("Office副本转换失败：{}", result["error"]))?;
+            open_task::checkpoint()?;
+            let path = session.lock().map_err(|_| "Office会话锁不可用")?.work.path.join(format!("converted.{output_format}"));
+            local_download(&origin, output, &path)?;
+            session.lock().map_err(|_| "Office会话锁不可用")?.input = path;
+        }
+        open_task::checkpoint()?;
+        Ok(view)
+    })();
+    if result.is_err() {
+        if let Ok(mut all) = sessions().lock() { all.remove(&sid); }
+        drop(session);
+        open_task::trim_cache();
+    } else {
+        eprintln!("office_open {request_id} session_created ms={}", opened.elapsed().as_millis());
+    }
+    result
+}
+
 fn session(owner: &str, id: &str) -> Result<Arc<Mutex<Session>>, String> {
     let s = sessions()
         .lock()
@@ -780,13 +943,14 @@ fn session(owner: &str, id: &str) -> Result<Arc<Mutex<Session>>, String> {
     Ok(s)
 }
 #[tauri::command]
-pub async fn kb_onlyoffice_session(window: tauri::WebviewWindow, session_id: String) -> Result<SessionView, String> {
-    let owner=window.label().to_string();
+pub async fn kb_onlyoffice_session(webview: tauri::Webview, session_id: String) -> Result<SessionView, String> {
+    let owner=webview.label().to_string();
     tauri::async_runtime::spawn_blocking(move|| {
         let item=session(&owner,&session_id)?;
         let mut held=item.lock().map_err(|_|"Office会话锁不可用")?;
-        if held.view.phase=="loading" && held.opened.elapsed()>Duration::from_secs(180) {
-            held.view.phase="error".into();held.view.error="OFFICE_OPEN_TIMEOUT: 文档未能在三分钟内就绪，请重新打开；原件保留".into();
+        if held.view.phase=="loading" && held.opened.elapsed()>=open_task::OPEN_LIMIT {
+            held.view.phase="error".into();held.view.error="OFFICE_OPEN_TIMEOUT: 文档未能在规定时间内就绪，请重新打开。".into();
+            if let Some(key) = &held.read_key { key.invalidate(); }
         }
         Ok(held.view.clone())
     }).await.map_err(|e|e.to_string())?
@@ -795,7 +959,7 @@ pub async fn kb_onlyoffice_session(window: tauri::WebviewWindow, session_id: Str
 fn flush_session(item: &Arc<Mutex<Session>>) -> Result<(), String> {
     let (origin, secret, key, prior, saved) = {
         let s = item.lock().map_err(|_| "Office会话锁不可用")?;
-        if !s.edit {
+        if !s.edit || (!s.view.ready && s.view.phase != "dirty" && s.view.phase != "saving") {
             return Ok(());
         }
         (
@@ -841,10 +1005,10 @@ fn flush_session(item: &Arc<Mutex<Session>>) -> Result<(), String> {
 }
 #[tauri::command]
 pub async fn kb_onlyoffice_save(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     session_id: String,
 ) -> Result<SessionView, String> {
-    let item = session(window.label(), &session_id)?;
+    let item = session(webview.label(), &session_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         flush_session(&item)?;
         let view = item.lock().map_err(|_| "Office会话锁不可用")?.view.clone();
@@ -855,14 +1019,14 @@ pub async fn kb_onlyoffice_save(
 }
 #[tauri::command]
 pub async fn kb_onlyoffice_close(
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     session_id: String,
 ) -> Result<(), String> {
-    let item = session(window.label(), &session_id)?;
+    let item = session(webview.label(), &session_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         flush_session(&item)?;
         let mut s = item.lock().map_err(|_| "Office会话锁不可用")?;
-        if s.edit && ["dirty", "saving", "error"].contains(&s.view.phase.as_str()) {
+        if s.edit && (s.view.ready || s.view.phase != "error") && ["dirty", "saving", "error"].contains(&s.view.phase.as_str()) {
             return Err("文档仍有未落盘修改，请先保存；当前编辑保留".into());
         }
         s.closed = true;
@@ -871,16 +1035,24 @@ pub async fn kb_onlyoffice_close(
             .lock()
             .map_err(|_| "Office会话锁不可用")?
             .remove(&session_id);
+        drop(item);
+        open_task::trim_cache();
         Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 pub fn close_window(owner: &str) {
+    open_task::cancel_window(owner);
     if let Ok(mut ss) = sessions().lock() {
-        ss.retain(|_, s| s.lock().map(|s| s.owner != owner).unwrap_or(true));
+        ss.retain(|_, s| s.lock().map(|mut s| {
+            if s.owner != owner { return true; }
+            if s.edit && ["dirty", "saving", "error"].contains(&s.view.phase.as_str()) { s.work.keep(); }
+            false
+        }).unwrap_or(true));
     }
     if owner == "main" {
+        open_task::shutdown_cache();
         if let Ok(mut r) = runtime().lock() {
             *r = None;
         }
@@ -1010,14 +1182,14 @@ fn handle(mut request: tiny_http::Request, origin: &str, secret: &str) {
                     if let Err(error) = result {
                         s.view.phase = "error".into();
                         s.view.error = error.clone();
-                        persist(&s);
+                        persist(&mut s);
                         return Err(error);
                     }
                 }
                 3 | 7 => {
                     s.view.phase = "error".into();
                     s.view.error = "Office保存失败，恢复副本保留".into();
-                    persist(&s);
+                    persist(&mut s);
                 }
                 1 | 4 => {}
                 _ => {}
@@ -1060,6 +1232,8 @@ fn handle(mut request: tiny_http::Request, origin: &str, secret: &str) {
     match action {
         "file" => {
             let path = s.input.clone();
+            let _prepared = s.prepared.clone();
+            eprintln!("office_open {} service_file_request ms={}", s.request_id, s.opened.elapsed().as_millis());
             drop(s);
             match fs::File::open(path) {
                 Ok(file) => { let mut response = tiny_http::Response::from_file(file); for (key,value) in [("Content-Type","application/octet-stream"),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")] { if let Ok(header)=tiny_http::Header::from_bytes(key,value) { response.add_header(header); } } let _=request.respond(response); },
@@ -1083,7 +1257,10 @@ fn handle(mut request: tiny_http::Request, origin: &str, secret: &str) {
                 match v["name"].as_str() {
                     Some("ready") => {
                         if s.view.phase == "loading" {
+                            s.view.ready = true;
                             s.view.phase = if s.edit { "saved" } else { "reading" }.into();
+                            eprintln!("office_open {} document_ready ms={}", s.request_id, s.opened.elapsed().as_millis());
+                            if let Some(key) = &s.read_key { key.remember(); }
                         }
                     }
                     Some("dirty") => {
@@ -1092,6 +1269,7 @@ fn handle(mut request: tiny_http::Request, origin: &str, secret: &str) {
                         }
                     }
                     Some("error") => {
+                        if let Some(key) = &s.read_key { key.invalidate(); }
                         s.view.phase = "error".into();
                         s.view.error = v["value"]
                             .as_str()
@@ -1108,16 +1286,17 @@ fn handle(mut request: tiny_http::Request, origin: &str, secret: &str) {
         _ => respond(request, 404, "text/plain", vec![]),
     }
 }
-fn persist(s: &Session) {
-    let _=fs::write(s.work.join("session.json"),json!({"libraryId":s.library,"noteId":s.note,"source":s.source_rel,"target":s.view.relative_uri,"expectedHash":s.source_hash,"phase":s.view.phase,"error":s.view.error,"saved":s.view.saved}).to_string());
+fn persist(s: &mut Session) {
+    if s.view.phase == "error" { s.work.keep(); }
+    let _=fs::write(s.work.path.join("session.json"),json!({"libraryId":s.library,"noteId":s.note,"source":s.source_rel,"target":s.view.relative_uri,"expectedHash":s.source_hash,"phase":s.view.phase,"error":s.view.error,"saved":s.view.saved}).to_string());
 }
 fn commit(s: &mut Session, url: &str) -> Result<(), String> {
-    let output = s.work.join(format!("output-{}.{}", uuid::Uuid::new_v4(), s.format));
+    let output = s.work.path.join(format!("output-{}.{}", uuid::Uuid::new_v4(), s.format));
     let hash = local_download(&s.origin, url, &output)?;
     super::preview::check_office(&mut fs::File::open(&output).map_err(|e| e.to_string())?, &s.format)?;
-    let (output, hash) = if s.offline_charts.is_empty() { (output, hash) } else {
-        let restored=s.work.join(format!("restored-{}.{}",uuid::Uuid::new_v4(),s.format));
-        super::preview::chart_links::restore(&s.offline_charts,&output,&restored,&s.format)?;
+    let (output, hash) = if s.prepared.charts.is_empty() { (output, hash) } else {
+        let restored=s.work.path.join(format!("restored-{}.{}",uuid::Uuid::new_v4(),s.format));
+        super::preview::chart_links::restore(&s.prepared.charts,&output,&restored,&s.format)?;
         let mut file=fs::File::open(&restored).map_err(|_|"READ_FAILED")?;
         let hash=files::office_stream::copy_hash(&mut file,&mut std::io::sink())?;
         (restored,hash)

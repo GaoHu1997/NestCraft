@@ -1,13 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fsListDir, modelCandidates, providerList } from '@/api';
+import { modelCandidates, providerList } from '@/api';
 import { reverseReviewApi as ipc } from '../../api/reverse-review';
-import type { AnalysisSelection, AnalysisTargetView, CommitView, CoverageOmission, EvidenceRef, ReverseProject, ReviewCoverage, RevisionView, ReviewPlan, RunView, ScenarioCandidate, SemanticProposal, SourceLines, SourceMetadata } from '../../api/reverse-review-types';
+import type { AnalysisPreview, AnalysisSelection, CommitView, CoverageOmission, EvidenceRef, ReverseProject, ReviewCoverage, RevisionView, ReviewPlan, RunView, ScenarioCandidate, SemanticProposal, SourceLines, SourceMetadata } from '../../api/reverse-review-types';
 import { canPrepare, editNode, failureText, planMatches, readPending, remainingClosure, requestIdentity, selectClosure, writePending, readDraftBuffer, writeDraftBuffer, lookupOriginalRequest, loadEvidencePages, splitSourceLines, isPermissionFailure, readRunHead, needsReconciliation, terminalPlan } from './reverseReviewState';
 import './reverse-review.css';
 type ModelChoice = {
     label: string;
     selection: AnalysisSelection;
     efforts: string[];
+};
+const draftKey = (projectId: string) => `nestcraft:reverse-analysis-draft:${projectId}`;
+const sameAnalysisModel = (left: AnalysisSelection, right: AnalysisSelection) =>
+    left.providerId === right.providerId && left.modelRowId === right.modelRowId && left.modelId === right.modelId && left.protocol === right.protocol && left.endpointId === right.endpointId;
+function readAnalysisDraft(projectId: string): AnalysisSelection | null {
+    try { return JSON.parse(localStorage.getItem(draftKey(projectId)) || 'null'); }
+    catch { return null; }
+}
+const preflightFailure = (e: unknown) => e && typeof e === 'object' && 'code' in e &&
+    ['ANALYSIS_PLAN_REQUIRED', 'ANALYSIS_PLAN_CHANGED', 'ANALYSIS_CONFIG_CHANGED', 'ANALYSIS_STALE_RESULT', 'ANALYSIS_CONSENT_REQUIRED'].includes(String(e.code));
+const sourceScopeReasons: Record<string, string> = {
+    link_or_reparse_point: '链接或重解析点', depth_limit: '超出盘点深度',
+    non_product_or_sensitive_name: '非产品源码或敏感名称', snapshot_budget_exceeded: '超出源码预算',
 };
 type Dialog = 'analysis' | 'plan' | 'reconcile' | 'reject' | 'history' | 'scope' | null;
 const running = (r: RunView | null) => !!r && ['queued', 'analyzing', 'validating'].includes(r.state);
@@ -77,12 +90,15 @@ function CoveragePanel({ view, history = false }: { view: RevisionView; history?
 /** FEAT005 real IPC component proposal. No transport mocks, AI approvals or arbitrary paths.
  * Keep mounted inside the project's hidden requirements pane, preserving local edit/selection.
  * Backend permissions remain authoritative; frontend write permission is main-window only. */
-export function ReverseReview({ project, active, onClose, onAccepted, initialAnalysis = false }: {
+export function ReverseReview({ project, active, onClose, onAccepted, initialAnalysis = false, onInitialAnalysisHandled, runFocus, onViewRun }: {
     project: ReverseProject;
     active: boolean;
     onClose: () => void;
     onAccepted: () => void;
     initialAnalysis?: boolean;
+    onInitialAnalysisHandled?: () => void;
+    runFocus?: { runId: string } | null;
+    onViewRun?: (runId: string) => void;
 }) {
     const initial = useRef(readDraftBuffer(project.id));
     const [historyView, setHistoryView] = useState<RevisionView | null>(null);
@@ -93,7 +109,9 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
     const [history, setHistory] = useState<RevisionView[]>([]), [view, setView] = useState<RevisionView | null>(initial.current?.view || null), [proposal, setProposal] = useState<SemanticProposal | null>(initial.current?.proposal || null);
     const [selection, setSelection] = useState<string[]>(initial.current?.selection || []), [nodeId, setNodeId] = useState(initial.current?.nodeId || ''), [dirty, setDirty] = useState(initial.current?.dirty || false), [historical, setHistorical] = useState(false);
     const [mobile, setMobile] = useState('tree'), [dialog, setDialog] = useState<Dialog>(null), [plan, setPlan] = useState<ReviewPlan | null>(null), [result, setResult] = useState<CommitView | null>(null), [historyInputs, setHistoryInputs] = useState<Record<string, { value: string; error: string }>>({});
-    const [ack, setAck] = useState(false), [run, setRun] = useState<RunView | null>(null), [models, setModels] = useState<ModelChoice[]>([]), [choice, setChoice] = useState(''), [effort, setEffort] = useState<string | null>(null), [target, setTarget] = useState<AnalysisTargetView | null>(null), [sendConsent, setSendConsent] = useState(false);
+    const [ack, setAck] = useState(false), [run, setRun] = useState<RunView | null>(null), [models, setModels] = useState<ModelChoice[]>([]), [choice, setChoice] = useState(''), [effort, setEffort] = useState<string | null>(null), [target, setTarget] = useState<AnalysisPreview | null>(null), [sendConsent, setSendConsent] = useState(false);
+    const [analysisDraftMessage, setAnalysisDraftMessage] = useState('');
+    const matchesCurrentDraft = !!target && target.draftId === (view?.draftId || null) && target.expectedProposalRevision === (view?.revision || 0);
     const [sourceMetadata, setSourceMetadata] = useState<SourceMetadata | null>(null);
     const [source, setSource] = useState<SourceLines | null>(null), [sourcePages, setSourcePages] = useState<SourceLines[]>([]), [sourceComplete, setSourceComplete] = useState(false), [sourceOpen, setSourceOpen] = useState(false), [sourceBusy, setSourceBusy] = useState(false), [sourceError, setSourceError] = useState(''), [evidence, setEvidence] = useState<EvidenceRef | null>(null), [scenario, setScenario] = useState<ScenarioCandidate | null>(null);
     const dialogRef = useRef<HTMLDialogElement>(null), sourceRef = useRef<HTMLDialogElement>(null), sourceScrollRef = useRef<HTMLDivElement>(null), scenarioRef = useRef<HTMLDialogElement>(null), errorRef = useRef<HTMLParagraphElement>(null);
@@ -115,7 +133,10 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
     const evidencePages = sourcePages.length ? sourcePages : source ? [source] : [];
     const sourceLineCount = sourceMetadata?.lineCount ?? null;
     const sourceLoadedEnd = evidencePages.length ? evidencePages[evidencePages.length - 1].endLine : 0;
-    const sourceProgress = sourceComplete && sourceLineCount
+    const liveSource = sourceMetadata?.snapshot.policyVersion === 'semantic-source-live-v1' || sourceError.includes('当前源码与原引用不一致');
+    const sourceProgress = liveSource ? (sourceComplete ? `已读取引用附近 · 共 ${sourceLineCount} 行` : '未显示实时源码')
+        : sourceBusy && !sourceMetadata ? '正在核验源码 · 尚未读取完成'
+        : sourceComplete && sourceLineCount
         ? '完整冻结正文 1–' + sourceLineCount + ' · 分页读取完成'
         : sourceBusy ? '正在读取冻结正文 · 尚未加载完成'
             : sourceLoadedEnd && sourceLineCount ? '已加载 1–' + sourceLoadedEnd + ' / 共 ' + sourceLineCount + ' 行 · 完整正文未确认'
@@ -124,7 +145,7 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
     const sourceAlertRange = /超出冻结总行数|区间异常|行界超出|下一段起点|首段停在|末页停在/.test(sourceError);
     const sourceRangeMatch = sourceError.match(/(?:宿主)?返回区间\s*\d+\s*[–-]\s*(\d+)\s*[，,]\s*超出冻结总行数\s*(\d+)/);
     const sourceRangeEnd = sourceRangeMatch && sourceLineCount && Number(sourceRangeMatch[1]) > sourceLineCount ? sourceRangeMatch[1] : '';
-    const sourceAlertTitle = !sourceError ? '' : sourceError.startsWith('首段读取失败') ? '冻结正文未完整 · 首段读取失败'
+    const sourceAlertTitle = !sourceError ? '' : liveSource ? '实时证据未确认' : sourceError.startsWith('首段读取失败') ? '冻结正文未完整 · 首段读取失败'
         : sourceAlertRange ? '冻结正文未完整 · 页范围越界'
             : sourceError.startsWith('后页读取失败') || sourcePageFailureText.startsWith('冻结正文后页读取失败') ? '冻结正文未完整 · 后页读取失败'
                 : sourceError.includes('身份发生变化') ? '冻结正文未完整 · 来源身份变化'
@@ -136,7 +157,7 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
     const sourceAlertBody = sourceRangeBody || (sourcePageFailureDesign
         ? '已成功读取的冻结行仍可查看；后续页读取失败（source_changed）。当前只展示已读部分，不宣称完整文件或完整证据。'
         : !sourceError ? '' : sourceError.replace(/^(首段读取失败|后页读取失败) · /, '').replace(/^冻结正文后页读取失败 · /, ''));
-    const sourceAlertSuffix = sourceRangeBody || sourcePageFailureDesign ? '' : evidencePages.length ? ' 当前只显示已成功读取的 1–' + sourceLoadedEnd + ' 行，不宣称完整。' : ' 未显示任何冻结行，不宣称完整。';
+    const sourceAlertSuffix = liveSource || sourceRangeBody || sourcePageFailureDesign ? '' : evidencePages.length ? ' 当前只显示已成功读取的 1–' + sourceLoadedEnd + ' 行，不宣称完整。' : ' 未显示任何冻结行，不宣称完整。';
     const coverageSettled = !run || ['awaiting_review', 'partial', 'completed'].includes(run.state);
     const coverageNotice = !!view && coverageSettled && !historical && !startUnknown && !busy && !running(run) && run?.state !== 'unknown' && coverage.partial;
     const coverageUnknown = !!view && coverageSettled && !historical && !startUnknown && !busy && !running(run) && run?.state !== 'unknown' && !coverage.known;
@@ -297,6 +318,37 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
             throw e;
         }
     }, [project.id, installRun]);
+    useEffect(() => {
+        if (!active || !runFocus?.runId) return;
+        const id = runFocus.runId, epoch = generation.current, ticket = ++runRequest.current;
+        let cancelled = false;
+        const current = () => !cancelled && alive.current && currentProject.current === project.id && epoch === generation.current && ticket === runRequest.current;
+        void (async () => {
+            try {
+                const next = await ipc.status(project.id, id);
+                if (!current()) return;
+                if (next.id !== id || next.projectId !== project.id) throw new Error('原任务身份不匹配');
+                setRun(next); runRef.current = next;
+                setRestoring(false);
+                if (!next.draftId || next.resultRevision === null) return;
+                const archived = await ipc.get(project.id, next.draftId, next.resultRevision);
+                if (!current()) return;
+                if (archived.projectId !== project.id || archived.draftId !== next.draftId || archived.revision !== next.resultRevision || archived.proposalHash !== next.resultHash || archived.proposal.snapshotId !== next.snapshotId) throw new Error('原候选身份不匹配');
+                const head = await ipc.get(project.id, next.draftId);
+                if (!current()) return;
+                if (head.projectId !== project.id || head.draftId !== archived.draftId || head.revision < archived.revision) throw new Error('候选当前修订身份不匹配');
+                if (dirtyRef.current || head.revision !== archived.revision || viewRef.current?.draftId === archived.draftId) {
+                    setHistoryView(archived);
+                    setDialog('history');
+                } else {
+                    install(archived);
+                }
+            } catch (failure) {
+                if (current()) setError(failureText(failure));
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [active, runFocus, project.id, install]);
     const queryOriginal = () => act(async () => {
         const requestId = startRequest.current || readPending(project.id).startRequestId;
         if (!requestId) return;
@@ -355,7 +407,7 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
             setError('启动响应未收到；保留原请求编号，先查询结果，不重新发送。');
         }
         commitRequest.current = saved.commitRequestId || null;
-        if (saved.runId)
+        if (saved.runId && !runFocus?.runId)
             void queryRun(saved.runId).catch(e => {
                 if (alive.current && currentProject.current === project.id)
                     setError(failureText(e));
@@ -477,13 +529,6 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
     const openAnalysis = () => act(async () => {
         if (!permission || restoring || commitUnknown || !!result?.pending.length || !!result?.conflicts.length || project.kind !== 'code' || !project.rootUri || dirty || running(run) || run?.state === 'unknown' || startUnknown)
             return;
-        // Existing filesystem command returns directory metadata only, never source contents.
-        const entries = await fsListDir(project.rootUri, '');
-        if (!entries.length) {
-            if (alive.current && currentProject.current === project.id)
-                setError('目录为空；保留项目绑定，不读取源码正文或发送模型。');
-            return;
-        }
         const [providers, candidates] = await Promise.all([providerList(), modelCandidates()]);
         const choices: ModelChoice[] = [];
         for (const m of candidates) {
@@ -496,31 +541,53 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
         }
         if (alive.current && currentProject.current === project.id) {
             setModels(choices);
-            setChoice('');
+            const earlier = readAnalysisDraft(project.id);
+            const selected = earlier ? choices.findIndex(model => sameAnalysisModel(model.selection, earlier)) : -1;
+            setChoice(selected < 0 ? '' : String(selected));
+            setEffort(selected < 0 ? null : earlier!.effort && choices[selected].efforts.includes(earlier!.effort) ? earlier!.effort : choices[selected].selection.effort);
+            setAnalysisDraftMessage(selected >= 0 ? '已恢复草稿。请重新核对本次计划。' : earlier ? '草稿中的模型配置已不可用，请重新选择。' : '');
             setTarget(null);
             setSendConsent(false);
             setDialog('analysis');
         }
     });
     useEffect(() => {
-        if (initialAnalysis && permission && active && !initialRequested.current) {
+        if (!initialAnalysis) {
+            initialRequested.current = false;
+            return;
+        }
+        if (permission && active && !restoring && !initialRequested.current) {
             initialRequested.current = true;
             void openAnalysis();
+            onInitialAnalysisHandled?.();
         }
-    }, [initialAnalysis, permission, active]);
+    }, [initialAnalysis, permission, active, restoring, onInitialAnalysisHandled]);
     const resolveTarget = () => act(async () => {
         const m = models[Number(choice)];
         if (!choice || !m || !permission)
             return;
-        const next = await ipc.target(project.id, { ...m.selection, effort });
+        setTarget(null);
+        setSendConsent(false);
+        setAnalysisDraftMessage('');
+        const revision = viewRef.current;
+        const next = await ipc.preview(project.id, { ...m.selection, effort }, revision?.draftId || null, revision?.revision || 0);
         if (alive.current && currentProject.current === project.id) {
+            if (viewRef.current !== revision || next.scope.snapshot.projectId !== project.id || next.draftId !== (revision?.draftId || null) || next.expectedProposalRevision !== (revision?.revision || 0) || !sameAnalysisModel(next.target, m.selection) || next.target.effort !== effort)
+                throw new Error('编排计划与当前项目、候选或模型不匹配');
             setTarget(next);
+            setAnalysisDraftMessage('已核对当前计划。');
             setSendConsent(false);
         }
     });
+    const saveAnalysis = () => act(async () => {
+        const m = models[Number(choice)];
+        if (!choice || !m || !permission) return;
+        localStorage.setItem(draftKey(project.id), JSON.stringify({ ...m.selection, effort }));
+        setAnalysisDraftMessage('已保存模型选择。恢复后需重新核对计划并确认发送。');
+    });
     const start = () => act(async () => {
         const m = models[Number(choice)];
-        if (!m || !target || !sendConsent || !permission || restoring || commitUnknown || !!result?.pending.length || !!result?.conflicts.length || dirty || startUnknown || running(run) || run?.state === 'unknown' || (readPending(project.id).startRequestId && !readPending(project.id).runId))
+        if (!choice || !m || !target || !matchesCurrentDraft || !sendConsent || !permission || restoring || commitUnknown || !!result?.pending.length || !!result?.conflicts.length || dirty || startUnknown || running(run) || run?.state === 'unknown' || (readPending(project.id).startRequestId && !readPending(project.id).runId))
             return;
         const id = requestIdentity('analysis');
         runRequest.current++;
@@ -528,7 +595,7 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
         startRequest.current = id;
         persist({ startRequestId: id, runId: undefined });
         try {
-            const next = await ipc.start({ projectId: project.id, selection: { ...m.selection, effort }, expectedConfigHash: target.configHash, requestId: id, draftId: view?.draftId || null, expectedProposalRevision: view?.revision || 0, sendConfirmed: true });
+            const next = await ipc.start({ projectId: project.id, selection: { ...m.selection, effort }, expectedConfigHash: target.target.configHash, expectedPlanHash: target.planHash, requestId: id, draftId: view?.draftId || null, expectedProposalRevision: view?.revision || 0, sendConfirmed: true });
             if (alive.current && currentProject.current === project.id) {
                 if (next.projectId !== project.id || next.requestId !== id) throw new Error('启动任务身份不匹配');
                 setRun(next);
@@ -545,8 +612,15 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
             if (alive.current && currentProject.current === project.id) {
                 setSendConsent(false);
                 setTarget(null);
-                setStartUnknown(true);
-                setDialog(null);
+                if (preflightFailure(e)) {
+                    startRequest.current = null;
+                    persist({ startRequestId: undefined, runId: run?.id });
+                    setStartUnknown(false);
+                    setAnalysisDraftMessage('计划、目标或候选已变化，请重新核对后确认发送。');
+                } else {
+                    setStartUnknown(true);
+                    setDialog(null);
+                }
             }
             throw e;
         }
@@ -571,6 +645,7 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
             });
             if (loaded.cancelled || !current()) return;
             setSourceComplete(loaded.complete);
+            if (loaded.metadata) setSourceMetadata(loaded.metadata);
             if (loaded.error) {
                 setSourceError(loaded.error);
                 if (loaded.permissionDenied) setPermission(false);
@@ -622,8 +697,8 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
     const modalHeader = (title: string, subtitle?: string) => <header className="rr-dialog-head"><div><h2>{title}</h2><p>{subtitle || project.name + ' · ' + (view ? '候选修订 ' + view.revision : '本项目源码')}</p></div><button className="rr-close" aria-label="关闭弹窗" onClick={() => { historyRequest.current++; setDialog(null); setAck(false); }}>×</button></header>;
     const targetList = (p: ReviewPlan) => <div className="rr-plan-list">{p.targets.map(t => { const u = p.managedLinkUpdates.find(u => u.relativePath === t.relativePath); return <details className="rr-plan-target" key={t.relativePath}><summary><span className={'rr-tag ' + (u ? 'amber' : 'blue')}>{u ? '维护受管子链接' : '新增文件'}</span> {t.formalId}<small>{t.relativePath}</small></summary><div className="rr-code">旧 {u?.baseHash || 'missing'}<br />新 {t.contentHash}{u && <><br />创建journal计划 {u.creatorPlanHash}</>}</div>{u && <><details><summary>只读差异 · 仅新增子链接</summary><pre className="rr-code rr-diff">{u.addedChildLinks.map(l => '+ ' + l).join('\n')}</pre><p className="rr-muted">编号、正文及状态逐字节保持；只维护本journal创建且当前hash匹配的受管父项。</p></details><details><summary>维护前完整正文 · 只读</summary><pre className="rr-code">{u.baseContent}</pre></details></>}<details><summary>目标完整正文 · 只读</summary><pre className="rr-code">{t.content}</pre></details></details>; })}</div>;
     return <div className="rr-app rr-production" data-ui-version="UI-CR111-FEAT005-v1.7">
-    <header className="rr-toolbar"><div><h1>源码逆向</h1><p>先核对源码证据，再把选中的候选接入需求。</p></div><div className="rr-actions"><button className="rr-btn" onClick={onClose}>返回需求</button><button className="rr-btn" disabled={!permission || restoring || commitUnknown || busy || dirty || running(run) || run?.state === 'unknown' || startUnknown || !!result?.pending.length || !!result?.conflicts.length} onClick={openAnalysis}>重新分析</button></div></header>
-    <section className={'rr-notice ' + (acceptedResult ? 'success' : startUnknown || run?.state === 'unknown' || coverageNotice || coverageUnknown ? 'warn' : error ? 'error' : '')} role="status"><div><strong>{!permission ? '当前仅有只读权限' : historical ? '历史修订 · 只读' : startUnknown ? '请求结果未知' : busy ? '正在核对，等待真实结果' : run?.state === 'unknown' ? '请求结果未知' : acceptedResult ? '候选资料已接纳' : running(run) ? statuses[run!.state] || run!.state : coverageNotice ? '分析不完整 · 遗漏 ' + coverage.total + ' 项' : coverageUnknown ? '分析覆盖未知' : run ? statuses[run.state] || run.state : view ? '待审核 · 修订 ' + view.revision : '尚无语义候选'}</strong><p>{acceptedText}</p>{error && <p role="alert">{error}</p>}{startUnknown && <p className="rr-muted">原请求 {startRequest.current || readPending(project.id).startRequestId}</p>}</div><div className="rr-actions">{startUnknown && <button className="rr-btn" disabled={busy} onClick={queryOriginal}>查询原请求</button>}{run?.errorCode && <span className="rr-muted">{run.errorCode}</span>}{(run || restoring) && <button className="rr-btn" disabled={busy} onClick={() => act(async () => { const id = run?.id || readPending(project.id).runId; if (id) await queryRun(id); })}>查询原任务</button>}{commitUnknown && <button className="rr-btn" disabled={busy} onClick={() => act(async () => { if (planRef.current) setDialog('reconcile'); else await recoverPlan(readPending(project.id), true); })}>核对写入结果</button>}{running(run) && <button className="rr-btn" disabled={!permission || busy} onClick={() => act(async () => {
+    <header className="rr-toolbar"><div><h1>源码逆向</h1><p>先核对源码证据，再把选中的候选接入需求。</p></div><div className="rr-actions"><button className="rr-btn" onClick={onClose}>返回需求</button><button className="rr-btn" disabled={!permission || restoring || commitUnknown || busy || dirty || running(run) || run?.state === 'unknown' || startUnknown || !!result?.pending.length || !!result?.conflicts.length} onClick={openAnalysis}>逆向编排</button></div></header>
+    <section className={'rr-notice ' + (acceptedResult ? 'success' : startUnknown || run?.state === 'unknown' || coverageNotice || coverageUnknown ? 'warn' : error ? 'error' : '')} role="status"><div><strong>{!permission ? '当前仅有只读权限' : historical ? '历史修订 · 只读' : startUnknown ? '请求结果未知' : busy ? '正在核对，等待真实结果' : run?.state === 'unknown' ? '请求结果未知' : acceptedResult ? '候选资料已接纳' : running(run) ? statuses[run!.state] || run!.state : coverageNotice ? '分析不完整 · 遗漏 ' + coverage.total + ' 项' : coverageUnknown ? '分析覆盖未知' : run ? statuses[run.state] || run.state : view ? '待审核 · 修订 ' + view.revision : '尚无语义候选'}</strong><p>{acceptedText}</p>{error && <p role="alert">{error}</p>}{startUnknown && <p className="rr-muted">原请求 {startRequest.current || readPending(project.id).startRequestId}</p>}</div><div className="rr-actions">{startUnknown && <button className="rr-btn" disabled={busy} onClick={queryOriginal}>查询原请求</button>}{run?.errorCode && <span className="rr-muted">{run.errorCode}</span>}{run && onViewRun && <button className="rr-btn" onClick={() => onViewRun(run.id)}>查看本次运行</button>}{(run || restoring) && <button className="rr-btn" disabled={busy} onClick={() => act(async () => { const id = run?.id || readPending(project.id).runId; if (id) await queryRun(id); })}>查询原任务</button>}{commitUnknown && <button className="rr-btn" disabled={busy} onClick={() => act(async () => { if (planRef.current) setDialog('reconcile'); else await recoverPlan(readPending(project.id), true); })}>核对写入结果</button>}{running(run) && <button className="rr-btn" disabled={!permission || busy} onClick={() => act(async () => {
                 const epoch = generation.current, ticket = ++runRequest.current;
                 const r = await ipc.stop(project.id, run!.id, run!.revision);
                 if (r.id !== run!.id) throw new Error('原任务身份不匹配');
@@ -665,8 +740,23 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
                     setResult(null);
                 }
             }}>继续审核未选候选</button>}<button className="rr-btn" disabled={!writable || !view || busy || dirty || view.state === 'rejected'} onClick={() => { setAck(false); setDialog('reject'); }}>拒绝本次候选</button><button className="rr-btn primary" disabled={!mayPrepare} onClick={prepare}>预览接纳计划</button></div></footer>
-    <dialog className="rr-dialog" ref={dialogRef} onCancel={() => { setDialog(null); setAck(false); }}>{modalHeader(dialog === 'analysis' ? '从当前源码生成需求候选？' : dialog === 'reject' ? '拒绝本次候选？' : dialog === 'history' ? (historyView ? '候选修订 ' + historyView.revision + ' · 只读' : '候选修订历史') : dialog === 'scope' ? '只读源码范围' : dialog === 'reconcile' ? '核对写入结果' : '核对本次接纳计划', dialog === 'history' ? (historyView ? '草稿 ' + historyView.draftId + ' · 查看历史不替换当前草稿、选择、活动节点或接纳计划' : '只读历史记录 · 每行来自一个 RevisionView') : undefined)}<div className="rr-dialog-scroll" tabIndex={0}>
-      {dialog === 'analysis' && <><p className="rr-prose">不会执行源码、写正式资料、初始化Git或开始编码。只绑定或关闭此窗不读取源码正文、不发送模型。</p><label className="rr-field">分析模型<select className="rr-input" value={choice} onChange={e => { setChoice(e.target.value); setEffort(models[Number(e.target.value)]?.selection.effort || null); setTarget(null); setSendConsent(false); startRequest.current = null; }}><option value="">请选择已配置文本模型</option>{models.map((m, i) => <option key={i} value={String(i)}>{m.label}</option>)}</select></label><label className="rr-field">思考等级<select className="rr-input" value={effort || ''} onChange={e => { setEffort(e.target.value || null); setTarget(null); setSendConsent(false); startRequest.current = null; }}><option value="">沿用该模型配置</option>{models[Number(choice)]?.efforts.map(e => <option key={e}>{e}</option>)}</select></label><button className="rr-btn" disabled={!choice || busy} onClick={resolveTarget}>核对所选模型配置</button>{!models.length && <p>没有可用文本模型与端点；不自动回退。</p>}{target && <div className="rr-code">所选配置 {target.configHash}<br />端点 {target.endpointDisplay}<br />预算 {target.budget.maxSourceBytes} 源码字节 · {target.budget.maxRounds} 轮 · {target.budget.maxToolCalls} 工具调用<br />上下文窗口 {target.budget.contextWindowKnown ? target.budget.contextWindow : '未知 · 不宣称完整'}</div>}<div className="rr-callout">输入仅为允许产品源码；排除测试、独立schema、文档、历史、缓存、知识库。没有无证据原意图恢复承诺。</div><label className="rr-check"><input type="checkbox" disabled={!target} checked={sendConsent} onChange={e => setSendConsent(e.target.checked)}/>同意将本项目允许产品源码发送给所选模型，仅用于本次只读分析。</label></>}
+    <dialog className="rr-dialog" ref={dialogRef} onCancel={() => { setDialog(null); setAck(false); }}>{modalHeader(dialog === 'analysis' ? '逆向编排' : dialog === 'reject' ? '拒绝本次候选？' : dialog === 'history' ? (historyView ? '候选修订 ' + historyView.revision + ' · 只读' : '候选修订历史') : dialog === 'scope' ? '只读源码范围' : dialog === 'reconcile' ? '核对写入结果' : '核对本次接纳计划', dialog === 'history' ? (historyView ? '草稿 ' + historyView.draftId + ' · 查看历史不替换当前草稿、选择、活动节点或接纳计划' : '只读历史记录 · 每行来自一个 RevisionView') : undefined)}<div className="rr-dialog-scroll" tabIndex={0}>
+      {dialog === 'analysis' && <>
+        <h3>源码范围与模型</h3>
+        <label className="rr-field">分析模型<select className="rr-input" value={choice} disabled={busy} onChange={e => { setChoice(e.target.value); setEffort(models[Number(e.target.value)]?.selection.effort || null); setTarget(null); setSendConsent(false); setAnalysisDraftMessage(''); }}><option value="">请选择已配置文本模型</option>{models.map((m, i) => <option key={i} value={String(i)}>{m.label}</option>)}</select></label>
+        <label className="rr-field">思考等级<select className="rr-input" value={effort || ''} disabled={busy} onChange={e => { setEffort(e.target.value || null); setTarget(null); setSendConsent(false); setAnalysisDraftMessage(''); }}><option value="">沿用该模型配置</option>{models[Number(choice)]?.efforts.map(e => <option key={e}>{e}</option>)}</select></label>
+        <div className="rr-actions"><button className="rr-btn" disabled={!choice || busy} onClick={resolveTarget}>核对目标并预览计划</button><button className="rr-btn" disabled={!choice || busy} onClick={saveAnalysis}>保存草稿</button></div>
+        {!models.length && <p>没有可用文本模型与端点。</p>}
+        <ol className="rr-unknowns"><li>盘点产品源码范围与发送目标</li><li>按需读取和分析</li><li>校验并生成候选，交人工独立审核</li></ol>
+        <div className="rr-callout">仅盘点产品源码路径。排除测试、独立 schema、文档、历史、缓存和知识库。实际读取与发送在启动后按需进行。</div>
+        {target && <>
+            <div className="rr-code">计划 {target.planHash}<br />配置 {target.target.configHash}<br />模型 {target.target.modelId} · {target.target.protocol}<br />端点 {target.target.endpointDisplay}<br />预算 {target.target.budget.maxSourceBytes} 源码字节 · {target.target.budget.maxRounds} 轮 · {target.target.budget.maxToolCalls} 工具调用<br />上下文窗口 {target.target.budget.contextWindowKnown ? target.target.budget.contextWindow : '未知'}</div>
+            <details className="rr-plan-target" open><summary>允许的源码路径 · {target.scope.paths.length} 项</summary><ul className="rr-unknowns rr-analysis-paths" tabIndex={0}>{target.scope.paths.map(path => <li key={path}>{path}</li>)}</ul></details>
+            {!!target.scope.omissions.length && <details className="rr-plan-target"><summary>盘点排除项 · {target.scope.omissions.length} 项</summary><ul className="rr-unknowns rr-analysis-paths" tabIndex={0}>{target.scope.omissions.map(({ path, reason }) => <li key={path}>{path} · {sourceScopeReasons[reason] || reason}</li>)}</ul></details>}
+            <label className="rr-check"><input type="checkbox" disabled={busy} checked={sendConsent} onChange={e => setSendConsent(e.target.checked)}/>我确认向所示目标发送本次允许的源码。</label>
+        </>}
+        <p className="rr-muted" role="status">{target && !matchesCurrentDraft ? '候选修订已变化，请重新核对计划。' : analysisDraftMessage || '待核对计划'}</p>
+      </>}
       {dialog === 'plan' && plan && <><div className="rr-code" id="plan-identity">计划 {plan.planHash}<br />源码 {plan.manifestHash}<br />候选 {plan.proposalHash} · 修订 {plan.revision}<br />来源清单 {plan.sourceInventoryRevision}<br />有效至 {new Date(plan.expiresAt).toLocaleString()}<br />选中闭包 {plan.selection.join('、')}</div><div className="rr-callout">新增文件 {plan.targets.length - plan.managedLinkUpdates.length} 项 · 维护受管子链接 {plan.managedLinkUpdates.length} 项。只有同run journal真实创建、当前旧hash匹配的受管父项可维护；其余正文、编号、状态不改。</div><div className="rr-code">稳定映射{Object.entries(plan.idMap).map(([l, id]) => <div key={l}>{l} → {id}</div>)}</div>{Object.entries(plan.idMap).filter(([, id]) => !plan.targets.some(t => t.formalId === id)).map(([local, id]) => <p className="rr-muted" key={local}>仅引用不写入：{local} → {id} · 既有编号与字节保持</p>)}{targetList(plan)}<label className="rr-check"><input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)}/>已核对精确计划、旧新hash、全部目标正文与差异；作为待澄清候选接纳。</label></>}
       {dialog === 'reconcile' && plan && <><div className="rr-code" id="plan-identity">计划 {plan.planHash}<br />状态 {result?.plan.state || '尚未查询'}<br />源码 {plan.manifestHash} · 候选 {plan.proposalHash} · 修订 {plan.revision}</div><p className="rr-prose">{result ? '以下仅汇总 journal 对账结果；不重放已完成写入。' : '提交结果未确认；先查询原计划并按journal对账，禁止盲重放。'}</p><div className="rr-plan-list" data-reconcile-summary>
           <section className="rr-plan-target" data-reconcile-section="written"><strong>本批已写 · {result ? result.written.length : '—'} 项</strong><small>newHash 匹配本批，不重写。</small><p>{result ? result.written.join('、') || '无' : '尚未查询'}</p></section>
@@ -694,8 +784,8 @@ export function ReverseReview({ project, active, onClose, onAccepted, initialAna
         </section>; })}</div>
       </> : <p>没有语义候选历史；旧词法草稿没有被提升为语义完成。</p>}</>}
       {dialog === 'scope' && <><button className="rr-btn" disabled={busy} onClick={() => { setHistoryView(null); setDialog('history'); void load(); }}>修订历史</button><p className="rr-prose">安全冻结产品源码；链接、越界、换源拒绝。仅fileId/行号读取冻结视图，不提供任意路径。凭据及辅助payload遮罩，动态依赖与预算遗漏保留未知。</p><div className="rr-code">Snapshot {view?.proposal.snapshotId || run?.snapshotId || '尚未冻结'}<br />Manifest {view?.proposal.manifestHash || '尚无'}<br />读取审计 {run?.readReceiptHash || '未返回审计hash'}<br />已分析fileId {coverage.known && view ? view.coverage.analyzedFileIds.join('、') || '无' : '未知'}</div><p>源码读取和网络发送预算按真实宿主账本计算；读取覆盖不等于语义覆盖或远端送达。</p></>}
-      <p ref={errorRef} role="alert" className="rr-muted">{error}</p></div><footer className="rr-dialog-foot"><button className="rr-btn" onClick={() => { setDialog(null); setAck(false); }}>{dialog === 'history' ? '返回当前审核' : '返回'}</button>{dialog === 'analysis' && <><button className="rr-btn" onClick={() => { setDialog(null); setTarget(null); setSendConsent(false); }}>仅保留项目绑定</button><button className="rr-btn primary" disabled={busy || !target || !sendConsent} onClick={start}>开始只读分析</button></>}{dialog === 'plan' && <button className="rr-btn primary" disabled={busy || !ack || !plan || !view || !planMatches(plan, view, selection) || dirty} onClick={commit}>接纳选中候选</button>}{dialog === 'reconcile' && <><button className="rr-btn" disabled={busy || !permission} onClick={reconcile}>只读核对journal</button><button className="rr-btn primary" disabled={busy || !journalChecked || !ack || !result?.pending.length || !!result?.conflicts.length || !commitRequest.current || !permission} onClick={resume}>只继续未写目标</button></>}{dialog === 'reject' && <button className="rr-btn danger" disabled={busy || !ack} onClick={reject}>确认拒绝</button>}</footer></dialog>
-    <dialog className="rr-evidence-dialog" ref={sourceRef} onCancel={() => { sourceRequest.current++; setSourceOpen(false); }}><div id="evidence-body"><header className="rr-dialog-head"><div><h2>源码证据 · {sourceMetadata?.relativePath || evidence?.fileId}</h2><p>{sourceMetadata?.language || '定位读取中'} · 冻结正文 · 分页 · 只读</p></div><button className="rr-close" onClick={() => { sourceRequest.current++; setSourceOpen(false); }} aria-label="关闭证据">×</button></header><div className="rr-evidence-meta">安全路径 {sourceMetadata?.relativePath || '尚未核对'} · 共 {sourceMetadata?.lineCount ?? '未知'} 行<br />Snapshot {shortHash(sourceMetadata?.snapshot.snapshotId)} · Manifest {shortHash(sourceMetadata?.snapshot.manifestHash)}<br />原字节 SHA256 {sourceMetadata?.sourceHash || source?.sourceHash || evidence?.sourceHash || '尚未核对'}<br />安全视图 SHA256 {sourceMetadata?.viewHash || '尚未核对'}<br />引用片段 {evidence?.startLine ?? '未知'}–{evidence?.endLine ?? '未知'} · 片段 SHA256 {evidence?.excerptHash || '尚未核对'}<br /><strong>{sourceProgress}</strong> · 每段最多 200 行／24 KiB<br />引用真实不等于语义已批准；分页只读同一冻结快照，不读取当前磁盘。</div>{sourceError && <div className="rr-evidence-notice"><p role="alert" className="rr-callout rr-evidence-alert"><strong>{sourceAlertTitle}</strong>{sourceAlertBody}{sourceAlertSuffix}</p></div>}<div className="rr-source-scroll" ref={sourceScrollRef} tabIndex={0} aria-label="冻结源码片段">{sourceBusy ? <p className="rr-prose">读取完整冻结正文…（不显示旧缓存为当前证据）</p> : <>{!sourceError && !evidencePages.length && <p className="rr-prose">当前没有可显示的冻结行。</p>}{evidencePages.map(page => splitSourceLines(page.content).map((line, i) => { const lineNo = page.startLine + i, highlighted = !!evidence && lineNo >= evidence.startLine && lineNo <= evidence.endLine; return <div className={'rr-source-line' + (highlighted ? ' highlight' : '')} data-line={lineNo} key={page.startLine + ':' + i}><b>{lineNo}</b><mark>{line || ' '}</mark></div>; }))}</>}</div><footer className="rr-dialog-foot"><span className="rr-muted">{sourceProgress} · 只读</span><button className="rr-btn" onClick={() => { sourceRequest.current++; setSourceOpen(false); }}>返回审核</button></footer></div></dialog>
+      <p ref={errorRef} role="alert" className="rr-muted">{error}</p></div><footer className="rr-dialog-foot"><button className="rr-btn" onClick={() => { setDialog(null); setAck(false); }}>{dialog === 'history' ? '返回当前审核' : '返回'}</button>{dialog === 'analysis' && <><button className="rr-btn" onClick={() => { setDialog(null); setTarget(null); setSendConsent(false); }}>仅保留项目绑定</button><button className="rr-btn primary" disabled={busy || !matchesCurrentDraft || !sendConsent} onClick={start}>启动逆向</button></>}{dialog === 'plan' && <button className="rr-btn primary" disabled={busy || !ack || !plan || !view || !planMatches(plan, view, selection) || dirty} onClick={commit}>接纳选中候选</button>}{dialog === 'reconcile' && <><button className="rr-btn" disabled={busy || !permission} onClick={reconcile}>只读核对journal</button><button className="rr-btn primary" disabled={busy || !journalChecked || !ack || !result?.pending.length || !!result?.conflicts.length || !commitRequest.current || !permission} onClick={resume}>只继续未写目标</button></>}{dialog === 'reject' && <button className="rr-btn danger" disabled={busy || !ack} onClick={reject}>确认拒绝</button>}</footer></dialog>
+    <dialog className="rr-evidence-dialog" ref={sourceRef} onCancel={() => { sourceRequest.current++; setSourceOpen(false); }}><div id="evidence-body"><header className="rr-dialog-head"><div><h2>源码证据 · {sourceMetadata?.relativePath || evidence?.fileId}</h2><p>{sourceMetadata?.language || '定位读取中'} · {liveSource ? '实时源码' : sourceBusy && !sourceMetadata ? '核验中' : '冻结正文'} · 分页 · 只读</p></div><button className="rr-close" onClick={() => { sourceRequest.current++; setSourceOpen(false); }} aria-label="关闭证据">×</button></header><div className="rr-evidence-meta">安全路径 {sourceMetadata?.relativePath || '尚未核对'} · 共 {sourceMetadata?.lineCount ?? '未知'} 行<br />Snapshot {shortHash(sourceMetadata?.snapshot.snapshotId)} · Manifest {shortHash(sourceMetadata?.snapshot.manifestHash)}<br />原字节 SHA256 {sourceMetadata?.sourceHash || source?.sourceHash || evidence?.sourceHash || '尚未核对'}<br />安全视图 SHA256 {sourceMetadata?.viewHash || '尚未核对'}<br />引用片段 {evidence?.startLine ?? '未知'}–{evidence?.endLine ?? '未知'} · 片段 SHA256 {evidence?.excerptHash || '尚未核对'}<br /><strong>{sourceProgress}</strong> · 每段最多 200 行／24 KiB<br />{liveSource ? '仅读取引用附近；当前文件必须与原引用哈希一致。' : '引用真实不等于语义已批准；分页只读同一冻结快照，不读取当前磁盘。'}</div>{sourceError && <div className="rr-evidence-notice"><p role="alert" className="rr-callout rr-evidence-alert"><strong>{sourceAlertTitle}</strong>{sourceAlertBody}{sourceAlertSuffix}</p></div>}<div className="rr-source-scroll" ref={sourceScrollRef} tabIndex={0} aria-label={liveSource ? '实时源码片段' : '冻结源码片段'}>{sourceBusy ? <p className="rr-prose">正在核验源码…（不显示旧缓存为当前证据）</p> : <>{!sourceError && !evidencePages.length && <p className="rr-prose">{liveSource ? '当前没有可显示的实时行。' : '当前没有可显示的冻结行。'}</p>}{evidencePages.map(page => splitSourceLines(page.content).map((line, i) => { const lineNo = page.startLine + i, highlighted = !!evidence && lineNo >= evidence.startLine && lineNo <= evidence.endLine; return <div className={'rr-source-line' + (highlighted ? ' highlight' : '')} data-line={lineNo} key={page.startLine + ':' + i}><b>{lineNo}</b><mark>{line || ' '}</mark></div>; }))}</>}</div><footer className="rr-dialog-foot"><span className="rr-muted">{sourceProgress} · 只读</span><button className="rr-btn" onClick={() => { sourceRequest.current++; setSourceOpen(false); }}>返回审核</button></footer></div></dialog>
     <dialog className="rr-dialog" ref={scenarioRef} onCancel={() => setScenario(null)}><header className="rr-dialog-head"><h2>审核并编辑场景与AC</h2></header><div className="rr-dialog-scroll" tabIndex={0}>{scenario && <div className="rr-fields">{(['title', 'given', 'when', 'then'] as const).map(key => <label className="rr-field" key={key}>{key}<textarea className="rr-input" readOnly={!writable} value={scenario[key]} onChange={e => setScenario({ ...scenario, [key]: e.target.value })}/></label>)}<label className="rr-field">分支<select className="rr-input" disabled={!writable} value={scenario.branch} onChange={e => setScenario({ ...scenario, branch: e.target.value as ScenarioCandidate['branch'] })}>{['normal', 'alternative', 'error', 'permission', 'boundary'].map(b => <option key={b}>{b}</option>)}</select></label>{scenario.acceptance.map((a, i) => <label className="rr-field" key={a.localId}>{a.localId}<textarea className="rr-input" readOnly={!writable} value={a.text} onChange={e => setScenario({ ...scenario, acceptance: scenario.acceptance.map((v, j) => j === i ? { ...v, text: e.target.value } : v) })}/></label>)}<p className="rr-callout">修改文字不产生源码证明，关键权限、状态、写入必须重新校验证据；保存为新修订后才能prepare。</p></div>}</div><footer className="rr-dialog-foot"><button className="rr-btn" onClick={() => setScenario(null)}>返回</button><button className="rr-btn primary" disabled={!scenario || nodeLocked} onClick={() => {
             if (node && scenario)
                 updateNode({ scenarios: node.scenarios.map(s => s.localId === scenario.localId ? scenario : s) });

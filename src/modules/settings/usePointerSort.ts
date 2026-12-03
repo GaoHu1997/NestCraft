@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 export interface SortTarget { group: string; id: string; after: boolean }
+export interface SortSource { group: string; id: string }
 type Commit = (group: string, source: string, target: string, after: boolean) => void | Promise<void>;
 
 /** Keep native input focus/selection and the current scroll position through keyed DOM moves. */
@@ -28,6 +29,7 @@ export async function preserveSortFocus(action: () => void | Promise<void>) {
 /** Pointer capture works in WebView2 without HTML drag/drop or DataTransfer. */
 export function usePointerSort(commit: Commit) {
   const [target, setTarget] = useState<SortTarget | null>(null);
+  const [source, setSource] = useState<SortSource | null>(null);
   const commitRef = useRef(commit); commitRef.current = commit;
   const cancelRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelRef.current?.(), []);
@@ -40,6 +42,7 @@ export function usePointerSort(commit: Commit) {
     const handle = event.currentTarget, pointer = event.pointerId;
     const startX = event.clientX, startY = event.clientY;
     let x = startX, y = startY, dragging = false, drop: SortTarget | null = null, frame = 0, ended = false;
+    let sourceShown = false;
     const scroll = handle.closest<HTMLElement>(".set-scroll");
     const indicate = (next: SortTarget | null) => {
       if (drop?.id === next?.id && drop?.group === next?.group && drop?.after === next?.after) return;
@@ -70,14 +73,17 @@ export function usePointerSort(commit: Commit) {
       window.removeEventListener("keydown", key);
       handle.removeEventListener("lostpointercapture", cancel);
       try { if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer); } catch { /* disconnected */ }
-      setTarget(null); cancelRef.current = null;
+      setTarget(null); setSource(null); cancelRef.current = null;
     };
     const cancel = () => cleanup();
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); cleanup(); } };
     const move = (e: PointerEvent) => {
       if (e.pointerId !== pointer) return;
       x = e.clientX; y = e.clientY;
-      if (!dragging && Math.hypot(x - startX, y - startY) >= 5) dragging = true;
+      if (!dragging && Math.hypot(x - startX, y - startY) >= 5) {
+        dragging = true;
+        if (!sourceShown) { sourceShown = true; setSource({ group, id: source }); }
+      }
       if (dragging) { e.preventDefault(); hit(); }
     };
     const up = (e: PointerEvent) => {
@@ -95,5 +101,5 @@ export function usePointerSort(commit: Commit) {
     try { handle.setPointerCapture(pointer); } catch { /* window listeners still provide a safe cancellation path */ }
     frame = requestAnimationFrame(tick);
   };
-  return { target, begin, cancel: () => cancelRef.current?.() };
+  return { target, source, begin, cancel: () => cancelRef.current?.() };
 }

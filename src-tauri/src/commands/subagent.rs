@@ -1155,7 +1155,7 @@ async fn run_agent_with_dispatch(
     let grok = run.cli == "grok";
     let mut aborted = *abort_rx.borrow();
     if !aborted && grok {
-        match super::grok::stream(&mut child, &mut abort_rx, &root, &run.prompt, channel, Some(&run.task_summary), |value| {
+        match super::grok::stream(&mut child, &mut abort_rx, &root, &run.prompt, &run.model, channel, Some(&run.task_summary), |value| {
             for payload in parse_line(&value, &run.cli, &mut sink) {
                 emit(channel, run, identity, sequence, "running", payload);
             }

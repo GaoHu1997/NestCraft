@@ -766,7 +766,7 @@ window.UI = (function () {
     if (!home) return "";
     const homeCurrent = store.active === home.id;
     const homeHtml = `<div class="wtab home-tab ${homeCurrent ? "active" : ""}" role="presentation">
-      <button class="wtab-focus" type="button" data-act="switch-window" data-id="${esc(home.id)}" role="tab" aria-selected="${homeCurrent}" aria-current="${homeCurrent ? "page" : "false"}" aria-label="首页" title="首页">${icon("home", "ico-15")}</button>
+      <button class="wtab-focus" type="button" data-act="switch-window" data-id="${esc(home.id)}" role="tab" aria-selected="${homeCurrent}" aria-current="${homeCurrent ? "page" : "false"}" aria-label="首页" title="首页">${icon("home", "ico-15")}<span class="ellipsis">首页</span></button>
     </div>`;
     const objectHtml = objects.map(w => {
       const label = w.title || w.refId;
@@ -946,6 +946,7 @@ window.UI = (function () {
 
   return { D, $, $$, esc, icon, iconNames: [...iconIds], iconAliases, cliLogo, fileIcon, fileMeta, avatarImg, avatarHtml, AVATAR_LABELS, projIconId, projTile, kbIconId, kbTileColor, iconColorPair, registeredIcon, registeredColor, ICON_GROUPS, ICON_COLORS, ICON_COLOR_LABELS, PROJECT_ICON_IDS, KB_ICON_IDS, md, toc, store, render, openWindow, switchWindow, closeWindow, windowControl, activeWindow, toast, openDialog, openSubDialog, closeDialog, closeSubDialog, closeTopDialog, dlgShell, renderReqMenu, renderAIMenu };
 })();
+
 
 
 

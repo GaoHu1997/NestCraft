@@ -1122,6 +1122,7 @@ let avatarImage: { path: string; hash: string } | null = null;
     ];
   }
   on("execution_task_list", a => copy(executionTasks(str(a, "projectId"))));
+  on("execution_forward_task_list", a => copy(executionTasks(str(a, "projectId")).filter(task => !task.storyId.startsWith("flow:"))));
   on("execution_event_list", a => copy(executionEvents(String(a.taskId ?? ""))));
   function syncBatches() {
     const now = Date.now();

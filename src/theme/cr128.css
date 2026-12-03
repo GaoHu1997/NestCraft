@@ -1,5 +1,5 @@
-/* CR-128：顶部窗口标签页移至 Logo 右侧、移除面包屑与双向下折叠按钮。
-   设计基线 UI-CR128-v1，方案 LLD-CR128。仅调整顶栏窗口标签相关样式，不改业务状态。
+/* CR-128：顶部窗口标签页移至 Logo 右侧、移除面包屑与折叠下拉。
+   设计基线 UI-CR128-v4（相连式浏览器标签），方案 LLD-CR128。仅调整顶栏窗口标签相关样式。
    UI-SCROLL-001：折叠下拉滚动条按需显示，本文件不新增常显样式。 */
 
 :root,
@@ -21,18 +21,21 @@
   background: var(--line);
 }
 
-/* ============ 顶栏内嵌窗口标签栏 ============ */
+/* ============ 顶栏内嵌窗口标签栏（UI-CR128-v5 相连式 · 无灰底） ============
+   无灰色标签槽，页签直接落在白色顶栏；页签彼此贴合、相邻 1px 竖线分隔；
+   选中页签两侧竖线消失，改为主色文字 + 2px 主色下划线。 */
 .nc-topbar .nc-window-tabs {
   flex: 0 1 auto;
   min-width: 0;
   height: 36px;
   display: flex;
-  align-items: center;
-  gap: 4px;
+  align-items: flex-end;
+  gap: 0;
   padding: 0;
   margin: 0;
-  background: transparent;
   border: 0;
+  border-radius: 0;
+  background: transparent;
   overflow: hidden;
 }
 
@@ -44,31 +47,43 @@
   align-items: center;
   gap: 2px;
   margin: 0;
-  padding: 0 5px 0 10px;
-  max-width: 188px;
+  padding: 0 5px 0 9px;
+  max-width: 184px;
   min-width: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  border: 0;
+  border-radius: 7px 7px 0 0;
   background: transparent;
   color: var(--ink-2);
   font-size: 12.5px;
   line-height: 1;
   box-shadow: none;
   position: relative;
-  transition: background-color .12s var(--ease, ease), color .12s var(--ease, ease), border-color .12s var(--ease, ease);
+  transition: background-color .12s var(--ease, ease), color .12s var(--ease, ease);
 }
 
 .nc-topbar .nc-window-tab::after {
   content: none !important;
 }
 
-/* 首页：固定仅小房子图标，32×32 圆角按钮，无文字、不可关闭 */
+/* 相邻页签之间的 1px 竖线；所有相邻页签都保留，包括紧邻选中页签的那条 */
+.nc-topbar .nc-window-tab + .nc-window-tab::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+
+/* 首页：固定仅小房子图标，32×32 页签，无文字、不可关闭 */
 .nc-topbar .nc-window-tab.home-tab {
-  width: 32px;
-  min-width: 32px;
-  max-width: 32px;
-  padding: 0;
-  justify-content: center;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0 6px 0 9px;
+  justify-content: flex-start;
 }
 
 .nc-topbar .nc-window-tab:hover {
@@ -76,11 +91,24 @@
   color: var(--ink);
 }
 
+/* 选中页签：无底色、无左右分割线；主色文字 + 底部 2px 主色下划线 */
 .nc-topbar .nc-window-tab.active {
-  background: var(--primary-soft);
-  border-color: var(--primary-line);
+  background: transparent;
   color: var(--primary);
   font-weight: 600;
+  box-shadow: none;
+}
+
+.nc-topbar .nc-window-tab.active::after {
+  content: "" !important;
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary);
+  pointer-events: none;
 }
 
 .nc-topbar .nc-window-tab .nc-tab-focus {
@@ -100,9 +128,9 @@
 }
 
 .nc-topbar .nc-window-tab.home-tab .nc-tab-focus {
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 100%;
+  justify-content: flex-start;
+  flex: 1 1 auto;
+  width: auto;
 }
 
 .nc-topbar .nc-window-tab .nc-tab-focus .ico {
@@ -126,6 +154,7 @@
   white-space: nowrap;
 }
 
+/* 标签内关闭按钮 ×：常显弱化，悬停/选中/聚焦提亮，悬停变危险色 */
 .nc-topbar .nc-window-tab .nc-tab-close {
   width: 18px;
   height: 18px;
@@ -139,7 +168,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--muted-2);
-  opacity: 0;
+  opacity: .75;
   transition: opacity .12s var(--ease, ease), background-color .12s var(--ease, ease), color .12s var(--ease, ease);
 }
 
@@ -162,7 +191,6 @@
   margin-left: auto;
   padding: 0;
   border: 1px solid transparent;
-  border-left: 1px solid var(--line);
   border-radius: 6px;
   background: transparent;
   color: var(--ink-2);
@@ -324,3 +352,7 @@
     min-width: 8px;
   }
 }
+
+
+
+

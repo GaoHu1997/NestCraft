@@ -156,7 +156,9 @@ pub(crate) fn read_session(conn: &Connection, session_id: &str) -> Result<Sessio
 #[tauri::command]
 pub(crate) fn chat_session_stats(session_id: String) -> Result<SessionStats, String> {
     let guard = crate::db::conn()?;
-    read_session(guard.as_ref().ok_or("db not initialized")?, &session_id)
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::require_user_session(conn, &session_id)?;
+    read_session(conn, &session_id)
 }
 
 #[cfg(test)]

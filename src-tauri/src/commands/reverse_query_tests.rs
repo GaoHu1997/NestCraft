@@ -427,6 +427,13 @@ fn successful_finalize_result_draft_is_not_mistaken_for_initial_input_and_remain
         )))),
         json(&expected)
     );
+    let process = run_process(&f.c, &f.authority, "p", &started.id).unwrap();
+    assert_eq!(process.reads.len(), 1);
+    assert_eq!(process.reads[0].start_line, Some(1));
+    assert_eq!(process.reads[0].send_state, "possiblySent");
+    assert_eq!(process.reads[0].relative_path.as_deref(), Some(f.snapshot.files()[0].summary.relative_path.as_str()));
+    assert_eq!(process.attempts[0].phase, RequestReceiptPhase::Prepared);
+    assert_eq!(process.attempts[2].phase, RequestReceiptPhase::Finished);
     f.reopen();
     assert_eq!(
         json(readonly(&f, || found(query_request(
@@ -1077,4 +1084,127 @@ fn metadata_page_range_matches_original_frozen_byte_cap_and_next_cursor() {
     next.start_line = 3;
     let meta = readonly(&f, || source_metadata(&f.c, &f.authority, &next).unwrap());
     assert_eq!((meta.start_line, meta.end_line), (3, 3));
+}
+
+#[test]
+fn live_scope_reads_large_files_without_copying_project_bodies() {
+    let f = Fixture::new();
+    let mut text = SOURCE.to_owned();
+    for line in 5..=100_000 {
+        text.push_str(&format!("pub fn sample_{line}() -> u32 {{ {line} }}\n"));
+    }
+    std::fs::write(f.root.join("src/large.rs"), &text).unwrap();
+    std::fs::write(f.root.join("src/invalid.rs"), [0xff, 0x00]).unwrap();
+    let scope = reverse_source::live_project(&f.c, "p").unwrap();
+    let stored: String =
+        f.c.query_row(
+            "SELECT snapshotJson FROM reverse_source_snapshot WHERE id=?1",
+            [&scope.identity().snapshot_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(stored.len() < 30_000 && !stored.contains("sample_100000"));
+    let file = scope.file_for_path("src/large.rs").unwrap();
+    assert!(scope.file_for_path("../large.rs").is_none());
+    assert!(
+        scope.file_for_path("src/invalid.rs").is_some(),
+        "listing files must not open their bodies"
+    );
+    let (metadata, first) = scope
+        .read_analysis_page(&file, 1, 400, MAX_SOURCE_PAGE_BYTES)
+        .unwrap();
+    assert_eq!(metadata.line_count, 100_000);
+    let first = first.unwrap();
+    assert_eq!((first.start_line, first.end_line), (1, 400));
+    let (_, middle) = scope
+        .read_analysis_page(&file, 50_000, 80_000, MAX_SOURCE_PAGE_BYTES)
+        .unwrap();
+    let middle = middle.unwrap();
+    assert!(middle.content.starts_with("pub fn sample_50000"));
+    let (_, next) = scope
+        .read_analysis_page(
+            &file,
+            middle.next_start_line.unwrap(),
+            80_000,
+            MAX_SOURCE_PAGE_BYTES,
+        )
+        .unwrap();
+    assert_eq!(next.unwrap().start_line, middle.end_line + 1);
+    let (_, last) = scope
+        .read_analysis_page(&file, 99_999, 100_500, MAX_SOURCE_PAGE_BYTES)
+        .unwrap();
+    let last = last.unwrap();
+    assert_eq!(last.end_line, 100_000);
+    assert!(last.content.contains("sample_100000"));
+    assert_eq!(last.next_start_line, None);
+    assert!(scope
+        .read_analysis_page(&file, 100_001, u32::MAX, MAX_SOURCE_PAGE_BYTES)
+        .unwrap()
+        .1
+        .is_none());
+    let old_hash = last.source_hash;
+    std::fs::write(
+        f.root.join("src/large.rs"),
+        text.replace("100000 }", "100001 }"),
+    )
+    .unwrap();
+    assert_ne!(
+        scope
+            .read_analysis_page(&file, 100_000, 100_000, MAX_SOURCE_PAGE_BYTES)
+            .unwrap()
+            .1
+            .unwrap()
+            .source_hash,
+        old_hash
+    );
+}
+
+#[test]
+fn cr133_live_preview_is_metadata_only_and_detects_changed_scope() {
+    let f = Fixture::new();
+    std::fs::write(f.root.join("src/binary.rs"), [0xff, 0x00]).unwrap();
+    let count = || -> i64 {
+        f.c.query_row("SELECT count(*) FROM reverse_source_snapshot", [], |row| row.get(0)).unwrap()
+    };
+    let before = count();
+    let first = reverse_source::preview_live_project(&f.c, "p").unwrap();
+    let projection = serde_json::to_value(path_scope(&first)).unwrap();
+    assert_eq!(projection["paths"], serde_json::json!(["src/approval.rs", "src/binary.rs"]));
+    assert!(first.files().iter().all(|file| file.content.is_empty()));
+    assert_eq!(count(), before);
+    assert!(list_runs(&f.c, &f.authority, "p").unwrap().is_empty());
+
+    let (mut intent, budget, target) = f.intent();
+    intent.snapshot = first.identity();
+    let hash = analysis::run_plan_hash(&intent, &budget, &target, None).unwrap();
+    std::fs::write(f.root.join("src/extra.rs"), "fn extra() {} ").unwrap();
+    intent.snapshot = reverse_source::preview_live_project(&f.c, "p").unwrap().identity();
+    assert_ne!(analysis::run_plan_hash(&intent, &budget, &target, None).unwrap(), hash);
+    assert_eq!(count(), before);
+}
+
+#[test]
+fn cr133_replays_confirmed_plan_and_archive_stays_project_scoped() {
+    let f = Fixture::new();
+    let (intent, budget, target) = f.intent();
+    let hash = analysis::run_plan_hash(&intent, &budget, &target, None).unwrap();
+    let run = f.start();
+    assert!(run.id.starts_with("system-"));
+    let replay = |plan_hash| analysis::replay_confirmed_plan(
+        &f.c, "p", &intent.request_id, plan_hash, &intent.target_config_hash, &target, None, 0,
+    );
+    assert_eq!(replay(&hash).unwrap().unwrap().id, run.id);
+    assert_eq!(replay(&bytes_hash(b"new plan")).unwrap_err().code, "ANALYSIS_INTENT_CONFLICT");
+    f.c.execute("UPDATE project SET rootUri='' WHERE id='p'", []).unwrap();
+    f.c.execute("INSERT INTO project VALUES('other','code','')", []).unwrap();
+    let own = list_runs(&f.c, &f.authority, "p").unwrap();
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].id, run.id);
+    let archive = run_process(&f.c, &f.authority, "p", &run.id).unwrap();
+    assert_eq!(archive.plan.plan_hash, hash);
+    assert!(archive.plan.scope.is_some());
+    assert!(archive.events.is_empty());
+    assert!(archive.attempts.is_empty());
+    assert!(run_process(&f.c, &authority("other", "main"), "other", &run.id).is_err());
+    assert!(run_process(&f.c, &authority("p", "aux"), "p", &run.id).is_err());
 }

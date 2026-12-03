@@ -26,8 +26,9 @@ export interface TopWindowTabItem {
   kind?: string;
 }
 
-const TAB_GAP = 4;
+const TAB_GAP = 0; // UI-CR128-v4：相连式标签彼此贴合，分隔由 1px 竖线承担
 const MORE_BTN_SPACE = 32; // 28px 按钮 + 4px 间距
+const RAIL_PAD = 2; // UI-CR128-v4：标签槽左右内边距
 
 function tabIconName(kind?: string): string {
   return kind === "project" ? "folder" : kind === "knowledge-lib" ? "book" : kind === "server" ? "server" : "home";
@@ -99,7 +100,7 @@ export function useTopWindowTabs(options: {
     nav.style.flex = "0 0 auto";
     nav.style.width = boundary + "px";
 
-    const usable = Math.max(widths[0] || 32, boundary - MORE_BTN_SPACE);
+    const usable = Math.max(widths[0] || 30, boundary - MORE_BTN_SPACE - RAIL_PAD * 2);
     const keep = new Set<number>([0]); // 索引 0 为首页小房子，始终保留
     let used = widths[0] || 32;
 
@@ -259,3 +260,4 @@ export function TopWindowTabsDropdown({ anchorRef, items, onPick, onCloseTab, on
       ))}
     </div>, document.body);
 }
+

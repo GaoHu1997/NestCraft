@@ -1,6 +1,22 @@
 //! CR-112：Office文件流。复用受保护根和Windows排它提交，不设文件体积门槛。
 use super::*;
 use std::io::{Seek, SeekFrom};
+use sha2::{Digest, Sha256};
+
+pub(crate) fn copy_hash_revision(reader: &mut impl Read, writer: &mut impl Write) -> Result<(String, String), String> {
+    let mut fnv = 0xcbf29ce484222325u64;
+    let mut sha = Sha256::new();
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        super::super::onlyoffice::open_task::checkpoint()?;
+        let n = reader.read(&mut buffer).map_err(|e| format!("读取文档流失败：{e}"))?;
+        if n == 0 { break; }
+        writer.write_all(&buffer[..n]).map_err(|e| format!("写入文档流失败：{e}"))?;
+        sha.update(&buffer[..n]);
+        for byte in &buffer[..n] { fnv = (fnv ^ u64::from(*byte)).wrapping_mul(0x100000001b3); }
+    }
+    Ok((format!("fnv1a64:{fnv:016x}"), format!("{:x}", sha.finalize())))
+}
 
 pub(crate) fn copy_hash(reader: &mut impl Read, writer: &mut impl Write) -> Result<String, String> {
     let mut state = 0xcbf29ce484222325u64;

@@ -1,11 +1,6 @@
 /* UI-CR055-FEAT009-v1.1: dedicated performance surfaces, inherited tokens and UI-SCROLL-001. */
 .knowledge-workspace .kp-docs { display:flex; flex-direction:column; }
 .kp-tree-panel { display:flex; flex-direction:column; flex:1; min-height:0; }
-.kp-tree-tools { display:flex; align-items:center; gap:8px; padding:4px 6px 8px; color:var(--muted); font-size:11px; }
-.kp-tree-tools span { flex:1; }
-.kp-tree-tools button { color:var(--primary-strong); font-size:11px; flex:none; padding:4px; }
-.kp-tree-refresh { width:26px; height:26px; color:var(--muted); }
-.kp-tree-refresh.error { color:var(--danger); }
 .kp-tree-viewport { flex:1; min-height:160px; overflow:auto; position:relative; contain:layout style; }
 .kp-tree-spacer { position:relative; min-width:0; }
 .kp-tree-slot { position:absolute; left:0; right:0; height:40px; box-sizing:border-box; }
@@ -19,11 +14,6 @@
 .kp-tree-entry:hover .kp-tree-actions,.kp-tree-entry:focus-within .kp-tree-actions { visibility:visible; }
 .kp-tree-actions button { width:24px; height:28px; color:var(--muted); }
 .kp-tree-slot.keyboard-focus { outline:1px solid var(--primary); outline-offset:-1px; }
-.kp-row-state { display:grid; place-items:center; flex:0 0 auto; width:24px; height:24px; padding:0; border:0; background:transparent; color:var(--muted); }
-.kp-row-state.error { color:var(--danger); cursor:pointer; }
-.kp-row-state:disabled { cursor:default; opacity:.55; }
-.kp-spin { animation:kp-spin .9s linear infinite; }
-@keyframes kp-spin { to { transform:rotate(360deg); } }
 .kp-reading-state { padding:9px 16px; color:var(--muted); font-size:11px; background:var(--surface-2); border-bottom:1px solid var(--line-soft); }
 .kp-reading-state.error { color:var(--danger); background:var(--danger-soft); }
 .kp-coverage { padding:9px 12px; font-size:11px; line-height:1.6; background:var(--warning-soft); color:var(--warning); overflow-wrap:anywhere; }

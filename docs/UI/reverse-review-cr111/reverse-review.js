@@ -139,11 +139,14 @@
       <option value="range-invalid" ${state.evidenceMode==='range-invalid'?'selected':''}>页范围越界</option>
       <option value="loading" ${state.evidenceMode==='loading'?'selected':''}>加载中</option>
       <option value="stale" ${state.evidenceMode==='stale'?'selected':''}>来源已变化</option>
+      <option value="live" ${state.evidenceMode==='live'?'selected':''}>实时引用附近</option>
+      <option value="live-stale" ${state.evidenceMode==='live-stale'?'selected':''}>实时来源已变化</option>
       <option value="denied" ${state.evidenceMode==='denied'?'selected':''}>范围拒绝</option>
     </select></label>`;
   }
   function evidenceNotice() {
     const messages = {
+      'live-stale': ['实时证据未确认','当前源码与原引用不一致；保留候选，重新分析后再审核。'],
       'page-failure': ['冻结正文未完整 · 后页读取失败','已成功读取的冻结行仍可查看；后续页读取失败（source_changed）。当前只展示已读部分，不宣称完整文件或完整证据。'],
       'range-invalid': ['冻结正文未完整 · 页范围越界','宿主返回的下一页终点 480 超出冻结总行数 460，异常页已丢弃；已成功读取的 1–200 行仍可查看，但完整正文未确认。'],
       stale: ['当前引用已失效 · 未读取正文','冻结源码 hash 已变化；当前来源不能继续作为该引用的证据。保留候选，重新冻结后再审核。'],
@@ -154,6 +157,7 @@
     return item ? `<div class="rr-callout rr-evidence-alert ${state.evidenceMode==='loading'?'':'warn'}" role="${state.evidenceMode==='loading'?'status':'alert'}"><strong>${item[0]}</strong><p>${item[1]}</p></div>` : '';
   }
   function evidenceProgress(loadedEnd, lineCount) {
+    if (state.evidenceMode.startsWith('live')) return loadedEnd ? `已读取引用附近 · 共 ${lineCount} 行` : '未显示实时源码';
     if (!loadedEnd) return state.evidenceMode==='loading' ? '尚未加载冻结行' : '没有可显示的已读行';
     if (state.evidenceComplete) return `完整冻结正文 1–${lineCount} · 分页读取完成`;
     return `已加载 1–${loadedEnd} / 共 ${lineCount} 行 · 完整正文未确认`;
@@ -182,17 +186,18 @@
   function renderEvidence(claim, source) {
     const lineCount = source.text.split('\n').length;
     const snapshot = F.coverage.snapshots.reservation;
+    const live = state.evidenceMode.startsWith('live');
     const loadedEnd = state.evidencePages.length ? state.evidencePages[state.evidencePages.length - 1].endLine : 0;
     const rendered = state.evidencePages.flatMap(page => page.content ? page.content.split('\n').map((line, index) => {
       const lineNo = page.startLine + index;
       const highlighted = lineNo >= claim.evidence.startLine && lineNo <= claim.evidence.endLine;
       return `<div class="rr-source-line ${highlighted?'highlight':''}" data-line="${lineNo}"><b>${lineNo}</b><mark>${esc(line)||' '}</mark></div>`;
     }) : []).join('');
-    $('#evidence-body').innerHTML = `<header class="rr-dialog-head"><div><h2 id="evidence-title">源码证据 · ${esc(source.path)}</h2><p>${esc(source.language || 'typescript')} · 冻结正文 · 分页 · 只读</p></div><button class="rr-close" data-action="evidence-close" type="button" aria-label="关闭证据">×</button></header>
-      <div class="rr-evidence-meta">安全路径 ${esc(source.path)} · 共 ${lineCount} 行<br>Snapshot ${esc(shortHash(snapshot.snapshotId))} · Manifest ${esc(shortHash(snapshot.manifestHash))}<br>原字节 SHA256 ${esc(source.hash)}<br>安全视图 SHA256 ${esc(source.hash)}<br>引用片段 ${esc(claim.evidence.startLine)}–${esc(claim.evidence.endLine)} · 片段 SHA256 ${esc(claim.evidence.excerptHash)}<br><strong>${esc(evidenceProgress(loadedEnd, lineCount))}</strong> · 每段最多 200 行／24 KiB<br>引用真实不等于语义已批准；分页只读同一冻结快照，不读取当前磁盘。</div>
+    $('#evidence-body').innerHTML = `<header class="rr-dialog-head"><div><h2 id="evidence-title">源码证据 · ${esc(source.path)}</h2><p>${esc(source.language || 'typescript')} · ${live?'实时源码':'冻结正文'} · 分页 · 只读</p></div><button class="rr-close" data-action="evidence-close" type="button" aria-label="关闭证据">×</button></header>
+      <div class="rr-evidence-meta">安全路径 ${esc(source.path)} · 共 ${lineCount} 行<br>Snapshot ${esc(shortHash(snapshot.snapshotId))} · Manifest ${esc(shortHash(snapshot.manifestHash))}<br>原字节 SHA256 ${esc(source.hash)}<br>安全视图 SHA256 ${esc(source.hash)}<br>引用片段 ${esc(claim.evidence.startLine)}–${esc(claim.evidence.endLine)} · 片段 SHA256 ${esc(claim.evidence.excerptHash)}<br><strong>${esc(evidenceProgress(loadedEnd, lineCount))}</strong> · 每段最多 200 行／24 KiB<br>${live?'仅读取引用附近；当前文件必须与原引用哈希一致。':'引用真实不等于语义已批准；分页只读同一冻结快照，不读取当前磁盘。'}</div>
       ${evidenceModeSelect()}
       ${evidenceNotice()}
-      <div class="rr-source-scroll" id="source-scroll" tabindex="0" aria-label="冻结源码片段">${rendered || `<p class="rr-prose" style="padding:18px">${state.evidenceMode==='loading'?'读取完整冻结正文…':'当前没有已成功读取的冻结行。'}</p>`}</div>
+      <div class="rr-source-scroll" id="source-scroll" tabindex="0" aria-label="${live?'实时源码片段':'冻结源码片段'}">${rendered || `<p class="rr-prose" style="padding:18px">${state.evidenceMode==='loading'?'读取完整冻结正文…':live?'当前没有可显示的实时行。':'当前没有已成功读取的冻结行。'}</p>`}</div>
       <footer class="rr-dialog-foot"><span class="rr-muted">${esc(evidenceProgress(loadedEnd, lineCount))} · 只读</span><button class="rr-btn" data-action="evidence-close" type="button">返回审核</button></footer>`;
     if (!$('#evidence-dialog').open) $('#evidence-dialog').showModal();
     if (!state.evidencePages.length) return;
@@ -206,7 +211,12 @@
     state.activeEvidence=id; state.evidenceMode=mode; state.evidencePages=[]; state.evidenceComplete=false; state.evidenceError='';
     event('evidence.open',{claimId:id,mode});
     renderEvidence(claim,source);
-    if (['loading','stale','denied'].includes(mode)) return;
+    if (['loading','stale','denied','live-stale'].includes(mode)) return;
+    if (mode === 'live') {
+      const lines = source.text.split('\n'), startLine = Math.max(1, claim.evidence.startLine - 3), endLine = Math.min(lines.length, claim.evidence.endLine + 3);
+      state.evidencePages = [{startLine,endLine,content:lines.slice(startLine-1,endLine).join('\n')}]; state.evidenceComplete = true;
+      renderEvidence(claim,source); return;
+    }
     let startLine=1, guard=0;
     while (startLine && startLine <= source.text.split('\n').length && guard < 8) {
       guard++;

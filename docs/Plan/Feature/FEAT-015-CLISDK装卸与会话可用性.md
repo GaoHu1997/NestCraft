@@ -16,6 +16,7 @@
 - [STORY-070：CLI 命令工具选择](../Story/STORY-070-CLI命令工具选择.md)：[CR-053](../../PRD/CR-053-CLI命令工具可选.md)，需求已确认、设计待评审；按 CLI 能力分层提供检测／选择，未实现。
 - [STORY-077：CLI 与 SDK 管理评审调整](../Story/STORY-077-CLI与SDK管理评审调整.md)：[CR-059](../../PRD/CR-059-设置中心评审调整.md) D/E，Grok 标志居中（2026-11-23 修正 viewBox）、移除任务难度/CLI 级类型、任务模型路由（单行折叠、标签样式统一、模型标签悬浮 × 删除、兜底不可删且含思考等级；默认仅兜底、新增≤5）、权限中文挡位与侧栏一致、缓存先行快速加载、SDK 图2样式与版本下拉十版；**2026-11-23 已实现到正式软件，验证中、待验收**。替代 STORY-056 的 CLI 级任务门槛偏好。
 - [STORY-083：修正 grok CLI 适配器](../Story/STORY-083-修正grok-CLI适配器.md)：[CR-064](../../PRD/CR-064-修正grok-CLI适配器.md)，修正启动参数（`--output-format streaming-json`）、思考档位 `--reasoning-effort`、MCP 注入（`GROK_HOME` 隔离）与 `XAI_API_KEY` 认证；已实现待验收。
+- [BUG-044：Grok 会话模型选择未生效](../../PRD/BUG-044-Grok会话模型选择未生效.md)：2026-12-03 修复 ACP 会话只依赖 `--model`、首轮回退 `grok-4.6` 导致供应商 404 的问题；显式写入并确认模型后才发送 prompt。方案见 [LLD-BUG044](../../LLD/LLD-BUG044-Grok-ACP模型协商.md)，源码修复、7 项定向单测与真实 Grok CLI ACP 合成探针已通过，**待验收**；未替换便携版，真实 TierFlow 会话端到端未复验。
 
 ## 关联与证据
 

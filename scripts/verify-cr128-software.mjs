@@ -67,6 +67,7 @@ try {
       legacyBelowHeader: !!document.querySelector(".nc-app > .nc-window-tabs"),
       tabCount: document.querySelectorAll(".nc-window-tab").length,
       homeHasLabel: !!home?.querySelector(".nc-tab-label"),
+      homeLabelText: home?.querySelector(".nc-tab-label")?.textContent || "",
       homeAria: focus?.getAttribute("aria-label"),
       homeIcon: focus?.querySelector("svg")?.getAttribute("data-icon"),
       homeHasClose: !!home?.querySelector(".nc-tab-close"),
@@ -77,7 +78,7 @@ try {
   })()`);
   check("SC1-无面包屑", !s1.hasContext, s1);
   check("SC1-页签条在顶栏内且无独立第二行", s1.navParentInHeader && !s1.legacyBelowHeader, s1);
-  check("SC1-首页仅小房子图标不可关闭", s1.tabCount === 1 && !s1.homeHasLabel && s1.homeAria === "首页" && s1.homeIcon === "home" && !s1.homeHasClose, s1);
+  check("SC1-首页为小房子图标+「首页」文字且不可关闭", s1.tabCount === 1 && s1.homeHasLabel && s1.homeLabelText === "首页" && s1.homeAria === "首页" && s1.homeIcon === "home" && !s1.homeHasClose, s1);
   check("SC1-未溢出折叠按钮不出现不占位", s1.moreHidden === true && s1.moreDisplay === "none", s1);
   await shot("01-home-only-light", { x: 0, y: 0, width: 1440, height: 120 });
 
@@ -95,7 +96,7 @@ try {
   check("SC2-可打开项目窗口", cardCount1 >= 1 && await js(`document.querySelectorAll(".nc-window-tab.object-tab").length`) === 1, { cardCount: cardCount1 });
 
   // 切到 1024 宽度以便 4 个项目标签触发溢出
-  await cdp("Emulation.setDeviceMetricsOverride", { width: 1024, height: 720, deviceScaleFactor: 1, mobile: false });
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 800, height: 720, deviceScaleFactor: 1, mobile: false });
   await delay(200);
   await js(`(()=>{window.dispatchEvent(new Event("resize"));})()`);
   await delay(200);
@@ -126,7 +127,30 @@ try {
     };
   })()`);
   check("SC2-标签到收起边界溢出时折叠按钮出现并固定右端", s2.hiddenCount > 0 && s2.moreHidden === false && s2.moreIcon === "chevronsDown" && s2.moreAria.includes(String(s2.hiddenCount)) && Math.abs(s2.navWidth - s2.boundary) <= 2 && Math.abs(s2.rightGap) <= 4 && !s2.overflowX, s2);
-  await shot("02-overflow-column-boundary-1024", { x: 0, y: 0, width: 1024, height: 120 });
+  await shot("02-overflow-column-boundary-800", { x: 0, y: 0, width: 800, height: 120 });
+
+  // UI-CR128-v4：相连式浏览器标签——标签贴合无间隙、相邻有 1px 竖线；选中页签两侧竖线消失且为白卡
+  const cardInfo = await js(`(()=>{
+    const nav=document.querySelector(".nc-topbar .nc-window-tabs");
+    const tabs=[...nav.querySelectorAll(":scope > .nc-window-tab")].filter(t=>!t.hidden);
+    const gaps=tabs.slice(1).map((t,i)=>Math.round(t.getBoundingClientRect().left - tabs[i].getBoundingClientRect().right));
+    const active=nav.querySelector(".nc-window-tab.active");
+    const actIdx=tabs.indexOf(active);
+    const lineOn=t=>{const b=getComputedStyle(t,"::before");return b.content!=="none"&&b.width==="1px"&&b.display!=="none";};
+    const cs=active?getComputedStyle(active):null;
+    return { visible:tabs.length, gaps, railBg:getComputedStyle(nav).backgroundColor, railPad:getComputedStyle(nav).paddingLeft,
+      activeBg:cs?cs.backgroundColor:null, activeWeight:cs?cs.fontWeight:null,
+      prevHasLine: actIdx>0 ? lineOn(tabs[actIdx-1]) : null,
+      selfHasLine: actIdx>=0 ? lineOn(active) : null };
+  })()`);
+  const underline = await js(`(()=>{const a=document.querySelector(".nc-topbar .nc-window-tab.active");const s=a?getComputedStyle(a,"::after"):null;return s?{h:s.height,bg:s.backgroundColor,pos:s.position}:null;})()`);
+  const lineEverywhere = await js(`(()=>{const tabs=[...document.querySelectorAll(".nc-topbar .nc-window-tab")].filter(t=>!t.hidden);return tabs.map((t,i)=>({i,active:t.classList.contains("active"),line:i===0?null:(getComputedStyle(t,"::before").display!=="none"&&getComputedStyle(t,"::before").width==="1px")}));})()`);
+  check("SC2-无灰底槽、标签贴合、所有相邻竖线均保留（含选中页签两侧）、选中为主色下划线",
+    cardInfo.visible >= 2 && cardInfo.gaps.every(g=>g === 0) && cardInfo.railBg === "rgba(0, 0, 0, 0)" && cardInfo.railPad === "0px"
+      && cardInfo.activeBg === "rgba(0, 0, 0, 0)" && Number(cardInfo.activeWeight) >= 600
+      && lineEverywhere.filter(x=>x.i>0).every(x=>x.line === true)
+      && underline && underline.h === "2px" && underline.bg === "rgb(43, 108, 246)" && underline.pos === "absolute",
+    { ...cardInfo, underline, lineEverywhere });
 
   // 点击折叠按钮：仅列出被折叠标签，点选切换
   await js(`(()=>{const more=document.querySelector(".nc-tabs-more"); more.click();})()`);
@@ -144,7 +168,7 @@ try {
   })()`);
   const hiddenCount2 = s2.hiddenCount;
   check("SC2-折叠下拉仅列出被折叠隐藏的标签页", popInfo.open && popInfo.rowCount === hiddenCount2 && !popInfo.overlapsVisible && popInfo.expanded === "true", { popInfo, hiddenCount2 });
-  await shot("03-fold-dropdown-only-hidden", { x: 0, y: 0, width: 1024, height: 360 });
+  await shot("03-fold-dropdown-only-hidden", { x: 0, y: 0, width: 800, height: 360 });
 
   const pickResult = await js(`(()=>{
     const row=document.querySelector(".nc-tabs-pop-row .nc-tabs-pop-pick");
@@ -168,7 +192,7 @@ try {
   await delay(200);
   const darkOk = await js(`document.documentElement.getAttribute("data-theme")==="dark"`);
   check("SC3-深色主题顶栏标签与折叠下拉渲染", darkOk, { darkOk });
-  await shot("04-fold-dropdown-dark", { x: 0, y: 0, width: 1024, height: 360 });
+  await shot("04-fold-dropdown-dark", { x: 0, y: 0, width: 800, height: 360 });
   await js(`(()=>{const p=document.querySelector(".nc-tabs-pop-close");  /* no-op */})()`);
   await js(`(()=>{document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));})()`);
   await delay(100);
@@ -206,3 +230,9 @@ try {
   server.close();
   process.exit(process.exitCode || 0);
 }
+
+
+
+
+
+

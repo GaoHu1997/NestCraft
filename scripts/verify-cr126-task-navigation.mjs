@@ -40,9 +40,9 @@ await page.addInitScript(() => {
     value.invoke=async(cmd,args={})=>{
       const query=new URLSearchParams(location.search), mode=query.get('tasks')||'normal';
       const record=()=>window.cr121Fixture.calls.push({cmd,args:structuredClone(args)});
-      if(cmd==='execution_task_list'){
+      if(cmd==='execution_forward_task_list'){
         record();if(mode==='error')throw '隔离夹具：任务读取失败';if(mode==='loading')return new Promise(()=>{});if(mode==='empty')return [];
-        return [...Array.from({length:mode==='scroll'?45:3},(_,i)=>({id:`task-${i+1}`,projectId:'fixture-project',batchId:i<2?'batch-1':'batch-2',storyId:`STORY-${String(i+1).padStart(3,'0')}`,featureId:'FEAT-031',status:i===1?'blocked':'running',revision:1,fencingToken:1,currentAttemptId:`attempt-${i+1}`,activeKeyHeld:i!==1,stopPending:false,finalBlocked:false,blockedReason:i===1?'等待上游验证通过':null})),{id:'internal-flow-task',storyId:'flow:fixture:attempt:call',projectId:'fixture-project',batchId:'flow-batch',status:'succeeded'}];
+        return Array.from({length:mode==='scroll'?45:3},(_,i)=>({id:`task-${i+1}`,projectId:'fixture-project',batchId:i<2?'batch-1':'batch-2',storyId:`STORY-${String(i+1).padStart(3,'0')}`,featureId:'FEAT-031',status:i===1?'blocked':'running',revision:1,fencingToken:1,currentAttemptId:`attempt-${i+1}`,activeKeyHeld:i!==1,stopPending:false,finalBlocked:false,blockedReason:i===1?'等待上游验证通过':null}));
       }
       if(cmd==='execution_event_list'){
         record();return Array.from({length:mode==='scroll'?70:3},(_,i)=>({seq:i+1,eventId:`event-${i}`,eventType:'task.checkpoint',taskId:args.taskId,attemptId:'attempt-1',taskRevision:1,taskFence:1,payloadJson:'合成隔离事件',createdAt:1796115600000+i*1000}));
@@ -97,7 +97,7 @@ try{
     if(theme==='dark'){await shot('software-dispatch-dark');await nav().screenshot({path:resolve(out,'software-menu-dark.png')});}
   }
   await page.locator('.dispatch-sync-records>summary').click();await page.waitForSelector('.sync-diff-col');await check('同步差异滚动四态及父区隔离',async()=>scrollCheck('.sync-diff-col:first-child','software-sync-scroll'));
-  for(const mode of ['empty','loading','error']){await open('tasks='+mode);await check(`派发${mode}状态保留两菜单`,async()=>{assert.equal(await nav().getByRole('button').count(),2);assert.equal(await page.locator('.task-row').count(),0);assert.match(await page.locator('.tasks-pane').innerText(),mode==='empty'?/没有可读取的运行/:mode==='loading'?/读取任务/:/无法读取任务/);await shot('software-'+mode);});}
+  for(const mode of ['empty','loading','error']){await open('tasks='+mode);await check(`派发${mode}状态保留两菜单`,async()=>{assert.equal(await nav().getByRole('button').count(),2);assert.equal(await page.locator('.task-row').count(),0);assert.match(await page.locator('.tasks-pane').innerText(),mode==='empty'?/该项目还没有任务/:mode==='loading'?/读取任务/:/无法读取任务/);await shot('software-'+mode);});}
   await page.goto(base+'&scope=work');await page.waitForSelector('[data-node-id="start"]');await check('办公入口与完整编排保持',async()=>{assert.equal(await page.getByRole('navigation',{name:'任务二级菜单'}).count(),0);assert.match(await page.getByRole('tablist',{name:'项目页签'}).innerText(),/文档[\s\S]*编排[\s\S]*成果/);});
   // 同条件截图只对本次菜单区域；原任务正文数据／字段沿用既有正式实现，不冒充全页一致。
   const design=await browser.newPage({viewport:{width:1440,height:900}});

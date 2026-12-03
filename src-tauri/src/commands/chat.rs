@@ -105,7 +105,12 @@ fn reserve_turn_on(conn: &rusqlite::Connection, session_id: &str) -> Result<(Run
 
 #[tauri::command]
 pub fn chat_status(id: String) -> bool {
-    RUNNING.lock().map(|r| r.contains_key(&id)).unwrap_or(true)
+    if db::conn().and_then(|guard| {
+        require_user_session(guard.as_ref().ok_or("db not initialized")?, &id)
+    }).is_err() {
+        return false;
+    }
+    is_running(&id)
 }
 
 /// BUG-004：绑定派生用的运行态。锁失败时按「运行中」保守处理，宁可不显示阻塞也不误锁输入。
@@ -231,14 +236,47 @@ const SESSION_COLUMNS: &str = "s.id, s.projectId, s.serverId, s.title, s.cliId, 
 
 // ---------- 会话 CRUD ----------
 
+/// 受管运行由宿主建立回执绑定，旧会话没有绑定时保留原有归属。
+fn user_session_predicate(conn: &rusqlite::Connection) -> Result<&'static str, String> {
+    let has_bindings: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='execution_consumer_session_v1')",
+        [], |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    if !has_bindings {
+        return Ok("s.id NOT GLOB 'agent-*'");
+    }
+    Ok("s.id NOT GLOB 'agent-*' AND NOT EXISTS (
+        SELECT 1 FROM execution_consumer_session_v1 binding
+        JOIN execution_worker_receipt receipt ON receipt.id=binding.receiptId AND receipt.projectId=s.projectId
+        WHERE binding.sessionId=s.id
+          AND json_extract(binding.identityJson, '$.session')=s.id
+          AND json_extract(binding.identityJson, '$.receipt')=receipt.id
+          AND json_extract(binding.identityJson, '$.run.projectId')=receipt.projectId
+          AND json_extract(binding.identityJson, '$.run.taskId')=receipt.taskId
+          AND json_extract(binding.identityJson, '$.run.attemptId')=receipt.attemptId
+          AND json_extract(binding.identityJson, '$.run.taskFence')=receipt.taskFence
+          AND json_extract(binding.identityJson, '$.run.planHash')=receipt.planHash
+    )")
+}
+
+pub(crate) fn require_user_session(conn: &rusqlite::Connection, id: &str) -> Result<(), String> {
+    let predicate = user_session_predicate(conn)?;
+    let visible: bool = conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM session s WHERE s.id=?1 AND {predicate})"),
+        [id], |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    if visible { Ok(()) } else { Err("会话不存在".into()) }
+}
+
 #[tauri::command]
 pub fn chat_sessions(project_id: Option<String>) -> Result<Vec<SessionMeta>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    let predicate = user_session_predicate(conn)?;
     let sql = format!(
-        "SELECT {} FROM session s {} ORDER BY s.updatedAt DESC",
+        "SELECT {} FROM session s WHERE {predicate} {} ORDER BY s.updatedAt DESC",
         SESSION_COLUMNS,
-        match &project_id { Some(_) => "WHERE s.projectId = ?1", None => "" }
+        match &project_id { Some(_) => "AND s.projectId = ?1", None => "" }
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = if let Some(pid) = &project_id {
@@ -323,7 +361,7 @@ pub(crate) fn sessions_page_query(
         (None, None) => ("s.projectId IS NULL AND s.serverId IS NULL", vec![]),
     };
 
-    let mut where_sql = scope_sql.to_string();
+    let mut where_sql = format!("{scope_sql} AND {}", user_session_predicate(conn)?);
     let mut where_params = scope_params;
     if let Some(kw) = keyword {
         where_sql.push_str(" AND s.title LIKE ? ESCAPE '\\'");
@@ -460,7 +498,7 @@ fn create_or_reuse_session(conn: &rusqlite::Connection, options: SessionCreateOp
     let permission_mode = if use_defaults {
         Some(defaults::default_permission(&tx, runner, cli_id)?)
     } else { permission_id.map(|mode| validate_session_permission(runner, mode).map(str::to_string)).transpose()? };
-    let id = new_id("sess");
+    let id = new_id("user");
     let now = now_ms();
     tx.execute(
         "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, runner, permissionMode)
@@ -473,14 +511,15 @@ fn create_or_reuse_session(conn: &rusqlite::Connection, options: SessionCreateOp
 }
 
 fn reusable_project_draft(conn: &rusqlite::Connection, project: &str) -> Result<Option<String>, String> {
-    let mut stmt = conn.prepare(
-        "SELECT s.id FROM session s WHERE s.projectId=?1 AND s.serverId IS NULL
+    let predicate = user_session_predicate(conn)?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT s.id FROM session s WHERE s.projectId=?1 AND s.serverId IS NULL AND {predicate}
          AND s.sessionRole='ordinary' AND s.featureId IS NULL AND s.nativeThreadRef IS NULL
          AND s.nativeConfirmedTurnId IS NULL
          AND NOT EXISTS(SELECT 1 FROM message m WHERE m.sessionId=s.id)
          AND NOT EXISTS(SELECT 1 FROM execution_session_turn t WHERE t.sessionId=s.id)
          ORDER BY (length(s.draft)>0) DESC,s.updatedAt DESC,s.id DESC"
-    ).map_err(|e| e.to_string())?;
+    )).map_err(|e| e.to_string())?;
     let ids = stmt.query_map([project], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
     for id in ids {
         let id = id.map_err(|e| e.to_string())?;
@@ -493,15 +532,20 @@ fn reusable_project_draft(conn: &rusqlite::Connection, project: &str) -> Result<
 pub fn chat_session_get(id: String) -> Result<SessionMeta, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
+    load_session(conn, &id)
+}
+
+pub(super) fn load_session(conn: &rusqlite::Connection, id: &str) -> Result<SessionMeta, String> {
     // BUG-024：只恢复本会话已核验的遗留停止线程；失败不影响历史查看。
-    if !is_running(&id) {
+    if !is_running(id) {
         if let Ok(root) = crate::storage_layout::root() {
-            let _ = crate::commands::chat_recovery::recover_codex_binding(conn, &id, &root, None);
+            let _ = crate::commands::chat_recovery::recover_codex_binding(conn, id, &root, None);
         }
     }
     conn.query_row(
         &format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS),
-        [&id],
+        [id],
         session_row,
     )
     .map_err(|e| e.to_string())
@@ -522,6 +566,7 @@ fn validate_session_permission<'a>(runner: &str, permission_id: &'a str) -> Resu
 pub fn chat_session_set_permission(id: String, permission_id: String) -> Result<SessionMeta, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
     let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
     if running.contains_key(&id) { return Err("会话运行中或有待审操作，禁止修改执行配置".into()); }
     let sql = format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS);
@@ -556,6 +601,7 @@ pub fn chat_session_update(
 ) -> Result<Option<SessionMeta>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
     let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
     if ordinary_configuration == Some(true) {
         if running.contains_key(&id) { return Err("会话运行中或有待审操作，禁止修改执行配置".into()); }
@@ -693,6 +739,7 @@ fn configure_ordinary_session(
 pub fn chat_session_delete(id: String) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
     let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
     if running.contains_key(&id) {
         return Err("会话运行中，先停止再删除".into());
@@ -711,6 +758,7 @@ pub fn chat_session_pin(id: String, pinned: bool) -> Result<SessionMeta, String>
     {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
+        require_user_session(conn, &id)?;
         let value = if pinned { now_ms() } else { 0 };
         let changed = conn
             .execute("UPDATE session SET pinnedAt=?1 WHERE id=?2", rusqlite::params![value, &id])
@@ -742,6 +790,7 @@ pub fn chat_session_fork(id: String) -> Result<SessionMeta, String> {
 
 /// CR-065：分叉实现（命令与单测共用）。复制元信息与消息，不继承原生线程绑定。
 fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String> {
+    require_user_session(conn, id)?;
     let (role, project_id, server_id, cli_id, provider_id, model_id, effort, title, feature_id, feature_title, feature_hash, runner, permission_mode): (
         String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>,
     ) = conn
@@ -757,7 +806,7 @@ fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String>
     lifecycle::reconcile_old_epoch(conn, id, lifecycle::owner_epoch())?;
     lifecycle::require_settled_current_epoch(conn, id)?;
 
-    let new_session_id = new_id("sess");
+    let new_session_id = new_id("user");
     let now = now_ms();
     let forked_title = format!("分叉 · {title}");
 
@@ -802,15 +851,25 @@ fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String>
 pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    crate::commands::platform_turn_lifecycle::reconcile_old_epoch(conn,&session_id,
-        crate::commands::platform_turn_lifecycle::owner_epoch())?;
-    let interrupted: std::collections::BTreeMap<_,_>=crate::commands::platform_turn_lifecycle::interrupted_for_session(conn,&session_id)?
+    require_user_session(conn, &session_id)?;
+    let mut messages = load_messages(conn, &session_id)?;
+    let legacy_timing = work_timing::legacy_timing_input(conn, &session_id, &messages);
+    drop(guard);
+    if let (Some(input), Ok(root)) = (legacy_timing, crate::storage_layout::root()) {
+        work_timing::restore_legacy_duration(input, &session_id, &root, &mut messages);
+    }
+    Ok(messages)
+}
+
+pub(super) fn load_messages(conn: &rusqlite::Connection, session_id: &str) -> Result<Vec<ChatMessage>, String> {
+    lifecycle::reconcile_old_epoch(conn, session_id, lifecycle::owner_epoch())?;
+    let interrupted: BTreeMap<_, _> = lifecycle::interrupted_for_session(conn, session_id)?
         .into_iter().map(|record|(record.turn_id.clone(),record)).collect();
     let mut stmt = conn
         .prepare("SELECT id, sessionId, role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([&session_id], |r| {
+        .query_map([session_id], |r| {
             Ok(ChatMessage {
                 content: r.get(3)?,
                 created_at: r.get(7)?,
@@ -829,21 +888,18 @@ pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
         let turn=if message.role=="user" {interrupted.get(&message.id)} else {None};
         messages.push(message.clone());
         if let Some(record)=turn {
-            messages.push(crate::commands::platform_turn_lifecycle::projection_message(conn,&session_id,record)?);
+            messages.push(lifecycle::projection_message(conn, session_id, record)?);
         }
-    }
-    let legacy_timing = work_timing::legacy_timing_input(conn, &session_id, &messages);
-    drop(stmt);
-    drop(guard);
-    if let (Some(input), Ok(root)) = (legacy_timing, crate::storage_layout::root()) {
-        work_timing::restore_legacy_duration(input, &session_id, &root, &mut messages);
-
     }
     Ok(messages)
 }
 
 #[tauri::command]
 pub fn chat_abort(session_id: String) -> Result<(), String> {
+    {
+        let guard = db::conn()?;
+        require_user_session(guard.as_ref().ok_or("db not initialized")?, &session_id)?;
+    }
     crate::commands::model_routing_gateway::cancel_session(&session_id);
     crate::commands::platform_agent::invalidate_approvals(&session_id);
     if let Some(entry) = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?.get(&session_id) {
@@ -855,6 +911,10 @@ pub fn chat_abort(session_id: String) -> Result<(), String> {
 /// 一次性工具审批。请求只在当前运行实例存活时有效。
 #[tauri::command]
 pub fn chat_approve_tool(session_id: String, request_id: String, decision: String) -> Result<(), String> {
+    {
+        let guard = db::conn()?;
+        require_user_session(guard.as_ref().ok_or("db not initialized")?, &session_id)?;
+    }
     if request_id.starts_with("platform-approval-") {
         super::platform_agent::approve_platform_tool(&session_id, &request_id, &decision)
     } else if super::platform_agent::uses_platform_approval(&request_id) {
@@ -892,6 +952,7 @@ pub async fn chat_send(
     let is_platform = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
+        require_user_session(conn, &payload.session_id)?;
         let runner: Option<String> = conn
             .query_row("SELECT runner FROM session WHERE id=?1", [&payload.session_id], |r| r.get(0))
             .map_err(|_| "会话不存在".to_string())?;
@@ -1141,7 +1202,7 @@ pub async fn chat_send(
         let mut current_child = child;
         let mut result = loop {
             let run = if cli_id2 == "grok" {
-                run_grok_stream(current_child, abort_rx.clone(), project_root.as_deref(), &prompt, &session_id2, &turn_id, &channel).await
+                run_grok_stream(current_child, abort_rx.clone(), project_root.as_deref(), &prompt, &model_id, &session_id2, &turn_id, &channel).await
             } else {
                 run_cli_stream(current_child, abort_rx.clone(), &cli_id2, &prompt, &session_id2, &turn_id, &channel).await
             };
@@ -2303,7 +2364,7 @@ async fn run_cli_stream(
 
 async fn run_grok_stream(
     mut child: Child, mut abort: watch::Receiver<bool>, cwd: Option<&str>, prompt: &str,
-    session_id: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
+    model_id: &str, session_id: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<StreamOutcome, StreamFailure> {
     let mut out = StreamOutcome::default();
     out.persistence_key = Some((turn_id.to_owned(), now_ms()));
@@ -2316,7 +2377,7 @@ async fn run_grok_stream(
         let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
     }));
     let mut last_checkpoint = std::time::Instant::now();
-    let result = super::grok::stream(&mut child, &mut abort, &cwd, prompt, channel, None, |value| {
+    let result = super::grok::stream(&mut child, &mut abort, &cwd, prompt, model_id, channel, None, |value| {
         parse_cli_line(&value, "grok", &mut out, channel);
         if out.has_progress() && last_checkpoint.elapsed().as_secs() >= 1 {
             checkpoint_output(session_id, &out)?;
@@ -3282,12 +3343,7 @@ pub fn chat_action_status(session_id: String) -> Result<ChatActionStatus, String
     }
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("数据库未初始化")?;
-    let exists: i64 = conn
-        .query_row("SELECT COUNT(*) FROM session WHERE id=?1", [&sid], |r| r.get(0))
-        .map_err(|e| format!("查询会话失败：{e}"))?;
-    if exists == 0 {
-        return Err("会话不存在或已被删除".into());
-    }
+    require_user_session(conn, &sid)?;
     let running = RUNNING
         .lock()
         .map_err(|_| "会话运行状态不可用".to_string())?
@@ -3816,6 +3872,51 @@ mod tests {
 
     fn expect_ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn cr133_only_trusted_task_sessions_are_excluded_from_user_history() {
+        let conn = page_conn();
+        seed(&conn, "sess-old", Some("p1"), None, "普通聊天", 1);
+        seed(&conn, "sess-manual-feature", Some("p1"), None, "手动特性会话", 2);
+        seed(&conn, "consumer-session-unclaimed", Some("p1"), None, "未认领旧聊天", 3);
+        seed(&conn, "consumer-session-bound", Some("p1"), None, "内部执行", 4);
+        seed(&conn, "agent-new", Some("p1"), None, "内部执行", 5);
+        conn.execute_batch("UPDATE session SET sessionRole='executor',featureId='FEAT-001' WHERE id='sess-manual-feature';
+            UPDATE session SET pinnedAt=99 WHERE id='consumer-session-bound';
+            CREATE TABLE execution_worker_receipt(id TEXT PRIMARY KEY,projectId TEXT,taskId TEXT,attemptId TEXT,taskFence INTEGER,planHash TEXT,state TEXT);
+            CREATE TABLE execution_consumer_session_v1(sessionId TEXT PRIMARY KEY,receiptId TEXT,identityJson TEXT,authenticator TEXT);
+            INSERT INTO execution_worker_receipt VALUES('receipt','p1','task','attempt',7,'plan','failed');
+            INSERT INTO execution_worker_receipt VALUES('mismatched','p2','task','attempt',7,'plan','succeeded');").unwrap();
+        let identity = |id: &str, receipt: &str, project: &str| serde_json::json!({
+            "session": id,"receipt": receipt,
+            "run": {"projectId": project,"taskId": "task","attemptId": "attempt","taskFence": 7,"planHash": "plan"}
+        }).to_string();
+        for (id, receipt, project) in [
+            ("consumer-session-bound", "receipt", "p1"),
+            ("consumer-session-unclaimed", "mismatched", "p2"),
+        ] {
+            conn.execute("INSERT INTO execution_consumer_session_v1 VALUES(?1,?2,?3,'fixture')",
+                rusqlite::params![id, receipt, identity(id, receipt, project)]).unwrap();
+        }
+
+        let page = sessions_page_query(&conn, Some("p1"), None, None, None, Some(1)).unwrap();
+        assert_eq!(page.total, 3);
+        let cursor = page.next_cursor.unwrap();
+        assert_eq!(cursor.id, "consumer-session-unclaimed");
+        let rest = sessions_page_query(&conn, Some("p1"), None, None,
+            Some((cursor.pinned_at, cursor.updated_at, cursor.id)), Some(10)).unwrap();
+        assert_eq!(page_ids(&rest), expect_ids(&["sess-manual-feature", "sess-old"]));
+        let search = sessions_page_query(&conn, Some("p1"), None, Some("内部执行"), None, None).unwrap();
+        assert_eq!(search.total, 0);
+        assert!(search.items.is_empty());
+        for task in ["consumer-session-bound", "agent-new"] {
+            assert_eq!(require_user_session(&conn, task).unwrap_err(), "会话不存在");
+            assert_eq!(fork_session(&conn, task).unwrap_err(), "会话不存在");
+        }
+        assert!(require_user_session(&conn, "sess-manual-feature").is_ok());
+        assert!(require_user_session(&conn, "consumer-session-unclaimed").is_ok());
+        assert!(fork_session(&conn, "sess-old").unwrap().starts_with("user-"));
     }
 
     #[test]

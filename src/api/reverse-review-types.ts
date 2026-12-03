@@ -252,6 +252,59 @@ export interface AnalysisTargetView extends AnalysisSelection {
     endpointDisplay: string;
     budget: AnalysisBudget;
 }
+export interface AnalysisPathScope {
+    snapshot: SourceSnapshotIdentity;
+    paths: string[];
+    omissions: { path: string; reason: string }[];
+}
+export interface AnalysisPreview {
+    planHash: string;
+    draftId: string | null;
+    target: AnalysisTargetView;
+    scope: AnalysisPathScope;
+    expectedProposalRevision: number;
+}
+export interface AnalysisProcess {
+    run: RunView;
+    events: {
+        createdAt: number;
+        sequence: number;
+        type: string;
+        requestOrdinal: number;
+        attempt: number;
+        elapsedMs: number;
+        fileId: string | null;
+        readBytes: number;
+        toolCalls: number;
+        errorCode: string | null;
+    }[];
+    attempts: {
+        requestOrdinal: number;
+        attempt: number;
+        phase: 'prepared' | 'started' | 'finished';
+        remoteState: string;
+        startedAtMs: number;
+        endedAtMs: number | null;
+    }[];
+    reads: {
+        sequence: number;
+        relativePath: string | null;
+        sourceRead: boolean;
+        startLine: number | null;
+        endLine: number | null;
+        returnedBytes: number;
+        sendState: 'response' | 'possiblySent' | 'notSent';
+        truncated: boolean;
+    }[];
+    plan: {
+        planHash: string;
+        scope: AnalysisPathScope | null;
+        snapshot: SourceSnapshotIdentity;
+        target: Omit<AnalysisSelection, 'effort'>;
+        budget: AnalysisBudget;
+        expectedProposalRevision: number;
+    };
+}
 export interface ReverseProject {
     id: string;
     name: string;

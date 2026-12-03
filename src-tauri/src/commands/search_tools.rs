@@ -207,6 +207,7 @@ fn out_of_scope_error(sub: Option<&str>) -> String {
 pub fn search_session_scope_get(session_id: String) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::chat::require_user_session(conn, &session_id)?;
     let project_id: Option<String> = conn
         .query_row("SELECT projectId FROM session WHERE id=?1", [&session_id], |r| r.get(0))
         .ok()
@@ -231,6 +232,7 @@ pub fn search_session_scope_get(session_id: String) -> Result<Value, String> {
 pub fn search_session_dirs_add(session_id: String, dir: String) -> Result<Vec<String>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::chat::require_user_session(conn, &session_id)?;
     let c = canonical_dir(&dir)?;
     let mut dirs = session_extra_dirs(conn, &session_id);
     if !dirs.contains(&c) {
@@ -247,6 +249,7 @@ pub fn search_session_dirs_add(session_id: String, dir: String) -> Result<Vec<St
 pub fn search_session_dirs_remove(session_id: String, dir: String) -> Result<Vec<String>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::chat::require_user_session(conn, &session_id)?;
     let target = std::fs::canonicalize(dir.trim())
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| dir.trim().to_string());

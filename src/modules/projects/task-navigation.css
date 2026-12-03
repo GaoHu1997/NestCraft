@@ -46,3 +46,41 @@
   .orch-task-shell[data-ui-version="UI-CR126-v1"] > .orch-task-nav { width:auto; flex-direction:row; border-right:0; border-bottom:1px solid var(--line); padding:6px 8px; }
   .orch-task-shell[data-ui-version="UI-CR126-v1"] > .orch-task-nav > button { width:auto; min-width:80px; justify-content:center; }
 }
+
+/* UI-CR133-v1，滚动容器沿用 UI-SCROLL-001 的全局 700ms 显隐。 */
+.task-dispatch-sources { container-type:inline-size; }
+.task-dispatch-source-switch { display:flex; flex-wrap:wrap; gap:8px; padding:8px 16px; border-bottom:1px solid var(--line); }
+.task-dispatch-source-switch > button[aria-pressed="true"] { color:var(--accent-ink); border-color:var(--accent); background:var(--accent); }
+.task-reverse-runs-list > .task-reverse-run[aria-pressed="true"] { color:var(--primary); border-color:var(--primary); background:var(--primary-soft); }
+.task-dispatch-source-pane { display:flex; flex:1; min-height:0; min-width:0; }
+.task-dispatch-source-pane[hidden] { display:none; }
+.task-reverse-runs { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
+.task-reverse-runs-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:10px 16px; }
+.task-reverse-runs-head h3, .task-reverse-run-detail h3 { margin:0; font-size:14px; }
+.task-reverse-runs-body { flex:1; min-height:0; overflow:auto; padding:0 16px 16px; }
+.task-reverse-runs-list { display:flex; align-items:start; flex-wrap:wrap; gap:8px; max-height:160px; overflow:auto; min-width:0; padding-block:4px; }
+.task-reverse-runs-list > .task-reverse-run { display:flex; justify-content:flex-start; flex-wrap:wrap; gap:4px 8px; max-width:100%; min-width:0; padding-block:7px; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.task-reverse-run > strong, .task-reverse-run > span { min-width:0; }
+.task-reverse-run > span { color:var(--muted); font-size:12px; }
+.task-reverse-run-detail { min-width:0; margin-top:12px; padding:12px; border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere; }
+.task-reverse-run-events { max-height:130px; overflow:auto; overscroll-behavior:contain; padding:0 8px; border:1px solid var(--line); border-radius:8px; }
+.task-reverse-run-events ol, .task-reverse-run-events ul { padding-inline-start:24px; }
+.task-reverse-run-events li { padding-block:4px; }
+.task-reverse-run-plan { margin-block:12px; padding:10px; border:1px solid var(--line); border-radius:8px; }
+.task-reverse-run-plan > summary { cursor:pointer; }
+@container (max-width:810px) {
+  .task-flow-runs .orch-rundetail { grid-template-columns:minmax(0,1fr); }
+}
+@container (max-width:560px) {
+  .task-dispatch-source-switch { padding-inline:8px; }
+  .task-reverse-runs-body, .task-reverse-runs-head { padding-inline:12px; }
+  .task-flow-runs .orch-run-layout { display:flex; flex-direction:column; overflow:auto; }
+  .task-flow-runs .orch-run-list { flex:0 0 auto; width:auto; max-height:165px; border-right:0; border-bottom:1px solid var(--line); }
+  .task-flow-runs .orch-runwrap { flex:none; overflow:visible; padding:12px; }
+  .task-flow-runs .orch-run-filters select { max-width:160px; }
+  .task-flow-runs .orch-node-row { grid-template-columns:20px minmax(0,1fr) auto; }
+  .task-flow-runs .orch-row-cli { display:none; }
+}
+
+.task-orchestration-content:not([hidden]) { display: flex; flex-direction: column; }
+.task-orchestration-content > .task-dispatch-source-switch { flex: 0 0 auto; }

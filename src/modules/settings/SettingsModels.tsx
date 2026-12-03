@@ -614,7 +614,8 @@ const [saveError, setSaveError] = useState("");
             const thinkingOn = m.thinking === false ? false : m.thinking === true || Object.keys(m.efforts).length > 0;
             const ctxError = capacityError(m.contextWindow);
             const maxError = capacityError(m.maxTokens);
-            return <div className={"set-model-item " + (sort.target?.group === "model:" + openId && sort.target.id === key ? "cr085-drop-" + (sort.target.after ? "after" : "before") : "")} key={key} data-model-id={key}>
+            const isSource = sort.source?.group === "model:" + openId && sort.source.id === key;
+            return <div className={"set-model-item " + (isSource ? "cr135-sort-source " : "") + (sort.target?.group === "model:" + openId && sort.target.id === key ? "cr085-drop-" + (sort.target.after ? "after" : "before") : "")} key={key} data-model-id={key}>
               <div className="set-model-head" data-sort-head data-sort-group={"model:" + openId} data-sort-id={key}>
                 <button className="set-drag cr085-drag" disabled={busy} title="拖动排序 · Alt+↑/↓" aria-label={"排序模型 " + (m.displayName || m.modelId)}
                   onPointerDown={e => sort.begin(e, "model:" + openId, key)}
@@ -695,7 +696,9 @@ const [saveError, setSaveError] = useState("");
      顺序固定：在用列表 → 查看停用供应商 → 新增供应商 → 新供应商草稿。 */
   const activeProviders = list.filter(p => !p.disabled);
   const disabledProviders = list.filter(p => p.disabled);
-  const providerCard = (p: Provider) => <div key={p.id} data-provider-id={p.id} className={"set-provider-card " + (openId === p.id ? "open " : "") + (sort.target?.group === "provider:" + p.disabled && sort.target.id === p.id ? "cr085-drop-" + (sort.target.after ? "after" : "before") : "")}>
+  const providerCard = (p: Provider) => {
+    const isSource = sort.source?.group === "provider:" + p.disabled && sort.source.id === p.id;
+    return <div key={p.id} data-provider-id={p.id} className={"set-provider-card " + (openId === p.id ? "open " : "") + (isSource ? "cr135-sort-source " : "") + (sort.target?.group === "provider:" + p.disabled && sort.target.id === p.id ? "cr085-drop-" + (sort.target.after ? "after" : "before") : "")}>
     <div className="set-provider-head" data-sort-head data-sort-group={"provider:" + p.disabled} data-sort-id={p.id}>
       <button className="set-drag cr085-drag" disabled={busy} title="拖动排序 · Alt+↑/↓" aria-label={"排序供应商 " + p.name}
         onPointerDown={e => sort.begin(e, "provider:" + p.disabled, p.id)}
@@ -708,11 +711,14 @@ const [saveError, setSaveError] = useState("");
       <button className="set-icon-btn" disabled={busy} aria-label={`删除供应商 ${p.name}`} onClick={() => setDeleteProvider(p)}><SettingsIcon name="trash" /></button>
       <button className="set-icon-btn" disabled={busy} aria-label={`${openId === p.id ? "收起" : "展开"}供应商 ${p.name}`} onClick={() => open(p)}><SettingsIcon name={openId === p.id ? "up" : "down"} /></button>
     </div>{openId === p.id && editor()}</div>;
+  };
   return <>
     {loading && <p className="set-caption">加载供应商中…</p>}
     {error && <div className="set-note" role="alert">供应商读取失败，已有草稿保留。<button className="btn sm" disabled={busy} onClick={refresh}>重试</button></div>}
-    {activeProviders.map(p => providerCard(p))}
-    {!loading && !error && !activeProviders.length && !drafts[NEW] && <div className="set-empty">尚无在用供应商，请新建。</div>}
+    <div className="cr135-provider-list">
+      {activeProviders.map(p => providerCard(p))}
+      {!loading && !error && !activeProviders.length && !drafts[NEW] && <div className="set-empty">尚无在用供应商，请新建。</div>}
+    </div>
 
     {/* 停用供应商：默认折叠，入口在在用列表下方、新增供应商上方。 */}
     {disabledProviders.length > 0 && <div className="cr099-disabled">

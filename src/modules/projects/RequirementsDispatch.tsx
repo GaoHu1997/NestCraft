@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "@/api";
 import type { RequirementNode } from "@/api";
-import { useApp } from "@/store/app";
 import { clearDispatchSnapshot, isMatchingDispatchReceipt, isValidSubmissionSnapshot, persistDispatchSnapshot, readDispatchRecovery, withDispatchLock, type SubmissionSnapshot } from "./dispatchRecovery";
 import { dispatchObligationText, dispatchSourceLocation } from "./dispatchPresentation";
 import { PublishedArtifactInputs } from "./PublishedArtifactInputs";
@@ -16,8 +15,26 @@ type ReviewDraft = Record<string, Decision>;
 type UnknownSubmission = { snapshot: SubmissionSnapshot; error: string };
 type Receipt = { prepared: api.DispatchPrepared; storyIds: string[]; featureTitle: string };
 
-const drafts = new Map<string, ReviewDraft>();
+const drafts = new Map<string, { sourceHash: string; review: ReviewDraft }>();
 const receipts = new Map<string, Receipt>();
+const savedDraftKey = (scope: string) => `nestcraft:forward-plan:${scope}`;
+const latestDraftKey = (projectId: string) => `nestcraft:forward-plan-latest:${projectId}`;
+export function latestForwardDraftScope(projectId: string) {
+  try { return localStorage.getItem(latestDraftKey(projectId)); } catch { return null; }
+}
+function recoverReviewDraft(scope: string, sourceHash: string): ReviewDraft | null {
+  try {
+    const raw = localStorage.getItem(savedDraftKey(scope));
+    if (!raw || raw.length > 1024 * 1024) return null;
+    const saved = JSON.parse(raw);
+    if (saved?.sourceHash !== sourceHash || !Array.isArray(saved.entries)) return null;
+    return Object.fromEntries(saved.entries.flatMap((entry: unknown) => {
+      if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1]?.reason !== "string") return [];
+      const { disposition, reason } = entry[1];
+      return (disposition === "" || Object.prototype.hasOwnProperty.call(dispositionLabels, disposition)) && reason.length <= 2000 ? [[entry[0], { disposition, reason }]] : [];
+    }));
+  } catch { return null; }
+}
 
 const dispositionLabels: Record<api.DispatchDisposition, string> = {
   execute: "本次执行", deferred: "延期", cancelled: "已取消", notReady: "未就绪",
@@ -99,7 +116,6 @@ export function RequirementsDispatch(props: {
 }
 
 function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId, onClose, onPrepared }: Parameters<typeof RequirementsDispatch>[0]) {
-  const { setFeatureTarget } = useApp();
   const scopeStoryId = node.kind === "story" || node.kind === "bug" ? node.entityId : null;
   // An uncertain write locks dispatch across all Feature scopes in this project.
   const key = project.id;
@@ -121,7 +137,8 @@ function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId,
   const [sourceChanged, setSourceChanged] = useState(false);
   const [activeStoryId, setActiveStoryId] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
-  const [draft, setDraft] = useState<ReviewDraft>(() => newPlanFromTaskId ? {} : drafts.get(localDraftKey) ?? {});
+  const [draftNotice, setDraftNotice] = useState("");
+  const [draft, setDraft] = useState<ReviewDraft>({});
 
   useEffect(() => {
     const epoch = ++scopeEpoch.current;
@@ -148,14 +165,17 @@ function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId,
         setPublishedDraftWarning(saved.stale ? "预检输入指纹已变化。旧修订选择不自动沿用，请重新审阅候选并选择。" : saved.error);
         setPublishedDraft(saved.value ?? { previewHash: value.inputPreviewHash, selections: [], choices: {}, historical: {}, notes: "" });
         setDraft(() => {
-          const saved = fresh ? initialDraft(value.manifest) : drafts.get(localDraftKey) ?? initialDraft(value.manifest, scopeStoryId);
+          const sourceHash = value.manifest.manifestHash;
+          const cached = drafts.get(localDraftKey);
+          const saved = fresh ? initialDraft(value.manifest) :
+            (cached?.sourceHash === sourceHash ? cached.review : recoverReviewDraft(localDraftKey, sourceHash)) ?? initialDraft(value.manifest, scopeStoryId);
           const next = Object.fromEntries(value.manifest.stories.flatMap(source => {
             const id = source.node?.entityId;
             if (!id) return [];
             const decision = saved[id] ?? { disposition: "" as api.DispatchDisposition, reason: "" };
             return [[id, decision.disposition === "execute" && (!isReady(source) || scopeStoryId && scopeStoryId !== id) ? { ...decision, disposition: "" as api.DispatchDisposition } : decision]];
           }));
-          drafts.set(localDraftKey, next);
+          drafts.set(localDraftKey, { sourceHash, review: next });
           return next;
         });
         freshNewPlan.current = false;
@@ -169,11 +189,11 @@ function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId,
   const changeDraft = useCallback((storyId: string, value: Partial<Decision>) => {
     setDraft(previous => {
       const next = { ...previous, [storyId]: { ...(previous[storyId] ?? { disposition: "" as api.DispatchDisposition, reason: "" }), ...value } };
-      drafts.set(localDraftKey, next);
+      if (preview) drafts.set(localDraftKey, { sourceHash: preview.manifest.manifestHash, review: next });
       return next;
     });
     setAcknowledged(false);
-  }, [localDraftKey]);
+  }, [localDraftKey, preview]);
 
   const methods = useMemo(() => new Map((preview?.methods ?? []).map(item => [item.obligationId, item])), [preview]);
   const stories = preview?.manifest.stories ?? [];
@@ -237,12 +257,6 @@ function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId,
     } catch { setKnownError("暂时无法读取活动任务，请重新读取后核对。"); }
     finally { actionRunning.current = false; setSubmitting(false); }
   };
-  const setAsNewSession = () => {
-    setFeatureTarget(project.id, { featureId: feature.entityId, featureTitle: feature.title });
-    window.dispatchEvent(new CustomEvent("app:new-execution-session", { detail: { projectId: project.id, featureId: feature.entityId } }));
-    onClose();
-  };
-
   const submit = async (snapshot: SubmissionSnapshot) => {
     const epoch = scopeEpoch.current;
     const current = () => epoch === scopeEpoch.current;
@@ -343,6 +357,16 @@ function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId,
       .finally(()=>{if(current()){actionRunning.current=false;setSubmitting(false)}});
   };
 
+  const saveDraft = () => {
+    if (!preview) return;
+    try {
+      const raw = JSON.stringify({ sourceHash: preview.manifest.manifestHash, entries: Object.entries(draft) });
+      if (raw.length > 1024 * 1024) throw new Error("草稿过大");
+      localStorage.setItem(savedDraftKey(localDraftKey), raw);
+      if (!newPlanFromTaskId) localStorage.setItem(latestDraftKey(project.id), node.entityId);
+      setDraftNotice("草稿已保存，可在同一需求范围继续编辑。");
+    } catch { setDraftNotice("草稿保存失败，当前编辑仍保留。"); }
+  };
   const close = () => { if (!submitting) onClose(); };
   const scopeLabel = scopeStoryId ? `${node.entityId} · ${node.title}` : `${feature.entityId} · ${feature.title}`;
   const unknown = pending;
@@ -353,7 +377,7 @@ function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId,
     <button type="button" className="btn primary" onClick={refresh} disabled={submitting}>重新预检</button>
   </> : <>
     {!receipt && !unknown && !loading && !recoveryError && <span className="muted rd-count">本次执行 {selectedForExecution.length} / {stories.length} 条{issues.length ? " · 有待处理事项" : ""}</span>}
-    {!receipt && <button type="button" className="btn" onClick={setAsNewSession} disabled={submitting}>创建特性会话</button>}
+    {preview && !receipt && !unknown && !sourceChanged && !recoveryError && <button type="button" className="btn" onClick={saveDraft} disabled={submitting}>保存草稿</button>}
     {!receipt && !unknown && <button type="button" className="btn" onClick={refresh} disabled={submitting}>{recoveryError ? "重试读取" : "重新预检"}</button>}
     {!receipt && !unknown && !recoveryError && activeStoryId && <button type="button" className="btn" onClick={() => void showActiveTask()} disabled={submitting}>查看现有任务</button>}
     {unknown && !receipt ? <button type="button" className="btn primary" onClick={resolveUnknown} disabled={submitting}>{submitting ? "核对中…" : "核对原提交"}</button> : null}
@@ -363,9 +387,10 @@ function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId,
     {receipt && <button type="button" className="btn" onClick={close} disabled={submitting}>关闭</button>}
   </>}>
     <div className={`requirements-dispatch${submitting ? " is-busy" : ""}`} aria-busy={submitting || undefined}>
+      {draftNotice && <p className="rd-note" role="status">{draftNotice}</p>}
       {loading ? <div className="rd-message" role="status">正在读取权威来源与 Git 基线…</div> : null}
       {recoveryError && <div className="rd-message error" role="alert"><strong>无法核对本机的派发记录</strong><span>{recoveryError}</span></div>}
-      {loadError && !unknown && <div className="rd-message error" role="alert"><strong>读取派发预检失败</strong><span>{loadError}</span><span>尚未提交派发请求。</span></div>}
+      {loadError && !unknown && <div className="rd-message error" role="alert"><strong>读取编排预检失败</strong><span>{loadError}</span><span>尚未提交工作包准备请求。</span></div>}
       {loadError && !unknown && <button type="button" className="btn" onClick={refresh}>重试读取</button>}
 
       {unknown && !receipt && <section className="rd-message warning" role="alert">
@@ -384,6 +409,15 @@ function ScopedRequirementsDispatch({ project, node, feature, newPlanFromTaskId,
 
       {!loading && !loadError && !recoveryError && !sourceChanged && !unknown && !receipt && preview && <>
         <div><div className="rd-context">{project.name} / {feature.entityId}</div><h3 className="rd-scope">{scopeLabel}</h3></div>
+        <section className="rd-plan">
+          <h3>执行计划</h3>
+          <ol>
+            <li>预检范围、来源与验收义务</li>
+            <li>选择 Story，核对依赖和验证方法，准备工作包</li>
+            <li>确认工作包并冻结执行计划</li>
+            <li>完成授权后启动</li>
+          </ol>
+        </section>
         <p className="rd-note">准备只保存批次、任务和待确认工作包。工作包确认、计划冻结、授权和启动须在任务页分别进行。</p>
         <div className="rd-facts">
           <div><span>权威来源指纹</span><code>{preview.manifest.manifestHash}</code></div>
@@ -450,12 +484,12 @@ function DispatchDialog({ close, busy, children, footer }: { close: () => void; 
     ref.current?.showModal(); heading.current?.focus({ preventScroll: true });
     return () => { ref.current?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
-  return <dialog ref={ref} className="rd-dialog" aria-labelledby={id} data-ui-version="UI-FEAT-019-D1-v3" onCancel={event => { event.preventDefault(); if (!busy) close(); }} onClick={event => {
+  return <dialog ref={ref} className="rd-dialog" aria-labelledby={id} data-ui-version="UI-CR133-v1" onCancel={event => { event.preventDefault(); if (!busy) close(); }} onClick={event => {
     if (busy || event.target !== event.currentTarget) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
   }}>
-    <div className="rd-shell"><header className="rd-head"><h2 ref={heading} tabIndex={-1} id={id}>派发预检</h2><button type="button" className="rd-close" aria-label="关闭" disabled={busy} onClick={close}>×</button></header>
+    <div className="rd-shell"><header className="rd-head"><h2 ref={heading} tabIndex={-1} id={id}>正向编排</h2><button type="button" className="rd-close" aria-label="关闭" disabled={busy} onClick={close}>×</button></header>
       <div className="rd-main" tabIndex={0}>{children}</div><footer className="rd-footer" aria-busy={busy || undefined}>{footer}</footer>
     </div>
   </dialog>;

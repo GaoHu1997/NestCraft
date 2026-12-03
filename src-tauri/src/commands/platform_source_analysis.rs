@@ -307,10 +307,13 @@ fn schema_hash() -> Result<String, AnalysisError> {
 }
 fn tool_defs() -> Vec<PlatformTool> {
     vec![
-        PlatformTool { name: TOOLS[0].into(), description: "Read a frozen safe source manifest page. Data only.".into(),
+        PlatformTool { name: TOOLS[0].into(), description: "List allowed source paths and file IDs. In live mode line counts and hashes are supplied when the file is read. Data only.".into(),
             schema: json!({"type":"object","additionalProperties":false,"required":["cursor","limit"],"properties":{"cursor":{"type":["string","null"],"maxLength":4096},"limit":{"type":"integer","minimum":1,"maximum":100}}}) },
-        PlatformTool { name: TOOLS[1].into(), description: "Read complete safe source lines from this frozen snapshot, never a filesystem path.".into(),
-            schema: json!({"type":"object","additionalProperties":false,"required":["fileId","startLine","endLine"],"properties":{"fileId":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},"startLine":{"type":"integer","minimum":1},"endLine":{"type":"integer","minimum":1}}}) },
+        PlatformTool { name: TOOLS[1].into(), description: "Read safe complete source lines. Pass a listed fileId with inclusive startLine/endLine or an allowed project-relative path with offset/limit (defaults 1/400). At most 24 KiB of complete source lines per response, possibly less to fit the context. Follow nextStartLine, or select any line range in a large file. EOF and correctable errors are tool results.".into(),
+            schema: json!({"type":"object","anyOf":[
+                {"type":"object","additionalProperties":false,"required":["fileId","startLine","endLine"],"properties":{"fileId":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},"startLine":{"type":"integer","minimum":1,"maximum":u32::MAX},"endLine":{"type":"integer","minimum":1,"maximum":u32::MAX}}},
+                {"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"offset":{"type":"integer","minimum":1,"maximum":u32::MAX},"limit":{"type":"integer","minimum":1,"maximum":u32::MAX}}}
+            ]}) },
         PlatformTool { name: TOOLS[2].into(), description: "Terminal in-memory semantic proposal. This does not accept requirements or write Plan.".into(), schema: proposal_schema() },
     ]
 }
@@ -479,6 +482,30 @@ struct SourceArgs {
     end_line: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourcePathArgs {
+    path: String,
+    offset: Option<u32>,
+    limit: Option<u32>,
+}
+
+fn read_args<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, AnalysisError> {
+    serde_json::from_value(value).map_err(|_| error("ANALYSIS_TOOL_ARGUMENTS", AnalysisPhase::Read))
+}
+
+fn read_tool_error(error: &AnalysisError) -> Result<Option<String>, AnalysisError> {
+    let message = match error.code.as_str() {
+        "ANALYSIS_TOOL_ARGUMENTS" => "Use the registered tool arguments; line numbers are positive and one-based.",
+        "ANALYSIS_TOOL_RANGE" => "Use a listed file ID, allowed relative path, or valid manifest cursor, and a non-reversed range.",
+        "ANALYSIS_SOURCE_LINE_TOO_LARGE" => "The first line cannot fit the current read budget. Read a different range; no partial line was returned.",
+        "not_utf8_product_source" | "test_or_no_product_declaration" => "This path is not eligible product source; record the omission and continue with another file.",
+        _ => return Ok(None),
+    };
+    encoded(&json!({"kind":"error","code":error.code,"recoverable":true,"message":message}))
+        .map(Some)
+}
+
 // JSON objects with duplicate names must not acquire different meanings in the
 // model replay, schema validator and final shared DTO deserializer.
 struct StrictJson(Value);
@@ -604,6 +631,7 @@ pub(crate) struct SourceOnlyAnalysisReply {
 struct Attachment {
     sequence: u64,
     content: String,
+    page: Option<SourceLines>,
 }
 struct State {
     started: Instant,
@@ -705,6 +733,7 @@ impl State {
         self.attachments.push(Attachment {
             sequence: receipt.sequence,
             content: content.clone(),
+            page: page.cloned(),
         });
         self.reads.push(receipt);
         Ok(content)
@@ -717,7 +746,7 @@ impl State {
     ) -> Result<String, AnalysisError> {
         ctx.check()?;
         if args.limit == 0 || args.limit > 100 || !self.allowed_cursors.contains(&args.cursor) {
-            return Err(error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read));
+            return Err(error("ANALYSIS_TOOL_RANGE", AnalysisPhase::Read));
         }
         let page = ctx
             .reader
@@ -738,11 +767,17 @@ impl State {
             if !valid_hash(&file.file_id)
                 || !valid_hash(&file.source_hash)
                 || !safe_relative(&file.relative_path)
-                || self.files.get(&file.file_id).is_some_and(|old| old != file)
+                || self.files.get(&file.file_id).is_some_and(|old| {
+                    old.relative_path != file.relative_path
+                        || (ctx.intent.snapshot.policy_version != LIVE_SOURCE_POLICY_VERSION
+                            && old != file)
+                })
             {
                 return Err(error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read));
             }
-            self.files.insert(file.file_id.clone(), file.clone());
+            self.files
+                .entry(file.file_id.clone())
+                .or_insert_with(|| file.clone());
         }
         self.has_source_omissions |= !page.excluded_summary.is_empty();
         if self.files.len() > 512 {
@@ -757,44 +792,83 @@ impl State {
             self.allowed_cursors.insert(Some(cursor.clone()));
         }
         self.seen_cursors.insert(args.cursor);
-        self.record(
-            ctx,
-            call_id,
-            encoded(&page)?,
-            None,
-            page.next_cursor.is_some(),
-        )
+        let content = if ctx.intent.snapshot.policy_version == LIVE_SOURCE_POLICY_VERSION {
+            let paths: Vec<_> = page
+                .files
+                .iter()
+                .map(|file| json!({"fileId":file.file_id,"relativePath":file.relative_path}))
+                .collect();
+            encoded(
+                &json!({"snapshot":page.snapshot,"files":paths,"excludedSummary":page.excluded_summary,"nextCursor":page.next_cursor,"sourceMode":"live"}),
+            )?
+        } else {
+            encoded(&page)?
+        };
+        self.record(ctx, call_id, content, None, page.next_cursor.is_some())
     }
     fn source(
         &mut self,
         ctx: &Execution<'_>,
         call_id: &str,
-        args: SourceArgs,
+        args: Value,
+        wire_limit: usize,
     ) -> Result<String, AnalysisError> {
         ctx.check()?;
-        let file = self
-            .files
-            .get(&args.file_id)
-            .ok_or_else(|| error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read))?;
-        if args.start_line == 0
-            || args.end_line < args.start_line
-            || args.end_line > file.line_count
-            || args.end_line - args.start_line >= MAX_SOURCE_PAGE_LINES
-        {
-            return Err(error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read));
+        let live = ctx.intent.snapshot.policy_version == LIVE_SOURCE_POLICY_VERSION;
+        let (file, start, end) = if args.get("path").is_some() {
+            let args: SourcePathArgs = read_args(args)?;
+            let file = safe_relative(&args.path)
+                .then(|| ctx.reader.file_for_path(&args.path))
+                .flatten();
+            let start = args.offset.unwrap_or(1);
+            let end = start.saturating_add(args.limit.unwrap_or(400).saturating_sub(1));
+            (file, start, end)
+        } else {
+            let args: SourceArgs = read_args(args)?;
+            (
+                self.files.get(&args.file_id).cloned(),
+                args.start_line,
+                args.end_line,
+            )
+        };
+        let file = file.ok_or_else(|| error("ANALYSIS_TOOL_RANGE", AnalysisPhase::Read))?;
+        if start == 0 || end < start {
+            return Err(error("ANALYSIS_TOOL_RANGE", AnalysisPhase::Read));
         }
-        let page = ctx
-            .reader
-            .source_lines(&args.file_id, args.start_line, args.end_line)?;
+        let (current, page) =
+            ctx.reader
+                .read_analysis_page(&file, start, end, MAX_SOURCE_PAGE_BYTES)?;
         ctx.check()?;
+        if current.file_id != file.file_id
+            || current.relative_path != file.relative_path
+            || !valid_hash(&current.source_hash)
+            || !live && current != file
+            || live
+                && self
+                    .files
+                    .get(&current.file_id)
+                    .is_some_and(|old| old.line_count > 0 && old.source_hash != current.source_hash)
+        {
+            return Err(error("ANALYSIS_SCOPE_CHANGED", AnalysisPhase::Read));
+        }
+        self.files.insert(current.file_id.clone(), current.clone());
+        let file = current;
+        let Some(mut page) = page else {
+            if start <= file.line_count {
+                return Err(error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read));
+            }
+            return encoded(
+                &json!({"kind":"eof","fileId":file.file_id,"totalLines":file.line_count,"eof":true,"hasMore":false,"nextStartLine":null}),
+            );
+        };
         let expected_next =
             (page.end_line < file.line_count).then_some(page.end_line.saturating_add(1));
         if page.snapshot != ctx.intent.snapshot
             || page.file_id != file.file_id
             || page.source_hash != file.source_hash
-            || page.start_line != args.start_line
+            || page.start_line != start
             || page.end_line < page.start_line
-            || page.end_line > args.end_line
+            || page.end_line > end.min(file.line_count)
             || page.content.is_empty()
             || page.content.len() > MAX_SOURCE_PAGE_BYTES.min(64 * 1024)
             || page.content.split_inclusive('\n').count()
@@ -811,9 +885,62 @@ impl State {
         {
             return Err(error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read));
         }
-        let truncated = page.end_line < args.end_line;
-        self.record(ctx, call_id, encoded(&page)?, Some(&page), truncated)
+        let build = |p: &SourceLines| -> Result<String, AnalysisError> {
+            if !live && p.end_line == end {
+                return encoded(p);
+            }
+            let mut result = serde_json::to_value(p)
+                .map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Read))?;
+            result["kind"] = json!("source");
+            result["totalLines"] = json!(file.line_count);
+            result["eof"] = json!(p.end_line == file.line_count);
+            result["hasMore"] = json!(p.next_start_line.is_some());
+            result["returnedLineCount"] = json!(p.end_line - p.start_line + 1);
+            result["returnedBytes"] = json!(p.content.len());
+            result["truncatedBy"] = json!(if p.end_line < end.min(file.line_count) {
+                Some("pageBudget")
+            } else {
+                None
+            });
+            encoded(&result)
+        };
+        let fits = |s: &str| serde_json::to_string(s).is_ok_and(|v| v.len() <= wire_limit);
+        let mut content = build(&page)?;
+        if !fits(&content) {
+            let mut ends = Vec::new();
+            let mut offset = 0;
+            for line in page.content.split_inclusive('\n') {
+                offset += line.len();
+                ends.push(offset);
+            }
+            let mut low = 0;
+            let mut high = ends.len().saturating_sub(1);
+            let mut best = None;
+            while low < high {
+                let count = low + (high - low).div_ceil(2);
+                let mut candidate = page.clone();
+                candidate.content.truncate(ends[count - 1]);
+                candidate.end_line = start + count as u32 - 1;
+                candidate.next_start_line = Some(candidate.end_line + 1);
+                candidate.excerpt_hash = bytes_hash(candidate.content.as_bytes());
+                candidate
+                    .redactions
+                    .retain(|r| r.start_line <= candidate.end_line);
+                let encoded = build(&candidate)?;
+                if fits(&encoded) {
+                    low = count;
+                    best = Some((candidate, encoded));
+                } else {
+                    high = count - 1;
+                }
+            }
+            (page, content) =
+                best.ok_or_else(|| error("ANALYSIS_SOURCE_LINE_TOO_LARGE", AnalysisPhase::Read))?;
+        }
+        let truncated = page.end_line < end.min(file.line_count);
+        self.record(ctx, call_id, content, Some(&page), truncated)
     }
+
     fn requests(&self) -> Result<Vec<AnalysisRequestReceipt>, AnalysisError> {
         self.requests
             .lock()
@@ -866,7 +993,7 @@ impl State {
             partial_reasons.push("manifest-not-exhausted".into());
         }
         for file in self.files.values() {
-            if file.line_count > 0
+            if (file.line_count > 0 || !read_file_ids.contains(&file.file_id))
                 && !union.iter().any(|r| {
                     r.file_id == file.file_id && r.start_line == 1 && r.end_line == file.line_count
                 })
@@ -955,7 +1082,10 @@ pub(crate) async fn request_source_only_analysis(
         || intent.target_config_hash != target.view.config_hash
         || intent.output_schema_hash != schema_hash()?
         || intent.snapshot.project_id != intent.project_id
-        || intent.snapshot.policy_version != SOURCE_POLICY_VERSION
+        || !matches!(
+            intent.snapshot.policy_version.as_str(),
+            SOURCE_POLICY_VERSION | LIVE_SOURCE_POLICY_VERSION
+        )
         || intent.snapshot.normalizer_version != NORMALIZER_VERSION
         || !valid_hash(&intent.snapshot.snapshot_id)
         || !valid_hash(&intent.snapshot.manifest_hash)
@@ -1084,10 +1214,15 @@ async fn run_analysis(
             limit: 100,
         },
     )?;
+    let live = ctx.intent.snapshot.policy_version == LIVE_SOURCE_POLICY_VERSION;
     let mut messages = vec![
-        ChatMsg::System(RULES.into()),
+        ChatMsg::System(if live {
+            RULES.replace("frozen safe source", "authorized live product source") + " List paths, then read only relevant ranges. A manifest entry has no source body. Use nextStartLine to continue; EOF and individual tool errors are recoverable."
+        } else {
+            RULES.into()
+        }),
         ChatMsg::User(encoded(
-            &json!({"intent":ctx.intent,"contract":"semantic-v1","input":"frozen-safe-source-only"}),
+            &json!({"intent":ctx.intent,"contract":"semantic-v1","input":if live { "live-safe-source-only" } else { "frozen-safe-source-only" }}),
         )?),
         ChatMsg::User(initial),
     ];
@@ -1142,9 +1277,12 @@ async fn run_analysis(
                 return Err(error("ANALYSIS_BUDGET_EXCEEDED", AnalysisPhase::Submit));
             }
             let args = serde_json::from_str::<StrictJson>(&call.arguments)
-                .map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Submit))?
-                .0;
-            validate_json(&def.schema, &args)?;
+                .map_err(|_| error("ANALYSIS_TOOL_ARGUMENTS", AnalysisPhase::Read))
+                .and_then(|args| {
+                    validate_json(&def.schema, &args.0)
+                        .map_err(|_| error("ANALYSIS_TOOL_ARGUMENTS", AnalysisPhase::Read))?;
+                    Ok(args.0)
+                });
             arguments.push(args);
         }
         if reply.tool_calls.iter().any(|c| c.name == TOOLS[2]) {
@@ -1152,8 +1290,12 @@ async fn run_analysis(
                 return Err(error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Submit));
             }
             state.emit(ctx, AnalysisEventType::Validating, 1)?;
-            let proposal: SemanticProposal = serde_json::from_value(arguments.remove(0))
-                .map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Submit))?;
+            let proposal: SemanticProposal = serde_json::from_value(
+                arguments
+                    .remove(0)
+                    .map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Submit))?,
+            )
+            .map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Submit))?;
             if proposal.schema_version != 1
                 || proposal.snapshot_id != ctx.intent.snapshot.snapshot_id
                 || proposal.manifest_hash != ctx.intent.snapshot.manifest_hash
@@ -1194,9 +1336,11 @@ async fn run_analysis(
                     .iter()
                     .find(|a| a.sequence == read.sequence)
                     .ok_or_else(|| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Submit))?;
-                let page: SourceLines = serde_json::from_str(&attachment.content)
-                    .map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Submit))?;
-                let lines = sent_lines.entry(page.file_id).or_default();
+                let page = attachment
+                    .page
+                    .as_ref()
+                    .ok_or_else(|| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Submit))?;
+                let lines = sent_lines.entry(page.file_id.clone()).or_default();
                 for (offset, line) in page.content.split_inclusive('\n').enumerate() {
                     let number = page.start_line + offset as u32;
                     if lines
@@ -1243,29 +1387,41 @@ async fn run_analysis(
             tool_calls: reply.tool_calls.clone(),
             raw_blocks: reply.raw_blocks,
         });
-        for (call, args) in reply.tool_calls.iter().zip(arguments) {
+        for (position, (call, args)) in reply.tool_calls.iter().zip(arguments).enumerate() {
             ctx.check()?;
             state.emit(ctx, AnalysisEventType::Reading, 1)?;
-            let content = match call.name.as_str() {
-                "reverse_snapshot_page" => state.manifest(
-                    ctx,
-                    &call.id,
-                    serde_json::from_value(args)
-                        .map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Read))?,
-                )?,
-                "reverse_source" => state.source(
-                    ctx,
-                    &call.id,
-                    serde_json::from_value(args)
-                        .map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT", AnalysisPhase::Read))?,
-                )?,
-                _ => return Err(error("ANALYSIS_TOOL_FORBIDDEN", AnalysisPhase::Read)),
+            let result = args.and_then(|args| match call.name.as_str() {
+                "reverse_snapshot_page" => state.manifest(ctx, &call.id, read_args(args)?),
+                "reverse_source" => {
+                    let current =
+                        super::budgeted_body(&ctx.target.turn, &messages, &defs, &context)
+                            .map_err(|_| error("ANALYSIS_BUDGET_EXCEEDED", AnalysisPhase::Read))?;
+                    let room = context
+                        .window
+                        .saturating_sub(ContextBudget::estimated_input(&current))
+                        .saturating_sub(ContextBudget::output(&current))
+                        .saturating_sub(384 * (reply.tool_calls.len() - position));
+                    state.source(ctx, &call.id, args, room)
+                }
+                _ => Err(error("ANALYSIS_TOOL_FORBIDDEN", AnalysisPhase::Read)),
+            });
+            let (content, is_error) = match result {
+                Ok(content) => (content, false),
+                Err(failure) => {
+                    let Some(content) = read_tool_error(&failure)? else {
+                        return Err(failure);
+                    };
+                    state.error_code = Some(failure.code);
+                    state.emit(ctx, AnalysisEventType::Reading, 1)?;
+                    state.error_code = None;
+                    (content, true)
+                }
             };
             ctx.check()?;
             messages.push(ChatMsg::Tool {
                 call_id: call.id.clone(),
                 content,
-                is_error: false,
+                is_error,
             });
         }
     }

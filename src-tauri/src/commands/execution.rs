@@ -2827,6 +2827,19 @@ pub fn execution_task_list(
 }
 
 #[tauri::command]
+pub fn execution_forward_task_list(project_id: String) -> Result<Vec<TaskView>, String> {
+    with_conn(|conn| {
+        let mut statement = conn.prepare(&format!(
+            "{TASK_SELECT} WHERE projectId=?1 AND id NOT IN (
+                SELECT taskId FROM execution_plan WHERE projectId=?1 AND hashRuleVersion='orchestration-v1'
+            ) ORDER BY queuedAt DESC,id"
+        )).map_err(|error| error.to_string())?;
+        let rows = statement.query_map([&project_id], row_to_task).map_err(|error| error.to_string())?;
+        rows.collect::<Result<_,_>>().map_err(|error| error.to_string())
+    })
+}
+
+#[tauri::command]
 pub fn execution_task_package_preview(
     project_id: String,
     task_id: String,

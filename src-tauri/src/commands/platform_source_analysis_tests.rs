@@ -261,17 +261,19 @@ impl FrozenSourceReader for Frozen {
             next_cursor: (end < self.files.len()).then(|| format!("page:{end}")),
         })
     }
-    fn source_lines(&self, id: &str, start: u32, end: u32) -> Result<SourceLines, AnalysisError> {
+    fn analysis_source_lines(
+        &self,
+        id: &str,
+        start: u32,
+        end: u32,
+        max_bytes: usize,
+    ) -> Result<SourceLines, AnalysisError> {
         let (file, text) = self
             .files
             .iter()
             .find(|(f, _)| f.file_id == id)
             .ok_or_else(|| error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read))?;
-        if start == 0
-            || end < start
-            || end > file.line_count
-            || end - start >= MAX_SOURCE_PAGE_LINES
-        {
+        if start == 0 || end < start || end > file.line_count {
             return Err(error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read));
         }
         let mut content = String::new();
@@ -282,14 +284,14 @@ impl FrozenSourceReader for Frozen {
             .skip(start as usize - 1)
             .take((end - start + 1) as usize)
         {
-            if content.len() + line.len() > MAX_SOURCE_PAGE_BYTES {
+            if content.len() + line.len() > max_bytes.min(MAX_SOURCE_PAGE_BYTES) {
                 break;
             }
             content.push_str(line);
             actual_end = index as u32 + 1;
         }
         if content.is_empty() {
-            return Err(error("ANALYSIS_SOURCE_RANGE", AnalysisPhase::Read));
+            return Err(error("ANALYSIS_SOURCE_LINE_TOO_LARGE", AnalysisPhase::Read));
         }
         Ok(SourceLines {
             snapshot: self.identity(),
@@ -1269,8 +1271,16 @@ impl FrozenSourceReader for CorruptedReader {
     ) -> Result<ManifestPage, AnalysisError> {
         self.inner.manifest_page(cursor, limit)
     }
-    fn source_lines(&self, id: &str, start: u32, end: u32) -> Result<SourceLines, AnalysisError> {
-        let mut page = self.inner.source_lines(id, start, end)?;
+    fn analysis_source_lines(
+        &self,
+        id: &str,
+        start: u32,
+        end: u32,
+        max_bytes: usize,
+    ) -> Result<SourceLines, AnalysisError> {
+        let mut page = self
+            .inner
+            .analysis_source_lines(id, start, end, max_bytes)?;
         match self.mode {
             0 => page.source_hash = bytes_hash(b"wrong-source"),
             1 => page.excerpt_hash = bytes_hash(b"wrong-excerpt"),
@@ -1688,4 +1698,73 @@ fn strict_json_rejects_duplicate_names_at_every_object_level() {
         .unwrap()
         .0;
     assert!(validate_json(&tool_defs()[0].schema, &parsed).is_ok());
+}
+
+#[tokio::test]
+async fn read_batch_recovers_bad_call_and_sends_all_400_lines_in_both_protocols() {
+    for protocol in ["openai", "anthropic"] {
+        let mut source = Frozen::new(1);
+        let first_two = source.files[0].1.clone();
+        let text = first_two + &"    observable_product_line();\n".repeat(1910);
+        let meta = &mut source.files[0].0;
+        meta.source_hash = bytes_hash(text.as_bytes());
+        meta.line_count = text.split_inclusive('\n').count() as u32;
+        source.files[0].1 = text;
+        let file = source.file().file_id.clone();
+        let wire = Wire::new(vec![
+            Step::ok(sse(
+                protocol,
+                vec![
+                    (
+                        "wrong",
+                        TOOLS[1],
+                        json!({"fileId":file,"startLine":"not-integer","endLine":2}),
+                    ),
+                    (
+                        "four-hundred",
+                        TOOLS[1],
+                        json!({"fileId":file,"startLine":1,"endLine":400}),
+                    ),
+                    (
+                        "tail",
+                        TOOLS[1],
+                        json!({"fileId":file,"startLine":source.file().line_count,"endLine":u32::MAX}),
+                    ),
+                    (
+                        "eof",
+                        TOOLS[1],
+                        json!({"fileId":file,"startLine":u32::MAX,"endLine":u32::MAX}),
+                    ),
+                ],
+            )),
+            Step::ok(sse(
+                protocol,
+                vec![("proposal", TOOLS[2], proposal(&source))],
+            )),
+        ]);
+        let target = fixture_target(Arc::new(Mutex::new(config_db(&wire.url))), protocol);
+        let (_tx, abort) = watch::channel(false);
+        let sink = Arc::new(Sink::default());
+        let result = execute(
+            target,
+            source,
+            sink.clone(),
+            Arc::new(Gate::default()),
+            abort,
+        )
+        .await
+        .unwrap();
+        assert_eq!(wire.count(), 2);
+        let reads = &result.audit.reads;
+        assert_eq!(reads.len(), 3);
+        assert_eq!(reads[1].tool_call_id, "four-hundred");
+        assert_eq!(reads[1].end_line, Some(400));
+        assert!(reads[1].sent_bytes > 0);
+        assert!(!reads[1].truncated);
+        assert_eq!(reads[2].tool_call_id, "tail");
+        assert!(reads[2].sent_bytes > 0 && !reads[2].truncated);
+        let body = wire.bodies.lock().unwrap()[1].to_string();
+        assert!(body.contains("ANALYSIS_TOOL_ARGUMENTS"));
+        assert!(body.contains("totalLines") && body.contains("nextStartLine"));
+    }
 }

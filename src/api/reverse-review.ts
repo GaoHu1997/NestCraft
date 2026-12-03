@@ -1,5 +1,5 @@
 import { invoke } from '@/api';
-import type { AnalysisSelection, AnalysisTargetView, CommitView, PrepareReview, ReviewPlan, RevisionView, RunView, SaveReview, SourceLines, SourceMetadata, RequestLookup } from './reverse-review-types';
+import type { AnalysisPreview, AnalysisProcess, AnalysisSelection, AnalysisTargetView, CommitView, PrepareReview, ReviewPlan, RevisionView, RunView, SaveReview, SourceLines, SourceMetadata, RequestLookup } from './reverse-review-types';
 /** These commands parse the raw InvokeBody::Json via Request, so arguments are top-level.
  * Only a real user action in the main window calls writes; no AI decision token exists. */
 export const reverseReviewApi = {
@@ -8,10 +8,15 @@ export const reverseReviewApi = {
     save: (input: SaveReview) => invoke<RevisionView>('reverse_review_save', { ...input }),
     source: (projectId: string, snapshotId: string, manifestHash: string, fileId: string, startLine: number, endLine: number) => invoke<SourceLines>('reverse_review_source', { projectId, snapshotId, manifestHash, fileId, startLine, endLine }),
     target: (projectId: string, selection: AnalysisSelection) => invoke<AnalysisTargetView>('reverse_analysis_target', { projectId, selection }),
+    preview: (projectId: string, selection: AnalysisSelection, draftId: string | null, expectedProposalRevision: number) =>
+        invoke<AnalysisPreview>('reverse_analysis_preview', { projectId, selection, draftId, expectedProposalRevision }),
+    runs: (projectId: string) => invoke<RunView[]>('reverse_analysis_runs', { projectId }),
+    process: (projectId: string, runId: string) => invoke<AnalysisProcess>('reverse_analysis_process', { projectId, runId }),
     start: (input: {
         projectId: string;
         selection: AnalysisSelection;
         expectedConfigHash: string;
+        expectedPlanHash: string;
         requestId: string;
         draftId: string | null;
         expectedProposalRevision: number;

@@ -21,6 +21,8 @@ const CURSOR_TTL: Duration = Duration::from_secs(60);
 
 #[path = "kb_windows.rs"]
 pub mod windows;
+#[path = "kb_live_directory.rs"]
+pub mod live_directory;
 
 pub fn close_window(owner: &str) {
     if let Ok(mut state) = runtime().lock() {
@@ -29,6 +31,7 @@ pub fn close_window(owner: &str) {
         for (search_owner,_,handle) in state.searches.values() { if search_owner == owner { handle.interrupt(); } }
     }
     windows::close_window(owner);
+    live_directory::close_window(owner);
     super::snapshot::close_window(owner);
 }
 

@@ -7,6 +7,10 @@ use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, proce
 static PENDING: Mutex<BTreeMap<String, oneshot::Sender<bool>>> = Mutex::new(BTreeMap::new());
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const APPROVAL_LIMIT: usize = 16 * 1024;
+const MODEL_WRITE_RETRY_LIMIT: u32 = 4;
+const MODEL_WRITE_RETRY_DELAY: Duration = Duration::from_millis(1200);
+const MODEL_CATALOG_WAIT: Duration = Duration::from_secs(10);
+const MODEL_CONFIRM_WAIT: Duration = Duration::from_secs(3);
 
 /// npm 的启动脚本会优先命中 GROK_HOME/bin。将版本缓存独立于会话配置。
 pub fn launch_binary(registered: &str) -> Result<std::path::PathBuf, String> {
@@ -109,8 +113,127 @@ fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ModelWrite {
+    Config(String),
+    Session,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Initialize,
+    NewSession,
+    ModelWrite,
+    WaitModelCatalog,
+    ConfirmModel,
+    Prompt,
+}
+
+fn config_options_from(value: &Value) -> Option<Vec<Value>> {
+    value.get("configOptions").and_then(Value::as_array)
+        .or_else(|| value.pointer("/models/configOptions").and_then(Value::as_array))
+        .map(|options| options.to_vec())
+}
+
+fn model_option(options: &[Value]) -> Option<&Value> {
+    options.iter()
+        .find(|option| option["type"].as_str() == Some("select")
+            && option["category"].as_str() == Some("model"))
+        .or_else(|| options.iter()
+            .find(|option| option["type"].as_str() == Some("select")
+                && option["id"].as_str() == Some("model")))
+}
+
+fn model_choice_values(option: &Value) -> Vec<String> {
+    let mut values = Vec::new();
+    for item in option["options"].as_array().into_iter().flatten() {
+        if let Some(value) = item["value"].as_str().filter(|value| !value.is_empty()) {
+            values.push(value.to_string());
+        }
+        for child in item["options"].as_array().into_iter().flatten() {
+            if let Some(value) = child["value"].as_str().filter(|value| !value.is_empty()) {
+                values.push(value.to_string());
+            }
+        }
+    }
+    values
+}
+
+fn available_models_from(result: &Value) -> Vec<String> {
+    result.pointer("/models/availableModels").and_then(Value::as_array)
+        .into_iter().flatten()
+        .filter_map(|model| model["modelId"].as_str().or_else(|| model.as_str()))
+        .filter(|model| !model.is_empty()).map(str::to_string).collect()
+}
+
+fn session_model_from(result: &Value) -> Option<String> {
+    result.pointer("/models/currentModelId").and_then(Value::as_str)
+        .filter(|model| !model.is_empty()).map(str::to_string)
+}
+
+/// Grok 1.0.100 会在模型目录尚未加载时先返回会话，`configOptions` 可能稍后才更新。
+/// 因此配置项存在时总是显式写入，不能把 `currentValue` 当作已生效证据。
+fn model_write_for(options: &[Value], available: &[String], requested: &str) -> Option<ModelWrite> {
+    if let Some(id) = model_option(options).and_then(|option| option["id"].as_str())
+        .filter(|id| !id.is_empty()) {
+        return Some(ModelWrite::Config(id.to_string()));
+    }
+    available.iter().any(|model| model == requested).then_some(ModelWrite::Session)
+}
+
+fn model_write_confirmed(write: &ModelWrite, options: &[Value], _session_model: Option<&str>, requested: &str) -> bool {
+    match write {
+        ModelWrite::Config(id) => model_option(options)
+            .filter(|option| option["id"].as_str() == Some(id.as_str()))
+            .and_then(|option| option["currentValue"].as_str()) == Some(requested),
+        // `session/set_model` 的响应按 ACP 契约可以为空，成功响应即视为已生效。
+        ModelWrite::Session => true,
+    }
+}
+
+fn model_failure(model: &str, options: &[Value], available: &[String], last_error: Option<&str>) -> (String, String) {
+    let mut names = model_option(options).map(model_choice_values).unwrap_or_default();
+    if names.is_empty() {
+        names.extend(available.iter().cloned());
+    }
+    let mut unique = Vec::new();
+    for name in names {
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    let shown = unique.iter().take(5).cloned().collect::<Vec<_>>().join("、");
+    let available_text = if unique.len() > 5 {
+        format!("{} 等 {} 个模型", shown, unique.len())
+    } else if shown.is_empty() {
+        "模型目录未返回可用模型".to_string()
+    } else {
+        shown
+    };
+    let summary = format!("Grok 未能使用所选模型「{model}」，本次未发送消息。可用模型：{available_text}。");
+    let detail = match last_error.filter(|error| !error.trim().is_empty()) {
+        Some(error) => format!("{summary}\n模型切换错误：{error}"),
+        None => summary.clone(),
+    };
+    (summary, detail)
+}
+
+async fn send_model_write(stdin: &mut tokio::process::ChildStdin, session: &str, selection: &ModelWrite, model: &str) -> Result<(), String> {
+    let (method, params) = match selection {
+        ModelWrite::Config(config_id) => ("session/set_config_option",
+            json!({"sessionId":session,"configId":config_id,"value":model})),
+        ModelWrite::Session => ("session/set_model", json!({"sessionId":session,"modelId":model})),
+    };
+    write(stdin, request(3, method, params)).await
+}
+
+async fn send_prompt(stdin: &mut tokio::process::ChildStdin, session: &str, prompt: &str) -> Result<(), String> {
+    write(stdin, request(4, "session/prompt",
+        json!({"sessionId":session,"prompt":[{"type":"text","text":prompt}]}))).await
+}
+
 pub async fn stream(
-    child: &mut Child, abort: &mut watch::Receiver<bool>, cwd: &Path, prompt: &str,
+    child: &mut Child, abort: &mut watch::Receiver<bool>, cwd: &Path, prompt: &str, model_id: &str,
     channel: &Channel<Value>, task: Option<&str>, mut frame: impl FnMut(Value) -> Result<(), String>,
 ) -> Result<bool, String> {
     #[cfg(windows)]
@@ -128,17 +251,61 @@ pub async fn stream(
         write(&mut stdin, request(1,"initialize",json!({"protocolVersion":1,"clientCapabilities":{},
             "clientInfo":{"name":"NestCraft","version":env!("CARGO_PKG_VERSION")}}))).await?;
         let mut session = None::<String>;
+        let requested_model = model_id.trim();
         let mut expected = 1;
+        let mut phase = Phase::Initialize;
         let mut denied = None;
         let mut line = Vec::new();
         let mut tools = BTreeMap::<String, String>::new();
+        let mut options = Vec::<Value>::new();
+        let mut available = Vec::<String>::new();
+        let mut session_model = None::<String>;
+        let mut pending_write = None::<ModelWrite>;
+        let mut model_attempts = 0_u32;
+        let mut last_model_error = None::<String>;
+        let mut retry_at = None::<tokio::time::Instant>;
+        let mut catalog_deadline = None::<tokio::time::Instant>;
+        let mut confirm_deadline = None::<tokio::time::Instant>;
         let mut startup_deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-        loop {
+        'session: loop {
             line.clear();
             let mut bounded = (&mut stdout).take((MAX_FRAME + 1) as u64);
+            let timeout_at = match phase {
+                Phase::Prompt => None,
+                Phase::WaitModelCatalog => Some(retry_at.unwrap_or(startup_deadline).min(startup_deadline)),
+                Phase::ConfirmModel => Some(confirm_deadline.unwrap_or(startup_deadline).min(startup_deadline)),
+                _ => Some(startup_deadline),
+            };
             let read = tokio::select! {
                 result = bounded.read_until(b'\n', &mut line) => result.map_err(|_| "Grok 输出读取中断")?,
-                _ = tokio::time::sleep_until(startup_deadline), if expected != 3 => return Err("Grok 会话初始化超时".into()),
+                _ = tokio::time::sleep_until(timeout_at.unwrap_or(startup_deadline)), if timeout_at.is_some() => {
+                    match phase {
+                        Phase::WaitModelCatalog => {
+                            if let Some(write) = model_write_for(&options, &available, requested_model) {
+                                model_attempts += 1;
+                                pending_write = Some(write.clone());
+                                send_model_write(&mut stdin, session.as_deref().unwrap_or_default(), &write, requested_model).await?;
+                                expected = 3;
+                                phase = Phase::ModelWrite;
+                                continue 'session;
+                            }
+                            if catalog_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+                                || model_attempts >= MODEL_WRITE_RETRY_LIMIT {
+                                let (summary, detail) = model_failure(requested_model, &options, &available, last_model_error.as_deref());
+                                frame(json!({"type":"error","message":detail}))?;
+                                return Err(summary);
+                            }
+                            retry_at = Some(tokio::time::Instant::now() + Duration::from_millis(300));
+                            continue 'session;
+                        }
+                        Phase::ConfirmModel => {
+                            let (summary, detail) = model_failure(requested_model, &options, &available, Some("模型服务未确认所选模型已生效"));
+                            frame(json!({"type":"error","message":detail}))?;
+                            return Err(summary);
+                        }
+                        _ => return Err("Grok 会话初始化超时".into()),
+                    }
+                }
             };
             if read == 0 { return Err(denied.unwrap_or("Grok 进程退出前未返回本轮结果").into()); }
             if line.len() > MAX_FRAME { return Err("Grok 单条输出超过上限".into()); }
@@ -148,7 +315,7 @@ pub async fn stream(
             let params = &v["params"];
             if let (Some(method), Some(id)) = (method, id) {
                 if method == "session/request_permission" {
-                    let (outcome, reason) = if expected == 3 && params["sessionId"].as_str() == session.as_deref() {
+                    let (outcome, reason) = if phase == Phase::Prompt && params["sessionId"].as_str() == session.as_deref() {
                         tokio::select! {
                             // 审批期间进程异常退出时，立即释放旧请求。
                             status = child.wait() => {
@@ -168,34 +335,125 @@ pub async fn stream(
             if id.and_then(Value::as_u64) == Some(expected) && method.is_none() {
                 if let Some(error) = v.get("error") {
                     let msg = super::chat::sanitize_error_detail(error["message"].as_str().unwrap_or_default());
+                    if phase == Phase::ModelWrite {
+                        last_model_error = msg.clone();
+                        if model_attempts < MODEL_WRITE_RETRY_LIMIT {
+                            phase = Phase::WaitModelCatalog;
+                            retry_at = Some(tokio::time::Instant::now() + MODEL_WRITE_RETRY_DELAY);
+                            catalog_deadline.get_or_insert_with(|| tokio::time::Instant::now() + MODEL_CATALOG_WAIT);
+                            continue 'session;
+                        }
+                        let (summary, detail) = model_failure(requested_model, &options, &available, last_model_error.as_deref());
+                        frame(json!({"type":"error","message":detail}))?;
+                        return Err(summary);
+                    }
                     frame(json!({"type":"error","message":msg.unwrap_or_else(|| "Grok 请求失败".into())}))?;
                     return Err(denied.unwrap_or("Grok 请求失败，已保留本轮输出。").into());
                 }
                 let result = &v["result"];
-                match expected {
-                    1 => {
+                match phase {
+                    Phase::Initialize => {
                         if result["protocolVersion"].as_u64() != Some(1) { return Err("Grok 返回了不兼容的会话协议".into()); }
                         expected = 2;
+                        phase = Phase::NewSession;
                         startup_deadline = tokio::time::Instant::now() + Duration::from_secs(90);
                         write(&mut stdin, request(2,"session/new",json!({"cwd":cwd,"mcpServers":[]}))).await?;
                     }
-                    2 => {
+                    Phase::NewSession => {
                         let sid = result["sessionId"].as_str().filter(|id| !id.is_empty()).ok_or("Grok 未返回会话标识")?;
                         session = Some(sid.into());
-                        expected = 3;
-                        write(&mut stdin, request(3,"session/prompt",json!({"sessionId":sid,"prompt":[{"type":"text","text":prompt}]}))).await?;
+                        options = config_options_from(result).unwrap_or_default();
+                        available = available_models_from(result);
+                        session_model = session_model_from(result);
+                        if let Some(option) = model_option(&options) {
+                            if let Some(model) = option["currentValue"].as_str().filter(|model| !model.is_empty()) {
+                                session_model = Some(model.to_string());
+                            }
+                        }
+                        if requested_model.is_empty() {
+                            send_prompt(&mut stdin, sid, prompt).await?;
+                            expected = 4;
+                            phase = Phase::Prompt;
+                        } else if let Some(write) = model_write_for(&options, &available, requested_model) {
+                            model_attempts = 1;
+                            pending_write = Some(write.clone());
+                            send_model_write(&mut stdin, sid, &write, requested_model).await?;
+                            expected = 3;
+                            phase = Phase::ModelWrite;
+                        } else if session_model.as_deref() == Some(requested_model)
+                            && available.iter().any(|model| model == requested_model) {
+                            send_prompt(&mut stdin, sid, prompt).await?;
+                            expected = 4;
+                            phase = Phase::Prompt;
+                        } else {
+                            catalog_deadline = Some(tokio::time::Instant::now() + MODEL_CATALOG_WAIT);
+                            retry_at = Some(tokio::time::Instant::now() + Duration::from_millis(300));
+                            expected = 0;
+                            phase = Phase::WaitModelCatalog;
+                        }
                     }
-                    _ => {
+                    Phase::ModelWrite => {
+                        options = config_options_from(result).unwrap_or(options.clone());
+                        if let Some(model) = session_model_from(result) {
+                            session_model = Some(model);
+                        }
+                        if let Some(option) = model_option(&options) {
+                            if let Some(model) = option["currentValue"].as_str().filter(|model| !model.is_empty()) {
+                                session_model = Some(model.to_string());
+                            }
+                        }
+                        let write = pending_write.clone()
+                            .or_else(|| model_write_for(&options, &available, requested_model));
+                        let confirmed = write.as_ref().is_some_and(|write| {
+                            model_write_confirmed(write, &options, session_model.as_deref(), requested_model)
+                        });
+                        if confirmed {
+                            let sid = session.as_deref().unwrap_or_default();
+                            send_prompt(&mut stdin, sid, prompt).await?;
+                            expected = 4;
+                            phase = Phase::Prompt;
+                        } else {
+                            confirm_deadline = Some(tokio::time::Instant::now() + MODEL_CONFIRM_WAIT);
+                            expected = 0;
+                            phase = Phase::ConfirmModel;
+                        }
+                    }
+                    Phase::Prompt => {
                         let reason = result["stopReason"].as_str().unwrap_or("unknown");
                         if let Some(reason) = denied { return Err(reason.into()); }
                         frame(json!({"type":"end","stopReason":reason,"sessionId":session}))?;
                         return Ok(());
                     }
+                    Phase::WaitModelCatalog | Phase::ConfirmModel => {}
                 }
                 continue;
             }
             if !matches!(method, Some("session/update" | "_x.ai/session/update" | "x.ai/session/update")) || params["sessionId"].as_str() != session.as_deref() { continue; }
-            forward_update(&params["update"], &mut tools, &mut frame)?;
+            let update = &params["update"];
+            if update["sessionUpdate"].as_str() == Some("config_option_update") {
+                if let Some(updated) = config_options_from(update) {
+                    options = updated;
+                }
+                if let Some(model) = model_option(&options)
+                    .and_then(|option| option["currentValue"].as_str()).filter(|model| !model.is_empty()) {
+                    session_model = Some(model.to_string());
+                }
+                if phase == Phase::WaitModelCatalog && !requested_model.is_empty() {
+                    if let Some(write) = model_write_for(&options, &available, requested_model) {
+                        model_attempts += 1;
+                        pending_write = Some(write.clone());
+                        send_model_write(&mut stdin, session.as_deref().unwrap_or_default(), &write, requested_model).await?;
+                        expected = 3;
+                        phase = Phase::ModelWrite;
+                    }
+                } else if phase == Phase::ConfirmModel
+                    && model_option(&options).and_then(|option| option["currentValue"].as_str()) == Some(requested_model) {
+                    send_prompt(&mut stdin, session.as_deref().unwrap_or_default(), prompt).await?;
+                    expected = 4;
+                    phase = Phase::Prompt;
+                }
+            }
+            forward_update(update, &mut tools, &mut frame)?;
         }
     };
     if *abort.borrow() { return Ok(true); }
@@ -250,5 +508,93 @@ pub fn stop_error(frame: &Value) -> Option<&'static str> {
         Some("cancelled" | "canceled" | "permission_cancelled") => Some("Grok 取消了本轮操作，已保留产生的内容。"),
         Some("max_turn_requests" | "max_tokens") => Some("Grok 达到本轮执行上限，已保留产生的内容。"),
         _ => Some("Grok 未正常完成本轮，已保留产生的内容。"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config_option() -> Value {
+        json!({
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "diag-local",
+            "options": [
+                {"value": "diag-local", "name": "diag-local"},
+                {"groupId": "remote", "name": "Remote", "options": [
+                    {"value": "diag-alt", "name": "diag-alt"}
+                ]}
+            ]
+        })
+    }
+
+    #[test]
+    fn finds_model_option_and_flattens_grouped_choices() {
+        let options = vec![json!({"id":"mode","type":"select","category":"mode","currentValue":"ask","options":[]}), config_option()];
+        let option = model_option(&options).unwrap();
+        assert_eq!(option["id"], "model");
+        assert_eq!(model_choice_values(option), vec!["diag-local", "diag-alt"]);
+    }
+
+    #[test]
+    fn reads_session_model_state() {
+        let result = json!({
+            "models": {
+                "currentModelId": "diag-local",
+                "availableModels": [
+                    {"modelId": "diag-local", "name": "diag-local"},
+                    {"modelId": "diag-alt", "name": "diag-alt"}
+                ]
+            }
+        });
+        assert_eq!(session_model_from(&result).as_deref(), Some("diag-local"));
+        assert_eq!(available_models_from(&result), vec!["diag-local", "diag-alt"]);
+    }
+
+    #[test]
+    fn explicit_config_write_wins_even_when_current_value_matches() {
+        let option = config_option();
+        let write = model_write_for(std::slice::from_ref(&option), &[], "diag-local").unwrap();
+        assert_eq!(write, ModelWrite::Config("model".into()));
+    }
+
+    #[test]
+    fn falls_back_to_set_model_without_config_option() {
+        let available = vec!["diag-alt".to_string()];
+        assert_eq!(model_write_for(&[], &available, "diag-alt"), Some(ModelWrite::Session));
+        assert_eq!(model_write_for(&[], &available, "missing"), None);
+    }
+
+    #[test]
+    fn confirm_requires_model_config_value_or_trusted_set_model_response() {
+        let options = vec![config_option()];
+        assert!(model_write_confirmed(&ModelWrite::Config("model".into()), &options, None, "diag-local"));
+        assert!(!model_write_confirmed(&ModelWrite::Config("model".into()), &options, None, "diag-alt"));
+        assert!(model_write_confirmed(&ModelWrite::Session, &[], None, "diag-alt"));
+        assert!(model_write_confirmed(&ModelWrite::Session, &[], Some("diag-alt"), "diag-alt"));
+        assert!(model_write_confirmed(&ModelWrite::Session, &[], Some("diag-local"), "diag-alt"));
+    }
+
+    #[test]
+    fn model_requests_use_grok_acp_shapes() {
+        let config = request(3, "session/set_config_option",
+            json!({"sessionId":"s1","configId":"model","value":"diag-alt"}));
+        assert_eq!(config["method"], "session/set_config_option");
+        assert_eq!(config["params"]["value"], "diag-alt");
+        let model = request(3, "session/set_model", json!({"sessionId":"s1","modelId":"diag-alt"}));
+        assert_eq!(model["method"], "session/set_model");
+        assert_eq!(model["params"]["modelId"], "diag-alt");
+    }
+
+    #[test]
+    fn failure_lists_available_models() {
+        let options = vec![config_option()];
+        let (summary, detail) = model_failure("tierflow", &options, &[], Some("model_not_found"));
+        assert!(summary.contains("tierflow"));
+        assert!(summary.contains("diag-local"));
+        assert!(detail.contains("model_not_found"));
     }
 }

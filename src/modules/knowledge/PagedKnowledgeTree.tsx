@@ -1,4 +1,5 @@
 import { memo, forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { Icon } from '@/components/icons';
 import { FileTypeIcon, fileKindOf } from '@/components/file-type-icon';
 import * as perf from '@/api/knowledge-performance';
@@ -9,12 +10,13 @@ import './zy-doc.css';
 
 const ROW = 35;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const terminal = new Set(['completed', 'cancelled', 'failed', 'interrupted']);
+const retryable = /BUSY_RETRY|DIRECTORY_CHANGED|database is locked/;
 export interface KnowledgeTreeHandle { refresh: (parentUri?: string) => Promise<void>; }
 export type DocCreateKind = "markdown" | "html" | "folder" | "diagram";
 interface Props {
   libraryId: string; visible: boolean; model: DirectoryModel; selected: string | null; disabled?: boolean;
   onEntries: (parentId: string, entries: KnowledgeEntry[], complete: boolean) => void; onOpen: (entry: KnowledgeEntry) => void;
+  onSourceError?: (error: string | null) => void;
   onFolder: (entry: KnowledgeEntry) => void; onCreateFolder: (uri: string) => void; onCreateDocument: (uri: string) => void;
   onCreate?: (parentUri: string, kind: DocCreateKind) => void;
   canCreateDiagram?: boolean;
@@ -37,34 +39,77 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
   const leadIndex = useRef(0);
   const viewport = useRef<HTMLDivElement>(null);
   const refresh = useCallback(() => { if (live.current) setVersion(v => v + 1); }, []);
-  const load = useCallback(async (parentId: string, append = false) => {
-    if (!shown.current || !live.current) return;
-    const page = model.page(parentId); if (page.loading || (append && !page.cursor)) return;
-    const token = model.begin(parentId); refresh();
-    try {
-      const response = await perf.listChildren(libraryId, parentId, append ? page.cursor : null, 200, crypto.randomUUID());
-      if (!live.current || !shown.current || page.request !== token) return;
-      if (model.accept(parentId, token, response, append) && response.scanState === 'ready') callbacks.current.onEntries(parentId, response.items, response.complete && !append);
-    } catch (error) { model.fail(parentId, token, message(error)); }
-    refresh();
-  }, [libraryId, model, refresh]);
-  const rescan = useCallback(async (parentId: string) => {
-    if (!live.current || callbacks.current.disabled) return;
+  const requests = useRef(new Map<string, Promise<void>>());
+  const session = useRef(crypto.randomUUID());
+  const load = useCallback((parentId: string, append = false): Promise<void> => {
+    if (!shown.current || !live.current) return Promise.resolve();
+    const existing = requests.current.get(parentId);
+    if (existing) return existing;
     const page = model.page(parentId);
-    if (page.taskId && !terminal.has(page.task?.phase ?? 'queued')) return;
-    const token = model.begin(parentId); refresh();
-    try {
-      const task = await perf.scanDirectory(libraryId, parentId);
-      if (!live.current || page.request !== token) return;
-      if (task.libraryId !== libraryId || task.kind !== 'directory') throw new Error('目录任务身份不一致');
-      page.taskId = task.id; page.task = task; page.state = 'pending'; page.loading = false; model.version++;
-    } catch (error) {
-      page.loading = false;
-      page.error = message(error);
-      page.errorKind = 'scan';
-      model.version++;
-    }
-    refresh();
+    if (append && !page.cursor) return Promise.resolve();
+    const uri = parentId ? model.entries.get(parentId)?.relativeUri : '';
+    if (uri === undefined) return Promise.resolve();
+    const token = model.begin(parentId);
+    const valid = () => live.current && shown.current && page.request === token;
+    const request = (async () => {
+      const read = async (cursor: string | null) => {
+        for (let retry = 0; ; retry++) {
+          try { return await perf.readLiveDirectory(libraryId, uri, cursor, session.current); }
+          catch (error) {
+            if (!valid() || retry >= 4 || !retryable.test(message(error))) throw error;
+            await new Promise(resolve => window.setTimeout(resolve, 35 * (2 ** retry)));
+          }
+        }
+      };
+      try {
+        let response;
+        const wanted = page.ids.length + (append ? 1 : 0);
+        try { response = await read(append ? page.cursor : null); }
+        catch (error) {
+          if (!append || !message(error).includes('CURSOR_EXPIRED') || !valid()) throw error;
+          append = false;
+          response = await read(null);
+        }
+        if (response.scanState !== 'ready') throw new Error(response.error ?? 'DIRECTORY_READ_FAILED');
+        if (!append) {
+          const items = [...response.items];
+          while (valid() && response.nextCursor && items.length < wanted) {
+            const next = await read(response.nextCursor);
+            if (next.directoryRevision !== response.directoryRevision) throw new Error('DIRECTORY_CHANGED');
+            items.push(...next.items);
+            response = next;
+          }
+          response = { ...response, items };
+        }
+        if (!valid()) return;
+        if (parentId === '') callbacks.current.onSourceError?.(null);
+        const same = !append && page.ids.length === response.items.length && page.ids.every((id, i) => {
+          const entry = model.entries.get(id), next = response.items[i];
+          return entry?.id === next.id && entry.noteId === next.noteId && entry.relativeUri === next.relativeUri && entry.sourceRevision === next.sourceRevision;
+        });
+        const alreadyReady = page.state === 'ready';
+        if (model.accept(parentId, token, response, append) && (!same || !alreadyReady)) {
+          callbacks.current.onEntries(parentId, response.items, response.complete && !append);
+          refresh();
+        }
+      } catch (error) {
+        if (!valid()) return;
+        const failure = message(error);
+        model.fail(parentId, token, failure);
+        if (parentId === '' && /SOURCE_UNAVAILABLE|LIBRARY_UNAVAILABLE|SOURCE_CHANGED/.test(failure)) {
+          if (/LIBRARY_UNAVAILABLE|SOURCE_CHANGED/.test(failure)) {
+            for (const id of [...page.ids]) model.removeSubtree(id);
+            page.ids = []; page.cursor = null;
+          }
+          callbacks.current.onSourceError?.(failure);
+        }
+        refresh();
+      }
+    })().finally(() => {
+      if (requests.current.get(parentId) === request) requests.current.delete(parentId);
+    });
+    requests.current.set(parentId, request);
+    return request;
   }, [libraryId, model, refresh]);
   /** Resolve an arbitrary directory URI to its loaded page id, loading parents page by page. */
   const locate = useCallback(async (uri: string): Promise<string | null> => {
@@ -92,51 +137,60 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
   }, [load, model]);
   const refreshTree = useCallback(async (parentUri = '') => {
     const parent = await locate(parentUri);
-    if (parent === null) { await rescan(''); return; }
-    if (!parent) {
-      // Root refresh also revalidates every already-loaded subtree so source revisions propagate.
-      for (const parentId of ['', ...[...model.pages.keys()].filter(id => id !== '')]) {
-        await rescan(parentId);
-      }
-      return;
-    }
-    // The refreshed directory must be open so a newly created child row becomes visible.
-    model.expanded.add(parent); model.version++; refresh();
-    await rescan(parent);
-  }, [locate, model, refresh, rescan]);
+    if (parent === null) { await load(''); return; }
+    if (parent) { model.expanded.add(parent); model.version++; refresh(); }
+    await load(parent);
+  }, [load, locate, model, refresh]);
   useImperativeHandle(ref, () => ({ refresh: refreshTree }), [refreshTree]);
 
   useEffect(() => {
     live.current = true;
-    return () => { live.current = false; model.invalidateRequests(); };
-  }, [model]);
-  useEffect(() => {
-    if (!visible) { model.invalidateRequests(); return; }
-    if (!model.pages.get('')?.taskId) void load('');
-    let alive = true, timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      for (const [parentId, page] of model.pages) {
-        if (!alive || !shown.current) break;
-        if (!page.taskId || (page.task && terminal.has(page.task.phase))) continue;
-        const taskId = page.taskId;
-        try {
-          const task = await perf.getTask(libraryId, taskId);
-          if (!alive || !live.current || page.taskId !== taskId) continue;
-          if (task.libraryId !== libraryId || task.id !== taskId || task.kind !== 'directory') throw new Error('返回的目录任务身份不一致');
-          page.task = task; model.version++; refresh();
-          if (task.phase === 'completed') {
-            if (task.completedCoverage !== 'directory') { page.error = '任务未确认目录发布，请重试。'; page.errorKind = 'scan'; refresh(); }
-            else { page.taskId = null; page.loading = false; await load(parentId); }
-          } else if (terminal.has(task.phase)) {
-            page.loading = false; page.error = task.error || (task.phase === 'cancelled' ? '目录盘点已取消，未发布新目录。' : '目录盘点未完成，请重试。'); page.errorKind = 'scan'; refresh();
-          }
-        } catch (error) { if (alive && live.current) { page.error = `任务状态读取失败：${message(error)}`; page.errorKind = 'scan'; refresh(); } }
-      }
-      if (alive && shown.current) timer = setTimeout(poll, 500);
+    const token = session.current;
+    return () => {
+      live.current = false;
+      model.invalidateRequests();
+      requests.current.clear();
+      void perf.closeLiveDirectory(libraryId, token).catch(() => undefined);
     };
-    void poll();
-    return () => { alive = false; clearTimeout(timer); };
-  }, [visible, libraryId, model, load, refresh]);
+  }, [libraryId, model]);
+  useEffect(() => {
+    if (!visible) { model.invalidateRequests(); requests.current.clear(); return; }
+    let alive = true;
+    let timer = 0;
+    let pending: Set<string> | null = new Set();
+    const recheck = async (parents: Set<string> | null, fallback = false) => {
+      const targets = [...model.pages.keys()].filter(id => {
+        if (id && !model.expanded.has(id)) return false;
+        const uri = id ? model.entries.get(id)?.relativeUri : '';
+        // At fallback cadence also re-arm watches that were lost while the root was unavailable.
+        return uri !== undefined && (parents === null || parents.has(uri));
+      });
+      if ((parents === null || parents.has('')) && !targets.includes('')) targets.unshift('');
+      for (const id of targets) {
+        if (!alive || !shown.current) return;
+        if (!fallback && requests.current.has(id)) await requests.current.get(id);
+        if (alive && shown.current) await load(id);
+      }
+    };
+    const focus = () => { void recheck(null); };
+    const subscription = listen<{ libraryId: string; parents: string[] | null }>('kb-live-directory', ({ payload }) => {
+      if (!alive || payload.libraryId !== libraryId) return;
+      if (payload.parents === null) pending = null;
+      else if (pending) for (const parent of payload.parents) pending.add(parent);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { const changes = pending; pending = new Set(); void recheck(changes); }, 85);
+    });
+    void subscription.catch(() => undefined).then(() => { if (alive) void recheck(null); });
+    window.addEventListener('focus', focus);
+    const fallback = window.setInterval(() => { if (document.visibilityState !== 'hidden') void recheck(null, true); }, 5000);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      window.clearInterval(fallback);
+      window.removeEventListener('focus', focus);
+      void subscription.then(unlisten => unlisten()).catch(() => undefined);
+    };
+  }, [visible, libraryId, model, load]);
   useLayoutEffect(() => {
     const element = viewport.current; if (!element) return;
     element.scrollTop = model.scrollTop;
@@ -150,20 +204,11 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
   useEffect(() => {
     if (!lead) return;
     leadIndex.current = lead.index;
-    if (focusKey && lead.key !== focusKey) { setFocusKey(lead.key); return; }
-    const element = viewport.current;
-    if (!focusKey || !element) return;
-    if (lead.index * ROW < element.scrollTop) element.scrollTop = lead.index * ROW;
-    else if ((lead.index + 1) * ROW > element.scrollTop + element.clientHeight) element.scrollTop = (lead.index + 1) * ROW - element.clientHeight;
+    // Paging and file events can update the logical keyboard lead. Only an
+    // explicit navigation action should scroll it into view.
+    if (focusKey && lead.key !== focusKey) setFocusKey(lead.key);
   }, [lead, focusKey]);
   const start = Math.max(0, Math.floor(top / ROW) - 5), end = Math.min(rows.length, Math.ceil((top + height) / ROW) + 5);
-  /** CR-123: a failed directory retries its failed stage; no text row or external retry button. */
-  const retryDirectory = async (parentId: string) => {
-    const page = model.page(parentId);
-    if (page.loading) return;
-    if (page.errorKind === 'scan') await rescan(parentId);
-    else await load(parentId);
-  };
   // CR-123: directory pagination follows the viewport instead of a "load more" row.
   useEffect(() => {
     if (!visible) return;
@@ -185,7 +230,7 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
           for (let index = currentRows.length - 1; index >= 0; index--) if (currentRows[index].parentId === parentId) { last = index; break; }
           if (last >= 0 && (last + 1) * ROW <= scrollTop + viewHeight + ROW * 4) { nextParent = parentId; break; }
         }
-        if (!nextParent) break;
+        if (nextParent === null) break;
         const before = model.page(nextParent).cursor;
         await load(nextParent, true);
         if (model.page(nextParent).cursor === before) break;
@@ -196,7 +241,7 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
   }, [visible, model, model.version, load, top, height]);
   const toggle = (entry: KnowledgeEntry) => {
     if (model.expanded.has(entry.id)) model.expanded.delete(entry.id);
-    else { model.expanded.add(entry.id); if (!model.pages.has(entry.id)) void load(entry.id); }
+    else { model.expanded.add(entry.id); void load(entry.id); }
     model.version++; refresh(); callbacks.current.onFolder(entry);
   };
   const reveal = (key: string) => {
@@ -209,7 +254,6 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
     else if ((at + 1) * ROW > element.scrollTop + element.clientHeight) element.scrollTop = (at + 1) * ROW - element.clientHeight;
   };
   const root = model.page('');
-  const rootBusy = root.loading || root.state === 'pending';
   return <div className="kp-tree-panel">
     <div className="zy-folder-bar">
       <span className="label">空间目录</span>
@@ -224,7 +268,6 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
         </span>}
       </span>}
     </div>
-    <div className="kp-tree-tools"><span>已加载 {model.entries.size} 项</span><button type="button" className={`icon-btn kp-tree-refresh${root.error ? " error" : ""}`} aria-label="刷新目录" title={root.error ?? (rootBusy ? "正在刷新目录" : "刷新目录")} disabled={props.disabled || rootBusy} onClick={() => void refreshTree('')}><Icon name={rootBusy ? "loader" : root.error ? "alert" : "refresh"} size={14} className={rootBusy ? "kp-spin" : undefined} /></button></div>
     <div ref={viewport} className="kp-tree-viewport" role="tree" tabIndex={0} aria-label="知识文件树（按目录分页）" aria-busy={root.loading || root.state === 'pending'}
       aria-activedescendant={lead && rows.slice(start, end).some(r => r.key === lead.key) ? `kp-row-${encodeURIComponent(libraryId)}-${encodeURIComponent(lead.key)}` : undefined}
       onScroll={event => { model.scrollTop = event.currentTarget.scrollTop; setTop(model.scrollTop); }}
@@ -259,20 +302,16 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
           return <div className={`kp-tree-slot ${focusKey === row.key ? 'keyboard-focus' : ''}`} key={row.key} style={{ top: (start + offset) * ROW, paddingLeft: row.depth * 14 }}>
             {entry ? (() => {
               const createParent = entry.isDir ? entry.relativeUri : entry.relativeUri.includes("/") ? entry.relativeUri.slice(0, entry.relativeUri.lastIndexOf("/")) : "";
-              const childPage = entry.isDir && model.expanded.has(entry.id) ? model.pages.get(entry.id) : undefined;
-              const childBusy = !!childPage && (childPage.loading || childPage.state === 'pending');
               return <div id={`kp-row-${encodeURIComponent(libraryId)}-${encodeURIComponent(row.key)}`} className={`kp-tree-entry ${props.selected === entry.noteId ? "selected" : ""}`} role="treeitem" aria-level={row.depth + 1} aria-selected={props.selected === entry.noteId} aria-expanded={entry.isDir ? model.expanded.has(entry.id) : undefined}
                 draggable={!props.disabled} onDragStart={event => { event.dataTransfer.setData("application/x-zy-doc", entry.relativeUri); event.dataTransfer.effectAllowed = "move"; }}
                 onDragOver={event => { if (entry.isDir) { event.preventDefault(); event.currentTarget.classList.add("zy-drop-target"); } }}
                 onDragLeave={event => event.currentTarget.classList.remove("zy-drop-target")}
                 onDrop={event => { event.preventDefault(); event.currentTarget.classList.remove("zy-drop-target"); const from = event.dataTransfer.getData("application/x-zy-doc"); const source = [...model.entries.values()].find(item => item.relativeUri === from); if (entry.isDir && source && source.relativeUri !== entry.relativeUri) callbacks.current.onMove?.(source, entry.relativeUri); }}>
-                <button className="kp-tree-label" tabIndex={-1} title={entry.relativeUri} onClick={() => { reveal(row.key); viewport.current?.focus(); entry.isDir ? toggle(entry) : callbacks.current.onOpen(entry); }}>
+                <button className="kp-tree-label" tabIndex={-1} title={entry.relativeUri} onClick={() => { reveal(row.key); viewport.current?.focus({ preventScroll: true }); entry.isDir ? toggle(entry) : callbacks.current.onOpen(entry); }}>
                   {entry.isDir && <Icon name={model.expanded.has(entry.id) ? "chevronDown" : "chevronRight"} size={11} />}
                   <FileTypeIcon className="zy-doc-icon" kind={entry.isDir ? "folder" : fileKindOf(entry.relativeUri)} size={15} />
                   <span>{entry.title}</span>
                 </button>
-                {entry.isDir && childPage?.error ? <button type="button" className="kp-row-state error" title={childPage.error} aria-label={`目录读取失败，点击重试：${childPage.error}`} disabled={props.disabled} onClick={() => void retryDirectory(entry.id)}><Icon name="alert" size={12} /></button>
-                  : entry.isDir && childBusy ? <span className="kp-row-state" role="status" title="正在读取目录" aria-label="正在读取目录"><Icon name="loader" size={12} className="kp-spin" /></span> : null}
                 {!props.disabled && <div className="zy-page-action" onClick={event => event.stopPropagation()}>
                   <span className="zy-menu">
                     <button type="button" aria-label="新建" title="新建" onClick={() => setOpenMenu(current => current?.key === row.key && current.kind === "add" ? null : { key: row.key, kind: "add" })}><Icon name="plus" size={14} /></button>

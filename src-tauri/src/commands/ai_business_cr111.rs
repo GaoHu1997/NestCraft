@@ -29,6 +29,26 @@ fn publication_tool(name: &str) -> bool {
     matches!(name, PUB_LIST | PUB_DETAIL | PUB_READ)
 }
 
+/// CR-095 修订：普通会话与平台通道同源，享受全量已启用工具目录。
+/// 执行会话（绑定 Feature）、受管 consumer 以及非 ordinary 角色仍按工具组
+/// 默认目录裁剪，避免借普通会话的放行越界到 Feature/执行边界。
+pub(crate) fn is_ordinary_session(c: &Connection, ctx: &ToolContext) -> bool {
+    if ctx.execution_feature_id.is_some() || consumer_scope::is_managed_session(ctx) {
+        return false;
+    }
+    let Some(session) = ctx.session_id.as_deref().filter(|id| !id.trim().is_empty()) else {
+        return false;
+    };
+    c.query_row(
+        "SELECT COALESCE(COALESCE(runner,'cli') IN ('cli','platform')
+            AND sessionRole='ordinary' AND featureId IS NULL,0)
+         FROM session WHERE id=?1",
+        [session],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
+}
+
 fn artifacts_group() -> Option<&'static crate::commands::tool_groups::ToolGroup> {
     crate::commands::tool_groups::TOOL_GROUPS.iter().find(|group| group.id == "artifacts")
 }
@@ -209,8 +229,12 @@ fn authorize(
         ).map_err(|_| "permission_denied")?
     {
         // Ordinary platform calls already passed host approval/journaling;
-        // stdio calls on that same session still require the loaded group.
+        // authorization is checked by the business gate above.
         true
+    } else if boundary == ToolBoundary::Stdio && is_ordinary_session(c, ctx) {
+        // CR-095 修订：普通 stdio/CLI 会话与平台通道同源，已启用工具全部可见；
+        // `gate` 已在前面核验总闸、单项开关、项目、权限和业务边界。
+        crate::commands::tool_groups::all_tool_names().contains(name)
     } else {
         crate::commands::tool_groups::allowed_tool_names_for_session(
             c,

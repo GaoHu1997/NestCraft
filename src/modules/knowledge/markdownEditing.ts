@@ -135,6 +135,7 @@ export function importMarkdown(source: string) {
   if (!/^\s*$/.test(text.slice(previousEnd))) throw new Error('无法校验 Markdown 文件尾');
   const doc = n.doc.createChecked(null, blocks.length ? blocks.map(item => item.node) : [n.paragraph.create()]);
   const protectedIds = blocks.filter(item => item.node.type === n.protected).map(item => item.node.attrs.origin as number);
+  const changedText = new WeakMap<PMNode, string>();
   const retainsProtected = (next: PMNode) => {
     const ids = childrenOf(next, node => node.type === n.protected && node.eq(blocks[node.attrs.origin]?.node) ? node.attrs.origin : null).filter(id => id !== null);
     let total = 0; next.descendants(node => { if (node.type === n.protected) total++; });
@@ -142,7 +143,7 @@ export function importMarkdown(source: string) {
   };
   function serialize(next: PMNode): string {
     if (doc.eq(next)) return source;
-    if (!retainsProtected(next)) throw new Error('扩展语法块必须原样保留');
+    if (protectedIds.length && !retainsProtected(next)) throw new Error('扩展语法块必须原样保留');
     const used = new Set<number>();
     const output: string[] = [bom, text.slice(0, blocks[0]?.start ?? text.length)];
     let previous = -1, count = 0;
@@ -150,7 +151,11 @@ export function importMarkdown(source: string) {
       if (node.type === n.paragraph && !node.content.size) return;
       const id: number = node.attrs.origin ?? -1;
       const original = !used.has(id) ? blocks[id] : undefined;
-      const rendered = original && original.node.eq(node) ? original.raw : blockText(astBlock(node)).replace(/\n/g, eol);
+      let rendered = original?.node === node || original?.node.eq(node) ? original?.raw : changedText.get(node);
+      if (rendered === undefined) {
+        rendered = blockText(astBlock(node)).replace(/\n/g, eol);
+        changedText.set(node, rendered);
+      }
       if (count++) {
         const gap = original && previous >= 0 && id === previous + 1 ? text.slice(blocks[previous].end, original.start) : null;
         output.push(gap ?? eol + eol);
@@ -163,6 +168,6 @@ export function importMarkdown(source: string) {
     output.push(suffix || (count && !blocks.length ? eol : ''));
     return output.join('');
   }
-  return { doc, serialize, retainsProtected };
+  return { doc, serialize, retainsProtected, hasProtected: protectedIds.length > 0 };
 }
 

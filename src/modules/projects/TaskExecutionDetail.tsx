@@ -6,6 +6,53 @@ import { TaskEvidencePhase } from "./TaskEvidencePhase";
 import { ArtifactPublications } from "./ArtifactPublications";
 import { PublishedArtifactInputsStatus } from "./PublishedArtifactInputsStatus";
 
+type ProcessMessage = { role: "assistant" | "tool_use" | "tool_result"; content: string; createdAt: number; truncated: boolean };
+type TaskProcess = { attempts: { id: string; ordinal: number; status: string; startedAt: number }[]; attemptId: string | null; messages: ProcessMessage[]; limited: boolean; archiveUnavailable?: boolean; incomplete?: boolean };
+
+function TaskProcessHistory({ projectId, taskId, currentAttempt, active }: { projectId: string; taskId: string; currentAttempt?: string | null; active: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState<string | null>(null);
+  const [process, setProcess] = useState<TaskProcess | null>(null);
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!open || !active) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    setProcess(null);
+    setError(false);
+    async function load() {
+      try {
+        const result = await api.invoke<TaskProcess>("execution_worker_process", { projectId, taskId, attemptId: attempt });
+        if (cancelled) return;
+        setProcess(result);
+        setError(false);
+        if (result.attempts.some(row => row.id === result.attemptId && ["claimed", "running"].includes(row.status))) timer = window.setTimeout(load, 2000);
+      } catch { if (!cancelled) setError(true); }
+    }
+    void load();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [projectId, taskId, attempt, currentAttempt, open, active, retry]);
+  return <details className="te-panel" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>AI 执行过程</summary>
+    {error ? <Notice kind="fail">无法读取本次过程。 <Button onClick={() => setRetry(value => value + 1)}>重试</Button></Notice>
+      : !process ? open && <p role="status">正在读取 AI 执行过程…</p>
+      : !process.attempts.length ? <p className="small muted">尚未生成执行尝试。</p> : <>
+        <label>执行尝试 <select aria-label="执行尝试" value={process.attemptId ?? ""} onChange={event => setAttempt(event.target.value)}>
+          {process.attempts.map(row => <option key={row.id} value={row.id}>尝试 {row.ordinal + 1} · {new Date(row.startedAt).toLocaleString()}</option>)}
+        </select></label>
+        {process.archiveUnavailable ? <p className="small muted">本次过程归档缺失或校验未通过。执行状态见事件时间线。</p>
+          : !process.messages.length ? <p className="small muted">本次尝试尚无已采集的会话内容。执行状态见事件时间线。</p>
+          : <ol className="te-process-messages" tabIndex={0} aria-label="AI 会话过程">{process.messages.map((message, index) => <li key={`${message.createdAt}:${index}`}>
+            <strong>{message.role === "assistant" ? "AI 输出" : message.role === "tool_use" ? "工具调用" : "工具结果"}</strong>
+            <p>{message.content}{message.truncated ? "…（已截断）" : ""}</p>
+          </li>)}</ol>}
+        {process.incomplete && <p className="small muted">归档输出不完整，仅显示可读取的记录。</p>}
+        {process.limited && <p className="small muted">显示最近 100 条过程记录。</p>}
+      </>}
+  </details>;
+}
+
 type DialogKind = "review" | "choose" | "authorize" | "stop" | "inspect";
 type Snapshot = { version: number; worker: api.ExecutionWorkerStatus; plan: api.TaskPlanCheck | null; planError: string; events: api.ExecutionEvent[]; approvals: api.ApprovalView[]; historyError: boolean };
 type PackageState = { value: api.ExecutionPackagePreview | null; loading: boolean; error: string };
@@ -199,8 +246,9 @@ export function TaskExecutionDetail({ projectId, task: initialTask, active, onTa
   const unknown = (worker?.unknownSideEffects || worker?.state === "unknown") || (launchState === "unknown" && !worker);
   const stopping = !unknown && (task.stopPending || worker?.state === "stop_requested");
   const phase = unknown ? "unknown" : stopping ? "stopping" : pending === "start" || (!worker && unresolvedStart) || ["launching", "spawning"].includes(worker?.state ?? "") ? "preparing" : worker?.state === "cancelled" ? "stopped" : task.status;
-  const state = statusLabel(phase);
-  useEffect(() => { notify.current(task, phase); }, [task, phase]);
+  const awaitingConfirmation = !!snapshot && !statusError && phase === "queued" && !task.currentAttemptId && !worker && currentPackage?.packageState === "prepared";
+  const state = statusLabel(awaitingConfirmation ? "awaiting_confirmation" : phase);
+  useEffect(() => { notify.current(task, awaitingConfirmation ? "awaiting_confirmation" : phase); }, [task, phase, awaitingConfirmation]);
   const confirmed = currentPackage?.packageState === "confirmed" && currentPackage.currentRevision != null;
   const packageReady = confirmed && !currentPackage.blockers.length;
   const plan = snapshot?.plan;
@@ -359,6 +407,7 @@ export function TaskExecutionDetail({ projectId, task: initialTask, active, onTa
     <PublishedArtifactInputsStatus key={`published-inputs:${scope}`} projectId={projectId} taskId={taskId} featureId={task.featureId} active={active} onNewPlan={onNewInputPlan} />
     <TaskEvidencePhase key={scope} projectId={projectId} taskId={taskId} active={active} />
     {worker?.artifacts && <TaskVerification key={scope} projectId={projectId} taskId={taskId} active={active} packagePreview={currentPackage} onSettled={settled => { notify.current(settled, settled.status); refresh(v => v + 1); }} />}
+    <TaskProcessHistory key={scope} projectId={projectId} taskId={taskId} currentAttempt={worker?.attemptId} active={active} />
     <section><header className="te-section-head"><h2>事件时间线</h2></header>{snapshot?.events.length ? <ol className="te-timeline">{[...snapshot.events].reverse().map(event => <li key={event.seq}><code className="muted">{new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</code><span>{describeEvent(event)}</span></li>)}</ol> : <p className="small muted">{snapshot?.historyError ? "无法读取事件" : "暂无事件"}</p>}</section>
     <Notice>操作先由本机执行宿主复核。计划、授权、启动和业务验收分别记录。</Notice>
     <span className="sr-only" role="status">{pending ? "操作提交中…" : state.label}</span>

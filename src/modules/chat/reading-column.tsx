@@ -26,7 +26,7 @@ const MID = 620;
 const SIDE_MIN = 44;
 const NARROW_SIDE = 34;
 const GAP = 14;
-const RIGHT_MIN = 8;
+const RIGHT_MIN = 10;
 const KEY_STEP = 8;
 const KEY_STEP_LARGE = 32;
 

@@ -1,4 +1,4 @@
-/* UI-CR116-v1：仅可操作设计，不接真实模型、CLI或业务文件。
+/* UI-CR116-v3：仅可操作设计，不接真实模型、CLI或业务文件。
    UI-SCROLL-001 / UI-CR049-v1：沿用 scrollbar.js，实际滚动显示，末次滚动700ms后隐藏。
    宽度只存页面内存；拖动不重绘消息或输入。 */
 window.CR116 = (() => {
@@ -26,7 +26,7 @@ window.CR116 = (() => {
     let right = band === 'wide' ? state.r ?? automatic : 14;
     if (band === 'wide') {
       left = clamp(left, 44, Math.max(44, width - 528));
-      right = clamp(right, 8, Math.max(8, width - left - 520));
+      right = clamp(right, 10, Math.max(10, width - left - 520));
     }
     host.dataset.c116Band = band;
     host.style.setProperty('--c116-l', left + 'px');
@@ -66,7 +66,7 @@ window.CR116 = (() => {
         const scroll = host.querySelector(SCROLL);
         const { width } = layout(scroll, host);
         state.l = clamp(left, 44, width - right - 520);
-        state.r = clamp(right, 8, width - state.l - 520);
+        state.r = clamp(right, 10, width - state.l - 520);
         layout(scroll, host);
       };
       const finish = () => {

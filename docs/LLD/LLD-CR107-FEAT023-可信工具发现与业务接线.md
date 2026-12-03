@@ -435,3 +435,43 @@ PostCSS合同检查实跑通过：软件外层卡片 `14px 16px`、结果正文 
 ### 2026-12-02 v23 原生复验补充
 
 上段 `pre padding:0` 仅描述 `message-zcode.css` 的基础规则。最终运行时级联还包含 `chat-narrow.css` 对宽度不超过480px消息容器的 `10px 12px`，且有效 `cr100.css` 设计为同一响应式值；该窄容器内边距正确，不得删除。v23原生四配置的28对、8组动态均运行无页面错误，运行结果仍待视觉审阅。根实际查看10张结果卡切片，已发现浮动按钮、设计差异标识及视口相对位置的未决偏离；不能将宽度差约0.8px或无错误运行写作整项通过。构建身份、哈希、动态证据和剩余审图范围见[正式报告§20.20](../Test/REPORT-CR111-正式集成与剩余能力-v3.md#2020-v23原生构建及聊天四配置复验2026-12-02)。
+
+## 2026-12-03 普通会话全量启用工具同源（取代 2026-12-02 stdio 组门禁）
+
+归属 FEAT-023／STORY-079，承接 CR-095 增量决定与用户明确编码授权「按方案一执行，授权编码」。上节“CLI／stdio 不继承平台完整目录、首轮按组加载”的可见性规则在本日被取代；其业务授权、受管范围与冻结产物三读约束继续有效。
+
+**根因**
+
+设置页的“启用”与运行期“可调用”存在两套语义：平台通道按已启用项下发，普通 stdio 却仍以工具组是否显式加载作为额外门禁。用户已开启总闸和单项开关，模型仍收到“工具未启用／工作台·分组未启用”的提示，并需要调用 `enable_tool_group` 才能继续，属于可见性规则重复且与设置语义冲突。
+
+**采用方案**
+
+1. 在业务接线模块增加 `is_ordinary_session` 判定：会话必须存在，`runner` 为 `cli` 或 `platform`，`sessionRole='ordinary'`，`featureId IS NULL`；同时 `ToolContext.execution_feature_id` 为空且不是受管 consumer。任一条件不满足均按非普通会话处理。
+2. `visible_names` 先处理受管发布工具；普通会话返回 `all_tool_names()`，与平台通道同源；其他会话回退 `allowed_tool_names_for_session()`，继续按项目类型默认组加该会话已登记组裁剪。
+3. `authorize` 的 `Stdio` 分支仅在 `is_ordinary_session` 为真时放行全部工具名；Feature、executor、consumer 仍走原组过滤。
+4. `discover_tools` 按同一判定返回 `allEnabledVisible` 和各组 `loaded`。普通会话展示全量目录；非普通会话不虚报全量。
+5. `enable_tool_group` 保留为兼容接口：普通会话明确说明可见性不因此改变；非普通会话仍持久登记组但仅在其组边界内生效。
+
+**保持不变**
+
+- 总闸 `aiTools.enabled`、单项 `capability.enabled`、会话项目绑定、`readonly`／`plan` 写限制、业务领域 gate、审批和受管发布范围均未放宽。
+- `tool_enabled` 对故障采用关闭策略；缺失单项覆盖仍继承内建默认。
+- 无数据库迁移、无 UI 变更；`UI-SCROLL-001` 本次无适用滚动区域。
+
+**代码位置**
+
+- `src-tauri/src/commands/ai_business_cr111.rs`：`is_ordinary_session`、`authorize`。
+- `src-tauri/src/commands/ai_tools.rs`：`visible_names`、`tool_discover`、`tool_enable_group`。
+- `src-tauri/src/commands/tool_groups.rs`：`all_tool_names`。
+- 回归：`ai_catalog_budget_cr111_tests.rs`、`ai_business_cr111_tests.rs`、`server_approval_deployment_tests.rs`、`tool_groups.rs` 单元测试。
+
+**验证要求**
+
+- 普通 CLI／stdio 会话首轮 `tools/list` 含非默认组已启用工具，且真实调用不再返回 `tool_group_not_loaded`。
+- `discover_tools` 对普通会话 `allEnabledVisible=true`；executor／Feature 会话为 false 且不可见非默认组工具。
+- 总闸关闭、单项停用、项目不匹配、只读写操作和部署审批负例保持拒绝。
+- 受管 consumer 的冻结产物三读不变。
+
+**回退**
+
+仅回退本日对上述四文件的增量，恢复 2026-12-02 的 stdio 组门禁；不回退业务数据库，不改变受管执行与审批数据。

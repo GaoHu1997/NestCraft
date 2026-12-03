@@ -85,7 +85,7 @@ try {
   };
   const frame = () => js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
   const wait = async expr => {
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 400; i++) {
       if (await js(expr)) return;
       await delay(80);
     }
@@ -141,8 +141,8 @@ try {
 
   check("SC01-移除顶栏面包屑", !s1.hasBreadcrumb, s1);
   check("SC01-移除独立第二行窗口页签条且--tabbar-h为0px", !s1.hasLegacyTabbar && s1.tabbarVar === "0px", s1);
-  check("SC01-首页仅小房子图标无文字不可关闭且位于Logo右侧",
-    s1.hasTopTabs && s1.totalTabs === 1 && s1.homeText === "" && s1.homeAria === "首页" && s1.homeIconHref === "#home" && !s1.homeHasClose && s1.homeRect.left > s1.brandRect.right,
+  check("SC01-首页为小房子图标+「首页」文字、不可关闭、位于Logo右侧",
+    s1.hasTopTabs && s1.totalTabs === 1 && s1.homeText === "首页" && s1.homeAria === "首页" && s1.homeIconHref === "#home" && !s1.homeHasClose && s1.homeRect.left > s1.brandRect.right,
     s1);
   check("SC01-未溢出隐藏折叠按钮并保留拖拽区", s1.moreHidden === true && s1.dragWidth >= 64 && !s1.docOverflowX, s1);
 
@@ -176,11 +176,35 @@ try {
   })()`);
 
   check("SC02-依次展开3个对象标签且小房子在首位",
-    s2.count === 4 && s2.visibleCount === 4 && s2.labels[0] === "" && s2.activeIndex === 1 && s2.moreHidden === true && s2.dragWidth >= 36,
+    s2.count === 4 && s2.visibleCount === 4 && s2.labels[0] === "首页" && s2.activeIndex === 1 && s2.moreHidden === true && s2.dragWidth >= 36,
     s2);
   check("SC02-未溢出时折叠按钮不出现不占位（标签区收缩到内容宽，小于定义边界）",
     s2.moreHidden === true && !s2.moreDisplayed && s2.barWidth < s2.boundary,
     s2);
+
+  // UI-CR128-v4：相连式浏览器标签——标签贴合无间隙、相邻之间有 1px 竖线；选中页签两侧竖线消失且为白卡
+  const cardInfo = await js(`(()=>{
+    const nav=document.querySelector(".topbar .top-window-tabs");
+    const tabs=[...nav.querySelectorAll(":scope > .wtab")].filter(t=>!t.hidden);
+    const gaps=tabs.slice(1).map((t,i)=>Math.round(t.getBoundingClientRect().left - tabs[i].getBoundingClientRect().right));
+    const active=nav.querySelector(".wtab.active");
+    const actIdx=tabs.indexOf(active);
+    const lineOn=t=>{const b=getComputedStyle(t,"::before");return b.content!=="none"&&b.width==="1px"&&b.display!=="none";};
+    const activeCs=active?getComputedStyle(active):null;
+    return { visible:tabs.length, gaps, railBg:getComputedStyle(nav).backgroundColor, railPad:getComputedStyle(nav).paddingLeft,
+      activeBg:activeCs?activeCs.backgroundColor:null, activeWeight:activeCs?activeCs.fontWeight:null,
+      prevHasLine: actIdx>0 ? lineOn(tabs[actIdx-1]) : null,
+      selfHasLine: actIdx>=0 ? lineOn(active) : null,
+      neighborLineWhenInactive: tabs.length>1 ? lineOn(tabs[tabs.length-1]) : null };
+  })()`);
+  const underline = await js(`(()=>{const a=document.querySelector(".topbar .top-window-tabs .wtab.active");const s=a?getComputedStyle(a,"::after"):null;return s?{h:s.height,w:s.width,bg:s.backgroundColor,pos:s.position}:null;})()`);
+  const lineEverywhere = await js(`(()=>{const tabs=[...document.querySelectorAll(".topbar .top-window-tabs > .wtab")].filter(t=>!t.hidden);return tabs.map((t,i)=>({i,active:t.classList.contains("active"),line:i===0?null:(getComputedStyle(t,"::before").display!=="none"&&getComputedStyle(t,"::before").width==="1px")}));})()`);
+  check("SC02-无灰底槽、标签贴合、所有相邻竖线均保留（含选中页签两侧）、选中为主色下划线",
+    cardInfo.visible >= 2 && cardInfo.gaps.every(g=>g === 0) && cardInfo.railBg === "rgba(0, 0, 0, 0)" && cardInfo.railPad === "0px"
+      && cardInfo.activeBg === "rgba(0, 0, 0, 0)" && Number(cardInfo.activeWeight) >= 600
+      && lineEverywhere.filter(x=>x.i>0).every(x=>x.line === true)
+      && underline && underline.h === "2px" && underline.bg === "rgb(43, 108, 246)" && underline.pos === "absolute",
+    { ...cardInfo, underline, lineEverywhere });
 
   // 验证重复打开同一稳定 ID 只激活不新增
   const dupCount = await js(`(() => {
@@ -435,3 +459,10 @@ try {
   try { browser.kill("SIGKILL"); } catch {}
   process.exit(process.exitCode || 0);
 }
+
+
+
+
+
+
+

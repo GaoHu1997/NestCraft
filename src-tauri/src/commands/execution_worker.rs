@@ -35,6 +35,7 @@ static HOST_LOCK: OnceLock<std::fs::File> = OnceLock::new();
 const POLICY: &str = "cr107-v2:codex:workspace-write:network-false:approval-never:private-profile:no-mcp:no-plugins:elevated-sandbox:job-tree:timeout-30m";
 const VERIFIED_VERSION: &str = "0.166.0";
 const MANAGED_PLAN_VERSION: &str = "cr107-managed-plan-v1";
+const WORKER_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Only the GUI's execution host invokes startup reconciliation. Opening a DB in
 /// a CLI/MCP helper is not evidence that the supervising application restarted.
@@ -2010,6 +2011,179 @@ fn start_authorized_task_bound(
     task_runtime_status(project_id, task_id)
 }
 
+#[tauri::command]
+pub async fn execution_worker_process(
+    window: tauri::Window,
+    project_id: String,
+    task_id: String,
+    attempt_id: Option<String>,
+) -> Result<Value, String> {
+    require_trusted_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mut process, archive) = with_conn(|conn| {
+            read_task_process(conn, &project_id, &task_id, attempt_id.as_deref())
+        })?;
+        if let Some((root, manifest, timestamp)) = archive {
+            match read_archived_process(Path::new(&root), &manifest, timestamp) {
+                Ok((messages, limited, incomplete)) => {
+                    process["messages"] = json!(messages);
+                    process["limited"] = json!(limited);
+                    process["incomplete"] = json!(incomplete);
+                }
+                Err(_) => process["archiveUnavailable"] = json!(true),
+            }
+        }
+        Ok(process)
+    })
+    .await
+    .map_err(|_| String::from("无法读取执行过程"))?
+}
+
+// Only this query has access to the archive locator. It is never sent to the UI.
+type ProcessArchive = (String, String, i64);
+fn read_task_process(
+    conn: &Connection,
+    project: &str,
+    task: &str,
+    selected: Option<&str>,
+) -> Result<(Value, Option<ProcessArchive>), String> {
+    read_task(conn, project, task)?;
+    let mut statement = conn.prepare(
+        "SELECT id, ordinal, status, startedAt, endedAt FROM execution_attempt
+         WHERE projectId=?1 AND taskId=?2 ORDER BY startedAt DESC,id DESC LIMIT 50"
+    ).map_err(|err| err.to_string())?;
+    let attempts = statement.query_map(rusqlite::params![project, task], |r| Ok(json!({
+        "id":r.get::<_,String>(0)?, "ordinal":r.get::<_,i64>(1)?, "status":r.get::<_,String>(2)?,
+        "startedAt":r.get::<_,i64>(3)?, "endedAt":r.get::<_,Option<i64>>(4)?
+    }))).map_err(|err| err.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|err| err.to_string())?;
+    let attempt = selected.or_else(|| attempts.first().and_then(|row| row["id"].as_str()));
+    if let Some(id) = attempt {
+        if !attempts.iter().any(|row| row["id"].as_str() == Some(id)) {
+            return Err("执行尝试不存在或不属于当前任务".into());
+        }
+    }
+    let mut messages = Vec::new();
+    let mut capped = false;
+    let bindings_exist: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='execution_consumer_session_v1' AND type='table')", [], |r| r.get(0)
+    ).map_err(|err| err.to_string())?;
+    if let Some(id) = attempt.filter(|_| bindings_exist) {
+        let mut query = conn.prepare(
+            "SELECT m.role, CASE WHEN m.role='tool_result' THEN
+              CASE WHEN json_valid(m.metaJson) THEN
+                CASE WHEN json_extract(m.metaJson,'$.isError')=1 THEN '工具返回失败' ELSE '工具已返回结果' END
+              ELSE '工具已返回结果' END ELSE substr(m.content,1,8000) END,
+              m.createdAt, m.role<>'tool_result' AND length(m.content)>8000
+             FROM execution_worker_receipt w
+             JOIN execution_attempt a ON a.id=w.attemptId AND a.projectId=w.projectId AND a.taskId=w.taskId AND a.taskFence=w.taskFence
+             JOIN execution_consumer_session_v1 b ON b.receiptId=w.id
+             JOIN session s ON s.id=b.sessionId AND s.projectId=w.projectId
+             JOIN message m ON m.sessionId=s.id
+             WHERE w.projectId=?1 AND w.taskId=?2 AND w.attemptId=?3
+              AND json_extract(b.identityJson,'$.session')=s.id AND json_extract(b.identityJson,'$.receipt')=w.id
+              AND json_extract(b.identityJson,'$.run.projectId')=w.projectId AND json_extract(b.identityJson,'$.run.taskId')=w.taskId
+              AND json_extract(b.identityJson,'$.run.attemptId')=a.id AND json_extract(b.identityJson,'$.run.taskFence')=a.taskFence
+              AND json_extract(b.identityJson,'$.run.planHash')=w.planHash
+              AND m.role IN ('assistant','tool_use','tool_result')
+             ORDER BY m.createdAt DESC,m.rowid DESC LIMIT 101"
+        ).map_err(|err| err.to_string())?;
+        let rows = query.query_map(rusqlite::params![project, task, id], |r| Ok(json!({
+            "role":r.get::<_,String>(0)?, "content":r.get::<_,String>(1)?, "createdAt":r.get::<_,i64>(2)?,
+            "truncated":r.get::<_,bool>(3)?
+        }))).map_err(|err| err.to_string())?;
+        messages = rows.collect::<Result<Vec<_>,_>>().map_err(|err| err.to_string())?;
+        capped = messages.len() > 100;
+        messages.truncate(100);
+        messages.reverse();
+    }
+    let archive = if let Some(id) = attempt.filter(|_| messages.is_empty()) {
+        conn.query_row(
+            "SELECT w.worktree, w.artifactJson, w.updatedAt FROM execution_worker_receipt w
+             JOIN execution_attempt a ON a.id=w.attemptId AND a.projectId=w.projectId
+              AND a.taskId=w.taskId AND a.taskFence=w.taskFence
+             WHERE w.projectId=?1 AND w.taskId=?2 AND w.attemptId=?3
+              AND w.worktree IS NOT NULL AND w.artifactJson IS NOT NULL
+             ORDER BY w.createdAt DESC,w.rowid DESC LIMIT 1",
+            rusqlite::params![project, task, id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional().map_err(|err| err.to_string())?
+    } else {
+        None
+    };
+    Ok((json!({"attempts":attempts,"attemptId":attempt,"messages":messages,"limited":capped}), archive))
+}
+
+fn read_archived_process(
+    root: &Path,
+    manifest: &str,
+    timestamp: i64,
+) -> Result<(Vec<Value>, bool, bool), String> {
+    let manifest: delivery::ArtifactManifest = serde_json::from_str(manifest)
+        .map_err(|_| "ARTIFACT_MANIFEST_INVALID")?;
+    let output = delivery::read_sealed_artifact(
+        root, &manifest, ".nestcraft-evidence/stdout.log", WORKER_OUTPUT_LIMIT as u64,
+    )?;
+    let integrity = delivery::read_sealed_artifact(
+        root, &manifest, ".nestcraft-evidence/output-integrity.json", 16 * 1024,
+    ).ok().and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+    let mut messages = std::collections::VecDeque::new();
+    let mut limited = false;
+    let mut incomplete = !integrity.is_some_and(|data| {
+        data["stdout"]["truncated"] == false && data["stdout"]["readError"].is_null()
+    });
+    for line in output.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
+        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+            incomplete = true;
+            continue;
+        };
+        let Some(stage @ ("item.started" | "item.completed")) = event["type"].as_str() else {
+            continue;
+        };
+        let item = &event["item"];
+        let kind = item["type"].as_str();
+        let message = match (stage, kind) {
+            ("item.completed", Some("agent_message")) => {
+                let Some(text) = item["text"].as_str().filter(|text| !text.trim().is_empty()) else { continue; };
+                let truncated = text.chars().nth(8000).is_some();
+                let content: String = text.chars().take(8000).collect();
+                json!({"role":"assistant","content":content,"truncated":truncated})
+            }
+            (_, Some("command_execution" | "mcp_tool_call" | "web_search" | "file_change" | "collab_tool_call")) => {
+                if stage == "item.started" {
+                    let name = match kind {
+                        Some("command_execution") => "命令执行",
+                        Some("mcp_tool_call") => "MCP 工具",
+                        Some("web_search") => "网页搜索",
+                        Some("file_change") => "文件变更",
+                        _ => "协作工具",
+                    };
+                    json!({"role":"tool_use","content":name,"truncated":false})
+                } else {
+                    let text = if item["status"] == "failed" || item["exit_code"].as_i64().is_some_and(|code| code != 0) {
+                        "工具返回失败"
+                    } else if item["status"] == "completed" || item["exit_code"].as_i64() == Some(0) {
+                        "工具已返回结果"
+                    } else {
+                        "工具调用已结束，结果状态未记录"
+                    };
+                    json!({"role":"tool_result","content":text,"truncated":false})
+                }
+            }
+            _ => continue,
+        };
+        if messages.len() == 100 {
+            messages.pop_front();
+            limited = true;
+        }
+        messages.push_back(message);
+    }
+    let messages = messages.into_iter().map(|mut message| {
+        message["createdAt"] = json!(timestamp);
+        message
+    }).collect();
+    Ok((messages, limited, incomplete))
+}
+
 pub fn task_runtime_status(project_id: &str, task_id: &str) -> Result<Value, String> {
     with_conn(|conn| {
         ensure_schema(conn)?;
@@ -2455,11 +2629,11 @@ fn run_worker(host: &impl WorkerHost, mut p: Prepared) -> Result<(), String> {
     let stdout = child
         .stdout
         .take()
-        .map(|pipe| std::thread::spawn(move || capture_output(pipe, 8 * 1024 * 1024)));
+        .map(|pipe| std::thread::spawn(move || capture_output(pipe, WORKER_OUTPUT_LIMIT)));
     let stderr = child
         .stderr
         .take()
-        .map(|pipe| std::thread::spawn(move || capture_output(pipe, 8 * 1024 * 1024)));
+        .map(|pipe| std::thread::spawn(move || capture_output(pipe, WORKER_OUTPUT_LIMIT)));
     let identity = format!("{}:{}:{}", std::process::id(), child.id(), p.receipt);
     let launch = host.connection(|conn| {
         assert_run_authority(conn, &p, claim.task_fence)?;
@@ -2895,6 +3069,49 @@ impl ProcessTree {
 #[cfg(test)]
 mod cr107_tests {
     use super::*;
+
+    #[test]
+    fn cr133_process_archive_follows_attempt_and_refuses_changed_bytes() {
+        let (conn, root, _) = authority::tests::fixture();
+        let batch = create_batch(&conn, &CreateBatchInput {
+            project_id: "p".into(), scope_kind: "story".into(), story_ids: vec!["STORY-001".into()],
+            feature_id: Some("FEAT-001".into()), baseline_hash: "fixture-head".into(),
+            idempotency_key: "process-batch".into(), request_digest: "fixture-digest".into(), dependencies: vec![],
+        }).unwrap();
+        let task = &batch.tasks[0];
+        let claim = claim_task(&conn, "p", &task.id, "fixture", task.revision, 60_000, "fixture-epoch").unwrap();
+        let output = concat!(
+            r#"{"type":"item.completed","item":{"type":"reasoning","text":"PRIVATE_REASONING"}}"#, "\n",
+            r#"{"type":"item.started","item":{"type":"command_execution","command":"PRIVATE_ARGS"}}"#, "\n",
+            r#"{"type":"item.completed","item":{"type":"command_execution","exit_code":1,"aggregated_output":"PRIVATE_OUTPUT"}}"#, "\n",
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"可见的任务结果"}}"#, "\n",
+        );
+        let dir = root.join(".nestcraft-evidence");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("stdout.log"), output).unwrap();
+        std::fs::write(dir.join("output-integrity.json"), r#"{"stdout":{"truncated":false,"readError":null}}"#).unwrap();
+        let manifest = delivery::snapshot_artifacts(&root, &[
+            ".nestcraft-evidence/stdout.log".into(), ".nestcraft-evidence/output-integrity.json".into(),
+        ]).unwrap();
+        let encoded = serde_json::to_string(&manifest).unwrap();
+        conn.execute("INSERT INTO execution_worker_receipt(id,projectId,taskId,requestId,requestDigest,planId,planHash,packageId,packageRevision,sourceManifestHash,state,executableHash,baseline,attemptId,taskFence,worktree,artifactJson,createdAt,updatedAt) VALUES('receipt','p',?1,'req','digest','plan','hash','package',1,'source','failed','ex','base',?2,?3,?4,?5,1,2)",
+            rusqlite::params![task.id, claim.attempt_id, claim.task_fence, root.to_string_lossy(), encoded]).unwrap();
+        assert!(read_task_process(&conn, "wrong-project", &task.id, None).is_err());
+        assert!(read_task_process(&conn, "p", &task.id, Some("wrong-attempt")).is_err());
+        let (_, archive) = read_task_process(&conn, "p", &task.id, Some(&claim.attempt_id)).unwrap();
+        let (path, sealed, time) = archive.unwrap();
+        let (messages, limited, incomplete) = read_archived_process(Path::new(&path), &sealed, time).unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["content"], "工具返回失败");
+        assert_eq!(messages[2]["content"], "可见的任务结果");
+        assert!(!json!(messages).to_string().contains("PRIVATE_"));
+        assert!(!limited && !incomplete);
+        std::fs::write(dir.join("stdout.log"), output.replace("可见", "隐藏")).unwrap();
+        assert!(read_archived_process(Path::new(&path), &sealed, time).is_err());
+        conn.execute("UPDATE execution_worker_receipt SET taskFence=taskFence+1 WHERE id='receipt'", []).unwrap();
+        assert!(read_task_process(&conn, "p", &task.id, None).unwrap().1.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]

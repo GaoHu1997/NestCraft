@@ -143,7 +143,13 @@ pub fn memory_stats(scope:Option<String>)->Result<Value,String> { with_conn(|con
 #[tauri::command]
 pub fn memory_ensure_library()->Result<Value,String> { with_conn(|conn|{let root=crate::storage_layout::root()?;let id=memory::ensure_memory_library(conn,&root)?;let count=memory::sync_personal_at(conn,&root)?;Ok(json!({"libraryId":id,"synced":true,"fileCount":count}))}) }
 #[tauri::command]
-pub async fn memory_resediment_session(session_id:String)->Result<Value,String> { let id=session_id.clone();let report=tauri::async_runtime::spawn_blocking(move ||memory::run_extraction_for_session(&id)).await.map_err(|_|"抽取任务中断")??;Ok(json!({"sessionId":session_id,"report":report})) }
+pub async fn memory_resediment_session(session_id: String) -> Result<Value, String> {
+    with_conn(|conn| super::chat::require_user_session(conn, &session_id))?;
+    let id = session_id.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || memory::run_extraction_for_session(&id))
+        .await.map_err(|_| "抽取任务中断")??;
+    Ok(json!({"sessionId": session_id, "report": report}))
+}
 
 #[cfg(test)]
 mod tests {

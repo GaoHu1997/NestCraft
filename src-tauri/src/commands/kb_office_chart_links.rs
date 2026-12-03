@@ -1,4 +1,5 @@
 //! BUG-022 v4：内核只看到离线图表缓存；签名保存时恢复原连接，绝不读取连接目标。
+use super::super::onlyoffice::open_task::{checkpoint, copy_checked};
 use super::openxml_parts::{self as parts, ChartCache, EmbeddedTemp};
 use quick_xml::events::Event;
 use std::{collections::{HashMap, HashSet}, fs::File, io::{Read, Write}, ops::Range, path::{Path, PathBuf}};
@@ -67,6 +68,7 @@ fn parse(bytes: &[u8]) -> Result<Xml, String> {
     let mut stack: Vec<usize> = Vec::new();
     let mut cache = ChartCache::default();
     loop {
+        checkpoint()?;
         let start = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|_| "CORRUPT: 图表XML结构无效")?;
         let end = reader.buffer_position() as usize;
@@ -94,7 +96,7 @@ fn parse(bytes: &[u8]) -> Result<Xml, String> {
 fn read<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Result<Vec<u8>, String> {
     let mut file = zip.by_name(name).map_err(|_| "CORRUPT: 图表关系部件缺失")?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|_| "CORRUPT: 图表部件CRC或内容无效")?;
+    copy_checked(&mut file, &mut bytes)?;
     Ok(bytes)
 }
 fn rels(name: &str) -> Result<String, String> {
@@ -120,14 +122,15 @@ fn write_package(source: &Path, output: &Path, mut changes: HashMap<String, Repl
     let mut archive = zip::ZipArchive::new(File::open(source).map_err(|_| "READ_FAILED")?).map_err(|_| "CORRUPT: Office包无效")?;
     let mut writer = zip::ZipWriter::new(File::create(output).map_err(|_| "WRITE_FAILED: 无法写图表工作副本")?);
     for index in 0..archive.len() {
-        let part = archive.by_index(index).map_err(|_| "CORRUPT: Office部件无效")?;
+        checkpoint()?;
+        let part = archive.by_index_raw(index).map_err(|_| "CORRUPT: Office部件无效")?;
         if let Some(change) = changes.remove(part.name()) {
             if matches!(change,Replacement::Remove) { continue; }
             writer.start_file(part.name(), zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated))
                 .map_err(|_| "WRITE_FAILED: 无法写图表部件")?;
             match change {
                 Replacement::Bytes(bytes) => writer.write_all(&bytes).map_err(|_| "WRITE_FAILED")?,
-                Replacement::File(path) => { std::io::copy(&mut File::open(path).map_err(|_| "READ_FAILED")?, &mut writer).map_err(|_| "WRITE_FAILED")?; },
+                Replacement::File(path) => { copy_checked(&mut File::open(path).map_err(|_| "READ_FAILED")?, &mut writer).map_err(|_| "WRITE_FAILED")?; },
                 Replacement::Remove => unreachable!(),
             }
         } else { writer.raw_copy_file(part).map_err(|_| "WRITE_FAILED: 无法保留Office原部件")?; }
@@ -137,7 +140,7 @@ fn write_package(source: &Path, output: &Path, mut changes: HashMap<String, Repl
         writer.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).map_err(|_| "WRITE_FAILED")?;
         match change {
             Replacement::Bytes(bytes) => writer.write_all(&bytes).map_err(|_| "WRITE_FAILED")?,
-            Replacement::File(path) => { std::io::copy(&mut File::open(path).map_err(|_| "READ_FAILED")?, &mut writer).map_err(|_| "WRITE_FAILED")?; },
+            Replacement::File(path) => { copy_checked(&mut File::open(path).map_err(|_| "READ_FAILED")?, &mut writer).map_err(|_| "WRITE_FAILED")?; },
             Replacement::Remove => unreachable!(),
         }
     }
@@ -162,9 +165,10 @@ fn prepare_inner(source: &Path, output: &Path) -> Result<OfflineCharts, String> 
     if names.iter().any(|name|parts::workbook_link_part(name)) {
         // 内嵌Excel的外部公式只用于缓存显示；保存时按父图表缓存核验后恢复原工作簿。
         let mut backup=EmbeddedTemp::new()?;
-        std::io::copy(&mut File::open(source).map_err(|_|"READ_FAILED")?,backup.file()).map_err(|_|"WRITE_FAILED")?;
+        copy_checked(&mut File::open(source).map_err(|_|"READ_FAILED")?,backup.file()).map_err(|_|"WRITE_FAILED")?;
         plan.workbook_backup=Some(backup);
         for name in &names {
+            checkpoint()?;
             if name.starts_with("xl/externalLinks/") { changes.insert(name.clone(),Replacement::Remove);continue; }
             if name=="xl/workbook.xml" || name=="xl/_rels/workbook.xml.rels" || name=="[Content_Types].xml" || (name.starts_with("xl/worksheets/")&&name.ends_with(".xml")) {
                 let bytes=read(&mut archive,name)?;let xml=parse(&bytes)?;let mut edits=Vec::new();
@@ -182,9 +186,8 @@ fn prepare_inner(source: &Path, output: &Path) -> Result<OfflineCharts, String> 
             }
         }
     }
-    let bindings=package_bindings(&mut archive,&names)?;
-    plan.charts = chart_identities(&mut archive, &names)?;
     for name in &names {
+        checkpoint()?;
         if parts::chart_part(name) {
             let relation_name = rels(name)?;
             if !names.contains(&relation_name) { continue; }
@@ -202,16 +205,24 @@ fn prepare_inner(source: &Path, output: &Path) -> Result<OfflineCharts, String> 
             changes.insert(relation_name, Replacement::Bytes(replace(&relation_xml, vec![(external[0].range(), Vec::new())])?));
         } else if parts::embedded_format(name).is_some() {
             let mut input = EmbeddedTemp::new()?;
-            std::io::copy(&mut archive.by_name(name).map_err(|_| "CORRUPT")?, input.file()).map_err(|_| "CORRUPT")?;
+            copy_checked(&mut archive.by_name(name).map_err(|_| "CORRUPT")?, input.file()).map_err(|_| "CORRUPT")?;
             let nested_output = EmbeddedTemp::new()?;
             let nested = prepare_inner(input.path(), nested_output.path())?;
             if !nested.is_empty() {
                 changes.insert(name.clone(), Replacement::File(nested_output.path().into()));
                 temporaries.push(nested_output);
-                let chart_parts=bindings.iter().filter(|(_,target)|target==name).map(|(chart,_)|chart.clone()).collect();
-                plan.embedded.insert(name.clone(), Embedded{plan:nested,chart_parts});
+                plan.embedded.insert(name.clone(), Embedded{plan:nested,chart_parts:Vec::new()});
             }
         }
+    }
+    if !plan.embedded.is_empty() {
+        let bindings = package_bindings(&mut archive, &names)?;
+        for (chart, target) in bindings {
+            if let Some(embedded) = plan.embedded.get_mut(&target) { embedded.chart_parts.push(chart); }
+        }
+    }
+    if !plan.links.is_empty() || !plan.embedded.is_empty() {
+        plan.charts = chart_identities(&mut archive, &names)?;
     }
     drop(archive);
     if !plan.is_empty() { write_package(source, output, changes)?; }
@@ -221,14 +232,15 @@ fn prepare_inner(source: &Path, output: &Path) -> Result<OfflineCharts, String> 
 fn package_bindings<R:Read+std::io::Seek>(archive:&mut zip::ZipArchive<R>,names:&[String])->Result<Vec<(String,String)>,String>{
     let name_set=names.iter().cloned().collect();let mut bindings=Vec::new();
     for name in names.iter().filter(|name|parts::chart_part(name)) {
-        let chart=parse(&read(archive,name)?)?;if chart.signature.is_none(){continue;}
         let relation_name=rels(name)?;if !names.contains(&relation_name){continue;}
         let relationships=parse(&read(archive,&relation_name)?)?;
         for relation in relationships.nodes.iter().filter(|node|node.local()=="Relationship") {
             if relation.attrs.get("targetmode").is_some_and(|mode|mode.eq_ignore_ascii_case("External")){continue;}
             if !relation.attrs.get("type").is_some_and(|kind|parts::relationship_is(kind,"package")){continue;}
             if let Some(target)=relation.attrs.get("target").and_then(|target|parts::relationship_target(&relation_name,target,&name_set).ok().flatten()) {
-                bindings.push((name.clone(),target));
+                if parse(&read(archive,name)?)?.signature.is_some() {
+                    bindings.push((name.clone(),target));
+                }
             }
         }
     }
@@ -474,7 +486,7 @@ fn restore_inner(plan: &OfflineCharts, source: &Path, output: &Path) -> Result<(
         } else { name.clone() };
         if !names.contains(&name) { return Err("SAVE_FAILED: 嵌入图表位置改变，编辑副本保留，原件未覆盖".into()); }
         let mut input = EmbeddedTemp::new()?;
-        std::io::copy(&mut archive.by_name(&name).map_err(|_| "CORRUPT")?, input.file()).map_err(|_| "CORRUPT")?;
+        copy_checked(&mut archive.by_name(&name).map_err(|_| "CORRUPT")?, input.file()).map_err(|_| "CORRUPT")?;
         let restored = EmbeddedTemp::new()?;
         restore_inner(&nested.plan, input.path(), restored.path())?;
         changes.insert(name.clone(), Replacement::File(restored.path().into()));

@@ -31,7 +31,7 @@ try{
   }
   if(!pairsOnly){for(const state of ['files-error','files-empty']){await goto(`${base}?scope=work&state=${state}`);await page.waitForSelector('[data-node-id="summary"]');await page.locator('[data-node-id="summary"]').click();await page.getByLabel('输入',{exact:true}).selectOption('files');assert.match(await page.locator('.orch-file-list').innerText(),state==='files-error'?/项目目录不可读取/:/没有可读取的文本资料/);await screen(page.locator('.orch-inspector-body'),state);checks.push(state);}
   await page.setViewportSize({width:390,height:844});await goto(`${base}?view=artifacts&scope=work`);await page.getByRole('button',{name:'查看正文'}).click();await page.waitForSelector('.orch-artifact-preview');await page.screenshot({path:resolve(out,'software-preview-mobile.png')});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.getByRole('button',{name:'关闭',exact:true}).last().click();await page.waitForFunction(()=>document.activeElement?.textContent==='查看正文');checks.push('390成果弹窗与按钮关闭焦点');
-  await goto(`${base}?view=workspace`);await page.getByText('该项目还没有可读取的运行',{exact:true}).waitFor();assert.equal((await page.locator('body').innerText()).includes('flow:fixture'),false);checks.push('内部flow任务不出现在任务记录');
+  await goto(`${base}?view=workspace`);await page.getByText('该项目还没有任务',{exact:true}).waitFor();assert.equal((await page.locator('body').innerText()).includes('flow:fixture'),false);checks.push('内部flow任务不出现在任务记录');
   }
   assert.deepEqual(errors,[]);
 }catch(error){errors.push(String(error.stack||error));await page.screenshot({path:resolve(out,'failure.png')});throw error;}

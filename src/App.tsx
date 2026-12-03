@@ -228,7 +228,7 @@ export default function App() {
             <div key={window.key} data-tab-key={window.key} className={`nc-window-tab ${window.key === "home" ? "home-tab" : "object-tab"} ${routeKey(route) === window.key ? "active" : ""}`}>
               <button className="nc-tab-focus" onClick={() => activateWindow(window.key)} title={window.key === "home" ? "首页" : windowTitle(window.route)} aria-label={window.key === "home" ? "首页" : undefined} aria-current={routeKey(route) === window.key ? "page" : undefined}>
                 {tabServerVisual(window) ?? <Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : "server"} size={window.key === "home" ? 15 : 14} />}
-                {window.key !== "home" && <span className="nc-tab-label">{windowTitle(window.route)}</span>}
+                <span className="nc-tab-label">{window.key === "home" ? "首页" : windowTitle(window.route)}</span>
               </button>
               {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭此Tab，保留内存状态" onClick={() => setClosingTab(window.key)}><Icon name="close" size={12} /></button>}
             </div>
@@ -400,3 +400,4 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Ex
     </div>
   );
 }
+

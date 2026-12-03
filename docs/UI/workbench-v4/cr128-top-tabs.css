@@ -31,20 +31,24 @@ body.no-window-tabs {
   background: var(--line);
 }
 
-/* 顶部内嵌窗口标签栏：紧贴 Logo 分隔线右侧，按内容延伸，不占右侧拖拽热区 */
+/* 顶部内嵌窗口标签栏（UI-CR128-v5 相连式 · 无灰底）：
+   不再有灰色标签槽，页签直接落在白色顶栏上；页签彼此贴合、相邻之间 1px 竖线分隔；
+   选中页签两侧竖线消失，改用主色文字 + 2px 主色下划线表达选中，与竖线同一套分隔语言。 */
 .topbar .top-window-tabs {
   flex: 0 1 auto;
   min-width: 0;
   height: 36px;
   display: flex;
-  align-items: center;
-  gap: 4px;
+  align-items: flex-end;
+  gap: 0;
   overflow: hidden;
   padding: 0;
   margin: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
-/* 标签通用胶囊基底 */
+/* 页签：贴合、无底色；仅上方圆角以避免与顶栏底部线冲突 */
 .topbar .top-window-tabs > .wtab {
   height: 32px;
   min-height: 32px;
@@ -53,38 +57,50 @@ body.no-window-tabs {
   align-items: center;
   gap: 2px;
   margin: 0;
-  padding: 0 5px 0 10px;
+  padding: 0 5px 0 9px;
   max-width: 184px;
   min-width: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  border: 0;
+  border-radius: 7px 7px 0 0;
   background: transparent;
   color: var(--ink-2);
   font-size: 12.5px;
   line-height: 1;
   box-shadow: none;
   position: relative;
-  transition: background-color .12s var(--ease), color .12s var(--ease), border-color .12s var(--ease);
+  transition: background-color .12s var(--ease), color .12s var(--ease);
 }
 
 .topbar .top-window-tabs > .wtab::after {
   content: none !important;
 }
 
-/* 首页：固定仅小房子图标，32×32 正方圆角按钮，无文字、不可关闭 */
+/* 相邻页签之间的 1px 竖线（上下内缩）；所有相邻页签都保留，包括紧邻选中页签的那条。 */
+.topbar .top-window-tabs > .wtab + .wtab::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+
+/* 首页：小房子图标 + 「首页」文字，宽度随内容；仍不可关闭 */
 .topbar .top-window-tabs > .wtab.home-tab {
-  width: 32px;
-  min-width: 32px;
-  max-width: 32px;
-  padding: 0;
-  justify-content: center;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0 6px 0 9px;
+  justify-content: flex-start;
 }
 
 .topbar .top-window-tabs > .wtab.home-tab .wtab-focus {
-  width: 100%;
+  width: auto;
   height: 100%;
   padding: 0;
-  justify-content: center;
+  justify-content: flex-start;
 }
 
 .topbar .top-window-tabs > .wtab:hover {
@@ -92,12 +108,24 @@ body.no-window-tabs {
   color: var(--ink);
 }
 
-/* 当前选中标签：柔和主题浅底 + 主色文字与图标，与顶栏白底清晰区分且不浮夸 */
+/* 选中页签：无底色、无左右分割线；主色文字 + 底部 2px 主色下划线（与竖线同一套分隔语言） */
 .topbar .top-window-tabs > .wtab.active {
-  background: var(--primary-soft);
-  border-color: var(--primary-line);
-  color: var(--primary-strong);
+  background: transparent;
+  color: var(--primary);
   font-weight: 600;
+  box-shadow: none;
+}
+
+.topbar .top-window-tabs > .wtab.active::after {
+  content: "" !important;
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary);
+  pointer-events: none;
 }
 
 .topbar .top-window-tabs > .wtab .ico {
@@ -135,7 +163,7 @@ body.no-window-tabs {
   white-space: nowrap;
 }
 
-/* 标签内关闭按钮 × */
+/* 标签内关闭按钮 ×（参考图：每个标签常显，弱化色；悬停转为危险色） */
 .topbar .top-window-tabs > .wtab .w-close {
   width: 18px;
   height: 18px;
@@ -147,7 +175,7 @@ body.no-window-tabs {
   place-items: center;
   border-radius: 4px;
   color: var(--muted-2);
-  opacity: 0;
+  opacity: .75;
   transition: opacity .12s var(--ease), background-color .12s var(--ease), color .12s var(--ease);
 }
 
@@ -163,7 +191,8 @@ body.no-window-tabs {
 }
 
 /* 末尾双箭头向下折叠按钮（视觉对应向下的「》」）：
-   仅在标签触发「收起边界」后出现；靠右固定贴住标签区右端边界，未折叠时隐藏且不占位。 */
+   仅在标签触发「收起边界」后出现；靠右固定贴住标签区右端边界，未折叠时隐藏且不占位。
+   v3：随标签槽一同落在浅灰底上，用弱分隔而非硬竖线。 */
 .topbar .top-tabs-more {
   flex: 0 0 28px;
   width: 28px;
@@ -171,7 +200,6 @@ body.no-window-tabs {
   margin-left: auto;
   padding: 0;
   border: 1px solid transparent;
-  border-left: 1px solid var(--line);
   border-radius: 6px;
   background: transparent;
   color: var(--ink-2);
@@ -338,3 +366,7 @@ body.no-window-tabs {
     top: var(--topbar-h) !important;
   }
 }
+
+
+
+

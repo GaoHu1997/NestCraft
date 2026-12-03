@@ -348,18 +348,22 @@ fn cr111_mcp_read_gate_controls_group_registry_binding_and_no_implicit_side_effe
     let ctx = cr111_pair(&db, "auth");
     let other = cr111_pair(&db, "different");
     cr111_mode(&ctx, "readonly");
-    assert!(!cr111_visible(&ctx, "artifact_publication_list"));
-    assert!(cr111_raw(&ctx, "artifact_publication_list", json!({})).0);
-    // The same ordinary platform session has a full in-process catalog, but
-    // a stdio MCP client must still load its artifacts group explicitly.
+    assert!(cr111_visible(&ctx, "artifact_publication_list"));
     {
         let guard = db::conn().unwrap();
         let conn = guard.as_ref().unwrap();
         crate::commands::execution_artifact_publications::ensure_schema(conn).unwrap();
+    }
+    assert!(!cr111_raw(&ctx, "artifact_publication_list", json!({})).0);
+    // Ordinary stdio and platform sessions share the same enabled catalog;
+    // business authorization and execution scope are still checked separately.
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
         conn.execute("UPDATE session SET runner='platform' WHERE id=?1", [ctx.session_id.as_deref().unwrap()]).unwrap();
     }
-    assert!(!cr111_visible(&ctx, "artifact_publication_list"));
-    assert!(cr111_raw(&ctx, "artifact_publication_list", json!({})).0);
+    assert!(cr111_visible(&ctx, "artifact_publication_list"));
+    assert!(!cr111_raw(&ctx, "artifact_publication_list", json!({})).0);
     assert_eq!(run_tool(&ctx, "artifact_publication_list", &json!({})).unwrap()["items"], json!([]));
     assert!(!ctx.data_dir.join("execution-artifacts").exists());
     {
@@ -368,7 +372,7 @@ fn cr111_mcp_read_gate_controls_group_registry_binding_and_no_implicit_side_effe
         assert!(crate::commands::tool_groups::loaded_group_ids(conn, ctx.session_id.as_deref()).unwrap().iter().all(|group| group != "artifacts"));
         conn.execute("UPDATE session SET runner='cli' WHERE id=?1", [ctx.session_id.as_deref().unwrap()]).unwrap();
     }
-    assert_eq!(run_tool(&ctx, "artifact_publication_list", &json!({})).unwrap_err(), "tool_group_not_loaded");
+    assert!(!cr111_raw(&ctx, "artifact_publication_list", json!({})).0);
     {
         let guard = db::conn().unwrap();
         let conn = guard.as_ref().unwrap();
@@ -383,6 +387,14 @@ fn cr111_mcp_read_gate_controls_group_registry_binding_and_no_implicit_side_effe
         conn.execute("UPDATE session SET featureId=NULL,sessionRole='executor' WHERE id=?1", [ctx.session_id.as_deref().unwrap()]).unwrap();
     }
     assert!(run_tool(&ctx, "artifact_publication_list", &json!({})).is_err());
+    let executor_discovery = cr111_ok(&ctx, "discover_tools", json!({}));
+    assert_eq!(executor_discovery["allEnabledVisible"], false);
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        assert!(!crate::commands::tool_groups::loaded_group_ids(conn, ctx.session_id.as_deref())
+            .unwrap().iter().any(|group| group == "artifacts"));
+    }
     {
         let guard = db::conn().unwrap();
         let conn = guard.as_ref().unwrap();
@@ -411,7 +423,8 @@ fn cr111_mcp_read_gate_controls_group_registry_binding_and_no_implicit_side_effe
         false
     );
     assert!(cr111_visible(&ctx, "artifact_publication_list"));
-    assert!(!cr111_visible(&other, "artifact_publication_list"));
+    assert!(cr111_visible(&other, "artifact_publication_list"));
+    assert_eq!(cr111_ok(&ctx, "discover_tools", json!({}))["allEnabledVisible"], true);
     crate::commands::execution_artifact_publications::ensure_schema(
         db::conn().unwrap().as_ref().unwrap(),
     )

@@ -242,6 +242,7 @@ export function tocScrollTarget(total: number, index: number, viewportHeight: nu
 /** R03: clean bodies must be re-read when the directory reports a different source revision. */
 export type SourceRevisionAction = 'none' | 'reload' | 'drop-clean-draft' | 'warn-dirty';
 export interface RevisionDraftLike {
+  pendingMarkdown?: boolean;
   noteId: string | null; title: string; baseTitle: string; body: string; baseBody: string;
   sourceRevision?: string | null;
 }
@@ -251,7 +252,7 @@ export function sourceRevisionDecision(draft: RevisionDraftLike | undefined, sel
   if (!draft.noteId) return 'none';
   if (draft.sourceRevision == null) return 'none';
   if (draft.sourceRevision === selectedRevision) return 'none';
-  return draft.title !== draft.baseTitle || draft.body !== draft.baseBody ? 'warn-dirty' : 'drop-clean-draft';
+  return draft.pendingMarkdown || draft.title !== draft.baseTitle || draft.body !== draft.baseBody ? 'warn-dirty' : 'drop-clean-draft';
 }
 
 /**

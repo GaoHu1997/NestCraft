@@ -2,7 +2,7 @@
 use super::{guard, resources};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs::File, io::{Read, Seek, SeekFrom}, sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
+use std::{collections::HashMap, fs::File, io::{Read, Seek, SeekFrom}, path::PathBuf, sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use tauri::WebviewWindow;
 const BLOCK: usize = 65536;
 const TTL: Duration = Duration::from_secs(60);
@@ -13,14 +13,31 @@ pub struct DocumentInfo { pub doc_id: String, pub revision: String, pub size_byt
 #[serde(rename_all="camelCase")]
 pub struct WindowData { pub text: String, pub next_cursor: Option<String>, pub eof: bool, pub source_start_byte: String, pub source_end_byte: String, pub canonical_start_byte: String, pub canonical_end_byte: String, pub source_hash: Option<String> }
 struct Document { pins: guard::RootedPath, file_id: String, file: File, revision: String, size: u64, encoding: String, next: u64, canonical: u64, hasher: Sha256, replay: Option<(String, WindowData)>, touched: Instant }
-struct Lease { owner: String, instance: Arc<guard::Instance>, cancel: AtomicBool, state: Mutex<Document>, _credit: resources::ByteCredit }
+struct Lease { owner: String, instance: Arc<guard::Instance>, root_id: String, path: PathBuf, cancel: AtomicBool, state: Mutex<Document>, _credit: resources::ByteCredit }
 static DOCS: OnceLock<Mutex<HashMap<String, Arc<Lease>>>> = OnceLock::new();
 fn docs() -> &'static Mutex<HashMap<String, Arc<Lease>>> { DOCS.get_or_init(Default::default) }
 fn owner(window: &WebviewWindow, root_id: &str) -> Result<(String, Arc<guard::Instance>), String> {
     let i = guard::instance(window.label())?; guard::live(&i)?;
     Ok((format!("{}\n{}\n{}", i.label, i.nonce, root_id), i))
 }
-fn cleanup(map: &mut HashMap<String, Arc<Lease>>) { map.retain(|_, v| v.state.try_lock().map(|d| d.touched.elapsed() < TTL && !v.cancel.load(Ordering::Acquire)).unwrap_or(true)); }
+fn cleanup(map: &mut HashMap<String, Arc<Lease>>) {
+    let expired = map.iter().filter_map(|(id, lease)| {
+        lease.state.try_lock().ok()
+            .filter(|doc| doc.touched.elapsed() >= TTL)
+            .map(|_| id.clone())
+    }).collect::<Vec<_>>();
+    for id in expired {
+        let Some(lease) = map.remove(&id) else { continue };
+        let still_managed = map.values().any(|other|
+            other.instance.nonce == lease.instance.nonce
+                && other.root_id == lease.root_id
+                && other.path == lease.path
+        );
+        if !still_managed {
+            guard::release_managed(&lease.instance, &lease.root_id, &lease.path);
+        }
+    }
+}
 fn open_document(own: String, instance: Arc<guard::Instance>, pins: guard::RootedPath, credit: resources::ByteCredit) -> Result<DocumentInfo, String> {
     guard::live(&instance)?; let mut file = pins.read()?; let file_id = guard::identity(&file)?;
     let _lock = guard::lock_file(&file_id)?; let size = file.metadata().map_err(|e| e.to_string())?.len();
@@ -33,8 +50,10 @@ fn open_document(own: String, instance: Arc<guard::Instance>, pins: guard::Roote
     if map.len() >= 32 { return Err("BUSY_RETRY: 文档读取租约已满".into()); }
     guard::live(&instance)?;
     guard::manage(&instance, &pins.root_id, &file_id, &pins.path)?;
+    let root_id = pins.root_id.clone();
+    let path = pins.path.clone();
     let doc = Document { pins, file_id, file, revision, size, encoding: encoding.into(), next: 0, canonical: 0, hasher: Sha256::new(), replay: None, touched: Instant::now() };
-    map.insert(id, Arc::new(Lease { owner: own, instance, cancel: AtomicBool::new(false), state: Mutex::new(doc), _credit: credit })); Ok(info)
+    map.insert(id, Arc::new(Lease { owner: own, instance, root_id, path, cancel: AtomicBool::new(false), state: Mutex::new(doc), _credit: credit })); Ok(info)
 }
 #[tauri::command]
 pub async fn fs_perf_open_document(window: WebviewWindow, root_uri: String, path: String) -> Result<DocumentInfo, String> {
@@ -104,8 +123,23 @@ pub async fn fs_perf_read_window(window: WebviewWindow, root_uri: String, doc_id
 }
 #[tauri::command]
 pub fn fs_perf_close_document(window: WebviewWindow, root_uri: String, doc_id: String) -> Result<(), String> {
-    let lease = lookup(&window, &root_uri, &doc_id)?; lease.cancel.store(true, Ordering::Release);
-    docs().lock().map_err(|_| "DOC_BUSY")?.remove(&doc_id); Ok(())
+    let lease = lookup(&window, &root_uri, &doc_id)?;
+    close_document_lease(&doc_id, lease)
+}
+fn close_document_lease(doc_id: &str, lease: Arc<Lease>) -> Result<(), String> {
+    lease.cancel.store(true, Ordering::Release);
+    let mut map = docs().lock().map_err(|_| "DOC_BUSY")?;
+    let removed = map.remove(doc_id).ok_or("DOC_EXPIRED")?;
+    let still_managed = map.values().any(|other| {
+        other.instance.nonce == lease.instance.nonce
+            && other.root_id == lease.root_id
+            && other.path == lease.path
+    });
+    drop(map);
+    if !still_managed {
+        guard::release_managed(&removed.instance, &removed.root_id, &removed.path);
+    }
+    Ok(())
 }
 #[tauri::command]
 pub fn fs_perf_release_file(window: WebviewWindow, root_uri: String, path: String) -> Result<(), String> {
@@ -125,5 +159,37 @@ mod tests {
         assert_eq!(decode(&[0xfe,0xff,0xd8,0x3d,0xde,0], "utf-16be", 0, true).unwrap().1, "😀");
         assert!(decode(&[0xff,0xfe,0x3d,0xd8], "utf-16le", 0, true).is_err());
         assert_eq!(decode(&[b'a',0xf0,0x9f], "utf-8", 0, false).unwrap(), (1,"a".into()));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn closing_last_lease_releases_editor_ownership() {
+        let root = std::env::temp_dir().join(format!("nestcraft-document-close-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("sample.txt"), b"first window").unwrap();
+        let root_text = root.to_string_lossy().into_owned();
+        let label = format!("document-close-{}", uuid::Uuid::new_v4());
+        let instance = guard::instance(&label).unwrap();
+
+        let open = || {
+            let pins = guard::RootedPath::new(&root_text, "sample.txt", false).unwrap();
+            let credit = resources::ByteCredit::acquire(64).unwrap();
+            open_document(format!("{}\n{}", label, uuid::Uuid::new_v4()), instance.clone(), pins, credit).unwrap()
+        };
+        let first = open();
+        let second = open();
+        let file_id = docs().lock().unwrap().get(&first.doc_id).unwrap().state.lock().unwrap().file_id.clone();
+        assert!(guard::managed(&file_id));
+
+        let first_lease = docs().lock().unwrap().get(&first.doc_id).cloned().unwrap();
+        close_document_lease(&first.doc_id, first_lease).unwrap();
+        assert!(guard::managed(&file_id), "另一个活动租约仍须保有所有权");
+
+        let second_lease = docs().lock().unwrap().get(&second.doc_id).cloned().unwrap();
+        close_document_lease(&second.doc_id, second_lease).unwrap();
+        assert!(!guard::managed(&file_id), "最后一个租约关闭后必须释放所有权");
+
+        guard::destroy(&label);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

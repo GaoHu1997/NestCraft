@@ -210,3 +210,5 @@ dialog.rr-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100dv
   .rr-history-revision { grid-template-columns: minmax(0, 1fr) auto; flex-basis: 100%; }
   .rr-history-revision .rr-btn { width: auto; }
 }
+
+.rr-analysis-paths { max-block-size: 12rem; overflow: auto; overflow-wrap: anywhere; }

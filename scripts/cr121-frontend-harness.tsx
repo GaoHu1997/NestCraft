@@ -64,6 +64,7 @@ const invoke = async (cmd: string, args: any = {}) => {
   calls.push({ cmd, args: structuredClone(args) });
   if (cmd === "get_theme") return theme;
   if (cmd === "list_projects") return [structuredClone(project)];
+  if (cmd === "execution_forward_task_list") return [];
   if (cmd === "execution_task_list") return [{ id: "internal-flow-task", storyId: "flow:fixture:attempt:call", projectId: project.id, batchId: "flow-batch", status: "succeeded" }];
   if (cmd === "execution_event_list" || cmd === "approval_pending") return [];
   if (cmd.startsWith("plugin:event|")) return 1;

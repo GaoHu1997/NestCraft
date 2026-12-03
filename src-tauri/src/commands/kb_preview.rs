@@ -713,15 +713,22 @@ fn check_openxml(file: &mut File, format: &str) -> Result<(), String> {
     check_openxml_package(file, format, 0, &mut budget)
 }
 
+fn openxml_io_error(error: String, fallback: &str) -> String {
+    if error.starts_with("OFFICE_OPEN_") { error } else { fallback.into() }
+}
+
 fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &mut u64) -> Result<(), String> {
+    use super::onlyoffice::open_task::{checkpoint, copy_checked};
+    checkpoint()?;
     if depth > 8 { return Err("UNSUPPORTED_RESTRICTED: OpenXML嵌套层数异常".into()); }
     file.seek(SeekFrom::Start(0)).map_err(|_|"READ_FAILED")?;
-    let mut archive=zip::ZipArchive::new(&mut *file).map_err(|_|"CORRUPT: OpenXML包目录无效")?;
+    let mut archive=zip::ZipArchive::new(std::io::BufReader::new(&mut *file)).map_err(|_|"CORRUPT: OpenXML包目录无效")?;
     let directory=archive.central_directory_start();
     let mut ranges=Vec::new();
     let mut names=HashSet::new();
     let mut entries=HashSet::new();
     for index in 0..archive.len() {
+        checkpoint()?;
         let part=archive.by_index_raw(index).map_err(|_|"CORRUPT: OpenXML部件无效")?;
         // OpenXML 包内路径越界/符号链接按“受限包”处理，与宏/嵌入对象同一契约；
         // 通用压缩包浏览仍沿用 CORRUPT 文案，避免改变既有用户体验。
@@ -762,12 +769,13 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
     let mut printers=HashSet::new();
     let mut embedded_links=openxml_parts::EmbeddedLinks::default();
     for index in 0..archive.len() {
+        checkpoint()?;
         let mut part=archive.by_index(index).map_err(|_|"CORRUPT: OpenXML无法解压")?;
         let name=part.name().to_string();
         let lower=name.to_ascii_lowercase();
         if part.is_dir() {
             // 空目录仍读至EOF，以校验压缩流／CRC；不能仅相信目录声明。
-            if std::io::copy(&mut part, &mut std::io::sink()).map_err(|_| "CORRUPT: OpenXML目录CRC无效")? != 0 {
+            if copy_checked(&mut part, &mut std::io::sink()).map_err(|error| openxml_io_error(error, "CORRUPT: OpenXML目录CRC无效"))? != 0 {
                 return Err("CORRUPT: OpenXML目录包含非空数据".into());
             }
             continue;
@@ -775,10 +783,10 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
         if let Some(embedded_format)=openxml_parts::embedded_format(&name) {
             let mut temporary=openxml_parts::EmbeddedTemp::new()?;
             let size=part.size();
-            let copied=std::io::copy(&mut part,temporary.file()).map_err(|_|openxml_parts::restricted(&name,"嵌入文档内容或CRC无效"))?;
+            let copied=copy_checked(&mut part,temporary.file()).map_err(|error|openxml_io_error(error, &openxml_parts::restricted(&name,"嵌入文档内容或CRC无效")))?;
             if copied!=size {return Err(openxml_parts::restricted(&name,"嵌入文档内容或CRC无效"));}
             check_openxml_package(temporary.file(),embedded_format,depth+1,budget)
-                .map_err(|error|openxml_parts::restricted(&name,&error))?;
+                .map_err(|error|openxml_io_error(error.clone(), &openxml_parts::restricted(&name,&error)))?;
             continue;
         }
         if openxml_parts::printer_type(&name).is_some() {
@@ -786,7 +794,7 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
             if read==0||prefix.starts_with(b"MZ")||prefix.starts_with(b"PK\x03\x04")||prefix==[0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1] {
                 return Err(openxml_parts::restricted(&name,"打印设置实际包含活动容器或无效内容"));
             }
-            std::io::copy(&mut part,&mut std::io::sink()).map_err(|_|"CORRUPT: 打印设置CRC无效")?;
+            copy_checked(&mut part,&mut std::io::sink()).map_err(|error|openxml_io_error(error, "CORRUPT: 打印设置CRC无效"))?;
             continue;
         }
         if lower.ends_with(".svg")||lower.ends_with(".vml") {
@@ -797,10 +805,12 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
         let mut reader=quick_xml::Reader::from_reader(std::io::BufReader::with_capacity(65536,part));
         let mut buffer=Vec::new();let mut trailing=String::new();let mut field=false;
         let mut chart_cache=openxml_parts::ChartCache::default();
+        let is_chart = openxml_parts::chart_part(&name);
         loop {
+            checkpoint()?;
             use quick_xml::events::Event;
             let event=reader.read_event_into(&mut buffer).map_err(|_|"CORRUPT: XML结构或CRC无效")?;
-            if openxml_parts::chart_part(&name) { chart_cache.event(&event)?; }
+            if is_chart { chart_cache.event(&event)?; }
             match event {
                 Event::Eof=>break,
                 Event::DocType(_)=>return Err("UNSUPPORTED_RESTRICTED: 拒绝XML外部实体或DOCTYPE".into()),
@@ -837,7 +847,7 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
             }
             buffer.clear();
         }
-        if openxml_parts::chart_part(&name) { embedded_links.cache(&name,&chart_cache); }
+        if is_chart { embedded_links.cache(&name,&chart_cache); }
     }
     content_types.validate(&names,&printers)?;
     if depth > 0 { content_types.validate_embedded_main(main,format)?; }

@@ -1,4 +1,4 @@
-/* CR-116 / STORY-124（UI-CR116-v2）：会话阅读列、过程图标与间距统一。
+/* CR-116 / STORY-124（UI-CR116-v3）：会话阅读列、过程图标与间距统一。
    仅作用于 AI 会话面板；不新增 overflow:hidden、不切换滚动条宽度、不重建输入。
    滚动显隐仍由 src/components/scrollbar.ts 与 src/theme/base.css 负责（UI-SCROLL-001）。
 
@@ -12,6 +12,9 @@
   --chat-col-l: 14px;
   --chat-col-r: 14px;
   --chat-scroll-gutter: 0px;
+  --chat-col-handle-gap: 8px;
+  /* 10px 命中区向留白侧外移 9px：外侧 8px 留给提示线，内侧 1px 仍可抓取。 */
+  --chat-col-handle-reach: calc(var(--chat-col-handle-gap) + 1px);
 }
 
 /* ---------- 1. 消息列、输入卡与统计行共用一条可读列 ---------- */
@@ -26,7 +29,8 @@
 
 /* ---------- 2. 左右把手 ---------- */
 /* 与 CR-045 `.pane-handle` 同源视觉：静息透明，hover/焦点/拖动 1px 主色，无外描边焦点框
-   （BUG-006）。定位由组件内联给出：左贴内容列左边界，右贴内容列右边界。 */
+   （BUG-006）。定位由组件内联给出内容列边界；UI-CR116-v3 将 10px 命中区向留白侧
+   外移 9px，使 1px 提示线与正文保持 8px 间距，命中区仅压入内容边界 1px。 */
 .chat-col-handle {
   position: absolute;
   top: 0;
@@ -40,8 +44,8 @@
   padding: 0;
   background: transparent;
 }
-.chat-col-handle.left { margin-left: -5px; }
-.chat-col-handle.right { margin-right: -5px; }
+.chat-col-handle.left { margin-left: calc(-1 * var(--chat-col-handle-reach)); }
+.chat-col-handle.right { margin-right: calc(-1 * var(--chat-col-handle-reach)); }
 .chat-col-handle:focus,
 .chat-col-handle:focus-visible { outline: none; }
 .chat-col-handle::after {
@@ -49,12 +53,13 @@
   position: absolute;
   top: 10px;
   bottom: 10px;
-  left: 4px;
   width: 1px;
   border-radius: 1px;
   background: transparent;
   transition: background-color .12s ease, opacity .12s ease;
 }
+.chat-col-handle.left::after { left: 0; }
+.chat-col-handle.right::after { right: 0; }
 .chat-col-handle:hover::after,
 .chat-col-handle:focus-visible::after,
 .chat-col-handle[data-dragging="true"]::after {

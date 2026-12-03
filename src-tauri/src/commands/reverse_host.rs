@@ -281,6 +281,24 @@ pub fn reverse_analysis_status(
     with_conn(|c| value(analysis::read_run(c, &i.project_id, &i.run_id)?))
 }
 #[tauri::command]
+pub fn reverse_analysis_runs(
+    window: tauri::Window,
+    request: Request<'_>,
+) -> Result<Value, AnalysisError> {
+    let i: ProjectInput = input(&request)?;
+    let authority = query::QueryAuthority::from_window(&window, &i.project_id)?;
+    with_conn(|c| value(query::list_runs(c, &authority, &i.project_id)?))
+}
+#[tauri::command]
+pub fn reverse_analysis_process(
+    window: tauri::Window,
+    request: Request<'_>,
+) -> Result<Value, AnalysisError> {
+    let i: RunInput = input(&request)?;
+    let authority = query::QueryAuthority::from_window(&window, &i.project_id)?;
+    with_conn(|c| value(query::run_process(c, &authority, &i.project_id, &i.run_id)?))
+}
+#[tauri::command]
 pub fn reverse_analysis_stop(
     window: tauri::Window,
     request: Request<'_>,
@@ -476,10 +494,81 @@ struct StartInput {
     project_id: String,
     selection: transport::AnalysisSelection,
     expected_config_hash: String,
+    expected_plan_hash: String,
     request_id: String,
     draft_id: Option<String>,
     expected_proposal_revision: u64,
     send_confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewInput {
+    project_id: String,
+    selection: transport::AnalysisSelection,
+    draft_id: Option<String>,
+    expected_proposal_revision: u64,
+}
+
+fn target_identity(selection: &transport::AnalysisSelection) -> analysis::RunTargetIdentity {
+    analysis::RunTargetIdentity {
+        provider_id: selection.provider_id.clone(),
+        model_row_id: selection.model_row_id.clone(),
+        model_id: selection.model_id.clone(),
+        protocol: selection.protocol.clone(),
+        endpoint_id: selection.endpoint_id.clone(),
+    }
+}
+
+fn planned_intent(
+    snapshot: SourceSnapshotIdentity,
+    request_id: String,
+    expected_proposal_revision: u64,
+    target_config_hash: String,
+) -> Result<AnalysisIntent, AnalysisError> {
+    Ok(AnalysisIntent {
+        schema_version: 1,
+        project_id: snapshot.project_id.clone(),
+        request_id,
+        snapshot,
+        expected_proposal_revision,
+        target_config_hash,
+        output_contract_version: "semantic-v1".into(),
+        output_schema_hash: super::reverse_semantic::schema_hash()?,
+        analysis_policy_version: "source-only-v1".into(),
+    })
+}
+
+#[tauri::command]
+pub fn reverse_analysis_preview(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+    request: Request<'_>,
+) -> Result<Value, AnalysisError> {
+    main(&window)?;
+    let i: PreviewInput = input(&request)?;
+    with_conn(|c| {
+        let host = transport::TrustedAnalysisHost { conn: c, app: &app };
+        let project = transport::BoundProject::resolve(&host, &i.project_id)?;
+        let target = transport::resolve_readonly_analysis_target(&host, &project, i.selection)?;
+        if match i.draft_id.as_deref() {
+            Some(id) => review::head_revision(c, &i.project_id, id)? != i.expected_proposal_revision,
+            None => i.expected_proposal_revision != 0,
+        } {
+            return Err(error("ANALYSIS_STALE_RESULT"));
+        }
+        let snapshot = reverse_source::preview_live_project(c, &i.project_id)?;
+        let view = target.view();
+        let intent = planned_intent(snapshot.identity(), String::new(), i.expected_proposal_revision, view.config_hash.clone())?;
+        let plan_hash = analysis::run_plan_hash(&intent, &view.budget, &target_identity(&view.selection), i.draft_id.as_deref())?;
+        value(serde_json::json!({
+            "planHash": plan_hash,
+            "target": view,
+            "scope": query::path_scope(&snapshot),
+            "expectedProposalRevision": i.expected_proposal_revision,
+            "draftId": i.draft_id,
+        }))
+    })
 }
 
 #[tauri::command]
@@ -508,36 +597,37 @@ pub fn reverse_analysis_start(
     if !i.send_confirmed {
         return Err(error("ANALYSIS_CONSENT_REQUIRED"));
     }
+    if !valid_hash(&i.expected_plan_hash) || !valid_hash(&i.expected_config_hash) {
+        return Err(error("ANALYSIS_PLAN_REQUIRED"));
+    }
+    let identity = target_identity(&i.selection);
+    let replay = with_conn(|c| analysis::replay_confirmed_plan(
+        c, &i.project_id, &i.request_id, &i.expected_plan_hash, &i.expected_config_hash,
+        &identity, i.draft_id.as_deref(), i.expected_proposal_revision,
+    ))?;
+    if let Some(run) = replay {
+        return value(run);
+    }
     let target = with_conn(|c| {
         let host = transport::TrustedAnalysisHost { conn: c, app: &app };
         let project = transport::BoundProject::resolve(&host, &i.project_id)?;
         transport::resolve_readonly_analysis_target(&host, &project, i.selection)
+            .map_err(|_| error("ANALYSIS_CONFIG_CHANGED"))
     })?;
     let view = target.view().clone();
     if view.config_hash != i.expected_config_hash {
         return Err(error("ANALYSIS_CONFIG_CHANGED"));
     }
-    // Binding a directory or viewing the target performs no source read; freeze starts here,
-    // after the main-window caller explicitly confirms this selected configuration.
-    let snapshot = with_conn(|c| reverse_source::freeze_project(c, &i.project_id))?;
-    let intent = AnalysisIntent {
-        schema_version: 1,
-        project_id: i.project_id,
-        request_id: i.request_id,
-        snapshot: snapshot.identity(),
-        expected_proposal_revision: i.expected_proposal_revision,
-        target_config_hash: view.config_hash,
-        output_contract_version: "semantic-v1".into(),
-        output_schema_hash: super::reverse_semantic::schema_hash()?,
-        analysis_policy_version: "source-only-v1".into(),
-    };
-    let identity = analysis::RunTargetIdentity {
-        provider_id: view.selection.provider_id,
-        model_row_id: view.selection.model_row_id,
-        model_id: view.selection.model_id,
-        protocol: view.selection.protocol,
-        endpoint_id: view.selection.endpoint_id,
-    };
+    let intent = with_conn(|c| {
+        let snapshot = reverse_source::preview_live_project(c, &i.project_id)
+            .map_err(|_| error("ANALYSIS_PLAN_CHANGED"))?;
+        let intent = planned_intent(snapshot.identity(), i.request_id, i.expected_proposal_revision, view.config_hash)?;
+        if analysis::run_plan_hash(&intent, &view.budget, &identity, i.draft_id.as_deref())? != i.expected_plan_hash {
+            return Err(error("ANALYSIS_PLAN_CHANGED"));
+        }
+        reverse_source::store_snapshot(c, snapshot)?;
+        Ok(intent)
+    })?;
     value(start_resolved(
         &window,
         intent,

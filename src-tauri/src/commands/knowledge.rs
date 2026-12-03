@@ -130,6 +130,10 @@ fn resolve(conn: &Connection, root: &mut files::SafeRoot, id: &str, note_id: &st
         Ok(None) => {}
         Err(error) => return Err(identity_error(note_id, error)),
     }
+    if let Some(rel) = performance::live_directory::resolve_visible(id, &root.path, note_id) {
+        let name = rel.rsplit('/').next().unwrap_or("").to_owned();
+        return resolve_named(root, note_id, &rel, name);
+    }
     // Binary/new Markdown files are visible immediately without an index migration.
     // Preserve the old decimal path-hash ID, and refuse collisions instead of guessing.
     let entries = files::entries(root).map_err(|e| format!("目录清单不可读取，未判定文件是否存在：{e}"))?;
@@ -536,7 +540,12 @@ pub fn kb_create_markdown(id: String, parent_relative_uri: String, name: String,
     Ok(saved_note(conn,&id,&rel,content,None))
 }
 #[tauri::command]
-pub fn kb_save_markdown(id: String, note_id: String, expected_hash: String, content: String) -> Result<NoteContent, String> {
+pub async fn kb_save_markdown(id: String, note_id: String, expected_hash: String, content: String) -> Result<NoteContent, String> {
+    tokio::task::spawn_blocking(move || save_markdown_original(id, note_id, expected_hash, content))
+        .await.map_err(|_| "Markdown 保存已中断".to_owned())?
+}
+
+fn save_markdown_original(id: String, note_id: String, expected_hash: String, content: String) -> Result<NoteContent, String> {
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;

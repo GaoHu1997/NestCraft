@@ -23,7 +23,7 @@ try {
   const check=(name,passed,evidence)=>{results.checks.push({name,passed,evidence});console.log(`${passed?'PASS':'FAIL'} ${name}`);};
   const wait=async expr=>{for(let i=0;i<100;i++){if(await js(expr))return;await delay(100);}throw Error('wait '+expr);};
   const viewport=async(width,height)=>{await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await delay(350);};
-  const metrics=()=>js(`(()=>{const s=[...document.querySelectorAll('.wb-scroll,.ai-scroll')].find(e=>e.getClientRects().length),h=s.parentElement,m=s.querySelector('.msg'),c=h.querySelector('.ai-composer'),o=h.querySelector('.c116-overlay'),vis=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).display!=='none',r=e=>{const b=e.getBoundingClientRect();return{x:b.x,y:b.y,w:b.width,h:b.height}};return{band:h.dataset.c116Band,width:s.clientWidth,message:m?r(m):null,card:r(c),scroll:r(s),overlay:r(o),turns:vis(o.querySelector('.c116-turns')),ticks:vis(o.querySelector('.c116-ticks')),handles:[...o.querySelectorAll('.c116-gutter')].map(vis),overflow:s.scrollWidth>s.clientWidth+1,bodyOverflow:document.documentElement.scrollWidth>innerWidth+1,users:s.querySelectorAll('.msg.user').length,records:o.querySelectorAll('.c96-turnnav-item').length,icons:['think','agent','tool','group'].map(t=>s.querySelectorAll('.c116-ico-'+t).length)}})()`);
+  const metrics=()=>js(`(()=>{const s=[...document.querySelectorAll('.wb-scroll,.ai-scroll')].find(e=>e.getClientRects().length),h=s.parentElement,m=s.querySelector('.msg'),c=h.querySelector('.ai-composer'),o=h.querySelector('.c116-overlay'),vis=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).display!=='none',r=e=>{const b=e.getBoundingClientRect();return{x:b.x,y:b.y,w:b.width,h:b.height}};const line=e=>{const b=e.getBoundingClientRect(),a=getComputedStyle(e,'::after'),l=parseFloat(a.left),rr=parseFloat(a.right),w=parseFloat(a.width);return{x:Number.isFinite(l)?b.left+l:b.right-rr-w,right:Number.isFinite(l)?b.left+l+w:b.right-rr,w}};return{band:h.dataset.c116Band,width:s.clientWidth,message:m?r(m):null,card:r(c),scroll:r(s),overlay:r(o),turns:vis(o.querySelector('.c116-turns')),ticks:vis(o.querySelector('.c116-ticks')),handles:[...o.querySelectorAll('.c116-gutter')].map(vis),gutterLines:[...o.querySelectorAll('.c116-gutter')].map(line),overflow:s.scrollWidth>s.clientWidth+1,bodyOverflow:document.documentElement.scrollWidth>innerWidth+1,users:s.querySelectorAll('.msg.user').length,records:o.querySelectorAll('.c96-turnnav-item').length,icons:['think','agent','tool','group'].map(t=>s.querySelectorAll('.c116-ico-'+t).length)}})()`);
   const key=async(key,code=key,modifiers=0)=>{await cdp('Input.dispatchKeyEvent',{type:'keyDown',key,code,modifiers});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key,code,modifiers});await delay(100);};
   const drag=async(side,delta)=>{
     const p=await js(`(()=>{const e=document.querySelector('.c116-gutter-${side}'),r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+90}})()`);
@@ -47,6 +47,9 @@ try {
   await js(`document.querySelector('#wb-scroll').scrollTop=0`);await delay(850);
   const base=await metrics();results.wide=base;
   check('宽屏消息与输入同宽同边缘',Math.abs(base.message.w-base.card.w)<1&&Math.abs(base.message.x-base.card.x)<1&&base.message.w<=780&&!base.overflow,base);
+  const leftGap=base.message.x-base.gutterLines[0].right;
+  const rightGap=base.gutterLines[1].x-(base.message.x+base.message.w);
+  check('把手提示线与正文保持8px间距',Math.abs(leftGap-8)<=1&&Math.abs(rightGap-8)<=1,{leftGap,rightGap,lines:base.gutterLines});
   check('三轮左侧小条及四类图标',base.users===3&&base.records===3&&!base.turns&&base.ticks&&base.icons.every(n=>n>0),base.icons);
   await shot('01-wide-workbench');
   const tickPoint=await js(`(()=>{const b=document.querySelector('.c116-ticks .c96-turnnav-item'),r=b.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
@@ -82,9 +85,10 @@ try {
     if(inject)await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});window.__c116Extra=[];for(let i=4;i<=24;i++){const b=document.createElement('button');b.className='c96-turnnav-item';b.innerHTML='<span class="c96-turnnav-tick"></span>';b.setAttribute('aria-label','合成轮次'+i);e.appendChild(b);window.__c116Extra.push(b)}})()`);
     await js(`document.querySelector(${JSON.stringify(selector)}).scrollTop=0`);await delay(850);await shot(prefix+'-idle');
     const idle=await js(`!document.querySelector(${JSON.stringify(selector)}).classList.contains('scrollbar-active')`);
-    await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollTop=Math.min(50,e.scrollHeight-e.clientHeight)})()`);await delay(50);await shot(prefix+'-scroll');
+    await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollTop=Math.min(50,e.scrollHeight-e.clientHeight)})()`);await delay(50);
     const active=await js(`document.querySelector(${JSON.stringify(selector)}).classList.contains('scrollbar-active')`);
-    await delay(400);await js(`document.querySelector(${JSON.stringify(selector)}).scrollTop+=20`);await delay(400);
+    await shot(prefix+'-scroll');
+    await delay(400);await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollTop=e.scrollTop>0?0:Math.min(50,e.scrollHeight-e.clientHeight)})()`);await delay(400);
     const continuous=await js(`document.querySelector(${JSON.stringify(selector)}).classList.contains('scrollbar-active')`);
     await delay(450);await shot(prefix+'-stopped');
     const after=await js(`!document.querySelector(${JSON.stringify(selector)}).classList.contains('scrollbar-active')`);

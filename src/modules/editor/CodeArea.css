@@ -98,7 +98,8 @@
 .cda-perf-notice.error { color: var(--danger); }
 .cda-window { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; background: var(--paper); }
 .cda-window-tools { padding: 8px 12px; display: flex; align-items: center; gap: 8px; font-size: 11px; flex: 0 0 auto; flex-wrap: wrap; }
-.cda-window-text { flex: 1; min-height: 0; overflow: auto; padding: 12px; margin: 0; font: 13px/1.6 Consolas, "Cascadia Mono", monospace; white-space: pre; }
+.cda-window-note { padding: 8px 12px; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); color: var(--muted); background: var(--panel-2); font-size: 11px; line-height: 1.5; }
+.cda-window-text { flex: 1; min-height: 0; overflow: auto; padding: 12px; margin: 0; font: 13px/1.6 Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .cda-save-error { display: flex; align-items: center; gap: 7px; }
 .cda-save-error .btn { flex: none; color: inherit; }

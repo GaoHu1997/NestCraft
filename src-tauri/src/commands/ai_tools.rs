@@ -983,7 +983,16 @@ fn visible_names(conn: &rusqlite::Connection, ctx: &ToolContext) -> Result<std::
     if ctx.session_id.is_none() { return Ok(workbench_tools().into_iter().map(|d| d.name).collect()); }
     let session_id = ctx.session_id.as_deref().ok_or("缺少会话")?;
     validate_context(conn,ctx,session_id)?;
-    crate::commands::tool_groups::allowed_tool_names_for_session(conn, &project_kind(conn, ctx.project_id.as_deref()), ctx.session_id.as_deref())
+    if business_cr111::is_ordinary_session(conn, ctx) {
+        return Ok(crate::commands::tool_groups::all_tool_names());
+    }
+    // Feature/executor/consumer 会话保留工具组目录边界；其业务校验仍由
+    // catalog_allows 与各工具自身的范围检查负责。
+    crate::commands::tool_groups::allowed_tool_names_for_session(
+        conn,
+        &project_kind(conn, ctx.project_id.as_deref()),
+        Some(session_id),
+    )
 }
 
 fn listed_tool(def: ToolDef) -> Value {
@@ -1186,16 +1195,20 @@ fn with_project(ctx: &ToolContext, args: &Value) -> Result<Value,String> {
 fn tool_discover(ctx: &ToolContext) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let loaded = crate::commands::tool_groups::loaded_group_ids(conn, ctx.session_id.as_deref())?;
+    let all_enabled_visible = ctx.session_id.is_none() || business_cr111::is_ordinary_session(conn, ctx);
+    let loaded = if all_enabled_visible {
+        crate::commands::tool_groups::TOOL_GROUPS.iter().map(|group| group.id.to_owned()).collect()
+    } else {
+        crate::commands::tool_groups::loaded_group_ids(conn, ctx.session_id.as_deref())?
+    };
     let kind = project_kind(conn, ctx.project_id.as_deref());
     let defaults = crate::commands::tool_groups::default_group_ids(&kind);
     let catalog = workbench_tools();
     let groups = crate::commands::tool_groups::TOOL_GROUPS.iter().map(|g| {
-        let is_loaded = ctx.session_id.is_none() || defaults.contains(&g.id) || loaded.iter().any(|id| id == g.id);
-        json!({ "id": g.id, "label": g.label, "loaded": is_loaded,
+        json!({ "id": g.id, "label": g.label, "loaded": all_enabled_visible || defaults.contains(&g.id) || loaded.iter().any(|id| id == g.id),
             "tools": g.tools.iter().filter(|n| catalog.iter().any(|d| d.name == **n && tool_enabled(conn,d.registry_id) && business_cr111::catalog_allows(conn,ctx,d.name))).copied().collect::<Vec<_>>() })
     }).collect::<Vec<_>>();
-    Ok(json!({ "groups": groups, "loadedGroups": loaded, "authorizationChanged": false,
+    Ok(json!({ "groups": groups, "loadedGroups": loaded, "allEnabledVisible": all_enabled_visible, "authorizationChanged": false,
         "sessionId": ctx.session_id, "projectKind": if kind.is_empty(){Value::Null}else{json!(kind)} }))
 }
 
@@ -1206,8 +1219,14 @@ fn tool_enable_group(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let loaded = crate::commands::tool_groups::enable_group(conn, session, &group)?;
-    Ok(json!({ "loadedGroups": loaded, "loaded": group, "authorizationChanged": false,
-        "note": "已持久加载会话工具schema；知识、项目和服务器业务权限均未变化" }))
+    let all_enabled_visible = business_cr111::is_ordinary_session(conn, ctx);
+    let note = if all_enabled_visible {
+        "兼容接口：普通会话已全量暴露已启用工具；本次登记不改变可见性，知识、项目和服务器业务权限均未变化"
+    } else {
+        "兼容接口：本次登记仅为该会话保留工具组目录；执行会话仍按工具组边界裁剪，业务权限未变化"
+    };
+    Ok(json!({ "loadedGroups": loaded, "loaded": group, "allEnabledVisible": all_enabled_visible, "authorizationChanged": false,
+        "note": note }))
 }
 
 fn trusted_project_args(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
@@ -4200,14 +4219,19 @@ mod tests {
             true,
         ).unwrap();
 
+        // Group registration no longer hides an enabled tool. The limited
+        // session still cannot perform a real stdio write without host approval.
         let ungrouped = gate_session(&db, "gate-priority-ungrouped", None, "platform", Some("limited"));
         let (error, denied) = call(
             &ungrouped,
             "write_requirement_doc",
-            json!({"kind":"epic","title":"未加载"}),
+            json!({"kind":"epic","title":"受限写入"}),
         );
         assert!(error);
-        assert!(denied.as_str().unwrap_or("").contains("工具组未加载"), "{denied}");
+        assert!(
+            denied.as_str().unwrap_or("").contains("PERMISSION_APPROVAL_REQUIRED"),
+            "{denied}"
+        );
 
         let readonly = gate_session(&db, "gate-priority-readonly", None, "platform", Some("readonly"));
         let full = gate_session(&db, "gate-priority-full", None, "platform", Some("full"));

@@ -59,3 +59,9 @@ UI代理仅负责当前设计目录中的HTML挂载、独立侧栏脚本/CSS及�
 - 2026-11-25 消息呈现增量：Markdown 代码块 DOM 后处理包 `.chat-code-block`（语言标签＋复制＋自动换行）；每轮从改文件类工具输入经 `changedInputPaths` 派生「本轮改动 N 文件」折叠摘要，点击走 `requestLocate`。均前端派生、只读工具输入，无新增数据契约。见[报告](../Test/REPORT-CR076-消息呈现第二批.md)。
 - 2026-11-25 消息呈现第三批（并行）：图片多图画廊（附件预览抽 `ImageGallery`，正文 Markdown 图片复用）；回到底部＋按 sessionKey 的 scrollTop 内存记忆；思考流式单行摘要；`MessageList` 新增可选 `sessionKey/onRetryTurn/onEditUserMessage`；ChatPanel 经既有 `api.chatSend` 实现编辑重发/错误重试（新回合追加，不替换历史），内存队列面板；新增只读 Rust `chat_action_status`（配额/待发/运行时退出无数据源时返回 null，UI 不显示）；`TurnNavigator` 右侧回合导航（接入 MessageList，`data-turn-id`+滚动高亮）。无 DB 迁移、无新依赖。见[报告](../Test/REPORT-CR076-消息呈现第三批-并行.md)。
 - 2026-11-25 未读点修复（B 方案）：`chat.rs` 在轮次结算后写 `session.unread`（成功→success、失败→failed；停止/持久化失败不改写），新增 `apply_session_unread`/`set_session_unread`；`ChatPanel` 正在查看则立即清空为已读；`db.rs` 注释补 success/failed。复用既有 `session.unread` 列，无迁移。见[报告](../Test/REPORT-CR076-会话未读修复.md)。
+
+## 发送前草稿整理候选（2026-12-03，待评审）
+
+整理属于用户明确触发的草稿编辑操作。建议在引用展开、待发快照及运行通道分流之前返回可编辑候选，供用户采用或保留原稿。候选仅作用于原会话和原草稿版本。优先保护命令、路径、版本、数字及结构化引用，逐项审阅否定和授权含义。失败或过期保留原稿，最终发送复用现有提交与权限流程。
+
+首期采用已输入的文字，临时保留候选和撤销快照。建议先比较本地格式处理和仅输入必要文字的语义整理，以样例保真、采用率和延迟决定后续范围。语音前端、云端供应商、入口位置及交互设计尚待选型。候选方案暂无持久化或迁移需求。对照样例与证据见 [RESEARCH-026](../调研/RESEARCH-026-Typeless与AI发送前草稿整理.md)。

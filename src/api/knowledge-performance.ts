@@ -72,6 +72,9 @@ export interface KnowledgeWindow {
 export function listChildren(libraryId: string, parentId = '', cursor?: string | null, limit = 200, requestId?: string) {
   return invoke<KnowledgeDirectoryPage>('kb_list_children', { libraryId, parentId, cursor: cursor ?? null, limit, requestId: requestId ?? null });
 }
+export const readLiveDirectory = (libraryId: string, parentUri: string, cursor: string | null, session: string) =>
+  invoke<KnowledgeDirectoryPage>('kb_live_directory_page', { libraryId, parentUri, cursor, limit: 200, session });
+export const closeLiveDirectory = (libraryId: string, session: string) => invoke<void>('kb_live_directory_close', { libraryId, session });
 export function scanDirectory(libraryId: string, parentId = '') {
   return invoke<KnowledgeTask>('kb_scan_start', { libraryId, parentId });
 }

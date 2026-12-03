@@ -19,6 +19,9 @@
 /* D1 headings and notice text inherit the prototype's 1.6 line boxes, rather than the app-wide reading typography. */
 .rd-head h2,.rd-scope,.rd-heading h3,.rd-receipt h3 { font-weight: 700; line-height: 1.6; }
 .rd-heading h3,.rd-receipt h3 { font-size: 1.17em; }
+.rd-plan { padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); }
+.rd-plan h3 { font-size: 1.17em; line-height: 1.6; }
+.rd-plan ol { margin: 4px 0 0; padding-inline-start: 22px; }
 .requirements-dispatch p { line-height: 1.6; }
 .rd-context,.rd-heading>span { color: var(--muted); }
 .rd-facts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }

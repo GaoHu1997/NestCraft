@@ -339,7 +339,7 @@ pub(super) fn install(
         return Err(DENIED.into());
     }
     let feature_hash = features[0].document_hash.clone().ok_or(DENIED)?;
-    let session = crate::models::new_id("consumer-session");
+    let session = crate::models::new_id("agent");
     let ticket = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
@@ -476,7 +476,7 @@ pub(crate) fn allows_managed_tool(name: &str) -> bool {
 pub(crate) fn is_managed_session(ctx: &ToolContext) -> bool {
     ctx.session_id
         .as_deref()
-        .is_some_and(|id| id.starts_with("consumer-session-"))
+        .is_some_and(|id| id.starts_with("agent-") || id.starts_with("consumer-session-"))
 }
 
 pub(crate) fn scope_for(

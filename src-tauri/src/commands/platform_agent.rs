@@ -1361,7 +1361,11 @@ fn resolve_platform_turn(
 /// CR-071：所有上下文／摘要预检在user持久化之前；接纳后异步执行，与CLI通道返回语义一致。
 pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: tauri::ipc::Channel<Value>) -> Result<(),String> {
     let (mut running,abort)=crate::commands::chat::reserve_turn(&payload.session_id)?;
-    let session=crate::commands::chat::chat_session_get(payload.session_id.clone())?;
+    let session = {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        crate::commands::chat::load_session(conn, &payload.session_id)?
+    };
     let snapshot_policy = permission::Policy::from_session(&session, payload.permission_id.as_deref())?;
     if let Some(requested)=payload.permission_id.as_deref().filter(|_| !session.permission_mode.as_deref().unwrap_or("").starts_with("platform:")) {
         let normalized=match requested {"readonly"|"limited"|"full"=>requested,_=>return Err("平台会话权限值无效".into())};
@@ -3379,8 +3383,11 @@ mod tests {
             assert!(consumer_scope::recheck_platform_if_managed(conn, &ctx).is_err());
         }
 
-        // This public message load is the production restart/recovery boundary.
-        let projected = crate::commands::chat::chat_messages(session_id.clone()).unwrap();
+        assert!(crate::commands::chat::chat_messages(session_id.clone()).is_err());
+        let projected = {
+            let guard = crate::db::conn().unwrap();
+            crate::commands::chat::load_messages(guard.as_ref().unwrap(), &session_id).unwrap()
+        };
         let marker = projected.iter().find(|message| message.role == "system"
             && message.meta_json.as_deref().is_some_and(|meta| meta.contains("platform-turn-interrupted")))
             .expect("restart must project the previous accepted user turn as interrupted");

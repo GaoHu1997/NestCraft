@@ -9,7 +9,7 @@ export async function lookupOriginalRequest(api: Pick<typeof reverseReviewApi, '
     return reply;
 }
 /** Fetch both projections using the same immutable identity and requested page range. */
-export async function readEvidencePage(api: Pick<typeof reverseReviewApi, 'source' | 'sourceMetadata'>, projectId: string, snapshotId: string, manifestHash: string, ref: EvidenceRef, startLine = ref.startLine, knownLineCount?: number): Promise<{ source: SourceLines; metadata: SourceMetadata }> {
+export async function readEvidencePage(api: Pick<typeof reverseReviewApi, 'source' | 'sourceMetadata'>, projectId: string, snapshotId: string, manifestHash: string, ref: EvidenceRef, startLine = ref.startLine, knownLineCount?: number, checkExcerpt = true): Promise<{ source: SourceLines; metadata: SourceMetadata }> {
     if (startLine < ref.startLine || startLine > ref.endLine) throw new Error('证据页游标越界');
     if (knownLineCount !== undefined && (!Number.isSafeInteger(knownLineCount) || knownLineCount < 1)) throw new Error('冻结行数无效');
     const pageEnd = Math.min(ref.endLine, startLine + 199, knownLineCount ?? Number.MAX_SAFE_INTEGER);
@@ -24,7 +24,7 @@ export async function readEvidencePage(api: Pick<typeof reverseReviewApi, 'sourc
         metadata.endLine !== source.endLine || source.startLine !== startLine || source.endLine < source.startLine ||
         source.endLine > pageEnd || source.endLine > metadata.lineCount ||
         (source.nextStartLine !== null && (source.nextStartLine !== source.endLine + 1 || source.nextStartLine > metadata.lineCount)) ||
-        (source.startLine === ref.startLine && source.endLine === ref.endLine && source.excerptHash !== ref.excerptHash))
+        (checkExcerpt && source.startLine === ref.startLine && source.endLine === ref.endLine && source.excerptHash !== ref.excerptHash))
         throw new Error('冻结证据与定位元数据不匹配');
     return { source, metadata };
 }
@@ -38,6 +38,8 @@ export async function readEvidenceMetadata(api: Pick<typeof reverseReviewApi, 's
 function assertSourceMetadata(metadata: SourceMetadata, projectId: string, snapshotId: string, manifestHash: string, ref: EvidenceRef, startLine: number, endLine: number): void {
     const keys: (keyof SourceSnapshotIdentity)[] = ['projectId', 'snapshotId', 'manifestHash', 'sourceViewHash', 'policyVersion', 'normalizerVersion'];
     const path = metadata.relativePath;
+    if (metadata.snapshot.policyVersion === 'semantic-source-live-v1' && metadata.sourceHash !== ref.sourceHash)
+        throw new Error('当前源码与原引用不一致；保留候选，重新分析后再审核。');
     if (metadata.snapshot.projectId !== projectId || metadata.snapshot.snapshotId !== snapshotId || metadata.snapshot.manifestHash !== manifestHash ||
         keys.some(k => typeof metadata.snapshot[k] !== 'string' || !metadata.snapshot[k]) || metadata.fileId !== ref.fileId ||
         metadata.sourceHash !== ref.sourceHash || metadata.startLine !== startLine || metadata.endLine < startLine ||
@@ -82,9 +84,43 @@ export async function loadEvidencePages(api: Pick<typeof reverseReviewApi, 'sour
         probe = await readEvidenceMetadata(api, projectId, snapshotId, manifestHash, ref, ref.startLine, probeEnd);
     } catch (error) {
         if (!current()) return { ...base, cancelled: true };
-        return { ...base, error: '首段读取失败 · ' + failureText(error), permissionDenied: isPermissionFailure(error) };
+        return { ...base, error: '首段读取失败 · ' + evidenceFailureText(error), permissionDenied: isPermissionFailure(error) };
     }
     if (!current()) return { ...base, cancelled: true };
+    if (probe.snapshot.policyVersion === 'semantic-source-live-v1') {
+        const start = Math.max(1, ref.startLine - 3), end = Math.min(probe.lineCount, ref.endLine + 3);
+        const bounded = { ...ref, startLine: start, endLine: end };
+        const pages: SourceLines[] = [];
+        try {
+            for (let from = start; from <= end;) {
+                if (!current()) return { ...base, cancelled: true };
+                if (pages.length >= pageLimit) throw new Error('引用范围超过安全分页上限');
+                const { source, metadata } = await readEvidencePage(api, projectId, snapshotId, manifestHash, bounded, from, probe.lineCount, false);
+                if (!current()) return { ...base, cancelled: true };
+                if (metadata.viewHash !== probe.viewHash || metadata.lineCount !== probe.lineCount ||
+                    splitSourceLines(source.content).length !== source.endLine - source.startLine + 1 ||
+                    new TextEncoder().encode(source.content).length > byteLimit)
+                    throw new Error('当前源码与原引用不一致；保留候选，重新分析后再审核。');
+                pages.push(source);
+                if (source.endLine >= end) break;
+                if (source.nextStartLine !== source.endLine + 1) throw new Error('实时源码后页无法连续读取');
+                from = source.nextStartLine;
+            }
+            const excerpt = pages.map(page => {
+                const lines = page.content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+                return lines.slice(Math.max(0, ref.startLine - page.startLine), Math.max(0, ref.endLine - page.startLine + 1)).join('');
+            }).join('');
+            const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(excerpt));
+            if (!current()) return { ...base, cancelled: true };
+            const excerptHash = 'sha256:' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+            if (excerptHash !== ref.excerptHash) throw new Error('当前源码与原引用不一致；保留候选，重新分析后再审核。');
+            options.onPage?.(pages, probe);
+            return { ...base, pages, metadata: probe, complete: true };
+        } catch (error) {
+            if (!current()) return { ...base, cancelled: true };
+            return { ...base, metadata: probe, error: evidenceFailureText(error), permissionDenied: isPermissionFailure(error) };
+        }
+    }
     const lineCount = probe.lineCount;
     const reject = (error: string, permissionDenied = false): EvidenceLoadResult => ({ ...base, metadata: probe, error, permissionDenied });
     if (ref.startLine < 1 || ref.endLine < ref.startLine || ref.endLine > lineCount)
@@ -162,6 +198,10 @@ export async function loadEvidencePages(api: Pick<typeof reverseReviewApi, 'sour
         startLine = page.nextStartLine;
     }
     return { ...base, pages, metadata: first.metadata };
+}
+function evidenceFailureText(error: unknown): string {
+    if (error instanceof Error && error.message.startsWith('当前源码与原引用不一致')) return error.message;
+    return failureText(error);
 }
 export function isPermissionFailure(error: unknown): boolean {
     return !!error && typeof error === 'object' && 'code' in error && /permission_denied/i.test(String(error.code));

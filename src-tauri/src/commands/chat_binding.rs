@@ -580,6 +580,7 @@ pub fn confirm_fresh(
 ) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    crate::commands::chat::require_user_session(conn, session_id)?;
     let role: String = conn
         .query_row("SELECT sessionRole FROM session WHERE id=?1", [session_id], |r| r.get(0))
         .optional()
@@ -589,7 +590,7 @@ pub fn confirm_fresh(
         return Err("执行会话不参与侧栏原生绑定，无需重建确认".into());
     }
     // BUG-004：本轮仍在运行时不得清引用/改修订，否则本轮结算会变 LATE 并丢弃引用。
-    if crate::commands::chat::chat_status(session_id.to_string()) {
+    if crate::commands::chat::is_running(session_id) {
         return Err("本轮仍在运行，无法重建上下文；请等待本轮结束或先停止发送".into());
     }
     if let Some(code) = reason_code {

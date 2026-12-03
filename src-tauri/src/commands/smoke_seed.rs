@@ -4,6 +4,7 @@
 pub fn smoke_seed_chat_demo(session_id: String) -> Result<serde_json::Value, String> {
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::chat::require_user_session(conn, &session_id)?;
     let now = crate::models::now_ms();
     let mut n: i64 = 0;
     let mut insert = |role: &str, content: &str, meta: Option<serde_json::Value>| -> Result<(), String> {

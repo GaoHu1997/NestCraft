@@ -989,7 +989,7 @@ pub(super) fn prepare(c: &Connection, input: &PrepareReview) -> Result<ReviewPla
     let root = super::reverse::project_root(c, &input.project_id)
         .map_err(|_| error("ANALYSIS_SCOPE_CHANGED"))?;
     let snapshot = reverse_source::read_snapshot(c, &input.project_id, &view.proposal.snapshot_id)?;
-    snapshot.verify_live(&root)?;
+    snapshot.verify_proposal_sources(&root, &view.proposal)?;
     let inv = inventory(&root, &BTreeMap::new(), &BTreeMap::new())?;
     let inventory_hash = domain_hash("nestcraft/reverse-inventory/v1", &inv)?;
     let mut used = inv.used;
@@ -1272,7 +1272,8 @@ fn check_plan(
     {
         return Err(error("ANALYSIS_STALE_RESULT"));
     }
-    reverse_source::read_snapshot(c, &plan.project_id, &plan.snapshot_id)?.verify_live(root)?;
+    reverse_source::read_snapshot(c, &plan.project_id, &plan.snapshot_id)?
+        .verify_proposal_sources(root, &view.proposal)?;
     let mut ignore = BTreeMap::new();
     let mut restore = BTreeMap::new();
     if origin_run(c, &view)? != plan.origin_run_id {

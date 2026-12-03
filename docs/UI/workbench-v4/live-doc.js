@@ -176,7 +176,14 @@
   function hydrate() {
     document.querySelectorAll('[data-live-slot]').forEach(slot => { const m = models.get(slot.dataset.liveSlot); if (m) slot.replaceWith(m.node); });
   }
-  window.LiveDoc = { version:'UI-CR048-v2', render, hydrate, get:id => models.get(id), flush:() => models.forEach(save), save:id => { const m=models.get(id); if(m) save(m); }, remove:id=>{ const m=models.get(id); if(m) clearTimeout(m.timer); models.delete(id); } };
+  function setReadOnly(id, readOnly) {
+    const model = models.get(id);
+    if (!model || model.composing) return false;
+    model.readOnly = readOnly;
+    update(model);
+    return true;
+  }
+  window.LiveDoc = { version:'UI-CR048-v2', render, hydrate, setReadOnly, get:id => models.get(id), flush:() => models.forEach(save), save:id => { const m=models.get(id); if(m) save(m); }, remove:id=>{ const m=models.get(id); if(m) clearTimeout(m.timer); models.delete(id); } };
   new MutationObserver(hydrate).observe(document.getElementById('app'), { childList:true, subtree:true });
   document.addEventListener('click', e => {
     if (e.target.closest('[data-act]') && !e.target.closest('.live-doc-host')) LiveDoc.flush();

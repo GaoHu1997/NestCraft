@@ -19,13 +19,19 @@ interface Draft { detail: FlowDetail; dirty: boolean; isNew: boolean; history: F
 const clone = <T,>(value: T): T => structuredClone(value);
 const errorText = (e: unknown) => typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
 
-export function OrchestrationPanel({ project, active = true }: { project: Project; active?: boolean }) {
+export function OrchestrationPanel({ project, active = true, runFocus }: { project: Project; active?: boolean; runFocus?: { flowId: string; runId: string } | null }) {
   const toast = useToast(), { setSettingsOpen } = useApp();
   const [flows, setFlows] = useState<FlowSummary[]>([]), [selectedFlow, setSelectedFlow] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({}), draftsRef = useRef(drafts); draftsRef.current = drafts;
   const [cap, setCap] = useState<Capabilities | null>(null), [models, setModels] = useState<ModelCandidate[]>([]), [clis, setClis] = useState<SdkState[]>([]);
   const [loading, setLoading] = useState(true), [detailLoading, setDetailLoading] = useState(false), [error, setError] = useState(""), [capError, setCapError] = useState("");
   const [busy, setBusy] = useState(false), [view, setView] = useState<"edit" | "run">("edit"), [runId, setRunId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!runFocus) return;
+    setSelectedFlow(runFocus.flowId);
+    setRunId(runFocus.runId);
+    setView("run");
+  }, [runFocus]);
   const [selectedNode, setSelectedNode] = useState<string | null>(null), [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [create, setCreate] = useState(false), [newName, setNewName] = useState(""), [template, setTemplate] = useState<"blank" | "weekly">("blank");
   const [auth, setAuth] = useState(false), [authReason, setAuthReason] = useState(""), [authError, setAuthError] = useState("");

@@ -8,7 +8,7 @@ export interface DocumentInfo { docId: string; revision: string; sizeBytes: stri
 export interface WindowData { text: string; nextCursor: string | null; eof: boolean; sourceStartByte: string; sourceEndByte: string; canonicalStartByte: string; canonicalEndByte: string; sourceHash: string | null }
 export type SavePhase = "staging" | "sealed" | "committing" | "durability" | "committed" | "cancelled" | "failed" | "needs_recovery";
 export interface SaveStatus { requestId: string; submittedRevision: string; phase: SavePhase | string; nextSeq: number; writtenBytes: string; sourceHash: string | null; sourceBytes: string | null; committedRevision: string | null; cancelTooLate: boolean; needsRecovery: boolean; error: string | null }
-export const directoryPage = (rootUri: string, relPath: string, cursor: string | null = null) => invoke<DirectoryPage>("fs_perf_dir_page", { rootUri, relPath, cursor, limit: 200 });
+export const directoryPage = (rootUri: string, relPath: string, cursor: string | null = null, allowMissing = false) => invoke<DirectoryPage>("fs_perf_dir_page", { rootUri, relPath, cursor, limit: 200, allowMissing });
 export const searchStart = (rootUri: string, query: string, requestId: string) => invoke<void>("fs_perf_search_start", { rootUri, query, requestId });
 export const searchPoll = (rootUri: string, requestId: string, ackSeq: number | null) => invoke<SearchPoll>("fs_perf_search_poll", { rootUri, requestId, ackSeq });
 export const cancel = (rootUri: string, requestId: string) => invoke<boolean>("fs_perf_cancel", { rootUri, requestId });

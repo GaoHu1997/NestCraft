@@ -42,8 +42,18 @@
 .cr108-modality-sources{display:block;line-height:1.6;overflow-wrap:anywhere}
 .cr108-probe-identity{margin-top:8px;overflow-wrap:anywhere}
 .set-provider-card,.set-model-item{position:relative}
-.cr085-drop-before:before,.cr085-drop-after:after{content:"";position:absolute;left:0;right:0;height:2px;background:var(--set-primary);pointer-events:none;z-index:1}
-.cr085-drop-before:before{top:-2px}.cr085-drop-after:after{bottom:-2px}
+/* CR-135：拖动落点只用视觉表达，不显示文字提示。 */
+.set-scroll:has(.cr135-provider-list){padding-top:32px}
+.set-provider-card.cr135-sort-source{opacity:.55;border-style:dashed}
+.set-model-item.cr135-sort-source{opacity:.55;outline:1px dashed var(--set-line-strong);outline-offset:-1px}
+.set-provider-card.cr085-drop-before,.set-provider-card.cr085-drop-after,.set-model-item.cr085-drop-before,.set-model-item.cr085-drop-after{background:var(--set-primary-soft)}
+.set-provider-card.cr085-drop-before,.set-provider-card.cr085-drop-after{border-color:var(--set-primary-line)}
+.set-provider-card.cr085-drop-before{box-shadow:0 -3px 0 0 var(--set-primary)}
+.set-provider-card.cr085-drop-after{box-shadow:0 3px 0 0 var(--set-primary)}
+.cr085-drop-before:before,.cr085-drop-after:before{content:"";position:absolute;left:6px;z-index:4;width:8px;height:8px;border-radius:50%;background:var(--set-primary);box-shadow:0 0 0 3px var(--set-primary-soft);pointer-events:none}
+.cr085-drop-before:before{top:3px}.cr085-drop-after:before{bottom:3px}
+.set-model-item.cr085-drop-before:after,.set-model-item.cr085-drop-after:after{content:"";position:absolute;left:0;right:0;height:3px;background:var(--set-primary);pointer-events:none;z-index:1}
+.set-model-item.cr085-drop-before:after{top:0}.set-model-item.cr085-drop-after:after{bottom:0}
 .probe-section .probe-head{justify-content:flex-end}
 .probe-result.cr085-result{position:relative;height:108px;min-height:108px;padding:12px;justify-content:flex-start;gap:0}
 .cr085-result-grid{display:grid;grid-template-columns:84px 88px 56px minmax(80px,1fr) minmax(90px,1fr) 70px;gap:12px;align-items:start}
@@ -61,6 +71,7 @@
 .cr085-result.has-attribution{height:auto;min-height:108px}
 .cr085-probe-progress{position:absolute;left:12px;bottom:6px;width:calc(100% - 24px);height:3px}
 @media(max-width:720px){
+ .set-scroll:has(.cr135-provider-list){padding-top:24px}
  .cr085-provider-identity{grid-template-columns:repeat(2,minmax(0,1fr))}
  .cr085-key-row{flex-wrap:wrap}.cr085-key-identity{min-width:0}.cr085-key-identity b{max-width:80px}
  .cr085-key-row .set-key-actions{margin-left:24px;flex-wrap:wrap}

@@ -144,7 +144,7 @@ pub(super) fn create_run(
     } else if intent.expected_proposal_revision != 0 {
         return Err(error("ANALYSIS_STALE_RESULT"));
     }
-    let id = crate::models::new_id("reverse-analysis");
+    let id = crate::models::new_id("system");
     tx.execute("INSERT INTO reverse_analysis_run(id,projectId,snapshotId,requestId,intentDigest,inputDigest,intentJson,budgetJson,targetJson,targetConfigHash,expectedProposalRevision,draftId,state,revision,fence,attempt,startedAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'queued',0,0,1,?13)",
         params![id,intent.project_id,intent.snapshot.snapshot_id,intent.request_id,digest,input,serde_json::to_string(intent).map_err(|_|error("ANALYSIS_OUTPUT_CONTRACT"))?,serde_json::to_string(budget).map_err(|_|error("ANALYSIS_OUTPUT_CONTRACT"))?,serde_json::to_string(target).map_err(|_|error("ANALYSIS_OUTPUT_CONTRACT"))?,intent.target_config_hash,intent.expected_proposal_revision,draft_id,crate::models::now_ms()]).map_err(|_|error("ANALYSIS_UNKNOWN"))?;
     let view = read_run(&tx, &intent.project_id, &id)?;
@@ -162,6 +162,54 @@ pub(super) fn run_input_digest(
         "nestcraft/reverse-run-create/v1",
         &serde_json::json!({"intent":intent,"budget":budget,"target":target,"draftId":draft_id}),
     )
+}
+
+pub(super) fn run_plan_hash(
+    intent: &AnalysisIntent,
+    budget: &AnalysisBudget,
+    target: &RunTargetIdentity,
+    draft_id: Option<&str>,
+) -> Result<String, AnalysisError> {
+    let mut plan = intent.clone();
+    plan.request_id.clear();
+    domain_hash(
+        "nestcraft/reverse-run-plan/v1",
+        &serde_json::json!({"intent":plan,"budget":budget,"target":target,"draftId":draft_id}),
+    )
+}
+
+pub(super) fn replay_confirmed_plan(
+    conn: &Connection,
+    project: &str,
+    request_id: &str,
+    plan_hash: &str,
+    config_hash: &str,
+    target: &RunTargetIdentity,
+    draft_id: Option<&str>,
+    revision: u64,
+) -> Result<Option<RunView>, AnalysisError> {
+    let row = conn.query_row(
+        "SELECT id,intentJson,budgetJson,targetJson,inputDigest FROM reverse_analysis_run WHERE projectId=?1 AND requestId=?2",
+        params![project, request_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
+    ).optional().map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+    let Some((id, intent_json, budget_json, target_json, input_digest)) = row else {
+        return Ok(None);
+    };
+    let intent: AnalysisIntent = serde_json::from_str(&intent_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+    let budget: AnalysisBudget = serde_json::from_str(&budget_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+    let original_target: RunTargetIdentity = serde_json::from_str(&target_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+    if intent.project_id != project
+        || intent.request_id != request_id
+        || intent.target_config_hash != config_hash
+        || intent.expected_proposal_revision != revision
+        || original_target != *target
+        || run_input_digest(&intent, &budget, &original_target, draft_id)? != input_digest
+        || run_plan_hash(&intent, &budget, &original_target, draft_id)? != plan_hash
+    {
+        return Err(error("ANALYSIS_INTENT_CONFLICT"));
+    }
+    read_run(conn, project, &id).map(Some)
 }
 pub(super) fn claim_run(
     conn: &Connection,
@@ -375,7 +423,7 @@ fn append_read_inner(
             }
         }
         Some(file) => {
-            let page = snapshot.source_lines(
+            let page = snapshot.analysis_source_lines(
                 file,
                 receipt
                     .start_line
@@ -383,6 +431,7 @@ fn append_read_inner(
                 receipt
                     .end_line
                     .ok_or_else(|| error("ANALYSIS_OUTPUT_CONTRACT"))?,
+                MAX_SOURCE_PAGE_BYTES,
             )?;
             if Some(&page.source_hash) != receipt.source_hash.as_ref()
                 || Some(&page.excerpt_hash) != receipt.excerpt_hash.as_ref()

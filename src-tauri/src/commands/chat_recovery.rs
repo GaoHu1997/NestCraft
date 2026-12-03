@@ -79,7 +79,10 @@ fn grant_recoverable(conn: &Connection, stop: &LegacyStop, current: i64) -> Resu
 
 /// expected_key 在发送路径来自实际 dispatch；读取路径从同一资格 resolver 导出，不读凭证。
 pub(crate) fn recover_codex_binding(conn: &Connection, session_id: &str, data_root: &Path, expected_key: Option<&str>) -> Result<bool, String> {
-    if !session_id.starts_with("sess-") || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Ok(false) }
+    if !(session_id.starts_with("sess-") || session_id.starts_with("user-"))
+        || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Ok(false);
+    }
     let stop = conn.query_row(
         "SELECT s.projectId,s.providerId,s.modelId,s.createdAt,t.settledAt,s.nativeBindingRevision,t.grantRevision,
                 m.content,m.createdAt

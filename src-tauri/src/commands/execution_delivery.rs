@@ -342,6 +342,33 @@ fn file_entry(root: &Path, relative: &str) -> Result<ArtifactEntry, String> {
         bytes,
     })
 }
+
+pub(super) fn read_sealed_artifact(
+    root: &Path,
+    manifest: &ArtifactManifest,
+    relative: &str,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    if json_hash(&manifest.files)? != manifest.manifest_hash
+        || checked_root(root)? != checked_root(Path::new(&manifest.root_uri))?
+    {
+        return Err("ARTIFACT_MANIFEST_MISMATCH".into());
+    }
+    let entry = manifest.files.iter().find(|entry| entry.relative_uri == relative)
+        .ok_or("ARTIFACT_NOT_SEALED")?;
+    if entry.bytes > limit {
+        return Err("ARTIFACT_FILE_BUDGET_EXCEEDED".into());
+    }
+    let path = checked_path(root, relative)?;
+    let mut bytes = Vec::new();
+    fs::File::open(path).map_err(|e| e.to_string())?.take(limit + 1)
+        .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 != entry.bytes || hash(&bytes) != entry.sha256 {
+        return Err("ARTIFACT_VERSION_CHANGED_OR_MANIFEST_TAMPERED".into());
+    }
+    Ok(bytes)
+}
+
 pub fn snapshot_artifacts(
     root: &Path,
     relative_paths: &[String],
