@@ -94,6 +94,8 @@ export interface CardQuality { total: number; active: number; proposed: number; 
 export interface HubFace { hubId: string; title: string; cardType: CardType; memberCount: number; predicates: [string, number][]; timeBuckets: [string, number][]; }
 export interface CardFaces { hubs: HubFace[]; uncategorized: number; }
 
+export const kbCardsExtractModel = (libraryId: string, noteId?: string | null) =>
+  invoke<ExtractSummary>('kb_cards_extract_model', { libraryId, noteId: noteId ?? null });
 export const kbCardsExtract = (libraryId: string, noteId?: string | null) =>
   invoke<ExtractSummary>('kb_cards_extract', { libraryId, noteId: noteId ?? null });
 export const kbCardsSearch = (libraryId: string, query: string, projectId?: string) =>

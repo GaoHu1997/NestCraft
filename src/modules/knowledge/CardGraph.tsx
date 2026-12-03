@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   kbCardCreate, kbCardReviewQueue, kbCardSetStatus, kbCardsGraph, kbCardHubMembers, kbCardHubSet,
-  kbCardsExtract, kbCardsFaces, kbCardsQuality, kbCardsSearch, type CardFaces, type CardQuality, type CardSearchResult,
+  kbCardsExtract, kbCardsExtractModel, kbCardsFaces, kbCardsQuality, kbCardsSearch, type CardFaces, type CardQuality, type CardSearchResult,
   type CardInput, type CardLink, type CardType, type KnowledgeCard,
 } from '../../api/knowledge-cards';
 import './card-graph.css';
@@ -297,6 +297,15 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     try { setMembers({ hub, items: await kbCardHubMembers(libraryId, hub.cardId) }); } catch { setMembers({ hub, items: [] }); }
   };
 
+  const runModelExtract = async () => {
+    setBusy(true); setNotice('');
+    try {
+      const summary = await kbCardsExtractModel(libraryId, noteId ?? null);
+      setNotice(`模型生成 ${summary.created} 张候选卡${summary.skipped ? `，跳过 ${summary.skipped} 张` : ''}`);
+      setRefresh(value => value + 1);
+    } catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
+    finally { setBusy(false); }
+  };
   const runExtract = async () => {
     setBusy(true); setNotice('');
     try {
@@ -337,6 +346,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
       <div className="cg-legend" role="group" aria-label="按类型筛选">{TYPE_ORDER.map(type => <span key={type}><i style={{ background: TYPE_META[type].color }} />{TYPE_META[type].label}</span>)}</div>
       <input className="cg-search" value={searchText} placeholder="搜卡片或方法…" onChange={event => setSearchText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void runSearch(); }} aria-label="检索卡片" />
       <button type="button" className="btn sm cg-review" onClick={() => void runExtract()} disabled={busy}>规则抽取</button>
+      <button type="button" className="btn sm cg-review" onClick={() => void runModelExtract()} disabled={busy}>模型抽取</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openFaces()}>面</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openQuality()}>质量</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openQueue()}>待审阅<b>{queue.length || ''}</b></button>

@@ -503,6 +503,7 @@ pub fn run() {
             commands::knowledge::cards::kb_card_hub_members,
             commands::knowledge::cards::kb_card_review_queue,
             commands::knowledge::cards::kb_cards_extract,
+            commands::knowledge::cards::kb_cards_extract_model,
             commands::knowledge::cards::kb_cards_search,
             commands::knowledge::cards::kb_cards_quality,
             commands::knowledge::cards::kb_cards_faces,

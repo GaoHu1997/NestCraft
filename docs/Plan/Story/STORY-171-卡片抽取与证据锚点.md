@@ -51,3 +51,7 @@
 ## 实现记录（2026-12-04，P0）
 
 独立工作区 `feature/FEAT-045-knowledge-cards` 已实现卡片文件与投影、逐字锚点校验（`KB_CARD_ANCHOR_NOT_FOUND`/`KB_CARD_ANCHOR_SHORT`）、跨文档枢纽约束（`KB_CARD_HUB_REQUIRED`/`KB_CARD_HUB_MISMATCH`，`contradicts`/`rebuts` 例外）、枢纽成员增删与待审阅状态流转。后端 `cargo check --lib` 通过，前端 `npm run build` 通过；4 项 Rust 单元测试已编译但受本机 `0xc0000139` 影响未执行（既有测试同样失败）。真实 Tauri/WebView2、真实知识库与用户验收未做。
+
+## P3 模型抽取记录（2026-12-04）
+
+`kb_cards_extract_model` 已实现：模型返回的每张卡必须通过类型白名单、标题/正文长度、引文逐字命中与去重校验，否则跳过；结果一律 `proposed`。本机直连 `http://127.0.0.1:3425`、模型 `group/glm-5.3-flash`，样例资料 Python 直连 5 卡 5/5 引文命中；Rust 端到端探针（临时 SQLite + 真实 HTTP）生成 4 张候选卡（method/data/claim/question），引文全部逐字命中。未在 Tauri 窗口内执行。模型配置暂用环境变量注入，未接供应商设置页。
