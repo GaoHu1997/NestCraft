@@ -113,7 +113,12 @@ fn safe_file(root: &Path, path: &Path, plan_only: bool) -> Result<PathBuf, Strin
     }
     let lexical_root = lexical_path(&canonical_root);
     let candidate = if path.is_absolute() {
-        lexical_path(path)
+        // 绝对路径可能来自 8.3 短名（如 CI 的 RUNNER~1）或大小写别名；存在时先
+        // 解析为真实路径，避免与 canonical_root 的纯词法差异被误判为“路径越界”。
+        match std::fs::canonicalize(path) {
+            Ok(resolved) => lexical_path(&resolved),
+            Err(_) => lexical_path(path),
+        }
     } else {
         lexical_root.join(path)
     };

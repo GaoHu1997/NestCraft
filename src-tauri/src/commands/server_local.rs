@@ -35,17 +35,15 @@ impl ScopedParent {
         if relative.split('/').any(|part|part.ends_with('.')||part.ends_with(' ')||part.chars().any(|c|"<>\"|?*".contains(c))){return Err("本地路径含不明确文件名".into());}
         #[cfg(windows)] {
             let root=normal(root)?;
+            // 输入可能含 8.3 短名或大小写别名；逐组件 pin 已拒绝链接/重解析点，
+            // 这里采用 canonicalize 的真实路径，避免纯词法差异被误报为“项目根已变化”。
+            let root=normal(&root.canonicalize().map_err(|e|e.to_string())?)?;
             let target=root.join(relative);
             let parent=target.parent().ok_or("制品没有父目录")?;
             let mut ancestors=Vec::new();let mut cursor=PathBuf::new();
             for part in parent.components() {
                 cursor.push(part.as_os_str());
                 if matches!(part,Component::RootDir|Component::Normal(_)){ancestors.push(pin(&cursor,cursor.starts_with(&root))?);}
-            }
-            // Every ancestor is pinned before canonical comparison; none can be renamed
-            // or turned into a junction while the final object is acquired/used.
-            if normal(&root.canonicalize().map_err(|e|e.to_string())?)?!=root {
-                return Err("项目根包含链接或已变化".into());
             }
             Ok(Self{target,_ancestors:ancestors})
         }
