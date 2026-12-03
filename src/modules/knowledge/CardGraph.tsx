@@ -1,0 +1,370 @@
+// CR-137 / FEAT-045：知识卡片星链。卡片是唯一图节点；实体只作卡片标签。
+// 数据来自 kb_cards_graph（卡片文件为权威，SQLite 为投影）。
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  kbCardCreate, kbCardReviewQueue, kbCardSetStatus, kbCardsGraph, kbCardHubMembers, kbCardHubSet,
+  type CardInput, type CardLink, type CardType, type KnowledgeCard,
+} from '../../api/knowledge-cards';
+import './card-graph.css';
+
+const TYPE_META: Record<CardType, { label: string; color: string }> = {
+  claim: { label: '主张', color: '#1f5ee6' },
+  method: { label: '方法', color: '#6f5bd6' },
+  case: { label: '案例', color: '#0f9f8f' },
+  data: { label: '数据', color: '#b76a00' },
+  concept: { label: '概念', color: '#1a9d5a' },
+  question: { label: '问题', color: '#d93b3b' },
+};
+const TYPE_ORDER: CardType[] = ['claim', 'method', 'case', 'data', 'concept', 'question'];
+const PREDICATE_LABEL: Record<string, string> = {
+  supports: '支持', contradicts: '矛盾', qualifies: '限定适用', rebuts: '反驳',
+  exemplifies: '例证', counterexample: '反例', uses_method: '使用方法', applied_to: '应用于',
+  measured_by: '以…度量', provides_data_for: '提供数据', part_of: '属于', prerequisite: '前置依赖',
+  step_of: '步骤', defines: '定义', specializes: '特化', generalizes: '泛化',
+  contrasts_with: '对比', supersedes: '取代', derived_from: '派生自', merged_from: '合并自',
+};
+const INVERSE: Record<string, string> = {
+  uses_method: '被使用', provides_data_for: '被引为数据', supports: '被支持',
+  qualifies: '被限定', exemplifies: '被例证', derived_from: '派生出了',
+  specializes: '被特化', prerequisite: '前置依赖',
+};
+const isDenied = (error: unknown) => String(error).includes('KB_ACCESS_DENIED');
+
+export interface CardGraphProps {
+  libraryId: string;
+  visible?: boolean;
+  revision?: string | number;
+  noteId?: string | null;
+  notePath?: string | null;
+  onOpen?: (noteId: string, path: string) => void;
+}
+
+type Point3 = [number, number, number];
+
+function hash(text: string) {
+  let value = 2166136261;
+  for (const ch of text) value = Math.imul(value ^ ch.charCodeAt(0), 16777619);
+  return value >>> 0;
+}
+
+function layout(cards: KnowledgeCard[]) {
+  const hubs = cards.filter(card => card.cardType === 'method' || card.cardType === 'concept');
+  const hubIds = new Set(hubs.map(card => card.cardId));
+  const hubPosition = new Map<string, Point3>();
+  hubs.forEach((hub, index) => {
+    if (index === 0) hubPosition.set(hub.cardId, [0, 18, 0]);
+    else {
+      const angle = -2.4 + (index - 1) * (Math.PI * 2 / Math.max(1, hubs.length - 1));
+      hubPosition.set(hub.cardId, [Math.cos(angle) * 138, Math.sin(angle) * 74 + 8, Math.sin(angle) * 92]);
+    }
+  });
+  const positions = new Map<string, Point3>();
+  for (const card of cards) {
+    const fixed = hubPosition.get(card.cardId);
+    if (fixed) { positions.set(card.cardId, fixed); continue; }
+    const owner = card.hubIds.find(id => hubIds.has(id)) ?? hubs[0]?.cardId;
+    const base = owner ? hubPosition.get(owner) ?? [0, 0, 0] : [0, 0, 0];
+    const seed = hash(card.cardId);
+    const angle = (seed % 6283) / 1000;
+    const radius = 58 + (seed % 37);
+    positions.set(card.cardId, [
+      base[0] + Math.cos(angle) * radius,
+      base[1] + Math.sin(angle * 1.7) * radius * 0.72,
+      base[2] + Math.sin(angle) * radius,
+    ]);
+  }
+  return { positions, hubIds };
+}
+
+export function CardGraph({ libraryId, visible = true, revision, noteId, notePath, onOpen }: CardGraphProps) {
+  const [graph, setGraph] = useState<{ cards: KnowledgeCard[]; links: CardLink[] } | null>(null);
+  const [pending, setPending] = useState(true);
+  const [error, setError] = useState<{ kind: 'error' | 'denied'; message: string } | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queue, setQueue] = useState<KnowledgeCard[]>([]);
+  const [members, setMembers] = useState<{ hub: KnowledgeCard; items: KnowledgeCard[] } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const [entityFilter, setEntityFilter] = useState<string | null>(null);
+  const [view, setView] = useState({ yaw: -0.42, pitch: 0.24, dist: 430 });
+  const host = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+
+  const load = useCallback(async (alive: () => boolean) => {
+    setPending(true);
+    try {
+      const data = await kbCardsGraph(libraryId);
+      if (!alive()) return;
+      setGraph({ cards: data.cards, links: data.links });
+      void kbCardReviewQueue(libraryId).then(setQueue).catch(() => setQueue([]));
+      setError(null);
+      setSelected(current => (current && data.cards.some(card => card.cardId === current) ? current : null));
+    } catch (reason) {
+      if (!alive()) return;
+      if (isDenied(reason)) { setGraph(null); setSelected(null); }
+      setError({ kind: isDenied(reason) ? 'denied' : 'error', message: String(reason) });
+    } finally {
+      if (alive()) setPending(false);
+    }
+  }, [libraryId]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    void load(() => alive);
+    return () => { alive = false; };
+  }, [visible, revision, refresh, load]);
+
+  const active = useMemo(() => {
+    const cards = graph?.cards ?? [];
+    if (!entityFilter) return cards;
+    const hit = new Set(cards.filter(card => card.entities.some(name => name === entityFilter)).map(card => card.cardId));
+    for (const card of cards) {
+      if (card.hubIds.some(id => hit.has(id))) hit.add(card.cardId);
+      if ((card.cardType === 'method' || card.cardType === 'concept') && cards.some(item => hit.has(item.cardId) && item.hubIds.includes(card.cardId))) hit.add(card.cardId);
+    }
+    return cards.filter(card => hit.has(card.cardId));
+  }, [graph, entityFilter]);
+
+  const { positions, hubIds } = useMemo(() => layout(active), [active]);
+  const selectedCard = active.find(card => card.cardId === selected) ?? null;
+  const relations = useMemo(() => {
+    if (!selectedCard || !graph) return [];
+    return graph.links.filter(link => link.fromCardId === selectedCard.cardId || link.toCardId === selectedCard.cardId);
+  }, [graph, selectedCard]);
+
+  useEffect(() => {
+    const element = canvas.current;
+    const container = host.current;
+    if (!element || !container) return;
+    const draw = () => {
+      const box = container.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const width = Math.max(1, box.width), height = Math.max(1, box.height);
+      element.width = Math.round(width * dpr);
+      element.height = Math.round(height * dpr);
+      const ctx = element.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const points = new Map<string, { x: number; y: number; scale: number; depth: number }>();
+      const cosY = Math.cos(view.yaw), sinY = Math.sin(view.yaw), cosP = Math.cos(view.pitch), sinP = Math.sin(view.pitch);
+      const project = (point: Point3) => {
+        let x = point[0] * cosY - point[2] * sinY;
+        let z = point[0] * sinY + point[2] * cosY;
+        let y = point[1] * cosP - z * sinP;
+        z = point[1] * sinP + z * cosP;
+        const depth = view.dist + z;
+        const factor = (Math.min(width, height) * 1.16) / Math.max(60, depth);
+        return { x: width / 2 + x * factor, y: height / 2 - y * factor, scale: factor, depth };
+      };
+      for (const card of active) {
+        const point = positions.get(card.cardId);
+        if (point) points.set(card.cardId, project(point));
+      }
+      const nodeRadius = (card: KnowledgeCard) => {
+        const point = points.get(card.cardId);
+        const degree = graph?.links.filter(link => link.fromCardId === card.cardId || link.toCardId === card.cardId).length ?? 0;
+        const base = hubIds.has(card.cardId) ? 12 : 6.2 + Math.min(3.2, degree);
+        return Math.max(3, base * (point?.scale ?? 1));
+      };
+      // edges
+      for (const link of graph?.links ?? []) {
+        const a = points.get(link.fromCardId), b = points.get(link.toCardId);
+        if (!a || !b) continue;
+        ctx.strokeStyle = link.predicate === 'contradicts' ? 'rgba(217,59,59,.72)' : 'rgba(134,144,156,.5)';
+        ctx.lineWidth = link.predicate === 'contradicts' ? 1.4 : 1;
+        ctx.setLineDash(link.predicate === 'contradicts' ? [5, 4] : []);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.setLineDash([]);
+        const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2, angle = Math.atan2(b.y - a.y, b.x - a.x), size = 3.4;
+        ctx.fillStyle = link.predicate === 'contradicts' ? 'rgba(217,59,59,.85)' : 'rgba(134,144,156,.75)';
+        ctx.beginPath();
+        ctx.moveTo(midX + Math.cos(angle) * size, midY + Math.sin(angle) * size);
+        ctx.lineTo(midX + Math.cos(angle + 2.5) * size * 0.85, midY + Math.sin(angle + 2.5) * size * 0.85);
+        ctx.lineTo(midX + Math.cos(angle - 2.5) * size * 0.85, midY + Math.sin(angle - 2.5) * size * 0.85);
+        ctx.closePath(); ctx.fill();
+      }
+      // nodes
+      const ordered = [...points.entries()].sort((left, right) => left[1].depth - right[1].depth);
+      for (const [cardId, point] of ordered) {
+        const card = active.find(item => item.cardId === cardId);
+        if (!card) continue;
+        const color = TYPE_META[card.cardType]?.color ?? '#2b6cf6';
+        const radius = nodeRadius(card);
+        const isHub = hubIds.has(card.cardId);
+        if (isHub) {
+          const halo = ctx.createRadialGradient(point.x, point.y, radius * 0.55, point.x, point.y, radius * 2.3);
+          halo.addColorStop(0, `${color}80`); halo.addColorStop(0.5, `${color}28`); halo.addColorStop(1, `${color}00`);
+          ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(point.x, point.y, radius * 2.3, 0, Math.PI * 2); ctx.fill();
+        }
+        const gradient = ctx.createRadialGradient(point.x - radius * 0.34, point.y - radius * 0.4, radius * 0.12, point.x, point.y, radius);
+        gradient.addColorStop(0, '#ffffff'); gradient.addColorStop(0.45, color); gradient.addColorStop(1, '#00000055');
+        ctx.fillStyle = gradient; ctx.beginPath(); ctx.arc(point.x, point.y, radius, 0, Math.PI * 2); ctx.fill();
+        if (cardId === selected) { ctx.strokeStyle = '#1f2329'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(point.x, point.y, radius + 3, 0, Math.PI * 2); ctx.stroke(); }
+        if (isHub) { ctx.strokeStyle = `${color}b3`; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(point.x, point.y, radius * 1.5, 0, Math.PI * 2); ctx.stroke(); }
+      }
+      // labels
+      const orderedLabels = [...points.entries()]
+        .map(([cardId, point]) => ({ card: active.find(item => item.cardId === cardId)!, point }))
+        .filter(item => item.card)
+        .sort((left, right) => Number(hubIds.has(right.card.cardId)) - Number(hubIds.has(left.card.cardId)) || nodeRadius(right.card) - nodeRadius(left.card));
+      const limit = width < 560 ? 5 : width < 900 ? 9 : 12;
+      const placed: { x: number; y: number; w: number }[] = [];
+      ctx.font = '650 11px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      for (const item of orderedLabels) {
+        if (placed.length >= limit) break;
+        const label = item.card.title.length > 14 ? `${item.card.title.slice(0, 14)}…` : item.card.title;
+        const widthText = Math.min(150, label.length * 11.5 + 8);
+        const y = item.point.y + nodeRadius(item.card) + 15;
+        if (placed.some(other => Math.abs(other.y - y) < 21 && Math.abs(other.x - item.point.x) < (other.w + widthText) / 2 + 8)) continue;
+        placed.push({ x: item.point.x, y, w: widthText });
+        ctx.fillStyle = 'rgba(31,35,41,.92)';
+        ctx.fillText(label, item.point.x, y);
+      }
+    };
+    draw();
+    const observer = new ResizeObserver(draw);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [active, positions, graph, selected, view, hubIds, entityFilter]);
+
+  useEffect(() => {
+    const element = canvas.current;
+    if (!element) return;
+    let dragging: { x: number; y: number; yaw: number; pitch: number } | null = null;
+    const down = (event: PointerEvent) => { dragging = { x: event.clientX, y: event.clientY, yaw: view.yaw, pitch: view.pitch }; element.setPointerCapture(event.pointerId); };
+    const move = (event: PointerEvent) => {
+      if (!dragging) return;
+      setView(current => ({ ...current, yaw: dragging!.yaw + (event.clientX - dragging!.x) * 0.0075, pitch: Math.max(-1.2, Math.min(1.2, dragging!.pitch + (event.clientY - dragging!.y) * 0.006)) }));
+    };
+    const up = () => { dragging = null; };
+    const wheel = (event: WheelEvent) => { event.preventDefault(); setView(current => ({ ...current, dist: Math.max(240, Math.min(1100, current.dist + event.deltaY * 0.55)) })); };
+    const click = (event: MouseEvent) => {
+      const box = element.getBoundingClientRect();
+      const x = event.clientX - box.left, y = event.clientY - box.top;
+      const cosY = Math.cos(view.yaw), sinY = Math.sin(view.yaw), cosP = Math.cos(view.pitch), sinP = Math.sin(view.pitch);
+      let best: string | null = null, bestDistance = Infinity;
+      for (const card of active) {
+        const point = positions.get(card.cardId);
+        if (!point) continue;
+        let px = point[0] * cosY - point[2] * sinY;
+        let pz = point[0] * sinY + point[2] * cosY;
+        let py = point[1] * cosP - pz * sinP;
+        pz = point[1] * sinP + pz * cosP;
+        const depth = view.dist + pz;
+        const factor = (Math.min(box.width, box.height) * 1.16) / Math.max(60, depth);
+        const sx = box.width / 2 + px * factor, sy = box.height / 2 - py * factor;
+        const distance = Math.hypot(sx - x, sy - y);
+        if (distance < 26 && distance < bestDistance) { best = card.cardId; bestDistance = distance; }
+      }
+      setSelected(best);
+    };
+    element.addEventListener('pointerdown', down);
+    element.addEventListener('pointermove', move);
+    element.addEventListener('pointerup', up);
+    element.addEventListener('wheel', wheel, { passive: false });
+    element.addEventListener('click', click);
+    return () => {
+      element.removeEventListener('pointerdown', down);
+      element.removeEventListener('pointermove', move);
+      element.removeEventListener('pointerup', up);
+      element.removeEventListener('wheel', wheel);
+      element.removeEventListener('click', click);
+    };
+  }, [active, positions, view]);
+
+  const openQueue = async () => {
+    setQueueOpen(true);
+    try { setQueue(await kbCardReviewQueue(libraryId)); } catch { setQueue([]); }
+  };
+
+  const openMembers = async (hub: KnowledgeCard) => {
+    try { setMembers({ hub, items: await kbCardHubMembers(libraryId, hub.cardId) }); } catch { setMembers({ hub, items: [] }); }
+  };
+
+  const submit = async (input: CardInput) => {
+    setBusy(true); setFormError('');
+    try {
+      await kbCardCreate(libraryId, input);
+      setCreating(false);
+      setRefresh(value => value + 1);
+    } catch (reason) {
+      setFormError(String(reason).replace(/^[A-Z_]+:\s*/, ''));
+    } finally { setBusy(false); }
+  };
+
+  if (!visible) return null;
+  const title = pending && !graph ? '正在读取卡片…' : error ? (error.kind === 'denied' ? '当前无权查看这个知识库的卡片。' : '暂时无法读取卡片图。') : null;
+  return <section className="card-graph" ref={host} aria-label="知识卡片图">
+    <canvas ref={canvas} tabIndex={0} aria-label="知识卡片星链：拖动旋转，滚轮缩放，点击卡片查看详情" />
+    <div className="cg-top">
+      <div className="cg-title">知识卡片图<span>实体已并入卡片</span></div>
+      <div className="cg-legend" role="group" aria-label="按类型筛选">{TYPE_ORDER.map(type => <span key={type}><i style={{ background: TYPE_META[type].color }} />{TYPE_META[type].label}</span>)}</div>
+      <button type="button" className="btn sm cg-review" onClick={() => void openQueue()}>待审阅<b>{queue.length || ''}</b></button>
+    </div>
+    {entityFilter && <div className="cg-filter"><span>只看提到「{entityFilter}」的卡片</span><button type="button" aria-label="清除实体筛选" onClick={() => setEntityFilter(null)}>×</button></div>}
+    {title && <div className="cg-state" role={error ? 'alert' : 'status'}><p>{title}</p>{error?.kind === 'error' && <button type="button" className="btn sm" onClick={() => setRefresh(value => value + 1)}>重试</button>}</div>}
+    {!pending && !error && !active.length && <div className="cg-state" role="status"><p>还没有卡片。</p><p className="caption">从文档选区新建第一张卡，或把编纂页拆为卡片。</p></div>}
+    <button type="button" className="btn sm cg-create" disabled={!noteId} title={noteId ? '用当前文档新建卡片' : '先在左侧目录选择一篇文档'} onClick={() => setCreating(true)}>新建卡片</button>
+    {selectedCard && <aside className="cg-sheet" aria-label="卡片详情">
+      <header><h2>{selectedCard.title}</h2><button type="button" className="btn sm" aria-label="关闭卡片详情" onClick={() => setSelected(null)}>×</button></header>
+      <div className="cg-body" onScroll={event => { const target = event.currentTarget; target.classList.add('scrolling'); window.clearTimeout((target as HTMLElement & { _t?: number })._t); (target as HTMLElement & { _t?: number })._t = window.setTimeout(() => target.classList.remove('scrolling'), 700); }}>
+        <p className="cg-meta">{TYPE_META[selectedCard.cardType].label}卡 · {selectedCard.status}{selectedCard.hubIds.length ? ' · 枢纽成员' : ''}</p>
+        {selectedCard.qualifier && <p className="cg-qualifier">成立条件 <b>{selectedCard.qualifier}</b></p>}
+        <p>{selectedCard.body}</p>
+        {!!selectedCard.entities.length && <div className="cg-entities"><span>提到的实体</span>{selectedCard.entities.map(name => <button type="button" key={name} aria-pressed={entityFilter === name} onClick={() => setEntityFilter(entityFilter === name ? null : name)}>{name}</button>)}</div>}
+        {!!relations.length && <><h3>关系</h3><ul className="cg-links">{relations.map(link => {
+          const outgoing = link.fromCardId === selectedCard.cardId;
+          const other = active.find(card => card.cardId === (outgoing ? link.toCardId : link.fromCardId));
+          const label = outgoing ? PREDICATE_LABEL[link.predicate] ?? link.predicate : INVERSE[link.predicate] ?? PREDICATE_LABEL[link.predicate] ?? link.predicate;
+          return <li key={link.linkId}><button type="button" onClick={() => setSelected(other?.cardId ?? null)}>{outgoing ? '→' : '←'} {label} {other?.title ?? '（目标已不存在）'}<small>{link.rationale}</small></button></li>;
+        })}</ul></>}
+        {!!selectedCard.anchors.length && <><h3>证据</h3>{selectedCard.anchors.map(anchor => <div key={anchor.anchorId} className="cg-anchor"><p>{anchor.relativeUri}</p><blockquote>{anchor.quote}</blockquote>{onOpen && <button type="button" className="btn sm" onClick={() => onOpen(anchor.noteId, anchor.relativeUri)}>打开原文位置</button>}</div>)}</>}
+        <div className="cg-actions">
+          {selectedCard.status === 'proposed' && <><button type="button" className="btn sm primary" disabled={busy} onClick={() => { setBusy(true); void kbCardSetStatus(libraryId, selectedCard.cardId, 'active').then(() => setRefresh(value => value + 1)).finally(() => setBusy(false)); }}>接受卡片</button><button type="button" className="btn sm" disabled={busy} onClick={() => { setBusy(true); void kbCardSetStatus(libraryId, selectedCard.cardId, 'retracted').then(() => setRefresh(value => value + 1)).finally(() => setBusy(false)); }}>拒绝</button></>}
+          {hubIds.has(selectedCard.cardId) && <button type="button" className="btn sm" onClick={() => void openMembers(selectedCard)}>管理枢纽成员</button>}
+        </div>
+      </div>
+    </aside>}
+    {queueOpen && <aside className="cg-panel" aria-label="待审阅卡片">
+      <header><h2>待审阅卡片 {queue.length ? `· ${queue.length}` : ''}</h2><button type="button" className="btn sm" aria-label="关闭待审阅" onClick={() => setQueueOpen(false)}>×</button></header>
+      <div className="cg-panel-body" onScroll={event => { const target = event.currentTarget; target.classList.add('scrolling'); window.clearTimeout((target as HTMLElement & { _t?: number })._t); (target as HTMLElement & { _t?: number })._t = window.setTimeout(() => target.classList.remove('scrolling'), 700); }}>{queue.length ? <ul>{queue.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setQueueOpen(false); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.relativeUri}</small></button><button type="button" className="btn sm" onClick={() => { void kbCardSetStatus(libraryId, card.cardId, 'active').then(() => { setQueue(items => items.filter(item => item.cardId !== card.cardId)); setRefresh(value => value + 1); }); }}>接受</button></li>)}</ul> : <p className="caption">没有待审阅的候选卡。</p>}</div>
+    </aside>}
+    {members && <aside className="cg-panel" aria-label="枢纽成员">
+      <header><h2>枢纽成员 · {members.hub.title}</h2><button type="button" className="btn sm" aria-label="关闭枢纽成员" onClick={() => setMembers(null)}>×</button></header>
+      <div className="cg-panel-body">{members.items.length ? <ul>{members.items.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setMembers(null); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.relativeUri}</small></button><button type="button" className="btn sm" onClick={() => { void kbCardHubSet(libraryId, members.hub.cardId, card.cardId, false).then(() => setMembers(current => current ? { ...current, items: current.items.filter(item => item.cardId !== card.cardId) } : current)).then(() => setRefresh(value => value + 1)); }}>移除</button></li>)}</ul> : <p className="caption">枢纽下还没有成员卡。</p>}</div>
+    </aside>}
+    {creating && <CreateDialog noteId={noteId} notePath={notePath} busy={busy} error={formError} onClose={() => setCreating(false)} onSubmit={submit} />}
+  </section>;
+}
+
+function CreateDialog({ noteId, notePath, busy, error, onClose, onSubmit }: { noteId?: string | null; notePath?: string | null; busy: boolean; error: string; onClose: () => void; onSubmit: (input: CardInput) => void }) {
+  const [cardType, setCardType] = useState<CardType>('claim');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [qualifier, setQualifier] = useState('');
+  const [quote, setQuote] = useState('');
+  const [entities, setEntities] = useState('');
+  const disabled = busy || !title.trim() || !body.trim();
+  return <div className="cg-dialog" role="dialog" aria-modal="true" aria-label="新建卡片">
+    <div className="cg-dialog-card">
+      <header><h2>新建卡片</h2><button type="button" className="btn sm" aria-label="关闭" onClick={onClose}>×</button></header>
+      <div className="cg-dialog-body">
+        <label>类型<select value={cardType} onChange={event => setCardType(event.target.value as CardType)}>{TYPE_ORDER.map(type => <option key={type} value={type}>{TYPE_META[type].label}</option>)}</select></label>
+        <label>断言标题<input value={title} maxLength={60} onChange={event => setTitle(event.target.value)} placeholder="一句话断言，不是关于 X 的笔记" /></label>
+        <label>正文<textarea value={body} rows={4} onChange={event => setBody(event.target.value)} placeholder="主张 + 条件 + 必要背景" /></label>
+        <label>成立条件<input value={qualifier} onChange={event => setQualifier(event.target.value)} placeholder="可空" /></label>
+        <label>证据原文（必须在当前文档中逐字存在）<textarea value={quote} rows={2} onChange={event => setQuote(event.target.value)} /></label>
+        <label>提到的实体（逗号分隔）<input value={entities} onChange={event => setEntities(event.target.value)} /></label>
+        <p className="caption">来源：{notePath || '未选择文档'}</p>
+        {error && <p className="cg-form-error" role="alert">{error}</p>}
+      </div>
+      <footer><button type="button" className="btn" onClick={onClose}>取消</button><button type="button" className="btn primary" disabled={disabled} onClick={() => onSubmit({ cardType, title, body, qualifier, noteId: noteId ?? undefined, relativeUri: notePath ?? '', quote, entities: entities.split(/[,，]/).map(value => value.trim()).filter(Boolean) })}>保存卡片</button></footer>
+    </div>
+  </div>;
+}

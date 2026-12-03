@@ -38,6 +38,9 @@ pub mod auto;
 pub mod entities;
 #[path = "kb_transfers.rs"]
 pub mod transfers;
+// CR-137：知识卡片层（卡片文件为权威，SQLite 为投影）
+#[path = "kb_cards.rs"]
+pub mod cards;
 #[path = "kb_preview.rs"]
 pub mod preview;
 #[path = "kb_edit.rs"]

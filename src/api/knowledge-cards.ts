@@ -1,0 +1,90 @@
+// CR-137 / FEAT-045：知识卡片只读图与所有者操作接口。
+// 实体已并入卡片：卡片是唯一图节点，实体只出现在 card.entities。
+import { invoke } from './index';
+
+export type CardType = 'claim' | 'case' | 'data' | 'method' | 'concept' | 'question';
+
+export interface CardAnchor {
+  anchorId: string;
+  noteId: string;
+  relativeUri: string;
+  chunkOrdinal: number;
+  quote: string;
+  startByte: number;
+  endByte: number;
+  sourceHash: string;
+  status: string;
+}
+
+export interface KnowledgeCard {
+  cardId: string;
+  libraryId: string;
+  relativeUri: string;
+  cardType: CardType;
+  subtype: string;
+  title: string;
+  body: string;
+  qualifier: string;
+  origin: string;
+  status: 'draft' | 'proposed' | 'active' | 'stale' | 'superseded' | 'retracted';
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  anchors: CardAnchor[];
+  entities: string[];
+  hubIds: string[];
+}
+
+export interface CardLink {
+  linkId: string;
+  fromCardId: string;
+  predicate: string;
+  toCardId: string;
+  rationale: string;
+  scope: 'intra' | 'bridge';
+  hubCardId?: string | null;
+  status: string;
+}
+
+export interface CardGraphData {
+  cards: KnowledgeCard[];
+  links: CardLink[];
+  hubs: string[];
+}
+
+export interface CardInput {
+  cardType: CardType;
+  subtype?: string;
+  title: string;
+  body: string;
+  qualifier?: string;
+  noteId?: string;
+  relativeUri?: string;
+  quote?: string;
+  entities?: string[];
+  hubCardId?: string | null;
+}
+
+export const kbCardsGraph = (libraryId: string, projectId?: string) =>
+  invoke<CardGraphData>('kb_cards_graph', { libraryId, projectId: projectId ?? null });
+
+export const kbCardCreate = (libraryId: string, input: CardInput) =>
+  invoke<KnowledgeCard>('kb_card_create', { libraryId, input });
+
+export const kbCardUpdate = (libraryId: string, cardId: string, input: CardInput, expectedRevision: number) =>
+  invoke<KnowledgeCard>('kb_card_update', { libraryId, cardId, input, expectedRevision });
+
+export const kbCardSetStatus = (libraryId: string, cardId: string, status: KnowledgeCard['status']) =>
+  invoke<void>('kb_card_set_status', { libraryId, cardId, status });
+
+export const kbCardLink = (libraryId: string, fromCardId: string, predicate: string, toCardId: string, rationale: string, hubCardId?: string | null) =>
+  invoke<CardLink>('kb_card_link', { libraryId, fromCardId, predicate, toCardId, rationale, hubCardId: hubCardId ?? null });
+
+export const kbCardHubSet = (libraryId: string, hubCardId: string, cardId: string, member: boolean) =>
+  invoke<void>('kb_card_hub_set', { libraryId, hubCardId, cardId, member });
+
+export const kbCardHubMembers = (libraryId: string, hubCardId: string) =>
+  invoke<KnowledgeCard[]>('kb_card_hub_members', { libraryId, hubCardId });
+
+export const kbCardReviewQueue = (libraryId: string) =>
+  invoke<KnowledgeCard[]>('kb_card_review_queue', { libraryId });
