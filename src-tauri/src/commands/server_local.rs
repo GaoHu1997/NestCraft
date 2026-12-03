@@ -19,6 +19,21 @@ fn normal(path:&Path)->Result<PathBuf,String> {
     Ok(path)
 }
 
+/// 展开 8.3 短名（如 CI 临时目录的 `RUNNER~1`）为真实长名，不解析链接/junction。
+/// 用于区分“纯词法差异”与“路径已变化或含链接”。
+#[cfg(windows)]
+fn long_path(path:&Path)->Result<PathBuf,String> {
+    use std::os::windows::ffi::{OsStrExt,OsStringExt};
+    #[link(name="kernel32")]
+    extern "system" { fn GetLongPathNameW(short:*const u16,long:*mut u16,len:u32)->u32; }
+    let wide:Vec<u16>=path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut buffer=vec![0u16;32768];
+    let length=unsafe{GetLongPathNameW(wide.as_ptr(),buffer.as_mut_ptr(),buffer.len()as u32)};
+    if length==0 || length as usize>=buffer.len(){return Err("本地路径无法归一化".into());}
+    buffer.truncate(length as usize);
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer)))
+}
+
 #[cfg(windows)]
 fn pin(path:&Path,scoped:bool)->Result<File,String> {
     use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
@@ -35,15 +50,21 @@ impl ScopedParent {
         if relative.split('/').any(|part|part.ends_with('.')||part.ends_with(' ')||part.chars().any(|c|"<>\"|?*".contains(c))){return Err("本地路径含不明确文件名".into());}
         #[cfg(windows)] {
             let root=normal(root)?;
-            // 输入可能含 8.3 短名或大小写别名；逐组件 pin 已拒绝链接/重解析点，
-            // 这里采用 canonicalize 的真实路径，避免纯词法差异被误报为“项目根已变化”。
-            let root=normal(&root.canonicalize().map_err(|e|e.to_string())?)?;
             let target=root.join(relative);
             let parent=target.parent().ok_or("制品没有父目录")?;
             let mut ancestors=Vec::new();let mut cursor=PathBuf::new();
             for part in parent.components() {
                 cursor.push(part.as_os_str());
                 if matches!(part,Component::RootDir|Component::Normal(_)){ancestors.push(pin(&cursor,cursor.starts_with(&root))?);}
+            }
+            // Every ancestor is pinned before canonical comparison; none can be renamed
+            // or turned into a junction while the final object is acquired/used.
+            // 8.3 短名/大小写是纯词法差异：先展开为长名再比较；junction/symlink
+            // 不会被 GetLongPathNameW 解析，仍与 canonical 路径不同而被拒绝。
+            let canonical=normal(&root.canonicalize().map_err(|e|e.to_string())?)?;
+            let lexical=normal(&long_path(&root)?)?;
+            if lexical.to_string_lossy().to_lowercase()!=canonical.to_string_lossy().to_lowercase() {
+                return Err("项目根包含链接或已变化".into());
             }
             Ok(Self{target,_ancestors:ancestors})
         }
