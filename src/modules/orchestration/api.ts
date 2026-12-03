@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Artifact, Capabilities, FlowDefinition, FlowDetail, FlowSummary, ProjectFile, RunDetail, RunSummary, SaveFlowInput, ValidationIssue } from "./types";
+import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, FlowDefinition, FlowDetail, FlowSummary, PlanPrepare, ProjectFile, RunDetail, RunSummary, SaveFlowInput, SourceScope, ValidationIssue } from "./types";
 
 export const capabilities = (projectId: string) => invoke<Capabilities>("orchestration_capabilities", { projectId });
 export const authorize = (projectId: string, enabled: boolean, reason: string) => invoke<Capabilities>("orchestration_authorize", { projectId, enabled, reason });
@@ -9,8 +9,12 @@ export const flowValidate = (definition: FlowDefinition) => invoke<ValidationIss
 export const flowSave = (input: SaveFlowInput) => invoke<FlowDetail>("orchestration_flow_save", { input });
 export const flowPublish = (projectId: string, flowId: string, revision: number) => invoke<FlowDetail>("orchestration_flow_publish", { projectId, flowId, revision });
 export const flowSchedule = (projectId: string, flowId: string, enabled: boolean) => invoke<FlowDetail>("orchestration_flow_schedule", { projectId, flowId, enabled });
+export const sourceScope = (projectId: string, direction: "forward" | "reverse") => invoke<SourceScope>("orchestration_source_scope", { projectId, direction });
+export const planPrepare = (projectId: string, flowId: string) => invoke<PlanPrepare>("orchestration_plan_prepare", { projectId, flowId });
+export const aiDraft = (input: AiDraftInput) => invoke<AiDraftResult>("orchestration_ai_draft", { input });
 export const cronPreview = (expression: string) => invoke<{ times: number[]; timezone: string; note: string }>("orchestration_cron_preview", { expression });
-export const runNow = (projectId: string, flowId: string, requestId: string) => invoke<RunDetail>("orchestration_run_now", { projectId, flowId, requestId });
+export const runNow = (projectId: string, flowId: string, requestId: string, planHash: string, sourceScopeHash?: string | null, sourceConsent = false) =>
+  invoke<RunDetail>("orchestration_run_now", { projectId, flowId, requestId, planHash, sourceScopeHash: sourceScopeHash ?? null, sourceConsent });
 export const runList = (projectId: string, flowId?: string, status?: string) => invoke<RunSummary[]>("orchestration_run_list", { projectId, flowId: flowId ?? null, status: status || null, limit: 100 });
 export const runGet = (projectId: string, runId: string) => invoke<RunDetail>("orchestration_run_get", { projectId, runId });
 export const runCancel = (projectId: string, runId: string) => invoke<RunDetail>("orchestration_run_cancel", { projectId, runId });

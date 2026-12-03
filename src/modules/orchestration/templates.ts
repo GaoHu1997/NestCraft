@@ -1,5 +1,5 @@
 import type { ModelCandidate, SdkState } from "@/api";
-import type { FlowDefinition, FlowNode, NodeKind } from "./types";
+import type { FlowDefinition, FlowDirection, FlowNode, NodeKind } from "./types";
 import { nodeLabels } from "./types";
 
 /** 用户主动选用的结构模板，不含运行结果、虚构模型或文件。 */
@@ -23,10 +23,50 @@ export function defaultConfig(kind: NodeKind, models: ModelCandidate[], clis: Sd
 export function newNode(kind: NodeKind, count: number, models: ModelCandidate[], clis: SdkState[], reviewClis: string[]): FlowNode {
   return { id: crypto.randomUUID(), type: kind, title: nodeLabels[kind], x: 150 + count % 4 * 190, y: 150 + Math.floor(count / 4) * 130, config: defaultConfig(kind, models, clis, reviewClis) };
 }
-export function flowTemplate(template: "blank" | "weekly", models: ModelCandidate[], clis: SdkState[], reviewClis: string[]): FlowDefinition {
+export function flowTemplate(template: "blank" | "weekly" | "forward" | "reverse", models: ModelCandidate[], clis: SdkState[], reviewClis: string[]): FlowDefinition {
   const node = (id: string, type: NodeKind, title: string, x: number, y: number, extra: Record<string, unknown> = {}): FlowNode => ({ id, type, title, x, y, config: { ...defaultConfig(type, models, clis, reviewClis), ...extra } });
-  if (template === "blank") return { schemaVersion: 1, nodes: [node("start", "start", "开始", 160, 220), node("end", "end", "结束", 500, 220)], edges: [{ id: "start-end", from: "start", to: "end" }] };
-  return { schemaVersion: 1, nodes: [node("start", "start", "开始", 56, 248), node("summary", "exec", "汇总周资料", 174, 248, { prompt: "根据输入资料汇总本周进展、问题与下一步，不补写资料中不存在的事实。" }), node("review", "review", "双人评审", 298, 248), node("branch", "branch", "是否通过", 418, 248, { source: "review" }), node("draft", "exec", "保存成果草稿", 534, 154, { prompt: "根据已通过评审的资料，输出完整 Markdown 周报正文。保留事实来源与未决事项。", outputDraft: true }), node("passed", "end", "结束（通过）", 656, 154), node("rework", "exec", "返工修改", 534, 358, { prompt: "根据评审问题整理返工建议，输出修订说明。不将未通过内容标为正式成果。" }), node("failed", "end", "结束（未通过）", 656, 358, { status: "failed" })], edges: [
+  if (template === "blank") return { schemaVersion: 1, direction: "forward", origin: "manual", nodes: [node("start", "start", "开始", 160, 40), node("end", "end", "结束", 160, 260)], edges: [{ id: "start-end", from: "start", to: "end" }] };
+  if (template === "reverse") {
+    const readOnly = { permission: "plan" };
+    return { schemaVersion: 1, direction: "reverse", origin: "manual", nodes: [
+      node("start", "start", "源码范围与证据冻结", 120, 20),
+      node("map", "exec", "生成模块地图", 120, 160, { ...readOnly, prompt: "只读调研项目目录、入口、依赖与业务域关系，按目录和证据整理模块地图。只做调研，不修改文件；保留原始路径、证据路径和不确定项。", rationale: "先建立全局结构，再由分片深入，避免按文件数量机械拆分。" }),
+      node("space", "exec", "并行分片 A · 项目与空间", 40, 320, { ...readOnly, parallelGroup: "reverse-shards", prompt: "只读调研项目、空间、元数据和文件定位相关目录；与分片 B 同时执行，不修改文件。保留 `src-tauri` 或 `src` 等原始路径，输出证据路径、候选能力与未知项。" }),
+      node("task", "exec", "并行分片 B · 任务与执行", 260, 320, { ...readOnly, parallelGroup: "reverse-shards", prompt: "只读调研任务、编排、运行、派发与执行账本相关目录；与分片 A 同时执行，不修改文件。保留事件名、状态码和原始路径，输出证据与未知项。" }),
+      node("merge", "exec", "合并业务能力与证据", 120, 480, { ...readOnly, prompt: "等待全部分片完成，合并业务能力、场景与证据；按证据去重，保留冲突和未知项。只读，不修改文件，不补造无证据事实。" }),
+      node("review", "review", "证据与覆盖评审", 120, 620),
+      node("end", "end", "人工确认接入", 120, 780, { status: "waiting_human" }),
+    ], edges: [
+      { id: "e-start-map", from: "start", to: "map" },
+      { id: "e-map-space", from: "map", to: "space" },
+      { id: "e-map-task", from: "map", to: "task" },
+      { id: "e-space-merge", from: "space", to: "merge" },
+      { id: "e-task-merge", from: "task", to: "merge" },
+      { id: "e-merge-review", from: "merge", to: "review" },
+      { id: "e-review-end", from: "review", to: "end" },
+    ] };
+  }
+  if (template === "forward") {
+    return { schemaVersion: 1, direction: "forward", origin: "manual", nodes: [
+      node("start", "start", "需求快照冻结", 120, 20),
+      node("impl", "exec", "实现已确认范围", 120, 160, { prompt: "按冻结需求、验收标准与设计实现本次范围，记录改动和验证入口。不要修改范围外文件，不更新未授权需求。", rationale: "实现节点先冻结需求，避免执行中扩张范围。" }),
+      node("verify", "exec", "运行构建与验证", 120, 310, { permission: "default", prompt: "运行已登记的构建、测试和适用回归，逐项核对验收标准。失败保留原始输出，不把未执行项写成通过。" }),
+      node("sync", "exec", "同步需求、设计与验证记录", 120, 460, { permission: "default", prompt: "同步需求、设计、验证记录与状态；保留未验项和用户验收边界，不擅自升级完成状态。" }),
+      node("review", "review", "交叉评审", 120, 610),
+      node("end", "end", "人工验收", 120, 770, { status: "waiting_human" }),
+    ], edges: [
+      { id: "e-start-impl", from: "start", to: "impl" },
+      { id: "e-impl-verify", from: "impl", to: "verify" },
+      { id: "e-verify-sync", from: "verify", to: "sync" },
+      { id: "e-sync-review", from: "sync", to: "review" },
+      { id: "e-review-end", from: "review", to: "end" },
+    ] };
+  }
+  return { schemaVersion: 1, direction: "forward", origin: "manual", nodes: [node("start", "start", "开始", 56, 248), node("summary", "exec", "汇总周资料", 174, 248, { prompt: "根据输入资料汇总本周进展、问题与下一步，不补写资料中不存在的事实。" }), node("review", "review", "双人评审", 298, 248), node("branch", "branch", "是否通过", 418, 248, { source: "review" }), node("draft", "exec", "保存成果草稿", 534, 154, { prompt: "根据已通过评审的资料，输出完整 Markdown 周报正文。保留事实来源与未决事项。", outputDraft: true }), node("passed", "end", "结束（通过）", 656, 154), node("rework", "exec", "返工修改", 534, 358, { prompt: "根据评审问题整理返工建议，输出修订说明。不将未通过内容标为正式成果。" }), node("failed", "end", "结束（未通过）", 656, 358, { status: "failed" })], edges: [
     { id: "e1", from: "start", to: "summary" }, { id: "e2", from: "summary", to: "review" }, { id: "e3", from: "review", to: "branch" }, { id: "e4", from: "branch", to: "draft", condition: "true" }, { id: "e5", from: "draft", to: "passed" }, { id: "e6", from: "branch", to: "rework", condition: "false" }, { id: "e7", from: "rework", to: "failed" },
   ] };
+}
+
+export function directionPreset(direction: FlowDirection, models: ModelCandidate[], clis: SdkState[], reviewClis: string[]): FlowDefinition {
+  return flowTemplate(direction, models, clis, reviewClis);
 }

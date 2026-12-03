@@ -4,6 +4,7 @@ import { permissionOptions } from "@/modules/settings/cliCapabilities";
 import { CronEditor } from "./CronEditor";
 import { ReviewInspector } from "./ReviewInspector";
 import { projectFiles } from "./api";
+import { normalizePrompt, promptHash, type PromptCandidate } from "./prompt-normalize";
 import type { FlowDefinition, FlowEdge, FlowNode, ProjectFile, ValidationIssue } from "./types";
 import { nodeLabels } from "./types";
 
@@ -30,11 +31,31 @@ export function InputFiles({ projectId, value, onChange, disabled }: { projectId
   </div>;
 }
 
-export function NodeInspector({ projectId, node, edge, definition, onChange, onEdgeChange, disabled, models, clis, reviewClis, issues }: {
+function Dependencies({ node, definition, disabled, onChange }: {
+  node: FlowNode; definition: FlowDefinition; disabled: boolean;
+  onChange?: (nodeId: string, upstreamIds: string[]) => void;
+}) {
+  if (!onChange || node.type === "start") return null;
+  const incoming = definition.edges.filter(edge => edge.to === node.id).map(edge => edge.from);
+  const options = definition.nodes.filter(item => item.id !== node.id);
+  return <div className="orch-field">
+    <label htmlFor="orch-depends">前置节点（可多选）</label>
+    <select id="orch-depends" multiple size={Math.min(6, Math.max(2, options.length))} disabled={disabled}
+      value={incoming} onChange={event => onChange(node.id, Array.from(event.currentTarget.selectedOptions, option => option.value))}>
+      {options.map(item => <option key={item.id} value={item.id}>{nodeLabels[item.type]} · {item.title}</option>)}
+    </select>
+    <span className="orch-hint">合并节点等待全部前置完成；修改前置会使已确认计划失效。分支条件仍在出边设置。</span>
+  </div>;
+}
+
+export function NodeInspector({ projectId, node, edge, definition, onChange, onEdgeChange, onDependenciesChange, disabled, models, clis, reviewClis, issues }: {
   projectId: string; scope: "code" | "work"; node: FlowNode | null; edge: FlowEdge | null; definition: FlowDefinition;
-  onChange: (node: FlowNode) => void; onEdgeChange: (edge: FlowEdge) => void; disabled: boolean;
+  onChange: (node: FlowNode) => void; onEdgeChange: (edge: FlowEdge) => void; onDependenciesChange?: (nodeId: string, upstreamIds: string[]) => void; disabled: boolean;
   models: ModelCandidate[]; clis: SdkState[]; reviewClis: string[]; issues: ValidationIssue[];
 }) {
+  const [promptCandidates, setPromptCandidates] = useState<Record<string, PromptCandidate>>({});
+  const [promptUndo, setPromptUndo] = useState<Record<string, string>>({});
+  const [candidateOpen, setCandidateOpen] = useState<string | null>(null);
   if (edge) return <div className="orch-inspector-body"><h3>连线属性</h3><p className="orch-sub">{definition.nodes.find(node => node.id === edge.from)?.title} → {definition.nodes.find(node => node.id === edge.to)?.title}</p>
     {definition.nodes.find(node => node.id === edge.from)?.type === "branch" ? <div className="orch-field"><label htmlFor="orch-edge-branch">选择条件</label><select id="orch-edge-branch" value={edge.condition ?? ""} disabled={disabled} onChange={e => onEdgeChange({ ...edge, condition: e.target.value || null })}><option value="">请选择</option><option value="true">条件成立</option><option value="false">否则</option></select></div> : <div className="orch-note">上游成功后激活此连线；实际执行仍等待全部激活入边。</div>}
     {issues.filter(issue => issue.focus === edge.id).map((issue, index) => <p className="orch-error" key={`${issue.code}:${index}`}>{issue.message}</p>)}
@@ -55,7 +76,32 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
       <div className="orch-field"><label htmlFor="orch-model">模型</label><select id="orch-model" value={modelKey} onChange={e => { const [providerId, model] = JSON.parse(e.target.value) as [string, string]; const next = candidates.find(item => item.providerId === providerId && item.modelId === model); patch({ providerId, model, effort: next?.defaultEffort ?? "" }); }}>
         {!selectedModel && <option value={modelKey}>{config.model ? `${String(config.model)}（不可用）` : "请选择模型"}</option>}{candidates.map(model => <option key={`${model.providerId}:${model.modelRowId}`} value={JSON.stringify([model.providerId, model.modelId])}>{model.providerName} / {model.displayName || model.modelId}</option>)}
       </select>{!selectedModel && <span className="orch-error">请选择已配置、协议适用的供应商模型。</span>}</div>
-      <div className="orch-field"><label htmlFor="orch-prompt">角色 / 提示词</label><textarea id="orch-prompt" value={String(config.prompt ?? "")} onChange={e => patch({ prompt: e.target.value })} rows={2} />{!String(config.prompt ?? "").trim() && <span className="orch-error">请填写此节点需要完成的工作。</span>}</div>
+      <Dependencies node={node} definition={definition} disabled={disabled} onChange={onDependenciesChange} />
+      <div className="orch-field">
+        <div className="orch-prompt-label"><label htmlFor="orch-prompt">角色 / 提示词</label><button type="button" className="orch-normalize-btn" disabled={disabled || !String(config.prompt ?? "").trim()} onClick={() => { const candidate = normalizePrompt(String(config.prompt ?? ""), node.title); setPromptCandidates(old => ({ ...old, [node.id]: candidate })); setCandidateOpen(node.id); }}>{String(config.prompt ?? "").trim() ? "规范提示词" : "生成提示词"}</button></div>
+        <textarea id="orch-prompt" value={String(config.prompt ?? "")} onChange={e => patch({ prompt: e.target.value })} rows={5} />
+        {!String(config.prompt ?? "").trim() && <span className="orch-error">请填写此节点需要完成的工作。</span>}
+        <span className="orch-hint">规范为本地确定性整理，不调用模型；采用前不改原稿。</span>
+        {promptUndo[node.id] !== undefined && <button type="button" className="orch-btn ghost orch-prompt-undo" onClick={() => { patch({ prompt: promptUndo[node.id] }); setPromptUndo(old => { const next = { ...old }; delete next[node.id]; return next; }); setCandidateOpen(null); setPromptCandidates(old => { const next = { ...old }; delete next[node.id]; return next; }); }}>撤销本次规范</button>}
+        {candidateOpen === node.id && promptCandidates[node.id] && (() => {
+          const candidate = promptCandidates[node.id];
+          const stale = promptHash(String(config.prompt ?? "")) !== candidate.originalHash;
+          return <div className="orch-prompt-review" role="region" aria-label="提示词候选对照">
+            <div className="orch-prompt-review-head"><b>提示词候选</b><span>本地规范 · 未调用模型 · 原稿逐字保留</span></div>
+            <div className="orch-prompt-panes">
+              <div className="orch-prompt-pane"><span>原稿</span><p>{candidate.original}</p></div>
+              <div className="orch-prompt-pane"><span>候选</span><p>{candidate.normalized}</p></div>
+            </div>
+            {stale && <p className="orch-error">原稿已变化，此候选已过期；请重新规范，不能覆盖当前提示词。</p>}
+            <div className="orch-prompt-actions">
+              <button type="button" className="orch-btn primary" disabled={disabled || stale} onClick={() => { const before = String(config.prompt ?? ""); patch({ prompt: candidate.normalized }); setPromptUndo(old => ({ ...old, [node.id]: before })); setCandidateOpen(null); }}>采用候选</button>
+              <button type="button" className="orch-btn" onClick={() => setCandidateOpen(null)}>保留原稿</button>
+              <button type="button" className="orch-btn ghost" disabled={disabled || stale} onClick={() => { const next = normalizePrompt(String(config.prompt ?? ""), node.title); setPromptCandidates(old => ({ ...old, [node.id]: next })); }}>再整理一次</button>
+            </div>
+          </div>;
+        })()}
+        {config.rationale ? <div className="orch-note">AI 选择理由：{String(config.rationale)}</div> : null}
+      </div>
       <InputFiles key={node.id} projectId={projectId} value={config.inputFiles} onChange={paths => patch({ inputFiles: paths })} disabled={disabled} />
       <div className="orch-field"><label htmlFor="orch-permission">权限挡位</label><select id="orch-permission" value={String(config.permission ?? "plan")} onChange={e => patch({ permission: e.target.value })}>{([{ id: "plan", name: "计划 · 只读" }, { id: "default", name: "默认" }, { id: "agent", name: "代理 · 可编辑" }, { id: "auto", name: "自动审核" }, { id: "full", name: "完全访问" }]).map(option => <option key={option.id} value={option.id} disabled={!permissionOptions(cli).some(supported => supported.id === option.id && supported.enabled)}>{option.name}</option>)}</select><span className="orch-hint">沿用所选 CLI 支持的权限挡位，未支持的挡位不可选。</span></div>
       <div className="orch-fields-row"><div className="orch-field"><label htmlFor="orch-timeout">超时（分）</label><input id="orch-timeout" type="number" min={1 / 60} max={1440} step="any" value={Number(config.timeoutSec ?? 1800) / 60} onChange={e => patch({ timeoutSec: Math.round(Number(e.target.value) * 60) })} /></div><div className="orch-field"><label htmlFor="orch-retries">重试次数</label><input id="orch-retries" type="number" min={0} max={3} value={Number(config.retries ?? 0)} onChange={e => patch({ retries: Number(e.target.value) })} /></div></div>

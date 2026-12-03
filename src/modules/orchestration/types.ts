@@ -1,19 +1,38 @@
 import type { ReviewSession } from "./review-types";
 
 export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "end";
+export type FlowDirection = "forward" | "reverse";
+export type FlowOrigin = "manual" | "ai";
 export interface FlowNode { id: string; type: NodeKind; title: string; x: number; y: number; config: Record<string, unknown> }
 export interface FlowEdge { id: string; from: string; to: string; condition?: string | null }
-export interface FlowDefinition { schemaVersion: number; nodes: FlowNode[]; edges: FlowEdge[] }
+export interface FlowDefinition { schemaVersion: number; direction?: FlowDirection; origin?: FlowOrigin; nodes: FlowNode[]; edges: FlowEdge[] }
 export interface FlowSummary {
   id: string; projectId: string; scope: "code" | "work"; name: string; description: string;
   revision: number; enabled: boolean; publishedVersionId: string | null; versionNo: number | null;
   trigger: string; cron: string | null; nextRuns: number[]; lastStatus: string | null;
-  lastStartedAt: number | null; updatedAt: number;
+  lastStartedAt: number | null; updatedAt: number; direction: FlowDirection;
 }
-export interface FlowDetail extends FlowSummary { definition: FlowDefinition; publishedDefinition: FlowDefinition | null }
+export interface FlowDetail extends FlowSummary { definition: FlowDefinition; publishedDefinition: FlowDefinition | null; draftPlanHash: string; publishedPlanHash: string | null }
 export interface SaveFlowInput { projectId: string; scope: "code" | "work"; id: string | null; name: string; description: string; revision: number; definition: FlowDefinition }
 export interface ValidationIssue { code: string; message: string; focus: string | null }
 export interface Capabilities { authorized: boolean; root: string; scope: "code" | "work"; reasons: string[]; reviewClis: string[]; note: string }
+export interface SourceFile { path: string; size: number; modifiedAt: number }
+export interface SourceScope {
+  manifestHash: string; fileCount: number; totalBytes: number; paths: string[]; files: SourceFile[];
+  truncated: boolean; excludedDirs: string[]; generatedAt: number; note: string;
+}
+export interface PlanExecutor { nodeId: string; title: string; kind: NodeKind; cli: string; providerId: string; model: string; permission: string }
+export interface PlanPrepare {
+  projectId: string; flowId: string; direction: FlowDirection; planHash: string;
+  publishedVersionId: string; versionNo: number; executors: PlanExecutor[]; sourceScope: SourceScope | null; blockers: string[];
+}
+export interface AiDraftInput {
+  projectId: string; direction: FlowDirection; objective: string;
+  providerId: string; modelId: string; protocol: string; maxNodes: number;
+}
+export interface AiDraftResult {
+  definition: FlowDefinition; summary: string; providerId: string; modelId: string; elapsedMs: number; sourceScope: SourceScope;
+}
 export interface Usage { inputTokens: number | null; outputTokens: number | null; cacheTokens: number | null; cost: number | null }
 export interface NodeRun {
   id: string; nodeId: string; title: string; type: NodeKind; status: string; attempt: number;

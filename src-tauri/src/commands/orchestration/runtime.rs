@@ -1036,6 +1036,8 @@ mod tests {
         };
         let definition = FlowDefinition {
             schema_version: 1,
+            direction: "forward".into(),
+            origin: "manual".into(),
             nodes: vec![
                 make_node("s", "start", json!({})),
                 make_node(

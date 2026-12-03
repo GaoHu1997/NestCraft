@@ -179,6 +179,8 @@ mod tests {
         std::fs::write(dir.join("a.md"), "第一版").unwrap();
         let def = FlowDefinition {
             schema_version: 1,
+            direction: "forward".into(),
+            origin: "manual".into(),
             nodes: vec![FlowNode {
                 id: "n".into(),
                 kind: "exec".into(),

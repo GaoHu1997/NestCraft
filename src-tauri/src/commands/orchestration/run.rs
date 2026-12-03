@@ -43,6 +43,9 @@ pub(crate) fn create_inner(
     if !matches!(trigger, "manual" | "cron" | "catchup") {
         return Err("触发来源无效".into());
     }
+    if def.is_reverse() && trigger != "manual" {
+        return Err("REVERSE_MANUAL_ONLY：逆向编排需要逐次确认源码发送，不能由定时或补跑创建".into());
+    }
     if let Some(t) = planned {
         if let Some(id)=conn.query_row("SELECT id FROM orchestration_run WHERE projectId=?1 AND flowId=?2 AND plannedAt=?3",params![pid,flow_id,t],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())? {return Ok(id);}
     }

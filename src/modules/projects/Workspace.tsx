@@ -30,10 +30,11 @@ import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth } from "@/components/
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
 import { OrchestrationPanel } from "@/modules/orchestration/OrchestrationPanel";
 import { OrchestrationArtifacts } from "@/modules/orchestration/OrchestrationArtifacts";
+import type { FlowDirection } from "@/modules/orchestration/types";
 import "./projects.css";
 import "./task-navigation.css";
 import { TaskExecutionDetail } from "./TaskExecutionDetail";
-import { RequirementsDispatch, latestForwardDraftScope } from "./RequirementsDispatch";
+import { RequirementsDispatch } from "./RequirementsDispatch";
 import { FlowDispatchRuns, ReverseDispatchRuns } from "./TaskDispatchRunViews";
 
 import "@/modules/office/office.css";
@@ -58,8 +59,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
   /* UI-CR066 r2：从需求导图打开模型文档时，定位「设计 → 数据库」的对应文件。 */
   const [designFocus, setDesignFocus] = useState<{ section: DesignSection; path: string } | null>(null);
   const [dispatchTaskId, setDispatchTaskId] = useState<string | null>(null);
-  const [planEntry, setPlanEntry] = useState<{ projectId: string; direction: "forward" | "reverse" } | null>(null);
-  const [reverseFocus, setReverseFocus] = useState<{ projectId: string; runId: string } | null>(null);
+  const [taskEntry, setTaskEntry] = useState<{ projectId: string; direction: FlowDirection; nonce: number } | null>(null);
   const [reverseDispatchFocus, setReverseDispatchFocus] = useState<{ projectId: string; runId: string } | null>(null);
   /* CR-054：辅助栏状态按项目记忆（切页签后仍保留）。 */
   const [auxByProject, setAuxByProject] = useState<Record<string, WorkbenchAuxState>>({});
@@ -129,6 +129,21 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
     });
   }, [project, active, tab]);
 
+  useEffect(() => {
+    if (!project || !active) return;
+    const reveal = () => {
+      const target = takePendingLocate(detail => detail.kind === "orchestration" && detail.projectId === project.id);
+      if (target?.kind !== "orchestration") return;
+      setTaskEntry({ projectId: project.id, direction: target.direction, nonce: Date.now() });
+      setTab("tasks");
+      go({ page: "project", projectId: project.id, tab: "tasks" });
+    };
+    reveal();
+    return onLocate(detail => {
+      if (detail.kind === "orchestration" && detail.projectId === project.id) reveal();
+    });
+  }, [project, active, go]);
+
   if (loading || (project && project.id !== props.projectId)) return <div className="pagebody"><Empty title="加载项目…" /></div>;
   if (!project) return <div className="pagebody"><Empty title="项目不存在或已删除" /></div>;
   const scope = JSON.stringify([project.id, project.rootUri]);
@@ -166,9 +181,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
       {project.kind === "code" ? <>
         <VisitedPane key={`${scope}:requirements`} selected={tab === "requirements"} active={active && tab === "requirements"}>
           <RequirementsPane active={active && tab === "requirements"} project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)}
-            planEntry={planEntry?.projectId === project.id ? planEntry : null} onPlanEntryHandled={() => setPlanEntry(null)}
-            reverseFocus={reverseFocus?.projectId === project.id ? reverseFocus : null} onCloseReverse={() => setReverseFocus(null)}
-            onViewReverseRun={runId => { setReverseFocus(null); setDispatchTaskId(null); setReverseDispatchFocus({ projectId: project.id, runId }); changeTab("tasks"); }}
+            onOpenOrchestration={() => { setTaskEntry({ projectId: project.id, direction: "forward", nonce: Date.now() }); changeTab("tasks"); }}
             onPrepared={taskId => { setReverseDispatchFocus(null); setDispatchTaskId(taskId); changeTab("tasks"); }}
             onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} />
         </VisitedPane>
@@ -177,8 +190,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
           <TaskViews project={project} active={active && tab === "tasks"} targetTaskId={dispatchTaskId}
             targetRun={reverseDispatchFocus?.projectId === project.id ? reverseDispatchFocus : null}
             onTaskLocated={() => setDispatchTaskId(null)} onRequirements={() => changeTab("requirements")}
-            onOpenPlan={direction => { setReverseFocus(null); setPlanEntry({ projectId: project.id, direction }); changeTab("requirements"); }}
-            onOpenReverse={runId => { setReverseFocus({ projectId: project.id, runId }); changeTab("requirements"); }} />
+            entry={taskEntry?.projectId === project.id ? taskEntry : null} onEntryHandled={() => setTaskEntry(null)} />
         </VisitedPane>
         <VisitedPane key={`${scope}:code`} selected={tab === "code"} active={active && tab === "code"}><CodePane project={project} visible={active && tab === "code"} /></VisitedPane>
       </> : <OfficeWorkspace project={project} tab={tab} active={active} onOpenFile={() => changeTab("code")} />}
@@ -207,16 +219,25 @@ function OfficeWorkspace({ project, tab, active, onOpenFile }: { project: api.Pr
 const dispatchSources = { forward: "正向开发", reverse: "源码逆向", flow: "流程运行" } as const;
 type DispatchSource = keyof typeof dispatchSources;
 
-function TaskViews({ project, active, targetTaskId, targetRun, onTaskLocated, onRequirements, onOpenReverse, onOpenPlan }: { project: api.Project; active: boolean; targetTaskId: string | null; targetRun: { runId: string } | null; onTaskLocated: () => void; onRequirements: () => void; onOpenReverse: (runId: string) => void; onOpenPlan: (direction: "forward" | "reverse") => void }) {
+function TaskViews({ project, active, targetTaskId, targetRun, entry, onTaskLocated, onRequirements, onEntryHandled }: { project: api.Project; active: boolean; targetTaskId: string | null; targetRun: { runId: string } | null; entry?: { direction: FlowDirection; nonce: number } | null; onTaskLocated: () => void; onRequirements: () => void; onEntryHandled: () => void }) {
   const [section, setSection] = useState<"records" | "orchestration">("records");
   const [orchestrationVisited, setOrchestrationVisited] = useState(false);
   const [source, setSource] = useState<DispatchSource>("forward");
   const [visitedSources, setVisitedSources] = useState({ forward: true, reverse: false, flow: false });
   const [runFocus, setRunFocus] = useState<{ flowId: string; runId: string } | null>(null);
+  const [panelEntry, setPanelEntry] = useState<{ direction: FlowDirection; nonce: number } | null>(null);
+  const [legacyReverseRunId, setLegacyReverseRunId] = useState<string | null>(null);
   const select = (next: "records" | "orchestration") => { setSection(next); if (next === "orchestration") setOrchestrationVisited(true); };
   const selectSource = (next: DispatchSource) => { setSource(next); setVisitedSources(old => ({ ...old, [next]: true })); };
   useEffect(() => { if (targetTaskId) { setSection("records"); selectSource("forward"); } }, [targetTaskId]);
   useEffect(() => { if (targetRun) { setSection("records"); selectSource("reverse"); } }, [targetRun]);
+  useEffect(() => {
+    if (!entry) return;
+    setSection("orchestration");
+    setOrchestrationVisited(true);
+    setPanelEntry({ direction: entry.direction, nonce: entry.nonce });
+    onEntryHandled();
+  }, [entry, onEntryHandled]);
   const recordsActive = active && section === "records";
   return <div className="orch-task-host"><div className="orch-task-shell" data-ui-version="UI-CR126-v1">
 
@@ -229,16 +250,19 @@ function TaskViews({ project, active, targetTaskId, targetRun, onTaskLocated, on
         {(Object.keys(dispatchSources) as DispatchSource[]).map(key => <button className="btn sm" aria-pressed={source === key} key={key} onClick={() => selectSource(key)}>{dispatchSources[key]}</button>)}
       </div>
       <div className="task-dispatch-source-pane" hidden={source !== "forward"}>{visitedSources.forward && <TasksPane project={project} active={recordsActive && source === "forward"} targetTaskId={targetTaskId} onTaskLocated={onTaskLocated} onRequirements={onRequirements} />}</div>
-      <div className="task-dispatch-source-pane" hidden={source !== "reverse"}>{visitedSources.reverse && <ReverseDispatchRuns projectId={project.id} active={recordsActive && source === "reverse"} targetRun={targetRun} onOpenOriginal={onOpenReverse} />}</div>
+      <div className="task-dispatch-source-pane" hidden={source !== "reverse"}>{visitedSources.reverse && <ReverseDispatchRuns projectId={project.id} active={recordsActive && source === "reverse"} targetRun={targetRun} onOpenOriginal={runId => setLegacyReverseRunId(runId)} />}</div>
       <div className="task-dispatch-source-pane" hidden={source !== "flow"}>{visitedSources.flow && <FlowDispatchRuns projectId={project.id} active={recordsActive && source === "flow"} onOpenOriginal={run => { setRunFocus({ flowId: run.flowId, runId: run.id }); select("orchestration"); }} />}</div>
     </div>
     <div className="orch-task-content task-orchestration-content" hidden={section !== "orchestration"}>
       <div className="task-dispatch-source-switch" role="group" aria-label="任务编排入口">
-        <button className="btn sm" onClick={() => onOpenPlan("forward")}>从需求编排</button>
-        <button className="btn sm" onClick={() => onOpenPlan("reverse")}>逆向编排</button>
+        <button className="btn sm" onClick={() => { setSection("orchestration"); setOrchestrationVisited(true); setPanelEntry({ direction: "forward", nonce: Date.now() }); }}>从需求编排</button>
+        <button className="btn sm" onClick={() => { setSection("orchestration"); setOrchestrationVisited(true); setPanelEntry({ direction: "reverse", nonce: Date.now() }); }}>逆向编排</button>
       </div>
-      {orchestrationVisited && <OrchestrationPanel project={project} active={active && section === "orchestration"} runFocus={runFocus} />}
+      {orchestrationVisited && <OrchestrationPanel project={project} active={active && section === "orchestration"} runFocus={runFocus} entry={panelEntry} />}
     </div>
+    {legacyReverseRunId && <Modal title="历史逆向候选（旧版记录）" width={1100} heightRatio={0.9} onClose={() => setLegacyReverseRunId(null)}>
+      <ReverseReview project={project} active={active && !!legacyReverseRunId} initialAnalysis={false} runFocus={{ runId: legacyReverseRunId }} onClose={() => setLegacyReverseRunId(null)} onAccepted={() => setLegacyReverseRunId(null)} onViewRun={() => { setLegacyReverseRunId(null); setSection("records"); setSource("reverse"); }} />
+    </Modal>}
   </div></div>;
 }
 
@@ -246,11 +270,8 @@ function normalizePath(path: string) { return path.replace(/\\/g, "/").replace(/
 
 /* ============ 需求 ============ */
 
-function RequirementsPane(props: { project: api.Project; planEntry?: { direction: "forward" | "reverse" } | null; onPlanEntryHandled: () => void; focusEntityId?: string | null; onFocusDone?: () => void; reverseFocus?: { runId: string } | null; onCloseReverse: () => void; onViewReverseRun: (runId: string) => void; onPrepared: (taskId: string) => void; onOpenModel?: (model: import("./requirementModels").DesignModel) => void; active?: boolean }) {
+function RequirementsPane(props: { project: api.Project; onOpenOrchestration: () => void; focusEntityId?: string | null; onFocusDone?: () => void; onPrepared: (taskId: string) => void; onOpenModel?: (model: import("./requirementModels").DesignModel) => void; active?: boolean }) {
   const { project } = props;
-  const [reverseOpen, setReverseOpen] = useState(false);
-  const [openReversePlan, setOpenReversePlan] = useState(false);
-  useEffect(() => { if (props.reverseFocus) setReverseOpen(true); }, [props.reverseFocus]);
   const [tree, setTree] = useState<RequirementNode[]>([]);
   const [manifest, setManifest] = useState<api.RequirementSources | null>(null);
   const [loading, setLoading] = useState(true);
@@ -262,20 +283,6 @@ function RequirementsPane(props: { project: api.Project; planEntry?: { direction
   const [createOpen, setCreateOpen] = useState(false);
   const [delTarget, setDelTarget] = useState<RequirementNode | null>(null);
   const [dispatchTarget, setDispatchTarget] = useState<RequirementNode | null>(null);
-  useEffect(() => {
-    if (!props.active || !props.planEntry || loading) return;
-    if (props.planEntry.direction === "reverse") {
-      setOpenReversePlan(true);
-      setReverseOpen(true);
-    } else {
-      setOpenReversePlan(false);
-      setReverseOpen(false);
-      const savedScope = latestForwardDraftScope(project.id);
-      const matches = savedScope ? flattenRequirements(tree).filter(node => node.entityId === savedScope) : [];
-      if (matches.length === 1) setDispatchTarget(matches[0]);
-    }
-    props.onPlanEntryHandled();
-  }, [props.active, props.planEntry, loading, project.id, tree, props.onPlanEntryHandled]);
   /* UI-CR066 r2：模型文档跳转到「设计 → 数据库」页签，定位到对应文件。 */
   const [designTarget, setDesignTarget] = useState<{ section: "PRD" | "UI" | "LLD" | "DB"; path: string } | null>(null);
   const addChild = (parent: RequirementNode | null) => { setCreateParent(parent); setCreateOpen(true); };
@@ -298,9 +305,8 @@ function RequirementsPane(props: { project: api.Project; planEntry?: { direction
   const [panelCreate, setPanelCreate] = useState<{ parent: RequirementNode | null; kind: RequirementNode["kind"] } | null>(null);
   const closePanel = useCallback(() => { setPanelEdit(null); setPanelCreate(null); }, []);
   return <>
-    <div hidden={reverseOpen} className="reverse-workspace-entry"><button className="btn" onClick={() => setReverseOpen(true)}>源码逆向</button></div>
-    <div hidden={!reverseOpen} style={{flex:1,minHeight:0,display:reverseOpen?"flex":"none"}}><ReverseReview key={project.id} project={project} active={!!props.active && reverseOpen} initialAnalysis={openReversePlan} onInitialAnalysisHandled={() => setOpenReversePlan(false)} onClose={() => { setOpenReversePlan(false); setReverseOpen(false); props.onCloseReverse(); }} onAccepted={() => void reload()} runFocus={props.reverseFocus} onViewRun={props.onViewReverseRun} /></div>
-    <div hidden={reverseOpen} style={{flex:1,minHeight:0,display:reverseOpen?"none":"contents"}}>
+    <div className="orchestration-workspace-entry"><button className="btn" onClick={props.onOpenOrchestration}>任务编排</button></div>
+    <div style={{flex:1,minHeight:0,display:"contents"}}>
     <RequirementsReading key={JSON.stringify([project.id, project.rootUri])} project={project} sources={sources} loading={loading} errors={errors} warnings={manifest?.warnings ?? []} complete={manifest !== null} revision={revision}
       focusEntityId={props.focusEntityId} onFocusDone={props.onFocusDone} onReload={() => void reload()} onNew={() => addChild(null)} onAddChild={addChild} onEdit={setEditTarget} onDelete={setDelTarget} onDispatch={setDispatchTarget} onOpenModel={props.onOpenModel}
       panelEdit={panelEdit}

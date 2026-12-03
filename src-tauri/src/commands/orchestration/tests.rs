@@ -28,6 +28,8 @@ fn exec(id: &str) -> FlowNode {
 fn simple() -> FlowDefinition {
     FlowDefinition {
         schema_version: 1,
+        direction: "forward".into(),
+        origin: "manual".into(),
         nodes: vec![
             node("start", "start", json!({})),
             node("end", "end", json!({})),
@@ -110,6 +112,8 @@ fn end_human_decisions_wait_for_other_ends_and_preserve_failure() {
     let c = setup();
     let def = FlowDefinition {
         schema_version: 1,
+        direction: "forward".into(),
+        origin: "manual".into(),
         nodes: vec![
             node("start", "start", json!({})),
             node("one", "end", json!({"status":"waiting_human"})),
@@ -226,6 +230,8 @@ fn waiting_review(c: &Connection, end_status: &str) -> RunDetail {
     ],"rounds":1,"rule":"human"});
     let def = FlowDefinition {
         schema_version: 1,
+        direction: "forward".into(),
+        origin: "manual".into(),
         nodes: vec![
             node("s", "start", json!({})),
             node("r", "review", config.clone()),
@@ -375,6 +381,8 @@ fn restart_closes_unstarted_review_calls_even_when_another_end_waits_for_human()
     let c = setup();
     let def = FlowDefinition {
         schema_version: 1,
+        direction: "forward".into(),
+        origin: "manual".into(),
         nodes: vec![
             node("s", "start", json!({})),
             node(
@@ -503,6 +511,8 @@ fn full_parallel_join_review_reject_routes_rework_and_shared_join() {
     let review_config = json!({"members":[{"id":"a","cli":"claude","providerId":"provider","model":"m","role":"正确性"},{"id":"b","cli":"claude","providerId":"provider","model":"m","role":"安全"}],"rounds":1,"rule":"all_pass"});
     let def = FlowDefinition {
         schema_version: 1,
+        direction: "forward".into(),
+        origin: "manual".into(),
         nodes: vec![
             node("start", "start", json!({})),
             exec("a"),
@@ -592,6 +602,8 @@ fn full_parallel_join_review_reject_routes_rework_and_shared_join() {
 fn chain() -> FlowDefinition {
     FlowDefinition {
         schema_version: 1,
+        direction: "forward".into(),
+        origin: "manual".into(),
         nodes: vec![
             node("start", "start", json!({})),
             exec("a"),
@@ -1013,4 +1025,150 @@ fn schedule_bad_snapshot_records_rejection_and_next_flow_can_run() {
         )
         .unwrap();
     assert_eq!(count, 1);
+}
+
+fn reverse_simple() -> FlowDefinition {
+    let mut def = simple();
+    def.direction = "reverse".into();
+    def.origin = "ai".into();
+    def
+}
+
+#[test]
+fn legacy_definition_without_direction_or_origin_reads_as_forward_manual() {
+    let mut legacy = serde_json::to_value(simple()).unwrap();
+    legacy.as_object_mut().unwrap().remove("direction");
+    legacy.as_object_mut().unwrap().remove("origin");
+    let def: FlowDefinition = serde_json::from_value(legacy).unwrap();
+    assert_eq!(def.direction(), "forward");
+    assert_eq!(def.origin, "manual");
+    assert!(!def.is_reverse());
+}
+
+#[test]
+fn reverse_rejects_cron_trigger_and_non_manual_run_creation() {
+    let mut def = reverse_simple();
+    def.nodes[0].config = json!({"trigger":"cron","cron":"0 0 9 * * *"});
+    let issues = flow::validate(&def);
+    assert!(issues.iter().any(|item| item.code == "REVERSE_CRON"));
+
+    let c = setup();
+    let published = publish(&c, reverse_simple(), "逆向禁止自动触发");
+    let error = run::create(
+        &c,
+        "p",
+        &published.summary.id,
+        "cron",
+        None,
+        json!({}),
+    )
+    .unwrap_err();
+    assert!(error.starts_with("REVERSE_MANUAL_ONLY"));
+    let error = scheduler::set_enabled(&c, "p", &published.summary.id, true).unwrap_err();
+    assert!(error.starts_with("REVERSE_MANUAL_ONLY"));
+}
+
+#[test]
+fn reverse_start_requires_plan_consent_and_unchanged_content_scope() {
+    let c = setup();
+    let detail = publish(&c, reverse_simple(), "逆向启动确认");
+    let plan_hash = detail.published_plan_hash.clone().unwrap();
+    let dir = std::env::temp_dir().join(format!("cr136-start-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+    let root = dir.to_str().unwrap();
+    let scope = scope::inventory(root, "reverse", true).unwrap();
+
+    let error = verify_start_consent(
+        &detail,
+        root,
+        Some("sha256:stale"),
+        Some(&scope.manifest_hash),
+        true,
+    )
+    .unwrap_err();
+    assert!(error.starts_with("PLAN_NOT_CONFIRMED"));
+
+    let error = verify_start_consent(
+        &detail,
+        root,
+        Some(&plan_hash),
+        Some(&scope.manifest_hash),
+        false,
+    )
+    .unwrap_err();
+    assert!(error.starts_with("SOURCE_CONSENT_REQUIRED"));
+
+    let error =
+        verify_start_consent(&detail, root, Some(&plan_hash), None, true).unwrap_err();
+    assert!(error.starts_with("SOURCE_SCOPE_REQUIRED"));
+
+    let error = verify_start_consent(
+        &detail,
+        root,
+        Some(&plan_hash),
+        Some("sha256:stale"),
+        true,
+    )
+    .unwrap_err();
+    assert!(error.starts_with("SOURCE_SCOPE_CHANGED"));
+
+    let confirmed =
+        verify_start_consent(&detail, root, Some(&plan_hash), Some(&scope.manifest_hash), true)
+            .unwrap()
+            .unwrap();
+    assert_eq!(confirmed.manifest_hash, scope.manifest_hash);
+
+    std::fs::write(dir.join("src/main.rs"), "fn main() { println!(\"changed\"); }").unwrap();
+    let error = verify_start_consent(
+        &detail,
+        root,
+        Some(&plan_hash),
+        Some(&scope.manifest_hash),
+        true,
+    )
+    .unwrap_err();
+    assert!(error.starts_with("SOURCE_SCOPE_CHANGED"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn forward_start_does_not_require_source_consent() {
+    let c = setup();
+    let detail = publish(&c, simple(), "正向无需源码同意");
+    let plan_hash = detail.published_plan_hash.clone().unwrap();
+    let confirmed =
+        verify_start_consent(&detail, ".", Some(&plan_hash), None, false).unwrap();
+    assert!(confirmed.is_none());
+}
+
+#[test]
+fn reverse_whole_rerun_requires_reconfirmation() {
+    let c = setup();
+    let reverse = publish(&c, reverse_simple(), "逆向重跑");
+    let rid = run::create(
+        &c,
+        "p",
+        &reverse.summary.id,
+        "manual",
+        None,
+        json!({}),
+    )
+    .unwrap();
+    let detail = run::get(&c, "p", &rid).unwrap();
+    let error = verify_rerun_allowed(&detail).unwrap_err();
+    assert!(error.starts_with("RECONFIRM_REQUIRED"));
+
+    let forward = publish(&c, simple(), "正向可整体重跑");
+    let rid = run::create(
+        &c,
+        "p",
+        &forward.summary.id,
+        "manual",
+        None,
+        json!({}),
+    )
+    .unwrap();
+    let detail = run::get(&c, "p", &rid).unwrap();
+    verify_rerun_allowed(&detail).unwrap();
 }

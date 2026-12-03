@@ -197,6 +197,8 @@ mod tests {
     fn graph(edges: &[(&str, &str)], nodes: &[NodeRun]) -> FlowDefinition {
         FlowDefinition {
             schema_version: 1,
+            direction: "forward".into(),
+            origin: "manual".into(),
             nodes: nodes
                 .iter()
                 .map(|n| FlowNode {

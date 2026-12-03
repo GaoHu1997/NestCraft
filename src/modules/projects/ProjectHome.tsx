@@ -6,7 +6,6 @@ import * as api from "@/api";
 import { useApp } from "@/store/app";
 import { Confirm, Empty, Field, Modal, useToast } from "@/components/ui";
 import "./projects.css";
-import { ReverseReview } from "./ReverseReview";
 import { requestLocate } from "@/modules/locate";
 
 /** CR-072：负责人首字母圆（中文取首字，英文取首字母）。 */
@@ -20,13 +19,12 @@ function splitTags(raw: string): string[] {
 }
 
 export function ProjectHome() {
-  const { go, openObject } = useApp();
+  const { openObject } = useApp();
   const toast = useToast();
   const [projects, setProjects] = useState<api.Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
-  const [reverseCreated, setReverseCreated] = useState<api.Project | null>(null);
   const [editTarget, setEditTarget] = useState<api.Project | null>(null);
   const [delTarget, setDelTarget] = useState<api.Project | null>(null);
   // CR-070：卡片图标悬浮层目标；CR-073：记录锚点矩形，悬浮层就近定位并限高。
@@ -62,6 +60,16 @@ export function ProjectHome() {
   useEffect(() => { void reload(); }, [reload]);
   /* CR-054 / AC-STORY-071-01：两类项目新建窗口打开时都默认进入「工作台」。 */
   const openProject = (p: api.Project) => openObject({ page: "project", projectId: p.id, tab: "workbench" });
+  const openCodeProject = (p: api.Project) => {
+    void api.fsListDir(p.rootUri, "").then(entries => {
+      if (!entries.length) { openProject(p); return; }
+      requestLocate({ kind: "orchestration", projectId: p.id, direction: "reverse" });
+      openObject({ page: "project", projectId: p.id, tab: "tasks" });
+    }).catch(() => {
+      toast("目录元数据不可读；项目绑定已保留，未读取源码或发送模型。", "err");
+      openProject(p);
+    });
+  };
   const q = keyword.trim().toLowerCase();
   // CR-072：搜索范围含名称/编号/负责人/描述/标签/目录。
   const shown = projects.filter(p => (filter === "all" || p.kind === filter) && (!q ||
@@ -120,12 +128,7 @@ export function ProjectHome() {
         </div>
       )}
       <div className="project-page-foot"><span>项目数据来自本机工作台，不读取目录内容</span><span>共 {projects.length} 个项目</span></div>
-      {createOpen && <ProjectFormModal onClose={() => setCreateOpen(false)} onSaved={p => { setCreateOpen(false); void reload(); if(p.kind !== "code") { openProject(p); return; } void api.fsListDir(p.rootUri, "").then(entries => { if(entries.length) setReverseCreated(p); else openProject(p); }).catch(() => { toast("目录元数据不可读；项目绑定已保留，未读源码或发送模型。", "err"); openProject(p); }); }} />}
-      {reverseCreated && <Modal title="源码逆向" width={1100} heightRatio={0.9} onClose={() => { const p=reverseCreated; setReverseCreated(null); openProject(p); }}><ReverseReview initialAnalysis project={reverseCreated} active onClose={() => { const p=reverseCreated; setReverseCreated(null); openProject(p); }} onAccepted={() => void reload()} onViewRun={runId => {
-        setReverseCreated(null);
-        go({ page: "project", projectId: reverseCreated.id, tab: "tasks" });
-        requestLocate({ kind: "reverse-run", projectId: reverseCreated.id, runId });
-      }} /></Modal>}
+      {createOpen && <ProjectFormModal onClose={() => setCreateOpen(false)} onSaved={p => { setCreateOpen(false); void reload(); if (p.kind === "code") openCodeProject(p); else openProject(p); }} />}
       {editTarget && <ProjectFormModal project={editTarget} onClose={() => setEditTarget(null)} onSaved={() => { setEditTarget(null); void reload(); }} onRequestDelete={p => { setEditTarget(null); setDelTarget(p); }} onIconChanged={p => { setEditTarget(p); void reload(); }} />}
       {delTarget && <Confirm title="删除项目" message={`确定删除项目「${delTarget.name}」？\n仅移除工作台内的项目记录与索引，不删除磁盘目录内容。`} danger onCancel={() => setDelTarget(null)} onOk={async () => {
         try { await api.deleteProject(delTarget.id); toast("已删除"); setDelTarget(null); void reload(); } catch (e) { toast(String(e), "err"); }

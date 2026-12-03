@@ -16,6 +16,12 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
     if def.schema_version != 1 {
         add("SCHEMA", "流程版本格式不受支持".into(), None);
     }
+    if !matches!(def.direction.as_str(), "forward" | "reverse") {
+        add("DIRECTION", "编排方向必须是正向或逆向".into(), None);
+    }
+    if !matches!(def.origin.as_str(), "manual" | "ai") {
+        add("ORIGIN", "编排来源必须是手动或 AI 草稿".into(), None);
+    }
     if def.nodes.is_empty() || def.nodes.len() > 200 || def.edges.len() > 800 {
         add("SIZE", "节点需1～200个，连线最多800条".into(), None);
     }
@@ -36,6 +42,13 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 let trigger = cfg_str(&n.config, "trigger", "manual");
                 if !matches!(trigger, "manual" | "cron") {
                     add("TRIGGER", "触发方式无效".into(), Some(n.id.clone()));
+                }
+                if def.is_reverse() && trigger == "cron" {
+                    add(
+                        "REVERSE_CRON",
+                        "逆向编排需要逐次确认源码发送，不能启用定时触发".into(),
+                        Some(n.id.clone()),
+                    );
                 }
                 if trigger == "cron" {
                     if let Err(e) = Cron::parse(cfg_str(&n.config, "cron", "")) {
@@ -294,8 +307,15 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<FlowDetail, String>
     store::project(conn, pid, None)?;
     let mut detail=conn.query_row("SELECT f.id,f.projectId,f.scope,f.name,f.description,f.draftRevision,f.enabled,f.publishedVersionId,v.versionNo,f.updatedAt,f.draftJson,v.definitionJson FROM orchestration_flow f LEFT JOIN orchestration_flow_version v ON v.id=f.publishedVersionId AND v.projectId=f.projectId WHERE f.id=?1 AND f.projectId=?2",params![id,pid],|r|{
         let draft:String=r.get(10)?;let published:Option<String>=r.get(11)?;
-        Ok((FlowSummary{id:r.get(0)?,project_id:r.get(1)?,scope:r.get(2)?,name:r.get(3)?,description:r.get(4)?,revision:r.get(5)?,enabled:r.get(6)?,published_version_id:r.get(7)?,version_no:r.get(8)?,updated_at:r.get(9)?,trigger:String::new(),cron:None,next_runs:vec![],last_status:None,last_started_at:None},draft,published))
-    }).map_err(|_|"流程不存在或不属于本项目".to_string()).and_then(|(summary,draft,published)|Ok(FlowDetail{summary,definition:serde_json::from_str(&draft).map_err(|e|format!("草稿损坏：{e}"))?,published_definition:published.map(|v|serde_json::from_str(&v)).transpose().map_err(|e|e.to_string())?}))?;
+        Ok((FlowSummary{id:r.get(0)?,project_id:r.get(1)?,scope:r.get(2)?,name:r.get(3)?,description:r.get(4)?,revision:r.get(5)?,enabled:r.get(6)?,published_version_id:r.get(7)?,version_no:r.get(8)?,updated_at:r.get(9)?,trigger:String::new(),cron:None,next_runs:vec![],last_status:None,last_started_at:None,direction:String::new()},draft,published))
+    }).map_err(|_|"流程不存在或不属于本项目".to_string()).and_then(|(mut summary,draft,published)|{
+        let draft_plan_hash=store::hash(&draft);
+        let published_plan_hash=published.as_ref().map(|v|store::hash(v));
+        let definition:FlowDefinition=serde_json::from_str(&draft).map_err(|e|format!("草稿损坏：{e}"))?;
+        let published_definition=published.map(|v|serde_json::from_str(&v)).transpose().map_err(|e|e.to_string())?;
+        summary.direction=published_definition.as_ref().unwrap_or(&definition).direction().to_string();
+        Ok(FlowDetail{summary,definition,published_definition,draft_plan_hash,published_plan_hash})
+    })?;
     let config = start_config(
         detail
             .published_definition

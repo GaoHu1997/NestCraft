@@ -31,11 +31,35 @@ pub struct FlowEdge {
 pub struct FlowDefinition {
     #[serde(default = "schema_one")]
     pub schema_version: u32,
+    /// CR-136：正向与逆向共用同一执行账本；缺省按正向解释。
+    #[serde(default = "default_direction")]
+    pub direction: String,
+    /// CR-136：manual 为用户/模板创建，ai 为规划模型生成的可编辑草稿。
+    #[serde(default = "default_origin")]
+    pub origin: String,
     pub nodes: Vec<FlowNode>,
     pub edges: Vec<FlowEdge>,
 }
 fn schema_one() -> u32 {
     1
+}
+fn default_direction() -> String {
+    "forward".into()
+}
+fn default_origin() -> String {
+    "manual".into()
+}
+impl FlowDefinition {
+    pub fn direction(&self) -> &str {
+        if self.direction == "reverse" {
+            "reverse"
+        } else {
+            "forward"
+        }
+    }
+    pub fn is_reverse(&self) -> bool {
+        self.direction() == "reverse"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +92,8 @@ pub struct FlowSummary {
     pub last_status: Option<String>,
     pub last_started_at: Option<i64>,
     pub updated_at: i64,
+    /// 由当前草稿或已发布定义派生；旧数据缺省正向。
+    pub direction: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +102,77 @@ pub struct FlowDetail {
     pub summary: FlowSummary,
     pub definition: FlowDefinition,
     pub published_definition: Option<FlowDefinition>,
+    pub draft_plan_hash: String,
+    pub published_plan_hash: Option<String>,
+}
+
+/// CR-136：源码范围只暴露路径元信息，不返回正文。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFile {
+    pub path: String,
+    pub size: u64,
+    pub modified_at: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceScope {
+    pub manifest_hash: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub paths: Vec<String>,
+    pub files: Vec<SourceFile>,
+    pub truncated: bool,
+    pub excluded_dirs: Vec<String>,
+    pub generated_at: i64,
+    pub note: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanExecutor {
+    pub node_id: String,
+    pub title: String,
+    pub kind: String,
+    pub cli: String,
+    pub provider_id: String,
+    pub model: String,
+    pub permission: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPrepare {
+    pub project_id: String,
+    pub flow_id: String,
+    pub direction: String,
+    pub plan_hash: String,
+    pub published_version_id: String,
+    pub version_no: i64,
+    pub executors: Vec<PlanExecutor>,
+    pub source_scope: Option<SourceScope>,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDraftInput {
+    pub project_id: String,
+    pub direction: String,
+    #[serde(default)]
+    pub objective: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub protocol: String,
+    pub max_nodes: Option<u64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDraftResult {
+    pub definition: FlowDefinition,
+    pub summary: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub elapsed_ms: i64,
+    pub source_scope: SourceScope,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

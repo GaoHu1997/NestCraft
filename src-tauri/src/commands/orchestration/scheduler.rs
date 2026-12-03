@@ -18,6 +18,9 @@ pub fn set_enabled(
     let flow = flow::get(conn, pid, id)?;
     let next = if enabled {
         let def = flow.published_definition.as_ref().ok_or("请先发布流程")?;
+        if def.is_reverse() {
+            return Err("REVERSE_MANUAL_ONLY：逆向编排需要逐次确认源码发送，不能启用定时调度".into());
+        }
         runtime::preflight(conn, pid, def)?;
         let config = start_config(def);
         if cfg_str(&config, "trigger", "manual") != "cron" {
@@ -165,6 +168,18 @@ pub fn scheduled(
         return Ok(None);
     }
     let def = flow.published_definition.as_ref().ok_or("发布版本缺失")?;
+    if def.is_reverse() {
+        store::event(
+            conn,
+            pid,
+            Some(id),
+            None,
+            None,
+            "schedule_rejected",
+            json!({"plannedAt":planned,"actualAt":now,"reason":"逆向编排禁止定时触发"}),
+        )?;
+        return Ok(None);
+    }
     let config = start_config(def);
     let next = Cron::parse(cfg_str(&config, "cron", ""))?
         .next(now, 1)?

@@ -4,10 +4,12 @@ pub mod engine;
 pub mod files;
 pub mod flow;
 pub mod ledger;
+pub mod planner;
 pub mod review;
 pub mod run;
 pub mod runtime;
 pub mod scheduler;
+pub mod scope;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -147,10 +149,174 @@ pub fn orchestration_flow_schedule(
     with_conn(|c| scheduler::set_enabled(c, &project_id, &flow_id, enabled))
 }
 #[tauri::command]
+pub fn orchestration_source_scope(
+    project_id: String,
+    direction: String,
+) -> Result<SourceScope, String> {
+    with_conn(|conn| {
+        let root = store::project(conn, &project_id, None)?;
+        scope::inventory(&root, &direction, direction == "reverse")
+    })
+}
+fn plan_executors(definition: &FlowDefinition) -> Vec<PlanExecutor> {
+    let mut rows = vec![];
+    for node in &definition.nodes {
+        if node.kind == "exec" {
+            rows.push(PlanExecutor {
+                node_id: node.id.clone(),
+                title: node.title.clone(),
+                kind: node.kind.clone(),
+                cli: cfg_str(&node.config, "cli", "").to_string(),
+                provider_id: cfg_str(&node.config, "providerId", "").to_string(),
+                model: cfg_str(&node.config, "model", "").to_string(),
+                permission: cfg_str(&node.config, "permission", "plan").to_string(),
+            });
+        } else if node.kind == "review" {
+            for member in node
+                .config
+                .get("members")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                rows.push(PlanExecutor {
+                    node_id: node.id.clone(),
+                    title: node.title.clone(),
+                    kind: "review".into(),
+                    cli: cfg_str(member, "cli", "").to_string(),
+                    provider_id: cfg_str(member, "providerId", "").to_string(),
+                    model: cfg_str(member, "model", "").to_string(),
+                    permission: "plan".into(),
+                });
+            }
+        }
+    }
+    rows
+}
+fn prepare_plan(
+    conn: &Connection,
+    project_id: &str,
+    flow_id: &str,
+) -> Result<PlanPrepare, String> {
+    let flow = flow::get(conn, project_id, flow_id)?;
+    let definition = flow
+        .published_definition
+        .as_ref()
+        .ok_or("请先发布流程，再确认执行计划")?;
+    let version_id = flow
+        .summary
+        .published_version_id
+        .clone()
+        .ok_or("请先发布流程，再确认执行计划")?;
+    let direction = definition.direction().to_string();
+    let mut blockers = vec![];
+    if let Err(error) = runtime::preflight(conn, project_id, definition) {
+        blockers.push(error);
+    }
+    let capability = capabilities(conn, project_id)?;
+    blockers.extend(
+        capability
+            .get("reasons")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string),
+    );
+    blockers.sort();
+    blockers.dedup();
+    let source_scope = if definition.is_reverse() {
+        let root = store::project(conn, project_id, None)?;
+        let scope = scope::inventory(&root, "reverse", true)?;
+        if scope.truncated {
+            blockers.push("源码范围超过盘点上限或部分文件不可读；不会允许逆向启动".into());
+        }
+        if scope.file_count == 0 {
+            blockers.push("没有可发送的源码文件；不会允许逆向启动".into());
+        }
+        Some(scope)
+    } else {
+        None
+    };
+    Ok(PlanPrepare {
+        project_id: project_id.into(),
+        flow_id: flow_id.into(),
+        direction,
+        plan_hash: flow
+            .published_plan_hash
+            .ok_or("已发布计划 hash 不可用，请重新发布")?,
+        published_version_id: version_id,
+        version_no: flow.summary.version_no.unwrap_or(0),
+        executors: plan_executors(definition),
+        source_scope,
+        blockers,
+    })
+}
+#[tauri::command]
+pub fn orchestration_plan_prepare(
+    project_id: String,
+    flow_id: String,
+) -> Result<PlanPrepare, String> {
+    with_conn(|conn| prepare_plan(conn, &project_id, &flow_id))
+}
+#[tauri::command]
+pub async fn orchestration_ai_draft(
+    app: tauri::AppHandle,
+    input: AiDraftInput,
+) -> Result<AiDraftResult, String> {
+    tauri::async_runtime::spawn_blocking(move || planner::draft(&app, &input))
+        .await
+        .map_err(|_| "AI 编排规划任务中断")?
+}
+#[tauri::command]
 pub fn orchestration_cron_preview(expression: String, after: Option<i64>) -> Result<Value, String> {
     cron::preview(&expression, after.unwrap_or_else(crate::models::now_ms))
 }
-pub fn manual(pid: &str, flow_id: &str, request_id: &str) -> Result<RunDetail, String> {
+fn verify_start_consent(
+    flow: &FlowDetail,
+    root: &str,
+    plan_hash: Option<&str>,
+    source_scope_hash: Option<&str>,
+    source_consent: bool,
+) -> Result<Option<SourceScope>, String> {
+    let published = flow
+        .published_definition
+        .as_ref()
+        .ok_or("请先发布流程")?;
+    let current_hash = flow
+        .published_plan_hash
+        .as_deref()
+        .ok_or("已发布计划 hash 不可用，请重新发布")?;
+    if plan_hash != Some(current_hash) {
+        return Err("PLAN_NOT_CONFIRMED：计划已变化或尚未确认，请回到编排页重新确认".into());
+    }
+    if !published.is_reverse() {
+        return Ok(None);
+    }
+    if !source_consent {
+        return Err("SOURCE_CONSENT_REQUIRED：逆向运行必须单独勾选并向所示目标发送源码".into());
+    }
+    let expected =
+        source_scope_hash.ok_or("SOURCE_SCOPE_REQUIRED：缺少源码范围 hash，请重新确认")?;
+    scope::confirm_reverse(root, expected).map(Some)
+}
+fn verify_rerun_allowed(detail: &RunDetail) -> Result<(), String> {
+    if detail.definition.is_reverse() {
+        return Err(
+            "RECONFIRM_REQUIRED：逆向整体重跑不能复用旧计划，请回到编排页重新确认计划与源码发送"
+                .into(),
+        );
+    }
+    Ok(())
+}
+pub fn manual(
+    pid: &str,
+    flow_id: &str,
+    request_id: &str,
+    plan_hash: Option<&str>,
+    source_scope_hash: Option<&str>,
+    source_consent: bool,
+) -> Result<RunDetail, String> {
     if request_id.trim().is_empty() || request_id.len() > 200 {
         return Err("requestId须为1～200字节幂等标识".into());
     }
@@ -164,26 +330,79 @@ pub fn manual(pid: &str, flow_id: &str, request_id: &str) -> Result<RunDetail, S
     })? {
         return with_conn(|c| run::get(c, pid, &run_id));
     }
-    let (root, detail) = with_conn(|c| {
+    let (root, detail, confirmed_scope) = with_conn(|c| {
         let flow = flow::get(c, pid, flow_id)?;
-        runtime::preflight(
-            c,
-            pid,
-            flow.published_definition.as_ref().ok_or("请先发布流程")?,
-        )?;
-        Ok((store::project(c, pid, None)?, flow))
+        let root = store::project(c, pid, None)?;
+        let confirmed_scope =
+            verify_start_consent(&flow, &root, plan_hash, source_scope_hash, source_consent)?;
+        runtime::preflight(c, pid, flow.published_definition.as_ref().unwrap())?;
+        Ok((root, flow, confirmed_scope))
     })?;
-    let snapshots = files::snapshots(&root, detail.published_definition.as_ref().unwrap())?;
+    let definition = detail.published_definition.as_ref().unwrap();
+    let mut snapshots = files::snapshots(&root, definition)?;
+    if let Some(scope) = &confirmed_scope {
+        if let Some(object) = snapshots.as_object_mut() {
+            object.insert(
+                "__sourceScope".into(),
+                json!({
+                    "manifestHash":scope.manifest_hash,
+                    "fileCount":scope.file_count,
+                    "totalBytes":scope.total_bytes,
+                    "paths":scope.paths,
+                    "excludedDirs":scope.excluded_dirs,
+                    "generatedAt":scope.generated_at,
+                    "note":scope.note
+                }),
+            );
+        }
+    }
+    let executors = plan_executors(definition);
     with_conn(|c| {
         let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
         if let Some((existing_flow,existing))=tx.query_row("SELECT flowId,runId FROM orchestration_request WHERE projectId=?1 AND requestId=?2",params![pid,request_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(|e|e.to_string())?{if existing_flow!=flow_id{return Err("IDEMPOTENCY_CONFLICT：请求号已占用".into());}return run::get(&tx,pid,&existing);}
         let current = flow::get(&tx, pid, flow_id)?;
         if current.summary.published_version_id != detail.summary.published_version_id
+            || current.published_plan_hash.as_deref() != plan_hash
             || store::project(&tx, pid, None)? != root
         {
             return Err("REVISION_CONFLICT：读取快照期间发布版本或项目目录变化，请重试".into());
         }
         runtime::preflight(&tx, pid, current.published_definition.as_ref().unwrap())?;
+        if let Some(scope) = &confirmed_scope {
+            scope::confirm_reverse(&root, &scope.manifest_hash)?;
+        }
+        store::event(
+            &tx,
+            pid,
+            Some(flow_id),
+            None,
+            None,
+            "plan_confirmed",
+            json!({
+                "planHash":plan_hash,
+                "versionId":current.summary.published_version_id,
+                "direction":current.definition.direction(),
+                "executors":executors
+            }),
+        )?;
+        if let Some(scope) = &confirmed_scope {
+            store::event(
+                &tx,
+                pid,
+                Some(flow_id),
+                None,
+                None,
+                "source_send_consented",
+                json!({
+                    "planHash":plan_hash,
+                    "sourceScopeHash":scope.manifest_hash,
+                    "fileCount":scope.file_count,
+                    "totalBytes":scope.total_bytes,
+                    "excludedDirs":scope.excluded_dirs,
+                    "executors":executors
+                }),
+            )?;
+        }
         let result = run::create_inner(&tx, pid, flow_id, "manual", None, snapshots);
         if let Err(error) = result {
             if error.starts_with("RUN_DROPPED") {
@@ -202,10 +421,22 @@ pub async fn orchestration_run_now(
     project_id: String,
     flow_id: String,
     request_id: String,
+    plan_hash: Option<String>,
+    source_scope_hash: Option<String>,
+    source_consent: Option<bool>,
 ) -> Result<RunDetail, String> {
-    tauri::async_runtime::spawn_blocking(move || manual(&project_id, &flow_id, &request_id))
-        .await
-        .map_err(|_| "运行创建任务中断")?
+    tauri::async_runtime::spawn_blocking(move || {
+        manual(
+            &project_id,
+            &flow_id,
+            &request_id,
+            plan_hash.as_deref(),
+            source_scope_hash.as_deref(),
+            source_consent.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|_| "运行创建任务中断")?
 }
 #[tauri::command]
 pub fn orchestration_run_list(
@@ -244,10 +475,19 @@ pub async fn orchestration_run_retry(
     tauri::async_runtime::spawn_blocking(move || {
         if mode == "rerun" {
             let original = with_conn(|c| run::get(c, &project_id, &run_id))?;
+            verify_rerun_allowed(&original)?;
+            let plan_hash = with_conn(|c| {
+                flow::get(c, &project_id, &original.summary.flow_id)?
+                    .published_plan_hash
+                    .ok_or("当前发布计划 hash 不可用，请重新发布".to_string())
+            })?;
             return manual(
                 &project_id,
                 &original.summary.flow_id,
                 &format!("rerun-{}", uuid::Uuid::new_v4()),
+                Some(&plan_hash),
+                None,
+                false,
             );
         }
         with_conn(|c| {

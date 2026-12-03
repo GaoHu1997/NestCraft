@@ -30,6 +30,7 @@
     resources['orchestration'] = 'workbench-v4/index.html?task-navigation=1&task-section=orchestration';
     resources['task-navigation'] = 'workbench-v4/index.html?task-navigation=1';
     resources['task-workflow-cr133'] = 'task-workflow-cr133/index.html';
+    resources['orchestration-cr136'] = 'orchestration-cr136/index.html';
     resources['model-routing'] = 'workbench-v4/index.html?settings=routes';
     resources['model-fingerprint'] = 'workbench-v4/index.html?settings=probe&cr120=ranked';
     resources['session-defaults'] = 'workbench-v4/index.html?demo=session-defaults';
@@ -60,6 +61,12 @@
     if (scene === 'cr109-reader') {
       const query = new URLSearchParams(location.search);
       for (const key of ['format', 'state', 'theme', 'narrow', 'outline']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'orchestration-cr136') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['theme', 'fixture', 'direction']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
