@@ -92,6 +92,9 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
   const [view, setView] = useState({ yaw: -0.42, pitch: 0.24, dist: 430 });
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
   const load = useCallback(async (alive: () => boolean) => {
     setPending(true);
@@ -236,18 +239,19 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
   useEffect(() => {
     const element = canvas.current;
     if (!element) return;
-    let dragging: { x: number; y: number; yaw: number; pitch: number } | null = null;
-    const down = (event: PointerEvent) => { dragging = { x: event.clientX, y: event.clientY, yaw: view.yaw, pitch: view.pitch }; element.setPointerCapture(event.pointerId); };
+    const down = (event: PointerEvent) => { dragRef.current = { x: event.clientX, y: event.clientY, yaw: viewRef.current.yaw, pitch: viewRef.current.pitch }; element.setPointerCapture(event.pointerId); };
     const move = (event: PointerEvent) => {
+      const dragging = dragRef.current;
       if (!dragging) return;
-      setView(current => ({ ...current, yaw: dragging!.yaw + (event.clientX - dragging!.x) * 0.0075, pitch: Math.max(-1.2, Math.min(1.2, dragging!.pitch + (event.clientY - dragging!.y) * 0.006)) }));
+      setView(current => ({ ...current, yaw: dragging.yaw + (event.clientX - dragging.x) * 0.0075, pitch: Math.max(-1.2, Math.min(1.2, dragging.pitch + (event.clientY - dragging.y) * 0.006)) }));
     };
-    const up = () => { dragging = null; };
+    const up = () => { dragRef.current = null; };
     const wheel = (event: WheelEvent) => { event.preventDefault(); setView(current => ({ ...current, dist: Math.max(240, Math.min(1100, current.dist + event.deltaY * 0.55)) })); };
     const click = (event: MouseEvent) => {
       const box = element.getBoundingClientRect();
       const x = event.clientX - box.left, y = event.clientY - box.top;
-      const cosY = Math.cos(view.yaw), sinY = Math.sin(view.yaw), cosP = Math.cos(view.pitch), sinP = Math.sin(view.pitch);
+      const current = viewRef.current;
+      const cosY = Math.cos(current.yaw), sinY = Math.sin(current.yaw), cosP = Math.cos(current.pitch), sinP = Math.sin(current.pitch);
       let best: string | null = null, bestDistance = Infinity;
       for (const card of active) {
         const point = positions.get(card.cardId);
@@ -256,7 +260,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
         let pz = point[0] * sinY + point[2] * cosY;
         let py = point[1] * cosP - pz * sinP;
         pz = point[1] * sinP + pz * cosP;
-        const depth = view.dist + pz;
+        const depth = current.dist + pz;
         const factor = (Math.min(box.width, box.height) * 1.16) / Math.max(60, depth);
         const sx = box.width / 2 + px * factor, sy = box.height / 2 - py * factor;
         const distance = Math.hypot(sx - x, sy - y);
@@ -276,7 +280,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
       element.removeEventListener('wheel', wheel);
       element.removeEventListener('click', click);
     };
-  }, [active, positions, view]);
+  }, [active, positions]);
 
   const openQueue = async () => {
     setQueueOpen(true);
