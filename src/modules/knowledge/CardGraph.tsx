@@ -2,7 +2,7 @@
 // 数据来自 kb_cards_graph（卡片文件为权威，SQLite 为投影）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  kbCardCreate, kbCardReviewQueue, kbCardSetStatus, kbCardsGraph, kbCardHubMembers, kbCardHubSet,
+  kbCardCreate, kbCardDelete, kbCardPromoteEntities, kbCardRestore, kbCardRecycleList, kbCardReviewQueue, kbCardSetStatus, kbCardsGraph, kbCardHubMembers, kbCardHubSet,
   kbCardsExtract, kbCardsExtractModel, kbCardsFaces, kbCardsQuality, kbCardsSearch, type CardFaces, type CardQuality, type CardSearchResult,
   type CardInput, type CardLink, type CardType, type KnowledgeCard,
 } from '../../api/knowledge-cards';
@@ -91,6 +91,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
   const [searchText, setSearchText] = useState('');
   const [searchResult, setSearchResult] = useState<CardSearchResult | null>(null);
   const [notice, setNotice] = useState('');
+  const [recycle, setRecycle] = useState<KnowledgeCard[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -319,6 +320,15 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     if (!searchText.trim()) { setSearchResult(null); return; }
     try { setSearchResult(await kbCardsSearch(libraryId, searchText.trim())); } catch { setSearchResult({ query: searchText, hubs: [], cards: [], fallback: true }); }
   };
+  const openRecycle = async () => {
+    try { setRecycle(await kbCardRecycleList(libraryId)); } catch { setRecycle([]); }
+  };
+  const promoteEntities = async () => {
+    setBusy(true); setNotice('');
+    try { const summary = await kbCardPromoteEntities(libraryId); setNotice(`已生成 ${summary.created} 张概念卡候选`); setRefresh(value => value + 1); }
+    catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
+    finally { setBusy(false); }
+  };
   const openFaces = async () => {
     try { setFaces(await kbCardsFaces(libraryId)); } catch { setFaces(null); }
   };
@@ -350,6 +360,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
       <button type="button" className="btn sm cg-review" onClick={() => void openFaces()}>面</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openQuality()}>质量</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openQueue()}>待审阅<b>{queue.length || ''}</b></button>
+      <button type="button" className="btn sm cg-review" onClick={() => void openRecycle()}>回收站</button>
     </div>
     {notice && <div className="cg-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
     {searchResult && <aside className="cg-panel" aria-label="卡片检索结果">
@@ -380,12 +391,17 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
         <div className="cg-actions">
           {selectedCard.status === 'proposed' && <><button type="button" className="btn sm primary" disabled={busy} onClick={() => { setBusy(true); void kbCardSetStatus(libraryId, selectedCard.cardId, 'active').then(() => setRefresh(value => value + 1)).finally(() => setBusy(false)); }}>接受卡片</button><button type="button" className="btn sm" disabled={busy} onClick={() => { setBusy(true); void kbCardSetStatus(libraryId, selectedCard.cardId, 'retracted').then(() => setRefresh(value => value + 1)).finally(() => setBusy(false)); }}>拒绝</button></>}
           {hubIds.has(selectedCard.cardId) && <button type="button" className="btn sm" onClick={() => void openMembers(selectedCard)}>管理枢纽成员</button>}
+          <button type="button" className="btn sm" onClick={() => { if (window.confirm('删除这张卡片？会进入卡片回收站，可恢复。')) { void kbCardDelete(libraryId, selectedCard.cardId).then(() => { setSelected(null); setRefresh(value => value + 1); }); } }}>删除卡片</button>
         </div>
       </div>
     </aside>}
     {queueOpen && <aside className="cg-panel" aria-label="待审阅卡片">
       <header><h2>待审阅卡片 {queue.length ? `· ${queue.length}` : ''}</h2><button type="button" className="btn sm" aria-label="关闭待审阅" onClick={() => setQueueOpen(false)}>×</button></header>
       <div className="cg-panel-body" onScroll={event => { const target = event.currentTarget; target.classList.add('scrolling'); window.clearTimeout((target as HTMLElement & { _t?: number })._t); (target as HTMLElement & { _t?: number })._t = window.setTimeout(() => target.classList.remove('scrolling'), 700); }}>{queue.length ? <ul>{queue.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setQueueOpen(false); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.relativeUri}</small></button><button type="button" className="btn sm" onClick={() => { void kbCardSetStatus(libraryId, card.cardId, 'active').then(() => { setQueue(items => items.filter(item => item.cardId !== card.cardId)); setRefresh(value => value + 1); }); }}>接受</button></li>)}</ul> : <p className="caption">没有待审阅的候选卡。</p>}</div>
+    </aside>}
+    {recycle && <aside className="cg-panel" aria-label="卡片回收站">
+      <header><h2>卡片回收站</h2><button type="button" className="btn sm" aria-label="关闭卡片回收站" onClick={() => setRecycle(null)}>×</button></header>
+      <div className="cg-panel-body">{recycle.length ? <ul>{recycle.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setRecycle(null); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · 已删除</small></button><button type="button" className="btn sm" onClick={() => { void kbCardRestore(libraryId, card.cardId).then(() => { setRecycle(items => items ? items.filter(item => item.cardId !== card.cardId) : items); setRefresh(value => value + 1); }); }}>恢复</button></li>)}</ul> : <p className="caption">回收站是空的。</p>}</div>
     </aside>}
     {faces && <aside className="cg-panel" aria-label="枢纽面视图">
       <header><h2>面 · 枢纽视图</h2><button type="button" className="btn sm" aria-label="关闭面视图" onClick={() => setFaces(null)}>×</button></header>
@@ -408,6 +424,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
           <li><b>{quality.duplicateAssertions}</b><span>重复断言</span></li>
         </ul>
         <p className="caption">数值来自实时查询；锚点命中为逐字复核。</p>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void promoteEntities()}>提升高频实体为概念卡</button>
       </div>
     </aside>}
     {members && <aside className="cg-panel" aria-label="枢纽成员">

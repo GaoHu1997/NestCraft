@@ -17,7 +17,7 @@ impl Permission {
 pub(crate) fn is_write_tool(name: &str) -> bool {
     !matches!(name, "get_context" | "list_projects" | "get_requirements" | "read_requirement_doc" |
         "list_kbs" | "list_servers" | "read_skill" | "fs_read" | "knowledge_list" |
-        "knowledge_search" | "knowledge_read" | "knowledge_read_many" | "knowledge_links" | "knowledge_graph" |
+        "knowledge_search" | "knowledge_read" | "knowledge_read_many" | "knowledge_links" | "knowledge_graph" | "knowledge_cards" |
         "ssh_exec_status" | "fs_grep" | "fs_glob" | "web_search" | "web_fetch" | "memory_search" |
         "memory_list" | "profile_get" | "context_status" | "search_context" | "read_context" |
         "open_panel" | "enable_tool_group" | "knowledge_operation_status" | "compress_context" | "discover_tools" | "list_tool_groups" | "load_tool_group" |

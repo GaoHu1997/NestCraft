@@ -309,7 +309,7 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), String> {
 /// 13 个工作台业务工具 + 6 个原有内置工具（BUG-CR059-01）+ 1 个右栏请求工具（CR-054／STORY-073）
 /// + 1 个派发工具（CR-069／STORY-091：只建批次与任务，不执行、不推进状态）
 /// + 2 个服务器连接工具（CR-105：ssh_connect / ssh_disconnect）。
-const TOOL_COUNT: usize = 81;
+const TOOL_COUNT: usize = 82;
 #[cfg(test)]
 const LEGACY_TOOL_COUNT: usize = TOOL_COUNT - 13;
 
@@ -697,6 +697,23 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
             risk: "low",
         },
         ToolDef {
+            name: "knowledge_cards",
+            registry_id: "knowledge.cards",
+            description: "只读查询知识卡片：search 按枢纽优先检索卡片（未命中枢纽时 fallback=true），card 取单卡与关系，hub 取枢纽成员。仅返回已确认卡片与断言边，不含未审阅候选。",
+            schema: schema_obj(
+                json!({
+                    "action": { "type": "string", "enum": ["search", "card", "hub"] },
+                    "libraryId": { "type": "string" },
+                    "query": { "type": "string", "description": "search 必填" },
+                    "cardId": { "type": "string", "description": "card 必填" },
+                    "hubId": { "type": "string", "description": "hub 必填" },
+                    "projectId": { "type": "string" }
+                }),
+                &["action", "libraryId"],
+            ),
+            risk: "low",
+        },
+        ToolDef {
             name: "knowledge_entities",
             registry_id: "knowledge.entities",
             description: "查询项目已授权知识库的实体关系图。应用启动、保存、导入和外部变更后自动同步，无需用户手动重建；支持实体搜索、邻域、有向路径与逐字来源证据。节点≤50、边≤100、证据≤2、引文≤400字符，只读。",
@@ -924,6 +941,7 @@ pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
     ("fs_read", "工作台·读文件"),
     ("knowledge_list", "工作台·知识清单"),
     ("knowledge_search", "工作台·知识检索"),
+    ("knowledge_cards", "工作台·知识卡片"),
     ("knowledge_read", "工作台·读知识"),
     ("knowledge_read_many", "工作台·批量读知识"),
     ("knowledge_create", "工作台·创建知识文档"),
@@ -1319,6 +1337,7 @@ fn run_tool_with(
         "knowledge_read" => tool_knowledge_read(ctx, args),
         "knowledge_read_many" => tool_knowledge_read_many(ctx, args),
         "knowledge_entities" => tool_knowledge_entities(ctx,args),
+        "knowledge_cards" => tool_knowledge_cards(ctx, args),
         "knowledge_create" => tool_knowledge_mutate(ctx, "create", args),
         "knowledge_update" => tool_knowledge_mutate(ctx, "update", args),
         "knowledge_recycle" => tool_knowledge_mutate(ctx, "recycle", args),
@@ -2334,6 +2353,71 @@ fn tool_knowledge_read_many(ctx: &ToolContext, args: &Value) -> Result<Value, St
     let project=knowledge_project_id(ctx,args)?;
     crate::commands::knowledge::ai_gateway(&project,"knowledge.read_many",args)
 }
+/// CR-137：知识卡片只读工具（search / card / hub）。项目侧只返回已确认卡片与断言边。
+fn tool_knowledge_cards(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    use crate::commands::knowledge::cards;
+    let action = req_str(args, "action")?;
+    let library = req_str(args, "libraryId")?;
+    let project = knowledge_project_id(ctx, args)?;
+    let conn = crate::db::knowledge_connection()?;
+    let card_json = |card: &cards::Card| {
+        json!({
+            "cardId": card.card_id,
+            "type": card.card_type,
+            "title": card.title,
+            "body": card.body.chars().take(400).collect::<String>(),
+            "qualifier": card.qualifier,
+            "status": card.status,
+            "entities": card.entities.iter().take(10).cloned().collect::<Vec<_>>(),
+            "anchors": card.anchors.iter().take(2).map(|anchor| json!({
+                "noteId": anchor.note_id,
+                "relativeUri": anchor.relative_uri,
+                "quote": anchor.quote.chars().take(400).collect::<String>(),
+                "startByte": anchor.start_byte,
+                "endByte": anchor.end_byte,
+            })).collect::<Vec<_>>(),
+        })
+    };
+    match action.as_str() {
+        "search" => {
+            let query = req_str(args, "query")?;
+            let result = cards::search(&conn, &library, &query, Some(&project))?;
+            Ok(json!({
+                "query": result.query,
+                "fallback": result.fallback,
+                "hubs": result.hubs.iter().take(5).map(&card_json).collect::<Vec<_>>(),
+                "cards": result.cards.iter().take(10).map(&card_json).collect::<Vec<_>>(),
+            }))
+        }
+        "card" => {
+            let card_id = req_str(args, "cardId")?;
+            let graph = cards::graph(&conn, &library, Some(&project))?;
+            let card = graph.cards.iter().find(|card| card.card_id == card_id).ok_or("KNOWLEDGE_CARD_NOT_FOUND：卡片不存在或未确认")?;
+            let links: Vec<Value> = graph.links.iter()
+                .filter(|link| link.from_card_id == card_id || link.to_card_id == card_id)
+                .take(20)
+                .map(|link| json!({"predicate": link.predicate, "from": link.from_card_id, "to": link.to_card_id, "rationale": link.rationale, "scope": link.scope}))
+                .collect();
+            Ok(json!({ "card": card_json(card), "links": links }))
+        }
+        "hub" => {
+            let hub_id = req_str(args, "hubId")?;
+            let graph = cards::graph(&conn, &library, Some(&project))?;
+            let hub = graph.cards.iter().find(|card| card.card_id == hub_id).ok_or("KNOWLEDGE_CARD_NOT_FOUND：枢纽不存在或未确认")?;
+            if !matches!(hub.card_type.as_str(), "method" | "concept") {
+                return Err("KNOWLEDGE_CARD_NOT_HUB：该卡片不是枢纽卡".into());
+            }
+            let members: Vec<Value> = graph.cards.iter()
+                .filter(|card| card.hub_ids.iter().any(|id| id == &hub_id) && card.card_id != hub_id)
+                .take(20)
+                .map(&card_json)
+                .collect();
+            Ok(json!({ "hub": card_json(hub), "members": members }))
+        }
+        _ => Err("KNOWLEDGE_CARD_ACTION：action 仅支持 search/card/hub".into()),
+    }
+}
+
 fn tool_knowledge_entities(ctx:&ToolContext,args:&Value)->Result<Value,String>{
     let project=knowledge_project_id(ctx,args)?;
     let library=args.get("libraryId").or_else(||args.get("libId")).and_then(Value::as_str).ok_or("缺少libraryId")?;

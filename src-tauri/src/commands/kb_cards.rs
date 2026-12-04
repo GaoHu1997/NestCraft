@@ -556,6 +556,10 @@ pub fn set_status(conn: &Connection, library_id: &str, card_id: &str, status: &s
     if !matches!(status, "active" | "proposed" | "stale" | "superseded" | "retracted" | "draft") { return Err("KB_CARD_STATUS：未知状态".into()); }
     let changed = conn.execute("UPDATE kb_card SET status=?3,revision=revision+1,updatedAt=?4 WHERE libraryId=?1 AND cardId=?2", params![library_id, card_id, status, now_ms()]).map_err(|e| e.to_string())?;
     if changed == 0 { return Err("KB_CARD_NOT_FOUND：卡片不存在".into()); }
+    let promotion_status = if status == "active" { "accepted" } else if status == "retracted" { "rejected" } else { "" };
+    if !promotion_status.is_empty() {
+        let _ = conn.execute("UPDATE kb_entity_promotion SET status=?2 WHERE libraryId=?1 AND cardId=?3", params![library_id, promotion_status, card_id]);
+    }
     if !cfg!(test) {
         if let Ok(card) = get_card(conn, library_id, card_id) {
             if let Ok(root) = root_path(conn, library_id) { let _ = write_card_file(&root, &card); }
@@ -1170,6 +1174,127 @@ pub fn kb_cards_extract_model(library_id: String, note_id: Option<String>) -> Re
     extract_model(&conn, &library_id, note_id.as_deref())
 }
 
+// ---------- CR-137 P3：概念卡提升与卡片回收站 ----------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromoteSummary {
+    pub created: usize,
+    pub skipped: usize,
+}
+
+fn recycle_dir(root: &Path) -> PathBuf { root.join(CARD_DIR).join(".recycle") }
+
+fn card_file_path(root: &Path, card_id: &str) -> PathBuf { root.join(CARD_DIR).join(format!("{card_id}.card.md")) }
+
+fn move_to_recycle(root: &Path, card_id: &str) -> Result<(), String> {
+    let source = card_file_path(root, card_id);
+    if !source.is_file() { return Ok(()); }
+    let dir = recycle_dir(root);
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建卡片回收目录：{e}"))?;
+    fs::rename(&source, dir.join(format!("{card_id}.card.md"))).map_err(|e| format!("无法移入卡片回收站：{e}"))
+}
+
+fn restore_from_recycle(root: &Path, card_id: &str) -> Result<(), String> {
+    let source = recycle_dir(root).join(format!("{card_id}.card.md"));
+    if !source.is_file() { return Ok(()); }
+    fs::create_dir_all(root.join(CARD_DIR)).map_err(|e| format!("无法创建卡片目录：{e}"))?;
+    fs::rename(&source, card_file_path(root, card_id)).map_err(|e| format!("无法从卡片回收站恢复：{e}"))
+}
+
+pub fn promote_entities(conn: &Connection, library_id: &str) -> Result<PromoteSummary, String> {
+    ensure_schema(conn)?;
+    ensure_access(conn, library_id, None)?;
+    let mut stmt = conn.prepare(
+        "SELECT e.entityKey,e.entityLabel,COUNT(*) AS c
+         FROM kb_card_entity e JOIN kb_card card ON card.libraryId=e.libraryId AND card.cardId=e.cardId
+         WHERE e.libraryId=?1 AND card.status='active' AND (e.promotedCardId IS NULL OR e.promotedCardId='')
+           AND NOT EXISTS (SELECT 1 FROM kb_entity_promotion p WHERE p.libraryId=e.libraryId AND p.entityKey=e.entityKey AND p.status IN ('proposed','accepted'))
+         GROUP BY e.entityKey,e.entityLabel HAVING c>=3 ORDER BY c DESC LIMIT 20",
+    ).map_err(|e| e.to_string())?;
+    let entities = stmt.query_map([library_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))
+        .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    let mut summary = PromoteSummary { created: 0, skipped: 0 };
+    for (entity_key, entity_label, _count) in entities {
+        let anchor: Option<(String, String)> = conn.query_row(
+            "SELECT a.noteId,a.quote FROM kb_card_entity e JOIN kb_card_anchor a ON a.libraryId=e.libraryId AND a.cardId=e.cardId
+             WHERE e.libraryId=?1 AND e.entityKey=?2 LIMIT 1",
+            params![library_id, entity_key], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(|e| e.to_string())?;
+        let Some((note_id, quote)) = anchor else { summary.skipped += 1; continue; };
+        let title = clip_chars(&format!("概念：{entity_label}"), 60);
+        let body = clip_chars(&format!("{entity_label} 是知识库中反复出现、需要独立定义与讨论的实体。该概念卡由实体提及自动生成，待补充准确、可引用的定义与边界。"), 400);
+        let assertion = assertion_hash("concept", &title, &body, "");
+        let exists: i64 = conn.query_row("SELECT COUNT(*) FROM kb_card WHERE libraryId=?1 AND assertionHash=?2 AND status<>'retracted'", params![library_id, assertion], |row| row.get(0)).map_err(|e| e.to_string())?;
+        if exists > 0 { summary.skipped += 1; continue; }
+        let card_id = format!("c_{}", new_id("card"));
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO kb_card (libraryId,cardId,relativeUri,cardType,subtype,title,body,qualifier,origin,status,assertionHash,contentHash,revision,createdAt,updatedAt)
+             VALUES (?1,?2,?3,'concept','concept/entity',?4,?5,'','rule','proposed',?6,?7,0,?8,?8)",
+            params![library_id, card_id, format!("{CARD_DIR}/_proposed/{card_id}.card.md"), title, body, assertion, digest(&["concept", &title, &body, "", "proposed"]), now],
+        ).map_err(|e| e.to_string())?;
+        let _ = insert_anchor(conn, library_id, &card_id, &note_id, &quote);
+        conn.execute("UPDATE kb_card_entity SET promotedCardId=?3 WHERE libraryId=?1 AND entityKey=?2", params![library_id, entity_key, card_id]).map_err(|e| e.to_string())?;
+        conn.execute("INSERT OR REPLACE INTO kb_entity_promotion (libraryId,entityKey,cardId,method,status,reason,createdAt) VALUES (?1,?2,?3,'rule','proposed','实体在多张卡片中出现',?4)",
+            params![library_id, entity_key, card_id, now]).map_err(|e| e.to_string())?;
+        summary.created += 1;
+    }
+    Ok(summary)
+}
+
+pub fn delete_card(conn: &Connection, library_id: &str, card_id: &str) -> Result<(), String> {
+    ensure_schema(conn)?;
+    ensure_access(conn, library_id, None)?;
+    let status: String = conn.query_row("SELECT status FROM kb_card WHERE libraryId=?1 AND cardId=?2", params![library_id, card_id], |row| row.get(0))
+        .map_err(|_| "KB_CARD_NOT_FOUND：卡片不存在".to_string())?;
+    if status == "retracted" { return Ok(()); }
+    conn.execute("UPDATE kb_card SET status='retracted',revision=revision+1,updatedAt=?3 WHERE libraryId=?1 AND cardId=?2", params![library_id, card_id, now_ms()]).map_err(|e| e.to_string())?;
+    conn.execute("UPDATE kb_entity_promotion SET status='rejected' WHERE libraryId=?1 AND cardId=?2", params![library_id, card_id]).map_err(|e| e.to_string())?;
+    if !cfg!(test) { if let Ok(root) = root_path(conn, library_id) { let _ = move_to_recycle(&root, card_id); } }
+    Ok(())
+}
+
+pub fn restore_card(conn: &Connection, library_id: &str, card_id: &str) -> Result<(), String> {
+    ensure_schema(conn)?;
+    ensure_access(conn, library_id, None)?;
+    conn.execute("UPDATE kb_card SET status='active',revision=revision+1,updatedAt=?3 WHERE libraryId=?1 AND cardId=?2 AND status='retracted'", params![library_id, card_id, now_ms()]).map_err(|e| e.to_string())?;
+    conn.execute("UPDATE kb_entity_promotion SET status='accepted' WHERE libraryId=?1 AND cardId=?2", params![library_id, card_id]).map_err(|e| e.to_string())?;
+    if !cfg!(test) { if let Ok(root) = root_path(conn, library_id) { let _ = restore_from_recycle(&root, card_id); } }
+    Ok(())
+}
+
+pub fn recycled_cards(conn: &Connection, library_id: &str) -> Result<Vec<Card>, String> {
+    ensure_schema(conn)?;
+    ensure_access(conn, library_id, None)?;
+    let mut stmt = conn.prepare("SELECT cardId,libraryId,relativeUri,cardType,subtype,title,body,qualifier,origin,status,revision,createdAt,updatedAt FROM kb_card WHERE libraryId=?1 AND status='retracted' ORDER BY updatedAt DESC").map_err(|e| e.to_string())?;
+    let cards = stmt.query_map([library_id], row_to_card).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    hydrate(conn, cards)
+}
+
+#[tauri::command]
+pub fn kb_card_promote_entities(library_id: String) -> Result<PromoteSummary, String> {
+    let conn = db::knowledge_connection()?;
+    promote_entities(&conn, &library_id)
+}
+
+#[tauri::command]
+pub fn kb_card_delete(library_id: String, card_id: String) -> Result<(), String> {
+    let conn = db::knowledge_connection()?;
+    delete_card(&conn, &library_id, &card_id)
+}
+
+#[tauri::command]
+pub fn kb_card_restore(library_id: String, card_id: String) -> Result<(), String> {
+    let conn = db::knowledge_connection()?;
+    restore_card(&conn, &library_id, &card_id)
+}
+
+#[tauri::command]
+pub fn kb_card_recycle_list(library_id: String) -> Result<Vec<Card>, String> {
+    let conn = db::knowledge_connection()?;
+    recycled_cards(&conn, &library_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1249,6 +1374,28 @@ mod tests {
         let quality = quality(&conn, "lib").unwrap();
         assert!(quality.total >= 1);
         assert!(quality.orphan >= 1);
+    }
+    #[test]
+    fn promotion_creates_concept_card_for_frequent_entity() {
+        let conn = conn();
+        for index in 0..3 {
+            create(&conn, "lib", input("claim", &format!("主张{index}"), "n1", "可以独立检验的断言")).unwrap();
+        }
+        let summary = promote_entities(&conn, "lib").unwrap();
+        assert!(summary.created >= 1);
+        let concept: i64 = conn.query_row("SELECT COUNT(*) FROM kb_card WHERE libraryId='lib' AND cardType='concept' AND status='proposed'", [], |row| row.get(0)).unwrap();
+        assert!(concept >= 1);
+    }
+    #[test]
+    fn delete_moves_card_to_recycle_and_restore() {
+        let conn = conn();
+        let card = create(&conn, "lib", input("claim", "可回收卡片", "n1", "可以独立检验的断言")).unwrap();
+        delete_card(&conn, "lib", &card.card_id).unwrap();
+        assert_eq!(recycled_cards(&conn, "lib").unwrap().len(), 1);
+        restore_card(&conn, "lib", &card.card_id).unwrap();
+        assert_eq!(recycled_cards(&conn, "lib").unwrap().len(), 0);
+        let status: String = conn.query_row("SELECT status FROM kb_card WHERE libraryId='lib' AND cardId=?1", [&card.card_id], |row| row.get(0)).unwrap();
+        assert_eq!(status, "active");
     }
     #[test]
     fn project_without_grant_is_denied() {

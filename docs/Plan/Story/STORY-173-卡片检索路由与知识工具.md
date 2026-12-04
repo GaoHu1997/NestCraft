@@ -49,3 +49,7 @@
 ## 实现记录（2026-12-04，P2）
 
 已实现 `kb_cards_search`（枢纽优先、无枢纽回退标记）、`kb_cards_quality`（实时锚点复核/孤儿/重复/枢纽覆盖）与 `kb_cards_faces`（枢纽成员、谓词分布、时间桶）；前端提供搜索框、质量面板与面面板。`cargo check --lib --tests` 与 `npm run build` 通过；4 个 AI 工具（knowledge_cards 等）尚未接入 `ai_tools.rs`，真实检索质量与用户验收未做。
+
+## P4 收尾记录（2026-12-04）
+
+`knowledge_cards` 只读工具已注册（search/card/hub），并加入平台权限、策略、工具组与白名单；项目侧只返回已确认卡片与断言边。工具数量常量与标签同步更新；测试编译通过，执行受环境阻断，真实模型工具调用未验。

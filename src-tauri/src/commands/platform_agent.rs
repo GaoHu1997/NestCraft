@@ -641,7 +641,7 @@ pub(crate) fn parse_stream_lines(
 /// CR-069 首版 13 项基线（历史）。CR-086 起平台 runtime 直接使用工作台工具目录全部启用项，
 /// 并追加 MCP 缓存工具与技能读取；本常量仅保留给历史测试断言，不再参与可见性过滤。
 #[allow(dead_code)]
-pub(crate) const PLATFORM_TOOL_ALLOWLIST: [&str; 13] = [
+pub(crate) const PLATFORM_TOOL_ALLOWLIST: [&str; 14] = [
     "get_context",
     "list_projects",
     "get_requirements",
@@ -650,6 +650,7 @@ pub(crate) const PLATFORM_TOOL_ALLOWLIST: [&str; 13] = [
     "list_kbs",
     "knowledge_list",
     "knowledge_search",
+    "knowledge_cards",
     "knowledge_read",
     "knowledge_read_many",
     "fs_read",
@@ -2934,7 +2935,7 @@ mod tests {
     /// T-090-04：白名单项数与常量一致，且每项都存在于工作台工具目录（防改漏）。
     #[test]
     fn t090_04_allowlist_matches_catalog() {
-        assert_eq!(PLATFORM_TOOL_ALLOWLIST.len(), 13);
+        assert_eq!(PLATFORM_TOOL_ALLOWLIST.len(), 14);
         let catalog = crate::commands::ai_tools::workbench_tools();
         for name in PLATFORM_TOOL_ALLOWLIST {
             assert!(
