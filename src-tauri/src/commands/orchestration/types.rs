@@ -14,6 +14,16 @@ pub struct FlowNode {
     #[serde(default = "empty_object")]
     pub config: Value,
 }
+impl FlowNode {
+    pub fn uses_execution_cli(&self) -> bool {
+        self.kind == "exec"
+            || (self.kind == "join" && cfg_str(&self.config, "mode", "local") == "model")
+    }
+
+    pub fn is_parallel_branch(&self) -> bool {
+        self.kind == "branch" && cfg_str(&self.config, "mode", "conditional") == "parallel"
+    }
+}
 fn empty_object() -> Value {
     json!({})
 }
@@ -136,6 +146,8 @@ pub struct PlanExecutor {
     pub cli: String,
     pub provider_id: String,
     pub model: String,
+    #[serde(default)]
+    pub effort: String,
     pub permission: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

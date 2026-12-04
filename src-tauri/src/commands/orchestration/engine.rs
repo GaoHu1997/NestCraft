@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 pub fn edge_states(def: &FlowDefinition, nodes: &[NodeRun]) -> BTreeMap<String, String> {
     let by: BTreeMap<_, _> = nodes.iter().map(|n| (n.node_id.as_str(), n)).collect();
+    let parallel: std::collections::BTreeSet<_> = def.nodes.iter()
+        .filter(|node| node.is_parallel_branch()).map(|node| node.id.as_str()).collect();
     def.edges
         .iter()
         .map(|edge| {
@@ -14,7 +16,7 @@ pub fn edge_states(def: &FlowDefinition, nodes: &[NodeRun]) -> BTreeMap<String, 
                     "blocked"
                 }
                 Some(n) if n.status == "succeeded" => {
-                    if n.kind == "branch" {
+                    if n.kind == "branch" && !parallel.contains(edge.from.as_str()) {
                         let selected = n
                             .output
                             .as_deref()
@@ -44,7 +46,7 @@ pub struct Move {
     pub reason: Option<String>,
     pub output: Option<String>,
 }
-pub fn advance(def: &FlowDefinition, nodes: &[NodeRun]) -> Vec<Move> {
+pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Vec<Move> {
     let edges = edge_states(def, nodes);
     let mut moves = vec![];
     for node in nodes
@@ -94,12 +96,14 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun]) -> Vec<Move> {
             continue;
         }
         let (status, reason, output) = match spec.kind.as_str() {
-            "join" => ("succeeded".into(), None, Some("{}".into())),
+            "join" if !spec.uses_execution_cli() => ("succeeded".into(), None, Some("{}".into())),
+            "human" => ("waiting_human".into(), Some("等待本机用户确认".into()), None),
             "end" => (
                 cfg_str(&spec.config, "status", "succeeded").into(),
                 None,
                 Some("{}".into()),
             ),
+            "branch" if spec.is_parallel_branch() => ("succeeded".into(), None, Some("{}".into())),
             "branch" => {
                 let source = cfg_str(&spec.config, "source", "");
                 let value = nodes
@@ -129,6 +133,10 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun]) -> Vec<Move> {
                     Err(e) => ("failed".into(), Some(e), None),
                 }
             }
+            "system" => match system_output(spec, snapshots, def, nodes, &edges) {
+                Ok(output) => ("succeeded".into(), None, Some(output.to_string())),
+                Err(error) => ("failed".into(), Some(error), None),
+            },
             _ => ("ready".into(), Some("等待项目并发槽".into()), None),
         };
         if status != node.status {
@@ -141,6 +149,58 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun]) -> Vec<Move> {
         }
     }
     moves
+}
+
+fn system_output(
+    node: &FlowNode,
+    snapshots: &Value,
+    definition: &FlowDefinition,
+    runs: &[NodeRun],
+    edges: &BTreeMap<String, String>,
+) -> Result<Value, String> {
+    let action = cfg_str(&node.config, "action", "checkpoint");
+    let files = snapshots.get(&node.id).and_then(Value::as_array);
+    let file_count = files.map_or(0, Vec::len);
+    let output = cfg_str(&node.config, "outputLabel", "");
+    match action {
+        "checkpoint" => Ok(json!({"action":action,"output":output})),
+        "source_manifest" => {
+            let scope = snapshots.get("__sourceScope")
+                .filter(|scope| scope["manifestHash"].as_str().is_some())
+                .ok_or("缺少已确认的源码清单")?;
+            Ok(json!({"action":action,"output":output,"manifestHash":scope["manifestHash"],"fileCount":scope["fileCount"],"excludedDirs":scope["excludedDirs"]}))
+        }
+        "input_snapshot" => {
+            let frozen: Vec<_> = files.into_iter().flatten().map(|file| {
+                json!({"path":file["path"],"hash":file["hash"]})
+            }).collect();
+            Ok(json!({"action":action,"output":output,"files":frozen}))
+        }
+        "require_input" => {
+            let by_id: BTreeMap<_, _> = runs.iter().map(|run| (run.node_id.as_str(), run)).collect();
+            let mut visited = std::collections::BTreeSet::new();
+            let mut pending = vec![node.id.as_str()];
+            while let Some(target) = pending.pop() {
+                for edge in definition.edges.iter().filter(|edge| edge.to == target && edges[&edge.id] == "active") {
+                    if !visited.insert(edge.from.as_str()) {
+                        continue;
+                    }
+                    if by_id.get(edge.from.as_str()).is_some_and(|run| {
+                        matches!(run.kind.as_str(), "exec" | "review" | "human" | "system" | "join")
+                            && run.output.as_deref().is_some_and(|text| !matches!(text.trim(), "" | "{}"))
+                    }) {
+                        return Ok(json!({"action":action,"output":output,"fileCount":file_count}));
+                    }
+                    pending.push(edge.from.as_str());
+                }
+            }
+            if file_count == 0 {
+                return Err("没有可用的上游输入或固定文件".into());
+            }
+            Ok(json!({"action":action,"output":output,"fileCount":file_count}))
+        }
+        _ => Err("本地动作无效".into()),
+    }
 }
 pub fn outcome(nodes: &[NodeRun]) -> Option<&'static str> {
     if nodes.iter().any(|n| n.status == "waiting_human") {
@@ -230,9 +290,9 @@ mod tests {
             node("d", "join", "pending"),
         ];
         let g = graph(&[("b", "d"), ("c", "d")], &ns);
-        assert!(advance(&g, &ns).is_empty());
+        assert!(advance(&g, &ns, &Value::Null).is_empty());
         ns[1].status = "failed".into();
-        let mv = advance(&g, &ns);
+        let mv = advance(&g, &ns, &Value::Null);
         assert_eq!(mv[0].status, "blocked");
         assert!(mv[0].reason.as_ref().unwrap().contains('c'));
     }
@@ -244,7 +304,7 @@ mod tests {
             node("join", "join", "pending"),
         ];
         let g = graph(&[("a", "join"), ("b", "join")], &ns);
-        assert_eq!(advance(&g, &ns)[0].status, "succeeded");
+        assert_eq!(advance(&g, &ns, &Value::Null)[0].status, "succeeded");
     }
     #[test]
     fn all_unselected_skips_but_unresolved_never_skips() {
@@ -254,8 +314,8 @@ mod tests {
             node("j", "join", "pending"),
         ];
         let g = graph(&[("a", "j"), ("b", "j")], &ns);
-        assert!(advance(&g, &ns).is_empty());
+        assert!(advance(&g, &ns, &Value::Null).is_empty());
         ns[1].status = "skipped".into();
-        assert_eq!(advance(&g, &ns)[0].status, "skipped");
+        assert_eq!(advance(&g, &ns, &Value::Null)[0].status, "skipped");
     }
 }

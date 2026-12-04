@@ -242,6 +242,7 @@ fn available_capabilities(
                         "displayName": model.display_name,
                         "protocol": protocol,
                         "effort": model.default_effort,
+                        "executionEfforts": model.efforts.keys().filter(|effort| super::runtime::supports_native_effort(cli, effort)).collect::<Vec<_>>(),
                         "reviewEligible": matches!(cli.as_str(), "claude" | "codex")
                     }));
                 }
@@ -307,6 +308,20 @@ fn candidate_default_effort(capabilities: &[Value], target: &Value) -> String {
         .and_then(|row| row["effort"].as_str())
         .unwrap_or("")
         .to_string()
+}
+
+fn candidate_execution_effort(capabilities: &[Value], target: &Value) -> Result<String, String> {
+    let row = capabilities.iter().find(|row| row["cli"] == target["cli"] && row["providerId"] == target["providerId"] && row["model"] == target["model"]);
+    let supports = |level: &str| row.and_then(|row| row["executionEfforts"].as_array())
+        .is_some_and(|levels| levels.iter().any(|allowed| allowed.as_str() == Some(level)));
+    if let Some(effort) = target.get("effort") {
+        return match effort.as_str() {
+            Some(level) if level.is_empty() || supports(level) => Ok(level.into()),
+            _ => Err("AI_PLAN_ROUTE：编排草稿使用了当前 CLI 或模型不支持的思考等级".into()),
+        };
+    }
+    let default = candidate_default_effort(capabilities, target);
+    Ok(if supports(&default) { default } else { String::new() })
 }
 
 /// 纯转换：把模型 JSON 转为宿主可校验的流程定义。无网络，可单测。
@@ -381,7 +396,7 @@ pub fn build_definition(
                 "cli": text(raw, "cli"),
                 "providerId": text(raw, "providerId"),
                 "model": text(raw, "model"),
-                "effort": candidate_default_effort(capabilities, raw),
+                "effort": candidate_execution_effort(capabilities, raw)?,
                 "permission": permission(&text(raw, "permission"), reverse)?,
                 "prompt": prompt,
                 "rationale": rationale,
@@ -545,7 +560,7 @@ pub fn draft(app: &tauri::AppHandle, input: &AiDraftInput) -> Result<AiDraftResu
 逆向所有 exec 必须使用 plan 只读权限；不得生成 full/agent/default 权限。不得生成定时触发。
 至少一个 review 节点；并行分析节点可共享同一 depends 表示并行，随后用合并节点收敛。
 JSON 结构：
-{"summary":"一句话说明","nodes":[{"key":"唯一小写标识","kind":"exec|review","title":"节点标题","cli":"codex","providerId":"供应商id","model":"模型id","permission":"plan","prompt":"可直接执行的完整提示词","rationale":"选择该 CLI/模型与拆分的理由","depends":["上游key"],"role":"review 节点可选角色"}]}
+{"summary":"一句话说明","nodes":[{"key":"唯一小写标识","kind":"exec|review","title":"节点标题","cli":"codex","providerId":"供应商id","model":"模型id","effort":"空或能力清单 executionEfforts 中的档位","permission":"plan","prompt":"可直接执行的完整提示词","rationale":"选择该 CLI/模型与拆分的理由","depends":["上游key"],"role":"review 节点可选角色"}]}
 规则：1..=maxNodes 个节点；depends 只能引用本数组中的 key；不要引用 start/end；不要编造文件路径；在提示词中保留“只读、不修改文件、保留证据路径与未知项”的要求。
 只根据路径摘要和目录分布拆业务域，不按文件数量拆节点。"# 
     } else {
@@ -554,7 +569,7 @@ JSON 结构：
 只能使用输入 capabilities.routes 中完全匹配的 cli/providerId/model。节点类型只能是 exec 或 review（claude/codex）。
 不得使用 full 权限；默认 plan 或 default。不得生成定时触发。
 JSON 结构：
-{"summary":"一句话说明","nodes":[{"key":"唯一小写标识","kind":"exec|review","title":"节点标题","cli":"codex","providerId":"供应商id","model":"模型id","permission":"plan|default","prompt":"可直接执行的完整提示词","rationale":"选择理由","depends":["上游key"],"role":"review 节点可选角色"}]}
+{"summary":"一句话说明","nodes":[{"key":"唯一小写标识","kind":"exec|review","title":"节点标题","cli":"codex","providerId":"供应商id","model":"模型id","effort":"空或能力清单 executionEfforts 中的档位","permission":"plan|default","prompt":"可直接执行的完整提示词","rationale":"选择理由","depends":["上游key"],"role":"review 节点可选角色"}]}
 规则：1..=maxNodes 个节点；depends 只能引用本数组中的 key；不要引用 start/end；不要编造需求事实；验证失败不得写成通过。"#
     };
     let data = json!({

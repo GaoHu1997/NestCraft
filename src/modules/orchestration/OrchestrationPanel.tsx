@@ -7,11 +7,13 @@ import { ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { useApp } from "@/store/app";
 import { FlowCanvas } from "./FlowCanvas";
 import type { FlowCanvasHandle } from "./FlowCanvas";
-import { NodeInspector } from "./NodeInspector";
+import { NodeConfigDrawer } from "./NodeConfigDrawer";
+import { NodeTypeMenu } from "./NodeTypeMenu";
+import { insertOnEdge, removeFromFlow } from "./flow-edit";
 import { RunView } from "./RunView";
 import { flowTemplate, newNode } from "./templates";
 import * as api from "./api";
-import type { Capabilities, FlowDefinition, FlowDetail, FlowDirection, FlowSummary, NodeKind, PlanPrepare, ValidationIssue } from "./types";
+import type { Capabilities, FlowDefinition, FlowDetail, FlowDirection, FlowSummary, InsertableKind, PlanPrepare, ValidationIssue } from "./types";
 import { flowDateTime, nodeLabels, statusLabels } from "./types";
 import "./orchestration.css";
 
@@ -58,12 +60,14 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry }: 
   const [auth, setAuth] = useState(false), [authReason, setAuthReason] = useState(""), [authError, setAuthError] = useState("");
   const [connect, setConnect] = useState(false), [from, setFrom] = useState(""), [to, setTo] = useState(""), [condition, setCondition] = useState("");
   const [drawer, setDrawer] = useState(false), [compact, setCompact] = useState(false), [narrow, setNarrow] = useState(false);
+  const [normalizeNode, setNormalizeNode] = useState<string | null>(null);
+  const [addMenu, setAddMenu] = useState<{ edgeId: string; nodeId: string; x: number; y: number } | null>(null);
   const root = useRef<HTMLDivElement>(null), editor = useRef<HTMLDivElement>(null), canvas = useRef<FlowCanvasHandle>(null);
   const request = useRef(0), detailRequest = useRef(0), busyRef = useRef(false);
-  const listPane = usePaneWidth(`orchestration:${project.id}`, "flows", { default: 248, min: 200, max: 440, side: "left", containerRef: editor, visible: true, reserve: compact ? 0 : 320, minCenter: 260, disabled: narrow });
-  const inspectorPane = usePaneWidth(`orchestration:${project.id}`, "inspector", { default: 320, min: 280, max: 520, side: "right", containerRef: editor, visible: true, reserve: listPane.width, minCenter: 260, disabled: compact });
+  const listPane = usePaneWidth(`orchestration:${project.id}`, "flows", { default: 218, min: 180, max: 360, side: "left", containerRef: editor, visible: true, reserve: 0, minCenter: 320, disabled: narrow });
   const draft = selectedFlow ? drafts[selectedFlow] : undefined;
   const definition = draft?.detail.definition;
+  const definitionRef = useRef(definition); definitionRef.current = definition;
   const draftDirection = draft?.detail.direction ?? direction;
   const authorized = cap?.authorized === true;
   const authLoaded = cap !== null;
@@ -104,11 +108,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry }: 
     return () => { detailRequest.current++; };
   }, [project.id, selectedFlow]);
   useEffect(() => { if (!root.current) return; const observer = new ResizeObserver(([entry]) => { setCompact(entry.contentRect.width < 980); setNarrow(entry.contentRect.width < 650); }); observer.observe(root.current); return () => observer.disconnect(); }, []);
-  useEffect(() => {
-    if (!drawer || !compact) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); setDrawer(false); if (selectedNode) canvas.current?.focus(selectedNode); } };
-    window.addEventListener("keydown", close); return () => window.removeEventListener("keydown", close);
-  }, [drawer, compact, selectedNode]);
+  useEffect(() => { setDrawer(false); setAddMenu(null); setNormalizeNode(null); }, [selectedFlow, view]);
   useEffect(() => {
     let ended = false; const stops: (() => void)[] = [];
     void listen<{ projectId: string; runId: string; status: string }>("orchestration-notification", event => {
@@ -131,7 +131,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry }: 
     setIssues([]);
   };
   const updateName = (name: string) => { if (selectedFlow) { setDrafts(old => ({ ...old, [selectedFlow]: { ...old[selectedFlow], detail: { ...old[selectedFlow].detail, name }, dirty: true } })); invalidatePlan(selectedFlow); } };
-  const selectNode = (id: string | null) => { setSelectedNode(id); if (id) setDrawer(true); };
+  const selectNode = (id: string | null) => { setSelectedNode(id); setNormalizeNode(null); setDrawer(!!id); };
   const adopt = (detail: FlowDetail, previousId = selectedFlow) => { setDrafts(old => { const next = { ...old }; if (previousId && previousId !== detail.id) delete next[previousId]; next[detail.id] = { detail, dirty: false, isNew: false, history: old[previousId ?? ""]?.history ?? [] }; return next; }); invalidatePlan(detail.id); setSelectedFlow(detail.id); setDirection(detail.direction); void load(true); };
   const save = async (): Promise<FlowDetail | null> => {
     if (!draft || !selectedFlow) return null;
@@ -146,8 +146,12 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry }: 
     finally { busyRef.current = false; setBusy(false); }
   };
   const schedule = (flow: FlowSummary) => void operate(async () => { const detail = await api.flowSchedule(project.id, flow.id, !flow.enabled); setFlows(old => old.map(item => item.id === detail.id ? detail : item)); setDrafts(old => { const local = old[detail.id]; return local ? { ...old, [detail.id]: { ...local, detail: { ...local.detail, enabled: detail.enabled, nextRuns: detail.nextRuns } } } : old; }); toast(detail.enabled ? "定时调度已启用；仅在应用运行期间触发。" : "调度已暂停，历史运行保留。"); });
-  const add = (kind: NodeKind) => { if (!definition) return; const node = newNode(kind, definition.nodes.length, models, clis, cap?.reviewClis ?? []); updateDefinition({ ...definition, nodes: [...definition.nodes, node] }); selectNode(node.id); };
-  const remove = () => { if (!definition || !selectedNode) return; updateDefinition({ ...definition, nodes: definition.nodes.filter(node => node.id !== selectedNode), edges: definition.edges.filter(edge => edge.id !== selectedNode && edge.from !== selectedNode && edge.to !== selectedNode) }); setSelectedNode(null); };
+  const createNode = (kind: InsertableKind) => newNode(kind, definition?.nodes.length ?? 0, models, clis, cap?.reviewClis ?? []);
+  const removeNode = (id: string) => {
+    if (!definition || !authorized || busy) return;
+    try { updateDefinition(removeFromFlow(definition, id)); setSelectedNode(null); setDrawer(false); }
+    catch (error) { toast(errorText(error), "warn"); }
+  };
   const undo = () => { if (!selectedFlow) return; setDrafts(old => { const value = old[selectedFlow], prior = value.history[value.history.length - 1]; return prior ? { ...old, [selectedFlow]: { ...value, detail: { ...value.detail, definition: prior }, history: value.history.slice(0, -1), dirty: true } } : old; }); invalidatePlan(selectedFlow); setIssues([]); };
   const createFlow = () => {
     const id = `local:${crypto.randomUUID()}`, definition = flowTemplate(template, models, clis, cap?.reviewClis ?? []);
@@ -156,30 +160,13 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry }: 
     setDirection(definition.direction ?? "forward");
   };
   const openNew = (next: FlowDirection | "blank" | "weekly" = direction) => { setTemplate(next); setNewName(project.kind === "work" || next === "weekly" ? "办公流程" : next === "reverse" ? "源码逆向编排" : next === "forward" ? "正向开发编排" : "新流程"); setCreate(true); };
-  const insertAfter = (nodeId: string) => {
-    if (!definition) return;
-    const node = newNode("exec", definition.nodes.length, models, clis, cap?.reviewClis ?? []);
-    node.title = "新执行节点";
-    const outgoing = definition.edges.filter(edge => edge.from === nodeId);
-    if (outgoing.length !== 1) {
-      updateDefinition({ ...definition, nodes: [...definition.nodes, node] });
-      selectNode(node.id);
-      return;
-    }
-    const original = outgoing[0];
-    const edges = definition.edges.map(edge => edge.id === original.id ? { ...edge, from: node.id } : edge);
-    edges.push({ id: crypto.randomUUID(), from: nodeId, to: node.id, condition: null });
-    updateDefinition({ ...definition, nodes: [...definition.nodes, node], edges });
-    selectNode(node.id);
+  const insertAfter = (nodeId: string, edgeId: string, anchor: DOMRect) => {
+    if (authorized && !busy) setAddMenu({ nodeId, edgeId, x: anchor.right, y: anchor.top });
   };
-  const setDependencies = (nodeId: string, upstreamIds: string[]) => {
-    if (!definition) return;
-    const existing = definition.edges.filter(edge => edge.to === nodeId);
-    const kept = existing.filter(edge => upstreamIds.includes(edge.from));
-    const additions = upstreamIds
-      .filter(id => !existing.some(edge => edge.from === id))
-      .map(id => ({ id: crypto.randomUUID(), from: id, to: nodeId, condition: null }));
-    updateDefinition({ ...definition, edges: [...definition.edges.filter(edge => edge.to !== nodeId), ...kept, ...additions] });
+  const insertKind = (kind: InsertableKind) => {
+    if (!definition || !addMenu || !authorized || busy) return;
+    try { const result = insertOnEdge(definition, addMenu.edgeId, kind, createNode); updateDefinition(result.definition); setAddMenu(null); selectNode(result.nodeId); }
+    catch (error) { toast(errorText(error), "warn"); }
   };
   const generateAiDraft = async () => {
     if (aiBusy) return;
@@ -254,9 +241,9 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry }: 
   const planStatusLabel = !draft ? "" : draft.isNew ? "草稿 · 未保存" : draft.dirty ? "有未确认修改" : planConfirmed ? "计划已确认" : selectedPlan ? "计划已生成 · 待确认" : draft.detail.publishedVersionId ? "已发布 · 待确认" : "未发布";
   const planTone = draft ? (draft.isNew || draft.dirty ? "invalid" : planConfirmed ? "confirmed" : "") : "";
   const planHashText = selectedPlan?.planHash ?? draft?.detail.publishedPlanHash ?? draft?.detail.draftPlanHash ?? "";
-  const executorRows = selectedPlan ? Object.entries(selectedPlan.executors.reduce<Record<string, number>>((acc, row) => { const key = `${row.cli}${row.model ? ` / ${row.model}` : ""}`; acc[key] = (acc[key] ?? 0) + 1; return acc; }, {})).map(([key, count]) => `${key} × ${count}`) : [];
+  const executorRows = selectedPlan ? Object.entries(selectedPlan.executors.reduce<Record<string, number>>((acc, row) => { const key = `${row.cli}${row.model ? ` / ${row.model}` : ""}${row.kind === "review" && !row.effort ? "" : ` / ${row.effort || "不指定"}`}`; acc[key] = (acc[key] ?? 0) + 1; return acc; }, {})).map(([key, count]) => `${key} × ${count}`) : [];
 
-  return <div className={`orch-panel ${compact ? "compact" : ""} ${narrow ? "narrow" : ""}`} ref={root} data-ui-version="UI-CR136-v1" data-testid="orchestration-panel">
+  return <div className={`orch-panel ${compact ? "compact" : ""} ${narrow ? "narrow" : ""}`} ref={root} data-ui-version="UI-CR136-v2" data-testid="orchestration-panel">
     <div className="orch-top"><h2>编排</h2>{project.kind === "code" && <div className="orch-direction-switch" role="group" aria-label="编排方向"><button className={direction === "forward" ? "on" : ""} aria-pressed={direction === "forward"} onClick={() => { setDirection("forward"); setTemplate("forward"); }}>正向</button><button className={direction === "reverse" ? "on" : ""} aria-pressed={direction === "reverse"} onClick={() => { setDirection("reverse"); setTemplate("reverse"); }}>逆向</button></div>}<div className="orch-view-switch" role="group" aria-label="编排视图"><button className={view === "edit" ? "on" : ""} onClick={() => setView("edit")}>流程</button><button className={view === "run" ? "on" : ""} onClick={() => setView("run")}>运行</button></div><span className="orch-spacer" /><div className={`orch-auth-control ${authClass}`} role="group" aria-label="项目编排授权" title={!authLoaded ? "正在读取授权状态" : authorized ? "编排执行默认已授权；撤销后阻止新的执行" : "编排执行已撤销；授权后恢复"}><span className="orch-auth-state"><span className="orch-auth-dot" aria-hidden="true" />{!authLoaded ? "读取授权…" : authorized ? "已授权" : "未授权"}</span><button className="orch-btn" disabled={!authLoaded} onClick={openAuthDialog}>{!authLoaded ? "授权…" : authorized ? "撤销授权" : "授权执行"}</button></div><button className="orch-btn ghost" onClick={() => { void load(); void loadCapabilities(); }}>刷新</button></div>
     {view === "run" ? <RunView projectId={project.id} flows={flows} initialFlowId={selectedFlow?.startsWith("local:") ? null : selectedFlow} initialRunId={runId} authorized={authorized} active={active} /> : <div className="orch-editor" ref={editor}>
       <aside className="orch-list-col" style={narrow ? undefined : listPane.style}>
@@ -282,24 +269,21 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry }: 
           <div className="orch-canvas-bar"><input className="orch-flow-name" aria-label="流程名称" value={draft.detail.name} disabled={!authorized || busy} maxLength={100} onChange={e => updateName(e.target.value)} /><span className="orch-hint">{draft.isNew ? "未保存" : `草稿 r${draft.detail.revision}`} · {draft.detail.versionNo ? `已发布 v${draft.detail.versionNo}` : "未发布"}{draft.dirty ? " · 有更改" : ""}</span><span className="orch-spacer" />
             <button className="orch-btn" disabled={busy || !authorized} onClick={() => void operate(async () => { if (await save()) toast("草稿已保存。"); })}>{issues.length ? "修复后保存" : "保存"}</button>
             <button className="orch-btn primary" disabled={busy || !authorized} onClick={() => void operate(async () => { const saved = draft.dirty || draft.isNew ? await save() : draft.detail; if (!saved) return; const published = await api.flowPublish(project.id, saved.id, saved.revision); adopt(published, saved.id); toast(`已发布 v${published.versionNo}；已有运行仍使用原版本。`); })}>发布</button>
-            <button className="orch-btn primary" disabled={busy || !canStartRun} title={!canExecute ? blockers.join("；") : !planConfirmed ? "请先确认计划" : planBlocked ? selectedPlan?.blockers.join("；") : draftDirection === "reverse" && !selectedConfirmation?.sourceConsent ? "请先勾选源码发送确认" : "按已确认计划创建运行"} onClick={startRun}>{draftDirection === "reverse" ? "开始逆向" : "开始执行"}</button>
           </div>
-          <div className="orch-canvas-tools">{(Object.keys(nodeLabels) as NodeKind[]).map(kind => <button className="orch-btn" key={kind} disabled={!authorized || busy || kind === "exec" && !canExecute || kind === "review" && (!canExecute || !reviewReady)} title={kind === "exec" && !canExecute ? blockers.join("；") : kind === "review" && !reviewReady ? "没有已核实工具隔离的评审 CLI" : ""} onClick={() => add(kind)}>＋ {nodeLabels[kind]}</button>)}<button className="orch-btn" disabled={!authorized || busy || !draft.history.length} onClick={undo}>撤销</button><button className="orch-btn" aria-label="删除" disabled={!authorized || busy || !selectedNode} onClick={remove}>删除选中</button><button className="orch-btn" disabled={!authorized || busy || definition.nodes.length < 2} onClick={() => { setFrom(currentNode?.id ?? definition.nodes[0]?.id ?? ""); setTo(definition.nodes.find(node => node.id !== currentNode?.id)?.id ?? ""); setCondition(""); setConnect(true); }}>连线</button><button className="orch-btn" onClick={() => canvas.current?.zoom("fit")}>适应画布</button><button className="orch-btn" aria-label="缩小画布" onClick={() => canvas.current?.zoom("out")}>−</button><button className="orch-btn" aria-label="放大画布" onClick={() => canvas.current?.zoom("in")}>＋</button>{compact && <button className="orch-btn" disabled={!selectedNode} onClick={() => setDrawer(true)}>属性</button>}</div>
+          <div className="orch-canvas-tools"><div><b>流程结构</b><span className="orch-hint">{definition.nodes.filter(node => !["start", "end"].includes(node.type)).length} 个节点 · 点击节点配置，连线「＋」添加</span></div><span className="orch-spacer" /><button className="orch-btn" disabled={!authorized || busy || !draft.history.length} onClick={undo}>撤销</button><button className="orch-btn" disabled={!authorized || busy || definition.nodes.length < 2} onClick={() => { setFrom(currentNode?.id ?? definition.nodes[0]?.id ?? ""); setTo(definition.nodes.find(node => node.id !== currentNode?.id)?.id ?? ""); setCondition(""); setConnect(true); }}>连线</button><button className="orch-btn" aria-label="缩小画布" onClick={() => canvas.current?.zoom("out")}>−</button><button className="orch-btn" onClick={() => canvas.current?.zoom("fit")}>适应画布</button><button className="orch-btn" aria-label="放大画布" onClick={() => canvas.current?.zoom("in")}>＋</button></div>
           {!!issues.length && <div className="orch-validation" role="alert"><b>校验问题（{issues.length}）</b>{issues.map((issue, index) => <button key={`${issue.code}:${index}`} onClick={() => { if (issue.focus) { selectNode(issue.focus); canvas.current?.focus(issue.focus); } }}>{issue.message}</button>)}</div>}
-          <div className="orch-canvas-wrap"><FlowCanvas key={draft.detail.id} ref={canvas} definition={definition} selected={selectedNode} onSelect={selectNode} onChange={updateDefinition} readonly={!authorized || busy} issues={issues} onInsertAfter={insertAfter} /></div>
+          <div className="orch-canvas-wrap"><FlowCanvas key={draft.detail.id} ref={canvas} definition={definition} selected={selectedNode} onSelect={selectNode} onChange={updateDefinition} readonly={!authorized || busy} issues={issues} onInsertAfter={insertAfter} onDelete={removeNode} onNormalize={id => { selectNode(id); setNormalizeNode(id); }} /></div>
           {selectedPlan && !!selectedPlan.blockers.length && <div className="orch-plan-blockers" role="alert"><b>确认前仍有阻塞</b>{selectedPlan.blockers.map((reason, index) => <span key={index}>{reason}</span>)}</div>}
           {selectedPlan && planConfirmed && draftDirection === "reverse" && selectedPlan.sourceScope && <div className="orch-send-confirm">
             <div className="orch-send-copy"><b>源码发送确认</b><p>本次允许 {selectedPlan.sourceScope.fileCount.toLocaleString()} 个源码文件，共 {Math.round(selectedPlan.sourceScope.totalBytes / 1024).toLocaleString()} KiB；排除 {selectedPlan.sourceScope.excludedDirs.slice(0, 6).join("、")}{selectedPlan.sourceScope.excludedDirs.length > 6 ? " 等" : ""}。服务端开始前会重新计算范围 hash。</p></div>
             <div className="orch-send-targets" aria-label="源码发送目标">{executorRows.map(row => <span key={row}>{row}</span>)}</div>
             <label className="orch-send-consent"><input type="checkbox" checked={selectedConfirmation?.sourceConsent ?? false} onChange={event => changeSourceConsent(event.currentTarget.checked)} />我确认向所示目标发送本次允许的源码</label>
           </div>}
-          <div className="orch-plan-footer"><span className="orch-plan-hash" title={planHashText}>plan: {planHashText ? `${planHashText.replace(/^sha256:/, "").slice(0, 18)}…` : "未生成"}</span><span>执行器：{executorRows.length ? executorRows.join(" · ") : "确认计划后显示"}</span><span className="orch-spacer" /><span>{selectedPlan ? (planConfirmed ? "计划已冻结 · 未执行" : "计划待确认 · 未执行") : "尚未确认"}</span></div>
+          <div className="orch-plan-footer"><span className="orch-plan-hash" title={planHashText}>plan: {planHashText ? `${planHashText.replace(/^sha256:/, "").slice(0, 18)}…` : "未生成"}</span><span>执行器：{executorRows.length ? executorRows.join(" · ") : "确认计划后显示"}</span><span className="orch-spacer" /><span>{selectedPlan ? (planConfirmed ? "计划已冻结 · 未执行" : "计划待确认 · 未执行") : "尚未确认"}</span><button className="orch-btn primary" disabled={busy || !canStartRun} title={!canExecute ? blockers.join("；") : !planConfirmed ? "请先确认计划" : planBlocked ? selectedPlan?.blockers.join("；") : draftDirection === "reverse" && !selectedConfirmation?.sourceConsent ? "请先勾选源码发送确认" : "按已确认计划创建运行"} onClick={startRun}>{draftDirection === "reverse" ? "开始逆向" : "开始执行"}</button></div>
         </>}
       </main>
-      {definition && <aside className={`orch-inspector ${compact ? "drawer" : ""} ${drawer ? "open" : ""}`} style={compact ? undefined : inspectorPane.style} aria-label="节点属性" hidden={compact && !drawer}>
-        {compact ? <button className="orch-btn orch-inspector-close" onClick={closeDrawer}>关闭属性</button> : <ResizeHandle pane={inspectorPane} label="节点属性" />}
-        <NodeInspector projectId={project.id} scope={project.kind} node={currentNode} edge={currentEdge} definition={definition} onChange={node => updateDefinition({ ...definition, nodes: definition.nodes.map(item => item.id === node.id ? node : item) })} onEdgeChange={edge => updateDefinition({ ...definition, edges: definition.edges.map(item => item.id === edge.id ? edge : item) })} onDependenciesChange={setDependencies} disabled={!authorized || busy} models={models} clis={clis} reviewClis={cap?.reviewClis ?? []} issues={issues} />
-      </aside>}
+      {definition && drawer && (currentNode || currentEdge) && <NodeConfigDrawer key={`${selectedFlow}:${selectedNode}`} projectId={project.id} scope={project.kind} definition={definition} node={currentNode} edge={currentEdge} disabled={!authorized || busy} models={models} clis={clis} reviewClis={cap?.reviewClis ?? []} createNode={createNode} onDelete={removeNode} onClose={closeDrawer} normalizeOnOpen={normalizeNode === selectedNode} onSave={(next, original) => { if (JSON.stringify(original) !== JSON.stringify(definitionRef.current)) throw new Error("草稿已发生变化，请重新打开节点配置。"); updateDefinition(next); }} />}
+      {definition && addMenu && <NodeTypeMenu anchor={{ x: addMenu.x, y: addMenu.y }} title={definition.nodes.find(node => node.id === addMenu.nodeId)?.title ?? "节点"} disabled={{ ...(!canExecute ? { exec: blockers.join("；") } : {}), ...(!canExecute || !reviewReady ? { review: "没有已核实隔离的评审 CLI" } : {}) }} onChoose={insertKind} onClose={() => setAddMenu(null)} />}
     </div>}
     {create && <Modal title="新建编排草稿" onClose={() => setCreate(false)} width={460} footer={<><button className="orch-btn" onClick={() => setCreate(false)}>取消</button><button className="orch-btn primary" disabled={!newName.trim() || template === "weekly" && (!canExecute || !reviewReady)} onClick={createFlow}>创建草稿</button></>}><div className="orch-dialog-content"><div className="orch-field"><label htmlFor="orch-new-name">流程名称</label><input id="orch-new-name" autoFocus value={newName} maxLength={100} onChange={e => setNewName(e.target.value)} /></div><div className="orch-field"><label htmlFor="orch-template">方向预设</label><select id="orch-template" value={template} onChange={e => setTemplate(e.target.value as "blank" | "weekly" | FlowDirection)}><option value="blank">空白流程</option><option value="forward">正向：需求快照 → 实现 → 验证 → 同步 → 人工验收</option><option value="reverse">逆向：源码范围 → 并行调研 → 合并 → 评审 → 人工接入</option><option value="weekly" disabled={!canExecute || !reviewReady}>周报：资料汇总 → 评审 → 成果草稿</option></select></div><p className="orch-hint">模板只创建可编辑的节点、CLI、模型与连线，不保存、不发布、不执行。AI 生成走独立入口。</p>{(!canExecute || !reviewReady) && <p className="orch-error">周报模板需要项目执行授权、可用模型与受限评审 CLI。</p>}</div></Modal>}
     {aiOpen && <Modal title="AI 生成编排草稿" onClose={() => { if (!aiBusy) setAiOpen(false); }} width={560} footer={<><button className="orch-btn" disabled={aiBusy} onClick={() => setAiOpen(false)}>取消</button><button className="orch-btn primary" disabled={aiBusy || !aiProvider || !aiModel || models.length === 0} onClick={() => void generateAiDraft()}>{aiBusy ? "规划中…" : "生成草稿"}</button></>}><div className="orch-dialog-content">
