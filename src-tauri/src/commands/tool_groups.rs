@@ -20,7 +20,7 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
         label: "知识库",
         tools: &[
             "knowledge_list", "knowledge_search", "knowledge_read",
-            "knowledge_write", "knowledge_publish", "knowledge_delete", "knowledge_read_many", "knowledge_links", "knowledge_graph", "knowledge_entities",
+            "knowledge_write", "knowledge_publish", "knowledge_delete", "knowledge_read_many", "knowledge_links", "knowledge_graph", "knowledge_entities", "knowledge_cards",
             "knowledge_create", "knowledge_update", "knowledge_recycle", "knowledge_restore", "knowledge_operation_status",
 
         ],

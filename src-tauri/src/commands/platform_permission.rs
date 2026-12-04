@@ -66,7 +66,7 @@ fn readonly_tool(name: &str) -> bool {
         "get_context" | "list_projects" | "get_requirements" | "read_requirement_doc"
         | "list_kbs" | "list_servers" | "read_skill" | "fs_read" | "fs_grep" | "fs_glob"
         | "knowledge_list" | "knowledge_search" | "knowledge_read" | "knowledge_read_many"
-        | "knowledge_links" | "knowledge_entities" | "knowledge_graph"
+        | "knowledge_links" | "knowledge_entities" | "knowledge_graph" | "knowledge_cards"
         | "memory_search" | "memory_list" | "profile_get"
         | "context_status" | "search_context" | "read_context" | "list_subagents"
     )

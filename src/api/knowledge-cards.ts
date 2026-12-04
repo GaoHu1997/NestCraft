@@ -102,3 +102,9 @@ export const kbCardsSearch = (libraryId: string, query: string, projectId?: stri
   invoke<CardSearchResult>('kb_cards_search', { libraryId, query, projectId: projectId ?? null });
 export const kbCardsQuality = (libraryId: string) => invoke<CardQuality>('kb_cards_quality', { libraryId });
 export const kbCardsFaces = (libraryId: string) => invoke<CardFaces>('kb_cards_faces', { libraryId });
+
+export interface PromoteSummary { created: number; skipped: number; }
+export const kbCardPromoteEntities = (libraryId: string) => invoke<PromoteSummary>('kb_card_promote_entities', { libraryId });
+export const kbCardDelete = (libraryId: string, cardId: string) => invoke<void>('kb_card_delete', { libraryId, cardId });
+export const kbCardRestore = (libraryId: string, cardId: string) => invoke<void>('kb_card_restore', { libraryId, cardId });
+export const kbCardRecycleList = (libraryId: string) => invoke<KnowledgeCard[]>('kb_card_recycle_list', { libraryId });
