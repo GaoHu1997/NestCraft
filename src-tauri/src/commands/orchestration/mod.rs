@@ -161,7 +161,7 @@ pub fn orchestration_source_scope(
 fn plan_executors(definition: &FlowDefinition) -> Vec<PlanExecutor> {
     let mut rows = vec![];
     for node in &definition.nodes {
-        if node.kind == "exec" {
+        if node.uses_execution_cli() {
             rows.push(PlanExecutor {
                 node_id: node.id.clone(),
                 title: node.title.clone(),
@@ -169,6 +169,7 @@ fn plan_executors(definition: &FlowDefinition) -> Vec<PlanExecutor> {
                 cli: cfg_str(&node.config, "cli", "").to_string(),
                 provider_id: cfg_str(&node.config, "providerId", "").to_string(),
                 model: cfg_str(&node.config, "model", "").to_string(),
+                effort: cfg_str(&node.config, "effort", "").to_string(),
                 permission: cfg_str(&node.config, "permission", "plan").to_string(),
             });
         } else if node.kind == "review" {
@@ -186,6 +187,7 @@ fn plan_executors(definition: &FlowDefinition) -> Vec<PlanExecutor> {
                     cli: cfg_str(member, "cli", "").to_string(),
                     provider_id: cfg_str(member, "providerId", "").to_string(),
                     model: cfg_str(member, "model", "").to_string(),
+                    effort: cfg_str(member, "effort", "").to_string(),
                     permission: "plan".into(),
                 });
             }
@@ -607,7 +609,7 @@ pub async fn orchestration_files(project_id: String) -> Result<Value, String> {
 pub fn orchestration_artifacts(project_id: String) -> Result<Vec<Value>, String> {
     with_conn(|c| {
         store::project(c, &project_id, None)?;
-        let mut q=c.prepare("SELECT runId,id,artifactJson,endedAt FROM orchestration_node_run WHERE projectId=?1 AND artifactJson IS NOT NULL AND status='succeeded' ORDER BY endedAt DESC LIMIT 500").map_err(|e|e.to_string())?;
+        let mut q=c.prepare("SELECT runId,id,artifactJson,endedAt FROM orchestration_node_run WHERE projectId=?1 AND status='succeeded' AND CASE WHEN json_valid(artifactJson) THEN json_extract(artifactJson,'$.kind') END='draft' ORDER BY endedAt DESC LIMIT 500").map_err(|e|e.to_string())?;
         let out = q
             .query_map([&project_id], |r| {
                 let text: String = r.get(2)?;

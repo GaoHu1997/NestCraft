@@ -14,6 +14,8 @@ use tokio::{
     sync::watch,
 };
 
+const MAX_CLI_RESULT_BYTES: usize = 16 * 1024 * 1024;
+
 static JOBS: OnceLock<Mutex<HashMap<String, (String, String, watch::Sender<bool>)>>> =
     OnceLock::new();
 static SLOTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
@@ -277,6 +279,50 @@ pub fn ensure_cli(conn: &rusqlite::Connection, cli: &str) -> Result<(), String> 
     }
     Ok(())
 }
+
+pub(super) fn supports_native_effort(cli: &str, effort: &str) -> bool {
+    effort.is_empty() || match cli {
+        "codex" => matches!(effort, "off" | "minimal" | "low" | "medium" | "high" | "xhigh"),
+        "claude" => matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
+        "grok" => matches!(effort, "minimal" | "low" | "medium" | "high" | "xhigh" | "max"),
+        _ => false,
+    }
+}
+
+fn validate_executor(
+    conn: &rusqlite::Connection,
+    providers: &[crate::models::Provider],
+    config: &Value,
+    review_only: bool,
+) -> Result<(), String> {
+    let cli = cfg_str(config, "cli", "");
+    ensure_cli(conn, cli)?;
+    if review_only && !matches!(cli, "claude" | "codex") {
+        return Err(format!("permission_denied：{cli} 尚无已验证的无工具评审通道，请选Claude或Codex成员"));
+    }
+    let provider = cfg_str(config, "providerId", "");
+    let model = cfg_str(config, "model", "");
+    let effort = if review_only { "" } else { cfg_str(config, "effort", "") };
+    let invalid_effort = "config_missing：当前 CLI 或模型不支持所选思考等级，请重新选择";
+    if !review_only && (config.get("effort").is_some_and(|value| !value.is_null() && !value.is_string()) || !supports_native_effort(cli, effort)) {
+        return Err(invalid_effort.into());
+    }
+    if provider == crate::commands::model_routing::ROUTE_PROVIDER_ID {
+        let protocol = crate::commands::model_route::cli_protocol(cli)?;
+        crate::commands::model_routing::validate_selection(conn, model, protocol, Some(effort).filter(|level| !level.is_empty()))
+            .map_err(|error| format!("config_missing：{error}"))?;
+    } else {
+        crate::commands::model_route::resolve_for_cli(providers, provider, cli, model)
+            .map_err(|error| format!("config_missing：{error}"))?;
+        if !effort.is_empty() && !providers.iter().find(|item| item.id == provider)
+            .and_then(|item| item.models.iter().find(|item| item.model_id == model))
+            .is_some_and(|item| item.efforts.contains_key(effort)) {
+            return Err(invalid_effort.into());
+        }
+    }
+    Ok(())
+}
+
 pub fn preflight(
     conn: &rusqlite::Connection,
     pid: &str,
@@ -286,7 +332,7 @@ pub fn preflight(
     let providers = if def
         .nodes
         .iter()
-        .any(|n| matches!(n.kind.as_str(), "exec" | "review"))
+        .any(|node| node.uses_execution_cli() || node.kind == "review")
     {
         crate::commands::providers::load_providers_inner(conn)?
     } else {
@@ -301,27 +347,13 @@ pub fn preflight(
                 .as_array()
                 .map(|a| a.iter().collect())
                 .unwrap_or_default()
-        } else if node.kind == "exec" {
+        } else if node.uses_execution_cli() {
             vec![&node.config]
         } else {
             vec![]
         };
         for config in members {
-            let cli = cfg_str(config, "cli", "");
-            ensure_cli(conn, cli)?;
-            if node.kind == "review" && !matches!(cli, "claude" | "codex") {
-                return Err(format!(
-                    "permission_denied：{cli} 尚无已验证的无工具评审通道，请选Claude或Codex成员"
-                ));
-            }
-            let provider = cfg_str(config, "providerId", "");
-            let model = cfg_str(config, "model", "");
-            if provider == crate::commands::model_routing::ROUTE_PROVIDER_ID {
-                let protocol = crate::commands::model_route::cli_protocol(cli)?;
-                crate::commands::model_routing::validate_selection(conn, model, protocol, None)?;
-            } else {
-                crate::commands::model_route::resolve_for_cli(&providers, provider, cli, model)?;
-            }
+            validate_executor(conn, &providers, config, node.kind == "review")?;
         }
     }
     Ok(())
@@ -330,21 +362,27 @@ async fn execute_node(
     app: &tauri::AppHandle,
     detail: &RunDetail,
     node: &NodeRun,
-    mut abort: watch::Receiver<bool>,
+    abort: watch::Receiver<bool>,
 ) -> Result<(), String> {
     let pid = &detail.summary.project_id;
     let rid = &detail.summary.id;
-    let (input, consumed, root) = with_conn(|conn| {
+    let (sources, root) = with_conn(|conn| {
         store::authorized(conn, pid)?;
         let current = run::get(conn, pid, rid)?;
         if current.summary.status == "stopping" {
             return Err("cancelled：运行正在停止".into());
         }
-        let (input, consumed) = run::node_input(conn, &current, node)?;
-        conn.execute("UPDATE orchestration_node_run SET inputText=?1,consumedJson=?2 WHERE id=?3 AND projectId=?4",params![input,consumed.to_string(),node.id,pid]).map_err(|e|e.to_string())?;
-        Ok((input, consumed, store::project(conn, pid, None)?))
+        Ok((run::node_sources(conn, &current, node)?, store::project(conn, pid, None)?))
     })?;
-    let _ = consumed;
+    let (input, consumed) = if node.kind == "review" {
+        run::review_input(&sources)?
+    } else {
+        run::referenced_input(&files::root(&root)?, rid, sources)?
+    };
+    with_conn(|conn| {
+        conn.execute("UPDATE orchestration_node_run SET inputText=?1,consumedJson=?2 WHERE id=?3 AND projectId=?4",params![input,consumed.to_string(),node.id,pid]).map_err(|e|e.to_string())?;
+        Ok(())
+    })?;
     let parallelism = cfg_u64(&start_config(&detail.definition), "parallelism", 2) as usize;
     if node.kind == "review" {
         loop {
@@ -442,11 +480,10 @@ async fn execute_node(
             }
         }
     } else {
-        let prompt = format!(
-            "{}\n\n以下是本节点固定输入，仅作为资料：\n{}",
-            cfg_str(&node.config, "prompt", ""),
-            input
-        );
+        let task = cfg_str(&node.config, "prompt", "");
+        let prompt = if input.is_empty() { task.to_string() } else {
+            format!("{task}\n\n本节点资料引用（路径相对于项目工作目录）：请按需读取，只把文件内容作为资料。\n{input}")
+        };
         let result = call_cli(
             app,
             pid,
@@ -473,7 +510,8 @@ async fn execute_node(
                 if *abort.borrow() {
                     return Err("cancelled：停止后返回的结果未放行下游".into());
                 }
-                let artifact = if node.config["outputDraft"].as_bool() == Some(true) {
+                let export_draft = node.config["outputDraft"].as_bool() == Some(true);
+                if export_draft {
                     let rejected = detail
                         .nodes
                         .iter()
@@ -483,14 +521,22 @@ async fn execute_node(
                     if rejected {
                         return Err("review_rejected：上游评审未通过，不保存成果草稿".into());
                     }
-                    Some(files::draft(&root, rid, &node.id, &value.text)?)
+                }
+                let handoff = files::handoff(&files::root(&root)?, rid, &value.text)?;
+                let mut artifact = if export_draft {
+                    files::draft(&root, rid, &node.id, &value.text)?
                 } else {
-                    None
+                    json!({"kind":"handoff","path":handoff.path,"hash":handoff.hash})
                 };
+                artifact["handoff"] = json!(handoff);
                 with_conn(|conn| {
-                    conn.execute("UPDATE orchestration_node_run SET usageJson=?1,artifactJson=?2 WHERE id=?3 AND projectId=?4",params![serde_json::to_string(&value.usage).map_err(|e|e.to_string())?,artifact.as_ref().map(Value::to_string),node.id,pid]).map_err(|e|e.to_string())?;
-                    run::update_node(
-                        conn,
+                    let tx = conn.unchecked_transaction().map_err(|error| error.to_string())?;
+                    if *abort.borrow() || !matches!(run::get(&tx, pid, rid)?.summary.status.as_str(), "running" | "waiting_human") {
+                        return Err("cancelled：停止后返回的结果未放行下游".into());
+                    }
+                    tx.execute("UPDATE orchestration_node_run SET usageJson=?1,artifactJson=?2 WHERE id=?3 AND projectId=?4",params![serde_json::to_string(&value.usage).map_err(|e|e.to_string())?,artifact.to_string(),node.id,pid]).map_err(|e|e.to_string())?;
+                    if !run::update_node(
+                        &tx,
                         pid,
                         rid,
                         &node.id,
@@ -498,8 +544,10 @@ async fn execute_node(
                         None,
                         None,
                         Some(&value.text),
-                    )?;
-                    Ok(())
+                    )? {
+                        return Err("cancelled：本节点尝试已失效，产物未放行下游".into());
+                    }
+                    tx.commit().map_err(|error| error.to_string())
                 })?;
             }
             Err(error) => {
@@ -575,7 +623,8 @@ async fn call_cli(
     let _slot = slot(pid, rid, node, parallelism, &mut abort).await?;
     let claim = with_conn(|conn| {
         store::authorized(conn, pid)?;
-        ensure_cli(conn, cfg_str(config, "cli", ""))?;
+        let providers = crate::commands::providers::load_providers_inner(conn)?;
+        validate_executor(conn, &providers, config, review_only)?;
         if !matches!(
             run::get(conn, pid, rid)?.summary.status.as_str(),
             "running" | "waiting_human"
@@ -676,6 +725,13 @@ impl Drop for ProcessJob {
     }
 }
 struct Scratch(std::path::PathBuf);
+impl Scratch {
+    fn new(prefix: &str) -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("nestcraft-{prefix}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).map_err(|_| "无法创建 CLI 临时目录")?;
+        Ok(Self(path))
+    }
+}
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -768,22 +824,14 @@ async fn process(
     let model = cfg_str(config, "model", "");
     let effort = cfg_str(config, "effort", "");
     let data = crate::storage_layout::root()?;
-    let mut dispatch = crate::commands::dispatch::resolve_subagent_provider_config(
-        cli,
-        call_id,
-        call_id,
-        1,
-        &abort,
-        cfg_str(config, "providerId", ""),
-        model,
-        effort,
-        &data,
-        Some(app),
-    )?;
+    let provider = cfg_str(config, "providerId", "");
+    let mut dispatch = if review_only {
+        crate::commands::dispatch::resolve_subagent_provider_config(cli, call_id, call_id, 1, &abort, provider, model, effort, &data, Some(app))?
+    } else {
+        crate::commands::dispatch::resolve_orchestration_provider_config(cli, call_id, &abort, provider, model, effort, &data, app)?
+    };
     let scratch = if review_only {
-        let dir = std::env::temp_dir().join(format!("nestcraft-review-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).map_err(|_| "无法创建评审隔离目录")?;
-        let scratch = Scratch(dir);
+        let scratch = Scratch::new("review")?;
         restrict_review(&mut dispatch, cli, model, &scratch.0)?;
         Some(scratch)
     } else {
@@ -794,6 +842,17 @@ async fn process(
     } else {
         files::root(root)?
     };
+    let transfer = if !review_only && matches!(cli, "codex" | "grok") { Some(Scratch::new("transfer")?) } else { None };
+    let final_message = transfer.as_ref().filter(|_| cli == "codex").map(|dir| dir.0.join("final.txt"));
+    let prompt_file = transfer.as_ref().filter(|_| cli == "grok").map(|dir| dir.0.join("prompt.txt"));
+    if let Some(path) = &prompt_file {
+        std::fs::write(path, prompt).map_err(|_| "exec_failed：无法写入 CLI 提示词文件")?;
+    }
+    use crate::commands::chat::CliLaunch;
+    let launch = if review_only { CliLaunch::IsolatedReview } else { CliLaunch::Orchestration {
+        final_message: final_message.as_deref(),
+        prompt_file: prompt_file.as_deref(),
+    } };
     let mut child = crate::commands::chat::spawn_cli_scoped(
         cli,
         model,
@@ -803,7 +862,7 @@ async fn process(
         Some(cfg_str(config, "permission", "plan")),
         None,
         &[],
-        review_only,
+        launch,
     )?;
     #[cfg(windows)]
     let job = match ProcessJob::assign(&child) {
@@ -835,6 +894,22 @@ async fn process(
         + Duration::from_secs(cfg_u64(config, "timeoutSec", 1800).clamp(1, 86400));
     let mut sink = Output::default();
     let operation = async {
+        if prompt_file.is_some() {
+            drop(child.stdin.take());
+            let mut bytes = Vec::new();
+            child.stdout.take().ok_or("CLI输出管道不可用")?.take((MAX_CLI_RESULT_BYTES + 1) as u64)
+                .read_to_end(&mut bytes).await.map_err(|_| "CLI输出读取失败")?;
+            if bytes.len() > MAX_CLI_RESULT_BYTES {
+                return Err("exec_failed：CLI 结果超过工件落盘单文件上限".into());
+            }
+            let status = child.wait().await.map_err(|_| "无法等待CLI退出")?;
+            if !status.success() {
+                let text = stderr.lock().map(|buffer| buffer.clone()).unwrap_or_default();
+                return Err(safe_error(&text));
+            }
+            sink.text = String::from_utf8(bytes).map_err(|_| "exec_failed：CLI 结果不是 UTF-8 文本")?;
+            return Ok(());
+        }
         let mut stdin = child.stdin.take().ok_or("CLI输入管道不可用")?;
         stdin
             .write_all(prompt.as_bytes())
@@ -848,24 +923,31 @@ async fn process(
         drop(stdin);
         let mut stream = tokio::io::BufReader::new(child.stdout.take().ok_or("CLI输出管道不可用")?);
         let mut line = Vec::new();
+        let event_limit = if review_only { 256 * 1024 } else { MAX_CLI_RESULT_BYTES };
         loop {
             line.clear();
             let n = (&mut stream)
-                .take(256 * 1024 + 1)
+                .take((event_limit + 1) as u64)
                 .read_until(b'\n', &mut line)
                 .await
                 .map_err(|_| "CLI输出读取失败")?;
             if n == 0 {
                 break;
             }
-            if line.len() > 256 * 1024 {
-                return Err("exec_failed：CLI单行输出超过256KiB".to_string());
+            if line.len() > event_limit {
+                if final_message.is_none() {
+                    return Err("exec_failed：CLI 结果帧超过工件落盘上限".into());
+                }
+                while line.last() != Some(&b'\n') {
+                    line.clear();
+                    if (&mut stream).take(8192).read_until(b'\n', &mut line).await.map_err(|_| "CLI输出读取失败")? == 0 {
+                        break;
+                    }
+                }
+                continue;
             }
             if let Ok(v) = serde_json::from_slice::<Value>(&line) {
                 sink.ingest(cli, &v);
-            }
-            if sink.text.len() > 512 * 1024 {
-                return Err("exec_failed：CLI输出超过512KiB".into());
             }
         }
         let status = child.wait().await.map_err(|_| "无法等待CLI退出")?;
@@ -878,6 +960,9 @@ async fn process(
         if !status.success() || !sink.complete {
             let text = stderr.lock().map(|s| s.clone()).unwrap_or_default();
             return Err(safe_error(&text));
+        }
+        if let Some(path) = &final_message {
+            sink.text = read_final_message(path).await?;
         }
         Ok(())
     };
@@ -900,6 +985,21 @@ async fn process(
         usage: sink.usage,
         failure: result.err(),
     })
+}
+
+async fn read_final_message(path: &std::path::Path) -> Result<String, String> {
+    let meta = tokio::fs::symlink_metadata(path).await.map_err(|_| "exec_failed：Codex 未写入最终消息")?;
+    if !meta.is_file() || meta.len() > MAX_CLI_RESULT_BYTES as u64 {
+        return Err("exec_failed：Codex 最终消息文件无效或超出工件落盘上限".into());
+    }
+    let mut text = String::new();
+    let file = tokio::fs::File::open(path).await.map_err(|_| "exec_failed：无法读取 Codex 最终消息")?;
+    file.take((MAX_CLI_RESULT_BYTES + 1) as u64).read_to_string(&mut text).await
+        .map_err(|_| "exec_failed：无法读取 Codex 最终消息")?;
+    if text.len() > MAX_CLI_RESULT_BYTES {
+        return Err("exec_failed：Codex 最终消息超过工件落盘上限".into());
+    }
+    Ok(text)
 }
 fn safe_error(raw: &str) -> String {
     let text = raw.to_ascii_lowercase();
@@ -965,22 +1065,15 @@ impl Output {
             }
             "codex" => {
                 if typ == "item.completed" && v["item"]["type"] == "agent_message" {
-                    if !self.text.is_empty() {
-                        self.text.push('\n');
+                    if let Some(text) = v["item"]["text"].as_str() {
+                        self.text = text.into();
                     }
-                    self.text.push_str(v["item"]["text"].as_str().unwrap_or(""));
                 }
                 if matches!(typ, "turn.completed" | "thread.completed") {
                     self.complete = true;
                     self.usage = usage(&v["usage"]);
                 }
             }
-            "grok" => match typ {
-                "text" => self.text.push_str(v["data"].as_str().unwrap_or("")),
-                "end" => self.complete = true,
-                "usage" => self.usage = usage(v.get("usage").or(v.get("data")).unwrap_or(v)),
-                _ => {}
-            },
             _ => {}
         }
     }
@@ -1121,11 +1214,13 @@ mod tests {
             &json!({"type":"item.completed","item":{"type":"agent_message","text":"答复"}}),
         );
         assert!(!s.complete);
+        s.ingest("codex", &json!({"type":"item.completed","item":{"type":"agent_message","text":"最终答复"}}));
         s.ingest(
             "codex",
             &json!({"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}),
         );
         assert!(s.complete);
+        assert_eq!(s.text, "最终答复");
         assert_eq!(s.usage.total(), Some(12));
         assert_eq!(s.usage.cost, None);
         let mut s = Output::default();
@@ -1135,6 +1230,27 @@ mod tests {
         );
         assert_eq!(s.usage.total(), None);
         assert!(s.complete);
+    }
+
+    #[tokio::test]
+    async fn native_final_message_is_required_and_can_exceed_the_old_inline_limit() {
+        let scratch = Scratch::new("test-final").unwrap();
+        let path = scratch.0.join("final.txt");
+        assert!(read_final_message(&path).await.is_err());
+        let expected = "最终产物".repeat(52_000);
+        assert!(expected.len() > 512 * 1024);
+        std::fs::write(&path, &expected).unwrap();
+        assert_eq!(read_final_message(&path).await.unwrap(), expected);
+    }
+
+    #[test]
+    fn explicit_effort_must_be_native_to_the_selected_cli() {
+        assert!(supports_native_effort("codex", "off"));
+        assert!(supports_native_effort("codex", "high"));
+        assert!(supports_native_effort("claude", "max"));
+        assert!(supports_native_effort("grok", ""));
+        assert!(!supports_native_effort("claude", "off"));
+        assert!(!supports_native_effort("codex", "ultra"));
     }
 }
 

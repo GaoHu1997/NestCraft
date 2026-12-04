@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-const OUT = 'docs/Test/screenshots/cr136-design-v2';
+const OUT = 'docs/Test/screenshots/cr136-design-v2.1';
 fs.mkdirSync(OUT, { recursive: true });
 const root = path.resolve('docs/UI');
 const entry = pathToFileURL(path.join(root, '仿真原型UI.html')).href;
@@ -14,6 +14,7 @@ const scene = '?design=orchestration-cr136';
 const browser = await chromium.launch({
   executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   headless: true,
+  ignoreDefaultArgs: ['--hide-scrollbars'],
 });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 const checks = [];
@@ -113,14 +114,32 @@ try {
   await page.waitForSelector('#configDrawer:not([hidden])');
   assert.equal(await page.locator('#drawerCli').count(), 1);
   assert.equal(await page.locator('#drawerModel').count(), 1);
+  assert.equal(await page.locator('#drawerEffort').inputValue(), '');
   assert.equal(await page.locator('#drawerPrompt').count(), 1);
+  assert.equal(await page.locator('#drawerPermission').isVisible(), false);
   assert.equal(await page.locator('[data-drawer-action="normalize"]').count(), 1);
   await shot('04-execution-drawer-light-1280');
   await page.locator('#drawerName').fill('取消不应写入');
+  await page.locator('#drawerEffort').selectOption('high');
   await closeDrawer();
   assert.equal(await executionCard.locator('.node-head-copy strong').innerText(), executionTitle);
   assert.match(await page.locator('#planStatus').innerText(), /AI 草稿 · 未确认/);
-  checks.push('SC-136v2-04 执行节点统一抽屉展示 CLI／模型／权限／提示词；取消不写入、不使计划失效');
+  checks.push('SC-136v2-04 执行区展示 CLI／模型／思考等级／提示词；取消不写入、不使计划失效');
+
+  await executionCard.click();
+  assert.equal(await page.locator('#drawerEffort').inputValue(), '');
+  await page.locator('#drawerCli').selectOption('Grok');
+  assert.equal(await page.locator('#drawerEffort option').count(), 1);
+  await page.locator('#drawerCli').selectOption('Codex');
+  await page.locator('#drawerEffort').selectOption('high');
+  await page.locator('#configDrawer summary').getByText('流程设置（高级）').click();
+  assert.equal(await page.locator('#drawerPermission').isVisible(), true);
+  await shot('04b-cli-effort-advanced');
+  await page.locator('[data-drawer-action="save"]').click();
+  await executionCard.click();
+  assert.equal(await page.locator('#drawerEffort').inputValue(), 'high');
+  await closeDrawer();
+  checks.push('SC-136v2.1-01 等级受组合约束，取消保留旧值，保存可回读；无档位有默认，高级设置可展开');
 
   await page.locator('.node-card[data-kind="review"]').click();
   await page.waitForSelector('#configDrawer:not([hidden])');
@@ -296,6 +315,26 @@ try {
   const drawerOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   assert.ok(drawerOverflow <= 1, `390px 抽屉出现横向溢出：${drawerOverflow}px`);
   await shot('14-execution-drawer-dark-390');
+  const promptBox = page.locator('#drawerPrompt');
+  const darkDrawer = page.locator('.drawer-body');
+  const active = target => target.evaluate(element => element.classList.contains('scrollbar-active'));
+  const longPrompt = '固定长提示词用于核对编辑。\n'.repeat(45);
+  await promptBox.fill(longPrompt);
+  await promptBox.evaluate(element => { element.setSelectionRange(1, 3); element.scrollTop = 0; });
+  await page.waitForTimeout(760);
+  assert.equal(await active(promptBox), false);
+  await promptBox.evaluate(element => { element.scrollTop = 65; });
+  await page.waitForTimeout(100);
+  assert.equal(await active(promptBox), true);
+  assert.equal(await active(darkDrawer), false);
+  await shot('14b-prompt-scrolling-dark-390');
+  await promptBox.evaluate(element => { element.scrollTop = 130; });
+  await page.waitForTimeout(420);
+  assert.equal(await active(promptBox), true);
+  await page.waitForTimeout(350);
+  assert.equal(await active(promptBox), false);
+  assert.ok(await promptBox.evaluate((element, expected) => element === document.activeElement && element.value === expected && element.selectionStart === 1 && element.selectionEnd === 3, longPrompt));
+  await shot('14c-prompt-idle-dark-390');
   await closeDrawer();
   await page.locator('.flow-insert').first().click();
   await page.waitForSelector('#addMenu:not([hidden])');
@@ -325,8 +364,8 @@ try {
   ]) {
     hashes[file] = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   }
-  fs.writeFileSync('docs/Test/cr136-design-v2.json', JSON.stringify({
-    version: 'UI-CR136-v2',
+  fs.writeFileSync('docs/Test/cr136-design-v2.1.json', JSON.stringify({
+    version: 'UI-CR136-v2.1',
     checkedAt: new Date().toISOString(),
     viewport: ['1280x900', '390x844'],
     checks,

@@ -1,6 +1,6 @@
 import type { ReviewSession } from "./review-types";
 
-export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "end";
+export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "system" | "human" | "end";
 export type FlowDirection = "forward" | "reverse";
 export type FlowOrigin = "manual" | "ai";
 export interface FlowNode { id: string; type: NodeKind; title: string; x: number; y: number; config: Record<string, unknown> }
@@ -21,7 +21,7 @@ export interface SourceScope {
   manifestHash: string; fileCount: number; totalBytes: number; paths: string[]; files: SourceFile[];
   truncated: boolean; excludedDirs: string[]; generatedAt: number; note: string;
 }
-export interface PlanExecutor { nodeId: string; title: string; kind: NodeKind; cli: string; providerId: string; model: string; permission: string }
+export interface PlanExecutor { nodeId: string; title: string; kind: NodeKind; cli: string; providerId: string; model: string; effort: string; permission: string }
 export interface PlanPrepare {
   projectId: string; flowId: string; direction: FlowDirection; planHash: string;
   publishedVersionId: string; versionNo: number; executors: PlanExecutor[]; sourceScope: SourceScope | null; blockers: string[];
@@ -51,7 +51,12 @@ export interface RunDetail extends RunSummary { definition: FlowDefinition; node
 export interface ProjectFile { path: string; name: string }
 export interface Artifact { runId: string; nodeRunId: string; path: string; createdAt: number; kind: "draft" }
 
-export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行", review: "评审", branch: "分支", join: "汇聚", end: "结束" };
+export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行节点", review: "评审节点", branch: "分支", join: "汇聚", system: "系统步骤", human: "人工门", end: "结束" };
+export const insertableKinds = ["exec", "review", "branch", "join", "system", "human"] as const;
+export type InsertableKind = typeof insertableKinds[number];
+export const isParallelBranch = (node: FlowNode | undefined) => node?.type === "branch" && node.config.mode === "parallel";
+export const usesExecutionCli = (node: FlowNode) => node.type === "exec" || (node.type === "join" && node.config.mode === "model");
+export const systemActions = { checkpoint: "记录检查点", source_manifest: "生成只读清单", input_snapshot: "冻结输入快照", require_input: "校验输入" };
 export const statusLabels: Record<string, string> = {
   pending: "等待", ready: "等待执行槽", queued: "排队中", running: "运行中", succeeded: "成功", failed: "失败",
   cancelled: "已停止", stopping: "停止中", skipped: "已跳过", blocked: "等待上游", waiting_human: "等待人工",

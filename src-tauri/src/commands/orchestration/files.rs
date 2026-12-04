@@ -1,6 +1,8 @@
 //! 项目内输入冻结与不覆盖草稿；文件操作均在数据库锁外。
 use super::{store, types::*};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 fn link(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -111,7 +113,6 @@ pub fn snapshots(root_path: &str, definition: &FlowDefinition) -> Result<Value, 
                 if !meta.is_file() || meta.len() > 512 * 1024 {
                     return Err("config_missing：单个输入须为不超过512KiB的文本文件".into());
                 }
-                use std::io::Read;
                 let mut bytes = vec![];
                 std::fs::File::open(&path)
                     .map_err(|_| "permission_denied：读取输入失败")?
@@ -134,38 +135,97 @@ pub fn snapshots(root_path: &str, definition: &FlowDefinition) -> Result<Value, 
     }
     Ok(Value::Object(snapshot))
 }
+fn ensure_directory(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let mut target = root.to_path_buf();
+    for part in relative.components() {
+        target.push(part);
+        match std::fs::create_dir(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err("permission_denied：无法创建编排产物目录".into()),
+        }
+        let metadata = std::fs::symlink_metadata(&target).map_err(|_| "编排产物目录不可读")?;
+        if !metadata.is_dir() || link(&metadata) {
+            return Err("permission_denied：编排产物目录不能为符号链接或目录联接".into());
+        }
+    }
+    let directory = std::fs::canonicalize(&target).map_err(|_| "编排产物目录无法解析")?;
+    if !directory.starts_with(root) {
+        return Err("permission_denied：编排产物目录越界".into());
+    }
+    Ok(directory)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Handoff {
+    pub path: String,
+    pub hash: String,
+}
+
+fn handoff_directory(run_id: &str) -> Result<PathBuf, String> {
+    if run_id.is_empty() || !run_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
+        return Err("config_missing：运行标识无效".into());
+    }
+    Ok(PathBuf::from(".nestcraft/orchestration-runs").join(run_id))
+}
+
+fn create_result(root: &Path, relative: &Path, name: &str, text: &str) -> Result<Handoff, String> {
+    let directory = ensure_directory(root, relative)?;
+    let file = directory.join(name);
+    let mut writer = std::fs::OpenOptions::new().write(true).create_new(true).open(&file)
+        .map_err(|_| "permission_denied：无法新建编排产物，原件未更改")?;
+    if writer.write_all(text.as_bytes()).and_then(|_| writer.sync_all()).is_err() {
+        drop(writer);
+        let _ = std::fs::remove_file(file);
+        return Err("exec_failed：编排产物写入未完成".into());
+    }
+    Ok(Handoff {
+        path: relative.join(name).to_string_lossy().replace('\\', "/"),
+        hash: store::hash(text),
+    })
+}
+
+pub fn handoff(root: &Path, run_id: &str, text: &str) -> Result<Handoff, String> {
+    let extension = if serde_json::from_str::<Value>(text).is_ok() { "json" } else { "md" };
+    let name = format!("{}.{}", uuid::Uuid::new_v4(), extension);
+    create_result(root, &handoff_directory(run_id)?, &name, text)
+}
+
+pub fn verify_handoff(root: &Path, run_id: &str, handoff: &Handoff, expected: &str) -> Result<(), String> {
+    if Path::new(&handoff.path).parent() != Some(handoff_directory(run_id)?.as_path()) {
+        return Err("permission_denied：产物引用不属于本次运行".into());
+    }
+    let path = checked_path(root, &handoff.path)?;
+    let metadata = std::fs::metadata(&path).map_err(|_| "config_missing：引用的产物不可读")?;
+    if !metadata.is_file() || metadata.len() != expected.len() as u64 || handoff.hash != store::hash(expected) {
+        return Err("config_missing：引用的产物与已保存版本不一致".into());
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| "config_missing：引用的产物不可读")?;
+    let mut position = 0;
+    let mut chunk = [0; 8192];
+    loop {
+        let size = file.read(&mut chunk).map_err(|_| "config_missing：引用的产物不可读")?;
+        if size == 0 {
+            if position == expected.len() {
+                return Ok(());
+            }
+            break;
+        }
+        if expected.as_bytes().get(position..position + size) != Some(&chunk[..size]) {
+            break;
+        }
+        position += size;
+    }
+    Err("config_missing：引用的产物与已保存版本不一致".into())
+}
+
 pub fn draft(root_path: &str, run_id: &str, node_id: &str, output: &str) -> Result<Value, String> {
     let root = root(root_path)?;
     let relative = PathBuf::from(".nestcraft").join("orchestration-drafts");
-    let mut target = root.clone();
-    for part in relative.components() {
-        target.push(part);
-        if target.exists() {
-            if link(&std::fs::symlink_metadata(&target).map_err(|_| "草稿目录不可读")?) {
-                return Err("permission_denied：草稿目录不能为符号链接或目录联接".into());
-            }
-        } else {
-            std::fs::create_dir(&target).map_err(|_| "permission_denied：无法创建草稿目录")?;
-        }
-    }
-    let directory = std::fs::canonicalize(&target).map_err(|_| "草稿目录无法解析")?;
-    if !directory.starts_with(&root) {
-        return Err("permission_denied：草稿目录越界".into());
-    }
     let name = format!("{}-{}-{}.md", run_id, node_id, uuid::Uuid::new_v4());
-    let file = directory.join(&name);
-    use std::io::Write;
-    let mut writer = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&file)
-        .map_err(|_| "permission_denied：无法新建草稿，原件未更改")?;
-    writer
-        .write_all(output.as_bytes())
-        .and_then(|_| writer.sync_all())
-        .map_err(|_| "exec_failed：草稿写入未完成")?;
+    let result = create_result(&root, &relative, &name, output)?;
     Ok(
-        json!({"path":relative.join(name).to_string_lossy().replace('\\',"/"),"kind":"draft","hash":store::hash(output),"createdAt":crate::models::now_ms(),"note":"新草稿，未覆盖原件；原生Office导出未接入"}),
+        json!({"path":result.path,"kind":"draft","hash":result.hash,"createdAt":crate::models::now_ms(),"note":"新草稿，未覆盖原件；原生Office导出未接入"}),
     )
 }
 

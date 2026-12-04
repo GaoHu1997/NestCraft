@@ -37,7 +37,7 @@ function NodeDetail({ node, run, authorized, busy, readOnly, onRetry, onReview, 
   if (node.type === "end" && node.output) {
     try { const value: unknown = JSON.parse(node.output); if (value && typeof value === "object" && "humanDecision" in value) { const record = value.humanDecision; if (record && typeof record === "object" && "status" in record && "decidedAt" in record && "reason" in record && typeof record.status === "string" && typeof record.decidedAt === "number" && typeof record.reason === "string") decision = { status: record.status, decidedAt: record.decidedAt, reason: record.reason }; } } catch { /* 非人工结束的旧输出仍在日志中显示。 */ }
   }
-  if (!readOnly && node.type === "end" && node.status === "waiting_human") return <div className="orch-card orch-node-detail"><h4>{node.title} · 尝试 {node.attempt}</h4><EndDecision key={node.id} disabled={!authorized || busy || run.status !== "waiting_human"} onDecide={onEndDecide} /></div>;
+  if (!readOnly && ["end", "human"].includes(node.type) && node.status === "waiting_human") return <div className="orch-card orch-node-detail"><h4>{node.title} · 尝试 {node.attempt}</h4>{["approvalScope", "passRule", "checklist"].map(key => node.config[key] ? <p className="orch-note" key={key}>{String(node.config[key])}</p> : null)}<EndDecision key={node.id} disabled={!authorized || busy || run.status !== "waiting_human"} onDecide={onEndDecide} /></div>;
   return <div className="orch-card orch-node-detail">
     <h4>{node.title} · 尝试 {node.attempt}</h4><StatusBadge status={node.status} />
     {decision && <div className="orch-note"><b>人工确认：{statusLabels[String(decision.status)] ?? node.status}</b><p>本机用户 · {dateTime(Number(decision.decidedAt))}</p><p>{String(decision.reason ?? "")}</p><span className="orch-hint">首次决定已留痕。</span></div>}
@@ -53,7 +53,7 @@ function NodeDetail({ node, run, authorized, busy, readOnly, onRetry, onReview, 
       <details><summary>固定输入与消费版本</summary><pre className="orch-log">{JSON.stringify(node.consumed, null, 2)}</pre>{node.input && <pre className="orch-log">{node.input}</pre>}</details>
       <details><summary>输出 / 日志</summary><pre className="orch-log">{node.output ?? "当前没有输出；未产生输出不代表执行成功。"}</pre></details>
     </>}
-    <details open={!!node.artifact}><summary>产物引用{node.artifact ? " · 草稿" : ""}</summary>{node.artifact ? <pre className="orch-log">{JSON.stringify(node.artifact, null, 2)}</pre> : <p className="orch-hint">当前节点尚无产物。</p>}</details>
+    <details open={!!node.artifact}><summary>产物引用{node.artifact?.kind === "draft" ? " · 草稿" : ""}</summary>{node.artifact ? <pre className="orch-log">{JSON.stringify(node.artifact, null, 2)}</pre> : <p className="orch-hint">当前节点尚无产物。</p>}</details>
   </div>;
 }
 

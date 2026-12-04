@@ -37,6 +37,24 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 Some(n.id.clone()),
             );
         }
+        if n.uses_execution_cli() {
+            for key in ["cli", "providerId", "model", "prompt"] {
+                if cfg_str(&n.config, key, "").trim().is_empty() {
+                    add("REQUIRED", format!("节点缺少{key}"), Some(n.id.clone()));
+                }
+            }
+            if let Err(error) = crate::commands::chat::validate_permission(
+                cfg_str(&n.config, "cli", ""),
+                Some(cfg_str(&n.config, "permission", "plan")),
+            ) {
+                add("PERMISSION", error, Some(n.id.clone()));
+            }
+            if cfg_u64(&n.config, "retries", 0) > 3
+                || !(1..=86400).contains(&cfg_u64(&n.config, "timeoutSec", 1800))
+            {
+                add("LIMIT", "重试0～3次，节点超时1～86400秒".into(), Some(n.id.clone()));
+            }
+        }
         match n.kind.as_str() {
             "start" => {
                 let trigger = cfg_str(&n.config, "trigger", "manual");
@@ -71,46 +89,41 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                     );
                 }
             }
-            "exec" => {
-                for key in ["cli", "providerId", "model", "prompt"] {
-                    if cfg_str(&n.config, key, "").trim().is_empty() {
-                        add("REQUIRED", format!("执行节点缺少{key}"), Some(n.id.clone()));
-                    }
-                }
-                if let Err(e) = crate::commands::chat::validate_permission(
-                    cfg_str(&n.config, "cli", ""),
-                    Some(cfg_str(&n.config, "permission", "plan")),
-                ) {
-                    add("PERMISSION", e, Some(n.id.clone()));
-                }
-                if cfg_u64(&n.config, "retries", 0) > 3
-                    || !(1..=86400).contains(&cfg_u64(&n.config, "timeoutSec", 1800))
-                {
-                    add(
-                        "LIMIT",
-                        "重试0～3次，节点超时1～86400秒".into(),
-                        Some(n.id.clone()),
-                    );
-                }
-            }
+            "exec" | "human" => {}
             "review" => {
                 for e in super::review::validate(&n.config) {
                     add("REVIEW", e, Some(n.id.clone()));
                 }
             }
             "branch" => {
-                if parse_expression(cfg_str(&n.config, "expression", "")).is_err() {
+                if !matches!(cfg_str(&n.config, "mode", "conditional"), "conditional" | "parallel") {
+                    add("BRANCH_MODE", "分流方式无效".into(), Some(n.id.clone()));
+                }
+                if !n.is_parallel_branch() && parse_expression(cfg_str(&n.config, "expression", "")).is_err() {
                     add(
                         "EXPRESSION",
                         "条件只支持字段 == 或 != JSON常量，例如 verdict == \"pass\"".into(),
                         Some(n.id.clone()),
                     );
                 }
-                if cfg_str(&n.config, "source", "").is_empty() {
+                if !n.is_parallel_branch() && cfg_str(&n.config, "source", "").is_empty() {
                     add("SOURCE", "请选择条件来源节点".into(), Some(n.id.clone()));
                 }
             }
-            "join" => {}
+            "join" => {
+                if !matches!(cfg_str(&n.config, "mode", "local"), "local" | "model") {
+                    add("JOIN_MODE", "汇聚方式无效".into(), Some(n.id.clone()));
+                }
+            }
+            "system" => {
+                let action = cfg_str(&n.config, "action", "checkpoint");
+                if !matches!(action, "checkpoint" | "source_manifest" | "input_snapshot" | "require_input") {
+                    add("SYSTEM_ACTION", "本地动作无效".into(), Some(n.id.clone()));
+                }
+                if action == "source_manifest" && !def.is_reverse() {
+                    add("SYSTEM_SOURCE_SCOPE", "只有逆向流程会冻结源码清单".into(), Some(n.id.clone()));
+                }
+            }
             "end" => {
                 if !matches!(
                     cfg_str(&n.config, "status", "succeeded"),
@@ -224,6 +237,12 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 .filter(|e| e.from == n.id)
                 .map(|e| e.condition.as_deref().unwrap_or(""))
                 .collect();
+            if n.is_parallel_branch() {
+                if !(2..=6).contains(&outgoing) || conditions.iter().any(|condition| !condition.is_empty()) {
+                    add("PARALLEL_BRANCH", "并行分支需要2～6条无布尔条件的出边".into(), Some(n.id.clone()));
+                }
+                continue;
+            }
             if outgoing != 2 || !conditions.contains(&"true") || !conditions.contains(&"false") {
                 add(
                     "BRANCH",

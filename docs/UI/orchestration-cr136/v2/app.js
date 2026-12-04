@@ -42,7 +42,6 @@
     "Codex": ["Codex 默认（已登记）", "Codex 长上下文（已登记）", "GPT-5.2 Codex（已登记）"],
     "Claude": ["Claude Sonnet（已登记）", "Claude Opus（已登记）"],
     "Grok": ["Grok Code（已登记）"],
-    "栖造 runtime": ["平台默认（已登记）", "平台长上下文（已登记）"],
   };
   const CLI_OPTIONS = Object.keys(CLI_MODELS);
   const PERMISSIONS = ["只读", "工作区写入", "完全访问"];
@@ -66,6 +65,10 @@
   const initialTheme = params.get("theme") === "dark" ? "dark" : "light";
 
   const modelOptionsFor = cli => CLI_MODELS[cli] || [cli === "—" ? "—" : `${cli} 默认（已登记）`];
+  const effortOptionsFor = (cli, model) => cli === "Codex"
+    ? (model.includes("长上下文") ? ["medium", "high"] : ["low", "medium", "high"])
+    : cli === "Claude" ? ["low", "medium", "high", "max"] : [];
+  const effortLabel = effort => effort || "不指定（由 CLI 决定）";
   const shortModel = model => String(model || "—").replace("（已登记）", "");
   const spec = (goal, input, rules, forbidden, output, done) => ({ goal, input, rules, forbidden, output, done });
   const branchCondition = {
@@ -747,12 +750,18 @@
           : "开始正向";
 
     if (consentVisible) {
-      const targets = [...executorCounts(draft).keys()].filter(name => name !== "人工门");
+      const targets = [...new Set(draft.nodes.flatMap(node => {
+        if (node.kind === "review" && node.reviewerCli) return [`${node.reviewerCli} / ${shortModel(node.reviewerModel)}`];
+        if (node.kind === "execution" || (node.kind === "merge" && node.mergeMode === "模型汇总")) {
+          return [`${node.cli} / ${shortModel(node.model)} / ${effortLabel(node.effort)}`];
+        }
+        return [];
+      }))];
       els.sendTargets.innerHTML = targets.length
         ? targets.map(name => `<span class="send-target">${esc(name)}</span>`).join("")
         : '<span class="send-target">无执行 CLI</span>';
       els.sendSummary.textContent = draft.direction === "reverse"
-        ? "只发送本次冻结清单内允许的源码；排除 docs、测试夹具、二进制与未授权路径。"
+        ? "确认本次允许的源码范围与执行目标；节点上下文由 CLI 管理。"
         : "只发送冻结 Story、验收标准与依赖；不读取范围外源码，不扩展任务权限。";
     }
 
@@ -1174,12 +1183,26 @@
       </section>`;
   }
 
+  function drawerEffortField(draft, disabled, errors) {
+    const selected = draft.effort || "";
+    const options = ["", ...effortOptionsFor(draft.cli, draft.model || "")];
+    const stale = !options.includes(selected);
+    return `<div class="field">
+      <label for="drawerEffort">思考等级</label>
+      <select id="drawerEffort" data-drawer-field="effort" ${disabled} aria-invalid="${stale}">
+        ${stale ? `<option value="${esc(selected)}" disabled selected>${esc(selected)}（已失效）</option>` : ""}
+        ${options.map(option => `<option value="${esc(option)}" ${selected === option ? "selected" : ""}>${esc(effortLabel(option))}</option>`).join("")}
+      </select>
+      ${errors.effort || stale ? '<span class="error-text">当前模型不支持此档位，请重新选择。</span>' : options.length === 1 ? '<small>所选模型没有可配置档位。</small>' : ""}
+    </div>`;
+  }
+
   function drawerExecutionSection(draft, errors, disabled) {
     const models = modelOptionsFor(draft.cli);
     if (!models.includes(draft.model)) models.push(draft.model || "未选择");
     return `
       <section class="drawer-section">
-        <div class="section-head"><h3>执行配置</h3><span class="section-badge">CLI-first</span></div>
+        <div class="section-head"><h3>执行配置</h3><span class="section-badge">交给 CLI</span></div>
         <div class="form-grid">
           <div class="field">
             <label for="drawerCli">CLI</label>
@@ -1195,6 +1218,17 @@
             </select>
             ${errors.model ? `<span class="error-text">${esc(errors.model)}</span>` : ""}
           </div>
+        </div>
+        ${drawerEffortField(draft, disabled, errors)}
+        <p class="field-help">上下文由所选 CLI 管理。上游产物按引用交接，CLI 按需读取。</p>
+      </section>`;
+  }
+
+  function drawerExecutionControls(draft, disabled) {
+    return `
+      <details class="drawer-section execution-advanced">
+        <summary>流程设置（高级）</summary>
+        <div class="form-grid">
           <div class="field">
             <label for="drawerPermission">权限</label>
             <select id="drawerPermission" data-drawer-field="permission" ${disabled}>
@@ -1210,7 +1244,7 @@
         </div>
         <div class="form-grid">
           <div class="field">
-            <label for="drawerInputScope">输入范围</label>
+            <label for="drawerInputScope">固定输入</label>
             <input id="drawerInputScope" data-drawer-field="inputScope" value="${esc(draft.inputScope || "")}" ${disabled}>
           </div>
           <div class="field">
@@ -1223,9 +1257,9 @@
         <div class="field">
           <label for="drawerRationale">AI 选择理由</label>
           <textarea id="drawerRationale" data-drawer-field="rationale" ${disabled}>${esc(draft.rationale || "")}</textarea>
-          <small>你可以修改理由，也可以直接换 CLI、模型或权限。</small>
+          <small>只用于审阅，不参与模型上下文管理。</small>
         </div>
-      </section>`;
+      </details>`;
   }
 
   function drawerPromptSection(draft, errors, locked, disabled) {
@@ -1388,7 +1422,7 @@
                 ${optionHTML(models, draft.model)}
               </select>
             </div>
-          </div>` : ""}
+          </div>${drawerEffortField(draft, disabled, errors)}` : ""}
         <div class="form-grid">
           <div class="field">
             <label for="drawerMergeStrategy">合并策略</label>
@@ -1532,6 +1566,7 @@
         ${drawerBasicSection(draft, errors, locked, disabled)}
         ${draft.kind === "execution" ? drawerExecutionSection(draft, errors, disabled) : ""}
         ${draft.kind === "execution" ? drawerPromptSection(draft, errors, locked, disabled) : ""}
+        ${draft.kind === "execution" || (draft.kind === "merge" && draft.mergeMode === "模型汇总") ? drawerExecutionControls(draft, disabled) : ""}
         ${draft.kind === "review" ? drawerReviewSection(draft, errors, disabled) : ""}
         ${draft.kind === "branch" ? drawerBranchSection(draft, errors, disabled) : ""}
         ${draft.kind === "merge" ? drawerMergeSection(draft, errors, disabled) : ""}
@@ -1724,6 +1759,9 @@
   function validateDrawer() {
     const draft = state.drawer.draft;
     const errors = {};
+    if ((draft.kind === "execution" || (draft.kind === "merge" && draft.mergeMode === "模型汇总")) && draft.effort && !effortOptionsFor(draft.cli, draft.model || "").includes(draft.effort)) {
+      errors.effort = "当前模型不支持此档位，请重新选择。";
+    }
     if (!draft.title.trim()) errors.title = "请输入节点名称。";
     if (draft.kind === "execution") {
       if (!draft.cli) errors.cli = "请选择 CLI。";
@@ -2414,9 +2452,14 @@
       state.drawer.draft.depends = [...control.selectedOptions].map(option => option.value).filter(Boolean);
       return;
     }
-    if (field === "cli") {
-      state.drawer.draft.cli = control.value;
-      state.drawer.draft.model = modelOptionsFor(control.value)[0];
+    if (field === "cli" || field === "model") {
+      if (field === "cli") {
+        state.drawer.draft.cli = control.value;
+        state.drawer.draft.model = modelOptionsFor(control.value)[0];
+      } else {
+        state.drawer.draft.model = control.value;
+      }
+      state.drawer.draft.effort = "";
       renderDrawer();
       return;
     }
@@ -2440,6 +2483,7 @@
         if (!CLI_OPTIONS.includes(state.drawer.draft.cli)) state.drawer.draft.cli = "Codex";
         state.drawer.draft.model = modelOptionsFor(state.drawer.draft.cli)[0];
       }
+      state.drawer.draft.effort = "";
       renderDrawer();
       return;
     }

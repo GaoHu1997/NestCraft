@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { Icon, type IconName } from "@/components/icons";
 import type { FlowDefinition, FlowEdge, FlowNode, NodeRun, ValidationIssue } from "./types";
-import { nodeLabels, statusLabels } from "./types";
+import { isParallelBranch, nodeLabels, statusLabels, usesExecutionCli } from "./types";
 
 export interface FlowCanvasHandle {
   zoom: (action: "in" | "out" | "fit") => void;
@@ -15,7 +16,9 @@ interface Props {
   readonly?: boolean;
   runs?: NodeRun[];
   issues?: ValidationIssue[];
-  onInsertAfter?: (nodeId: string) => void;
+  onInsertAfter?: (nodeId: string, edgeId: string, anchor: DOMRect) => void;
+  onDelete?: (nodeId: string) => void;
+  onNormalize?: (nodeId: string) => void;
 }
 
 interface PositionedNode {
@@ -36,17 +39,18 @@ interface Layout {
 }
 
 const NODE_GAP = 26;
-const LAYER_GAP = 70;
+const LAYER_GAP = 58;
+export const nodeIcons: Record<string, IconName> = { start: "play", exec: "terminal", review: "checkCircle", branch: "branch", join: "gitMerge", system: "sliders", human: "user", end: "check" };
 
 function nodeWidth(kind: string): number {
-  return kind === "start" || kind === "end" ? 188 : kind === "branch" || kind === "join" ? 190 : 236;
+  return kind === "start" || kind === "end" ? 166 : 404;
 }
 
 function nodeHeight(kind: string): number {
-  return kind === "start" || kind === "end" ? 56 : kind === "branch" || kind === "join" ? 92 : 136;
+  return kind === "start" || kind === "end" ? 36 : 146;
 }
 
-function computeLayout(definition: FlowDefinition): Layout {
+function computeLayout(definition: FlowDefinition, availableWidth: number): Layout {
   const nodes = definition.nodes;
   const indegree = new Map<string, number>();
   const outgoing = new Map<string, string[]>();
@@ -90,7 +94,8 @@ function computeLayout(definition: FlowDefinition): Layout {
     rows.sort((left, right) => left.x - right.x || left.title.localeCompare(right.title, "zh-CN"));
   }
   const maxColumns = Math.max(1, ...Array.from(layers.values(), rows => rows.length));
-  const width = Math.max(620, maxColumns * (236 + NODE_GAP) + 112);
+  const narrow = availableWidth < 620;
+  const width = narrow ? Math.max(240, availableWidth - 24) : Math.max(452, maxColumns * (292 + NODE_GAP) + 56);
   const positioned: PositionedNode[] = [];
   const parallelLayers: Array<{ y: number; count: number }> = [];
   let cursor = 30;
@@ -102,18 +107,18 @@ function computeLayout(definition: FlowDefinition): Layout {
       parallelLayers.push({ y: cursor - 25, count: rows.length });
     }
     rows.forEach((node, index) => {
-      const itemWidth = nodeWidth(node.type);
+      const itemWidth = Math.min(nodeWidth(node.type), rows.length > 1 && !narrow ? 292 : width - 24);
       const itemHeight = nodeHeight(node.type);
       positioned.push({
         node,
-        x: width / 2 + (index - (rows.length - 1) / 2) * (236 + NODE_GAP) - itemWidth / 2,
-        y: cursor + (maxHeight - itemHeight) / 2,
+        x: width / 2 + (narrow ? 0 : (index - (rows.length - 1) / 2) * (292 + NODE_GAP)) - itemWidth / 2,
+        y: cursor + (maxHeight - itemHeight) / 2 + (narrow ? index * (maxHeight + LAYER_GAP) : 0),
         width: itemWidth,
         height: itemHeight,
         depth: level,
       });
     });
-    cursor += maxHeight + LAYER_GAP;
+    cursor += (maxHeight + LAYER_GAP) * (narrow ? rows.length : 1);
   }
   return {
     nodes: positioned,
@@ -136,14 +141,16 @@ function nodeSummary(node: FlowNode): string {
     const members = Array.isArray(config.members) ? config.members.length : 0;
     return `${members || 2} 位评审 · ${String(config.rule ?? "all_pass")}`;
   }
-  if (node.type === "branch") return String(config.expression ?? "等待设置条件");
+  if (node.type === "branch") return isParallelBranch(node) ? String(config.strategy ?? "全部分支并行执行，完成后汇聚") : String(config.expression ?? "等待设置条件");
   if (node.type === "join") return "等待全部被激活的上游完成";
+  if (node.type === "human") return String(config.passRule || "由本机用户核对后决定，AI 不代签");
+  if (node.type === "system") return String(config.outputLabel || "按已冻结输入执行本地规则，不调用模型");
   return "等待配置";
 }
 
 function executorLabel(node: FlowNode): string {
   const config = node.config;
-  if (node.type === "exec") {
+  if (usesExecutionCli(node)) {
     return [String(config.cli ?? "待配置 CLI"), String(config.permission ?? "plan")].filter(Boolean).join(" · ");
   }
   if (node.type === "review") {
@@ -152,15 +159,14 @@ function executorLabel(node: FlowNode): string {
   }
   if (node.type === "start") return config.trigger === "cron" ? "系统 · 定时" : "系统 · 自动";
   if (node.type === "end") return "人工门";
-  if (node.type === "branch") return "系统 · 条件";
+  if (node.type === "human") return "本机用户 · 人工确认";
+  if (node.type === "system") return "本地规则 · 不调用模型";
+  if (node.type === "branch") return isParallelBranch(node) ? "全部并行执行" : "按条件选择一路";
   return "系统 · 汇聚";
 }
 
 function kindLabel(node: FlowNode): string {
-  if (node.type === "exec") return "AI 执行";
-  if (node.type === "review") return "AI 评审";
-  if (node.type === "start" || node.type === "join" || node.type === "branch") return "系统步骤";
-  return "人工门";
+  return nodeLabels[node.type];
 }
 
 function edgePath(from: PositionedNode, to: PositionedNode): string {
@@ -176,8 +182,9 @@ function edgePath(from: PositionedNode, to: PositionedNode): string {
 export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanvas(props, ref) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
+  const [availableWidth, setAvailableWidth] = useState(900);
   const autoFit = useRef(true);
-  const layout = useMemo(() => computeLayout(props.definition), [props.definition]);
+  const layout = useMemo(() => computeLayout(props.definition, availableWidth), [props.definition, availableWidth]);
   const runs = useMemo(() => new Map((props.runs ?? []).map(run => [run.nodeId, run])), [props.runs]);
   const issueNodes = useMemo(() => new Set((props.issues ?? []).map(issue => issue.focus).filter(Boolean) as string[]), [props.issues]);
   const outgoing = useMemo(() => {
@@ -193,9 +200,8 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
     const element = scrollRef.current;
     if (!element) return;
     // 纵向流程优先保持可读的 100%，仅按宽度收缩，剩余高度交给画布滚动。
-    const next = Math.min(1, Math.max(0.6, (element.clientWidth - 40) / layout.width));
+    const next = Math.min(1, Math.max(0.6, (element.clientWidth - 12) / layout.width));
     setScale(Number.isFinite(next) ? next : 1);
-    element.scrollTo({ left: 0, top: 0, behavior: "smooth" });
   };
 
   useImperativeHandle(ref, () => ({
@@ -225,6 +231,7 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
     const element = scrollRef.current;
     if (!element) return;
     const observer = new ResizeObserver(() => {
+      setAvailableWidth(element.clientWidth);
       if (autoFit.current) fit();
     });
     observer.observe(element);
@@ -233,7 +240,7 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
 
   const scaledWidth = Math.max(1, layout.width * scale);
   const scaledHeight = Math.max(1, layout.height * scale);
-  return <div className="orch-flow-scroll" ref={scrollRef} aria-label="纵向流程画布，可选择节点或连线查看属性">
+  return <div className="orch-flow-scroll" ref={scrollRef} data-scale={Math.round(scale * 100)} aria-label="纵向流程画布，点击节点打开配置抽屉">
     <div className="orch-flow-stage" style={{ width: scaledWidth, height: scaledHeight }}>
       <div className="orch-flow-canvas" style={{ width: layout.width, height: layout.height, transform: `scale(${scale})` }}
         onClick={event => { if (event.target === event.currentTarget) props.onSelect(null); }}>
@@ -265,7 +272,8 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
           const selected = props.selected === node.id;
           const invalid = issueNodes.has(node.id);
           const edges = outgoing.get(node.id) ?? [];
-          const canInsert = Boolean(props.onInsertAfter) && !props.readonly && node.type !== "end" && edges.length === 1 && edges[0].to !== "end";
+          const parentBranch = props.definition.edges.some(edge => edge.to === node.id && props.definition.nodes.some(parent => parent.id === edge.from && parent.type === "branch"));
+          const canInsert = Boolean(props.onInsertAfter) && !props.readonly && node.type !== "end" && edges.length === 1 && node.type !== "branch" && !parentBranch;
           const cli = node.config.cli ? String(node.config.cli) : "";
           const permission = node.config.permission ? String(node.config.permission) : "";
           return <div className={`orch-flow-node-wrap type-${node.type}`} key={node.id} style={{ left: item.x, top: item.y, width: item.width, height: item.height }}>
@@ -273,22 +281,25 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
               data-flow-id={node.id} data-node-id={node.id} data-st={status ?? ""} aria-pressed={selected}
               aria-label={`${nodeLabels[node.type]}：${node.title}${status ? `，${statusLabels[status] ?? status}` : ""}`}
               onClick={() => props.onSelect(node.id)}>
-              <span className="orch-flow-node-head"><b>{kindLabel(node)}</b><small>{executorLabel(node)}</small></span>
-              <span className="orch-flow-node-title">{node.title}</span>
+              <span className="orch-flow-node-head"><span className="orch-flow-kind-icon"><Icon name={nodeIcons[node.type]} size={18} /></span><span className="orch-flow-head-copy"><small>{kindLabel(node)}</small><b className="orch-flow-node-title">{node.title}</b></span></span>
               <span className="orch-flow-node-summary">{nodeSummary(node)}</span>
               <span className="orch-flow-node-meta">
                 <span className="orch-flow-step">#{index + 1}</span>
-                {node.type === "exec" && <span className="orch-flow-tag ai">AI 建议</span>}
-                {node.type === "review" && <span className="orch-flow-tag human">双人评审</span>}
+                <span className="orch-flow-tag kind">{nodeLabels[node.type]}</span>
+                {node.type === "review" && <span className="orch-flow-tag">独立复核</span>}
                 {node.type === "end" && <span className="orch-flow-tag human">人工确认</span>}
                 {cli && <span className="orch-flow-tag cli">{cli}</span>}
                 {permission && <span className="orch-flow-tag permission">{permission}</span>}
                 {status && <span className="orch-flow-tag status">{statusLabels[status] ?? status}</span>}
               </span>
-              {node.config.rationale ? <span className="orch-flow-rationale"><b>AI 选择</b> · {String(node.config.rationale).slice(0, 110)}</span> : null}
+              <span className="orch-flow-card-foot"><span>{executorLabel(node)}</span><span>{props.readonly ? "查看" : "配置"} <Icon name="chevronRight" size={12} /></span></span>
             </button>
+            {!props.readonly && node.type !== "start" && node.type !== "end" && <span className="orch-flow-card-actions">
+              {node.type === "exec" && props.onNormalize && <button type="button" aria-label={`规范「${node.title}」提示词`} onClick={() => props.onNormalize?.(node.id)}><Icon name="sparkles" size={13} /></button>}
+              {props.onDelete && node.type !== "join" && <button type="button" aria-label={`删除「${node.title}」`} onClick={() => props.onDelete?.(node.id)}><Icon name="trash" size={13} /></button>}
+            </span>}
             {canInsert && <button type="button" className="orch-flow-insert" title="在此节点后插入执行节点" aria-label={`在「${node.title}」之后插入节点`}
-              onClick={() => props.onInsertAfter?.(node.id)}>＋</button>}
+              onClick={event => props.onInsertAfter?.(node.id, edges[0].id, event.currentTarget.getBoundingClientRect())}>＋</button>}
           </div>;
         })}
         {selectedEdge && (() => {

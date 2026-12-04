@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 
 const root = mkdtempSync(join(tmpdir(), 'nestcraft-cr136-native-'));
-const out = resolve('docs/Test/cr136-native');
+const out = resolve('docs/Test/cr136-v2.1-native');
 mkdirSync(out, { recursive: true });
 for (const name of ['data', 'roaming', 'local', 'temp', 'project', 'mockbin']) mkdirSync(join(root, name));
 mkdirSync(join(root, 'project', 'src'), { recursive: true });
@@ -24,7 +24,7 @@ await new Promise(done => probe.listen(0, '127.0.0.1', done));
 const port = probe.address().port;
 await new Promise(done => probe.close(done));
 
-const sourceExe = resolve('src-tauri/target/debug/agent-workbench.exe');
+const sourceExe = resolve(process.env.CR136_NATIVE_EXE || 'src-tauri/target/debug/agent-workbench.exe');
 assertExists(sourceExe, '缺少 Tauri 调试程序，请先 cargo build');
 const exe = join(root, 'agent-workbench.exe');
 copyFileSync(sourceExe, exe);
@@ -275,6 +275,7 @@ try {
   check('采用候选后提示词写入规范结构', (await page.locator('#orch-prompt').inputValue()).includes('【目标】'));
   await page.getByRole('button', { name: '撤销本次规范', exact: true }).click();
   check('撤销规范恢复原稿', (await page.locator('#orch-prompt').inputValue()) === promptBefore);
+  await page.getByRole('button', { name: '取消', exact: true }).last().click();
 
   await page.locator('.orch-ai-entry').first().click();
   await page.waitForSelector('.orch-ai-boundary');
@@ -284,12 +285,12 @@ try {
   checks.push('SC-136-N05 AI 草稿边界截图');
   await page.getByRole('button', { name: '取消', exact: true }).last().click();
 
-  if (await page.getByRole('button', { name: '关闭属性', exact: true }).isVisible().catch(() => false)) {
-    await page.getByRole('button', { name: '关闭属性', exact: true }).click();
+  if (await page.getByRole('button', { name: '关闭节点配置', exact: true }).isVisible().catch(() => false)) {
+    await page.getByRole('button', { name: '关闭节点配置', exact: true }).click();
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(700);
-  const closeNarrow = page.getByRole('button', { name: '关闭属性', exact: true });
+  const closeNarrow = page.getByRole('button', { name: '关闭节点配置', exact: true });
   if (await closeNarrow.isVisible().catch(() => false)) {
     await closeNarrow.click();
     await page.waitForTimeout(1000);

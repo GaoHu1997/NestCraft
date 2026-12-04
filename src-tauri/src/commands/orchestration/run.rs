@@ -1,4 +1,4 @@
-use super::{engine, flow, store, types::*};
+use super::{engine, files, flow, store, types::*};
 use crate::models::{new_id, now_ms};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -253,8 +253,13 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
     if !matches!(detail.summary.status.as_str(), "running" | "waiting_human") {
         return Ok(detail);
     }
+    let snapshots = if detail.definition.nodes.iter().any(|node| node.kind == "system") {
+        input_snapshots(conn, &detail)?
+    } else {
+        Value::Null
+    };
     for _ in 0..=detail.definition.nodes.len() {
-        let moves = engine::advance(&detail.definition, &detail.nodes);
+        let moves = engine::advance(&detail.definition, &detail.nodes, &snapshots);
         if moves.is_empty() {
             break;
         }
@@ -410,10 +415,9 @@ pub fn decide_end(
         .iter()
         .find(|n| n.id == node_run_id)
         .ok_or("该节点尝试不属于当前运行或已被新尝试替代")?;
-    if node.kind != "end"
-        || node.status != "waiting_human"
-        || cfg_str(&node.config, "status", "succeeded") != "waiting_human"
-    {
+    let confirmable = node.kind == "human"
+        || (node.kind == "end" && cfg_str(&node.config, "status", "succeeded") == "waiting_human");
+    if !confirmable || node.status != "waiting_human" {
         return Err("该节点当前不在等待人工结束确认，不能覆盖已有决定".into());
     }
     let decision = json!({
@@ -451,7 +455,7 @@ pub fn decide_end(
         Some(&detail.summary.flow_id),
         Some(run_id),
         Some(node_run_id),
-        "end_human_decided",
+        if node.kind == "end" { "end_human_decided" } else { "human_gate_decided" },
         decision,
     )?;
     set_status(&tx, pid, run_id, "running", Some("人工结束确认已记录"))?;
@@ -532,13 +536,28 @@ pub fn retry(
     tx.commit().map_err(|e| e.to_string())?;
     Ok(id.into())
 }
-pub fn node_input(
+fn input_snapshots(conn: &Connection, detail: &RunDetail) -> Result<Value, String> {
+    let snapshots: String = conn.query_row(
+        "SELECT inputSnapshotsJson FROM orchestration_run WHERE projectId=?1 AND id=?2",
+        params![detail.summary.project_id, detail.summary.id],
+        |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    serde_json::from_str(&snapshots).map_err(|error| error.to_string())
+}
+
+pub struct NodeInput {
+    label: String,
+    text: String,
+    record: Value,
+    handoff: Option<Value>,
+}
+
+pub fn node_sources(
     conn: &Connection,
     detail: &RunDetail,
     node: &NodeRun,
-) -> Result<(String, Value), String> {
+) -> Result<Vec<NodeInput>, String> {
     let mut inputs = vec![];
-    let mut consumed = vec![];
     let edges = engine::edge_states(&detail.definition, &detail.nodes);
     let mut pending = vec![node.node_id.clone()];
     let mut seen = std::collections::BTreeSet::new();
@@ -553,42 +572,79 @@ pub fn node_input(
                 continue;
             }
             if let Some(n) = detail.nodes.iter().find(|n| n.node_id == edge.from) {
-                if matches!(n.kind.as_str(), "join" | "branch" | "start") {
+                let model_join = n.kind == "join" && cfg_str(&n.config, "mode", "local") == "model";
+                if !model_join && matches!(n.kind.as_str(), "join" | "branch" | "start" | "human" | "system") {
                     pending.push(n.node_id.clone());
                 }
-                if matches!(n.kind.as_str(), "exec" | "review") {
+                if model_join || matches!(n.kind.as_str(), "exec" | "review" | "human" | "system") {
                     if let Some(output) = &n.output {
-                        inputs.push(format!(
-                            "上游 {}（尝试{}）：\n{}",
-                            n.title, n.attempt, output
-                        ));
-                        consumed.push(json!({"nodeId":n.node_id,"nodeRunId":n.id,"attempt":n.attempt,"hash":store::hash(output)}));
+                        inputs.push(NodeInput {
+                            label: format!("上游 {}（尝试{}）", n.title, n.attempt),
+                            text: output.clone(),
+                            record: json!({"nodeId":n.node_id,"nodeRunId":n.id,"attempt":n.attempt,"hash":store::hash(output)}),
+                            handoff: n.artifact.as_ref().and_then(|item| item.get("handoff")).cloned(),
+                        });
                     }
                 }
             }
         }
     }
-    let snapshots: String = conn
-        .query_row(
-            "SELECT inputSnapshotsJson FROM orchestration_run WHERE projectId=?1 AND id=?2",
-            params![detail.summary.project_id, detail.summary.id],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    let snapshots: Value = serde_json::from_str(&snapshots).map_err(|e| e.to_string())?;
-    if let Some(list) = snapshots.get(&node.node_id).and_then(Value::as_array) {
+    let mut snapshots = input_snapshots(conn, detail)?;
+    if let Some(list) = snapshots.get_mut(&node.node_id).and_then(Value::as_array_mut) {
         for item in list {
-            inputs.push(format!(
-                "固定文件快照 {}：\n{}",
-                item["path"].as_str().unwrap_or(""),
-                item["content"].as_str().unwrap_or("")
-            ));
-            consumed.push(item.clone());
+            let record = item.as_object_mut().ok_or("config_missing：固定输入快照无效")?;
+            let text = match record.remove("content") {
+                Some(Value::String(text)) => text,
+                _ => return Err("config_missing：固定输入快照缺少正文".into()),
+            };
+            if record.get("hash").and_then(Value::as_str) != Some(store::hash(&text).as_str()) {
+                return Err("config_missing：固定输入快照与历史摘要不一致".into());
+            }
+            inputs.push(NodeInput {
+                label: format!("固定文件快照 {}", item["path"].as_str().unwrap_or("")),
+                text,
+                record: item.take(),
+                handoff: None,
+            });
         }
     }
-    let text = inputs.join("\n\n");
+    Ok(inputs)
+}
+
+pub fn review_input(inputs: &[NodeInput]) -> Result<(String, Value), String> {
+    let text = inputs.iter().map(|input| format!("{}：\n{}", input.label, input.text)).collect::<Vec<_>>().join("\n\n");
     if text.len() > 512 * 1024 {
-        return Err("节点输入超出512KiB，请缩小文件/产物范围".into());
+        return Err("隔离评审的固定输入超出512KiB，请缩小评审范围".into());
     }
+    Ok((text, json!(inputs.iter().map(|input| &input.record).collect::<Vec<_>>())))
+}
+
+pub fn referenced_input(
+    root: &std::path::Path,
+    run_id: &str,
+    inputs: Vec<NodeInput>,
+) -> Result<(String, Value), String> {
+    let mut references = Vec::with_capacity(inputs.len());
+    let mut consumed = Vec::with_capacity(inputs.len());
+    for mut input in inputs {
+        let handoff = match input.handoff {
+            Some(reference) => {
+                let handoff: files::Handoff = serde_json::from_value(reference)
+                    .map_err(|_| "config_missing：上游产物引用无效")?;
+                files::verify_handoff(root, run_id, &handoff, &input.text)?;
+                handoff
+            }
+            None => files::handoff(root, run_id, &input.text)?,
+        };
+        references.push(json!({"label":input.label,"path":handoff.path}));
+        input.record["handoff"] = json!(handoff);
+        consumed.push(input.record);
+    }
+    let text = if references.is_empty() { String::new() } else { serde_json::to_string_pretty(&references).map_err(|error| error.to_string())? };
     Ok((text, json!(consumed)))
+}
+
+#[cfg(test)]
+pub fn node_input(conn: &Connection, detail: &RunDetail, node: &NodeRun) -> Result<(String, Value), String> {
+    review_input(&node_sources(conn, detail, node)?)
 }
