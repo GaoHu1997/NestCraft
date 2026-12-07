@@ -389,7 +389,7 @@ pub(super) fn run_process(
         .flat_map(|source| source.files())
         .map(|file| (file.summary.file_id.as_str(), file.summary.relative_path.as_str()))
         .collect();
-    let reads = started.into_iter().filter(|read| !read.tool_call_id.starts_with("__"))
+    let reads = started.into_iter().filter(|read| read.file_id.is_some() || !read.tool_call_id.starts_with("__"))
         .map(|read| SourceReadSummary {
             sequence: read.sequence,
             relative_path: read.file_id.as_deref().and_then(|id| paths.get(id).map(|path| (*path).to_string())),

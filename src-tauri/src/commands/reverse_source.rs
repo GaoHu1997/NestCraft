@@ -47,6 +47,8 @@ pub struct FrozenSourceSnapshot {
     root_scope_hash: Option<String>,
     #[serde(skip)]
     live_root: Option<PathBuf>,
+    #[serde(skip)]
+    live_cache: std::sync::Arc<std::sync::Mutex<Option<FrozenSourceFile>>>,
 }
 impl FrozenSourceSnapshot {
     pub(super) fn is_live(&self) -> bool {
@@ -70,6 +72,13 @@ impl FrozenSourceSnapshot {
             .ok_or_else(|| error("ANALYSIS_SCOPE_CHANGED"))?;
         self.verify_live(root)?;
         let bytes = read_pinned(root, &file.summary.relative_path, MAX_LIVE_FILE_BYTES)?;
+        let source_hash = bytes_hash(&bytes);
+        if let Some(cached) = self.live_cache.lock().map_err(|_| error("ANALYSIS_UNKNOWN"))?.as_ref()
+            .filter(|cached| cached.summary.file_id == file_id && cached.summary.source_hash == source_hash).cloned()
+        {
+            self.verify_live(root)?;
+            return Ok(std::borrow::Cow::Owned(cached));
+        }
         let view = product_view(
             &bytes,
             &file.summary.relative_path,
@@ -78,6 +87,7 @@ impl FrozenSourceSnapshot {
         )
         .map_err(|reason| error(reason))?;
         self.verify_live(root)?;
+        *self.live_cache.lock().map_err(|_| error("ANALYSIS_UNKNOWN"))? = Some(view.clone());
         Ok(std::borrow::Cow::Owned(view))
     }
     pub(super) fn verify_proposal_sources(
@@ -218,6 +228,23 @@ impl FrozenSourceSnapshot {
     }
 }
 impl FrozenSourceReader for FrozenSourceSnapshot {
+    fn validate_candidate(&self, proposal: &SemanticProposal) -> Result<(), AnalysisError> {
+        super::reverse_semantic::validate(proposal, self).map(|_| ())
+    }
+    fn suggested_ranges(&self, file: &SourceFileSummary) -> Result<Vec<(u32, u32)>, AnalysisError> {
+        let view = self.file_view(&file.file_id)?;
+        let matcher = regex::Regex::new(r"^\s*(?:#\[tauri::command\]|pub(?:\([^)]*\))?\s+(?:async\s+)?fn\s|export\s+(?:async\s+)?(?:function|const|class)\s|CREATE TABLE)").map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+        let mut ranges = vec![(1, 12.min(view.summary.line_count))];
+        let candidates: Vec<_> = view.content.lines().enumerate().filter(|(_, line)| matcher.is_match(line)).collect();
+        let stride = (candidates.len() / 3).max(1);
+        for (index, _) in candidates.into_iter().step_by(stride).take(3) {
+            let start = (index as u32 + 1).saturating_sub(2).max(1);
+            let end = (start + 14).min(view.summary.line_count);
+            if ranges.iter().all(|&(low, high)| end < low || start > high) { ranges.push((start, end)); }
+        }
+        ranges.retain(|(start, end)| end >= start);
+        Ok(ranges)
+    }
     fn identity(&self) -> SourceSnapshotIdentity {
         self.identity.clone()
     }
@@ -810,6 +837,7 @@ fn freeze_with_policy(
         partial: true,
         root_scope_hash,
         live_root: live.then(|| root.to_path_buf()),
+        live_cache: Default::default(),
     };
     snapshot.validate_storage()?;
     Ok(snapshot)

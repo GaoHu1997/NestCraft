@@ -730,6 +730,27 @@ fn managed_parent_equal_bytes_on_different_file_identity_are_not_adopted() {
     }
 }
 #[test]
+fn stage_checkpoints_are_immutable_idempotent_and_block_late_cancelled_writes() {
+    let mut fixture = Fixture::database(true);
+    let (run, fence) = fixture.run();
+    analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 1, &fixture.proposal).unwrap();
+    analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 1, &fixture.proposal).unwrap();
+    let mut changed = fixture.proposal.clone();
+    changed.nodes[0].title = "不同的候选".into();
+    assert_eq!(analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 1, &changed).unwrap_err().code, "ANALYSIS_STAGE_CONFLICT");
+    reopen(&mut fixture);
+    analysis::ensure_schema(&fixture.c).unwrap();
+    let (stored, hash): (String, String) = fixture.c.query_row("SELECT proposalJson,proposalHash FROM reverse_analysis_stage WHERE runId=?1", [&run.id], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+    assert_eq!(bytes_hash(stored.as_bytes()), hash);
+    assert_eq!(stored, serde_json::to_string(&fixture.proposal).unwrap());
+    let current = analysis::read_run(&fixture.c, "p", &run.id).unwrap();
+    analysis::stop_run(&fixture.c, "p", &run.id, current.revision).unwrap();
+    assert!(analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 2, &fixture.proposal).is_err());
+    let count: i64 = fixture.c.query_row("SELECT count(*) FROM reverse_analysis_stage WHERE runId=?1", [&run.id], |row| row.get(0)).unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
 fn request_ledger_retries_and_cancel_hash_rebuild_are_durable() {
     let f = Fixture::new();
     let (run, fence) = f.run();

@@ -100,6 +100,12 @@ pub trait FrozenSourceReader: Send + Sync {
     fn file_for_path(&self, _path: &str) -> Option<SourceFileSummary> {
         None
     }
+    fn suggested_ranges(&self, _file: &SourceFileSummary) -> Result<Vec<(u32, u32)>, AnalysisError> {
+        Ok(vec![(1, 48)])
+    }
+    fn validate_candidate(&self, _proposal: &SemanticProposal) -> Result<(), AnalysisError> {
+        Ok(())
+    }
     fn read_analysis_page(
         &self,
         summary: &SourceFileSummary,
@@ -264,7 +270,7 @@ impl AnalysisBudget {
             || self.max_tool_calls == 0
             || self.max_tool_calls > 256
             || self.max_source_bytes == 0
-            || self.max_source_bytes > 4 * 1024 * 1024
+            || self.max_source_bytes > 16 * 1024 * 1024
             || self.max_proposal_bytes == 0
             || self.max_proposal_bytes > MAX_PROPOSAL_BYTES as u64
         {
@@ -515,6 +521,9 @@ pub trait AnalysisEventSink: Send + Sync {
         run: &AnalysisRunFence,
         receipt: &AnalysisRequestReceipt,
     ) -> Result<(), AnalysisError>;
+    fn append_stage(&self, _run: &AnalysisRunFence, _stage: u32, _proposal: &SemanticProposal) -> Result<(), AnalysisError> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1514,6 +1514,12 @@ type ModelSendGuard = std::sync::Arc<dyn Fn() -> Result<(),String> + Send + Sync
 async fn request_model_payload(turn: &PlatformTurn, body: Value,
     channel: Option<&tauri::ipc::Channel<Value>>, abort: &tokio::sync::watch::Receiver<bool>,
     before_send: Option<ModelSendGuard>) -> Result<ModelReply,ModelFailure> {
+    request_model_payload_with_limits(turn,body,channel,abort,before_send,std::time::Duration::from_secs(60),MAX_STREAM_BYTES).await
+}
+
+async fn request_model_payload_with_limits(turn: &PlatformTurn, body: Value,
+    channel: Option<&tauri::ipc::Channel<Value>>, abort: &tokio::sync::watch::Receiver<bool>,
+    before_send: Option<ModelSendGuard>, request_timeout: std::time::Duration, stream_limit: u64) -> Result<ModelReply,ModelFailure> {
     if *abort.borrow() { return Err(ModelFailure {message:"发送已停止".into(),partial:ModelReply::default(),retryable:false,response_started:false}); }
     let payload=serde_json::to_vec(&body).map_err(|e|ModelFailure{message:e.to_string(),partial:ModelReply::default(),retryable:false,response_started:false})?;
     let shared: std::sync::Arc<std::sync::Mutex<Capture>>=Default::default();
@@ -1524,7 +1530,7 @@ async fn request_model_payload(turn: &PlatformTurn, body: Value,
     let task=tokio::task::spawn_blocking(move || -> Result<ModelReply,String> {
         let stopped=|| *watch.borrow() || capture.lock().map(|s|s.closed).unwrap_or(true);
         if stopped() { return Err("发送已停止".into()); }
-        let agent=ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(60)).build();
+        let agent=ureq::AgentBuilder::new().redirects(0).timeout(request_timeout).build();
         let mut request=agent.post(&turn.base_url).set("Content-Type","application/json").set("Accept","text/event-stream");
         request=if turn.protocol=="anthropic" {request.set("x-api-key",&turn.api_key).set("anthropic-version","2023-06-01")}
             else {request.set("Authorization",&format!("Bearer {}",turn.api_key))};
@@ -1553,7 +1559,7 @@ async fn request_model_payload(turn: &PlatformTurn, body: Value,
             Err(_)=>{if let Ok(mut c)=capture.lock(){c.retryable=true;} return Err("模型连接失败或超时".into());},
         };
         if let Ok(mut c)=capture.lock() { c.response_started=true; }
-        let mut reader=std::io::BufReader::new(response.into_reader().take(MAX_STREAM_BYTES+1));
+        let mut reader=std::io::BufReader::new(response.into_reader().take(stream_limit+1));
         let mut state=StreamState::default();
         let mut line=String::new();
         let mut bytes=0u64;
@@ -1564,7 +1570,7 @@ async fn request_model_payload(turn: &PlatformTurn, body: Value,
             let n=reader.read_line(&mut line).map_err(|_|"模型响应流中断".to_string())?;
             if n==0 { break; }
             bytes=bytes.saturating_add(n as u64);
-            if bytes>MAX_STREAM_BYTES { return Err("模型响应超过流式字节上限".into()); }
+            if bytes>stream_limit { return Err("模型响应超过流式字节上限".into()); }
             let frame=line.trim_end_matches(['\r','\n']);
             if frame.trim()=="data: [DONE]" {terminal=true;break;}
             let mut frame_error=None;
