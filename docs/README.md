@@ -1,5 +1,7 @@
 # 项目文档导航
 
+> **2026-12-07 便携版 0.0.10 已按当前工作区重建并替换**：按用户指令构建 Windows x64 单文件免安装 exe，已替换 `D:\devlop\NestCraft_portable\NestCraft.exe`，74,861,056 字节、SHA-256 `EB4CA222…`、内置工具 73 个。被替换的 0.0.10（`73B1414F…`，76,823,552 字节）备份于 `D:\devlop\NestCraft_portable_backups\20261207-093659`；原 data 86,824 个文件的路径／大小／修改时间统一排序比较零差异，便携标记与说明保留。构建前修复本地 `node_modules` 缺少 `.bin` 与 `@codemirror` 包（按锁文件版本补齐，未改依赖声明与锁文件）；TypeScript／Vite／Rust release 构建通过，隔离 MCP 初始化／ping／73 项工具目录及替换后目标 exe 复跑通过；新版未启动，GUI 与完整功能／视觉未验收。[构建、替换及恢复记录](Test/REPORT-RELEASE-20261207-便携版0.0.10重建与替换.md)。
+
 ## CR-139：新增执行器目录与会话适配（2026-12-04；后端与设置页接线已实现，验证中）
 
 独立分支 `codex/provider-integration-research` 已完成 MiMo Code／ZCode／DSH 的目录、安装检测、能力配置、普通会话后端与设置页接线；TypeScript、Vite、`cargo check`、53 项定向与 103 项串行回归通过，正式界面视觉、真实执行器端到端与用户验收仍待完成。首期仅覆盖 SDK／CLI 与普通 AI 会话，子代理、任务、编排、无工具评审不随目录自动开放。编号由工作区原 CR-138 迁移为 CR-139，以避开 main 已使用的 CR-138 联网搜索。
