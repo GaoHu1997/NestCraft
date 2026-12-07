@@ -44,3 +44,8 @@
 范围：CLI 模型下拉为空时的可解释原因（AC-CR099-09）与权限挡位按 CLI 采用已验证定义、去掉未核验灰项（AC-CR099-10）。**已同批落地**：`chat.rs::validate_permission` 白名单扩为 Claude/Codex 五档、Grok 三档，`spawn_cli` 同步给出参数映射（Claude `plan/acceptEdits/auto/bypassPermissions`；Codex `read-only|workspace-write+danger-full-access` 与 `approval_policy`；Grok `--always-approve`）。单测逐 CLI 断言。**2026-12-02 BUG-036 补正**：设置页与 AI 对话框此前是两份权限表，现统一读 `cliCapabilities`，对话框不再出现不可选灰项，切换 CLI 失效档位回落并复核。[缺陷与验证](../../PRD/BUG-036-对话框权限档位与CLI管理不同源.md)。
 
 [需求](../../PRD/CR-099-设置中心评审二轮与能力管理合并.md)／[UI-CR099-v1](../../UI/文档/UI-CR099-设置评审二轮与能力管理.md)／[设计验证](../../Test/REPORT-CR099-设置评审二轮设计验证.md)。
+
+
+## CR-139 新增执行器方案增量（2026-12-04）
+
+新增唯一子项 [STORY-174：新增执行器目录与实例就绪](../Story/STORY-174-新增执行器目录与实例就绪.md)，状态待确认，仅调研与方案。首期范围、现有 UI 继承、后续设计准入及验证门槛见 [CR-139](../../PRD/CR-139-新增CLI执行器与会话适配方案.md)／[LLD](../../LLD/LLD-CR139-执行器目录与会话适配方案.md)。未修改正式软件，历史状态及验收保持；新可操作稿与真实执行器实测尚未完成，不开放未核验能力。

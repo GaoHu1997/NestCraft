@@ -367,6 +367,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_session_runner(conn)?;
     // CR-104：会话权限档位（默认 NULL＝default），供本地搜索范围按会话收紧（DB-CR104）。
     migrate_cr095_session_permission(conn)?;
+    crate::commands::external_chat::ledger::migrate(conn)?;
     // CR-070：平台摘要与精确回放（原 message 保留）。
     crate::commands::platform_context::migrate(conn)?;
     // CR-030-D1：知识切片与全文索引最小表集（FTS 虚表在库首次发布时创建，不在此建）。

@@ -12,6 +12,40 @@
 
 use crate::models::{ModelCandidate, ModelConfig, Provider, ProviderEndpoint, ProviderKey};
 
+/// 新增普通会话适配器要求验证请求格式，原有路由仍按协议族解析。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ModelApi {
+    OpenaiChatCompletions,
+    OpenaiResponses,
+    AnthropicMessages,
+}
+
+impl ModelApi {
+    pub(crate) fn protocol(self) -> &'static str {
+        match self {
+            Self::OpenaiChatCompletions | Self::OpenaiResponses => "openai",
+            Self::AnthropicMessages => "anthropic",
+        }
+    }
+
+    fn accepts_key(self, protocol: &str) -> bool {
+        protocol.is_empty() || matches!((self, protocol),
+            (Self::OpenaiChatCompletions, "Chat") |
+            (Self::OpenaiResponses, "Responses") |
+            (Self::AnthropicMessages, "Anthropic"))
+    }
+
+    fn accepts_provider(self, provider: &Provider) -> bool {
+        match self {
+            Self::OpenaiChatCompletions => provider.api_mode == "Chat",
+            Self::OpenaiResponses => provider.api_mode == "Responses",
+            // 已配置的 Anthropic 端点可独立使用。
+            Self::AnthropicMessages => true,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ResolvedRoute<'a> {
     pub protocol: &'static str,
@@ -151,7 +185,7 @@ pub(crate) fn resolve_for_cli<'a>(
     cli_id: &str,
     model_id: &str,
 ) -> Result<ResolvedRoute<'a>, String> {
-    resolve_route(providers,provider_id,"",model_id,None,Some(cli_id))
+    resolve_route(providers,provider_id,"",model_id,None,Some(cli_id),None)
 }
 
 /// Shared eligibility for an explicit protocol and (optionally) exact endpoint.
@@ -160,11 +194,19 @@ pub(crate) fn resolve_for_protocol<'a>(
     providers: &'a [Provider], provider_id: &str, protocol: &str,
     model_id: &str, endpoint_id: Option<&str>,
 ) -> Result<ResolvedRoute<'a>, String> {
-    resolve_route(providers,provider_id,protocol,model_id,endpoint_id,None)
+    resolve_route(providers,provider_id,protocol,model_id,endpoint_id,None,None)
+}
+
+/// 新普通会话专用。保留旧协议族解析行为，同时区分 Chat 和 Responses。
+pub(crate) fn resolve_for_model_api<'a>(
+    providers: &'a [Provider], provider_id: &str, api: ModelApi, model_id: &str,
+) -> Result<ResolvedRoute<'a>, String> {
+    resolve_route(providers, provider_id, api.protocol(), model_id, None, None, Some(api))
 }
 
 fn resolve_route<'a>(providers: &'a [Provider], provider_id: &str, protocol: &str,
-    model_id: &str, endpoint_id: Option<&str>, cli_id: Option<&str>) -> Result<ResolvedRoute<'a>, String> {
+    model_id: &str, endpoint_id: Option<&str>, cli_id: Option<&str>, api: Option<ModelApi>,
+) -> Result<ResolvedRoute<'a>, String> {
     let provider = providers
         .iter()
         .find(|provider| provider.id == provider_id)
@@ -179,6 +221,9 @@ fn resolve_route<'a>(providers: &'a [Provider], provider_id: &str, protocol: &st
     let protocol=if let Some(cli)=cli_id {cli_protocol(cli)?} else {
         match protocol {"openai"=>"openai","anthropic"=>"anthropic",_=>return Err("不支持的模型协议".into())}
     };
+    if api.is_some_and(|api| !api.accepts_provider(provider)) {
+        return Err("modelApiMismatch：供应商请求格式与执行器配置不兼容".into());
+    }
     let model_id = model_id.trim();
     if model_id.is_empty() {
         return Err("会话未选择模型，无法解析供应商调用资格；请先选择模型".into());
@@ -219,13 +264,17 @@ fn resolve_route<'a>(providers: &'a [Provider], provider_id: &str, protocol: &st
         Some(cli) => endpoint_diagnostic(provider, protocol, cli),
         None => format!("供应商「{}」没有启用且地址非空的 {} 端点", provider.name, protocol),
     })?;
-    let key = key_for_protocol(provider, protocol, model_id).ok_or_else(|| match cli_id {
+    let key = if let Some(api) = api {
+        provider.keys.iter().find(|key| {
+            key.enabled && api.accepts_key(&key.protocol) && key_allows_model(key, model_id)
+        }).ok_or("modelApiKeyMismatch：没有匹配该 API 请求格式与模型范围的密钥")?
+    } else { key_for_protocol(provider, protocol, model_id).ok_or_else(|| match cli_id {
         Some(cli) => key_diagnostic(provider, protocol, cli, model_id),
         None => format!(
             "供应商「{}」没有启用的 {} 密钥覆盖模型「{}」，请补充密钥或调整协议/模型范围",
             provider.name, protocol, model_id
         ),
-    })?;
+    })? };
 
     Ok(ResolvedRoute {
         protocol,

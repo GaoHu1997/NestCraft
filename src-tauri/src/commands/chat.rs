@@ -744,8 +744,11 @@ pub fn chat_session_delete(id: String) -> Result<(), String> {
     if running.contains_key(&id) {
         return Err("会话运行中，先停止再删除".into());
     }
-    conn.execute("DELETE FROM session WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
-    Ok(())
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    super::external_chat::ledger::forget_session(&tx, &id)?;
+    tx.execute("DELETE FROM session WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// CR-065：置顶/取消置顶。只改 pinnedAt，不动 updatedAt（置顶不是内容更新）。
@@ -971,6 +974,11 @@ pub async fn chat_send(
     if session.runner == "platform" { return Err("运行时已变更，请重新发送，草稿已保留".into()); }
     let cli_id = session.cli_id.clone().ok_or("会话未选择 CLI")?;
     let ordinary = session.session_role == "ordinary";
+    if super::executor_capabilities::is_external_executor(&cli_id) {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        super::external_chat::ensure_send_allowed(conn, &session_id, &session.session_role, &cli_id)?;
+    }
     let permission_id = if ordinary {
         match (&session.permission_mode, &payload.permission_id) {
             (Some(saved), Some(requested)) if saved != requested => return Err("会话权限已变更，请重新检查权限，草稿已保留".into()),

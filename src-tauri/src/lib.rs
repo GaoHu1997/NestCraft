@@ -376,6 +376,8 @@ pub fn run() {
             commands::sdk::sdk_versions,
             commands::sdk::sdk_set_enabled,
             commands::sdk::sdk_cli_candidates,
+            // CR-139：新增执行器能力投影（设置与会话共用只读快照）
+            commands::executor_capabilities::executor_capability_snapshot,
             // CR-053：CLI 命令工具（Shell）探测/读取/保存
             commands::shell::cli_shell_candidates,
             commands::shell::cli_shell_get,

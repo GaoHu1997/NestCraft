@@ -11,6 +11,7 @@ import type {
   ExecResult, KnowledgeLibrary, NoteNode, NoteContent, KnowledgeFileInfo, KnowledgeFileData,
   KnowledgeUploadResult, KnowledgeHit, LibraryGrant,
   GitStatus, GitChange, BranchEntry, CommitEntry, CommitFileEntry,
+  ExecutorDescriptor, ExecutorReadiness, ExecutorCapabilityProjection,
 } from "../api/index";
 import { PROJECT_ICON_IDS, KB_ICON_IDS, ICON_COLORS } from "@/components/icon-tiles";
 import { cliDefaultPermission, lastModelPreference, platformPermissionChoice } from "@/modules/chat/sessionDefaults";
@@ -221,8 +222,59 @@ function createFixture() {
     { id: "claude", package: "@anthropic-ai/claude-code", enabled: true, installState: "installed", version: "2.1.318-demo", path: "/demo/sdk/claude" },
     { id: "codex", package: "@openai/codex", enabled: true, installState: "installed", version: "0.166.0-demo", path: "/demo/sdk/codex" },
     { id: "grok", package: "@xai-official/grok", enabled: true, installState: "installed", version: "0.1.2-demo", path: "/demo/sdk/grok" },
+    { id: "mimo", package: "MiMo Code", enabled: false, installState: "not-installed", version: null, path: null },
+    { id: "zcode", package: "ZCode", enabled: false, installState: "not-installed", version: null, path: null },
+    { id: "dsh", package: "@deepseek-ai/dsh", enabled: false, installState: "not-installed", version: null, path: null },
   ];
   const sdk = (id: string) => lookup(sdks, id, s => s.id, "SDK");
+  const executorDescriptors: ExecutorDescriptor[] = [
+    { id: "claude", displayName: "Claude Code", installChannels: [{ kind: "managedNpm", package: "@anthropic-ai/claude-code", officialUrl: "https://docs.anthropic.com/", pinnedVersion: null, minimumNode: null, prerelease: false }], binaryCandidates: ["claude"], adapterKey: "claude-stream-json", supportedSurfaces: ["ordinaryChat"], testedVersionRanges: [] },
+    { id: "codex", displayName: "Codex", installChannels: [{ kind: "managedNpm", package: "@openai/codex", officialUrl: "https://github.com/openai/codex", pinnedVersion: null, minimumNode: null, prerelease: false }], binaryCandidates: ["codex"], adapterKey: "codex-stream-json", supportedSurfaces: ["ordinaryChat"], testedVersionRanges: [] },
+    { id: "grok", displayName: "Grok CLI", installChannels: [{ kind: "managedNpm", package: "@xai-official/grok", officialUrl: "https://github.com/xai-org/grok-cli", pinnedVersion: null, minimumNode: null, prerelease: false }], binaryCandidates: ["grok"], adapterKey: "grok-acp", supportedSurfaces: ["ordinaryChat"], testedVersionRanges: [] },
+    { id: "mimo", displayName: "MiMo Code", installChannels: [{ kind: "manualOfficial", package: "MiMo Code", officialUrl: "https://github.com/XiaomiMiMo/MiMo-Code", pinnedVersion: null, minimumNode: null, prerelease: false }], binaryCandidates: ["mimo", "mimo-code"], adapterKey: "mimo-acp", supportedSurfaces: ["ordinaryChat"], testedVersionRanges: [] },
+    { id: "zcode", displayName: "ZCode", installChannels: [{ kind: "manualOfficial", package: "ZCode", officialUrl: "https://zcode.example.invalid", pinnedVersion: null, minimumNode: null, prerelease: false }], binaryCandidates: ["zcode"], adapterKey: "zcode-app-server", supportedSurfaces: ["ordinaryChat"], testedVersionRanges: [] },
+    { id: "dsh", displayName: "DeepSeek Harness", installChannels: [{ kind: "managedNpm", package: "@deepseek-ai/dsh", officialUrl: "https://github.com/deepseek-ai/deepseek-harness", pinnedVersion: "0.2.2-rc.5", minimumNode: "24.9.0", prerelease: true }], binaryCandidates: ["dsh"], adapterKey: "dsh-acp", supportedSurfaces: ["ordinaryChat"], testedVersionRanges: [] },
+  ];
+  const executorReadiness = (): ExecutorReadiness[] => executorDescriptors.map(descriptor => {
+    const state = sdk(descriptor.id);
+    const detected = state.installState === "installed";
+    return {
+      executorId: descriptor.id,
+      instanceId: detected ? `instance-${descriptor.id}-demo` : null,
+      revision: detected ? 1 : 0,
+      enabled: state.enabled,
+      install: detected ? "detected" : "missing",
+      adapter: descriptor.id === "claude" || descriptor.id === "codex" || descriptor.id === "grok" ? "verified" : "unverified",
+      auth: detected ? "unknown" : "required",
+      provider: "unknown",
+      reasonCodes: detected ? [] : ["executorNotReady"],
+      checkedAt: detected ? Date.now() - 60_000 : null,
+      instance: detected ? {
+        instanceId: `instance-${descriptor.id}-demo`, executorId: descriptor.id, path: state.path ?? "",
+        entryKind: "native", nodePath: null, entryHash: "demo-hash", version: state.version ?? "",
+        platform: "windows", arch: "x64", profile: "default", configurationScope: "user",
+        installSource: "userManaged", platformOwned: false, checkedAt: Date.now() - 60_000,
+      } : null,
+    };
+  });
+  const executorCapability = (id: string): ExecutorCapabilityProjection => {
+    const descriptor = lookup(executorDescriptors, id, item => item.id, "执行器");
+    const features = Object.fromEntries([
+      "modelSelection", "effortSelection", "permissionModes", "approvals", "questions", "attachments",
+      "mcpStdio", "mcpHttp", "mcpSse", "skills", "nativeResume", "resumeReplay", "cancel",
+      "clientFilesystem", "clientTerminal", "subagents", "usageCompleteTurn",
+    ].map(name => [name, "unverified"]));
+    return {
+      schemaVersion: 1,
+      executorId: descriptor.id,
+      controlProtocol: descriptor.adapterKey === "zcode-app-server" ? "zcodeAppServer" : "acp",
+      availableForChat: false,
+      reasonCodes: ["adapterUnverified"],
+      features: features as ExecutorCapabilityProjection["features"],
+      modelApis: [],
+      permissions: [],
+    };
+  };
   const jobs = new Map<string, SdkJob>();
   const jobTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
   function stopJob(id: string): void { for (const timer of jobTimers.get(id) ?? []) clearTimeout(timer); jobTimers.delete(id); }
@@ -1353,10 +1405,18 @@ let avatarImage: { path: string; hash: string } | null = null;
 
   on("sdk_list", () => copy(sdks));
   // CR-059 D5/E4：缓存先行 + 逐项检测（合成：快照直读内存，检测返回同一状态）。
-  on("sdk_snapshot", () => ({ states: copy(sdks), checkedAt: Date.now() - 60_000 }));
+  on("sdk_snapshot", () => ({
+    states: copy(sdks), checkedAt: Date.now() - 60_000,
+    descriptors: copy(executorDescriptors), readiness: copy(executorReadiness()),
+  }));
+  on("executor_capability_snapshot", a => copy(executorCapability(str(a, "executorId"))));
   on("sdk_detect_one", a => copy(sdk(str(a, "sdkId"))));
   on("sdk_cli_candidates", () => copy(sdks.filter(s => s.enabled && s.installState === "installed")));
-  on("sdk_versions", a => { const s = sdk(str(a, "sdkId")); return [s.version ?? "1.0.0-demo", "1.0.1-demo"]; });
+  on("sdk_versions", a => {
+    const id = str(a, "sdkId"), s = sdk(id);
+    if (id === "dsh") return ["0.2.2-rc.5"];
+    return [s.version ?? "1.0.0-demo", "1.0.1-demo"];
+  });
   on("sdk_set_enabled", a => { sdk(str(a, "sdkId")).enabled = bool(a.enabled, "enabled"); return null; });
   on("sdk_run_job", a => {
     const s = sdk(str(a, "sdkId")), kind = str(a, "kind"); if (!["install", "uninstall"].includes(kind)) fail("未知 SDK 任务类型");
