@@ -169,3 +169,30 @@
 - **AC-STORY-076-CR135-03**：通过。松手后来源/目标状态清理；`Alt+↑/↓`、排序提交、持久化与失败恢复逻辑未改，无数据库变更。
 - **AC-STORY-076-CR135-04**：部分通过。浅色、深色与 390px 隔离预览通过，UI-SCROLL-001 初始隐藏／滚动显示／停止隐藏通过；真实 Tauri／WebView2 宿主未验。
 - 设计验证：[cr135-design.json](../../Test/cr135-design.json) 8 项通过、0 页面异常；软件隔离验证 [cr135-software.json](../../Test/cr135-software.json) 7 项通过、0 页面异常。截图见 [cr135-design](../../Test/screenshots/cr135-design/) 与 [cr135-software](../../Test/screenshots/cr135-software/)。`vite build` exit 0；`tsc --noEmit` 被既有无关 `RequirementsDispatch.tsx:30` 错误阻断；真实 Tauri／WebView2 与拖动自动滚动组合未验。
+
+## BUG-046 增量
+
+- 2026-12-04 用户反馈「设置 → 模型设置中，获取模型后，切换页签到供应商配置，再切回来重新获取模型，报错：获取模型失败 database is locked；已保存模型与已选项目均保留」。负责人主代理，P1。**状态：待确认；本轮只做缺陷定位与方案设计，未获编码授权，未修改正式源码。**
+- 归属沿用本 Story；缺陷 [BUG-046](../../PRD/BUG-046-设置获取模型报数据库锁定.md)／方案 [LLD-BUG046](../../LLD/LLD-BUG046-供应商保存与知识库后台并发写锁.md)。
+- **根因**：`discover()` 每次点击都先调用 `persist()` 写库；`provider_save` 使用 DEFERRED 事务且事务内先读后写，写升级时遇到知识库后台（`knowledge_connection()` 独立连接）的 IMMEDIATE 长写事务，返回 `SQLITE_BUSY_SNAPSHOT`，该错误不经过 busy handler；共享主连接又未设 `busy_timeout`（默认 0），于是立即失败。切页签只是让用户多点了一次，不是触发条件。
+- **AC-STORY-076-BUG046-01**：给定知识库后台正在构建快照，当连续两次点击「获取模型」并在两页签间切换，则两次均成功返回清单，不出现 `database is locked`；已保存模型与已选项目始终保留。
+- **AC-STORY-076-BUG046-02**：给定写锁被占用超过 `busy_timeout`，则返回可判别的并发冲突提示并允许直接重试，不呈现为上游失败或配置损坏。
+- **AC-STORY-076-BUG046-03**：给定并发冲突，则失败方整体回滚，供应商、密钥、端点、模型四表无部分写入。
+- **验证方式**：并发连接持 IMMEDIATE 写事务的定向 Rust 用例、用户路径端到端重放、超时路径核对、冲突后四表回读。
+- **待确认**：`busy_timeout` 取值；本批只改供应商三处还是覆盖全仓 147 处 DEFERRED 前台写事务；是否在无未保存修改时跳过「获取模型」的前置保存。
+
+### BUG-046 执行结果（2026-12-04「授权修复」后）
+
+- **状态：已实现，技术验证部分通过，待用户验收。** 改动仅限 `src-tauri/src/db.rs` 与 `src-tauri/src/commands/providers.rs`，未触及另一会话并行修改的 `browser/*`、`ai_tools.rs`、`platform_*.rs`。
+- 已落地：主连接 `busy_timeout=5000`（`BUSY_TIMEOUT_MS`）；`save_provider_inner`／`provider_delete`／`reorder_inner` 三处事务改 `TransactionBehavior::Immediate`；`provider_save` 出口把并发错误归一为可重试文案；新增 `bug046_lock_tests` 4 个定向用例。
+- `cargo check --lib --offline` 与 `cargo test --lib --offline --no-run` 均 exit 0。
+- **未取得运行级结果**：`cargo test` 以本机既有 `0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND` 在测试二进制启动阶段失败，任何用例都未执行（与 CR-137 记录的同类环境问题一致），故 AC-01／02／04／07 不记为通过。
+- 替代证据：独立 SQLite 脚本以相同参数组合验证——`IMMEDIATE`+5000 ms 在对方持锁 400 ms 时等待 0.41 s 后成功；100 ms 等待在持锁 600 ms 时超时且可识别；失败方零部分写入。
+- 未验证：真实桌面重放用户路径、`busy_timeout` 是否覆盖快照发布峰值、R5 密钥落盘顺序（未实施，见 LLD §5 未决项 2）、其余约 144 处 DEFERRED 事务。
+
+### BUG-046 决策结论（2026-12-04 用户确认）
+
+- **R5 密钥文件落盘顺序：保持现状，不改。** 缺陷已由事务改造修复，R5 仅影响持锁时长（毫秒量级），两种改法都会引入新的失败模式。
+- **改造范围：只修供应商三处**（`save_provider_inner`／`provider_delete`／`reorder_inner`）。其余约 144 处同型 DEFERRED 前台写事务不并入本批，单独立项；同类问题在聊天、项目等写入口仍可能间歇复现。
+- **交付：先不构建、不替换便携版**，由用户先在实机确认后再定。
+- `busy_timeout=5000` 是否覆盖快照发布峰值持锁属实测项，不改变本次实现选择。
