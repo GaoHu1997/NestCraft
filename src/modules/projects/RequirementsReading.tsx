@@ -16,7 +16,7 @@ const kindNames = { vision: "Vision", epic: "Epic", feature: "Feature", story: "
 const MINDMAP_CHILD: Record<string, "epic" | "feature" | "story"> = { vision: "epic", epic: "feature", feature: "story" };
 const mindmapChildKind = (kind: string): api.RequirementNode["kind"] => MINDMAP_CHILD[kind] ?? "story";
 
-export function RequirementsReading({ project, sources, loading, errors, warnings, complete, revision, focusEntityId, onFocusDone, onReload, onNew, onEdit, onDelete, onAddChild, onDispatch, onOpenModel,
+export function RequirementsReading({ project, sources, loading, errors: sourceErrors, warnings, complete, revision, focusEntityId, onFocusDone, onReload, onNew, onEdit, onDelete, onAddChild, onDispatch, onOpenModel,
   panelEdit, panelEditForm, panelCreate, panelCreateForm, onPanelEdit, onPanelCreate }: {
   project: api.Project; sources: ReadingSource[]; loading: boolean; errors: string[]; warnings: string[]; complete: boolean; revision: number;
   focusEntityId?: string | null; onFocusDone?: () => void; onReload: () => void; onNew: () => void;
@@ -45,11 +45,16 @@ export function RequirementsReading({ project, sources, loading, errors, warning
   const [tocCollapsed, setTocCollapsed] = useState<Set<string>>(new Set());
   /* UI-CR066 r2：模型来自项目 docs/DB 的数据库／领域设计文档，作为项目级独立分支。 */
   const [models, setModels] = useState<DesignModel[]>([]);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const errors = modelError ? [...sourceErrors, modelError] : sourceErrors;
   useEffect(() => {
     let alive = true;
-    void readDesignModels(project.rootUri).then(list => { if (alive) setModels(list); });
+    if (loading) return;
+    setModelError(null);
+    void readDesignModels(project.rootUri).then(list => { if (alive) setModels(list); })
+      .catch(error => { if (alive) { setModels([]); setModelError(`设计模型读取失败：${String(error)}`); } });
     return () => { alive = false; };
-  }, [project.rootUri, revision]);
+  }, [project.rootUri, revision, loading]);
 
   const scrolls = useRef(new Map<string, number>());
   const generations = useRef(new Map<string, number>()), alive = useRef(true), rootSequence = useRef(0);
@@ -282,7 +287,7 @@ export function RequirementsReading({ project, sources, loading, errors, warning
           {isMap ? <span className="req-toolbar-caption">思维导图：Vision → Epic → Feature → Story</span> : isPreview ? <span className="req-toolbar-caption">全项目需求全文</span> : null}
           <span className="spacer" />
           {(showTree && !treePane.visible) || (!isMap && !tocPane.visible) ? <span className="req-pane-restore">{restoreRest}</span> : null}
-          {current?.node && <><button className="btn sm" onClick={() => onEdit(current.node!)}><Icon name="edit" size={14} />编辑</button>{current.kind !== "vision" && <button className="btn sm" onClick={() => onDispatch(current.node!)}><Icon name="play" size={14} />派发预检</button>}</>}
+          {current?.node && <><button className="btn sm" onClick={() => onEdit(current.node!)}><Icon name="edit" size={14} />编辑</button>{current.kind !== "vision" && <button className="btn sm" onClick={() => onDispatch(current.node!)}><Icon name="play" size={14} />正向编排</button>}</>}
         </div>
       </div>
       <div className="req-body">
@@ -344,7 +349,7 @@ export function RequirementsReading({ project, sources, loading, errors, warning
         </aside>}
       </div>
     </div>
-    {menu && <div ref={menuRef} className="req-menu" role="menu" style={{ left: menu.left, top: menu.top }}>{["epic", "feature"].includes(menu.source.kind) && <button role="menuitem" onClick={() => menuAction(onAddChild)}><Icon name="plus" size={14} />{menu.source.kind === "epic" ? "新增特性" : "新增用户故事"}</button>}<button role="menuitem" onClick={() => menuAction(onEdit)}>编辑</button><button role="menuitem" disabled={menu.source.kind === "vision"} onClick={() => menuAction(onDispatch)}>派发预检</button><div className="menu-sep" /><button role="menuitem" className="danger" disabled={menu.source.kind === "vision"} onClick={() => menuAction(onDelete)}>删除</button></div>}
+    {menu && <div ref={menuRef} className="req-menu" role="menu" style={{ left: menu.left, top: menu.top }}>{["epic", "feature"].includes(menu.source.kind) && <button role="menuitem" onClick={() => menuAction(onAddChild)}><Icon name="plus" size={14} />{menu.source.kind === "epic" ? "新增特性" : "新增用户故事"}</button>}<button role="menuitem" onClick={() => menuAction(onEdit)}>编辑</button><button role="menuitem" disabled={menu.source.kind === "vision"} onClick={() => menuAction(onDispatch)}>正向编排</button><div className="menu-sep" /><button role="menuitem" className="danger" disabled={menu.source.kind === "vision"} onClick={() => menuAction(onDelete)}>删除</button></div>}
   </div>;
 }
 

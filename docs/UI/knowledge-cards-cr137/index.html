@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI-CR137-v2 · 知识卡片星链</title>
+<style>
+/* UI-CR137-v2 · 知识卡片星链与卡片浮层（设计稿，演示数据；实体已并入卡片）
+   视觉基线沿用 UI-CR129-v1：径向渐变画布、球体节点、低亮细线+小三角、11px 标签、314px 右浮层。
+   本稿只新增：卡片类型着色、枢纽光环、图例筛选、卡片浮层内容、图层切换。 */
+:root{
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --bg:#f5f6f8;--surface:#fff;--surface-2:#eef0f4;--surface-3:#e4e7ec;
+  --ink:#1f2329;--ink-2:#4e5969;--muted:#86909c;--muted-2:#a4abb5;--line:#e6e8eb;--line-strong:#d3d7de;
+  --primary:#2b6cf6;--primary-strong:#1f5ee6;--primary-soft:#eef3ff;--primary-line:#c9dafd;
+  --teal:#0f9f8f;--success:#1a9d5a;--warning:#b76a00;--danger:#d93b3b;--violet:#6f5bd6;
+  --shadow-pop:0 12px 32px rgba(17,24,39,.14),0 2px 6px rgba(17,24,39,.06);
+  --type-claim:#1f5ee6;--type-method:#6f5bd6;--type-case:#0f9f8f;
+  --type-data:#b76a00;--type-concept:#1a9d5a;--type-question:#d93b3b;
+}
+html[data-theme="dark"]{
+  --bg:#17191d;--surface:#1e2126;--surface-2:#23262c;--surface-3:#2a2e35;
+  --ink:#e8eaee;--ink-2:#c2c8d0;--muted:#9aa3ae;--muted-2:#7d8794;--line:#32373f;--line-strong:#3a404a;
+  --primary:#5b8dff;--primary-strong:#7ba4ff;--primary-soft:#1e2a44;--primary-line:#2f4570;
+  --teal:#4fd1c5;--success:#4ccb83;--warning:#e0a04a;--danger:#ff7b76;--violet:#a99bff;
+  --shadow-pop:0 16px 40px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4);
+  --type-claim:#7ba4ff;--type-method:#a99bff;--type-case:#4fd1c5;
+  --type-data:#e0a04a;--type-concept:#4ccb83;--type-question:#ff7b76;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:var(--font);background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+.demo-bar{display:flex;align-items:center;gap:10px;min-height:34px;padding:0 12px;background:#fff4cf;color:#6b4d00;font-size:12px;border-bottom:1px solid #eadfae}
+html[data-theme="dark"] .demo-bar{background:#2b2416;color:#e0a04a;border-bottom-color:#4a3a1e}
+.demo-bar b{font-weight:700}
+.demo-bar select,.demo-bar button{height:24px;border:1px solid rgba(0,0,0,.16);border-radius:5px;background:rgba(255,255,255,.7);color:#6b4d00;font:inherit;font-size:12px;padding:0 6px;cursor:pointer}
+html[data-theme="dark"] .demo-bar select,html[data-theme="dark"] .demo-bar button{background:var(--surface-3);border-color:var(--line-strong);color:var(--ink-2)}
+.demo-bar .spacer{margin-left:auto}
+
+.shell{height:calc(100% - 34px);display:flex;min-height:0}
+.canvas-wrap{position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;
+  background:radial-gradient(ellipse at 45% 48%,var(--primary-soft),var(--surface-2) 76%)}
+
+/* 顶部工具条：图层切换 + 类型图例 */
+.graph-top{position:absolute;inset:12px 12px auto 12px;display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;z-index:3;pointer-events:none}
+.graph-title{display:flex;align-items:baseline;gap:7px;padding:4px 9px;border:1px solid var(--line);border-radius:9px;background:var(--surface);box-shadow:var(--shadow-pop);font-size:12.5px;font-weight:650;pointer-events:auto;white-space:nowrap}
+.graph-title span{font-size:11px;font-weight:500;color:var(--muted)}
+.review-btn{display:flex;align-items:center;gap:5px;margin-left:auto;padding:5px 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface);box-shadow:var(--shadow-pop);color:var(--ink-2);font:inherit;font-size:12px;font-weight:600;cursor:pointer;pointer-events:auto}
+.review-btn b{display:inline-grid;place-items:center;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--warning);color:#fff;font-size:10.5px}
+.review-btn:hover{border-color:var(--primary-line);color:var(--primary-strong)}
+.entity-filter{position:absolute;left:50%;top:60px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:5px 8px 5px 12px;border:1px solid var(--primary-line);border-radius:999px;background:var(--surface);box-shadow:var(--shadow-pop);font-size:12px;color:var(--primary-strong);z-index:4}
+.entity-filter[hidden]{display:none}
+.entity-filter button{border:0;background:transparent;color:var(--muted);font-size:15px;line-height:1;cursor:pointer;padding:2px 4px}
+.mentions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:2px 0 10px}
+.mentions .label{font-size:11px;color:var(--muted);font-weight:650}
+.mention{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px dashed var(--line-strong);background:transparent;color:var(--ink-2);font:inherit;font-size:11.5px;cursor:pointer}
+.mention::before{content:'';width:5px;height:5px;border-radius:50%;background:var(--muted-2)}
+.mention:hover,.mention[aria-pressed="true"]{border-color:var(--primary-line);color:var(--primary-strong);background:var(--primary-soft)}
+.legend{display:flex;gap:2px;padding:2px;border:1px solid var(--line);border-radius:9px;background:var(--surface);box-shadow:var(--shadow-pop);pointer-events:auto;max-width:100%;overflow-x:auto;scrollbar-width:none}
+.legend::-webkit-scrollbar{display:none}
+.legend button{display:flex;align-items:center;gap:5px;border:0;background:transparent;color:var(--ink-2);font:inherit;font-size:11.5px;padding:4px 7px;border-radius:7px;cursor:pointer;white-space:nowrap}
+.legend button[aria-pressed="false"]{opacity:.38}
+.legend i{width:8px;height:8px;border-radius:50%;flex:none}
+.legend .hub-key i{box-shadow:0 0 0 2px var(--surface),0 0 0 3.5px currentColor}
+
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;outline:none}
+canvas:active{cursor:grabbing}
+canvas:focus-visible{outline:2px solid var(--primary);outline-offset:-3px}
+.labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.labels button{position:absolute;transform:translateX(-50%);max-width:11em;padding:1px 4px;border:0;background:transparent;
+  color:var(--ink);font-size:11px;line-height:16px;font-weight:650;white-space:nowrap;overflow:clip;text-overflow:ellipsis;
+  text-shadow:0 1px 3px var(--surface),1px 0 6px var(--surface),-1px 0 6px var(--surface);pointer-events:auto;cursor:pointer}
+.labels button:hover,.labels button[aria-pressed="true"]{background:var(--primary-soft);color:var(--primary-strong)}
+
+/* 画布状态 */
+.state{position:absolute;inset:50% 16px auto;transform:translateY(-50%);text-align:center;color:var(--ink-2);z-index:2}
+.state p{margin:0 0 8px;font-size:13px}
+.state .hint{color:var(--muted);font-size:12px}
+.state .btn{margin-top:2px}
+
+/* 右侧浮层：沿用 UI-CR129 的 314px / 圆角 12 / shadow-pop */
+.sheet{position:absolute;inset:50px 14px auto auto;display:flex;flex-direction:column;
+  width:min(314px,calc(100% - 28px));max-height:min(520px,calc(100% - 64px));
+  border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-pop);z-index:4}
+.sheet[hidden],.state[hidden],.btn[hidden],.more[hidden]{display:none}
+.panel{position:absolute;inset:50px 14px auto auto;display:flex;flex-direction:column;width:min(372px,calc(100% - 28px));max-height:min(560px,calc(100% - 64px));border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-pop);z-index:6}
+.panel[hidden]{display:none}
+.panel header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 8px}
+.panel h2{margin:0;font-size:15px}
+.panel header button{border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink-2);font-size:16px;line-height:22px;padding:1px 8px;cursor:pointer}
+.panel-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:2px 14px 12px;scrollbar-width:thin;scrollbar-color:transparent transparent}
+.panel-body::-webkit-scrollbar{width:8px;height:8px}
+.panel-body::-webkit-scrollbar-thumb{background:transparent;border-radius:4px}
+.panel-body.scrolling{scrollbar-color:var(--line-strong) transparent}
+.panel-body.scrolling::-webkit-scrollbar-thumb{background:var(--line-strong)}
+.panel-stats{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 10px}
+.panel-list{list-style:none;margin:0;padding:0}
+.panel-list li{display:flex;align-items:flex-start;gap:8px;padding:9px 0;border-bottom:1px solid var(--line);font-size:12px}
+.panel-list li:last-child{border:0}
+.panel-list input[type="checkbox"]{margin:3px 0 0;flex:none}
+.panel-list .item-main{flex:1;min-width:0}
+.panel-list .item-title{border:0;background:transparent;padding:0;color:var(--ink);font:inherit;font-size:12px;font-weight:600;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.panel-list .item-title:hover{color:var(--primary-strong)}
+.panel-list .item-meta{display:block;margin-top:2px;color:var(--muted);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+.panel-list .remove{border:0;background:transparent;color:var(--muted);font-size:12px;cursor:pointer;padding:0 2px}
+.panel-list .remove:hover{color:var(--danger)}
+.panel-foot{display:flex;gap:8px;padding:10px 14px 14px;border-top:1px solid var(--line)}
+
+.sheet header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:14px 14px 8px}
+.sheet h2{margin:2px 0 0;font-size:15px;line-height:1.35;overflow-wrap:anywhere}
+.sheet header button{flex:none;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink-2);
+  font-size:16px;line-height:22px;padding:1px 8px;cursor:pointer}
+.sheet-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 14px 14px;
+  scrollbar-width:thin;scrollbar-color:transparent transparent}
+.sheet-body::-webkit-scrollbar{width:8px;height:8px}
+.sheet-body::-webkit-scrollbar-thumb{background:transparent;border-radius:4px}
+.sheet-body.scrolling{scrollbar-color:var(--line-strong) transparent}
+.sheet-body.scrolling::-webkit-scrollbar-thumb{background:var(--line-strong)}
+.sheet-body h3{font-size:12px;letter-spacing:.02em;color:var(--muted);margin:16px 0 6px;font-weight:700}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);
+  background:var(--surface-2);color:var(--ink-2);font-size:11.5px;font-weight:600}
+.chip i{width:7px;height:7px;border-radius:50%}
+.chip.type{color:var(--c);border-color:color-mix(in srgb,var(--c) 34%,var(--line));background:color-mix(in srgb,var(--c) 10%,var(--surface))}
+.chip.warn{color:var(--warning);border-color:#e4c793;background:color-mix(in srgb,var(--warning) 12%,var(--surface))}
+.chip.deny{color:var(--danger);border-color:#edb7b4;background:color-mix(in srgb,var(--danger) 10%,var(--surface))}
+.chip.good{color:var(--success);border-color:#b7dfc6;background:color-mix(in srgb,var(--success) 10%,var(--surface))}
+.qualifier{margin:0 0 10px;padding:8px 10px;border-left:2px solid var(--primary-line);background:var(--surface-2);
+  border-radius:0 6px 6px 0;font-size:12px;color:var(--ink-2)}
+.qualifier b{color:var(--ink);font-weight:650}
+.meta{margin:0 0 8px;font-size:11px;color:var(--muted);letter-spacing:.02em;overflow-wrap:anywhere}
+.body-text{margin:0 0 8px;font-size:12.5px;line-height:1.62;color:var(--ink-2);overflow-wrap:anywhere}
+.body-text.clamp{display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
+.more{border:0;background:transparent;color:var(--primary-strong);font:inherit;font-size:12px;font-weight:600;padding:0;cursor:pointer}
+.evidence{padding:8px 0;border-top:1px solid var(--line)}
+.evidence p{margin:0 0 4px;font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.evidence blockquote{margin:6px 0;padding-left:8px;border-left:2px solid var(--primary-line);font-size:12px;line-height:1.6;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.edge-list{list-style:none;margin:0;padding:0}
+.edge-list li{display:flex;align-items:baseline;gap:6px;padding:7px 0;border-bottom:1px solid var(--line);font-size:12px}
+.edge-list li:last-child{border:0}
+.edge-list .pred{flex:none;font-weight:650;color:var(--c);font-size:11.5px}
+.edge-list .target{border:0;background:transparent;padding:0;color:var(--ink);font:inherit;font-size:12px;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.edge-list .target:hover{color:var(--primary-strong)}
+.edge-list .why{display:block;color:var(--muted);font-size:11px;margin-top:2px;line-height:1.5}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.btn{border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font:inherit;font-size:12px;font-weight:600;padding:5px 10px;cursor:pointer}
+.btn:hover{border-color:var(--primary-line);color:var(--primary-strong)}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn.primary:hover{background:var(--primary-strong);color:#fff}
+.btn.ghost{background:transparent}
+.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+
+/* 窄屏：浮层转为底部抽屉 */
+@media (max-width:560px){
+  .demo-bar{flex-wrap:nowrap;gap:6px;padding:0 8px;font-size:11px;overflow:hidden}
+  .demo-bar b{display:none}
+  .demo-bar .ver{display:none}
+  .demo-bar select{max-width:104px}
+  .sheet{inset:auto 8px 8px 8px;width:auto;max-height:52%}
+  .graph-top{gap:6px;inset:8px 8px auto 8px}
+  .legend{max-width:calc(100% - 8px)}
+  .labels button{font-size:10.5px}
+}
+</style>
+</head>
+<body>
+<div class="demo-bar">
+  <b>设计稿</b><span>卡片星链 · 实体已并入 · 演示数据</span>
+  <label for="scenario" class="sr">演示状态</label>
+  <select id="scenario" aria-label="演示状态">
+    <option value="normal">正常</option>
+    <option value="proposed">选中待接受卡片</option>
+    <option value="stale">选中证据过期卡片</option>
+    <option value="empty">空库</option>
+    <option value="loading">读取中</option>
+    <option value="error">读取失败</option>
+    <option value="denied">无权限</option>
+  </select>
+  <button id="theme" type="button">切换深色</button>
+  <span class="spacer"></span>
+  <span class="ver">UI-CR137-v2</span>
+</div>
+
+<div class="shell">
+  <div class="canvas-wrap" id="stage">
+    <div class="graph-top">
+      <div class="graph-title">知识卡片图<span>实体已并入卡片，不再单独成图</span></div>
+      <div class="legend" id="legend" role="group" aria-label="按类型筛选"></div>
+      <button class="review-btn" id="review-btn" type="button">待审阅 <b id="review-count">3</b></button>
+    </div>
+    <div class="entity-filter" id="entity-filter" hidden><span id="entity-filter-text"></span><button type="button" id="entity-filter-clear" aria-label="清除实体筛选">×</button></div>
+    <canvas id="canvas" tabindex="0" aria-label="知识卡片星链画布：拖动旋转，滚轮缩放，点击卡片查看详情"></canvas>
+    <div class="labels" id="labels"></div>
+    <div class="state" id="state" hidden><p id="state-text"></p><p class="hint" id="state-hint"></p>
+      <button class="btn" id="retry" type="button" hidden>重试</button></div>
+    <aside class="sheet" id="sheet" hidden aria-labelledby="sheet-title">
+      <header><h2 id="sheet-title"></h2><button id="close" type="button" aria-label="关闭卡片详情">×</button></header>
+      <div class="sheet-body" id="sheet-body" tabindex="0" aria-label="卡片详情内容"></div>
+    </aside>
+    <aside class="panel" id="panel" hidden aria-labelledby="panel-title">
+      <header><h2 id="panel-title"></h2><button id="panel-close" type="button" aria-label="关闭面板">×</button></header>
+      <div class="panel-body" id="panel-body" tabindex="0"></div>
+      <div class="panel-foot" id="panel-foot" hidden></div>
+    </aside>
+  </div>
+</div>
+
+<script>
+/* ---------- 演示夹具：3 个枢纽 + 12 张卡，覆盖六类与跨文档桥接 ---------- */
+const TYPES = {
+  claim:    { label:'主张', color:'--type-claim' },
+  method:   { label:'方法', color:'--type-method' },
+  case:     { label:'案例', color:'--type-case' },
+  data:     { label:'数据', color:'--type-data' },
+  concept:  { label:'概念', color:'--type-concept' },
+  question: { label:'问题', color:'--type-question' },
+};
+const PREDS = {
+  uses_method:      { label:'使用方法',   tone:'struct' },
+  provides_data_for:{ label:'提供数据',   tone:'struct' },
+  supports:         { label:'支持',       tone:'argue' },
+  contradicts:      { label:'矛盾',      tone:'conflict' },
+  qualifies:        { label:'限定适用',   tone:'argue' },
+  exemplifies:      { label:'例证',       tone:'struct' },
+  derived_from:     { label:'派生自',     tone:'struct' },
+  specializes:      { label:'特化',       tone:'struct' },
+  prerequisite:     { label:'前置依赖',   tone:'struct' },
+  contrasts_with:   { label:'对比',      tone:'argue' },
+};
+const CARDS = [
+  { id:'m1', type:'method', hub:true, title:'跨文档检索先走枢纽，再展开案例', doc:'检索设计/分层检索.md',
+    qualifier:'库规模 ≥ 50 张卡，且存在稳定的方法主题',
+    body:'把「找方法」与「找证据」拆成两步：查询先在方法卡与主题卡上命中，再沿「使用方法」「提供数据」两类关系展开到案例与数据，最后回到原文片段。\n\n这样抽象问题不会被某张数据卡的关键词截走，具体问题也仍能落到原句。',
+    evidence:[{ doc:'检索设计/分层检索.md', heading:'三层结构', quote:'先命中方法卡，再展开它下面被用到的案例与数据，最后才回原文取证。' },
+              { doc:'评估/检索实验.md', heading:'结论', quote:'枢纽优先在抽象问题上的命中率明显高于直接切片检索。' }] },
+  { id:'m2', type:'method', hub:true, title:'卡片锚点按内容重定位，而非按位置', doc:'知识组织/卡片盒实践.md',
+    qualifier:'原文可读、切片可重建',
+    body:'锚点先按「同代同片同区间」校验；失败则在同文档全部切片内按逐字引文重新定位；只有零命中或多处命中才判为失效。\n\n这样换分块器不会让全库卡片一起失效。',
+    evidence:[{ doc:'知识组织/卡片盒实践.md', heading:'锚点', quote:'引文是锚，位置只是缓存；位置失效时应当重新找引文，而不是宣布知识失效。' }] },
+  { id:'k1', type:'concept', hub:true, title:'知识卡片与切片的区别', doc:'知识组织/卡片盒实践.md',
+    qualifier:'', body:'切片是检索的物理单位，卡片是可引用的断言单位。切片可以重切，卡片身份不变；卡片正文可以改写，但证据引文必须逐字成立。',
+    evidence:[{ doc:'知识组织/卡片盒实践.md', heading:'定义', quote:'一张卡只承载一条能被推翻的断言，并且必须说清它在什么条件下成立。' }] },
+  { id:'c1', type:'case', title:'某团队用枢纽检索把抽象问题命中率提上来', doc:'案例/检索改造复盘.md',
+    qualifier:'8 人团队，约 1.2 万篇资料', status:'active',
+    body:'改造前，问「我们怎么做知识组织」返回的是一堆带关键词的会议纪要。改成先命中方法卡与主题卡后，首屏给的是方法卡和它下面的三个案例。',
+    evidence:[{ doc:'案例/检索改造复盘.md', heading:'结果', quote:'首屏从「十二条会议记录」变成「一张方法卡 + 三个案例卡」。' }] },
+  { id:'c2', type:'case', title:'解析器升级让全库卡片失效的现场', doc:'案例/升级事故复盘.md',
+    qualifier:'单库约 4 千张卡', status:'active',
+    body:'升级分块器后，卡片位置全部偏移，旧实现按位置校验，一夜之间 97% 的卡被判过期。改为按引文重定位后，只有 0.8% 真正失效。',
+    evidence:[{ doc:'案例/升级事故复盘.md', heading:'影响', quote:'按位置校验时 97% 失效，按引文重定位后降到 0.8%。' }] },
+  { id:'d1', type:'data', title:'命题级检索 Recall@20 相对提升 10.1', doc:'评估/检索实验.md',
+    qualifier:'无监督检索器，英文 factoid 数据集', body:'在 FACTOIDWIKI 上，以命题为检索单元比以段落为单元的 Recall@20 平均高 10.1（无监督检索器）、2.7（有监督检索器）。',
+    evidence:[{ doc:'评估/检索实验.md', heading:'主结果', quote:'命题级检索的 Recall@20 相对段落级平均提升 10.1。' }] },
+  { id:'d2', type:'data', title:'全量命题化会让索引膨胀到 6.2 倍', doc:'评估/检索实验.md',
+    qualifier:'同一语料全量命题化', body:'命题数量约为段落的 6.2 倍，索引与嵌入成本同阶上升；且有约 3.1% 的命题脱离原文无法独立理解。',
+    evidence:[{ doc:'评估/检索实验.md', heading:'代价', quote:'命题数约为段落的 6.2 倍，约 3.1% 的命题不自足。' }] },
+  { id:'d3', type:'data', title:'卡片锚点逐字命中率 99.2%', doc:'评估/锚点质量.md',
+    qualifier:'1.2 万张卡，含 6 类来源', body:'对全部 active 卡片做逐字校验，99.2% 的锚点与原文对应区间完全一致；不一致的集中在表格与 PDF 页内换行。',
+    evidence:[{ doc:'评估/锚点质量.md', heading:'方法', quote:'逐字比对，不做空白与标点归一。' }] },
+  { id:'a1', type:'claim', title:'卡片必须带逐字证据，否则不叫卡片', doc:'知识组织/卡片盒实践.md',
+    qualifier:'模型生成与人工撰写同样适用', body:'没有逐字证据的卡片，只是作者的一段笔记，无法被检索系统当作可核验的知识单元使用。',
+    evidence:[{ doc:'知识组织/卡片盒实践.md', heading:'原则', quote:'没有出处的断言只能算笔记，不能算卡片。' }] },
+  { id:'a2', type:'claim', title:'跨文档关系必须有解释，否则是巧合共现', doc:'知识组织/网络规则.md',
+    qualifier:'', body:'两张来自不同文档的卡能连上，通常是因为共同提到某个人名或某个词。要求经枢纽卡解释，才能真正筛掉这类偶然连接。',
+    evidence:[{ doc:'知识组织/网络规则.md', heading:'桥接', quote:'跨文档的边必须落在一张能解释它们为什么相关的卡上。' }] },
+  { id:'a3', type:'claim', title:'模型抽取应后置，先跑规则与人工', doc:'知识组织/抽取策略.md',
+    qualifier:'首次建立卡片库的阶段', body:'规则抽取不花钱、可复现，能覆盖方法段、表格行、定义句与结论句。模型抽取的质量门槛更高，先小样本评估再放量。',
+    evidence:[{ doc:'知识组织/抽取策略.md', heading:'顺序', quote:'先把结构、锚点与审阅跑通，再决定是否把抽取交给模型。' }] },
+  { id:'a4', type:'claim', title:'模型抽取应默认开启，人工只做抽检', doc:'知识组织/抽取策略.md',
+    qualifier:'已有稳定抽取模型与预算', body:'人工逐条接受会成为瓶颈，默认开启模型抽取、人工只抽检，才能覆盖大体量资料。',
+    evidence:[{ doc:'知识组织/抽取策略.md', heading:'效率', quote:'逐条接受会把卡片库变成第二个待办清单。' }] },
+  { id:'q1', type:'question', title:'卡片粒度到底按句子还是按段落定', doc:'知识组织/开放问题.md',
+    qualifier:'', body:'按句子拆会丢上下文，按段落拆会混进多个断言。目前用「可独立 / 可检验 / 单一」三问做判定，但边界仍有争议。',
+    evidence:[{ doc:'知识组织/开放问题.md', heading:'争议', quote:'同一段材料，两个人能拆出完全不同数量的卡片。' }] },
+  { id:'q2', type:'question', title:'枢纽卡由谁维护、多久复核一次', doc:'知识组织/开放问题.md',
+    qualifier:'', body:'枢纽是跨文档关系的许可证，一旦过时会把错的关系固化。需要给出复核周期与责任人。',
+    evidence:[{ doc:'知识组织/开放问题.md', heading:'待定', quote:'枢纽卡如果三个月没人看，它下面的桥接边就可疑。' }] },
+];
+const MENTIONS = {
+  m1:['分层检索','枢纽卡','方法卡'],
+  m2:['锚点','解析器升级','逐字引文'],
+  k1:['知识卡片','切片','断言'],
+  c1:['检索改造','抽象问题'],
+  c2:['分块器','解析器升级'],
+  d1:['Recall@20','命题级检索'],
+  d2:['索引膨胀','命题化'],
+  d3:['锚点命中率','逐字校验'],
+  a1:['逐字证据','可核验知识'],
+  a2:['跨文档关系','枢纽卡'],
+  a3:['规则抽取','模型抽取'],
+  a4:['模型抽取','人工抽检'],
+  q1:['卡片粒度','自足性'],
+  q2:['枢纽卡','复核周期'],
+};
+const HUB_MEMBERS = {
+  m1:['c1','a4','d1','d2'],
+  m2:['c2','a1','d3','q2'],
+  k1:['a2','q1'],
+};
+const REVIEW_QUEUE = [
+  { id:'a4', reason:'模型抽取 · 命中「默认开启」段落' },
+  { id:'q2', reason:'规则抽取 · 章节标题含「开放问题」' },
+  { id:'d3', reason:'模型抽取 · 表格数值转写' },
+];
+const LINKS = [
+  ['c1','uses_method','m1','案例把它实际用在了抽象问题入口上'],
+  ['a4','uses_method','m1','主张它默认走枢纽优先'],
+  ['d1','provides_data_for','m1','给出分层检索的量化依据'],
+  ['d2','qualifies','m1','限定「不要全量命题化」'],
+  ['c2','exemplifies','m2','升级事故正是重定位要解决的问题'],
+  ['a1','supports','m2','逐字证据是重定位的前提'],
+  ['d3','supports','m2','命中率数据支撑锚点方案'],
+  ['a2','specializes','k1','把卡片定义推到跨文档规则'],
+  ['q1','contrasts_with','k1','粒度争议与卡片定义直接相关'],
+  ['a3','contradicts','a4','两条主张对抽取顺序的判断相反'],
+  ['a3','derived_from','d2','由索引代价推出后置模型'],
+  ['m2','prerequisite','m1','重定位是枢纽检索可信的前提'],
+  ['q2','uses_method','m2','复核周期沿用卡片生命周期'],
+];
+const INVERSE = {
+  uses_method:'被使用', provides_data_for:'被引为数据', supports:'被支持',
+  contradicts:'矛盾', qualifies:'被限定', exemplifies:'被例证',
+  derived_from:'派生出了', specializes:'被特化', prerequisite:'前置依赖', contrasts_with:'对比',
+};
+const ORDER = Object.keys(TYPES);
+const PREFIX = { claim:'A', method:'M', case:'C', data:'D', concept:'K', question:'Q' };
+const seq = {};
+for(const c of CARDS){
+  seq[c.type] = (seq[c.type]||0) + 1;
+  c.code = `${PREFIX[c.type]}-${String(seq[c.type]).padStart(2,'0')}`;
+}
+
+/* ---------- 主题取色 ---------- */
+const css = getComputedStyle(document.documentElement);
+const token = name => css.getPropertyValue(name).trim();
+let palette = {};
+function readPalette(){
+  for(const [k,v] of Object.entries(TYPES)) palette[k] = token(v.color);
+}
+readPalette();
+
+/* ---------- 3D 位置：枢纽在中心，成员按归属围绕 ---------- */
+const HUB_POS = { m1:[-118,10,18], m2:[112,-26,-12], k1:[2,76,-66] };
+const nodes = CARDS.map(c => {
+  const hub = HUB_POS[c.id];
+  if(hub) return { ...c, p:[...hub], r:12.2, hub:true };
+  const parent = LINKS.find(l => l[0]===c.id && (HUB_POS[l[2]]))?.[2]
+    ?? LINKS.find(l => l[2]===c.id && (HUB_POS[l[0]]))?.[0]
+    ?? 'm1';
+  const base = HUB_POS[parent] ?? [0,0,0];
+  let h = 2166136261; for(const ch of c.id) h = Math.imul(h ^ ch.charCodeAt(0),16777619);
+  const rnd = n => { let x = Math.imul(h ^ n, 2654435761) >>> 0; return x / 4294967296; };
+  const a = rnd(1)*Math.PI*2, b = rnd(2)*Math.PI*2, rad = 64 + rnd(3)*34;
+  return { ...c, p:[ base[0]+Math.cos(a)*Math.cos(b)*rad, base[1]+Math.sin(b)*rad*.72, base[2]+Math.sin(a)*Math.cos(b)*rad ],
+           r: 6.2 + Math.min(3.2, (LINKS.filter(l=>l[0]===c.id||l[2]===c.id).length))*1.0 };
+});
+// 轻量松弛：成员之间保持最小间距，枢纽固定。避免投影后球体粘连、标签叠字。
+for(let iter=0; iter<28; iter++){
+  for(let i=0;i<nodes.length;i++) for(let j=i+1;j<nodes.length;j++){
+    const A=nodes[i], B=nodes[j]; if(A.hub&&B.hub) continue;
+    const dx=A.p[0]-B.p[0], dy=A.p[1]-B.p[1], dz=A.p[2]-B.p[2];
+    const d=Math.hypot(dx,dy,dz)||1, min=A.hub||B.hub?46:36;
+    if(d>=min) continue;
+    const push=(min-d)/d*0.5;
+    if(!A.hub){ A.p[0]+=dx*push; A.p[1]+=dy*push; A.p[2]+=dz*push; }
+    if(!B.hub){ B.p[0]-=dx*push; B.p[1]-=dy*push; B.p[2]-=dz*push; }
+  }
+}
+const byId = new Map(nodes.map(n => [n.id, n]));
+const edges = LINKS.map(([s,p,t,why]) => ({ s, p, t, why }));
+
+/* ---------- 相机 ---------- */
+const cam = { yaw:-0.42, pitch:0.26, dist:430, offsetY:0, fit:1, panY:0 };
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const labels = document.getElementById('labels');
+let W=0,H=0,DPR=1;
+function resize(){
+  const box = canvas.parentElement.getBoundingClientRect();
+  DPR = Math.min(2, window.devicePixelRatio||1);
+  W = Math.max(1, Math.round(box.width)); H = Math.max(1, Math.round(box.height));
+  canvas.width = Math.round(W*DPR); canvas.height = Math.round(H*DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+const project = p => {
+  const cy=Math.cos(cam.yaw), sy=Math.sin(cam.yaw), cp=Math.cos(cam.pitch), sp=Math.sin(cam.pitch);
+  let x = p[0]*cy - p[2]*sy;
+  let z = p[0]*sy + p[2]*cy;
+  let y = p[1]*cp - z*sp;
+  z = p[1]*sp + z*cp;
+  const depth = cam.dist + z;
+  const f = Math.min(W,H) * 1.16;
+  const s = (f / Math.max(60, depth)) * cam.fit;
+  return { x: W/2 + x*s, y: H/2 + cam.offsetY + cam.panY - y*s, z, scale: s, depth };
+};
+
+/* ---------- 自动取景：按内容包围盒适配画布，避免小图漂在角落 ---------- */
+function fitView(tw = 0.82, th = 0.74, cy = 0.53){
+  cam.fit = 1; cam.offsetY = 0; cam.panY = 0;
+  const measure = () => {
+    const pts = nodes.map(n => project(n.p));
+    const xs = pts.map(p=>p.x), ys = pts.map(p=>p.y);
+    return { minX:Math.min(...xs), maxX:Math.max(...xs), minY:Math.min(...ys), maxY:Math.max(...ys) };
+  };
+  let b = measure();
+  if(!isFinite(b.minX)) return;
+  cam.fit = Math.max(0.45, Math.min(2.2, Math.min((W*tw)/Math.max(1,b.maxX-b.minX), (H*th)/Math.max(1,b.maxY-b.minY))));
+  b = measure();
+  cam.offsetY = H * cy - (b.minY + b.maxY) / 2;
+}
+
+/* ---------- 绘制 ---------- */
+let hovered = null, selected = null;
+let entityFilter = null, entityFilterSet = null;
+const hidden = new Set();
+const toneColor = { struct:'--muted-2', argue:'--primary-strong', conflict:'--danger' };
+function drawSphere(x,y,r,color,glow){
+  if(glow){
+    const halo = ctx.createRadialGradient(x,y,r*.55,x,y,r*2.3);
+    halo.addColorStop(0, hexA(color,.5)); halo.addColorStop(.5, hexA(color,.16)); halo.addColorStop(1, hexA(color,0));
+    ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(x,y,r*2.3,0,Math.PI*2); ctx.fill();
+  }
+  const g = ctx.createRadialGradient(x-r*.34,y-r*.4,r*.12,x,y,r);
+  g.addColorStop(0, mix(color,'#ffffff',.62));
+  g.addColorStop(.55, color);
+  g.addColorStop(1, mix(color,'#000000',.28));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+  if(glow){ // 枢纽外环，沿用低亮细线语言
+    ctx.strokeStyle = hexA(color,.8); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(x,y,r*1.5,0,Math.PI*2); ctx.stroke();
+  }
+}
+function hexA(hex,a){
+  const c = hex.replace('#',''); const n = parseInt(c.length===3?c.split('').map(x=>x+x).join(''):c,16);
+  return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${a})`;
+}
+function mix(a,b,w){
+  const p=h=>{const c=h.replace('#','');const v=parseInt(c.length===3?c.split('').map(x=>x+x).join(''):c,16);return [(v>>16)&255,(v>>8)&255,v&255]};
+  const [r1,g1,b1]=p(a),[r2,g2,b2]=p(b);
+  const to=(x,y)=>Math.round(x*(1-w)+y*w);
+  return `rgb(${to(r1,r2)},${to(g1,g2)},${to(b1,b2)})`;
+}
+function render(){
+  ctx.clearRect(0,0,W,H);
+  const pts = nodes.map(n => ({ n, ...project(n.p) }));
+  const vis = pts.filter(o => !hidden.has(o.n.type));
+  const back = [...vis].sort((a,b)=>a.depth-b.depth);
+  const pos = new Map(pts.map(o=>[o.n.id,o]));
+
+  // 边
+  for(const e of edges){
+    const a = pos.get(e.s), b = pos.get(e.t);
+    if(!a||!b||hidden.has(a.n.type)||hidden.has(b.n.type)) continue;
+    const dimEdge = entityFilterSet && (!entityFilterSet.has(e.s) || !entityFilterSet.has(e.t));
+    const tone = PREDS[e.p]?.tone ?? 'struct';
+    const base = token(toneColor[tone]) || '#a4abb5';
+    const alpha = tone==='conflict' ? .72 : tone==='argue' ? .56 : .44;
+    const fade = Math.max(.18, Math.min(1, 720/(a.depth+b.depth)));
+    ctx.strokeStyle = hexA(base, dimEdge ? alpha*fade*0.16 : alpha*fade); ctx.lineWidth = tone==='conflict'?1.4:1;
+    if(tone==='conflict') ctx.setLineDash([5,4]); else ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+    ctx.setLineDash([]);
+    // 小三角
+    const mx=(a.x+b.x)/2, my=(a.y+b.y)/2, ang=Math.atan2(b.y-a.y,b.x-a.x), s=3.6;
+    ctx.fillStyle = hexA(base, Math.min(.9, alpha*fade*1.5));
+    ctx.beginPath(); ctx.moveTo(mx+Math.cos(ang)*s, my+Math.sin(ang)*s);
+    ctx.lineTo(mx+Math.cos(ang+2.5)*s*.85, my+Math.sin(ang+2.5)*s*.85);
+    ctx.lineTo(mx+Math.cos(ang-2.5)*s*.85, my+Math.sin(ang-2.5)*s*.85); ctx.closePath(); ctx.fill();
+  }
+  // 节点
+  for(const o of back){
+    const color = palette[o.n.type] || '#2b6cf6';
+    const r = Math.max(2.6, o.n.r * o.scale);
+    const isSel = selected===o.n.id, isHov = hovered===o.n.id;
+    const dim = entityFilterSet && !entityFilterSet.has(o.n.id);
+    if(dim) ctx.globalAlpha = 0.13;
+    drawSphere(o.x,o.y, r * (isSel?1.28:isHov?1.14:1), color, o.n.hub);
+    if(dim) ctx.globalAlpha = 1;
+    if(isSel){ ctx.strokeStyle = token('--ink'); ctx.lineWidth=1.2; ctx.beginPath(); ctx.arc(o.x,o.y,r*1.28+3,0,Math.PI*2); ctx.stroke(); }
+  }
+  drawLabels(vis, pos);
+}
+function drawLabels(vis, pos){
+  const ranked = [...vis].sort((a,b)=> (b.n.hub?1:0)-(a.n.hub?1:0) || b.n.r-a.n.r || a.depth-b.depth);
+  const max = W<560 ? 5 : W<900 ? 9 : 12;
+  labels.textContent = '';
+  const placed = [];
+  for(const o of ranked){
+    if(placed.length >= max) break;
+    const text = o.n.title.length>14 ? o.n.title.slice(0,14)+'…' : o.n.title;
+    const ly = o.y + Math.max(10, o.n.r*o.scale) + 5;
+    const w = Math.min(150, text.length*11.5 + 8);
+    // 屏幕空间去重：既不叠字，也不压到别的球体
+    if(placed.some(p => Math.abs(p.y-ly) < 21 && Math.abs(p.x-o.x) < (p.w+w)/2 + 8)) continue;
+    const hitsNode = vis.some(q => q.n.id !== o.n.id &&
+      Math.abs(q.y - (ly + 8)) < Math.max(9, q.n.r*q.scale) + 7 &&
+      Math.abs(q.x - o.x) < Math.max(9, q.n.r*q.scale) + w/2);
+    if(hitsNode) continue;
+    placed.push({ x:o.x, y:ly, w });
+    const b = document.createElement('button');
+    b.type='button'; b.textContent = text;
+    b.style.left = `${o.x}px`; b.style.top = `${ly}px`;
+    b.setAttribute('aria-pressed', String(selected===o.n.id));
+    b.addEventListener('click', ev => { ev.stopPropagation(); select(o.n.id, b); });
+    labels.appendChild(b);
+  }
+}
+
+/* ---------- 浮层 ---------- */
+const sheet = document.getElementById('sheet'), sheetTitle = document.getElementById('sheet-title'),
+      sheetBody = document.getElementById('sheet-body'), closeBtn = document.getElementById('close');
+function chip(text, cls, colorVar){
+  const el = document.createElement('span');
+  el.className = `chip ${cls||''}`.trim();
+  if(colorVar){ el.style.setProperty('--c', token(colorVar)); el.innerHTML = `<i style="background:${token(colorVar)}"></i>`; }
+  el.appendChild(document.createTextNode(text));
+  return el;
+}
+function row(el){ const wrap=document.createElement('div'); wrap.className='chips'; wrap.appendChild(el); return wrap; }
+function select(id, trigger){
+  selected = id;
+  if (window.matchMedia('(max-width:560px)').matches) fitView(0.92, 0.235, 0.265);
+  render();
+  const n = byId.get(id);
+  if(!n){ sheet.hidden = true; return; }
+  sheetBody.scrollTop = 0;
+  sheet.hidden = false;
+  sheetTitle.textContent = n.title;
+  sheetBody.textContent = '';
+  const meta = document.createElement('p');
+  meta.className = 'meta';
+  meta.textContent = `${n.code}${n.hub ? ' · 枢纽' : ''} · ${n.doc}`;
+  sheetBody.appendChild(meta);
+
+  const chips = document.createElement('div'); chips.className='chips';
+  chips.appendChild(chip(`${TYPES[n.type].label}卡`, 'type', TYPES[n.type].color));
+  if(n.hub) chips.appendChild(chip('枢纽 · 可作跨文档桥'));
+  if(n.id==='c1'||n.id==='d1') chips.appendChild(chip('已确认', 'good'));
+  if(n.id==='m2') chips.appendChild(chip('已确认', 'good'));
+  if(n.id==='a4') chips.appendChild(chip('模型候选 · 待接受', 'warn'));
+  if(n.id==='q1') chips.appendChild(chip('证据已过期', 'warn'));
+  if(n.id==='a3') chips.appendChild(chip('与 1 张卡矛盾', 'deny'));
+  sheetBody.appendChild(chips);
+
+  const mentions = MENTIONS[n.id] || [];
+  if(mentions.length){
+    const wrap = document.createElement('div'); wrap.className='mentions';
+    const label = document.createElement('span'); label.className='label'; label.textContent='提到的实体';
+    wrap.appendChild(label);
+    for(const name of mentions){
+      const b = document.createElement('button'); b.type='button'; b.className='mention'; b.textContent=name;
+      b.setAttribute('aria-pressed', String(entityFilter===name));
+      b.addEventListener('click', () => setEntityFilter(entityFilter===name ? null : name));
+      wrap.appendChild(b);
+    }
+    sheetBody.appendChild(wrap);
+  }
+
+  if(n.qualifier) {
+    const q = document.createElement('p'); q.className='qualifier';
+    q.innerHTML = ''; q.append(document.createTextNode('成立条件 '));
+    const b=document.createElement('b'); b.textContent=n.qualifier; q.appendChild(b);
+    sheetBody.appendChild(q);
+  }
+  const body = document.createElement('p'); body.className='body-text clamp'; body.textContent = n.body;
+  sheetBody.appendChild(body);
+  const more = document.createElement('button'); more.className='more'; more.type='button'; more.textContent='展开全文';
+  sheetBody.appendChild(more);
+  const syncMore = () => { more.hidden = !body.classList.contains('clamp') && more.textContent==='展开全文'; };
+  requestAnimationFrame(() => { if (body.scrollHeight <= body.clientHeight + 2) more.hidden = true; });
+  more.addEventListener('click', () => {
+    const open = body.classList.toggle('clamp') === false;
+    more.textContent = open ? '收起' : '展开全文';
+    if (!open) more.hidden = false;
+  });
+
+  const h3r = document.createElement('h3'); h3r.textContent='关系'; sheetBody.appendChild(h3r);
+  const list = document.createElement('ul'); list.className='edge-list';
+  const rel = edges.filter(e => e.s===id || e.t===id);
+  if(!rel.length){ const li=document.createElement('li'); li.textContent='当前图中没有关系。'; list.appendChild(li); }
+  for(const e of rel){
+    const outgoing = e.s === id;
+    const other = byId.get(outgoing ? e.t : e.s);
+    const li = document.createElement('li');
+    const pred = document.createElement('span'); pred.className='pred';
+    pred.style.setProperty('--c', token(toneColor[PREDS[e.p].tone]));
+    pred.textContent = outgoing ? (PREDS[e.p].label+' →') : ('← '+(INVERSE[e.p] ?? PREDS[e.p].label));
+    li.appendChild(pred);
+    const btn = document.createElement('button'); btn.className='target'; btn.type='button';
+    btn.textContent = other ? other.title : '（目标已删除）';
+    const why = document.createElement('span'); why.className='why'; why.textContent = `${e.why}${outgoing?'':'（反向）'}`;
+    btn.appendChild(why);
+    btn.addEventListener('click', () => select(other.id, btn));
+    li.appendChild(btn); list.appendChild(li);
+  }
+  sheetBody.appendChild(list);
+
+  const h3e = document.createElement('h3'); h3e.textContent='证据'; sheetBody.appendChild(h3e);
+  (n.evidence||[]).forEach(ev => {
+    const box = document.createElement('div'); box.className='evidence';
+    const p = document.createElement('p'); p.textContent = `${ev.doc} › ${ev.heading}`; box.appendChild(p);
+    const quote = document.createElement('blockquote'); quote.textContent = `“${ev.quote}”`; box.appendChild(quote);
+    const btn = document.createElement('button'); btn.className='btn ghost'; btn.type='button'; btn.textContent='查看原文位置';
+    btn.addEventListener('click', () => { btn.textContent='已定位（演示）'; setTimeout(()=>btn.textContent='查看原文位置', 1400); });
+    box.appendChild(btn); sheetBody.appendChild(box);
+  });
+
+  const acts = document.createElement('div'); acts.className='actions';
+  if(n.id==='a4'){
+    const ok = document.createElement('button'); ok.className='btn primary'; ok.type='button'; ok.textContent='接受卡片';
+    const no = document.createElement('button'); no.className='btn'; no.type='button'; no.textContent='拒绝';
+    ok.addEventListener('click', ()=>{ ok.textContent='已接受（演示）'; });
+    no.addEventListener('click', ()=>{ close(); });
+    acts.append(ok,no);
+  } else if(n.id==='q1'){
+    const fix = document.createElement('button'); fix.className='btn'; fix.type='button'; fix.textContent='重新定位锚点';
+    fix.addEventListener('click', ()=>{ fix.textContent='已重新定位（演示）'; });
+    acts.appendChild(fix);
+  } else {
+    const open = document.createElement('button'); open.className='btn primary'; open.type='button'; open.textContent='打开来源文档';
+    const hub = document.createElement('button'); hub.className='btn'; hub.type='button'; hub.textContent = n.hub?'管理枢纽成员':'所属枢纽';
+    if(n.hub) hub.addEventListener('click', () => openHubMembers(n.id)); else hub.addEventListener('click', () => { const first=(MENTIONS[n.id]||[])[0]; if(first) setEntityFilter(first); });
+    acts.append(open,hub);
+  }
+  sheetBody.appendChild(acts);
+
+  requestAnimationFrame(()=>{ closeBtn.focus({preventScroll:true}); });
+}
+function close(){
+  selected = null; sheet.hidden = true; fitView(); render();
+  canvas.focus({preventScroll:true});
+}
+
+/* ---------- 实体筛选（实体已并入卡片，只作为提及索引） ---------- */
+const entityBanner = document.getElementById('entity-filter');
+const entityBannerText = document.getElementById('entity-filter-text');
+function setEntityFilter(name){
+  entityFilter = name;
+  if(!name){ entityFilterSet = null; entityBanner.hidden = true; }
+  else {
+    const set = new Set(CARDS.filter(c => (MENTIONS[c.id]||[]).includes(name)).map(c=>c.id));
+    for(const id of [...set]) { const hub = LINKS.find(l=>l[0]===id && HUB_POS[l[2]])?.[2] ?? LINKS.find(l=>l[2]===id && HUB_POS[l[0]])?.[0]; if(hub) set.add(hub); }
+    entityFilterSet = set;
+    entityBannerText.textContent = `只看提到「${name}」的卡片 · ${set.size} 张`;
+    entityBanner.hidden = false;
+  }
+  if(selected){
+    // 重新渲染浮层中的实体 chip 选中态
+    const cur = selected; selected = null; select(cur, canvas);
+  } else render();
+}
+document.getElementById('entity-filter-clear').addEventListener('click', () => setEntityFilter(null));
+
+/* ---------- 通用面板：枢纽成员 / 待审阅 ---------- */
+const panel = document.getElementById('panel'), panelTitle = document.getElementById('panel-title'),
+      panelBody = document.getElementById('panel-body'), panelFoot = document.getElementById('panel-foot');
+function closePanel(){ panel.hidden = true; if(selected){ const cur=selected; selected=null; select(cur, canvas); } }
+document.getElementById('panel-close').addEventListener('click', closePanel);
+
+function openHubMembers(hubId){
+  const hub = byId.get(hubId); if(!hub) return;
+  const members = (HUB_MEMBERS[hubId] || []).map(id => byId.get(id)).filter(Boolean);
+  panelTitle.textContent = `枢纽成员 · ${hub.code}`;
+  panelBody.textContent = '';
+  const stats = document.createElement('div'); stats.className='panel-stats';
+  const c1 = document.createElement('span'); c1.className='chip'; c1.textContent = `${members.length} 张成员卡`;
+  const c2 = document.createElement('span'); c2.className='chip good'; c2.textContent = `跨文档边均已解释`;
+  stats.append(c1,c2); panelBody.appendChild(stats);
+  const list = document.createElement('ul'); list.className='panel-list';
+  for(const m of members){
+    const li = document.createElement('li');
+    const main = document.createElement('div'); main.className='item-main';
+    const t = document.createElement('button'); t.type='button'; t.className='item-title'; t.textContent=m.title;
+    t.addEventListener('click', ()=>{ closePanel(); select(m.id, canvas); });
+    const meta = document.createElement('span'); meta.className='item-meta'; meta.textContent = `${TYPES[m.type].label}卡 · ${m.code} · ${m.doc}`;
+    main.append(t,meta);
+    const rm = document.createElement('button'); rm.type='button'; rm.className='remove'; rm.textContent='移除';
+    rm.addEventListener('click', ()=>{ rm.textContent='已移除（演示）'; rm.disabled = true; });
+    li.append(main,rm); list.appendChild(li);
+  }
+  panelBody.appendChild(list);
+  panelFoot.hidden = false; panelFoot.textContent = '';
+  const add = document.createElement('button'); add.className='btn primary'; add.type='button'; add.textContent='添加成员卡';
+  add.addEventListener('click', ()=>{ add.textContent='选择卡片（演示）'; });
+  panelFoot.appendChild(add);
+  sheet.hidden = true;
+  panel.hidden = false; panelBody.scrollTop = 0;
+}
+
+function openReviewQueue(){
+  panelTitle.textContent = `待审阅卡片 · ${REVIEW_QUEUE.length}`;
+  panelBody.textContent = '';
+  const hint = document.createElement('p'); hint.className='item-meta'; hint.textContent='候选卡来自规则或模型抽取，接受前不会进入检索与项目侧读取。';
+  panelBody.appendChild(hint);
+  const list = document.createElement('ul'); list.className='panel-list';
+  for(const item of REVIEW_QUEUE){
+    const card = byId.get(item.id); if(!card) continue;
+    const li = document.createElement('li');
+    const cb = document.createElement('input'); cb.type='checkbox'; cb.setAttribute('aria-label', `选择 ${card.title}`);
+    const main = document.createElement('div'); main.className='item-main';
+    const t = document.createElement('button'); t.type='button'; t.className='item-title'; t.textContent=card.title;
+    t.addEventListener('click', ()=>{ closePanel(); select(card.id, canvas); });
+    const meta = document.createElement('span'); meta.className='item-meta'; meta.textContent = `${TYPES[card.type].label}卡 · ${card.code} · ${item.reason}`;
+    main.append(t,meta); li.append(cb,main); list.appendChild(li);
+  }
+  panelBody.appendChild(list);
+  panelFoot.hidden = false; panelFoot.textContent = '';
+  const ok = document.createElement('button'); ok.className='btn primary'; ok.type='button'; ok.textContent='接受所选';
+  const no = document.createElement('button'); no.className='btn'; no.type='button'; no.textContent='拒绝所选';
+  ok.addEventListener('click', ()=>{ ok.textContent='已接受（演示）'; });
+  no.addEventListener('click', ()=>{ no.textContent='已拒绝（演示）'; });
+  panelFoot.append(ok,no);
+  sheet.hidden = true;
+  panel.hidden = false; panelBody.scrollTop = 0;
+}
+document.getElementById('review-btn').addEventListener('click', openReviewQueue);
+closeBtn.addEventListener('click', close);
+
+/* ---------- 指针交互 ---------- */
+let drag=null;
+canvas.addEventListener('pointerdown', e => { drag={x:e.clientX,y:e.clientY,yaw:cam.yaw,pitch:cam.pitch}; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if(drag){
+    cam.yaw = drag.yaw + (e.clientX-drag.x)*0.0075;
+    cam.pitch = Math.max(-1.2, Math.min(1.2, drag.pitch + (e.clientY-drag.y)*0.006));
+    render(); return;
+  }
+  const hit = pick(e);
+  hovered = hit?.id ?? null;
+  canvas.style.cursor = drag ? 'grabbing' : hit ? 'pointer' : 'grab';
+});
+canvas.addEventListener('pointerup', e => {
+  const moved = drag && (Math.abs(e.clientX-drag.x)>3 || Math.abs(e.clientY-drag.y)>3);
+  drag=null;
+  if(moved) return;
+  const hit = pick(e);
+  if(hit) select(hit.id, canvas); else close();
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  cam.dist = Math.max(240, Math.min(1100, cam.dist + e.deltaY*0.55));
+  render();
+}, { passive:false });
+canvas.addEventListener('keydown', e => {
+  if(e.key==='Escape' && selected){ close(); e.stopPropagation(); }
+  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+    const list = nodes.filter(n=>!hidden.has(n.type));
+    if(!list.length) return;
+    const i = Math.max(0, list.findIndex(n=>n.id===selected));
+    const next = list[(i + (e.key==='ArrowRight'?1:list.length-1)) % list.length];
+    select(next.id, canvas); e.preventDefault();
+  }
+  if(e.key==='Enter' && selected){ closeBtn.focus(); }
+});
+canvas.addEventListener('pointerleave', ()=>{ hovered=null; canvas.style.cursor='grab'; });
+function pick(e){
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX-rect.left, y = e.clientY-rect.top;
+  let best=null, bestD=Infinity;
+  for(const n of nodes){
+    if(hidden.has(n.type)) continue;
+    const o = project(n.p); const r = Math.max(6, n.r*o.scale)+8;
+    const d = Math.hypot(o.x-x, o.y-y);
+    if(d<r && d<bestD){ best=n; bestD=d; }
+  }
+  return best;
+}
+
+/* ---------- 图例 ---------- */
+const legend = document.getElementById('legend');
+const counts = Object.fromEntries(ORDER.map(t=>[t, CARDS.filter(c=>c.type===t).length]));
+for(const t of ORDER){
+  const b = document.createElement('button'); b.type='button'; b.dataset.type=t;
+  b.setAttribute('aria-pressed','true');
+  b.innerHTML = `<i style="background:${token(TYPES[t].color)}"></i>${TYPES[t].label} ${counts[t]}`;
+  b.addEventListener('click', ()=>{
+    if(hidden.has(t)) hidden.delete(t); else hidden.add(t);
+    b.setAttribute('aria-pressed', String(!hidden.has(t)));
+    if(selected && byId.get(selected) && hidden.has(byId.get(selected).type)) close();
+    render();
+  });
+  legend.appendChild(b);
+}
+
+/* ---------- 演示状态 ---------- */
+const scenario = document.getElementById('scenario');
+const stateEl = document.getElementById('state'), stateText = document.getElementById('state-text'),
+      stateHint = document.getElementById('state-hint'), retry = document.getElementById('retry');
+const STATES = {
+  empty:{ text:'还没有卡片。', hint:'从文档选区新建第一张卡，或把编纂页拆为卡片。' },
+  loading:{ text:'正在读取卡片…', hint:'' },
+  error:{ text:'暂时无法读取卡片图。', hint:'保留上次可见内容，可重试。', retry:true },
+  denied:{ text:'当前无权查看这个知识库的卡片。', hint:'授权变更后需要重新进入。' },
+};
+function applyScenario(){
+  const v = scenario.value;
+  sheet.hidden = true; selected = null;
+  if(v==='normal'){ stateEl.hidden = true; render(); return; }
+  if(v==='proposed'){ stateEl.hidden = true; render(); select('a4', canvas); return; }
+  if(v==='stale'){ stateEl.hidden = true; render(); select('q1', canvas); return; }
+  const s = STATES[v]; stateEl.hidden = false; stateText.textContent = s.text;
+  stateHint.textContent = s.hint || ''; retry.hidden = !s.retry;
+  ctx.clearRect(0,0,W,H); labels.textContent='';
+}
+scenario.addEventListener('change', applyScenario);
+retry.addEventListener('click', ()=>{ scenario.value='normal'; applyScenario(); });
+
+/* ---------- 图层切换：实体图沿用既有实现 ---------- */
+
+
+/* ---------- 主题 ---------- */
+document.getElementById('theme').addEventListener('click', e => {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+  e.target.textContent = dark ? '切换深色' : '切换浅色';
+  readPalette(); legend.querySelectorAll('button').forEach(b=>{
+    b.querySelector('i').style.background = token(TYPES[b.dataset.type].color);
+  });
+  render();
+});
+
+/* ---------- 滚动条按需显示（UI-SCROLL-001） ---------- */
+let scrollTimer = 0;
+sheetBody.addEventListener('scroll', () => {
+  sheetBody.classList.add('scrolling');
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(()=>sheetBody.classList.remove('scrolling'), 700);
+}, { passive:true });
+
+/* ---------- 启动 ---------- */
+window.addEventListener('resize', ()=>{ resize(); const narrow = window.matchMedia('(max-width:560px)').matches; if(narrow && !sheet.hidden) fitView(0.92,0.235,0.265); else fitView(); render(); });
+resize(); fitView(); render();
+window.__cr137 = { version:'UI-CR137-v2', select, close, nodes, edges, CARDS, openHubMembers, openReviewQueue, setEntityFilter, get entityFilter(){ return entityFilter; }, setTheme: t => { document.documentElement.dataset.theme=t; readPalette(); render(); } };
+</script>
+</body>
+</html>

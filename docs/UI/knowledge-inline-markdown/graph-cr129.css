@@ -1,0 +1,96 @@
+.workspace-detail[data-tool="graph"] {
+  display: flex;
+  padding: 0;
+}
+
+.kb-graph {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: radial-gradient(ellipse at 45% 48%, var(--primary-soft), var(--surface-2) 76%);
+  color: var(--ink);
+}
+
+.kb-graph canvas, .kb-graph-labels {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.kb-graph canvas { cursor: grab; touch-action: none; }
+.kb-graph canvas:active { cursor: grabbing; }
+.kb-graph canvas:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.kb-graph-labels { pointer-events: none; }
+
+.kb-graph-label {
+  position: absolute;
+  transform: translateX(-50%);
+  max-width: 11em;
+  padding: 1px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 650;
+  text-shadow: 0 1px 3px var(--surface), 1px 0 6px var(--surface), -1px 0 6px var(--surface);
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+}
+
+.kb-graph-label:hover, .kb-graph-label[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary-strong); }
+
+.kb-graph-sync {
+  position: absolute;
+  inset: 14px 14px auto auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid var(--primary-line);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--primary-strong);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.kb-graph-sync::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+
+.kb-graph-details {
+  position: absolute;
+  inset: 50px 14px auto auto;
+  display: flex;
+  flex-direction: column;
+  width: min(314px, calc(100% - 28px));
+  max-height: min(420px, calc(100% - 64px));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+
+.kb-graph-details header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 14px 14px 8px; }
+.kb-graph-details h2 { margin: 2px 0 0; font-size: 16px; overflow-wrap: anywhere; }
+.kb-graph-details header button { font-size: 18px; line-height: 22px; padding: 1px 8px; }
+.kb-graph-detail-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 14px 14px; }
+.kb-graph-detail-body h3 { font-size: 13px; margin: 14px 0 6px; }
+.kb-graph-detail-body p { margin: 4px 0 8px; color: var(--ink-2); overflow-wrap: anywhere; }
+.kb-graph-detail-body ul { margin: 0; padding: 0; list-style: none; }
+.kb-graph-detail-body li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.kb-graph-detail-body li:last-child { border: 0; }
+.kb-graph-detail-body button { margin-top: 8px; font-size: 12px; }
+.kb-graph-state { position: absolute; inset: 50% 12px auto; transform: translateY(-50%); text-align: center; color: var(--ink-2); }
+.kb-graph-state p { margin: 0 0 6px; }
+.kb-graph-instructions, .kb-graph-announcement { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; overflow: hidden; }
+.workspace-top #left-close { margin-left: auto; }
+
+@media (max-width: 640px) {
+  .activity-layout[data-workspace="tool"] .reading-area { margin-left: 0; }
+  .activity-layout[data-workspace="tool"]:not(.panel-open) .left-workspace { visibility: hidden; }
+}

@@ -128,6 +128,10 @@ export function workDurationMs(start?: number, end?: number): number | null {
   return start != null && end != null && Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
 }
 
+export function formatWorkDuration(ms: number): string {
+  return ms >= 0 && ms < 1000 ? "不到 1 秒" : formatMessageDuration(ms);
+}
+
 export function formatMessageDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
@@ -141,7 +145,7 @@ export function presentAgent(sourceLabel?: string | null): { type: "Explore" | "
   const statuses = new Set<string>();
   if (/(?:等待中|待处理|等待|\bwaiting\b|\bpending\b|\bqueued\b)/i.test(source)) statuses.add("等待中");
   if (/(?:执行中|进行中|运行中|\brunning\b|\bin_progress\b)/i.test(source)) statuses.add("运行中");
-  if (/(?:已完成|\bcompleted\b|\bdone\b)/i.test(source)) statuses.add("已完成");
+  if (source === "成功" || /(?:已完成|\bcompleted\b|\bdone\b)/i.test(source)) statuses.add("已完成");
   if (/(?:失败|\bfailed\b|\berror\b)/i.test(source)) statuses.add("失败");
   if (/(?:已停止|\bstopped\b|\bcancelled\b|\bcanceled\b)/i.test(source)) statuses.add("已停止");
   return { type, status: statuses.size === 1 ? [...statuses][0] : "状态未知" };

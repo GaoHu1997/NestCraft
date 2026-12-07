@@ -29,6 +29,6 @@ export function ModelProtocolMenu({ anchor, value, available, onPick, onClose }:
   return createPortal(<div ref={ref} className="cr085-protocol-pop" role="menu" aria-label="密钥协议" style={{ ...position, visibility: position ? "visible" : "hidden" }}>
     {["", "Chat", "Responses", "Anthropic"].map(option => <button key={option} role="menuitemradio" aria-checked={value === option}
       disabled={!!option && !available.includes(option === "Anthropic" ? "anthropic" : "openai")}
-      onClick={() => { onPick(option); onClose(); anchor.focus({ preventScroll: true }); }}>{option || "默认协议"}</button>)}
+      onClick={() => { onPick(option); onClose(); anchor.focus({ preventScroll: true }); }}>{option || "通用（不限制协议）"}</button>)}
   </div>, anchor.closest("dialog") || document.body);
 }

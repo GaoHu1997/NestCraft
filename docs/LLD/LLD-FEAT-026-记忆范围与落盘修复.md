@@ -41,3 +41,17 @@
 ## 回退
 
 关闭记忆工具/自动抽取；保留DB和个人md，不做破坏性重置。仅回退本Feature diff，不覆盖其它未提交工作。部署exe未重建时必须说明源码修复不自动生效。
+
+## BUG016-MEM：启动元数据同步依赖包（2026-11-30）
+
+- 执行身份：AI_Delelovelop / FEAT-026；关联 MEM-04、MEM-05 及 [BUG-016 诊断 §3.4](../Test/REPORT-BUG016-升级启动卡顿与语义索引内存诊断.md#34-个人记忆存在重复工作及-revision-冲突)。用户于 2026-11-30 明确要求「修复一下」；本次任务明确授权本依赖包正式修复，不含发布。诊断报告中的“未授权”仅描述当时调查阶段。
+- 写入范围仅 `src-tauri/src/commands/memory.rs`、`src-tauri/src/commands/memory_sync.rs` 和本文；共享 Story、README、依赖及其他源码由主代理负责。基线 HEAD 为 `76e6a4e1e13d0b5078dcb91f4bf8bd2d776ce241`；开始时上述三个文件无未提交差异，保留其他已有改动。
+- 根因及方案：现有同步在 Markdown 镜像和全文索引更新后检查模型并逐篇补向量，启动调用者可能仍持共享 DB 锁。新增 `pub(crate) fn memory::sync_personal_metadata_at(conn: &Connection, root: &Path) -> Result<usize, String>`，沿用 `ensure_memory_library` 与原错误语义，委托 `memory_sync::sync_metadata`。
+- BUG016-MEM-01：`sync_metadata` 与 `sync` 复用私有布尔模式函数；复用 MUTATION 的 try_lock、受管 Markdown 镜像、项目隔离、note_index/全文/链接刷新，以及按 contentHash 清理旧向量。元数据模式在模型探测之前短路，不调用 `model_available`、ONNX 初始化、语义切块或推理；不启动线程、不入队。
+- BUG016-MEM-02：既有 `sync`、`sync_locked`、`sync_personal`、`sync_personal_at` 保持默认启用语义补建；本包不改变旧向量 revision 规则、不新增 schema。FEAT-009 主代理负责启动调用和统一增量语义 worker。
+- BUG016-MEM-03：用内存 SQLite 与独立临时目录补充无模型测试，覆盖个人 Markdown/画像落盘、项目排除、note_index、过期/删除向量清理、有效与其他库向量保留，以及显式模式分支跳过模型探测。无需真实模型、用户 DB、凭据或私密文件。
+- UI / UI-SCROLL-001：不适用，本包无界面、滚动区域或交互变更；DB 复用现有记忆及知识索引表，无迁移。
+- 步骤：登记接口与范围 → 复用私有分支并补隔离单测 → 静态审阅交接。不得运行 cargo、启动应用、联网下载或修改依赖；定向测试、编译和集成验证由主代理统一执行。
+- 交付状态（2026-11-30）：接口、私有模式分支与隔离单测已写入上述文件；已逐项静态审阅调用链和最终差异，`git diff --check` exit 0（仅 LF/CRLF 提示），未改其他正式源码、共享文档或依赖。BUG016-MEM-01/02 已实现但尚无运行验证；BUG016-MEM-03 已补测试但未执行。
+- 新增测试：`commands::memory::scope_fix_tests::metadata_sync_persists_personal_notes_and_cleans_stale_revisions_without_model`；`commands::knowledge::memory_sync::metadata_mode_tests::metadata_mode_never_probes_model`（探测闭包若执行即 panic）；`commands::knowledge::memory_sync::metadata_mode_tests::normal_mode_preserves_model_availability_gate`。测试使用内存 SQLite、合成数据、独立临时目录，未修改模型环境变量或读取用户数据。
+- 未验证：未运行 cargo、Rust 单测、GUI 首启/重启、内存及锁等待实测；由 FEAT-009 主代理接入启动调用、统一 worker 后执行定向测试与集成验证。不得据本包声称 BUG-016 整体已修复、验收或发布。回退仅撤销本包三个文件的对应差异，保留 DB 与 Markdown。

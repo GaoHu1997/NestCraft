@@ -72,6 +72,8 @@ export function parseMcpJson(text: string): Record<string,McpForm> {
   return forms;
 }
 export function builtinToolCategory(name: string): { id:string; name:string } {
+  if (/^workbench\.reverse_(generate|list|read|document|source_snapshot|source_read|propose_assisted|revision_read)$/.test(name)) return {id:'requirements',name:'项目与需求'};
+  if (/^workbench\.(execution_(task_list|event_list|status|start|stop)|artifact_publication_(list|detail|read))$/.test(name)) return {id:'other',name:'其他'};
   if (/^(fs\.(grep|glob)|web\.(search|fetch))/.test(name)) return {id:'search',name:'搜索'};
   if (/^(knowledge\.|workbench\.(list_kbs|create_kb|set_kb_grant))/.test(name)) return {id:'knowledge',name:'知识库'};
   if (/ssh|server/.test(name)) return {id:'servers',name:'服务器'};

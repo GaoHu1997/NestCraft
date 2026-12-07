@@ -34,11 +34,11 @@ try {
   await page.goto(APP, { waitUntil: 'networkidle' });
   await page.waitForTimeout(600);
 
-  /* ---------- AC-11 左栏 5 项 ---------- */
+  /* ---------- AC-11 左栏 6 项（含 CR-118 模型路由） ---------- */
   await openSettings(null);
   const nav = (await page.locator('.set-nav-list .set-nav-btn').allInnerTexts()).map(t => t.trim());
-  assert.deepEqual(nav, ['通用', '模型管理', '模型检测', 'SDK 与 CLI', '能力管理'], `左栏不符：${nav.join('/')}`);
-  checks.push('AC-11a 左栏为 5 项');
+  assert.deepEqual(nav, ['通用', '模型管理', '模型路由', '模型检测', 'SDK 与 CLI', '能力管理'], `左栏不符：${nav.join('/')}`);
+  checks.push('AC-11a 左栏为 6 项');
   await shot('01-nav-five');
 
   /* ---------- AC-11 能力管理四 tab ---------- */
@@ -125,18 +125,21 @@ try {
   await foldBtn.click();
   await page.waitForTimeout(250);
 
-  // 草稿：不写数据、不进列表、不计数
-  const countBefore = (await page.locator('.cr085-count').innerText()).trim();
+  // 顶部统计已移除；草稿仍不写数据、不进列表。
+  assert.equal(await page.locator('.cr085-count').count(), 0, '模型管理顶部统计应移除');
+  const modelPageText = await page.locator('.set-scroll').innerText();
+  assert.ok(!/\d+\s*个在用供应商/.test(modelPageText), `模型管理顶部仍显示供应商统计：${modelPageText.slice(0, 120)}`);
+  checks.push('AC-13 顶部供应商统计已移除');
   await addBtn.click();
   await page.waitForTimeout(400);
   const draft = page.locator('.cr099-new-draft');
   assert.equal(await draft.count(), 1, '未出现新供应商草稿');
-  assert.equal((await page.locator('.cr085-count').innerText()).trim(), countBefore, '草稿不应改变供应商计数');
+  assert.equal(await page.locator('.cr085-count').count(), 0, '草稿不应恢复顶部统计');
   assert.match(await draft.innerText(), /未保存/, '草稿未标注未保存');
   // 草稿两个页签
   const draftTabs = (await draft.locator('.set-tabs button').allInnerTexts()).map(t => t.trim());
   assert.deepEqual(draftTabs, ['供应商配置', '模型配置'], `草稿页签不符：${draftTabs.join('/')}`);
-  checks.push('AC-04 草稿不落库、不改计数，且含两个页签');
+  checks.push('AC-04 草稿不落库、不进列表，且含两个页签');
   await shot('06-models-draft');
 
   // 保存后进入列表
@@ -239,8 +242,10 @@ try {
 
   assert.deepEqual(errors, [], `页面异常：${errors.join(' | ')}`);
   const hash = createHash('sha256').update(fs.readFileSync('src/modules/settings/SettingsModels.tsx')).digest('hex');
-  fs.writeFileSync('docs/Test/cr099-software-baseline.json', JSON.stringify({ version: 'CR-099', hash, checks, errors, screenshots: OUT }, null, 2));
-  console.log(JSON.stringify({ checks, errors, screenshots: OUT }, null, 2));
+  const cssHash = createHash('sha256').update(fs.readFileSync('src/modules/settings/cr085-models.css')).digest('hex');
+  const tauriConfigHash = createHash('sha256').update(fs.readFileSync('src-tauri/tauri.conf.json')).digest('hex');
+  fs.writeFileSync('docs/Test/cr099-software-baseline.json', JSON.stringify({ version: 'CR-099-v2', hash, cssHash, tauriConfigHash, checks, errors, screenshots: OUT }, null, 2));
+  console.log(JSON.stringify({ version: 'CR-099-v2', checks, errors, screenshots: OUT }, null, 2));
 } finally {
   await browser.close();
 }

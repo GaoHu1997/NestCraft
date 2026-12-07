@@ -34,6 +34,9 @@ export interface StatsData {
   liveTps?: number | null;
   /** true 表示 liveTps 由字符折算估算，展示必须带 `~` 且在详情标注估算。 */
   liveEstimated?: boolean;
+  activeSteps?: number;
+  running?: boolean;
+  scopeLabel?: string;
 }
 
 /** 只在展示层归一化；未知/非法值不参与求和，不以0替代未知。 */
@@ -185,7 +188,7 @@ export function StatsBar(props: { data: StatsData }) {
   return (
     <div className="chat-stats cr074-stats">
       {session && (
-      <span className="chat-stat-wrap">
+      <span className="chat-stat-wrap chat-session-stat-wrap">
         <button
           className={`chat-stat-btn ${open === "session" ? "on" : ""}`}
           aria-label="会话统计"
@@ -200,18 +203,17 @@ export function StatsBar(props: { data: StatsData }) {
           <div className="chat-stat-pop" data-chat-overlay="session" role="dialog" aria-label="会话统计详情">
             <div className="chat-stat-pop-head">
               <b>会话统计</b>
-              <span className="muted">{data.msgs != null ? `${data.msgs} 条消息` : unknown}</span>
+              <span className="muted">{props.data.scopeLabel ? `${props.data.scopeLabel}${props.data.running ? " · 运行中" : ""}` : data.msgs != null ? `${data.msgs} 条消息` : unknown}</span>
             </div>
             <div className="chat-stat-pop-body">
             <div className="chat-stat-rows">
-              <Row label="会话轮次" value={data.rounds != null ? `${data.rounds} 轮` : unknown} />
-              <Row label="执行步数" value={data.steps != null ? `${data.steps} 步` : unknown} />
-              <Row label="模型用时" value={data.modelMs != null ? formatDur(data.modelMs) : unknown} />
-              <Row label="工具调用用时" value={data.toolMs != null ? `${formatDur(data.toolMs)}（估算）` : unknown} />
+              <Row label="会话轮次" value={data.rounds != null ? `${data.rounds} 轮${props.data.running ? "（本轮进行中）" : ""}` : unknown} />
+              <Row label="执行步数" value={data.steps != null ? `${data.steps} 步${props.data.running ? `已闭合${props.data.activeSteps ? ` · ${props.data.activeSteps} 步进行中` : ""}` : ""}` : unknown} />
+              <Row label="模型用时" value={data.modelMs != null ? `${formatDur(data.modelMs)}${props.data.running ? "（已观测）" : ""}` : unknown} />
+              <Row label="工具调用用时" value={data.toolMs != null ? `${formatDur(data.toolMs)}（${props.data.scopeLabel ? "已观测" : "估算"}）` : unknown} />
               <Row label="本轮首 token（TTFT）" value={data.ttftMs != null ? formatDur(data.ttftMs) : unknown} />
               <Row label="输出速度（TPS）" value={tpsLabel ?? unknown} />
             </div>
-            <div className="chat-stat-pop-foot">{props.data.statsSource ?? "未上报权威闭合步骤边界时，轮次和步数保持未知"}；{props.data.timingSource ?? "客户端本轮测量"}；实时流速按 DeepSeek 官方字符密度（中文 0.6／英文 0.3 token）估算并用已结算步骤校准，属估算值；工具耗时为事件差</div>
             </div>
           </div>
         )}
@@ -243,7 +245,6 @@ export function StatsBar(props: { data: StatsData }) {
               <Row label="缓存读取" value={data.cacheRead != null ? `${fmtTok(data.cacheRead)} tok` : unknown} />
               <Row label="输出" value={data.tokensOut != null ? `${fmtTok(data.tokensOut)} tok` : unknown} />
             </div>
-            <div className="chat-stat-pop-foot">累计口径：请求内累计上报去重，跨请求累加；未知不推算，字段不完整时不展示完整总量</div>
             </div>
           </div>
         )}
@@ -280,7 +281,7 @@ export function StatsBar(props: { data: StatsData }) {
               <Row label="窗口上限" value={contextLimit != null ? fmtTok(contextLimit) + " tok" : unknown} />
               <Row label="剩余" value={contextUsed != null && contextLimit != null && contextLimit > 0 ? `${fmtTok(Math.max(0, contextLimit - contextUsed))} tok` : unknown} />
             </div>
-            <div className="chat-stat-rows"><Row label="系统提示词" value="未上报" /><Row label="工具定义" value="未上报" /><Row label="对话消息" value="未上报" /></div><div className="chat-stat-pop-foot">取最近一次请求上报的当前窗口占用；不累加历史窗口，不用累计 Token 或配置上限推算</div>
+            <div className="chat-stat-rows"><Row label="系统提示词" value="未上报" /><Row label="工具定义" value="未上报" /><Row label="对话消息" value="未上报" /></div>
             </div>
           </div>
         )}

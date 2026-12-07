@@ -13,22 +13,26 @@
       因此浮框用 position:fixed，位置由组件在 hover/focus 时按刻度按钮的
       真实屏幕坐标计算（见 TurnNavigator.tsx placeLabel）。
    2) 容器不能用 transform 做垂直居中——transform 祖先会让 position:fixed
-      退化为相对该祖先定位，浮框坐标会被放大而飞出视口。改用固定 top。 */
+      退化为相对该祖先定位，浮框坐标会被放大而飞出视口。改用固定 top。
+
+   CR-116（UI-CR116-v2）：小条从消息区右侧移到**左侧**窄条，外观、当前态与悬停摘要
+   保持 CR-096 取值不变（只改位置）；因容器位于左边，浮框改为优先向右弹出。 */
 
 .chat-turn-nav {
   position: absolute;
   top: 96px;
-  right: 10px;
+  left: 4px;
+  right: auto;
   z-index: 6;
   box-sizing: border-box;
-  /* 宽度包含左侧的悬停卡片通道（左内边距 4 + 卡片 232 + 间隔 8 + 刻度 18 + 右内边距 4），
-     指针事件整体放行，避免遮挡消息区。 */
-  width: 288px;
+  /* 只保留刻度自身宽度：原 288px 是给「卡片向左弹出」预留的通道，卡片改为向右弹出后
+     不再需要，阅读列左留白由 chat-reading-column.css 让出。 */
+  width: 28px;
   max-height: min(60vh, 460px);
   padding: 6px 4px;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: flex-start;
   gap: 2px;
   overflow-y: auto;
@@ -42,7 +46,7 @@
 .chat-turn-nav-item {
   position: relative;
   flex: 0 0 auto;
-  align-self: flex-end;
+  align-self: flex-start;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -151,8 +155,8 @@
   color: var(--ink);
 }
 
-/* 窄屏（侧栏 390 视口）：卡片与容器同步收窄，不越出视口。 */
+/* CR-116：小条固定在左侧窄条，窄屏只收窄卡片，不再改容器宽度或右定位
+   （原规则把容器撑到 264px 并 right:4px，与左侧定位冲突）。 */
 @media (max-width: 720px) {
-  .chat-turn-nav { width: 264px; right: 4px; }
   .chat-turn-nav-label { max-width: 208px; min-width: 104px; }
 }

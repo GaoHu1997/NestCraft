@@ -18,16 +18,31 @@
         <p class="page-sub">本地多格式文件为原件；授权到项目后，AI 才能检索并读取有界片段。</p></div>
         <div class="page-actions"><button class="btn" data-act="toast" data-msg="演示：扫描目录并重建索引">${icon("refresh", "ico-14")}重新索引</button>
         <button class="btn primary" data-act="toast" data-msg="演示：新建知识库">${icon("plus", "ico-14")}新建知识库</button></div></div>
-      <div class="stack">
-        ${D.knowledge.libraries.map(lib => `<div class="card kb-card">
-          <span class="kb-icon ${lib.iconColor ? "" : esc(lib.tone || "blue")}" ${lib.iconColor ? `style="background:${iconColorPair(lib.iconColor)[0]};color:${iconColorPair(lib.iconColor)[1]}"` : ""} data-kb-tile="${esc(lib.id)}">${icon(kbIconId(lib, KB_SOURCE_DEFAULT[lib.id] || "library"), "ico-20")}</span>
-          <!-- CR-070：知识库图标改由卡片图标砖悬浮层选择；此处保留原「图标」按钮入口（改开悬浮层）。 -->
-          <div class="kb-main"><b>${esc(lib.name)}</b><p>${esc(lib.desc)} · ${esc(lib.owner)}</p>
-            <div class="kb-tags">${lib.allProjects ? `<span class="tag green">所有项目可用</span>` : lib.grantedTo.length ? lib.grantedTo.map(p => `<span class="tag blue">${esc((D.projects.find(x => x.id === p) || {}).name || p)}</span>`).join("") : `<span class="tag gray">未授权</span>`}</div></div>
-          <div class="kb-side"><span>${(D.knowledge.docs[lib.id] || []).length} 篇</span><span>${esc(lib.updated)}</span>
-            <button class="btn sm" data-c070-open="${esc(lib.id)}" data-c070-kind="kb" title="选择内置图标">${icon("palette", "ico-14")}图标</button>
-            <button class="btn sm" data-act="kb-grant-open" data-id="${lib.id}">${isGranted(lib) ? "管理授权" : "授权"}</button>
-            <button class="btn sm primary" data-act="open-kb" data-id="${lib.id}">进入</button></div>
+      <div class="kb-grid">
+        ${D.knowledge.libraries.map(lib => `<div class="card kb-card" data-kb-open="${esc(lib.id)}" title="双击进入知识库">
+          <div class="kb-card-top">
+            <span class="kb-icon ${lib.iconColor ? "" : esc(lib.tone || "blue")}" ${lib.iconColor ? `style="background:${iconColorPair(lib.iconColor)[0]};color:${iconColorPair(lib.iconColor)[1]}"` : ""} data-kb-tile="${esc(lib.id)}">${icon(kbIconId(lib, KB_SOURCE_DEFAULT[lib.id] || "library"), "ico-20")}</span>
+            <div class="kb-main">
+              <div class="kb-card-title"><b class="ellipsis">${esc(lib.name)}</b><span class="tag ${lib.granted ? "green" : "gray"}">${lib.granted ? "已启用" : "已停用"}</span></div>
+              <p>${esc(lib.desc)} · ${esc(lib.owner)}</p>
+              <div class="kb-tags">${lib.allProjects ? `<span class="tag green">所有项目可用</span>` : lib.grantedTo.length ? lib.grantedTo.map(p => `<span class="tag blue">${esc((D.projects.find(x => x.id === p) || {}).name || p)}</span>`).join("") : `<span class="tag gray">未授权</span>`}</div>
+            </div>
+          </div>
+          <div class="kb-card-foot">
+            <span class="kb-card-meta">${(D.knowledge.docs[lib.id] || []).length} 篇 · 索引 ${esc(lib.updated)}</span>
+            <div class="kb-card-actions">
+              <button class="btn sm" data-act="kb-grant-open" data-id="${lib.id}">授权</button>
+              <button class="btn sm primary" data-act="open-kb" data-id="${lib.id}">进入</button>
+              <details class="kb-card-more">
+                <summary class="icon-btn" aria-label="更多操作" title="更多操作">${icon("more", "ico-14")}</summary>
+                <div class="kb-card-menu" role="menu">
+                  <button type="button" role="menuitem" data-act="kb-edit" data-id="${esc(lib.id)}">${icon("edit", "ico-14")}编辑</button>
+                  <button type="button" role="menuitem" data-act="kb-rescan" data-id="${esc(lib.id)}">${icon("refresh", "ico-14")}重新扫描</button>
+                  <button type="button" role="menuitem" class="danger" data-act="kb-delete" data-id="${esc(lib.id)}">${icon("trash", "ico-14")}删除</button>
+                </div>
+              </details>
+            </div>
+          </div>
         </div>`).join("")}
       </div>
       <div class="page-foot"><span>检索为本地索引仿真，不调用模型嵌入</span><span>${D.knowledge.libraries.length} 个库 · ${Object.values(D.knowledge.docs).reduce((a, b) => a + b.length, 0)} 个文件</span></div>
@@ -100,6 +115,7 @@
   const SET_NAV = [
     ["general", "通用", "settings"],
     ["models", "模型管理", "cpu"],
+    ["routes", "模型路由", "layers"],
     ["probe", "模型检测", "shield"],
     ["cli", "SDK 与 CLI", "terminal"],
     ["skills", "能力 · Skill", "layers"],
@@ -120,7 +136,7 @@
       <aside class="set-nav">
         <div class="set-user">${avatarHtml("md", "")}<div><b>${esc(g.profile.name)}</b><span>${esc(g.profile.email)}</span></div></div>
         <div class="set-nav-list">${SET_NAV.map(([k, label, ic]) => `<button class="s-item" aria-selected="${tab === k}" data-act="settings-tab" data-tab="${k}">${icon(ic, "ico-14")}${label}</button>`).join("")}</div>
-        <div class="set-nav-f"><span class="caption">设计演示 · ${esc(window.CR091General?.version || "UI-CR085-v1")}</span></div>
+        <div class="set-nav-f"><span class="caption">设计演示 · ${esc(["general", "models", "probe"].includes(tab) ? "UI-CR108-v2" : window.CR091General?.version || "UI-CR085-v1")}</span></div>
       </aside>
       <section class="set-body">
         <button class="icon-btn settings-close" data-act="close-dialog" aria-label="关闭设置" title="关闭设置">${icon("x", "ico-18")}</button>
@@ -134,6 +150,7 @@
   }
 
   function setContent(tab) {
+    if (tab === "routes") return window.CR118 ? CR118.content() : "";
     /* CR-091：通用页重构生效时优先接管；其它页仍走 CR-085 及既有实现。 */
     const c91 = window.CR091General && window.CR091General.content(tab);
     if (c91 != null) return c91;
@@ -573,7 +590,7 @@
     const defaultOpts = ["跟随记忆", "不下发"].concat(m.levels.length ? m.levels : []);
     return `<div class="model-form">
       <div class="two-col"><div><label>模型 ID</label><input class="input mono" id="m-id" value="${esc(m.id)}"></div><div><label>显示名称</label><input class="input" id="m-name" value="${esc(m.name)}"></div></div>
-      <div><label>支持模态</label><div class="chips">${["文本", "图片", "生图"].map(x => `<button class="chip ${m.modalities.includes(x) ? "on" : ""}" data-act="model-modality" data-v="${x}">${x}</button>`).join("")}</div>${m.visionUnknown ? `<div class="caption">上游未提供视觉能力，当前为未知；可点「图片」明确。</div>` : ""}</div>
+      <div><label>支持模态</label><div class="chips">${["文本", "图片", "生图"].map(x => `<button class="chip ${m.modalities.includes(x) ? "on" : ""}" data-act="model-modality" data-v="${x}" aria-pressed="${m.modalities.includes(x)}">${x}</button>`).join("")}</div><div class="caption c108-modality-source">模态来源：${[["text", "文本"], ["vision", "图片"], ["imageGen", "生图"]].map(([key, label]) => `${label} · ${esc(m.modalitiesManual ? "手动" : m.modalitySources?.[key] || "未知")}`).join("；")}</div>${m.visionUnknown ? `<div class="caption">上游和模态库均未提供图片能力，保留当前值。</div>` : ""}</div>
       <div class="row thinking-row"><label>思考</label><button class="switch" aria-checked="${m.thinking}" data-act="model-thinking" aria-label="思考开关"></button><span class="spacer"></span><button class="link-btn" data-act="model-auto-level">一键获取</button></div>
       ${m.thinking ? `
       ${m.levelSource ? `<div class="caption">档位来源：${esc(m.levelSource)}${m.levelNote ? " · " + esc(m.levelNote) : ""}</div>` : ""}
@@ -588,7 +605,7 @@
      r8：整行可点击展开/收起（不只末尾箭头）；行内按钮（拖动/删除/箭头）点击不触发展开。 */
   function providerModels(p) {
     const keyHint = p.keys.length > 1 ? " · 保存后自动探测每个密钥支持的模型" : "";
-    return `<div class="row between model-toolbar"><span class="caption">${p.models.length} 个模型 · 拖动手柄排序 · 点击行展开${keyHint}</span><span class="row"><button class="link-btn" data-act="model-auto-level-all">自动获取思考等级</button><button class="link-btn" data-act="model-add-manual">手动添加</button><button class="link-btn strong" data-act="model-pick-open">获取模型</button></span></div>
+    return `<div class="row between model-toolbar"><span class="caption">${p.models.length} 个模型 · 拖动手柄排序 · 点击行展开${keyHint}</span><span class="row"><button class="link-btn" title="同时获取文本、图片输入和生图模态；上游缺项时查模态库" data-act="model-auto-level-all">自动获取思考等级</button><button class="link-btn" data-act="model-add-manual">手动添加</button><button class="link-btn strong" data-act="model-pick-open">获取模型</button></span></div>
       <div class="model-list model-sort-list" aria-label="模型列表（可拖动排序）">${p.models.map(x => {
         const open = store.modelOpen === x.id;
         return `<div class="model-item ${open ? "open" : ""}" data-model-card="${esc(x.id)}">
@@ -715,6 +732,7 @@
      概率性提示：措辞固定为「最像的已知候选」，不出现实锤断言；库外情形显示无法判定。 */
   function probeAttributionPanel(attr) {
     if (!attr) return "";
+    if (window.CR120) return ""; // 当前归因由CR-099结果区统一呈现，避免旧位置重复。
     const CONSISTENCY = {
       match: { label: "与声称家族一致", tone: "green" },
       mismatch: { label: "与声称家族不一致", tone: "amber" },
@@ -808,7 +826,7 @@
           <option value=""${st.modelId ? "" : " selected"} disabled>${provider ? "选择模型" : "先选择供应商"}</option>
           ${models.map(m => `<option value="${esc(m.id)}"${st.modelId === m.id ? " selected" : ""}>${esc(m.name)} · ${esc(m.id)}</option>`).join("")}
         </select>
-        <button class="btn sm primary" data-act="probe-run"${!provider || !model || running ? " disabled" : ""}>${running ? icon("clock", "ico-14") + " 检测中…" : icon("play", "ico-14") + " 开始检测"}</button>
+        <button class="btn sm primary" data-act="probe-run" title="包含3条约300整数的指纹采样，会消耗目标模型额度；每条输出上限8192，推理模型16384 tokens，无自动重试。"${!provider || !model || running ? " disabled" : ""}>${running ? icon("clock", "ico-14") + " 检测中…" : icon("play", "ico-14") + " 开始检测"}</button>
         <span class="caption probe-run-hint">端点与密钥自动取自已保存配置，无需填写；历史保留最近 10 次。</span>
       </div>
       ${resultBlock}

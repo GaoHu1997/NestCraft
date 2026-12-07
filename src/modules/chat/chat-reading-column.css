@@ -1,0 +1,206 @@
+/* CR-116 / STORY-124（UI-CR116-v3）：会话阅读列、过程图标与间距统一。
+   仅作用于 AI 会话面板；不新增 overflow:hidden、不切换滚动条宽度、不重建输入。
+   滚动显隐仍由 src/components/scrollbar.ts 与 src/theme/base.css 负责（UI-SCROLL-001）。
+
+   阅读列变量（由 reading-column.tsx 写入 .chat-panel）：
+   --chat-col-l / --chat-col-r：消息、输入与统计共用的左右留白；
+   --chat-scroll-gutter：消息区原生滚动条占位，由控制器按实测值写入
+   （覆盖式滚动条平台为 0），只用于让输入卡右边缘与消息正文右边缘对齐。
+   中／窄档由控制器与容器查询共同固定为常量，把手不渲染。 */
+
+.chat-panel {
+  --chat-col-l: 14px;
+  --chat-col-r: 14px;
+  --chat-scroll-gutter: 0px;
+  --chat-col-handle-gap: 8px;
+  /* 10px 命中区向留白侧外移 9px：外侧 8px 留给提示线，内侧 1px 仍可抓取。 */
+  --chat-col-handle-reach: calc(var(--chat-col-handle-gap) + 1px);
+}
+
+/* ---------- 1. 消息列、输入卡与统计行共用一条可读列 ---------- */
+.chat-panel .chat-msgs.chat-zcode-messages {
+  padding-left: var(--chat-col-l);
+  padding-right: var(--chat-col-r);
+}
+.chat-panel .chat-composer-wrap {
+  padding-left: var(--chat-col-l);
+  padding-right: calc(var(--chat-col-r) + var(--chat-scroll-gutter, 0px));
+}
+
+/* ---------- 2. 左右把手 ---------- */
+/* 与 CR-045 `.pane-handle` 同源视觉：静息透明，hover/焦点/拖动 1px 主色，无外描边焦点框
+   （BUG-006）。定位由组件内联给出内容列边界；UI-CR116-v3 将 10px 命中区向留白侧
+   外移 9px，使 1px 提示线与正文保持 8px 间距，命中区仅压入内容边界 1px。 */
+.chat-col-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  z-index: 26;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.chat-col-handle.left { margin-left: calc(-1 * var(--chat-col-handle-reach)); }
+.chat-col-handle.right { margin-right: calc(-1 * var(--chat-col-handle-reach)); }
+.chat-col-handle:focus,
+.chat-col-handle:focus-visible { outline: none; }
+.chat-col-handle::after {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color .12s ease, opacity .12s ease;
+}
+.chat-col-handle.left::after { left: 0; }
+.chat-col-handle.right::after { right: 0; }
+.chat-col-handle:hover::after,
+.chat-col-handle:focus-visible::after,
+.chat-col-handle[data-dragging="true"]::after {
+  background: var(--primary);
+  opacity: .45;
+}
+.chat-col-handle[data-dragging="true"]::after { opacity: .8; }
+/* 拖动中整页保持 col-resize 且不选中正文，避免误选区。 */
+body.chat-col-resizing { cursor: col-resize; user-select: none; }
+
+/* ---------- 3. 过程图标：14px 线性图形 + 20px 容器 ---------- */
+.chat-panel .chat-ico {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.chat-panel .chat-ico > svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+.chat-panel .chat-ico-think {
+  color: var(--violet, #6f5bd6);
+  background: color-mix(in srgb, var(--violet, #6f5bd6) 10%, transparent);
+  border-color: color-mix(in srgb, var(--violet, #6f5bd6) 22%, transparent);
+}
+.chat-panel .chat-ico-agent {
+  color: var(--chat-agent-explore, #2f8f7e);
+  background: color-mix(in srgb, var(--chat-agent-explore, #2f8f7e) 10%, transparent);
+  border-color: color-mix(in srgb, var(--chat-agent-explore, #2f8f7e) 22%, transparent);
+}
+.chat-panel .chat-ico-tool { color: var(--ink-2, var(--ink)); }
+.chat-panel .chat-ico-group { color: var(--ink-2, var(--ink)); background: var(--surface-3, var(--surface-2)); }
+.chat-panel .chat-ico.is-fail {
+  color: var(--danger, #d93f3f);
+  background: var(--danger-bg, rgba(217, 63, 63, .1));
+  border-color: var(--danger-line, rgba(217, 63, 63, .24));
+}
+html[data-theme='dark'] .chat-panel .chat-ico-think { color: #a99cf0; }
+html[data-theme='dark'] .chat-panel .chat-ico-agent { color: #6cc4b2; }
+
+/* 摘要行：图标与文字基线、间距一致，最小 26px 行高。 */
+.chat-panel .chat-msgs.chat-zcode-messages :is(
+  .chat-turn-process > summary,
+  .chat-tool-group > summary,
+  .chat-tool-detail > summary.chat-tool-summary,
+  .chat-thinking-block > summary,
+  .chat-agent-event-head
+) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-height: 26px;
+  padding: 2px 0;
+  font: 400 12.5px/20px var(--font, system-ui, sans-serif);
+  color: var(--chat-message-secondary);
+  list-style: none;
+}
+/* BUG-032：思考摘要行不折行，摘要单行省略、箭头固定在行尾；其他过程行仍按需换行。 */
+.chat-panel .chat-msgs.chat-zcode-messages .chat-thinking-block > summary { flex-wrap: nowrap; }
+/* 过程折叠头保留底部细分隔线，与正文形成层级。 */
+.chat-panel .chat-msgs.chat-zcode-messages .chat-turn-process > summary { padding-bottom: 7px; }
+/* 图标包在 span 后，旧「首个子 svg 随 open 旋转」规则不再作用于类型图标；chevron 仍由类选择器旋转。 */
+.chat-panel .chat-msgs.chat-zcode-messages .chat-turn-process[open] > summary > .chat-ico > svg,
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-group[open] > summary > .chat-ico > svg { transform: none; }
+
+/* 摘要内的状态文字：比正文略小，保持可读。 */
+.chat-panel .chat-msgs.chat-zcode-messages .chat-process-status,
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-state,
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-exit,
+.chat-panel .chat-msgs.chat-zcode-messages .chat-agent-state { font-size: 11.5px; }
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-state.st-fail,
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-exit { color: var(--danger, #d93f3f); }
+
+/* ---------- 4. 过程间距：摘要 → 过程体 → 详情 → 正文 ---------- */
+.chat-panel .chat-msgs.chat-zcode-messages .chat-turn-process-body {
+  gap: 8px;
+  padding-top: 8px;
+}
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-group-body {
+  gap: 2px;
+  padding: 4px 0 2px 27px;
+}
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-detail > summary.chat-tool-summary { margin: 2px 0 0; }
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-detail > .chat-toolblock-head { margin-top: 6px; }
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-detail pre {
+  margin: 6px 0 0;
+  padding: 9px 11px;
+  border-radius: 6px;
+}
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-detail pre + pre { margin-top: 4px; }
+.chat-panel .chat-msgs.chat-zcode-messages .chat-tool-fail-summary { margin: 6px 0 0 27px; font-size: 12px; }
+.chat-panel .chat-msgs.chat-zcode-messages .chat-thinking-block { margin: 0 0 12px; }
+.chat-panel .chat-msgs.chat-zcode-messages .chat-thinking-content {
+  margin: 6px 0 4px 27px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font: 400 12px/1.7 var(--font, system-ui, sans-serif);
+}
+.chat-panel .chat-msgs.chat-zcode-messages .chat-agent-details {
+  margin: 6px 0 4px 27px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+.chat-panel .chat-msgs.chat-zcode-messages .chat-agent-output {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.chat-panel .chat-msgs.chat-zcode-messages .chat-turn-files { margin: 8px 0 12px; }
+/* 过程块之后紧接正文时留 12px，不叠加双倍间距。 */
+.chat-panel .chat-msgs.chat-zcode-messages .chat-turn-process + .chat-msg.assistant { margin-top: 12px; }
+
+/* ---------- 5. 中／窄档（按面板容器宽度，非视口） ---------- */
+/* 中档 620–899：保留左侧轮次小条，隐藏拖宽把手，左右留白固定。 */
+@container chat-panel (max-width: 899px) {
+  .chat-panel .chat-col-handle { display: none; }
+  .chat-panel .chat-msgs.chat-zcode-messages { padding-left: 44px; padding-right: 14px; }
+  .chat-panel .chat-composer-wrap { padding-left: 44px; padding-right: calc(14px + var(--chat-scroll-gutter, 0px)); }
+}
+/* 窄档 <620：AI 侧栏常用宽度，留白收窄到 34px，仍保留小条与完整输入空间。 */
+@container chat-panel (max-width: 619px) {
+  .chat-panel .chat-msgs.chat-zcode-messages { padding-left: 34px; padding-right: 14px; }
+  .chat-panel .chat-composer-wrap { padding-left: 34px; padding-right: calc(14px + var(--chat-scroll-gutter, 0px)); }
+  .chat-panel .chat-msgs.chat-zcode-messages .chat-tool-group-body { padding-left: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-col-handle::after { transition: none; }
+}

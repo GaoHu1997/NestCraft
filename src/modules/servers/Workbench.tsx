@@ -1,13 +1,17 @@
+import {DeploymentPane} from "./DeploymentPane";
+import {deploymentApi,type DeploymentScope,type EventPage} from "./deploymentApi";
+import {deploymentEntry,retainDeploymentSelection,sameDeploymentSelection,subscribeDeploymentSelection,type DeploymentSelection} from "./deploymentSelection";
 import { Icon } from "@/components/icons";
 import { usePaneWidth, ResizeHandle, PaneToggle } from "@/components/pane-resize";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { serverList, serverConnect, serverDisconnect, serverMetrics, serverTree, serverReadFile, serverExec, serverExecApproved, serverExecReject, type FileNode, type ServerHost, type ExecResult } from "@/api";
+import { serverList, serverConnect, serverDisconnect, serverHostKeyProbe, serverMetrics, serverTree, serverReadFile, serverExec, serverExecApproved, serverExecReject, type FileNode, type ServerHost, type ExecResult, type HostKeyChallenge } from "@/api";
 import { useToast, Empty, Modal, Confirm } from "@/components/ui";
 import { useApp } from "@/store/app";
 import { errText } from "./HostForm";
 import { hostAddress, osLabel, osLogoSrc } from "./hostVisual";
 import { TerminalPane } from "./TerminalPane";
 import { MonitorPane } from "./MonitorPane";
+import { HostKeyTrustDialog } from "./HostKeyTrustDialog";
 
 /**
  * 服务器工作台（CR-075）：左文件树 / 中终端 / 右监控。
@@ -287,17 +291,72 @@ export function ControlledCommandPanel({ hostId, connected, visible }: { hostId:
 
 /* ---------------- 工作台 ---------------- */
 
-export function Workbench({ hostId, visible = true }: { hostId: string; visible?: boolean }) {
+export function Workbench({ hostId, visible = true, deploymentBinding=null }: { hostId: string; visible?: boolean; deploymentBinding?:DeploymentScope|null }) {
   const { go } = useApp();
+  const [workspaceView,setWorkspaceView]=useState(()=>deploymentEntry(hostId).blocked?"deployment":"terminal");
+  const [deploymentScope,setDeploymentScope]=useState<DeploymentScope|null>(deploymentBinding);
+  const [deploymentReadonly,setDeploymentReadonly]=useState(true);
+  const [selectedTask,setSelectedTask]=useState<{selection:DeploymentSelection;page:EventPage}|null>(null);
+  const readonlyEntry=useRef({hostId,blocked:deploymentEntry(hostId).blocked});
+  if(readonlyEntry.current.hostId!==hostId)readonlyEntry.current={hostId,blocked:deploymentEntry(hostId).blocked};
+  if(deploymentEntry(hostId).blocked)readonlyEntry.current.blocked=true;
+  const localOnly=readonlyEntry.current.blocked;
+  const bindingKey=deploymentBinding?JSON.stringify([deploymentBinding.projectId,deploymentBinding.sessionId,deploymentBinding.hostId]):"";
+  const verifiedScope=useRef("");
+  const remotePermission=useRef(!deploymentBinding);
+  remotePermission.current=!deploymentBinding||(!deploymentReadonly&&verifiedScope.current===bindingKey);
+  // Check storage synchronously at every network entry, including callbacks from
+  // an earlier render before a selection notification has rerendered this host.
+  const remoteAllowed=()=>remotePermission.current&&!readonlyEntry.current.blocked&&!deploymentEntry(hostId).blocked;
+  const bindingGeneration=useRef(0);
+  useEffect(()=>{bindingGeneration.current++;if(!localOnly)setDeploymentScope(deploymentBinding?.hostId===hostId?deploymentBinding:null);},[deploymentBinding?.projectId,deploymentBinding?.sessionId,hostId,localOnly]);
+  useEffect(()=>{let alive=true;const generation=++bindingGeneration.current;verifiedScope.current="";setDeploymentReadonly(true);
+    if(deploymentScope?.hostId===hostId && deploymentScope.bindingId && !localOnly && visible)void deploymentApi.context(deploymentScope).then(r=>{
+      if(!alive||generation!==bindingGeneration.current||readonlyEntry.current.blocked||deploymentEntry(hostId).blocked)return;
+      if(r.scope.hostId!==hostId||r.scope.projectId!==deploymentScope.projectId||r.scope.sessionId!==deploymentScope.sessionId||r.scope.bindingId!==deploymentScope.bindingId)return;
+      verifiedScope.current=bindingKey;setDeploymentReadonly(!r.writeAllowed);
+    }).catch(()=>{if(alive&&generation===bindingGeneration.current){setDeploymentReadonly(true);setDeploymentScope(null);}});
+    return()=>{alive=false;bindingGeneration.current++;};
+  },[deploymentScope?.bindingId,hostId,visible,localOnly]);
+  const acceptBinding=(scope:DeploymentScope|null)=>{bindingGeneration.current++;setDeploymentReadonly(true);if(readonlyEntry.current.blocked||deploymentEntry(hostId).blocked)return;setDeploymentScope(scope?.hostId===hostId&&scope.bindingId?scope:null);};
+
+  useEffect(()=>{
+    let alive=true,sequence=0,last:DeploymentSelection|null=null;
+    const select=()=>{
+      const entry=deploymentEntry(hostId);if(!entry.blocked)return;
+      if(entry.selection&&sameDeploymentSelection(last,entry.selection))return;
+      last=entry.selection;
+      readonlyEntry.current.blocked=true;bindingGeneration.current++;void deploymentApi.begin(hostId).catch(()=>{});setDeploymentReadonly(true);setWorkspaceView("deployment");
+      setDeploymentScope(null);setSelectedTask(null);
+      const seq=++sequence,q=entry.selection;if(!q||!visible)return;
+      void deploymentApi.selection(q).then(result=>{
+        if(!alive||seq!==sequence||!sameDeploymentSelection(deploymentEntry(hostId).selection,q))return;
+        if(result.scope.hostId!==hostId||result.scope.projectId!==q.projectId||result.scope.sessionId!==q.sessionId
+          ||result.page.plan.planId!==q.planId||result.page.job.planId!==q.planId||result.page.job.jobId!==q.jobId)return;
+        // Only this component consumes, after the trusted local query succeeded.
+        if(!retainDeploymentSelection(q))return;
+        setDeploymentScope({...result.scope,selection:q});setSelectedTask({selection:q,page:result.page});
+      }).catch(()=>{}); // fail closed; retain intent for an explicit later visit
+    };
+    select();const unsubscribe=subscribeDeploymentSelection(select);
+    return()=>{alive=false;sequence++;unsubscribe();};
+  },[hostId,visible]);
   const [host, setHost] = useState<ServerHost | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [connPhase, setConnPhase] = useState<"idle" | "connecting" | "fail">("idle");
   const [connError, setConnError] = useState<string | null>(null);
+  const [trustChallenge, setTrustChallenge] = useState<HostKeyChallenge | null>(null);
+  const [identityProbe, setIdentityProbe] = useState<{ phase: "loading" } | { phase: "error"; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const currentHostId = useRef(hostId);
+  currentHostId.current = hostId;
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const loadSeq = useRef(0);
   const connectBusy = useRef(false);
+  const connectSeq = useRef(0);
   /** 每次进入本次工作台只自动试连一次；失败后等用户点"重试"，避免反复重连。 */
   const autoTried = useRef(false);
   const layoutRef = useRef<HTMLDivElement>(null);
@@ -310,61 +369,94 @@ export function Workbench({ hostId, visible = true }: { hostId: string; visible?
     setLoading(true);
     try {
       const list = await serverList();
-      if (seq !== loadSeq.current || !visibleRef.current) return;
+      if (seq !== loadSeq.current || !visibleRef.current || !mounted.current || currentHostId.current !== hostId) return;
       setHost(list.find((h) => h.id === hostId) ?? null);
       setLoadErr(null);
     } catch (e) {
-      if (seq === loadSeq.current && visibleRef.current) setLoadErr(errText(e));
+      if (seq === loadSeq.current && visibleRef.current && mounted.current && currentHostId.current === hostId) setLoadErr(errText(e));
     } finally {
-      if (seq === loadSeq.current) setLoading(false);
+      if (seq === loadSeq.current && mounted.current && currentHostId.current === hostId) setLoading(false);
     }
   }, [hostId]);
 
   const connect = useCallback(async () => {
-    if (connectBusy.current || !visibleRef.current) return;
+    if (connectBusy.current || !visibleRef.current || !remoteAllowed()) return;
     connectBusy.current = true;
+    const seq = ++connectSeq.current;
+    const current = () => mounted.current && visibleRef.current && currentHostId.current === hostId && seq === connectSeq.current && remoteAllowed();
+    let probingIdentity = true;
     setConnPhase("connecting");
     setConnError(null);
+    setIdentityProbe({ phase: "loading" });
     try {
-      await serverConnect(hostId);
-      // 工作台已被关掉：不留常驻连接（关闭页签即断开）。
-      if (!visibleRef.current) {
-        void serverDisconnect(hostId);
+      const identity = await serverHostKeyProbe({ hostId });
+      if (!current()) return;
+      probingIdentity = false;
+      setIdentityProbe(null);
+      if (identity.status !== "trusted") {
+        setTrustChallenge(identity);
+        setConnPhase("fail");
+        setConnError(identity.status === "changed" ? "主机指纹已变化，连接已阻止" : "请确认主机身份后连接");
         return;
       }
+      await serverConnect(hostId);
+      // 工作台已被关掉：不留常驻连接（关闭页签即断开）。
+      if (!current()) return;
       // 连接成功后采样一次，列表"上次采样"随之更新；采样失败不影响连接。
       try {
         await serverMetrics(hostId);
       } catch {
         /* 采样失败忽略 */
       }
+      if (!current()) return;
       await reload();
+      if (!current()) return;
       setConnPhase("idle");
     } catch (e) {
-      if (visibleRef.current) {
+      if (current()) {
         setConnPhase("fail");
         setConnError(errText(e));
+        if (probingIdentity) setIdentityProbe({ phase: "error", message: errText(e) });
       }
     } finally {
-      connectBusy.current = false;
+      if (seq === connectSeq.current) connectBusy.current = false;
     }
   }, [hostId, reload]);
+
+  const cancelIdentityProbe = () => {
+    connectSeq.current += 1;
+    connectBusy.current = false;
+    setIdentityProbe(null);
+    setTrustChallenge(null);
+    setConnPhase("fail");
+    setConnError("已取消连接，未发送登录凭据。");
+  };
 
   useEffect(() => {
     if (!visible) return;
     autoTried.current = false;
+    setHost(null);
+    setLoadErr(null);
+    setConnPhase("idle");
+    setConnError(null);
     void reload();
     return () => {
       loadSeq.current += 1;
+      connectSeq.current += 1;
+      connectBusy.current = false;
+      setIdentityProbe(null);
+      setTrustChallenge(null);
+      // 关闭时立即提升后端连接世代，不能等旧认证完成后再断开新会话。
+      if(remoteAllowed())void serverDisconnect(hostId).catch(() => {});
     };
   }, [reload, visible]);
 
   // 打开工作台自动连接：只在本次进入且当前确实未连接时发起一次。
   useEffect(() => {
-    if (!visible || !host || host.connected || autoTried.current) return;
+    if (!remoteAllowed() || !visible || !host || host.id !== hostId || host.connected || autoTried.current) return;
     autoTried.current = true;
     void connect();
-  }, [visible, host, connect]);
+  }, [visible, host, hostId, connect, deploymentReadonly, localOnly]);
 
   const retry = () => {
     autoTried.current = true;
@@ -401,7 +493,8 @@ export function Workbench({ hostId, visible = true }: { hostId: string; visible?
     );
   }
 
-  const connected = host.connected;
+  const connected = host.connected && remoteAllowed();
+  const identitySequence = connectSeq.current;
   const connecting = !connected && connPhase !== "fail";
   const failed = !connected && connPhase === "fail";
   const logo = osLogoSrc(host.os);
@@ -411,9 +504,9 @@ export function Workbench({ hostId, visible = true }: { hostId: string; visible?
     <div className="srv-wb">
       <header className="srv-wb-head">
         <span className={`srv-wb-os${logo ? "" : " unknown"}`} title={osLabel(host.os)}>
-          {logo ? <img src={logo} alt={`${osLabel(host.os)} 标识`} /> : <Icon name="server" size={16} />}
+          {logo ? <img src={logo} alt={`${osLabel(host.os)} 标识`} /> : <Icon name="server" size={18} />}
         </span>
-        <b>{host.name}</b>
+        <b title={host.name}>{host.name}</b>
         <span className="mono srv-wb-addr">{address}</span>
         <span className="spacer" />
         <span className={`srv-wb-conn${connected ? " ok" : failed ? " fail" : " connecting"}`}>
@@ -422,9 +515,13 @@ export function Workbench({ hostId, visible = true }: { hostId: string; visible?
         </span>
       </header>
 
-      <div className="wb-root pane-container" ref={layoutRef} style={{ gridTemplateColumns: `${files.overlay ? 0 : files.width}px minmax(0,1fr) ${monitor.overlay ? 0 : monitor.width}px` }}>
+      <nav className="deployment-workbench-tabs" aria-label="服务器工作台视图"><button aria-selected={workspaceView==="terminal"} onClick={()=>setWorkspaceView("terminal")}>终端</button><button aria-selected={workspaceView==="deployment"} onClick={()=>setWorkspaceView("deployment")}>部署</button><button aria-selected={workspaceView==="files"} onClick={()=>setWorkspaceView("files")}>文件</button><button aria-selected={workspaceView==="monitor"} onClick={()=>setWorkspaceView("monitor")}>监控</button></nav>
+      <div className="deployment-mounted-view" hidden={workspaceView!=="deployment"}><DeploymentPane hostId={hostId} scope={deploymentScope?.hostId===hostId?deploymentScope:null} selectedPage={selectedTask?.selection.hostId===hostId?selectedTask.page:null} connected={connected} trusted={!!deploymentScope?.bindingId} readonly={localOnly||deploymentReadonly} visible={visible&&workspaceView==="deployment"} scopeSelectionAllowed={!localOnly} canSelectScope={()=>!readonlyEntry.current.blocked&&!deploymentEntry(hostId).blocked} onBinding={acceptBinding}/></div>
+      <div className="deployment-mounted-view" hidden={workspaceView!=="files"}><FileTree hostId={hostId} connected={connected} visible={visible&&workspaceView==="files"}/></div>
+      <div className="deployment-mounted-view" hidden={workspaceView!=="monitor"}><MonitorPane hostId={hostId} hostName={host.name} address={`${host.host}:${host.port}`} connected={connected} visible={visible&&workspaceView==="monitor"}/></div>
+      <div className="wb-root pane-container" ref={layoutRef} hidden={workspaceView!=="terminal"} style={{ display:workspaceView==="terminal"?undefined:"none", gridTemplateColumns: `${files.overlay ? 0 : files.width}px minmax(0,1fr) ${monitor.overlay ? 0 : monitor.width}px` }}>
         <aside {...files.paneProps} className={`${files.paneProps.className} wb-file-pane`} style={files.style}>
-          <FileTree hostId={hostId} connected={connected} visible={visible && files.visible} />
+          <FileTree hostId={hostId} connected={connected} visible={visible && workspaceView==="terminal" && files.visible} />
           <ResizeHandle pane={files} label="服务器文件" />
         </aside>
 
@@ -437,7 +534,7 @@ export function Workbench({ hostId, visible = true }: { hostId: string; visible?
           </div>
           {connected ? (
             <div className="wb-term-body">
-              <TerminalPane hostId={hostId} connected={connected} visible={visible} />
+              <TerminalPane hostId={hostId} connected={connected} visible={visible && workspaceView==="terminal"} />
             </div>
           ) : (
             <div className="srv-conn-state">
@@ -458,15 +555,17 @@ export function Workbench({ hostId, visible = true }: { hostId: string; visible?
               )}
             </div>
           )}
-          <ControlledCommandPanel key={hostId} hostId={hostId} connected={connected} visible={visible} />
+          <ControlledCommandPanel key={hostId} hostId={hostId} connected={connected} visible={visible && workspaceView==="terminal"} />
         </div>
 
         <aside {...monitor.paneProps} className={`${monitor.paneProps.className} wb-monitor-pane`} style={monitor.style}>
-          <MonitorPane hostId={hostId} hostName={host.name} address={`${host.host}:${host.port}`} connected={connected} visible={visible && monitor.visible} />
+          <MonitorPane hostId={hostId} hostName={host.name} address={`${host.host}:${host.port}`} connected={connected} visible={visible && workspaceView==="terminal" && monitor.visible} />
           <ResizeHandle pane={monitor} label="服务器监控" />
         </aside>
         <div className="pane-controls"><PaneToggle pane={files} label="服务器文件" /><PaneToggle pane={monitor} label="服务器监控" /></div>
       </div>
+      {identityProbe && visible && <HostKeyTrustDialog key={`identity-probe-${hostId}`} probeState={identityProbe} onClose={cancelIdentityProbe} onRefresh={() => {}} onRetry={() => void connect()} />}
+      {trustChallenge && visible && <HostKeyTrustDialog key={trustChallenge.challengeId} challenge={trustChallenge} onClose={cancelIdentityProbe} onRefresh={next => { if (mounted.current && visibleRef.current && currentHostId.current === hostId && identitySequence === connectSeq.current) setTrustChallenge(next); }} onTrusted={() => { if (!mounted.current || !visibleRef.current || currentHostId.current !== hostId || identitySequence !== connectSeq.current) return; setTrustChallenge(null); void connect(); }} />}
     </div>
   );
 }

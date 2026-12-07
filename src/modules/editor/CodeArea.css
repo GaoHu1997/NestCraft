@@ -1,10 +1,10 @@
-/* 编码区：UI-CR045-v1 / SC-045-04、08，文件栏260px（180–480）＋保活编辑器/阅读区。 */
+/* 编码区：UI-CR125-v2，文件栏351px（180–480）＋保活编辑器/阅读区。 */
 
 .cda { position: relative; display: flex; height: 100%; min-height: 0; background: var(--paper); overflow: hidden; }
 
 /* ---------- 左侧文件树 ---------- */
 
-.cda-aside { width: 260px; flex: 0 0 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; position: relative; background: var(--paper); border-right: 1px solid var(--line-soft); }
+.cda-aside { width: 351px; flex: 0 0 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; position: relative; background: var(--paper); border-right: 1px solid var(--line-soft); }
 .cda-aside[hidden] { display: none; }
 .cda-aside.pane-overlay { position: absolute; inset: 0 auto 0 0; z-index: 35; }
 .cda-tree-close { position: absolute; top: 42px; right: 8px; z-index: 2; }
@@ -36,7 +36,11 @@
 .cda-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 
 /* CR-052：文件页签条不出现横向滚动条；溢出由共享 tab-overflow「更多」下拉承接。 */
-.cda-tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px; height: 40px; flex: 0 0 40px; overflow: hidden; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); }
+.cda-tabs-wrap { display: flex; align-items: stretch; height: 40px; flex: 0 0 40px; min-width: 0; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); }
+.cda-tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px; height: 39px; flex: 1 1 0; min-width: 0; overflow: hidden; }
+.cda-tree-toggle { align-self: center; flex: none; margin-right: 8px; }
+.cda-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cda-mode-bar { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 5px 12px; border-bottom: 1px solid var(--line-soft); font-size: 11px; }
 .cda-tabs-empty { align-self: center; padding: 0 4px; }
 .cda-tab { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; max-width: 200px; height: 28px; flex: 0 0 auto; border: 1px solid transparent; border-radius: 5px; font-size: 11.5px; user-select: none; }
 .cda-tab:hover { background: var(--hover-bg); }
@@ -46,9 +50,8 @@
 .cda-tab-close { border: none; background: transparent; color: var(--muted); width: 18px; height: 18px; border-radius: 4px; font-size: 13px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; flex: 0 0 auto; }
 .cda-tab-close:hover { background: var(--hover-line); color: var(--ink); }
 
-.cda-editor-bar { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; flex: 0 0 40px; min-width: 0; overflow: auto hidden; border-bottom: 1px solid var(--line-soft); font-size: 11.5px; }
-.cda-editor-bar .ellipsis { min-width: 70px; max-width: 70%; flex-shrink: 1; }
-.cda-editor-bar .btn, .cda-editor-bar .cda-mode, .cda-editor-bar .small { flex: 0 0 auto; white-space: nowrap; }
+.cda-tree-feedback { padding: 5px 10px; font-size: 11px; line-height: 1.5; color: var(--muted); flex: 0 0 auto; }
+.cda-tree-feedback.error { color: var(--danger); }
 .cda-reading-note { padding: 6px 12px; background: var(--panel-2); border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: 10px; flex: 0 0 auto; line-height: 1.5; }
 .cda-stage { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
 .cda-editor { position: absolute; inset: 0; }
@@ -95,4 +98,8 @@
 .cda-perf-notice.error { color: var(--danger); }
 .cda-window { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; background: var(--paper); }
 .cda-window-tools { padding: 8px 12px; display: flex; align-items: center; gap: 8px; font-size: 11px; flex: 0 0 auto; flex-wrap: wrap; }
-.cda-window-text { flex: 1; min-height: 0; overflow: auto; padding: 12px; margin: 0; font: 13px/1.6 Consolas, "Cascadia Mono", monospace; white-space: pre; }
+.cda-window-note { padding: 8px 12px; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); color: var(--muted); background: var(--panel-2); font-size: 11px; line-height: 1.5; }
+.cda-window-text { flex: 1; min-height: 0; overflow: auto; padding: 12px; margin: 0; font: 13px/1.6 Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.cda-save-error { display: flex; align-items: center; gap: 7px; }
+.cda-save-error .btn { flex: none; color: inherit; }

@@ -1,0 +1,1 @@
+在 NestCraft 中回答“有哪些工具可以使用”时，请先核对本轮工具定义（含命名空间和按需发现的工具），按工作台、其他 MCP 来源、Codex 原生工具分别列出。若本轮发现工作台 get_context 且其参数含 includeTools，请调用它并传 {"includeTools":true}，用返回的 workbenchTools 与本轮可见定义交叉核对。外部 MCP 以当前发现结果为准，保留来源名。已配置但未发现的来源标为未确认，有实际错误时说明原因。tools 与 resources 各自独立，list_mcp_resources 返回空不能判断有无工具。技能也要区分工作台技能与 Codex 原生技能。续接时以本轮为准。

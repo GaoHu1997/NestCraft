@@ -5,6 +5,7 @@ import { useAvatarPhoto } from "@/components/avatar";
 import { usePaneWidth, ResizeHandle } from "@/components/pane-resize";
 import { SettingsGeneral } from "./SettingsGeneral";
 import { SettingsModels } from "./SettingsModels";
+import { SettingsModelRouting } from "./SettingsModelRouting";
 import { SettingsModelProbe } from "./SettingsModelProbe";
 import { SettingsSdk } from "./SettingsSdk";
 import { SettingsSkill } from "./SettingsSkill";
@@ -14,10 +15,12 @@ import { SettingsSearch } from "./SettingsSearch";
 import { SettingsConfirm, SettingsIcon } from "./SettingsDialog";
 import "./settings.css";
 import "./cr085-abilities.css";
+import "./cr118-routing.css";
 
 const TABS = [
   { id: "general", label: "通用", icon: "settings", sub: "用户信息、代码样式与服务器默认值。" },
   { id: "models", label: "模型管理", icon: "cpu", sub: "供应商、密钥、端点与模型配置。" },
+  { id: "routes", label: "模型路由", icon: "layers", sub: "把已配置模型编组并按规则选择。" },
   { id: "probe", label: "模型检测", icon: "shield", sub: "固定 20 针黑盒探针，检测模型是否被中转掺水。" },
   { id: "sdk", label: "SDK 与 CLI", icon: "terminal", sub: "CLI 管理与 SDK 管理。" },
   // CR-099：Skill / MCP / Tools / 搜索 合并为「能力管理」内的四个页签。
@@ -128,6 +131,7 @@ export function SettingsCenter(props: { initialTab: string; onOpenTab: (tab: str
         <div className="set-scroll">
           <div hidden={tab !== "general"}><SettingsGeneral /></div>
           <div hidden={tab !== "models"}><SettingsModels /></div>
+          <div hidden={tab !== "routes"}><SettingsModelRouting /></div>
           {/* CR-058：模型检测十九针探针（左栏「模型管理」下方独立页签）。 */}
           <div hidden={tab !== "probe"}><SettingsModelProbe /></div>
           <div hidden={tab !== "sdk"}><SettingsSdk /></div>

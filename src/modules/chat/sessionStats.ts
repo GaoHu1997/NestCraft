@@ -70,7 +70,7 @@ export function projectSessionStats(
     if (row.type === "step/end" && (!accepted || row.scope === "window")) windowOnly = true;
     const marker = record(metadata(row.metaJson)?.sessionStats);
     if (!marker || marker.schema !== SESSION_STATS_SCHEMA
-      || !(marker.source === "dsh" || (marker.source === "platform" && marker.rule === "dsh"))
+      || !(marker.source === "dsh" || ((marker.source === "platform" || marker.source === "cli") && marker.rule === "dsh"))
       || !Array.isArray(marker.closedSteps)) continue;
     const markerOwner = session(marker.sessionId, owner);
     if (!markerOwner || (owner !== null && markerOwner !== owner)) continue;
@@ -94,6 +94,7 @@ export function projectSessionStats(
 
 export interface PersistentSessionStats extends SessionStatsProjection {
   sessionId: string;
+  acceptedRounds?: number;
   modelMs: number | null;
   ttftMs: number | null;
   tps: number | null;
@@ -111,17 +112,17 @@ export function parseSessionStatsSnapshot(value: unknown, sessionId: string): Pe
     if (v.source !== "unknown" || v.complete || v.observedTurns !== 0 || v.rounds !== null || v.steps !== null
       || v.modelMs !== null || v.ttftMs !== null || v.tps !== null) return null;
   } else {
-    if (v.source !== "platform" || v.observedTurns === 0 || !count(v.rounds) || !count(v.steps)
+    if (!(v.source === "platform" || v.source === "observed") || v.observedTurns === 0 || !count(v.rounds) || !count(v.steps)
       || v.rounds > v.observedTurns || v.steps < v.rounds || (v.rounds === 0 && v.steps !== 0)) return null;
     if (v.scope === "session") {if (!v.complete || v.unobservedTurns !== 0) return null;}
     else if (v.scope === "partial") {if (v.complete || v.modelMs !== null) return null;}
     else return null;
   }
   return {
-    sessionId, rounds: v.rounds as number | null, steps: v.steps as number | null,
+    sessionId, acceptedRounds: count(v.acceptedRounds) ? v.acceptedRounds : undefined, rounds: v.rounds as number | null, steps: v.steps as number | null,
     scope: v.scope as SessionStatsScope, modelMs: v.modelMs, ttftMs: v.ttftMs, tps: v.tps,
     source: v.scope === "unknown" ? "当前通道未上报权威闭合步骤边界；轮次和步数未知"
-      : v.scope === "session" ? "平台生成步骤（按 DSH 规则）；整会话完整覆盖"
-        : `平台生成步骤（按 DSH 规则）；仅已记录部分，${v.unobservedTurns} 个未观测轮或本轮尚未结束`,
+      : v.scope === "session" ? "可核实的生成步骤；整会话完整覆盖"
+        : `可核实的生成步骤；仅已记录部分，${v.unobservedTurns} 个未观测轮或本轮尚未结束`,
   };
 }

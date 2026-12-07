@@ -11,21 +11,65 @@ static CONN: Mutex<Option<Connection>> = Mutex::new(None);
 static DB_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 static DB_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
+/// BUG-046：共享主连接等待写锁的时长。与 MCP 连接（ai_tools.rs:111）和
+/// LLD-CR060 的跨进程约定一致；足以覆盖知识库快照发布的短暂持锁。
+pub const BUSY_TIMEOUT_MS: u64 = 5000;
+
+/// BUG-046：是否可识别的并发写冲突。SQLite 的 busy/snapshot 两类扩展码都归到这里，
+/// 供上层给出「可直接重试」的提示，而不是伪装成配置损坏。
+pub fn is_busy_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("database is locked")
+        || lower.contains("database table is locked")
+        || lower.contains("sqlite_busy")
+        || lower.contains("busy_snapshot")
+}
+
 /// 打开（或创建）数据库并执行迁移。多线程共享一个连接（rusqlite 单写者足够）。
 pub fn init(path: &Path) -> Result<(), String> {
+    init_connection(path,true)
+}
+/// MCP clients attach to the live desktop DB; they do not own its workers and
+/// must never mark the desktop's in-flight snapshot/publication interrupted.
+pub(crate) fn init_client(path:&Path)->Result<(),String>{init_connection(path,false)}
+fn init_connection(path:&Path,recover:bool)->Result<(),String>{
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    // BUG-046：知识库后台经 knowledge_connection() 另开连接写同一 WAL 库，与共享主连接
+    // 真正并发。SQLite 默认 busy_timeout=0，任何锁等待都会立即放弃并报 database is locked。
+    // 取值与 MCP 连接（ai_tools.rs）及跨进程约定（LLD-CR060）一致。
+    conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
+        .map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
     migrate(&conn)?;
+    crate::commands::servers::deployment::migrate(&conn)?;
+    crate::commands::servers::deployment::recover_after_restart(&conn)?;
     crate::commands::knowledge::performance::migrate(&conn)?;
     crate::commands::knowledge::snapshot::migrate(&conn)?;
     crate::commands::knowledge::entities::migrate(&conn)?;
-    crate::commands::knowledge::performance::recover_interrupted(&conn)?;
-    crate::commands::knowledge::snapshot::recover_interrupted(&conn)?;
+    crate::commands::knowledge::auto::migrate(&conn)?;
+    // CR-117：编纂候选账本与发布 journal（幂等建表；不改动已有 user/知识表）。
+    crate::commands::knowledge::compile::migrate(&conn)?;
+    crate::commands::knowledge::compile_host::migrate(&conn)?;
+    if recover {
+        crate::commands::knowledge::performance::recover_interrupted(&conn)?;
+        crate::commands::knowledge::snapshot::recover_interrupted(&conn)?;
+    }
     *DB_PATH.lock().map_err(|_| "数据库路径锁不可用")? = Some(path.to_path_buf());
     // CR-051 r6：登记应用数据目录（workbench.db 所在目录），供头像等受管文件使用。
     *DB_DIR.lock().unwrap() = path.parent().map(|p| p.to_path_buf());
     *CONN.lock().unwrap() = Some(conn);
+    Ok(())
+}
+
+/// Attach a previously authenticated read-only stdio connection without
+/// migrations, recovery or opening a second database.
+pub(crate) fn attach_consumer_stdio(conn: Connection) -> Result<(), String> {
+    let mut active=CONN.lock().map_err(|e|e.to_string())?;
+    if active.is_some() || !conn.is_readonly(rusqlite::DatabaseName::Main).map_err(|e|e.to_string())? {
+        return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());
+    }
+    *active=Some(conn);
     Ok(())
 }
 
@@ -313,6 +357,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_mcp_oauth(conn)?;
     migrate_cr051_display_icons(conn)?;
     migrate_cr037_native_binding(conn)?;
+    crate::commands::knowledge::permissions::migrate(conn)?;
+    crate::commands::knowledge::ai::migrate(conn)?;
     // CR-063：会话历史分页索引（DB-CR063）。
     migrate_cr063_session_page_index(conn)?;
     // CR-065：会话置顶字段与索引重建（DB-CR064）。
@@ -338,12 +384,12 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_cr078(conn)?;
     // CR-047 / FEAT-019 基线：任务执行账本、工作包义务与检查点（DB-FEAT-019 / DB-CR047 的 M0 子集）。
     crate::commands::execution::ensure_schema(conn)?;
+    crate::commands::orchestration::store::ensure_schema(conn)?;
     // CR-032 / FEAT-004/005 基线：双向同步共同基线、批次与目标写入日志（DB-CR032 的 M0 子集）。
     crate::commands::sync::ensure_schema(conn)?;
     // CR-092 / FEAT-026：个人记忆派生表 memory_item / memory_profile（DB-FEAT-026）。纯新增、幂等。
     crate::commands::memory_store::ensure_schema(conn)?;
-    // CR-047：重启后回收过期租约，把可能已中断的运行置为 blocked，不自动重跑。
-    crate::commands::execution::recover_interrupted(conn, now_ms_static())?;
+    // CR-107：运行恢复由 GUI 受管宿主初始化执行；普通 MCP 辅助进程打开数据库不触发恢复。
 
     let now = chrono::Utc::now().timestamp_millis();
     conn.execute(

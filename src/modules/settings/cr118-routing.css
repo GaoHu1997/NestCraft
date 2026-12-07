@@ -1,0 +1,30 @@
+/* UI-CR118-v1，模型路由设计资源；颜色继承当前主题。 */
+.routing-page{font-size:12px;display:grid;gap:12px;min-width:0}
+/* 常驻隐藏的通用页含 .g-general，会命中其 :has 规则；仅恢复本页设计的正文上边距。 */
+.set-scroll:has(>div:not([hidden])>.routing-page){padding-top:18px}
+.routing-page>.link-btn{justify-self:start;text-align:left;padding:0}
+.routing-note{color:var(--set-muted);font-size:12px;line-height:1.7;margin:0}
+.routing-card{border:1px solid var(--set-line);border-radius:8px;min-width:0}
+.routing-head{display:flex;align-items:center;gap:8px;padding:12px 14px}
+.routing-title{flex:1;min-width:0;text-align:left;background:none;border:0;color:inherit;cursor:pointer}
+.routing-title b{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.routing-title small{color:var(--set-muted);font-size:11px}
+.routing-editor{border-top:1px solid var(--set-line);padding:16px;display:grid;gap:12px;min-width:0}
+.routing-fields{display:grid;grid-template-columns:minmax(120px,1fr) minmax(100px,1fr);gap:12px}
+.routing-field{display:grid;gap:5px;min-width:0}
+.routing-field>span{font-size:11.5px;color:var(--set-muted)}
+.routing-add{display:flex;gap:8px;min-width:0}
+.routing-add select{flex:1;min-width:0;width:100%}
+.routing-members{max-height:264px;overflow:auto;border:1px solid var(--set-line);border-radius:6px}
+.routing-member{display:flex;align-items:center;gap:8px;padding:9px 10px;border-bottom:1px solid var(--set-line);min-width:0}
+.routing-member:last-child{border:0}
+.routing-member-info{flex:1;min-width:0;overflow:hidden}
+.routing-member-info b{font-size:12px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.routing-member-info small{font-size:11px;color:var(--set-muted)}
+.routing-member-actions{display:flex;flex-shrink:0;gap:2px}
+.routing-member-actions button{width:28px;height:28px;padding:0}
+.routing-actions{display:flex;justify-content:flex-end;gap:8px}
+.routing-error{color:var(--danger,#c44949);font-size:12px;margin:0}
+@media(max-width:650px){.routing-fields{grid-template-columns:1fr}.routing-head{padding:10px}.routing-editor{padding:10px}.routing-member{flex-wrap:wrap}.routing-member-info{min-width:80px}.routing-add{flex-wrap:wrap}}
+@media(max-width:650px){.set-scroll:has(>div:not([hidden])>.routing-page){padding-top:16px}}
+

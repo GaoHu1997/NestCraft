@@ -27,6 +27,8 @@ export const ICON_NAMES = [
   "atDesk",
   // CR-082：工作台页签改用通用电脑（显示器）图标，页签同时显示「工作台」文字
   "monitor",
+  // CR-128：顶部窗口标签栏「折叠的标签页」双箭头向下图标
+  "chevronsDown",
   // CR-051 r2/r6：通用图标库（办公／商业／内容／产品／生活）+ 裁剪拖动提示
   "building", "calendar", "clipboard", "presentation", "mail", "idBadge",
   "chartBar", "chartLine", "chartPie", "wallet", "receipt", "cart", "tag", "scale",

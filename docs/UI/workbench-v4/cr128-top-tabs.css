@@ -1,0 +1,372 @@
+/* UI-CR128-v1：顶部窗口标签页移至 Logo 旁、移除面包屑与双向下折叠按钮。
+   仅设计资源，不连接真实业务。遵守 UI-SCROLL-001：折叠浮层列表默认透明滚动条，实际滚动着色、停止 700ms 隐藏。 */
+
+:root,
+body,
+body.has-window-tabs,
+body.no-window-tabs {
+  --tabbar-h: 0px !important;
+}
+
+.ico-15 {
+  width: 15px;
+  height: 15px;
+}
+
+/* 移除旧面包屑与旧独立窗口页签行 */
+.topbar .top-context,
+.main > .tabbar {
+  display: none !important;
+}
+
+.topbar {
+  gap: 10px;
+}
+
+.topbar .top-brand-sep {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--line);
+}
+
+/* 顶部内嵌窗口标签栏（UI-CR128-v5 相连式 · 无灰底）：
+   不再有灰色标签槽，页签直接落在白色顶栏上；页签彼此贴合、相邻之间 1px 竖线分隔；
+   选中页签两侧竖线消失，改用主色文字 + 2px 主色下划线表达选中，与竖线同一套分隔语言。 */
+.topbar .top-window-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* 页签：贴合、无底色；仅上方圆角以避免与顶栏底部线冲突 */
+.topbar .top-window-tabs > .wtab {
+  height: 32px;
+  min-height: 32px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 0 5px 0 9px;
+  max-width: 184px;
+  min-width: 0;
+  border: 0;
+  border-radius: 7px 7px 0 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1;
+  box-shadow: none;
+  position: relative;
+  transition: background-color .12s var(--ease), color .12s var(--ease);
+}
+
+.topbar .top-window-tabs > .wtab::after {
+  content: none !important;
+}
+
+/* 相邻页签之间的 1px 竖线（上下内缩）；所有相邻页签都保留，包括紧邻选中页签的那条。 */
+.topbar .top-window-tabs > .wtab + .wtab::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+
+/* 首页：小房子图标 + 「首页」文字，宽度随内容；仍不可关闭 */
+.topbar .top-window-tabs > .wtab.home-tab {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0 6px 0 9px;
+  justify-content: flex-start;
+}
+
+.topbar .top-window-tabs > .wtab.home-tab .wtab-focus {
+  width: auto;
+  height: 100%;
+  padding: 0;
+  justify-content: flex-start;
+}
+
+.topbar .top-window-tabs > .wtab:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+/* 选中页签：无底色、无左右分割线；主色文字 + 底部 2px 主色下划线（与竖线同一套分隔语言） */
+.topbar .top-window-tabs > .wtab.active {
+  background: transparent;
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.topbar .top-window-tabs > .wtab.active::after {
+  content: "" !important;
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+.topbar .top-window-tabs > .wtab .ico {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.topbar .top-window-tabs > .wtab:hover .ico {
+  color: var(--ink-2);
+}
+
+.topbar .top-window-tabs > .wtab.active .ico {
+  color: var(--primary);
+}
+
+.topbar .top-window-tabs > .wtab .wtab-focus {
+  height: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  overflow: hidden;
+}
+
+.topbar .top-window-tabs > .wtab .wtab-focus .ellipsis {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 标签内关闭按钮 ×（参考图：每个标签常显，弱化色；悬停转为危险色） */
+.topbar .top-window-tabs > .wtab .w-close {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  flex: 0 0 18px;
+  margin: 0 0 0 2px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--muted-2);
+  opacity: .75;
+  transition: opacity .12s var(--ease), background-color .12s var(--ease), color .12s var(--ease);
+}
+
+.topbar .top-window-tabs > .wtab:hover .w-close,
+.topbar .top-window-tabs > .wtab.active .w-close,
+.topbar .top-window-tabs > .wtab:focus-within .w-close {
+  opacity: 1;
+}
+
+.topbar .top-window-tabs > .wtab .w-close:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* 末尾双箭头向下折叠按钮（视觉对应向下的「》」）：
+   仅在标签触发「收起边界」后出现；靠右固定贴住标签区右端边界，未折叠时隐藏且不占位。
+   v3：随标签槽一同落在浅灰底上，用弱分隔而非硬竖线。 */
+.topbar .top-tabs-more {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color .12s var(--ease), color .12s var(--ease), border-color .12s var(--ease);
+}
+
+.topbar .top-tabs-more[hidden] {
+  display: none !important;
+}
+
+.topbar .top-tabs-more:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.topbar .top-tabs-more[aria-expanded="true"] {
+  background: var(--primary-soft);
+  border-color: var(--primary-line);
+  color: var(--primary-strong);
+}
+
+/* 窗口拖动空白热区：紧随标签栏之后，保证桌面窗口可拖拽 */
+.topbar .window-drag-guide {
+  flex: 1 1 48px;
+  min-width: 28px;
+}
+
+/* 点击折叠按钮弹出的「已折叠标签页」悬浮下拉 */
+.top-tabs-pop {
+  position: fixed;
+  z-index: 95;
+  min-width: 210px;
+  max-width: 300px;
+  max-height: 320px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-pop);
+}
+
+.top-tabs-pop-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 3px;
+}
+
+.top-tabs-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  height: 32px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  transition: background-color .1s var(--ease), color .1s var(--ease);
+}
+
+.top-tabs-pop-row:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.top-tabs-pop-row.on {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+
+.top-tabs-pop-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  overflow: hidden;
+}
+
+.top-tabs-pop-pick .ico {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.top-tabs-pop-row:hover .top-tabs-pop-pick .ico {
+  color: var(--ink-2);
+}
+
+.top-tabs-pop-row.on .top-tabs-pop-pick .ico {
+  color: var(--primary);
+}
+
+.top-tabs-pop-pick .ellipsis {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top-tabs-pop-close {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--muted-2);
+  opacity: 0;
+}
+
+.top-tabs-pop-row:hover .top-tabs-pop-close,
+.top-tabs-pop-row:focus-within .top-tabs-pop-close {
+  opacity: 1;
+}
+
+.top-tabs-pop-close:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* 响应式窄屏适配 */
+@media (max-width: 720px) {
+  .topbar {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .topbar .brand-copy {
+    display: none !important;
+  }
+  .topbar .top-brand-sep {
+    display: block !important;
+    height: 18px;
+    margin: 0 2px;
+  }
+  .topbar .top-window-tabs > .wtab.object-tab {
+    max-width: 124px;
+    padding: 0 4px 0 8px;
+  }
+  .topbar .window-drag-guide {
+    flex: 1 1 8px;
+    min-width: 8px;
+  }
+  .topbar .window-control {
+    width: 38px;
+    min-width: 38px;
+  }
+  body.nav-open::after {
+    top: var(--topbar-h) !important;
+  }
+}
+
+
+
+

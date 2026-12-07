@@ -1,4 +1,4 @@
-/* CR-099 设计稿验证：在唯一原型入口上核对 11 项 AC 的可视与可操作结果。
+/* CR-099 v2 设计稿验证：在唯一原型入口上核对当前场景的可视与可操作结果。
    只读设计资源，不改正式软件。截图输出到 docs/Test/screenshots/cr099-design/。 */
 import { chromium } from 'file:///C:/Users/gaohu/AppData/Local/npm-cache/_npx/e41f203b7505f1fb/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
@@ -25,11 +25,11 @@ const go = async settings => {
 const shot = async name => { await page.screenshot({ path: `${OUT}/${name}.png` }); };
 
 try {
-  /* ---------- 1. 左栏收敛为 5 项，能力管理四 tab ---------- */
+  /* ---------- 1. 左栏与能力管理四 tab ---------- */
   await go('general');
   const navLabels = await page.locator('.settings-dialog .set-nav-list .s-item').allInnerTexts();
-  assert.deepEqual(navLabels.map(t => t.trim()), ['通用', '模型管理', '模型检测', 'SDK 与 CLI', '能力管理']);
-  checks.push('AC-11a 左栏 5 项');
+  assert.deepEqual(navLabels.map(t => t.trim()), ['通用', '模型管理', '模型路由', '模型检测', 'SDK 与 CLI', '能力管理']);
+  checks.push('AC-11a 左栏 6 项（含 CR-118 模型路由）');
   await shot('01-nav-five');
 
   /* ---------- 2. 通用：粘附条不穿模（滚动中段正文不出现在条上方） ---------- */
@@ -93,15 +93,17 @@ try {
   assert.equal(addCss.border, '0px', `新增供应商不应有边框：${addCss.border}`);
   checks.push('AC-03 新增供应商在列表下方、复用既有文字按钮外观');
 
-  /* ---------- 4a. 新增只开草稿：不进列表、不计入数量 ---------- */
-  const countBefore = (await page.locator('.c85-count').innerText()).trim();
+  /* ---------- 4a. 顶部统计已移除；新增只开草稿、不进列表 ---------- */
+  assert.equal(await page.locator('.c85-count').count(), 0, '顶部「N 个在用供应商」统计应移除');
+  const modelPageText = await page.locator('.settings-dialog .set-scroll').innerText();
+  assert.ok(!/\d+\s*个在用供应商/.test(modelPageText), `模型管理顶部仍显示在用供应商统计：${modelPageText.slice(0, 120)}`);
+  checks.push('AC-13 顶部「N 个在用供应商」统计已移除');
   await addBtn.click();
   await page.waitForTimeout(420);
   // 草稿出现，但供应商数据与列表数量都没变。
   const draft = page.locator('[data-c99-draft]');
   assert.equal(await draft.count(), 1, '点击新增未出现草稿卡');
   assert.equal(await page.locator('.settings-dialog .provider-sort-list .provider-card').count(), 2, '草稿不应进入上方供应商列表');
-  assert.equal((await page.locator('.c85-count').innerText()).trim(), countBefore, '草稿不应改变「N 个在用供应商」计数');
   const providerCount = await page.evaluate(() => (window.UI?.D?.settings?.providers || []).length);
   assert.equal(providerCount, 3, `草稿不应写入供应商数据：当前 ${providerCount}`);
   // 位置：草稿在「新增供应商」下方、停用折叠之后。
@@ -112,7 +114,7 @@ try {
   if (await foldForDraft.count()) {
     assert.ok(draftBox.y > (await foldForDraft.boundingBox()).y, '草稿卡应在停用折叠之后');
   }
-  checks.push('AC-04a 新增只开草稿，不写入数据、不改计数、不进列表');
+  checks.push('AC-04a 新增只开草稿，不写入数据、不进列表');
   await shot('04a-models-draft');
 
   /* ---------- 4b. 草稿卡两个页签：供应商配置 + 模型配置 ---------- */
@@ -144,14 +146,15 @@ try {
   assert.equal(await page.locator('[data-c99-draft]').count(), 0, '保存后草稿应消失');
   const listNames = await page.locator('.settings-dialog .provider-sort-list .provider-card .pinfo b').allInnerTexts();
   assert.ok(listNames.includes('中转网关'), `保存后未进入上方列表：${listNames.join('/')}`);
-  assert.match(await page.locator('.c85-count').innerText(), /3 个在用供应商/, '保存后计数未更新');
+  const savedProviderCount = await page.evaluate(() => (window.UI?.D?.settings?.providers || []).length);
+  assert.equal(savedProviderCount, 4, `保存后供应商数据未更新：${savedProviderCount}`);
   // 草稿里手动加的模型要随保存一起落到数据里。
   const savedModels = await page.evaluate(() => {
     const p = (window.UI?.D?.settings?.providers || []).find(x => x.id === 'PRV-99');
     return p ? p.models.length : -1;
   });
   assert.equal(savedModels, 1, `草稿中的模型未随保存提交：${savedModels}`);
-  checks.push('AC-04b 保存后才进入上方列表并更新计数，草稿模型一并提交');
+  checks.push('AC-04b 保存后才进入上方列表，草稿模型一并提交');
   await shot('04d-models-saved');
   // 清理：删除刚保存的供应商，回到原始夹具
   await page.locator('.settings-dialog .provider-sort-list .provider-card').last().locator('[data-act="provider-delete"]').click();
@@ -246,9 +249,9 @@ try {
     const cs = getComputedStyle(el);
     return { border: cs.borderTopWidth, bg: cs.backgroundColor, shadow: cs.boxShadow };
   });
-  assert.equal(noteCss.border, '0px', `归因不应有边框：${noteCss.border}`);
-  assert.equal(noteCss.bg, 'rgba(0, 0, 0, 0)', `归因不应有底色：${noteCss.bg}`);
-  assert.ok(noteCss.shadow === 'none', `归因不应有阴影：${noteCss.shadow}`);
+  assert.equal(Number.parseFloat(noteCss.border) || 0, 0, `归因不应有边框：${noteCss.border}`);
+  assert.ok(!noteCss.bg || noteCss.bg === 'rgba(0, 0, 0, 0)', `归因不应有底色：${noteCss.bg}`);
+  assert.ok(!noteCss.shadow || noteCss.shadow === 'none', `归因不应有阴影：${noteCss.shadow}`);
   const resultContainsNote = await page.evaluate(() => !!document.querySelector('.c85-result .c95-result-text'));
   assert.equal(resultContainsNote, true, '归因未并入结果区');
   checks.push('AC-08 归因只讲指纹落到哪个模型，无「存在不通过项」、无独立框');
@@ -353,8 +356,9 @@ try {
   assert.deepEqual(errors, [], `页面异常：${errors.join(' | ')}`);
   const hash = crypto.createHash('sha256').update(fs.readFileSync(ROOT + '/cr099.js')).digest('hex');
   const cssHash = crypto.createHash('sha256').update(fs.readFileSync(ROOT + '/cr099.css')).digest('hex');
-  fs.writeFileSync('docs/Test/cr099-design.json', JSON.stringify({ version: 'UI-CR099-v1', hash, cssHash, checks, errors, screenshots: OUT }, null, 2));
-  console.log(JSON.stringify({ version: 'UI-CR099-v1', hash, cssHash, checks, errors, screenshots: OUT }, null, 2));
+  const settingsJsHash = crypto.createHash('sha256').update(fs.readFileSync(ROOT + '/cr085-settings.js')).digest('hex');
+  fs.writeFileSync('docs/Test/cr099-design.json', JSON.stringify({ version: 'UI-CR099-v2', hash, cssHash, settingsJsHash, checks, errors, screenshots: OUT }, null, 2));
+  console.log(JSON.stringify({ version: 'UI-CR099-v2', hash, cssHash, settingsJsHash, checks, errors, screenshots: OUT }, null, 2));
 } finally {
   await browser.close();
 }

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+  <title>运维操作审批 · UI-CR107-FEAT017-v3</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../base.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="../scrollbar.js" defer></script>
+  <script src="design.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="top"><span>栖造 <small>NestCraft</small></span><span class="top-meta">服务器管理 · 审批队列</span></header>
+    <section class="workspace">
+      <aside class="sidebar"><div class="nav-label">工作台</div><div>⌂　概览</div><div>▦　项目管理</div><div>▤　知识库</div><div class="active">⌁　服务器管理</div></aside>
+      <section class="server-page"><div class="crumb">服务器管理　/　审批队列</div><h1>服务器管理</h1><div class="card"><div class="host-head"><span class="dot"></span><b>本地测试机</b><span class="tag">已连接</span></div><p>执行前须逐项审阅冻结目标、操作范围和风险。</p><button class="btn">查看执行记录</button></div></section>
+    </section>
+    <div class="shade">
+      <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+        <header class="dialog-head"><div><h2 id="dialog-title">运维操作待审批</h2><span id="queue-caption">AI 提交了 2 条请求，请逐项决定</span></div><button class="close" aria-label="关闭">×</button></header>
+        <div class="dialog-body" id="approval-list" tabindex="0" aria-label="待审批操作列表"></div>
+        <footer class="dialog-foot"><span>每条申请独立决策 · 10 分钟后过期</span><button class="btn">关闭</button></footer>
+      </section>
+    </div>
+    <div class="fixture" id="demo-tools"><label for="scenario">合成情景</label><select id="scenario" aria-label="合成情景"><option value="multi">多条待审批</option><option value="single">单条待审批</option><option value="busy">一条正在处理</option><option value="missing">缺少主机指纹</option><option value="expired">申请已失效</option><option value="succeeded">执行成功</option><option value="failed">执行失败</option><option value="unknown">结果未知</option></select><button class="btn theme-toggle" id="theme">切换浅 / 深主题</button></div>
+    <p class="offline">UI-FEAT-017-v3 · 仅合成演示 · 没有连接任何主机</p>
+  </main>
+</body>
+</html>

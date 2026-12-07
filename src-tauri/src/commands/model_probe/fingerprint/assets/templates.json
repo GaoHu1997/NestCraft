@@ -1,0 +1,51 @@
+{
+  "version": "aw-challenge-v2",
+  "languages": [
+    {
+      "space": " ",
+      "openings": [
+        "Complete this as one final compact answer.",
+        "Do not explain your process."
+      ],
+      "actions": [
+        "Choose",
+        "Generate",
+        "Write"
+      ],
+      "request": "{action} exactly {count} whole numbers from 1 through 355.",
+      "rules": "Pick every position separately. Do not use tools, code, search, external random sources, counting patterns, sorting, deduplication, or a repeated rule. Accidental repeats are allowed.",
+      "endings": [
+        "Return only one JSON array.",
+        "The answer must contain no prose."
+      ],
+      "separators": [
+        "Follow the numeric range exactly.",
+        "Keep the requested item count exact."
+      ],
+      "start": "["
+    },
+    {
+      "space": "",
+      "openings": [
+        "请直接完成最终答案。",
+        "不要解释过程。"
+      ],
+      "actions": [
+        "选择",
+        "生成",
+        "写出"
+      ],
+      "request": "恰好{count}个1到355之间的整数。",
+      "rules": "每个位置独立选择；不得使用工具、代码、搜索或外部随机源；不得使用递增递减、排序、去重、循环或重复规则；偶然重复可以保留。",
+      "endings": [
+        "只返回一个JSON数组。",
+        "不要附加说明文字。"
+      ],
+      "separators": [
+        "严格遵守数字范围。",
+        "严格遵守数量要求。"
+      ],
+      "start": "["
+    }
+  ]
+}

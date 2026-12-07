@@ -31,6 +31,14 @@
   overflow-wrap: anywhere;
   text-align: right;
 }
+/* BUG-041：活动字段加长时仍锚在当前会话统计区内。 */
+.chat-stats.cr074-stats { position: relative; }
+.chat-stats.cr074-stats .chat-session-stat-wrap { position: static; }
+.chat-stats.cr074-stats .chat-stat-pop[data-chat-overlay="session"] {
+  position: absolute; left: auto; right: 0; bottom: calc(100% + 4px);
+  width: min(370px, 100%); max-width: 100%;
+}
+.chat-stats.cr074-stats .chat-stat-pop[data-chat-overlay="session"]::after { display: none; }
 @media (max-width: 600px) {
   .chat-stats.cr074-stats { gap: 7px 12px; }
   .chat-stats.cr074-stats .chat-stat-btn { font-size: 10px; }

@@ -423,15 +423,13 @@ export async function runExecutionSuite(
   });
 
   await t("计划门禁", "execution_plan_authorize 后 ready", async () => {
-    await api.invoke("execution_plan_authorize", {
+    const authorization = await api.invoke<{ actorRef: string; source: string; scope: string }>("execution_plan_authorize", {
       input: {
         projectId,
         planId,
-        actorRef: "user:smoke",
-        source: "explicit",
-        scope: "once",
       },
     });
+    expect(authorization.actorRef === "local-user" && authorization.source === "user" && authorization.scope === "task", "授权身份、来源与范围需由宿主设置");
     const check = await api.invoke<{ ready: boolean; blockers: string[] }>("execution_plan_check", {
       projectId,
       planId,

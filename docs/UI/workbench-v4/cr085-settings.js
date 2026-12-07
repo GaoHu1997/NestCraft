@@ -1,4 +1,4 @@
-/* UI-CR085-v1. 纯内存设计，凭证为不可执行合成夹具，不联网、不调用软件。 */
+/* UI-CR085-v1 + UI-CR122-v2 密钥通用协议。纯内存设计，凭证为不可执行合成夹具，不联网、不调用软件。 */
 window.CR085Settings = (() => {
   const {D, store, esc, icon, toast, openSubDialog, dlgShell} = UI;
   const A = window.__actions, L = Screens.cr085Legacy;
@@ -21,7 +21,7 @@ window.CR085Settings = (() => {
     const selectors = ['.f-label > span','.set-actions > .caption','.model-form-actions > .caption','.key-pop-note','.key-pop-h','.pm-f > .caption','.probe-head > div:first-child','.probe-run-hint','.route-note','.cli-load-note'];
     selectors.forEach(s => t.content.querySelectorAll(s).forEach(n => n.remove()));
     t.content.querySelectorAll('small, .modal-h p, .dlg-sub').forEach(n => n.remove());
-    if(kind === 'model') t.content.querySelectorAll('.model-form > .caption,.model-form > div > .caption, summary > .caption,.model-toolbar > .caption').forEach(n => n.remove());
+    if(kind === 'model') t.content.querySelectorAll('.model-form > .caption,.model-form > div > .caption:not(.c108-modality-source), summary > .caption,.model-toolbar > .caption').forEach(n => n.remove());
     return t.innerHTML;
   }
   function keyEditor(p,k,i) {
@@ -32,7 +32,7 @@ window.CR085Settings = (() => {
     return '';
   }
   function keyRow(p,k,i) {
-    return `<div class="key-item"><div class="key-row c85-key-row"><button class="cb ${k.on?'on':''}" role="checkbox" aria-checked="${k.on}" aria-label="启用 ${esc(k.label)}" data-act="provider-key-toggle" data-idx="${i}">${k.on?icon('check','ico-14'):''}</button><span class="c85-key-identity"><b title="${esc(k.label)}">${esc(k.label || '未命名')}</b><span class="mono key-mask">${esc(mask(k.value))}</span><button class="icon-btn" data-c85="copy-key" data-idx="${i}" aria-label="复制密钥明文" title="复制密钥明文">${icon('copy','ico-14')}</button></span><span class="key-actions"><button class="link-btn" data-c85="protocol" data-idx="${i}" aria-haspopup="menu">${esc(k.protocol || '默认协议')}${icon('chevronDown','ico-12')}</button><button class="link-btn" data-c85="scope" data-idx="${i}">${k.models?.length?`${k.models.length} 个模型`:'全部模型'}</button><button class="link-btn" data-c85="edit-key" data-idx="${i}">编辑</button><button class="link-btn danger" data-c85="delete-key" data-idx="${i}">删除</button></span></div>${keyEditor(p,k,i)}</div>`;
+    return `<div class="key-item"><div class="key-row c85-key-row"><button class="cb ${k.on?'on':''}" role="checkbox" aria-checked="${k.on}" aria-label="启用 ${esc(k.label)}" data-act="provider-key-toggle" data-idx="${i}">${k.on?icon('check','ico-14'):''}</button><span class="c85-key-identity"><b title="${esc(k.label)}">${esc(k.label || '未命名')}</b><span class="mono key-mask">${esc(mask(k.value))}</span><button class="icon-btn" data-c85="copy-key" data-idx="${i}" aria-label="复制密钥明文" title="复制密钥明文">${icon('copy','ico-14')}</button></span><span class="key-actions"><button class="link-btn" data-c85="protocol" data-idx="${i}" aria-haspopup="menu">${esc(k.protocol || '通用（不限制协议）')}${icon('chevronDown','ico-12')}</button><button class="link-btn" data-c85="scope" data-idx="${i}">${k.models?.length?`${k.models.length} 个模型`:'全部模型'}</button><button class="link-btn" data-c85="edit-key" data-idx="${i}">编辑</button><button class="link-btn danger" data-c85="delete-key" data-idx="${i}">删除</button></span></div>${keyEditor(p,k,i)}</div>`;
   }
   function config(p) {
     return `<div class="pm-section"><div class="row between"><b>API 密钥</b><button class="btn xs" data-act="provider-key-detect">自动探测</button></div><div class="key-list">${p.keys.map((k,i)=>keyRow(p,k,i)).join('')}<button class="text-add c85-add-key" data-c85="add-key">${icon('plus','ico-14')}添加密钥</button></div></div><div class="pm-section c85-provider-identity"><div class="${p.isNew?'':'c85-readonly'}"><label for="pm-id">供应商 ID</label><input class="input mono" id="pm-id" value="${p.isNew?esc(p.requestedId||''):esc(p.id)}" placeholder="自动生成" ${p.isNew?'':'disabled'}></div><div><label for="pm-name">供应商名称</label><input class="input" id="pm-name" value="${esc(p.name)}"></div></div><div class="pm-section"><label>默认协议</label><div class="seg-cards" role="radiogroup" aria-label="供应商默认协议">${['Chat','Responses','Anthropic'].map(x=>`<button class="seg-card ${p.protocol===x?'on':''}" role="radio" aria-checked="${p.protocol===x}" data-act="provider-protocol-card" data-v="${x}">${x}</button>`).join('')}</div></div><div class="pm-section"><label>API 地址</label>${['OpenAI','Anthropic'].map(w=>{
@@ -41,7 +41,7 @@ window.CR085Settings = (() => {
     }).join('')}</div>`;
   }
   function providers() {
-    return `<div class="c85-count">${D.settings.providers.length} 个供应商</div><div class="provider-sort-list">${D.settings.providers.map(p=>{
+    return `<div class="provider-sort-list">${D.settings.providers.map(p=>{
       const open=store.providerOpen===p.id, tab=store.providerTab||'config';
       return `<div class="provider-card ${open?'open':''}" data-provider-card="${esc(p.id)}"><div class="provider-h"><button class="drag-handle" data-drag-provider="${esc(p.id)}" aria-label="排序 ${esc(p.name)}" title="拖动排序 · Alt+↑/↓">${icon('drag','ico-14')}</button><span class="pinfo" data-act="provider-expand" data-id="${esc(p.id)}" role="button" tabindex="0"><b>${esc(p.name)}</b><span>${esc(p.protocol)} · ${p.keys.length} 个密钥 · ${p.endpoints.filter(e=>e.url.trim()).length} 个端点 · ${p.models.length} 个模型</span></span><button class="switch" data-act="provider-toggle" data-id="${esc(p.id)}" aria-checked="${p.enabled}" aria-label="启用供应商"></button><button class="icon-btn" data-act="provider-delete" data-id="${esc(p.id)}" title="删除供应商">${icon('trash')}</button><button class="icon-btn" data-act="provider-expand" data-id="${esc(p.id)}" aria-expanded="${open}" aria-label="${open?'折叠':'展开'}供应商">${icon(open?'chevronUp':'chevronDown')}</button></div>${open?`<div class="provider-inline"><div class="pm-tabs">${[['config','供应商配置'],['models','模型配置']].map(([v,l])=>`<button class="${tab===v?'on':''}" data-act="provider-tab" data-tab="${v}">${l}</button>`).join('')}</div><div class="pm-body">${tab==='models'?clean(L.providerModels(p),'model'):config(p)}</div><div class="pm-f"><span class="spacer"></span><button class="btn" data-act="provider-discard" data-id="${esc(p.id)}">放弃修改</button><button class="btn primary" data-act="provider-save" data-id="${esc(p.id)}">保存供应商</button></div></div>`:''}</div>`;
     }).join('')}</div>`;
@@ -50,6 +50,10 @@ window.CR085Settings = (() => {
     const t=document.createElement('template');t.innerHTML=clean(L.probeSection(),'probe');
     t.content.querySelectorAll('#probe-model option[value]').forEach(o=>{const p=D.settings.providers.find(p=>p.id===store.probe.providerId),m=p?.models.find(m=>m.id===o.value);if(m)o.textContent=m.name;});
     const result=t.content.querySelector('.probe-result'), st=Screens.probeState(), r=st.result;
+    const identity = st.phase === 'running' || st.phase === 'done' ? st.requestIdentity : D.settings.general.chat?.identity;
+    const mode = st.phase === 'history' ? '未记录（历史记录）' : identity?.enabled === true
+      ? ({codex: 'Codex', claude: 'Claude'}[identity.preset] || '默认（未模拟）') : '默认（未模拟）';
+    t.content.querySelector('.probe-pick')?.insertAdjacentHTML('afterend', `<div class="caption c108-probe-identity">客户端身份：${esc(mode)}</div>`);
     if(result){result.className='probe-result c85-result';result.innerHTML=`<div class="c85-result-grid"><div><span class="c85-result-label" data-fixed-label="status">状态</span><b>${st.phase==='running'?'检测中':r?'已检测':'待检测'}</b></div><div><span class="c85-result-label" data-fixed-label="score">评分</span><b>${r?esc(r.score):'—'} <small>/ 100</small></b></div><div><span class="c85-result-label" data-fixed-label="grade">等级</span><b>${r?esc(r.grade):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="verdict">真伪</span><b>${r?esc(r.verdict):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="channel">渠道</span><b>${r?esc(r.channel):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="duration">耗时</span><b>${r?esc(r.duration):'—'}</b></div></div><div class="c85-result-summary">${esc(st.phase==='running'?`已检测 ${st.done} / 20`:r?.summary||'')}</div>${st.phase==='running'?`<progress class="c85-probe-progress" max="20" value="${st.done}" aria-label="检测进度"></progress>`:''}`;}
     return t.innerHTML;
   }
@@ -70,7 +74,7 @@ window.CR085Settings = (() => {
   function protocolPop(el,i){
     closePop();const p=pNow(), k=p.keys[i], opts=['','Chat','Responses','Anthropic'];
     const pop=document.createElement('div');pop.className='c85-protocol-pop';pop.setAttribute('role','menu');
-    pop.innerHTML=opts.map(v=>{const w=v==='Anthropic'?'Anthropic':'OpenAI',available=!v||p.endpoints.some(e=>e.protocol===w&&e.url.trim());return `<button role="menuitemradio" aria-checked="${(k.protocol||'')===v}" data-c85="pick-protocol" data-idx="${i}" data-v="${v}" ${available?'':'disabled'}>${esc(v||'默认协议')}</button>`;}).join('');
+    pop.innerHTML=opts.map(v=>{const w=v==='Anthropic'?'Anthropic':'OpenAI',available=!v||p.endpoints.some(e=>e.protocol===w&&e.url.trim());return `<button role="menuitemradio" aria-checked="${(k.protocol||'')===v}" data-c85="pick-protocol" data-idx="${i}" data-v="${v}" ${available?'':'disabled'}>${esc(v||'通用（不限制协议）')}</button>`;}).join('');
     document.getElementById('dialog').append(pop);const r=el.getBoundingClientRect(),width=Math.min(208,innerWidth-16);pop.style.width=width+'px';pop.style.left=Math.max(8,Math.min(r.right-width,innerWidth-width-8))+'px';pop.style.top=(r.bottom+pop.offsetHeight+4<innerHeight?r.bottom+4:Math.max(8,r.top-pop.offsetHeight-4))+'px';pop.querySelector('button:not([disabled])')?.focus();
   }
   document.addEventListener('input',e=>{if(e.target.matches('[data-c85-endpoint],#pm-name,#pm-id'))preserve();if(store.c85Key?.mode==='value'&&e.target.id==='c85-alias')store.c85Key.label=e.target.value;if(store.c85Key?.mode==='value'&&e.target.id==='c85-secret')store.c85Key.value=e.target.value;});
@@ -100,7 +104,7 @@ window.CR085Settings = (() => {
   Screens.refreshSettings=()=>{
     const body=document.querySelector('.set-scroll');if(!body)return oldRefresh();
     const scroll=body.scrollTop,active=document.activeElement,key=active?.id||null,start=active?.selectionStart,end=active?.selectionEnd;
-    body.innerHTML=content(store.settingsTab);body.scrollTop=scroll;
+    body.innerHTML=store.settingsTab==='routes'&&window.CR118?CR118.content():content(store.settingsTab);body.scrollTop=scroll;
     const next=key&&document.getElementById(key);if(next){next.focus({preventScroll:true});if(typeof start==='number'&&next.setSelectionRange)next.setSelectionRange(start,end);}
   };
   const expand=A['provider-expand'];A['provider-expand']=el=>{preserve();store.c85Endpoints={};store.c85Key=null;closePop();expand(el);const p=pNow();if(p&&!snapshots.has(p.id))snapshots.set(p.id,copy(p));};
@@ -110,11 +114,17 @@ window.CR085Settings = (() => {
   const tab=A['provider-tab'];A['provider-tab']=el=>{preserve();store.c85Key=null;tab(el);};
   const modelSelect=A['model-select'];A['model-select']=(el,e)=>{const p=pNow(),m=p?.models.find(m=>m.id===el.dataset.id);if(m&&!modelSnapshots.has(p.id+'/'+m.id))modelSnapshots.set(p.id+'/'+m.id,copy(m));modelSelect(el,e);};
   A['model-discard']=()=>{const p=pNow(),m=p?.models.find(m=>m.id===store.modelOpen),s=m&&modelSnapshots.get(p.id+'/'+m.id);if(s)Object.assign(m,copy(s));store.modelOpen=null;refresh();};
-  function modalities(){const p=pNow();if(!p)return;p.models.forEach(m=>{const signal=D.settings.endpointSignals[m.id],knowledge=D.settings.thinkKnowledge.find(k=>k.id===m.id),known=signal?.modalities||knowledge?.modalities;if(known&&!m.modalitiesManual){m.modalities=[...known];m.visionUnknown=false;} });refresh();}
   const modalityAction=A['model-modality'];A['model-modality']=el=>{const m=pNow()?.models.find(m=>m.id===store.modelEdit);if(m)m.modalitiesManual=true;modalityAction(el);};
-  ['model-auto-level','model-auto-level-all'].forEach(a=>{const old=A[a];A[a]=(...args)=>{old(...args);modalities();};});
   const pick=Screens.modelPickDialog;Screens.modelPickDialog=p=>{pick(p);const d=document.getElementById('dialog2');d.querySelectorAll('.modal-h p,.caption:not(.model-pick-row .caption),.discovery-status p').forEach(n=>n.remove());};
   const image=Screens.imageGenDialog;Screens.imageGenDialog=()=>{image();const d=document.getElementById('dialog2');d.querySelectorAll('.caption,.note-box,.modal-h p').forEach(n=>n.remove());};
   const param=new URLSearchParams(location.search).get('settings');if(param)Screens.openSettings(param);
-  return {version:'UI-CR085-v1',content,mask,preserve,clean};
+  function canSortModels(id, order) {
+    const stored = snapshots.get(id)?.models;
+    return Boolean(stored && stored.length === order.length && order.every(key => stored.some(m => m.id === key)));
+  }
+  function saveModelOrder(id, order) {
+    const stored = snapshots.get(id);
+    if (canSortModels(id, order)) stored.models = order.map(key => stored.models.find(m => m.id === key));
+  }
+  return {version:'UI-CR085-v1',content,mask,preserve,clean,canSortModels,saveModelOrder};
 })();

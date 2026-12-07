@@ -1,0 +1,862 @@
+//! CR-120：固定公开参考的本地研究排名。此模块不接受身份归因，也不把闭集概率当真伪概率。
+mod analysis;
+mod data;
+mod error;
+mod features;
+mod ranker;
+mod types;
+
+use error::Error;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, LazyLock, Mutex,
+};
+use std::time::{Duration, Instant};
+use types::*;
+
+use super::{
+    build_body, family_of, normalize_model_name, redact, text_of_non_stream, ProbeOutcome, Status,
+    Target,
+};
+
+const BANK: &[u8] = include_bytes!("assets/model_bank.json");
+const MANIFEST: &str = include_str!("assets/manifest.json");
+const TEMPLATES: &str = include_str!("assets/templates.json");
+static REFERENCE: LazyLock<Result<data::ReferenceData, Error>> = LazyLock::new(|| {
+    verify_assets(BANK, TEMPLATES.as_bytes())?;
+    data::decode_data(BANK, "model_bank.json")
+});
+static RUNS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) struct RunTicket {
+    pub flag: Arc<AtomicBool>,
+    id: String,
+}
+impl Drop for RunTicket {
+    fn drop(&mut self) {
+        if let Ok(mut runs) = RUNS.lock() {
+            runs.remove(&self.id);
+        }
+    }
+}
+pub(super) fn register(id: &str) -> Result<RunTicket, String> {
+    if id.len() < 8
+        || id.len() > 100
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err("检测任务标识无效".into());
+    }
+    let mut runs = RUNS.lock().map_err(|_| "检测任务状态不可用")?;
+    if runs.contains_key(id) {
+        return Err("检测任务正在运行".into());
+    }
+    if runs.len() >= 8 {
+        return Err("同时检测任务过多".into());
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    runs.insert(id.into(), flag.clone());
+    Ok(RunTicket {
+        id: id.into(),
+        flag,
+    })
+}
+pub(super) fn cancel(id: &str) -> bool {
+    RUNS.lock()
+        .ok()
+        .and_then(|runs| runs.get(id).cloned())
+        .map(|flag| {
+            flag.store(true, Ordering::SeqCst);
+            true
+        })
+        .unwrap_or(false)
+}
+
+fn verify_assets(bank: &[u8], templates: &[u8]) -> Result<(), Error> {
+    let manifest: Value =
+        serde_json::from_str(MANIFEST).map_err(|_| Error::new("ARTIFACT_MISMATCH"))?;
+    for (name, bytes) in [("model_bank.json", bank), ("templates.json", templates)] {
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        if manifest["files"][name].as_str() != Some(digest.as_str()) {
+            return Err(Error::new("ARTIFACT_MISMATCH"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Language {
+    space: String,
+    openings: Vec<String>,
+    actions: Vec<String>,
+    request: String,
+    rules: String,
+    endings: Vec<String>,
+    separators: Vec<String>,
+    start: String,
+}
+#[derive(Deserialize)]
+struct Templates {
+    languages: Vec<Language>,
+}
+static PROMPTS: LazyLock<Templates> =
+    LazyLock::new(|| serde_json::from_str(TEMPLATES).expect("checked built-in templates"));
+
+pub(super) fn challenges() -> Vec<(String, u64)> {
+    let mut lengths: Vec<u64> = (292..=332).collect();
+    (0..3)
+        .map(|_| {
+            let count = lengths.remove(super::random_num(lengths.len() as u64 - 1) as usize);
+            let lang =
+                &PROMPTS.languages[super::random_num(PROMPTS.languages.len() as u64 - 1) as usize];
+            let pick = |v: &[String]| v[super::random_num(v.len() as u64 - 1) as usize].clone();
+            let request = lang
+                .request
+                .replacen("{action}", &pick(&lang.actions), 1)
+                .replacen("{count}", &count.to_string(), 1);
+            (
+                [
+                    pick(&lang.openings),
+                    request,
+                    lang.rules.clone(),
+                    pick(&lang.endings),
+                    pick(&lang.separators),
+                    lang.start.clone(),
+                ]
+                .join(&lang.space),
+                count,
+            )
+        })
+        .collect()
+}
+
+fn reference_json(data: Option<&data::ReferenceData>) -> Value {
+    if let Some(data) = data {
+        return json!({
+            "version": serde_json::from_str::<Value>(MANIFEST).ok()
+                .and_then(|manifest| manifest["version"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| "fp-aw".into()),
+            "modelCount": data.models.len(),
+            "sourceTier": data.source_tier,
+            "retrievedAt": "2026-12-04",
+            "builtAt": data.built_at,
+            "collectedAt": "按型号与采样批次记录，部分未知",
+            "scope": data.source_scope,
+            "referenceSha256": data.source_reference_sha256,
+            "bankSha256": data.bank_sha256,
+            "sourceCommit": data.source_commit,
+            "algorithmVersion": data.algorithm_version,
+            "featureVersion": data.feature_version,
+            "challengeVersion": data.challenge_version
+        });
+    }
+    let bank: Value = serde_json::from_slice(BANK).unwrap_or(Value::Null);
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap_or(Value::Null);
+    json!({
+        "version": manifest["version"],
+        "modelCount": bank["models"].as_array().map(Vec::len).unwrap_or(0),
+        "sourceTier": bank["sourceTier"],
+        "retrievedAt": "2026-12-04",
+        "builtAt": bank["builtAt"],
+        "collectedAt": "按型号与采样批次记录，部分未知",
+        "scope": bank["sourceScope"],
+        "referenceSha256": bank["sourceReferenceSha256"],
+        "bankSha256": manifest["files"]["model_bank.json"],
+        "sourceCommit": bank["sourceCommit"],
+        "algorithmVersion": bank["algorithmVersion"],
+        "featureVersion": bank["feature"]["version"],
+        "challengeVersion": bank["challengeVersion"]
+    })
+}
+
+fn unavailable(model: &str, state: &str, reason: &str, note: &str, samples: Vec<Value>) -> Value {
+    json!({ "schemaVersion":2, "consistency":"unknown", "claimedFamily":family_of(model), "executionState":state,
+        "attributionState":"unavailable", "reasonCodes":[reason], "note":note, "validSamples":0, "candidates":[], "reference":reference_json(None), "samples":samples, "probabilityScope":null })
+}
+
+/// 自研评分额外拒绝负数、小数和科学记数法，避免它们被宽松解析成正整数。
+fn invalid_numeric_text(text: &str) -> bool {
+    static RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?:[-−]\s*\d|\d\s*\.\s*\d|\d[eE][+-]?\d)").unwrap());
+    RE.is_match(text)
+}
+
+pub(super) fn analyze(
+    model: &str,
+    outputs: &[Output],
+    mut samples: Vec<Value>,
+    compatible: bool,
+    cancelled: bool,
+) -> Value {
+    let data = match REFERENCE.as_ref() {
+        Ok(d) => d,
+        Err(_) => {
+            return unavailable(
+                model,
+                "failed",
+                "ARTIFACT_MISMATCH",
+                "参考数据版本校验失败，已停止归因。",
+                samples,
+            );
+        }
+    };
+    let prepared: Vec<Output> = outputs
+        .iter()
+        .map(|o| Output {
+            text: if invalid_numeric_text(&o.text) {
+                String::new()
+            } else {
+                o.text.clone()
+            },
+            expected_count: o.expected_count,
+        })
+        .collect();
+    let analysis = match analysis::analyze_outputs(&prepared, data, false) {
+        Ok(a) => a,
+        Err(_) => {
+            return unavailable(
+                model,
+                "failed",
+                "SCORING_ERROR",
+                "本地排名计算失败，未生成归因。",
+                samples,
+            );
+        }
+    };
+    for diagnostic in &analysis.diagnostics {
+        if let Some(sample) = samples.get_mut(diagnostic.index) {
+            sample["valid"] = json!(diagnostic.accepted);
+            sample["parsedNumbers"] = json!(diagnostic.parsed_numbers);
+            sample["minimumNumbers"] = json!(diagnostic.minimum_numbers);
+        }
+    }
+    let valid = analysis.used_outputs;
+    let mut reasons: Vec<String> = samples
+        .iter()
+        .filter_map(|s| {
+            s["reasonCode"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .collect();
+    if valid < 3 {
+        reasons.push("INSUFFICIENT_NUMBERS".into());
+    }
+    if !compatible {
+        reasons.push("CONDITION_MISMATCH".into());
+    }
+    if !data
+        .models
+        .iter()
+        .any(|m| m.id == normalize_model_name(model))
+    {
+        reasons.push("BASELINE_NOT_ENROLLED".into());
+    }
+    if invalid_numeric_text(
+        &outputs
+            .iter()
+            .map(|o| o.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ) {
+        reasons.push("INVALID_SEQUENCE".into());
+    }
+    let disagreement = if valid == 3 {
+        let winners: Vec<_> = prepared
+            .iter()
+            .filter_map(|o| {
+                let n = features::parse_numbers(&o.text);
+                let n = features::requested_numbers(&n, o.expected_count).to_vec();
+                data.ranker.rank(&[n]).and_then(|scores| {
+                    scores
+                        .iter()
+                        .enumerate()
+                        .max_by(|a, b| a.1.total_cmp(b.1))
+                        .map(|(i, _)| i)
+                })
+            })
+            .collect();
+        winners.len() == 3 && winners.iter().any(|w| *w != winners[0])
+    } else {
+        false
+    };
+    if disagreement {
+        reasons.push("SAMPLE_DISAGREEMENT".into());
+    }
+    if cancelled {
+        reasons.push("CANCELLED".into());
+    }
+    reasons.push("REJECTION_UNVALIDATED".into());
+    reasons.sort();
+    reasons.dedup();
+    let probability_allowed = valid == 3 && compatible && !cancelled && !disagreement;
+    let candidates: Vec<Value> = analysis.results.iter().take(3).map(|c| json!({"name":c.display_name,"modelId":c.model,"family":c.family,"rankScore":c.score,"probability":if probability_allowed { c.probability } else { None }})).collect();
+    let note = if cancelled {
+        "指纹采样已停止；其余探针结果已保留。".to_string()
+    } else if analysis.decision == Decision::NotModel {
+        reasons.push("INVALID_SEQUENCE".into());
+        "数字序列形态异常，未生成排名；请检查是否使用工具、排序或规则序列。".into()
+    } else if valid == 0 {
+        samples
+            .iter()
+            .find_map(|s| {
+                s["error"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "没有足够的有效数字回复，无法归因。".into())
+    } else if valid < 3 {
+        format!(
+            "样本不足：{} / 3 条有效；仅展示部分排名，无校准概率。",
+            valid
+        )
+    } else if disagreement {
+        "多条样本的首选候选不一致，无法接受身份归因。".into()
+    } else if !compatible {
+        "采样条件与参考未确认兼容；仅展示探索性排名，无校准概率。".into()
+    } else {
+        "仅库内排名，库外识别与身份归因尚未独立验证。".into()
+    };
+    json!({ "schemaVersion":2, "consistency":"unknown", "claimedFamily":family_of(model), "executionState":if cancelled {"cancelled"} else if valid==0 {"failed"} else if valid<3 {"partial"} else {"complete"},
+        "attributionState":if candidates.is_empty(){"unavailable"}else if disagreement{"ambiguous"}else{"ranked"}, "reasonCodes":reasons,"note":note,
+        "validSamples":valid,"candidates":candidates,"reference":reference_json(Some(data)),"samples":samples,
+        "probabilityScope":if probability_allowed && analysis.probability.is_some() {Some("closed_set")}else{None}, "calibration":if probability_allowed {analysis.calibration}else{None}, "method":analysis.method,
+        "provenance":{"algorithm":"project-owned","sourceTier":data.source_tier} })
+}
+
+/// 与公开参考记录匹配协议／推理档位；只作采样配置，不用于操控候选排名。
+fn sampling_condition(model: &str, protocol: &str) -> (Option<String>, bool) {
+    let bank: Value = serde_json::from_slice(BANK).expect("checked built-in metadata");
+    let id = normalize_model_name(model);
+    let format = if protocol == "anthropic" {
+        "messages"
+    } else {
+        "chat_completions"
+    };
+    let rows = bank["samplingConditions"][&id].as_array();
+    let row = rows.and_then(|rows| rows.iter().find(|r| r["format"] == format));
+    let effort = row
+        .and_then(|r| r["reasoning_effort"].as_str())
+        .filter(|e| !["default", "none", ""].contains(e))
+        .map(str::to_string);
+    // Anthropic档位可能需要额外thinking契约；本轮不猜测转换。
+    let supported = row.is_some() && (protocol != "anthropic" || effort.is_none());
+    (
+        if protocol == "anthropic" {
+            None
+        } else {
+            effort
+        },
+        supported,
+    )
+}
+
+fn sample_body(
+    target: &Target,
+    model: &str,
+    prompt: &str,
+    reasoning: bool,
+    effort: Option<&str>,
+) -> Value {
+    let extra = effort
+        .map(|e| json!({"reasoning_effort":e}))
+        .unwrap_or(json!({}));
+    // 不发送temperature/top_p；明确给正文／推理总预算，匹配受支持的参考配置。
+    build_body(
+        target,
+        model,
+        None,
+        &[("user", prompt)],
+        if reasoning { 16384 } else { 8192 },
+        false,
+        reasoning,
+        &extra,
+    )
+}
+
+fn numeric_usage(value: &Value) -> Value {
+    let mut output = serde_json::Map::new();
+    for key in [
+        "input_tokens",
+        "output_tokens",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    ] {
+        if let Some(n) = value[key].as_u64() {
+            output.insert(key.into(), json!(n));
+        }
+    }
+    for key in ["reasoning_tokens", "cached_tokens"] {
+        for section in ["completion_tokens_details", "prompt_tokens_details"] {
+            if let Some(n) = value[section][key].as_u64() {
+                output.insert(key.into(), json!(n));
+            }
+        }
+    }
+    Value::Object(output)
+}
+
+fn request_sample(
+    target: &Target,
+    body: &Value,
+) -> Result<super::JsonResponse, (&'static str, String)> {
+    use std::io::Read;
+    let payload =
+        serde_json::to_vec(body).map_err(|_| ("REQUEST_FAILED", "采样请求构造失败".into()))?;
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(Duration::from_secs(45))
+        .build();
+    let start = Instant::now();
+    let request = super::apply_auth(
+        agent
+            .post(&target.url)
+            .set("Content-Type", "application/json")
+            .set("Accept", "application/json"),
+        target,
+    );
+    let response = match request.send_bytes(&payload) {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => {
+            let mut timed = false;
+            let mut source: Option<&dyn std::error::Error> = Some(&e);
+            while let Some(error) = source {
+                timed |= error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut);
+                timed |= error.to_string().to_ascii_lowercase().contains("timed out");
+                source = error.source();
+            }
+            return Err(if timed {
+                ("TIMEOUT", "指纹采样超时，本条未生成数字。".into())
+            } else {
+                (
+                    "CONNECTION_ERROR",
+                    "指纹采样连接失败，请检查接口连接。".into(),
+                )
+            });
+        }
+    };
+    let status = response.status();
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(256 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ("RESPONSE_READ_ERROR", "指纹响应读取失败。".into()))?;
+    if bytes.len() > 256 * 1024 {
+        return Err(("RESPONSE_TOO_LARGE", "指纹响应超过大小限制。".into()));
+    }
+    let body = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(_) if !(200..300).contains(&status) => json!({}),
+        Err(_) => return Err(("INVALID_RESPONSE", "接口返回了无法解析的响应。".into())),
+    };
+    Ok(super::JsonResponse {
+        status,
+        body,
+        headers: vec![],
+        ttfb_ms: start.elapsed().as_millis() as u64,
+    })
+}
+
+pub(super) fn probe(
+    target: &Target,
+    model: &str,
+    reasoning: bool,
+    cancelled: &AtomicBool,
+    progress: &dyn Fn(usize, usize),
+) -> (ProbeOutcome, Value) {
+    let start = Instant::now();
+    if REFERENCE.is_err() {
+        return (
+            ProbeOutcome {
+                status: Status::Na,
+                ms: 0,
+                note: "参考数据校验失败，已停止指纹归因".into(),
+            },
+            unavailable(
+                model,
+                "failed",
+                "ARTIFACT_MISMATCH",
+                "参考数据版本校验失败，已停止归因。",
+                vec![],
+            ),
+        );
+    }
+    let (effort, compatible) = sampling_condition(model, &target.protocol);
+    let mut outputs = Vec::new();
+    let mut samples = Vec::new();
+    for (i, (prompt, count)) in challenges().into_iter().enumerate() {
+        if cancelled.load(Ordering::SeqCst) {
+            break;
+        }
+        let body = sample_body(target, model, &prompt, reasoning, effort.as_deref());
+        let began = Instant::now();
+        let mut text = String::new();
+        let mut error = String::new();
+        let mut code = String::new();
+        let mut finish = Value::Null;
+        let mut usage = Value::Null;
+        let mut http = 0;
+        match request_sample(target, &body) {
+            Err((reason, e)) => {
+                code = reason.into();
+                error = e;
+            }
+            Ok(r) => {
+                http = r.status;
+                if !(200..300).contains(&r.status) {
+                    code = "HTTP_ERROR".into();
+                    let message = r
+                        .body
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if r.status == 400
+                        && message.to_ascii_lowercase().contains("unsupported")
+                        && ["temperature", "reasoning_effort", "max_completion_tokens"]
+                            .iter()
+                            .any(|p| message.contains(p))
+                    {
+                        code = "UNSUPPORTED_PARAMETER".into();
+                    }
+                    error = format!(
+                        "指纹采样请求失败（HTTP {}）：{}",
+                        r.status,
+                        redact(message, &target.key)
+                            .chars()
+                            .take(240)
+                            .collect::<String>()
+                    );
+                } else {
+                    text = text_of_non_stream(target, &r);
+                    let raw_finish = if target.protocol == "anthropic" {
+                        &r.body["stop_reason"]
+                    } else {
+                        r.body
+                            .pointer("/choices/0/finish_reason")
+                            .unwrap_or(&Value::Null)
+                    };
+                    finish = raw_finish
+                        .as_str()
+                        .filter(|r| {
+                            [
+                                "stop",
+                                "end_turn",
+                                "length",
+                                "max_tokens",
+                                "tool_calls",
+                                "tool_use",
+                                "stop_sequence",
+                                "refusal",
+                                "content_filter",
+                            ]
+                            .contains(r)
+                        })
+                        .map(|r| json!(r))
+                        .unwrap_or(Value::Null);
+                    usage = numeric_usage(&r.body["usage"]);
+                    if text.is_empty() {
+                        code = "EMPTY_VISIBLE_OUTPUT".into();
+                        error = "接口没有返回可见数字，无法归因。".into();
+                    } else if invalid_numeric_text(&text) {
+                        code = "INVALID_SEQUENCE".into();
+                        error = "数字回复含负数、小数或科学记数法，本条不参与排名。".into();
+                        text.clear();
+                    } else if matches!(finish.as_str(), Some("length" | "max_tokens")) {
+                        code = "TRUNCATED_OUTPUT".into();
+                        error = "数字输出被token上限截断，本条不参与校准。".into();
+                        text.clear();
+                    } else if features::parse_numbers(&text).len()
+                        < features::minimum_numbers(count) as usize
+                    {
+                        code = "INSUFFICIENT_NUMBERS".into();
+                        error = "数字回复过短，本条没有足够有效样本。".into();
+                    }
+                }
+            }
+        }
+        if text.len() > 64 * 1024 {
+            text.clear();
+            code = "INVALID_SEQUENCE".into();
+            error = "数字回复超过采样大小限制。".into();
+        }
+        let safe = redact(&text, &target.key);
+        outputs.push(Output {
+            text: safe.clone(),
+            expected_count: count,
+        });
+        samples.push(json!({"index":i,"expectedCount":count,"text":safe,"promptSha256":format!("{:x}",Sha256::digest(prompt.as_bytes())),"reasonCode":code,"error":error,"httpStatus":http,"finishReason":finish,"usage":usage,"durationMs":began.elapsed().as_millis() as u64,"condition":{"protocol":target.protocol,"reasoningEffort":effort,"temperature":null,"maxTokens":if reasoning{16384}else{8192}}}));
+        progress(
+            i + 1,
+            outputs
+                .iter()
+                .filter(|o| {
+                    features::parse_numbers(&o.text).len()
+                        >= features::minimum_numbers(o.expected_count) as usize
+                })
+                .count(),
+        );
+    }
+    let was_cancelled = cancelled.load(Ordering::SeqCst);
+    if outputs.is_empty() {
+        return (
+            ProbeOutcome {
+                status: Status::Na,
+                ms: start.elapsed().as_millis() as u64,
+                note: "指纹采样已停止".into(),
+            },
+            unavailable(
+                model,
+                "cancelled",
+                "CANCELLED",
+                "指纹采样已停止；其余探针结果已保留。",
+                samples,
+            ),
+        );
+    }
+    let attr = analyze(model, &outputs, samples, compatible, was_cancelled);
+    (
+        ProbeOutcome {
+            status: Status::Na,
+            ms: start.elapsed().as_millis() as u64,
+            note: attr["note"].as_str().unwrap_or("无法归因").into(),
+        },
+        attr,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn assets_are_pinned_and_corruption_rejected() {
+        assert!(REFERENCE.is_ok());
+        assert_eq!(REFERENCE.as_ref().as_ref().unwrap().models.len(), 81);
+        let mut corrupt = BANK.to_vec();
+        corrupt[100] ^= 1;
+        assert!(verify_assets(&corrupt, TEMPLATES.as_bytes()).is_err());
+    }
+    #[test]
+    fn invalid_numeric_tokens_do_not_turn_positive() {
+        for t in ["-12, 3,4", "3.14,8", "2e3,20", "−7,20"] {
+            assert!(invalid_numeric_text(t));
+        }
+        assert!(!invalid_numeric_text("[12, 355, 80]"));
+    }
+    #[test]
+    fn challenges_are_three_independent_supported_shapes() {
+        let c = challenges();
+        assert_eq!(c.len(), 3);
+        let mut counts = c.iter().map(|c| c.1).collect::<Vec<_>>();
+        counts.sort();
+        counts.dedup();
+        assert_eq!(counts.len(), 3);
+        assert!(counts.iter().all(|n| (292..=332).contains(n)));
+        assert!(c.iter().all(|c| !c.0.contains("{count}")));
+    }
+    #[test]
+    fn cancel_registry_is_scoped_and_cleans_up() {
+        let run = register("cr120-test-cancel").unwrap();
+        assert!(cancel("cr120-test-cancel"));
+        assert!(run.flag.load(Ordering::SeqCst));
+        assert!(register("cr120-test-cancel").is_err());
+        drop(run);
+        assert!(!cancel("cr120-test-cancel"));
+    }
+    #[test]
+    fn reasoning_body_omits_unsupported_temperature() {
+        let t = Target {
+            url: "http://127.0.0.1".into(),
+            protocol: "openai".into(),
+            key: "placeholder".into(),
+            extra_headers: vec![],
+        };
+        let b = sample_body(&t, "gpt-6.2-sol", "prompt", true, Some("low"));
+        assert!(b.get("temperature").is_none());
+        assert_eq!(b["max_completion_tokens"], 16384);
+        assert_eq!(b["reasoning_effort"], "low");
+    }
+    #[test]
+    fn replay_keeps_research_unknown_and_partial_unprobabilistic() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/cr120-reference-replay.json"
+        ))
+        .unwrap();
+        for f in fixtures.as_array().unwrap() {
+            let outputs: Vec<Output> = serde_json::from_value(f["outputs"].clone()).unwrap();
+            let full = analyze(f["model"].as_str().unwrap(), &outputs, vec![], true, false);
+            assert_eq!(full["validSamples"], 3);
+            assert_eq!(full["consistency"], "unknown");
+            assert!(!full["candidates"].as_array().unwrap().is_empty());
+            assert_eq!(
+                full["candidates"][0]["modelId"].as_str(),
+                Some(f["model"].as_str().unwrap())
+            );
+            let part = analyze("custom-alias", &outputs[..2], vec![], true, false);
+            assert_eq!(part["executionState"], "partial");
+            assert!(part["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["probability"].is_null()));
+        }
+    }
+
+    fn loopback_server(
+        responses: Vec<(u16, Value)>,
+    ) -> (Target, std::thread::JoinHandle<Vec<Value>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let join = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in responses {
+                let deadline = Instant::now() + Duration::from_secs(8);
+                let (mut socket, _) = loop {
+                    match listener.accept() {
+                        Ok(s) => break s,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "expected loopback request");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(8)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut size = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if line.to_ascii_lowercase().starts_with("content-length:") {
+                        size = line.split(':').nth(1).unwrap().trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; size];
+                reader.read_exact(&mut bytes).unwrap();
+                requests.push(serde_json::from_slice(&bytes).unwrap());
+                let body = body.to_string();
+                write!(socket,"HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+            requests
+        });
+        (
+            Target {
+                url: format!("http://{address}/v1/chat/completions"),
+                protocol: "openai".into(),
+                key: "test-placeholder-secret".into(),
+                extra_headers: vec![],
+            },
+            join,
+        )
+    }
+
+    #[test]
+    fn real_http_three_samples_and_failure_reasons() {
+        let (target, server) = loopback_server(vec![
+            (
+                400,
+                json!({"error":{"message":"unsupported reasoning_effort test-placeholder-secret"}}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":""},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":"12, 80, 42"},"finish_reason":"length"}],"usage":{"completion_tokens":3,"private":"test-placeholder-secret"}}),
+            ),
+        ]);
+        let (_, attr) = probe(
+            &target,
+            "gpt-6.2-sol",
+            true,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(
+            |r| r.get("temperature").is_none() && r["messages"].as_array().unwrap().len() == 1
+        ));
+        let samples = attr["samples"].as_array().unwrap();
+        assert_eq!(samples[0]["reasonCode"], "UNSUPPORTED_PARAMETER");
+        assert_eq!(samples[1]["reasonCode"], "EMPTY_VISIBLE_OUTPUT");
+        assert_eq!(samples[2]["reasonCode"], "TRUNCATED_OUTPUT");
+        assert_eq!(attr["validSamples"], 0);
+        assert_eq!(attr["executionState"], "failed");
+        assert!(!attr.to_string().contains("test-placeholder-secret"));
+        assert!(!attr["note"].as_str().unwrap().contains("库外"));
+    }
+
+    #[test]
+    fn stopping_after_first_response_prevents_later_http_requests() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/cr120-reference-replay.json"
+        ))
+        .unwrap();
+        let text = fixture[0]["outputs"][0]["text"].as_str().unwrap();
+        let (target, server) = loopback_server(vec![(
+            200,
+            json!({"choices":[{"message":{"content":text},"finish_reason":"stop"}]}),
+        )]);
+        let cancel = AtomicBool::new(false);
+        let (_, attr) = probe(&target, "glm-5.3", false, &cancel, &|_, _| {
+            cancel.store(true, Ordering::SeqCst)
+        });
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert_eq!(attr["executionState"], "cancelled");
+        assert_eq!(attr["samples"].as_array().unwrap().len(), 1);
+        assert_eq!(attr["consistency"], "unknown");
+    }
+
+    #[test]
+    fn anthropic_three_visible_samples_use_messages_and_keep_usage_numeric() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/cr120-reference-replay.json"
+        ))
+        .unwrap();
+        let replies=fixture[1]["outputs"].as_array().unwrap().iter().map(|o|(200,json!({"content":[{"type":"text","text":o["text"]}],"stop_reason":"end_turn","usage":{"input_tokens":50,"output_tokens":700,"private":"test-placeholder-secret"}}))).collect();
+        let (mut target, server) = loopback_server(replies);
+        target.protocol = "anthropic".into();
+        let (_, attr) = probe(
+            &target,
+            "claude-sonnet-5",
+            false,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(attr["validSamples"], 3);
+        assert_eq!(attr["consistency"], "unknown");
+        assert!(requests.iter().all(|r| r.get("temperature").is_none()
+            && r["max_tokens"] == 8192
+            && r.get("system").is_none()));
+        assert!(attr["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["usage"]["private"].is_null() && s["finishReason"] == "end_turn"));
+    }
+}

@@ -10,6 +10,25 @@ use crate::models::{new_id, now_ms};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+// FEAT-005: review-only source evidence drafts reuse the sync batch and target journal.
+#[path = "reverse_draft.rs"]
+pub mod reverse;
+
+#[path = "reverse_contract.rs"]
+pub(crate) mod reverse_contract;
+#[path = "reverse_source.rs"]
+pub(crate) mod reverse_source;
+#[path = "reverse_semantic.rs"]
+pub(crate) mod reverse_semantic;
+#[path = "reverse_analysis.rs"]
+pub(crate) mod reverse_analysis;
+#[path = "reverse_review.rs"]
+pub(crate) mod reverse_review;
+#[path = "reverse_host.rs"]
+pub(crate) mod reverse_host;
+#[path = "reverse_query.rs"]
+pub(crate) mod reverse_query;
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
@@ -132,6 +151,9 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         conn.execute("ALTER TABLE sync_target_journal ADD COLUMN targetUri TEXT", [])
             .map_err(|e| e.to_string())?;
     }
+    reverse::ensure_schema(conn)?;
+    reverse_review::ensure_schema(conn).map_err(|e|e.to_string())?;
+    reverse_analysis::ensure_schema(conn).map_err(|e|e.to_string())?;
     Ok(())
 }
 
@@ -940,22 +962,89 @@ pub fn sync_batch_decide(
     expected_revision: i64,
     decision: String,
 ) -> Result<SyncBatchView, String> {
-    with_conn(|conn| decide_sync_batch(conn, &project_id, &batch_id, expected_revision, &decision))
+    with_conn(|conn| {
+        reverse::ensure_generic_mutation_allowed(conn, &batch_id)?;
+        decide_sync_batch(conn, &project_id, &batch_id, expected_revision, &decision)
+    })
 }
 
 #[tauri::command]
 pub fn sync_target_stage(input: StageTargetInput) -> Result<JournalView, String> {
-    with_conn(|conn| stage_target(conn, &input))
+    with_conn(|conn| {
+        reverse::ensure_generic_mutation_allowed(conn, &input.batch_id)?;
+        stage_target(conn, &input)
+    })
 }
 
 #[tauri::command]
 pub fn sync_target_apply(input: ApplyTargetInput) -> Result<SyncBatchView, String> {
-    with_conn(|conn| apply_target(conn, &input))
+    with_conn(|conn| {
+        reverse::ensure_generic_mutation_allowed(conn, &input.batch_id)?;
+        apply_target(conn, &input)
+    })
 }
 
 #[tauri::command]
 pub fn sync_target_write(input: WriteTargetInput) -> Result<SyncBatchView, String> {
-    with_conn(|conn| write_target(conn, &input))
+    with_conn(|conn| {
+        reverse::ensure_generic_mutation_allowed(conn, &input.batch_id)?;
+        write_target(conn, &input)
+    })
+}
+
+/// 生成并持久化纯源码逆向草稿；只读源码，不写 Plan 文件。
+#[tauri::command]
+pub fn reverse_draft_generate(project_id: String) -> Result<reverse::ReverseDraftView, String> {
+    with_conn(|conn| reverse::generate_draft(conn, &project_id))
+}
+
+#[tauri::command]
+pub fn reverse_draft_get(
+    project_id: String,
+    draft_id: String,
+) -> Result<reverse::ReverseDraftView, String> {
+    with_conn(|conn| reverse::read_draft(conn, &project_id, &draft_id))
+}
+
+#[tauri::command]
+pub fn reverse_draft_list(project_id: String) -> Result<Vec<reverse::ReverseDraftSummary>, String> {
+    with_conn(|conn| reverse::list_drafts(conn, &project_id))
+}
+
+#[tauri::command]
+pub fn reverse_draft_document(
+    project_id: String,
+    draft_id: String,
+    target_id: String,
+) -> Result<reverse::ReverseDocumentView, String> {
+    with_conn(|conn| reverse::read_document(conn, &project_id, &draft_id, &target_id))
+}
+
+/// 仅供经宿主认证的可信用户命令注册。AI工具不得接入此写入接口。
+#[tauri::command]
+pub fn reverse_draft_accept(
+    project_id: String,
+    draft_id: String,
+    expected_revision: i64,
+    expected_manifest_hash: String,
+    decision_ref: String,
+) -> Result<reverse::ReverseDraftView, String> {
+    with_conn(|conn| {
+        reverse::accept_draft(
+            conn,
+            &project_id,
+            &draft_id,
+            expected_revision,
+            &expected_manifest_hash,
+            &decision_ref,
+        )
+    })
+}
+
+#[tauri::command]
+pub fn reverse_draft_reject(project_id: String, draft_id: String, expected_revision: i64,
+    decision_ref: String) -> Result<reverse::ReverseDraftView, String> {
+    with_conn(|conn| reverse::reject_draft(conn, &project_id, &draft_id, expected_revision, &decision_ref))
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -1266,6 +1355,7 @@ pub fn publish_baseline_from_batch(
     project_id: &str,
     batch_id: &str,
 ) -> Result<BaselineView, String> {
+    reverse::ensure_generic_mutation_allowed(conn, batch_id)?;
     let batch = read_sync_batch(conn, project_id, batch_id)?;
     if batch.state != "reconciled" {
         return Err(format!(
@@ -1322,7 +1412,10 @@ pub fn sync_batch_reconcile(
     batch_id: String,
     expected_revision: i64,
 ) -> Result<SyncBatchView, String> {
-    with_conn(|conn| mark_reconciled(conn, &project_id, &batch_id, expected_revision))
+    with_conn(|conn| {
+        reverse::ensure_generic_mutation_allowed(conn, &batch_id)?;
+        mark_reconciled(conn, &project_id, &batch_id, expected_revision)
+    })
 }
 
 #[cfg(test)]

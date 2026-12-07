@@ -1,0 +1,34 @@
+// 验证在途目录请求的并发合并、不同根隔离，以及成功／失败后真实刷新。
+import assert from 'node:assert/strict';
+import {readFile, writeFile, mkdir} from 'node:fs/promises';
+import ts from 'typescript';
+const source = await readFile(new URL('../src/modules/projects/projectLoading.ts', import.meta.url), 'utf8');
+const compiled = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2021,module:ts.ModuleKind.ES2022}}).outputText;
+const {mergeInFlight} = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'));
+const events=[], deferred=[];
+const read = mergeInFlight(scope => {
+  events.push(scope);
+  return new Promise((resolve,reject) => deferred.push({scope,resolve,reject}));
+});
+const first=read('project-a'), same=read('project-a'), other=read('project-b');
+assert.equal(first,same,'同根并发请求应复用同一在途结果');
+assert.notEqual(first,other,'不同根不得合并');
+await Promise.resolve();
+assert.deepEqual(events,['project-a','project-b']);
+deferred[1].resolve(['b']); assert.deepEqual(await other,['b']);
+deferred[0].resolve(['a']); assert.deepEqual(await first,['a']);
+const refresh=read('project-a'); await Promise.resolve();
+assert.equal(events.length,3,'成功后显式刷新必须重新访问目录');
+const rejection=assert.rejects(refresh,/unavailable/);
+deferred[2].reject(Error('unavailable')); await rejection;
+const retry=read('project-a'); await Promise.resolve();
+assert.equal(events.length,4,'失败后重试不能复用已失败Promise');
+deferred[3].resolve(['new-a']); assert.deepEqual(await retry,['new-a']);
+let attempt=0;
+const synchronous=mergeInFlight(() => { if (++attempt===1) throw Error('sync failure'); return Promise.resolve('ok'); });
+await assert.rejects(synchronous('scope'),/sync failure/);
+assert.equal(await synchronous('scope'),'ok','同步异常也释放在途记录');
+const result={at:new Date().toISOString(),checks:6,passed:6,scope:'在途请求逻辑，不替代浏览器DOM／滚动／IPC验收'};
+await mkdir(new URL('../docs/Test/bug023-fix/',import.meta.url),{recursive:true});
+await writeFile(new URL('../docs/Test/bug023-fix/loading-unit.json',import.meta.url),JSON.stringify(result,null,2)+'\n');
+console.log(JSON.stringify(result));

@@ -6,9 +6,10 @@ import { Confirm, Empty, useToast } from "@/components/ui";
 import { FileContextMenu, type ContextMenuEntry } from "./FileContextMenu";
 import { invalidNameReason, joinRel, ROOT, splitExtension } from "./file-ops";
 import { virtualRange } from "./performance-model";
+import { DirectoryTreeSession, type TreeNode } from "./directory-session";
 import "./file-tree-menu.css";
 
-interface Node extends perf.DirectoryEntry { parent: string; expanded: boolean; loaded: boolean; children: string[]; cursor: string | null; loading: boolean; error?: string; revision?: string }
+type Node = TreeNode;
 type Row = { kind: "node"; node: Node; depth: number } | { kind: "more"; parent: string; depth: number; loading: boolean; error?: string } | { kind: "inline"; depth: number };
 interface InlineState { kind: "file" | "dir" | "rename"; parent: string; path?: string; value: string; error: string; isDir: boolean }
 interface MenuState { x: number; y: number; node: Node | null }
@@ -16,18 +17,21 @@ const err = (e: unknown) => e instanceof Error ? e.message : String(e);
 const rowKey = (row: Row) => row.kind === "node" ? row.node.path : row.kind === "more" ? `more:${row.parent}` : "inline";
 
 /** UI-CR055-FEAT007-v1: one directory page per expansion, viewport-only DOM. */
-export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, singleClickOpen = false, previewOpen = false }: {
+export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, singleClickOpen = false, previewOpen = false, onSingleClickOpenChange, session }: {
   rootUri: string;
   onOpenFile: (path: string, opts?: { preview?: boolean }) => void;
   onPathRemoved?: (paths: string[]) => void;
   onPathRenamed?: (from: string, to: string) => void;
   singleClickOpen?: boolean;
   previewOpen?: boolean;
+  onSingleClickOpenChange?: (value: boolean) => void;
+  session?: DirectoryTreeSession;
 }) {
   const toast = useToast();
   const treeId = useId();
-  const store = useRef(new Map<string, Node>());
-  const root = useRef({ children: [] as string[], cursor: null as string | null, loaded: false, loading: false, error: undefined as string | undefined, revision: undefined as string | undefined });
+  const tree = useMemo(() => session ?? new DirectoryTreeSession((path, cursor) => perf.directoryPage(rootUri, path, cursor)), [rootUri, session]);
+  const store = { current: tree.nodes };
+  const root = { current: tree.root };
   const generation = useRef(0);
   const [version, setVersion] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
@@ -49,26 +53,7 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
   const pollTimer = useRef<ReturnType<typeof setTimeout>>();
   const refresh = useCallback(() => setVersion(v => v + 1), []);
 
-  const load = useCallback(async (parent: string, reset = false) => {
-    const session = generation.current;
-    const directory = parent === ROOT ? root.current : store.current.get(parent);
-    if (!directory || directory.loading) return;
-    directory.loading = true; directory.error = undefined; refresh();
-    try {
-      const result = await perf.directoryPage(rootUri, parent, reset ? null : directory.cursor);
-      if (generation.current !== session) return;
-      if (reset) directory.children = [];
-      const known = new Set(directory.children);
-      for (const item of result.items) {
-        const old = store.current.get(item.path);
-        store.current.set(item.path, old ? { ...old, ...item } : { ...item, parent, expanded: false, loaded: false, children: [], cursor: null, loading: false });
-        if (!known.has(item.path)) { directory.children.push(item.path); known.add(item.path); }
-      }
-      directory.cursor = result.nextCursor; directory.loaded = true; directory.revision = result.directoryRevision;
-    } catch (e) {
-      if (generation.current === session) directory.error = err(e);
-    } finally { if (generation.current === session) { directory.loading = false; refresh(); } }
-  }, [rootUri, refresh]);
+  const load = useCallback((parent: string, reset = false) => reset ? tree.refresh(parent) : tree.next(parent), [tree]);
 
   const cancelSearch = useCallback((feedback = true) => {
     clearTimeout(pollTimer.current);
@@ -78,14 +63,16 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
   }, []);
 
   useEffect(() => {
-    generation.current++; store.current.clear();
-    root.current = { children: [], cursor: null, loaded: false, loading: false, error: undefined, revision: undefined };
-    setScrollTop(0); setFocusKey(null); setSelected(null); setSearchOpen(false); setHits([]); setQuery(""); setSearching(false);
+    generation.current++;
+    const unsubscribe = tree.subscribe(refresh);
+    setScrollTop(tree.view.scrollTop); setFocusKey(tree.view.focusKey); setSelected(tree.view.selected);
+    setSearchOpen(false); setHits([]); setQuery(""); setSearching(false);
     setInline(null); setMenu(null); setDeleteTarget(null);
-    if (viewport.current) viewport.current.scrollTop = 0;
-    void load(ROOT);
-    return () => { generation.current++; cancelSearch(false); };
-  }, [rootUri, load, cancelSearch]);
+    if (viewport.current) viewport.current.scrollTop = tree.view.scrollTop;
+    void tree.ensure(ROOT);
+    return () => { generation.current++; unsubscribe(); cancelSearch(false); if (!session) tree.dispose(); };
+  }, [tree, session, refresh, cancelSearch]);
+  useEffect(() => { tree.view.scrollTop = scrollTop; tree.view.selected = selected; tree.view.focusKey = focusKey; }, [tree, scrollTop, selected, focusKey]);
   useEffect(() => {
     const element = viewport.current; if (!element) return;
     const measure = () => setHeight(element.clientHeight || 600);
@@ -117,28 +104,21 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
       }
       if (d.cursor || (parent !== ROOT && (d.loading || d.error))) out.push({ kind: "more", parent, depth, loading: d.loading, error: d.error });
     };
-    walk(ROOT, 0); return out;
-  }, []);
+    walk(ROOT, 0);
+    // 刷新删除目标或用户折叠祖先时，仍保留同一个输入节点与正在编辑的名称。
+    if (current && !out.some(row => row.kind === "inline")) out.unshift({ kind: "inline", depth: 0 });
+    return out;
+  }, [tree]);
   const rows = useMemo(() => buildRows(inline), [buildRows, version, inline]);
   const focus = Math.max(0, rows.findIndex(row => rowKey(row) === focusKey));
   const baseRange = virtualRange(rows.length, scrollTop, height);
   const inlineRowIndex = inline ? rows.findIndex(row => row.kind === "inline") : -1;
-  const range = inlineRowIndex >= 0 && (inlineRowIndex < baseRange.start || inlineRowIndex >= baseRange.end)
-    ? { ...baseRange, start: Math.min(baseRange.start, inlineRowIndex), end: Math.max(baseRange.end, inlineRowIndex + 1) }
-    : baseRange;
-  const refreshTree = async () => {
-    const session = ++generation.current;
-    const expanded = [...store.current.values()].filter(node => node.isDir && node.expanded).map(node => node.path).sort((a, b) => a.split(/[\\/]/).length - b.split(/[\\/]/).length);
-    for (const node of store.current.values()) { node.loading = false; if (node.isDir && !node.expanded) { node.loaded = false; node.children = []; node.cursor = null; node.revision = undefined; } } root.current.loading = false;
-    await load(ROOT, true);
-    for (const path of expanded) { if (generation.current !== session) return; if (store.current.has(path)) await load(path, true); }
-    if (generation.current !== session) return;
-    const reachable = new Set<string>();
-    const visit = (ids: string[]) => { for (const id of ids) { if (reachable.has(id)) continue; reachable.add(id); const node = store.current.get(id); if (node) visit(node.children); } };
-    visit(root.current.children); for (const id of store.current.keys()) if (!reachable.has(id)) store.current.delete(id);
-    refresh();
-  };
-  const toggle = (n: Node) => { n.expanded = !n.expanded; refresh(); if (n.expanded && !n.loaded && !n.loading) void load(n.path); };
+  const range = baseRange;
+  // 编辑行只额外挂载自身，不能把它与可视区域之间的数千行都展开。
+  const indices = Array.from({ length: range.end - range.start }, (_, n) => range.start + n);
+  if (inlineRowIndex >= 0 && !indices.includes(inlineRowIndex)) indices.push(inlineRowIndex);
+  const refreshTree = () => tree.refreshLoaded();
+  const toggle = (n: Node) => { tree.setExpanded(n.path, !n.expanded); if (n.expanded) void tree.ensure(n.path); };
   const pickMore = async (row: Row) => {
     if (row.kind !== "more" || row.loading) return;
     const d = row.parent === ROOT ? root.current : store.current.get(row.parent);
@@ -150,13 +130,7 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
     if (selected) { const n = store.current.get(selected); if (n) return n; }
     const row = rows[focus]; return row && row.kind === "node" ? row.node : null;
   };
-  const removeSubtree = (path: string, parent: string) => {
-    const stack = [path];
-    while (stack.length) { const p = stack.pop() as string; const n = store.current.get(p); if (n) { for (const c of n.children) stack.push(c); store.current.delete(p); } }
-    const d = parent === ROOT ? root.current : store.current.get(parent);
-    if (d) d.children = d.children.filter(c => c !== path);
-    refresh();
-  };
+  const removeSubtree = (path: string, parent: string) => tree.removeSubtree(path, parent);
   const validateName = (name: string, parent: string, renameFrom?: string) => {
     const reason = invalidNameReason(name);
     if (reason) return reason;
@@ -190,6 +164,8 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
   const cancelInline = () => setInline(null);
   const commitInline = async () => {
     const s = inline; if (!s) return;
+    const operationGeneration = generation.current;
+    const current = () => generation.current === operationGeneration;
     const error = validateName(s.value, s.parent, s.kind === "rename" ? s.path : undefined);
     if (error) { setInline({ ...s, error }); inlineRef.current?.focus(); return; }
     const rel = joinRel(s.parent, s.value);
@@ -199,42 +175,52 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
       const name = s.value;
       try {
         await fsOps.renamePath(rootUri, from, rel);
+        if (!current()) return;
         setInline(null);
-        await refreshTree();
-        setSelected(rel);
+        tree.removeSubtree(from, s.parent);
+        await tree.refreshParents([s.parent]);
+        if (!current()) return;
+        setSelected(rel); setFocusKey(rel);
         onPathRenamed?.(from, rel);
         toast(`已重命名为 ${name}`, "info");
-      } catch (e) { setInline({ ...s, error: err(e) }); inlineRef.current?.focus(); }
+      } catch (e) { if (current()) { setInline({ ...s, error: err(e) }); inlineRef.current?.focus(); } }
     } else {
       const name = s.value;
       try {
         if (s.kind === "dir") await fsOps.createDir(rootUri, rel); else await fsOps.createFile(rootUri, rel);
+        if (!current()) return;
         setInline(null);
-        await load(s.parent, true);
+        await tree.refreshParents([s.parent]);
+        if (!current()) return;
         setSelected(rel); setFocusKey(rel);
         if (s.kind === "file") onOpenFile(rel);
         toast(s.kind === "dir" ? `已新建文件夹 ${name}` : `已新建文件 ${name}`, "info");
-      } catch (e) { setInline({ ...s, error: err(e) }); inlineRef.current?.focus(); }
+      } catch (e) { if (current()) { setInline({ ...s, error: err(e) }); inlineRef.current?.focus(); } }
     }
   };
   const openDelete = (node: Node) => { setMenu(null); setDeleteTarget(node); };
   const confirmDelete = async () => {
     const node = deleteTarget; if (!node) return;
+    const operationGeneration = generation.current;
     setDeleteTarget(null);
     try {
       await fsOps.deletePath(rootUri, node.path);
+      if (generation.current !== operationGeneration) return;
       removeSubtree(node.path, node.parent);
-      await load(node.parent, true);
+      await tree.refreshParents([node.parent]);
+      if (generation.current !== operationGeneration) return;
       if (selected === node.path) setSelected(null);
       onPathRemoved?.([node.path]);
       toast(`已删除 ${node.path}`, "info");
     } catch (e) {
+      if (generation.current !== operationGeneration) return;
       const message = err(e);
       toast(message.includes("目录非空") ? `目录非空：只能删除空目录（${node.path}）` : `删除失败：${message}`, "err");
     }
   };
   const menuEntries = (node: Node | null): ContextMenuEntry[] => {
     if (!node) return [
+      ...(onSingleClickOpenChange ? [{ kind: "item" as const, key: "singleOpen", label: "单击打开", icon: "check", checked: singleClickOpen }, { kind: "sep" as const }] : []),
       { kind: "item", key: "newFile", label: "新建文件", icon: "filePlus" },
       { kind: "item", key: "newDir", label: "新建文件夹", icon: "folderPlus" },
       { kind: "sep" },
@@ -260,7 +246,8 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
     const node = menu?.node ?? null;
     setMenu(null);
     if (!node) {
-      if (key === "newFile") beginCreate(ROOT, "file");
+      if (key === "singleOpen") onSingleClickOpenChange?.(!singleClickOpen);
+      else if (key === "newFile") beginCreate(ROOT, "file");
       else if (key === "newDir") beginCreate(ROOT, "dir");
       else if (key === "refresh") void refreshTree();
       return;
@@ -306,7 +293,9 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
     <div className="cda-tree-head"><span className="cda-tree-title">文件</span><span className="spacer" />
       <button className="btn icon sm ghost" aria-label="搜索文件内容" title="搜索文件内容" onClick={() => { if (searchOpen) cancelSearch(); setSearchOpen(v => !v); }}><Icon name="search" size={14} /></button>
       <button className="btn icon sm ghost" aria-label="刷新目录" title="刷新目录" onClick={() => void refreshTree()}><Icon name="refresh" size={14} /></button>
+      <button className="btn icon sm ghost" aria-label="文件树更多操作" title="更多操作" aria-haspopup="menu" aria-expanded={!!menu && !menu.node} onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.right - 196, y: r.bottom + 4, node: null }); }}><Icon name="more" size={14} /></button>
     </div>
+    {root.current.loaded && (root.current.loading || root.current.error) && <div className={`cda-tree-feedback${root.current.error ? " error" : ""}`} role={root.current.error ? "alert" : "status"}>{root.current.error ? <>读取目录失败 · 保留上次结果 <button className="btn sm" onClick={() => void load(ROOT, true)}>重试</button></> : "正在刷新目录…"}</div>}
     {searchOpen && <div className="cda-search"><div className="row"><input className="input" autoFocus value={query} aria-label="搜索文件内容" placeholder="搜索文件内容，Enter 确认" onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.nativeEvent.isComposing) return; if (e.key === "Enter") void runSearch(); if (e.key === "Escape") { cancelSearch(); setSearchOpen(false); } }} /><button className="btn sm" onClick={() => void runSearch()}>搜索</button>{searching && <button className="btn sm" onClick={() => cancelSearch()}>取消</button>}</div>
       <div className="cda-search-note muted small" role="status">{searchInfo}</div><div className="cda-search-list">{hits.map(h => <button type="button" key={`${h.path}:${h.lineNo}`} className="cda-hit clickable" title={h.path} onClick={() => onOpenFile(h.path)}><div className="cda-hit-path mono ellipsis">{h.path}:{h.lineNo}</div><div className="cda-hit-text mono ellipsis">{h.lineText}</div></button>)}</div>
     </div>}
@@ -327,8 +316,8 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
       if (row.kind === "node" && e.key === "ArrowRight") { e.preventDefault(); if (row.node.isDir && !row.node.expanded) toggle(row.node); }
       if (row.kind === "node" && e.key === "ArrowLeft") { e.preventDefault(); if (row.node.isDir && row.node.expanded) toggle(row.node); else reveal(rows.findIndex(r => r.kind === "node" && r.node.path === row.node.parent)); }
     }}>
-      {root.current.error ? <Empty title="读取目录失败" desc={root.current.error} action={<button className="btn sm" onClick={() => void load(ROOT, true)}>重试</button>} /> : !root.current.loaded ? <div className="cda-search-note muted small">加载目录…</div> : rows.length === 0 ? <Empty title="空目录" desc="项目根目录没有可见文件" /> : <div className="cda-virtual-space" style={{ height: range.totalHeight }}>{rows.slice(range.start, range.end).map((row, n) => {
-        const i = range.start + n;
+      {root.current.error && !root.current.loaded ? <Empty title="读取目录失败" desc={root.current.error} action={<button className="btn sm" onClick={() => void load(ROOT, true)}>重试</button>} /> : !root.current.loaded ? <div className="cda-search-note muted small">加载目录…</div> : rows.length === 0 ? <Empty title="空目录" desc="项目根目录没有可见文件" /> : <div className="cda-virtual-space" style={{ height: range.totalHeight }}>{indices.map(i => {
+        const row = rows[i];
         if (row.kind === "inline") return <div key="ft-inline" id={`${treeId}-${i}`} className={`cda-tree-row cda-virtual-row ft-inline-row ${inline?.isDir ? "dir" : "file"}`} style={{ top: i * 26, paddingLeft: 8 + row.depth * 14 }}>
           <span className="cda-chevron leaf"><Icon name="chevronRight" size={12} /></span><Icon name={inline?.isDir ? "folder" : "file"} size={14} />
           <span className="ft-inline-wrap">

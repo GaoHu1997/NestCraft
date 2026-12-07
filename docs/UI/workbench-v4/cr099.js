@@ -1,5 +1,5 @@
-/* UI-CR099-v1：设置中心评审二轮与能力管理合并（设计稿，纯内存演示）。
-   覆盖 CR-099 的 11 项，做法是「在原渲染结果上打补丁」而不是重写设置页：
+/* UI-CR099-v2：设置中心评审二轮与能力管理合并（设计稿，纯内存演示）。
+   覆盖 CR-099 的 12 项，做法是「在原渲染结果上打补丁」而不是重写设置页：
    - 保留 CR-085／CR-091 已有的供应商卡、密钥、模型、检测、能力交互；
    - 只改本轮明确要求变更的结构与文案。
    本文件不读写真实设置、磁盘、网络，不发起任何请求。 */
@@ -7,12 +7,13 @@ window.CR099 = (() => {
   "use strict";
   const { D, store, esc, icon, toast, openSubDialog, dlgShell, closeSubDialog } = UI;
   const S = window.Screens;
-  const VERSION = "UI-CR099-v1";
+  const VERSION = "UI-CR099-v2";
 
   /* ---------------- 左栏：5 项 + 能力管理四 tab ---------------- */
   const NAV = [
     ["general", "通用", "settings"],
     ["models", "模型管理", "cpu"],
+    ["routes", "模型路由", "layers"],
     ["probe", "模型检测", "shield"],
     ["cli", "SDK 与 CLI", "terminal"],
     ["abilities", "能力管理", "layers"]
@@ -76,18 +77,25 @@ window.CR099 = (() => {
       { id: "full", name: "完全访问", desc: "跳过沙箱与审批；仅在已核验隔离环境使用。", enabled: true }
     ],
     grok: [
-      { id: "default", name: "默认模式", desc: "逐次确认每次操作。", enabled: true },
-      { id: "agent", name: "代理模式", desc: "按会话允许范围执行，不逐次确认。", enabled: true },
+      { id: "default", name: "默认模式", desc: "需要额外授权的操作在会话内确认。", enabled: true },
+      { id: "agent", name: "代理模式", desc: "按已有授权执行，其他操作需确认。", enabled: true },
       { id: "full", name: "完全访问", desc: "全部允许；仅在已核验隔离环境使用。", enabled: true }
     ]
   };
   const permissionsOf = cliId => PERMISSIONS[cliId] || PERMISSIONS.claude;
 
+  /* AI 侧栏权限弹窗与「SDK 与 CLI」同源：按当前 CLI 的已验证档位渲染，
+     不出现「未核验」灰项；不支持 auto/plan 的无头 CLI 直接少这几档。 */
+  Object.defineProperty(D.ai, "permissions", {
+    configurable: true,
+    get: () => permissionsOf(store.aiCli).map(p => ({ ...p, available: p.enabled !== false, icon: "shield" }))
+  });
+
   /* ---------------- 通用：模拟客户端身份 ----------------
      全局开关 + 身份二选一。开启后平台 runtime 调用模型时统一携带该 CLI 的
      客户端身份标识；不伪造凭证、账号与计费头。 */
   function identityBlock() {
-    const id = identity();
+    const id = window.CR091General.identity();
     const presets = [["codex", "Codex"], ["claude", "Claude"]];
     return `<div class="c95-identity">
       <div class="c95-identity-top">
@@ -98,7 +106,7 @@ window.CR099 = (() => {
             aria-checked="${id.preset === v}" data-c95="identity-preset" data-v="${v}" ${id.enabled ? "" : "disabled"}>${icon(v === "codex" ? "terminal" : "layers", "ico-14")}${t}</button>`).join("")}
         </div>
       </div>
-      <span class="c95-identity-hint">开启后，平台 runtime 请求模型时按所选 CLI 携带客户端身份标识；<b>不改变凭证、账号与计费归属</b>，也不影响 CLI 会话自身的启动参数。</span>
+      <span class="c95-identity-hint">保存后，平台会话和下一次模型检测使用选定的客户端身份；<b>不改变凭证、账号与计费归属</b>。</span>
     </div>`;
   }
 
@@ -141,6 +149,7 @@ window.CR099 = (() => {
     if (!p || !p.result) return "";
     const attr = p.result.attribution;
     if (!attr) return "";
+    if (window.CR120) return window.CR120.line(attr);
     const c = CONSISTENCY[attr.consistency] || CONSISTENCY.unknown;
     const cands = (attr.candidates || []).slice(0, 3);
     const top = cands[0];
@@ -167,7 +176,7 @@ window.CR099 = (() => {
     if (!providers.length) return "尚未配置供应商：先到「模型管理」新增供应商与文本模型。";
     if (!providers.some(p => p.enabled)) return "全部供应商已停用：启用后模型才会进入候选。";
     return cliId === "claude"
-      ? "没有 Anthropic 协议的可对话模型：该 CLI 只认 Anthropic 端点，请在供应商里补 Anthropic 地址与密钥。"
+      ? "没有 Anthropic 协议的可对话模型：该 CLI 只认 Anthropic 端点，请检查 Anthropic 地址、密钥启用状态与模型范围；通用密钥可直接使用。"
       : "没有 OpenAI 协议的可对话模型：该 CLI 只认 Chat／Responses 端点，请检查端点与密钥的启用状态。";
   }
 
@@ -261,7 +270,7 @@ window.CR099 = (() => {
   /* 模型管理：入口、草稿卡、停用折叠都在列表下方。
      顺序（用户两次明确要求）：在用供应商列表 → 查看停用供应商 → 新增供应商 → 草稿卡。
      关键约束（用户第三轮）：点「新增供应商」只产生一张**未保存草稿**，
-     不进入供应商数据、不计入「N 个在用供应商」、不出现在上方列表；
+     不进入供应商数据、不出现在上方列表；
      只有点「保存供应商」后才落到上方列表。 */
   function patchModels() {
     const root = document.querySelector(".set-scroll");
@@ -301,12 +310,8 @@ window.CR099 = (() => {
       if (foldBtn) foldBtn.setAttribute("aria-expanded", String(st.showDisabled));
     }
 
-    const count = [...root.querySelectorAll(".c85-count, .caption")].find(n => /个供应商/.test(n.textContent));
-    if (count) {
-      // 只统计已保存的供应商；草稿不计数。
-      const n = enabledProviders().length, off = disabledProviders().length;
-      count.textContent = `${n} 个在用供应商${off ? ` · ${off} 个停用` : ""}`;
-    }
+    // 2026-12-01 用户要求移除顶部「N 个在用供应商」统计；
+    // 只保留供应商列表本身，草稿与停用项仍不进入列表。
   }
 
   function patchModelsInjectDraft() {
@@ -402,9 +407,9 @@ window.CR099 = (() => {
         </span>
       </div>
       <div class="model-list model-sort-list" aria-label="草稿模型列表">
-        ${models.length ? models.map(m => `<div class="model-item">
+        ${models.length ? models.map(m => `<div class="model-item" data-model-card="${esc(m.id)}">
           <div class="model-head">
-            <button class="drag-handle sm" type="button" aria-label="拖动排序模型 ${esc(m.name)}">${icon("drag", "ico-14")}</button>
+            <button class="drag-handle sm" type="button" data-drag-model="${esc(m.id)}" title="拖动排序 · Alt+↑/↓" aria-label="拖动排序模型 ${esc(m.name)}">${icon("drag", "ico-14")}</button>
             <span class="m-name">${esc(m.name)}</span>
             <span class="m-id mono">${esc(m.id)}</span>
             <span class="m-tags">${(m.modalities || []).map(t => `<span class="tag gray">${esc(t)}</span>`).join("")}</span>
@@ -485,6 +490,13 @@ window.CR099 = (() => {
       }
     });
   }
+
+  const runProbe = S.probeRun;
+  S.probeRun = () => {
+    const run = S.probeState();
+    if (run.phase !== "running" && run.providerId && run.modelId) run.requestIdentity = { ...identity() };
+    runProbe();
+  };
 
   /* SDK 与 CLI：权限下拉按 CLI 已验证定义重做；模型下拉为空时给出原因。 */
   function patchCli() {
@@ -586,8 +598,12 @@ window.CR099 = (() => {
     const a = el.dataset.c95;
     e.preventDefault(); e.stopImmediatePropagation();
     if (a === "ability-tab") { st.abilityTab = el.dataset.tab; store.settingsTab = st.abilityTab; patchAbilities(); patchHead(); patchNav(); return; }
-    if (a === "identity-toggle") { const id = identity(); id.enabled = !id.enabled; S.refreshSettings(); patchAll(); return; }
-    if (a === "identity-preset") { const id = identity(); id.preset = el.dataset.v; S.refreshSettings(); patchAll(); return; }
+    if (a === "identity-toggle" || a === "identity-preset") {
+      const general = window.CR091General;
+      const selector = `[data-c95="${a}"]${a === "identity-preset" ? `[data-v="${el.dataset.v}"]` : ""}`;
+      general.editIdentity(a === "identity-toggle" ? "identityEnabled" : "identityPreset", a === "identity-toggle" ? !general.identity().enabled : el.dataset.v);
+      patchAll(); document.querySelector(selector)?.focus({ preventScroll: true }); return;
+    }
     if (a === "toggle-disabled") {
       st.showDisabled = !st.showDisabled;
       const fold = el.closest("[data-c95-fold]");

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grok 工具审批</title>
+<style>
+:root{color-scheme:light;--surface:#fff;--surface-2:#fafbfc;--line:#e6e8eb;--ink:#1f2329;--muted:#646a73;--accent:#2b6cf6;--muted-2:#a4abb5;--mono:Consolas,monospace}
+[data-theme=dark]{color-scheme:dark;--surface:#1e2126;--surface-2:#23262c;--line:#32373f;--ink:#e8eaee;--muted:#a1a8b4;--accent:#8eb2ff;--muted-2:#7d8794}
+body{font:13px 'Segoe UI','Microsoft YaHei',sans-serif;color:var(--ink);background:var(--surface);margin:0}
+main{max-width:780px;margin:32px auto;padding:0 20px}
+.sample{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:24px}
+.chat-approval{box-sizing:border-box;width:100%;min-width:0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);color:var(--ink)}
+.chat-approval strong{font-size:12px}.chat-approval p{margin:4px 0;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.chat-approval pre{margin:8px 0;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font:12px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-approval-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:8px}
+button{padding:4px 12px;min-height:28px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font:inherit;cursor:pointer}
+.chat-approval button:last-child{color:var(--accent)}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.status{margin-top:8px;color:var(--muted)} html{scrollbar-width:thin;scrollbar-color:transparent transparent}html.scrollbar-active{scrollbar-color:var(--muted-2) transparent}
+</style>
+</head>
+<body><main>
+<div class="sample"><button id="source">切换来源</button><button id="theme">切换主题</button><button id="reset">恢复等待</button><button id="stop">结束本次请求</button></div>
+<section class="chat-approval" aria-label="Grok 工具审批">
+<strong>Grok 请求执行工具</strong><p id="who">当前会话 · 运行终端命令</p>
+<pre id="args">{
+  "command": "Write-Output 'DIAGNOSTIC_ONLY'"
+}</pre>
+<div class="chat-approval-actions" id="actions"><button id="deny">拒绝</button><button id="allow">允许一次</button></div>
+<p class="status" id="status" role="status" hidden></p>
+</section>
+</main><script>
+const $=id=>document.getElementById(id);let agent=false,timer=0;
+if (new URLSearchParams(location.search).get('runtime') === 'platform') {
+  document.title = '平台工具审批';
+  document.querySelector('.chat-approval').setAttribute('aria-label', '平台工具审批');
+  document.querySelector('.chat-approval strong').textContent = '平台请求执行工具';
+  $('who').textContent = '当前会话 · 写入需求文档';
+  $('args').textContent = JSON.stringify({ path: 'docs/示例.md', content: '设计演示' }, null, 2);
+  $('source').hidden = true;
+}
+function settle(text){$('args').hidden=true;$('actions').style.display='none';$('status').textContent=text;$('status').hidden=false;}
+$('allow').onclick=()=>settle('已允许一次');$('deny').onclick=()=>settle('已拒绝本次操作');$('stop').onclick=()=>settle('该请求已结束');
+$('reset').onclick=()=>{$('args').hidden=false;$('actions').style.display='';$('status').hidden=true;};
+$('source').onclick=()=>{$('who').textContent=(agent=!agent?'子智能体「核对预约页面」':'当前会话')+' · 运行终端命令';};
+$('theme').onclick=()=>{document.documentElement.dataset.theme=document.documentElement.dataset.theme==='light'?'dark':'light';};
+addEventListener('scroll',()=>{const el=document.documentElement;el.classList.add('scrollbar-active');clearTimeout(timer);timer=setTimeout(()=>el.classList.remove('scrollbar-active'),700);},{passive:true});
+</script></body></html>

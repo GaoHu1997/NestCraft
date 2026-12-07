@@ -47,7 +47,12 @@ window.CR079 = (function () {
       };
     }
     if (!actions["ai-platform-perm-set"]) {
-      actions["ai-platform-perm-set"] = el => { store.platformPermission = el.dataset.name; store.aiPop = null; render(); };
+      actions["ai-platform-perm-set"] = el => {
+        if (window.CR130) CR130.choosePermission(el.dataset.name, true);
+        else store.platformPermission = el.dataset.name;
+        store.aiPop = null;
+        render();
+      };
     }
     if (!actions["ai-branch"]) {
       actions["ai-branch"] = () => {

@@ -6,13 +6,16 @@
  */
 import type {
   Project, RequirementNode, RequirementSources, FileNode, SearchHit, Provider, ProviderDraft, ModelConfig,
-  ModelCandidate, DiscoveredModel, SdkState, SdkJob, SkillEntry, McpServer, McpToolInfo,
+  ModelCandidate, ModelRouteGroup, DiscoveredModel, SdkState, SdkJob, SkillEntry, McpServer, McpToolInfo,
   ToolEntry, SessionMeta, ChatMessage, ChatEvent, ContextRef, ServerHost, HostMetrics,
   ExecResult, KnowledgeLibrary, NoteNode, NoteContent, KnowledgeFileInfo, KnowledgeFileData,
   KnowledgeUploadResult, KnowledgeHit, LibraryGrant,
   GitStatus, GitChange, BranchEntry, CommitEntry, CommitFileEntry,
 } from "../api/index";
 import { PROJECT_ICON_IDS, KB_ICON_IDS, ICON_COLORS } from "@/components/icon-tiles";
+import { cliDefaultPermission, lastModelPreference, platformPermissionChoice } from "@/modules/chat/sessionDefaults";
+import { permissionOptions } from "@/modules/settings/cliCapabilities";
+import { protocolAllowed } from "@/modules/settings/modelCapacity";
 import type { DocBlock, OfficeFile, OfficeProjectState } from "../modules/office/office-model";
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 
@@ -189,10 +192,30 @@ function createFixture() {
       models: [] },
   ];
   const provider = (id: string) => lookup(providers, id, p => p.id, "供应商");
+  const routeGroups: ModelRouteGroup[] = [];
+  let failRouteSave = false;
+  let routeReadDelay = 0, failRouteRead = false;
+  (window as Window & { __CR118_FIXTURE__?: unknown }).__CR118_FIXTURE__ = {
+    failNextSave: () => { failRouteSave = true; },
+    groups: () => copy(routeGroups),
+    readState: (delay: number, fail: boolean) => { routeReadDelay = delay; failRouteRead = fail; },
+    invalidateFirstMember: () => { const m = routeGroups[0]?.members[0]; if (m) { const p = providers.find(p => p.id === m.providerId); if (p) p.disabled = true; } },
+    seedLongList: () => { const p = providers[0]; for (let i = 0; i < 25; i++) p.models.push(model(p.id, `route-extra-${i}`, `演示模型 ${i + 1}`, 200000, false)); },
+    seedRouteList: () => { const p = providers.find(p => !p.disabled)!; for (let i = 0; i < 35; i++) routeGroups.push({id: `route-list-${i}`, name: `长列表路由 ${i + 1}`, enabled: true, strategy: "order", members: [{providerId: p.id, modelId: p.models[0].modelId}]}); },
+  };
   function candidates(): ModelCandidate[] {
-    return providers.filter(p => !p.disabled && p.keys.some(k => k.enabled) && p.endpoints.some(e => e.enabled)).flatMap(p =>
+    const real = providers.filter(p => !p.disabled && p.keys.some(k => k.enabled) && p.endpoints.some(e => e.enabled)).flatMap(p =>
       p.models.filter(m => m.text && !m.imageGen).map(m => ({ providerId: p.id, providerName: p.name, protocol: p.protocol, modelRowId: m.id, modelId: m.modelId,
         displayName: m.displayName, vision: m.vision, defaultEffort: m.defaultEffort, efforts: copy(m.efforts), contextWindow: m.contextWindow, maxTokens: m.maxTokens })));
+    const routes = routeGroups.filter(g => g.enabled).flatMap(g => {
+      const members = g.members.flatMap(m => real.filter(c => c.providerId === m.providerId && c.modelId === m.modelId));
+      return [...new Set(members.map(m => m.protocol))].map(protocol => {
+        const rows = members.filter(m => m.protocol === protocol);
+        const common = Object.fromEntries(Object.entries(rows[0].efforts).filter(([key, wire]) => rows.every(m => m.efforts[key] === wire)));
+        return {providerId: "__route_groups__", providerName: "路由组", protocol, modelRowId: g.id + ":" + protocol, modelId: g.id + "::" + protocol, displayName: g.name, vision: rows.every(m => m.vision), defaultEffort: null, efforts: common, contextWindow: Math.min(...rows.map(m => m.contextWindow ?? 32768)), maxTokens: Math.min(...rows.map(m => m.maxTokens ?? 4096))};
+      });
+    });
+    return [...real, ...routes];
   }
   const sdks: SdkState[] = [
     { id: "claude", package: "@anthropic-ai/claude-code", enabled: true, installState: "installed", version: "2.1.318-demo", path: "/demo/sdk/claude" },
@@ -292,6 +315,7 @@ let avatarImage: { path: string; hash: string } | null = null;
     return /^#\s+(.+)$/m.exec(content)?.[1].trim() || fileName.replace(/\.(md|markdown)$/i, "");
   }
   function refreshKnowledge(l: KnowledgeLibrary): void { l.noteCount = notes.get(l.id)?.length ?? 0; l.revision++; }
+  const operationGrants = new Map<string,{writeAllowed:boolean;deleteAllowed:boolean}>();
   const grants = new Map<string, Set<string>>([
     ["PRJ-1042", new Set(["KB-01", "KB-02"])], ["PRJ-1031", new Set()], ["PRJ-1018", new Set(["KB-02"])], ["PRJ-1009", new Set()],
   ]);
@@ -573,6 +597,23 @@ let avatarImage: { path: string; hash: string } | null = null;
     list.push(m); s.messageCount = list.length; s.updatedAt = m.createdAt;
     return m;
   }
+  function previewDefaultPermission(s: SessionMeta): string {
+    if (s.runner === "platform") {
+      const value = platformPermissionChoice(settings.get("chat.defaultPlatformPermission") ?? "limited");
+      return `platform:${value ?? "invalid"}`;
+    }
+    return s.cliId ? cliDefaultPermission(settings.get(`cli.preferences.${s.cliId}`) ?? null, s.cliId) : "";
+  }
+  function eligibleSessionModels(s: SessionMeta): ModelCandidate[] {
+    return candidates().filter(m => protocolAllowed(m.protocol, s.runner === "platform" ? null : s.cliId));
+  }
+  function previewInitializeModel(s: SessionMeta, choice: ReturnType<typeof lastModelPreference>): void {
+    const rows = eligibleSessionModels(s);
+    const match = choice ? rows.find(m => m.providerId === choice.providerId && m.modelId === choice.modelId) : rows[0];
+    s.providerId = choice?.providerId ?? match?.providerId ?? null;
+    s.modelId = choice?.modelId ?? match?.modelId ?? null;
+    s.effort = choice?.effort != null && (!match || choice.effort in match.efforts) ? choice.effort : match?.defaultEffort ?? null;
+  }
   function newSession(a: Args, id = uid("SESSION")): SessionMeta {
     const projectId = a.projectId == null ? null : projectById(str(a, "projectId")).id;
     const serverId = a.serverId == null ? null : text(a.serverId, "serverId");
@@ -588,20 +629,41 @@ let avatarImage: { path: string; hash: string } | null = null;
       if (!epic || epic.kind !== "epic") fail("执行特性缺少所属Epic；源关系不完整");
       featureTitle = node.title; featureSourceHash = `preview:${featureId}`;
     }
+    const useDefaults = a.ordinaryDefaults === true && !featureId;
+    if (useDefaults && projectId && !serverId) {
+      const reusable = sessions.filter(s => s.projectId === projectId && !s.serverId && s.sessionRole === "ordinary" && !s.binding && !s.messageCount && !turns.has(s.id))
+        .sort((a, b) => Number(!!b.draft) - Number(!!a.draft) || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id))[0];
+      if (reusable) return reusable;
+    }
     const providerId = a.providerId == null ? "PRV-MAGPIE" : str(a, "providerId");
-    const selectedModel = a.modelId == null ? provider(providerId).models.find(m => m.text && !m.imageGen) : provider(providerId).models.find(m => m.modelId === a.modelId);
+    const selectedModel = useDefaults ? null : a.modelId == null ? provider(providerId).models.find(m => m.text && !m.imageGen) : provider(providerId).models.find(m => m.modelId === a.modelId);
     // 指定供应商但未指定模型时从该供应商取默认，不能跨供应商套用 deepseek id。
     const defaultModel = a.providerId == null && a.modelId == null ? "deepseek-v4.1-flash" : selectedModel?.modelId ?? null;
     const selectedEffort = a.effort == null ? (a.modelId == null && a.providerId == null ? "high" : selectedModel?.defaultEffort ?? null) : str(a, "effort");
-    const s: SessionMeta = { id, projectId, serverId, title: "新会话", cliId: a.cliId == null ? "claude" : str(a, "cliId"),
+    if (a.runner != null && a.runner !== "platform" && a.runner !== "cli") fail("无效的仿真运行时");
+    const runner = a.runner === "platform" || (useDefaults && a.runner == null) ? "platform" : "cli";
+    const s: SessionMeta = { id, projectId, serverId, runner, title: "新会话", cliId: a.cliId == null ? (runner === "platform" ? null : "claude") : str(a, "cliId"),
       providerId, modelId: a.modelId == null ? defaultModel : str(a, "modelId"),
       effort: selectedEffort, draft: "", unread: null, createdAt: now(), updatedAt: now(), messageCount: 0, pinnedAt: 0,
       featureId, featureTitle, featureSourceHash: featureId ? `preview:${featureId}` : null, sessionRole: featureId ? "executor" : "ordinary" };
-    validateSession(s); sessions.push(s); messages.set(s.id, []); return s;
+    if (useDefaults) {
+      if (runner === "platform") s.cliId = null;
+      const explicit = typeof a.providerId === "string" && typeof a.modelId === "string";
+      const choice = explicit ? { providerId: s.providerId!, modelId: s.modelId!, effort: s.effort } : lastModelPreference(settings.get("chat.lastModel") ?? null);
+      previewInitializeModel(s, choice);
+      s.permissionMode = previewDefaultPermission(s);
+    } else validateSession(s);
+    sessions.push(s); messages.set(s.id, []); return s;
   }
   function validateSession(s: SessionMeta): void {
     if (s.cliId) sdk(s.cliId);
     if (s.modelId && !s.providerId) fail("选择模型时必须指定供应商");
+    if (s.providerId === "__route_groups__") {
+      const m = candidates().find(m => m.providerId === s.providerId && m.modelId === s.modelId);
+      if (!m) fail("路由组不可用");
+      if (s.effort && !(s.effort in m.efforts)) fail("路由组不共同支持所选档位");
+      return;
+    }
     if (s.providerId) {
       const p = provider(s.providerId);
       if (s.modelId) {
@@ -733,7 +795,7 @@ let avatarImage: { path: string; hash: string } | null = null;
     if (turns.has(s.id)) fail("本会话已有合成发送正在进行");
     if (turns.size >= 8) fail("夹具最多同时模拟 8 个发送");
     validateSession(s);
-    if (s.cliId && (sdk(s.cliId).installState !== "installed" || !sdk(s.cliId).enabled)) fail("SDK 未安装或已禁用（合成状态）");
+    if (s.runner !== "platform" && s.cliId && (sdk(s.cliId).installState !== "installed" || !sdk(s.cliId).enabled)) fail("SDK 未安装或已禁用（合成状态）");
     if (s.providerId && !candidates().some(m => m.providerId === s.providerId && m.modelId === s.modelId)) fail("供应商或模型当前不可用（合成状态）");
     const attachments = array(payload.attachments, "attachments", 10).map(item => {
       const att = object(item);
@@ -1060,6 +1122,7 @@ let avatarImage: { path: string; hash: string } | null = null;
     ];
   }
   on("execution_task_list", a => copy(executionTasks(str(a, "projectId"))));
+  on("execution_forward_task_list", a => copy(executionTasks(str(a, "projectId")).filter(task => !task.storyId.startsWith("flow:"))));
   on("execution_event_list", a => copy(executionEvents(String(a.taskId ?? ""))));
   function syncBatches() {
     const now = Date.now();
@@ -1175,7 +1238,13 @@ let avatarImage: { path: string; hash: string } | null = null;
   on("read_doc", a => { const { d, rel } = docTarget(a.sourceUri); return read(d, rel); });
   on("write_doc", a => { const { p, rel } = docTarget(a.sourceUri); writeProject(p, rel, str(a, "content", true)); return null; });
   on("fs_list_dir", a => { const p = projectByRoot(a.rootUri); return listing(projectDisk(p), p.rootUri, within(p.rootUri, a.relPath ?? "", true)); });
-  on("fs_list_tree", a => { const p = projectByRoot(a.rootUri); return listing(projectDisk(p), p.rootUri, "", integer(a.maxDepth, 8, 1, 64)); });
+  on("fs_list_tree", a => {
+    const p = projectByRoot(a.rootUri), raw = text(a.relPath ?? "", "relPath", true, 500).replace(/\\/g, "/");
+    if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) fail("资料域必须为项目内相对路径");
+    const rel = within(p.rootUri, raw, true), d = projectDisk(p);
+    if (d.files.has(rel)) fail("资料域不是目录");
+    return d.dirs.has(rel) ? listing(d, p.rootUri, rel, integer(a.maxDepth, 6, 0, 64)) : [];
+  });
   on("fs_read_file", a => { const p = projectByRoot(a.rootUri); return read(projectDisk(p), within(p.rootUri, a.path)); });
   on("fs_write_file", a => { const p = projectByRoot(a.rootUri); writeProject(p, within(p.rootUri, a.path), str(a, "content", true)); return null; });
   on("fs_delete_file", a => { const p = projectByRoot(a.rootUri); deleteProjectFile(p, within(p.rootUri, a.path)); return null; });
@@ -1187,6 +1256,28 @@ let avatarImage: { path: string; hash: string } | null = null;
 
   on("provider_list", () => copy(providers));
   on("model_candidates", () => candidates());
+  on("model_routing_list", async () => {
+    const delay = routeReadDelay, failRead = failRouteRead; routeReadDelay = 0; failRouteRead = false;
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (failRead) fail("合成读取故障");
+    return {version: 1, groups: copy(routeGroups)};
+  });
+  on("model_routing_speeds", () => []);
+  on("model_routing_save", a => {
+    if (failRouteSave) { failRouteSave = false; fail("合成保存故障"); }
+    const group = copy(object(a.routeGroup) as unknown as ModelRouteGroup);
+    if (!group.id.startsWith("route-") || !group.name.trim() || !group.members.length || group.members.length > 32 || !["order", "rotate", "speed"].includes(group.strategy)) fail("路由组参数无效");
+    const old = routeGroups.find(g => g.id === group.id);
+    unique(routeGroups, group.name.trim(), g => g.name, old);
+    if (new Set(group.members.map(m => m.providerId + "\0" + m.modelId)).size !== group.members.length) fail("重复模型");
+    if (old) routeGroups[routeGroups.indexOf(old)] = group; else routeGroups.push(group);
+    return {version: 1, groups: copy(routeGroups)};
+  });
+  on("model_routing_delete", a => {
+    const id = str(a, "id"), index = routeGroups.findIndex(g => g.id === id);
+    if (index >= 0) routeGroups.splice(index, 1);
+    return {version: 1, groups: copy(routeGroups)};
+  });
   /* CR-099：模型检测在隔离预览里必须可跑通，否则无法验证「归因只显示指纹结论」。
      这里返回纯合成结果：不联网、不读真实配置；顺序与 Rust 侧 PROBE_NAMES 一致。 */
   const PROBE_NAMES = [
@@ -1424,13 +1515,53 @@ let avatarImage: { path: string; hash: string } | null = null;
     return { ...base, source: "platform", scope: "session", complete: true, rounds: 1, steps: 17, observedTurns: 1, unobservedTurns: 0, modelMs: 772000, ttftMs: 7900, tps: 22 };
   });
   on("chat_session_update", a => {
-    const s = session(str(a, "id")); if (turns.has(s.id) && ["cliId", "providerId", "modelId", "effort"].some(k => k in a)) fail("合成发送中不能修改执行配置");
+    const s = session(str(a, "id")); if (turns.has(s.id) && ["runner", "cliId", "providerId", "modelId", "effort"].some(k => k in a)) fail("合成发送中不能修改执行配置");
     const next = copy(s);
+    if (a.runner !== undefined) {
+      if (a.runner !== "cli" && a.runner !== "platform") fail("无效的仿真运行时");
+      if (s.messageCount > 0) fail("已有消息的会话不能切换运行时");
+      next.runner = a.runner;
+    }
+    if (a.cliId != null && a.cliId !== s.cliId && (s.messageCount > 0 || s.binding)) fail("切换 CLI 须另建会话");
     for (const k of ["title", "draft", "cliId", "providerId", "modelId", "effort", "unread"] as const) if (a[k] !== undefined) {
       if (a[k] === null && k !== "title" && k !== "draft") next[k] = null;
       else { const v = text(a[k], k, k !== "title", k === "draft" ? 20000 : 500); if (k === "title" || k === "draft") next[k] = v; else next[k] = v || null; }
     }
+    if (a.ordinaryConfiguration === true) {
+      if (s.sessionRole !== "ordinary") fail("该会话不使用普通会话默认设置");
+      if (next.runner === "platform") next.cliId = null;
+      const switching = (s.runner ?? "cli") !== (next.runner ?? "cli") || next.runner === "cli" && s.cliId !== next.cliId;
+      if (switching) {
+        if (s.binding) fail("已有绑定的会话不能切换运行时");
+        if (next.runner === "cli" && (!next.cliId || !sdk(next.cliId).enabled || sdk(next.cliId).installState !== "installed")) fail("请重新选择已安装且启用的 CLI");
+        const choice = s.providerId && s.modelId ? { providerId: s.providerId, modelId: s.modelId, effort: s.effort } : null;
+        previewInitializeModel(next, choice);
+        next.permissionMode = previewDefaultPermission(next);
+      }
+      if (a.providerId !== undefined || a.modelId !== undefined || a.effort !== undefined) {
+        const match = eligibleSessionModels(next).find(m => m.providerId === next.providerId && m.modelId === next.modelId);
+        if (!match || (next.effort && !(next.effort in match.efforts))) fail("会话模型或思考档位已失效，请重新选择");
+        settings.set("chat.lastModel", JSON.stringify({ providerId: next.providerId, modelId: next.modelId, effort: next.effort }));
+      }
+      Object.assign(s, next, { updatedAt: now() });
+      return copy(s);
+    }
     validateSession(next); Object.assign(s, next, { updatedAt: now() }); return null;
+  });
+  // BUG-035：会话权限档位持久化（对应 Rust chat_session_set_permission 的仿真等价）。
+  on("chat_session_set_permission", a => {
+    const s = session(str(a, "id"));
+    const value = str(a, "permissionId");
+    if (turns.has(s.id)) fail("合成发送中不能修改执行配置");
+    if (s.runner === "platform") {
+      if (s.sessionRole !== "ordinary" || !platformPermissionChoice(value)) fail("请选择平台会话权限");
+      s.permissionMode = `platform:${value}`;
+    } else {
+      if (!permissionOptions(s.cliId).some(p => p.enabled && p.id === value)) fail("请选择当前 CLI 支持的权限模式");
+      s.permissionMode = value;
+    }
+    s.updatedAt = now();
+    return copy(s);
   });
   on("chat_session_delete", a => { const s = session(str(a, "id")); if (turns.has(s.id)) fail("先停止活动合成会话再删除"); sessions.splice(sessions.indexOf(s), 1); messages.delete(s.id); return null; });
   on("chat_messages", a => { const s = session(str(a, "sessionId")); return copy(messages.get(s.id)!); });
@@ -1583,15 +1714,21 @@ let avatarImage: { path: string; hash: string } | null = null;
   });
   on("kb_preview_read", () => fail("SOURCE_CHANGED: 隔离预览不提供 PDF 字节"));
   on("kb_preview_close", () => null);
-  on("kb_office_state", () => ({ installed: false, dir: "D:\\NestCraft\\data\\office\\LibreOffice", version: "26.2.7", error: "" }));
-  on("kb_office_prepare", () => ({ installed: true, dir: "D:\\NestCraft\\data\\office\\LibreOffice", version: "26.2.7" }));
 
   on("kb_search", a => searchNotes(strings(a.libIds, "libIds"), str(a, "query")));
   on("kb_grants", a => {
-    const pid = a.projectId == null ? null : projectById(str(a, "projectId")).id;
-    const result: LibraryGrant[] = libraries.map(l => ({ libraryId: l.id, libraryName: l.name, projectId: pid, readAllowed: pid !== null && (grants.get(pid)?.has(l.id) ?? false) })); return result;
+    const ps = a.projectId == null ? projects : [projectById(str(a,"projectId"))];
+    const result:LibraryGrant[] = ps.flatMap(p=>libraries.map(l=>({libraryId:l.id,libraryName:l.name,projectId:p.id,readAllowed:grants.get(p.id)?.has(l.id)??false,...(operationGrants.get(p.id+"|"+l.id)??{writeAllowed:false,deleteAllowed:false}),recycleAllowed:operationGrants.get(p.id+"|"+l.id)?.deleteAllowed??false})));return result;
   });
-  on("kb_grant_set", a => { const p = projectById(str(a, "projectId")), l = library(str(a, "libraryId")), allowed = bool(a.readAllowed, "readAllowed"); const set = grants.get(p.id) ?? new Set<string>(); if (allowed) set.add(l.id); else set.delete(l.id); grants.set(p.id, set); return null; });
+  on("kb_grant_set", a => {const p=projectById(str(a,"projectId")),l=library(str(a,"libraryId")),allowed=bool(a.readAllowed,"readAllowed");const set=grants.get(p.id)??new Set<string>();if(allowed)set.add(l.id);else set.delete(l.id);grants.set(p.id,set);const key=p.id+"|"+l.id,previous=operationGrants.get(key)??{writeAllowed:false,deleteAllowed:false};operationGrants.set(key,{writeAllowed:a.writeAllowed==null?previous.writeAllowed:bool(a.writeAllowed,"writeAllowed"),deleteAllowed:a.deleteAllowed==null?previous.deleteAllowed:bool(a.deleteAllowed,"deleteAllowed")});return null;});
+  on("kb_grant_permissions_set", a => {
+    const p = projectById(str(a, "projectId")), l = library(str(a, "libraryId"));
+    const readAllowed = bool(a.readAllowed, "readAllowed"), writeAllowed = bool(a.writeAllowed, "writeAllowed"), recycleAllowed = bool(a.recycleAllowed, "recycleAllowed");
+    if (!readAllowed && (writeAllowed || recycleAllowed)) fail("写入和回收须先开启读取");
+    if ((writeAllowed || recycleAllowed) && (!l.enabled || l.sourceKind !== "managed-directory")) fail("仅已启用受管知识库可写");
+    const set = grants.get(p.id) ?? new Set<string>(); if (readAllowed) set.add(l.id); else set.delete(l.id); grants.set(p.id, set);
+    operationGrants.set(p.id+"|"+l.id, { writeAllowed, deleteAllowed: recycleAllowed }); return null;
+  });
   on("kb_gateway", gateway);
 
   on("git_status", a => gitStatus(projectByRoot(a.repoPath)));
@@ -1814,6 +1951,10 @@ export async function installDesignPreview(): Promise<void> {
       const value = await mockedInvoke(command, args, options);
       if (command === "plugin:event|unlisten" && value === undefined) return null; // 官方 void，显式成功。
       if (value === undefined) fail(`命令 ${command} 返回 undefined；已拒绝`);
+      // The isolated fixture mirrors the desktop event only after a successful host mutation.
+      if (command === "server_save" || command === "server_delete") {
+        await mockedInvoke("plugin:event|emit", { event: "servers-changed", payload: null });
+      }
       return value;
     };
     // 不使用 mockConvertFileSrc 的 asset.localhost URL，避免哪怕意外的外部资源请求。

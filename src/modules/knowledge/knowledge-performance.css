@@ -1,9 +1,6 @@
 /* UI-CR055-FEAT009-v1.1: dedicated performance surfaces, inherited tokens and UI-SCROLL-001. */
 .knowledge-workspace .kp-docs { display:flex; flex-direction:column; }
 .kp-tree-panel { display:flex; flex-direction:column; flex:1; min-height:0; }
-.kp-tree-tools { display:flex; align-items:center; gap:8px; padding:4px 6px 8px; color:var(--muted); font-size:11px; }
-.kp-tree-tools span { flex:1; }
-.kp-tree-tools button,.kp-tree-status button { color:var(--primary-strong); font-size:11px; flex:none; padding:4px; }
 .kp-tree-viewport { flex:1; min-height:160px; overflow:auto; position:relative; contain:layout style; }
 .kp-tree-spacer { position:relative; min-width:0; }
 .kp-tree-slot { position:absolute; left:0; right:0; height:40px; box-sizing:border-box; }
@@ -17,10 +14,6 @@
 .kp-tree-entry:hover .kp-tree-actions,.kp-tree-entry:focus-within .kp-tree-actions { visibility:visible; }
 .kp-tree-actions button { width:24px; height:28px; color:var(--muted); }
 .kp-tree-slot.keyboard-focus { outline:1px solid var(--primary); outline-offset:-1px; }
-.kp-tree-status { display:flex; align-items:center; justify-content:space-between; gap:6px; height:40px; padding:4px 8px; font-size:11px; color:var(--muted); }
-.kp-tree-status span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
-.kp-more { height:40px; padding:4px 10px; color:var(--primary-strong); font-size:11px; }
-.kp-tree-caption { margin:8px 6px 0; font-size:10px; line-height:1.6; color:var(--muted); }
 .kp-reading-state { padding:9px 16px; color:var(--muted); font-size:11px; background:var(--surface-2); border-bottom:1px solid var(--line-soft); }
 .kp-reading-state.error { color:var(--danger); background:var(--danger-soft); }
 .kp-coverage { padding:9px 12px; font-size:11px; line-height:1.6; background:var(--warning-soft); color:var(--warning); overflow-wrap:anywhere; }
@@ -31,7 +24,7 @@
 .knowledge-workspace .kw-sidebar-scroll[data-side-panel="outline"] .kp-toc-viewport { flex:1 1 0; min-height:0; max-height:none; height:auto; overflow:auto; position:relative; }
 .knowledge-workspace .kw-sidebar-scroll[data-side-panel="outline"] .kb-toc-empty { flex:none; }
 .kp-toc-spacer { position:relative; }
-.knowledge-workspace .kp-toc-viewport .kb-toc-item { position:absolute; left:0; right:0; height:28px; padding-top:4px; padding-bottom:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.knowledge-workspace .kp-toc-viewport .kb-toc-row { position:absolute; left:0; right:0; height:28px; min-height:28px; }
 .kp-window-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 16px; font-size:11px; border-bottom:1px solid var(--line); }
 .kp-window-tools input { width:140px; min-width:0; }
 .kp-window-source { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.8 var(--mono); margin:16px; padding:16px; background:var(--surface-2); }

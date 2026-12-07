@@ -1,0 +1,6 @@
+# 指纹检测资产由 include_bytes!/include_str! 编译期嵌入并做 SHA-256 校验，
+# 必须保持仓库原始字节；禁止任何换行转换（否则 CI 检出为 CRLF 时哈希不符，触发 ARTIFACT_MISMATCH）。
+src-tauri/src/commands/model_probe/fingerprint/assets/* -text
+
+# 指纹检测回放/金标准夹具按原始字节保留，避免跨平台换行差异影响对照。
+tests/fixtures/* -text

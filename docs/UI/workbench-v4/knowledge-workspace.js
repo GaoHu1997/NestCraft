@@ -10,10 +10,11 @@
   const allDocs = lib => D.knowledge.docs[lib] || [];
   const getDoc = (lib, id) => allDocs(lib).find(d => d.id === id);
   const asset = "../brand-assets-v2/logo-sail.png";
+  const directoryFixture = new URLSearchParams(location.search).get('kbLocalScenario');
   let serial = 0;
   function state(id) {
     if (!states.has(id)) states.set(id, {
-      drafts: new Map(), current: null, collapsed: new Set(), folderInput: null,
+      drafts: new Map(), current: null, collapsed: new Set(), collapsedToc: new Set(), folderInput: null,
       menu: null, upload: null, confirm: null, notice: "", scroll: new Map(),
       treeOpen: false, tocOpen: false, selectedFolder: "", imageZoom: false
     });
@@ -83,6 +84,34 @@
     endList(); if (code) output.push("<pre><code>" + esc(code.join("\n")) + "</code></pre>");
     return { html: output.join("\n"), headings };
   }
+  function tocTree(headings) {
+    const roots = [], stack = [];
+    headings.forEach((heading, index) => {
+      const level = Math.max(1, Math.min(6, Number(heading.level) || 1));
+      const node = { ...heading, id: heading.id || `kw-heading-${index}`, level, children: [] };
+      while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+      (stack.length ? stack[stack.length - 1].children : roots).push(node);
+      stack.push(node);
+    });
+    return roots;
+  }
+  function tocTreeHtml(headings, collapsed) {
+    const build = (nodes, depth) => `<ul class="kw-toc-children${depth ? "" : " kw-toc-tree"}" role="${depth ? "group" : "tree"}"${depth ? "" : ` aria-label="正文标题目录"`}>${nodes.map(node => {
+      const hasChildren = node.children.length > 0, closed = hasChildren && collapsed.has(node.id);
+      return `<li class="kw-toc-node" role="treeitem" aria-level="${depth + 1}"${hasChildren ? ` aria-expanded="${!closed}"` : ""}>
+        <div class="kw-toc-row" style="--kw-toc-depth:${depth}">
+          ${hasChildren ? `<button type="button" class="kw-toc-toggle" data-act="kw-toc-collapse" data-key="${esc(node.id)}" aria-label="${closed ? "展开" : "折叠"} ${esc(node.title)}" aria-expanded="${!closed}">${icon(closed ? "chevronRight" : "chevronDown", "ico-12")}</button>` : `<span class="kw-toc-toggle kw-toc-toggle-empty" aria-hidden="true"></span>`}
+          <button type="button" class="kw-toc-item" data-act="kw-toc" data-heading="${esc(node.id)}" title="${esc(node.title)}">${esc(node.title)}</button>
+        </div>
+        ${hasChildren ? build(node.children, depth + 1).replace("<ul ", `<ul ${closed ? "hidden " : ""}`) : ""}
+      </li>`;
+    }).join("")}</ul>`;
+    return build(tocTree(headings), 0);
+  }
+  function tocContentHtml(headings, text, collapsed) {
+    if (!headings.length) return `<p class="caption">${text === null ? "正文未提供，无目录。" : "当前正文没有标题。"}</p>`;
+    return `<div class="kw-toc-body">${tocTreeHtml(headings, collapsed)}</div>`;
+  }
   function view(lib, st) {
     const draft = st.drafts.get(st.current);
     const doc = getDoc(lib, draft?.docId || st.current);
@@ -125,9 +154,42 @@
     const walk = (parent, depth) => {
       const dirs = [...folders].filter(p => parentOf(p) === parent).sort((a, b) => a.localeCompare(b, "zh-CN"));
       const files = docs.filter(d => parentOf(d.path) === parent);
-      return folderEditor(parent, depth, st) + dirs.map(path => folderRow(path, depth, false) + (st.collapsed.has(path) ? "" : `<div class="kw-tree-children">${walk(path, depth + 1) || `<div class="kw-empty-folder" style="--kw-depth:${depth + 1}">空目录 · 行尾＋添加内容</div>`}</div>`)).join("") + files.map(d => `<div style="--kw-depth:${depth}">${fileButton(lib, d, st, false)}</div>`).join("");
+      return folderEditor(parent, depth, st) + dirs.map(path => folderRow(path, depth, false) + (st.collapsed.has(path) ? "" : `<div class="kw-tree-children">${walk(path, depth + 1)}</div>`)).join("") + files.map(d => `<div style="--kw-depth:${depth}">${fileButton(lib, d, st, false)}</div>`).join("");
     };
     return `<div class="kw-root-row"><button data-act="kw-root" title="选择知识库根目录"><span style="color:var(--fic-folder);display:inline-flex">${icon("folderOpen", "ico-14")}</span>库根目录</button><button class="icon-btn" data-act="kw-new-folder" data-parent="" aria-label="在库根目录新建文件夹">${icon("folderPlus", "ico-14")}</button><button class="icon-btn" data-act="kw-collapse-all" aria-label="收起全部目录">${icon("collapse", "ico-14")}</button></div>${walk("", 0)}${!docs.length && !folders.size && !st.folderInput ? `<div class="kw-empty"><b>知识库为空</b><p>本人可以直接新建或演示上传。AI 项目尚未获授权不影响管理。</p></div>` : ""}`;
+  }
+  function scheduleDirectoryFixture(lib, st) {
+    if (directoryFixture === 'source' && !st.demoDirectoryScheduled) {
+      st.demoDirectoryScheduled = true;
+      st.demoSourceError = true;
+      window.setTimeout(() => {
+        st.demoSourceError = false;
+        const root = document.querySelector('.knowledge-workspace');
+        if (root?.dataset.library !== lib) return;
+        root.querySelector('[data-source-error]')?.remove();
+        root.querySelector('[data-source-preview]')?.remove();
+        const body = root.querySelector('[data-source-retained]');
+        if (body) body.hidden = false;
+      }, 5000);
+    }
+    if (directoryFixture !== 'external' || st.demoDirectoryScheduled) return;
+    const parent = allDocs(lib).map(d => parentOf(d.path)).find(Boolean);
+    if (!parent) return;
+    st.demoDirectoryScheduled = true;
+    window.setTimeout(() => {
+      const title = '外部新增示例.md';
+      const doc = { id: idFor('LOCAL-FILE'), type: 'md', title, path: join(parent, title) };
+      if (allDocs(lib).some(item => item.path === doc.path)) return;
+      allDocs(lib).push(doc);
+      D.knowledge.content[doc.id] = '# 外部新增示例\n\n这是原型内存中的目录变化夹具。';
+      const root = document.querySelector('.knowledge-workspace');
+      if (root?.dataset.library !== lib || String(store.kbQuery || '').trim()) return;
+      const folder = [...root.querySelectorAll('.kw-folder-row')].find(row => row.dataset.folder === parent);
+      const children = folder?.nextElementSibling;
+      if (!st.collapsed.has(parent) && children?.matches('.kw-tree-children')) {
+        children.insertAdjacentHTML('beforeend', `<div style="--kw-depth:${parent.split('/').length}">${fileButton(lib, doc, st, false)}</div>`);
+      }
+    }, 2400);
   }
   const uploads = [
     { key: "md", name: "演示说明.md", type: "md", title: "演示说明", bytes: 180, body: "# 演示说明\n\n此正文是 CR-045 合成上传夹具，不来自本机文件。\n\n## 使用范围\n\n仅在设计稿内存演示阅读、编辑与保存。" },
@@ -181,21 +243,22 @@
     return '<div class="kw-document-head"><button class="icon-btn kw-tree-mobile" data-act="kw-toggle-tree" aria-label="打开知识文件树">'+icon('panelLeft','ico-14')+'</button><span class="kw-doc-ico">'+headGlyph+'</span><div class="crumb"><span>'+esc(title)+'</span></div><span class="spacer"></span>'+(readable?'<div class="seg" role="tablist" aria-label="文档视图"><button data-act="kw-mode" data-mode="read" aria-selected="'+(!editing)+'">阅读</button><button data-act="kw-mode" data-mode="edit" aria-selected="'+editing+'">编辑</button></div>':'')+'</div>'+
       '<div class="kw-toolbar"><span class="ellipsis">'+esc(doc?.path||draft?.parent||'库根目录')+'</span><span class="spacer"></span><span class="caption">'+(readable?(editing?'所见即所得 · 自动保存':'只读阅读 · 防止误改'):'原件阅读')+'</span>'+(draft?.isNew?'<button class="btn sm" data-act="kw-cancel">放弃未创建文档</button>':'')+'</div>'+
       '<div class="kw-memory-note">合成设计 · 自动保存仅更新页面样例，不写磁盘。阅读视图不可修改正文；切入编辑后直接在排版内输入。</div>'+errorPanel(draft)+confirmHtml(st)+
-      '<div class="kw-scroll kb-article-body" data-kw-scroll data-kw-current="'+esc(key||'')+'">'+(draft?.isNew?'<div class="kw-editor"><label for="kw-title">文件名 · Enter或失焦确认后自动创建</label><input id="kw-title" class="kw-title input" value="'+esc(draft.title)+'" placeholder="未命名.md"></div>':'')+live+
+      '<div class="kw-scroll kb-article-body" data-kw-scroll data-kw-current="'+esc(key||'')+'">'+(draft?.isNew?'<div class="kw-editor"><label for="kw-title">文件名 · Enter或失焦确认后自动创建</label><input id="kw-title" class="kw-title input" value="'+esc(draft.title)+'" placeholder="未命名.md"></div>':'')+(st.demoSourceError && !draft ? '<div class="kw-empty" data-source-preview><b>知识库源不可用</b></div><div data-source-retained hidden>'+live+'</div>' : live)+
       (draft?.conflict?'<section class="kw-conflict"><h3>外部版本已改变，停止自动覆盖</h3><p>当前内容与新版本均保留，不能用重试强行覆盖。</p><details><summary>查看最新内容</summary><pre>'+esc(draft.conflict.body)+'</pre></details><button class="btn sm" data-act="kw-load-latest">载入最新原文…</button></section>':'')+'</div>';
   }
   function updateTOC(lib,key,text) {
     const root=document.querySelector('.knowledge-workspace');if(root?.dataset.library!==lib||state(lib).current!==key)return;
-    const pane=root.querySelector('.kw-toc');pane.querySelectorAll('.kw-toc-item').forEach(el=>el.remove());
+    const pane=root.querySelector('.kw-toc'), st=state(lib);
+    const body=pane?.querySelector('.kw-toc-body');if(!body)return;
     const heads=safeMarkdown(text).headings;
-    const head=pane.querySelector('.kw-toc-head');head.insertAdjacentHTML('afterend',heads.map((h,n)=>'<button class="kw-toc-item" data-act="kw-toc" data-heading="live-heading-'+n+'">'+esc(h.title)+'</button>').join(''));
+    body.outerHTML=tocContentHtml(heads,text,st.collapsedToc);
     LiveDoc.get(liveId(lib,key))?.editor.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((el,n)=>el.id='live-heading-'+n);
   }
   function sidebarHtml(lib, st, v) {
     const { draft, doc, text } = v, mdMode = Boolean(draft || (doc && isMD(doc)));
     const sections = mdMode && text !== null ? safeMarkdown(text).headings : [];
-    return `<div class="kw-toc-head"><b>${mdMode ? "本页目录" : "文件信息"}</b><button class="icon-btn kw-toc-mobile" data-act="kw-toggle-toc" aria-label="关闭目录面板">${icon("x", "ico-14")}</button></div>${mdMode ? sections.map(h => `<button class="kw-toc-item" style="--kw-level:${h.level}" data-act="kw-toc" data-heading="${h.id}">${esc(h.title)}</button>`).join("") || `<p class="caption">${text === null ? "正文未提供，无目录。" : "当前正文没有标题。"}</p>` : doc ? formatInfo(doc) : `<p class="caption">选择文件后显示信息。</p>`}
-      <div class="kw-side-section"><b>本人资料管理</b><p>不受 AI 项目授权有无限制。授权只控制 AI 的只读检索，不授予写入或执行。</p><button class="btn sm" data-act="kb-grant-open" data-id="${esc(lib.id)}">${icon("shield", "ico-14")}AI 授权管理</button></div>
+    return `${mdMode ? "" : `<div class="kw-toc-head"><b>文件信息</b></div>`}${mdMode ? tocContentHtml(sections, text, st.collapsedToc) : doc ? formatInfo(doc) : `<p class="caption">选择文件后显示信息。</p>`}
+      <div class="kw-side-section"><b>本人资料管理</b>${st.demoSourceError ? '<p role="status" data-source-error>知识库源不可用。无法访问原目录，恢复后自动重新读取。</p>' : ''}<p>不受 AI 项目授权有无限制。授权只控制 AI 的只读检索，不授予写入或执行。</p><button class="btn sm" data-act="kb-grant-open" data-id="${esc(lib.id)}">${icon("shield", "ico-14")}AI 授权管理</button></div>
       ${draft ? `<div class="kw-side-section"><b>保存边界演示</b><p>仅模拟故障和外改，不触碰真实文件。</p><button class="btn sm" data-act="kw-demo-failure">下一次保存失败</button><button class="btn sm" data-act="kw-demo-conflict" ${draft.isNew ? "disabled" : ""}>模拟外部修改冲突</button>${draft.failNext ? `<small>已设置下一次保存失败</small>` : ""}</div>` : ""}<p class="kw-safety-note">正文链接仅显示文字；不自动读取外链图片。AI 索引解析／FTS5 未接入。</p>`;
   }
   function render(libId) {
@@ -205,8 +268,9 @@
     if (!st.current || (!st.drafts.has(st.current) && !getDoc(libId, st.current))) st.current = getDoc(libId, store.kbDoc)?.id || allDocs(libId)[0]?.id || null;
     if (getDoc(libId, st.current)) store.kbDoc = st.current;
     const v = view(libId, st), draftTabs = [...st.drafts.entries()];
-    return `<div class="kb-reader knowledge-workspace ${st.treeOpen ? "kw-show-tree" : ""} ${st.tocOpen ? "kw-show-toc" : ""}" data-library="${esc(libId)}" data-design-version="UI-CR048-v2">
-      <aside class="kb-nav kw-tree" data-pane="kb-tree"><div class="kb-nav-h"><b>${icon("book", "ico-14")}${esc(lib.name)}</b><div class="meta">${allDocs(libId).length} 个文件 · ${lib.allProjects ? "AI：所有项目" : "AI：" + (lib.grantedTo || []).length + " 个项目授权"}</div><button class="icon-btn kw-tree-mobile" data-act="kw-toggle-tree" aria-label="关闭知识文件树">${icon("x", "ico-14")}</button></div>
+    scheduleDirectoryFixture(libId, st);
+    return `<div class="kb-reader knowledge-workspace ${st.treeOpen ? "kw-show-tree" : ""} ${st.tocOpen ? "kw-show-toc" : ""}" data-library="${esc(libId)}" data-design-version="UI-CR048-v2" data-directory-design="UI-CR134-v1">
+      <aside class="kb-nav kw-tree" data-pane="kb-tree"><div class="kb-nav-h"><b>${icon("book", "ico-14")}${esc(lib.name)}</b><div class="meta">${lib.allProjects ? "AI：所有项目" : "AI：" + (lib.grantedTo || []).length + " 个项目授权"}</div><button class="icon-btn kw-tree-mobile" data-act="kw-toggle-tree" aria-label="关闭知识文件树">${icon("x", "ico-14")}</button></div>
         <div class="kw-create-actions"><button class="btn sm" data-act="kw-upload-open">${icon("upload", "ico-14")}上传（演示）</button><button class="btn sm primary" data-act="kw-new-md" data-parent="">${icon("filePlus", "ico-14")}新建 MD</button></div>${uploadHtml(st)}<label class="search">${icon("search", "ico-14")}<input class="input" id="kb-search" data-act="kb-search" aria-label="搜索知识文件或已提供文本" placeholder="搜索文件或正文" value="${esc(store.kbQuery)}"></label>
         <div class="kb-docs">${treeHtml(libId, st)}</div><div class="kw-tree-footer"><button class="btn sm" data-act="kb-grant-open" data-id="${esc(libId)}">${icon("shield", "ico-14")}AI 授权管理</button><small>本人可管理 · AI 权限另行授权</small></div></aside>
       <article class="kb-article kw-document" data-pane="kb-document">${draftTabs.length ? `<nav class="kw-draft-tabs" aria-label="保留的编辑草稿">${draftTabs.map(([key, d]) => `<button data-act="kw-draft-select" data-id="${esc(key)}" aria-selected="${st.current === key}">${icon("edit", "ico-14")}${esc(d.title || "未命名 MD")}${dirty(d) ? " *" : ""}${d.isNew ? "（未落盘）" : ""}</button>`).join("")}</nav>` : ""}${st.notice ? `<div class="kw-notice" role="status">${esc(st.notice)}<button data-act="kw-notice-close" aria-label="关闭消息">${icon("x", "ico-14")}</button></div>` : ""}${docHtml(libId, st, v)}</article>
@@ -232,14 +296,29 @@
     renderAgain("kw-title");
   }
   function setMode(mode) {
-    LiveDoc.flush();
+    const root = document.querySelector('.knowledge-workspace');
     const lib=currentLib(),st=currentState(),doc=getDoc(lib,st.current);
     let d=st.drafts.get(st.current);
     if(!d&&doc&&isMD(doc)) {
       const body=contentOf(doc);if(body===null)return;
       d={isNew:false,docId:doc.id,parent:parentOf(doc.path),title:doc.title,body,baseBody:body,baseTitle:doc.title,basePath:doc.path,error:'',conflict:null};st.drafts.set(doc.id,d);
     }
-    if(d){d.mode=mode;renderAgain();}
+    if (!d || d.mode === mode) return;
+    const id = liveId(lib, st.current);
+    if (!d.isNew && root && LiveDoc.get(id)) {
+      const model = LiveDoc.get(id);
+      if (model.composing) return;
+      if (mode === 'read') LiveDoc.save(id);
+      if (!LiveDoc.setReadOnly(id, mode === 'read')) return;
+      d.mode = mode;
+      root.querySelectorAll('[data-act="kw-mode"]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.mode === mode)));
+      const caption = root.querySelector('.kw-toolbar .caption');
+      if (caption) caption.textContent = mode === 'edit' ? '所见即所得 · 自动保存' : '只读阅读 · 防止误改';
+      if (d.error) renderAgain();
+      return;
+    }
+    LiveDoc.flush();
+    d.mode = mode; renderAgain();
   }
   function saveDraft(lib,key,draft) {
     const st=state(lib);draft.error='';
@@ -331,6 +410,12 @@
     "kw-download-boundary": () => { currentState().notice = "原件下载未接入：没有创建/下载文件，也未打开真实保存对话框。"; renderAgain(); },
     "kw-image-zoom": () => { currentState().imageZoom = !currentState().imageZoom; renderAgain(); },
     "kw-notice-close": () => { currentState().notice = ""; renderAgain(); },
+    "kw-toc-collapse": el => {
+      const st = currentState(), key = el.dataset.key;
+      if (!key) return;
+      st.collapsedToc.has(key) ? st.collapsedToc.delete(key) : st.collapsedToc.add(key);
+      renderAgain();
+    },
     "kw-toggle-tree": () => { const st = currentState(); st.treeOpen = !st.treeOpen; st.tocOpen = false; renderAgain(); },
     "kw-toggle-toc": () => { const st = currentState(); st.tocOpen = !st.tocOpen; st.treeOpen = false; renderAgain(); },
     "kw-toc": el => {

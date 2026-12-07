@@ -71,6 +71,11 @@
 /* 结果区按内容长高（仍是一个结果区，不再出现第二块归因卡）。 */
 .probe-section.c95-probe .c85-result { height: auto; min-height: 108px; }
 .probe-section.c95-probe .c85-result-summary { height: auto; flex: 0 0 auto; -webkit-line-clamp: 2; }
+.c108-probe-identity { margin-top: 8px; }
+.model-sort-list .model-item { position: relative; }
+.model-sort-list :is(.drop-before, .drop-after)::after { content: ""; position: absolute; z-index: 1; pointer-events: none; inset-inline: 2px; height: 2px; background: var(--primary); }
+.model-sort-list .drop-before::after { top: 0; }
+.model-sort-list .drop-after::after { bottom: 0; }
 
 /* ---------- 能力管理：四个 tab ---------- */
 .c95-abilities { display: flex; flex-direction: column; gap: 14px; }

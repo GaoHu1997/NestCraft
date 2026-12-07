@@ -15,6 +15,8 @@ import "./theme/tab-overflow.css";
 import "./theme/cr051.css";
 // CR-051 r6：50 图标分组、10 整块色卡、头像框与固定尺寸更换弹窗（UI-CR051-v6）。
 import "./theme/cr051-v6.css";
+// CR-128：顶部窗口标签页移至 Logo 右侧、移除面包屑与折叠下拉（UI-CR128-v1，最后加载以覆盖旧页签条样式）。
+import "./theme/cr128.css";
 
 // UI-CR049 / UI-SCROLL-001：滚动条按需显示机制在应用启动时安装一次。
 installScrollbarReveal();

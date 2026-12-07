@@ -12,6 +12,7 @@ export interface KnowledgeDraft {
   composing?: boolean;
   recovered?: boolean;
   recoveryError?: string;
+  pendingMarkdown?: boolean;
   key: string;
   noteId: string | null;
   parent: string;
@@ -186,7 +187,7 @@ export function nameError(name: string): string {
   if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) return "这是系统保留名称，请更换。";
   return "";
 }
-export function dirty(draft: KnowledgeDraft): boolean { return !draft.noteId || draft.title !== draft.baseTitle || draft.body !== draft.baseBody; }
+export function dirty(draft: KnowledgeDraft): boolean { return !!draft.pendingMarkdown || !draft.noteId || draft.title !== draft.baseTitle || draft.body !== draft.baseBody; }
 /** Accept only the submitted revision; edits made while saving remain unsaved. */
 export function acceptSavedMarkdown(
   draft: KnowledgeDraft,

@@ -1,5 +1,5 @@
 //! CR-045: managed local library files, derived Markdown index, explicit user writes.
-//! AI gateway remains read-only and rechecks project grants + enabled libraries every call.
+//! AI reads recheck source/grants; managed writes require separate owner permissions.
 
 use crate::db;
 use crate::models::{now_ms, new_id, KnowledgeHit, KnowledgeLibrary, LibraryGrant, NoteContent, NoteNode};
@@ -7,6 +7,8 @@ use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "kb_permissions.rs"]
+pub(crate) mod permissions;
 #[path = "knowledge_files.rs"]
 mod files;
 #[path = "kb_performance.rs"]
@@ -22,12 +24,23 @@ pub mod graph;
 pub mod tools;
 #[path = "kb_semantic.rs"]
 pub mod semantic;
+#[path = "kb_compile.rs"]
+pub mod compile;
+#[path = "kb_compile_host.rs"]
+pub mod compile_host;
+#[path = "kb_parser.rs"]
+pub(crate) mod parser;
 #[path = "kb_snapshot.rs"]
 pub mod snapshot;
+#[path = "kb_auto.rs"]
+pub mod auto;
 #[path = "kb_entities.rs"]
 pub mod entities;
 #[path = "kb_transfers.rs"]
 pub mod transfers;
+// CR-137：知识卡片层（卡片文件为权威，SQLite 为投影）
+#[path = "kb_cards.rs"]
+pub mod cards;
 #[path = "kb_preview.rs"]
 pub mod preview;
 #[path = "kb_edit.rs"]
@@ -36,10 +49,18 @@ pub mod edit;
 pub mod plugins;
 #[path = "kb_onlyoffice.rs"]
 pub mod onlyoffice;
+#[path = "kb_ai.rs"]
+pub mod ai;
 #[path = "memory_sync.rs"]
 pub(crate) mod memory_sync;
 pub use files::{ExportResult, ImportOutcome, KnowledgeFileData, KnowledgeFileInfo, RecycleItem, UploadItem, UploadResult};
 
+/// Resolve a stable canonical ordinal to the current snapshot's physical key.
+pub(crate) fn canonical_chunk_key_by_ordinal(conn:&Connection,library:&str,note:&str,ordinal:usize)->Result<i64,String>{verified::canonical_chunk_key_by_ordinal(conn,library,note,ordinal)}
+/// Canonical source adapter for trusted owner compilation and project-bound callers.
+pub(crate) fn canonical_source_input(conn:&Connection,project:Option<&str>,library:&str,note:&str,chunk_key:i64)->Result<compile::SourceInput,String>{verified::canonical_source_input(conn,project,library,note,chunk_key)}
+pub(crate) fn verify_canonical_source(conn:&Connection,project:Option<&str>,source:&compile::SourceRef)->Result<(),String>{verified::verify_canonical_source(conn,project,source)}
+pub(crate) fn canonical_source_manifest(conn:&Connection,project:Option<&str>,library:&str,cursor:Option<&str>,limit:usize)->Result<(Vec<compile::SourceInput>,Option<String>),String>{let page=verified::canonical_source_manifest(conn,project,library,cursor,limit)?;Ok((page.sources,page.next_cursor))}
 fn enabled_root(conn: &Connection, id: &str) -> Result<files::SafeRoot, String> {
     let source: String = conn.query_row(
         "SELECT sourceRef FROM knowledge_library WHERE id=?1 AND enabled=1 AND sourceKind IN ('managed-directory','personal-memory')",
@@ -112,6 +133,10 @@ fn resolve(conn: &Connection, root: &mut files::SafeRoot, id: &str, note_id: &st
         Ok(None) => {}
         Err(error) => return Err(identity_error(note_id, error)),
     }
+    if let Some(rel) = performance::live_directory::resolve_visible(id, &root.path, note_id) {
+        let name = rel.rsplit('/').next().unwrap_or("").to_owned();
+        return resolve_named(root, note_id, &rel, name);
+    }
     // Binary/new Markdown files are visible immediately without an index migration.
     // Preserve the old decimal path-hash ID, and refuse collisions instead of guessing.
     let entries = files::entries(root).map_err(|e| format!("目录清单不可读取，未判定文件是否存在：{e}"))?;
@@ -135,6 +160,29 @@ fn recheck_source(conn: &Connection, id: &str, source: &str) -> Result<(), Strin
 }
 fn filename(rel: &str) -> String {
     rel.rsplit('/').next().unwrap_or_default().to_string()
+}
+
+fn fence_source_tx(conn: &Connection, id: &str) -> Result<(), String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_snap_control')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if exists {
+        snapshot::invalidate_source_tx(conn, id)?;
+    }
+    Ok(())
+}
+
+fn touch_source(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE knowledge_library SET revision=revision+1 WHERE id=?1 AND enabled=1",
+        [id],
+    )
+    .map_err(|error| error.to_string())?;
+    fence_source_tx(conn, id)
 }
 
 /// CR-030-D1：保存/上传发布事务。同一事务内完成：
@@ -164,8 +212,9 @@ fn publish_note(conn: &Connection, id: &str, rel: &str, content: &str) -> Result
         links::ensure_schema(&tx)?;
         links::replace_for_note(&tx, id, &note_id, rel, content)?;
     }
-    tx.execute("UPDATE knowledge_library SET revision=revision+1 WHERE id=?1 AND enabled=1", [id]).map_err(|e| e.to_string())?;
+    touch_source(&tx, id)?;
     tx.commit().map_err(|e| e.to_string())?;
+    auto::schedule(id, "保存知识正文");
     // CR-089：语义向量与正文解耦；编码失败只记日志，不影响已保存的正文。
     if is_md {
         // BUG-016: never infer while the save command holds MUTATION/shared DB.
@@ -177,8 +226,11 @@ fn publish_note(conn: &Connection, id: &str, rel: &str, content: &str) -> Result
 fn saved_note(conn: &Connection, id: &str, rel: &str, content: String, fallback_id: Option<&str>) -> NoteContent {
     let (note_id, error) = match publish_note(conn,id,rel,&content) {
         Ok(id) => (id,None),
-        Err(e) => (fallback_id.map(str::to_string).unwrap_or_else(|| files::file_id(rel)),
-            Some(format!("文件已保存，但派生索引更新失败；请重建索引，不要重复创建：{e}"))),
+        Err(e) => {
+            auto::schedule(id, "保存后派生索引失败，自动修复");
+            (fallback_id.map(str::to_string).unwrap_or_else(|| files::file_id(rel)),
+                Some(format!("文件已保存，派生索引将在后台自动修复；不要重复创建：{e}")))
+        },
     };
     NoteContent { note_id, title: title(rel,&content), relative_uri: rel.into(), hash: Some(files::hash(content.as_bytes())), content, index_error: error }
 }
@@ -225,8 +277,9 @@ fn scan_notes(conn: &Connection, id: &str, root: &mut files::SafeRoot) -> Result
     crate::commands::kb_index::republish_library_tx(&tx, id, &library_files)?;
     links::ensure_schema(&tx)?;
     links::rebuild_tx(&tx, id, root)?;
-    tx.execute("UPDATE knowledge_library SET revision=revision+1 WHERE id=?1 AND enabled=1",[id]).map_err(|e| e.to_string())?;
+    touch_source(&tx, id)?;
     tx.commit().map_err(|e| e.to_string())?;
+    auto::schedule(id, "重新扫描知识库");
     Ok(md_count)
 }
 
@@ -293,6 +346,7 @@ fn provision_library_dir(knowledge_root: &Path, name: &str) -> Result<PathBuf, S
 pub fn kb_update_meta(id: String, name: Option<String>, owner: Option<String>, description: Option<String>) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    let mut source_changed = false;
     if let Some(n) = name {
         let n = n.trim();
         if n.is_empty() { return Err("知识库名称不能为空".into()); }
@@ -305,6 +359,7 @@ pub fn kb_update_meta(id: String, name: Option<String>, owner: Option<String>, d
             if dest.exists() { return Err("同名知识库目录已存在，未改名".into()); }
             std::fs::rename(&source_path, &dest).map_err(|_| "无法按新名称移动知识库目录，未改名".to_string())?;
             conn.execute("UPDATE knowledge_library SET sourceRef=?2 WHERE id=?1", rusqlite::params![id, dest.to_string_lossy().as_ref()]).map_err(|e| e.to_string())?;
+            source_changed = true;
         }
         conn.execute("UPDATE knowledge_library SET name=?2 WHERE id=?1", rusqlite::params![id, n]).map_err(|e| e.to_string())?;
     }
@@ -313,6 +368,10 @@ pub fn kb_update_meta(id: String, name: Option<String>, owner: Option<String>, d
     }
     if let Some(d) = description {
         conn.execute("UPDATE knowledge_library SET description=?2 WHERE id=?1", rusqlite::params![id, d]).map_err(|e| e.to_string())?;
+    }
+    if source_changed {
+        touch_source(conn, &id)?;
+        auto::schedule(&id, "知识库目录重命名");
     }
     Ok(())
 }
@@ -343,6 +402,7 @@ pub(crate) fn kb_save_inner(name: &str, source_ref: &str) -> Result<String, Stri
         "INSERT INTO knowledge_library(id,name,sourceKind,sourceRef,revision,enabled,createdAt) VALUES(?1,?2,'managed-directory',?3,0,1,?4)",
         rusqlite::params![id,name.trim(),root.path.to_string_lossy(),now_ms()],
     ).map_err(|e| e.to_string())?;
+    auto::schedule(&id, "新建知识库");
     Ok(id)
 }
 /// CR-051：设置知识库内置图标。None/空串=清空（展示层回来源默认）；其余必须命中共用 50 个白名单。
@@ -469,7 +529,10 @@ pub fn kb_create_folder(id: String, parent_relative_uri: String, name: String) -
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    files::create_folder(&mut enabled_root(conn,&id)?,&parent_relative_uri,&name)
+    let node = files::create_folder(&mut enabled_root(conn,&id)?,&parent_relative_uri,&name)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "新建知识目录");
+    Ok(node)
 }
 #[tauri::command]
 pub fn kb_create_markdown(id: String, parent_relative_uri: String, name: String, content: String) -> Result<NoteContent, String> {
@@ -480,7 +543,12 @@ pub fn kb_create_markdown(id: String, parent_relative_uri: String, name: String,
     Ok(saved_note(conn,&id,&rel,content,None))
 }
 #[tauri::command]
-pub fn kb_save_markdown(id: String, note_id: String, expected_hash: String, content: String) -> Result<NoteContent, String> {
+pub async fn kb_save_markdown(id: String, note_id: String, expected_hash: String, content: String) -> Result<NoteContent, String> {
+    tokio::task::spawn_blocking(move || save_markdown_original(id, note_id, expected_hash, content))
+        .await.map_err(|_| "Markdown 保存已中断".to_owned())?
+}
+
+fn save_markdown_original(id: String, note_id: String, expected_hash: String, content: String) -> Result<NoteContent, String> {
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -493,6 +561,8 @@ pub fn kb_save_markdown(id: String, note_id: String, expected_hash: String, cont
         crate::commands::memory_store::update_content(conn,&memory_id,&body,None)?;
         crate::commands::memory::rebuild_profile(conn,"global")?;
         memory_sync::sync_locked(conn,&id)?;
+        touch_source(conn, &id)?;
+        auto::schedule(&id, "保存个人记忆正文");
         return read_note(conn,&id,&note_id);
     }
     Ok(saved_note(conn,&id,&rel,content,Some(&note_id)))
@@ -516,6 +586,8 @@ pub fn kb_create_diagram(id: String, parent_relative_uri: String, name: String, 
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let rel = files::create_diagram(&mut writable_diagram_root(conn, &id)?, &parent_relative_uri, &name, &content)?;
     let hash = files::hash(content.as_bytes());
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "新建知识图文件");
     Ok(rich_note(&rel, content, hash))
 }
 
@@ -528,6 +600,8 @@ pub fn kb_save_diagram(id: String, note_id: String, relative_uri: String, expect
     let (rel, _) = resolve(conn, &mut root, &id, &note_id)?;
     if rel != relative_uri || files::file_id(&rel) != note_id { return Err(identity_error(&note_id, "绘图原件路径已改变")); }
     let hash = files::save_diagram(&mut root, &rel, &expected_hash, &content)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "保存知识图文件");
     Ok(rich_note(&rel, content, hash))
 }
 /// 富文本只落盘，不调用索引发布。AI 网关仍只读 Markdown。
@@ -537,6 +611,8 @@ pub fn kb_create_richtext(id: String, parent_relative_uri: String, name: String,
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let rel = files::create_richtext(&mut enabled_root(conn,&id)?,&parent_relative_uri,&name,&content)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "新建富文本");
     Ok(rich_note(&rel, content.clone(), files::hash(content.as_bytes())))
 }
 #[tauri::command]
@@ -547,6 +623,8 @@ pub fn kb_save_richtext(id: String, note_id: String, expected_hash: String, cont
     let mut root = enabled_root(conn,&id)?;
     let (rel,_) = resolve(conn,&mut root,&id,&note_id)?;
     let hash = files::save_richtext(&mut root,&rel,&expected_hash,&content)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "保存富文本");
     Ok(rich_note(&rel, content, hash))
 }
 #[tauri::command]
@@ -560,6 +638,8 @@ pub fn kb_rename_doc(id: String, relative_uri: String, name: String) -> Result<N
     if let Err(error) = links::apply_move(conn, &id, &mut root, &relative_uri, &node.relative_uri) {
         eprintln!("[CR-088] 重命名后链接更新失败（文件已改名）：{error}");
     }
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "重命名知识文件");
     Ok(node)
 }
 #[tauri::command]
@@ -575,12 +655,16 @@ pub fn kb_delete_doc(id: String, relative_uri: String) -> Result<(), String> {
         crate::commands::memory_store::soft_delete(conn,&memory_id)?;
         crate::commands::memory::rebuild_profile(conn,"global")?;
         memory_sync::sync_locked(conn,&id)?;
+        touch_source(conn, &id)?;
+        auto::schedule(&id, "删除个人记忆正文");
         return Ok(());
     }
     conn.execute("DELETE FROM knowledge_note_index WHERE libraryId=?1 AND relativeUri=?2", [&id, &relative_uri]).map_err(|e| e.to_string())?;
     if let Err(error) = links::rebuild_from_root(conn, &id, &mut root) {
         eprintln!("[CR-088] 删除后链接索引重建失败：{error}");
     }
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "删除知识文件");
     Ok(())
 }
 #[tauri::command]
@@ -593,6 +677,8 @@ pub fn kb_move_doc(id: String, relative_uri: String, parent_relative_uri: String
     if let Err(error) = links::apply_move(conn, &id, &mut root, &relative_uri, &node.relative_uri) {
         eprintln!("[CR-088] 移动后链接更新失败（文件已移动）：{error}");
     }
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "移动知识文件");
     Ok(node)
 }
 fn recycle_store(conn: &Connection) -> Result<PathBuf, String> {
@@ -624,6 +710,8 @@ pub async fn kb_import_docs(id: String, parent_relative_uri: String) -> Result<I
     if initial.path != enabled_root(conn, &id)?.path { return Err("选择期间知识库根发生变化，未导入".into()); }
     let outcome = files::import_file(&mut enabled_root(conn, &id)?, &parent_relative_uri, &paths[0])?;
     for rel in &outcome.created { note_imported(conn, &id, rel); }
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "导入知识文件");
     Ok(outcome)
 }
 #[tauri::command]
@@ -633,6 +721,8 @@ pub fn kb_copy_doc(id: String, relative_uri: String, parent_relative_uri: String
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let node = files::copy_entry(&mut enabled_root(conn, &id)?, &relative_uri, &parent_relative_uri)?;
     note_imported(conn, &id, &node.relative_uri);
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "复制知识文件");
     Ok(node)
 }
 #[tauri::command]
@@ -672,7 +762,10 @@ pub fn kb_write_media(id: String, parent_relative_uri: String, name: String, bas
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, base64_data.trim())
         .map_err(|_| "附件内容不是有效 Base64".to_string())?;
-    files::write_media(&mut enabled_root(conn, &id)?, &parent_relative_uri, &name, &bytes)
+    let rel = files::write_media(&mut enabled_root(conn, &id)?, &parent_relative_uri, &name, &bytes)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "写入知识附件");
+    Ok(rel)
 }
 #[tauri::command]
 pub async fn kb_file_info(id: String, note_id: String) -> Result<KnowledgeFileInfo, String> {
@@ -751,7 +844,10 @@ pub async fn kb_upload_files(id: String, parent_relative_uri: String) -> Result<
     let conn = guard.as_ref().ok_or("db not initialized")?;
     initial_root.verify()?;
     if initial_root.path != enabled_root(conn,&id)?.path { return Err("选择期间知识库根发生变化，未复制文件".into()); }
-    upload_selected(conn,&id,&parent_relative_uri,paths)
+    let outcome = upload_selected(conn,&id,&parent_relative_uri,paths)?;
+    touch_source(conn, &id)?;
+    auto::schedule(&id, "上传知识文件");
+    Ok(outcome)
 }
 #[tauri::command]
 pub async fn kb_export_file(id: String, note_id: String) -> Result<ExportResult, String> {
@@ -801,6 +897,10 @@ fn search_candidates_bounded(
     }
     let parsed = crate::commands::kb_index::parse_query(query)?;
     if parsed.is_empty() { return Ok((vec![], false)); }
+    // Keep normal long natural-language questions available to semantic
+    // retrieval without feeding an oversized expression to FTS or falling
+    // through to the snapshot literal scan path.
+    if parsed.keyword_limited { return Ok((vec![], true)); }
     let mut merged: Vec<(KnowledgeHit, bool, f64, crate::commands::kb_index::RawHit)> = vec![];
     let mut incomplete = false;
     for lib in libs {
@@ -853,7 +953,7 @@ fn usable_libraries(lib_ids: &[String]) -> Result<Vec<String>, String> {
         }
     }
     if usable.is_empty() && !lib_ids.is_empty() {
-        return Err("知识索引重建失败，本轮检索不可用；请检查原件后重新扫描索引".into());
+        return Err("知识索引尚未就绪，后台自动同步正在重试；请稍后重新检索".into());
     }
     Ok(usable)
 }
@@ -876,31 +976,49 @@ pub fn kb_grants(project_id: Option<String>) -> Result<Vec<LibraryGrant>, String
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut stmt = conn.prepare(
-        "SELECT l.id,l.name,g.projectId,COALESCE(g.readAllowed,0) FROM knowledge_library l
+        "SELECT l.id,l.name,g.projectId,COALESCE(g.readAllowed,0),COALESCE(g.writeAllowed,0),COALESCE(g.deleteAllowed,0) FROM knowledge_library l
          LEFT JOIN project_library_grant g ON g.libraryId=l.id AND (?1 IS NULL OR g.projectId=?1) ORDER BY l.name",
     ).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([project_id.as_deref()],|r| Ok(LibraryGrant { library_id:r.get(0)?,library_name:r.get(1)?,
-        project_id:r.get(2)?,read_allowed:r.get::<_,i64>(3)? != 0 }))
+    let rows = stmt.query_map([project_id.as_deref()], |r| {
+        let delete_allowed = r.get::<_, i64>(5)? != 0;
+        Ok(LibraryGrant {
+            library_id: r.get(0)?, library_name: r.get(1)?, project_id: r.get(2)?,
+            read_allowed: r.get::<_, i64>(3)? != 0, write_allowed: r.get::<_, i64>(4)? != 0,
+            delete_allowed, recycle_allowed: delete_allowed,
+        })
+    })
         .map_err(|e| e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string());
     rows
 }
 #[tauri::command]
-pub fn kb_grant_set(project_id: String, library_id: String, read_allowed: bool) -> Result<(), String> {
+pub fn kb_grant_set(project_id: String, library_id: String, read_allowed: bool, write_allowed: Option<bool>, delete_allowed: Option<bool>) -> Result<(), String> {
+    let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    if read_allowed {
-        enabled_root(conn,&library_id)?;
-    }
-    // CR-037：授权写路径同事务递增 revision（每次变化 +1），撤权保留历史行（readAllowed=0），
-    // 不再删除行——侧栏原生绑定的授权复检依赖 revision 失配检测（DB-FEAT-001 CR-037 节）。
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    tx.execute(
-        "INSERT INTO project_library_grant(projectId,libraryId,readAllowed,revision,updatedAt,actor) VALUES(?1,?2,?3,1,?4,'owner')
-         ON CONFLICT(projectId,libraryId) DO UPDATE SET readAllowed=?3, revision=revision+1, updatedAt=?4",
-        rusqlite::params![project_id,library_id,if read_allowed {1} else {0},now_ms()],
-    ).map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(())
+    permissions::set(guard.as_ref().ok_or("db not initialized")?, &project_id, &library_id, read_allowed, write_allowed, delete_allowed)
+}
+
+/// CR-107：可信所有者 UI 的分权写入。AI 工具不得注册或调用此命令。
+#[tauri::command]
+pub fn kb_grant_permissions_set(project_id: String, library_id: String, read_allowed: bool, write_allowed: bool, recycle_allowed: bool) -> Result<(), String> {
+    kb_grant_set(project_id, library_id, read_allowed, Some(write_allowed), Some(recycle_allowed))
+}
+
+/// Trusted owner UI only; unknown operations may never approve their own replay.
+#[tauri::command]
+pub fn kb_operations_pending(library_id:String)->Result<serde_json::Value,String>{ai::pending_operations(&library_id)}
+
+#[tauri::command]
+pub fn kb_operation_reconcile(project_id:String,library_id:String,request_id:String,expected_revision:String,decision:String)->Result<(),String>{
+    ai::reconcile(&project_id,&library_id,&request_id,&expected_revision,&decision)
+}
+
+/// CR-107：受管 Markdown 写操作。调用方必须传宿主绑定的项目身份和稳定幂等requestId。
+pub(crate) fn ai_mutate(project_id: &str, operation: &str, args: &serde_json::Value) -> Result<serde_json::Value,String> {
+    ai::mutate(project_id, operation, args)
+}
+
+pub(crate) fn ai_operation_status(project_id:&str, library_id:&str, request_id:&str)->Result<serde_json::Value,String>{
+    ai::operation_status(project_id,library_id,request_id)
 }
 pub(crate) fn authorized(conn: &Connection, project_id: Option<&str>) -> Result<Vec<String>, String> {
     let Some(pid) = project_id else { return Ok(vec![]); };
@@ -948,31 +1066,45 @@ pub fn gateway_read_chunk(project_id: Option<&str>, library_id: &str, note_id: &
     proof.recheck(&conn,project_id)?;
     Ok(view)
 }
+/// CR-117: one verified request path shared by IPC, platform and stdio MCP.
+pub(crate) fn ai_gateway(project:&str,tool:&str,args:&serde_json::Value)->Result<serde_json::Value,String>{
+    let _permit=performance::foreground_permit()?;
+    let conn=db::knowledge_connection()?;
+    gateway_request(&conn,Some(project),tool,args)
+}
+fn gateway_request(conn:&Connection,project:Option<&str>,tool:&str,args:&serde_json::Value)->Result<serde_json::Value,String>{
+    let _ai=if tool=="knowledge.list"{None}else{Some(verified::gateway_permit()?)};
+    gateway_request_conn(conn, project, tool, args)
+}
+fn gateway_request_conn(conn:&Connection,project:Option<&str>,tool:&str,args:&serde_json::Value)->Result<serde_json::Value,String>{
+    if !args.is_object(){return Err("知识请求必须是对象".into());}
+    match tool {
+        "knowledge.list"=>gateway_list_conn(conn,project),
+        "knowledge.search"=>{
+            let libraries = args.get("libIds").filter(|value| !value.is_null())
+                .or_else(|| args.get("libraryIds").filter(|value| !value.is_null()))
+                .map(|value| {
+                    value.as_array().ok_or("libIds必须为数组")?.iter().map(|id| {
+                        id.as_str().map(str::to_string).ok_or("libIds必须为字符串数组")
+                    }).collect::<Result<Vec<_>, _>>()
+                }).transpose()?;
+            verified::search_scoped(conn,project,args.get("query").and_then(|v|v.as_str()).ok_or("缺少query")?,libraries.as_deref())
+        },
+        "knowledge.read"=>verified::read_request(conn,project,args),
+        "knowledge.read_many"=>{
+            let notes=args.get("notes").or_else(||args.get("items")).and_then(|v|v.as_array()).ok_or("缺少notes/items")?;
+            verified::read_many(conn,project,notes)
+        },
+        "knowledge.links"=>verified::links(conn,project,args),
+        _=>Err("未知知识读取工具".into()),
+    }
+}
 #[tauri::command]
 pub async fn kb_gateway(project_id: Option<String>, tool: String, args_json: Option<String>) -> Result<serde_json::Value, String> {
     let input=args_json.unwrap_or_default();
     if input.len()>65536{return Err("知识请求超过64KiB".into());}
     let args:serde_json::Value=if input.is_empty(){serde_json::json!({})}else{serde_json::from_str(&input).map_err(|_|"知识请求JSON无效")?};
-    performance::blocking(move|conn|{
-        let _ai=if tool=="knowledge.list" {None} else {Some(verified::gateway_permit()?)};
-        let project=project_id.as_deref();
-        match tool.as_str(){
-            "knowledge.list"=>gateway_list_conn(&conn,project),
-            "knowledge.search"=>verified::search(&conn,project,args.get("query").and_then(|v|v.as_str()).ok_or("缺少query")?),
-            "knowledge.read"=>{
-                let library=args.get("libraryId").and_then(|v|v.as_str()).ok_or("缺少libraryId")?;
-                let max=args.get("maxBytes").and_then(|v|v.as_u64()).map(|n|n.min(8192)as usize);
-                let cursor=args.get("hitRef").or_else(||args.get("cursor")).and_then(|v|v.as_str());
-                let note=args.get("noteId").and_then(|v|v.as_str());
-                let (view,proof,_prepared)=verified::read(&conn,project,library,note,cursor,max)?;
-                let result=serde_json::to_value(view).map_err(|e|e.to_string())?;
-                proof.recheck(&conn,project)?;
-                Ok(result)
-            },
-            "knowledge.read_many"=>verified::read_many(&conn,project,args.get("notes").and_then(|v|v.as_array()).ok_or("缺少notes")?),
-            _=>Err("未知知识工具；AI不提供文件写入操作".into()),
-        }
-    }).await
+    performance::blocking(move|conn|gateway_request(&conn,project_id.as_deref(),&tool,&args)).await
 }
 
 #[cfg(test)]

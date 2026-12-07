@@ -1,0 +1,123 @@
+import type { ReviewSession } from "./review-types";
+
+export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "system" | "human" | "end";
+export type FlowDirection = "forward" | "reverse";
+export type FlowOrigin = "manual" | "ai";
+export interface FlowNode { id: string; type: NodeKind; title: string; x: number; y: number; config: Record<string, unknown> }
+export interface FlowEdge { id: string; from: string; to: string; condition?: string | null }
+export interface FlowDefinition { schemaVersion: number; direction?: FlowDirection; origin?: FlowOrigin; nodes: FlowNode[]; edges: FlowEdge[] }
+export interface ReverseDefaultDraft {
+  definition: FlowDefinition;
+  profile: Record<string, unknown>;
+  sourceFileCount: number;
+  truncated?: boolean;
+  blockers?: string[];
+}
+export const reverseDefaultVersion = "reverse-default@3";
+const reverseDefaultVersions = new Set(["reverse-default@3", "reverse-default@2", "reverse-default@1"]);
+export function reverseDefaultConfig(definition: FlowDefinition | undefined): Record<string, unknown> | undefined {
+  if (definition?.direction !== "reverse") return undefined;
+  const start = definition.nodes.find(node => node.type === "start");
+  const version = start?.config.templateId;
+  return typeof version === "string" && reverseDefaultVersions.has(version) ? start?.config : undefined;
+}
+export const reversePortLabels: Record<string, string> = {
+  r01: "codebase_context:v1", r02: "project_profile:v1", r08: "requirements_validation:v1",
+  r10: "candidate_bundle:v1", r11_accept: "acceptance_report:v1", r11: "semantic_review:v1", r12: "人工核对记录",
+};
+export interface FlowSummary {
+  id: string; projectId: string; scope: "code" | "work"; name: string; description: string;
+  revision: number; enabled: boolean; publishedVersionId: string | null; versionNo: number | null;
+  trigger: string; cron: string | null; nextRuns: number[]; lastStatus: string | null;
+  lastStartedAt: number | null; updatedAt: number; direction: FlowDirection;
+}
+export interface FlowDetail extends FlowSummary { definition: FlowDefinition; publishedDefinition: FlowDefinition | null; draftPlanHash: string; publishedPlanHash: string | null }
+export interface SaveFlowInput { projectId: string; scope: "code" | "work"; id: string | null; name: string; description: string; revision: number; definition: FlowDefinition }
+export interface ValidationIssue { code: string; message: string; focus: string | null }
+export interface Capabilities { authorized: boolean; root: string; scope: "code" | "work"; reasons: string[]; reviewClis: string[]; note: string }
+export interface SourceFile { path: string; size: number; modifiedAt: number }
+export interface SourceScope {
+  manifestHash: string; fileCount: number; totalBytes: number; paths: string[]; files: SourceFile[];
+  truncated: boolean; excludedDirs: string[]; generatedAt: number; note: string;
+}
+export interface PlanExecutor { nodeId: string; title: string; kind: NodeKind; cli: string; providerId: string; model: string; effort: string; permission: string }
+export interface PlanPrepare {
+  projectId: string; flowId: string; direction: FlowDirection; planHash: string;
+  publishedVersionId: string; versionNo: number; executors: PlanExecutor[]; sourceScope: SourceScope | null; blockers: string[];
+}
+export interface AiDraftInput {
+  projectId: string; direction: FlowDirection; objective: string;
+  providerId: string; modelId: string; protocol: string; maxNodes: number;
+}
+export interface AiDraftResult {
+  definition: FlowDefinition; summary: string; providerId: string; modelId: string; elapsedMs: number; sourceScope: SourceScope;
+}
+export interface Usage { inputTokens: number | null; outputTokens: number | null; cacheTokens: number | null; cost: number | null }
+export interface NodeRun {
+  id: string; nodeId: string; title: string; type: NodeKind; status: string; attempt: number;
+  reason: string | null; failureClass: string | null; startedAt: number | null; endedAt: number | null;
+  executionTaskId: string | null; executionAttemptId: string | null; output: string | null; input: string | null;
+  consumed: unknown; usage: Usage; config: Record<string, unknown>; artifact: Record<string, unknown> | null;
+  review: ReviewSession | null;
+}
+export interface NodeMessage {
+  id: string; runId: string; nodeRunId: string; seq: number;
+  role: "user" | "assistant" | "tool_use" | "tool_result";
+  content: string; meta: Record<string, unknown>; createdAt: number;
+}
+export interface AcceptanceIssue {
+  issueId?: string; kind?: string; producerNodeId?: string; expectedChange?: string;
+  evidenceRefs?: unknown[]; entityIds?: string[];
+}
+export interface AcceptanceRound {
+  roundNo: number; roundId?: string; maxAcceptanceRounds?: number; snapshotId?: string;
+  candidateNodeRunId?: string; candidateRevision?: number | string; candidateHash: string;
+  status: string; complete?: boolean; reportHash?: string; report: Record<string, unknown>;
+  receipt?: Record<string, unknown>; plan?: Record<string, unknown> | null;
+  createdAt?: number; updatedAt?: number;
+}
+export interface AcceptanceState {
+  runId: string; rounds: AcceptanceRound[]; latest: AcceptanceRound | null;
+  nextRoundNo: number; maxAcceptanceRounds: number; limitReached: boolean;
+}
+/** 原生候选查询：历史候选可附对应候选哈希的最新验收回执。 */
+export interface ReverseCandidateItem {
+  runId: string; nodeRunId: string; attempt: number; status: string;
+  validationError?: unknown; requirements: Record<string, unknown>;
+  acceptanceReport?: AcceptanceRound & { acceptanceRoundCount?: number };
+}
+export interface ReverseCandidatePage { items: ReverseCandidateItem[]; offset: number; limit: number; total: number; hasMore: boolean }
+export interface RunSummary {
+  id: string; projectId: string; flowId: string; name: string; versionId: string; versionNo: number;
+  trigger: string; status: string; plannedAt: number | null; startedAt: number | null; endedAt: number | null;
+  createdAt: number; reason: string | null; completed: number; total: number; tokens: number | null; cost: number | null;
+}
+export interface RunEvent { seq: number; type: string; payload: Record<string, unknown>; createdAt: number }
+export interface RunDetail extends RunSummary { definition: FlowDefinition; nodes: NodeRun[]; history: NodeRun[]; events: RunEvent[]; edges: Record<string, string>; acceptance?: AcceptanceState | null }
+export interface ProjectFile { path: string; name: string }
+export interface Artifact { runId: string; nodeRunId: string; path: string; createdAt: number; kind: "draft" }
+
+export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行节点", review: "评审节点", branch: "分支", join: "汇聚", system: "系统步骤", human: "人工门", end: "结束" };
+export const insertableKinds = ["exec", "review", "branch", "join", "system", "human"] as const;
+export type InsertableKind = typeof insertableKinds[number];
+export const isParallelBranch = (node: FlowNode | undefined) => node?.type === "branch" && node.config.mode === "parallel";
+export const usesExecutionCli = (node: FlowNode) => node.type === "exec" || (node.type === "join" && node.config.mode === "model");
+export const systemActions = { checkpoint: "记录检查点", source_manifest: "生成只读清单", input_snapshot: "冻结输入快照", require_input: "校验输入" };
+export const statusLabels: Record<string, string> = {
+  pending: "等待", ready: "等待执行槽", queued: "排队中", running: "运行中", succeeded: "成功", failed: "失败",
+  cancelled: "已停止", stopping: "停止中", skipped: "已跳过", blocked: "等待上游", waiting_human: "等待人工",
+};
+export const triggerLabels: Record<string, string> = { manual: "手动", cron: "定时", catchup: "补跑" };
+export const isActive = (status: string) => ["running", "queued", "waiting_human", "stopping"].includes(status);
+/** 编排设计中的本地日期呈现；底层仍使用毫秒时间戳。 */
+export const flowDateTime = (time: number | null | undefined) => {
+  if (time == null) return "—";
+  const date = new Date(time), pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+export const dateTime = (time: number | null | undefined) => time == null ? "—" : `${flowDateTime(time)}:${String(new Date(time).getSeconds()).padStart(2, "0")}`;
+export const duration = (start: number | null, end: number | null) => {
+  if (start == null) return "—";
+  const seconds = Math.max(0, Math.floor(((end ?? Date.now()) - start) / 1000));
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+};

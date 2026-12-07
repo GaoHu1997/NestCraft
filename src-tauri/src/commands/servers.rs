@@ -3,40 +3,54 @@
 use crate::db;
 use crate::models::{FileNode, HostMetrics, ServerHost, TermEvent, now_ms, new_id};
 use crate::ssh;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use tauri::Emitter;
 
-/// 受管密钥存储（服务器密码/密钥口令），与 providers 同一文件约定但独立键空间。
-fn secrets_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    let _ = app;
-    secrets_file_at(&crate::storage_layout::category("secrets")?)
+#[path = "server_approvals.rs"]
+pub(crate) mod approvals;
+#[path = "server_managed.rs"]
+pub(crate) mod managed;
+
+// Insert once after existing managed module; module is nested under servers.
+#[path="server_deployment.rs"] pub(crate) mod deployment;
+
+
+const SERVER_CHANGE_EVENT: &str = "servers-changed";
+static SERVER_EVENT_HOST: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// Only the desktop's setup registers an emitter. The stdio process has no window.
+pub(crate) fn initialize_change_events(app: &tauri::AppHandle) {
+    SERVER_EVENT_HOST.get_or_init(|| app.clone());
 }
 
-/// CR-059：数据根参数版（内置 AI 工具 save_server 复用同一受管密钥文件）。
-/// dir 是统一数据根；密钥文件固定在其 secrets 分类下。
-pub(crate) fn secrets_file_at(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    let secrets_dir = dir.join("secrets");
-    std::fs::create_dir_all(&secrets_dir).map_err(|e| e.to_string())?;
-    Ok(secrets_dir.join("server-secrets.json"))
+fn notify_servers_changed() {
+    if let Some(app) = SERVER_EVENT_HOST.get() {
+        if let Err(error) = app.emit(SERVER_CHANGE_EVENT, ()) {
+            eprintln!("committed server change could not be broadcast: {error}");
+        }
+    }
 }
 
-fn secrets_read(app: &tauri::AppHandle) -> BTreeMap<String, String> {
-    secrets_read_at(&secrets_file(app).unwrap_or_default())
+fn secrets_file_at(data_dir: &Path) -> PathBuf {
+    data_dir.join("secrets").join("server-secrets.json")
 }
 
-fn secrets_read_at(file: &std::path::Path) -> BTreeMap<String, String> {
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn secrets_read_at(file: &Path) -> Result<BTreeMap<String, String>, String> {
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "服务器凭据文件格式无效".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(format!("无法读取服务器凭据文件：{error}")),
+    }
 }
 
-fn secrets_write(app: &tauri::AppHandle, map: &BTreeMap<String, String>) -> Result<(), String> {
-    secrets_write_at(&secrets_file(app)?, map)
-}
+fn secrets_write_at(file: &Path, map: &BTreeMap<String, String>) -> Result<(), String> {
+    let parent = file.parent().ok_or("不支持的服务器凭据路径")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
 
-fn secrets_write_at(file: &std::path::Path, map: &BTreeMap<String, String>) -> Result<(), String> {
     std::fs::write(file, serde_json::to_vec_pretty(map).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())
 }
@@ -85,8 +99,10 @@ pub fn server_list(app: tauri::AppHandle) -> Result<Vec<ServerHost>, String> {
         .map_err(|e| e.to_string())?
         .filter_map(|r| r.ok())
         .collect();
+    drop(stmt);
+    drop(guard);
     for h in out.iter_mut() {
-        h.connected = ssh::is_connected(&h.id);
+        h.connected = connected_host(h).is_some();
     }
     Ok(out)
 }
@@ -98,7 +114,7 @@ pub fn server_save(_app: tauri::AppHandle, draft: HostDraft) -> Result<String, S
 }
 
 /// CR-059：数据目录参数版，供内置 AI 工具 save_server 复用（校验与密钥写入语义完全一致）。
-pub(crate) fn server_save_at(data_dir: &std::path::Path, draft: HostDraft) -> Result<String, String> {
+pub(crate) fn server_save_at(data_dir: &Path, draft: HostDraft) -> Result<String, String> {
     if draft.name.trim().is_empty() || draft.host.trim().is_empty() || draft.username.trim().is_empty() {
         return Err("名称、主机地址、用户名不能为空".into());
     }
@@ -108,8 +124,8 @@ pub(crate) fn server_save_at(data_dir: &std::path::Path, draft: HostDraft) -> Re
     if !matches!(draft.auth_type.as_str(), "password" | "key" | "none") {
         return Err("认证类型必须是 password、key 或 none".into());
     }
-    let secrets_path = secrets_file_at(data_dir)?;
-    let existing_secrets = secrets_read_at(&secrets_path);
+    let secrets_path = secrets_file_at(data_dir);
+    let existing_secrets = secrets_read_at(&secrets_path)?;
     let id = draft.id.clone().unwrap_or_else(|| new_id("host"));
     let supplied_secret = draft.secret.as_ref().filter(|secret| !secret.is_empty());
     let supplied_key = draft.key_path.as_ref().filter(|path| !path.trim().is_empty());
@@ -139,10 +155,13 @@ pub(crate) fn server_save_at(data_dir: &std::path::Path, draft: HostDraft) -> Re
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let transaction = conn.unchecked_transaction().map_err(|error| error.to_string())?;
     if draft.id.is_some() {
-        transaction.execute(
+        let updated = transaction.execute(
             "UPDATE server_host SET name=?2, host=?3, port=?4, username=?5, authType=?6, groupTag=?7, os=COALESCE(?8, os) WHERE id=?1",
             params![id, draft.name.trim(), draft.host.trim(), draft.port, draft.username.trim(), draft.auth_type, draft.group_tag, draft.os],
         ).map_err(|error| error.to_string())?;
+        if updated == 0 {
+            return Err("主机不存在或已删除".into());
+        }
     } else {
         // 新主机：把测试连接得到的系统名一并写入（未提供时为 NULL），避免再次保存才落库。
         transaction.execute(
@@ -155,6 +174,8 @@ pub(crate) fn server_save_at(data_dir: &std::path::Path, draft: HostDraft) -> Re
         let _ = secrets_write_at(&secrets_path, &existing_secrets);
         return Err(error.to_string());
     }
+    drop(guard);
+    notify_servers_changed();
     Ok(id)
 }
 
@@ -165,7 +186,11 @@ pub fn server_delete(id: String) -> Result<(), String> {
     }
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    conn.execute("DELETE FROM server_host WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
+    let deleted = conn.execute("DELETE FROM server_host WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
+    drop(guard);
+    if deleted != 0 {
+        notify_servers_changed();
+    }
     Ok(())
 }
 
@@ -189,18 +214,28 @@ fn host_auth_from(secrets: &BTreeMap<String, String>, host: &ServerHost) -> Resu
         Ok(HostAuth::Key { key_path, passphrase })
     } else {
         let password = secrets.get(&host.id).cloned().unwrap_or_default();
+        if password.is_empty() {
+            return Err("未配置服务器密码".into());
+        }
         Ok(HostAuth::Password { password })
     }
 }
 
-fn host_auth(app: &tauri::AppHandle, host: &ServerHost) -> Result<HostAuth, String> {
-    host_auth_from(&secrets_read(app), host)
+fn host_auth(host: &ServerHost) -> Result<HostAuth, String> {
+    host_auth_at_dir(&crate::storage_layout::root()?, host)
 }
 
-/// CR-105：数据目录版凭据读取（AI 工具进程无 AppHandle；与 GUI 同一受管密钥文件）。
-fn host_auth_at_dir(host: &ServerHost) -> Result<HostAuth, String> {
-    let dir = crate::storage_layout::root().map_err(|e| e.to_string())?;
-    host_auth_from(&secrets_read_at(&secrets_file_at(&dir)?), host)
+fn host_auth_at_dir(data_dir: &Path, host: &ServerHost) -> Result<HostAuth, String> {
+    if host.auth_type == "none" {
+        return Ok(HostAuth::None);
+    }
+    let current = secrets_read_at(&secrets_file_at(data_dir))?;
+    if current.contains_key(&host.id) || current.contains_key(&format!("{}:keypath", host.id)) {
+        return host_auth_from(&current, host);
+    }
+    let legacy = secrets_read_at(&secrets_file_at(&data_dir.join("secrets")))?;
+    host_auth_from(&legacy, host)
+
 }
 
 fn find_host(app: &tauri::AppHandle, host_id: &str) -> Result<ServerHost, String> {
@@ -208,14 +243,80 @@ fn find_host(app: &tauri::AppHandle, host_id: &str) -> Result<ServerHost, String
     hosts.into_iter().find(|h| h.id == host_id).ok_or_else(|| "主机不存在".into())
 }
 
+fn connected_host(host: &ServerHost) -> Option<std::sync::Arc<ssh::SshConnection>> {
+    let target = ssh::trust::HostKeyTarget::new(&host.host,host.port as u16,&host.username).ok()?;
+    let trusted = ssh::trust::required_global(&target).ok()?;
+    connected_host_with_trust(host, &trusted)
+}
+
+fn connected_host_with_trust(host: &ServerHost, trusted: &ssh::trust::TrustRecord) -> Option<std::sync::Arc<ssh::SshConnection>> {
+    let target = ssh::trust::HostKeyTarget::new(&host.host,host.port as u16,&host.username).ok()?;
+    if target != trusted.target { return None; }
+    ssh::get_connection(&host.id, &host.username, &target.host, target.port, &trusted.fingerprint, &trusted.revision)
+}
+
+pub(crate) fn is_host_connected(host_id: &str) -> bool {
+    ai_host(host_id).ok().is_some_and(|host| connected_host(&host).is_some())
+}
+
+/// Public-key probe only: the SSH handler rejects the handshake before authentication.
+/// This endpoint is reached only through the application UI, never from the AI tools.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostKeyTargetInput { pub host_id: Option<String>, pub host: Option<String>, pub port: Option<u16>, pub username: Option<String> }
+
+#[tauri::command]
+pub async fn server_host_key_probe(app: tauri::AppHandle, input: HostKeyTargetInput) -> Result<ssh::trust::HostKeyChallenge,String> {
+    let target = if let Some(id) = input.host_id.as_deref() {
+        let host = find_host(&app,id)?;
+        ssh::trust::HostKeyTarget::new(&host.host,host.port as u16,&host.username)?
+    } else {
+        ssh::trust::HostKeyTarget::new(input.host.as_deref().ok_or("请填写主机地址")?, input.port.ok_or("请填写主机端口")?, input.username.as_deref().ok_or("请填写用户名")?)?
+    };
+    ssh::trust::probe(&target).await
+}
+
+#[tauri::command]
+pub fn server_host_key_trust(challenge_id: String, fingerprint: String) -> Result<ssh::trust::TrustRecord,String> {
+    let guard = db::conn()?;
+    ssh::trust::confirm(guard.as_ref().ok_or("db not initialized")?,&challenge_id,&fingerprint,now_ms())
+}
+
+#[tauri::command]
+pub async fn server_host_key_revoke(host: String, port: u16, username: String, expected_fingerprint: String) -> Result<(),String> {
+    let target = ssh::trust::HostKeyTarget::new(&host,port,&username)?;
+    {
+        let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+        ssh::trust::revoke(conn,&target,&expected_fingerprint)?;
+        let mut stmt=conn.prepare("SELECT id,host,port,username FROM server_host").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,u16>(2)?,r.get::<_,String>(3)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        for (id,host,port,user) in rows {if ssh::trust::HostKeyTarget::new(&host,port,&user).ok().as_ref()==Some(&target){approvals::invalidate_host_pending(conn,&id,"主机身份信任已撤销",now_ms())?;}}
+    }
+    ssh::disconnect_target(&target).await;
+    Ok(())
+}
+
+pub(crate) fn trusted_target_snapshot(host_id: &str) -> Result<serde_json::Value,String> {
+    let host=ai_host(host_id)?;
+    let target=ssh::trust::HostKeyTarget::new(&host.host,host.port as u16,&host.username)?;
+    let trust=ssh::trust::required_global(&target)?;
+    Ok(serde_json::json!({"hostId":host.id,"host":target.host,"port":target.port,"username":target.username,"authType":host.auth_type,"fingerprint":trust.fingerprint,"trustRevision":trust.revision}))
+}
+
 #[tauri::command]
 pub async fn server_connect(app: tauri::AppHandle, host_id: String) -> Result<(), String> {
     let host = find_host(&app, &host_id)?;
-    if ssh::is_connected(&host_id) {
+    let target = ssh::trust::HostKeyTarget::new(&host.host,host.port as u16,&host.username)?;
+    // Enforce the trust gate before resolving any authentication material.
+    let trusted = ssh::trust::required_global(&target)?;
+    if connected_host(&host).is_some() {
         return Ok(());
     }
-    let auth = host_auth(&app, &host)?;
-    ssh::connect(&host_id, &host.host, host.port as u16, &host.username, &auth).await
+    let auth = host_auth(&host)?;
+    ssh::connect(&host_id, &target.host, target.port, &target.username, &auth, &trusted.fingerprint, &trusted.revision).await?;
+    if connected_host(&host).is_none() { ssh::disconnect(&host_id).await; return Err("SSH 信任在连接期间已变化，请重新确认后再试".into()); }
+    Ok(())
+
 }
 
 /// 测试连接的表单草稿：可不保存直接验证；`id` 仅用于读取已保存凭据。
@@ -280,21 +381,27 @@ pub async fn server_test_connection(app: tauri::AppHandle, draft: TestDraft) -> 
             }
             .into());
         }
-        host_auth(&app, &saved)?
+        host_auth(&saved)?
+
     } else if draft.auth_type == "key" {
         return Err("请填写私钥路径".into());
     } else {
         return Err("请填写密码".into());
     };
 
-    let (os, latency_ms) = ssh::test_connect(&host, draft.port as u16, &username, &auth).await?;
+    let target=ssh::trust::HostKeyTarget::new(&host,draft.port as u16,&username)?;
+    let trusted=ssh::trust::required_global(&target)?;
+    let (os, latency_ms) = ssh::test_connect(&target.host, target.port, &target.username, &auth, &trusted.fingerprint, &trusted.revision).await?;
+    let current=ssh::trust::required_global(&target)?;
+    if current.revision != trusted.revision { return Err("SSH 信任在测试期间已变化，结果已失效".into()); }
     Ok(TestResult { os, latency_ms })
 }
 
 #[tauri::command]
 pub async fn server_disconnect(app: tauri::AppHandle, host_id: String) -> Result<(), String> {
-    let host = find_host(&app, &host_id)?;
-    ssh::disconnect(&host_id, &host.username, &host.host, host.port as u16).await;
+    find_host(&app, &host_id)?;
+    {let guard=db::conn()?;approvals::invalidate_host_pending(guard.as_ref().ok_or("db not initialized")?,&host_id,"用户已断开主机连接",now_ms())?;}
+    ssh::disconnect(&host_id).await;
     Ok(())
 }
 
@@ -307,7 +414,7 @@ pub async fn server_term_open(
     channel: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<String, String> {
     let host = find_host(&app, &host_id)?;
-    let conn = ssh::get_connection(&host.username, &host.host, host.port as u16).ok_or("主机未连接")?;
+    let conn = connected_host(&host).ok_or("主机未连接")?;
     let term_id = ssh::open_terminal(&conn, &host_id, cols.max(2), rows.max(2), move |data| {
         let _ = channel.send(serde_json::json!({ "type": "data", "data": data }));
     }, move |_tid| {
@@ -325,7 +432,7 @@ pub async fn server_term_input(
     data: String,
 ) -> Result<(), String> {
     let host = find_host(&app, &host_id)?;
-    ssh::term_write(&host.username, &host.host, host.port as u16, &term_id, &data).await
+    ssh::term_write(&host_id, &host.username, &host.host, host.port as u16, &term_id, &data).await
 }
 
 #[tauri::command]
@@ -337,7 +444,7 @@ pub async fn server_term_resize(
     rows: u32,
 ) -> Result<(), String> {
     let host = find_host(&app, &host_id)?;
-    ssh::term_resize(&host.username, &host.host, host.port as u16, &term_id, cols.max(2), rows.max(2)).await
+    ssh::term_resize(&host_id, &host.username, &host.host, host.port as u16, &term_id, cols.max(2), rows.max(2)).await
 }
 
 #[tauri::command]
@@ -349,7 +456,7 @@ pub fn server_term_close(term_id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn server_tree(app: tauri::AppHandle, host_id: String, path: String) -> Result<Vec<FileNode>, String> {
     let host = find_host(&app, &host_id)?;
-    let conn = ssh::get_connection(&host.username, &host.host, host.port as u16).ok_or("主机未连接")?;
+    let conn = connected_host(&host).ok_or("主机未连接")?;
     let entries = ssh::sftp_list(&conn, &path).await?;
     Ok(entries
         .into_iter()
@@ -365,13 +472,11 @@ pub async fn server_tree(app: tauri::AppHandle, host_id: String, path: String) -
 #[tauri::command]
 pub async fn server_read_file(app: tauri::AppHandle, host_id: String, path: String) -> Result<String, String> {
     let host = find_host(&app, &host_id)?;
-    let conn = ssh::get_connection(&host.username, &host.host, host.port as u16).ok_or("主机未连接")?;
+    let conn = connected_host(&host).ok_or("主机未连接")?;
     ssh::sftp_read(&conn, &path).await
 }
 
 // ---------- 受限命令执行与审批 ----------
-
-static PENDING: Mutex<BTreeMap<String, (String, String, i64)>> = Mutex::new(BTreeMap::new()); // requestId -> (hostId, command, createdAt)
 
 const RISK_PATTERNS: [&str; 14] = [
     "rm -rf", "rm -fr", "mkfs", "dd if=", "> /dev/sd", ":(){", "shutdown", "reboot", "halt",
@@ -400,15 +505,11 @@ pub(crate) const APPROVAL_TTL_MS: i64 = 10 * 60 * 1000;
 /// 由 stdio 工具进程调用：把高风险命令登记为待审批（不执行）。
 /// 返回 requestId，主应用轮询 `tool_approval` 后弹出审批卡片。
 pub(crate) fn submit_tool_approval(host_id: &str, command: &str) -> Result<String, String> {
-    let request_id = new_id("appr");
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    conn.execute(
-        "INSERT INTO tool_approval (id, hostId, command, risk, status, origin, createdAt) VALUES (?1,?2,?3,'high','pending','builtin-tool',?4)",
-        params![request_id, host_id, command, now_ms()],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(request_id)
+    approvals::create_global(host_id, command, "builtin-tool")
+}
+
+pub(crate) fn submit_tool_approval_scoped(host_id:&str,command:&str,project_id:Option<&str>,session_id:&str)->Result<String,String>{
+    approvals::create_scoped_global(host_id,command,project_id,session_id)
 }
 
 /// 由 stdio 工具进程调用：读取某个审批请求的当前结论。
@@ -416,26 +517,14 @@ pub(crate) fn submit_tool_approval(host_id: &str, command: &str) -> Result<Strin
 pub(crate) fn tool_approval_status(request_id: &str) -> Result<String, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let row: Option<(String, i64)> = conn
-        .query_row("SELECT status, createdAt FROM tool_approval WHERE id=?1", [request_id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
-        .map_err(|e| e.to_string())?;
-    let Some((status, created)) = row else { return Ok("missing".into()); };
-    if status == "pending" && now_ms() - created > APPROVAL_TTL_MS {
-        let _ = conn.execute("UPDATE tool_approval SET status='expired', decidedAt=?2 WHERE id=?1 AND status='pending'", params![request_id, now_ms()]);
-        return Ok("expired".into());
-    }
-    Ok(status)
+    approvals::read_status(conn, request_id)
 }
 
 /// 读取已批准请求的执行结果（note 存 JSON 字符串；无结果返回 None）。
 pub(crate) fn tool_approval_note(request_id: &str) -> Result<Option<String>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    conn.query_row("SELECT note FROM tool_approval WHERE id=?1", [request_id], |r| r.get::<_, Option<String>>(0))
-        .optional()
-        .map_err(|e| e.to_string())
-        .map(Option::flatten)
+    approvals::read_note(conn, request_id)
 }
 
 #[derive(serde::Serialize)]
@@ -444,6 +533,13 @@ pub struct PendingApproval {
     pub id: String,
     pub host_id: String,
     pub host_name: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub username: Option<String>,
+    pub fingerprint: Option<String>,
+    pub operation: Option<Value>,
+    pub status: String,
+    pub deployment: Option<Value>,
     pub command: String,
     pub risk: String,
     pub created_at: i64,
@@ -454,29 +550,22 @@ pub struct PendingApproval {
 pub fn server_pending_approvals() -> Result<Vec<PendingApproval>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let cutoff = now_ms() - APPROVAL_TTL_MS;
-    conn.execute("UPDATE tool_approval SET status='expired', decidedAt=?1 WHERE status='pending' AND createdAt<?2", params![now_ms(), cutoff])
-        .map_err(|e| e.to_string())?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT a.id, a.hostId, h.name, a.command, a.risk, a.createdAt
-             FROM tool_approval a LEFT JOIN server_host h ON h.id=a.hostId
-             WHERE a.status='pending' ORDER BY a.createdAt DESC LIMIT 20",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(PendingApproval {
-                id: r.get(0)?,
-                host_id: r.get(1)?,
-                host_name: r.get(2)?,
-                command: r.get(3)?,
-                risk: r.get(4)?,
-                created_at: r.get(5)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(rows.filter_map(Result::ok).collect())
+    let rows = approvals::pending(conn)?;
+    rows.into_iter().map(|row| Ok(PendingApproval {
+        id: row.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
+        host_id: row.get("hostId").and_then(Value::as_str).unwrap_or_default().to_string(),
+        host_name: row.get("target").and_then(|v| v.get("name")).and_then(Value::as_str).map(str::to_string),
+        host: row.get("target").and_then(|v| v.get("host")).and_then(Value::as_str).map(str::to_string),
+        port: row.get("target").and_then(|v| v.get("port")).and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
+        username: row.get("target").and_then(|v| v.get("username")).and_then(Value::as_str).map(str::to_string),
+        fingerprint: row.get("target").and_then(|v| v.get("fingerprint")).and_then(Value::as_str).map(str::to_string),
+        operation: row.get("operation").filter(|v|!v.is_null()).cloned(),
+        status: row["status"].as_str().unwrap_or("pending").to_string(),
+        deployment: row.get("deployment").cloned(),
+        command: row.get("command").and_then(Value::as_str).unwrap_or_default().to_string(),
+        risk: row.get("risk").and_then(Value::as_str).unwrap_or("high").to_string(),
+        created_at: row.get("createdAt").and_then(Value::as_i64).unwrap_or_default(),
+    })).collect()
 }
 
 /// 主应用：用户批准或拒绝某条待审批命令。
@@ -487,151 +576,190 @@ pub async fn server_decide_approval(
     request_id: String,
     decision: String,
 ) -> Result<serde_json::Value, String> {
-    if decision != "approve" && decision != "reject" {
-        return Err("decision 必须是 approve 或 reject".into());
-    }
-    let (host_id, command, status) = {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        let row: Option<(String, String, String, i64)> = conn
-            .query_row("SELECT hostId, command, status, createdAt FROM tool_approval WHERE id=?1", [&request_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let Some((host_id, command, status, created)) = row else { return Err("审批请求不存在".into()); };
-        if status != "pending" {
-            return Err(format!("该请求已是 {status} 状态，不能再次处理"));
-        }
-        if now_ms() - created > APPROVAL_TTL_MS {
-            conn.execute("UPDATE tool_approval SET status='expired', decidedAt=?2 WHERE id=?1", params![request_id, now_ms()])
-                .map_err(|e| e.to_string())?;
-            return Err("审批请求已过期，请重新发起".into());
-        }
-        (host_id, command, status)
-    };
-    let _ = status;
-
+    if decision != "approve" && decision != "reject" { return Err("decision 必须是 approve 或 reject".into()); }
     if decision == "reject" {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.execute("UPDATE tool_approval SET status='rejected', decidedAt=?2, note=?3 WHERE id=?1",
-            params![request_id, now_ms(), "用户拒绝执行"]).map_err(|e| e.to_string())?;
-        return Ok(serde_json::json!({ "status": "rejected" }));
+        let guard = db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?;
+        if !approvals::reject(conn, &request_id, now_ms())? { return Err("审批请求已过期或已被处理，不能重复决定".into()); }
+        return Ok(serde_json::json!({"status":"rejected","decision":"rejected","executed":false}));
     }
-
-    // 批准：先在主应用侧执行，再把结果写回 note；工具进程只读结论，不重复执行。
-    let outcome = exec_inner(&app, &host_id, &command).await;
-    let (status, note) = match outcome {
-        Ok((output, code)) => {
-            let payload = serde_json::json!({ "exitCode": code, "output": output });
-            ("approved".to_string(), payload.to_string())
+    let epoch = new_id("exec");
+    let frozen = { let guard = db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?; approvals::claim_and_freeze(conn, &request_id, now_ms(), &epoch)? };
+    let preflight = async {
+        if approvals::current_target_hash(&frozen.host_id)? != frozen.target_hash {
+            return Err("主机、信任或凭据已变化，命令未执行；请重新申请".to_string());
         }
-        Err(error) => ("approved".to_string(), serde_json::json!({ "error": error }).to_string()),
+        // Recheck persisted deployment mode/claim before authentication I/O too.
+        if approvals::is_software_deployment(&frozen) {approvals::recheck_claim(&request_id,&epoch,&frozen.target_hash)?;}
+        tokio::time::timeout(std::time::Duration::from_secs(10), server_connect(app.clone(), frozen.host_id.clone()))
+            .await.map_err(|_| "受管SSH连接超时，命令未执行".to_string())??;
+        if approvals::current_target_hash(&frozen.host_id)? != frozen.target_hash {
+            return Err("连接后目标变化，命令未执行；请重新申请".to_string());
+        }
+        approvals::recheck_claim(&request_id, &epoch, &frozen.target_hash)?;
+        let target = &frozen.target;
+        let port = target["port"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or("冻结端口无效")?;
+        // Pin the exact connection, never look up a newly edited hostId after checking it.
+        ssh::get_connection(
+            &frozen.host_id,
+            target["username"].as_str().ok_or("冻结用户名无效")?,
+            target["host"].as_str().ok_or("冻结主机无效")?, port,
+            target["fingerprint"].as_str().ok_or("冻结指纹无效")?,
+            target["trustRevision"].as_str().ok_or("冻结信任修订无效")?,
+        ).ok_or_else(|| "冻结主机的可信连接不可用，命令未执行".to_string())
+    }.await;
+    let connection = match preflight {
+        Ok(connection) => connection,
+        Err(error) => {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            approvals::finish(conn, &request_id, &epoch, serde_json::json!({"message":error}), "failed", now_ms())?;
+            return Ok(serde_json::json!({"status":"failed","decision":"approved","executed":false,"result":{"message":error}}));
+        }
     };
-    {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.execute("UPDATE tool_approval SET status=?2, decidedAt=?3, note=?4 WHERE id=?1",
-            params![request_id, status, now_ms(), note]).map_err(|e| e.to_string())?;
+    if approvals::is_software_deployment(&frozen) {
+        let ticket={let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+            match approvals::issue_deployment_ticket(conn,&request_id,&epoch,frozen,connection.clone(),now_ms()) {
+                Ok(ticket)=>ticket,
+                Err(_)=>{let _=approvals::finish(conn,&request_id,&epoch,serde_json::json!({"message":"派发前校验失败，未执行安装"}),"failed",now_ms());return approvals::status_view(conn,&request_id);}
+            }};
+        let remaining=ticket.binding().dispatch_deadline_ms().saturating_sub(now_ms()).max(0) as u64;
+        // This job hands off a bounded dispatch, never waits for install/health.
+        // FEAT016 must use check_current_for_io before each transport write and
+        // bounded transport timeouts. Cancelling spawn_blocking does not stop I/O.
+        let work=tokio::task::spawn_blocking(move || crate::commands::servers::deployment::dispatch_frozen_deployment(ticket,connection));
+        let receipt=tokio::time::timeout(std::time::Duration::from_millis(remaining),work).await;
+        let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+        let settled=match receipt {
+            Ok(Ok(Ok(receipt)))=>serde_json::to_value(receipt).ok().is_some_and(|v|approvals::settle_deployment(conn,&request_id,&epoch,&v,now_ms()).is_ok()),
+            _=>false,
+        };
+        if !settled {approvals::deployment_unknown(conn,&request_id,&epoch,now_ms())?;}
+        return approvals::status_view(conn,&request_id);
     }
-    Ok(serde_json::json!({ "status": "approved", "executed": true, "result": serde_json::from_str::<serde_json::Value>(&note).unwrap_or(serde_json::Value::Null) }))
+    if let Err(error) = approvals::mark_dispatch(&request_id, &epoch, &frozen.target_hash) {
+        let guard=db::conn()?; let conn=guard.as_ref().ok_or("db not initialized")?;
+        let _=approvals::finish(conn,&request_id,&epoch,serde_json::json!({"message":error,"executed":false}),"failed",now_ms());
+        return approvals::status_view(conn,&request_id);
+    }
+    let outcome: Result<Value,String> = if frozen.operation.is_some() {
+        let operation_request=request_id.clone();
+        let operation_host=frozen.host_id.clone();
+        let marker=frozen.command.clone();
+        // Managed markers are an internal protocol and must never reach a shell.
+        tokio::task::spawn_blocking(move || managed::execute_approved(&operation_request,&operation_host,&marker,connection))
+            .await.map_err(|_|"受管执行宿主中断，结果未知".to_string()).and_then(|v|v)
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(40), ssh::exec_command(&connection, &frozen.command, 30)).await
+            .map_err(|_| "SSH执行达到硬时限，远程结果未知".to_string()).and_then(|v|v)
+            .map(|(output,code)|serde_json::json!({"exitCode":code,"output":output}))
+    };
+    let (state, result) = match outcome {
+        Ok(value) if value["status"]=="unknown" => ("unknown",value),
+        Ok(value) if value["exitCode"]==0 => ("succeeded",value),
+        Ok(value) if value["exitCode"].is_i64() => ("failed",value),
+        Ok(value) => ("unknown",value),
+        Err(error) => ("unknown", serde_json::json!({"message":error,"note":"操作可能已启动；先核查实际状态，旧申请不可重试"})),
+    };
+    { let guard = db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?;
+      if approvals::finish(conn, &request_id, &epoch, result.clone(), state, now_ms()).is_err() {
+          return approvals::status_view(conn,&request_id);
+      }
+    }
+    Ok(serde_json::json!({"status":state,"decision":"approved","executed":if state == "unknown" { Value::Null } else { Value::Bool(true) },"result":result}))
 }
 
-/// 同步执行一条已通过风险分类的命令（内置 AI 工具在 stdio 进程内调用）。
-///
-/// stdio 进程没有 Tauri AppHandle；这里用共享 SQLite 读出主机信息并复用进程内的 SSH 连接表。
-/// 与 GUI 路径 `server_exec` 使用同一 `ssh::exec_command`，不扩大任何权限。
-pub(crate) fn exec_ai_command_blocking(
-    host_id: &str,
-    command: &str,
-) -> Result<(String, i32), String> {
-    let (host, port, username) = {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.query_row(
-            "SELECT host, port, username FROM server_host WHERE id=?1",
-            [host_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
-        )
-        .map_err(|_| format!("主机不存在：{host_id}"))?
-    };
-    let conn = ssh::get_connection(&username, &host, port as u16)
+static AI_SSH_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+
+fn ai_ssh_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    AI_SSH_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(|error| format!("无法创建执行运行时：{error}"))
+    }).as_ref().map_err(Clone::clone)
+}
+
+fn ai_host_from(conn: &Connection, host_id: &str) -> Result<ServerHost, String> {
+    conn.query_row(
+        "SELECT name, host, port, username, authType FROM server_host WHERE id=?1",
+        [host_id],
+        |row| Ok(ServerHost {
+            id: host_id.to_string(),
+            name: row.get(0)?,
+            host: row.get(1)?,
+            port: row.get(2)?,
+            username: row.get(3)?,
+            auth_type: row.get(4)?,
+            group_tag: None,
+            connected: false,
+            os: None,
+            last_seen_at: None,
+            cpu_pct: None,
+            mem_pct: None,
+            disk_pct: None,
+        }),
+    ).optional().map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("主机不存在：{host_id}"))
+}
+
+fn ai_host(host_id: &str) -> Result<ServerHost, String> {
+    let guard = db::conn()?;
+    ai_host_from(guard.as_ref().ok_or("db not initialized")?, host_id)
+}
+
+fn exec_ai_host_blocking(host: &ServerHost, command: &str) -> Result<(String, i32), String> {
+    let connection = connected_host(host)
         .ok_or("主机未连接：请先在服务器工作台建立连接后再试")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("无法创建执行运行时：{e}"))?;
-    runtime.block_on(ssh::exec_command(&conn, command, 30))
+    ai_ssh_runtime()?.block_on(ssh::exec_command(&connection, command, 30))
 }
 
-/// CR-105：AI 工具侧建立连接（无 AppHandle）。凭据只从受管密钥文件读取，AI 全程
-/// 不经手密码/私钥；连接写入本进程 SSH 连接表，随后 exec_ai_command_blocking 即可复用。
-/// 已连接时幂等返回。不登录交互、不接受 AI 提供的凭据。
-pub(crate) fn connect_ai_command_blocking(host_id: &str) -> Result<serde_json::Value, String> {
-    let row: Option<(String, String, i64, String, String)> = {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.query_row(
-            "SELECT name, host, port, username, authType FROM server_host WHERE id=?1",
-            [host_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
-    };
-    let Some((name, addr, port, username, auth_type)) = row else {
-        return Err(format!("主机不存在：{host_id}"));
-    };
-    if ssh::is_connected(host_id) {
-        return Ok(serde_json::json!({ "hostId": host_id, "name": name, "connected": true, "alreadyConnected": true }));
+pub(crate) fn exec_ai_command_blocking(host_id: &str, command: &str) -> Result<(String, i32), String> {
+    exec_ai_host_blocking(&ai_host(host_id)?, command)
+}
+
+fn connect_ai_host_blocking(host: &ServerHost, data_dir: &Path) -> Result<serde_json::Value, String> {
+    let target=ssh::trust::HostKeyTarget::new(&host.host,host.port as u16,&host.username)?;
+    let trusted=ssh::trust::required_global(&target)?;
+    let result=connect_ai_host_with_trust(host,data_dir,&trusted)?;
+    if connected_host(host).is_none() { ai_ssh_runtime()?.block_on(ssh::disconnect(&host.id));return Err("SSH 信任在连接期间已变化".into()); }
+    Ok(result)
+}
+
+fn connect_ai_host_with_trust(host: &ServerHost, data_dir: &Path, trusted:&ssh::trust::TrustRecord) -> Result<serde_json::Value,String> {
+    let target=ssh::trust::HostKeyTarget::new(&host.host,host.port as u16,&host.username)?;
+    if target!=trusted.target {return Err("SSH 可信目标与连接目标不匹配".into());}
+    if connected_host_with_trust(host,trusted).is_some() {
+        return Ok(serde_json::json!({ "hostId": host.id, "name": host.name, "connected": true, "alreadyConnected": true }));
     }
-    let host = ServerHost {
-        id: host_id.to_string(),
-        name,
-        host: addr.clone(),
-        port,
-        username,
-        auth_type,
-        group_tag: None,
-        connected: false,
-        os: None,
-        last_seen_at: None,
-        cpu_pct: None,
-        mem_pct: None,
-        disk_pct: None,
-    };
-    let auth = host_auth_at_dir(&host)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("无法创建执行运行时：{e}"))?;
-    runtime.block_on(ssh::connect(host_id, &addr, port as u16, &host.username, &auth))?;
-    Ok(serde_json::json!({ "hostId": host_id, "name": host.name, "host": addr, "connected": true }))
+    let auth = host_auth_at_dir(data_dir, host)?;
+    ai_ssh_runtime()?.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ssh::connect(&host.id, &target.host, target.port, &target.username, &auth, &trusted.fingerprint, &trusted.revision),
+        ).await.map_err(|_| "连接超时（10s）".to_string())?
+    })?;
+    connected_host_with_trust(host,trusted).ok_or("SSH 连接在认证后已关闭")?;
+    Ok(serde_json::json!({ "hostId": host.id, "name": host.name, "host": host.host, "connected": true }))
 }
 
-/// CR-105：AI 工具侧断开连接（无 AppHandle）；未连接时幂等返回。
+pub(crate) fn connect_ai_command_blocking(data_dir: &Path, host_id: &str) -> Result<serde_json::Value, String> {
+    connect_ai_host_blocking(&ai_host(host_id)?, data_dir)
+}
+
+fn disconnect_ai_host_blocking(host: &ServerHost) -> Result<serde_json::Value, String> {
+    {let guard=db::conn()?;approvals::invalidate_host_pending(guard.as_ref().ok_or("db not initialized")?,&host.id,"用户已断开主机连接",now_ms())?;}
+    disconnect_host_blocking(host)
+}
+
+fn disconnect_host_blocking(host: &ServerHost) -> Result<serde_json::Value, String> {
+    ai_ssh_runtime()?.block_on(ssh::disconnect(&host.id));
+    Ok(serde_json::json!({ "hostId": host.id, "name": host.name, "connected": false }))
+}
+
 pub(crate) fn disconnect_ai_command_blocking(host_id: &str) -> Result<serde_json::Value, String> {
-    let row: Option<(String, String, i64, String)> = {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.query_row(
-            "SELECT name, host, port, username FROM server_host WHERE id=?1",
-            [host_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
-    };
-    let Some((name, addr, port, username)) = row else {
-        return Err(format!("主机不存在：{host_id}"));
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("无法创建执行运行时：{e}"))?;
-    runtime.block_on(ssh::disconnect(host_id, &username, &addr, port as u16));
-    Ok(serde_json::json!({ "hostId": host_id, "name": name, "connected": false }))
+    disconnect_ai_host_blocking(&ai_host(host_id)?)
+
 }
 
 /// 执行命令；高风险返回 needsApproval，用户确认后用 server_exec_approved。
@@ -643,9 +771,8 @@ pub async fn server_exec(
 ) -> Result<serde_json::Value, String> {
     let risk = classify_risk(&command);
     if risk == "high" {
-        let request_id = new_id("appr");
-        PENDING.lock().unwrap().insert(request_id.clone(), (host_id.clone(), command, now_ms()));
-        return Ok(serde_json::json!({ "needsApproval": true, "requestId": request_id, "risk": "high" }));
+        let request_id = approvals::create_global(&host_id, &command, "gui-command")?;
+        return Ok(serde_json::json!({ "needsApproval": true, "requestId": request_id, "risk": risk }));
     }
     let result = exec_inner(&app, &host_id, &command).await?;
     Ok(serde_json::json!({ "needsApproval": false, "exitCode": result.1, "output": result.0 }))
@@ -653,7 +780,7 @@ pub async fn server_exec(
 
 async fn exec_inner(app: &tauri::AppHandle, host_id: &str, command: &str) -> Result<(String, i32), String> {
     let host = find_host(app, host_id)?;
-    let conn = ssh::get_connection(&host.username, &host.host, host.port as u16).ok_or("主机未连接")?;
+    let conn = connected_host(&host).ok_or("主机未连接")?;
     ssh::exec_command(&conn, command, 30).await
 }
 
@@ -662,31 +789,19 @@ pub async fn server_exec_approved(
     app: tauri::AppHandle,
     request_id: String,
 ) -> Result<serde_json::Value, String> {
-    let (host_id, command, created) = {
-        let pending = PENDING.lock().unwrap();
-        pending
-            .get(&request_id)
-            .cloned()
-            .ok_or("审批请求不存在或已失效（重新发起即可）")?
-    };
-    // 审批 10 分钟有效；主机必须仍处于连接状态
-    if now_ms() - created > 10 * 60 * 1000 {
-        PENDING.lock().unwrap().remove(&request_id);
-        return Err("审批请求已过期，请重新发起".into());
+    let outcome = server_decide_approval(app, request_id, "approve".into()).await?;
+    if matches!(outcome["status"].as_str(), Some("succeeded") | Some("failed")) && outcome["result"]["exitCode"].is_i64() {
+        return Ok(serde_json::json!({"needsApproval":false,"exitCode":outcome["result"]["exitCode"],"output":outcome["result"]["output"]}));
     }
-    if !ssh::is_connected(&host_id) {
-        PENDING.lock().unwrap().remove(&request_id);
-        return Err("主机已断开，审批失效".into());
-    }
-    PENDING.lock().unwrap().remove(&request_id);
-    let result = exec_inner(&app, &host_id, &command).await?;
-    Ok(serde_json::json!({ "needsApproval": false, "exitCode": result.1, "output": result.0 }))
+    Err(format!("审批已决定，但操作{}；请先核查远程状态，原申请不能重跑。{}", outcome["status"].as_str().unwrap_or("结果未知"), outcome["result"]))
 }
 
 #[tauri::command]
 pub fn server_exec_reject(request_id: String) -> Result<(), String> {
-    PENDING.lock().unwrap().remove(&request_id);
-    Ok(())
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    if approvals::cancel(conn, &request_id, "用户取消申请", now_ms())? { Ok(()) }
+    else { Err("审批请求不存在、正在执行或已处理".into()) }
 }
 
 // ---------- 监控采样（/proc 读取，轮询模式） ----------
@@ -694,7 +809,7 @@ pub fn server_exec_reject(request_id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn server_metrics(app: tauri::AppHandle, host_id: String) -> Result<HostMetrics, String> {
     let host = find_host(&app, &host_id)?;
-    let conn = ssh::get_connection(&host.username, &host.host, host.port as u16).ok_or("主机未连接")?;
+    let conn = connected_host(&host).ok_or("主机未连接")?;
     // 用显式分隔标记采集，避免任一文件过长导致后续内容被截断
     let cmd = "echo '@@STAT'; grep '^cpu' /proc/stat; echo '@@MEM'; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo '@@LOAD'; cat /proc/loadavg; echo '@@UP'; cut -d' ' -f1 /proc/uptime; echo '@@HOST'; cat /proc/sys/kernel/hostname; echo '@@OS'; (cat /etc/os-release 2>/dev/null | grep -E '^PRETTY_NAME=' || uname -s); echo '@@DISK'; df -kP / 2>/dev/null | tail -n 1";
     let (out, _) = ssh::exec_command(&conn, cmd, 10).await?;
@@ -861,17 +976,145 @@ fn format_uptime(secs: f64) -> String {
 /// 服务器 AI 会话的 ssh-exec 工具入口（受授权与审批约束）。
 #[tauri::command]
 pub async fn server_ai_exec(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     host_id: String,
     command: String,
 ) -> Result<serde_json::Value, String> {
-    // 与 server_exec 相同的风险路径
-    server_exec(app, host_id, command).await
+    let request_id = approvals::create_global(&host_id, &command, "server-ai")?;
+    Ok(serde_json::json!({"needsApproval":true,"requestId":request_id,"risk":classify_risk(&command)}))
 }
 
 // 消除未使用导入告警
 #[allow(unused)]
 fn _t(_: TermEvent) {}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    struct TestDataDir(PathBuf);
+
+    impl TestDataDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(new_id("nestcraft-ssh-test"));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDataDir {
+        fn drop(&mut self) {
+            for path in [secrets_file_at(&self.0.join("secrets")), secrets_file_at(&self.0)] {
+                let _ = std::fs::remove_file(&path);
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    fn fixture_database() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE server_host (id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL,
+             port INTEGER NOT NULL, username TEXT NOT NULL, authType TEXT NOT NULL);",
+        ).unwrap();
+        conn
+    }
+
+    fn registered_host(conn: &Connection, host_id: &str, port: u16) -> ServerHost {
+        conn.execute(
+            "INSERT INTO server_host VALUES (?1, '本机夹具', '127.0.0.1', ?2, 'smoke', 'password')",
+            params![host_id, port],
+        ).unwrap();
+        ai_host_from(conn, host_id).unwrap()
+    }
+
+    fn assert_password(data_dir: &Path, host: &ServerHost, expected: &str) {
+        match host_auth_at_dir(data_dir, host).unwrap() {
+            HostAuth::Password { password } => assert_eq!(password, expected),
+            _ => panic!("未使用主机配置中的密码认证方式"),
+        }
+    }
+
+    #[test]
+    fn cr106_server_credentials_prefer_canonical_path_and_never_migrate_legacy_on_read() {
+        let data = TestDataDir::new();
+        let conn = fixture_database();
+        let current_host = registered_host(&conn, "canonical-host", 22);
+        let legacy_host = registered_host(&conn, "legacy-host", 22);
+        let missing_host = registered_host(&conn, "credential-missing", 22);
+        let current_path = secrets_file_at(&data.0);
+        let legacy_path = secrets_file_at(&data.0.join("secrets"));
+        let current = BTreeMap::from([(current_host.id.clone(), "current-test".to_string())]);
+        let legacy = BTreeMap::from([
+            (current_host.id.clone(), "outdated-test".to_string()),
+            (legacy_host.id.clone(), "legacy-test".to_string()),
+        ]);
+        secrets_write_at(&current_path, &current).unwrap();
+        secrets_write_at(&legacy_path, &legacy).unwrap();
+        assert_password(&data.0, &current_host, "current-test");
+        assert_password(&data.0, &legacy_host, "legacy-test");
+        assert!(host_auth_at_dir(&data.0, &missing_host).err().unwrap().contains("未配置服务器密码"));
+        assert_eq!(secrets_read_at(&current_path).unwrap(), current);
+        assert_eq!(secrets_read_at(&legacy_path).unwrap(), legacy);
+        std::fs::write(&current_path, b"invalid-json").unwrap();
+        assert!(host_auth_at_dir(&data.0, &current_host).is_err());
+    }
+
+    #[test]
+    fn cr106_ai_ssh_connection_survives_multiple_tool_calls_and_detects_remote_closure() {
+        let data = TestDataDir::new();
+        let conn = fixture_database();
+        let server_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1).enable_all().build().unwrap();
+        let port = server_runtime.block_on(ssh::testserver::start()).unwrap();
+        let first = registered_host(&conn, &new_id("first-host"), port);
+        let other = registered_host(&conn, &new_id("other-host"), port);
+        let target=ssh::trust::HostKeyTarget::new("127.0.0.1",port,"smoke").unwrap();
+        let fingerprint=server_runtime.block_on(ssh::probe_host_key("127.0.0.1",port)).unwrap();
+        let challenge=ssh::trust::record_probe(&conn,&target,&fingerprint,now_ms()).unwrap();
+        let trusted=ssh::trust::confirm(&conn,&challenge.challenge_id,&fingerprint,now_ms()).unwrap();
+        let connect=|host:&ServerHost|connect_ai_host_with_trust(host,&data.0,&trusted);
+        let connected=|host:&ServerHost|connected_host_with_trust(host,&trusted);
+        let exec=|host:&ServerHost,command:&str|->Result<(String,i32),String>{
+            let connection=connected(host).ok_or("连接已断开")?;
+            ai_ssh_runtime()?.block_on(ssh::exec_command(&connection,command,30))
+        };
+        assert!(ai_host_from(&conn, "unknown-host").err().unwrap().contains("主机不存在"));
+        assert!(connect(&first).unwrap_err().contains("未配置服务器密码"));
+        assert!(!ssh::is_connected(&first.id));
+        secrets_write_at(&secrets_file_at(&data.0), &BTreeMap::from([
+            (first.id.clone(), "smoke-pass".to_string()),
+            (other.id.clone(), "smoke-pass".to_string()),
+        ])).unwrap();
+
+        let first_connection = connect(&first).unwrap();
+        assert_eq!(first_connection["connected"], true);
+        assert!(!first_connection.to_string().contains("smoke-pass"));
+        assert_eq!(connect(&first).unwrap()["alreadyConnected"], true);
+        assert!(connected(&other).is_none());
+        assert_eq!(exec(&first, "echo first").unwrap(), ("exec-ok: echo first\n".into(), 0));
+        assert_eq!(exec(&first, "echo second").unwrap(), ("exec-ok: echo second\n".into(), 0));
+
+        connect(&other).unwrap();
+        assert_eq!(disconnect_host_blocking(&first).unwrap()["connected"], false);
+        assert_eq!(disconnect_host_blocking(&first).unwrap()["connected"], false);
+        assert!(exec(&first, "echo disconnected").is_err());
+        assert_eq!(exec(&other, "echo isolated").unwrap().1, 0);
+
+        drop(server_runtime);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while connected(&other).is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(connected(&other).is_none(), "远端关闭后不应保留连接状态");
+        assert!(exec(&other, "echo disconnected").is_err());
+        disconnect_host_blocking(&other).unwrap();
+    }
+}
 
 #[cfg(test)]
 mod approval_tests {

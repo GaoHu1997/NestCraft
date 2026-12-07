@@ -1,0 +1,12 @@
+{
+  "version": "fp-aw-20261204",
+  "schema": "aw-fingerprint-bank-v1",
+  "algorithm": "aw-shrunk-lda-v1",
+  "sourceTier": "C",
+  "sourceCommit": "e2d7592151c2d0002c5c942dba35400dcd950701",
+  "sourceReferenceSha256": "a908549f50d8d67b50282996b63a895d32e2754fe8ac638a9a71c88d05fed465",
+  "files": {
+    "model_bank.json": "73f668e91a88e49edbb6671c120525cb6c51733384b189a8c2abe9e47efae170",
+    "templates.json": "13fef054c35f41165c2405223fc9ff5ec31351d6c2d21ba2f21bbbc89d1e1679"
+  }
+}

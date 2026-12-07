@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>知识库文档目录 · UI-CR109-v2</title>
+  <link rel="stylesheet" href="../../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../../workbench-v4/base.css">
+  <link rel="stylesheet" href="../reader.css">
+  <link rel="stylesheet" href="outline.css">
+  <script src="../../workbench-v4/scrollbar.js" defer></script>
+  <script src="reader.js" defer></script>
+</head>
+<body>
+  <nav class="workspace-tab" aria-label="工作区标签"><span class="library-mark" aria-hidden="true">▤</span><span>NestCraft 产品资料库（演示）</span></nav>
+  <main class="reader" data-design-version="UI-CR109-v2">
+    <header class="reader-toolbar" aria-label="文档阅读工具栏">
+      <button class="icon-button panel-toggle" id="toggle-files" aria-label="展开知识文件树" aria-expanded="false" aria-controls="files" title="展开知识文件树"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+      <span class="file-mark" id="file-mark" aria-hidden="true">W</span>
+      <h1 id="file-name">NestCraft-产品白皮书.docx</h1>
+      <div class="page-controls" id="page-controls"><button class="icon-button" id="previous" aria-label="上一页">‹</button><label><input id="page-number" type="number" min="1" value="1" aria-label="页码"><span id="page-total"> / 6</span></label><button class="icon-button" id="next" aria-label="下一页">›</button></div>
+      <select id="zoom" aria-label="缩放"><option value="fit">适合宽度</option><option value="100">100%</option><option value="125">125%</option></select>
+      <div class="more-wrap"><button class="icon-button" id="more-toggle" aria-label="更多文件操作" aria-expanded="false" aria-controls="more-menu">⋯</button><div id="more-menu" class="popover" hidden><button id="download">下载原件</button><button id="show-info">文件信息</button><label id="menu-zoom-label">缩放 <select id="menu-zoom" aria-label="更多菜单缩放"><option value="fit">适合宽度</option><option value="100">100%</option><option value="125">125%</option></select></label><p>只读查看，不修改原件</p></div></div>
+      <button class="icon-button panel-toggle" id="toggle-navigation" aria-label="展开目录与文件信息" aria-expanded="false" aria-controls="navigation" title="展开目录与文件信息"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
+    </header>
+    <div class="reader-body">
+      <aside id="files" class="files" aria-label="知识文件树" hidden><header><b>产品资料库</b><button class="icon-button" id="close-files" aria-label="收起知识文件树">×</button></header><div class="tree-scroll" tabindex="0"><p class="folder">⌄ 01-产品与定位</p><div id="file-list"></div><p class="folder">⌄ 02-阅读样例</p><div id="fixture-list"></div></div></aside>
+      <section class="document" aria-label="文档预览"><div id="notice" class="notice" role="status" hidden></div><div class="document-scroll" id="document-scroll" tabindex="0" aria-label="正文阅读区"><div id="content"></div></div><nav id="sheet-tabs" aria-label="工作表" hidden></nav></section>
+      <aside id="navigation" class="navigation" aria-label="目录与文件信息" hidden>
+        <header><b id="navigation-title">文档目录</b><button class="icon-button" id="close-navigation" aria-label="收起目录与文件信息">×</button></header>
+        <div class="reader-nav-tabs" id="reader-nav-tabs" role="tablist" aria-label="文档导航方式" hidden>
+          <button type="button" role="tab" id="nav-outline" aria-controls="navigation-body" aria-selected="true">目录</button>
+          <button type="button" role="tab" id="nav-pages" aria-controls="navigation-body" aria-selected="false" tabindex="-1">页码</button>
+        </div>
+        <div id="navigation-body" class="navigation-scroll" tabindex="0"></div>
+      </aside>
+    </div>
+  </main>
+  <footer class="review" aria-label="仅设计评审控件"><strong>CR-109 v2 · 设计演示</strong><label>格式 <select id="review-format" aria-label="评审格式"><option value="word">Word</option><option value="pdf">PDF</option><option value="ppt">PPT</option><option value="excel">Excel</option><option value="csv">CSV</option></select></label><label>状态 <select id="review-state" aria-label="评审状态"><option value="ready">预览就绪</option><option value="preparing">首次准备</option><option value="changed">原件变更</option><option value="missing">组件缺失</option><option value="error">读取失败</option><option value="denied">无访问权限</option><option value="empty">空文件</option></select></label><label id="review-outline-label">目录 <select id="review-outline" aria-label="评审目录状态"><option value="ready">有目录</option><option value="none">无目录</option><option value="loading">读取中</option><option value="error">目录读取失败</option><option value="long">长目录</option></select></label><button id="theme">切换深色</button><button id="narrow" aria-pressed="false">窄屏 390</button><span>Word／PPT 用仓库样本标题；正文与其他目录为设计夹具，运行时不读取原件。</span></footer>
+</body>
+</html>

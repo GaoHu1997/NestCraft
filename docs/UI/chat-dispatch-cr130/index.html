@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · CLI 派发与耗时</title>
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../chat-runtime-bug034/style.css">
+  <link rel="stylesheet" href="review.css">
+  <script src="../workbench-v4/scrollbar.js" defer></script>
+  <script src="review.js" defer></script>
+</head>
+<body>
+  <div class="review-bar">
+    <span>设计评审 · 合成数据</span>
+    <label>场景
+      <select id="scenario">
+        <option value="complete">三种 CLI 均完成</option>
+        <option value="running">运行中</option>
+        <option value="partial">配置失败与主动停止</option>
+        <option value="failed">CLI 已启动后执行失败</option>
+        <option value="history">旧轮有原生证据</option>
+        <option value="unknown">历史耗时及执行器未知</option>
+        <option value="short">实测不到 1 秒</option>
+        <option value="inventory">用户明确查询工具</option>
+      </select>
+    </label>
+    <button id="theme" type="button">深色</button>
+  </div>
+  <header class="app-head"><img src="../brand-assets-v2/favicon.png" alt=""><b>栖造 NestCraft</b><span class="muted">项目会话</span></header>
+  <main class="workspace" data-layout="workbench">
+    <aside class="history"><div class="history-head"><b>会话</b></div><button class="history-row active">CLI 协作</button></aside>
+    <section class="conversation" aria-label="项目会话">
+      <header class="chat-head"><b>CLI 协作</b><span class="muted">Codex</span></header>
+      <div class="message-area"><div id="messages" class="messages" tabindex="0" aria-label="会话消息"></div></div>
+      <div class="composer-wrap"><div class="composer"><textarea id="draft" rows="2" placeholder="描述你想构建的内容" aria-label="消息输入"></textarea></div></div>
+    </section>
+  </main>
+</body>
+</html>

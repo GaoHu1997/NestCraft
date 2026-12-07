@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 源码逆向与候选审核</title>
+  <link rel="icon" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../workbench-v4/base.css">
+  <link rel="stylesheet" href="reverse-review.css">
+  <script src="../workbench-v4/scrollbar.js" defer></script>
+  <script src="fixtures.js" defer></script>
+  <script src="reverse-review.js" defer></script>
+</head>
+<body>
+  <div class="rr-app" data-ui-version="UI-CR111-FEAT005-v1.7-candidate.1">
+    <header class="rr-head"><a class="rr-brand" href="../../../../UI/仿真原型UI.html" aria-label="返回唯一原型入口"><img src="../brand-assets-v2/favicon.png" alt=""><strong>栖造</strong></a><span class="rr-separator"></span><strong>预约服务平台</strong><span class="rr-tag">离线设计演示</span><button class="rr-btn rr-theme" id="theme" type="button">切换深色</button></header>
+    <nav class="rr-tabs" aria-label="项目页面"><span>工作台</span><span aria-current="page">需求</span><span>设计</span><span>任务</span><span>编码</span></nav>
+    <header class="rr-toolbar"><div><h1>源码逆向</h1><p>先核对源码证据，再把选中的候选接入需求。</p></div><div class="rr-actions"><button class="rr-btn" id="new-project" type="button">新建项目流程</button><button class="rr-btn" id="analyze" type="button">重新分析</button></div></header>
+    <section class="rr-notice" id="notice" role="status"></section>
+    <section class="rr-snapshot" aria-label="分析来源"><div><span class="rr-muted">分析配置</span><strong id="model-label">平台模型 · 演示文本模型</strong></div><div><span class="rr-muted">本次源码</span><strong id="source-label">2 个允许文件 · 仅产品源码</strong></div><div><span class="rr-muted">来源边界</span><strong>不读取历史、文档、测试或知识库</strong></div><button class="rr-text" id="scope" type="button">查看读取范围</button></section>
+    <div class="rr-mobile-switch" role="tablist" aria-label="逆向审核区域"><button type="button" role="tab" aria-selected="true" data-mobile="tree">候选树</button><button type="button" role="tab" aria-selected="false" data-mobile="detail">详情与证据</button></div>
+    <main class="rr-workspace" id="workspace" data-mobile="tree">
+      <aside class="rr-tree" aria-label="逆向候选树"><header><h2>候选需求</h2><button class="rr-text" id="select-all" type="button">全选</button></header><p class="rr-tree-note">勾选故事会包含其史诗与特性；取消父项会取消对应子项。</p><div class="rr-tree-scroll" id="tree" tabindex="0"></div><footer><span id="selection-count"></span><span class="rr-muted">全部为待审核推断</span></footer></aside>
+      <section class="rr-detail" id="detail" tabindex="-1" aria-label="候选详情"></section>
+    </main>
+    <footer class="rr-decision"><span id="decision-description">接纳只创建待澄清资料，不产生编码授权。</span><div class="rr-actions"><button class="rr-btn" id="reject" type="button">拒绝本次候选</button><button class="rr-btn primary" id="prepare" type="button">预览接纳计划</button></div></footer>
+    <footer class="rr-demo"><label for="fixture">情景演示</label><select id="fixture" aria-label="选择设计情景"><option value="review">候选待审核</option><option value="unbound">项目未绑定源码</option><option value="loading">读取中</option><option value="empty">没有允许源码</option><option value="no-permission">没有操作权限</option><option value="config-error">模型配置不可用</option><option value="running">分析运行中</option><option value="analysis-partial">源码分析不完整</option><option value="model-added">模型追加遗漏</option><option value="coverage-unknown">旧响应覆盖未知</option><option value="history-multi">多草稿修订历史</option><option value="semantic-conflict">语义断言互相矛盾</option><option value="cancelled">分析已取消</option><option value="unknown">执行结果未知</option><option value="stale">源码已变化</option><option value="conflict">目标编号或文件冲突</option><option value="partial">部分写入待对账</option><option value="success">候选已接纳</option><option value="rejected">候选已拒绝</option><option value="error">读取失败</option></select><span>真实缺失值复现夹具 · 业务代码与模型输出仍为合成仿真 · 不访问磁盘或模型</span></footer>
+  </div>
+  <dialog class="rr-dialog" id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
+  <dialog class="rr-evidence-dialog" id="evidence-dialog" aria-labelledby="evidence-title"><div id="evidence-body"></div></dialog>
+  <div class="rr-toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

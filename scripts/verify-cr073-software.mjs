@@ -404,7 +404,7 @@ const design = await evaluate(`(() => {
   return {
     railButtons,
     hasTocToggle: Boolean(topbar?.querySelector("[aria-label*='目录'], button[aria-expanded]")),
-    selectValue: document.querySelector(".design-file-select")?.value || null,
+    currentPath: document.querySelector(".design-current-path")?.getAttribute("title") || null,
     empty: Boolean(document.querySelector(".design-main .empty")),
   };
 })()`);
@@ -420,13 +420,12 @@ const htmlPreview = await evaluate(`(async () => {
   const uiRail = [...document.querySelectorAll(".design-rail button")].find(b => (b.getAttribute("aria-label") || "").includes("界面与交互"));
   uiRail?.click();
   await new Promise(r => setTimeout(r, 1200));
-  const select = document.querySelector(".design-file-select");
-  if (!select) return { error: "无文件选择器" };
-  const options = [...select.options].map(o => ({ value: o.value, text: o.textContent }));
-  const html = options.find(o => /\\.html?$/i.test(o.value));
-  if (!html) return { error: "no-html-file", options };
-  select.value = html.value;
-  select.dispatchEvent(new Event("change", { bubbles: true }));
+  const list = document.querySelector(".design-file-list");
+  if (!list) return { error: "无资料目录" };
+  const rows = [...list.querySelectorAll("[role=treeitem]")].map(row => ({ value: row.getAttribute("title") || "", text: row.textContent || "" }));
+  const html = [...list.querySelectorAll("[role=treeitem]")].find(row => /\\.html?$/i.test(row.getAttribute("title") || ""));
+  if (!html) return { error: "no-html-file", options: rows };
+  html.click();
   await new Promise(r => setTimeout(r, 1600));
   const frame = document.querySelector(".design-preview-frame");
   const pre = document.querySelector(".design-main pre.design-source");

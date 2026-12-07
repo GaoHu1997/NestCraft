@@ -32,7 +32,7 @@ fn migration_is_additive_idempotent_and_cascades() {
     insert(&c,"u","user","unchanged",None,None);
     migrate(&c).unwrap();
     assert_eq!(c.query_row("SELECT content FROM message WHERE id='u'",[],|r| r.get::<_,String>(0)).unwrap(),"unchanged");
-    save_transcript(&c,&scope(),"u",&[ChatMsg::Assistant{text:"reply".into(),tool_calls:vec![]}]).unwrap();
+    save_transcript(&c,&scope(),"u",&[ChatMsg::Assistant{text:"reply".into(),tool_calls:vec![],raw_blocks:vec![]}]).unwrap();
     c.execute("INSERT INTO session_context_state VALUES('s',0,1)",[]).unwrap();
     c.execute("DELETE FROM session WHERE id='s'",[]).unwrap();
     assert_eq!(c.query_row("SELECT COUNT(*) FROM session_context_turn",[],|r| r.get::<_,i64>(0)).unwrap(),0);
@@ -44,11 +44,11 @@ fn transcript_preserves_multiple_tool_exchanges() {
     let c = conn();
     insert(&c,"u","user","question",None,None);
     let messages = vec![
-        ChatMsg::Assistant{text:"first".into(),tool_calls:vec![ToolCall{id:"c1".into(),name:"get_context".into(),arguments:"{}".into()}]},
+        ChatMsg::Assistant{text:"first".into(),tool_calls:vec![ToolCall{id:"c1".into(),name:"get_context".into(),arguments:"{}".into()}],raw_blocks:vec![]},
         ChatMsg::Tool{call_id:"c1".into(),content:"r1".into(),is_error:false},
-        ChatMsg::Assistant{text:"second".into(),tool_calls:vec![ToolCall{id:"c2".into(),name:"list_projects".into(),arguments:"{}".into()}]},
+        ChatMsg::Assistant{text:"second".into(),tool_calls:vec![ToolCall{id:"c2".into(),name:"list_projects".into(),arguments:"{}".into()}],raw_blocks:vec![]},
         ChatMsg::Tool{call_id:"c2".into(),content:"r2".into(),is_error:false},
-        ChatMsg::Assistant{text:"final".into(),tool_calls:vec![]},
+        ChatMsg::Assistant{text:"final".into(),tool_calls:vec![],raw_blocks:vec![]},
     ];
     save_transcript(&c,&scope(),"u",&messages).unwrap();
     let history = load_history(&c,&scope()).unwrap();
@@ -74,8 +74,8 @@ fn legacy_history_pairs_calls_and_does_not_invent_results() {
 fn tool_pairs_reject_orphans_duplicates_and_unfinished_calls() {
     assert!(validate_pairs(&[ChatMsg::Tool{call_id:"x".into(),content:"r".into(),is_error:false}]).is_err());
     let call = ToolCall{id:"x".into(),name:"tool".into(),arguments:"{}".into()};
-    assert!(validate_pairs(&[ChatMsg::Assistant{text:"".into(),tool_calls:vec![call.clone()]}]).is_err());
-    assert!(validate_pairs(&[ChatMsg::Assistant{text:"".into(),tool_calls:vec![call.clone(),call]}]).is_err());
+    assert!(validate_pairs(&[ChatMsg::Assistant{text:"".into(),tool_calls:vec![call.clone()],raw_blocks:vec![]}]).is_err());
+    assert!(validate_pairs(&[ChatMsg::Assistant{text:"".into(),tool_calls:vec![call.clone(),call],raw_blocks:vec![]}]).is_err());
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn scope_changes_on_revocation_revision_skill_and_project() {
 fn changed_authority_and_unknown_legacy_sources_fail_closed() {
     let c = conn();
     insert(&c,"u","user","q",None,None);
-    save_transcript(&c,&scope(),"u",&[ChatMsg::Assistant{text:"sensitive".into(),tool_calls:vec![]}]).unwrap();
+    save_transcript(&c,&scope(),"u",&[ChatMsg::Assistant{text:"sensitive".into(),tool_calls:vec![],raw_blocks:vec![]}]).unwrap();
     let changed = ScopeStamp {value:"revoked".into(),..scope()};
     assert!(load_history(&c,&changed).is_err());
     c.execute("DELETE FROM session_context_turn",[]).unwrap();
@@ -340,6 +340,20 @@ fn old_context_turn_schema_gains_hash_without_rewriting_messages() {
     assert_eq!(c.query_row("SELECT COUNT(*) FROM pragma_table_info('session_context_turn') WHERE name='sourceHash'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     assert_eq!(c.query_row("SELECT content FROM message WHERE id='u'",[],|r|r.get::<_,String>(0)).unwrap(),"original");
     assert!(save_transcript(&c,&scope(),"u",&[ChatMsg::System("forged authority".into())]).is_err());
+}
+
+#[test]
+fn old_scope_transition_schema_adds_nullable_management_without_rewriting_edges() {
+    let c=conn();insert(&c,"u","user","original",None,None);
+    c.execute_batch("ALTER TABLE session_context_scope_transition DROP COLUMN managementJson;").unwrap();
+    c.execute("INSERT INTO session_context_scope_transition VALUES('s','legacy-from','legacy-to','u','operation','receipt',1)",[]).unwrap();
+    migrate(&c).unwrap();migrate(&c).unwrap();
+    let stored:(String,String,Option<String>)=c.query_row("SELECT fromHash,toHash,managementJson FROM session_context_scope_transition",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(stored,("legacy-from".into(),"legacy-to".into(),None));
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM pragma_table_info('session_context_scope_transition') WHERE name='managementJson'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    assert_eq!(c.query_row("SELECT content FROM message WHERE id='u'",[],|r|r.get::<_,String>(0)).unwrap(),"original");
+    c.execute("DELETE FROM session WHERE id='s'",[]).unwrap();
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM session_context_scope_transition",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
 
 

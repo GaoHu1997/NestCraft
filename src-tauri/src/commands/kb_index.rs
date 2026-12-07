@@ -640,6 +640,10 @@ pub struct ParsedQuery {
     pub terms: Vec<String>,
     pub needles: Vec<String>,
     pub single_char: Option<char>,
+    /// True when the literal query exceeds the bounded FTS term budget.
+    /// Callers may still use another bounded retrieval channel; this query
+    /// must never fall through to the unbounded literal-scan path.
+    pub keyword_limited: bool,
 }
 
 impl ParsedQuery {
@@ -652,7 +656,7 @@ impl ParsedQuery {
 pub fn parse_query(query: &str) -> Result<ParsedQuery, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return Ok(ParsedQuery { terms: vec![], needles: vec![], single_char: None });
+        return Ok(ParsedQuery { terms: vec![], needles: vec![], single_char: None, keyword_limited: false });
     }
     let norm = normalize(trimmed);
     let scalars = norm.chars().count();
@@ -666,9 +670,7 @@ pub fn parse_query(query: &str) -> Result<ParsedQuery, String> {
             terms.push(t);
         }
     }
-    if terms.len() > QUERY_MAX_TERMS {
-        return Err(format!("查询词项过多：最多 {QUERY_MAX_TERMS} 个，收到 {} 个", terms.len()));
-    }
+    let keyword_limited = terms.len() > QUERY_MAX_TERMS;
     let mut needles = Vec::new();
     for run in runs(&norm) {
         match run.class {
@@ -677,12 +679,13 @@ pub fn parse_query(query: &str) -> Result<ParsedQuery, String> {
             _ => {}
         }
     }
-    let single_char = if scalars == 1 && terms.is_empty() {
+    let single_char = if !keyword_limited && scalars == 1 && terms.is_empty() {
         norm.chars().next()
     } else {
         None
     };
-    Ok(ParsedQuery { terms, needles, single_char })
+    if keyword_limited { terms.clear(); }
+    Ok(ParsedQuery { terms, needles, single_char, keyword_limited })
 }
 
 fn join_terms(terms: &[String]) -> String {
@@ -791,7 +794,7 @@ fn require_current_tokenizer_tx(tx: &rusqlite::Transaction, library_id: &str) ->
         .optional().map_err(|e| e.to_string())?;
     if let Some(version) = stored {
         if version != TOKENIZER_VERSION {
-            return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{version}），需重建索引后才能更新单篇索引"));
+            return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{version}），后台自动重建完成后才能更新单篇索引"));
         }
     }
     Ok(())
@@ -963,6 +966,7 @@ fn row_to_hit(r: &rusqlite::Row) -> rusqlite::Result<RawHit> {
 /// 单库检索：词项 AND 主检索 + 归一化原文核验（去掉偶然分散组合）；
 /// 单字查询走受限扫描（护栏 + incomplete 标记），不读原件。
 pub fn search_library(conn: &Connection, library_id: &str, q: &ParsedQuery) -> Result<(Vec<RawHit>, bool), String> {
+    if q.keyword_limited { return Ok((vec![],true)); }
     let (partition, _epoch): (i64, i64) = conn
         .query_row(
             "SELECT partitionNo, indexEpoch FROM kb_library_state WHERE libraryId=?1",
@@ -971,14 +975,14 @@ pub fn search_library(conn: &Connection, library_id: &str, q: &ParsedQuery) -> R
         )
         .optional()
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "该库尚未建立索引状态；请先重新扫描索引".to_string())?;
+        .ok_or_else(|| "该库索引尚未就绪；后台自动同步完成后可检索".to_string())?;
     // 检索闸门：库内词项由哪个 tokenizer 版本生成，就必须用同版本查询；
     // 版本不一致时 MATCH 会静默 0 命中，必须显式要求重建，不能把“索引需重建”显示成“无匹配结果”。
     let stored: Option<String> = conn
         .query_row("SELECT tokenizerVersion FROM kb_library_state WHERE libraryId=?1", [library_id], |r| r.get(0))
         .optional().map_err(|e| e.to_string())?;
     if stored.as_deref().is_some_and(|v| v != TOKENIZER_VERSION) {
-        return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{}），需重建索引后才能检索", stored.unwrap_or_default()));
+        return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{}），后台自动重建完成后可检索", stored.unwrap_or_default()));
     }
     if q.terms.is_empty() {
         return scan_literal(conn, library_id, q);
@@ -1013,7 +1017,7 @@ pub fn search_library(conn: &Connection, library_id: &str, q: &ParsedQuery) -> R
 /// 超护栏标 incomplete，不是「全库无结果」。
 fn literal_normalize(text:&str)->String{normalize(text).chars().map(|c|{let mut lower=c.to_lowercase();let a=lower.next().unwrap_or(c);if lower.next().is_none(){a}else{c}}).collect()}
 #[cfg(test)]
-fn scan_single_char(conn:&Connection,library_id:&str,ch:char)->Result<(Vec<RawHit>,bool),String>{scan_literal(conn,library_id,&ParsedQuery{terms:vec![],needles:vec![ch.to_string()],single_char:Some(ch)})}
+fn scan_single_char(conn:&Connection,library_id:&str,ch:char)->Result<(Vec<RawHit>,bool),String>{scan_literal(conn,library_id,&ParsedQuery{terms:vec![],needles:vec![ch.to_string()],single_char:Some(ch),keyword_limited:false})}
 fn scan_literal(conn: &Connection, library_id: &str, q: &ParsedQuery) -> Result<(Vec<RawHit>, bool), String> {
     let sql = format!(
         "SELECT c.noteId, c.relativeUri, c.title, c.heading, c.chunkKey, c.ordinal, 0.0 AS score, c.text, c.kind
@@ -1169,7 +1173,7 @@ fn read_note_chunk_conn(
     max_bytes: Option<usize>,
 ) -> Result<ChunkView, String> {
     let Some(generation) = current_generation(conn, library_id, note_id)? else {
-        return Err("INDEX_PENDING|该笔记尚无已发布索引；请先重新扫描索引".into());
+        return Err("INDEX_PENDING|该笔记尚无已发布索引；后台自动同步完成后可检索".into());
     };
     let Some(row) = load_chunk(conn, library_id, note_id, &generation, ordinal)? else {
         return Err("CURSOR_INVALID|读取位置不存在或已越界；请重新检索".into());
@@ -1512,7 +1516,9 @@ mod tests {
         let ok = parse_query("一二三四五六七八九十").unwrap();
         assert_eq!(ok.terms.len(), 9, "10 个不同汉字 → 9 个二字组（重复二字组去重）");
         let many: String = (0..20).map(|i| format!(" w{i:02}")).collect();
-        assert!(parse_query(&many).is_err(), "超过 16 个词项应拒绝");
+        let limited=parse_query(&many).unwrap();
+        assert!(limited.keyword_limited, "超过 16 个词项应标记关键词受限并保留语义通道");
+        assert!(limited.terms.is_empty()&&!limited.needles.is_empty());
         let single = parse_query("知").unwrap();
         assert!(single.terms.is_empty() && single.single_char == Some('知'), "单字中文走受限扫描");
         let latin = parse_query("a").unwrap();

@@ -15,7 +15,9 @@
 //! 未验证：真实网络抓取（DuckDuckGo/Bing/Tavily 结果页结构随版本变化）需实际联网复验；
 //! SSRF 仅做主机名/字面 IP 黑名单，未做 DNS 解析防重绑定（见 LLD 限制）。
 
-use crate::commands::ai_tools::ToolContext;
+#![allow(dead_code)] // CR-138 过渡期：旧引擎实现保留以对照，联网搜索已改走 search_web
+
+use crate::commands::ai_tools::{file_scope::{AccessPolicy, PathProof}, ToolContext};
 use crate::db;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -33,7 +35,7 @@ const SECRET_TAVILY: &str = "search.tavily";
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
-fn setting_get(conn: &rusqlite::Connection, scope: &str, key: &str) -> Option<String> {
+pub(crate) fn setting_get(conn: &rusqlite::Connection, scope: &str, key: &str) -> Option<String> {
     conn.query_row(
         "SELECT value FROM setting_default WHERE scope=?1 AND key=?2",
         [scope, key],
@@ -43,7 +45,7 @@ fn setting_get(conn: &rusqlite::Connection, scope: &str, key: &str) -> Option<St
     .flatten()
 }
 
-fn setting_set(conn: &rusqlite::Connection, scope: &str, key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn setting_set(conn: &rusqlite::Connection, scope: &str, key: &str, value: &str) -> Result<(), String> {
     conn.execute(
         "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES(?1,?2,?3,?4)
          ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value, updatedAt=excluded.updatedAt",
@@ -58,14 +60,14 @@ fn secrets_file(data_dir: &Path) -> PathBuf {
     data_dir.join("secrets").join("search.json")
 }
 
-fn read_secrets(data_dir: &Path) -> BTreeMap<String, String> {
+pub(crate) fn read_secrets(data_dir: &Path) -> BTreeMap<String, String> {
     std::fs::read_to_string(secrets_file(data_dir))
         .ok()
         .and_then(|s| serde_json::from_str::<BTreeMap<String, String>>(&s).ok())
         .unwrap_or_default()
 }
 
-fn write_secrets(data_dir: &Path, map: &BTreeMap<String, String>) -> Result<(), String> {
+pub(crate) fn write_secrets(data_dir: &Path, map: &BTreeMap<String, String>) -> Result<(), String> {
     let path = secrets_file(data_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("密钥目录不可写：{e}"))?;
@@ -76,12 +78,14 @@ fn write_secrets(data_dir: &Path, map: &BTreeMap<String, String>) -> Result<(), 
 
 // ---------- 项目与授权目录 ----------
 fn resolve_project(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+    let bound = ctx.project_id.as_deref().filter(|v| !v.trim().is_empty())
+        .ok_or("本地搜索要求可信项目绑定；模型参数不能建立或切换项目")?;
     if let Some(pid) = args.get("projectId").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) {
-        return Ok(pid.to_string());
+        if pid != bound {
+            return Err("搜索项目与会话绑定不一致".into());
+        }
     }
-    ctx.project_id
-        .clone()
-        .ok_or_else(|| "会话未绑定项目且未提供 projectId".to_string())
+    Ok(bound.to_owned())
 }
 
 fn scope_for_session(session_id: &str) -> String {
@@ -205,6 +209,7 @@ fn out_of_scope_error(sub: Option<&str>) -> String {
 pub fn search_session_scope_get(session_id: String) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::chat::require_user_session(conn, &session_id)?;
     let project_id: Option<String> = conn
         .query_row("SELECT projectId FROM session WHERE id=?1", [&session_id], |r| r.get(0))
         .ok()
@@ -229,6 +234,7 @@ pub fn search_session_scope_get(session_id: String) -> Result<Value, String> {
 pub fn search_session_dirs_add(session_id: String, dir: String) -> Result<Vec<String>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::chat::require_user_session(conn, &session_id)?;
     let c = canonical_dir(&dir)?;
     let mut dirs = session_extra_dirs(conn, &session_id);
     if !dirs.contains(&c) {
@@ -245,6 +251,7 @@ pub fn search_session_dirs_add(session_id: String, dir: String) -> Result<Vec<St
 pub fn search_session_dirs_remove(session_id: String, dir: String) -> Result<Vec<String>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::chat::require_user_session(conn, &session_id)?;
     let target = std::fs::canonicalize(dir.trim())
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| dir.trim().to_string());
@@ -258,74 +265,47 @@ pub fn search_session_dirs_remove(session_id: String, dir: String) -> Result<Vec
     Ok(dirs)
 }
 
-/// 读取联网搜索配置（不含密钥明文，只返回是否已配置）。
+/// 读取联网搜索配置（不含密钥明文，只返回是否已配置及各引擎状态）。
 #[tauri::command]
 pub fn search_config_get() -> Result<Value, String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let backend = setting_get(conn, "global", K_BACKEND).unwrap_or_else(|| "default".into());
-    let tavily_base = setting_get(conn, "global", K_TAVILY_BASE).unwrap_or_else(|| "https://api.tavily.com".into());
-    let timeout: i64 = setting_get(conn, "global", K_TIMEOUT).and_then(|v| v.parse().ok()).unwrap_or(20);
-    let max_results: i64 = setting_get(conn, "global", K_MAXRESULTS).and_then(|v| v.parse().ok()).unwrap_or(10);
-    let web_fetch_enabled = setting_get(conn, "global", K_WEBFETCH).map(|v| v != "0").unwrap_or(true);
-    let has_tavily_key = data_root(conn)
-        .ok()
-        .map(|d| read_secrets(&d).contains_key(SECRET_TAVILY))
-        .unwrap_or(false);
-    Ok(json!({
-        "backend": backend,
-        "tavilyBaseUrl": tavily_base,
-        "hasTavilyKey": has_tavily_key,
-        "timeoutSec": timeout,
-        "maxResults": max_results,
-        "webFetchEnabled": web_fetch_enabled,
-    }))
+    crate::commands::search_web::config_snapshot()
 }
 
 /// 保存联网搜索配置。tavilyKey 为 None 表示不改，空串表示清空。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn search_config_set(
-    backend: String,
+    engines: Option<Vec<String>>,
     tavily_base_url: Option<String>,
     tavily_key: Option<String>,
     timeout_sec: Option<i64>,
     max_results: Option<i64>,
+    cache_ttl_min: Option<i64>,
+    safe_search: Option<String>,
+    bing_market: Option<String>,
     web_fetch_enabled: Option<bool>,
 ) -> Result<(), String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let backend = backend.trim();
-    if backend != "default" && backend != "tavily" {
-        return Err("未知搜索后端".into());
-    }
-    setting_set(conn, "global", K_BACKEND, backend)?;
-    if let Some(base) = tavily_base_url.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        setting_set(conn, "global", K_TAVILY_BASE, base)?;
-    }
-    if let Some(t) = timeout_sec {
-        setting_set(conn, "global", K_TIMEOUT, &t.clamp(3, 120).to_string())?;
-    }
-    if let Some(m) = max_results {
-        setting_set(conn, "global", K_MAXRESULTS, &m.clamp(1, 30).to_string())?;
-    }
-    if let Some(b) = web_fetch_enabled {
-        setting_set(conn, "global", K_WEBFETCH, if b { "1" } else { "0" })?;
-    }
-    if let Some(key) = tavily_key {
-        let data_dir = data_root(&conn)?;
-        let mut map = read_secrets(&data_dir);
-        if key.trim().is_empty() {
-            map.remove(SECRET_TAVILY);
-        } else {
-            map.insert(SECRET_TAVILY.to_string(), key.trim().to_string());
-        }
-        write_secrets(&data_dir, &map)?;
-    }
-    Ok(())
+    crate::commands::search_web::config_save(
+        engines,
+        tavily_base_url,
+        tavily_key,
+        timeout_sec,
+        max_results,
+        cache_ttl_min,
+        safe_search,
+        bing_market,
+        web_fetch_enabled,
+    )
+}
+
+/// 测试单个搜索引擎（不走回退链，直测该引擎）。
+#[tauri::command]
+pub fn search_engine_test(engine: String) -> Result<Value, String> {
+    Ok(crate::commands::search_web::test_engine(engine.trim()))
 }
 
 /// 反推应用数据根：setting_default 里没有直接存 data_dir，这里从 DB 文件位置推得。
-fn data_root(conn: &rusqlite::Connection) -> Result<PathBuf, String> {
+pub(crate) fn data_root(conn: &rusqlite::Connection) -> Result<PathBuf, String> {
     // db 文件位于 <root>/db/workbench.db；用 PRAGMA database_list 取路径。
     let mut stmt = conn.prepare("PRAGMA database_list").map_err(|e| e.to_string())?;
     let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
@@ -359,6 +339,35 @@ fn rel_display(root: &Path, p: &Path) -> String {
         .unwrap_or_else(|_| p.to_string_lossy().replace('\\', "/"))
 }
 
+fn current_search_scope(
+    ctx: &ToolContext,
+    project: &str,
+    roots: &[PathBuf],
+    policy: &AccessPolicy,
+) -> Result<(), String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    policy.ensure_current(conn, ctx)?;
+    if search_roots(conn, ctx, project)? != roots {
+        return Err("FILE_SCOPE_CHANGED: 会话搜索范围已变化，请重新检索".into());
+    }
+    Ok(())
+}
+
+fn finish_search(
+    ctx: &ToolContext,
+    project: &str,
+    roots: &[PathBuf],
+    policy: &AccessPolicy,
+    proofs: &[PathProof],
+) -> Result<(), String> {
+    current_search_scope(ctx, project, roots, policy)?;
+    for proof in proofs {
+        proof.verify(policy)?;
+    }
+    current_search_scope(ctx, project, roots, policy)
+}
+
 /// fs_grep：在项目授权目录内按正则检索文件内容。
 pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let project_id = resolve_project(ctx, args)?;
@@ -384,16 +393,19 @@ pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, Str
         None => None,
     };
 
-    let (roots, starts) = {
+    let (authorized_roots, roots, starts, policy) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        let roots = search_roots(conn, ctx, &project_id)?;
+        let authorized_roots = search_roots(conn, ctx, &project_id)?;
+        let policy = AccessPolicy::load(conn, ctx, &project_id)?;
+        let roots: Vec<_> = authorized_roots.iter().filter(|root| policy.visible_entry(root)).cloned().collect();
         let mut starts: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut scope_miss = false;
         let mut last_err: Option<String> = None;
         for root in &roots {
             match start_under_root(root, sub_path) {
-                Ok(start) => starts.push((root.clone(), start)),
+                Ok(start) if policy.visible_entry(&start) => starts.push((root.clone(), start)),
+                Ok(_) => last_err = Some("KNOWLEDGE_OR_PRIVATE_SCOPE_DENIED: 搜索起点不在允许读取的范围内".into()),
                 Err(e) if e == "OUT_OF_SCOPE" => scope_miss = true,
                 Err(e) => last_err = Some(e),
             }
@@ -405,15 +417,18 @@ pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, Str
                 last_err.unwrap_or_else(|| "没有可搜索的目录".into())
             });
         }
-        (roots, starts)
+        (authorized_roots, roots, starts, policy)
     };
 
     let mut matches: Vec<Value> = Vec::new();
+    let mut proofs = Vec::new();
     let mut truncated = false;
     'outer: for (root, start) in &starts {
+        let filter = policy.clone();
         let walker = ignore::WalkBuilder::new(start)
             .standard_filters(true)
             .follow_links(false)
+            .filter_entry(move |entry| filter.visible_entry(entry.path()))
             .build();
         for ent in walker.flatten() {
             if matches.len() >= max_results {
@@ -430,29 +445,28 @@ pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, Str
                     continue;
                 }
             }
-            let meta = match std::fs::metadata(path) {
-                Ok(m) => m,
+            current_search_scope(ctx, &project_id, &authorized_roots, &policy)?;
+            let file = match policy.open(root, path) {
+                Ok(file) => file,
                 Err(_) => continue,
             };
-            if meta.len() > MAX_FILE_BYTES {
-                continue;
-            }
-            let mut sample = vec![0u8; 8192];
-            let mut f = match std::fs::File::open(path) {
-                Ok(f) => f,
-                Err(_) => continue,
+            let bytes = match file.bytes(MAX_FILE_BYTES) {
+                Ok(bytes) if !is_probably_binary(&bytes) => bytes,
+                _ => continue,
             };
-            let n = f.read(&mut sample).unwrap_or(0);
-            if is_probably_binary(&sample[..n]) {
-                continue;
-            }
-            drop(f);
-            let content = match std::fs::read_to_string(path) {
+            let content = match String::from_utf8(bytes) {
                 Ok(c) => c,
                 Err(_) => continue,
             };
+            file.verify()?;
+            current_search_scope(ctx, &project_id, &authorized_roots, &policy)?;
+            let mut recorded = false;
             for (i, line) in content.lines().enumerate() {
                 if re.is_match(line) {
+                    if !recorded {
+                        proofs.push(file.proof_bytes(content.as_bytes()));
+                        recorded = true;
+                    }
                     matches.push(json!({
                         "path": path.to_string_lossy().to_string(),
                         "relative": rel_display(root, path),
@@ -467,6 +481,7 @@ pub(crate) fn tool_fs_grep(ctx: &ToolContext, args: &Value) -> Result<Value, Str
             }
         }
     }
+    finish_search(ctx, &project_id, &authorized_roots, &policy, &proofs)?;
     Ok(json!({
         "matches": matches,
         "count": matches.len(),
@@ -495,18 +510,27 @@ pub(crate) fn tool_fs_glob(ctx: &ToolContext, args: &Value) -> Result<Value, Str
         .map_err(|e| format!("glob 无效：{e}"))?;
     let matcher = glob.compile_matcher();
 
-    let roots = {
+    let (authorized_roots, roots, policy) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        search_roots(conn, ctx, &project_id)?
+        let authorized = search_roots(conn, ctx, &project_id)?;
+        let policy = AccessPolicy::load(conn, ctx, &project_id)?;
+        let roots: Vec<_> = authorized.iter().filter(|root| policy.visible_entry(root)).cloned().collect();
+        if roots.is_empty() {
+            return Err("KNOWLEDGE_OR_PRIVATE_SCOPE_DENIED: 当前搜索根没有允许读取的范围".into());
+        }
+        (authorized, roots, policy)
     };
 
     let mut files: Vec<Value> = Vec::new();
+    let mut proofs = Vec::new();
     let mut truncated = false;
     'outer: for root in &roots {
+        let filter = policy.clone();
         let walker = ignore::WalkBuilder::new(root)
             .standard_filters(true)
             .follow_links(false)
+            .filter_entry(move |entry| filter.visible_entry(entry.path()))
             .build();
         for ent in walker.flatten() {
             if files.len() >= max_results {
@@ -520,6 +544,13 @@ pub(crate) fn tool_fs_glob(ctx: &ToolContext, args: &Value) -> Result<Value, Str
             let rel = rel_display(root, path);
             let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if matcher.is_match(rel.as_str()) || matcher.is_match(fname) {
+                current_search_scope(ctx, &project_id, &authorized_roots, &policy)?;
+                let file = match policy.open(root, path) {
+                    Ok(file) => file,
+                    Err(_) => continue,
+                };
+                file.verify()?;
+                proofs.push(file.proof());
                 files.push(json!({
                     "path": path.to_string_lossy().to_string(),
                     "relative": rel,
@@ -527,6 +558,7 @@ pub(crate) fn tool_fs_glob(ctx: &ToolContext, args: &Value) -> Result<Value, Str
             }
         }
     }
+    finish_search(ctx, &project_id, &authorized_roots, &policy, &proofs)?;
     Ok(json!({
         "files": files,
         "count": files.len(),
@@ -747,93 +779,77 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// web_search：默认免 key 抓取（DuckDuckGo → Bing 备用）；可配 Tavily，失败回退默认。
-pub(crate) fn tool_web_search(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+/// web_search：按启用的引擎与回退顺序搜索（CR-138 核心机制在 search_web）。
+pub(crate) fn tool_web_search(_ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let query = args.get("query").and_then(Value::as_str).map(str::trim).unwrap_or("");
     if query.is_empty() {
         return Err("缺少必填参数：query".into());
     }
-    let (configured_backend, timeout, default_count, tavily_base, tavily_key) = {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        let be = setting_get(conn, "global", K_BACKEND).unwrap_or_else(|| "default".into());
-        let to: u64 = setting_get(conn, "global", K_TIMEOUT).and_then(|v| v.parse().ok()).unwrap_or(20);
-        let dc: usize = setting_get(conn, "global", K_MAXRESULTS).and_then(|v| v.parse().ok()).unwrap_or(10);
-        let base = setting_get(conn, "global", K_TAVILY_BASE).unwrap_or_else(|| "https://api.tavily.com".into());
-        let key = data_root(conn).ok().map(|d| read_secrets(&d).get(SECRET_TAVILY).cloned()).flatten();
-        (be, to, dc, base, key)
-    };
-    let count: usize = args.get("count").and_then(Value::as_i64).map(|v| v.clamp(1, 30) as usize).unwrap_or(default_count);
-    let req_backend = args.get("backend").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
-    let backend = req_backend.unwrap_or(configured_backend.as_str());
-
-    let mut fallback_note: Option<String> = None;
-    if backend == "tavily" {
-        if let Some(k) = tavily_key.filter(|k| !k.trim().is_empty()) {
-            match tavily_search(&tavily_base, &k, query, count, timeout) {
-                Ok(results) => {
-                    return Ok(json!({"results": results, "count": results.len(), "backend": "tavily", "fetchedAt": crate::models::now_ms()}));
-                }
-                Err(e) => fallback_note = Some(format!("Tavily 失败，已回退 DuckDuckGo：{e}")),
-            }
-        } else {
-            fallback_note = Some("未配置 Tavily 密钥，已回退 DuckDuckGo".into());
-        }
-    }
-
-    let results = match ddg_search(query, count, timeout) {
-        Ok(r) => r,
-        Err(e1) => match bing_search(query, count, timeout) {
-            Ok(r) => r,
-            Err(e2) => return Err(format!("联网搜索失败（DuckDuckGo：{e1}；Bing：{e2}）")),
-        },
-    };
-    Ok(json!({
-        "results": results,
-        "count": results.len(),
-        "backend": "default",
-        "note": fallback_note,
-        "fetchedAt": crate::models::now_ms(),
-    }))
+    let count = args.get("count").and_then(Value::as_i64).map(|v| v as usize);
+    let engine = args.get("engine").and_then(Value::as_str);
+    let time = args.get("timeRange");
+    crate::commands::search_web::run_search(query, count, time, engine)
 }
 
-/// web_fetch：抓取网页并转为 AI 阅读友好的 Markdown。
-pub(crate) fn tool_web_fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+/// advanced_search：带时间过滤的联网搜索（复用统一回退与缓存）。
+pub(crate) fn tool_advanced_search(_ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let query = args.get("query").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if query.is_empty() {
+        return Err("缺少必填参数：query".into());
+    }
+    let count = args.get("maxResults").and_then(Value::as_i64).map(|v| v as usize);
+    let engine = args.get("engine").and_then(Value::as_str);
+    let time = args.get("timeRange");
+    crate::commands::search_web::run_search(query, count, time, engine)
+}
+
+/// multi_search：并发多引擎，按 URL 合并去重并标注 seenIn。
+pub(crate) fn tool_multi_search(_ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let query = args.get("query").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if query.is_empty() {
+        return Err("缺少必填参数：query".into());
+    }
+    let max = args.get("maxResults").and_then(Value::as_i64).map(|v| v as usize);
+    let engines: Option<Vec<String>> = args
+        .get("engines")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
+    crate::commands::search_web::run_multi(query, max, engines.as_ref())
+}
+
+/// platform_search：平台/垂直站点检索（GitHub / Hacker News / Stack Overflow）。
+pub(crate) fn tool_platform_search(_ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let platform = args.get("platform").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if platform.is_empty() {
+        return Err("缺少必填参数：platform".into());
+    }
+    let query = args.get("query").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if query.is_empty() {
+        return Err("缺少必填参数：query".into());
+    }
+    let max = args.get("maxResults").and_then(Value::as_i64).map(|v| v as usize);
+    crate::commands::search_web::run_platform(platform, query, max)
+}
+
+/// video_search：Bing / DuckDuckGo 互回退的视频站内检索。
+pub(crate) fn tool_video_search(_ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let query = args.get("query").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if query.is_empty() {
+        return Err("缺少必填参数：query".into());
+    }
+    let source = args.get("source").and_then(Value::as_str);
+    let max = args.get("maxResults").and_then(Value::as_i64).map(|v| v as usize);
+    crate::commands::search_web::run_video(query, source, max)
+}
+
+/// web_fetch：抓取网页并转为 AI 阅读友好正文（字符集/挑战页/链接绝对化见 search_web）。
+pub(crate) fn tool_web_fetch(_ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let url = args.get("url").and_then(Value::as_str).map(str::trim).unwrap_or("");
     if url.is_empty() {
         return Err("缺少必填参数：url".into());
     }
-    url_allowed(url)?;
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let enabled = setting_get(conn, "global", K_WEBFETCH).map(|v| v != "0").unwrap_or(true);
-    let timeout: u64 = setting_get(conn, "global", K_TIMEOUT).and_then(|v| v.parse().ok()).unwrap_or(20);
-    drop(guard);
-    if !enabled {
-        return Err("网页抓取已在设置中关闭".into());
-    }
-    let max_chars: usize = args.get("maxChars").and_then(Value::as_i64).map(|v| v.clamp(500, 200_000) as usize).unwrap_or(20_000);
-
-    let (ctype, body) = http_get_text(url, timeout, 8 * 1024 * 1024)?;
-    let content = if ctype.contains("html") || body.trim_start().starts_with('<') {
-        match htmd::convert(&body) {
-            Ok(md) => md,
-            Err(e) => return Err(format!("网页正文解析失败：{e}")),
-        }
-    } else if ctype.contains("json") || ctype.contains("text") || ctype.is_empty() {
-        body
-    } else {
-        return Err(format!("暂不支持的网页类型：{ctype}"));
-    };
-    let truncated = content.chars().count() > max_chars;
-    let content: String = content.chars().take(max_chars).collect();
-    Ok(json!({
-        "url": url,
-        "format": "markdown",
-        "content": content,
-        "truncated": truncated,
-        "contentType": ctype,
-    }))
+    let max = args.get("maxChars").and_then(Value::as_i64).map(|v| v as usize);
+    crate::commands::search_web::run_fetch(url, max)
 }
 
 // ---------- 单测（不联网的部分） ----------

@@ -1,17 +1,19 @@
-import { Icon } from "@/components/icons";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { CliLogo, Icon } from "@/components/icons";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { renderMarkdown } from "@/components/ui";
 import { useToast } from "@/components/ui";
 import type { ToastKind } from "@/components/ui";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { AttachmentMeta, ChatMessage, ContextRef } from "@/api";
+import { chatApproveTool } from "@/api";
 import { requestLocate } from "@/modules/locate";
 import { ThinkingIndicator } from "./ThinkingIndicator";
-import { toolDisplayName } from "./sessionRuntime";
+import { formatDur, subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
 import { AttachmentImages, ImageGallery, type GalleryItem } from "./AttachmentImages";
 import { decodeImgSrc, imgFallbackPath, resolveImgPath } from "./imageSource";
-import { changedInputPaths, classifyTool, formatMessageDuration, presentAgent, presentToolInput, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
+import { changedInputPaths, classifyTool, formatMessageDuration, formatWorkDuration, presentAgent, presentToolInput, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
 import { TurnNavigator, type TurnNavItem } from "./TurnNavigator";
+import { presentTerminalError, promoteLastTerminalFailure } from "./chatErrors";
 import "./message-zcode.css";
 
 /**
@@ -44,18 +46,39 @@ export interface UiMessage {
   streaming?: boolean;
   /** CR-056：思考阶段耗时（毫秒）。未知时仅显示思考，不编造时长。 */
   thinkingMs?: number | null;
+  /** BUG-040：宿主实测整轮时长，旧历史不按消息创建时间猜测。 */
+  workDurationMs?: number | null;
+  workDurationSource?: string | null;
+  workStartedAt?: number | null;
   /** 来源标签：cli/model/agent 等，未知时由渲染层显示可读未知状态。 */
   sourceLabel?: string | null;
   producerId?: string | null;
   producerTask?: string | null;
   /** 产生这条内容的 CLI；子智能体未单独上报时继承父轮 CLI。 */
   cli?: string | null;
+  /** 宿主确认已启动的 CLI；不得从请求参数、任务名称或父轮 CLI 推断。 */
+  actualCli?: string | null;
+  requestedCli?: string | null;
+  /** CR-122：原始派发身份与独立执行代次，展示合并不修改协议消息。 */
+  parentToolCallId?: string | null;
+  agentGeneration?: number | null;
+  fullTask?: string | null;
+  agentDuration?: string | null;
+  agentTokens?: string | null;
+  agentRawInput?: string | null;
+  agentRawResult?: string | null;
   /** CR-056：system 消息的 kind（context-breakpoint = 上下文断点卡；retrying/recovered = 流式重连提示）。 */
   kind?: string | null;
   /** CR-102：流式重连提示的结构化字段（仅 kind=retrying/recovered 使用）。 */
   retryAttempt?: number | null;
   retryMax?: number | null;
   retryDetail?: string | null;
+  /** BUG-033：终态失败所属后端轮次；用于快照去重、稳定 ID 与回读定位。 */
+  turnId?: string | null;
+  /** CR-127：失败原始详情（已脱敏）；缺失时详情回退到 content。 */
+  errorDetail?: string | null;
+  approvalId?: string;
+  approvalStatus?: "pending" | "allowed" | "denied" | "ended";
 }
 
 export interface OfficeFileRef {
@@ -100,7 +123,7 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
   const u = (meta.usage ?? null) as { inputTokens?: number; outputTokens?: number } | null;
   return {
     id: m.id,
-    role: m.role,
+    role: meta.kind === "turnFailure" ? "error" : m.role,
     content: m.role === "tool_use" ? "" : m.content,
     thinking: typeof meta.thinking === "string" ? meta.thinking : null,
     toolId: typeof meta.toolId === "string" ? meta.toolId : null,
@@ -119,6 +142,13 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
     producerTask: typeof meta.producerTask === "string" ? meta.producerTask : null,
     kind: typeof meta.kind === "string" ? meta.kind : null,
     thinkingMs: typeof meta.thinkingMs === "number" ? meta.thinkingMs : null,
+    workDurationMs: typeof meta.workDurationMs === "number" && Number.isFinite(meta.workDurationMs) && meta.workDurationMs >= 0 ? meta.workDurationMs : null,
+    workDurationSource: typeof meta.workDurationSource === "string" ? meta.workDurationSource : null,
+    parentToolCallId: typeof meta.parentToolCallId === "string" ? meta.parentToolCallId : null,
+    agentGeneration: typeof meta.generation === "number" ? meta.generation : null,
+    fullTask: typeof meta.fullTask === "string" ? meta.fullTask : null,
+    turnId: typeof meta.turnId === "string" ? meta.turnId : null,
+    errorDetail: typeof meta.errorDetail === "string" ? meta.errorDetail : null,
   };
 }
 
@@ -393,6 +423,79 @@ interface ToolPair {
 type ToolItem = { kind: "tool"; pair: ToolPair; part: "call" | "result" | "both" };
 type Block = UiMessage | ToolItem;
 
+function sameSubagentRun(row: SubagentRow, generation: number, parentToolCallId: string | null | undefined, agentId: string | null | undefined): boolean {
+  return (row.generation ?? 1) === generation
+    && (!agentId || row.id === agentId)
+    && (row.parentToolCallId ? row.parentToolCallId === parentToolCallId : !!agentId && row.id === agentId);
+}
+
+const cliBrandName = (cli?: string | null): string | null => cli === "codex" ? "Codex" : cli === "claude" ? "Claude Code" : cli === "grok" ? "Grok" : null;
+const supportedCli = (cli: unknown): string | null => typeof cli === "string" && cliBrandName(cli) ? cli : null;
+
+function withSubagentRuntime(row: SubagentRow, message?: UiMessage): UiMessage {
+  return mkMsg({
+    ...message, id: message?.id ?? `subagent-${row.id}-${row.generation ?? 1}`, role: "subagent",
+    producerId: row.id, producerTask: row.title, fullTask: row.fullTask,
+    parentToolCallId: row.parentToolCallId ?? message?.parentToolCallId, agentGeneration: row.generation ?? 1,
+    cli: row.cli ?? message?.cli, sourceLabel: row.status, content: row.output ?? message?.content ?? "",
+    actualCli: row.startedCli ?? message?.actualCli ?? null,
+    agentDuration: row.duration ?? (row.startedAt != null ? formatDur(Math.max(0, (row.endedAt ?? Date.now()) - row.startedAt)) : null), agentTokens: row.tokens, isError: row.status === "失败",
+    createdAt: message?.createdAt ?? row.startedAt,
+  });
+}
+
+/** 持久化工具与运行时代理是同一次派发的两种投影，仅按真实身份关联。 */
+export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly SubagentRow[] = []): UiMessage[] {
+  const calls = msgs.filter(m => m.role === "tool_use" && (m.toolName === "subagent" || m.toolName === "codex_spawn_agent") && m.toolId);
+  const replacements = new Map<string, UiMessage>();
+  const consumed = new Set<string>();
+  for (const call of calls) {
+    const result = msgs.find(m => m.role === "tool_result" && m.toolId === call.toolId);
+    const input = parseJson<Record<string, unknown>>(call.inputJson) ?? {};
+    const output = parseJson<Record<string, unknown>>(result?.content ?? null) ?? {};
+    const native = call.toolName === "codex_spawn_agent";
+    const agentId = typeof output.agentId === "string" ? (native ? `codex-native:${output.agentId}` : output.agentId) : null;
+    const generation = typeof output.generation === "number" ? output.generation : 1;
+    const liveMessage = msgs.find(m => !consumed.has(m.id) && m.role === "subagent" && (m.agentGeneration ?? 1) === generation
+      && (!agentId || !m.producerId || m.producerId === agentId)
+      && (m.parentToolCallId ? m.parentToolCallId === call.toolId : agentId != null && m.producerId === agentId));
+    const runtime = subagents.find(row => sameSubagentRun(row, generation, call.toolId, agentId ?? liveMessage?.producerId));
+    const live = runtime ? withSubagentRuntime(runtime, liveMessage) : liveMessage;
+    const fullTask = live?.fullTask || (typeof output.fullTask === "string" ? output.fullTask : typeof input.task === "string" ? input.task : "");
+    const name = live?.producerTask || subagentTaskName(typeof output.taskName === "string" ? output.taskName : typeof input.taskName === "string" ? input.taskName : native ? fullTask.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 60) : null, fullTask);
+    const receiptState = output.source === "nestcraft_dispatch" ? output.status === "done" || output.status === "completed" ? "已完成"
+      : output.status === "failed" && output.processStarted === true ? "执行失败" : output.status === "failed" || output.status === "launch_failed" ? "启动失败"
+      : output.status === "stopped" ? "已停止" : output.status === "not_dispatched" ? "未派发" : null : null;
+    const state = live?.sourceLabel || receiptState || (result?.isError || output.status === "failed" ? "启动失败" : call.streaming && output.status === "async_launched" ? "派发中" : result ? "历史记录 · 当前状态未知" : call.streaming ? "派发中" : "派发结果未记录");
+    // async_launched 只证明登记成功；原生完成的 spawn 或宿主启动证据才证明实际执行器。
+    const resultCli = result && agentId
+      ? native && !result.isError && output.status === "completed" ? "codex" : output.processStarted === true ? supportedCli(output.actualCli) : null
+      : null;
+    const card = mkMsg({
+      ...live, id: call.id, role: "subagent", producerId: live?.producerId ?? (resultCli ? agentId : null),
+      producerTask: name, fullTask, parentToolCallId: call.toolId, agentGeneration: generation,
+      cli: live?.cli ?? resultCli,
+      actualCli: supportedCli(live?.actualCli) ?? resultCli,
+      requestedCli: supportedCli(input.cli),
+      content: live?.content || (output.source === "nestcraft_dispatch" && typeof output.output === "string" ? output.output : result?.isError ? native ? "Codex 未能启动子智能体。" : result.content : ""), sourceLabel: state,
+      agentDuration: live?.agentDuration ?? (output.source === "nestcraft_dispatch" && typeof output.durationMs === "number" && Number.isFinite(output.durationMs) && output.durationMs >= 0 ? formatMessageDuration(output.durationMs) : null),
+      agentTokens: live?.agentTokens ?? (output.source === "nestcraft_dispatch" && typeof output.tokens === "number" && Number.isFinite(output.tokens) && output.tokens >= 0 ? String(output.tokens) : null),
+      isError: live?.isError || result?.isError || false, createdAt: call.createdAt ?? live?.createdAt,
+      agentRawInput: call.inputJson, agentRawResult: result?.content ?? null,
+    });
+    replacements.set(call.id, card);
+    if (result) consumed.add(result.id);
+    if (liveMessage) consumed.add(liveMessage.id);
+  }
+  // 续接代次各有独立卡片，不把后续结果覆盖到首代派发卡。
+  return msgs.filter(m => !consumed.has(m.id)).map(m => {
+    const replacement = replacements.get(m.id);
+    if (replacement) return replacement;
+    const runtime = m.role === "subagent" && subagents.find(row => sameSubagentRun(row, m.agentGeneration ?? 1, m.parentToolCallId, m.producerId));
+    return runtime ? withSubagentRuntime(runtime, m) : m;
+  });
+}
+
 function buildBlocks(msgs: UiMessage[]): Block[] {
   const out: Block[] = [];
   const pending = new Map<string, ToolItem>();
@@ -423,12 +526,36 @@ function buildBlocks(msgs: UiMessage[]): Block[] {
   return out;
 }
 
-function ToolSummaryIcon({ category }: { category: ToolCategory }) {
-  return <Icon name={category === "change" ? "edit" : category === "run" ? "terminal" : category === "explore" ? "search" : "wrench"} size={16} />;
+/** CR-116（UI-CR116-v2）：过程图标统一为 20px 容器 + 14px 线性图形。 */
+function ProcessIcon(props: { kind: ToolCategory | "thinking" | "agent" | "group"; failed?: boolean }) {
+  const { kind, failed } = props;
+  const tone = kind === "thinking" ? "think" : kind === "agent" ? "agent" : kind === "group" ? "group" : "tool";
+  return <span className={`chat-ico chat-ico-${tone}${failed ? " is-fail" : ""}`} aria-hidden="true">
+    <ProcessIconGlyph kind={kind} />
+  </span>;
 }
 
-function BrainOutline() {
-  return <svg className="chat-thinking-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5c-1-3-6-2-6 1-3 0-4 5-2 7-1 3 1 6 4 6 0 3 4 3 4 0V5Zm0 0c1-3 6-2 6 1 3 0 4 5 2 7 1 3-1 6-4 6 0 3-4 3-4 0" /><path d="M6 6c0 2 1 3 3 3M4 13c2-1 4 0 4 2M18 6c0 2-1 3-3 3m5 4c-2-1-4 0-4 2" /></svg>;
+function ProcessIconGlyph({ kind }: { kind: ToolCategory | "thinking" | "agent" | "group" }) {
+  const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
+  if (kind === "thinking") {
+    return <svg viewBox="0 0 16 16" {...common}><path d="M3 4a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2v-2a2 2 0 0 1-1-2Z" /><path d="M5.5 6.5h.01M8 6.5h.01M10.5 6.5h.01" strokeWidth={1.9} /></svg>;
+  }
+  if (kind === "agent") {
+    return <svg viewBox="0 0 16 16" {...common}><circle cx="8" cy="3.5" r="1.75" /><circle cx="3.5" cy="12" r="1.75" /><circle cx="12.5" cy="12" r="1.75" /><path d="m7 5-2.5 5.5M9 5l2.5 5.5M5.5 12h5" /></svg>;
+  }
+  if (kind === "group") {
+    return <svg viewBox="0 0 16 16" {...common}><path d="m8 2 5.5 3L8 8 2.5 5Z" /><path d="M2.5 8 8 11l5.5-3M2.5 11 8 14l5.5-3" /></svg>;
+  }
+  if (kind === "change") {
+    return <svg viewBox="0 0 16 16" {...common}><path d="M11.5 2.5 13.5 4.5 6 12H4v-2Z" /><path d="M10 4l2 2M4 14h8" /></svg>;
+  }
+  if (kind === "run") {
+    return <svg viewBox="0 0 16 16" {...common}><rect x="2.5" y="3" width="11" height="10" rx="2" /><path d="m6 7 1.5 1.5L6 10M9 10h2" /></svg>;
+  }
+  if (kind === "explore") {
+    return <svg viewBox="0 0 16 16" {...common}><circle cx="7" cy="7" r="3.75" /><path d="m10 10 3.5 3.5" /></svg>;
+  }
+  return <svg viewBox="0 0 16 16" {...common}><path d="M9.5 2.5a3.4 3.4 0 0 0-4 4.5L2.7 10a1.6 1.6 0 0 0 2.3 2.3L8 9.5a3.4 3.4 0 0 0 4.5-4l-2 2-2-.5-.5-2Z" /></svg>;
 }
 
 function ToolBlock({ pair, part }: ToolItem) {
@@ -450,16 +577,18 @@ function ToolBlock({ pair, part }: ToolItem) {
     <div className="chat-msg">
       <div className={`chat-toolblock ${status}`}>
         <details className="chat-tool-detail">
-          <summary className="chat-tool-summary" aria-label={summary.text}><ToolSummaryIcon category={summary.category} /><span>{summary.text}</span><Icon className="chat-tool-chevron" name="chevronRight" size={14} /></summary>
-          <div className="chat-toolblock-head">
-            <span className="chat-tool-name">{toolDisplayName(pair.name) ?? pair.name ?? "工具调用"}{part === "result" && " · 结果"}</span>
-            <span className={`chat-tool-state st-${status}`}>{statusText}{exitCode != null && ` · 退出码 ${exitCode}`}</span>
+          <summary className="chat-tool-summary" aria-label={summary.text}><ProcessIcon kind={summary.category} failed={failed} /><span>{summary.text}</span><Icon className="chat-tool-chevron" name="chevronRight" size={14} /></summary>
+          <div className="chat-toolblock-body">
+            <div className="chat-toolblock-head">
+              <span className="chat-tool-name">{toolDisplayName(pair.name) ?? pair.name ?? "工具调用"}{part === "result" && " · 结果"}</span>
+              {" · "}<span className={`chat-tool-state st-${status}`}>{statusText}{exitCode != null && ` · 退出码 ${exitCode}`}</span>
+            </div>
+            {failureSummary && <div className="chat-tool-fail-summary" title={pair.result?.content}>{failureSummary}</div>}
+            {command !== null ? <pre className="chat-tool-command">{command || "（命令未记录）"}</pre> : inputText !== null && <pre>{inputText}</pre>}
+            {parametersText && parametersText !== "{}" && <pre title="输入参数">{parametersText}</pre>}
+            {output != null && <pre className={failed ? "chat-tool-err" : ""}>{output || "（无输出）"}</pre>}
+            {exitCode != null && <div className="chat-tool-exit">退出码 {exitCode}</div>}
           </div>
-          {failureSummary && <div className="chat-tool-fail-summary" title={pair.result?.content}>{failureSummary}</div>}
-          {command !== null ? <pre className="chat-tool-command">{command || "（命令未记录）"}</pre> : inputText !== null && <pre>{inputText}</pre>}
-          {parametersText && parametersText !== "{}" && <pre title="输入参数">{parametersText}</pre>}
-          {output != null && <pre className={failed ? "chat-tool-err" : ""}>{output || "（无输出）"}</pre>}
-          {exitCode != null && <div className="chat-tool-exit">退出码 {exitCode}</div>}
         </details>
       </div>
     </div>
@@ -486,30 +615,37 @@ function buildTurns(blocks: Block[]): Turn[] {
 
 function toolKey({ pair, part }: ToolItem) { return (part === "result" ? pair.resultMsg?.id : pair.useMsg?.id) ?? pair.toolId; }
 
-function ExecutionProcess({ blocks, working, visible, startedAt, endedAt, renderMessage }: {
+function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuration, durationSource, renderMessage }: {
   blocks: Block[];
   working: boolean;
   visible: boolean;
   startedAt?: number;
-  endedAt?: number;
+  recordedDuration?: number | null;
+  durationSource?: string | null;
   renderMessage: (m: UiMessage) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(working);
   const wasWorking = useRef(working);
   const [clock, setClock] = useState<number | undefined>();
+  const clockOrigin = useRef<{ start: number; offset: number; monotonic: number } | null>(null);
   useEffect(() => {
     if (wasWorking.current !== working) setOpen(working);
     wasWorking.current = working;
   }, [working]);
   useEffect(() => {
     if (!working || !visible || startedAt == null || !Number.isFinite(startedAt)) return;
+    if (clockOrigin.current?.start !== startedAt) clockOrigin.current = { start: startedAt, offset: Math.max(0, Date.now() - startedAt), monotonic: performance.now() };
     let timer: ReturnType<typeof setInterval> | undefined;
     const sync = () => {
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
       if (!document.hidden) {
-        setClock(Date.now());
-        timer = setInterval(() => setClock(Date.now()), 1000);
+        const tick = () => {
+          const origin = clockOrigin.current!;
+          setClock(origin.start + origin.offset + Math.max(0, performance.now() - origin.monotonic));
+        };
+        tick();
+        timer = setInterval(tick, 1000);
       }
     };
     sync();
@@ -518,24 +654,25 @@ function ExecutionProcess({ blocks, working, visible, startedAt, endedAt, render
   }, [working, visible, startedAt]);
   const steps: (UiMessage | ToolItem | ToolItem[])[] = [];
   for (const block of blocks) {
-    if ("pair" in block && classifyTool(block.pair.name) !== null) {
+    if ("pair" in block) {
       const last = steps[steps.length - 1];
       if (Array.isArray(last)) last.push(block);
       else steps.push([block]);
     } else steps.push(block);
   }
-  const hasError = blocks.some(block => "pair" in block ? toolFailed(block) : block.role === "error");
-  const duration = workDurationMs(startedAt, working ? clock : endedAt);
-  const label = `${working ? "工作中" : "已工作"}${duration !== null ? ` ${formatMessageDuration(duration)}` : ""}`;
+  const duration = working ? workDurationMs(startedAt, clock) : recordedDuration ?? null;
+  const label = working ? `工作中${duration !== null ? ` ${formatWorkDuration(duration)}` : ""}`
+    : duration !== null ? `已工作${duration < 1000 ? "" : " "}${formatWorkDuration(duration)}` : "已工作 · 耗时未记录";
+  const timingTitle = working ? "本轮运行经过时间" : durationSource === "codex_native_terminal" ? "来自原生轮次完成记录" : duration !== null ? "来自宿主单调计时，结束后保持不变" : "历史没有可核验的整轮运行耗时";
   return <details className="chat-turn-process" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary title="时长按本轮用户消息至最后记录的时间跨度估算，不代表实际运行耗时"><span className="chat-process-label">{label}</span><Icon className="chat-process-chevron" name="chevronRight" size={16} />{hasError && <span className="chat-process-status">有错误</span>}</summary>
+    <summary title={timingTitle}><span className="chat-process-label">{label}</span><Icon className="chat-process-chevron" name="chevronRight" size={16} /></summary>
     <div className="chat-turn-process-body">
       {steps.map(step => {
         if (!Array.isArray(step)) return "pair" in step ? <ToolBlock key={toolKey(step)} {...step} /> : renderMessage(step);
         if (step.length < 2) return <ToolBlock key={toolKey(step[0])} {...step[0]} />;
         const summary = summarizeTools(step);
         return <details className="chat-tool-group" key={toolKey(step[0])}>
-          <summary aria-label={summary.text}><ToolSummaryIcon category={summary.category} /><span>{summary.text}</span><Icon className="chat-group-chevron" name="chevronRight" size={14} /></summary>
+          <summary aria-label={summary.text}><ProcessIcon kind="group" /><span>{summary.text}</span><Icon className="chat-group-chevron" name="chevronRight" size={14} /></summary>
           <div className="chat-tool-group-body">{step.map(item => <ToolBlock key={toolKey(item)} {...item} />)}</div>
         </details>;
       })}
@@ -546,21 +683,28 @@ function ExecutionProcess({ blocks, working, visible, startedAt, endedAt, render
 
 export function MessageList(props: {
   msgs: UiMessage[];
+  /** 当前会话内存中的真实子运行记录；不持久化回原始工具历史。 */
+  subagents?: readonly SubagentRow[];
+  subagentRevision?: number;
   projectId?: string;
   rootUri?: string;
   officeFiles?: OfficeFileRef[];
   visible?: boolean;
   /** 本轮从提交到 settled 的 working 状态；独立于 assistant 消息创建。 */
   working?: boolean;
+  /** 子会话共用完整呈现，但禁用编辑和重试执行动作；复制仍可用。 */
+  readOnly?: boolean;
   stepsSlot?: React.ReactNode;
   /** CR-062：点开子智能体只读详情。 */
   onOpenAgent?: (agentId: string) => void;
   /** 新增（可选）：会话级滚动记忆键；缺失时以首条消息 id 兜底。 */
   sessionKey?: string;
-  /** 新增（可选）：在该轮尾的终止错误消息上渲染「重试」。 */
+  /** 兼容入口：CR-127 起最终失败不再渲染重试按钮。 */
   onRetryTurn?: (errorMsgId: string) => void;
   /** 新增（可选）：在用户消息上渲染「编辑」。 */
   onEditUserMessage?: (msgId: string, text: string) => void;
+  /** CR-116：阅读列左右把手，由 ChatPanel 注入；渲染在消息滚动区外层的定位容器内。 */
+  columnHandles?: React.ReactNode;
 }) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef(true);
@@ -641,7 +785,11 @@ export function MessageList(props: {
     catch { el.scrollTop = el.scrollHeight; }
   };
 
-  const turns = useMemo(() => buildTurns(buildBlocks(props.msgs)), [props.msgs]);
+  const orderedMsgs = useMemo(
+    () => promoteLastTerminalFailure(mergeSubagentCalls(props.msgs, props.subagents)),
+    [props.msgs, props.subagents, props.subagentRevision],
+  );
+  const turns = useMemo(() => buildTurns(buildBlocks(orderedMsgs)), [orderedMsgs]);
   /* CR-096 R2：概览卡片拆「第 N 轮」+ 摘要两行；摘要放宽到 40 字，超出由 CSS 两行省略。 */
   const navItems = useMemo<TurnNavItem[]>(() => turns.map((t, i) => ({ id: t.id, title: `第 ${i + 1} 轮`, summary: (t.user?.content ?? "会话开始").replace(/\s+/g, " ").slice(0, 40), kind: "user" as const })), [turns]);
   const jumpToTurn = (id: string) => {
@@ -668,8 +816,8 @@ export function MessageList(props: {
           <div className="chat-empty-icon" aria-hidden>
             <Icon name="message" size={26} />
           </div>
-          <div className="chat-empty-title">开始新的对话</div>
-          <div className="small">在下方输入消息；@ 可引用项目文件与知识库，/ 选择能力</div>
+          <div className="chat-empty-title">{props.readOnly ? "暂无过程记录" : "开始新的对话"}</div>
+          <div className="small">{props.readOnly ? "该子智能体尚未上报正文或工具调用。" : "在下方输入消息；@ 可引用项目文件与知识库，/ 选择能力"}</div>
         </div>
       </div>
     );
@@ -692,27 +840,32 @@ export function MessageList(props: {
           {turns.map((turn, index) => {
             const user = turn.user;
             const working = !!props.working && index === turns.length - 1;
-            const tail = turn.reply[turn.reply.length - 1];
+            const hostNotes = turn.reply.filter((b): b is UiMessage => !("pair" in b) && b.kind === "subagentSummary");
+            const approvals = turn.reply.filter((b): b is UiMessage => !("pair" in b) && b.kind === "grokApproval");
+            const reply = turn.reply.filter(b => "pair" in b || (b.kind !== "subagentSummary" && b.kind !== "grokApproval"));
+            const tail = reply[reply.length - 1];
             const final = !working && tail && !("pair" in tail) && tail.role === "assistant" && !!tail.content && !tail.streaming ? tail : null;
             const terminalError = tail && !("pair" in tail) && tail.role === "error" ? tail : null;
             // CR-102：重连提示/恢复留痕不进过程折叠——它们是用户必须看到的一行流程状态，
             // 提升到回合主流程（过程折叠之后、最终答复/错误卡之前）。
-            const rawProcess = final || terminalError ? turn.reply.slice(0, -1) : turn.reply;
-            const flowNotes = rawProcess.filter((b): b is UiMessage => !("pair" in b) && (b.kind === "retrying" || b.kind === "recovered"));
-            const process = rawProcess.filter(b => !("pair" in b) && (b.kind === "retrying" || b.kind === "recovered") ? false : true);
-            const endedAt = turn.reply.flatMap(block => "pair" in block ? [block.pair.useMsg?.createdAt, block.pair.resultMsg?.createdAt] : [block.createdAt]).filter((at): at is number => at != null && Number.isFinite(at));
-            const hasProcess = process.some(block => "pair" in block || block.thinking || block.role === "subagent" || block.role === "assistant");
+            const rawProcess = final || terminalError ? reply.slice(0, -1) : reply;
+            const isFlowNote = (b: Block): b is UiMessage => !("pair" in b) && (b.kind === "retrying" || b.kind === "recovered");
+            const flowNotes = rawProcess.filter(isFlowNote);
+            const process = rawProcess.filter(b => !isFlowNote(b));
+            const hasProcess = turn.user?.workDurationMs != null || process.some(block => "pair" in block || block.thinking || block.role === "subagent" || block.role === "assistant");
             const changedFiles = Array.from(new Set(turn.reply.flatMap(block => "pair" in block && classifyTool(block.pair.name) === "change" ? changedInputPaths(block.pair.inputJson) : [])));
             return <section className="chat-turn" key={turn.id} data-turn-id={turn.id}>
-              {user && renderMessage(user, { onEdit: props.onEditUserMessage ? () => props.onEditUserMessage!(user.id, user.content) : undefined })}
-              {hasProcess || working ? <ExecutionProcess blocks={process} working={working} visible={props.visible !== false} startedAt={turn.user?.createdAt} endedAt={endedAt.length ? Math.max(...endedAt) : undefined} renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} /> : renderMessage(block))}
+              {user && renderMessage(user, { onEdit: !props.readOnly && props.onEditUserMessage ? () => props.onEditUserMessage!(user.id, user.content) : undefined })}
+              {hasProcess || working ? <ExecutionProcess blocks={process} working={working} visible={props.visible !== false} startedAt={turn.user?.workStartedAt ?? turn.user?.createdAt} recordedDuration={turn.user?.workDurationMs} durationSource={turn.user?.workDurationSource} renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} /> : renderMessage(block))}
               {flowNotes.map(b => renderMessage(b))}
+              {approvals.map(b => props.readOnly ? null : <GrokApproval key={b.id} message={b} />)}
               {changedFiles.length > 0 && <details className="chat-turn-files">
                 <summary><Icon name="file" size={13} /><span>本轮改动 {changedFiles.length} 个文件</span></summary>
                 <div className="chat-turn-files-list">{changedFiles.map(p => <button type="button" key={p} className="chat-turn-file" title={p} onClick={() => { if (canLocate) requestLocate({ kind: "file", path: p, projectId: props.projectId, rootUri: props.rootUri }); else navigator.clipboard?.writeText(p).catch(() => {}); }}>{p.split(/[\\/]/).pop()}</button>)}</div>
               </details>}
               {final && renderMessage(final, { replyActions: true })}
-              {terminalError && renderMessage(terminalError, { onRetry: props.onRetryTurn ? () => props.onRetryTurn!(terminalError.id) : undefined })}
+              {hostNotes.map(b => renderMessage(b))}
+              {terminalError && renderMessage(terminalError)}
             </section>;
           })}
           {props.working && (
@@ -729,6 +882,7 @@ export function MessageList(props: {
           </button>
         )}
         <TurnNavigator items={navItems} activeId={activeTurnId} onJump={jumpToTurn} />
+        {props.columnHandles}
       </div>
       {gallery && gallery.items.length > 0 && (
         <ImageGallery
@@ -744,15 +898,46 @@ export function MessageList(props: {
   );
 }
 
-/** 思考流式单行摘要：压缩空白并截取末尾，避免整段思考把摘要行撑高。 */
+/**
+ * 思考流式单行摘要：只压缩空白，保留思考开头。
+ * 单行与行尾省略由 `.chat-think-live` 的 CSS 负责（BUG-032），
+ * 不在此处按字符截断，避免切在句子中间、把省略号放到开头。
+ */
 function summarizeThinking(text: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  if (!flat) return "";
-  return flat.length > 90 ? `…${flat.slice(-90)}` : flat;
+  return text.replace(/\s+/g, " ").trim();
 }
 
 function messageTime(ts?: number): string {
   return ts != null ? new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : "时间未知";
+}
+
+function GrokApproval({ message }: { message: UiMessage }) {
+  const [sending, setSending] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const toast = useToast();
+  const status = expired ? "ended" : message.approvalStatus;
+  const decide = async (decision: "allowOnce" | "deny") => {
+    if (!message.approvalId || status !== "pending" || sending) return;
+    setSending(true);
+    try { await chatApproveTool(message.approvalId, decision); }
+    catch (error) {
+      if (String(error).includes("该审批请求已结束")) setExpired(true);
+      else { setSending(false); toast("提交审批失败，请重试", "warn"); }
+    }
+  };
+  const platform = message.approvalId?.startsWith("platform-");
+  return <section className="chat-approval" aria-label={platform ? "平台工具审批" : "Grok 工具审批"}>
+    <strong>{platform ? "平台请求执行工具" : "Grok 请求执行工具"}</strong>
+    <p>{message.producerTask ? `子智能体「${message.producerTask}」` : "当前会话"} · {toolDisplayName(message.toolName) ?? message.toolName}</p>
+    {status === "pending" ? <>
+      {message.content && message.content !== message.toolName && <p>{message.content}</p>}
+      <pre>{message.inputJson}</pre>
+      <div className="chat-approval-actions">
+        <button type="button" disabled={sending} onClick={() => void decide("deny")}>拒绝</button>
+        <button type="button" disabled={sending} onClick={() => void decide("allowOnce")}>允许一次</button>
+      </div>
+    </> : <p role="status">{status === "allowed" ? "已允许一次" : status === "denied" ? "已拒绝本次操作" : "该请求已结束"}</p>}
+  </section>;
 }
 
 function MessageRow(props: {
@@ -764,17 +949,27 @@ function MessageRow(props: {
   showReplyActions?: boolean;
   onOpenAgent?: (agentId: string) => void;
   onImageOpen: (src: string, alt: string, el: HTMLElement) => void;
-  /** 可选：本轮终止错误的「重试」动作。 */
+  /** 兼容入口：CR-127 起最终失败不再渲染重试按钮。 */
   onRetry?: () => void;
   /** 可选：用户消息的「编辑」动作。 */
   onEdit?: () => void;
 }) {
   const { m } = props;
   const toast = useToast();
+  const errorDetailId = useId();
+  const [errorDetailOpen, setErrorDetailOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const copyMessage = () => {
-    if (!m.content) return;
-    navigator.clipboard?.writeText(m.content).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }).catch(() => toast("复制失败", "warn"));
+  const copiedTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current); }, []);
+  const copyMessage = async () => {
+    if (!m.content.trim()) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(m.content);
+      setCopied(true);
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(() => setCopied(false), 1200);
+    } catch { setCopied(false); toast("复制失败", "warn"); }
   };
   if (m.role === "user") {
     return (
@@ -791,14 +986,16 @@ function MessageRow(props: {
           {m.content}
           {m.attachments?.length ? <AttachmentImages attachments={m.attachments} /> : null}
           </div>
-          {props.onEdit && (
-            <div className="chat-msg-actions chat-msg-actions-user">
-              <button type="button" className="chat-msg-action" onClick={props.onEdit} title="编辑这条消息">
+          <div className="chat-msg-actions chat-msg-actions-user">
+            <button type="button" className="chat-msg-action" onClick={() => void copyMessage()} disabled={!m.content.trim()} title={!m.content.trim() ? "没有可复制的文字" : copied ? "已复制消息" : "复制消息"} aria-label={copied ? "已复制消息" : "复制消息"}>
+              <Icon name={copied ? "check" : "copy"} size={13} />
+            </button>
+            {props.onEdit && (
+              <button type="button" className="chat-msg-action" onClick={props.onEdit} title="编辑消息" aria-label="编辑消息">
                 <Icon name="edit" size={13} />
-                <span>编辑</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
           <div className="chat-msg-name chat-msg-time">{messageTime(m.createdAt)}</div>
         </div>
       </div>
@@ -813,7 +1010,7 @@ function MessageRow(props: {
         <div className="chat-card">
           {hasThinking && (
             <details className="chat-thinking-block">
-              <summary><BrainOutline /><span>{m.streaming && !m.content ? "思考中" : "思考"}</span>{m.streaming && hasThinking && <span className="chat-think-live" title={m.thinking ?? undefined}>{summarizeThinking(m.thinking ?? "")}</span>}{m.thinkingMs != null && Number.isFinite(m.thinkingMs) && m.thinkingMs >= 0 && <span className="chat-think-duration">持续了 {formatMessageDuration(m.thinkingMs)}</span>}<Icon className="chat-thinking-chevron" name="chevronRight" size={14} /></summary>
+              <summary><ProcessIcon kind="thinking" /><span>{m.streaming && !m.content ? "思考中" : "思考"}</span>{m.streaming && hasThinking && <span className="chat-think-live" title={m.thinking ?? undefined}>{summarizeThinking(m.thinking ?? "")}</span>}{m.thinkingMs != null && Number.isFinite(m.thinkingMs) && m.thinkingMs >= 0 && <span className="chat-think-duration">持续了 {formatMessageDuration(m.thinkingMs)}</span>}<Icon className="chat-thinking-chevron" name="chevronRight" size={14} /></summary>
               <div className="chat-thinking-content">{m.thinking}</div>
             </details>
           )}
@@ -851,44 +1048,75 @@ function MessageRow(props: {
   if (m.role === "subagent") {
     const hasOutput = !!m.content && m.content !== m.producerTask;
     const agent = presentAgent(m.sourceLabel);
+    const actualCli = supportedCli(m.actualCli);
+    const requestedCli = supportedCli(m.requestedCli);
+    const cliDescription = actualCli ? `实际执行 · ${cliBrandName(actualCli)}` : requestedCli ? `请求目标 · ${cliBrandName(requestedCli)} · 启动未确认` : "CLI 未知";
     return (
       <div className="chat-msg subagent">
-        <details className="chat-agent-event">
+        <details className="chat-agent-event" data-agent-id={m.producerId ?? undefined} data-agent-generation={m.agentGeneration ?? undefined} data-parent-tool-id={m.parentToolCallId ?? undefined}>
           <summary className="chat-agent-event-head">
-            <span className={`chat-agent-glyph${agent.type === "Explore" ? " is-explore" : ""}`} aria-hidden="true"><i /><i /><i /></span>
-            <span className={`chat-agent-kind${agent.type === "Explore" ? " is-explore" : ""}`}>{agent.type}</span>
-            <span className="chat-agent-task" title={m.producerTask || "子智能体任务"}>{m.producerTask || "子智能体任务"}</span>
-            <span className="chat-agent-state">{agent.status}</span>
+            {actualCli ? <span className="chat-agent-cli-mark" data-actual-cli={actualCli} title={cliDescription}><CliLogo id={actualCli} size={16} /></span> : <ProcessIcon kind="agent" />}
+            <span className="chat-agent-kind">子智能体调用</span>
+            <span className="chat-agent-task" title={m.producerTask || "任务名称未提供"}>{m.producerTask || "任务名称未提供"}</span>
+            <span className="chat-agent-state">{m.sourceLabel || agent.status}</span>
             <Icon className="chat-agent-chevron" name="chevronRight" size={14} />
           </summary>
           <div className="chat-agent-details">
-            <div className="chat-agent-full-task">{m.producerTask || "子智能体任务"}</div>
-            <div className="chat-agent-meta">{m.producerId || "agent-id 未知"}{m.cli ? ` · ${m.cli}` : ""}</div>
-            <div className="chat-agent-source">来源：{m.sourceLabel || "未记录"} · {messageTime(m.createdAt)}</div>
+            <div className="chat-agent-full-task">{m.fullTask || m.producerTask || "任务名称未提供"}</div>
+            <div className="chat-agent-meta">{cliDescription} · {m.agentDuration || "耗时未上报"} · {m.agentTokens ? `${m.agentTokens} tokens` : "tokens 未上报"}</div>
             {hasOutput && <div className="chat-agent-output">{m.content}</div>}
             {m.producerId && props.onOpenAgent && (
               <button type="button" className="chat-agent-open" title="查看子智能体只读详情" aria-label={`查看子智能体 ${m.producerTask || m.producerId} 的只读详情`} onClick={() => props.onOpenAgent?.(m.producerId!)}>
-                查看只读详情 <Icon name="chevronRight" size={12} />
+                查看对话 <Icon name="chevronRight" size={12} />
               </button>
             )}
+            {(m.agentRawInput != null || m.agentRawResult != null) && <details className="chat-agent-raw">
+              <summary>原始调用与结果 <Icon name="chevronRight" size={12} /></summary>
+              {m.agentRawInput != null && <pre aria-label="原始调用参数">{m.agentRawInput}</pre>}
+              {m.agentRawResult != null && <pre aria-label="原始调用结果">{m.agentRawResult}</pre>}
+            </details>}
           </div>
         </details>
       </div>
     );
   }
   if (m.role === "error") {
+    const error = presentTerminalError(m);
+    const meta = [
+      error.http ? ["HTTP", error.http] : null,
+      error.errorType ? ["错误", error.errorType] : null,
+      error.requestPath ? ["请求", error.requestPath] : null,
+      error.requestId ? ["request id", error.requestId] : null,
+    ].filter((item): item is string[] => item !== null);
     return (
       <div className="chat-msg">
-        <div className="chat-card error">
-          <div>{m.content}</div>
-          {props.onRetry && (
-            <div className="chat-msg-actions chat-msg-actions-static">
-              <button type="button" className="chat-msg-action" onClick={props.onRetry} title="重试这一轮">
-                <Icon name="refresh" size={13} />
-                <span>重试</span>
-              </button>
+        <div className="chat-error-strip" role="alert" aria-label={error.title}>
+          <div className="chat-error-strip-head">
+            <span className="chat-error-strip-icon" aria-hidden>!</span>
+            <div className="chat-error-strip-main">
+              <span className="chat-error-strip-title">{error.title}</span>
+              <span className="chat-error-strip-desc">{error.summary}</span>
             </div>
-          )}
+            <button
+              type="button"
+              className="chat-error-strip-toggle"
+              aria-expanded={errorDetailOpen}
+              aria-controls={errorDetailId}
+              aria-label={errorDetailOpen ? "收起错误详情" : "查看错误详情"}
+              title={errorDetailOpen ? "收起错误详情" : "查看错误详情"}
+              onClick={() => setErrorDetailOpen(open => !open)}
+            >
+              <span aria-hidden>&gt;</span>
+            </button>
+          </div>
+          <div className="chat-error-strip-detail" id={errorDetailId} hidden={!errorDetailOpen}>
+            {meta.length > 0 && (
+              <div className="chat-error-strip-meta">
+                {meta.map(([label, value]) => <span key={label}><b>{label}</b> {value}</span>)}
+              </div>
+            )}
+            <pre aria-label="原始错误信息">{error.detail}</pre>
+          </div>
         </div>
       </div>
     );
@@ -927,6 +1155,22 @@ function MessageRow(props: {
             >复制错误详情</button>
           </div>
         </details>
+      </div>
+    );
+  }
+  if (m.role === "system" && m.kind === "platform-turn-interrupted") {
+    return (
+      <div className="chat-msg">
+        <div className="chat-breakpoint platform-turn-interrupted" role="note" aria-label="上一轮中断">
+          <span className="chat-breakpoint-ico" aria-hidden>!</span>
+          <div className="chat-breakpoint-main">
+            <div className="chat-breakpoint-title">
+              上一轮已中断
+              <span className="chat-breakpoint-tag pending">未完成</span>
+            </div>
+            <div className="chat-breakpoint-reason">{m.content}</div>
+          </div>
+        </div>
       </div>
     );
   }

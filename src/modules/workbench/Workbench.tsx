@@ -1,5 +1,7 @@
 import { Icon } from "@/components/icons";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BrowserPane } from "@/modules/browser/BrowserPane";
+import {listen} from "@tauri-apps/api/event";
 import type * as api from "@/api";
 import type { ChatController } from "@/modules/chat/ChatPanel";
 import { SessionHistoryList } from "@/modules/chat/SessionList";
@@ -22,7 +24,7 @@ import "./workbench.css";
  * - 右栏只读：不写文件、不扩授权，只呈现预览与“在对应页签打开”的回退。
  */
 
-export type AuxTargetKind = "file" | "requirement" | "knowledge" | "office-file";
+export type AuxTargetKind = "file" | "requirement" | "knowledge" | "office-file" | "browser";
 
 export interface AuxTarget {
   kind: AuxTargetKind;
@@ -57,9 +59,14 @@ export const emptyAuxState = (): WorkbenchAuxState => ({ open: false, tabs: [], 
 
 export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, controller = null, chatSlotRef }: WorkbenchProps) {
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const [expanded,setExpanded]=useState(false);
+  const [browserControl,setBrowserControl]=useState<HTMLDivElement|null>(null);
+  const browserMode=aux.tabs.find(t=>t.key===aux.active)?.kind==="browser";
 
   const hist = usePaneWidth(`project:${project.id}`, "wb-hist", { default: 288, min: 220, max: 420, side: "left", containerRef: shellRef, minCenter: 360, disabled: !active });
   const side = usePaneWidth(`project:${project.id}`, "wb-aux", { default: 360, min: 280, max: 520, side: "right", containerRef: shellRef, minCenter: 360, disabled: !active || !aux.open });
+  const browserWidth=usePaneWidth(`project:${project.id}`,"wb-browser",{default:720,min:400,max:1000,side:"right",containerRef:shellRef,reserve:expanded?0:hist.effective,minCenter:expanded?240:360,disabled:!active||!aux.open||!browserMode});
+  const toolWidth=browserMode?browserWidth:side;
 
   const pushAux = useCallback((targets: AuxTarget[], requestedByAi = false) => {
     const merged = [...aux.tabs];
@@ -72,7 +79,8 @@ export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, cont
   const closeAux = useCallback(() => {
     markPanelClosedByUser(project.id, null);
     onAuxChange({ ...aux, open: false, requestedByAi: false });
-  }, [aux, onAuxChange, project.id]);
+    if(controller?.currentId)void import("@/api").then(api=>api.invoke("browser_command",{sessionId:controller.currentId,command:{action:"hide_panel"}})).catch(()=>{});
+  }, [aux, onAuxChange, project.id,controller?.currentId]);
 
   /* CR-054：定位分流。工作台内点击链接一律进右栏，不跳页签；其他页签保持原行为。 */
   useEffect(() => {
@@ -94,6 +102,20 @@ export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, cont
 
   const auxVisible = aux.open && aux.tabs.length > 0;
   const activeTarget = useMemo(() => aux.tabs.find(t => t.key === aux.active) ?? aux.tabs[aux.tabs.length - 1] ?? null, [aux.active, aux.tabs]);
+  const browserSelected=activeTarget?.kind==="browser";
+  const openBrowser=useCallback(()=>pushAux([{kind:"browser",key:"browser",title:"浏览器"}]),[pushAux]);
+  // CR-122：头部入口控制当前辅助栏；恢复已有目标，不把文件预览强制切成浏览器。
+  const toggleAux = useCallback(() => {
+    if (auxVisible) {
+      closeAux();
+    } else if (aux.tabs.length > 0) {
+      onAuxChange({ ...aux, open: true, requestedByAi: false });
+      clearPanelGuard(project.id);
+    } else {
+      openBrowser();
+    }
+  }, [aux, auxVisible, closeAux, onAuxChange, openBrowser, project.id]);
+  useEffect(()=>{let disposed=false;const listener=listen<{sessionId:string}>("browser:open",event=>{if(!disposed&&active&&event.payload.sessionId===controller?.currentId)openBrowser()});return()=>{disposed=true;void listener.then(stop=>stop())}},[active,controller?.currentId,openBrowser]);
 
   return (
     <div className="wb-shell" ref={shellRef} data-project={project.id}>
@@ -128,18 +150,23 @@ export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, cont
 
       {/* 中：当前会话。全项目唯一的 ChatPanel 实例。 */}
       <section className="wb-conv" aria-label="当前会话">
+        <button type="button" className="chat-iconbtn wb-open-tools" title={auxVisible ? "关闭侧边栏" : "打开侧边栏"} aria-label={auxVisible ? "关闭侧边栏" : "打开侧边栏"} aria-expanded={auxVisible} aria-controls={`workbench-aux-${project.id}`} onClick={toggleAux}>
+          <Icon name="panelRight" size={16} />
+        </button>
         <div ref={chatSlotRef} className="project-chat-slot" data-project-chat-slot="workbench" />
       </section>
 
       {/* 右：只读辅助栏 */}
-      {auxVisible && (
+      {aux.tabs.length > 0 && (
         <>
-          <ResizeHandle pane={side} label="辅助栏" />
-          <aside {...side.paneProps} className={`wb-aux ${side.paneProps.className}`} style={side.style} aria-label="辅助栏">
+          {auxVisible && <ResizeHandle pane={toolWidth} label="辅助栏" />}
+          <aside {...toolWidth.paneProps} id={`workbench-aux-${project.id}`} hidden={!auxVisible} className={`wb-aux ${toolWidth.paneProps.className} ${browserSelected?"wb-browser-aux":""} ${expanded?"wb-expanded":""}`} style={auxVisible?toolWidth.style:{display:"none"}} aria-label="辅助栏">
             <div className="wb-aux-head">
-              <b>辅助栏</b><span className="tag">只读</span>
-              <span className="spacer" />
-              <button className="chat-iconbtn" title="关闭辅助栏" aria-label="关闭辅助栏" onClick={closeAux}><Icon name="x" size={14} /></button>
+              {!browserSelected&&<><b>工具</b><span className="tag">只读</span></>}
+              <div ref={setBrowserControl} className="browser-control-slot" hidden={!browserSelected}/>
+              {!browserSelected&&<span className="spacer" />}
+              {browserSelected&&<button className="browser-icon" title={expanded?"还原浏览器":"扩大浏览器"} aria-label={expanded?"还原浏览器":"扩大浏览器"} onClick={()=>{setExpanded(!expanded);browserWidth.setWidth(expanded?720:1000)}}><Icon name={expanded?"restore":"maximize"} size={16}/></button>}
+              <button className={browserSelected?"browser-icon":"chat-iconbtn"} title="关闭辅助栏" aria-label="关闭辅助栏" onClick={closeAux}><Icon name="x" size={14} /></button>
             </div>
             {aux.requestedByAi && (
               <div className="wb-aux-req" role="status">
@@ -148,7 +175,7 @@ export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, cont
                 <button className="chat-iconbtn" title="收起" aria-label="收起 AI 请求提示" onClick={() => onAuxChange({ ...aux, requestedByAi: false })}><Icon name="x" size={12} /></button>
               </div>
             )}
-            <div className="wb-aux-tabs" role="tablist">
+            <div className="wb-aux-tabs" role="tablist" hidden={aux.tabs.every(t=>t.kind==="browser")}>
               {aux.tabs.map(t => (
                 <button key={t.key} role="tab" aria-selected={t.key === activeTarget?.key} className="wb-aux-tab" onClick={() => onAuxChange({ ...aux, active: t.key })}>
                   <span className="ellipsis">{t.title}</span>
@@ -165,16 +192,17 @@ export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, cont
                 </button>
               ))}
             </div>
-            <div className="wb-aux-body">
-              {activeTarget ? <AuxPreview target={activeTarget} project={project} /> : <div className="wb-aux-empty">没有打开的目标</div>}
+            <div className={browserSelected?"wb-browser-body":"wb-aux-body"}>
+              {aux.tabs.some(t=>t.kind==="browser")&&<div style={{display:browserSelected?"flex":"none",flex:1,minHeight:0,flexDirection:"column"}}><BrowserPane sessionId={controller?.currentId??null} visible={active&&auxVisible&&browserSelected} controlSlot={browserControl}/></div>}
+              {!browserSelected&&(activeTarget ? <AuxPreview target={activeTarget} project={project} /> : <div className="wb-aux-empty">没有打开的目标</div>)}
             </div>
-            <div className="wb-aux-foot">
+            {!browserSelected&&<div className="wb-aux-foot">
               <button className="btn sm" disabled={!activeTarget} onClick={() => activeTarget && onOpenInTab(activeTarget)}>
                 <Icon name="external" size={12} /> {openInLabel(activeTarget, project)}
               </button>
               <span className="spacer" />
               <span className="tag">{project.kind === "work" ? "办公预览" : "代码预览"}</span>
-            </div>
+            </div>}
           </aside>
         </>
       )}
@@ -206,12 +234,13 @@ function locateToTargets(detail: LocateDetail, project: api.Project): AuxTarget[
     if (detail.projectId && detail.projectId !== project.id) return [];
     return [{ kind: "knowledge", key: `kb:${detail.libraryId}:${detail.noteId}`, title: detail.noteId }];
   }
-  if (detail.projectId !== project.id) return [];
+  if (detail.kind !== "office-file" || detail.projectId !== project.id) return [];
   return [{ kind: "office-file", key: `office:${detail.fileId}`, title: detail.fileId }];
 }
 
 /** AI 请求 → 右栏目标。ui-preview / browser 无具体目标，打开空态面板由用户判断。 */
 function panelRequestToTarget(req: PanelRequest, project: api.Project): AuxTarget | null {
+  if(req.kind==="browser")return{kind:"browser",key:"browser",title:"浏览器"};
   if (!req.key) return null;
   const kindMap: Record<string, AuxTargetKind> = {
     file: "file", requirement: "requirement", knowledge: "knowledge", "office-file": "office-file",

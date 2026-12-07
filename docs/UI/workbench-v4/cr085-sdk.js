@@ -329,8 +329,9 @@ window.CR085Sdk = (() => {
     const c = cli(id), d = draft(id); if (!c) return false;
     const invalid = d.slots.some(s => !resolve(id, s.model)) || d.fallback.model && !resolve(id, d.fallback.model);
     if (invalid) { state.feedback["cli:" + id] = { error: true, message: "请选择可用模型，或删除无效模型槽。" }; refresh(); return false; }
-    if (!permissions(id).some(p => p.id === d.permission && p.enabled)) {
-      state.feedback["cli:" + id] = { error: true, message: "当前权限尚未核验，无法保存。" }; refresh(); return false;
+    const currentOptions = window.CR130 ? CR130.cliOptions(id) : permissions(id);
+    if (!currentOptions.some(p => p.id === d.permission && p.enabled)) {
+      state.feedback["cli:" + id] = { error: true, message: "请选择此 CLI 支持的权限模式。" }; refresh(); return false;
     }
     c.slots = copy(d.slots); c.fallback = copy(d.fallback); c.permission = d.permission; d.dirty = false;
     state.feedback["cli:" + id] = { error: false, message: "已保存 · 对后续新会话生效（仿真）" }; refresh(); return true;
@@ -374,7 +375,12 @@ window.CR085Sdk = (() => {
     if (action === "registry") { state.registry = value; return; }
     if (action === "target") { if (!state.busy[id] && versions(sdk(id)).includes(value)) state.targets[id] = value; refresh(); return; }
     const d = draft(id);
-    if (action === "permission") { if (permissions(id).some(p => p.id === value && p.enabled)) { d.permission = value; d.dirty = true; } refresh(); return; }
+    if (action === "permission") {
+      const currentOptions = window.CR130 ? CR130.cliOptions(id) : permissions(id);
+      if (currentOptions.some(p => p.id === value && p.enabled)) { d.permission = value; d.dirty = true; }
+      refresh();
+      return;
+    }
     const s = selectedSlot(id, key); if (!s) return;
     if (action === "model") {
       if (value && !resolve(id, value)) return;

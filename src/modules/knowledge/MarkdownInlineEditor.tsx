@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { DOMSerializer, Fragment, Slice } from 'prosemirror-model';
+import { DOMSerializer, Fragment, Slice, type Node as PMNode } from 'prosemirror-model';
 import { EditorState, type Command } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { baseKeymap, chainCommands, setBlockType, toggleMark, wrapIn } from 'prosemirror-commands';
@@ -8,6 +8,7 @@ import { history, undo, redo } from 'prosemirror-history';
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list';
 import { goToNextCell, TableView, tableEditing } from 'prosemirror-tables';
 import { importMarkdown, markdownSchema as schema } from './markdownEditing';
+import { safeMarkdownDataImage } from './markdownImages';
 import { allocateHeadingIds } from './performanceModel';
 import type { TocEntry } from './TocPanel';
 import 'prosemirror-view/style/prosemirror.css';
@@ -15,6 +16,14 @@ import './inline-document.css';
 
 const { nodes: n, marks: m } = schema;
 const retainedEditors = new WeakMap<object, { original: ReturnType<typeof importMarkdown>; state: EditorState }>();
+function textBlockChanged(before: PMNode, after: PMNode) {
+  const start = before.content.findDiffStart(after.content);
+  const end = before.content.findDiffEnd(after.content);
+  if (start === null || !end) return false;
+  const a = before.resolve(start), b = after.resolve(start);
+  return a.parent.isTextblock && a.parent.type !== n.protected && a.parent.sameMarkup(b.parent)
+    && a.start() === b.start() && end.a <= a.end() && end.b <= b.end();
+}
 const para = () => n.paragraph.create();
 const insert = (name: string): Command => (state, dispatch) => {
   const node = name === 'table' ? n.table.create(null, [true, false].map(header => n.table_row.create(null, Array.from({ length: 2 }, () => (header ? n.table_header : n.table_cell).create(null, para())))))
@@ -26,8 +35,11 @@ const insert = (name: string): Command => (state, dispatch) => {
 };
 
 export function MarkdownInlineEditor(props: {
+  resolveImage?: (source: string) => Promise<string>;
   initialBody: string; editing: boolean; identity: object;
   onChange: (body: string) => void; onFlush: () => void; onComposition: (value: boolean) => void;
+  registerFlush?: (flush: (() => boolean) | null) => void;
+  onPending?: () => void;
   onToc: (toc: TocEntry[]) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -36,10 +48,15 @@ export function MarkdownInlineEditor(props: {
   const [error, setError] = useState('');
   const [menu, setMenu] = useState(false);
   const [slash, setSlash] = useState<number | null>(null);
+  const checkpoint = useRef<() => boolean>(() => true);
+  const lastToc = useRef<TocEntry[]>([]);
   const toc = () => {
     const headers = Array.from(host.current?.querySelectorAll<HTMLElement>('.ProseMirror h1,.ProseMirror h2,.ProseMirror h3,.ProseMirror h4,.ProseMirror h5,.ProseMirror h6') ?? []);
     const ids = allocateHeadingIds(headers.map(header => header.textContent ?? ''));
-    callbacks.current.onToc(headers.map((header, i) => { header.id = ids[i]; return { text: header.textContent ?? '', level: Number(header.tagName.slice(1)), id: ids[i] }; }));
+    const next = headers.map((header, i) => { if (header.id !== ids[i]) header.id = ids[i]; return { text: header.textContent ?? '', level: Number(header.tagName.slice(1)), id: ids[i] }; });
+    if (next.length === lastToc.current.length && next.every((entry, i) => entry.id === lastToc.current[i].id && entry.level === lastToc.current[i].level && entry.text === lastToc.current[i].text)) return;
+    lastToc.current = next;
+    callbacks.current.onToc(next);
   };
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -47,6 +64,24 @@ export function MarkdownInlineEditor(props: {
     const retained = retainedEditors.get(identity);
     const doc = (() => { try { return retained?.original ?? importMarkdown(callbacks.current.initialBody); } catch { setError('无法安全载入排版编辑，原件保留。可切回阅读。'); return null; } })();
     if (!doc) return;
+    let pending = false, composing = false, timer = 0;
+    const serialize = () => {
+      window.clearTimeout(timer); timer = 0;
+      if (!pending) return true;
+      if (composing) return false;
+      try {
+        const source = doc.serialize(instance.state.doc);
+        pending = false;
+        callbacks.current.onChange(source);
+        setError('');
+        if (callbacks.current.editing) toc();
+        return true;
+      } catch {
+        setError('当前修改无法安全导出，编辑内容仍保留。');
+        return false;
+      }
+    };
+    const schedule = () => { window.clearTimeout(timer); timer = window.setTimeout(serialize, 180); };
     const instance = new EditorView(host.current, {
       state: retained?.state ?? EditorState.create({ doc: doc.doc, plugins: [history(), keymap({
         'Mod-z': undo, 'Mod-y': redo, 'Mod-Shift-z': redo, 'Mod-b': toggleMark(m.strong), 'Mod-i': toggleMark(m.em),
@@ -54,7 +89,22 @@ export function MarkdownInlineEditor(props: {
         'Tab': chainCommands(goToNextCell(1), sinkListItem(n.list_item)), 'Shift-Tab': chainCommands(goToNextCell(-1), liftListItem(n.list_item)),
       }), keymap(baseKeymap), tableEditing()] }),
       editable: () => callbacks.current.editing,
-      nodeViews: { table: node => new TableView(node, 145) },
+      nodeViews: { table: node => new TableView(node, 145), image: node => {
+        const dom = document.createElement('span'); dom.contentEditable = 'false';
+        dom.className = 'kb-md-image-token'; dom.textContent = `图片 · ${node.attrs.alt || node.attrs.url}`;
+        let active = true;
+        void (async () => {
+          try {
+            const src = safeMarkdownDataImage(node.attrs.url) ?? await callbacks.current.resolveImage?.(node.attrs.url);
+            if (!active) return;
+            if (!src || !safeMarkdownDataImage(src)) throw new Error('unsupported');
+            const image = document.createElement('img'); image.alt = node.attrs.alt; image.className = 'kb-md-inline-image';
+            image.onerror = () => { if (active) { dom.className = 'kb-md-image-failure'; dom.textContent = `图片暂不可读取 · ${node.attrs.alt || ''} · ${node.attrs.url}`; } };
+            image.src = src; dom.className = ''; dom.replaceChildren(image);
+          } catch { if (active) { dom.className = 'kb-md-image-failure'; dom.textContent = `图片暂不可读取 · ${node.attrs.alt || ''} · ${node.attrs.url}`; } }
+        })();
+        return { dom, destroy() { active = false; } };
+      } },
       attributes: { role: 'textbox', 'aria-label': '编辑正文', 'aria-multiline': 'true', spellcheck: 'false' },
       clipboardSerializer: DOMSerializer.fromSchema(schema),
       handlePaste(editor, event) {
@@ -66,8 +116,8 @@ export function MarkdownInlineEditor(props: {
         return true;
       },
       handleDOMEvents: {
-        compositionstart() { callbacks.current.onComposition(true); return false; },
-        compositionend(editor) { window.setTimeout(() => { if (!editor.isDestroyed) callbacks.current.onComposition(false); }, 30); return false; },
+        compositionstart() { composing = true; callbacks.current.onComposition(true); return false; },
+        compositionend(editor) { window.setTimeout(() => { if (!editor.isDestroyed) { composing = false; serialize(); callbacks.current.onComposition(false); } }, 30); return false; },
         click(editor, event) {
           if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'checkbox') return false;
           event.preventDefault();
@@ -91,22 +141,29 @@ export function MarkdownInlineEditor(props: {
       dispatchTransaction(transaction) {
         if (transaction.docChanged && !callbacks.current.editing) return;
         const next = instance.state.apply(transaction);
-        let source: string | undefined;
-        if (!next.doc.eq(instance.state.doc)) {
-          try { source = doc.serialize(next.doc); }
-          catch { setError('此操作会修改受保护的语法块，已保留原内容。'); instance.updateState(instance.state); return; }
+        const changed = next.doc !== instance.state.doc;
+        if (changed && doc.hasProtected && !textBlockChanged(instance.state.doc, next.doc) && !doc.retainsProtected(next.doc)) {
+          setError('此操作会修改受保护的语法块，已保留原内容。');
+          instance.updateState(instance.state); return;
         }
         instance.updateState(next);
         retainedEditors.set(identity, { original: doc, state: next });
-        if (source !== undefined) { setError(''); callbacks.current.onChange(source); toc(); }
+        if (changed) { pending = true; callbacks.current.onPending?.(); if (!composing) schedule(); }
       },
     });
-    view.current = instance; toc();
-    return () => { retainedEditors.set(identity, { original: doc, state: instance.state }); instance.destroy(); view.current = undefined; };
+    view.current = instance; checkpoint.current = serialize;
+    callbacks.current.registerFlush?.(serialize);
+    if (callbacks.current.editing) toc();
+    return () => {
+      if (composing) { composing = false; callbacks.current.onComposition(false); }
+      serialize();
+      callbacks.current.registerFlush?.(null);
+      retainedEditors.set(identity, { original: doc, state: instance.state }); instance.destroy(); view.current = undefined;
+    };
   }, []);
   useLayoutEffect(() => {
     view.current?.setProps({ editable: () => props.editing });
-    if (props.editing) toc();
+    if (props.editing) { lastToc.current = []; toc(); }
     else { setMenu(false); setSlash(null); }
   }, [props.editing]);
   const run = (command: Command) => {
@@ -116,7 +173,7 @@ export function MarkdownInlineEditor(props: {
   };
   const keep = (event: MouseEvent) => event.preventDefault();
   const tool = (label: string, content: React.ReactNode, command: Command) => <button type="button" aria-label={label} title={label} onMouseDown={keep} onClick={() => run(command)}>{content}</button>;
-  return <section hidden={!props.editing} className="kb-md-editor" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) props.onFlush(); }}>
+  return <section hidden={!props.editing} className="kb-md-editor" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget) && checkpoint.current()) props.onFlush(); }}>
     <div className="kb-format-bar" role="toolbar" aria-label="正文格式">
       <select aria-label="段落格式" value="" onChange={event => run(event.target.value === 'p' ? setBlockType(n.paragraph) : setBlockType(n.heading, { level: +event.target.value }))}>
         <option value="" disabled>正文</option><option value="p">正文段落</option><option value="1">标题 1</option><option value="2">标题 2</option><option value="3">标题 3</option>

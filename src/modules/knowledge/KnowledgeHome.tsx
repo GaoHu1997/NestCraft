@@ -12,6 +12,10 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function isCardInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest("button, a, input, select, textarea, summary, details, [role='menu']");
+}
+
 /** BUG-013 / UI-CR036-v4：库卡片与按库管理项目多选授权；权限仍由原 IPC 判定。
     FEAT-026 / STORY-109：知识库页新增「记忆」页签，挂载个人记忆管理界面。 */
 export function Home() {
@@ -44,8 +48,6 @@ function HomeView() {
   // CR-072：编辑知识库信息（负责人/描述/名称）。
   const [metaTarget, setMetaTarget] = useState<KnowledgeLibrary | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [scanningId, setScanningId] = useState<string | null>(null);
-  const scanBusy = useRef(false);
   const loadSeq = useRef(0);
 
   const reloadGrants = useCallback(async () => {
@@ -78,26 +80,6 @@ function HomeView() {
   }, [reload, reloadGrants]);
   // CR-072：项目名映射（授权标签展示）。
   useEffect(() => { api.listProjects().then(setProjects).catch(() => {}); }, []);
-
-  const rescan = async (lib?: KnowledgeLibrary) => {
-    if (scanBusy.current || !libs) return;
-    scanBusy.current = true;
-    let failed = 0;
-    for (const item of lib ? [lib] : libs) {
-      setScanningId(item.id);
-      try {
-        const n = await api.kbScan(item.id);
-        toast(`「${item.name}」已索引 ${n} 篇 Markdown`);
-      } catch (e) {
-        failed += 1;
-        toast(`「${item.name}」扫描失败：${errText(e)}`, "err");
-      }
-    }
-    scanBusy.current = false;
-    setScanningId(null);
-    void reload();
-    if (failed) toast(`${failed} 个库扫描失败，原件未修改`, "warn");
-  };
 
   const doDelete = async () => {
     const t = delTarget;
@@ -134,47 +116,50 @@ function HomeView() {
           <p className="muted small">本地多格式文件为原件；授权到项目后，AI 才能检索并读取有界片段。</p>
         </div>
         <div className="row kb-page-actions">
-          <button className="btn" disabled={!libs?.length || scanningId !== null} onClick={() => void rescan()}>
-            {scanningId ? "索引中…" : "重新索引"}
-          </button>
           <button className="btn primary" onClick={() => setCreateOpen(true)}>新建知识库</button>
         </div>
       </div>
       {loadError ? (
         <Empty title="知识库列表加载失败" desc={loadError} action={<button className="btn" onClick={() => void reload()}>重试</button>} />
       ) : libs === null ? (
-        <div className="kb-cards" aria-label="知识库加载中">
+        <div className="kb-cards kb-list" aria-label="知识库加载中">
           {[0, 1, 2].map((i) => <div key={i} className="card kb-card kb-skel-card"><div className="kb-skel" /><div className="kb-skel" /></div>)}
         </div>
       ) : libs.length === 0 ? (
-        <Empty title="还没有知识库" desc="新建后会在数据目录的 knowledge/名称 下建立明文文件夹。直接拷入文件，刷新目录即可使用。" action={<button className="btn primary" onClick={() => setCreateOpen(true)}>新建知识库</button>} />
+        <Empty title="还没有知识库" desc="新建后会在数据目录的 knowledge/名称 下建立明文文件夹。直接拷入文件，系统会自动扫描、更新全文、引用与知识图谱，无需手动更新。" action={<button className="btn primary" onClick={() => setCreateOpen(true)}>新建知识库</button>} />
       ) : (
         <div className="kb-cards kb-list">
           {libs.map((lib) => {
             const allowed = grants?.filter((g) => g.libraryId === lib.id && g.projectId && g.readAllowed) ?? [];
             const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? id;
             return (
-              <div key={lib.id} className="card kb-card kb-card-row">
-                <IconPopoverTrigger title="选择知识库图标与颜色" onOpen={() => setIconTarget(lib)}>
-                  <LibraryIconTile library={lib} />
-                </IconPopoverTrigger>
-                <div className="kb-main">
-                  <div className="kb-card-title"><b className="ellipsis" title={lib.name}>{lib.name}</b><span className={`tag ${lib.enabled ? "good" : "bad"}`}>{lib.enabled ? "已启用" : "已停用"}</span></div>
-                  <p className="kb-sub ellipsis" title={`${lib.description}${lib.owner ? " · " + lib.owner : ""}`}>{lib.description || "暂无描述"}{lib.owner ? ` · ${lib.owner}` : ""}</p>
-                  <div className="kb-tags">
-                    {grants ? (allowed.length ? allowed.map((g) => <span key={g.projectId} className="tag blue">{projectName(g.projectId as string)}</span>) : <span className="tag gray">未授权</span>) : <span className="tag">{grantError ? "授权状态未知" : "授权加载中…"}</span>}
+              <div key={lib.id} className="card kb-card" title="双击进入知识库" onDoubleClick={(event) => {
+                if (!isCardInteractiveTarget(event.target)) openObject({ page: "knowledge-lib", libId: lib.id });
+              }}>
+                <div className="kb-card-top">
+                  <IconPopoverTrigger title="选择知识库图标与颜色" onOpen={() => setIconTarget(lib)}>
+                    <LibraryIconTile library={lib} />
+                  </IconPopoverTrigger>
+                  <div className="kb-main">
+                    <div className="kb-card-title"><b className="ellipsis" title={lib.name}>{lib.name}</b><span className={`tag ${lib.enabled ? "good" : "bad"}`}>{lib.enabled ? "已启用" : "已停用"}</span></div>
+                    <p className="kb-sub ellipsis" title={`${lib.description}${lib.owner ? " · " + lib.owner : ""}`}>{lib.description || "暂无描述"}{lib.owner ? ` · ${lib.owner}` : ""}</p>
+                    <div className="kb-tags">
+                      {grants ? (allowed.length ? allowed.map((g) => <span key={g.projectId} className="tag blue">{projectName(g.projectId as string)}</span>) : <span className="tag gray">未授权</span>) : <span className="tag">{grantError ? "授权状态未知" : "授权加载中…"}</span>}
+                    </div>
                   </div>
                 </div>
-                <div className="kb-side">
-                  <span className="kb-count">{lib.noteCount} 篇</span>
-                  <span className="caption">索引版本 {lib.revision}</span>
-                  <div className="kb-side-actions">
-                    <button className="btn sm" onClick={() => setIconTarget(lib)} title="选择内置图标"><Icon name="palette" size={13} /> 图标</button>
-                    <button className="btn sm" onClick={() => setGrantTarget(lib)}>{allowed.length ? "管理授权" : "授权"}</button>
-                    <button className="btn sm" onClick={() => setMetaTarget(lib)}>编辑</button>
+                <div className="kb-card-foot">
+                  <span className="kb-card-meta">{lib.noteCount} 篇 · 索引版本 {lib.revision}</span>
+                  <div className="kb-card-actions" onDoubleClick={(event) => event.stopPropagation()}>
+                    <button className="btn sm" onClick={() => setGrantTarget(lib)}>授权</button>
                     <button className="btn sm primary" onClick={() => openObject({ page: "knowledge-lib", libId: lib.id })}>进入</button>
-                    <button className="btn ghost sm" disabled={scanningId !== null} onClick={() => void rescan(lib)}>{scanningId === lib.id ? "扫描中…" : "重新扫描"}</button>
-                    <button className="btn ghost sm danger" onClick={() => setDelTarget(lib)}>删除</button>
+                    <details className="kb-card-more">
+                      <summary className="icon-btn" aria-label="更多操作" title="更多操作"><Icon name="more" size={14} /></summary>
+                      <div className="kb-card-menu" role="menu">
+                        <button type="button" role="menuitem" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setMetaTarget(lib); }}><Icon name="edit" size={13} />编辑</button>
+                        <button type="button" role="menuitem" className="danger" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setDelTarget(lib); }}><Icon name="trash" size={13} />删除</button>
+                      </div>
+                    </details>
                   </div>
                 </div>
               </div>
@@ -195,41 +180,68 @@ function HomeView() {
   );
 }
 
-/** 逐项目 IPC 不是事务：失败保留未保存勾选，仅将成功项推进到新基线。 */
+type GrantRights = {readAllowed:boolean;writeAllowed:boolean;deleteAllowed:boolean};
+const emptyRights = ():GrantRights => ({readAllowed:false,writeAllowed:false,deleteAllowed:false});
+const sameRights = (a:GrantRights,b:GrantRights) => a.readAllowed===b.readAllowed&&a.writeAllowed===b.writeAllowed&&a.deleteAllowed===b.deleteAllowed;
+/** 每项目三项同事务保存；部分失败保留未保存草稿。 */
 export function GrantPanel({ library, onSaved, visible = true, disabled = false, onCancel, onCompleted, onBusyChange }: { library: KnowledgeLibrary; onSaved?: () => void; visible?: boolean; disabled?: boolean; onCancel?: () => void; onCompleted?: () => void; onBusyChange?: (busy: boolean) => void }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
-  const [baseline, setBaseline] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [baseline, setBaseline] = useState<Map<string,GrantRights>>(new Map());
+  const [selected, setSelected] = useState<Map<string,GrantRights>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [cancelled, setCancelled] = useState(false);
+  const [pendingOperations, setPendingOperations] = useState<api.KnowledgePendingOperation[]>([]);
+  const [pendingTotal, setPendingTotal] = useState(0);
+  const [pendingError, setPendingError] = useState<string | null>(null);
+  type ReviewDecision = "verified-no-effect" | "verified-result";
+  const [reviewing, setReviewing] = useState<{ key: string; decision: ReviewDecision } | null>(null);
+  const reviewBusy = useRef(false);
   const busy = useRef(false);
   const visibility = useRef(visible);
   visibility.current = visible;
   const loaded = useRef(false);
   const generation = useRef(0);
 
+  const loadPending = useCallback(async (seq = generation.current) => {
+    setPendingError(null);
+    try {
+      const pending = await api.kbOperationsPending(library.id);
+      if (generation.current !== seq) return;
+      setPendingOperations(pending.items);
+      setPendingTotal(pending.total);
+    } catch (e) {
+      if (generation.current === seq) setPendingError("待核对操作加载失败：" + errText(e));
+    }
+  }, [library.id]);
+
   const load = useCallback(async () => {
     if (!visibility.current) return;
     const seq = ++generation.current;
     setProjects(null);
     setError(null);
+    void loadPending(seq);
     try {
       const [ps, gs] = await Promise.all([api.listProjects(), api.kbGrants()]);
       if (generation.current !== seq) return;
-      const granted = new Set(gs.filter((g) => g.libraryId === library.id && g.projectId && g.readAllowed).map((g) => g.projectId as string));
+      const granted = new Map(gs.filter((g) => g.libraryId === library.id && g.projectId).map((g) => [g.projectId as string, {readAllowed:g.readAllowed,writeAllowed:!!g.writeAllowed,deleteAllowed:!!g.deleteAllowed}] as const));
       loaded.current = true;
       setProjects(ps);
       setBaseline(granted);
-      setSelected(new Set(granted));
+      setSelected(new Map(granted));
     } catch (e) {
       if (generation.current === seq) setError("授权状态加载失败，未更改任何权限：" + errText(e));
     }
-  }, [library.id]);
+  }, [library.id, loadPending]);
   useEffect(() => {
     loaded.current = false;
     busy.current = false;
+    reviewBusy.current = false;
+    setReviewing(null);
+    setPendingOperations([]);
+    setPendingTotal(0);
+    setPendingError(null);
     setSaving(false);
     setSaved(false);
     setCancelled(false);
@@ -238,7 +250,7 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
   useEffect(() => { if (visible && !loaded.current) void load(); }, [load, visible]);
 
   const save = async () => {
-    if (busy.current || !projects || !visibility.current || disabled || !library.enabled) return;
+    if (busy.current || reviewBusy.current || !projects || !visibility.current || disabled || !library.enabled) return;
     busy.current = true;
     setSaving(true);
     onBusyChange?.(true);
@@ -246,15 +258,15 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
     setSaved(false);
     setCancelled(false);
     const seq = generation.current;
-    const next = new Set(baseline);
+    const next = new Map(baseline);
     const failures: string[] = [];
     // 只处理本次列出的现有项目；不创建通配权限，不将缺失记录当授权。
     for (const p of projects) {
-      const allowed = selected.has(p.id);
-      if (allowed === baseline.has(p.id)) continue;
+      const allowed = selected.get(p.id) ?? emptyRights();
+      if (sameRights(allowed,baseline.get(p.id) ?? emptyRights())) continue;
       try {
-        await api.kbGrantSet(p.id, library.id, allowed);
-        if (allowed) next.add(p.id); else next.delete(p.id);
+        await api.kbGrantSet(p.id, library.id, allowed.readAllowed, allowed.writeAllowed, allowed.deleteAllowed);
+        next.set(p.id, {...allowed});
       } catch (e) {
         failures.push(`${p.name}：${errText(e)}`);
       }
@@ -270,21 +282,66 @@ export function GrantPanel({ library, onSaved, visible = true, disabled = false,
   };
 
   const unavailable = disabled || !library.enabled;
-  const dirty = !!projects?.some((p) => selected.has(p.id) !== baseline.has(p.id));
+  const reconcile = async (operation: api.KnowledgePendingOperation, decision: ReviewDecision) => {
+    if (reviewBusy.current || busy.current || unavailable || !visibility.current) return;
+    reviewBusy.current = true;
+    onBusyChange?.(true);
+    setReviewing({ key: `${operation.projectId}:${operation.requestId}`, decision });
+    setError(null);
+    const seq = generation.current;
+    try {
+      await api.kbOperationReconcile(operation, decision);
+      if (generation.current !== seq) return;
+      setPendingOperations((items) => items.filter((item) => item.projectId !== operation.projectId || item.requestId !== operation.requestId));
+      setPendingTotal((total) => Math.max(0, total - 1));
+      await loadPending(seq);
+    } catch (e) {
+      if (generation.current === seq) setError("核对未完成，操作仍保持阻断：" + errText(e));
+    } finally {
+      if (generation.current === seq) {
+        reviewBusy.current = false;
+        setReviewing(null);
+        onBusyChange?.(false);
+      }
+    }
+  };
+
+  const dirty = !!projects?.some((p) => !sameRights(selected.get(p.id) ?? emptyRights(),baseline.get(p.id) ?? emptyRights()));
   const inline = !onCancel;
-  const cancel = () => { if (!busy.current) { setSelected(new Set(baseline)); setError(null); setSaved(false); setCancelled(true); onCancel?.(); } };
+  const cancel = () => { if (!busy.current && !reviewBusy.current) { setSelected(new Map(baseline)); setError(null); setSaved(false); setCancelled(true); onCancel?.(); } };
   if (!visible) return null;
   return (
         <section className="kb-grant-box kw-tool-info-card" aria-label="项目授权">
           <h2>项目授权</h2>
-          {!inline && <p className="muted small">仅授权所选项目以只读方式检索和引用已提交内容；未授权项目默认拒绝。</p>}
+          {!inline && <p className="muted small">按项目分别选择读、写、删权限。默认全部关闭；写入需版本校验，删除进入回收站；AI 不能修改授权。</p>}
           {unavailable && <p role="status">当前无管理权限，可查看授权，无法修改。</p>}
           {projects === null ? (error ? <><p className="kb-form-error" role="alert">{error}</p><button className="btn sm" onClick={() => void load()}>重试</button></> : <p className="muted small" role="status">正在读取项目与授权…</p>) : projects.length === 0 ? <p className="kb-grant-empty">还没有可授权的项目。</p> : (
             <div className="kb-grant-list" role="group" aria-label="可授权的项目列表">
-              {projects.map((p) => <label key={p.id} className="kb-grant-row"><input type="checkbox" checked={selected.has(p.id)} disabled={saving || unavailable} onChange={(e) => { const checked = e.target.checked; setSaved(false); setCancelled(false); setSelected((prev) => { const next = new Set(prev); if (checked) next.add(p.id); else next.delete(p.id); return next; }); }} />{!inline && <ProjectIconTile project={p} size={26} />}<span className="kb-grant-main"><b>{p.name}</b><span>{p.kind === "work" ? "办公" : "编码"}项目</span></span><span className="muted small">{baseline.has(p.id) ? "已授权只读" : "未授权"}</span></label>)}
+              {projects.map((p) => { const rights=selected.get(p.id)??emptyRights(), savedRights=baseline.get(p.id)??emptyRights();return <div key={p.id} className="kb-grant-row">
+                {!inline && <ProjectIconTile project={p} size={26} />}<span className="kb-grant-main"><b>{p.name}</b><span>{p.kind === "work" ? "办公" : "编码"}项目</span></span>
+                <div className="kb-grant-permissions">{([['readAllowed','读'],['writeAllowed','写'],['deleteAllowed','删']] as const).map(([key,label])=><label key={key}><input type="checkbox" aria-label={`${p.name} ${label}`} checked={rights[key]} disabled={saving||unavailable} onChange={e=>{const checked=e.target.checked;setSaved(false);setCancelled(false);setSelected(prev=>{const next=new Map(prev);next.set(p.id,{...(prev.get(p.id)??emptyRights()),[key]:checked});return next;});}}/>{label}</label>)}</div>
+                <span className="muted small">{Object.values(savedRights).some(Boolean)?"已有独立授权":"未授权"}</span>
+              </div>;})}
             </div>
           )}
-          {(!!projects?.length || !inline) && <div className={inline ? "kw-cr111-actions" : "row"}><button className="btn primary" disabled={saving || unavailable || !projects?.length || (!inline && !dirty)} onClick={() => void save()}>{saving ? "正在保存…" : "保存授权"}</button><button className="btn" disabled={saving || (inline && unavailable)} onClick={cancel}>取消修改</button></div>}
+          {pendingError && <><p className="kb-form-error" role="alert">{pendingError}</p><button className="btn sm" disabled={!!reviewing} onClick={() => void loadPending()}>重试读取待核对操作</button></>}
+          {pendingOperations.length > 0 && <section className="kb-pending-operations" aria-label="待核对操作"><h3>待核对操作</h3><p className="muted small">此项目在本库的 AI 写入已暂停。请先核对原件与回收站；核对只解除阻断，不重试旧操作。</p>
+            {pendingOperations.map((operation) => {
+              const key = `${operation.projectId}:${operation.requestId}`;
+              const active = reviewing?.key === key ? reviewing.decision : null;
+              return <article className="kb-pending-operation" key={key} aria-busy={!!active}>
+                <b>{operation.projectName} · {({ create: "创建文档", update: "更新文档", recycle: "回收文档", restore: "恢复文档" } as Record<string, string>)[operation.operation] ?? operation.operation}</b>
+                <small>请求 {operation.requestId}{operation.relativeUri && ` · ${operation.relativeUri}`}</small>
+                <p>{operation.note}</p>
+                <div className="kb-pending-actions">
+                  <button className="btn" disabled={!!reviewing || saving || unavailable} onClick={() => void reconcile(operation, "verified-no-effect")}>{active === "verified-no-effect" ? "核对中…" : "已确认未发生"}</button>
+                  <button className="btn" disabled={!!reviewing || saving || unavailable} onClick={() => void reconcile(operation, "verified-result")}>{active === "verified-result" ? "核对中…" : "已核对实际结果"}</button>
+                </div>
+              </article>;
+            })}
+            {pendingTotal > pendingOperations.length && <p className="muted small">还有 {pendingTotal - pendingOperations.length} 条待核对操作，处理当前列表后继续显示。</p>}
+          </section>}
+          {(!!projects?.length || !inline) && <div className={inline ? "kw-cr111-actions" : "row"}><button className="btn primary" disabled={saving || !!reviewing || unavailable || !projects?.length || (!inline && !dirty)} onClick={() => void save()}>{saving ? "正在保存…" : "保存授权"}</button><button className="btn" disabled={saving || !!reviewing || (inline && unavailable)} onClick={cancel}>取消修改</button></div>}
           {error && projects !== null ? <p className="kb-form-error kb-grant-feedback" role="alert">{error}</p> : <p role="status" className="muted small kb-grant-feedback">{saved ? "授权已保存" : cancelled ? "已取消修改，原授权保持。" : dirty && !saving ? "有未保存的授权修改" : ""}</p>}
         </section>
   );
@@ -330,7 +387,6 @@ function MetaDialog({ library, onClose, onSaved }: { library: KnowledgeLibrary; 
 
 function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {  const toast = useToast();  const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
-  const [createdId, setCreatedId] = useState<string | null>(null);
   const [root, setRoot] = useState("");
   const busy = useRef(false);
   const canSave = name.trim().length > 0 && !saving;
@@ -340,25 +396,21 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
     if (!canSave || busy.current) return;
     busy.current = true;
     setSaving(true);
-    let id = createdId;
     try {
-      id = id ?? await api.kbCreateLibrary(name.trim());
-      setCreatedId(id);
+      await api.kbCreateLibrary(name.trim());
       onCreated();
-      const n = await api.kbScan(id);
-      toast(`知识库已创建，已索引 ${n} 篇 Markdown`);
-      onCreated();
+      toast("知识库已创建，自动同步已在后台开始");
       onClose();
     } catch (e) {
-      toast((id ? "知识库已创建，但扫描失败；重试不会重复创建：" : "创建失败：") + errText(e), "err");
+      toast("创建失败：" + errText(e), "err");
     } finally {
       busy.current = false;
       setSaving(false);
     }
   };
   return (
-    <div className="kb-dialog"><Modal title="新建知识库" onClose={() => { if (!busy.current) onClose(); }} width={620} heightRatio={0.42} footer={<><button className="btn" disabled={saving} onClick={onClose}>取消</button><button className="btn primary" disabled={!canSave} onClick={() => void submit()}>{saving ? "扫描中…" : createdId ? "重试扫描" : "创建并扫描"}</button></>}>
-      <div className="col"><Field label="名称"><input className="input" value={name} disabled={saving || !!createdId} onChange={(e) => setName(e.target.value)} placeholder="例如：产品协作约定" autoFocus /></Field><p className="muted small">明文目录：{root || "数据目录/knowledge"}/{name.trim() || "名称"}。直接把文件拷进该文件夹，刷新目录即可使用，不必走上传。</p></div>
+    <div className="kb-dialog"><Modal title="新建知识库" onClose={() => { if (!busy.current) onClose(); }} width={620} heightRatio={0.42} footer={<><button className="btn" disabled={saving} onClick={onClose}>取消</button><button className="btn primary" disabled={!canSave} onClick={() => void submit()}>{saving ? "创建中…" : "创建知识库"}</button></>}>
+      <div className="col"><Field label="名称"><input className="input" value={name} disabled={saving} onChange={(e) => setName(e.target.value)} placeholder="例如：产品协作约定" autoFocus /></Field><p className="muted small">明文目录：{root || "数据目录/knowledge"}/{name.trim() || "名称"}。直接把文件拷进该文件夹，系统会自动同步全文、引用与知识图谱，不必上传或手动更新。</p></div>
     </Modal></div>
   );
 }

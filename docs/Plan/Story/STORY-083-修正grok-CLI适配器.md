@@ -36,3 +36,19 @@
 环境与证据：Windows 本机；grok `@xai-official/grok@1.0.77`；`grok --help` / `grok inspect` / `grok mcp doctor` 实机输出；`cargo test`（257 通过）、`npm run build`。执行时间 2026-11-22。
 
 补充：MCP 注入方案经两轮实测收敛——项目级 `.grok/config.toml` 因 grok 要求文件夹受信任而会被静默忽略，最终改用 `GROK_HOME` 会话隔离目录。
+
+## BUG-044 Grok 会话模型选择未生效
+
+- 2026-12-03 用户反馈会话 `sess-e5cd2f46460f4d39ade202c72a5dda91` 失败：界面选择 `tierflow`，Grok 首轮实际请求内置默认模型 `grok-4.6`，TierFlow 返回 404 `model_not_found`。用户明确要求按显式模型选择机制修复。
+- 根因：ACP `session/new` 后直接发送 prompt，启动参数 `--model` 不能保证会话模型生效；模型目录冷启动期间还会回退默认模型。
+- 增量状态：**待验收**。源码已改为在 `session/new` 后显式发送 `session/set_config_option`（无配置项时兼容 `session/set_model`），确认 `currentValue` 后才发送 prompt；模型目录未就绪时有限重试，最终不可用则失败关闭。`cargo check` 通过，7 项定向单测与真实 Grok CLI 1.0.100 的 ACP 合成探针通过；未构建并替换便携版，真实 TierFlow 会话端到端未复验。
+- 增量验收：
+  - AC-BUG044-01：存在模型配置项时必须显式写入请求模型，不能因 `currentValue` 相同而跳过。
+  - AC-BUG044-02：写入后确认配置项 `currentValue` 等于请求模型，未确认不得发送 prompt。
+  - AC-BUG044-03：模型目录晚于会话就绪时允许有限重试，重试期间不得提前发送 prompt。
+  - AC-BUG044-04：模型不可用或写入失败时明确报错，允许列出可用模型，禁止静默使用默认模型。
+  - AC-BUG044-05：无模型配置项但 `models.availableModels` 提供请求模型时使用 `session/set_model`。
+  - AC-BUG044-06：未指定模型时保持直接发送 prompt 的既有行为。
+  - AC-BUG044-07：工具权限请求只在 prompt 阶段进入审批，模型协商请求 ID 不串线。
+- 实现位置：`src-tauri/src/commands/grok.rs`（模型协商状态机与单测）、`src-tauri/src/commands/chat.rs`（透传本轮模型）。
+- 关联：[需求](../../PRD/BUG-044-Grok会话模型选择未生效.md) · [方案](../../LLD/LLD-BUG044-Grok-ACP模型协商.md) · [验证记录](../../Test/REPORT-BUG044-Grok模型协商验证.md)。

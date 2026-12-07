@@ -42,3 +42,10 @@ CREATE INDEX IF NOT EXISTS idx_model_probe_history_created ON model_probe_histor
 
 - 迁移顺序：随应用启动 `migrate()` 幂等执行；无存量数据兼容问题（新表）。
 - 回退：表独立，删除该表不影响既有功能；历史记录丢失可接受（检测结果可重测）。
+
+
+## 4. CR-120 v2历史（2026-12-01）
+
+复用现表，无新SQL迁移。`resultJson.attribution.schemaVersion=2`，含executionState、attributionState、consistency、reasonCodes、validSamples、reference固定版本／hash／来源范围、候选rankScore／可空closed-set概率及samples。samples每条只存本工具无语义数字正文（≤64KiB）、提示hash／要求和解析数量、HTTP／结束原因／数字usage／耗时／错误／条件；最多3条，响应体限256KiB，不落密钥／任意头／思维链。最近10条保留策略不变。
+
+旧记录无attribution仍为null；有旧归因但无schemaVersion，UI标“旧版未校准”，不补造来源或概率。新数据只追加本次结果，不迁移／重写旧结论。失败／停止结果同样留存本次已收集证据；asset失配不执行采样、不能回退旧占位算法。降级回退只关闭归因或使用受检资产，不删除历史表或用户配置。

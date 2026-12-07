@@ -131,14 +131,23 @@ window.CR074 = (() => {
     cat.current.model = el.dataset.name;
     const choices = efforts(AIPanel.currentModel());
     if (!choices.includes(cat.current.level)) cat.current.level = choices.find(x => key(x) === 'high') || choices[0] || '—';
+    window.CR130?.rememberModel();
     render();
   };
   const modelAction = actions['ai-model'];
   actions['ai-model'] = el => { store.aiModelBrowse = D.ai.modelCatalog.current.provider; modelAction(el); };
-  actions['ai-level'] = el => { D.ai.modelCatalog.current.level = efforts(AIPanel.currentModel())[Number(el.value)]; render(); };
+  actions['ai-level'] = el => {
+    const level = efforts(AIPanel.currentModel())[Number(el.value)];
+    if (level == null || store.aiBusy || store.aiRuntimeBusy) return;
+    D.ai.modelCatalog.current.level = level;
+    window.CR130?.rememberModel();
+    render();
+  };
   actions['ai-level-label'] = el => {
     if (store.aiBusy || store.aiRuntimeBusy || !efforts(AIPanel.currentModel()).includes(el.dataset.level)) return;
-    D.ai.modelCatalog.current.level = el.dataset.level; render();
+    D.ai.modelCatalog.current.level = el.dataset.level;
+    window.CR130?.rememberModel();
+    render();
   };
   actions['ai-history-all'] = () => {
     clearTimeout(timer); composing = false; store.aiHistQuery = ''; store.aiHistLimit = 20; store.aiHistState = 'idle';

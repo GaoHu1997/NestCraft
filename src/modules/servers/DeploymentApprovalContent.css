@@ -1,0 +1,12 @@
+/* UI-CR111-FEAT017-v1. The modal body is the only scroll owner. */
+.srv-operation-approvals .srv-deployment-meta { display:grid; gap:5px; margin:0; font:10px/1.55 var(--mono); overflow-wrap:anywhere; }
+.srv-operation-approvals .srv-deployment-meta div { display:grid; grid-template-columns:74px minmax(0,1fr); gap:7px; }
+.srv-operation-approvals .srv-deployment-meta dt { color:var(--muted); }
+.srv-operation-approvals .srv-deployment-meta dd { margin:0; white-space:pre-wrap; }
+.srv-operation-approvals .srv-deployment-recipe { border:1px solid var(--line-soft); border-radius:6px; background:var(--surface-2); min-width:0; }
+.srv-operation-approvals .srv-deployment-recipe summary { cursor:pointer; padding:7px 9px; font-size:11px; }
+.srv-operation-approvals .srv-deployment-recipe pre { margin:0; border:0; border-top:1px solid var(--line-soft); background:transparent; padding:8px 9px; font:10px/1.6 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+.srv-operation-approvals .srv-deployment-job { border:1px solid var(--line-soft); border-radius:6px; padding:8px 9px; display:grid; gap:6px; min-width:0; }
+.srv-operation-approvals .srv-deployment-job .job-state { font-size:11px; color:var(--ink-2); }
+.srv-operation-approvals .srv-deployment-job .btn { justify-self:start; font-size:11px; padding:5px 9px; }
+@media (max-width:640px) { .srv-operation-approvals .srv-deployment-meta div { grid-template-columns:62px minmax(0,1fr); gap:5px; } }

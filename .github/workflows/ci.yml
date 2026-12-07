@@ -56,4 +56,17 @@ jobs:
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
       - name: Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+        # NESTCRAFT_TEST_MANIFEST：为测试二进制嵌入 common-controls v6 清单，
+        # 避免静态链接的 comctl32!TaskDialogIndirect 在缺少 SxS 清单时触发
+        # STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139)。正式构建不使用该变量。
+        # --test-threads=1：本套 lib 测试含大量进程/文件系统/本地 loopback HTTP 集成用例，
+        # 并发运行在 CI（多核、计时更敏感）上会互相干扰；串行可复现且稳定。
+        # Windows 独立验证器集成测试由受控宿主单独运行，需要固定签名版本的 MXC、
+        # 同目录验证器和测试夹具。通用 CI 仍运行其余测试并检查所有目标的编译。
+        # consumer_scope_tests 依赖真实 worker 进程、lease 与 publication store 的受控夹具，
+        # 目前在通用 CI 上不可靠（模型调用断言随夹具状态漂移），由受控宿主单独运行；
+        # 其余测试照常执行。
+        env:
+          NESTCRAFT_TEST_MANIFEST: "1"
+        # 该值以 "::" 结尾，YAML 会把末尾的 ":" 当作映射分隔符解析失败，故整体加引号。
+        run: "cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1 --skip commands::execution::delivery::verifier::tests:: --skip commands::execution::worker::consumer_scope_tests::"

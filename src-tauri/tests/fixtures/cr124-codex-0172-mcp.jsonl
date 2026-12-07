@@ -1,0 +1,4 @@
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"workbench","tool":"read_skill","arguments":{},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"workbench","tool":"read_skill","arguments":{},"result":{"content":[{"type":"text","text":"{\"skills\":[]}"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"平台技能工具已读取，结果已用于本轮续写。"}}
+{"type":"turn.completed","usage":{"input_tokens":30,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":11,"reasoning_output_tokens":0}}

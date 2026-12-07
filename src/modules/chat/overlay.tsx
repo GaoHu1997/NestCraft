@@ -109,8 +109,13 @@ export function ChatConfigPopup({ name, className, label, children }: {
     const position = () => {
       frame = 0;
       const rect = trigger.getBoundingClientRect();
-      const leftBound = (viewport?.offsetLeft ?? 0) + 8, topBound = (viewport?.offsetTop ?? 0) + 8;
-      const rightBound = (viewport?.offsetLeft ?? 0) + (viewport?.width ?? window.innerWidth) - 8;
+      const viewportLeft = (viewport?.offsetLeft ?? 0) + 8, topBound = (viewport?.offsetTop ?? 0) + 8;
+      const viewportRight = (viewport?.offsetLeft ?? 0) + (viewport?.width ?? window.innerWidth) - 8;
+      // UI-CR125-v2：模型弹层portal在body中，cqw无法取得聊天栏宽度。
+      // 仅模型横向限制在当前聊天scope与视口的交集内，避免窄栏弹层侵入主内容。
+      const modelScope = name === "model" ? scopeRef.current?.getBoundingClientRect() : null;
+      const leftBound = modelScope?.width ? Math.max(viewportLeft, modelScope.left + 8) : viewportLeft;
+      const rightBound = modelScope?.width ? Math.min(viewportRight, modelScope.right - 8) : viewportRight;
       const bottomBound = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - 8;
       if (!trigger.isConnected || !rect.width || !rect.height || rect.bottom < topBound || rect.top > bottomBound || rect.right < leftBound || rect.left > rightBound) {
         popup.style.visibility = "hidden";

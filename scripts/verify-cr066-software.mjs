@@ -370,13 +370,13 @@ const modelOpen = await evaluate(`(async () => {
   openBtn.click();
   await new Promise(r => setTimeout(r, 900));
   const designPane = document.querySelector(".design-main");
-  const select = document.querySelector(".design-file-select");
+  const currentPath = document.querySelector(".design-current-path");
   const title = designPane?.querySelector("h1,h2,h3")?.textContent?.trim() || null;
   return {
     hasDetail: !!detail, hasButton: true, modelId,
     onDesignTab: !!designPane && designPane.offsetParent !== null,
-    selectedFile: select?.value ?? null,
-    selectedText: select?.selectedOptions?.[0]?.textContent ?? null,
+    selectedFile: currentPath?.getAttribute("title") ?? null,
+    selectedText: currentPath?.textContent?.trim() ?? null,
     bodyMentionsModel: /模型|DB-/.test(designPane?.textContent || ""),
   };
 })()`);

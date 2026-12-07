@@ -7,6 +7,12 @@ window.CR091General = (() => {
 
   const VERSION = "UI-CR091-v1";
   const APP_VERSION = "0.0.5";
+  // CR-108：路径是合成夹具；目录状态不参与路径计算。
+  const storageDemo = new URLSearchParams(location.search).get("storageDemo");
+  const defaultDataDir = storageDemo === "portable-creating" ? "D:\\Apps\\NestCraft-Portable\\data" : "C:\\Apps\\NestCraft\\data";
+  let directoryState = storageDemo === "portable-creating" ? "creating" : storageDemo === "unwritable" ? "error" : storageDemo === "unresolved" ? "unknown" : "ready";
+  let refreshFailed = storageDemo === "refresh-failed";
+  let activeDataDir;
   const TZ = ["Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore", "Europe/London", "America/New_York", "UTC"];
   const AUTH = [["key", "密钥文件"], ["password", "密码"], ["jump", "跳板机"]];
   const SEND = [["immediate", "立即发送"], ["queue", "排队"]];
@@ -25,9 +31,10 @@ window.CR091General = (() => {
     name: "", email: "", role: "", timezone: "Asia/Shanghai",
     themeMode: "system", density: "standard",
     codeTheme: "auto", fontSize: "13", tabSize: "2", wrap: true,
-    sendMode: "queue", notifyDone: true, restoreLastWindow: true,
+    sendMode: "queue", notifyDone: true, restoreLastWindow: true, defaultPermission: "limited",
     port: "22", defaultUser: "", auth: "key",
-    dataDir: "",
+    dataDir: defaultDataDir,
+    identityEnabled: false, identityPreset: "codex",
   };
   const KEY_LABEL = { auto: "跟随界面", light: "浅色", dark: "深色" };
   const AUTH_LABEL = { key: "密钥文件", password: "密码", jump: "跳板机" };
@@ -58,13 +65,16 @@ window.CR091General = (() => {
       fontSize: String(g.code.fontSize ?? 13), tabSize: String(g.code.tabSize ?? 2), wrap: Boolean(g.code.wrap),
       sendMode: g.sendMode || "queue",
       notifyDone: g.chat.notifyDone !== false, restoreLastWindow: g.chat.restoreLastWindow !== false,
+      defaultPermission: g.chat.defaultPermission ?? DEFAULTS.defaultPermission,
       port: String(g.server.port ?? 22), defaultUser: g.server.defaultUser || "", auth: authKey(g.server.auth),
-      dataDir: g.dataDir || "",
+      dataDir: g.dataDir && g.dataDir !== "安装目录\\data" ? g.dataDir : defaultDataDir,
+      identityEnabled: g.chat.identity?.enabled === true && ["codex", "claude"].includes(g.chat.identity.preset),
+      identityPreset: g.chat.identity?.preset === "claude" ? "claude" : "codex",
     };
   }
   function init() {
     if (draft && saved) return;
-    saved = snapshot(); draft = { ...saved };
+    saved = snapshot(); activeDataDir ??= saved.dataDir; draft = { ...saved };
   }
   function dirtyKeys() {
     init();
@@ -122,9 +132,11 @@ window.CR091General = (() => {
     if (!["system", "light", "dark"].includes(d.themeMode)) e.themeMode = "未知的界面主题";
     if (!["standard", "compact"].includes(d.density)) e.density = "未知的界面密度";
     if (!["auto", "light", "dark"].includes(d.codeTheme)) e.codeTheme = "未知的代码主题";
+    if (!(window.CR079?.platformPermissions || []).some(p => p.id === d.defaultPermission)) e.defaultPermission = "请选择平台会话的默认权限";
     if (!["immediate", "queue"].includes(d.sendMode)) e.sendMode = "未知的发送行为";
     if (!["key", "password", "jump"].includes(d.auth)) e.auth = "未知的默认认证方式";
     if (!TZ.includes(d.timezone)) e.timezone = "未知的时区";
+    if (!/^(?:[A-Z]:[\\/]|\\\\|\/)/i.test(d.dataDir.trim())) e.dataDir = "请输入绝对路径，或选择目录";
     return e;
   }
 
@@ -154,10 +166,13 @@ window.CR091General = (() => {
     g.sendMode = draft.sendMode;
     g.chat.notifyDone = draft.notifyDone;
     g.chat.restoreLastWindow = draft.restoreLastWindow;
+    g.chat.defaultPermission = draft.defaultPermission;
     g.server.port = Number(draft.port);
     g.server.defaultUser = draft.defaultUser.trim();
     g.server.auth = AUTH_LABEL[draft.auth];
-    g.dataDir = draft.dataDir.trim();
+    draft.dataDir = draft.dataDir.trim();
+    g.dataDir = draft.dataDir;
+    g.chat.identity = { enabled: draft.identityEnabled, preset: draft.identityPreset };
     D.user.name = g.profile.name;
     D.user.email = g.profile.email;
     D.user.role = g.profile.role;
@@ -238,7 +253,11 @@ window.CR091General = (() => {
   }
 
   function bodyBehavior() {
-    return row("生成中再次发送", seg("sendMode", SEND, draft.sendMode) + `<span class="c91-hint">立即发送会打断当前生成；排队等当前回合结束后再发。</span>`)
+    const permissions = window.CR079?.platformPermissions || [];
+    const permissionOptions = permissions.map(p => `<option value="${esc(p.id)}"${draft.defaultPermission === p.id ? " selected" : ""}>${esc(p.name)}</option>`).join("");
+    const permissionMissing = permissions.some(p => p.id === draft.defaultPermission) ? "" : '<option value="" selected disabled>请选择权限</option>';
+    return row("默认权限", `<select class="select" data-c91-field="defaultPermission" aria-label="默认权限" aria-describedby="c91-default-permission-hint">${permissionMissing}${permissionOptions}</select>${err("defaultPermission")}<span class="c91-hint" id="c91-default-permission-hint">用于新建的平台会话。外部 CLI 使用各自在「SDK 与 CLI」中保存的权限。</span>`)
+      + row("生成中再次发送", seg("sendMode", SEND, draft.sendMode) + `<span class="c91-hint">立即发送会打断当前生成；排队等当前回合结束后再发。</span>`)
       + row("完成后通知", toggle("notifyDone", draft.notifyDone, "完成后通知") + `<span class="c91-hint">偏好已保存；提示通道尚未接入，当前不会弹出系统通知。</span>`)
       + row("启动时恢复窗口", toggle("restoreLastWindow", draft.restoreLastWindow, "启动时恢复窗口") + `<span class="c91-hint">偏好已保存；启动恢复逻辑尚未接入，当前启动固定打开工作台。</span>`);
   }
@@ -252,26 +271,31 @@ window.CR091General = (() => {
   }
 
   const dirJoin = (base, name) => {
-    const b = String(base || "安装目录/data").replace(/[\\/]+$/, "");
-    return /\\/.test(b) ? `${b}\\${name}` : `${b}/${name}`;
+    const b = base.replace(/[\\/]+$/, "");
+    return /^[A-Z]:|^\\\\/i.test(b) ? `${b.replaceAll("/", "\\")}\\${name}` : `${b}/${name}`;
   };
 
   function bodyStorage() {
+    if (directoryState === "unknown") return row("数据存储位置",
+      `<span class="c91-err" role="alert">无法定位应用目录</span><button type="button" class="btn" data-c91="retry-dir">重试</button>`)
+      + row("知识库目录", `<span class="c91-hint">等待确认应用目录</span>`);
     const changed = draft.dataDir !== saved.dataDir;
-    const usage = [["db", "数据库与会话", "42.6 MB", 4], ["chat", "会话文件", "128 MB", 10], ["knowledge", "知识库", "1.24 GB", 62], ["secrets", "密钥引用", "18 KB", 1]];
+    const pending = saved.dataDir !== activeDataDir;
+    const hint = changed ? "这是待保存的目标位置。保存并重启后生效。" : pending ? "目标位置已保存，重启后生效。" : "默认使用应用所在目录下的 data，免安装版使用主程序所在目录。";
+    const state = refreshFailed ? '<p class="c91-err" role="alert">位置刷新失败，已保留上次确认的路径。</p><button type="button" class="btn" data-c91="retry-dir">重试</button>' : directoryState === "creating" ? '<span class="c91-hint" role="status">正在创建目录，可先复制路径。</span>' : directoryState === "error" ? '<p class="c91-err" role="alert">无法创建目录，请检查写入权限，或选择其他目录。</p>' : "";
     return row("数据存储位置",
-      `<span class="row" style="gap:8px;align-items:center;width:100%">${field("dataDir", draft.dataDir, { aria: "数据存储位置", mono: true })}<button type="button" class="btn" data-c91="pick-dir">选择目录</button><button type="button" class="btn" data-c91="open-dir">复制路径</button></span>` + err("dataDir")
-      + `<span class="c91-hint">${changed ? "已改为新位置：保存并重启后迁移生效，旧目录保留不删除。" : "默认位于安装目录下的 data；其下按 db、chat、knowledge、skills、secrets、logs、recycle 等分类存放。"}</span>`)
+      `<span class="c108-path-row">${field("dataDir", draft.dataDir, { aria: "数据存储位置", mono: true })}<button type="button" class="btn" data-c91="pick-dir">选择目录</button><button type="button" class="btn" data-c91="open-dir">复制路径</button></span>` + err("dataDir")
+      + `<span class="c91-hint" data-c108-storage-hint>${hint}</span><span class="c91-hint" data-c108-active-dir${!changed && !pending ? " hidden" : ""}>当前使用：<code>${esc(activeDataDir)}</code></span>` + state)
       + row("位置分类", `<span class="c91-dirs">${["db", "chat", "knowledge", "skills", "mcp", "secrets", "avatar", "logs", "recycle", "index", "examples"].map(d => `<span class="c91-dir">${d}</span>`).join("")}</span><span class="c91-hint">各分类位于上述数据目录下；占用统计待接入，可打开目录自行查看。</span>`)
       + row("知识库目录",
-        `<span class="row" style="gap:8px;align-items:center;width:100%"><input class="input" id="c91-kbdir" value="${esc(dirJoin(draft.dataDir, "knowledge"))}" readonly aria-label="知识库目录" style="font-family:var(--mono)"><button type="button" class="btn" data-c91="copy-kbdir">复制路径</button></span><span class="c91-hint">可直接把文件拷进该文件夹，刷新后进入索引；不在此处修改。</span>`);
+        `<span class="c108-path-row"><textarea class="input c108-readonly" id="c91-kbdir" rows="1" readonly aria-label="知识库目录">${esc(dirJoin(activeDataDir, "knowledge"))}</textarea><button type="button" class="btn" data-c91="copy-kbdir">复制路径</button></span><span class="c91-hint">这是当前使用的知识库目录。目录就绪后可拷入文件，再刷新索引。</span>`);
   }
 
   function bodyAbout() {
     return row("版本",
-      `<span class="c91-about"><span class="c91-version">v${esc(APP_VERSION)}</span><span class="c91-about-meta">稳定版 · 本机安装</span><button type="button" class="btn sm" data-c91="check-update">${icon("refresh", "ico-14")}检查更新</button></span>`)
-      + row("日志目录",
-        `<span class="row" style="gap:8px;align-items:center;width:100%"><input class="input" id="c91-logdir" value="${esc(dirJoin(draft.dataDir, "logs"))}" readonly aria-label="日志目录" style="font-family:var(--mono)"><button type="button" class="btn" data-c91="open-log">打开</button></span><span class="c91-hint">诊断或反馈问题时附上该目录内的最近日志。</span>`)
+      `<span class="c91-about"><span class="c91-version">v${esc(APP_VERSION)}</span><span class="c91-about-meta">稳定版 · ${storageDemo === "portable-creating" ? "免安装版" : "本机安装"}</span><button type="button" class="btn sm" data-c91="check-update">${icon("refresh", "ico-14")}检查更新</button></span>`)
+      + row("日志目录", directoryState === "unknown" ? `<span class="c91-hint">等待确认应用目录</span>` :
+        `<span class="c108-path-row"><textarea class="input c108-readonly" id="c91-logdir" rows="1" readonly aria-label="日志目录">${esc(dirJoin(activeDataDir, "logs"))}</textarea><button type="button" class="btn" data-c91="open-log" ${directoryState !== "ready" ? "disabled" : ""}>打开</button></span><span class="c91-hint">这是当前使用的日志目录。${directoryState === "ready" ? "诊断或反馈问题时可查看最近日志。" : "目录可用后才能打开。"}</span>`)
       + row("本页设置",
         `<span class="row" style="gap:8px;align-items:center"><button type="button" class="btn" data-c91="defaults">恢复本页默认值</button></span><span class="c91-hint">只影响通用页；恢复后仍需点击保存才写入。</span>`);
   }
@@ -279,7 +303,7 @@ window.CR091General = (() => {
   function content(tab) {
     if (tab && tab !== "general") return null;
     init();
-    const changed = draft.dataDir !== saved.dataDir;
+    const changed = draft.dataDir !== saved.dataDir || saved.dataDir !== activeDataDir;
     return `<div class="c91">
       <div class="c91-bar">
         <div class="c91-jump" role="navigation" aria-label="通用设置分组">${GROUPS.map(([id, full, short]) => `<button type="button" data-c91="jump" data-to="${id}" aria-current="false" aria-label="跳转到${esc(full)}">${esc(short)}</button>`).join("")}</div>
@@ -322,6 +346,13 @@ window.CR091General = (() => {
     const wrap = document.querySelector(`[data-c91-field="${f}"]`);
     if (wrap) wrap.setAttribute("aria-invalid", "false");
     document.querySelectorAll(`[data-c91-field="${f}"]`).forEach(n => n.setAttribute("aria-invalid", "false"));
+    if (f === "dataDir") {
+      const changed = value !== saved.dataDir;
+      const pending = saved.dataDir !== activeDataDir;
+      const hint = document.querySelector("[data-c108-storage-hint]");
+      if (hint) hint.textContent = changed ? "这是待保存的目标位置。保存并重启后生效。" : pending ? "目标位置已保存，重启后生效。" : "默认使用应用所在目录下的 data，免安装版使用主程序所在目录。";
+      document.querySelector("[data-c108-active-dir]")?.toggleAttribute("hidden", !changed && !pending);
+    }
     syncPreviewChrome();
   }
 
@@ -366,6 +397,7 @@ window.CR091General = (() => {
       return;
     }
     if (a === "pick-dir") { draft.dataDir = "D:\\NestCraft-data"; errors.dataDir && delete errors.dataDir; render(); toast("演示：已选择目录；保存并重启后迁移生效", "warn"); return; }
+    if (a === "retry-dir") { refreshFailed = false; if (directoryState === "unknown") directoryState = "creating"; render(); document.getElementById("c91-dataDir")?.focus({ preventScroll: true }); return; }
     if (a === "open-dir" || a === "open-log") { toast("演示：路径已复制", "warn"); return; }
     if (a === "copy-kbdir") { toast("演示：路径已复制", "warn"); return; }
     if (a === "check-update") { toast("演示：当前 v0.0.5 已是最新版本", "warn"); return; }
@@ -409,6 +441,8 @@ window.CR091General = (() => {
     discard,
     restoreDefaults,
     dirty: () => dirtyKeys(),
+    identity: () => { init(); return { enabled: draft.identityEnabled, preset: draft.identityPreset }; },
+    editIdentity: (field, value) => { setField(field, value); render(); },
     state: () => ({ draft: { ...draft }, saved: { ...saved }, errors: { ...errors } }),
     reset: () => { draft = null; saved = null; errors = {}; },
   };

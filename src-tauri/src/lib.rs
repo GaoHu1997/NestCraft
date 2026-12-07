@@ -12,6 +12,7 @@ pub mod ssh;
 pub mod storage_layout;
 pub mod updater;
 pub mod util;
+pub mod browser;
 
 use tauri::Manager;
 
@@ -37,17 +38,20 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // V10-ISO-01：在任何旧根／系统应用目录解析和迁移前固定既有 smoke 模式。
+            let startup_mode = storage_layout::StartupMode::from_env();
+            commands::servers::deployment::release::initialize_host(startup_mode);
+            let smoke = startup_mode.is_smoke();
             let dir = storage_layout::root().map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             // 迁移来源按优先级：上次切换前的数据根 > 系统应用数据目录；合并式迁移幂等不覆盖。
             // 启动同步段只迁核心数据（含数据库）；chat/<cli>-profiles 可达数 GB，放后台续传，
             // 避免跨盘复制阻塞窗口消息循环、被系统判为「未响应」（BUG-001）。
-            let mut deferred = Vec::new();
-            if let Some(previous) = storage_layout::previous_root() {
-                if previous != dir { deferred.extend(storage_layout::migrate_on_startup(&previous, &dir)); }
-            }
-            if let Ok(legacy) = app.path().app_data_dir() {
-                deferred.extend(storage_layout::migrate_on_startup(&legacy, &dir));
-            }
+            let deferred = storage_layout::migrate_startup_sources(
+                startup_mode,
+                &dir,
+                storage_layout::previous_root,
+                || app.path().app_data_dir().ok(),
+            );
             for name in storage_layout::CATEGORIES { let _ = std::fs::create_dir_all(dir.join(name)); }
             commands::fs::document::save::initialize_recovery(dir.join("editor"))
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
@@ -56,15 +60,21 @@ pub fn run() {
             let _ = commands::fs::document::save::gc_materials(Default::default());
             // TAURI_SMOKE=1：冒烟测试模式，使用独立隔离库（默认每次全新）并触发前端套件。
             // SMOKE_KEEP_DB=1：保留上次冒烟库——用于 CR-037「重启后仍属原会话」续接验证。
-            let smoke = std::env::var("TAURI_SMOKE").is_ok();
-            let keep_db = std::env::var("SMOKE_KEEP_DB").map(|v| v == "1").unwrap_or(false);
-            let db_file = if smoke { "workbench-smoke.db" } else { "workbench.db" };
-            if smoke && !keep_db {
-                let _ = std::fs::remove_file(dir.join("db").join(db_file));
-                let _ = std::fs::remove_file(dir.join("db").join("workbench-smoke.db-shm"));
-                let _ = std::fs::remove_file(dir.join("db").join("workbench-smoke.db-wal"));
-            }
-            db::init(&dir.join("db").join(db_file))?;
+            let db_path = startup_mode.prepare_database(&dir);
+            db::init(&db_path)?;
+            commands::servers::initialize_change_events(app.handle());
+            commands::execution::worker::initialize_host(app.handle().clone())
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+            commands::sync::reverse_host::initialize_host()
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+            commands::execution_artifact_publications::host::initialize_host()
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+            commands::execution_evidence_host::initialize_host()
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+            commands::execution_verification::initialize_host()
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+            browser::initialize(app.handle().clone());
+            commands::knowledge::onlyoffice::prewarm();
             // CR-092：首启幂等创建内置「个人记忆库」（sourceKind='personal-memory'）与 memory/{画像,记忆,日志}。
             if !smoke {
                 if let Ok(guard) = db::conn() {
@@ -76,7 +86,8 @@ pub fn run() {
                 }
             }
             // CR-046：清理上次更新留下的旧版程序与未完成下载；保留已就绪的暂存包。
-            updater::cleanup(app.handle());
+            // cleanup 也会解析系统 app_data_dir 并清理旧更新目录，smoke 必须跳过。
+            if !smoke { updater::cleanup(app.handle()); }
             commands::sdk::seed_sdk_rows_pub()?;
             // CR-057：首次启动自动安装内置示例（编码 / 办公项目 + 知识库）。
             // 幂等且不覆盖：已安装则跳过；失败只记日志不阻塞启动，下次启动重试。
@@ -147,6 +158,9 @@ pub fn run() {
                 if let Err(error) = commands::demo_seed::ensure_seeded(app.handle()) {
                     eprintln!("demo seed failed: {error}");
                 }
+                // CR-126：示例与演示数据落库后启动无人值守同步；启动补跑、写操作
+                // 与外部文件轮询共用同一原子快照发布链路。
+                commands::knowledge::auto::start(app.handle().clone());
             }
             if smoke {
                 use tauri::Manager;
@@ -169,13 +183,42 @@ pub fn run() {
                 let _ = commands::smoke::smoke_instrument(app.get_webview_window("main").unwrap());
             }
             // 窗口与数据库就绪后再做后台续传，避免和启动同步段争 IO。
+            commands::orchestration::scheduler::start(app.handle().clone());
             storage_layout::log_startup(&dir, "setup finished; window ready");
-            storage_layout::spawn_deferred_migration(dir.clone(), deferred);
+            if !smoke { storage_layout::spawn_deferred_migration(dir.clone(), deferred); }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            browser::browser_command,
+            browser::browser_image,
             // 通用
             commands::general::ping,
+            commands::orchestration::orchestration_capabilities,
+            commands::orchestration::orchestration_reverse_default,
+            commands::orchestration::orchestration_reverse_candidates,
+            commands::orchestration::orchestration_reverse_candidates_page,
+            commands::orchestration::orchestration_reverse_acceptance,
+            commands::orchestration::orchestration_authorize,
+            commands::orchestration::orchestration_flow_list,
+            commands::orchestration::orchestration_flow_get,
+            commands::orchestration::orchestration_flow_validate,
+            commands::orchestration::orchestration_flow_save,
+            commands::orchestration::orchestration_flow_publish,
+            commands::orchestration::orchestration_flow_schedule,
+            commands::orchestration::orchestration_source_scope,
+            commands::orchestration::orchestration_plan_prepare,
+            commands::orchestration::orchestration_ai_draft,
+            commands::orchestration::orchestration_cron_preview,
+            commands::orchestration::orchestration_run_now,
+            commands::orchestration::orchestration_run_list,
+            commands::orchestration::orchestration_run_get,
+            commands::orchestration::orchestration_node_messages,
+            commands::orchestration::orchestration_run_cancel,
+            commands::orchestration::orchestration_run_retry,
+            commands::orchestration::orchestration_review_decide,
+            commands::orchestration::orchestration_end_decide,
+            commands::orchestration::orchestration_files,
+            commands::orchestration::orchestration_artifacts,
             // CR-057：内置示例安装（setup 已自动执行；此命令供前端查询 / 手动补装，幂等）
             commands::examples_seed::seed_example_workspace,
             // CR-044：所有 main 原生关闭来源统一使用一次性 token 门控
@@ -213,6 +256,7 @@ pub fn run() {
             commands::general::get_setting,
             commands::general::set_setting,
             commands::general::storage_data_dir,
+            commands::general::storage_open_logs,
             commands::general::storage_set_data_dir,
             commands::general::get_theme,
             commands::general::set_theme,
@@ -228,8 +272,8 @@ pub fn run() {
             commands::projects::create_project,
             commands::projects::update_project,
             commands::projects::delete_project,
-            commands::projects::read_requirements,
-            commands::projects::read_requirement_sources,
+            commands::projects::read_requirements_ipc,
+            commands::projects::read_requirement_sources_ipc,
             commands::projects::read_doc,
             commands::projects::write_doc,
             // 文件系统（编码区）
@@ -307,6 +351,10 @@ pub fn run() {
             commands::providers::provider_delete,
             commands::providers::provider_set_disabled,
             commands::providers::model_candidates,
+            commands::model_routing::model_routing_list,
+            commands::model_routing::model_routing_save,
+            commands::model_routing::model_routing_delete,
+            commands::model_routing_gateway::model_routing_speeds,
             commands::providers::fingerprint_check,
             commands::providers::provider_discover_models,
             commands::providers::provider_resolve_efforts,
@@ -315,6 +363,7 @@ pub fn run() {
             commands::image_gen::image_gen_save,
             // CR-058：模型检测九针探针
             commands::model_probe::model_probe_run,
+            commands::model_probe::model_probe_cancel_fingerprint,
             commands::model_probe::model_probe_history_list,
             // SDK
             commands::sdk::sdk_list,
@@ -349,6 +398,7 @@ pub fn run() {
             commands::search_tools::search_session_dirs_remove,
             commands::search_tools::search_config_get,
             commands::search_tools::search_config_set,
+            commands::search_tools::search_engine_test,
             commands::capabilities::mcp_list,
             commands::capabilities::mcp_save,
             commands::capabilities::mcp_delete,
@@ -376,15 +426,32 @@ pub fn run() {
             commands::chat::chat_abort,
             commands::chat::chat_status,
             commands::chat::chat_approve_tool,
+            commands::chat::chat_platform_operations,
+            commands::chat::chat_platform_operation_reconcile,
             // 待发恢复 / 配额 / 运行时退出横幅（只读）
             commands::chat::chat_action_status,
             // CR-037：侧栏原生续接——fresh 重建确认
             commands::chat_binding::chat_session_confirm_fresh,
             // 服务器
+            commands::servers::deployment::gui::server_deployment_list,
+            commands::servers::deployment::gui::server_deployment_plan,
+            commands::servers::deployment::gui::server_deployment_prepare,
+            commands::servers::deployment::gui::server_deployment_request_approval,
+            commands::servers::deployment::gui::server_deployment_status,
+            commands::servers::deployment::gui::server_deployment_reconcile,
+            commands::servers::deployment::gui::server_deployment_cancel,
+            commands::servers::deployment::gui::server_deployment_context,
+            commands::servers::deployment::gui::server_deployment_scope_begin,
+            commands::servers::deployment::gui::server_deployment_scope_candidates,
+            commands::servers::deployment::gui::server_deployment_scope_bind,
+            commands::servers::deployment::gui::server_deployment_selection,
             commands::servers::server_list,
             commands::servers::server_save,
             commands::servers::server_delete,
             commands::servers::server_connect,
+            commands::servers::server_host_key_probe,
+            commands::servers::server_host_key_trust,
+            commands::servers::server_host_key_revoke,
             commands::servers::server_disconnect,
             // 测试连接：不保存表单也可验证主机可达并取回系统名
             commands::servers::server_test_connection,
@@ -432,6 +499,24 @@ pub fn run() {
             commands::knowledge::kb_recycle_restore,
             commands::knowledge::kb_recycle_purge,
             commands::knowledge::kb_write_media,
+            // CR-137：知识卡片（FEAT-045）
+            commands::knowledge::cards::kb_cards_graph,
+            commands::knowledge::cards::kb_card_create,
+            commands::knowledge::cards::kb_card_update,
+            commands::knowledge::cards::kb_card_set_status,
+            commands::knowledge::cards::kb_card_link,
+            commands::knowledge::cards::kb_card_hub_set,
+            commands::knowledge::cards::kb_card_hub_members,
+            commands::knowledge::cards::kb_card_review_queue,
+            commands::knowledge::cards::kb_cards_extract,
+            commands::knowledge::cards::kb_cards_extract_model,
+            commands::knowledge::cards::kb_cards_search,
+            commands::knowledge::cards::kb_cards_quality,
+            commands::knowledge::cards::kb_cards_faces,
+            commands::knowledge::cards::kb_card_promote_entities,
+            commands::knowledge::cards::kb_card_delete,
+            commands::knowledge::cards::kb_card_restore,
+            commands::knowledge::cards::kb_card_recycle_list,
             commands::knowledge::kb_upload_files,
             commands::knowledge::kb_file_info,
             commands::knowledge::kb_read_file,
@@ -440,6 +525,7 @@ pub fn run() {
             commands::knowledge::preview::kb_preview_open,
             commands::knowledge::preview::kb_preview_read,
             commands::knowledge::preview::kb_preview_close,
+            commands::knowledge::preview::kb_preview_image,
             commands::knowledge::preview::kb_file_view_open,
             commands::knowledge::preview::kb_archive_list,
             commands::knowledge::preview::kb_archive_read,
@@ -473,24 +559,21 @@ pub fn run() {
             // CR-089：语义模型状态与首次下载。
             commands::knowledge::semantic::install::kb_semantic_model_state,
             commands::knowledge::semantic::install::kb_semantic_install,
-            // CR-097：本机受管 Office 转换组件的状态与首次准备（下载 + 行政解包）
-            commands::kb_office::kb_office_state,
-            commands::kb_office::kb_office_prepare,
             commands::knowledge::plugins::kb_plugin_remove,
             commands::knowledge::plugins::kb_plugin_reveal,
             commands::knowledge::edit::kb_save_csv,
-            commands::knowledge::edit::kb_office_edit_open,
-            commands::knowledge::edit::kb_office_edit_commit,
-            commands::knowledge::edit::kb_office_edit_close,
             commands::knowledge::onlyoffice::kb_onlyoffice_state,
             commands::knowledge::onlyoffice::kb_onlyoffice_prepare,
             commands::knowledge::onlyoffice::kb_onlyoffice_control,
             commands::knowledge::onlyoffice::kb_onlyoffice_open,
+            commands::knowledge::onlyoffice::kb_onlyoffice_cancel_open,
             commands::knowledge::onlyoffice::kb_onlyoffice_session,
             commands::knowledge::onlyoffice::kb_onlyoffice_close,
             commands::knowledge::onlyoffice::kb_onlyoffice_save,
             // CR-055 FEAT-008: owner metadata tasks; not AI mutation tools.
             commands::knowledge::performance::kb_list_children,
+            commands::knowledge::performance::live_directory::kb_live_directory_page,
+            commands::knowledge::performance::live_directory::kb_live_directory_close,
             commands::knowledge::performance::kb_scan_start,
             commands::knowledge::performance::kb_task_status,
             commands::knowledge::performance::kb_task_cancel,
@@ -506,6 +589,8 @@ pub fn run() {
             commands::knowledge::snapshot::kb_index_rebuild_sqlite,
             commands::knowledge::snapshot::kb_index_status,
             commands::knowledge::snapshot::kb_index_cancel,
+            commands::knowledge::auto::kb_auto_status,
+            commands::knowledge::auto::kb_auto_check,
             // CR-055 FEAT-008: bounded GB-scale original transfer tasks (progress/cancel; index stays pending).
             commands::knowledge::transfers::kb_transfer_import,
             commands::knowledge::transfers::kb_transfer_export,
@@ -514,13 +599,43 @@ pub fn run() {
             commands::knowledge::kb_search,
             commands::knowledge::kb_grants,
             commands::knowledge::kb_grant_set,
+            commands::knowledge::kb_grant_permissions_set,
+            commands::knowledge::kb_operations_pending,
+            commands::knowledge::kb_operation_reconcile,
             commands::knowledge::kb_gateway,
+            // CR-117 FEAT-029: review-first knowledge compilation (owner window only).
+            commands::knowledge::compile_host::kb_compile_config_get,
+            commands::knowledge::compile_host::kb_compile_config_save,
+            commands::knowledge::compile_host::kb_compile_source_manifest,
+            commands::knowledge::compile_host::kb_compile_start,
+            commands::knowledge::compile_host::kb_compile_task,
+            commands::knowledge::compile_host::kb_compile_cancel,
+            commands::knowledge::compile_host::kb_compile_retry,
+            commands::knowledge::compile_host::kb_compile_recover,
+            commands::knowledge::compile_host::kb_compile_candidates,
+            commands::knowledge::compile_host::kb_compile_preview,
+            commands::knowledge::compile_host::kb_compile_diff,
+            commands::knowledge::compile_host::kb_compile_reviews,
+            commands::knowledge::compile_host::kb_compile_review_action,
+            commands::knowledge::compile_host::kb_compile_structure_lint,
+            commands::knowledge::compile_host::kb_compile_semantic_lint,
+            commands::knowledge::compile_host::kb_compile_research,
+            commands::knowledge::compile_host::kb_compile_submit_generated,
+            commands::knowledge::compile_host::kb_compile_publish,
+            commands::knowledge::compile_host::kb_compile_publication_status,
+            commands::knowledge::compile_host::kb_compile_publication_retry,
+            commands::knowledge::compile_host::kb_compile_canonical_candidates,
+            commands::knowledge::compile_host::kb_compile_canonical_resolve,
+            // CR-117 FEAT-028: explainable relatedness and deterministic communities.
+            commands::knowledge::entities::kb_entities_relatedness,
+            commands::knowledge::entities::kb_entities_communities,
             // CR-047 / FEAT-019：任务执行账本与工作包（M0；不 spawn CLI）
             commands::execution::execution_batch_create,
             commands::execution::execution_batch_list,
             commands::execution::execution_batch_get,
             commands::execution::execution_task_claim,
             commands::execution::execution_task_list,
+            commands::execution::execution_forward_task_list,
             commands::execution::execution_event_list,
             commands::execution::execution_task_transition,
             commands::execution::execution_checkpoint_save,
@@ -530,6 +645,12 @@ pub fn run() {
             commands::execution::execution_package_create,
             commands::execution::execution_package_confirm,
             commands::execution::execution_package_get,
+            commands::execution::execution_task_package_preview,
+            commands::execution::dispatch_preparation::execution_requirements_dispatch_preview,
+            commands::execution::dispatch_preparation::execution_requirements_dispatch_prepare,
+            commands::execution::dispatch_preparation::execution_requirements_dispatch_lookup,
+            commands::execution::published_input_queries::execution_task_published_inputs_status,
+            commands::execution::published_input_queries::execution_task_published_input_read,
             commands::execution::execution_obligation_map,
             commands::execution::execution_plan_create,
             commands::execution::execution_plan_get,
@@ -542,6 +663,44 @@ pub fn run() {
             commands::execution::execution_approval_pending,
             commands::execution::execution_approval_get,
             commands::execution::execution_dispatch_once,
+            commands::execution::worker::execution_runtime_candidate,
+            commands::execution::worker::execution_runtime_freeze_plan,
+            commands::execution::worker::execution_runtime_bind,
+            commands::execution::worker::execution_worker_start,
+            commands::execution::worker::execution_worker_stop,
+            commands::execution::worker::execution_worker_process,
+            commands::execution::worker::execution_worker_status,
+            commands::execution::delivery::execution_delivery_get,
+            commands::execution::delivery::execution_delivery_review,
+            commands::execution_verification::execution_verification_get,
+            commands::execution_verification::execution_verification_register,
+            commands::execution_verification::execution_verification_prepare,
+            commands::execution_verification::execution_verification_authorize,
+            commands::execution_verification::execution_verification_revoke,
+            commands::execution_verification::execution_verification_run,
+            commands::execution_verification::execution_verification_review,
+            commands::execution_verification::execution_verification_settle,
+            commands::execution_artifact_publications::host::artifact_publication_candidates,
+            commands::execution_artifact_publications::host::artifact_publication_preview,
+            commands::execution_artifact_publications::host::artifact_publication_read_preview,
+            commands::execution_artifact_publications::host::artifact_publication_publish,
+            commands::execution_artifact_publications::host::artifact_publication_list,
+            commands::execution_artifact_publications::host::artifact_publication_detail,
+            commands::execution_artifact_publications::host::artifact_publication_read,
+            commands::execution_artifact_publications::host::artifact_publication_operation,
+            commands::execution_artifact_publications::host::artifact_publication_revoke,
+            commands::execution_evidence_host::execution_evidence_get,
+            commands::execution_evidence_host::execution_evidence_prepare,
+            commands::execution_evidence_host::execution_evidence_confirm,
+            commands::execution_evidence_host::execution_evidence_start,
+            commands::execution_evidence_host::execution_evidence_append,
+            commands::execution_evidence_host::execution_evidence_import,
+            commands::execution_evidence_host::execution_evidence_settle,
+            commands::execution_evidence_host::execution_evidence_query_plan,
+            commands::execution_evidence_host::execution_evidence_query_run,
+            commands::execution_evidence_host::execution_evidence_query_request,
+            commands::execution_evidence_host::execution_evidence_revoke,
+            commands::execution_evidence_host::execution_evidence_read_source,
             // CR-032 / FEAT-004/005：双向同步基线、批次与目标对账（M0；不自动写文件）
             commands::sync::sync_baseline_current,
             commands::sync::sync_baseline_publish,
@@ -556,6 +715,30 @@ pub fn run() {
             commands::sync::sync_publish_baseline,
             commands::sync::sync_target_preview,
             commands::sync::sync_batch_reconcile,
+            commands::sync::reverse_draft_generate,
+            commands::sync::reverse_draft_get,
+            commands::sync::reverse_draft_list,
+            commands::sync::reverse_draft_document,
+            commands::sync::reverse_draft_accept,
+            commands::sync::reverse_draft_reject,
+            commands::sync::reverse_host::reverse_analysis_target,
+            commands::sync::reverse_host::reverse_analysis_preview,
+            commands::sync::reverse_host::reverse_analysis_runs,
+            commands::sync::reverse_host::reverse_analysis_process,
+            commands::sync::reverse_host::reverse_analysis_start,
+            commands::sync::reverse_host::reverse_analysis_status,
+            commands::sync::reverse_host::reverse_analysis_query_request,
+            commands::sync::reverse_host::reverse_analysis_stop,
+            commands::sync::reverse_host::reverse_review_list,
+            commands::sync::reverse_host::reverse_review_get,
+            commands::sync::reverse_host::reverse_review_save,
+            commands::sync::reverse_host::reverse_review_source,
+            commands::sync::reverse_host::reverse_review_source_metadata,
+            commands::sync::reverse_host::reverse_accept_prepare,
+            commands::sync::reverse_host::reverse_accept_plan,
+            commands::sync::reverse_host::reverse_accept_commit,
+            commands::sync::reverse_host::reverse_review_reconcile,
+            commands::sync::reverse_host::reverse_review_reject,
             // CR-046：右上角软件更新入口
             commands::updater::update_environment,
             commands::updater::update_check,

@@ -19,9 +19,11 @@ const load = (file, deps = {}) => {
 
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
+const chatErrors = load('src/modules/chat/chatErrors.ts');
 
 // 依赖桩：只提供 MessageList 用到的导出名；Icon 渲染为空 i 元素。
 const stubs = {
+  '@/api': { chatApproveTool: async () => { throw new Error('静态渲染不得提交真实审批'); } },
   '@/components/icons': { Icon: (p) => React.createElement('i', { className: p?.className }) },
   '@/components/ui': {
     renderMarkdown: (text) => React.createElement('div', { className: 'md' }, text),
@@ -32,6 +34,7 @@ const stubs = {
   './ThinkingIndicator': { ThinkingIndicator: () => null },
   './sessionRuntime': { toolDisplayName: (n) => n },
   './AttachmentImages': { AttachmentImages: () => null, ImageGallery: () => null },
+  './imageSource': { decodeImgSrc: (p) => p, imgFallbackPath: (p) => p, resolveImgPath: (p) => p },
   './messagePresentation': {
     changedInputPaths: () => [], classifyTool: () => 'other', formatMessageDuration: () => '',
     presentAgent: () => ({ type: 'general', status: '' }), presentToolInput: () => ({}),
@@ -39,6 +42,7 @@ const stubs = {
   },
   './TurnNavigator': { TurnNavigator: () => null },
   './message-zcode.css': {},
+  './chatErrors': chatErrors,
 };
 
 const ml = load('src/modules/chat/MessageList.tsx', stubs);
@@ -88,11 +92,13 @@ check('AC-04 recovered 渲染 ✓ 与恢复文案，不再显示「正在重试�
   assert.match(html, /chat-retry-glyph ok/);
 });
 
-/* ---------- AC-CR102-03：终态错误卡不变（仍带重试入口） ---------- */
-check('AC-03 终态 error 仍渲染现行错误卡与「重试」按钮', () => {
-  const html = render([mkMsg({ id: 'e1', role: 'error', content: 'CLI 执行超时', isError: true })], );
-  assert.match(html, /chat-card error/);
-  assert.match(html, /重试/);
+/* ---------- CR-127：终态错误改用中性状态条，不再保留重试入口 ---------- */
+check('CR-127 终态 error 渲染中性状态条且无重试按钮', () => {
+  const html = render([mkMsg({ id: 'e1', role: 'error', content: 'CLI 执行超时', isError: true })]);
+  assert.match(html, /chat-error-strip/);
+  assert.doesNotMatch(html, /chat-card error/);
+  assert.doesNotMatch(html, />重试</);
+  assert.match(html, /查看错误详情/);
 });
 
 /* ---------- 防回归：普通 system 行不受影响 ---------- */

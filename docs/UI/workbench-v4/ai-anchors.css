@@ -25,3 +25,8 @@
 @media (max-width: 960px) {
   :is(.ai-panel, .wb-conv) [data-ai-overlay="history"] { left: 8px; right: auto; width: 296px; }
 }
+
+@media (max-width: 720px) {
+  .ai-panel [data-ai-overlay="history"] { max-height: calc(100dvh - var(--topbar-h) - 16px); }
+  .ai-panel [data-ai-overlay="history"] .ai-history-list { min-height: 0; }
+}

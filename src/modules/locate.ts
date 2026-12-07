@@ -3,7 +3,9 @@ export type LocateDetail =
   | { kind: "file"; path: string; line?: number; col?: number; projectId?: string; rootUri?: string }
   | { kind: "requirement"; entityId: string; projectId?: string }
   | { kind: "knowledge"; libraryId: string; noteId: string; projectId?: string }
-  | { kind: "office-file"; projectId: string; fileId: string };
+  | { kind: "office-file"; projectId: string; fileId: string }
+  | { kind: "reverse-run"; projectId: string; runId: string }
+  | { kind: "orchestration"; projectId: string; direction: "forward" | "reverse" };
 
 const EVENT = "app:locate";
 let pending: LocateDetail | null = null;

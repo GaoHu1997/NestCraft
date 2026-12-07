@@ -26,7 +26,7 @@
 
 ### 2.1 候选与LaunchSpec
 
-候选包含 providerId/modelId/displayName、已配置可用协议、端点资格、密钥资格/模型范围、capabilityRevision；菜单显示与后端发送使用同一resolver。默认协议是偏好，不是供应商全部能力；CLI固定能力选路后复检密钥自身协议（default仍继承供应商默认）。Chat与Responses的wire_api区别不能被同一openai布尔抹掉。失效保存值保留“不可用＋原因”；刷新失败保持旧清单并标stale，重试不得吞掉错误。
+候选包含 providerId/modelId/displayName、已配置可用协议、端点资格、密钥资格/模型范围、capabilityRevision；菜单显示与后端发送使用同一resolver。默认协议是偏好，不是供应商全部能力；CLI固定能力选路后复检密钥自身协议（空值通用，显式协议才限制（CR-122纠正））。Chat与Responses的wire_api区别不能被同一openai布尔抹掉。失效保存值保留“不可用＋原因”；刷新失败保持旧清单并标stale，重试不得吞掉错误。
 
 原生线程绑定的供应商/有效协议/端点变化如影响身份，须按既有兼容键阻塞并明确说明；不能自动改绑逃避续接检查。
 

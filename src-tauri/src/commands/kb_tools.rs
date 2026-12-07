@@ -116,7 +116,7 @@ pub fn specs() -> Vec<KbToolSpec> {
         },
         KbToolSpec {
             name: "knowledge_graph",
-            description: "按笔记展开知识图谱邻域（节点/边），depth 1..3，节点≤50、边≤100，超限截断并标记。只读。",
+            description: "按笔记展开 Markdown 双链图邻域（节点/边），depth 1..3，节点≤50、边≤100，超限截断并标记。只读；需要实体关系或来源证据时使用 knowledge_entities。",
             parameters: schema_obj(
                 json!({
                     "noteId": { "type": "string", "description": "中心笔记 ID；省略时返回库内整体概览图（受同一预算）" },
@@ -545,211 +545,12 @@ fn tool_links(conn: &Connection, args: &Value) -> Result<Value, String> {
 
 // ==================== graph ====================
 
+#[path = "kb_tools_graph.rs"]
+mod bounded_graph;
+
 fn tool_graph(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let project_id = opt_str(args, "projectId");
-    let note_id = opt_str(args, "noteId");
-    let library_hint = opt_str(args, "libraryId");
-    let depth = opt_usize(args, "depth").unwrap_or(1).clamp(1, GRAPH_MAX_DEPTH);
-    let only_unresolved = args.get("onlyUnresolved").and_then(Value::as_bool).unwrap_or(false);
-
-    let libraries: Vec<String> = match &library_hint {
-        Some(lib) => {
-            check_access(conn, lib, project_id.as_deref())?;
-            vec![lib.clone()]
-        }
-        None => visible_libraries(conn, project_id.as_deref())?,
-    };
-
-    // 确定库：显式 libraryId 优先；否则按 noteId 定位；再否则取第一个可见库做概览。
-    let library_id: String = if let Some(lib) = library_hint {
-        lib
-    } else if let Some(nid) = &note_id {
-        locate_note(conn, &libraries, nid)?.0
-    } else {
-        libraries
-            .into_iter()
-            .next()
-            .ok_or_else(|| "KB_ACCESS_DENIED：没有可见的知识库".to_string())?
-    };
-    check_access(conn, &library_id, project_id.as_deref())?;
-    super::links::ensure_schema(conn)?;
-
-    // 邻域展开：从中心（或全库）出发，按 depth 逐层收集节点。
-    use std::collections::{BTreeMap, BTreeSet, VecDeque};
-    // 节点：note_id -> (label, path)
-    let mut nodes: BTreeMap<String, (String, String)> = BTreeMap::new();
-    // 边：(from, to, state, rawTarget)
-    let mut edges: Vec<(String, String, String, String)> = Vec::new();
-    let mut truncated = false;
-
-    let node_label = |conn: &Connection, nid: &str| -> String {
-        conn.query_row(
-            "SELECT title FROM knowledge_note_index WHERE libraryId=?1 AND noteId=?2",
-            [&library_id, nid],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap_or_else(|_| nid.to_string())
-    };
-    let node_path = |conn: &Connection, nid: &str| -> String {
-        conn.query_row(
-            "SELECT relativeUri FROM knowledge_note_index WHERE libraryId=?1 AND noteId=?2",
-            [&library_id, nid],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap_or_default()
-    };
-
-    // 加载全库边（受预算限制，只取 resolved/unresolved）。
-    let mut stmt = conn
-        .prepare(
-            "SELECT sourceNoteId, targetNoteId, state, name FROM kb_link
-             WHERE libraryId=?1 AND state IN ('resolved','unresolved') ORDER BY sourceNoteId, ordinal",
-        )
-        .map_err(|e| e.to_string())?;
-    let all_edges: Vec<(String, Option<String>, String, String)> = stmt
-        .query_map([&library_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    // 起点集合。
-    let mut frontier: BTreeSet<String> = BTreeSet::new();
-    match &note_id {
-        Some(nid) => {
-            frontier.insert(nid.clone());
-            nodes.insert(nid.clone(), (node_label(conn, nid), node_path(conn, nid)));
-        }
-        None => {
-            // 概览：所有出现过的源/目标笔记作为起点（在预算内）。
-            for (src, tgt, _, _) in &all_edges {
-                frontier.insert(src.clone());
-                if let Some(t) = tgt {
-                    frontier.insert(t.clone());
-                }
-                if frontier.len() >= GRAPH_MAX_NODES {
-                    truncated = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    let mut visited: BTreeSet<String> = frontier.clone();
-    for nid in &frontier {
-        if let std::collections::btree_map::Entry::Vacant(e) = nodes.entry(nid.clone()) {
-            e.insert((node_label(conn, nid), node_path(conn, nid)));
-        }
-    }
-
-    let mut queue: VecDeque<(String, usize)> = frontier.iter().map(|n| (n.clone(), 1usize)).collect();
-    let mut edge_seen: BTreeSet<(String, String, String)> = BTreeSet::new();
-
-    while let Some((cur, d)) = queue.pop_front() {
-        for (src, tgt, state, name) in &all_edges {
-            let neighbor: Option<(String, bool)> = if src == &cur {
-                match tgt {
-                    Some(t) => Some((t.clone(), false)),
-                    None => {
-                        // 未解析目标：onlyUnresolved 时作为虚拟节点 missing:<name>。
-                        if only_unresolved {
-                            Some((format!("missing:{name}"), true))
-                        } else {
-                            None
-                        }
-                    }
-                }
-            } else if tgt.as_deref() == Some(cur.as_str()) {
-                Some((src.clone(), false))
-            } else {
-                None
-            };
-            let Some((nbr, is_virtual)) = neighbor else { continue };
-
-            // onlyUnresolved：过滤掉 resolved 边。
-            if only_unresolved && state != "unresolved" {
-                continue;
-            }
-            if !only_unresolved && state == "unresolved" {
-                // resolved-only 图中不展示未解析虚拟目标。
-                continue;
-            }
-
-            // 记录边（去重）。
-            let ekey = (src.clone(), tgt.clone().unwrap_or_else(|| nbr.clone()), state.clone());
-            if edge_seen.insert(ekey) {
-                if edges.len() >= GRAPH_MAX_EDGES {
-                    truncated = true;
-                    break;
-                }
-                edges.push((src.clone(), nbr.clone(), state.clone(), name.clone()));
-            }
-
-            // 节点：新增即计入预算；虚拟节点不递归展开。
-            if is_virtual {
-                nodes
-                    .entry(nbr.clone())
-                    .or_insert((name.clone(), String::new()));
-                continue;
-            }
-            if !nodes.contains_key(&nbr) {
-                if nodes.len() >= GRAPH_MAX_NODES {
-                    truncated = true;
-                    break;
-                }
-                nodes.insert(nbr.clone(), (node_label(conn, &nbr), node_path(conn, &nbr)));
-            }
-            if d < depth && !visited.contains(&nbr) {
-                visited.insert(nbr.clone());
-                queue.push_back((nbr, d + 1));
-            }
-        }
-        if edges.len() >= GRAPH_MAX_EDGES {
-            truncated = true;
-            break;
-        }
-    }
-
-    // 计算 degree。
-    let mut degree: BTreeMap<String, usize> = BTreeMap::new();
-    for (from, to, _, _) in &edges {
-        *degree.entry(from.clone()).or_insert(0) += 1;
-        *degree.entry(to.clone()).or_insert(0) += 1;
-    }
-
-    let nodes_json: Vec<Value> = nodes
-        .iter()
-        .map(|(id, (label, path))| {
-            json!({
-                "id": id,
-                "label": label,
-                "path": path,
-                "kind": if id.starts_with("missing:") { "missing" } else { "note" },
-                "degree": degree.get(id).copied().unwrap_or(0),
-            })
-        })
-        .collect();
-    let edges_json: Vec<Value> = edges
-        .iter()
-        .map(|(from, to, state, raw)| {
-            json!({ "from": from, "to": to, "state": state, "rawTarget": raw })
-        })
-        .collect();
-
-    Ok(json!({
-        "libraryId": library_id,
-        "center": note_id,
-        "depth": depth,
-        "onlyUnresolved": only_unresolved,
-        "nodes": nodes_json,
-        "edges": edges_json,
-        "nodeCount": nodes.len(),
-        "edgeCount": edges.len(),
-        "truncated": truncated,
-    }))
+    bounded_graph::graph(conn, args)
 }
-
 // ==================== list ====================
 
 fn tool_list(conn: &Connection, args: &Value) -> Result<Value, String> {
@@ -914,7 +715,9 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,name TEXT,sourceKind TEXT,sourceRef TEXT,revision INTEGER,enabled INTEGER,createdAt INTEGER,icon TEXT,iconColor TEXT);
                  CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT,contentHash TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId),UNIQUE(libraryId,relativeUri));
-                 CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER,updatedAt INTEGER,actor TEXT,PRIMARY KEY(projectId,libraryId));",
+                 CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER,updatedAt INTEGER,actor TEXT,revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(projectId,libraryId));
+                 CREATE TABLE kb_library_state(libraryId TEXT PRIMARY KEY,indexEpoch INTEGER);
+                 CREATE TABLE kb_snap_control(libraryId TEXT PRIMARY KEY,activeGeneration INTEGER,epoch INTEGER,sourceFence INTEGER);",
             )
             .unwrap();
             let base = std::fs::canonicalize(std::env::temp_dir())

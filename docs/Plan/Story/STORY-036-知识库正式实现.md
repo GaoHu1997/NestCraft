@@ -179,3 +179,30 @@
 ### CR-111实体图谱补充优先
 
 用户追加真正知识图谱后，AC-STORY-036-21的“图谱”扩展依赖[STORY-123](STORY-123-正文实体与关系抽取及溯源.md)的实体抽取结果。统一任务增加entities阶段，文档链接与实体关系分别计数、分别解释无结果；缺抽取模型或抽取失败不得报整轮完成。原文档引用图仍由显式链接驱动，无链接不代表实体图必为空。本轮UI采用v2，其余授权／状态边界不变。
+
+## CR-117：多格式canonical正文与统一快照索引（P0-A）
+
+- 状态：正式实现中；FEAT-008 writer范围。保留原件权威、派生可重建、published同代和verified freshness；不含实体图实现、UI/Reader、Wiki编纂和用户数据迁移。
+- AC-STORY-036-117-01：PDF文本层、DOCX段落/表格、PPTX slide/shape、XLSX sheet/cell经应用内canonical parser进入`kb_snapshot`正文chunk；每块有连续UTF-8 byte范围和真实locator或unknown精度。
+- AC-STORY-036-117-02：解析输出显式coverage=`text_ready|metadata_only|unsupported|failed`及warnings/error；扫描、加密、损坏、未知结构保留原件，不以预览HTML/截图或空正文冒充完成；PDF不能将metadata-only记为本AC通过。
+- AC-STORY-036-117-03：parser/chunker/locator/schema版本与sourceHash/sourceSize进入snapshot member和Tantivy Meta；全文、Tantivy、links、未来entities/编纂仅读published generation；取消、源变化、seal或事务失败保留上一有效代。
+- AC-STORY-036-117-04：canonical chunk对未来FEAT-028/029只读输出`libraryId/noteId/sourceHash/parseGeneration/chunkId/heading/text/locator/coverage`，调用方不接触原件路径、不绕过授权与代际。
+- AC-STORY-036-117-05：隔离夹具覆盖中文PDF文本层、坏/空/扫描/加密边界、DOCX/PPTX/XLSX基础正文与定位、跨chunk和Unicode边界；不读取用户库、不运行真实Office或外发模型。
+- 依赖与取舍：OOXML优先复用已存在`zip`并新增最小XML解析依赖；PDF需固定Rust文本层解析器、版本与许可证后实现，若覆盖不足则明确失败而不回退metadata-only冒充正文。结果和未验证项在`docs/Test/cr117-feat008-checkpoint.md`登记。
+
+## CR-129 自动同步入口精简与发布刷新
+
+- AC-STORY-036-129-01：管理菜单仅保留知识图谱、AI授权与回收站，目录区不再提供同步状态捷径。后台同步不变，同步小标识由当前库图谱按代际状态显示。
+- AC-STORY-036-129-02：后台索引监测按当前知识库实例运行，版本成功发布后刷新正文搜索版本和已展开目录。不同知识库的发布消息不串接。自动更新失败及不可见窗口不执行用户界面刷新。
+- 实际修改：`src/modules/knowledge/Reader.tsx` 删除 index/compile 管理视图路由、`KnowledgeCompile` 面板挂载与同步按钮；`KnowledgeIndexStatus` 保留为不可见、仅负责按库事件及周期监测的内部发布观察器。发布回调在界面可见时增加版本状态，刷新目录根，原有 `searchEpoch` 消费者继续更新正文与检索。知识图谱主区使用 full-bleed 滚动容器与无宽度上限画布布局，为 UI-CR129 提供完整可用空间。
+- UI-SCROLL-001：full-bleed 图谱容器没有内层滚动，使用空间与滚动分别交由图谱 WebGL 与 FEAT-028 节点详情滚动区。详情动态滚动、父级隔离、触摸和输入适用状态归 FEAT-028。
+- 已通过前端构建与隔离桌面验证。AC-01 的三个管理入口与快捷入口移除已验证。AC-02 已在两库夹具验证后台发现外部文件、发布后更新目录及检索、隔离另一库的发布代。来源不可用后保留旧图，恢复来源自动重试成功。不可见窗口仍待动态验证。采用 UI-CR129-v1，状态维持验证中。[软件集成验证](../../Test/REPORT-CR129-知识库软件集成验证.md)
+## CR-107：AI受管Markdown操作（2026-11-27）
+
+- 用户原话「可以，就这么干，授权你开发」，[本次范围](../../PRD/CR-107-Agent能力闭环开发授权与范围.md)。唯一归属FEAT-008，验证中；不修改原历史验收结论，不给AI永久删除和任意目录写权限。
+- AC-STORY-036-CR107-01：有额外write授权时创建Markdown原件，更新需当前原件hash且同名不覆盖；原件状态与索引发布状态分别返回，索引失败不得引导重复创建，活跃快照索引后台更新状态可查。
+- AC-STORY-036-CR107-02：project+library+requestId绑定参数指纹并持久操作事实；同键同参不重复执行、异参拒绝，执行后崩溃的unknown不自动重放；撤权后状态/重试不能泄露正文。
+- AC-STORY-036-CR107-03：有额外recycle授权且满足当前原件hash时仅回收单Markdown；旧索引不得继续给AI正文；restore需write+recycle且不覆盖同名，恢复后索引状态可追溯。永久purge不提供AI工具。
+- 方案：[LLD-CR107-FEAT008](../../LLD/LLD-CR107-FEAT008-受管知识读写.md)；[DB](../../DB/DB-CR107-FEAT008-知识写授权与操作事实.md)。真实 crate 隔离知识模块 9/9 通过，覆盖持久未知结果、可信核对及迟到执行拒绝；隔离桌面复核真实待核对 IPC。授权弹窗基于 v4 同条件设计／软件组件图完成三视口滚动动态核验，见[验证记录](../../Test/REPORT-CR107-FEAT008-受管知识读写验证.md)。真实 AI 整链、最新正式窗口视觉及用户验收未验证。
+
+现行K107-16原生收尾（2026-11-28）：AC-CR107-02的可信核对已在v12真实产品UI/IPC复验，核对保存所有者事实、保持旧unknown原结果、从不重放旧写；三权保存/撤读和metadata重新扫描回归同批通过。新矩阵18／28图对／16动态／104图，另旧组件动态64图按精确源继承，连同104raw共272原图全实际覆盖审阅。浅1280设计single帧的子真实0.4px位移条件已由根21:01定向3裁图/3raw补证关闭，父70、子不动、raw576.4ms取得且停止隐藏，全部新增图已看，总64联系/278唯一原件。本批受影响界面技术/视觉通过待用户验收，Story整体不升级；[当前报告v13](../../Test/REPORT-CR107-FEAT008-授权原生最终-v13.md)区分新执行与精确继承。未把此UI范围等同CR055历史全部格式/容量/性能或外部AI整链验收。

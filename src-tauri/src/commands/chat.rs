@@ -4,13 +4,15 @@
 //! - claude：`claude -p --output-format stream-json --verbose --include-partial-messages`
 //!   stdout JSONL：system/assistant/user/result；stream_event 携带增量
 //! - codex：`codex exec --json -m <model>`，`-c model_reasoning_effort="<effort>"`
-//! - grok（CR-064/BUG-002）：stdin prompt + `--output-format streaming-json`，
-//!   `[--reasoning-effort <effort>]`；1.0.x 无 `--print`/`--json` 参数（实测报错）
+//! - grok：`grok agent stdio`，ACP 流式输出与一次性工具审批。
 //!
 //! 运行快照语义（CR-012）：会话开始时锁定 cli/model/effort；运行中禁止原地切换。
 
 use crate::db;
 use crate::models::*;
+use regex::Regex;
+use super::platform_turn_lifecycle as lifecycle;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::process::{Child, Command};
@@ -18,6 +20,13 @@ use tokio::sync::watch;
 
 #[path = "chat_stats.rs"]
 pub(crate) mod stats;
+#[path = "chat_codex_dispatch.rs"]
+mod codex_dispatch;
+#[path = "chat_work_timing.rs"]
+mod work_timing;
+#[path = "chat_cr130.rs"]
+mod defaults;
+pub(crate) use defaults::stored_platform_permission;
 
 /// 每个注册项带独立 turn ID；旧任务的清理不得移除新代次。
 struct RunningEntry {
@@ -25,6 +34,9 @@ struct RunningEntry {
     abort: watch::Sender<bool>,
 }
 static RUNNING: Mutex<BTreeMap<String, RunningEntry>> = Mutex::new(BTreeMap::new());
+/// CR-119：浏览器收栏守卫只读当前轮次，不改变会话执行状态。
+pub(crate) fn browser_turn(session:&str)->Option<String>{RUNNING.lock().ok().and_then(|r|r.get(session).map(|e|e.turn_id.clone()))}
+pub(crate) fn browser_cancelled(session:&str)->bool{RUNNING.lock().map(|r|r.get(session).is_some_and(|entry|*entry.abort.borrow())).unwrap_or(true)}
 
 fn release_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, turn_id: &str) {
     if running.get(session_id).map(|entry| entry.turn_id.as_str()) == Some(turn_id) {
@@ -32,13 +44,38 @@ fn release_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, 
     }
 }
 
-pub(crate) struct RunningTurn { session_id: String, turn_id: String }
+pub(crate) struct RunningTurn { session_id: String, turn_id: String, platform_user_id: Option<String> }
 impl RunningTurn {
     fn turn_id(&self) -> &str { &self.turn_id }
+    pub(crate) fn bind_platform_user(&mut self, user_id: &str) { self.platform_user_id=Some(user_id.to_string()); }
+
+    fn release(&self) {
+        if let Ok(mut running) = RUNNING.lock() {
+            release_turn(&mut running, &self.session_id, &self.turn_id);
+        }
+    }
+
+    fn close_then_release(&self, close: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+        let result = close();
+        self.release();
+        result
+    }
 }
 impl Drop for RunningTurn {
     fn drop(&mut self) {
-        if let Ok(mut running) = RUNNING.lock() { release_turn(&mut running, &self.session_id, &self.turn_id); }
+        if let Some(user_id) = self.platform_user_id.as_deref() {
+            if let Ok(guard) = db::conn() {
+                if let Some(conn) = guard.as_ref() {
+                    // Keep the DB -> RUNNING order and the DB guard through release.
+                    // If this write fails, admission rejects the durable accepted row.
+                    let _ = self.close_then_release(|| {
+                        lifecycle::interrupt_aborted(conn, &self.session_id, user_id, lifecycle::owner_epoch())
+                    });
+                    return;
+                }
+            }
+        }
+        self.release();
     }
 }
 
@@ -50,17 +87,30 @@ fn insert_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, e
 
 pub(crate) fn reserve_turn(session_id: &str) -> Result<(RunningTurn, watch::Receiver<bool>), String> {
     // 锁顺序统一 DB -> RUNNING，与修改/删除会话及项目更换根目录互斥。
-    let _db_guard = db::conn()?;
+    let guard = db::conn()?;
+    reserve_turn_on(guard.as_ref().ok_or("db not initialized")?, session_id)
+}
+
+fn reserve_turn_on(conn: &rusqlite::Connection, session_id: &str) -> Result<(RunningTurn, watch::Receiver<bool>), String> {
     let mut running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+    if running.contains_key(session_id) {
+        return Err("会话已有进行中的发送，请等待或停止".into());
+    }
+    lifecycle::require_settled_current_epoch(conn, session_id)?;
     let turn_id = new_id("turn");
     let (abort, receiver) = watch::channel(false);
     insert_turn(&mut running, session_id, RunningEntry { turn_id: turn_id.clone(), abort })?;
-    Ok((RunningTurn { session_id: session_id.to_string(), turn_id }, receiver))
+    Ok((RunningTurn { session_id: session_id.to_string(), turn_id, platform_user_id:None }, receiver))
 }
 
 #[tauri::command]
 pub fn chat_status(id: String) -> bool {
-    RUNNING.lock().map(|r| r.contains_key(&id)).unwrap_or(true)
+    if db::conn().and_then(|guard| {
+        require_user_session(guard.as_ref().ok_or("db not initialized")?, &id)
+    }).is_err() {
+        return false;
+    }
+    is_running(&id)
 }
 
 /// BUG-004：绑定派生用的运行态。锁失败时按「运行中」保守处理，宁可不显示阻塞也不误锁输入。
@@ -123,6 +173,11 @@ fn session_row(row: &rusqlite::Row) -> rusqlite::Result<SessionMeta> {
     let id: String = row.get(0)?;
     // BUG-004：运行态参与绑定派生；运行中的会话不显示「待确认重建」也不锁输入。
     let running = is_running(&id);
+    session_row_with_running(row, id, running)
+}
+
+// 调用方持有 RUNNING guard 时传入已核验的状态，防止重复获取同一把锁。
+fn session_row_with_running(row: &rusqlite::Row, id: String, running: bool) -> rusqlite::Result<SessionMeta> {
     let session_role = row.get::<_, Option<String>>(16)?.unwrap_or_else(|| "ordinary".into());
     // CR-037：绑定派生视图只含状态/原因/脱敏指纹/期望修订，原引用永不出后端。
     let thread_ref: Option<String> = row.get(17)?;
@@ -181,14 +236,47 @@ const SESSION_COLUMNS: &str = "s.id, s.projectId, s.serverId, s.title, s.cliId, 
 
 // ---------- 会话 CRUD ----------
 
+/// 受管运行由宿主建立回执绑定，旧会话没有绑定时保留原有归属。
+fn user_session_predicate(conn: &rusqlite::Connection) -> Result<&'static str, String> {
+    let has_bindings: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='execution_consumer_session_v1')",
+        [], |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    if !has_bindings {
+        return Ok("s.id NOT GLOB 'agent-*'");
+    }
+    Ok("s.id NOT GLOB 'agent-*' AND NOT EXISTS (
+        SELECT 1 FROM execution_consumer_session_v1 binding
+        JOIN execution_worker_receipt receipt ON receipt.id=binding.receiptId AND receipt.projectId=s.projectId
+        WHERE binding.sessionId=s.id
+          AND json_extract(binding.identityJson, '$.session')=s.id
+          AND json_extract(binding.identityJson, '$.receipt')=receipt.id
+          AND json_extract(binding.identityJson, '$.run.projectId')=receipt.projectId
+          AND json_extract(binding.identityJson, '$.run.taskId')=receipt.taskId
+          AND json_extract(binding.identityJson, '$.run.attemptId')=receipt.attemptId
+          AND json_extract(binding.identityJson, '$.run.taskFence')=receipt.taskFence
+          AND json_extract(binding.identityJson, '$.run.planHash')=receipt.planHash
+    )")
+}
+
+pub(crate) fn require_user_session(conn: &rusqlite::Connection, id: &str) -> Result<(), String> {
+    let predicate = user_session_predicate(conn)?;
+    let visible: bool = conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM session s WHERE s.id=?1 AND {predicate})"),
+        [id], |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    if visible { Ok(()) } else { Err("会话不存在".into()) }
+}
+
 #[tauri::command]
 pub fn chat_sessions(project_id: Option<String>) -> Result<Vec<SessionMeta>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    let predicate = user_session_predicate(conn)?;
     let sql = format!(
-        "SELECT {} FROM session s {} ORDER BY s.updatedAt DESC",
+        "SELECT {} FROM session s WHERE {predicate} {} ORDER BY s.updatedAt DESC",
         SESSION_COLUMNS,
-        match &project_id { Some(_) => "WHERE s.projectId = ?1", None => "" }
+        match &project_id { Some(_) => "AND s.projectId = ?1", None => "" }
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = if let Some(pid) = &project_id {
@@ -273,7 +361,7 @@ pub(crate) fn sessions_page_query(
         (None, None) => ("s.projectId IS NULL AND s.serverId IS NULL", vec![]),
     };
 
-    let mut where_sql = scope_sql.to_string();
+    let mut where_sql = format!("{scope_sql} AND {}", user_session_predicate(conn)?);
     let mut where_params = scope_params;
     if let Some(kw) = keyword {
         where_sql.push_str(" AND s.title LIKE ? ESCAPE '\\'");
@@ -334,65 +422,168 @@ pub fn chat_session_create(
     effort: Option<String>,
     feature_id: Option<String>,
     runner: Option<String>,
+    ordinary_defaults: Option<bool>,
+    permission_id: Option<String>,
+
 ) -> Result<SessionMeta, String> {
-    let id = new_id("sess");
-    let now = now_ms();
-    {
+    let id = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        let binding = resolve_execution_feature(conn, project_id.as_deref(), feature_id.as_deref())?;
-        let role = if binding.feature_id.is_some() { "executor" } else { "ordinary" };
-        let title = binding.feature_id.as_ref().map(|id| match &binding.feature_title {
-            Some(name) => format!("执行 {id} · {name}"),
-            None => format!("执行 {id}"),
-        }).unwrap_or_else(|| "新会话".into());
-        // CR-069：默认必须是 cli——平台通道是显式选择，不得改变所有既有会话行为。
-        let runner = match runner.as_deref() {
-            None | Some("") => "cli",
-            Some("cli") => "cli",
-            Some("platform") => "platform",
-            Some(other) => return Err(format!("未知会话运行通道：{other}")),
-        };
-        conn.execute(
-            "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, runner)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',?9,?9,?10,?11,?12,?13,?14)",
-            rusqlite::params![id, project_id, server_id, title, cli_id, provider_id, model_id, effort, now, binding.feature_id, binding.feature_title, binding.feature_source_hash, role, runner],
-        )
-        .map_err(|e| e.to_string())?;
-    }
+        create_or_reuse_session(conn, SessionCreateOptions {
+            project_id: project_id.as_deref(), server_id: server_id.as_deref(),
+            cli_id: cli_id.as_deref(), provider_id: provider_id.as_deref(),
+            model_id: model_id.as_deref(), effort: effort.as_deref(),
+            feature_id: feature_id.as_deref(), runner: runner.as_deref(),
+            permission_id: permission_id.as_deref(),
+            ordinary_defaults: ordinary_defaults == Some(true),
+        })?
+    };
     chat_session_get(id)
+}
+
+#[derive(Default)]
+struct SessionCreateOptions<'a> {
+    project_id: Option<&'a str>,
+    server_id: Option<&'a str>,
+    cli_id: Option<&'a str>,
+    provider_id: Option<&'a str>,
+    model_id: Option<&'a str>,
+    effort: Option<&'a str>,
+    feature_id: Option<&'a str>,
+    runner: Option<&'a str>,
+    permission_id: Option<&'a str>,
+    ordinary_defaults: bool,
+}
+
+fn create_or_reuse_session(conn: &rusqlite::Connection, options: SessionCreateOptions<'_>) -> Result<String, String> {
+    let SessionCreateOptions { project_id, server_id, cli_id, provider_id, model_id, effort, feature_id, runner, permission_id, ordinary_defaults } = options;
+    let binding = resolve_execution_feature(conn, project_id, feature_id)?;
+    // CR-124：跨入口、分页与进程的原子草稿复用。已有草稿保留运行通道和权限。
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if binding.feature_id.is_none() && server_id.is_none() {
+        if let Some(project) = project_id {
+            if let Some(existing) = reusable_project_draft(&tx, project)? {
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok(existing);
+            }
+        }
+
+    }
+    let role = if binding.feature_id.is_some() { "executor" } else { "ordinary" };
+    let title = binding.feature_id.as_ref().map(|id| match &binding.feature_title {
+        Some(name) => format!("执行 {id} · {name}"),
+        None => format!("执行 {id}"),
+    }).unwrap_or_else(|| "新会话".into());
+    // CR-069：未传通道的既有调用继续默认为 CLI。
+    let use_defaults = role == "ordinary" && ordinary_defaults;
+    let runner = match runner {
+        None | Some("") if use_defaults => "platform",
+        None | Some("") => "cli",
+        Some("cli") => "cli",
+        Some("platform") => "platform",
+        Some(other) => return Err(format!("未知会话运行通道：{other}")),
+    };
+    let cli_id = if use_defaults && runner == "platform" { None } else { cli_id };
+    let default_choice = if use_defaults {
+        let choice = match (provider_id, model_id) {
+            (Some(provider), Some(model)) => Some(defaults::ModelChoice { provider_id: provider.into(), model_id: model.into(), effort: effort.map(str::to_string) }),
+            _ => defaults::last_model(&tx)?,
+        };
+        defaults::initialize_model(&defaults::candidates(&tx)?, runner, cli_id, choice)
+    } else { None };
+    let (provider_id, model_id, effort) = if use_defaults {
+        (default_choice.as_ref().map(|c| c.provider_id.as_str()), default_choice.as_ref().map(|c| c.model_id.as_str()), default_choice.as_ref().and_then(|c| c.effort.as_deref()))
+    } else { (provider_id, model_id, effort) };
+    let permission_mode = if use_defaults {
+        Some(defaults::default_permission(&tx, runner, cli_id)?)
+    } else { permission_id.map(|mode| validate_session_permission(runner, mode).map(str::to_string)).transpose()? };
+    let id = new_id("user");
+    let now = now_ms();
+    tx.execute(
+        "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, runner, permissionMode)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',?9,?9,?10,?11,?12,?13,?14,?15)",
+        rusqlite::params![id, project_id, server_id, title, cli_id, provider_id, model_id, effort, now, binding.feature_id, binding.feature_title, binding.feature_source_hash, role, runner, permission_mode],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+fn reusable_project_draft(conn: &rusqlite::Connection, project: &str) -> Result<Option<String>, String> {
+    let predicate = user_session_predicate(conn)?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT s.id FROM session s WHERE s.projectId=?1 AND s.serverId IS NULL AND {predicate}
+         AND s.sessionRole='ordinary' AND s.featureId IS NULL AND s.nativeThreadRef IS NULL
+         AND s.nativeConfirmedTurnId IS NULL
+         AND NOT EXISTS(SELECT 1 FROM message m WHERE m.sessionId=s.id)
+         AND NOT EXISTS(SELECT 1 FROM execution_session_turn t WHERE t.sessionId=s.id)
+         ORDER BY (length(s.draft)>0) DESC,s.updatedAt DESC,s.id DESC"
+    )).map_err(|e| e.to_string())?;
+    let ids = stmt.query_map([project], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    for id in ids {
+        let id = id.map_err(|e| e.to_string())?;
+        if !is_running(&id) { return Ok(Some(id)); }
+    }
+    Ok(None)
 }
 
 #[tauri::command]
 pub fn chat_session_get(id: String) -> Result<SessionMeta, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
+    load_session(conn, &id)
+}
+
+pub(super) fn load_session(conn: &rusqlite::Connection, id: &str) -> Result<SessionMeta, String> {
+    // BUG-024：只恢复本会话已核验的遗留停止线程；失败不影响历史查看。
+    if !is_running(id) {
+        if let Ok(root) = crate::storage_layout::root() {
+            let _ = crate::commands::chat_recovery::recover_codex_binding(conn, id, &root, None);
+        }
+    }
     conn.query_row(
         &format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS),
-        [&id],
+        [id],
         session_row,
     )
     .map_err(|e| e.to_string())
 }
 
-/// CR-104：把会话权限档位持久化到 session。档位语义沿用 CLI 既有白名单
-/// （default/plan/agent/auto/full）；未知值拒绝，不静默回落。
+fn validate_session_permission<'a>(runner: &str, permission_id: &'a str) -> Result<&'a str, String> {
+    let next = permission_id.trim();
+    let valid = if runner == "platform" {
+        matches!(next, "readonly" | "limited" | "full")
+    } else {
+        matches!(next, "default" | "plan" | "agent" | "auto" | "full")
+    };
+    if valid { Ok(next) } else { Err(format!("未知会话权限档位：{next}")) }
+}
+
+/// CR-104：把对应运行通道的会话权限档位持久化到 session，拒绝未知值。
 #[tauri::command]
 pub fn chat_session_set_permission(id: String, permission_id: String) -> Result<SessionMeta, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
+    let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+    if running.contains_key(&id) { return Err("会话运行中或有待审操作，禁止修改执行配置".into()); }
+    let sql = format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS);
+    let current = conn.query_row(&sql, [&id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
     let next = permission_id.trim();
-    if !matches!(next, "default" | "plan" | "agent" | "auto" | "full") {
-        return Err(format!("未知会话权限档位：{next}"));
-    }
-    {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.execute(
-            "UPDATE session SET permissionMode=?2 WHERE id=?1",
-            rusqlite::params![id, next],
-        )
+    let stored = if current.runner == "platform" {
+        if current.session_role != "ordinary" { return Err("执行会话权限由执行计划决定".into()); }
+        defaults::platform_snapshot(next)?
+    } else {
+        validate_permission(current.cli_id.as_deref().ok_or("会话未选择 CLI")?, Some(next))?;
+        next
+    };
+    crate::commands::platform_agent::invalidate_approvals(&id);
+    conn.execute("UPDATE session SET permissionMode=?2 WHERE id=?1", rusqlite::params![id, stored])
         .map_err(|e| e.to_string())?;
-    }
-    chat_session_get(id)
+    conn.query_row(&sql, [&id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())
+
 }
 
 #[tauri::command]
@@ -406,10 +597,16 @@ pub fn chat_session_update(
     effort: Option<String>,
     unread: Option<String>,
     runner: Option<String>,
-) -> Result<(), String> {
+    ordinary_configuration: Option<bool>,
+) -> Result<Option<SessionMeta>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
     let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+    if ordinary_configuration == Some(true) {
+        if running.contains_key(&id) { return Err("会话运行中或有待审操作，禁止修改执行配置".into()); }
+        return configure_ordinary_session(conn, &id, runner, cli_id, provider_id, model_id, effort).map(Some);
+    }
     // 运行中禁止修改执行配置（运行快照锁定）
     if running.contains_key(&id)
         && (cli_id.is_some() || provider_id.is_some() || model_id.is_some() || effort.is_some() || runner.is_some())
@@ -473,13 +670,76 @@ pub fn chat_session_update(
         rusqlite::params![id, now_ms(), title, draft, cli_id, provider_id, model_id, effort, unread, runner],
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(None)
+}
+
+/// CR-130：配置和全局模型偏好在同一事务提交，回执读取同一快照。
+fn configure_ordinary_session(
+    conn: &rusqlite::Connection, id: &str, runner: Option<String>, cli_id: Option<String>,
+    provider_id: Option<String>, model_id: Option<String>, effort: Option<String>,
+) -> Result<SessionMeta, String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let sql = format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS);
+    let current = tx.query_row(&sql, [id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
+    if current.session_role != "ordinary" || current.feature_id.is_some() {
+        return Err("该会话不使用普通会话默认设置".into());
+    }
+    let current_runner = current.runner.as_str();
+    let target_runner = runner.as_deref().unwrap_or(current_runner);
+    let target_cli = match target_runner {
+        "platform" => None,
+        "cli" => cli_id.as_deref().or(current.cli_id.as_deref()),
+        _ => return Err("未知会话运行通道".into()),
+    };
+    let switching = current_runner != target_runner || target_runner == "cli" && target_cli != current.cli_id.as_deref();
+    if switching {
+        let bound: bool = tx.query_row("SELECT nativeThreadRef IS NOT NULL OR nativeConfirmedTurnId IS NOT NULL FROM session WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if current.message_count > 0 || bound {
+            return Err("已有消息或绑定的会话不能切换运行时，请新建会话".into());
+        }
+        if target_runner == "cli" && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cli_sdk WHERE id=?1 AND enabled=1 AND installState='installed')",
+            [target_cli], |r| r.get::<_, bool>(0),
+        ).map_err(|e| e.to_string())? {
+            return Err("请重新选择已安装且启用的 CLI".into());
+        }
+    }
+    let explicit_model = provider_id.is_some() || model_id.is_some() || effort.is_some();
+    let current_model = current.provider_id.clone().zip(current.model_id.clone())
+        .map(|(provider_id, model_id)| defaults::ModelChoice { provider_id, model_id, effort: current.effort.clone() });
+    let choice = if explicit_model {
+        let choice = defaults::ModelChoice {
+            provider_id: provider_id.or_else(|| current.provider_id.clone()).ok_or("请先选择可用模型")?,
+            model_id: model_id.or_else(|| current.model_id.clone()).ok_or("请先选择可用模型")?,
+            effort: effort.filter(|s| !s.is_empty()),
+        };
+        let models = defaults::candidates(&tx)?;
+        let model = defaults::match_model(&models, target_runner, target_cli, &choice).ok_or("会话模型已失效，请重新选择可用模型")?;
+        if choice.effort.as_deref().is_some_and(|value| !defaults::supports_effort(model, value)) {
+            return Err("思考档位已失效，请重新选择".into());
+        }
+        defaults::remember_model(&tx, &choice)?;
+        Some(choice)
+    } else if switching {
+        defaults::initialize_model(&defaults::candidates(&tx)?, target_runner, target_cli, current_model)
+    } else { current_model };
+    let permission = if switching { Some(defaults::default_permission(&tx, target_runner, target_cli)?) }
+        else { current.permission_mode.clone() };
+    tx.execute("UPDATE session SET updatedAt=?2, runner=?3, cliId=?4, providerId=?5, modelId=?6, effort=?7, permissionMode=?8 WHERE id=?1",
+        rusqlite::params![id, now_ms(), target_runner, target_cli, choice.as_ref().map(|m| &m.provider_id),
+            choice.as_ref().map(|m| &m.model_id), choice.as_ref().and_then(|m| m.effort.as_deref()), permission])
+        .map_err(|e| e.to_string())?;
+    let updated = tx.query_row(&sql, [id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
 }
 
 #[tauri::command]
 pub fn chat_session_delete(id: String) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
     let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
     if running.contains_key(&id) {
         return Err("会话运行中，先停止再删除".into());
@@ -498,6 +758,7 @@ pub fn chat_session_pin(id: String, pinned: bool) -> Result<SessionMeta, String>
     {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
+        require_user_session(conn, &id)?;
         let value = if pinned { now_ms() } else { 0 };
         let changed = conn
             .execute("UPDATE session SET pinnedAt=?1 WHERE id=?2", rusqlite::params![value, &id])
@@ -529,47 +790,56 @@ pub fn chat_session_fork(id: String) -> Result<SessionMeta, String> {
 
 /// CR-065：分叉实现（命令与单测共用）。复制元信息与消息，不继承原生线程绑定。
 fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String> {
-    let (role, project_id, server_id, cli_id, provider_id, model_id, effort, title, feature_id, feature_title, feature_hash): (
-        String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, Option<String>, Option<String>,
+    require_user_session(conn, id)?;
+    let (role, project_id, server_id, cli_id, provider_id, model_id, effort, title, feature_id, feature_title, feature_hash, runner, permission_mode): (
+        String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>,
     ) = conn
         .query_row(
-            "SELECT sessionRole, projectId, serverId, cliId, providerId, modelId, effort, title, featureId, featureTitle, featureSourceHash FROM session WHERE id=?1",
+            "SELECT sessionRole, projectId, serverId, cliId, providerId, modelId, effort, title, featureId, featureTitle, featureSourceHash, runner, permissionMode FROM session WHERE id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?)),
         )
         .map_err(|_| "会话不存在".to_string())?;
     if role != "ordinary" {
         return Err("执行会话暂不支持分叉".into());
     }
+    lifecycle::reconcile_old_epoch(conn, id, lifecycle::owner_epoch())?;
+    lifecycle::require_settled_current_epoch(conn, id)?;
 
-    let new_session_id = new_id("sess");
+    let new_session_id = new_id("user");
     let now = now_ms();
     let forked_title = format!("分叉 · {title}");
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let interruptions: BTreeMap<_, _> = lifecycle::interrupted_for_session(&tx, id)?
+        .into_iter().map(|record| (record.turn_id.clone(), record)).collect();
     tx.execute(
-        "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, unread, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, nativeBindingRevision)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',NULL,?9,?9,?10,?11,?12,'ordinary',0)",
-        rusqlite::params![&new_session_id, project_id, server_id, forked_title, cli_id, provider_id, model_id, effort, now, feature_id, feature_title, feature_hash],
+        "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, unread, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, nativeBindingRevision, runner, permissionMode)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',NULL,?9,?9,?10,?11,?12,'ordinary',0,?13,?14)",
+        rusqlite::params![&new_session_id, project_id, server_id, forked_title, cli_id, provider_id, model_id, effort, now, feature_id, feature_title, feature_hash, runner.as_deref().unwrap_or("cli"), permission_mode],
     )
     .map_err(|e| e.to_string())?;
 
     {
         let mut stmt = tx
-            .prepare("SELECT role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
+            .prepare("SELECT id, role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
             .map_err(|e| e.to_string())?;
-        let rows: Vec<(String, String, Option<String>, Option<String>, Option<String>, i64)> = stmt
-            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))
+        let rows: Vec<(String, String, String, Option<String>, Option<String>, Option<String>, i64)> = stmt
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)))
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
         drop(stmt);
-        for (role, content, meta_json, refs_json, git_json, created_at) in rows {
+        for (source_id, role, content, meta_json, refs_json, git_json, created_at) in rows {
+            let message_id = new_id("msg");
             tx.execute(
                 "INSERT INTO message (id, sessionId, role, content, metaJson, refsJson, gitContextJson, createdAt) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                rusqlite::params![new_id("msg"), &new_session_id, role, content, meta_json, refs_json, git_json, created_at],
+                rusqlite::params![&message_id, &new_session_id, role, content, meta_json, refs_json, git_json, created_at],
             )
             .map_err(|e| e.to_string())?;
+            if let Some(record) = interruptions.get(&source_id) {
+                lifecycle::copy_interruption(&tx, &new_session_id, &message_id, record)?;
+            }
         }
     }
     tx.commit().map_err(|e| e.to_string())?;
@@ -581,11 +851,25 @@ fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String>
 pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &session_id)?;
+    let mut messages = load_messages(conn, &session_id)?;
+    let legacy_timing = work_timing::legacy_timing_input(conn, &session_id, &messages);
+    drop(guard);
+    if let (Some(input), Ok(root)) = (legacy_timing, crate::storage_layout::root()) {
+        work_timing::restore_legacy_duration(input, &session_id, &root, &mut messages);
+    }
+    Ok(messages)
+}
+
+pub(super) fn load_messages(conn: &rusqlite::Connection, session_id: &str) -> Result<Vec<ChatMessage>, String> {
+    lifecycle::reconcile_old_epoch(conn, session_id, lifecycle::owner_epoch())?;
+    let interrupted: BTreeMap<_, _> = lifecycle::interrupted_for_session(conn, session_id)?
+        .into_iter().map(|record|(record.turn_id.clone(),record)).collect();
     let mut stmt = conn
         .prepare("SELECT id, sessionId, role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([&session_id], |r| {
+        .query_map([session_id], |r| {
             Ok(ChatMessage {
                 content: r.get(3)?,
                 created_at: r.get(7)?,
@@ -598,21 +882,61 @@ pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
             })
         })
         .map_err(|e| e.to_string())?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    let rows=rows.filter_map(|r|r.ok()).collect::<Vec<_>>();
+    let mut messages=Vec::with_capacity(rows.len()+interrupted.len());
+    for message in rows {
+        let turn=if message.role=="user" {interrupted.get(&message.id)} else {None};
+        messages.push(message.clone());
+        if let Some(record)=turn {
+            messages.push(lifecycle::projection_message(conn, session_id, record)?);
+        }
+    }
+    Ok(messages)
 }
 
 #[tauri::command]
 pub fn chat_abort(session_id: String) -> Result<(), String> {
+    {
+        let guard = db::conn()?;
+        require_user_session(guard.as_ref().ok_or("db not initialized")?, &session_id)?;
+    }
+    crate::commands::model_routing_gateway::cancel_session(&session_id);
+    crate::commands::platform_agent::invalidate_approvals(&session_id);
     if let Some(entry) = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?.get(&session_id) {
         let _ = entry.abort.send(true);
     }
     Ok(())
 }
 
-/// 工具确认（本轮适配器为非交互模式：审批由 permission-mode 决定；此命令保留契约）。
+/// 一次性工具审批。请求只在当前运行实例存活时有效。
 #[tauri::command]
-pub fn chat_approve_tool(_request_id: String, _decision: String) -> Result<(), String> {
-    Err("当前 CLI 适配器为非交互模式，工具权限由 permission-mode 决定；本命令暂无待审请求".into())
+pub fn chat_approve_tool(session_id: String, request_id: String, decision: String) -> Result<(), String> {
+    {
+        let guard = db::conn()?;
+        require_user_session(guard.as_ref().ok_or("db not initialized")?, &session_id)?;
+    }
+    if request_id.starts_with("platform-approval-") {
+        super::platform_agent::approve_platform_tool(&session_id, &request_id, &decision)
+    } else if super::platform_agent::uses_platform_approval(&request_id) {
+        super::platform_agent::answer_platform_approval(&request_id, &decision)
+    } else { super::grok::answer(&request_id, &decision) }
+
+}
+
+/// Trusted UI query/reconciliation. Never part of the AI tool registry.
+#[tauri::command]
+pub fn chat_platform_operations(session_id:String)->Result<Vec<serde_json::Value>,String>{
+    if chat_session_get(session_id.clone())?.runner!="platform"{return Err("仅平台助理会话支持操作对账".into());}
+    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+    crate::commands::platform_agent::unknown_operations(conn,&session_id)
+}
+#[tauri::command]
+pub fn chat_platform_operation_reconcile(session_id:String,turn_id:String,operation_hash:String,evidence:String,confirmed:bool)->Result<(),String>{
+    if chat_session_get(session_id.clone())?.runner!="platform"{return Err("仅平台助理会话支持操作对账".into());}
+    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+    let running=RUNNING.lock().map_err(|_|"会话运行状态不可用")?;
+    if running.contains_key(&session_id){return Err("会话仍在执行，请先停止并等待本轮结束".into());}
+    crate::commands::platform_agent::reconcile_operation(conn,&session_id,&turn_id,&operation_hash,&evidence,confirmed)
 }
 
 // ---------- 发送 ----------
@@ -628,6 +952,7 @@ pub async fn chat_send(
     let is_platform = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
+        require_user_session(conn, &payload.session_id)?;
         let runner: Option<String> = conn
             .query_row("SELECT runner FROM session WHERE id=?1", [&payload.session_id], |r| r.get(0))
             .map_err(|_| "会话不存在".to_string())?;
@@ -643,7 +968,29 @@ pub async fn chat_send(
     let (running_turn, abort_rx) = reserve_turn(&session_id)?;
     // 会话与执行配置
     let session = chat_session_get(session_id.clone())?;
+    if session.runner == "platform" { return Err("运行时已变更，请重新发送，草稿已保留".into()); }
     let cli_id = session.cli_id.clone().ok_or("会话未选择 CLI")?;
+    let ordinary = session.session_role == "ordinary";
+    let permission_id = if ordinary {
+        match (&session.permission_mode, &payload.permission_id) {
+            (Some(saved), Some(requested)) if saved != requested => return Err("会话权限已变更，请重新检查权限，草稿已保留".into()),
+            (Some(saved), _) => Some(saved.clone()),
+            (None, requested) => requested.clone(), // 保留未配置旧会话的 IPC 兼容行为
+        }
+    } else { payload.permission_id.clone() };
+    validate_permission(&cli_id, permission_id.as_deref())?;
+    if ordinary {
+        if let Some((provider_id, model_id)) = session.provider_id.as_ref().zip(session.model_id.as_ref()) {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            let models = defaults::candidates(conn)?;
+            let choice = defaults::ModelChoice { provider_id: provider_id.clone(), model_id: model_id.clone(), effort: session.effort.clone() };
+            let model = defaults::match_model(&models, "cli", Some(&cli_id), &choice).ok_or("会话模型已失效，请重新选择可用模型，草稿已保留")?;
+            if choice.effort.as_deref().is_some_and(|value| !value.is_empty() && !defaults::supports_effort(model, value)) {
+                return Err("思考档位已失效，请重新选择，草稿已保留".into());
+            }
+        }
+    }
     let mut model_id = session.model_id.clone().unwrap_or_default();
     let mut effort = session.effort.clone().unwrap_or_default();
     // CR-059 D3：任务模型路由在派发链路消费。只在会话未显式锁定模型时按任务类型改派，
@@ -703,7 +1050,6 @@ pub async fn chat_send(
         return Err(format!("CLI「{}」未安装或未启用，请先在设置 → SDK 管理中安装", cli_id));
     }
 
-    validate_permission(&cli_id, payload.permission_id.as_deref())?;
     // 知识和文件引用必须由后端复核归属/授权，技能读取真实正文。
     let prompt = build_prompt(&app, &payload, session.project_id.as_deref())?;
 
@@ -721,6 +1067,12 @@ pub async fn chat_send(
         // dispatch 的旧目录暴露包括停用技能；仅允许本轮显式引用的正文注入。
         config.add_dirs.clear();
     }
+    let prompt = if cli_id == "codex" {
+        let sources = dispatch.0.as_ref().map(|cfg| cfg.codex_mcp_sources.as_slice()).unwrap_or_default();
+        codex_dispatch::codex_user_prompt(&payload.content, &prompt, sources)?
+    } else {
+        prompt
+    };
 
     // CR-037 / AC-05/06：普通会话的原生绑定解析（执行会话不绑定；解析失败在持久化用户消息前拒绝，
     // 草稿保留）。原引用只存在于后端内存，错误信息只带原因码。
@@ -744,6 +1096,9 @@ pub async fn chat_send(
         };
         let compat_key = crate::commands::chat_binding::compatibility_key(&cli_id, cli_version.as_deref().unwrap_or("unknown"), "headless", &provider_fp, &scope);
         let current_grant_rev = crate::commands::chat_binding::grant_revision_snapshot(conn, session.project_id.as_deref())?;
+        if let Ok(root) = crate::storage_layout::root() {
+            crate::commands::chat_recovery::recover_codex_binding(conn, &session_id, &root, Some(&compat_key))?;
+        }
         let snapshot = crate::commands::chat_binding::load_binding(conn, &session_id)?;
         // BUG-004：最新轮若为 CREATE_FAILED（首轮确定未建立上下文），允许直接重试 create。
         let latest_reason: Option<String> = conn
@@ -783,8 +1138,14 @@ pub async fn chat_send(
         }?
     };
     if *abort_rx.borrow() { return Err("发送已停止".into()); }
-    let permission_id = payload.permission_id.clone();
+    let bridge = codex_dispatch::prepare(
+        &cli_id, &payload.content, &session, &turn_id, permission_id.as_deref(),
+        &mut dispatch.0, &channel, &abort_rx, &app,
+    )?;
+    let prompt = if bridge.is_some() { codex_dispatch::dispatch_prompt(&prompt) } else { prompt };
     let images = CliImages::prepare(&cli_id, &payload.attachments)?;
+    let work_started = std::time::Instant::now();
+    let work_started_at = now_ms();
     let child = spawn_cli(&cli_id, &model_id, &effort, project_root.as_deref(), dispatch.0.as_ref(), permission_id.as_deref(), requested_resume.as_deref(), &images.paths)?;
 
     // 持久化用户消息
@@ -829,6 +1190,8 @@ pub async fn chat_send(
         let conn = guard.as_ref().ok_or("db not initialized")?;
         crate::commands::chat_binding::grant_revision_snapshot(conn, session.project_id.as_deref())?
     };
+    let _ = channel.send(serde_json::json!({"type":"turnAccepted","userMessageId":msg_id}));
+    let _ = channel.send(serde_json::json!({"type":"turnStarted","turnId":turn_id,"startedAt":work_started_at}));
     tokio::spawn(async move {
         // RAII 在成功、错误、任务取消或 panic 时都只清理本代次。
         let _running_turn = running_turn;
@@ -837,10 +1200,14 @@ pub async fn chat_send(
         let max_attempts: i64 = 2;
         let mut attempt: i64 = 0;
         let mut current_child = child;
-        let result = loop {
-            let run = run_cli_stream(current_child, abort_rx.clone(), &cli_id2, &prompt, &session_id2, &channel).await;
+        let mut result = loop {
+            let run = if cli_id2 == "grok" {
+                run_grok_stream(current_child, abort_rx.clone(), project_root.as_deref(), &prompt, &model_id, &session_id2, &turn_id, &channel).await
+            } else {
+                run_cli_stream(current_child, abort_rx.clone(), &cli_id2, &prompt, &session_id2, &turn_id, &channel).await
+            };
             match run {
-                Err(fail) if attempt < max_attempts && retry_reason(&fail).is_some() && !*abort_rx.borrow() => {
+                Err(fail) if bridge.is_none() && attempt < max_attempts && retry_reason(&fail).is_some() && !*abort_rx.borrow() => {
                     attempt += 1;
                     let delay_ms = 750_i64 * (1_i64 << (attempt - 1));
                     let reason = retry_reason(&fail).unwrap_or("供应商暂时不可用");
@@ -858,12 +1225,30 @@ pub async fn chat_send(
                     }
                     match spawn_cli(&cli_id2, &model_id, &effort, project_root.as_deref(), _dispatch_holder.0.as_ref(), permission_id.as_deref(), requested_resume.as_deref(), &images.paths) {
                         Ok(next) => { current_child = next; }
-                        Err(message) => break Err(StreamFailure { message, stderr: String::new(), timed_out: false }),
+                        Err(message) => break Err(StreamFailure::new(message, false)),
                     }
                 }
                 other => break other,
             }
         };
+        let dispatch_rows = match bridge {
+            Some(bridge) => bridge.finish().await,
+            None => Vec::new(),
+        };
+        let work_duration_ms = work_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let completed_outcome = match &mut result { Ok(out) => out, Err(fail) => &mut fail.partial };
+        codex_dispatch::record_results(completed_outcome, &turn_id, dispatch_rows, &channel);
+        completed_outcome.set_work_timing(&msg_id, &turn_id, work_duration_ms);
+        if !completed_outcome.cli_closed_steps.is_empty() {
+            let mut marker = stats::TurnStats::new(&session_id2, &msg_id);
+            marker.source = "cli".into();
+            marker.complete = !completed_outcome.is_error && !completed_outcome.aborted && completed_outcome.claude_generation.is_none();
+            marker.closed_steps = completed_outcome.cli_closed_steps.iter().enumerate().map(|(index, timing)| stats::ClosedStep {
+                event_type: "step/end".into(), session_id: session_id2.clone(), turn_id: msg_id.clone(), step_id: index.to_string(),
+                outcome: "completed".into(), timing: Some(timing.clone()), usage: None,
+            }).collect();
+            completed_outcome.session_stats = Some(marker);
+        }
         drop(_dispatch_holder);
         // CR-037：结算与消息持久化在同一连接窗口完成，且先于 RUNNING 释放与 done 事件。
         let settle = match &result {
@@ -871,20 +1256,20 @@ pub async fn chat_send(
                 if !out.aborted {
                     match persist_and_settle(&session_id2, out, &turn_id, turn_mode, requested_resume.as_deref(), binding_revision, grant_revision, Some(compat_key.clone()), ordinary, cli_id2.as_str()) {
                         Ok(done) => Some(done),
-                        Err(e) => { let _ = channel.send(serde_json::json!({ "type": "error", "message": e })); None }
+                        Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
                     }
                 } else {
-                    match archive_turn(&session_id2, out, &turn_id, requested_resume.as_deref(), binding_revision, grant_revision, ordinary) {
+                    match archive_turn(&session_id2, out, &turn_id, requested_resume.as_deref(), binding_revision, grant_revision, &compat_key, ordinary, &cli_id2) {
                         Ok(done) => Some(done),
-                        Err(e) => { let _ = channel.send(serde_json::json!({ "type": "error", "message": e })); None }
+                        Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
                     }
                 }
             }
             Err(fail) => {
-                match failure_turn(&session_id2, fail, &turn_id, requested_resume.as_deref(), binding_revision, grant_revision, ordinary, cli_id2.as_str()) {
+                match failure_turn(&session_id2, fail, &turn_id, requested_resume.as_deref(), binding_revision, grant_revision, &compat_key, ordinary, cli_id2.as_str()) {
                     Ok(Some(done)) => Some(done),
                     Ok(None) => None,
-                    Err(e) => { let _ = channel.send(serde_json::json!({ "type": "error", "message": e })); None }
+                    Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
                 }
             }
         };
@@ -898,9 +1283,9 @@ pub async fn chat_send(
         };
         if let Some(u) = unread { set_session_unread(&session_id2, u); }
         match (&result, settle) {
-            (_, Some(done)) => { let _ = channel.send(done); }
+            (_, Some(mut done)) => { done["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(done); }
             (Ok(_), None) => {}
-            (Err(fail), None) => { let _ = channel.send(serde_json::json!({ "type": "error", "message": fail.message.clone() })); }
+            (Err(fail), None) => { let mut error = error_payload(&turn_id, &fail.message, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); }
         }
     });
     Ok(())
@@ -961,17 +1346,28 @@ fn archive_turn(
     requested_resume: Option<&str>,
     binding_revision: i64,
     grant_revision: i64,
+    compat_key: &str,
     ordinary: bool,
+    cli_id: &str,
 ) -> Result<serde_json::Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
-    let tx = conn.unchecked_transaction().map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
-    insert_assistant_messages(&tx, session_id, out).map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
+    // 先取得写锁再读取并合并消息元数据，避免 WAL 读快照在此轮升级写锁时失效。
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| log_turn_persistence_failure("开始", error))?;
+    insert_assistant_messages(&tx, session_id, out)
+        .map_err(|error| log_turn_persistence_failure("消息写入", error))?;
     if ordinary {
         let mode = if requested_resume.is_some() { "resume" } else { "create" };
         record_refused_row_tx(&tx, session_id, turn_id, mode, binding_revision, grant_revision, "STOPPED")?;
+        if crate::commands::chat_binding::cli_supported(cli_id) {
+            crate::commands::chat_binding::retain_stopped_binding(
+                &tx, session_id, turn_id, requested_resume, out.emitted_ref.as_deref(), out.is_error,
+                binding_revision, grant_revision, compat_key,
+            )?;
+        }
     }
-    tx.commit().map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
+    tx.commit().map_err(|error| log_turn_persistence_failure("提交", error))?;
     Ok(serde_json::json!({
         "type": "done",
         "turnId": turn_id,
@@ -1039,8 +1435,10 @@ fn persist_and_settle(
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
     tx_debug(conn, "persist_and_settle-begin");
-    let tx = conn.unchecked_transaction().map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
-    insert_assistant_messages(&tx, session_id, out).map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| log_turn_persistence_failure("开始", error))?;
+    insert_assistant_messages(&tx, session_id, out)
+        .map_err(|error| log_turn_persistence_failure("消息写入", error))?;
     let payload = if ordinary && crate::commands::chat_binding::cli_supported(cli_id) {
         let verdict = crate::commands::chat_binding::judge_turn(
             requested_resume,
@@ -1084,8 +1482,12 @@ fn persist_and_settle(
     Ok(payload)
 }
 
-/// 流失败轮：resume 失败带原生报错特征 → blocked（REF_STALE / REF_NOT_READY）并以 done 通报；
-/// 其余（超时/崩溃）→ archived 行 + error 事件（None）。
+fn log_turn_persistence_failure(phase: &str, error: rusqlite::Error) -> String {
+    eprintln!("[chat] 轮次结算阶段 {phase} 失败，SQLite 状态 {:?}，错误类别 {:?}", error.sqlite_error(), std::mem::discriminant(&error));
+    "回复保存失败，流式内容保留但未持久化".to_string()
+}
+
+/// CR-124：失败也保存部分输出与错误；线程身份核验独立于任务成功。
 fn failure_turn(
     session_id: &str,
     fail: &StreamFailure,
@@ -1093,49 +1495,80 @@ fn failure_turn(
     requested_resume: Option<&str>,
     binding_revision: i64,
     grant_revision: i64,
+    compat_key: &str,
     ordinary: bool,
-    _cli_id: &str,
+    cli_id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    if !ordinary {
-        return Ok(None);
+    let last_confirmed = first_confirmed_settled_at(session_id)?;
+    let detail_source = fail.detail.as_deref().filter(|value| !value.trim().is_empty()).unwrap_or(&fail.stderr);
+    let error_detail = sanitize_error_detail(detail_source);
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
+    persist_failure_with_conn(conn, session_id, fail, turn_id, requested_resume, binding_revision,
+        grant_revision, compat_key, ordinary, cli_id, last_confirmed, error_detail.as_deref())?;
+    Ok(Some(error_payload_with_detail(turn_id, &fail.message, true, error_detail.as_deref())))
+}
+
+fn error_payload(turn_id: &str, message: &str, persisted: bool) -> serde_json::Value {
+    error_payload_with_detail(turn_id, message, persisted, None)
+}
+
+/// CR-127：detail 只承载已脱敏的原始失败输出；没有真实内容时不生成空字段。
+fn error_payload_with_detail(
+    turn_id: &str,
+    message: &str,
+    persisted: bool,
+    detail: Option<&str>,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "type": "error",
+        "message": message,
+        "persisted": persisted,
+        "turnId": turn_id,
+    });
+    if let Some(detail) = detail.filter(|value| !value.trim().is_empty()) {
+        payload["detail"] = serde_json::Value::String(detail.to_string());
     }
-    if requested_resume.is_none() {
-        // BUG-004：首轮 create 失败（没有任何模型输出、没有引用）要留下明确证据，
-        // 供派生视图判定「确定未建立上下文」并允许直接重发；否则会话会永久停在 REF_NOT_ESTABLISHED。
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        record_turn_row_tx(&tx, session_id, turn_id, "create", "archived", binding_revision, grant_revision, "CREATE_FAILED")?;
-        tx.commit().map_err(|e| e.to_string())?;
-        return Ok(None);
+    payload
+}
+
+fn persist_failure_with_conn(
+    conn: &rusqlite::Connection, session_id: &str, fail: &StreamFailure, turn_id: &str,
+    requested: Option<&str>, binding_revision: i64, grant_revision: i64, compat_key: &str,
+    ordinary: bool, cli_id: &str, last_confirmed: Option<i64>, error_detail: Option<&str>,
+) -> Result<(), String> {
+    let error = |_| "回复保存失败，流式内容保留但未持久化".to_string();
+    let tx = conn.unchecked_transaction().map_err(error)?;
+    insert_assistant_messages(&tx, session_id, &fail.partial).map_err(error)?;
+    let mut meta = serde_json::json!({"kind":"turnFailure","isError":true,"turnId":turn_id});
+    if let Some(detail) = error_detail.filter(|value| !value.trim().is_empty()) {
+        meta["errorDetail"] = serde_json::Value::String(detail.to_string());
     }
-    let verdict = crate::commands::chat_binding::judge_turn(
-        requested_resume,
-        None,
-        false,
-        false,
-        &fail.stderr,
-        first_confirmed_settled_at(session_id)?,
-    );
-    match verdict {
-        crate::commands::chat_binding::Verdict::Blocked { reason } => {
-            let guard = db::conn()?;
-            let conn = guard.as_ref().ok_or("db not initialized")?;
-            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-            record_turn_row_tx(&tx, session_id, turn_id, "resume", "blocked", binding_revision, grant_revision, reason)?;
-            tx.commit().map_err(|e| e.to_string())?;
-            Ok(Some(serde_json::json!({
-                "type": "done",
-                "turnId": turn_id,
-                "nativeResumed": false,
-                "freshContext": false,
-                "blocked": true,
-                "reasonCode": reason,
-                "refFingerprint": serde_json::Value::Null,
-            })))
+    tx.execute(
+        "INSERT INTO message(id,sessionId,role,content,metaJson,createdAt) VALUES(?1,?2,'system',?3,?4,?5)
+         ON CONFLICT(id) DO NOTHING",
+        rusqlite::params![format!("msg-{turn_id}-failure"),session_id,fail.message,
+            meta.to_string(),now_ms()],
+    ).map_err(error)?;
+    if ordinary {
+        let verdict = crate::commands::chat_binding::judge_turn(requested, fail.partial.emitted_ref.as_deref(), true, false, &fail.stderr, last_confirmed);
+        let (outcome, reason) = match verdict {
+            crate::commands::chat_binding::Verdict::Blocked { reason } => ("blocked", reason),
+            _ if fail.timed_out => ("archived", "TIMEOUT"),
+            _ if requested.is_none() && !fail.partial.has_progress() => ("archived", "CREATE_FAILED"),
+            _ => ("archived", "STREAM_FAILED"),
+        };
+        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM execution_session_turn WHERE id=?1)",[turn_id],|r|r.get(0)).map_err(error)?;
+        if !exists {
+            record_turn_row_tx(&tx,session_id,turn_id,if requested.is_some(){"resume"}else{"create"},outcome,binding_revision,grant_revision,reason)?;
+            if outcome == "archived" && crate::commands::chat_binding::cli_supported(cli_id) {
+                crate::commands::chat_binding::retain_failed_binding(&tx,session_id,turn_id,requested,
+                    fail.partial.emitted_ref.as_deref(),binding_revision,grant_revision,compat_key)?;
+            }
         }
-        _ => Ok(None),
     }
+    tx.execute("UPDATE session SET updatedAt=?2 WHERE id=?1",rusqlite::params![session_id,now_ms()]).map_err(error)?;
+    tx.commit().map_err(error)
 }
 
 /// 首轮（最近一次 confirmed 轮）落定时间，用于 REF_NOT_READY 竞态窗口判定。
@@ -1155,7 +1588,7 @@ fn first_confirmed_settled_at(session_id: &str) -> Result<Option<i64>, String> {
 }
 
 /// 只开放当前适配器能生成明确原生参数的模式；未知或危险模式必须拒绝。
-fn validate_permission(cli_id: &str, permission_id: Option<&str>) -> Result<(), String> {
+pub(crate) fn validate_permission(cli_id: &str, permission_id: Option<&str>) -> Result<(), String> {
     if !matches!(cli_id, "claude" | "codex" | "grok") { return Err("未知 CLI".into()); }
     // CR-099：与设置界面按 CLI 的定义保持一致，避免「界面能选、发送被拒」。
     // 每档都必须能映射到该 CLI 真实存在的启动参数，映射见 spawn_cli。
@@ -1167,6 +1600,24 @@ fn validate_permission(cli_id: &str, permission_id: Option<&str>) -> Result<(), 
         Some("default" | "agent" | "full") if cli_id == "grok" => Ok(()),
         Some(_) => Err("该 CLI 不支持所选权限模式，发送已拒绝".into()),
     }
+}
+
+/// `exec resume` 没有 `--sandbox` 选项，续接必须通过同义配置项保留显式权限。
+fn codex_permission_args(permission_id: Option<&str>, resuming: bool) -> Vec<String> {
+    let (sandbox, approval) = match permission_id {
+        Some("plan") => ("read-only", "never"),
+        Some("agent") => ("workspace-write", "never"),
+        Some("auto") => ("workspace-write", "on-request"),
+        Some("full") => ("danger-full-access", "never"),
+        _ => return vec![],
+    };
+    let mut args = if resuming {
+        vec!["-c".into(), format!("sandbox_mode=\"{sandbox}\"")]
+    } else {
+        vec!["--sandbox".into(), sandbox.into()]
+    };
+    args.extend(["-c".into(), format!("approval_policy=\"{approval}\"")]);
+    args
 }
 
 // ---------- CR-059 D3：CLI 任务模型路由在派发链路的消费 ----------
@@ -1221,6 +1672,27 @@ fn route_table_for_cli(conn: &rusqlite::Connection, cli_id: &str) -> RouteTable 
     serde_json::from_value::<RouteTable>(route).unwrap_or_default()
 }
 
+/// CR-115：复用现有任务分类和匹配；保留兜底为独立备选，供派发方校验模型资格。
+pub(crate) fn subagent_cli_models(
+    conn: &rusqlite::Connection, cli_id: &str, task: &str, session_effort: &str,
+) -> (Option<(String, String)>, Option<(String, String)>) {
+    let table = route_table_for_cli(conn, cli_id);
+    let task_types = detect_task_types(task);
+    let effort_or_session = |effort: &str| {
+        if effort.trim().is_empty() { session_effort.to_string() } else { effort.to_string() }
+    };
+    let slot = matching_route_slot(&table, &task_types)
+        .map(|slot| (slot.model.trim().to_string(), effort_or_session(&slot.effort)));
+    let fallback = (!table.fallback.model.trim().is_empty()).then(||
+        (table.fallback.model.trim().to_string(), effort_or_session(&table.fallback.effort)));
+    (slot, fallback)
+}
+
+fn matching_route_slot<'a>(table: &'a RouteTable, task_types: &[String]) -> Option<&'a RouteSlot> {
+    table.slots.iter().find(|slot| !slot.model.trim().is_empty()
+        && slot.types.iter().any(|kind| task_types.contains(kind)))
+}
+
 /// 按任务类型解析要使用的模型与思考档位。
 ///
 /// 规则（CR-059 §4.4）：命中任务类型的第一个模型槽优先；未命中或槽位模型为空时使用兜底；
@@ -1231,14 +1703,9 @@ fn resolve_route(
     session_model: &str,
     session_effort: &str,
 ) -> (String, String, String) {
-    if !task_types.is_empty() {
-        for slot in &table.slots {
-            if slot.model.trim().is_empty() { continue; }
-            if slot.types.iter().any(|t| task_types.iter().any(|want| want == t)) {
-                let effort = if slot.effort.trim().is_empty() { session_effort.to_string() } else { slot.effort.clone() };
-                return (slot.model.clone(), effort, format!("按任务类型 {} 命中模型槽", task_types.join("/")));
-            }
-        }
+    if let Some(slot) = matching_route_slot(table, task_types) {
+        let effort = if slot.effort.trim().is_empty() { session_effort.to_string() } else { slot.effort.clone() };
+        return (slot.model.clone(), effort, format!("按任务类型 {} 命中模型槽", task_types.join("/")));
     }
     if !table.fallback.model.trim().is_empty() {
         let effort = if table.fallback.effort.trim().is_empty() { session_effort.to_string() } else { table.fallback.effort.clone() };
@@ -1446,6 +1913,7 @@ pub(crate) fn build_prompt(app: &tauri::AppHandle, payload: &SendPayload, projec
 
 enum TurnSegment {
     Text(String),
+    HostSummary(String),
     Thinking(String),
     ToolUse(usize),
     ToolResult(usize, Option<i64>),
@@ -1461,10 +1929,19 @@ struct ClaudeToolBlock {
 }
 
 pub(crate) struct StreamOutcome {
+    // CR-124：同一轮检查点和终态共用消息身份，不把失败转换成空输出。
+    persistence_key: Option<(String, i64)>,
+    terminal_error: Option<String>,
+    /// CR-127：CLI 终态错误原文，脱敏后进入失败详情；与摘要分开保存。
+    terminal_error_detail: Option<String>,
     claude_streamed: std::collections::HashSet<u64>,
     claude_tool: Option<ClaudeToolBlock>,
+    claude_generation: Option<(String, std::time::Instant)>,
+    claude_finished_generations: std::collections::HashSet<String>,
+    cli_closed_steps: Vec<stats::ModelTiming>,
     segments: Vec<TurnSegment>,
     command_output: std::collections::HashMap<String, String>,
+    codex_agents: std::collections::HashMap<String, CodexAgentProgress>,
     pub assistant_text: String,
     pub thinking_text: String,
     pub tool_uses: Vec<(String, String, String)>,  // id, name, input
@@ -1484,9 +1961,19 @@ pub(crate) struct StreamOutcome {
     pub thinking_started: Option<std::time::Instant>,
     /// CR-056：思考阶段耗时（毫秒），0 表示尚未确定。落库进 metaJson.thinkingMs。
     pub thinking_ms: u64,
+    /// BUG-040：整轮单调计时和唯一用户消息；消息排序时间不能替代运行时长。
+    pub(crate) work_timing: Option<(String, String, u64)>,
 }
 
 impl StreamOutcome {
+    pub(crate) fn set_work_timing(&mut self, user_id: &str, turn_id: &str, elapsed_ms: u64) {
+        self.work_timing = Some((user_id.to_string(), turn_id.to_string(), elapsed_ms));
+    }
+    fn has_progress(&self) -> bool {
+        self.emitted_ref.is_some() || !self.segments.is_empty() || !self.assistant_text.is_empty()
+            || !self.thinking_text.is_empty() || !self.tool_uses.is_empty() || !self.tool_results.is_empty()
+    }
+
     pub(crate) fn push_text(&mut self, text: &str) {
         if text.is_empty() { return; }
         self.mark_content();
@@ -1495,6 +1982,10 @@ impl StreamOutcome {
             Some(TurnSegment::Text(tail)) => tail.push_str(text),
             _ => self.segments.push(TurnSegment::Text(text.into())),
         }
+    }
+
+    pub(crate) fn push_host_summary(&mut self, text: &str) {
+        self.segments.push(TurnSegment::HostSummary(text.into()));
     }
 
     pub(crate) fn push_thinking(&mut self, text: &str) {
@@ -1537,10 +2028,17 @@ impl StreamOutcome {
 impl Default for StreamOutcome {
     fn default() -> Self {
         Self {
+            persistence_key: None,
+            terminal_error: None,
+            terminal_error_detail: None,
             claude_streamed: Default::default(),
             claude_tool: None,
+            claude_generation: None,
+            claude_finished_generations: Default::default(),
+            cli_closed_steps: vec![],
             segments: vec![],
             command_output: Default::default(),
+            codex_agents: Default::default(),
             assistant_text: String::new(),
             thinking_text: String::new(),
             tool_uses: vec![],
@@ -1553,6 +2051,7 @@ impl Default for StreamOutcome {
             aborted: false,
             thinking_started: None,
             thinking_ms: 0,
+            work_timing: None,
         }
     }
 }
@@ -1561,7 +2060,15 @@ impl Default for StreamOutcome {
 struct StreamFailure {
     message: String,
     stderr: String,
+    detail: Option<String>,
     timed_out: bool,
+    partial: Box<StreamOutcome>,
+}
+
+impl StreamFailure {
+    fn new(message: impl Into<String>, timed_out: bool) -> Self {
+        Self { message: message.into(), stderr: String::new(), detail: None, timed_out, partial: Box::default() }
+    }
 }
 
 struct CliImages {
@@ -1606,7 +2113,7 @@ impl Drop for CliImages {
     }
 }
 
-fn spawn_cli(
+pub(crate) fn spawn_cli(
     cli_id: &str,
     model_id: &str,
     effort: &str,
@@ -1616,6 +2123,25 @@ fn spawn_cli(
     resume_ref: Option<&str>,
     image_paths: &[std::path::PathBuf],
 ) -> Result<Child, String> {
+    spawn_cli_scoped(cli_id, model_id, effort, cwd, dispatch, permission_id, resume_ref, image_paths, CliLaunch::Session)
+}
+
+pub(crate) enum CliLaunch<'a> {
+    Session,
+    IsolatedReview,
+    Orchestration { final_message: Option<&'a std::path::Path>, prompt_file: Option<&'a std::path::Path>, file_output: bool },
+}
+
+/// 编排评审使用关闭工具的通道；普通会话保持原有参数与权限语义。
+pub(crate) fn spawn_cli_scoped(
+    cli_id: &str, model_id: &str, effort: &str, cwd: Option<&str>,
+    dispatch: Option<&crate::commands::dispatch::DispatchConfig>, permission_id: Option<&str>,
+    resume_ref: Option<&str>, image_paths: &[std::path::PathBuf], launch: CliLaunch<'_>,
+) -> Result<Child, String> {
+    let review_only = matches!(launch, CliLaunch::IsolatedReview);
+    if review_only && !matches!(cli_id,"claude"|"codex") {
+        return Err("permission_denied：该 CLI 尚无已验证的无工具评审通道，请选 Claude 或 Codex；不可用项目只读模式冒充输入隔离".into());
+    }
     validate_permission(cli_id, permission_id)?;
     // CR-053：命令工具设置读取 + 启动前复检；所选路径失效时阻止启动并提示改选「自动」，不静默回落。
     let shell_setting = crate::commands::shell::prepare_launch(cli_id)?;
@@ -1667,6 +2193,9 @@ fn spawn_cli(
             if !model_id.is_empty() {
                 c.arg("--model").arg(model_id);
             }
+            if matches!(launch, CliLaunch::Orchestration { .. }) && !effort.is_empty() {
+                c.arg("--effort").arg(effort);
+            }
             if let Some(d) = dispatch {
                 // 供应商必须经 --settings 注入（env 会被 CLI 忽略）
                 if let Some(sf) = &d.settings_file {
@@ -1684,6 +2213,11 @@ fn spawn_cli(
                     c.arg("--add-dir").arg(dir);
                 }
             }
+            if review_only {
+                c.args(["--bare", "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands"]);
+            } else if matches!(launch, CliLaunch::Orchestration { file_output: true, .. }) {
+                c.args(["--tools", "Read,Glob,Grep,Write,Edit", "--setting-sources", "", "--disable-slash-commands"]);
+            }
             c
         }
         "codex" => {
@@ -1695,6 +2229,10 @@ fn spawn_cli(
                 c.arg("exec");
             }
             c.arg("--json").arg("--skip-git-repo-check");
+            if review_only { c.args(["--ignore-rules", "--ephemeral", "--strict-config"]); }
+            if let CliLaunch::Orchestration { final_message: Some(path), .. } = launch {
+                c.arg("--output-last-message").arg(path);
+            }
             if !model_id.is_empty() {
                 c.arg("-m").arg(model_id);
             }
@@ -1708,34 +2246,29 @@ fn spawn_cli(
             } else if !effort.is_empty() && effort != "off" {
                 c.arg("-c").arg(format!("model_reasoning_effort=\"{}\"", effort));
             }
-            c.arg("-c").arg("project_doc_max_bytes=65536");
+            if !matches!(launch, CliLaunch::Orchestration { .. }) {
+                c.arg("-c").arg(if review_only {"project_doc_max_bytes=0"}else{"project_doc_max_bytes=65536"});
+            }
             // 权限覆盖置于供应商覆盖之后，禁止旧 override 抢占显式模式。
             // CR-099：五档与界面一致。auto 交给原生审批通道裁决（on-request），
             // full 放开沙箱并关闭审批——界面已就风险单独提示。
-            match permission_id {
-                Some("plan") => {
-                    c.arg("--sandbox").arg("read-only").arg("-c").arg("approval_policy=\"never\"");
-                }
-                Some("agent") => {
-                    c.arg("--sandbox").arg("workspace-write").arg("-c").arg("approval_policy=\"never\"");
-                }
-                Some("auto") => {
-                    c.arg("--sandbox").arg("workspace-write").arg("-c").arg("approval_policy=\"on-request\"");
-                }
-                Some("full") => {
-                    c.arg("--sandbox").arg("danger-full-access").arg("-c").arg("approval_policy=\"never\"");
-                }
-                _ => {}
-            }
+            c.args(codex_permission_args(permission_id, resume_ref.is_some()));
             c
         }
         "grok" => {
-            // CR-064 / BUG-002：grok 1.0.x 没有 `--print`/`--json`（实测 `--json` 直接报
-            // unexpected argument，会话根本起不来）。正确用法：prompt 经 stdin 写入，
-            // 输出格式用 `--output-format streaming-json`（JSONL 事件流）。
-            // 仍为单轮通道，无线程续接（CR-037 登记不变）。
-            let mut c = Command::new(&cli_bin);
-            c.arg("--output-format").arg("streaming-json");
+            let binary = super::grok::launch_binary(&cli_bin)?;
+            let mut c = Command::new(binary);
+            let headless = if let CliLaunch::Orchestration { prompt_file: Some(path), .. } = launch {
+                c.arg("--prompt-file").arg(path).args(["--output-format", "plain"]);
+                c.arg("--permission-mode").arg(match permission_id {
+                    Some("agent") => "acceptEdits",
+                    _ => "default",
+                });
+                true
+            } else {
+                c.args(["agent", "--no-leader"]);
+                false
+            };
             if !model_id.is_empty() {
                 c.arg("--model").arg(model_id);
             }
@@ -1743,11 +2276,11 @@ fn spawn_cli(
             if !effort.is_empty() && effort != "off" {
                 c.arg("--reasoning-effort").arg(effort);
             }
-            // CR-099：Grok 只有 default / agent / full 三档；
-            // full 对应 always-approve（界面已就风险单独提示）。
+            // 默认和代理保留原生规则；剩余审批由 ACP 转交发起会话。
             if permission_id == Some("full") {
                 c.arg("--always-approve");
             }
+            if !headless { c.arg("stdio"); }
             c
         }
         other => return Err(format!("未知 CLI：{}", other)),
@@ -1804,6 +2337,7 @@ async fn write_stdin(child: &mut Child, prompt: &str) -> Result<(), String> {
 }
 
 fn retry_reason(fail: &StreamFailure) -> Option<&'static str> {
+    if fail.partial.has_progress() { return None; }
     let text = format!("{}\n{}", fail.message, fail.stderr).to_ascii_lowercase();
     if text.contains("429") || text.contains("rate limit") || text.contains("too many requests") || text.contains("resource exhausted") {
         return Some("供应商限流 429");
@@ -1843,151 +2377,204 @@ fn split_reconnect(message: &str) -> Option<(i64, i64, String)> {
 }
 
 async fn run_cli_stream(
-    mut child: Child,
-    mut abort_rx: watch::Receiver<bool>,
+    child: Child,
+    abort_rx: watch::Receiver<bool>,
     cli_id: &str,
     prompt: &str,
     session_id: &str,
+    turn_id: &str,
     channel: &tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<StreamOutcome, StreamFailure> {
+    run_cli_stream_inner(child, abort_rx, cli_id, prompt, turn_id, channel,
+        |out| checkpoint_output(session_id, out)).await
+}
+
+async fn run_grok_stream(
+    mut child: Child, mut abort: watch::Receiver<bool>, cwd: Option<&str>, prompt: &str,
+    model_id: &str, session_id: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
+) -> Result<StreamOutcome, StreamFailure> {
+    let mut out = StreamOutcome::default();
+    out.persistence_key = Some((turn_id.to_owned(), now_ms()));
+    let cwd = cwd.map(std::path::PathBuf::from).or_else(|| std::env::current_dir().ok())
+        .ok_or_else(|| StreamFailure::new("Grok 工作目录不可用", false))?;
+    #[cfg(windows)]
+    let _job = super::subagent::AgentProcessJob::assign(&child)
+        .map_err(|_| StreamFailure::new("无法托管 Grok 进程树", false))?;
+    let stderr = child.stderr.take().map(|mut stderr| tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+    }));
+    let mut last_checkpoint = std::time::Instant::now();
+    let result = super::grok::stream(&mut child, &mut abort, &cwd, prompt, model_id, channel, None, |value| {
+        parse_cli_line(&value, "grok", &mut out, channel);
+        if out.has_progress() && last_checkpoint.elapsed().as_secs() >= 1 {
+            checkpoint_output(session_id, &out)?;
+            last_checkpoint = std::time::Instant::now();
+        }
+        Ok(())
+    }).await;
+    if let Some(stderr) = stderr { stderr.abort(); }
+    let failure = match result {
+        Ok(true) => { out.aborted = true; out.push_text("\n\n[已停止]"); return Ok(out); }
+        Ok(false) if out.terminal_error.is_none() => return Ok(out),
+        Ok(false) => out.terminal_error.clone().unwrap_or_default(),
+        Err(failure) => failure,
+    };
+    Err(StreamFailure { detail: out.terminal_error_detail.clone(), partial: Box::new(out), ..StreamFailure::new(failure, false) })
+}
+
+async fn run_cli_stream_inner(
+    mut child: Child, mut abort_rx: watch::Receiver<bool>, cli_id: &str,
+    prompt: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
+    mut save_checkpoint: impl FnMut(&StreamOutcome) -> Result<(), String>,
+) -> Result<StreamOutcome, StreamFailure> {
+    let mut out = StreamOutcome::default();
+    out.persistence_key = Some((turn_id.to_string(), now_ms()));
     if *abort_rx.borrow() {
         let _ = child.kill().await;
-        return Ok(StreamOutcome { assistant_text: "[已停止]".into(), aborted: true, ..Default::default() });
+        out.push_text("[已停止]"); out.aborted = true; return Ok(out);
     }
-    // 冒烟模式默认压到 20s，防止 mock 链路挂起拖慢套件；但验证真实 CLI 时必须给足时间
-    // （真实 grok 首轮要加载插件与工具清单，实测远超 20s）。
-    // SMOKE_REAL_CLI=1 表示「本轮冒烟会跑真实 CLI」，此时不压缩超时。
-    let smoke_fast = std::env::var_os("SMOKE_MOCKBIN").is_some()
-        && std::env::var("SMOKE_REAL_CLI").map(|v| v != "1").unwrap_or(true);
-    let timeout_secs = if smoke_fast { 20 } else { 30 * 60 };
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    // 进程寿命由真实退出或取消信号决定。界面的长时观察不会终止进程。
     tokio::select! {
         result = write_stdin(&mut child, prompt) => {
-            result.map_err(|e| StreamFailure { message: e, stderr: String::new(), timed_out: false })?;
+            if result.is_err() {
+                let _ = child.kill().await;
+                return Err(StreamFailure { partial: Box::new(out), ..StreamFailure::new("CLI 输入失败", false) });
+            }
         }
         _ = abort_rx.changed() => {
             let _ = child.kill().await;
-            return Ok(StreamOutcome { assistant_text: "[已停止]".into(), aborted: true, ..Default::default() });
-        }
-        _ = tokio::time::sleep_until(deadline) => {
-            let _ = child.kill().await;
-            return Err(StreamFailure { message: "CLI 执行超时".into(), stderr: String::new(), timed_out: true });
+            out.push_text("[已停止]"); out.aborted = true; return Ok(out);
         }
     }
-    let mut stdout = tokio::io::BufReader::new(
-        child
-            .stdout
-            .take()
-            .ok_or(StreamFailure { message: "CLI 输出管道不可用".into(), stderr: String::new(), timed_out: false })?,
-    );
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        return Err(StreamFailure { partial: Box::new(out), ..StreamFailure::new("CLI 输出管道不可用", false) });
+    };
+    let stdout = tokio::io::BufReader::new(stdout);
     let stderr_shared = Arc::new(Mutex::new(String::new()));
     if let Some(mut err) = child.stderr.take() {
         use tokio::io::AsyncReadExt;
         let sink = stderr_shared.clone();
-        let mut buf = vec![0u8; 8192];
-        // 后台收集 stderr（失败时用于诊断）
         tokio::spawn(async move {
+            let mut buf = vec![0u8; 8192];
             loop {
                 match err.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let mut sink = sink.lock().unwrap();
-                        if sink.len() < 16000 {
-                            sink.push_str(&String::from_utf8_lossy(&buf[..n]));
-                        }
+                        if sink.len() < 16000 { sink.push_str(&String::from_utf8_lossy(&buf[..n])); }
                     }
                 }
             }
         });
     }
-
-    let mut out = StreamOutcome::default();
     use tokio::io::AsyncBufReadExt;
-    let mut line = String::new();
-    let mut aborted = false;
-    let mut timed_out = false;
+    // next_line 可取消，检查点计时不会丢掉半行 UTF-8／JSON。
+    let mut lines = stdout.lines();
+    let mut failure = None;
+    let mut dirty = false;
+    let mut checkpoint = tokio::time::interval(std::time::Duration::from_secs(1));
+    checkpoint.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        line.clear();
-        if *abort_rx.borrow() {
-            aborted = true;
-            let _ = child.kill().await;
-            break;
-        }
+        if *abort_rx.borrow() { out.aborted = true; let _ = child.kill().await; break; }
         tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => {
-                timed_out = true;
-                let _ = child.kill().await;
-                break;
-            }
             _ = abort_rx.changed() => {
-                if *abort_rx.borrow() {
-                    aborted = true;
-                    let _ = child.kill().await;
-                    break;
-                }
+                out.aborted = true; let _ = child.kill().await; break;
             }
-            n = stdout.read_line(&mut line) => {
+            _ = checkpoint.tick(), if dirty => {
+                if let Err(error) = save_checkpoint(&out) {
+                    failure = Some(StreamFailure::new(error, false));
+                    let _ = child.kill().await; break;
+                }
+                dirty = false;
+            }
+            n = lines.next_line() => {
                 match n {
-                    Ok(0) => {
-                        #[cfg(debug_assertions)]
-                        eprintln!("[chat] stdout EOF（子进程关闭输出）");
-                        break;
-                    }
-                    Err(e) => {
-                        #[cfg(debug_assertions)]
-                        eprintln!("[chat] stdout 读错误: {e}");
-                        break;
-                    }
-                    Ok(_) => {
-                        let trimmed = line.trim();
-                        // 不记录原始 JSONL：其中可能包含正文、工具输入与密钥。
-                        if trimmed.is_empty() { continue; }
-                        let v: serde_json::Value = match serde_json::from_str(trimmed) {
-                            Ok(v) => v,
-                            Err(_) => continue, // 容忍非 JSON 行
-                        };
-                        parse_cli_line(&v, cli_id, &mut out, channel);
+                    Ok(None) => break,
+                    Err(_) => { failure = Some(StreamFailure::new("CLI 输出读取中断，已产生的内容仍会保留", false)); let _ = child.kill().await; break; }
+                    Ok(Some(line)) => {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                            parse_cli_line(&v, cli_id, &mut out, channel);
+                            dirty = out.has_progress();
+                        }
                     }
                 }
             }
         }
     }
-    if aborted {
-        out.push_text("\n\n[已停止]");
-        out.aborted = true;
-        return Ok(out);
+    if out.aborted { out.push_text("\n\n[已停止]"); return Ok(out); }
+    if let Some(mut fail) = failure {
+        fail.partial = Box::new(out); fail.stderr = stderr_shared.lock().unwrap().clone(); return Err(fail);
     }
-    if timed_out { return Err(StreamFailure { message: "CLI 执行超时，未将部分输出标为成功".into(), stderr: String::new(), timed_out: true }); }
-    // 等待退出码；不把 stderr（可能含凭证或私有正文）返回到 UI，仅用于适配器报错特征识别。
-    let _ = session_id;
-    #[cfg(debug_assertions)]
-    eprintln!(
-        "[chat] 流结束 assistant_len={} tool_uses={} emitted_ref={}",
-        out.assistant_text.len(),
-        out.tool_uses.len(),
-        out.emitted_ref.as_deref().map(crate::commands::chat_binding::fingerprint_ref).unwrap_or_else(|| "none".into())
-    );
     let status = tokio::select! {
-        status = child.wait() => status.map_err(|_| StreamFailure { message: "CLI 等待退出失败".into(), stderr: String::new(), timed_out: false })?,
+        status = child.wait() => status,
         _ = abort_rx.changed() => {
             let _ = child.kill().await;
-            out.push_text("\n\n[已停止]");
-            out.aborted = true;
-            return Ok(out);
-        }
-        _ = tokio::time::sleep_until(deadline) => {
-            let _ = child.kill().await;
-            return Err(StreamFailure { message: "CLI 执行超时".into(), stderr: String::new(), timed_out: true });
+            out.push_text("\n\n[已停止]"); out.aborted = true; return Ok(out);
         }
     };
-    if status.success() {
-        Ok(out)
+    match status {
+        Ok(status) if status.success() && !out.is_error && out.terminal_error.is_none() => Ok(out),
+        status => {
+            let message = out.terminal_error.clone().unwrap_or_else(|| match status {
+                Ok(status) => format!("CLI 退出码 {}，执行未成功", status.code().unwrap_or(-1)),
+                Err(_) => "CLI 等待退出失败".into(),
+            });
+            let detail = out.terminal_error_detail.clone();
+            Err(StreamFailure { message, stderr: stderr_shared.lock().unwrap().clone(), detail, timed_out: false, partial: Box::new(out) })
+        }
+    }
+}
+
+fn checkpoint_output(session_id: &str, out: &StreamOutcome) -> Result<(), String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
+    persist_assistant_with_conn(conn, session_id, out)
+}
+
+/// CR-127：最终失败详情只向界面提供脱敏后的 stderr，避免把请求头、密钥或 URL 凭据写进消息库。
+pub(crate) fn sanitize_error_detail(raw: &str) -> Option<String> {
+    const MAX_CHARS: usize = 16_384;
+    let text = Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").ok()?.replace_all(raw, "").into_owned();
+    let rules = [
+        (r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@", "$1[已隐藏]@"),
+        (r"(?i)(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s,;]+", "$1[已隐藏]"),
+        (r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+", "$1[已隐藏]"),
+        (r"\bsk-[A-Za-z0-9_-]{8,}\b", "[已隐藏]"),
+        (r"\b(?:ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}\b", "[已隐藏]"),
+        (r#"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|x-api-key|password|secret|token)\b\s*[:=：]\s*)(["']?)([^"'\s,;}\]]+)(["']?)"#, "$1$2[已隐藏]$4"),
+        (r"(?i)(--?(?:api[-_]?key|token|secret|password)\s+)\S+", "$1[已隐藏]"),
+    ];
+    let mut sanitized = text;
+    for (pattern, replacement) in rules {
+        if let Ok(regex) = Regex::new(pattern) {
+            sanitized = regex.replace_all(&sanitized, replacement).into_owned();
+        }
+    }
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() { return None; }
+    let mut chars = trimmed.chars();
+    let mut preview = String::new();
+    for _ in 0..MAX_CHARS {
+        let Some(ch) = chars.next() else { break };
+        preview.push(ch);
+    }
+    if chars.next().is_some() {
+        preview.push_str("\n…（错误详情已截断）");
+    }
+    Some(preview)
+}
+
+fn cli_failure_message(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("invalid_request") || lower.contains("invalid request") {
+        "模型服务拒绝了本次请求，请检查模型配置后重新发送。".into()
+    } else if lower.contains("429") || lower.contains("rate limit") {
+        "模型服务暂时限流，请稍后重新发送。".into()
+    } else if lower.contains("401") || lower.contains("403") || lower.contains("authentication") {
+        "模型服务鉴权失败，请检查供应商配置。".into()
     } else {
-        Err(StreamFailure {
-            message: format!("CLI 退出码 {}，执行未成功", status.code().unwrap_or(-1)),
-            stderr: stderr_shared.lock().unwrap().clone(),
-            timed_out: false,
-        })
+        "CLI 本次执行失败，已产生的内容仍会保留。".into()
     }
 }
 
@@ -2054,9 +2641,30 @@ fn parse_cli_line(
                 return;
             }
             "end" => {
-                // 无头单轮运行的终帧；会话引用留在后端内存，供续接判定。
+                if let Some(message) = super::grok::stop_error(v) {
+                    out.is_error = true;
+                    out.terminal_error = Some(message.into());
+                    out.terminal_error_detail = v["stopReason"].as_str().map(str::to_owned);
+                }
                 if let Some(sid) = v.get("sessionId").and_then(|s| s.as_str()) {
                     out.emitted_ref = Some(sid.to_string());
+                }
+                return;
+            }
+            "tool_call" => {
+                if let (Some(id), Some(name)) = (v["id"].as_str(), v["name"].as_str()) {
+                    out.push_tool_use(id.into(), name.into(), "{}".into());
+                    send(channel, serde_json::json!({"type":"toolUse","toolId":id,"name":name,"inputJson":"{}"}));
+                }
+                return;
+            }
+            "tool_result" => {
+                if let Some(id) = v["id"].as_str() {
+                    let text = v["data"].as_str().unwrap_or_default();
+                    let failed = v["isError"].as_bool().unwrap_or(false);
+                    let code = v["exitCode"].as_i64();
+                    out.push_tool_result(id.into(), text.into(), failed, code);
+                    send(channel, serde_json::json!({"type":"toolResult","toolId":id,"content":text,"isError":failed,"exitCode":code}));
                 }
                 return;
             }
@@ -2066,7 +2674,9 @@ fn parse_cli_line(
                     .or_else(|| v.get("message"))
                     .and_then(|m| m.as_str())
                     .unwrap_or("未知错误");
-                send(channel, serde_json::json!({ "type": "error", "message": msg }));
+                out.is_error = true;
+                out.terminal_error = Some(cli_failure_message(msg));
+                out.terminal_error_detail = Some(msg.to_string());
                 return;
             }
             // available_commands 等元信息帧：不进正文。
@@ -2089,6 +2699,9 @@ fn parse_cli_line(
             if et == "message_start" {
                 out.claude_streamed.clear();
                 out.claude_tool = None;
+            }
+            if cli_id == "claude" {
+                if let Some(event) = claude_generation_events(et, &ev, out) { send(channel, event); }
             }
             let index = ev["index"].as_u64().unwrap_or(0);
             if et == "content_block_start" && ev["content_block"]["type"] == "tool_use" {
@@ -2244,8 +2857,11 @@ fn parse_cli_line(
             // CR-037：exit 0 不可信；result.is_error 才是 API 失败轮的判定依据。
             if v.get("is_error").and_then(|b| b.as_bool()).unwrap_or(false) {
                 out.is_error = true;
+                let raw = v["result"].as_str().unwrap_or("");
+                out.terminal_error = Some(cli_failure_message(raw));
+                out.terminal_error_detail = Some(raw.to_string());
             }
-            if out.assistant_text.is_empty() {
+            if !out.is_error && out.assistant_text.is_empty() {
                 if let Some(r) = v.get("result").and_then(|r| r.as_str()) {
                     out.push_text(r);
                     send(channel, serde_json::json!({ "type": "delta", "delta": r }));
@@ -2295,8 +2911,20 @@ fn parse_cli_line(
                         send(channel, event);
                     }
                 }
+                "mcp_tool_call" => {
+                    for event in codex_mcp_events(typ, item, out) { send(channel, event); }
+                }
+                "collab_tool_call" => {
+                    for event in codex_collab_events(typ, item, out) { send(channel, event); }
+                }
                 _ => {}
             }
+        }
+        ("codex", "turn.failed") => {
+            out.is_error = true;
+            let message = v.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("CLI 本次执行失败");
+            out.terminal_error = Some(cli_failure_message(message));
+            out.terminal_error_detail = Some(message.to_string());
         }
         (_, "turn.completed") | (_, "thread.completed") => {
             if let Some(u) = v.get("usage") {
@@ -2323,7 +2951,9 @@ fn parse_cli_line(
                 }));
                 return;
             }
-            send(channel, serde_json::json!({ "type": "error", "message": msg }));
+            out.is_error = true;
+            out.terminal_error = Some(cli_failure_message(msg));
+            out.terminal_error_detail = Some(msg.to_string());
         }
         // ---------- 通用回退 ----------
         _ => {
@@ -2335,6 +2965,142 @@ fn parse_cli_line(
             }
         }
     }
+}
+
+struct CodexAgentProgress {
+    spawn_id: String,
+    task: String,
+    status: &'static str,
+    output: Option<String>,
+}
+
+fn claude_generation_events(stage: &str, event: &serde_json::Value, out: &mut StreamOutcome) -> Option<serde_json::Value> {
+    use serde_json::json;
+    match stage {
+        "message_start" => {
+            let id = event.pointer("/message/id").and_then(|v| v.as_str()).filter(|id| !id.is_empty())?;
+            if out.claude_finished_generations.contains(id) || out.claude_generation.as_ref().is_some_and(|(current, _)| current == id) { return None; }
+            out.claude_generation = Some((id.to_string(), std::time::Instant::now()));
+            Some(json!({"type":"generationStep","id":id,"phase":"start"}))
+        }
+        "message_stop" => {
+            let (id, started) = out.claude_generation.take()?;
+            out.claude_finished_generations.insert(id.clone());
+            let model_ms = started.elapsed().as_millis() as u64;
+            let finished_at = now_ms();
+            out.cli_closed_steps.push(stats::ModelTiming { started_at: finished_at.saturating_sub(model_ms as i64), finished_at, model_ms, ttft_ms: None, decode_ms: None, output_tokens: None });
+            Some(json!({"type":"generationStep","id":id,"phase":"end","modelMs":model_ms}))
+        }
+        _ => None,
+    }
+}
+
+fn codex_collab_events(stage: &str, item: &serde_json::Value, out: &mut StreamOutcome) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let Some(raw_id) = item["id"].as_str().filter(|id| !id.is_empty()) else { return vec![]; };
+    let (action, name) = match item["tool"].as_str() {
+        Some("spawn_agent") => ("spawn_agent", "codex_spawn_agent"),
+        Some("wait") => ("wait", "codex_wait_agent"),
+        Some("send_input") => ("send_input", "codex_send_input"),
+        Some("close_agent") => ("close_agent", "codex_close_agent"),
+        _ => return vec![],
+    };
+    // exec JSON 的 item_0 等标识会在下一个进程重用。先按工作台轮次限定身份。
+    let turn_id = out.persistence_key.as_ref().map_or("unbound", |(turn, _)| turn.as_str());
+    let id = format!("codex-collab:{turn_id}:{raw_id}");
+    if out.tool_results.iter().any(|(tool, _, _)| tool == &id) { return vec![]; }
+    let task = item["prompt"].as_str().unwrap_or("");
+    let receivers = item["receiver_thread_ids"].as_array().into_iter().flatten()
+        .filter_map(|id| id.as_str().filter(|id| !id.is_empty())).collect::<Vec<_>>();
+    let mut events = vec![];
+    if !out.tool_uses.iter().any(|(tool, _, _)| tool == &id) {
+        let input = json!({"source":"codex_collab","tool":action,"cli":"codex","task":task,"taskName":agent_task_summary(task),
+            "receiverThreadIds":receivers}).to_string();
+        out.push_tool_use(id.clone(), name.into(), input.clone());
+        events.push(json!({"type":"toolUse","toolId":id,"name":name,"inputJson":input}));
+    }
+    if stage != "item.completed" { return events; }
+
+    let status = item["status"].as_str().unwrap_or("unknown");
+    let spawned = action == "spawn_agent" && status == "completed";
+    let agent_id = receivers.first().copied().filter(|_| spawned);
+    let content = json!({"source":"codex_collab","tool":action,"cli":"codex","status":status,
+        "agentId":agent_id,"receiverThreadIds":receivers,"agentsStates":item["agents_states"],
+        "error":item.get("error")}).to_string();
+    let failed = status == "failed";
+    out.push_tool_result(id.clone(), content.clone(), failed, None);
+    events.push(json!({"type":"toolResult","toolId":id,"content":content,"isError":failed}));
+    if failed { return events; }
+
+    for receiver in receivers {
+        let agent_key = format!("codex-native:{receiver}");
+        let state = &item["agents_states"][receiver];
+        let next = match state["status"].as_str() {
+            Some("pending_init" | "running") => "running",
+            Some("completed") => "done",
+            Some("errored") => "failed",
+            Some("interrupted" | "shutdown") => "stopped",
+            _ if spawned && state.is_null() => "running",
+            _ => "pending",
+        };
+        let output = state["message"].as_str().filter(|text| !text.is_empty());
+        if spawned && !out.codex_agents.contains_key(&agent_key) {
+            out.codex_agents.insert(agent_key.clone(), CodexAgentProgress {
+                spawn_id: id.clone(), task: task.into(), status: "pending", output: None,
+            });
+        }
+        let Some(agent) = out.codex_agents.get_mut(&agent_key) else { continue; };
+        // 关闭只处理已知状态。关闭已成功的代理时，保留它的成功及回报。
+        if next == "pending" && agent.status != "pending" {
+            continue;
+        }
+        if matches!(agent.status, "done" | "failed" | "stopped") && agent.status != next && action != "send_input" {
+            continue;
+        }
+        agent.status = next;
+        if action == "send_input" && next == "running" { agent.output = None; }
+        if let Some(output) = output { agent.output = Some(output.into()); }
+        events.push(json!({"type":"subagent","id":agent_key,"cli":"codex","status":next,
+            "task":agent.task,"taskName":agent_task_summary(&agent.task),"fullTask":agent.task,"parentToolCallId":agent.spawn_id,
+            "eventId":format!("{id}:{receiver}"),"output":agent.output}));
+    }
+    events
+}
+
+fn codex_mcp_events(stage: &str, item: &serde_json::Value, out: &mut StreamOutcome) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    if item["server"] == "nestcraft_dispatch" && item["tool"] == "dispatch_cli" {
+        // The host records the final receipt with the same ID as its live child events.
+        return Vec::new();
+    }
+    let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else { return vec![] };
+    if out.tool_results.iter().any(|(tool, _, _)| tool == id) { return vec![] }
+    let mut events = vec![];
+    if !out.tool_uses.iter().any(|(tool, _, _)| tool == id) {
+        let server = item["server"].as_str().unwrap_or("unknown");
+        let tool = item["tool"].as_str().unwrap_or("unknown");
+        let name = format!("mcp__{server}__{tool}");
+        let input = item.get("arguments").unwrap_or(&serde_json::Value::Null).to_string();
+        out.push_tool_use(id.into(), name.clone(), input.clone());
+        events.push(json!({"type":"toolUse","toolId":id,"name":name,"inputJson":input}));
+    }
+    if stage == "item.completed" {
+        let result = &item["result"];
+        let error = &item["error"];
+        let is_error = item["status"] == "failed" || result["isError"] == true || result["is_error"] == true || !error.is_null();
+        let content = if !error.is_null() {
+            error["message"].as_str().map(str::to_owned).unwrap_or_else(|| error.to_string())
+        } else if let Some(content) = result["content"].as_array() {
+            let mut parts = content.iter().map(|block| block["text"].as_str().map(str::to_owned).unwrap_or_else(|| block.to_string())).collect::<Vec<_>>();
+            if let Some(structured) = result.get("structuredContent").or_else(|| result.get("structured_content")).filter(|v| !v.is_null()) {
+                parts.push(structured.to_string());
+            }
+            parts.join("\n")
+        } else { result.to_string() };
+        out.push_tool_result(id.into(), content.clone(), is_error, None);
+        events.push(json!({"type":"toolResult","toolId":id,"content":content,"isError":is_error}));
+    }
+    events
 }
 
 fn codex_plan_items(item: &serde_json::Value) -> Option<Vec<serde_json::Value>> {
@@ -2436,16 +3202,29 @@ fn set_session_unread(session_id: &str, unread: &str) {
 
 /// 消息落库（无事务）：由 persist_assistant_with_conn 或结算事务复用，禁止嵌套开事务。
 pub(crate) fn insert_assistant_messages(conn: &rusqlite::Connection, session_id: &str, out: &StreamOutcome) -> Result<(), rusqlite::Error> {
-    let now = now_ms();
+    if let Some(marker) = out.session_stats.as_ref().filter(|marker| marker.source == "cli") {
+        stats::save_turn(conn, marker, marker.complete).map_err(|e| {
+            eprintln!("[chat] CLI 步骤统计无法保存：{e}");
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e)))
+        })?;
+    }
+    if let Some((user_id, turn_id, elapsed_ms)) = &out.work_timing {
+        work_timing::persist_duration(conn, session_id, user_id, turn_id, *elapsed_ms)?;
+    }
+    let now = out.persistence_key.as_ref().map(|(_, at)| *at).unwrap_or_else(now_ms);
     if !out.segments.is_empty() {
         let last_text = out.segments.iter().rposition(|s| matches!(s, TurnSegment::Text(_)))
             .or_else(|| out.segments.iter().rposition(|s| matches!(s, TurnSegment::Thinking(_))));
         let mut first_thinking = true;
         for (index, segment) in out.segments.iter().enumerate() {
             let (role, content, meta) = match segment {
-                TurnSegment::Text(text) | TurnSegment::Thinking(text) => {
+                TurnSegment::Text(text) | TurnSegment::Thinking(text) | TurnSegment::HostSummary(text) => {
                     let thinking = matches!(segment, TurnSegment::Thinking(_));
                     let mut meta = serde_json::json!({});
+                    if matches!(segment, TurnSegment::HostSummary(_)) {
+                        meta["kind"] = serde_json::json!("subagentSummary");
+                        meta["source"] = serde_json::json!("host");
+                    }
                     if thinking {
                         meta["thinking"] = serde_json::json!(text);
                         if first_thinking && out.thinking_ms > 0 {
@@ -2470,12 +3249,19 @@ pub(crate) fn insert_assistant_messages(conn: &rusqlite::Connection, session_id:
                 }
                 TurnSegment::PlanUpdate(items) => ("system", "", serde_json::json!({ "kind": "planUpdate", "items": items })),
             };
-            conn.execute(
-                "INSERT INTO message (id,sessionId,role,content,metaJson,createdAt) VALUES (?1,?2,?3,?4,?5,?6)",
-                rusqlite::params![new_id("msg"), session_id, role, content, meta.to_string(), now],
-            )?;
+            let mut meta = meta;
+            let id = if let Some((turn, _)) = &out.persistence_key {
+                meta["turnId"] = serde_json::json!(turn);
+                format!("msg-{turn}-{index}")
+            } else { new_id("msg") };
+            let sql = if out.persistence_key.is_some() {
+                "INSERT INTO message (id,sessionId,role,content,metaJson,createdAt) VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(id) DO UPDATE SET content=excluded.content,metaJson=excluded.metaJson
+                 WHERE message.sessionId=excluded.sessionId AND message.role=excluded.role"
+            } else { "INSERT INTO message (id,sessionId,role,content,metaJson,createdAt) VALUES (?1,?2,?3,?4,?5,?6)" };
+            conn.execute(sql, rusqlite::params![id, session_id, role, content, meta.to_string(), now])?;
         }
-        conn.execute("UPDATE session SET updatedAt=?2 WHERE id=?1", rusqlite::params![session_id,now])?;
+        conn.execute("UPDATE session SET updatedAt=?2 WHERE id=?1", rusqlite::params![session_id,now_ms()])?;
         return Ok(());
     }
     if !out.assistant_text.trim().is_empty() || !out.thinking_text.trim().is_empty() {
@@ -2584,12 +3370,7 @@ pub fn chat_action_status(session_id: String) -> Result<ChatActionStatus, String
     }
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("数据库未初始化")?;
-    let exists: i64 = conn
-        .query_row("SELECT COUNT(*) FROM session WHERE id=?1", [&sid], |r| r.get(0))
-        .map_err(|e| format!("查询会话失败：{e}"))?;
-    if exists == 0 {
-        return Err("会话不存在或已被删除".into());
-    }
+    require_user_session(conn, &sid)?;
     let running = RUNNING
         .lock()
         .map_err(|_| "会话运行状态不可用".to_string())?
@@ -2605,8 +3386,55 @@ pub fn chat_action_status(session_id: String) -> Result<ChatActionStatus, String
 }
 
 #[cfg(test)]
+#[path = "chat_cr124_tests.rs"]
+mod cr124_tests;
+#[cfg(test)]
+#[path = "chat_cr130_tests.rs"]
+mod cr130_tests;
+
+#[cfg(test)]
+#[path = "chat_bug041_tests.rs"]
+mod bug041_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug033_error_event_carries_turn_identity_and_persistence() {
+        let event = error_payload("turn-fixture", "模型服务拒绝了本次请求", true);
+        assert_eq!(event["type"], "error");
+        assert_eq!(event["turnId"], "turn-fixture");
+        assert_eq!(event["message"], "模型服务拒绝了本次请求");
+        assert_eq!(event["persisted"], true);
+        assert!(event.get("detail").is_none());
+    }
+
+    #[test]
+    fn cr127_error_detail_is_optional_and_sanitized() {
+        let detail = sanitize_error_detail(
+            "HTTP 403 permission_error\nAuthorization: Bearer sk-live-secret123456\n\
+             api_key=\"sk-abc123456789\"\nrequest id: req_fixture_7f3a\n\
+             url: https://user:pass@example.test/v1/chat/completions?api_key=sk-query123456",
+        ).unwrap();
+        assert!(detail.contains("HTTP 403"));
+        assert!(detail.contains("req_fixture_7f3a"));
+        assert!(detail.contains("[已隐藏]"));
+        assert!(!detail.contains("live-secret"));
+        assert!(!detail.contains("abc123456789"));
+        assert!(!detail.contains("sk-query123456"));
+        assert!(!detail.contains("user:pass"));
+
+        let event = error_payload_with_detail("turn-fixture", "请求失败", true, Some(&detail));
+        assert_eq!(event["detail"], detail);
+        assert!(sanitize_error_detail("  \n ").is_none());
+    }
+
+    #[test]
+    fn cr127_cli_failure_copy_does_not_point_to_removed_retry_button() {
+        assert_eq!(cli_failure_message("invalid_request"), "模型服务拒绝了本次请求，请检查模型配置后重新发送。");
+        assert_eq!(cli_failure_message("429 rate limit"), "模型服务暂时限流，请稍后重新发送。");
+    }
 
     // CR-102：内核重连通知识别与摘要。
     #[test]
@@ -2868,11 +3696,83 @@ mod tests {
         let sid = new_id("unit-session");
         RUNNING.lock().unwrap().insert(sid.clone(), entry("turn"));
         let result: Result<(), String> = (|| {
-            let _turn = RunningTurn { session_id: sid.clone(), turn_id: "turn".into() };
+            let _turn = RunningTurn { session_id: sid.clone(), turn_id: "turn".into(), platform_user_id: None };
             Err("spawn failed".into())
         })();
         assert!(result.is_err());
         assert!(!chat_status(sid));
+    }
+
+    #[test]
+    fn cr111_close_is_durable_before_release_and_new_admission() {
+        let c = page_conn();
+        let sid = new_id("unit-close-session");
+        seed(&c, &sid, None, None, "close", 1);
+        c.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('u',?1,'user','interrupted-secret',1)", [&sid]).unwrap();
+        lifecycle::accept(&c, &sid, "u", "scope", lifecycle::owner_epoch()).unwrap();
+        let (turn, _) = reserve_test_active(&sid);
+        turn.close_then_release(|| {
+            // This is the old cleanup window: another sender still sees busy.
+            assert!(reserve_turn_on(&c, &sid).err().unwrap().contains("进行中的发送"));
+            let closed = lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())?;
+            assert!(is_running(&sid));
+            assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "interrupted");
+            Ok(closed)
+        }).unwrap();
+        assert!(!is_running(&sid));
+        let stamp = super::super::platform_context::ScopeStamp { session_id: sid.clone(), project_id: None, value: "scope".into() };
+        assert!(super::super::platform_context::load_history(&c, &stamp).unwrap().is_empty());
+        let (next, _) = reserve_turn_on(&c, &sid).unwrap();
+        assert!(is_running(&sid));
+        drop(next);
+        drop(turn);
+    }
+
+    fn reserve_test_active(session_id: &str) -> (RunningTurn, watch::Receiver<bool>) {
+        let turn_id = new_id("unit-active-turn");
+        let (abort, receiver) = watch::channel(false);
+        insert_turn(&mut RUNNING.lock().unwrap(), session_id, RunningEntry { turn_id: turn_id.clone(), abort }).unwrap();
+        (RunningTurn { session_id: session_id.into(), turn_id, platform_user_id: None }, receiver)
+    }
+
+    #[test]
+    fn cr111_failed_close_blocks_next_send_and_fork_without_stuck_busy() {
+        let c = page_conn();
+        let sid = new_id("unit-failed-close-session");
+        seed(&c, &sid, None, None, "close", 1);
+        c.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('u',?1,'user','old intent',1)", [&sid]).unwrap();
+        lifecycle::accept(&c, &sid, "u", "scope", lifecycle::owner_epoch()).unwrap();
+        c.execute_batch("CREATE TRIGGER fail_close BEFORE UPDATE OF state ON platform_turn_lifecycle BEGIN SELECT RAISE(ABORT,'injected-close-failure'); END;").unwrap();
+        let (turn, _) = reserve_test_active(&sid);
+        let error = turn.close_then_release(|| lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())).unwrap_err();
+        assert!(error.contains("injected-close-failure"));
+        assert!(!is_running(&sid));
+        assert!(reserve_turn_on(&c, &sid).err().unwrap().contains("未能记录结束状态"));
+        assert!(fork_session(&c, &sid).unwrap_err().contains("未能记录结束状态"));
+        assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "accepted");
+        assert_eq!(c.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        c.execute_batch("DROP TRIGGER fail_close").unwrap();
+        lifecycle::reconcile_old_epoch(&c, &sid, "next-host").unwrap();
+        assert!(reserve_turn_on(&c, &sid).is_ok());
+        drop(turn);
+    }
+
+    #[test]
+    fn cr111_completed_and_cli_cleanup_leave_history_eligible() {
+        let c = page_conn();
+        let sid = new_id("unit-completed-session");
+        seed(&c, &sid, None, None, "completed", 1);
+        c.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('u',?1,'user','completed question',1)", [&sid]).unwrap();
+        lifecycle::accept(&c, &sid, "u", "scope", lifecycle::owner_epoch()).unwrap();
+        lifecycle::complete(&c, &sid, "u", lifecycle::owner_epoch()).unwrap();
+        let (turn, _) = reserve_turn_on(&c, &sid).unwrap();
+        assert!(!turn.close_then_release(|| lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())).unwrap());
+        assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "completed");
+        drop(turn);
+        let (cli, _) = reserve_turn_on(&c, &sid).unwrap();
+        drop(cli);
+        assert!(!is_running(&sid));
+        assert!(lifecycle::interrupted_for_session(&c, &sid).unwrap().is_empty());
     }
 
     #[test]
@@ -2897,6 +3797,27 @@ mod tests {
         assert!(validate_permission("unknown", None).is_err());
         let payload: SendPayload = serde_json::from_str(r#"{"sessionId":"s","content":"x","refs":[],"attachments":[]}"#).unwrap();
         assert!(payload.permission_id.is_none());
+    }
+
+    #[test]
+    fn codex_resume_preserves_each_permission_without_exec_flags() {
+        let cases = [
+            ("default", ""),
+            ("plan", "sandbox_mode=\"read-only\""),
+            ("agent", "sandbox_mode=\"workspace-write\""),
+            ("auto", "sandbox_mode=\"workspace-write\""),
+            ("full", "sandbox_mode=\"danger-full-access\""),
+        ];
+        for (mode, sandbox) in cases {
+            let fresh = codex_permission_args(Some(mode), false);
+            let resume = codex_permission_args(Some(mode), true);
+            assert_eq!(resume.iter().filter(|arg| *arg == "--sandbox").count(), 0);
+            assert_eq!(fresh.iter().filter(|arg| *arg == "--sandbox").count(), usize::from(mode != "default"));
+            if !sandbox.is_empty() {
+                assert!(resume.iter().any(|arg| arg == sandbox), "续接需保留 {mode} 沙箱");
+                assert!(!fresh.iter().any(|arg| arg == sandbox), "新建执行应使用 --sandbox {mode}");
+            }
+        }
     }
 
     #[test]
@@ -2940,7 +3861,7 @@ mod tests {
 
     // ---------- CR-063：会话历史分页 ----------
 
-    fn page_conn() -> rusqlite::Connection {
+    pub(super) fn page_conn() -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE session (
@@ -2960,6 +3881,7 @@ mod tests {
              CREATE TABLE execution_session_turn (id TEXT PRIMARY KEY, sessionId TEXT NOT NULL, outcome TEXT, reasonCode TEXT, createdAt INTEGER NOT NULL);",
         )
         .unwrap();
+        super::super::platform_context::migrate(&c).unwrap();
         c
     }
 
@@ -2977,6 +3899,51 @@ mod tests {
 
     fn expect_ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn cr133_only_trusted_task_sessions_are_excluded_from_user_history() {
+        let conn = page_conn();
+        seed(&conn, "sess-old", Some("p1"), None, "普通聊天", 1);
+        seed(&conn, "sess-manual-feature", Some("p1"), None, "手动特性会话", 2);
+        seed(&conn, "consumer-session-unclaimed", Some("p1"), None, "未认领旧聊天", 3);
+        seed(&conn, "consumer-session-bound", Some("p1"), None, "内部执行", 4);
+        seed(&conn, "agent-new", Some("p1"), None, "内部执行", 5);
+        conn.execute_batch("UPDATE session SET sessionRole='executor',featureId='FEAT-001' WHERE id='sess-manual-feature';
+            UPDATE session SET pinnedAt=99 WHERE id='consumer-session-bound';
+            CREATE TABLE execution_worker_receipt(id TEXT PRIMARY KEY,projectId TEXT,taskId TEXT,attemptId TEXT,taskFence INTEGER,planHash TEXT,state TEXT);
+            CREATE TABLE execution_consumer_session_v1(sessionId TEXT PRIMARY KEY,receiptId TEXT,identityJson TEXT,authenticator TEXT);
+            INSERT INTO execution_worker_receipt VALUES('receipt','p1','task','attempt',7,'plan','failed');
+            INSERT INTO execution_worker_receipt VALUES('mismatched','p2','task','attempt',7,'plan','succeeded');").unwrap();
+        let identity = |id: &str, receipt: &str, project: &str| serde_json::json!({
+            "session": id,"receipt": receipt,
+            "run": {"projectId": project,"taskId": "task","attemptId": "attempt","taskFence": 7,"planHash": "plan"}
+        }).to_string();
+        for (id, receipt, project) in [
+            ("consumer-session-bound", "receipt", "p1"),
+            ("consumer-session-unclaimed", "mismatched", "p2"),
+        ] {
+            conn.execute("INSERT INTO execution_consumer_session_v1 VALUES(?1,?2,?3,'fixture')",
+                rusqlite::params![id, receipt, identity(id, receipt, project)]).unwrap();
+        }
+
+        let page = sessions_page_query(&conn, Some("p1"), None, None, None, Some(1)).unwrap();
+        assert_eq!(page.total, 3);
+        let cursor = page.next_cursor.unwrap();
+        assert_eq!(cursor.id, "consumer-session-unclaimed");
+        let rest = sessions_page_query(&conn, Some("p1"), None, None,
+            Some((cursor.pinned_at, cursor.updated_at, cursor.id)), Some(10)).unwrap();
+        assert_eq!(page_ids(&rest), expect_ids(&["sess-manual-feature", "sess-old"]));
+        let search = sessions_page_query(&conn, Some("p1"), None, Some("内部执行"), None, None).unwrap();
+        assert_eq!(search.total, 0);
+        assert!(search.items.is_empty());
+        for task in ["consumer-session-bound", "agent-new"] {
+            assert_eq!(require_user_session(&conn, task).unwrap_err(), "会话不存在");
+            assert_eq!(fork_session(&conn, task).unwrap_err(), "会话不存在");
+        }
+        assert!(require_user_session(&conn, "sess-manual-feature").is_ok());
+        assert!(require_user_session(&conn, "consumer-session-unclaimed").is_ok());
+        assert!(fork_session(&conn, "sess-old").unwrap().starts_with("user-"));
     }
 
     #[test]
@@ -3112,7 +4079,7 @@ mod tests {
     fn cr065_fork_copies_messages_without_native_binding() {
         let c = page_conn();
         c.execute(
-            "INSERT INTO session (id, projectId, title, createdAt, updatedAt, sessionRole, nativeThreadRef, nativeBindingRevision) VALUES ('src','p1','原标题',1,1,'ordinary','ref-x',3)",
+            "INSERT INTO session (id, projectId, title, createdAt, updatedAt, sessionRole, nativeThreadRef, nativeBindingRevision, runner, permissionMode) VALUES ('src','p1','原标题',1,1,'ordinary','ref-x',3,'platform','readonly')",
             [],
         )
         .unwrap();
@@ -3131,6 +4098,8 @@ mod tests {
         assert_eq!(role, "ordinary");
         assert_eq!(native, None);
         assert_eq!(rev, 0);
+        let copied_mode:(String,String)=c.query_row("SELECT runner,permissionMode FROM session WHERE id=?1",[&new_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(copied_mode,("platform".into(),"readonly".into()));
 
         let copied: Vec<String> = {
             let mut stmt = c.prepare("SELECT content FROM message WHERE sessionId=?1 ORDER BY createdAt").unwrap();
@@ -3141,6 +4110,101 @@ mod tests {
             c.query_row("SELECT COUNT(*) FROM message WHERE sessionId='src'", [], |r| r.get::<_, i64>(0)).unwrap(),
             2
         );
+    }
+
+    fn cr111_fork_fixture() -> rusqlite::Connection {
+        let c = page_conn();
+        c.execute_batch("PRAGMA foreign_keys=ON;
+            CREATE TABLE platform_operation(sessionId TEXT,turnId TEXT,operationHash TEXT,tool TEXT,state TEXT,startedAt INTEGER,finishedAt INTEGER,
+                PRIMARY KEY(sessionId,turnId,operationHash));
+            CREATE TABLE platform_operation_reconciliation(sessionId TEXT,turnId TEXT,operationHash TEXT,evidence TEXT,confirmedAt INTEGER,
+                PRIMARY KEY(sessionId,turnId,operationHash));
+            CREATE TABLE platform_turn_checkpoint(sessionId TEXT,turnId TEXT,scopeHash TEXT,userHash TEXT,transcriptJson TEXT,receiptJson TEXT,checkpointHash TEXT,createdAt INTEGER,updatedAt INTEGER);
+            INSERT INTO session(id,title,createdAt,updatedAt,runner) VALUES('src','fork',1,1,'platform');
+            INSERT INTO message(id,sessionId,role,content,createdAt) VALUES
+                ('old-user','src','user','legacy question',1),
+                ('old-assistant','src','assistant','legacy answer',1),
+                ('completed-user','src','user','completed question',2),
+                ('completed-assistant','src','assistant','completed answer',2),
+                ('interrupted-user','src','user','interrupted request SECRET',3),
+                ('interrupted-assistant','src','assistant','partial answer SECRET',3),
+                ('call','src','tool_use','list_projects',3),
+                ('result','src','tool_result','unknown SECRET',3);
+            UPDATE message SET refsJson='[{\"kind\":\"file\",\"uri\":\"SECRET\"}]',metaJson='{\"inputTag\":\"SECRET\"}' WHERE id='interrupted-user';
+            UPDATE message SET metaJson='{\"toolId\":\"original-call\",\"input\":\"{}\"}' WHERE id='call';
+            UPDATE message SET metaJson='{\"toolId\":\"original-call\",\"isError\":true}' WHERE id='result';
+            INSERT INTO platform_operation(sessionId,turnId,operationHash,tool,state,startedAt) VALUES('src','interrupted-user','hash','list_projects','unknown',3);
+            INSERT INTO platform_turn_checkpoint VALUES('src','interrupted-user','original-scope','user-hash','tool transcript','original receipt','checkpoint-hash',3,3);").unwrap();
+        lifecycle::accept(&c, "src", "completed-user", "original-scope", lifecycle::owner_epoch()).unwrap();
+        lifecycle::complete(&c, "src", "completed-user", lifecycle::owner_epoch()).unwrap();
+        lifecycle::accept(&c, "src", "interrupted-user", "original-scope", "old-host").unwrap();
+        let stamp = super::super::platform_context::ScopeStamp { session_id: "src".into(), project_id: None, value: "original-scope".into() };
+        super::super::platform_context::save_transcript(&c, &stamp, "interrupted-user", &[
+            super::super::platform_agent::ChatMsg::User("interrupted request SECRET".into()),
+            super::super::platform_agent::ChatMsg::Assistant { text: "partial answer SECRET".into(), tool_calls: vec![super::super::platform_agent::ToolCall { id: "original-call".into(), name: "list_projects".into(), arguments: "{}".into() }], raw_blocks: vec![] },
+            super::super::platform_agent::ChatMsg::Tool { call_id: "original-call".into(), content: "unknown SECRET".into(), is_error: true },
+        ]).unwrap();
+        c
+    }
+
+    #[test]
+    fn cr111_fork_rebinds_interruption_without_replay_or_authority() {
+        let c = cr111_fork_fixture();
+        let original: (String, String) = c.query_row("SELECT transcriptJson,sourceHash FROM session_context_turn WHERE sessionId='src'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let fork = fork_session(&c, "src").unwrap();
+        let records = lifecycle::interrupted_for_session(&c, &fork).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_ne!(records[0].turn_id, "interrupted-user");
+        let forked_user = &records[0].turn_id;
+        let (fork_state, fork_scope, source_input, fork_input): (String, String, String, String) = c.query_row(
+            "SELECT f.state,f.scopeHash,s.inputHash,f.inputHash FROM platform_turn_lifecycle f JOIN platform_turn_lifecycle s ON s.sessionId='src' AND s.turnId='interrupted-user' WHERE f.sessionId=?1",
+            [&fork], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).unwrap();
+        assert_eq!(fork_state, "interrupted");
+        assert!(fork_scope.is_empty());
+        assert_ne!(source_input, fork_input);
+        let original_messages: Vec<(String, String, Option<String>, Option<String>, Option<String>, i64)> = c.prepare("SELECT role,content,metaJson,refsJson,gitContextJson,createdAt FROM message WHERE sessionId='src' ORDER BY createdAt,rowid").unwrap()
+            .query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap().collect::<Result<_,_>>().unwrap();
+        let fork_messages: Vec<(String, String, Option<String>, Option<String>, Option<String>, i64)> = c.prepare("SELECT role,content,metaJson,refsJson,gitContextJson,createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt,rowid").unwrap()
+            .query_map([&fork], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap().collect::<Result<_,_>>().unwrap();
+        assert_eq!(original_messages, fork_messages);
+        for table in ["session_context_turn", "session_context_block", "session_context_scope_transition", "platform_operation", "platform_turn_checkpoint"] {
+            assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table} WHERE sessionId=?1"), [&fork], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
+        }
+        let stamp = super::super::platform_context::ScopeStamp { session_id: fork.clone(), project_id: None, value: "new-scope".into() };
+        let history = super::super::platform_context::load_history(&c, &stamp).unwrap();
+        assert_eq!(history.len(), 2); // Legacy and completed remain usable.
+        assert!(!serde_json::to_string(&history.iter().flat_map(|t| t.projected.clone()).collect::<Vec<_>>()).unwrap().contains("SECRET"));
+        assert_eq!(super::super::platform_context::search_context(&history, &[], "SECRET").unwrap()["hits"], serde_json::json!([]));
+        assert!(super::super::platform_context::read_context(&history, &[], forked_user, 0, 128).is_err());
+        assert!(lifecycle::projection_message(&c, &fork, &records[0]).unwrap().content.contains("未自动重新发送"));
+        assert!(reserve_turn_on(&c, &fork).is_ok());
+        assert_eq!(lifecycle::reconcile_old_epoch(&c, &fork, "another-host").unwrap(), 0);
+        let fork2 = fork_session(&c, &fork).unwrap();
+        assert_eq!(lifecycle::interrupted_for_session(&c, &fork2).unwrap().len(), 1);
+        assert_eq!(original, c.query_row("SELECT transcriptJson,sourceHash FROM session_context_turn WHERE sessionId='src'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
+        c.execute("DELETE FROM message WHERE sessionId=?1 AND id=?2", rusqlite::params![fork, forked_user]).unwrap();
+        assert!(lifecycle::interrupted_for_session(&c, &fork).unwrap().is_empty());
+        assert_eq!(lifecycle::interrupted_for_session(&c, "src").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cr111_fork_interruption_copy_failure_rolls_back_all_new_rows() {
+        let c = cr111_fork_fixture();
+        c.execute_batch("CREATE TRIGGER fail_fork BEFORE INSERT ON platform_turn_lifecycle WHEN NEW.sessionId<>'src' BEGIN SELECT RAISE(ABORT,'injected-fork-failure'); END;").unwrap();
+        assert!(fork_session(&c, "src").unwrap_err().contains("injected-fork-failure"));
+        assert_eq!(c.query_row("SELECT count(*) FROM session WHERE id<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(c.query_row("SELECT count(*) FROM message WHERE sessionId<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(lifecycle::interrupted_for_session(&c, "src").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cr111_fork_rejects_changed_input_instead_of_copying_unverified_fact() {
+        let c = cr111_fork_fixture();
+        c.execute("UPDATE platform_turn_lifecycle SET ownerEpoch='old-host' WHERE sessionId='src' AND turnId='interrupted-user'", []).unwrap();
+        c.execute("UPDATE message SET refsJson='[]' WHERE id='interrupted-user'", []).unwrap();
+        assert!(fork_session(&c, "src").unwrap_err().contains("原输入已变化"));
+        assert_eq!(c.query_row("SELECT count(*) FROM session WHERE id<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
     }
 
     #[test]

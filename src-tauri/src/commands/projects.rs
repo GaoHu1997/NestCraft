@@ -10,9 +10,18 @@ use std::path::{Path, PathBuf};
 
 #[path = "requirement_sources.rs"]
 mod sources;
-pub use sources::read_requirement_sources;
-pub use sources::__cmd__read_requirement_sources;
-pub use sources::__tauri_command_name_read_requirement_sources;
+pub use sources::{read_requirement_sources, read_requirement_sources_ipc};
+pub use sources::__cmd__read_requirement_sources_ipc;
+pub use sources::__tauri_command_name_read_requirement_sources_ipc;
+#[path = "requirement_scan.rs"]
+mod requirement_scan;
+#[path = "requirement_semantics.rs"]
+mod semantics;
+pub use semantics::{RequirementCriterion, RequirementScenario, ScenarioArtifactDependency, ScenarioArtifactOutput, ScenarioDesign, ScenarioDesigns, ScenarioVerification,
+    acceptance_criteria, parse_scenarios, validate_ai_requirement_status, validate_ai_requirement_edit};
+pub use sources::{collect_requirement_sources, requirement_sources_for_project, read_requirement_source,
+    compile_feature_manifest, RequirementSources, RequirementSource, RequirementSourceContent,
+    RequirementFeatureManifest, RequirementObligation, RequirementFrozenSource};
 
 /// CR-051 r6：项目与知识库共用的 50 个内置图标（6 组，可清空回类型默认）。
 pub const PROJECT_ICON_IDS: [&str; 50] = [
@@ -304,14 +313,6 @@ pub fn delete_project(id: String) -> Result<(), String> {
     Ok(())
 }
 
-fn project_root(root_uri: &str) -> Result<PathBuf, String> {
-    let p = Path::new(root_uri);
-    if !p.is_dir() {
-        return Err(format!("项目目录不存在：{}", root_uri));
-    }
-    Ok(p.to_path_buf())
-}
-
 /// 解析一个 Markdown 文件的 front matter（简化 YAML：key: value 逐行）。
 /// CR-059：内置 AI 工具的需求文档写入器复用同一解析口径。
 pub(crate) fn parse_front_matter(text: &str) -> std::collections::BTreeMap<String, String> {
@@ -329,128 +330,9 @@ pub(crate) fn parse_front_matter(text: &str) -> std::collections::BTreeMap<Strin
     map
 }
 
-/// 扫描项目 docs/Plan 下的需求文档，重建 requirement_index 并构建树。
+/// 同步工具与初始化复用；所有文件IO在全局数据库锁外执行。
 pub(crate) fn scan_requirements(root: &Path, project_id: &str) -> Result<Vec<RequirementNode>, String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    conn.execute("DELETE FROM requirement_index WHERE projectId=?1", [project_id])
-        .map_err(|e| e.to_string())?;
-
-    let mut entries: Vec<(String, String, Option<String>, String, Option<String>, Option<String>, String, String)> = Vec::new();
-    let plan_dir = root.join("docs").join("Plan");
-    let dirs = [
-        plan_dir.join("Vision"),
-        plan_dir.join("Epic"),
-        plan_dir.join("Feature"),
-        plan_dir.join("Story"),
-        plan_dir.clone(),
-    ];
-    for dir in dirs.iter() {
-        if !dir.is_dir() {
-            continue;
-        }
-        let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
-        for ent in rd.flatten() {
-            let path = ent.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let text = match std::fs::read_to_string(&path) {
-                Ok(t) => t,
-                Err(_) => continue,
-            };
-            let fm = parse_front_matter(&text);
-            let entity_id = match fm.get("id") {
-                Some(v) if !v.is_empty() => v.clone(),
-                _ => continue, // 没有 id 的文档不进入需求树
-            };
-            let kind = fm
-                .get("type")
-                .cloned()
-                .or_else(|| fm.get("kind").cloned())
-                .unwrap_or_else(|| "story".into());
-            let parent = fm.get("parent").cloned();
-            let title = fm
-                .get("title")
-                .cloned()
-                .unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().to_string());
-            let status = fm.get("status").cloned();
-            let owner = fm.get("owner").cloned();
-            let source_uri = path.to_string_lossy().to_string();
-            let content_hash = format!("{:x}", md5_lite(&text));
-            conn.execute(
-                "INSERT OR IGNORE INTO requirement_index
-                 (projectId, entityId, type, parentId, title, status, owner, sourceUri, contentHash, indexedAt)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                rusqlite::params![project_id, entity_id, kind, parent, title, status, owner, source_uri, content_hash, now_ms()],
-            )
-            .map_err(|e| e.to_string())?;
-            entries.push((entity_id, kind, parent, title, status, owner, source_uri, content_hash));
-        }
-    }
-
-    // 组树：vision -> epic -> feature -> story/bug
-    // 用索引连边，最后从索引递归装配，避免克隆时序导致的子树丢失
-    use std::collections::HashMap;
-    let idx: HashMap<&str, usize> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, (eid, _, _, _, _, _, _, _))| (eid.as_str(), i))
-        .collect();
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
-    let mut is_child: Vec<bool> = vec![false; entries.len()];
-    for (i, (_eid, _kind, parent, _, _, _, _, _)) in entries.iter().enumerate() {
-        if let Some(p) = parent {
-            if let Some(&pi) = idx.get(p.as_str()) {
-                if pi != i {
-                    children[pi].push(i);
-                    is_child[i] = true;
-                }
-            }
-        }
-    }
-    fn build(
-        i: usize,
-        entries: &[(String, String, Option<String>, String, Option<String>, Option<String>, String, String)],
-        children: &[Vec<usize>],
-    ) -> RequirementNode {
-        let (eid, kind, parent, title, status, owner, uri, _hash) = &entries[i];
-        RequirementNode {
-            entity_id: eid.clone(),
-            kind: kind.clone(),
-            parent_id: parent.clone(),
-            title: title.clone(),
-            status: status.clone(),
-            owner: owner.clone(),
-            source_uri: uri.clone(),
-            children: children[i].iter().map(|&c| build(c, entries, children)).collect(),
-        }
-    }
-    let mut roots: Vec<RequirementNode> = Vec::new();
-    for i in 0..entries.len() {
-        if !is_child[i] {
-            roots.push(build(i, &entries, &children));
-        }
-    }
-    sort_tree(&mut roots);
-    Ok(roots)
-}
-
-fn sort_tree(nodes: &mut [RequirementNode]) {
-    nodes.sort_by(|a, b| a.entity_id.cmp(&b.entity_id));
-    for n in nodes.iter_mut() {
-        sort_tree(&mut n.children);
-    }
-}
-
-fn md5_lite(s: &str) -> u64 {
-    // 简易内容指纹（非加密用途，仅用于变更检测）
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
+    requirement_scan::scan(Some(root), project_id)
 }
 
 /// CR-032／双向同步最小安全底线：文档正文的 SHA-256 指纹（带算法前缀）。
@@ -480,18 +362,15 @@ pub fn write_doc_checked(
     Ok(document_hash(content))
 }
 
-/// 读取项目需求树；同时刷新投影。
-#[tauri::command]
+/// 同步内核保留给既有AI工具调用。
 pub fn read_requirements(project_id: String) -> Result<Vec<RequirementNode>, String> {
-    // 先短锁取 rootUri，再交给 scan_requirements（其内部自取连接，避免重入死锁）
-    let root_uri = {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.query_row("SELECT rootUri FROM project WHERE id=?1", [&project_id], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())?
-    };
-    let root = project_root(&root_uri)?;
-    scan_requirements(&root, &project_id)
+    requirement_scan::scan(None, &project_id)
+}
+
+/// IPC仅在有界后台线程执行扫描；对外命令名不变。
+#[tauri::command(rename = "read_requirements")]
+pub async fn read_requirements_ipc(project_id: String) -> Result<Vec<RequirementNode>, String> {
+    requirement_scan::background_scan(project_id).await
 }
 
 /// 读取任意文档正文（需求详情/预览）。

@@ -108,5 +108,6 @@
 - **AC-STORY-077-CR099-02**（对应「一堆未核验不给选」）：权限下拉只显示该 CLI 已验证的档位——Claude 五档、Codex 五档（自动审核按原生审查可用性显隐）、Grok 三档；不出现「未核验」灰项，说明只保留一条。
 - **实现前置**：`chat.rs::validate_permission` 当前仅放行 `default`／`plan`／`agent`；放开界面档位时必须同批扩展白名单，否则发送端会拒绝已选档位。
 - 依据：权限定义采用参考 GUI 已验证的按 CLI 门控（详见需求文档 §3 的机制转写）。
+- **BUG-036 补正（2026-12-02）**：AC-CR099-02 的「对话框与设置同源」此前只落到设置页，AI 对话框仍是旧表并出现不可选灰项。已删除 `ModelPicker` 第二份权限表，两处共用 `cliCapabilities`；切换 CLI 后不属于新 CLI 的档位回落首档并持久化，发送前复核档位属于当前 CLI。设计 3 项、软件 4 项断言通过，真实 CLI 的 auto／full 行为与 Tauri 视觉未验。[缺陷与 AC](../../PRD/BUG-036-对话框权限档位与CLI管理不同源.md)／[验证](../../Test/REPORT-BUG036-对话框权限按CLI同源验证.md)。
 - 共同义务 **UI-SCROLL-001／UI-CR049-v1**：未新增滚动区域；模型槽展开沿用既有路由卡滚动行为。
-- UI准入：设计侧断言 AC-09／AC-10 通过。**正式软件 AC 全部未执行**（`CliRoute.tsx`／`cliCapabilities.ts`／`SettingsSdk.tsx` 未改动）。
+- UI准入：设计侧断言 AC-09／AC-10 通过。**设置页已实现并验证**（`CliRoute.tsx`／`cliCapabilities.ts`／`SettingsSdk.tsx`，见 [CR-099 软件验证](../../Test/REPORT-CR099-设置评审二轮设计验证.md)）；**对话框权限此前未同步，已由 [BUG-036](../../PRD/BUG-036-对话框权限档位与CLI管理不同源.md) 补正并验证**。

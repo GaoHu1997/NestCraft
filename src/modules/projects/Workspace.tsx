@@ -2,41 +2,65 @@ import { Icon } from "@/components/icons";
 /** 项目工作区：需求贯通阅读 / 设计（UI/模型）/ 编码（文件/Git + 编辑器 + AI）；
  *  办公项目（CR-043）：文件树 + 文档查看器 + 统一 AI 侧栏。 */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "@/api";
 import type { RequirementNode } from "@/api";
 import { useApp } from "@/store/app";
 import { Empty, Field, Modal, extractToc, renderMarkdown, useToast } from "@/components/ui";
 import { GitPanel } from "@/modules/git";
 import { CodeArea } from "@/modules/editor";
-import { onLocate } from "@/modules/locate";
+import { onLocate, takePendingLocate } from "@/modules/locate";
 import { OfficeFileTree } from "@/modules/office/OfficeFileTree";
 import { OfficeViewer } from "@/modules/office/OfficeViewer";
 import { locateFile as officeLocateFile } from "@/modules/office/office-model";
 import { ensureOfficeProjectSample, OfficeArtifacts } from "@/modules/office";
 import { ProjectHome } from "./ProjectHome";
+import { ReverseReview } from "./ReverseReview";
 import type { ChatController } from "@/modules/chat/ChatPanel";
 import { Workbench, emptyAuxState } from "@/modules/workbench/Workbench";
 import type { AuxTarget, WorkbenchAuxState } from "@/modules/workbench/Workbench";
 import { RequirementsReading } from "./RequirementsReading";
+import * as editorPerf from "@/api/editor-performance";
+import { DirectoryTreeSession, type TreeNode } from "@/modules/editor/directory-session";
+import { virtualRange } from "@/modules/editor/performance-model";
+import { WindowPreview } from "@/modules/editor/WindowPreview";
 import { blankNodeForm, frontMatter, patchFrontMatter, stripFrontMatter, acSection, writeAcSection, NodeFields, KIND_DIR, type NodeForm } from "./requirementForm";
 import { flattenRequirements, mergeRequirementSources, normalizedSource } from "./requirementSources";
-import { PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
+import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
+import { OrchestrationPanel } from "@/modules/orchestration/OrchestrationPanel";
+import { OrchestrationArtifacts } from "@/modules/orchestration/OrchestrationArtifacts";
+import type { FlowDirection } from "@/modules/orchestration/types";
 import "./projects.css";
+import "./task-navigation.css";
+import { TaskExecutionDetail } from "./TaskExecutionDetail";
+import { RequirementsDispatch } from "./RequirementsDispatch";
+import { FlowDispatchRuns, ReverseDispatchRuns } from "./TaskDispatchRunViews";
+
 import "@/modules/office/office.css";
 
-type Tab = "workbench" | "requirements" | "design" | "tasks" | "code";
+type Tab = "workbench" | "requirements" | "design" | "tasks" | "code" | "orchestration";
+
+/** UI-BUG023-v1：未访问页不执行其effect；首次进入后只隐藏，不销毁编辑与滚动实例。 */
+function VisitedPane({ selected, active, children }: { selected: boolean; active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  return <section className="pw-pane" role="tabpanel" hidden={!selected}>{(active || visited) ? children : null}</section>;
+}
 
 export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?: boolean; chatController?: ChatController | null; chatSlotRef?: (slot: HTMLDivElement | null) => void }) {
   const { go, route, aiVisible, setAiVisible } = useApp();
   const toast = useToast();
   const [project, setProject] = useState<api.Project | null>(null);
   const [loading, setLoading] = useState(true);
+  const projectRequest = useRef(0);
   const [tab, setTab] = useState<Tab>(props.tab);
   const [reqFocus, setReqFocus] = useState<string | null>(null);
   /* UI-CR066 r2：从需求导图打开模型文档时，定位「设计 → 数据库」的对应文件。 */
   const [designFocus, setDesignFocus] = useState<{ section: DesignSection; path: string } | null>(null);
+  const [dispatchTaskId, setDispatchTaskId] = useState<string | null>(null);
+  const [taskEntry, setTaskEntry] = useState<{ projectId: string; direction: FlowDirection; nonce: number } | null>(null);
+  const [reverseDispatchFocus, setReverseDispatchFocus] = useState<{ projectId: string; runId: string } | null>(null);
   /* CR-054：辅助栏状态按项目记忆（切页签后仍保留）。 */
   const [auxByProject, setAuxByProject] = useState<Record<string, WorkbenchAuxState>>({});
   const auxState = auxByProject[props.projectId] ?? emptyAuxState();
@@ -47,28 +71,43 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
     if (target.kind === "requirement") { setReqFocus(target.key.replace(/^req:/, "")); changeTab("requirements"); return; }
     if (target.kind === "office-file") { changeTab("code"); return; }
     changeTab("code");
-  }, []);
+  }, [props.projectId, go]);
   const active = props.visible !== false && route.page === "project" && route.projectId === props.projectId;
   useEffect(() => setTab(props.tab), [props.tab]);
 
   const reload = useCallback(async () => {
+    const seq = ++projectRequest.current;
     setLoading(true);
     try {
       const list = await api.listProjects();
+      if (projectRequest.current !== seq) return;
       setProject(list.find(p => p.id === props.projectId) ?? null);
-    } catch (e) { toast(String(e), "err"); } finally { setLoading(false); }
+    } catch (e) { if (projectRequest.current === seq) { setProject(null); toast(String(e), "err"); } }
+    finally { if (projectRequest.current === seq) setLoading(false); }
   }, [props.projectId, toast]);
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => { void reload(); return () => { projectRequest.current++; }; }, [reload]);
   const changeTab = (next: Tab) => { setTab(next); go({ page: "project", projectId: props.projectId, tab: next }); };
   // CR-052 / UI-TAB-001：项目页签溢出统一走共享「更多」下拉；右侧 AI 入口固定不受收缩影响。
   /* CR-054：代码与办公两类项目都在最前加入「工作台」。
      CR-082：页签形态由纯图标改为「电脑（显示器）图标 + 文字『工作台』」。 */
   const pwTabList: [Tab, string][] = project?.kind === "code"
     ? [["workbench", "工作台"], ["requirements", "需求"], ["design", "设计"], ["tasks", "任务"], ["code", "编码"]]
-    : [["workbench", "工作台"], ["code", "文档"], ["design", "成果"]];
+    : [["workbench", "工作台"], ["code", "文档"], ["orchestration", "编排"], ["design", "成果"]];
   const pwTabItems = pwTabList.map(([key, label]) => ({ key, label, active: tab === key }));
   const pwTabSig = pwTabItems.map(item => `${item.key}:${item.label}:${item.active ? 1 : 0}`).join("|");
   const pwTabsOverflow = useTabOverflow({ tabSelector: ".pw-tab", items: pwTabItems, deps: [pwTabSig] });
+
+  useEffect(() => {
+    if (!project || !active || tab !== "tasks") return;
+    const revealReverse = () => {
+      const target = takePendingLocate(detail => detail.kind === "reverse-run" && detail.projectId === project.id);
+      if (target?.kind !== "reverse-run") return;
+      setDispatchTaskId(null);
+      setReverseDispatchFocus({ projectId: project.id, runId: target.runId });
+    };
+    revealReverse();
+    return onLocate(detail => { if (detail.kind === "reverse-run") revealReverse(); });
+  }, [project, active, tab]);
 
   useEffect(() => {
     if (!project) return;
@@ -90,8 +129,24 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
     });
   }, [project, active, tab]);
 
-  if (loading) return <div className="pagebody"><Empty title="加载项目…" /></div>;
+  useEffect(() => {
+    if (!project || !active) return;
+    const reveal = () => {
+      const target = takePendingLocate(detail => detail.kind === "orchestration" && detail.projectId === project.id);
+      if (target?.kind !== "orchestration") return;
+      setTaskEntry({ projectId: project.id, direction: target.direction, nonce: Date.now() });
+      setTab("tasks");
+      go({ page: "project", projectId: project.id, tab: "tasks" });
+    };
+    reveal();
+    return onLocate(detail => {
+      if (detail.kind === "orchestration" && detail.projectId === project.id) reveal();
+    });
+  }, [project, active, go]);
+
+  if (loading || (project && project.id !== props.projectId)) return <div className="pagebody"><Empty title="加载项目…" /></div>;
   if (!project) return <div className="pagebody"><Empty title="项目不存在或已删除" /></div>;
+  const scope = JSON.stringify([project.id, project.rootUri]);
   return <div className="pw-shell">
     <div ref={pwTabsOverflow.barRef} className="pw-top" role="tablist" aria-label="项目页签">
       <div ref={pwTabsOverflow.hostRef} className="tab-overflow-host">
@@ -124,10 +179,20 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
         />
       </section>
       {project.kind === "code" ? <>
-        <section className="pw-pane" role="tabpanel" hidden={tab !== "requirements"}><RequirementsPane project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)} onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} /></section>
-        <section className="pw-pane" role="tabpanel" hidden={tab !== "design"}><DesignPane project={project} focus={designFocus} /></section>
-        <section className="pw-pane" role="tabpanel" hidden={tab !== "tasks"}><TasksPane project={project} onRequirements={() => changeTab("requirements")} /></section>
-        <section className="pw-pane" role="tabpanel" hidden={tab !== "code"}><CodePane project={project} visible={active && tab === "code"} /></section>
+        <VisitedPane key={`${scope}:requirements`} selected={tab === "requirements"} active={active && tab === "requirements"}>
+          <RequirementsPane active={active && tab === "requirements"} project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)}
+            onOpenOrchestration={() => { setTaskEntry({ projectId: project.id, direction: "forward", nonce: Date.now() }); changeTab("tasks"); }}
+            onPrepared={taskId => { setReverseDispatchFocus(null); setDispatchTaskId(taskId); changeTab("tasks"); }}
+            onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} />
+        </VisitedPane>
+        <VisitedPane key={`${scope}:design`} selected={tab === "design"} active={active && tab === "design"}><DesignPane project={project} focus={designFocus} /></VisitedPane>
+        <VisitedPane key={`${scope}:tasks`} selected={tab === "tasks"} active={active && tab === "tasks"}>
+          <TaskViews project={project} active={active && tab === "tasks"} targetTaskId={dispatchTaskId}
+            targetRun={reverseDispatchFocus?.projectId === project.id ? reverseDispatchFocus : null}
+            onTaskLocated={() => setDispatchTaskId(null)} onRequirements={() => changeTab("requirements")}
+            entry={taskEntry?.projectId === project.id ? taskEntry : null} onEntryHandled={() => setTaskEntry(null)} />
+        </VisitedPane>
+        <VisitedPane key={`${scope}:code`} selected={tab === "code"} active={active && tab === "code"}><CodePane project={project} visible={active && tab === "code"} /></VisitedPane>
       </> : <OfficeWorkspace project={project} tab={tab} active={active} onOpenFile={() => changeTab("code")} />}
     </div>
   </div>;
@@ -145,15 +210,73 @@ function OfficeWorkspace({ project, tab, active, onOpenFile }: { project: api.Pr
         <div className="pane-controls"><PaneToggle pane={filePane} label="办公文件" /></div>
       </div>
     </section>
-    <section className="pw-pane" hidden={tab !== "design"}><OfficeArtifacts projectId={project.id} onOpenFile={fileId => { officeLocateFile(project.id, fileId); onOpenFile(); }} /></section>
+    <VisitedPane selected={tab === "orchestration"} active={active && tab === "orchestration"}><OrchestrationPanel project={project} active={active && tab === "orchestration"} /></VisitedPane>
+    <section className="pw-pane" hidden={tab !== "design"}><OrchestrationArtifacts project={project} active={active && tab === "design"} /><OfficeArtifacts projectId={project.id} onOpenFile={fileId => { officeLocateFile(project.id, fileId); onOpenFile(); }} /></section>
   </>;
+}
+
+/** CR-121：两个子页首次访问后保活；切换不清任务筛选、已选批次或编排草稿。 */
+const dispatchSources = { forward: "正向开发", reverse: "源码逆向", flow: "流程运行" } as const;
+type DispatchSource = keyof typeof dispatchSources;
+
+function TaskViews({ project, active, targetTaskId, targetRun, entry, onTaskLocated, onRequirements, onEntryHandled }: { project: api.Project; active: boolean; targetTaskId: string | null; targetRun: { runId: string } | null; entry?: { direction: FlowDirection; nonce: number } | null; onTaskLocated: () => void; onRequirements: () => void; onEntryHandled: () => void }) {
+  const [section, setSection] = useState<"records" | "orchestration">("records");
+  const [orchestrationVisited, setOrchestrationVisited] = useState(false);
+  const [source, setSource] = useState<DispatchSource>("forward");
+  const [visitedSources, setVisitedSources] = useState({ forward: true, reverse: false, flow: false });
+  const [runFocus, setRunFocus] = useState<{ flowId: string; runId: string } | null>(null);
+  const [panelEntry, setPanelEntry] = useState<{ direction: FlowDirection; nonce: number } | null>(null);
+  const [legacyReverseRunId, setLegacyReverseRunId] = useState<string | null>(null);
+  const select = (next: "records" | "orchestration") => { setSection(next); if (next === "orchestration") setOrchestrationVisited(true); };
+  const openOrchestration = (direction: FlowDirection) => {
+    setLegacyReverseRunId(null);
+    setRunFocus(null);
+    select("orchestration");
+    setPanelEntry({ direction, nonce: Date.now() });
+  };
+  const selectSource = (next: DispatchSource) => { setSource(next); setVisitedSources(old => ({ ...old, [next]: true })); };
+  useEffect(() => { if (targetTaskId) { setSection("records"); selectSource("forward"); } }, [targetTaskId]);
+  useEffect(() => { if (targetRun) { setSection("records"); selectSource("reverse"); } }, [targetRun]);
+  useEffect(() => {
+    if (!entry) return;
+    setSection("orchestration");
+    setOrchestrationVisited(true);
+    setPanelEntry({ direction: entry.direction, nonce: entry.nonce });
+    onEntryHandled();
+  }, [entry, onEntryHandled]);
+  const recordsActive = active && section === "records";
+  return <div className="orch-task-host"><div className="orch-task-shell" data-ui-version="UI-CR126-v1">
+
+    <nav className="orch-task-nav" aria-label="任务二级菜单">
+      <button className={section === "records" ? "on" : ""} aria-current={section === "records" ? "page" : undefined} onClick={() => select("records")}><Icon name="workflow" size={16} />派发</button>
+      <button className={section === "orchestration" ? "on" : ""} aria-current={section === "orchestration" ? "page" : undefined} onClick={() => select("orchestration")}><Icon name="git" size={16} />编排</button>
+    </nav>
+    <div className="orch-task-content task-dispatch-sources" hidden={section !== "records"} data-ui-version="UI-CR133-v1.1">
+      <div className="task-dispatch-source-switch" role="group" aria-label="派发记录来源">
+        {(Object.keys(dispatchSources) as DispatchSource[]).map(key => <button className="btn sm" aria-pressed={source === key} key={key} onClick={() => selectSource(key)}>{dispatchSources[key]}</button>)}
+      </div>
+      <div className="task-dispatch-source-pane" hidden={source !== "forward"}>{visitedSources.forward && <TasksPane project={project} active={recordsActive && source === "forward"} targetTaskId={targetTaskId} onTaskLocated={onTaskLocated} onRequirements={onRequirements} />}</div>
+      <div className="task-dispatch-source-pane" hidden={source !== "reverse"}>{visitedSources.reverse && <ReverseDispatchRuns projectId={project.id} active={recordsActive && source === "reverse"} targetRun={targetRun} onOpenOriginal={runId => setLegacyReverseRunId(runId)} />}</div>
+      <div className="task-dispatch-source-pane" hidden={source !== "flow"}>{visitedSources.flow && <FlowDispatchRuns projectId={project.id} active={recordsActive && source === "flow"} onOpenOriginal={run => { setRunFocus({ flowId: run.flowId, runId: run.id }); select("orchestration"); }} />}</div>
+    </div>
+    <div className="orch-task-content task-orchestration-content" hidden={section !== "orchestration"}>
+      <div className="task-dispatch-source-switch" role="group" aria-label="任务编排入口">
+        <button className="btn sm" onClick={() => openOrchestration("forward")}>从需求编排</button>
+        <button className="btn sm" onClick={() => openOrchestration("reverse")}>逆向编排</button>
+      </div>
+      {orchestrationVisited && <OrchestrationPanel project={project} active={active && section === "orchestration"} runFocus={runFocus} entry={panelEntry} />}
+    </div>
+    {legacyReverseRunId && <Modal title="历史逆向候选（旧版记录）" width={1100} heightRatio={0.9} onClose={() => setLegacyReverseRunId(null)}>
+      <ReverseReview project={project} active={active && !!legacyReverseRunId} runFocus={{ runId: legacyReverseRunId }} onOpenOrchestration={() => openOrchestration("reverse")} onClose={() => setLegacyReverseRunId(null)} onAccepted={() => setLegacyReverseRunId(null)} onViewRun={() => { setLegacyReverseRunId(null); setSection("records"); setSource("reverse"); }} />
+    </Modal>}
+  </div></div>;
 }
 
 function normalizePath(path: string) { return path.replace(/\\/g, "/").replace(/^\/\/?\?\//, "").replace(/\/$/, "").toLowerCase(); }
 
 /* ============ 需求 ============ */
 
-function RequirementsPane(props: { project: api.Project; focusEntityId?: string | null; onFocusDone?: () => void; onOpenModel?: (model: import("./requirementModels").DesignModel) => void }) {
+function RequirementsPane(props: { project: api.Project; onOpenOrchestration: () => void; focusEntityId?: string | null; onFocusDone?: () => void; onPrepared: (taskId: string) => void; onOpenModel?: (model: import("./requirementModels").DesignModel) => void; active?: boolean }) {
   const { project } = props;
   const [tree, setTree] = useState<RequirementNode[]>([]);
   const [manifest, setManifest] = useState<api.RequirementSources | null>(null);
@@ -188,6 +311,8 @@ function RequirementsPane(props: { project: api.Project; focusEntityId?: string 
   const [panelCreate, setPanelCreate] = useState<{ parent: RequirementNode | null; kind: RequirementNode["kind"] } | null>(null);
   const closePanel = useCallback(() => { setPanelEdit(null); setPanelCreate(null); }, []);
   return <>
+    <div className="orchestration-workspace-entry"><button className="btn" onClick={props.onOpenOrchestration}>任务编排</button></div>
+    <div style={{flex:1,minHeight:0,display:"contents"}}>
     <RequirementsReading key={JSON.stringify([project.id, project.rootUri])} project={project} sources={sources} loading={loading} errors={errors} warnings={manifest?.warnings ?? []} complete={manifest !== null} revision={revision}
       focusEntityId={props.focusEntityId} onFocusDone={props.onFocusDone} onReload={() => void reload()} onNew={() => addChild(null)} onAddChild={addChild} onEdit={setEditTarget} onDelete={setDelTarget} onDispatch={setDispatchTarget} onOpenModel={props.onOpenModel}
       panelEdit={panelEdit}
@@ -197,10 +322,11 @@ function RequirementsPane(props: { project: api.Project; focusEntityId?: string 
       onPanelEdit={node => { setPanelCreate(null); setPanelEdit(node); }}
       onPanelCreate={(parent, kind) => { setPanelEdit(null); setPanelCreate({ parent, kind }); }}
     />
+    </div>
     {editTarget && <DocEditModal project={project} node={editTarget} onClose={() => setEditTarget(null)} onSaved={() => { setEditTarget(null); void reload(); }} />}
     {createOpen && <CreateNodeModal project={project} parent={createParent} tree={tree} onClose={() => setCreateOpen(false)} onCreated={() => { setCreateOpen(false); void reload(); }} />}
     {delTarget && <DeleteNodeModal project={project} node={delTarget} onClose={() => setDelTarget(null)} onDeleted={() => { setDelTarget(null); void reload(); }} />}
-    {dispatchTarget && <DispatchModal project={project} tree={tree} node={dispatchTarget} onClose={() => setDispatchTarget(null)} />}
+    {dispatchTarget && <DispatchModal project={project} tree={tree} node={dispatchTarget} onClose={() => setDispatchTarget(null)} onPrepared={taskId => { setDispatchTarget(null); props.onPrepared(taskId); }} />}
   </>;
 }
 
@@ -278,27 +404,15 @@ function DeleteNodeModal({ project, node, onClose }: { project: api.Project; nod
   </Modal>;
 }
 
-function DispatchModal({ project, tree, node, onClose }: { project: api.Project; tree: RequirementNode[]; node: RequirementNode; onClose: () => void }) {
-  const { setFeatureTarget } = useApp();
-  const stories = flattenRequirements([node]).filter(n => n.kind === "story" || n.kind === "bug");
+function DispatchModal({ project, tree, node, newPlanFromTaskId, onClose, onPrepared }: { project: api.Project; tree: RequirementNode[]; node: RequirementNode; newPlanFromTaskId?: string; onClose: () => void; onPrepared: (taskId: string) => void }) {
   // CR-047：从所选范围直接解析唯一Feature；Story上溯Feature，Feature即自身；Epic/全范围不猜一个Feature。
   const feature = node.kind === "feature" ? node : node.kind === "story" || node.kind === "bug"
     ? findAncestorFeature(tree, node.entityId) : null;
   const featureBlocked = !feature || node.kind === "epic" || node.kind === "vision";
-  const useFeature = () => {
-    if (!feature) return;
-    setFeatureTarget(project.id, { featureId: feature.entityId, featureTitle: feature.title });
-    window.dispatchEvent(new CustomEvent("app:new-execution-session", { detail: { projectId: project.id, featureId: feature.entityId } }));
-    onClose();
-  };
-  return <Modal title="派发预检" onClose={onClose} width={760} footer={<><button className="btn" onClick={onClose}>关闭</button>{feature && <button className="btn primary" onClick={useFeature}>为 {feature.entityId} 创建执行会话</button>}</>}>
-    <div className="requirement-note">任务执行器与派发 API 尚未接入。本步骤只把所选特性设为 AI 新建执行会话的归属，不创建 Run、不推进需求状态或伪造执行成功。</div>
-    <h3>{node.entityId} · {node.title}</h3>
-    {feature && <p className="small"><b>执行特性：</b>{feature.entityId} · {feature.title}（本执行会话仅实现该Feature）</p>}
-    {!feature && <p className="requirement-note" role="alert">当前范围不能确定唯一执行特性：{node.kind === "epic" ? "Epic 下可能有多个特性，请逐特性派发或新建独立执行会话，不能合并到一个会话。" : "Story 的父链缺失或不是特性，请先修复源关系。"}</p>}
-    {stories.map(n => <div key={n.entityId} className="dispatch-item"><span className="req-id">{n.entityId}</span><span className="grow">{n.title}</span>{statusTag(n.status)}</div>)}
-    {!stories.length && <Empty title="范围内没有 Story" />}
+  if (featureBlocked || !feature) return <Modal title="派发预检" onClose={onClose} width={760} footer={<button className="btn primary" onClick={onClose}>返回需求</button>}>
+    <div className="requirement-note" role="alert">{node.kind === "epic" ? "不能把多个 Feature 合并到一次受管执行。请选择单个 Feature 或它下面的 Story。" : "无法从当前 Story 确定唯一 Feature，请先修复需求父级关系。"}</div>
   </Modal>;
+  return <RequirementsDispatch project={project} node={node} feature={feature} newPlanFromTaskId={newPlanFromTaskId} onClose={onClose} onPrepared={onPrepared} />;
 }
 
 function DocEditModal(props: { project: api.Project; node: RequirementNode; onClose: () => void; onSaved: () => void }) {
@@ -475,55 +589,122 @@ function collectIds(nodes: RequirementNode[]): string[] {
 /* ============ 设计 ============ */
 
 const DESIGN_SECTIONS = [
-  { key: "PRD", label: "PRD", title: "产品需求文档", icon: "doc" },
-  { key: "UI", label: "UI", title: "界面与交互设计", icon: "layers" },
-  { key: "LLD", label: "方案", title: "技术实现方案", icon: "code" },
-  { key: "DB", label: "数据库", title: "数据库设计", icon: "database" },
+  { key: "PRD", label: "PRD", title: "产品需求文档", icon: "doc", mark: "文" },
+  { key: "UI", label: "UI", title: "界面与交互设计", icon: "layers", mark: "界" },
+  { key: "LLD", label: "方案", title: "技术实现方案", icon: "code", mark: "案" },
+  { key: "DB", label: "模型", title: "数据库设计", icon: "database", mark: "库" },
 ] as const;
+const DESIGN_FULL_READ_LIMIT = 1024 * 1024;
+// 设计资料只在用户展开或滚动到底时续页；不再设置第二次字节上限，
+// 避免单层目录超过 32 MiB 后又因前端缓存预算重现同一故障。
+// DOM 仍由上面的虚拟行窗口限制，项目切换时四个会话统一释放。
+const DESIGN_DIRECTORY_CACHE_BYTES = Number.POSITIVE_INFINITY;
 type DesignSection = typeof DESIGN_SECTIONS[number]["key"];
 interface DesignDraft { saved: string; text: string; editing: boolean }
 
-function DesignPane({ project, focus }: { project: api.Project; focus?: { section: DesignSection; path: string } | null }) {
+export function DesignPane({ project, focus }: { project: api.Project; focus?: { section: DesignSection; path: string } | null }) {
   const toast = useToast();
   const [section, setSection] = useState<DesignSection>("PRD");
-  const [files, setFiles] = useState<api.FileNode[]>([]);
   const [currentBySection, setCurrentBySection] = useState<Partial<Record<DesignSection, string>>>({});
+  const [browseBySection, setBrowseBySection] = useState<Partial<Record<DesignSection, string>>>({});
   const [drafts, setDrafts] = useState<Record<string, DesignDraft>>({});
-  const [loading, setLoading] = useState(true);
   const [reading, setReading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
+  const [windowOnly, setWindowOnly] = useState(false);
   const [html, setHtml] = useState("");
+  const [directoryVersion, setDirectoryVersion] = useState(0);
+  const [fileViewport, setFileViewport] = useState({ top: 0, height: 360 });
   const rootRef = useRef<HTMLDivElement>(null);
   const tocPane = usePaneWidth(`project:${project.id}`, "design-toc", { default: 240, min: 160, max: 360, side: "right", containerRef: rootRef, reserve: 56, minCenter: 320, overlayInset: 56 });
   const [busy, setBusy] = useState(false);
   /* UI-CR073：HTML 设计文件的预览／源码切换（预览为默认）。 */
   const [sourceView, setSourceView] = useState(false);
   const docRef = useRef<HTMLDivElement>(null);
-  const reload = useCallback(async () => {
-    setLoading(true); setError(null);
-    try {
-      const tree = await api.fsListTree(project.rootUri, 20);
-      setFiles(tree.filter(f => !f.isDir && projectRelativePath(project.rootUri, f.path).startsWith("docs/")).sort((a, b) => a.path.localeCompare(b.path)));
-    } catch (e) { setError(String(e)); } finally { setLoading(false); }
+  const fileListRef = useRef<HTMLDivElement>(null);
+  const sessions = useMemo(() => {
+    const result = {} as Record<DesignSection, DirectoryTreeSession>;
+    for (const item of DESIGN_SECTIONS) {
+      const rootPath = `docs/${item.key}`;
+      result[item.key] = new DirectoryTreeSession((path, cursor) => {
+        const target = path ? projectRelativePath(project.rootUri, path) : rootPath;
+        const normalizedRoot = normalizePath(rootPath), normalizedTarget = normalizePath(target);
+        if (normalizedTarget !== normalizedRoot && !normalizedTarget.startsWith(`${normalizedRoot}/`)) {
+          return Promise.reject(new Error("设计资料目录超出当前分区"));
+        }
+        return editorPerf.directoryPage(project.rootUri, target, cursor, true);
+      }, { maxDirectories: 32, maxBytes: DESIGN_DIRECTORY_CACHE_BYTES });
+    }
+    return result;
   }, [project.rootUri]);
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => () => { for (const session of Object.values(sessions)) session.dispose(); }, [sessions]);
+  const tree = sessions[section];
+  useEffect(() => {
+    const unsubscribe = tree.subscribe(() => setDirectoryVersion(value => value + 1));
+    if (!tree.root.loaded && !tree.root.loading) void tree.ensure("");
+    return unsubscribe;
+  }, [tree]);
+  const requestedBrowsePath = browseBySection[section] ?? "";
+  const requestedNode = requestedBrowsePath ? tree.nodes.get(requestedBrowsePath) : undefined;
+  const activeDirectory = requestedBrowsePath && !requestedNode?.isDir ? tree.root : requestedNode ?? tree.root;
+  const browsePath = activeDirectory === tree.root ? "" : requestedBrowsePath;
+  const entries = useMemo(() => (activeDirectory?.children ?? []).flatMap(path => {
+    const node = tree.nodes.get(path);
+    return node ? [node] : [];
+  }), [activeDirectory?.children, tree, directoryVersion]);
+  const fileRange = virtualRange(entries.length, fileViewport.top, fileViewport.height, 28, 8);
+  const visibleEntries = entries.slice(fileRange.start, fileRange.end);
+  useEffect(() => {
+    if (!requestedBrowsePath || requestedNode?.isDir) return;
+    setBrowseBySection(previous => ({ ...previous, [section]: "" }));
+    void tree.ensure("");
+  }, [requestedBrowsePath, requestedNode, section, tree]);
+  useEffect(() => {
+    if (!fileListRef.current) return;
+    fileListRef.current.scrollTop = 0;
+    setFileViewport(current => ({ ...current, top: 0 }));
+  }, [browsePath, section]);
+  useEffect(() => {
+    const element = fileListRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setFileViewport(current => current.height === element.clientHeight ? current : { ...current, height: element.clientHeight }));
+    observer.observe(element);
+    setFileViewport(current => ({ ...current, height: element.clientHeight || current.height }));
+    return () => observer.disconnect();
+  }, []);
   /* UI-CR066 r2：从导图打开模型文档时切到对应分区并定位文件。 */
   useEffect(() => {
     if (!focus) return;
     setSection(focus.section);
     setCurrentBySection(previous => ({ ...previous, [focus.section]: focus.path }));
   }, [focus]);
-  const shown = useMemo(() => files.filter(f => projectRelativePath(project.rootUri, f.path).toLowerCase().startsWith(`docs/${section.toLowerCase()}/`)), [files, project.rootUri, section]);
-  const current = currentBySection[section] && shown.some(f => f.path === currentBySection[section]) ? currentBySection[section]! : shown[0]?.path ?? null;
+  const current = currentBySection[section] ?? null;
+  useEffect(() => {
+    if (current || !activeDirectory?.loaded) return;
+    const first = entries.find(entry => !entry.isDir);
+    if (first) setCurrentBySection(previous => previous[section] ? previous : ({ ...previous, [section]: first.path }));
+  }, [activeDirectory?.loaded, current, entries, section]);
+  useEffect(() => { setSourceView(false); }, [current]);
   const draft = current ? drafts[current] : null;
   useEffect(() => {
+    setWindowOnly(false);
     if (!current || drafts[current]) { setReading(false); setReadError(null); return; }
+    const knownSize = tree.nodes.get(current)?.size;
+    if (knownSize !== null && knownSize !== undefined && knownSize > DESIGN_FULL_READ_LIMIT) {
+      setReading(false);
+      setReadError(null);
+      setWindowOnly(true);
+      return;
+    }
     let alive = true;
     setReading(true); setReadError(null);
     api.fsReadFile(project.rootUri, current).then(text => {
       if (alive) setDrafts(prev => ({ ...prev, [current]: { saved: text, text, editing: false } }));
-    }).catch(e => { if (alive) setReadError(String(e)); }).finally(() => { if (alive) setReading(false); });
+    }).catch(e => {
+      if (!alive) return;
+      const detail = String(e);
+      if (detail.includes("LEGACY_FILE_TOO_LARGE")) setWindowOnly(true);
+      else setReadError(detail);
+    }).finally(() => { if (alive) setReading(false); });
     return () => { alive = false; };
   }, [current, project.rootUri, drafts]);
   const body = stripFrontMatter(draft?.text ?? "");
@@ -555,23 +736,49 @@ function DesignPane({ project, focus }: { project: api.Project; focus?: { sectio
     const url = URL.createObjectURL(new Blob([draft.text], { type: "text/plain;charset=utf-8" }));
     const a = document.createElement("a"); a.href = url; a.download = current.split(/[\\/]/).pop() ?? "document.md"; a.click(); URL.revokeObjectURL(url);
   };
+  const openDirectory = async (node: TreeNode) => {
+    setBrowseBySection(previous => ({ ...previous, [section]: node.path }));
+    await tree.ensure(node.path);
+  };
+  const goParent = () => {
+    if (!browsePath) return;
+    const parent = browsePath.replace(/[\\/][^\\/]+$/, "");
+    const relative = projectRelativePath(project.rootUri, parent);
+    const atRoot = normalizePath(relative) === normalizePath(`docs/${section}`);
+    setBrowseBySection(previous => ({ ...previous, [section]: atRoot ? "" : parent }));
+  };
+  const extendDirectory = async () => {
+    if (!activeDirectory?.cursor || activeDirectory.loading) return;
+    const ok = await tree.next(browsePath);
+    if (!ok && /CURSOR_EXPIRED|DIRECTORY_CHANGED/.test(activeDirectory.error ?? "")) await tree.refresh(browsePath);
+  };
+  const refreshDirectory = async () => {
+    const ok = await tree.refresh(browsePath);
+    if (!ok && activeDirectory.error) toast(activeDirectory.error, "err");
+  };
+  const browseLabel = browsePath ? `${projectRelativePath(project.rootUri, browsePath)}/` : `docs/${section}/`;
+  const directoryError = activeDirectory?.error ?? null;
+  const directoryLoading = Boolean(activeDirectory?.loading);
+  const directoryLoaded = Boolean(activeDirectory?.loaded);
   return <div ref={rootRef} className="design-shell">
     {/* UI-CR073（用户第 10 项）：左轨只保留四个分区入口；「关联需求」「目录」移出。 */}
     <nav className="design-rail" aria-label="设计资料">
-      {DESIGN_SECTIONS.map(item => <button key={item.key} className={`rail-btn ${section === item.key ? "active" : ""}`} aria-label={item.title} aria-pressed={section === item.key} title={item.title} onClick={() => setSection(item.key)}><WorkspaceIcon name={item.icon} /></button>)}
+      {DESIGN_SECTIONS.map(item => <button key={item.key} className={`rail-btn ${section === item.key ? "active" : ""}`} aria-label={item.title} aria-pressed={section === item.key} title={item.title} onClick={() => setSection(item.key)}><span className="design-rail-mark" aria-hidden="true">{item.mark}</span><span>{item.label}</span></button>)}
     </nav>
     <section className="design-main">
       <div className="design-topbar">
-        <select className="input design-file-select" aria-label="设计文档" value={current ?? ""} disabled={loading || !shown.length || busy} onChange={e => { setCurrentBySection(prev => ({ ...prev, [section]: e.target.value })); setReadError(null); }}>
-          {!shown.length && <option value="">docs/{section}/</option>}{shown.map(f => <option key={f.path} value={f.path}>{projectRelativePath(project.rootUri, f.path)}</option>)}
-        </select>
+        <button className="btn sm design-current-path" title={current ? projectRelativePath(project.rootUri, current) : `docs/${section}/`} disabled={!current} onClick={() => tocPane.setVisible(true)}>
+          <Icon name={current ? "fileText" : "folderOpen"} size={14} /><span className="ellipsis">{current ? projectRelativePath(project.rootUri, current) : `docs/${section}/`}</span>
+        </button>
         <span className="spacer" />
         {/* UI-CR073：目录显隐移到顶部文档操作区（原先在左轨）。 */}
-        <PaneToggle pane={tocPane} label="目录" className="btn sm"><Icon name="panelRight" size={14} />目录</PaneToggle>
+        <PaneToggle pane={tocPane} label="资料目录" className="btn sm"><Icon name="panelRight" size={14} />资料目录</PaneToggle>
         <button className="btn sm" disabled={!draft || busy || htmlPreview} onClick={() => patch({ editing: !draft?.editing })}>{draft?.editing ? "预览" : "编辑"}</button>
         <button className="btn sm" disabled={!draft} onClick={exportDoc}>导出</button>
       </div>
-      {loading ? <Empty title="读取设计资料…" /> : error ? <Empty title="读取目录失败" desc={error} action={<button className="btn sm" onClick={() => void reload()}>重试</button>} /> : !current ? <Empty title="暂无设计文档" desc={`项目 docs/${section}/ 目录下没有可列出的文件。不会载入示例或生成虚构版本。`} /> : readError ? <Empty title="无法读取此文档" desc={readError} /> : reading || !draft ? <Empty title="读取文档…" /> : htmlPreview ? (
+      {!current && !directoryLoaded && directoryLoading ? <Empty title="读取设计资料…" /> : !current && directoryError && !entries.length ? <Empty title="读取目录失败" desc={directoryError} action={<button className="btn sm" onClick={() => void refreshDirectory()}>重试</button>} /> : !current ? <Empty title={directoryLoaded && !entries.length ? "暂无设计文档" : "选择一个设计文档"} desc={directoryLoaded && !entries.length ? `项目 ${browseLabel} 下没有可列出的文件。不会载入示例或生成虚构版本。` : "从右侧资料目录选择文件；已有精确文档路径仍可直接打开。"} /> : windowOnly ? (
+        <div className="design-large-document"><WindowPreview key={`${project.rootUri}:${current}`} rootUri={project.rootUri} path={current} onClose={() => setWindowOnly(false)} showClose={false} /></div>
+      ) : readError ? <Empty title="无法读取此文档" desc={readError} /> : reading || !draft ? <Empty title="读取文档…" /> : htmlPreview ? (
         /* UI-CR073（用户第 9 项）：.html 设计文件渲染页面预览（沙箱 iframe），不再默认显示源码。 */
         <div className="design-preview-host">
           <div className="design-preview-bar">
@@ -591,12 +798,36 @@ function DesignPane({ project, focus }: { project: api.Project; focus?: { sectio
     </section>
     <aside {...tocPane.paneProps} className={`design-toc ${tocPane.paneProps.className}`}>
       <ResizeHandle pane={tocPane} label="设计目录" />
+      <section className="design-file-browser">
+        <div className="design-file-head"><b>设计文件</b><span className="spacer" /><button className="icon-button" title="刷新当前目录" aria-label="刷新当前目录" disabled={directoryLoading} onClick={() => void refreshDirectory()}><Icon name="refresh" size={13} /></button><PaneClose pane={tocPane} label="资料目录" className="design-file-pane-close"><Icon name="x" size={14} /></PaneClose></div>
+        <div className="design-browse-path mono" title={browseLabel}>{browseLabel}</div>
+        {browsePath && <button className="design-browser-row parent" onClick={goParent}><Icon name="arrowUp" size={13} /><span className="ellipsis">返回上级</span></button>}
+        <div ref={fileListRef} className="design-file-list" role="tree" aria-label={`${section} 设计文件`} data-loaded-count={entries.length} data-rendered-count={visibleEntries.length} onScroll={event => {
+          const element = event.currentTarget;
+          setFileViewport(current => ({ top: element.scrollTop, height: element.clientHeight || current.height }));
+          if (!directoryError && element.scrollHeight - element.scrollTop - element.clientHeight < 48) void extendDirectory();
+        }}>
+          <div className="design-file-virtual-space" style={{ height: fileRange.totalHeight }}>
+            {visibleEntries.map((node, offset) => {
+              const index = fileRange.start + offset;
+              return <button key={node.path} role="treeitem" className={`design-browser-row virtual ${node.isDir ? "directory" : "file"} ${current === node.path ? "selected" : ""}`} style={{ top: index * 28 }} title={node.name} onClick={() => {
+                if (node.isDir) void openDirectory(node);
+                else { setCurrentBySection(previous => ({ ...previous, [section]: node.path })); setReadError(null); }
+              }}><Icon name={node.isDir ? "folder" : "fileText"} size={14} /><span className="ellipsis">{node.name}{node.isDir ? "/" : ""}</span></button>;
+            })}
+          </div>
+          {directoryLoading && <div className="design-browser-message" aria-live="polite">读取中…</div>}
+          {directoryLoaded && !entries.length && <div className="design-browser-message">当前目录为空</div>}
+          {activeDirectory?.cursor && !directoryLoading && <button className="design-browser-more" onClick={() => void extendDirectory()}>加载更多…</button>}
+        </div>
+        {directoryError && <div className={`design-browser-message ${entries.length ? "warning" : "error"}`} role="status">{entries.length ? `刷新失败，已保留现有列表：${directoryError}` : directoryError}</div>}
+      </section>
       <div className="design-toc-info"><b>文档信息</b>
         <div className="meta-row"><span>版本</span><b>{fm.version || "未登记"}</b></div>
         <div className="meta-row"><span>更新</span><b>{fm.updated || fm.updatedAt || "未登记"}</b></div>
         <div className="meta-row"><span>负责人</span><b>{fm.owner || "未登记"}</b></div>
         <div className="meta-row"><span>关联 Story</span><b>{[...new Set((draft?.text ?? "").match(/STORY-\d+/g) ?? [])].join("、") || "未登记"}</b></div>
-        <button className="btn sm" disabled={loading} onClick={() => void reload()}>刷新资料目录</button><span className="small muted">同步设计依据未接入，不标记已同步。</span>
+        <button className="btn sm" disabled={directoryLoading} onClick={() => void refreshDirectory()}>刷新资料目录</button><span className="small muted">同步设计依据未接入，不标记已同步。</span>
       </div>
       <div className="design-toc-list"><div className="small muted">本页目录</div>{toc.map((t, i) => <button key={i} className="toc-line" style={{ paddingLeft: 8 + (t.level - 1) * 12 }} onClick={() => docRef.current?.querySelector(`[id="${t.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" })}>{t.text}</button>)}{!toc.length && <span className="small muted">无章节</span>}</div>
     </aside>
@@ -609,19 +840,17 @@ function projectRelativePath(root: string, path: string): string {
   return normalized.toLowerCase().startsWith(`${base.toLowerCase()}/`) ? normalized.slice(base.length + 1) : normalized;
 }
 
-const PLAN_BLOCKER: Record<string, string> = {
-  NO_AUTHORIZATION: "未授权",
-  AUTHORIZATION_EXPIRED: "授权过期",
-  TASK_NOT_READY: "任务状态不可执行",
-};
-
 const TASK_STATUS: Record<string, { label: string; cls: string }> = {
+  stopping: { label: "停止中", cls: "wait" },
+  stopped: { label: "已确认停止", cls: "queued" },
+  unknown: { label: "结果未知", cls: "fail" },
   queued: { label: "排队", cls: "queued" },
+  awaiting_confirmation: { label: "待确认", cls: "wait" },
   waiting_dependency: { label: "等待依赖", cls: "wait" },
   waiting_resource: { label: "等待资源", cls: "wait" },
   preparing: { label: "准备中", cls: "run" },
   running: { label: "运行中", cls: "run" },
-  verifying: { label: "验证中", cls: "verify" },
+  verifying: { label: "待验证", cls: "verify" },
   integrating: { label: "集成中", cls: "verify" },
   succeeded: { label: "已完成", cls: "ok" },
   retry_wait: { label: "等待重试", cls: "wait" },
@@ -631,10 +860,8 @@ const TASK_STATUS: Record<string, { label: string; cls: string }> = {
   failed: { label: "失败", cls: "fail" },
 };
 
-function taskClock(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+function taskStatus(phase: string) {
+  return TASK_STATUS[phase] ?? { label: phase, cls: "queued" };
 }
 
 function eventDescription(event: api.ExecutionEvent): string {
@@ -666,40 +893,46 @@ function eventDescription(event: api.ExecutionEvent): string {
   }
 }
 
-function TasksPane({ project, onRequirements }: { project: api.Project; onRequirements: () => void }) {
-  const [view, setView] = useState<"tree" | "detail" | "sync">("tree");
+function TasksPane({ project, onRequirements, active, targetTaskId, onTaskLocated }: { project: api.Project; onRequirements: () => void; active: boolean; targetTaskId: string | null; onTaskLocated: () => void }) {
+  const [inputPlan, setInputPlan] = useState<{ tree: RequirementNode[]; feature: RequirementNode; taskId: string } | null>(null);
+  const openNewInputPlan = async (task: api.ExecutionTask, isCurrent: () => boolean) => {
+    if (task.projectId !== project.id || !task.featureId) throw new Error("原任务不属于当前项目或缺少执行特性。");
+    const tree = await api.readRequirements(project.id);
+    if (!isCurrent()) return;
+    const features = flattenRequirements(tree).filter(node => node.kind === "feature" && node.entityId === task.featureId);
+    if (features.length !== 1) throw new Error("无法唯一核对原任务所属 Feature，请先修复需求关系。");
+    setInputPlan({ tree, feature: features[0], taskId: task.id });
+  };
+  const [syncVisited, setSyncVisited] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null), detailRef = useRef<HTMLElement>(null), listRef = useRef<HTMLElement>(null);
-  const detailPane = usePaneWidth(`project:${project.id}`, "task-detail", { default: 360, min: 240, max: 520, side: "right", containerRef: rootRef, reserve: 88, minCenter: 320, overlayInset: 56 });
+  const detailPane = usePaneWidth(`project:${project.id}`, "task-detail", { default: 360, min: 240, max: 520, side: "right", containerRef: rootRef, visible: true, reserve: 0, minCenter: 320 });
+
   const [tasks, setTasks] = useState<api.ExecutionTask[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [events, setEvents] = useState<api.ExecutionEvent[]>([]);
+  const [phases, setPhases] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [plan, setPlan] = useState<api.PlanCheck | null | undefined>(undefined);
-  const [approvals, setApprovals] = useState<api.ApprovalView[]>([]);
-
-  const reload = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    api.executionTaskList(project.id)
-      .then(list => {
-        setTasks(list);
-        setSelected(prev => (prev && list.some(t => t.id === prev) ? prev : (list[0]?.id ?? null)));
-      })
-      .catch(e => setError(String(e)))
-      .finally(() => setLoading(false));
-  }, [project.id]);
-
-  useEffect(() => { reload(); }, [reload]);
+  const [reloadKey, refresh] = useState(0);
 
   useEffect(() => {
-    if (!selected) { setEvents([]); return; }
+    if (!active) return;
     let alive = true;
-    api.executionEventList(project.id, selected, 50)
-      .then(list => { if (alive) setEvents(list); })
-      .catch(() => { if (alive) setEvents([]); });
+    setLoading(true); setError(null);
+    api.invoke<api.ExecutionTask[]>("execution_forward_task_list", { projectId: project.id }).then(list => {
+      if (!alive) return;
+      setTasks(list);
+      setPhases({});
+      setSelected(prev => targetTaskId && list.some(t => t.id === targetTaskId) ? targetTaskId : prev && list.some(t => t.id === prev) ? prev : list[0]?.id ?? null);
+      if (targetTaskId && list.some(t => t.id === targetTaskId)) { detailPane.setVisible(true); onTaskLocated(); }
+      else if (targetTaskId) setError("本次回执对应的任务尚未出现在账本列表中，请重新读取；未替换为其他任务。");
+    }).catch(e => { if (alive) setError(String(e)); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [project.id, selected]);
+  }, [active, project.id, reloadKey, targetTaskId]);
+
+  const updateTask = useCallback((fresh: api.ExecutionTask, phase: string) => {
+    setTasks(list => list.map(t => t.id === fresh.id && t.projectId === fresh.projectId && fresh.revision >= t.revision && fresh.fencingToken >= t.fencingToken ? fresh : t));
+    setPhases(prev => prev[fresh.id] === phase ? prev : { ...prev, [fresh.id]: phase });
+  }, []);
 
   const batches = useMemo(() => {
     const map = new Map<string, api.ExecutionTask[]>();
@@ -714,71 +947,37 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
   const counts = useMemo(() => ({
     batches: batches.length,
     tasks: tasks.length,
-    running: tasks.filter(t => ["preparing", "running", "verifying", "integrating"].includes(t.status)).length,
+    running: tasks.filter(t => ["preparing", "running", "stopping", "verifying", "integrating"].includes(phases[t.id] ?? t.status)).length,
     waiting: tasks.filter(t => ["queued", "waiting_dependency", "waiting_resource", "retry_wait"].includes(t.status)).length,
     done: tasks.filter(t => t.status === "succeeded").length,
-  }), [tasks, batches.length]);
+  }), [tasks, batches.length, phases]);
 
-  const current = tasks.find(t => t.id === selected) ?? null;
-  const approvalRisk = approvals.some(item => item.risk === "high")
-    ? "高风险"
-    : approvals.some(item => item.risk === "medium")
-      ? "中风险"
-      : approvals.length
-        ? "低风险"
-        : null;
+  const current = !loading && !error ? tasks.find(t => t.id === selected) ?? null : null;
 
-  useEffect(() => {
-    const taskId = current?.id;
-    if (!taskId) { setPlan(undefined); return; }
-    let alive = true;
-    setPlan(undefined);
-    api.planTaskStatus(project.id, taskId)
-      .then(value => { if (alive) setPlan(value); })
-      .catch(() => { if (alive) setPlan(null); });
-    return () => { alive = false; };
-  }, [project.id, current?.id]);
-
-  useEffect(() => {
-    const taskId = current?.id;
-    if (!taskId) { setApprovals([]); return; }
-    let alive = true;
-    api.approvalPending(project.id)
-      .then(list => {
-        if (alive) setApprovals(list.filter(item => item.taskId === taskId || item.taskId === null));
-      })
-      .catch(() => { if (alive) setApprovals([]); });
-    return () => { alive = false; };
-  }, [project.id, current?.id]);
-
-  const selectView = (next: "tree" | "detail" | "sync") => {
-    setView(next);
-    if (next === "detail") detailPane.setVisible(view !== "detail" || !detailPane.visible);
-    requestAnimationFrame(() => (next === "detail" ? detailRef.current : listRef.current)?.focus({ preventScroll: true }));
+  const focusDetail = () => {
+    requestAnimationFrame(() => {
+      detailRef.current?.focus({ preventScroll: true });
+      if (rootRef.current && rootRef.current.clientWidth <= 650) detailRef.current?.scrollIntoView({ block: "nearest" });
+    });
   };
 
-  return <div ref={rootRef} className="task-workspace" data-task-view={view} data-ui-version="UI-FEAT-019-v1">
-    <nav className="req-rail" aria-label="任务工作区">
-      <button className={`rail-btn ${view === "tree" ? "on" : ""}`} aria-label="派发树" aria-pressed={view === "tree"} onClick={() => selectView("tree")}><Icon name="workflow" size={18} /><span>派发树</span></button>
-      <button className={`rail-btn ${view === "detail" ? "on" : ""}`} aria-label="任务详情" aria-pressed={view === "detail"} onClick={() => selectView("detail")}><Icon name="fileText" size={18} /><span>详情</span></button>
-      <button className={`rail-btn ${view === "sync" ? "on" : ""}`} aria-label="同步批次" aria-pressed={view === "sync"} onClick={() => selectView("sync")}><Icon name="git" size={18} /><span>同步</span></button>
-    </nav>
+  return <div ref={rootRef} className="task-workspace task-dispatch-workspace" data-ui-version="UI-CR126-v1">
+
     <div className="tasks-pane">
-      {view === "sync" ? <SyncPane project={project} /> : (<>
       <div className="task-stats">
         {([["派发批次", counts.batches], ["任务", counts.tasks], ["运行中", counts.running], ["等待", counts.waiting], ["已完成", counts.done]] as const).map(([label, value]) => (
-          <div key={label}><span className="small muted">{label}</span><b>{value}</b></div>
+          <div key={label}><span className="small muted">{label}</span><b>{loading || error ? "—" : value}</b></div>
         ))}
       </div>
       <div className="task-body">
         <section ref={listRef} className="task-list-pane" tabIndex={-1}>
-          <div className="task-pane-head"><h3>派发树</h3><span className="small muted">{project.name} · 只读</span></div>
-          {loading ? <Empty title="读取任务…" /> : error ? (
-            <Empty title="无法读取任务" desc={error} action={<button className="btn sm" onClick={reload}>重试</button>} />
+          <div className="task-pane-head"><h3>派发树</h3><span className="small muted">{project.name}</span></div>
+          {loading ? <Empty title="正在读取任务…" /> : error ? (
+            <Empty title="无法读取任务" desc={error} action={<button className="btn sm" onClick={() => refresh(v => v + 1)}>重试</button>} />
           ) : !tasks.length ? (
             <Empty
-              title="该项目还没有可读取的运行"
-              desc="任务执行账本已就绪，但真实 CLI runner 尚未接入。派发、暂停、重试与验收在 runner 与审批界面完成前保持不可用。"
+              title="该项目还没有任务"
+              desc="从需求页选择就绪的 Story 派发后，回到这里核对执行计划。"
               action={<button className="btn primary" onClick={onRequirements}>查看需求</button>}
             />
           ) : (
@@ -787,14 +986,17 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
                 <div className="task-batch" key={batchId}>
                   <div className="task-batch-head"><span>{batchId}</span><span className="small muted">{list.length} 任务</span></div>
                   {list.map(task => {
-                    const meta = TASK_STATUS[task.status] ?? { label: task.status, cls: "queued" };
+                    const meta = taskStatus(phases[task.id] ?? (task.stopPending ? "stopping" : task.status));
                     return <button
                       key={task.id}
                       className={`task-row ${task.id === selected ? "sel" : ""}`}
-                      onClick={() => { setSelected(task.id); selectView("detail"); }}
+                      aria-pressed={task.id === selected}
+                      data-task-id={task.id}
+                      onClick={() => { setSelected(task.id); focusDetail(); }}
+
                     >
                       <span className="task-id">{task.id.replace(/^task-/, "").slice(0, 8)}</span>
-                      <span className="task-name">{task.storyId}</span>
+                      <strong className="task-name">{task.storyId}</strong>
                       <span className={`task-badge ${meta.cls}`}>{meta.label}</span>
                     </button>;
                   })}
@@ -805,53 +1007,21 @@ function TasksPane({ project, onRequirements }: { project: api.Project; onRequir
         </section>
         <aside {...detailPane.paneProps} ref={detailRef} className={`task-detail-pane ${detailPane.paneProps.className}`} tabIndex={-1}>
           <ResizeHandle pane={detailPane} label="任务详情" />
-          {!current ? <Empty title="未选择任务" desc="从左侧选择任务查看状态与事件。" /> : (
-            <div className="task-detail">
-              <div className="task-detail-head">
-                <div><h3>{current.storyId}</h3><p className="small muted">{current.id} · {current.featureId ?? "未绑定特性"}</p></div>
-                <span className={`task-badge ${(TASK_STATUS[current.status] ?? { cls: "queued" }).cls}`}>{(TASK_STATUS[current.status] ?? { label: current.status }).label}</span>
-              </div>
-              <div className="task-detail-grid">
-                <div className="task-cell"><span className="small muted">状态</span><b>{current.status}</b></div>
-                <div className="task-cell"><span className="small muted">Fence</span><b>{current.fencingToken}</b></div>
-                <div className="task-cell"><span className="small muted">Revision</span><b>{current.revision}</b></div>
-                <div className="task-cell"><span className="small muted">活动键</span><b>{current.activeKeyHeld ? "持有" : "释放"}</b></div>
-              </div>
-              {current.blockedReason && <div className="task-callout warn">{current.blockedReason}</div>}
-              <div className="task-section-title">执行计划</div>
-              {plan === undefined ? <p className="small muted">读取执行计划…</p> : plan === null ? (
-                <div className="task-plan-card"><span className="small muted">尚未冻结执行计划；真实执行前必须有不可变计划与有效授权。</span></div>
-              ) : (
-                <div className="task-plan-card">
-                  <div><span className="small muted">计划 hash</span><b>{plan.plan.planHash.slice(0, 18)}…</b></div>
-                  <div><span className="small muted">CLI · 档位</span><b>{plan.plan.selectedCli}{plan.plan.effort ? ` · ${plan.plan.effort}` : ""}</b></div>
-                  <div><span className="small muted">授权</span><b className={plan.ready ? "task-plan-ok" : "task-plan-warn"}>{plan.ready ? "有效" : plan.blockers.map(item => PLAN_BLOCKER[item] ?? item).join(" / ")}</b></div>
-                </div>
-              )}
-              {approvals.length > 0 && (
-                <div className="task-approval-line">
-                  <span className="task-badge wait">待审批 {approvals.length}</span>
-                  {approvalRisk && (
-                    <span className={`task-badge ${approvalRisk === "高风险" ? "fail" : "wait"}`}>{approvalRisk}</span>
-                  )}
-                  <span className="small muted">高风险命令需人工确认后才能执行</span>
-                </div>
-              )}
-              <div className="task-section-title">事件时间线</div>
-              {events.length ? <div className="task-timeline">{events.slice().reverse().map(event => (
-                <div className="task-event" key={event.seq}>
-                  <span className="t">{taskClock(event.createdAt)}</span>
-                  <span className="type">{event.eventType}</span>
-                  <span className="desc">{eventDescription(event)}</span>
-                </div>
-              ))}</div> : <p className="small muted">暂无事件</p>}
-              <div className="task-callout info">只读视图：暂停、取消与重试需 runner 控制通道与审批界面，当前不可用。</div>
-            </div>
-          )}
+          <button className="btn sm task-detail-back" onClick={() => {
+            const selectedRow = listRef.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+            (selectedRow ?? listRef.current)?.scrollIntoView({ block: "nearest" });
+            (selectedRow ?? listRef.current)?.focus({ preventScroll: true });
+          }}>返回派发列表</button>
+          {current ? <TaskExecutionDetail key={current.id} projectId={project.id} task={current} active={active} onTask={updateTask} onRequirements={onRequirements} onNewInputPlan={openNewInputPlan} statusLabel={taskStatus} describeEvent={eventDescription} /> : <div className="te-empty"><strong>未选择任务</strong><p className="muted">从派发树选择任务后查看详情。</p></div>}
+
         </aside>
       </div>
-      </>)}
+      <details className="dispatch-sync-records" onToggle={e => { if (e.currentTarget.open) setSyncVisited(true); }}>
+        <summary>同步记录</summary>
+        <div className="dispatch-sync-content">{syncVisited && <SyncPane project={project} />}</div>
+      </details>
     </div>
+    {inputPlan && <DispatchModal project={project} tree={inputPlan.tree} node={inputPlan.feature} newPlanFromTaskId={inputPlan.taskId} onClose={() => setInputPlan(null)} onPrepared={taskId => { setInputPlan(null); setSelected(taskId); refresh(value => value + 1); }} />}
   </div>;
 }
 

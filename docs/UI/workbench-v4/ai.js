@@ -19,7 +19,12 @@ window.AIPanel = (function () {
     }
     const glyph = category => icon(category === "change" ? "edit" : category === "run" ? "terminal" : category === "explore" ? "search" : "tool", "ico-16");
     const brain = '<svg class="message-brain" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5a3 3 0 0 0-5.7-1.3A3.6 3.6 0 0 0 3 8.5a4 4 0 0 0 0 7 3.6 3.6 0 0 0 3.3 5.3A3 3 0 0 0 12 19.5V4.5Zm0 0a3 3 0 0 1 5.7-1.3A3.6 3.6 0 0 1 21 8.5a4 4 0 0 1 0 7 3.6 3.6 0 0 1-3.3 5.3 3 3 0 0 1-5.7-1.3M6 8c2 0 3 1 3 3M5 16c2-1 4 0 4 2m9-10c-2 0-3 1-3 3m4 5c-2-1-4 0-4 2"/></svg>';
-    const reasoning = (text, streaming, duration) => `<details class="msg-think"><summary>${brain}<span>${streaming ? "思考中" : "思考"}</span>${duration != null ? `<span class="mt-meta">持续了 ${esc(typeof duration === "number" ? MessagePresentation.formatMessageDuration(duration) : duration)}</span>` : ""}</summary><div class="mt-body">${esc(text)}</div></details>`;
+    // BUG-032：流式思考摘要只保留单行，省略号由 CSS 放在行尾；完整正文仍在 details 内。
+    const flattenThinking = value => String(value || "").replace(/\s+/g, " ").trim();
+    const reasoning = (text, streaming, duration) => {
+      const live = streaming ? flattenThinking(text) : "";
+      return `<details class="msg-think"><summary>${brain}<span>${streaming ? "思考中" : "思考"}</span>${live ? `<span class="mt-live" title="${esc(live)}">${esc(live)}</span>` : ""}${duration != null ? `<span class="mt-meta">持续了 ${esc(typeof duration === "number" ? MessagePresentation.formatMessageDuration(duration) : duration)}</span>` : ""}</summary><div class="mt-body">${esc(text)}</div></details>`;
+    };
     const copy = text => text && !m.streaming ? `<div class="msg-acts"><button type="button" class="msg-act" data-act="ai-copy" data-idx="${idx}" title="复制这条回复的正文">${icon("copy", "ico-16")}<span>复制</span></button></div>` : "";
     if (m.role === "user") return `<div class="msg user" data-ai-message-index="${idx}"><div class="msg-body"><div class="msg-user-block">${referenceMarkup(m.refs)}${esc(m.text || "")}${imageMarkup(m.images)}</div><div class="msg-time">${esc(m.time || "")}</div></div></div>`;
     if (m.role === "subagent") {
@@ -93,12 +98,13 @@ window.AIPanel = (function () {
     const kw = String(store.aiHistQuery || "").trim();
     const lower = kw.toLowerCase();
     // 置顶优先；其余保持数组顺序（正式实现由后端按 pinnedAt DESC, updatedAt DESC 排序）
-    const ordered = [...D.ai.sessions].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+    const scoped = D.ai.sessions.filter(s => !s.projectId || s.projectId === store.projectId);
+    const ordered = scoped.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
     const matched = lower ? ordered.filter(s => String(s.title || "").toLowerCase().includes(lower)) : ordered;
     const limit = Math.max(HIST_PAGE, Number(store.aiHistLimit) || HIST_PAGE);
     const shown = matched.slice(0, limit);
     const hasMore = shown.length < matched.length;
-    const current = D.ai.sessions.find(s => s.id === store.aiSession);
+    const current = scoped.find(s => s.id === store.aiSession);
     const pinned = !lower && current && !shown.some(s => s.id === current.id) ? current : null;
     const state = store.aiHistState || "idle";
     const mark = s => {
@@ -194,8 +200,14 @@ window.AIPanel = (function () {
   function selectCodeSession(session) {
     const current = activeSession();
     if (current === session && store.aiSession === session.id) return;
-    if (current) textDrafts.set(current, store.aiInput || "");
+    if (current) {
+      textDrafts.set(current, store.aiInput || "");
+      current.modelChoice ??= { ...D.ai.modelCatalog.current };
+    }
     store.aiSession = session.id;
+    store.aiRunner = session.runner || "cli";
+    store.aiCli = session.cli ?? (store.aiRunner === "cli" ? "claude" : null);
+    window.CR130?.restoreSession(session);
     store.aiMessages = session.messages ??= [];
     store.aiInput = textDrafts.get(session) || "";
     store.aiMenu = null;
@@ -500,24 +512,21 @@ window.AIPanel = (function () {
   /* ---------------- 底部弹层：CLI / 权限 / 模型 ---------------- */
   function popups() {
     if (store.aiPop === "runner") return window.CR069 ? CR069.runnerPopup() : "";
-    if (store.aiPop === "cli") {
-      const installed = D.settings.clis.filter(c => c.installed);
-      return `<div class="ai-pop ai-pop-cli" id="ai-popup-cli" data-ai-popup="cli" role="dialog" aria-label="切换 CLI" tabindex="-1">
-        <div class="pop-h">切换 CLI<button class="icon-btn" data-ai-popup-close="cli" aria-label="关闭 CLI 选择">${icon("x", "ico-14")}</button></div>
-        ${installed.length ? installed.map(c => `<button class="menu-item ${store.aiCli === c.id ? "on" : ""}" data-act="ai-cli-set" data-id="${c.id}" ${runtimeBusy() || !usableCli(c) ? 'disabled aria-disabled="true"' : ""}>${cliLogo(c.id, 18)}<span class="mi-main"><b>${esc(c.name)}</b><span>${esc(c.version)}${c.badge ? " · " + c.badge : ""}${!usableCli(c) ? " · 不可用" : ""}</span></span>${store.aiCli === c.id ? `<span class="check">${icon("check", "ico-14")}</span>` : ""}</button>`).join("") : '<div class="drop-empty">没有已安装且可用的 CLI，请在配置管理中检查。</div>'}
-        <div class="menu-sep"></div>
-        <button class="menu-item" data-act="open-settings" data-tab="cli">${icon("sliders", "ico-14")}CLI 配置管理</button>
-      </div>`;
-    }
+    if (store.aiPop === "cli") return CR069.runnerPopup();
     if (store.aiPop === "perm") {
       const isButler = !!(window.CR069 && CR069.isPlatform());
-      const list = isButler ? ((window.CR079 && CR079.platformPermissions) || []) : (D.ai.permissions || []);
+      const source = isButler ? ((window.CR079 && CR079.platformPermissions) || []) : (D.ai.permissions || []);
+      // 不支持的档位不出现（与「SDK 与 CLI」的权限下拉同源），不留不可选的灰项。
+      const list = isButler ? source : source.filter(p => p.available !== false && p.enabled !== false);
       const current = isButler ? store.platformPermission : store.aiPermission;
+      const stale = !isButler && !!current && !list.some(p => p.name === current);
       const act = isButler ? "ai-platform-perm-set" : "ai-perm-set";
       const permTitle = isButler ? "助理权限" : "权限模式";
       return `<div class="ai-pop ai-pop-perm" id="ai-popup-perm" data-ai-popup="perm" role="dialog" aria-label="${permTitle}" tabindex="-1">
         <div class="pop-h">${permTitle}<button class="icon-btn" data-ai-popup-close="perm" aria-label="关闭权限选择">${icon("x", "ico-14")}</button></div>
-        ${list.map(p => `<button class="menu-item perm ${current === p.name ? "on" : ""}" data-act="${act}" data-name="${esc(p.name)}" ${runtimeBusy() || p.available === false ? 'disabled aria-disabled="true"' : ""}>${icon(p.icon || "shield", "ico-14")}<span class="mi-main"><b>${esc(p.name)}</b><span>${esc(p.desc)}</span></span>${current === p.name ? `<span class="check">${icon("check", "ico-14")}</span>` : ""}</button>`).join("") || '<div class="drop-empty">没有可用的权限模式。</div>'}
+        ${stale ? `<div class="menu-hint" role="status">当前档位「${esc(current)}」不属于该 CLI；请重新选择。</div>` : ""}
+        ${list.map(p => `<button class="menu-item perm ${current === p.name ? "on" : ""}" data-act="${act}" data-name="${esc(p.name)}" ${runtimeBusy() ? 'disabled aria-disabled="true"' : ""}>${icon(p.icon || "shield", "ico-14")}<span class="mi-main"><b>${esc(p.name)}</b><span>${esc(p.desc)}</span></span>${current === p.name ? `<span class="check">${icon("check", "ico-14")}</span>` : ""}</button>`).join("") || '<div class="drop-empty">该运行时没有可用权限档位。</div>'}
+        <div class="menu-hint">${isButler ? "助理权限由平台工具白名单与运行策略决定，不套用 CLI 档位。" : "按当前 CLI 已验证的档位显示；不支持的档位不出现。"}</div>
       </div>`;
     }
     if (store.aiPop === "searchgrant") {
@@ -648,10 +657,6 @@ window.AIPanel = (function () {
         ${store.aiMenu ? menuHtml() : ""}
         <div class="ai-composer">
           <div class="ai-hat" role="group" aria-label="运行与工作区">
-            <div class="ai-hat-seg" role="tablist" aria-label="运行通道">
-              <button type="button" class="ai-hat-opt ${!platformRunner ? "on" : ""}" data-act="ai-runner-set" data-id="cli" ${busy ? "disabled" : ""} title="CLI 进程：由已安装的 CLI 作答，支持原生续接">${icon("terminal", "ico-13")}CLI</button>
-              <button type="button" class="ai-hat-opt ${platformRunner ? "on" : ""}" data-act="ai-runner-set" data-id="platform" ${busy ? "disabled" : ""} title="助理：平台主代理直接调用已配置模型作答">${icon("sparkles", "ico-13")}助理</button>
-            </div>
             <span class="ai-hat-spacer"></span>
             ${store.gitBranch ? `<div class="ai-hat-branch-wrap"><button type="button" class="ai-hat-branch" data-act="ai-branch" aria-haspopup="menu" aria-expanded="${store.aiBranchMenu ? "true" : "false"}" title="当前分支：${esc(store.gitBranch)}（点击查看其它分支）">${icon("branch", "ico-13")}<span class="ellipsis">${esc(store.gitBranch)}</span>${icon("chevronDown", "ico-12")}</button>${store.aiBranchMenu ? `<div class="ai-branch-menu" role="menu" aria-label="选择分支">${(store.gitBranches || []).map(b => `<button type="button" class="ai-branch-item ${b === store.gitBranch ? "on" : ""}" role="menuitem" data-act="ai-branch-pick" data-branch="${esc(b)}">${b === store.gitBranch ? icon("check", "ico-12") : '<span class="ai-branch-dot"></span>'}<span class="ellipsis">${esc(b)}</span></button>`).join("")}</div>` : ""}</div>` : ""}
             <label class="ai-hat-worktree" title="勾选后当前会话将在独立 git worktree 工作区执行"><input type="checkbox" data-act="ai-worktree" ${store.aiWorktree ? "checked" : ""} ${busy ? "disabled" : ""}><span>worktree</span></label>
@@ -663,7 +668,7 @@ window.AIPanel = (function () {
           <textarea id="ai-input" rows="1" aria-label="会话输入" placeholder="${window.OfficeAI && OfficeAI.isActive() ? "描述办公意图，/ 调用指令，@ 项目资料或对话" : "描述你想构建的内容，/ 调用指令，@ 文件或对话"}">${esc(store.aiInput)}</textarea>
           <div class="ai-tools"><span class="ai-leading-controls">
             <button class="ai-chip icon-only" data-act="ai-menu-open" data-tab="add" title="添加" aria-label="添加">${icon("plus")}</button>
-            ${!platformRunner ? anchorSlot("cli", `<button class="ai-chip cli" id="ai-anchor-cli" data-ai-anchor="cli" data-act="ai-cli" aria-haspopup="dialog" aria-controls="ai-popup-cli" aria-expanded="${store.aiPop === "cli"}" ${cliDisabled ? 'disabled aria-disabled="true"' : ""} title="${busy ? "运行中配置已锁定" : platformRunner ? "平台会话不使用 CLI；可用操作由平台工具白名单决定" : cliDisabled ? "没有可用 CLI" : "切换 CLI：" + esc(cli.name)}" aria-label="切换 CLI：${esc(cli.name)}">${cliLogo(cli.id, 16)}</button>`) : ""}
+            ${anchorSlot("cli", `<button class="ai-chip cli" id="ai-anchor-cli" data-ai-anchor="cli" data-act="ai-cli" aria-haspopup="dialog" aria-controls="ai-popup-cli" aria-expanded="${store.aiPop === "cli"}" ${busy ? 'disabled aria-disabled="true"' : ""} title="${busy ? "运行中配置已锁定" : "切换运行时：" + esc(platformRunner ? "栖造 NestCraft" : cli.name)}" aria-label="切换运行时：${esc(platformRunner ? "栖造 NestCraft" : cli.name)}">${CR069.runtimeLogo(platformRunner ? "platform" : cli.id, 16)}</button>`)}
             ${anchorSlot("perm", `<button class="ai-chip perm" id="ai-anchor-perm" data-ai-anchor="perm" data-act="ai-permission" aria-haspopup="dialog" aria-controls="ai-popup-perm" aria-expanded="${store.aiPop === "perm"}" ${permDisabled ? 'disabled aria-disabled="true"' : ""} title="${busy ? "运行中配置已锁定" : platformRunner ? "助理运行权限（平台工具白名单与运行策略）" : "权限模式"}" aria-label="权限模式">${icon("shield")}${esc(platformRunner ? store.platformPermission : store.aiPermission)}</button>`)}
             </span><span class="ai-send-group">${anchorSlot("model", `<button class="ai-chip model" id="ai-anchor-model" data-ai-anchor="model" data-act="ai-model" aria-haspopup="dialog" aria-controls="ai-popup-model" aria-expanded="${store.aiPop === "model"}" ${modelDisabled ? 'disabled aria-disabled="true"' : ""} title="${busy ? "运行中配置已锁定" : modelUnavailable ? "当前通道没有可用模型，点击查看原因" : !usableModel(cm) ? "当前模型失效，请重新选择" : "选择模型：" + esc(D.ai.modelCatalog.current.provider + " · " + cm.name + " " + CR074.effortLabel(D.ai.modelCatalog.current.level))}" aria-label="选择模型"><span class="ai-model-name">${esc(D.ai.modelCatalog.current.provider)} · ${esc(cm.name)}${cm.available === false ? "（不可用）" : ""}</span><span class="ai-model-effort">${esc(CR074.efforts(cm).length ? CR074.effortLabel(D.ai.modelCatalog.current.level) : "默认")}</span>${icon("chevronUp", "ico-12")}</button>`)}
             <button class="ai-send" data-act="ai-send" title="${sendLabel}" aria-label="${sendLabel}" ${sendDisabled ? "disabled" : ""}>${icon(stop ? "stop" : "arrowUp", "ico-18")}</button></span>
@@ -743,10 +748,11 @@ window.AIPanel = (function () {
     const cur = activeSession();
     cur.messages = store.aiMessages;
     cur.tokens = cur.tokens || "0";
-    const id = "S-" + Date.now().toString().slice(-6);
-    const session = { id, title: feature ? `执行 ${feature.id} · ${feature.title}` : "新会话", status: "read", updated: "刚刚", tokens: "0", duration: "0s", messages: [] };
+    const id = "S-" + crypto.randomUUID();
+    const session = { id, projectId: store.projectId, runner: "platform", title: feature ? `执行 ${feature.id} · ${feature.title}` : "新会话", status: "read", updated: "刚刚", tokens: "0", duration: "0s", messages: [] };
     if (feature) { session.featureId = feature.id; session.featureTitle = feature.title; session.sessionRole = "executor"; }
     selectCodeSession(session);
+    window.CR130?.startSession(session);
     D.ai.sessions.unshift(session);
     toast("已新建会话，原会话已保留在历史中");
     UI.render();
@@ -813,6 +819,8 @@ window.AIPanel = (function () {
       return;
     }
     if (images.length && !canAttachImages()) return;
+    if (session.modelChoice && !usableModel(currentModel())) { toast("请先选择可用模型，草稿已保留", "warn"); return; }
+    if (session.permissionChoice === "请选择权限") { toast("请先选择会话权限，草稿已保留", "warn"); return; }
     const payload = { text, images, refs: refDrafts.get(session) || [] };
     store.aiInput = "";
     store.aiMenu = null;

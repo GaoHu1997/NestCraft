@@ -8,7 +8,7 @@
 
 | 表 | 变更 | 兼容性 |
 | --- | --- | --- |
-| `provider_key` | 新增 `protocol` / `modelsJson` / `scopeSource` / `probedAt` | 可空或带默认值，旧行自动读为「默认协议 + 全部模型」 |
+| `provider_key` | 新增 `protocol` / `modelsJson` / `scopeSource` / `probedAt` | 可空或带默认值，旧空值行按CR-122纠正读为「通用协议 + 全部模型」 |
 | `model` | 新增 `sortOrder` | 默认 0；迁移时为历史行按 `createdAt` 回填序号（仅在全部为 0 时执行一次） |
 | `image_gen_config` | 新建单行表 | 新表，无历史数据风险 |
 
@@ -16,7 +16,7 @@
 
 | 字段 | 类型 | 含义与约束 |
 | --- | --- | --- |
-| `protocol` | TEXT NOT NULL DEFAULT '' | 密钥协议。`''`＝沿用供应商默认；`Chat`/`Responses` → OpenAI 端点；`Anthropic` → Anthropic 端点。保存时校验是否为这四值之一。 |
+| `protocol` | TEXT NOT NULL DEFAULT '' | 密钥协议。`''`＝通用，不限制协议（CR-122用户纠正，2026-12-01）；`Chat`/`Responses` → OpenAI 端点；`Anthropic` → Anthropic 端点。保存时校验是否为这四值之一。 |
 | `modelsJson` | TEXT | 该密钥可用模型 ID 的 JSON 数组。空数组/ NULL ＝全部模型（后续新增自动覆盖）。 |
 | `scopeSource` | TEXT | 范围来源：`auto`（探测写入）／`manual`（手动指定）／NULL（未限定）。 |
 | `probedAt` | INTEGER | 最近一次探测完成时间（毫秒）。仅用于内部与手动探测判断，**界面不显示**（CR-059 G14）。 |
@@ -55,3 +55,7 @@
 - `cargo test --lib` 270 通过（含 CR-059 新增 8 项：知识库匹配 4、生图参数降级/信封解析/脱敏/路径校验 4）。
 - 迁移幂等性由 `PRAGMA table_info` 前置判断保证；重复启动不报错。
 - 未验证：真实旧库升级（本机库为新装）、真实上游 `/models` 探测与生图请求。
+
+## CR-122：空协议通用纠正（2026-12-01）
+
+用户明确未配置协议的密钥为通用。现有空字符串和兼容读取的NULL均不再被供应商默认协议限制；显式Chat/Responses/Anthropic值保持原限制。无字段变更、SQL迁移或凭证重写；重新加载旧空值即可具备两类已配置端点资格。回退至纠正前程序会重新出现空值被限制的缺陷，不能把它称为安全降级。本轮验证见[工作包](../Test/WORK-CR122-通用密钥纠正.md)。

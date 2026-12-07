@@ -439,6 +439,41 @@
 
     /* ---------- 知识库 ---------- */
     "kb-grant-open": el => { S().grantModal(el.dataset.id); },
+    "kb-edit": el => {
+      const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
+      if (!lib) return;
+      el.closest("details")?.removeAttribute("open");
+      openDialog(dlgShell("编辑知识库", lib.name, `<div class="form-grid">
+        <div class="form-row"><label>名称</label><input class="input" id="kb-edit-name" value="${esc(lib.name)}"></div>
+        <div class="form-row"><label>说明</label><input class="input" id="kb-edit-desc" value="${esc(lib.desc)}"></div>
+        <div class="form-row"><label>负责人</label><input class="input" id="kb-edit-owner" value="${esc(lib.owner)}"></div>
+      </div>`, `<button class="btn" data-act="close-dialog">取消</button><button class="btn primary" data-act="kb-edit-save" data-id="${esc(lib.id)}">保存</button>`, "modal-sm"));
+    },
+    "kb-edit-save": el => {
+      const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
+      if (!lib) return;
+      lib.name = val("kb-edit-name").trim() || lib.name;
+      lib.desc = val("kb-edit-desc").trim() || lib.desc;
+      lib.owner = val("kb-edit-owner").trim() || lib.owner;
+      closeDialog(); toast("演示：已保存知识库信息"); render();
+    },
+    "kb-rescan": el => {
+      const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
+      el.closest("details")?.removeAttribute("open");
+      if (lib) toast(`演示：重新扫描「${lib.name}」`);
+    },
+    "kb-delete": el => {
+      const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
+      if (!lib) return;
+      el.closest("details")?.removeAttribute("open");
+      openDialog(dlgShell("删除知识库", lib.name, `<p>确定删除知识库「${esc(lib.name)}」？</p><p class="caption">仅移除索引记录，本地目录中的原件不受影响。</p>`, `<button class="btn" data-act="close-dialog">取消</button><button class="btn danger" data-act="kb-delete-confirm" data-id="${esc(lib.id)}">删除</button>`, "modal-sm"));
+    },
+    "kb-delete-confirm": el => {
+      const id = el.dataset.id;
+      D.knowledge.libraries = D.knowledge.libraries.filter(l => l.id !== id);
+      delete D.knowledge.docs[id];
+      closeDialog(); toast("演示：知识库已删除，本地原件保留"); render();
+    },
     "grant-all": el => { const on = el.getAttribute("aria-checked") === "true"; el.setAttribute("aria-checked", String(!on)); },
     "kb-grant-save": el => {
       const lib = D.knowledge.libraries.find(l => l.id === el.dataset.id);
@@ -553,19 +588,19 @@
     },
     /* #2：模型级放弃修改——折叠当前模型，丢弃其草稿。 */
     "model-discard": () => { store.modelOpen = null; S().refreshSettings(); toast("已放弃该模型的修改"); },
-    /* #1：批量自动获取思考等级——只处理「档位未配置」的模型（不含生图）。 */
+    /* CR-108：模态对全部模型解析；思考等级仍只补未配置的非生图项。 */
     "model-auto-level-all": () => {
       const p = D.settings.providers.find(x => x.id === store.providerOpen);
       if (!p) return;
+      const modalities = window.CR108Modalities.apply(p.models);
       const pending = p.models.filter(m => !m.modalities.includes("生图") && !m.levels.length);
-      if (!pending.length) return toast("所有模型都已配置思考档位");
       let hit = 0, miss = 0;
       pending.forEach(m => {
         const r = resolveThinkingLevels(m);
         if (r) { applyThinkingLevels(m, r); hit++; } else miss++;
       });
       S().refreshSettings();
-      toast(`已为 ${hit} 个模型回显思考等级${miss ? `；${miss} 个未找到可信档位，需手动配置` : ""}`, miss ? "alert" : undefined);
+      toast(`已回显 ${modalities.updated} 个模型的模态、${hit} 个模型的思考等级${modalities.unknown ? `；${modalities.unknown} 个模态未知，保留原值` : ""}${miss ? `；${miss} 个未找到可信思考档位` : ""}`, miss || modalities.unknown ? "alert" : undefined);
     },
     "provider-key-add": () => { const p = D.settings.providers.find(x => x.id === store.providerOpen); if (p) { p.keys.push({ label: "新密钥", masked: "sk-****0000", on: true, scope: "全部模型" }); S().refreshSettings(); } },
     "provider-key-toggle": el => { const p = D.settings.providers.find(x => x.id === store.providerOpen); const k = p && p.keys[Number(el.dataset.idx)]; if (k) { k.on = !k.on; S().refreshSettings(); } },
@@ -588,8 +623,14 @@
       const p = D.settings.providers.find(x => x.id === store.providerOpen);
       const m = p && p.models.find(x => x.id === (store.modelOpen || store.modelEdit));
       if (!m) return;
+      const modalities = window.CR108Modalities.apply([m]);
+      if (m.modalities.includes("生图") && !m.levels.length) {
+        S().refreshSettings(); toast("模态已回显：生图；未配置思考等级，修改待保存"); return;
+      }
       const r = resolveThinkingLevels(m);
-      if (!r) return toast("供应商与本地知识库均未找到可信档位，请手动配置；不会按名称猜测", "alert");
+      if (!r) {
+        S().refreshSettings(); toast(`${modalities.updated ? "模态已回显；" : "模态未命中，保留原值；"}未找到可信思考档位`, "alert"); return;
+      }
       applyThinkingLevels(m, r);
       S().refreshSettings(); toast(`已获取该模型 ${r.levels.length} 个档位（来源：${r.source}）`);
     },
@@ -860,7 +901,12 @@
     "ai-image-view": el => AIPanel.imageView(el),
     "ai-ref-remove": el => AIPanel.removeRef(Number(el.dataset.index)),
     "ai-permission": () => { store.aiPop = store.aiPop === "perm" ? null : "perm"; store.aiMenu = null; render(); },
-    "ai-perm-set": el => { store.aiPermission = el.dataset.name; store.aiPop = null; toast("权限模式：" + el.dataset.name); render(); },
+    "ai-perm-set": el => {
+      if (window.CR130) CR130.choosePermission(el.dataset.name, false);
+      else store.aiPermission = el.dataset.name;
+      store.aiPop = null;
+      render();
+    },
     "ai-search-grant": () => { store.aiPop = store.aiPop === "searchgrant" ? null : "searchgrant"; store.aiMenu = null; render(); },
     "ai-search-grant-add": () => {
       const demo = "D:\\github\\shared-libs";
@@ -873,7 +919,7 @@
       render();
     },
     "ai-cli": () => { store.aiPop = store.aiPop === "cli" ? null : "cli"; store.aiMenu = null; render(); },
-    "ai-cli-set": el => { store.aiCli = el.dataset.id; store.aiPop = null; toast("已切换 CLI：" + el.dataset.id); render(); },
+    "ai-cli-set": el => CR069.selectRuntime(el.dataset.id),
     "ai-model": () => { store.aiPop = store.aiPop === "model" ? null : "model"; store.aiMenu = null; store.aiTop = null; store.aiModelQuery = ""; render(); },
     "ai-model-provider": el => { const cat = D.ai.modelCatalog; cat.current.provider = el.dataset.name; const list = AIPanel.visibleModels(cat.providers.find(p => p.name === el.dataset.name)); if (list.length) cat.current.model = list[0].name; if (!AIPanel.currentModel().thinking) cat.current.level = "—"; else if (!cat.levels.includes(cat.current.level)) cat.current.level = "High"; store.aiModelQuery = ""; render(); },
     "ai-model-set": el => { const cat = D.ai.modelCatalog; cat.current.model = el.dataset.name; const m = AIPanel.currentModel(); if (m.thinking) { if (!cat.levels.includes(cat.current.level)) cat.current.level = "High"; } else cat.current.level = "—"; render(); },
@@ -1259,7 +1305,13 @@
     }
   }, true);
 
-  document.addEventListener("dblclick", e => { if (e.target.closest(".window-drag-guide")) UI.windowControl("maximize"); });
+  document.addEventListener("dblclick", e => {
+    if (e.target.closest(".window-drag-guide")) { UI.windowControl("maximize"); return; }
+    const card = e.target.closest("[data-kb-open]");
+    if (!card || e.target.closest("button, summary, a, input, select, textarea, [role='menu']")) return;
+    const lib = D.knowledge.libraries.find(l => l.id === card.dataset.kbOpen);
+    if (lib) openWindow("library", lib.id, lib.name);
+  });
   document.addEventListener("error", e => {
     const img = e.target;
     if (!img?.matches?.("img[data-cli-asset]")) return;
@@ -1422,93 +1474,13 @@
     }
   });
 
-  /* A5：供应商拖动排序——指针拖动手柄，插入指示线，松手保存顺序；键盘 Alt+↑/↓ 等价。 */
-  let dragProvider = null;
-  function providerCards() { return Array.from(document.querySelectorAll("[data-provider-card]")); }
-  function clearDropMarks() { providerCards().forEach(c => c.classList.remove("drop-before", "drop-after")); }
-  function moveProvider(id, dir) {
-    const list = D.settings.providers;
-    const i = list.findIndex(p => p.id === id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= list.length) return false;
-    const [p] = list.splice(i, 1);
-    list.splice(j, 0, p);
-    return true;
-  }
-  document.addEventListener("pointerdown", e => {
-    const handle = e.target.closest("[data-drag-provider]");
-    if (!handle) return;
-    dragProvider = { id: handle.dataset.dragProvider, startY: e.clientY, moved: false };
-    handle.setPointerCapture && handle.setPointerCapture(e.pointerId);
-    e.preventDefault();
-  });
-  document.addEventListener("pointermove", e => {
-    if (!dragProvider) return;
-    if (Math.abs(e.clientY - dragProvider.startY) > 4) dragProvider.moved = true;
-    if (!dragProvider.moved) return;
-    const cards = providerCards();
-    clearDropMarks();
-    const target = cards.find(c => {
-      const r = c.getBoundingClientRect();
-      return e.clientY >= r.top && e.clientY <= r.bottom && c.dataset.providerCard !== dragProvider.id;
-    });
-    if (target) {
-      const r = target.getBoundingClientRect();
-      target.classList.add(e.clientY < r.top + r.height / 2 ? "drop-before" : "drop-after");
-      dragProvider.target = target.dataset.providerCard;
-      dragProvider.before = e.clientY < r.top + r.height / 2;
-    } else { dragProvider.target = null; }
-  });
-  document.addEventListener("pointerup", () => {
-    if (!dragProvider) return;
-    const d = dragProvider; dragProvider = null;
-    clearDropMarks();
-    if (!d.moved || !d.target) return;
-    const list = D.settings.providers;
-    const from = list.findIndex(p => p.id === d.id);
-    let to = list.findIndex(p => p.id === d.target);
-    if (from < 0 || to < 0) return;
-    const [p] = list.splice(from, 1);
-    to = list.findIndex(x => x.id === d.target);
-    list.splice(d.before ? to : to + 1, 0, p);
-    S().refreshSettings(); toast("供应商顺序已保存（演示）");
-  });
-  document.addEventListener("keydown", e => {
-    const handle = e.target.closest && e.target.closest("[data-drag-provider]");
-    if (!handle || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-    e.preventDefault();
-    if (moveProvider(handle.dataset.dragProvider, e.key === "ArrowUp" ? -1 : 1)) {
-      S().refreshSettings();
-      const again = document.querySelector(`[data-drag-provider="${handle.dataset.dragProvider}"]`);
-      if (again) again.focus();
-      toast("供应商顺序已保存（键盘）");
-    }
-  });
-
-  /* ================= CR-059 r3：模型与生图列表拖动排序（复用同一套指针/键盘模式） ================= */
-  const modelList = () => {
-    const p = D.settings.providers.find(x => x.id === store.providerOpen);
-    return p ? p.models : null;
-  };
-  function moveInList(list, id, dir, keyOf) {
-    if (!list) return false;
-    const i = list.findIndex(x => keyOf(x) === id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= list.length) return false;
-    const [x] = list.splice(i, 1);
-    list.splice(j, 0, x);
-    return true;
-  }
+  /* CR-059：生图优先顺序。设置模型管理排序由 cr108-sort.js 负责。 */
   let dragRow = null;
   document.addEventListener("pointerdown", e => {
-    if (dragProvider) return;
-    const mh = e.target.closest("[data-drag-model]");
     const ih = e.target.closest("[data-drag-ig]");
-    if (!mh && !ih) return;
-    dragRow = mh
-      ? { kind: "model", id: mh.dataset.dragModel, startY: e.clientY, moved: false, attr: "data-model-card" }
-      : { kind: "ig", id: ih.dataset.dragIg, startY: e.clientY, moved: false, attr: "data-ig-model" };
-    (mh || ih).setPointerCapture && (mh || ih).setPointerCapture(e.pointerId);
+    if (!ih) return;
+    dragRow = { id: ih.dataset.dragIg, startY: e.clientY, moved: false, attr: "data-ig-model" };
+    ih.setPointerCapture && ih.setPointerCapture(e.pointerId);
     e.preventDefault();
   });
   document.addEventListener("pointermove", e => {
@@ -1532,41 +1504,19 @@
   document.addEventListener("pointerup", () => {
     if (!dragRow) return;
     const d = dragRow; dragRow = null;
-    document.querySelectorAll(".drop-before, .drop-after").forEach(r => r.classList.remove("drop-before", "drop-after"));
+    document.querySelectorAll("[data-ig-model]").forEach(r => r.classList.remove("drop-before", "drop-after"));
     if (!d.moved || !d.target) return;
-    if (d.kind === "model") {
-      const list = modelList(); if (!list) return;
-      const from = list.findIndex(m => m.id === d.id);
-      let to = list.findIndex(m => m.id === d.target);
-      if (from < 0 || to < 0) return;
-      const [m] = list.splice(from, 1);
-      to = list.findIndex(x => x.id === d.target);
-      list.splice(d.before ? to : to + 1, 0, m);
-      S().refreshSettings(); toast("模型顺序已保存（演示）");
-    } else {
-      const c = D.settings.imageGen;
-      const from = c.order.indexOf(d.id);
-      if (from < 0) return;
-      const [key] = c.order.splice(from, 1);
-      let to = c.order.indexOf(d.target);
-      if (to < 0) { c.order.push(key); } else { c.order.splice(d.before ? to : to + 1, 0, key); }
-      S().imageGenDialog(); toast("生图模型优先顺序已更新（演示）");
-    }
+    const c = D.settings.imageGen;
+    const from = c.order.indexOf(d.id);
+    if (from < 0) return;
+    const [key] = c.order.splice(from, 1);
+    let to = c.order.indexOf(d.target);
+    if (to < 0) { c.order.push(key); } else { c.order.splice(d.before ? to : to + 1, 0, key); }
+    S().imageGenDialog(); toast("生图模型优先顺序已更新（演示）");
   });
   document.addEventListener("keydown", e => {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     const dir = e.key === "ArrowUp" ? -1 : 1;
-    const mh = e.target.closest && e.target.closest("[data-drag-model]");
-    if (mh) {
-      e.preventDefault();
-      if (moveInList(modelList(), mh.dataset.dragModel, dir, m => m.id)) {
-        S().refreshSettings();
-        const again = document.querySelector(`[data-drag-model="${mh.dataset.dragModel}"]`);
-        if (again) again.focus();
-        toast("模型顺序已保存（键盘）");
-      }
-      return;
-    }
     const ih = e.target.closest && e.target.closest("[data-drag-ig]");
     if (ih) {
       e.preventDefault();
@@ -1612,11 +1562,11 @@
     if (row) { const bar = row.querySelector(".mini-progress i"), num = row.querySelector(".num"); if (bar) bar.style.width = t.progress + "%"; if (num) num.textContent = t.progress + "%"; }
   }, 4000);
 
-  if (window.innerWidth < 960) store.aiOpen = false;
+  if (window.innerWidth <= 960) store.aiOpen = false;
   let lastWidth = window.innerWidth;
   window.addEventListener("resize", () => {
     const w = window.innerWidth;
-    if (w < 960 && lastWidth >= 960 && store.aiOpen) { store.aiOpen = false; render(); }
+    if (w <= 960 && lastWidth > 960 && store.aiOpen) { store.aiOpen = false; render(); }
     lastWidth = w;
   });
 
@@ -1646,6 +1596,8 @@
     if (pid) { UI.openWindow("project", pid, D.projects.find(p => p.id === pid)?.name || pid); store.aiOpen = true; }
     store.aiAgent = agentParam;
   }
+  // 窄屏初次进入详情先显示正文；通过页签右侧开关显式展开AI。
+  if (window.innerWidth <= 960) store.aiOpen = false;
   render();
 })();
 

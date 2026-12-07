@@ -112,7 +112,7 @@ return error(汇总 attempts)
 
 ### 7.5.1 协议→端点绑定
 
-- 数据：`provider_key.protocol`（'' | 'Chat' | 'Responses' | 'Anthropic'）；空＝沿用供应商默认。
+- 数据：`provider_key.protocol`（'' | 'Chat' | 'Responses' | 'Anthropic'）；空＝通用，不限制协议（CR-122用户纠正，2026-12-01）；供应商默认只决定选择偏好。
 - 解析：`resolveKeyTarget(key, provider)` → `{ wire, baseUrl }`：
   - key.protocol 为空 → 用 provider.protocol 的 wire 与其端点；
   - key.protocol 为 Chat/Responses → wire=openai，baseUrl=OpenAI 端点；

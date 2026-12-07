@@ -29,7 +29,7 @@ export async function invoke<T = unknown>(cmd: string, args?: Record<string, unk
     throw new Error("未在 Tauri 环境中运行（未找到 __TAURI_INTERNALS__）。请使用 npm run tauri dev 启动。");
   }
   const raw = await _invoke(cmd, args);
-  if (/^(set_setting|set_theme|provider_(save|delete|set_disabled)|sdk_(set_enabled|run_job)|skill_(save|delete|set_enabled|import_folder)|mcp_(save|delete|set_enabled|import_source)|tool_set_enabled)$/.test(cmd)) {
+  if (/^(set_setting|set_theme|provider_(save|delete|set_disabled)|model_routing_(save|delete)|sdk_(set_enabled|run_job)|skill_(save|delete|set_enabled|import_folder)|mcp_(save|delete|set_enabled|import_source)|tool_set_enabled)$/.test(cmd)) {
     window.dispatchEvent(new CustomEvent("app:settings-changed", { detail: { command: cmd } }));
   }
   if (/^(create_project|update_project|delete_project)$/.test(cmd)) {
@@ -241,6 +241,72 @@ export interface RequirementSources {
 }
 export const readRequirementSources = (projectId: string) => invoke<RequirementSources>("read_requirement_sources", { projectId });
 
+/** Authoritative requirements compiled by the host for one Feature dispatch preflight. */
+export interface DispatchSourceNode extends RequirementNode { summary?: string | null; estimate?: string | null; }
+export interface DispatchRequirementScenario {
+  id: string; title: string; kind: string; given: string; when: string; then: string;
+  acceptanceCriteria: string[];
+  design: { ui: { refs: string[]; notApplicable: string | null }; lld: { refs: string[]; notApplicable: string | null }; db: { refs: string[]; notApplicable: string | null } };
+  implementationRefs: string[];
+  verification: { method: string; status: string; evidenceRefs: string[] };
+  provenance: string;
+}
+export interface DispatchRequirementSource {
+  sourceUri: string; relativeUri: string; documentHash: string | null; node: DispatchSourceNode | null;
+  error: string | null; warning: string | null; metadataOrigin: string;
+  acceptanceCriteria: { id: string; text: string; line: number }[];
+  scenarios: DispatchRequirementScenario[]; issues: string[];
+}
+export interface DispatchObligation {
+  obligationId: string; ownerStoryId: string; kind: string; sourceUri: string;
+  sourceHash: string; line: number; text: string; itemHash: string;
+}
+export interface DispatchManifest {
+  featureId: string; manifestHash: string; complete: boolean; ready: boolean;
+  stories: DispatchRequirementSource[]; obligations: DispatchObligation[];
+  frozenSources: { sourceUri: string; relativeUri: string; sourceHash: string }[];
+  blockingIssues: string[];
+}
+export interface DispatchMethodPreview { obligationId: string; methodRef: string | null; blocker: string | null; }
+export interface DispatchPreview {
+  baseline: string | null; baselineBlocker: string | null; manifest: DispatchManifest;
+  methods: DispatchMethodPreview[];
+  requiredPublishedInputs: { successorStory: string; predecessorStory: string; artifactKey: string; producerFeature: string;
+    expectedRevision: string | null; declarationHash: string; liveInThisBatch: boolean }[];
+  publicationCandidates: import("./artifact-publication-contract").PublicationSummary[];
+  inputPreviewHash: string;
+}
+export type DispatchDisposition = "execute" | "deferred" | "cancelled" | "notReady";
+export interface DispatchDecision { storyId: string; disposition: DispatchDisposition; reason?: string | null; }
+export interface DispatchPrepareInput {
+  projectId: string; featureId: string; expectedSourceHash: string; expectedBaseline: string;
+  requestId: string; scopeStoryId?: string | null; stories: DispatchDecision[];
+  publishedInputs?: import("./artifact-publication-contract").PublishedInputSelection[];
+  expectedInputPreviewHash?: string | null;
+}
+export interface DispatchBatch {
+  id: string; projectId: string; scopeKind: string; status: string; revision: number; createdAt: number;
+  tasks: ExecutionTask[]; dependencies: { id: string; predecessorTaskId: string | null; successorTaskId: string; requiredArtifactKey: string; gateState: string }[];
+}
+export interface DispatchPrepared {
+  batch: DispatchBatch;
+  publishedInputBinding: { schemaVersion: 2; requestId: string; projectId: string; featureId: string; sourceManifestHash: string;
+    baseline: string; inputPreviewHash: string; publishedInputs: import("./artifact-publication-contract").PublishedInputSelection[] } | null;
+  package: { id: string; revision: number; projectId: string; featureId: string; workLevel: string; state: string;
+    packageHash: string; stories: { storyId: string; disposition: string; sourceHash: string; reasonRef: string | null }[];
+    obligations: { obligationId: string; ownerStoryId: string; kind: string; applicability: string; methodRef: string | null; sourceLocator: string }[];
+    coverage: { required: number; notApplicable: number; withMethod: number; mapped: number; missingMethod: string[]; missingMapping: string[]; ready: boolean };
+  };
+}
+export const executionRequirementsDispatchPreview = (projectId: string, featureId: string) =>
+  invoke<DispatchPreview>("execution_requirements_dispatch_preview", { projectId, featureId });
+export const executionRequirementsDispatchPrepare = (input: DispatchPrepareInput) =>
+  invoke<DispatchPrepared>("execution_requirements_dispatch_prepare", { input });
+export type DispatchLookup = { state: "recorded"; prepared: DispatchPrepared } | { state: "notFound" };
+/** Read-only reconciliation of the complete original request; notFound never unlocks it. */
+export const executionRequirementsDispatchLookup = (input: DispatchPrepareInput) =>
+  invoke<DispatchLookup>("execution_requirements_dispatch_lookup", { input });
+
 export const readDoc = (sourceUri: string) => invoke<string>("read_doc", { sourceUri });
 export const writeDoc = (sourceUri: string, content: string) => invoke<void>("write_doc", { sourceUri, content });
 /** 在 app_data 下确保子目录存在并返回规范绝对路径（办公演示项目容器目录用） */
@@ -257,8 +323,8 @@ export interface FileNode {
 
 export const fsListDir = (rootUri: string, relPath: string) =>
   invoke<FileNode[]>("fs_list_dir", { rootUri, relPath });
-export const fsListTree = (rootUri: string, maxDepth?: number) =>
-  invoke<FileNode[]>("fs_list_tree", { rootUri, maxDepth });
+export const fsListTree = (rootUri: string, maxDepth?: number, relPath?: string) =>
+  invoke<FileNode[]>("fs_list_tree", { rootUri, maxDepth, relPath });
 export const fsReadFile = (rootUri: string, path: string) => invoke<string>("fs_read_file", { rootUri, path });
 export const fsWriteFile = (rootUri: string, path: string, content: string) =>
   invoke<void>("fs_write_file", { rootUri, path, content });
@@ -514,6 +580,15 @@ export const providerDelete = (id: string) => invoke<void>("provider_delete", { 
 export const providerSetDisabled = (id: string, disabled: boolean) =>
   invoke<void>("provider_set_disabled", { id, disabled });
 export const modelCandidates = () => invoke<ModelCandidate[]>("model_candidates");
+export type ModelRoutingStrategy = "order" | "rotate" | "speed";
+export interface ModelRouteMember { providerId: string; modelId: string }
+export interface ModelRouteGroup { id: string; name: string; enabled: boolean; strategy: ModelRoutingStrategy; members: ModelRouteMember[] }
+export interface ModelRouteConfig { version: number; groups: ModelRouteGroup[] }
+export const modelRoutingList = () => invoke<ModelRouteConfig>("model_routing_list");
+export const modelRoutingSave = (group: ModelRouteGroup) => invoke<ModelRouteConfig>("model_routing_save", { routeGroup: group });
+export const modelRoutingDelete = (id: string) => invoke<ModelRouteConfig>("model_routing_delete", { id });
+export interface ModelRouteSpeed { providerId: string; modelId: string; tokensPerSecond: number; measuredAt: number }
+export const modelRoutingSpeeds = () => invoke<ModelRouteSpeed[]>("model_routing_speeds");
 export interface DiscoveredModel {
   modelId: string;
   displayName: string;
@@ -537,6 +612,8 @@ export interface EffortResolution {
   vision: boolean | null;
   imageGen: boolean | null;
   modalitySource: string | null;
+  modalitySources?: { text: "vendor" | "knowledge" | "unknown"; vision: "vendor" | "knowledge" | "unknown"; imageGen: "vendor" | "knowledge" | "unknown" };
+  vendorUnavailable?: boolean;
 }
 export const providerResolveEfforts = (providerId: string, modelIds: string[]) =>
   invoke<EffortResolution[]>("provider_resolve_efforts", { providerId, modelIds });
@@ -595,16 +672,31 @@ export interface ProbeItemState {
 export interface ProbeAttributionCandidate {
   name: string;
   family: string;
-  distance: number;
+  distance?: number;
+  modelId?: string;
+  rankScore?: number;
+  probability?: number | null;
 }
 export interface ProbeAttribution {
+  schemaVersion?: number;
+  executionState?: "complete" | "partial" | "failed" | "cancelled" | "skipped";
+  attributionState?: "ranked" | "accepted" | "ambiguous" | "out_of_reference" | "unavailable";
+  validSamples?: number;
+  reasonCodes?: string[];
+  reference?: { version: string; modelCount: number; sourceTier: string; collectedAt: string; scope?: string };
+  probabilityScope?: "closed_set" | null;
+  samples?: { index: number; expectedCount: number; parsedNumbers?: number; reasonCode: string; error: string; durationMs: number }[];
   consistency: "match" | "mismatch" | "unknown";
   claimedFamily: string;
   candidates: ProbeAttributionCandidate[];
   note: string;
 }
-export interface ProbeProgressEvent {
-  type: "probe";
+export type ProbeClientIdentity = "default" | "codex" | "claude";
+export type ProbeProgressEvent = ProbeStepEvent | { type: "identity"; clientIdentity: ProbeClientIdentity; phase?: never };
+export interface ProbeStepEvent {
+  type: "probe" | "fingerprint";
+  completed?: number;
+  valid?: number;
   index: number;
   code: string;
   name: string;
@@ -614,6 +706,7 @@ export interface ProbeProgressEvent {
   note?: string;
 }
 export interface ProbeReport {
+  clientIdentity?: ProbeClientIdentity | null;
   type: "report";
   historyId: string;
   providerId: string;
@@ -632,6 +725,7 @@ export interface ProbeReport {
   attribution?: ProbeAttribution | null;
 }
 export interface ProbeHistoryItem {
+  clientIdentity?: ProbeClientIdentity | null;
   id: string;
   providerName: string;
   modelId: string;
@@ -647,13 +741,14 @@ export interface ProbeHistoryItem {
   attribution?: ProbeAttribution | null;
   createdAt: number;
 }
-export const modelProbeRun = (providerId: string, modelId: string, onEvent: (ev: ProbeProgressEvent) => void) =>
+export const modelProbeRun = (providerId: string, modelId: string, onEvent: (ev: ProbeProgressEvent) => void, runId?: string) =>
   import("@tauri-apps/api/core").then(({ invoke: inv, Channel }) => {
     const ch = new Channel<ProbeProgressEvent>();
     ch.onmessage = onEvent;
-    return inv<ProbeReport>("model_probe_run", { providerId, modelId, channel: ch });
+    return inv<ProbeReport>("model_probe_run", { providerId, modelId, runId, channel: ch });
   });
 export const modelProbeHistoryList = () => invoke<ProbeHistoryItem[]>("model_probe_history_list");
+export const modelProbeCancelFingerprint = (runId: string) => invoke<boolean>("model_probe_cancel_fingerprint", { runId });
 
 // ---------- SDK ----------
 
@@ -795,11 +890,39 @@ export interface SkillScanItem {
 export interface SkillScanGroup { agent: string; root: string; exists: boolean; items: SkillScanItem[] }
 export const skillScanSources = () => invoke<SkillScanGroup[]>("skill_scan_sources");
 export const toolList = () => invoke<ToolEntry[]>("tool_list");
-// CR-093：AI 本地与联网搜索——联网后端配置、本地授权目录
-export interface SearchConfig { backend: "default" | "tavily"; tavilyBaseUrl: string; hasTavilyKey: boolean; timeoutSec: number; maxResults: number; webFetchEnabled: boolean; }
+// CR-093/CR-138：AI 本地与联网搜索——联网后端配置、本地授权目录
+export interface SearchConfig {
+  engines: string[];
+  timeout: number;
+  maxResults: number;
+  cacheTtl: number;
+  market: string;
+  safeSearch: "off" | "moderate" | "strict";
+  webFetch: boolean;
+  tavilyBase: string;
+  hasTavilyKey: boolean;
+  allEngines: string[];
+  platforms: { id: string; name: string }[];
+}
+export interface EngineTestResult { engine: string; ok: boolean; count?: number; failureClass?: string; elapsedMs?: number; message: string; }
 export const searchConfigGet = () => invoke<SearchConfig>("search_config_get");
-export const searchConfigSet = (input: { backend: "default" | "tavily"; tavilyBaseUrl?: string; tavilyKey?: string; timeoutSec?: number; maxResults?: number; webFetchEnabled?: boolean }) =>
-  invoke<void>("search_config_set", { backend: input.backend, tavilyBaseUrl: input.tavilyBaseUrl ?? null, tavilyKey: input.tavilyKey ?? null, timeoutSec: input.timeoutSec ?? null, maxResults: input.maxResults ?? null, webFetchEnabled: input.webFetchEnabled ?? null });
+export const searchConfigSet = (input: {
+  engines?: string[]; tavilyBaseUrl?: string; tavilyKey?: string;
+  timeoutSec?: number; maxResults?: number; cacheTtlMin?: number;
+  safeSearch?: string; bingMarket?: string; webFetchEnabled?: boolean;
+}) =>
+  invoke<void>("search_config_set", {
+    engines: input.engines ?? null,
+    tavilyBaseUrl: input.tavilyBaseUrl ?? null,
+    tavilyKey: input.tavilyKey ?? null,
+    timeoutSec: input.timeoutSec ?? null,
+    maxResults: input.maxResults ?? null,
+    cacheTtlMin: input.cacheTtlMin ?? null,
+    safeSearch: input.safeSearch ?? null,
+    bingMarket: input.bingMarket ?? null,
+    webFetchEnabled: input.webFetchEnabled ?? null,
+  });
+export const searchEngineTest = (engine: string) => invoke<EngineTestResult>("search_engine_test", { engine });
 // CR-104：本地搜索改为会话级授权——默认项目根，额外目录仅本会话有效。
 export interface SearchSessionScope { projectRoot: string | null; extraDirs: string[]; permissionMode: string }
 export const searchSessionScopeGet = (sessionId: string) => invoke<SearchSessionScope>("search_session_scope_get", { sessionId });
@@ -894,6 +1017,9 @@ export interface ChatMessage {
 }
 
 export type ChatEvent =
+  | { type: "turnStarted"; turnId: string; startedAt: number }
+  | { type: "turnAccepted"; userMessageId: string }
+  | { type: "generationStep"; id: string; phase: "start" | "end"; modelMs?: number | null; ttftMs?: number | null }
   /** FEAT-012：已接纳/已持久化真实平台步骤后通知，只刷新统计，不修改消息。 */
   | { type: "sessionStats"; sessionId: string }
   | { type: "delta"; delta: string }
@@ -902,16 +1028,20 @@ export type ChatEvent =
   | { type: "toolUpdate"; toolId: string; content: string }
   | { type: "planUpdate"; items: { text: string; status: "pending" | "in_progress" | "completed" }[] }
   | { type: "toolResult"; toolId: string; content: string; isError: boolean; exitCode?: number | null }
-  | { type: "approvalRequest"; requestId: string; toolName: string; inputJson: string; risk: string }
+  | { type: "approvalRequest"; requestId: string; sessionId?: string; toolName: string; inputJson: string; risk: string; toolTitle?: string; agentTask?: string | null }
+  | { type: "approvalSettled"; requestId: string; status: "allowed" | "denied" | "ended" }
+
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens: number }
-  | { type: "subagent"; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null }
+  | { type: "subagent"; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null; taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null; generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null; toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null }
   /** CR-102：detail 为内核/平台原始错误全文；delayMs 内核重连未知时为 null。 */
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number | null; reason: string; detail?: string | null }
-  | { type: "error"; message: string }
+  | { type: "hostSummary"; content: string; turnId: string }
+  | { type: "error"; message: string; persisted?: boolean; turnId?: string; detail?: string | null; workDurationMs?: number }
   /** CR-037：done 不再携带原 sessionRef；判定结果 + 脱敏指纹，前端据此更新绑定状态。 */
   | {
       type: "done";
       turnId?: string;
+      workDurationMs?: number;
       nativeResumed?: boolean;
       freshContext?: boolean;
       blocked?: boolean;
@@ -986,9 +1116,23 @@ export const chatSessionCreate = (args: {
   effort?: string;
   /** CR-047：显式绑定执行特性；绑定后不可更改。 */
   featureId?: string;
-  /** CR-069：新会话运行通道；缺省 cli（与后端 migrate_session_runner 默认一致）。 */
+  /** CR-069：既有调用缺省 cli。CR-130 普通新会话由调用方显式使用默认值。 */
   runner?: "cli" | "platform";
+  ordinaryDefaults?: boolean;
+  /** 新建平台会话的初始权限，复用草稿时沿用已保存的档位。 */
+  permissionId?: "readonly" | "limited" | "full";
+
 }) => invoke<SessionMeta>("chat_session_create", args);
+
+/** CR-130：原子配置普通会话并返回数据库快照；模型的显式配置同时更新全局偏好。 */
+export const chatSessionConfigure = (args: {
+  id: string;
+  runner?: "cli" | "platform";
+  cliId?: string;
+  providerId?: string;
+  modelId?: string;
+  effort?: string;
+}) => invoke<SessionMeta>("chat_session_update", { ...args, ordinaryConfiguration: true });
 export const chatSessionGet = (id: string) => invoke<SessionMeta>("chat_session_get", { id });
 export const chatSessionUpdate = (args: {
   id: string;
@@ -1009,8 +1153,12 @@ export const chatSessionConfirmFresh = (sessionId: string, expectedBindingRevisi
   invoke<void>("chat_session_confirm_fresh", { sessionId, expectedBindingRevision, reasonCode: reasonCode ?? null });
 export const chatAbort = (sessionId: string) => invoke<void>("chat_abort", { sessionId });
 export const chatStatus = (id: string) => invoke<boolean>("chat_status", { id });
-export const chatApproveTool = (requestId: string, decision: string) =>
-  invoke<void>("chat_approve_tool", { requestId, decision });
+export const chatApproveTool = (requestId: string, decision: string, sessionId = "") =>
+  invoke<void>("chat_approve_tool", { requestId, decision, sessionId });
+export interface PlatformOperation { turnId: string; operationHash: string; tool: string; state: string; startedAt: number; evidence: string | null; confirmedAt: number | null }
+export const chatPlatformOperations = (sessionId: string) => invoke<PlatformOperation[]>("chat_platform_operations", { sessionId });
+export const chatPlatformOperationReconcile = (sessionId: string, turnId: string, operationHash: string, evidence: string, confirmed: boolean) =>
+  invoke<void>("chat_platform_operation_reconcile", { sessionId, turnId, operationHash, evidence, confirmed });
 export const chatSend = (
   payload: { sessionId: string; content: string; refs: ContextRef[]; attachments: AttachmentMeta[]; permissionId?: string },
   onEvent: (ev: ChatEvent) => void
@@ -1087,6 +1235,16 @@ export const serverTestConnection = (draft: {
 export const serverDelete = (id: string) => invoke<void>("server_delete", { id });
 export const serverConnect = (hostId: string) => invoke<void>("server_connect", { hostId });
 export const serverDisconnect = (hostId: string) => invoke<void>("server_disconnect", { hostId });
+export interface HostKeyChallenge {
+  challengeId: string; target: { host: string; port: number; username: string };
+  fingerprint: string; previousFingerprint: string | null; status: "untrusted" | "trusted" | "changed"; expiresAt: number;
+}
+export const serverHostKeyProbe = (target: { hostId?: string; host?: string; port?: number; username?: string }) =>
+  invoke<HostKeyChallenge>("server_host_key_probe", { input: target });
+export const serverHostKeyTrust = (challengeId: string, fingerprint: string) =>
+  invoke<{ fingerprint: string; revision: string }>("server_host_key_trust", { challengeId, fingerprint });
+export const serverHostKeyRevoke = (host: string, port: number, username: string, expectedFingerprint: string) =>
+  invoke<void>("server_host_key_revoke", { host, port, username, expectedFingerprint });
 export const serverTermOpen = (
   hostId: string,
   cols: number,
@@ -1121,10 +1279,23 @@ export const serverExecApproved = (requestId: string) => invoke<ExecResult>("ser
 export const serverExecReject = (requestId: string) => invoke<void>("server_exec_reject", { requestId });
 
 /** CR-059 二期：内置 AI 工具（ssh_exec）的跨进程待审批命令。 */
+/** Dispatch fact only. completed:false is not JobView.completed. */
+export interface DeploymentApprovalView {
+  requestId: string; projectId: string; sessionId: string;
+  planId: string; jobId: string | null; remoteRunId: string | null; hostId: string;
+  manifestHash: string; phase: string; jobState: string | null; completed: false; replayAllowed: false;
+}
 export interface PendingApproval {
   id: string;
   hostId: string;
   hostName: string | null;
+  host: string | null;
+  port: number | null;
+  username: string | null;
+  fingerprint: string | null;
+  operation: { planId: string; manifestHash: string; planRevision?: number; manifest: Record<string, unknown> } | null;
+  status?: string;
+  deployment?: DeploymentApprovalView | null;
   command: string;
   risk: string;
   createdAt: number;
@@ -1132,7 +1303,7 @@ export interface PendingApproval {
 export const serverPendingApprovals = () => invoke<PendingApproval[]>("server_pending_approvals");
 /** 批准时命令在主应用侧执行，结果写回审批记录，供 AI 通过 ssh_exec_status 读取。 */
 export const serverDecideApproval = (requestId: string, decision: "approve" | "reject") =>
-  invoke<{ status: string; executed?: boolean; result?: unknown }>("server_decide_approval", { requestId, decision });
+  invoke<{ status: string; executed?: boolean | null; result?: unknown; deployment?: DeploymentApprovalView | null }>("server_decide_approval", { requestId, decision });
 export const serverMetrics = (hostId: string) => invoke<HostMetrics>("server_metrics", { hostId });
 
 // ---------- 知识库 ----------
@@ -1205,17 +1376,26 @@ export interface KnowledgeHit {
 }
 
 export interface LibraryGrant {
+  deleteAllowed: boolean;
   libraryId: string;
   libraryName: string;
   projectId: string | null;
   readAllowed: boolean;
+  writeAllowed: boolean;
+  recycleAllowed: boolean;
 }
 
 export const kbList = () => invoke<KnowledgeLibrary[]>("kb_list");
 export const kbSave = (name: string, sourceRef: string) => invoke<string>("kb_save", { name, sourceRef });
 export const kbCreateLibrary = (name: string) => invoke<string>("kb_create_library", { name });
-export interface StorageLocation { path: string; defaultPath: string; knowledgeRoot: string; restartRequired: boolean; }
+export interface StorageDirectoryStatus { state: "ready" | "missing" | "creating" | "error"; error: string | null; }
+export interface StorageLocation {
+  path: string; defaultPath: string; knowledgeRoot: string; restartRequired: boolean;
+  activePath?: string; logsRoot?: string;
+  dataStatus?: StorageDirectoryStatus; knowledgeStatus?: StorageDirectoryStatus; logsStatus?: StorageDirectoryStatus;
+}
 export const storageDataDir = () => invoke<StorageLocation>("storage_data_dir");
+export const storageOpenLogs = () => invoke<void>("storage_open_logs");
 export const storageSetDataDir = (path: string | null) => invoke<void>("storage_set_data_dir", { path });
 /** CR-072：更新知识库元信息（名称/负责人/描述）；undefined=保持。 */
 export const kbUpdateMeta = (id: string, meta: { name?: string; owner?: string; description?: string }) =>
@@ -1260,6 +1440,8 @@ export const getAvatarStyle = () => invoke<string>("get_avatar_style");
 export const setAvatarStyle = (style: string) => invoke<void>("set_avatar_style", { style });
 export const kbDelete = (id: string) => invoke<void>("kb_delete", { id });
 export const kbScan = (id: string) => invoke<number>("kb_scan", { id });
+/** CR-126: re-check one library through the unattended scheduler; never a manual full rebuild. */
+export const kbAutoCheck = (id: string) => invoke<void>("kb_auto_check", { libraryId: id });
 export const kbTree = (id: string) => invoke<NoteNode[]>("kb_tree", { id });
 export const kbRead = (libId: string, noteId: string) => invoke<NoteContent>("kb_read", { libId, noteId });
 export const kbCreateFolder = (id: string, parentRelativeUri: string, name: string) =>
@@ -1351,8 +1533,20 @@ export const kbExportFile = (id: string, noteId: string) =>
   invoke<{ cancelled: boolean; exported: boolean }>("kb_export_file", { id, noteId });
 export const kbSearch = (libIds: string[], query: string) => invoke<KnowledgeHit[]>("kb_search", { libIds, query });
 export const kbGrants = (projectId?: string) => invoke<LibraryGrant[]>("kb_grants", { projectId: projectId ?? null });
-export const kbGrantSet = (projectId: string, libraryId: string, readAllowed: boolean) =>
-  invoke<void>("kb_grant_set", { projectId, libraryId, readAllowed });
+export const kbGrantSet = (projectId: string, libraryId: string, readAllowed: boolean, writeAllowed?: boolean, deleteAllowed?: boolean) =>
+  invoke<void>("kb_grant_set", { projectId, libraryId, readAllowed, writeAllowed: writeAllowed ?? null, deleteAllowed: deleteAllowed ?? null });
+export const kbGrantPermissionsSet = (projectId: string, libraryId: string, readAllowed: boolean, writeAllowed: boolean, recycleAllowed: boolean) =>
+  invoke<void>("kb_grant_permissions_set", { projectId, libraryId, readAllowed, writeAllowed, recycleAllowed });
+
+export interface KnowledgePendingOperation {
+  projectId: string; projectName: string; libraryId: string; requestId: string;
+  operation: string; expectedRevision: string; relativeUri: string | null; note: string;
+}
+export const kbOperationsPending = (libraryId: string) =>
+  invoke<{ items: KnowledgePendingOperation[]; total: number }>("kb_operations_pending", { libraryId });
+/** Trusted owner action; never expose this setter to AI tools. */
+export const kbOperationReconcile = (operation: KnowledgePendingOperation, decision: "verified-no-effect" | "verified-result") =>
+  invoke<void>("kb_operation_reconcile", { projectId: operation.projectId, libraryId: operation.libraryId, requestId: operation.requestId, expectedRevision: operation.expectedRevision, decision });
 export const kbGateway = (args: { projectId?: string | null; tool: string; argsJson?: string }) =>
   invoke<unknown>("kb_gateway", {
     projectId: args.projectId ?? null,
@@ -1408,6 +1602,222 @@ export const executionTaskList = (projectId: string, batchId?: string | null) =>
 /** 只读：任务事件时间线（按 seq 正序返回）。 */
 export const executionEventList = (projectId: string, taskId?: string | null, limit = 100) =>
   invoke<ExecutionEvent[]>("execution_event_list", { projectId, taskId: taskId ?? null, limit });
+
+export interface ExecutionPackagePreview {
+  projectId: string; taskId: string; featureId: string | null; taskRevision: number;
+  historyRevisions: number[];
+  currentRevision: number | null; displayedRevision: number | null;
+  packageId: string | null; packageRevision: number | null; packageState: string | null;
+  packageHash: string | null; sourceManifestHash: string | null;
+  stories: { storyId: string; disposition: string; reasonRef: string | null; sourceUri: string | null; sourceHash: string; sourceText: string | null }[];
+  obligations: { obligationId: string; ownerStoryId: string; kind: string; sourceLocator: string; sourceHash: string; text: string | null; applicability: string; applicabilityBasisRef: string | null; methodRef: string | null }[];
+  blockers: string[];
+  canConfirm: boolean;
+}
+
+export interface ExecutionFrozenRuntime {
+  providerId: string; version: string; baseline: string; policyHash: string; capabilityHash: string;
+}
+
+export interface ExecutionWorkerReceipt {
+  id: string; state: string; attemptId: string | null; taskFence: number | null;
+  processIdentity: string | null; worktree: string | null; exitCode: number | null;
+  stopRequested: boolean; unknownSideEffects: boolean; error: string | null; updatedAt: number;
+  artifacts: { manifestHash: string; files: { relativeUri: string; sha256: string; bytes: number }[] } | null;
+}
+
+export interface ExecutionWorkerStatus {
+  task: ExecutionTask;
+  worker: ExecutionWorkerReceipt | null;
+  currentDelivery: { available: false; blockers: string[] } | {
+    available: true; assessment: { technicalReady: boolean; storyStatus: string; blockers: string[] };
+  };
+}
+
+export const executionTaskPackagePreview = (projectId: string, taskId: string, revision?: number) =>
+  invoke<ExecutionPackagePreview>("execution_task_package_preview", { projectId, taskId, revision: revision ?? null });
+export const executionTaskPackageConfirm = (projectId: string, taskId: string, packageId: string, revision: number, expectedPackageHash: string) =>
+  invoke("execution_package_confirm", { projectId, taskId, packageId, revision, expectedPackageHash });
+export const executionFreezePlan = (input: { projectId: string; taskId: string; providerId: string; modelRef: string; effort: string | null }) =>
+  invoke<{ plan: ExecutionPlan; runtime: ExecutionFrozenRuntime }>("execution_runtime_freeze_plan", { input });
+export const executionAuthorizePlan = (projectId: string, planId: string) =>
+  invoke<PlanAuthorization>("execution_plan_authorize", { input: { projectId, planId } });
+export const executionWorkerStatus = (projectId: string, taskId: string) =>
+  invoke<ExecutionWorkerStatus>("execution_worker_status", { projectId, taskId });
+export const executionWorkerStart = (projectId: string, taskId: string, expectedPlanHash: string, requestId: string) =>
+  invoke<ExecutionWorkerStatus>("execution_worker_start", { projectId, taskId, expectedPlanHash, requestId });
+export const executionWorkerStop = (projectId: string, taskId: string, expectedReceiptId: string) =>
+  invoke<ExecutionWorkerStatus>("execution_worker_stop", { projectId, taskId, expectedReceiptId });
+
+// CR107 / FEAT020: current host projections; neither outcomes nor actors are supplied by the UI.
+export interface VerificationCommandSpec {
+  program: string; args: string[]; cwdRelative: string; timeoutMs: number; expectedExitCode: number;
+}
+export interface VerificationContext {
+  projectId: string; taskId: string; attemptId: string; taskFence: number;
+  packageId: string; packageRevision: number; planHash: string; requirementHash: string;
+  sourceManifestHash: string; acHash: string; designHash: string; consumedBaseline: string; environmentFingerprint: string;
+}
+export interface VerificationDelivery {
+  bindingHash: string; artifactManifestHash: string; technicalReady: boolean; storyStatus: string; blockers: string[];
+  obligations: { obligationId: string; kind: string; applicability: string; methodRef: string | null; outcome: string; evidenceIds: string[]; blockers: string[] }[];
+}
+export interface VerificationInstallation {
+  id: string; root: string; version: string; valid: boolean; blockers: string[];
+  helper: { path: string; sha256: string }; runner: { path: string; sha256: string };
+}
+export interface VerificationCapture {
+  exitCode: number | null; outputComplete: boolean | null; treeStopped: boolean | null;
+  timedOut: boolean | null; unknownSideEffects: boolean | null;
+  stdout?: { relativeUri?: string; sha256?: string }; stderr?: { relativeUri?: string; sha256?: string };
+}
+export interface VerificationArtifactManifest {
+  rootUri?: string;
+  files: { relativeUri: string; sha256: string; bytes: number }[];
+}
+export interface VerificationReviewAssessment {
+  obligationId: string; methodRef: string; required: boolean;
+  outcome: string; evidenceIds: string[]; blockers: string[];
+}
+export interface VerificationPlan {
+  planHash: string; obligationId: string; spec: VerificationCommandSpec; bindingHash: string;
+  context: VerificationContext; artifactManifestHash: string; installationId: string;
+  programHash: string; configHash: string; expiresAt: number; createdAt: number; valid: boolean; canRun: boolean; blockers: string[];
+  artifacts?: VerificationArtifactManifest;
+  authorization: { id: string; expiresAt: number; revokedAt: number | null; state: string } | null;
+  launch: { id: string; state: string; createdAt: number; endedAt: number | null; error: string | null; evidenceId: string | null; proof: VerificationCapture | null; proofCurrent: boolean; captureError: string | null; logFiles?: VerificationArtifactManifest | null } | null;
+}
+export interface TaskVerificationSnapshot {
+  projectId: string; taskId: string; canOperate: boolean;
+  delivery: VerificationDelivery | null; deliveryError: string | null;
+  businessPlan?: { planHash: string; phase: string; hashRuleVersion: string; supported: boolean; current: boolean; context?: VerificationContext | null; artifacts?: VerificationArtifactManifest | null } | null;
+  finalReview?: VerificationReviewAssessment | null;
+  installations: VerificationInstallation[]; plans: VerificationPlan[];
+  history: { id: string; createdAt: number; summary: string; outcome: string; detail: string; planHash: string | null; evidenceId: string | null }[];
+  cancelRequested?: boolean;
+  programCandidates?: { label: string; program: string }[];
+  validatedAt?: number;
+  blockers?: string[];
+}
+export interface VerificationVisualConditions {
+  width: number; height: number; scaleMilli: number; theme: string; fixtureHash: string; scenarioId: string; environmentFingerprint: string;
+}
+export interface VerificationReviewInput {
+  obligationId: string; methodRef: string; outcome: string; summary: string;
+  evidenceFiles: string[]; designFiles: string[]; softwareFiles: string[];
+  designConditions: VerificationVisualConditions | null; softwareConditions: VerificationVisualConditions | null; openDifferences: string[];
+}
+export interface VerificationSettlementInput {
+  projectId: string; taskId: string; expectedWorkerReceiptId: string; expectedAttemptId: string;
+  expectedTaskFence: number; expectedPlanHash: string; expectedDeliveryBindingHash: string;
+}
+export const executionVerificationGet = (projectId: string, taskId: string) =>
+  invoke<TaskVerificationSnapshot>("execution_verification_get", { projectId, taskId });
+export const executionVerificationRegister = (projectId: string, taskId: string, root: string) =>
+  invoke<string>("execution_verification_register", { projectId, taskId, root });
+export const executionVerificationPrepare = (projectId: string, taskId: string, installationId: string, obligationId: string, spec: VerificationCommandSpec, expiresAt: number) =>
+  invoke<string>("execution_verification_prepare", { projectId, taskId, installationId, obligationId, spec, expiresAt });
+export const executionVerificationAuthorize = (projectId: string, taskId: string, planHash: string, expiresAt: number) =>
+  invoke<string>("execution_verification_authorize", { projectId, taskId, planHash, expiresAt });
+export const executionVerificationRevoke = (projectId: string, taskId: string, planHash: string, authorizationId: string) =>
+  invoke<void>("execution_verification_revoke", { projectId, taskId, planHash, authorizationId });
+export const executionVerificationRun = (projectId: string, taskId: string, planHash: string, authorizationId: string) =>
+  invoke<string>("execution_verification_run", { projectId, taskId, planHash, authorizationId });
+export const executionVerificationReview = (projectId: string, taskId: string, expectedBindingHash: string, input: VerificationReviewInput) =>
+  invoke<string>("execution_verification_review", { projectId, taskId, expectedBindingHash, input });
+export const executionVerificationSettle = (input: VerificationSettlementInput) =>
+  invoke<ExecutionTask>("execution_verification_settle", { input });
+
+/** FEAT-020 explicit stage-only evidence; this never changes Task or Story acceptance. */
+export type EvidenceStage = "designGate" | "artifactDelivery" | "integratedReview";
+export interface EvidencePrepareRequest {
+  projectId: string; taskId: string; packageId: string; expectedPackageRevision: number;
+  expectedManifestHash: string; stage: EvidenceStage; expiresAt: number;
+}
+export interface EvidenceSourceBytes { relativeUri: string; sourceHash: string; byteHash: string; bytes: number }
+export interface EvidenceSourceObligation {
+  id: string; owner: string; kind: string; sourceHash: string; itemHash: string;
+  applicability: string; basisRef: string | null; behaviorMethodRef: string | null;
+}
+export interface EvidenceStageCheck { id: string; obligationId: string; purpose: string; methodRef: string; expectedRef: string }
+export interface EvidenceArtifactManifest {
+  rootUri: string; manifestHash: string; workspaceRevisionHash: string | null;
+  workspaceRevision?: { baseline: string; trackedPatchHash: string; changes: { relativeUri: string; untracked: boolean; file: { relativeUri: string; sha256: string; bytes: number } | null }[] };
+  files: { relativeUri: string; sha256: string; bytes: number }[];
+}
+export type EvidenceSubject = { kind: "requirementDesignSnapshot"; snapshotHash: string }
+  | { kind: "sealedArtifactCandidate"; context: VerificationContext; artifacts: EvidenceArtifactManifest; workerReceiptHash: string; deliveryBindingHash: string };
+export interface EvidenceOnlyPlan {
+  schemaVersion: string; kind: "evidenceOnly"; request: EvidencePrepareRequest; featureId: string; packageHash: string;
+  taskGuard: { revision: number; attemptId: string | null; fence: number; status: string };
+  sources: EvidenceSourceBytes[]; sourceObligationManifest: EvidenceSourceObligation[]; checks: EvidenceStageCheck[];
+  subject: EvidenceSubject; stageDefinitionHash: string; methodManifestHash: string; inputBindingHash: string;
+  businessWrite: false; businessArtifacts: false;
+}
+export interface EvidencePreparedPlan { planHash: string; evidenceBindingHash: string; immutablePlan: EvidenceOnlyPlan }
+export interface EvidenceRun { runId: string; state: string; revision: number }
+/** Original durable request fact; this does not imply current authority or acceptance. */
+export interface EvidenceRequestProjection {
+  projectId: string; taskId: string; planHash: string; authorizationId: string; requestId: string;
+  run: EvidenceRun | null;
+}
+export interface EvidenceCheckAssessment { id: string; sourceObligationId: string; outcome: string; proofId: string | null; originalEvidenceIds: string[] }
+export interface EvidenceAssessment {
+  run: EvidenceRun; stageConclusion: string; blockers: string[]; stageChecks: EvidenceCheckAssessment[];
+  sourceAcVerification: EvidenceCheckAssessment[]; technicalDeliveryStatus: string;
+  storyAcceptanceStatus: string; releaseStatus: string; usage: number | null;
+}
+export interface EvidenceTaskPackage {
+  id: string; revision: number; featureId: string; sourceManifestHash: string; packageHash: string; state: string;
+  current: boolean; blockers: string[];
+}
+export interface EvidenceAuthorization {
+  id: string; actorRef: string; decisionRef: string; exactScopeHash: string;
+  createdAt: number; expiresAt: number; revokedAt: number | null; current: boolean;
+}
+export interface EvidenceImportableProof {
+  stageCheckId: string; obligationId: string; methodRef: string; available: boolean;
+  outcome: string; originalEvidenceIds: string[]; diagnostics: string[];
+}
+export interface EvidencePlanProjection {
+  plan?: EvidencePreparedPlan; planHash?: string; currentInputs: boolean; blockers: string[];
+  runs: EvidenceAssessment[]; authorizations: EvidenceAuthorization[]; importableProofs: EvidenceImportableProof[];
+  historyTruncated?: boolean; authorizationHistoryTruncated?: boolean;
+}
+export interface EvidenceTaskProjection {
+  projectId: string; taskId: string; storyId: string; featureId: string; packages: EvidenceTaskPackage[];
+  plans: EvidencePlanProjection[]; canOperate: boolean; schemaAvailable: boolean; blockers: string[];
+  packagesTruncated: boolean; historyTruncated: boolean;
+  unsupportedStages: { integratedReview: string };
+}
+export interface EvidenceProofInput {
+  stageCheckId: string; methodRef: string; outcome: "passed" | "failed" | "not-run" | "unknown";
+  summary: string; decisionRef: string; openFindings: string[];
+}
+export const executionEvidenceGet = (projectId: string, taskId: string) =>
+  invoke<EvidenceTaskProjection>("execution_evidence_get", { projectId, taskId });
+export const executionEvidencePrepare = (request: EvidencePrepareRequest) =>
+  invoke<EvidencePreparedPlan>("execution_evidence_prepare", { request });
+export const executionEvidenceConfirm = (request: EvidencePrepareRequest, planHash: string, binding: string, fence: number, decision: string) =>
+  invoke<string>("execution_evidence_confirm", { request, expectedPlanHash: planHash, expectedBinding: binding, expectedFence: fence, decision });
+export const executionEvidenceStart = (projectId: string, taskId: string, planHash: string, authorizationId: string, requestId: string, binding: string) =>
+  invoke<EvidenceRun>("execution_evidence_start", { projectId, taskId, planHash, authorizationId, requestId, expectedBinding: binding });
+export const executionEvidenceAppend = (projectId: string, taskId: string, runId: string, revision: number, input: EvidenceProofInput) =>
+  invoke<[string, number]>("execution_evidence_append", { projectId, taskId, runId, expectedRevision: revision, input });
+export const executionEvidenceImport = (projectId: string, taskId: string, runId: string, revision: number, checkId: string) =>
+  invoke<[string, number]>("execution_evidence_import", { projectId, taskId, runId, expectedRevision: revision, checkId });
+export const executionEvidenceSettle = (projectId: string, taskId: string, runId: string, revision: number, inputBinding: string) =>
+  invoke<EvidenceAssessment>("execution_evidence_settle", { projectId, taskId, runId, expectedRevision: revision, expectedInputBinding: inputBinding });
+export const executionEvidenceQueryPlan = (projectId: string, taskId: string, planHash: string, includeHistory = true) =>
+  invoke<EvidencePlanProjection>("execution_evidence_query_plan", { projectId, taskId, planHash, includeHistory });
+export const executionEvidenceQueryRun = (projectId: string, taskId: string, runId: string) =>
+  invoke<EvidenceAssessment>("execution_evidence_query_run", { projectId, taskId, runId });
+export const executionEvidenceQueryRequest = (projectId: string, taskId: string, planHash: string, authorizationId: string, requestId: string) =>
+  invoke<EvidenceRequestProjection>("execution_evidence_query_request", { projectId, taskId, planHash, authorizationId, requestId });
+export const executionEvidenceRevoke = (projectId: string, taskId: string, planHash: string, authorizationId: string, decision: string) =>
+  invoke<void>("execution_evidence_revoke", { projectId, taskId, planHash, authorizationId, decision });
+export const executionEvidenceReadSource = (projectId: string, taskId: string, planHash: string, authorizationId: string, relativeUri: string, byteHash: string) =>
+  invoke<number[]>("execution_evidence_read_source", { projectId, taskId, planHash, authorizationId, relativeUri, expectedByteHash: byteHash });
 
 /** 只读：同步批次摘要。 */
 export const syncBatchList = (projectId: string) =>
@@ -1523,9 +1933,14 @@ export interface PlanCheck {
   ready: boolean;
 }
 
+export interface TaskPlanCheck extends PlanCheck {
+  runtime: ExecutionFrozenRuntime | null;
+  authorizationState: "missing" | "valid" | "expired" | "revoked" | "unverified";
+}
+
 /** 只读：任务最新执行计划与授权状态；无计划返回 null。 */
 export const planTaskStatus = (projectId: string, taskId: string) =>
-  invoke<PlanCheck | null>("execution_plan_task_status", { projectId, taskId });
+  invoke<TaskPlanCheck | null>("execution_plan_task_status", { projectId, taskId });
 
 export interface ApprovalView {
   id: string;

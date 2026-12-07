@@ -1,0 +1,81 @@
+/* UI-CR135：模型管理 · 供应商拖动落点反馈与列表顶部留白（仅设计演示）。
+   叠在 CR-108 指针排序之上：排序逻辑不变，只增强落点可读性。 */
+
+/* 供应商列表与设置标题之间留出呼吸空间。 */
+.settings-dialog .set-scroll:has(.provider-sort-list) {
+  padding-top: 32px;
+}
+
+/* 拖动中的来源卡降噪，避免和目标落点争夺注意力。 */
+.cr135-sorting .cr135-sort-source {
+  opacity: .55;
+  border-style: dashed !important;
+}
+
+.cr135-sorting .provider-card {
+  position: relative;
+}
+
+.cr135-sorting .cr135-sort-source > .provider-h,
+.cr135-sorting .cr135-sort-source > .model-head {
+  background: var(--surface-2);
+}
+
+/* 目标卡轻着色；插入线加粗并带左侧圆点，明确“落到这里”。 */
+.cr135-sorting .provider-card.drop-before,
+.cr135-sorting .provider-card.drop-after,
+.cr135-sorting .model-item.drop-before,
+.cr135-sorting .model-item.drop-after {
+  border-color: var(--primary-line) !important;
+  background: var(--primary-soft);
+}
+
+.cr135-sorting .provider-card.drop-before,
+.cr135-sorting .provider-card.drop-before.open {
+  box-shadow: 0 -3px 0 0 var(--primary);
+}
+
+.cr135-sorting .provider-card.drop-after,
+.cr135-sorting .provider-card.drop-after.open {
+  box-shadow: 0 3px 0 0 var(--primary);
+}
+
+.cr135-sorting .provider-card.drop-before::before,
+.cr135-sorting .provider-card.drop-after::before,
+.cr135-sorting .model-item.drop-before::before,
+.cr135-sorting .model-item.drop-after::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  z-index: 4;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+  pointer-events: none;
+}
+
+.cr135-sorting .provider-card.drop-before::before,
+.cr135-sorting .model-item.drop-before::before {
+  top: 3px;
+}
+
+.cr135-sorting .provider-card.drop-after::before,
+.cr135-sorting .model-item.drop-after::before {
+  bottom: 3px;
+}
+
+.cr135-sorting .model-item.drop-before::after,
+.cr135-sorting .model-item.drop-after::after {
+  height: 3px !important;
+  border-radius: 2px;
+  background: var(--primary) !important;
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+
+@media (max-width: 720px) {
+  .settings-dialog .set-scroll:has(.provider-sort-list) {
+    padding-top: 24px;
+  }
+}

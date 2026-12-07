@@ -72,6 +72,9 @@ export interface KnowledgeWindow {
 export function listChildren(libraryId: string, parentId = '', cursor?: string | null, limit = 200, requestId?: string) {
   return invoke<KnowledgeDirectoryPage>('kb_list_children', { libraryId, parentId, cursor: cursor ?? null, limit, requestId: requestId ?? null });
 }
+export const readLiveDirectory = (libraryId: string, parentUri: string, cursor: string | null, session: string) =>
+  invoke<KnowledgeDirectoryPage>('kb_live_directory_page', { libraryId, parentUri, cursor, limit: 200, session });
+export const closeLiveDirectory = (libraryId: string, session: string) => invoke<void>('kb_live_directory_close', { libraryId, session });
 export function scanDirectory(libraryId: string, parentId = '') {
   return invoke<KnowledgeTask>('kb_scan_start', { libraryId, parentId });
 }
@@ -117,6 +120,31 @@ export function getIndexPublication(libraryId: string) {
 }
 export function cancelIndexTask(libraryId: string, taskId: string) {
   return invoke<KnowledgeIndexTask>('kb_index_cancel', { libraryId, taskId });
+}
+/** CR-126: unattended full-text + link + entity graph synchronization. */
+export type KnowledgeAutoState = 'idle' | 'queued' | 'running' | 'ready' | 'failed';
+export interface KnowledgeAutoStatus {
+  libraryId: string;
+  state: KnowledgeAutoState;
+  phase: string;
+  reason: string;
+  taskId: string | null;
+  generation: number | null;
+  snapshotEpoch: string | null;
+  activeGeneration: number | null;
+  entityGeneration: number | null;
+  processedFiles: number;
+  linkCount: number | null;
+  lastRunAt: number | null;
+  lastCheckedAt: number | null;
+  lastError: string | null;
+  modelState: 'local' | 'ready' | 'paused' | 'unavailable' | 'retrying' | string;
+  modelError: string | null;
+  modelRetryAt: number | null;
+  updatedAt: number | null;
+}
+export function getAutoStatus(libraryId: string) {
+  return invoke<KnowledgeAutoStatus>('kb_auto_status', { libraryId });
 }
 export interface KnowledgeDocumentSearch {
   docId: string;

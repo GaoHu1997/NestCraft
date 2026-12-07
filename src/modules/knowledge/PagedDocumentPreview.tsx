@@ -3,7 +3,7 @@ import { getDocument, GlobalWorkerOptions, PDFDataRangeTransport, TextLayer, typ
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { kbPreviewOpen, kbPreviewRead, kbPreviewClose, type KnowledgePreview } from '@/api/knowledge-preview';
 import type { KnowledgeFileInfo } from '@/api';
-import { OfficeConverterCard } from './OfficeConverterCard';
+
 import './document-preview.css';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -16,42 +16,10 @@ export interface PreviewNavigation {
   outlineStatus: PreviewOutlineStatus; activeOutlineId: string | null;
 }
 export function isPagedDocument(info: KnowledgeFileInfo | undefined): boolean {
-  return !!info && /\.(pdf|docx?|dot|rtf|pptx?|pps|pot|xlsx?)$/i.test(info.relativeUri);
+  return !!info && /\.pdf$/i.test(info.relativeUri);
 }
 function bytesOf(value: string): Uint8Array {
   const text = atob(value); return Uint8Array.from(text, char => char.charCodeAt(0));
-}
-function previewLabel(info: KnowledgeFileInfo) {
-  const ext = info.relativeUri.split('.').pop()?.toLowerCase() ?? '';
-  return ext === 'pdf' ? 'PDF 原件' : /^xls/.test(ext) ? 'Excel · 打印页预览' : /^(ppt|pps|pot)/.test(ext) ? 'PPT · 转换预览' : 'Word · 转换预览';
-}
-function slideDeck(info: KnowledgeFileInfo) { return /\.(pptx?|pps|pot)$/i.test(info.relativeUri); }
-function genericSlideTitle(title: string) { return /^(?:slide|幻灯片|第?\s*\d+\s*页?)\s*\d*$/i.test(title.replace(/\s+/g, ' ').trim()); }
-async function inferredSlideTitle(pdf: PDFDocumentProxy, pageNumber: number): Promise<string | null> {
-  const page = await pdf.getPage(pageNumber);
-  const content = await page.getTextContent();
-  const viewport = page.getViewport({ scale: 1 });
-  const lines = new Map<number, { x: number; size: number; text: string }[]>();
-  const sizes: number[] = [];
-  for (const item of content.items) {
-    if (!('str' in item) || !item.str) continue;
-    const transform = item.transform;
-    const size = Math.hypot(transform[0], transform[1]);
-    const y = viewport.convertToViewportPoint(transform[4], transform[5])[1];
-    if (!Number.isFinite(size) || !Number.isFinite(y)) continue;
-    if (item.str.trim()) sizes.push(size);
-    const key = Math.round(y / 3) * 3;
-    const line = lines.get(key) ?? [];
-    line.push({ x: transform[4], size, text: item.str }); lines.set(key, line);
-  }
-  if (!sizes.length) return null;
-  const median = [...sizes].sort((a, b) => a - b)[Math.floor(sizes.length / 2)];
-  const candidates = [...lines.entries()].map(([y, parts]) => {
-    parts.sort((a, b) => a.x - b.x);
-    return { y, size: Math.max(...parts.map(part => part.size)), text: parts.map(part => part.text).join('').replace(/\s+/g, ' ').trim() };
-  }).filter(line => line.y < viewport.height * .62 && line.size >= Math.max(14, median * 1.35) && line.text.length >= 2 && line.text.length <= 160 && !genericSlideTitle(line.text));
-  candidates.sort((a, b) => b.size - a.size || a.y - b.y);
-  return candidates[0]?.text || null;
 }
 async function destination(pdf: PDFDocumentProxy, raw: string | unknown[] | null): Promise<{ page: number; fraction: number } | null> {
   try {
@@ -69,8 +37,8 @@ async function destination(pdf: PDFDocumentProxy, raw: string | unknown[] | null
     return { page, fraction };
   } catch { return null; }
 }
-async function readPdfOutline(pdf: PDFDocumentProxy, info: KnowledgeFileInfo, cancelled: () => boolean): Promise<PreviewOutlineEntry[]> {
-  const slide = slideDeck(info);
+async function readPdfOutline(pdf: PDFDocumentProxy, cancelled: () => boolean): Promise<PreviewOutlineEntry[]> {
+
   const raw = await pdf.getOutline();
   const outline: PreviewOutlineEntry[] = [];
   const pending: { id: string; title: string; depth: number; dest: string | unknown[] | null }[] = [];
@@ -86,21 +54,12 @@ async function readPdfOutline(pdf: PDFDocumentProxy, info: KnowledgeFileInfo, ca
   };
   visit(raw ?? [], 0, 'outline-');
   if (pending.length > 1200) throw new Error('PDF outline exceeds the safe limit');
-  if (slide && !pending.length) {
-    if (pdf.numPages > 240) return [];
-    for (let page = 1; page <= pdf.numPages; page++) {
-      if (cancelled()) return [];
-      const title = await inferredSlideTitle(pdf, page);
-      if (title) outline.push({ id: `slide-${page}`, title, depth: 0, page, fraction: 0 });
-    }
-    return outline;
-  }
+
   for (const item of pending) {
     if (cancelled()) return [];
     let title = item.title;
     const target = await destination(pdf, item.dest);
     if (!target) continue;
-    if (slide && genericSlideTitle(title)) title = await inferredSlideTitle(pdf, target.page) ?? '';
     if (!title) continue;
     outline.push({ id: item.id, title, depth: item.depth, ...target });
   }
@@ -109,23 +68,23 @@ async function readPdfOutline(pdf: PDFDocumentProxy, info: KnowledgeFileInfo, ca
 export function previewFailure(error: unknown): { title: string; message: string; retry: boolean; download: boolean } {
   const raw = error instanceof Error ? error.message : String(error);
   if (/PASSWORD|PasswordException|password/i.test(raw)) return { title: '文件已加密', message: '当前不支持打开加密文件，可下载原件后使用本机应用查看。', retry: false, download: true };
-  if (/CONVERTER_UNAVAILABLE/.test(raw)) return { title: '本机转换组件不可用', message: '未找到本机 Office 转换组件。组件就绪后可重试，也可下载原件。', retry: true, download: true };
   if (/SOURCE_CHANGED|SOURCE_INVALID|STALE/.test(raw)) return { title: '原件已变化或源不可用', message: '当前页面不再代表原件，请检查知识库源后重新读取。', retry: true, download: true };
   if (/MISSING|不存在/.test(raw)) return { title: '原件不存在', message: '文件可能已移动或删除，请刷新目录后重新选择。', retry: false, download: false };
   if (/ACCESS_DENIED|不可读取|权限|被占用/.test(raw)) return { title: '没有本机读取权限或文件被占用', message: '恢复本机文件读取权限或关闭占用程序后重试。', retry: true, download: false };
+  if (/InvalidPDFException|Invalid PDF|CORRUPT|EMPTY_FILE/.test(raw)) return { title: 'PDF 无法解析', message: `原件保留。${raw.replace(/^[A-Z_]+:\s*/, '').slice(0, 240)}`, retry: true, download: true };
   if (/CANCELLED/.test(raw)) return { title: '已取消预览', message: '原件未改变，可重新开始。', retry: true, download: true };
   if (/UNSUPPORTED|FORMAT_UNSUPPORTED|TOO_LARGE/.test(raw)) return { title: '此文件暂不支持预览', message: raw.replace(/^[A-Z_]+:\s*/, ''), retry: false, download: true };
-  return { title: /TIMEOUT/.test(raw) ? '预览超时' : '预览生成失败', message: /TIMEOUT/.test(raw) ? '本机转换或页面读取超时，原件未改变，可重试。' : `文件损坏或无法解析。${raw.replace(/^[A-Z_]+:\s*/, '').slice(0, 240)}`, retry: true, download: true };
+  return { title: /TIMEOUT/.test(raw) ? '预览超时' : 'PDF 读取失败', message: /TIMEOUT/.test(raw) ? 'PDF 页面读取超时，原件未改变，可重试。' : `PDF 无法解析。${raw.replace(/^[A-Z_]+:\s*/, '').slice(0, 240)}`, retry: true, download: true };
 }
 
 /** UI-CR048-KB-v7: continuous pages, bounded canvas window and IPC range reads. */
-export function PagedDocumentPreview({ libraryId, info, visible, exporting, onExport, onNavigation, requestedPage, onRefreshDirectory, onOpenPlugins }: {
+export function PagedDocumentPreview({ libraryId, info, visible, exporting, onExport, onNavigation, requestedPage, onRefreshDirectory }: {
   libraryId: string; info: KnowledgeFileInfo; visible: boolean; exporting?: boolean; onExport: () => void;
-  onNavigation: (state: PreviewNavigation | null) => void; requestedPage?: { page: number; fraction?: number; itemId?: string };
+  onNavigation: (state: PreviewNavigation | null) => void; requestedPage?: { page: number; fraction?: number; itemId?: string; sequence?: number; focus?: boolean };
   onRefreshDirectory: () => void;
-  onOpenPlugins?: () => void;
+
 }) {
-  const [phase, setPhase] = useState<'loading' | 'converting' | 'ready' | 'failed'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [error, setError] = useState('');
   const [page, setPage] = useState(1); const [pages, setPages] = useState(0);
   const [outline, setOutline] = useState<{ status: PreviewOutlineStatus; entries: PreviewOutlineEntry[] }>({ status: 'loading', entries: [] });
@@ -140,7 +99,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
   const zoomAnchor = useRef<{ page: number; fraction: number } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null); const requestRef = useRef('');
   const navRef = useRef(onNavigation); navRef.current = onNavigation;
-  const label = previewLabel(info);
+
   const cancel = useCallback(() => {
     const request = requestRef.current; requestRef.current = '';
     if (request) void kbPreviewClose(libraryId, request).catch(() => undefined);
@@ -160,7 +119,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
       setOutline({ status: 'error', entries: [] }); navRef.current(null); void loading?.destroy().catch(() => undefined);
       void kbPreviewClose(libraryId, requestId).catch(() => undefined);
     };
-    setPhase(/\.pdf$/i.test(info.relativeUri) ? 'loading' : 'converting');
+    setPhase('loading');
     void (async () => {
       const preview: KnowledgePreview = await kbPreviewOpen(libraryId, info.noteId, requestId);
       if (!alive || requestRef.current !== requestId) { await kbPreviewClose(libraryId, requestId); return; }
@@ -205,7 +164,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
       if (!alive || requestRef.current !== requestId) { await pdf.destroy(); return; }
       if (!pdf.numPages || pdf.numPages > 10000) throw new Error('TOO_LARGE: 页数为空或超过10000页');
       documentRef.current = pdf; setPages(pdf.numPages); setPhase('ready');
-      void readPdfOutline(pdf, info, () => !alive || requestRef.current !== requestId).then(entries => {
+      void readPdfOutline(pdf, () => !alive || requestRef.current !== requestId).then(entries => {
         if (!alive || requestRef.current !== requestId) return;
         setOutline({ status: entries.length ? 'ready' : 'empty', entries });
       }).catch(() => {
@@ -269,7 +228,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
     stage.scrollTop += rect.top - stage.getBoundingClientRect().top + rect.height * fraction - 12;
     scrollState();
   }, [scrollState]);
-  useLayoutEffect(() => { if (phase === 'ready' && requestedPage) { outlineAnchor.current = requestedPage; jump(requestedPage.page, requestedPage.fraction); } }, [phase, requestedPage, jump]);
+  useLayoutEffect(() => { if (phase === 'ready' && requestedPage) { outlineAnchor.current = requestedPage; jump(requestedPage.page, requestedPage.fraction); if (requestedPage.focus) stageRef.current?.focus({ preventScroll: true }); } }, [phase, requestedPage, jump]);
   useLayoutEffect(() => {
     if (zoomAnchor.current) { const anchor = zoomAnchor.current; zoomAnchor.current = null; jump(anchor.page, anchor.fraction); }
     else if (outlineAnchor.current) jump(outlineAnchor.current.page, outlineAnchor.current.fraction);
@@ -293,12 +252,12 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
     setZoom(value);
   };
   const failure = previewFailure(error);
-  const converterMissing = phase === 'failed' && /CONVERTER_UNAVAILABLE/.test(error);
+
   const manualScroll = () => { outlineAnchor.current = null; };
   return <div className="kp-paged-document" data-design-version="UI-CR048-KB-v8" data-note-id={info.noteId}>
-    {phase === 'ready' && <div className="kp-preview-toolbar"><span>第 {page} / {pages} 页 · 连续阅读</span><select aria-label="缩放" value={zoom} onChange={event => changeZoom(event.target.value)}><option value="fit">适合宽度</option><option value="100">100%</option><option value="125">125%</option></select>{label.startsWith('Excel') && <span className="caption">按原件打印范围</span>}</div>}
-    <div className="kp-preview-stage" ref={stageRef} tabIndex={0} onScroll={scrollState} onWheel={manualScroll} onTouchStart={manualScroll} onPointerDown={manualScroll} onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) manualScroll(); }} aria-label="文档连续阅读区" aria-busy={phase === 'loading' || phase === 'converting'}>
-      {converterMissing ? <OfficeConverterCard fileName={info.title} exporting={exporting} onRetry={() => setGeneration(value => value + 1)} onExport={onExport} onRefreshDirectory={onRefreshDirectory} onOpenPlugins={onOpenPlugins} /> : phase === 'ready' && documentRef.current ? <div className="kp-continuous-pages" ref={listRef}>
+    {phase === 'ready' && <div className="kp-preview-toolbar"><span>第 {page} / {pages} 页 · 连续阅读</span><select aria-label="缩放" value={zoom} onChange={event => changeZoom(event.target.value)}><option value="fit">适合宽度</option><option value="100">100%</option><option value="125">125%</option></select></div>}
+    <div className="kp-preview-stage" ref={stageRef} tabIndex={0} onScroll={scrollState} onWheel={manualScroll} onTouchStart={manualScroll} onPointerDown={manualScroll} onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) manualScroll(); }} aria-label="文档连续阅读区" aria-busy={phase === 'loading'}>
+      {phase === 'ready' && documentRef.current ? <div className="kp-continuous-pages" ref={listRef}>
         {numPages.map(number => {
           const size = scalePage(sizes[number] ?? sizes[1] ?? { width: 595, height: 842 });
           return <section className="kp-page-slot" key={number} data-page={number} aria-label={`第 ${number} 页`}>
@@ -307,7 +266,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
             </div><div className="kp-page-number">第 {number} 页</div>
           </section>;
         })}
-      </div> : <section className="kp-preview-state" role={phase === 'failed' ? 'alert' : 'status'}><h2>{phase === 'converting' ? '正在准备转换预览' : phase === 'loading' ? '正在读取原件' : failure.title}</h2><p>{phase === 'converting' ? '本机正在处理文档，当前总页数未知。' : phase === 'loading' ? '正在核对文件版本并读取页面…' : failure.message}</p>{phase !== 'failed' ? <button className="btn" onClick={cancel}>取消</button> : <>{failure.retry && <button className="btn" onClick={() => setGeneration(value => value + 1)}>重试</button>}{failure.download && <button className="btn" disabled={exporting} onClick={onExport}>下载原件</button>}{!failure.download && <button className="btn" onClick={onRefreshDirectory}>刷新目录</button>}</>}</section>}
+      </div> : <section className="kp-preview-state" role={phase === 'failed' ? 'alert' : 'status'}><h2>{phase === 'loading' ? '正在读取原件' : failure.title}</h2><p>{phase === 'loading' ? '正在核对文件版本并读取页面…' : failure.message}</p>{phase !== 'failed' ? <button className="btn" onClick={cancel}>取消</button> : <>{failure.retry && <button className="btn" onClick={() => setGeneration(value => value + 1)}>重试</button>}{failure.download && <button className="btn" disabled={exporting} onClick={onExport}>下载原件</button>}{!failure.download && <button className="btn" onClick={onRefreshDirectory}>刷新目录</button>}</>}</section>}
     </div>
   </div>;
 }

@@ -1,20 +1,22 @@
 import { memo, forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { Icon } from '@/components/icons';
 import { FileTypeIcon, fileKindOf } from '@/components/file-type-icon';
 import * as perf from '@/api/knowledge-performance';
 import type { KnowledgeEntry } from '@/api/knowledge-performance';
-import { DirectoryModel, directoryPathSegments, directoryUriAt, findDirectoryId, resolveTreeLead, type DirectoryRow } from './performanceModel';
+import { DirectoryModel, directoryPathSegments, directoryUriAt, findDirectoryId, resolveTreeLead } from './performanceModel';
 import './knowledge-performance.css';
 import './zy-doc.css';
 
 const ROW = 35;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const terminal = new Set(['completed', 'cancelled', 'failed', 'interrupted']);
+const retryable = /BUSY_RETRY|DIRECTORY_CHANGED|database is locked/;
 export interface KnowledgeTreeHandle { refresh: (parentUri?: string) => Promise<void>; }
 export type DocCreateKind = "markdown" | "html" | "folder" | "diagram";
 interface Props {
   libraryId: string; visible: boolean; model: DirectoryModel; selected: string | null; disabled?: boolean;
   onEntries: (parentId: string, entries: KnowledgeEntry[], complete: boolean) => void; onOpen: (entry: KnowledgeEntry) => void;
+  onSourceError?: (error: string | null) => void;
   onFolder: (entry: KnowledgeEntry) => void; onCreateFolder: (uri: string) => void; onCreateDocument: (uri: string) => void;
   onCreate?: (parentUri: string, kind: DocCreateKind) => void;
   canCreateDiagram?: boolean;
@@ -37,29 +39,77 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
   const leadIndex = useRef(0);
   const viewport = useRef<HTMLDivElement>(null);
   const refresh = useCallback(() => { if (live.current) setVersion(v => v + 1); }, []);
-  const load = useCallback(async (parentId: string, append = false) => {
-    if (!shown.current || !live.current) return;
-    const page = model.page(parentId); if (page.loading || (append && !page.cursor)) return;
-    const token = model.begin(parentId); refresh();
-    try {
-      const response = await perf.listChildren(libraryId, parentId, append ? page.cursor : null, 200, crypto.randomUUID());
-      if (!live.current || !shown.current || page.request !== token) return;
-      if (model.accept(parentId, token, response, append) && response.scanState === 'ready') callbacks.current.onEntries(parentId, response.items, response.complete && !append);
-    } catch (error) { model.fail(parentId, token, message(error)); }
-    refresh();
-  }, [libraryId, model, refresh]);
-  const rescan = useCallback(async (parentId: string) => {
-    if (!live.current || callbacks.current.disabled) return;
+  const requests = useRef(new Map<string, Promise<void>>());
+  const session = useRef(crypto.randomUUID());
+  const load = useCallback((parentId: string, append = false): Promise<void> => {
+    if (!shown.current || !live.current) return Promise.resolve();
+    const existing = requests.current.get(parentId);
+    if (existing) return existing;
     const page = model.page(parentId);
-    if (page.taskId && !terminal.has(page.task?.phase ?? 'queued')) return;
-    const token = model.begin(parentId); refresh();
-    try {
-      const task = await perf.scanDirectory(libraryId, parentId);
-      if (!live.current || page.request !== token) return;
-      if (task.libraryId !== libraryId || task.kind !== 'directory') throw new Error('目录任务身份不一致');
-      page.taskId = task.id; page.task = task; page.state = 'pending'; page.loading = false; model.version++;
-    } catch (error) { model.fail(parentId, token, message(error)); }
-    refresh();
+    if (append && !page.cursor) return Promise.resolve();
+    const uri = parentId ? model.entries.get(parentId)?.relativeUri : '';
+    if (uri === undefined) return Promise.resolve();
+    const token = model.begin(parentId);
+    const valid = () => live.current && shown.current && page.request === token;
+    const request = (async () => {
+      const read = async (cursor: string | null) => {
+        for (let retry = 0; ; retry++) {
+          try { return await perf.readLiveDirectory(libraryId, uri, cursor, session.current); }
+          catch (error) {
+            if (!valid() || retry >= 4 || !retryable.test(message(error))) throw error;
+            await new Promise(resolve => window.setTimeout(resolve, 35 * (2 ** retry)));
+          }
+        }
+      };
+      try {
+        let response;
+        const wanted = page.ids.length + (append ? 1 : 0);
+        try { response = await read(append ? page.cursor : null); }
+        catch (error) {
+          if (!append || !message(error).includes('CURSOR_EXPIRED') || !valid()) throw error;
+          append = false;
+          response = await read(null);
+        }
+        if (response.scanState !== 'ready') throw new Error(response.error ?? 'DIRECTORY_READ_FAILED');
+        if (!append) {
+          const items = [...response.items];
+          while (valid() && response.nextCursor && items.length < wanted) {
+            const next = await read(response.nextCursor);
+            if (next.directoryRevision !== response.directoryRevision) throw new Error('DIRECTORY_CHANGED');
+            items.push(...next.items);
+            response = next;
+          }
+          response = { ...response, items };
+        }
+        if (!valid()) return;
+        if (parentId === '') callbacks.current.onSourceError?.(null);
+        const same = !append && page.ids.length === response.items.length && page.ids.every((id, i) => {
+          const entry = model.entries.get(id), next = response.items[i];
+          return entry?.id === next.id && entry.noteId === next.noteId && entry.relativeUri === next.relativeUri && entry.sourceRevision === next.sourceRevision;
+        });
+        const alreadyReady = page.state === 'ready';
+        if (model.accept(parentId, token, response, append) && (!same || !alreadyReady)) {
+          callbacks.current.onEntries(parentId, response.items, response.complete && !append);
+          refresh();
+        }
+      } catch (error) {
+        if (!valid()) return;
+        const failure = message(error);
+        model.fail(parentId, token, failure);
+        if (parentId === '' && /SOURCE_UNAVAILABLE|LIBRARY_UNAVAILABLE|SOURCE_CHANGED/.test(failure)) {
+          if (/LIBRARY_UNAVAILABLE|SOURCE_CHANGED/.test(failure)) {
+            for (const id of [...page.ids]) model.removeSubtree(id);
+            page.ids = []; page.cursor = null;
+          }
+          callbacks.current.onSourceError?.(failure);
+        }
+        refresh();
+      }
+    })().finally(() => {
+      if (requests.current.get(parentId) === request) requests.current.delete(parentId);
+    });
+    requests.current.set(parentId, request);
+    return request;
   }, [libraryId, model, refresh]);
   /** Resolve an arbitrary directory URI to its loaded page id, loading parents page by page. */
   const locate = useCallback(async (uri: string): Promise<string | null> => {
@@ -87,51 +137,60 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
   }, [load, model]);
   const refreshTree = useCallback(async (parentUri = '') => {
     const parent = await locate(parentUri);
-    if (parent === null) { await rescan(''); return; }
-    if (!parent) {
-      // Root refresh also revalidates every already-loaded subtree so source revisions propagate.
-      for (const parentId of ['', ...[...model.pages.keys()].filter(id => id !== '')]) {
-        await rescan(parentId);
-      }
-      return;
-    }
-    // The refreshed directory must be open so a newly created child row becomes visible.
-    model.expanded.add(parent); model.version++; refresh();
-    await rescan(parent);
-  }, [locate, model, refresh, rescan]);
+    if (parent === null) { await load(''); return; }
+    if (parent) { model.expanded.add(parent); model.version++; refresh(); }
+    await load(parent);
+  }, [load, locate, model, refresh]);
   useImperativeHandle(ref, () => ({ refresh: refreshTree }), [refreshTree]);
 
   useEffect(() => {
     live.current = true;
-    return () => { live.current = false; model.invalidateRequests(); };
-  }, [model]);
-  useEffect(() => {
-    if (!visible) { model.invalidateRequests(); return; }
-    if (!model.pages.get('')?.taskId) void load('');
-    let alive = true, timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      for (const [parentId, page] of model.pages) {
-        if (!alive || !shown.current) break;
-        if (!page.taskId || (page.task && terminal.has(page.task.phase))) continue;
-        const taskId = page.taskId;
-        try {
-          const task = await perf.getTask(libraryId, taskId);
-          if (!alive || !live.current || page.taskId !== taskId) continue;
-          if (task.libraryId !== libraryId || task.id !== taskId || task.kind !== 'directory') throw new Error('返回的目录任务身份不一致');
-          page.task = task; model.version++; refresh();
-          if (task.phase === 'completed') {
-            if (task.completedCoverage !== 'directory') { page.error = '任务未确认目录发布，请重试。'; refresh(); }
-            else { page.taskId = null; page.loading = false; await load(parentId); }
-          } else if (terminal.has(task.phase)) {
-            page.loading = false; page.error = task.error || (task.phase === 'cancelled' ? '目录盘点已取消，未发布新目录。' : '目录盘点未完成，请重试。'); refresh();
-          }
-        } catch (error) { if (alive && live.current) { page.error = `任务状态读取失败：${message(error)}`; refresh(); } }
-      }
-      if (alive && shown.current) timer = setTimeout(poll, 500);
+    const token = session.current;
+    return () => {
+      live.current = false;
+      model.invalidateRequests();
+      requests.current.clear();
+      void perf.closeLiveDirectory(libraryId, token).catch(() => undefined);
     };
-    void poll();
-    return () => { alive = false; clearTimeout(timer); };
-  }, [visible, libraryId, model, load, refresh]);
+  }, [libraryId, model]);
+  useEffect(() => {
+    if (!visible) { model.invalidateRequests(); requests.current.clear(); return; }
+    let alive = true;
+    let timer = 0;
+    let pending: Set<string> | null = new Set();
+    const recheck = async (parents: Set<string> | null, fallback = false) => {
+      const targets = [...model.pages.keys()].filter(id => {
+        if (id && !model.expanded.has(id)) return false;
+        const uri = id ? model.entries.get(id)?.relativeUri : '';
+        // At fallback cadence also re-arm watches that were lost while the root was unavailable.
+        return uri !== undefined && (parents === null || parents.has(uri));
+      });
+      if ((parents === null || parents.has('')) && !targets.includes('')) targets.unshift('');
+      for (const id of targets) {
+        if (!alive || !shown.current) return;
+        if (!fallback && requests.current.has(id)) await requests.current.get(id);
+        if (alive && shown.current) await load(id);
+      }
+    };
+    const focus = () => { void recheck(null); };
+    const subscription = listen<{ libraryId: string; parents: string[] | null }>('kb-live-directory', ({ payload }) => {
+      if (!alive || payload.libraryId !== libraryId) return;
+      if (payload.parents === null) pending = null;
+      else if (pending) for (const parent of payload.parents) pending.add(parent);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { const changes = pending; pending = new Set(); void recheck(changes); }, 85);
+    });
+    void subscription.catch(() => undefined).then(() => { if (alive) void recheck(null); });
+    window.addEventListener('focus', focus);
+    const fallback = window.setInterval(() => { if (document.visibilityState !== 'hidden') void recheck(null, true); }, 5000);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      window.clearInterval(fallback);
+      window.removeEventListener('focus', focus);
+      void subscription.then(unlisten => unlisten()).catch(() => undefined);
+    };
+  }, [visible, libraryId, model, load]);
   useLayoutEffect(() => {
     const element = viewport.current; if (!element) return;
     element.scrollTop = model.scrollTop;
@@ -145,24 +204,44 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
   useEffect(() => {
     if (!lead) return;
     leadIndex.current = lead.index;
-    if (focusKey && lead.key !== focusKey) { setFocusKey(lead.key); return; }
-    const element = viewport.current;
-    if (!focusKey || !element) return;
-    if (lead.index * ROW < element.scrollTop) element.scrollTop = lead.index * ROW;
-    else if ((lead.index + 1) * ROW > element.scrollTop + element.clientHeight) element.scrollTop = (lead.index + 1) * ROW - element.clientHeight;
+    // Paging and file events can update the logical keyboard lead. Only an
+    // explicit navigation action should scroll it into view.
+    if (focusKey && lead.key !== focusKey) setFocusKey(lead.key);
   }, [lead, focusKey]);
   const start = Math.max(0, Math.floor(top / ROW) - 5), end = Math.min(rows.length, Math.ceil((top + height) / ROW) + 5);
-  const cancel = async (parentId: string) => {
-    const page = model.page(parentId); if (!page.taskId) return;
-    try {
-      const taskId = page.taskId, task = await perf.cancelTask(libraryId, taskId);
-      if (!live.current || page.taskId !== taskId || task.id !== taskId || task.libraryId !== libraryId) return;
-      page.task = task; model.version++; refresh();
-    } catch (error) { page.error = `取消未确认：${message(error)}`; refresh(); }
-  };
+  // CR-123: directory pagination follows the viewport instead of a "load more" row.
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    const run = async () => {
+      while (!cancelled && live.current && shown.current) {
+        const currentRows = model.rows();
+        if (!currentRows.length) break;
+        const reachable = new Set<string>(['']);
+        for (const row of currentRows) if (row.entry?.isDir && model.expanded.has(row.entry.id)) reachable.add(row.entry.id);
+        const element = viewport.current;
+        const scrollTop = element?.scrollTop ?? model.scrollTop;
+        const viewHeight = element?.clientHeight ?? height;
+        let nextParent: string | null = null;
+        for (const parentId of reachable) {
+          const page = model.page(parentId);
+          if (!page.cursor || page.loading || page.error) continue;
+          let last = -1;
+          for (let index = currentRows.length - 1; index >= 0; index--) if (currentRows[index].parentId === parentId) { last = index; break; }
+          if (last >= 0 && (last + 1) * ROW <= scrollTop + viewHeight + ROW * 4) { nextParent = parentId; break; }
+        }
+        if (nextParent === null) break;
+        const before = model.page(nextParent).cursor;
+        await load(nextParent, true);
+        if (model.page(nextParent).cursor === before) break;
+      }
+    };
+    const timer = window.setTimeout(() => { void run(); }, 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [visible, model, model.version, load, top, height]);
   const toggle = (entry: KnowledgeEntry) => {
     if (model.expanded.has(entry.id)) model.expanded.delete(entry.id);
-    else { model.expanded.add(entry.id); if (!model.pages.has(entry.id)) void load(entry.id); }
+    else { model.expanded.add(entry.id); void load(entry.id); }
     model.version++; refresh(); callbacks.current.onFolder(entry);
   };
   const reveal = (key: string) => {
@@ -173,13 +252,6 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
     if (!element) return;
     if (at * ROW < element.scrollTop) element.scrollTop = at * ROW;
     else if ((at + 1) * ROW > element.scrollTop + element.clientHeight) element.scrollTop = (at + 1) * ROW - element.clientHeight;
-  };
-  const renderStatus = (row: DirectoryRow) => {
-    const page = model.page(row.parentId), task = page.task;
-    if (page.error) return <div className="kp-tree-status" role="status"><span title={page.error}>{page.error}</span><button onClick={() => void rescan(row.parentId)} disabled={props.disabled}>重试</button></div>;
-    if (page.loading) return <div className="kp-tree-status" role="status">读取目录页…</div>;
-    if (page.state === 'pending') return <div className="kp-tree-status" role="status"><span>{task?.cancelRequested ? '取消请求已发送…' : `目录盘点中${task ? ` · ${task.processedEntries} 项` : ''}`}</span>{page.taskId && <button disabled={task?.cancelRequested} onClick={() => void cancel(row.parentId)}>取消</button>}</div>;
-    return <div className="kp-tree-status">此目录没有文件</div>;
   };
   const root = model.page('');
   return <div className="kp-tree-panel">
@@ -196,7 +268,6 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
         </span>}
       </span>}
     </div>
-    <div className="kp-tree-tools"><span>已加载 {model.entries.size} 项</span><button disabled={props.disabled || root.loading || (!!root.taskId && !terminal.has(root.task?.phase ?? 'queued'))} onClick={() => void refreshTree('')}>刷新目录</button></div>
     <div ref={viewport} className="kp-tree-viewport" role="tree" tabIndex={0} aria-label="知识文件树（按目录分页）" aria-busy={root.loading || root.state === 'pending'}
       aria-activedescendant={lead && rows.slice(start, end).some(r => r.key === lead.key) ? `kp-row-${encodeURIComponent(libraryId)}-${encodeURIComponent(lead.key)}` : undefined}
       onScroll={event => { model.scrollTop = event.currentTarget.scrollTop; setTop(model.scrollTop); }}
@@ -220,7 +291,7 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
         else if (event.key === 'End') next = edge(true);
         else if (event.key === 'ArrowRight' && active?.entry?.isDir) { event.preventDefault(); if (!model.expanded.has(active.entry.id)) toggle(active.entry); return; }
         else if (event.key === 'ArrowLeft' && active) { event.preventDefault(); const entry = active.entry; if (entry?.isDir && model.expanded.has(entry.id)) toggle(entry); else if (active.parentId) reveal(active.parentId); return; }
-        else if (event.key === 'Enter' && active) { event.preventDefault(); if (active.entry) active.entry.isDir ? toggle(active.entry) : callbacks.current.onOpen(active.entry); else if (active.kind === 'more') void load(active.parentId, true); return; }
+        else if (event.key === 'Enter' && active) { event.preventDefault(); if (active.entry) active.entry.isDir ? toggle(active.entry) : callbacks.current.onOpen(active.entry); return; }
         else return;
         if (next < 0) { event.preventDefault(); return; }
         event.preventDefault(); reveal(rows[next].key);
@@ -236,7 +307,7 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
                 onDragOver={event => { if (entry.isDir) { event.preventDefault(); event.currentTarget.classList.add("zy-drop-target"); } }}
                 onDragLeave={event => event.currentTarget.classList.remove("zy-drop-target")}
                 onDrop={event => { event.preventDefault(); event.currentTarget.classList.remove("zy-drop-target"); const from = event.dataTransfer.getData("application/x-zy-doc"); const source = [...model.entries.values()].find(item => item.relativeUri === from); if (entry.isDir && source && source.relativeUri !== entry.relativeUri) callbacks.current.onMove?.(source, entry.relativeUri); }}>
-                <button className="kp-tree-label" tabIndex={-1} title={entry.relativeUri} onClick={() => { reveal(row.key); viewport.current?.focus(); entry.isDir ? toggle(entry) : callbacks.current.onOpen(entry); }}>
+                <button className="kp-tree-label" tabIndex={-1} title={entry.relativeUri} onClick={() => { reveal(row.key); viewport.current?.focus({ preventScroll: true }); entry.isDir ? toggle(entry) : callbacks.current.onOpen(entry); }}>
                   {entry.isDir && <Icon name={model.expanded.has(entry.id) ? "chevronDown" : "chevronRight"} size={11} />}
                   <FileTypeIcon className="zy-doc-icon" kind={entry.isDir ? "folder" : fileKindOf(entry.relativeUri)} size={15} />
                   <span>{entry.title}</span>
@@ -268,11 +339,10 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
                   </span>
                 </div>}
               </div>;
-            })() : row.kind === "more" ? <button id={`kp-row-${encodeURIComponent(libraryId)}-${encodeURIComponent(row.key)}`} role="treeitem" tabIndex={-1} className="kp-more" onClick={() => { reveal(row.key); viewport.current?.focus(); void load(row.parentId, true); }}>加载此目录下一页</button> : renderStatus(row)}
+            })() : null}
           </div>;
         })}
       </div>
     </div>
-    <p className="kp-tree-caption">目录盘点只更新文件列表，不代表全文索引完成。</p>
   </div>;
 }));

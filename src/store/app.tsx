@@ -4,7 +4,7 @@ import * as api from "@/api";
 export type Route =
   | { page: "workbench" }
   | { page: "projects" }
-  | { page: "project"; projectId: string; tab: "workbench" | "requirements" | "design" | "tasks" | "code" }
+  | { page: "project"; projectId: string; tab: "workbench" | "requirements" | "design" | "tasks" | "code" | "orchestration" }
   | { page: "knowledge" }
   | { page: "knowledge-lib"; libId: string; noteId?: string }
   | { page: "servers" }
@@ -43,6 +43,8 @@ interface AppState {
   setAiVisible: (value: boolean) => void;
   aiWidth: number;
   setAiWidth: (value: number) => void;
+  /** UI-CR111-FEAT001-v1：项目侧栏在窄视口中显式开合。 */
+  projectAiOverlay: boolean;
   /** CR-047：各项目当前选定的特性；仅用于显式新建执行会话，不自动改写已有会话。 */
   featureTargets: Record<string, { featureId: string; featureTitle: string } | null>;
   setFeatureTarget: (projectId: string, target: { featureId: string; featureTitle: string } | null) => void;
@@ -60,9 +62,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)").matches : false);
   const theme: "light" | "dark" = themeMode === "system" ? (systemDark ? "dark" : "light") : themeMode;
   const [aiPreferences, setAiPreferences] = useState<Record<string, { visible: boolean; width: number }>>({});
+  const [projectAiOverlay, setProjectAiOverlay] = useState(() => typeof window !== "undefined" && window.innerWidth <= 960);
   const [featureTargets, setFeatureTargets] = useState<Record<string, { featureId: string; featureTitle: string } | null>>({});
   const route = windows.find(window => window.key === activeKey)?.route ?? windows[0].route;
-  const aiPreference = aiPreferences[activeKey] ?? { visible: true, width: 372 };
+  const defaultAiVisible = !(activeKey.startsWith("project:") && projectAiOverlay);
+  const aiPreference = aiPreferences[activeKey] ?? { visible: defaultAiVisible, width: 468 };
+
+  useEffect(() => {
+    let wasNarrow = window.innerWidth <= 960;
+    const onResize = () => {
+      const narrow = window.innerWidth <= 960;
+      if (narrow && !wasNarrow) {
+        setAiPreferences(preferences => Object.fromEntries(Object.entries(preferences).map(([key, preference]) =>
+          [key, key.startsWith("project:") ? { ...preference, visible: false } : preference])));
+      }
+      wasNarrow = narrow;
+      setProjectAiOverlay(narrow);
+    };
+    window.addEventListener("resize", onResize);
+    onResize();
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     api.getTheme().then(value => {
@@ -124,15 +144,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setAiVisible = useCallback((visible: boolean) => {
     setAiPreferences(previous => ({
       ...previous,
-      [activeKey]: { width: previous[activeKey]?.width ?? 372, visible },
+      [activeKey]: { width: previous[activeKey]?.width ?? 468, visible },
     }));
   }, [activeKey]);
   const setAiWidth = useCallback((width: number) => {
     setAiPreferences(previous => ({
       ...previous,
-      [activeKey]: { visible: previous[activeKey]?.visible ?? true, width: Math.min(620, Math.max(320, width)) },
+      [activeKey]: { visible: previous[activeKey]?.visible ?? defaultAiVisible, width: Math.min(620, Math.max(320, width)) },
     }));
-  }, [activeKey]);
+  }, [activeKey, defaultAiVisible]);
   const setFeatureTarget = useCallback((projectId: string, target: { featureId: string; featureTitle: string } | null) => {
     setFeatureTargets(previous => ({ ...previous, [projectId]: target }));
   }, []);
@@ -144,9 +164,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo(() => ({
     route, go, openObject, windows, activateWindow, closeWindow, settingsOpen, setSettingsOpen,
     theme, themeMode, setThemeMode, toggleTheme, aiVisible: aiPreference.visible, setAiVisible,
-    aiWidth: aiPreference.width, setAiWidth,
+    aiWidth: aiPreference.width, setAiWidth, projectAiOverlay,
     featureTargets, setFeatureTarget,
-  }), [route, go, openObject, windows, activateWindow, closeWindow, settingsOpen, theme, themeMode, setThemeMode, toggleTheme, aiPreference.visible, setAiVisible, aiPreference.width, setAiWidth, featureTargets, setFeatureTarget]);
+  }), [route, go, openObject, windows, activateWindow, closeWindow, settingsOpen, theme, themeMode, setThemeMode, toggleTheme, aiPreference.visible, setAiVisible, aiPreference.width, setAiWidth, projectAiOverlay, featureTargets, setFeatureTarget]);
 
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }

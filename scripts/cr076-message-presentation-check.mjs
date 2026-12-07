@@ -50,6 +50,8 @@ check('history duration is timestamp span with missing and invalid fallback', ()
   assert.equal(p.workDurationMs(1000, 3286000), 3285000); assert.equal(p.formatMessageDuration(3285000), '54 分 45 秒');
   assert.equal(p.workDurationMs(undefined, Date.now()), null); assert.equal(p.workDurationMs(500, 100), null); assert.equal(p.workDurationMs(NaN, 100), null);
   assert.equal(p.formatMessageDuration(48000), '48 秒'); assert.equal(p.formatMessageDuration(0), '0 秒');
+  assert.equal(p.formatWorkDuration(114703), '1 分 54 秒');
+  assert.equal(p.formatWorkDuration(82), '不到 1 秒');
 });
 check('agent type and lifecycle are source-only with unknown fallback', () => {
   assert.deepEqual(p.presentAgent('Explore waiting'), {type:'Explore',status:'等待中'});

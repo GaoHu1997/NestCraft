@@ -18,13 +18,71 @@ function remember() { const s = getSelection(); if(s.rangeCount && editor.contai
 function restore() { editor.focus(); if(range && editor.contains(range.startContainer)) { const s = getSelection(); s.removeAllRanges(); s.addRange(range); } }
 function notice(text, buttons = []) { $('notice').replaceChildren(document.createTextNode(text)); for(const [label, action] of buttons) { const b = document.createElement('button'); b.textContent = label; b.onclick = action; $('notice').append(b); } $('notice').hidden = false; }
 function status(m = active()) { if(m.id === current && models.get(m.id) === m) $('status').textContent = scene() === 'loading' ? '读取中' : !editableFormats.has(currentFormat) ? '只读查看' : scene() === 'readonly' ? '只读查看' : m.state; }
+function tocTree(headings) {
+  const roots = [], stack = [];
+  headings.forEach((heading, index) => {
+    const level = Number(heading.tagName.slice(1)) || 1;
+    const node = { heading, level, id: heading.id || ('heading-' + index), children: [] };
+    heading.id = node.id;
+    while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+    (stack.length ? stack[stack.length - 1].children : roots).push(node);
+    stack.push(node);
+  });
+  return roots;
+}
+function renderTocTree(box, roots) {
+  const nav = document.createElement('nav');
+  nav.className = 'toc-tree'; nav.setAttribute('role', 'tree'); nav.setAttribute('aria-label', '正文标题目录');
+  const jump = (node, link) => {
+    node.heading.scrollIntoView({ block: 'start' });
+    nav.querySelectorAll('.toc-link').forEach(item => item.removeAttribute('aria-current'));
+    link.setAttribute('aria-current', 'location');
+    if (innerWidth <= 640) document.querySelector('.shell').classList.remove('show-toc');
+  };
+  const build = (nodes, depth) => nodes.map(node => {
+    const li = document.createElement('li');
+    li.className = 'toc-node'; li.setAttribute('role', 'treeitem'); li.setAttribute('aria-level', String(depth + 1));
+    const row = document.createElement('div'); row.className = 'toc-row'; row.style.setProperty('--toc-depth', String(depth));
+    let toggle;
+    if (node.children.length) {
+      li.setAttribute('aria-expanded', 'true');
+      toggle = document.createElement('button');
+      toggle.type = 'button'; toggle.className = 'toc-toggle'; toggle.textContent = '▾';
+      toggle.setAttribute('aria-label', '折叠 ' + node.heading.textContent); toggle.setAttribute('aria-expanded', 'true');
+    } else {
+      toggle = document.createElement('span');
+      toggle.className = 'toc-toggle toc-toggle-empty'; toggle.setAttribute('aria-hidden', 'true');
+    }
+    const link = document.createElement('a');
+    link.className = 'toc-link'; link.href = '#' + node.id;
+    link.textContent = node.heading.textContent; link.title = node.heading.textContent;
+    link.onclick = event => { event.preventDefault(); jump(node, link); };
+    row.append(toggle, link); li.append(row);
+    if (node.children.length) {
+      const children = document.createElement('ul');
+      children.className = 'toc-children'; children.setAttribute('role', 'group');
+      children.append(...build(node.children, depth + 1));
+      toggle.onclick = () => {
+        const expanded = li.getAttribute('aria-expanded') === 'true';
+        li.setAttribute('aria-expanded', String(!expanded));
+        toggle.setAttribute('aria-expanded', String(!expanded));
+        toggle.textContent = expanded ? '▸' : '▾';
+        toggle.setAttribute('aria-label', (expanded ? '展开 ' : '折叠 ') + node.heading.textContent);
+        children.hidden = expanded;
+      };
+      li.append(children);
+    }
+    return li;
+  });
+  nav.append(...build(roots, 0));
+  box.append(nav);
+}
 function toc() {
   const box = $('design-outline-panel'), documentFormat = ['markdown','html'].includes(currentFormat), paged = pagedFormats.includes(currentFormat);
   $('info-filename').textContent = active().name;
   $('info-format').textContent = currentFormat;
   const summary = box.querySelector('p');
   box.querySelectorAll('a,nav').forEach(e => e.remove());
-  box.querySelector('b').textContent = outlineKind[currentFormat] || '本页目录';
   summary.hidden = false;
   if (paged) {
     box.classList.add('toc-paged');
@@ -49,9 +107,15 @@ function toc() {
   box.classList.remove('toc-paged');
   summary.removeAttribute('role'); summary.textContent = '目录随正文标题更新。';
   if (!documentFormat || scene() === 'loading') { summary.textContent=scene()==='loading'?'正在读取目录…':'此文件没有可用目录。';return; }
-  const headings = editor.querySelectorAll('h1,h2,h3');
+  if (scene() === 'outline-empty' || scene() === 'outline-error') {
+    summary.setAttribute('role', 'status');
+    summary.textContent = scene() === 'outline-error' ? '目录暂时无法读取；正文仍可继续查看。' : '此文件没有可用目录。';
+    return;
+  }
+  const headings = [...editor.querySelectorAll('h1,h2,h3,h4,h5,h6')];
   if (!headings.length) { summary.setAttribute('role', 'status'); summary.textContent = '此文件没有可用目录。'; return; }
-  headings.forEach((h,i) => { h.id = h.id || 'heading-' + i; const a = document.createElement('a'); a.href = '#' + h.id; a.textContent = h.textContent; a.onclick = e => { e.preventDefault(); h.scrollIntoView({block:'start'}); }; box.insertBefore(a, summary); });
+  summary.hidden = true;
+  renderTocTree(box, tocTree(headings));
 }
 function syncPagedOutline() {
   if(!pagedFormats.includes(currentFormat)) return;
@@ -132,6 +196,7 @@ function render() {
   models.forEach(m => clearTimeout(m.timer)); models.clear(); currentFormat = $('format').value; current = currentFormat; editing = ['new','failed','conflict'].includes(scene()) && editableFormats.has(currentFormat);
   let html = ['empty','new'].includes(scene()) ? '' : initial;
   if(scene() === 'protected') html += '<div class="protected-block" contenteditable="false"><div class="protected-label">扩展语法 · 原样保留</div><code>自定义指令与复杂 HTML 块</code></div>';
+  if(scene() === 'outline-long') html += Array.from({length:32},(_,i)=>`<h2>能力说明 ${i + 1}</h2><p>这是用于检查目录与正文各自滚动的合成段落。</p>${i % 4 === 0 ? `<h3>能力说明 ${i + 1} · 子项</h3><p>三级标题用于检查目录层级缩进与折叠。</p>` : ''}`).join('');
   models.set('markdown',model('markdown',formatNames.markdown,html));
   models.set('html',model('html',formatNames.html,html.replace('产品计划','产品介绍').replace('.md','')));
   const mindModel=model('mind',formatNames.mind,''); mindModel.state='已保存'; models.set('mind',mindModel);
@@ -167,7 +232,7 @@ function renderAlternate() {
     alt.innerHTML=`<section class="format-preview csv-preview" aria-label="CSV表格只读预览"><div class="read-only-chip">只读表格 · 原件不变</div><table><thead><tr><th>#</th>${headers.map(v=>`<th>${v}</th>`).join('')}</tr></thead><tbody>${Array.from({length:12},(_,i)=>`<tr><th>${i+1}</th><td>事项 ${i+1}</td><td>${i%2?'待检查':'已完成'}</td><td>团队 ${i%3+1}</td><td>原始单元格文本 · ${i+1}</td></tr>`).join('')}</tbody></table><p class="format-caption">CSV／TSV保持字符串读取；分页和分隔符操作留在查看工具条。</p></section>`;
   } else if(pagedFormats.includes(currentFormat)) {
     const titles = {office:['一、产品定位','二、核心能力','三、技术架构'],slides:['栖造 NestCraft',null,'为什么需要它'],sheets:['能力地图',null,'统计'],pdf:['开始使用','导入本地文件','管理知识库']}[currentFormat];
-    const extra = scene() === 'outline-long' ? Array.from({length:32},(_,i)=>`<h2 data-outline-target>能力说明 ${i + 1}</h2><p>这是用于检查目录与正文各自滚动的合成段落。</p>`).join('') : '';
+    const extra = scene() === 'outline-long' ? Array.from({length:32},(_,i)=>`<h2 data-outline-target>能力说明 ${i + 1}</h2><p>这是用于检查目录与正文各自滚动的合成段落。</p>${i % 4 === 0 ? `<h3 data-outline-target>能力说明 ${i + 1} · 子项</h3><p>三级标题用于检查目录层级缩进与折叠。</p>` : ''}`).join('') : '';
     alt.innerHTML=`<section class="format-preview paper-preview"><article class="paper-sheet"><h1 data-outline-target>${titles[0]}</h1><p>多页内容沿纵向连续排列。点击右侧目录，可直接定位到对应内容。</p>${titles[1]?`<h2 data-outline-target>${titles[1]}</h2>`:''}<p>正文按原件页序连续排列，页面之间保留清晰间隔。</p><table><tr><th>项目</th><th>说明</th></tr><tr><td>查看方式</td><td>连续阅读</td></tr></table></article><div class="continuous-page-number">第 1 页</div><article class="paper-sheet"><h1 data-outline-target>${titles[2]}</h1><p>继续向下滚动即可阅读后续内容。</p>${extra}</article><div class="continuous-page-number">第 2 页</div></section>`;
   } else if(currentFormat === 'image') {
     alt.innerHTML='<section class="format-preview image-preview"><div class="image-art"><svg viewBox="0 0 720 420" role="img" aria-label="合成流程截图"><rect width="720" height="420" rx="8" fill="#edf3ff"/><circle cx="360" cy="200" r="74" fill="#fff" stroke="#5680e8" stroke-width="3"/><path d="M150 200H280M440 200H570" stroke="#5680e8" stroke-width="4"/><rect x="60" y="170" width="90" height="60" rx="8" fill="#fff" stroke="#9baacb"/><rect x="570" y="170" width="90" height="60" rx="8" fill="#fff" stroke="#9baacb"/><text x="325" y="206">流程截图</text><text x="74" y="205">开始</text><text x="583" y="205">完成</text></svg></div><p class="format-caption">图片放大、缩小、平移；编辑原图不在此预览器内。</p></section>';

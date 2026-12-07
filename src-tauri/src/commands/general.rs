@@ -32,10 +32,7 @@ pub const STORAGE_DATA_KEY: &str = "storage.dataDir";
 
 /// 安装目录下的 data。开发时当前程序在 target 目录，打包后是安装目录。
 pub fn install_data_dir() -> Result<std::path::PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法定位安装目录：{e}"))?;
-    let dir = exe.parent().ok_or("安装目录不可用")?.join("data");
-    std::fs::create_dir_all(&dir).map_err(|_| "无法创建默认数据目录".to_string())?;
-    Ok(dir)
+    crate::storage_layout::default_root()
 }
 
 pub fn resolve_data_dir(_conn: &rusqlite::Connection) -> Result<std::path::PathBuf, String> {
@@ -50,30 +47,85 @@ pub fn knowledge_root(conn: &rusqlite::Connection) -> Result<std::path::PathBuf,
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StorageLocation { pub path: String, pub default_path: String, pub knowledge_root: String, pub restart_required: bool }
+pub struct StorageLocation {
+    pub path: String,
+    pub default_path: String,
+    pub active_path: String,
+    pub knowledge_root: String,
+    pub logs_root: String,
+    pub restart_required: bool,
+    pub data_status: DirectoryStatus,
+    pub knowledge_status: DirectoryStatus,
+    pub logs_status: DirectoryStatus,
+}
+
+#[derive(serde::Serialize)]
+pub struct DirectoryStatus { pub state: &'static str, pub error: Option<String> }
+
+/// 不写探测文件、不创建目录。无法访问或同名为文件时保留路径和具体错误。
+fn directory_status(path: &std::path::Path) -> DirectoryStatus {
+    let (state, error) = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => ("ready", None),
+        Ok(_) => ("error", Some(format!("目标不是目录：{}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ("missing", None),
+        Err(e) => ("error", Some(format!("无法访问目录 {}：{e}", path.display()))),
+    };
+    DirectoryStatus { state, error }
+}
+
+fn describe_storage(configured: &std::path::Path, active: &std::path::Path, default: &std::path::Path) -> StorageLocation {
+    let knowledge = active.join("knowledge");
+    let logs = active.join("logs");
+    StorageLocation {
+        path: configured.to_string_lossy().into_owned(),
+        default_path: default.to_string_lossy().into_owned(),
+        active_path: active.to_string_lossy().into_owned(),
+        knowledge_root: knowledge.to_string_lossy().into_owned(),
+        logs_root: logs.to_string_lossy().into_owned(),
+        restart_required: configured != active,
+        data_status: directory_status(active),
+        knowledge_status: directory_status(&knowledge),
+        logs_status: directory_status(&logs),
+    }
+}
 
 #[tauri::command]
 pub fn storage_data_dir() -> Result<StorageLocation, String> {
     // path 是配置指向的位置；restartRequired 表示本次进程仍在使用旧根。
     let configured = crate::storage_layout::configured_root()?;
-    let default_path = install_data_dir()?;
-    Ok(StorageLocation {
-        knowledge_root: configured.join("knowledge").to_string_lossy().to_string(),
-        path: configured.to_string_lossy().to_string(),
-        default_path: default_path.to_string_lossy().to_string(),
-        restart_required: crate::storage_layout::restart_required(),
-    })
+    let active = crate::storage_layout::active_root()?;
+    Ok(describe_storage(&configured, &active, &install_data_dir()?))
+}
+
+/// 只打开本进程日志目录，不接收任意路径，也不通过打开操作偷偷创建目录。
+#[tauri::command]
+pub fn storage_open_logs() -> Result<(), String> {
+    let logs = crate::storage_layout::active_root()?.join("logs");
+    if !logs.is_dir() { return Err(format!("日志目录尚不可用：{}", logs.display())); }
+    #[cfg(windows)]
+    let mut command = std::process::Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(&logs).spawn().map_err(|e| format!("无法打开日志目录 {}：{e}", logs.display()))?;
+    Ok(())
 }
 
 #[tauri::command]
-pub fn storage_set_data_dir(path: Option<String>) -> Result<(), String> {
+pub async fn storage_set_data_dir(path: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_storage_data_dir(path))
+        .await.map_err(|e| format!("无法完成数据目录设置：{e}"))?
+}
+
+fn save_storage_data_dir(path: Option<String>) -> Result<(), String> {
     let value = match path.map(|item| item.trim().to_string()).filter(|item| !item.is_empty()) {
         None => None,
         Some(value) => {
             let dir = std::path::PathBuf::from(&value);
             if !dir.is_absolute() { return Err("数据存储位置必须是绝对路径".into()); }
-            std::fs::create_dir_all(&dir).map_err(|_| "无法创建数据存储目录".to_string())?;
-            std::fs::create_dir_all(dir.join("knowledge")).map_err(|_| "无法创建知识库根目录".to_string())?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建数据存储目录 {}：{e}", dir.display()))?;
+            std::fs::create_dir_all(dir.join("knowledge")).map_err(|e| format!("无法创建知识库根目录 {}：{e}", dir.join("knowledge").display()))?;
             Some(dir.to_string_lossy().to_string())
         }
     };
@@ -91,6 +143,9 @@ pub fn set_setting(key: String, value: Option<String>) -> Result<(), String> {
         rusqlite::params![key, value, now_ms()],
     )
     .map_err(|e| e.to_string())?;
+    if key == "aiTools.enabled" && value.as_deref() == Some("0") {
+        crate::browser::revoke_batches();
+    }
     Ok(())
 }
 
@@ -367,6 +422,51 @@ pub fn set_theme(theme: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cr108_storage_describes_missing_paths_without_creating_them() {
+        let base = std::env::temp_dir().join(format!("cr108-storage-中文 spaces-{}", uuid::Uuid::new_v4()));
+        let root = base.join("data");
+        let location = describe_storage(&root, &root, &root);
+        assert_eq!(location.path, root.to_string_lossy());
+        assert_eq!(location.knowledge_root, root.join("knowledge").to_string_lossy());
+        assert_eq!(location.logs_root, root.join("logs").to_string_lossy());
+        assert_eq!(location.data_status.state, "missing");
+        assert_eq!(location.logs_status.state, "missing");
+        assert!(!base.exists());
+    }
+
+    #[test]
+    fn cr108_pending_target_keeps_current_subdirectories_and_survives_default_failure() {
+        let base = std::env::temp_dir().join(format!("cr108-current-{}", uuid::Uuid::new_v4()));
+        let current = base.join("custom-data");
+        std::fs::create_dir_all(current.join("logs")).unwrap();
+        std::fs::create_dir_all(current.join("knowledge")).unwrap();
+        let blocked = base.join("default-blocked");
+        std::fs::write(&blocked, "file, not a directory").unwrap();
+        let target = base.join("new-data");
+        let location = describe_storage(&target, &current, &blocked.join("data"));
+        assert_eq!(location.path, target.to_string_lossy());
+        assert_eq!(location.active_path, current.to_string_lossy());
+        assert!(location.restart_required);
+        assert_eq!(location.logs_root, current.join("logs").to_string_lossy());
+        assert_eq!(location.logs_status.state, "ready");
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn cr108_invalid_directory_preserves_path_and_actionable_error() {
+        let base = std::env::temp_dir().join(format!("cr108-error-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let root = base.join("data");
+        std::fs::write(&root, "not a directory").unwrap();
+        let location = describe_storage(&root, &root, &root);
+        assert_eq!(location.path, root.to_string_lossy());
+        assert_eq!(location.data_status.state, "error");
+        assert!(location.data_status.error.unwrap().contains(&root.to_string_lossy().to_string()));
+        let _ = std::fs::remove_dir_all(base);
+    }
 
     #[test]
     fn avatar_style_defaults_to_b_when_missing_or_invalid() {

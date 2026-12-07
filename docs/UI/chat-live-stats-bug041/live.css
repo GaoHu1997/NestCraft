@@ -1,0 +1,31 @@
+/* UI-BUG041-v1 复用会话壳与 UI-SCROLL-001。 */
+.project-content { display: none; }
+[data-layout="sidebar"] .project-content { display: block; }
+.chat-head { height: 48px; }
+#agent-trigger { background: var(--surface-3); }
+.agent-menu { width: min(524px, calc(100cqw - 24px)); top: 40px; }
+.agent-list { min-height: 0; }
+.agent-row { font: inherit; }
+.cli-badge img { width: 17px; height: 17px; }
+html[data-theme="dark"] .cli-badge img { filter: invert(1); }
+.agent-main small { display: flex; flex-wrap: wrap; gap: 0 4px; }
+.agent-detail { padding: 6px 12px; border-top: 1px solid var(--line-soft); }
+.agent-detail summary { color: var(--muted); }
+.agent-detail span { display: block; padding: 4px 0; }
+.agent-usage { min-width: 58px; color: var(--muted); }
+.agent-usage, #stat-inline, .stat-rows { font-variant-numeric: tabular-nums; }
+.agent-usage b { display: block; color: var(--ink-2); font-weight: 500; }
+.process > summary { border-bottom: 1px solid var(--line-soft); color: var(--muted); }
+#activity { margin: 0; }
+#calls .agent-card { padding: 2px 0; }
+.cli-mark { color: var(--muted); font-size: 11px; }
+#stop { margin-right: 2px; }
+.stats { overflow: visible; }
+.composer-wrap { position: relative; }
+.stat-popup { width: min(370px, calc(100cqw - 24px)); position: absolute; bottom: 34px; right: var(--read-right); }
+.stat-popup .stat-rows { margin: 0; padding: 0 12px 4px; }
+.stat-rows > div { display: flex; align-items: baseline; gap: 10px; min-height: 32px; border-bottom: 1px solid var(--line-soft); }
+.stat-rows > div:last-child { border-bottom: 0; }
+.stat-rows dt { color: var(--muted); }
+.stat-rows dd { margin: 0; text-align: right; color: var(--ink-2); font-weight: 500; }
+@container (max-width: 400px) { .stat-popup { right: 12px; } }
