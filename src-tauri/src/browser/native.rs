@@ -9,23 +9,41 @@ pub fn cdp(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    let input_guard = if method.starts_with("Input.")
+    let guarded = method.starts_with("Input.")
         || matches!(
             method,
-            "DOM.focus" | "Page.navigate" | "Page.reload" | "Page.navigateToHistoryEntry"
-        ) {
-        super::input_guard(label)?
-    } else {
-        None
-    };
+            "DOM.focus"
+                | "DOM.scrollIntoViewIfNeeded"
+                | "Page.navigate"
+                | "Page.reload"
+                | "Page.navigateToHistoryEntry"
+        );
+    let guard = super::command_guard(label, guarded)?;
+    let deadline = guard.as_ref().and_then(|guard| guard.deadline());
+    let timeout = std::time::Duration::from_secs(8).min(
+        deadline
+            .map(|end| end.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or(std::time::Duration::MAX),
+    );
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     use windows::core::{HSTRING, PCWSTR};
     let view = app.get_webview(label).ok_or("target_closed: 页面已关闭")?;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + timeout;
+    let expired = Arc::new(AtomicBool::new(false));
+    let expired_on_ui = expired.clone();
+    let guard_on_ui = guard.clone();
     let method = method.to_owned();
+    let params = params.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     view.with_webview(move |platform| {
-        // 主线程真正执行前再核对，覆盖排队期间接管、关闭或取消的竞态。
-        if let Some(guard) = input_guard {
+        if expired_on_ui.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return;
+        }
+        if let Some(guard) = guard_on_ui {
             if let Err(error) = guard.check() {
                 let _ = tx.send(Err(error));
                 return;
@@ -45,8 +63,7 @@ pub fn cdp(
                             let value = if error.is_err() {
                                 Err(format!("execution_error: {error:?}"))
                             } else {
-                                serde_json::from_str::<Value>(&result)
-                                    .map_err(|e| format!("invalid_response: {e}"))
+                                Ok(result)
                             };
                             let _ = error_tx.send(value);
                             Ok(())
@@ -61,9 +78,20 @@ pub fn cdp(
         }
     })
     .map_err(|e| e.to_string())?;
-    let value = rx
-        .recv_timeout(std::time::Duration::from_secs(8))
-        .map_err(|_| "unknown: 页面命令未确认，先观察状态，不要重复提交".to_string())??;
+    let value = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(value) => value?,
+        Err(_) => {
+            expired.store(true, Ordering::Release);
+            return Err("unknown: 页面命令未确认，先观察状态，不要重复提交".into());
+        }
+    };
+    if !guarded {
+        if let Some(guard) = guard {
+            guard.check()?;
+        }
+    }
+    let value: Value =
+        serde_json::from_str(&value).map_err(|e| format!("invalid_response: {e}"))?;
     if let Some(error) = value.get("error") {
         return Err(format!("execution_error: {error}"));
     }
@@ -89,6 +117,202 @@ pub fn read(app: &tauri::AppHandle, label: &str, expression: &str) -> Result<Val
     Ok(v.pointer("/result/value").cloned().unwrap_or(Value::Null))
 }
 
+pub(super) fn require_batch_hit(
+    app: &tauri::AppHandle,
+    label: &str,
+    target: i64,
+    hit: i64,
+) -> Result<(), String> {
+    if target == hit {
+        return Ok(());
+    }
+    let context = observation_world(app, label)?;
+    let result = (|| -> Result<(), String> {
+        let mut objects = Vec::new();
+        for node in [target, hit] {
+            let resolved = cdp(
+                app,
+                label,
+                "DOM.resolveNode",
+                serde_json::json!({
+                    "backendNodeId": node, "executionContextId": context,
+                    "objectGroup": "nestcraft_sidebar_hit"
+                }),
+            )?;
+            objects.push(
+                resolved
+                    .pointer("/object/objectId")
+                    .and_then(Value::as_str)
+                    .ok_or("target_changed")?
+                    .to_owned(),
+            );
+        }
+        let check = cdp(
+            app,
+            label,
+            "Runtime.callFunctionOn",
+            serde_json::json!({
+                "objectId": objects[0], "arguments": [{"objectId": objects[1]}],
+                "returnByValue": true,
+                "functionDeclaration": "function(hit) { return this.isConnected && hit.isConnected && this.ownerDocument === document && hit.ownerDocument === document && this.contains(hit); }"
+            }),
+        )?;
+        if check.pointer("/result/value").and_then(Value::as_bool) != Some(true) {
+            return Err("target_changed: 点击点未命中原控件或其子元素".into());
+        }
+        Ok(())
+    })();
+    let _ = cdp(
+        app,
+        label,
+        "Runtime.releaseObjectGroup",
+        serde_json::json!({
+            "objectGroup": "nestcraft_sidebar_hit"
+        }),
+    );
+    result
+}
+
+pub(super) fn require_batch_focus(
+    app: &tauri::AppHandle,
+    label: &str,
+    node: i64,
+) -> Result<(), String> {
+    let world = observation_world(app, label)?;
+    let resolved = cdp(
+        app,
+        label,
+        "DOM.resolveNode",
+        serde_json::json!({
+            "backendNodeId": node, "executionContextId": world, "objectGroup": "nestcraft_sidebar_focus"
+        }),
+    )?;
+    let object = resolved
+        .pointer("/object/objectId")
+        .and_then(Value::as_str)
+        .ok_or("target_changed")?;
+    let check = cdp(
+        app,
+        label,
+        "Runtime.callFunctionOn",
+        serde_json::json!({
+            "objectId": object, "returnByValue": true,
+            "functionDeclaration": "function () { return this.isConnected && this.ownerDocument === document && document.activeElement === this && !this.matches(':disabled') && !this.readOnly && (this instanceof HTMLTextAreaElement || this instanceof HTMLInputElement && ['text','search','email','tel','url'].includes(this.type)); }"
+        }),
+    );
+    let _ = cdp(
+        app,
+        label,
+        "Runtime.releaseObject",
+        serde_json::json!({"objectId": object}),
+    );
+    if check?.pointer("/result/value").and_then(Value::as_bool) != Some(true) {
+        return Err("target_changed: 当前焦点已离开原表单字段".into());
+    }
+    Ok(())
+}
+
+fn observation_world(app: &tauri::AppHandle, label: &str) -> Result<u64, String> {
+    let frame = cdp(app, label, "Page.getFrameTree", serde_json::json!({}))?;
+    let frame_id = frame
+        .pointer("/frameTree/frame/id")
+        .and_then(Value::as_str)
+        .ok_or("wait_unavailable")?;
+    let world = cdp(
+        app,
+        label,
+        "Page.createIsolatedWorld",
+        serde_json::json!({
+            "frameId":frame_id,"worldName":"nestcraft_sidebar_observation"
+        }),
+    )?;
+    world["executionContextId"]
+        .as_u64()
+        .ok_or_else(|| "wait_unavailable".into())
+}
+
+pub(super) fn wait_for_text(app: &tauri::AppHandle, label: &str, text: &str) -> Result<(), String> {
+    let context = observation_world(app, label)?;
+    // Page code supplies neither the program nor its execution context. Only the text literal is passed in.
+    let result = cdp(
+        app,
+        label,
+        "Runtime.callFunctionOn",
+        serde_json::json!({
+            "executionContextId":context,"awaitPromise":true,"returnByValue":true,
+            "arguments":[{"value":text}],"functionDeclaration":r#"function (text) {
+            return new Promise(resolve => {
+                const present = () => (document.body?.innerText ?? '').includes(text);
+                if (present()) { resolve(true); return; }
+                const finish = found => { observer.disconnect(); clearTimeout(timer); resolve(found); };
+                const observer = new MutationObserver(() => { if (present()) finish(true); });
+                const timer = setTimeout(() => finish(present()), 3500);
+                observer.observe(document, {subtree: true, childList: true, characterData: true, attributes: true});
+            });
+        }"#
+        }),
+    )?;
+    match result.pointer("/result/value").and_then(Value::as_bool) {
+        Some(true) => Ok(()),
+        Some(false) => Err("timeout: 页面未出现目标文字，先重新观察".into()),
+        None => Err("wait_unavailable: 页面发生变化或无法读取".into()),
+    }
+}
+
+pub(super) fn validate_batch_field(
+    app: &tauri::AppHandle,
+    label: &str,
+    node: i64,
+) -> Result<(), String> {
+    let result = cdp(
+        app,
+        label,
+        "DOM.describeNode",
+        serde_json::json!({"backendNodeId":node}),
+    )?;
+    let info = &result["node"];
+    let attributes = info["attributes"].as_array().ok_or("target_changed")?;
+    let attribute = |name| {
+        attributes.chunks_exact(2).find_map(|pair| {
+            (pair[0].as_str() == Some(name))
+                .then(|| pair[1].as_str())
+                .flatten()
+        })
+    };
+    let editable = match info["localName"].as_str() {
+        Some("textarea") => true,
+        Some("input") => matches!(
+            attribute("type")
+                .unwrap_or("text")
+                .to_ascii_lowercase()
+                .as_str(),
+            "text" | "search" | "email" | "tel" | "url"
+        ),
+        _ => false,
+    };
+    let sensitive = ["autocomplete", "name", "id"]
+        .into_iter()
+        .filter_map(attribute)
+        .any(|value| {
+            let value = value.to_ascii_lowercase();
+            [
+                "password",
+                "passcode",
+                "one-time-code",
+                "otp",
+                "cc-",
+                "secret",
+                "token",
+            ]
+            .iter()
+            .any(|marker| value.contains(marker))
+        });
+    if !editable || sensitive || attribute("readonly").is_some() || attribute("disabled").is_some()
+    {
+        return Err("manual_required: 批量填充仅支持普通可编辑字段，敏感字段应人工处理".into());
+    }
+    Ok(())
+}
 #[cfg(windows)]
 pub fn protect(app: &tauri::AppHandle, label: &str, session: &str) -> Result<(), String> {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;

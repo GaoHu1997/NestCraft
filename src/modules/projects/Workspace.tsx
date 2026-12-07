@@ -228,6 +228,12 @@ function TaskViews({ project, active, targetTaskId, targetRun, entry, onTaskLoca
   const [panelEntry, setPanelEntry] = useState<{ direction: FlowDirection; nonce: number } | null>(null);
   const [legacyReverseRunId, setLegacyReverseRunId] = useState<string | null>(null);
   const select = (next: "records" | "orchestration") => { setSection(next); if (next === "orchestration") setOrchestrationVisited(true); };
+  const openOrchestration = (direction: FlowDirection) => {
+    setLegacyReverseRunId(null);
+    setRunFocus(null);
+    select("orchestration");
+    setPanelEntry({ direction, nonce: Date.now() });
+  };
   const selectSource = (next: DispatchSource) => { setSource(next); setVisitedSources(old => ({ ...old, [next]: true })); };
   useEffect(() => { if (targetTaskId) { setSection("records"); selectSource("forward"); } }, [targetTaskId]);
   useEffect(() => { if (targetRun) { setSection("records"); selectSource("reverse"); } }, [targetRun]);
@@ -255,13 +261,13 @@ function TaskViews({ project, active, targetTaskId, targetRun, entry, onTaskLoca
     </div>
     <div className="orch-task-content task-orchestration-content" hidden={section !== "orchestration"}>
       <div className="task-dispatch-source-switch" role="group" aria-label="任务编排入口">
-        <button className="btn sm" onClick={() => { setSection("orchestration"); setOrchestrationVisited(true); setPanelEntry({ direction: "forward", nonce: Date.now() }); }}>从需求编排</button>
-        <button className="btn sm" onClick={() => { setSection("orchestration"); setOrchestrationVisited(true); setPanelEntry({ direction: "reverse", nonce: Date.now() }); }}>逆向编排</button>
+        <button className="btn sm" onClick={() => openOrchestration("forward")}>从需求编排</button>
+        <button className="btn sm" onClick={() => openOrchestration("reverse")}>逆向编排</button>
       </div>
       {orchestrationVisited && <OrchestrationPanel project={project} active={active && section === "orchestration"} runFocus={runFocus} entry={panelEntry} />}
     </div>
     {legacyReverseRunId && <Modal title="历史逆向候选（旧版记录）" width={1100} heightRatio={0.9} onClose={() => setLegacyReverseRunId(null)}>
-      <ReverseReview project={project} active={active && !!legacyReverseRunId} initialAnalysis={false} runFocus={{ runId: legacyReverseRunId }} onClose={() => setLegacyReverseRunId(null)} onAccepted={() => setLegacyReverseRunId(null)} onViewRun={() => { setLegacyReverseRunId(null); setSection("records"); setSource("reverse"); }} />
+      <ReverseReview project={project} active={active && !!legacyReverseRunId} runFocus={{ runId: legacyReverseRunId }} onOpenOrchestration={() => openOrchestration("reverse")} onClose={() => setLegacyReverseRunId(null)} onAccepted={() => setLegacyReverseRunId(null)} onViewRun={() => { setLegacyReverseRunId(null); setSection("records"); setSource("reverse"); }} />
     </Modal>}
   </div></div>;
 }

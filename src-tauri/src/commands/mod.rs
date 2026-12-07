@@ -54,6 +54,8 @@ pub mod think_kb;
 pub mod sdk;
 // CR-093：AI 本地与联网搜索工具（fs_grep/fs_glob/web_search/web_fetch）
 pub mod search_tools;
+// CR-138：联网搜索增强核心机制（引擎/缓存/失败分类/多源/平台/视频/抓取增强）
+pub mod search_web;
 pub mod servers;
 pub mod shell;
 pub mod smoke;

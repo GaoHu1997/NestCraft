@@ -2131,15 +2131,22 @@ pub(crate) fn spawn_cli(
     resume_ref: Option<&str>,
     image_paths: &[std::path::PathBuf],
 ) -> Result<Child, String> {
-    spawn_cli_scoped(cli_id, model_id, effort, cwd, dispatch, permission_id, resume_ref, image_paths, false)
+    spawn_cli_scoped(cli_id, model_id, effort, cwd, dispatch, permission_id, resume_ref, image_paths, CliLaunch::Session)
+}
+
+pub(crate) enum CliLaunch<'a> {
+    Session,
+    IsolatedReview,
+    Orchestration { final_message: Option<&'a std::path::Path>, prompt_file: Option<&'a std::path::Path>, file_output: bool },
 }
 
 /// 编排评审使用关闭工具的通道；普通会话保持原有参数与权限语义。
 pub(crate) fn spawn_cli_scoped(
     cli_id: &str, model_id: &str, effort: &str, cwd: Option<&str>,
     dispatch: Option<&crate::commands::dispatch::DispatchConfig>, permission_id: Option<&str>,
-    resume_ref: Option<&str>, image_paths: &[std::path::PathBuf], review_only: bool,
+    resume_ref: Option<&str>, image_paths: &[std::path::PathBuf], launch: CliLaunch<'_>,
 ) -> Result<Child, String> {
+    let review_only = matches!(launch, CliLaunch::IsolatedReview);
     if review_only && !matches!(cli_id,"claude"|"codex") {
         return Err("permission_denied：该 CLI 尚无已验证的无工具评审通道，请选 Claude 或 Codex；不可用项目只读模式冒充输入隔离".into());
     }
@@ -2194,6 +2201,9 @@ pub(crate) fn spawn_cli_scoped(
             if !model_id.is_empty() {
                 c.arg("--model").arg(model_id);
             }
+            if matches!(launch, CliLaunch::Orchestration { .. }) && !effort.is_empty() {
+                c.arg("--effort").arg(effort);
+            }
             if let Some(d) = dispatch {
                 // 供应商必须经 --settings 注入（env 会被 CLI 忽略）
                 if let Some(sf) = &d.settings_file {
@@ -2213,6 +2223,8 @@ pub(crate) fn spawn_cli_scoped(
             }
             if review_only {
                 c.args(["--bare", "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands"]);
+            } else if matches!(launch, CliLaunch::Orchestration { file_output: true, .. }) {
+                c.args(["--tools", "Read,Glob,Grep,Write,Edit", "--setting-sources", "", "--disable-slash-commands"]);
             }
             c
         }
@@ -2226,6 +2238,9 @@ pub(crate) fn spawn_cli_scoped(
             }
             c.arg("--json").arg("--skip-git-repo-check");
             if review_only { c.args(["--ignore-rules", "--ephemeral", "--strict-config"]); }
+            if let CliLaunch::Orchestration { final_message: Some(path), .. } = launch {
+                c.arg("--output-last-message").arg(path);
+            }
             if !model_id.is_empty() {
                 c.arg("-m").arg(model_id);
             }
@@ -2239,7 +2254,9 @@ pub(crate) fn spawn_cli_scoped(
             } else if !effort.is_empty() && effort != "off" {
                 c.arg("-c").arg(format!("model_reasoning_effort=\"{}\"", effort));
             }
-            c.arg("-c").arg(if review_only {"project_doc_max_bytes=0"}else{"project_doc_max_bytes=65536"});
+            if !matches!(launch, CliLaunch::Orchestration { .. }) {
+                c.arg("-c").arg(if review_only {"project_doc_max_bytes=0"}else{"project_doc_max_bytes=65536"});
+            }
             // 权限覆盖置于供应商覆盖之后，禁止旧 override 抢占显式模式。
             // CR-099：五档与界面一致。auto 交给原生审批通道裁决（on-request），
             // full 放开沙箱并关闭审批——界面已就风险单独提示。
@@ -2249,7 +2266,17 @@ pub(crate) fn spawn_cli_scoped(
         "grok" => {
             let binary = super::grok::launch_binary(&cli_bin)?;
             let mut c = Command::new(binary);
-            c.args(["agent", "--no-leader"]);
+            let headless = if let CliLaunch::Orchestration { prompt_file: Some(path), .. } = launch {
+                c.arg("--prompt-file").arg(path).args(["--output-format", "plain"]);
+                c.arg("--permission-mode").arg(match permission_id {
+                    Some("agent") => "acceptEdits",
+                    _ => "default",
+                });
+                true
+            } else {
+                c.args(["agent", "--no-leader"]);
+                false
+            };
             if !model_id.is_empty() {
                 c.arg("--model").arg(model_id);
             }
@@ -2261,7 +2288,7 @@ pub(crate) fn spawn_cli_scoped(
             if permission_id == Some("full") {
                 c.arg("--always-approve");
             }
-            c.arg("stdio");
+            if !headless { c.arg("stdio"); }
             c
         }
         other => return Err(format!("未知 CLI：{}", other)),

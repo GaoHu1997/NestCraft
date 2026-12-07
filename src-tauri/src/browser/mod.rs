@@ -1,5 +1,7 @@
 //! FEAT-030 / CR-119：GUI 唯一浏览器 owner。模型与网页均不能提供宿主身份或任意代码。
+mod batch;
 mod bridge;
+mod compact;
 pub mod images;
 mod native;
 use serde::{Deserialize, Serialize};
@@ -13,24 +15,50 @@ use tauri::{Emitter, Manager};
 
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static STATE: OnceLock<Mutex<Registry>> = OnceLock::new();
-thread_local! {static AUTO_TARGET:std::cell::RefCell<Option<(String,u64)>>=const{std::cell::RefCell::new(None)};}
+static TOOL_REVOCATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn revoke_batches() {
+    TOOL_REVOCATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+pub(crate) fn tool_epoch() -> u64 {
+    TOOL_REVOCATION.load(std::sync::atomic::Ordering::Acquire)
+}
+thread_local! {static AUTO_TARGET:std::cell::RefCell<Option<(String,u64,Option<batch::Fence>)>>=const{std::cell::RefCell::new(None)};}
 struct AutoScope;
+impl AutoScope {
+    fn enter(tab: &Tab, fence: Option<batch::Fence>) -> Self {
+        AUTO_TARGET.with(|scope| {
+            *scope.borrow_mut() = Some((tab.info.id.clone(), tab.info.generation, fence))
+        });
+        Self
+    }
+}
 impl Drop for AutoScope {
     fn drop(&mut self) {
         AUTO_TARGET.with(|t| *t.borrow_mut() = None);
     }
 }
+#[derive(Clone)]
 pub(super) struct InputGuard {
     id: String,
     label: String,
     generation: u64,
+    fence: Option<batch::Fence>,
 }
 impl InputGuard {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.fence.as_ref().map(|fence| fence.deadline)
+    }
+
     pub(super) fn check(&self) -> Result<(), String> {
         let s = registry()?;
         let t = s.tabs.get(&self.id).ok_or("target_closed")?;
         if t.label != self.label || t.info.taken_over || t.info.generation != self.generation {
             return Err("user_takeover: 页面或控制权已改变，自动输入已暂停".into());
+        }
+        if let Some(fence) = &self.fence {
+            fence.check(&t.info.session_id)?;
         }
         if crate::commands::chat::browser_cancelled(&t.info.session_id) {
             return Err("cancelled: 会话已停止".into());
@@ -39,20 +67,30 @@ impl InputGuard {
     }
 }
 pub(super) fn input_guard(label: &str) -> Result<Option<InputGuard>, String> {
+    command_guard(label, true)
+}
+
+pub(super) fn command_guard(label: &str, is_input: bool) -> Result<Option<InputGuard>, String> {
     AUTO_TARGET.with(|scope| {
-        if let Some((id, generation)) = scope.borrow().as_ref() {
+        if let Some((id, generation, fence)) = scope.borrow().as_ref() {
+            if !is_input && fence.is_none() {
+                return Ok(None);
+            }
             let s = registry()?;
             let t = s.tabs.get(id).ok_or("target_closed")?;
             if t.label != label || t.info.taken_over || t.info.generation != *generation {
                 return Err("user_takeover: 自动输入已暂停".into());
             }
-            if crate::commands::chat::browser_cancelled(&t.info.session_id) {
+            if let Some(fence) = fence {
+                fence.check(&t.info.session_id)?;
+            } else if crate::commands::chat::browser_cancelled(&t.info.session_id) {
                 return Err("cancelled: 会话已停止".into());
             }
             return Ok(Some(InputGuard {
                 id: id.clone(),
                 label: label.into(),
                 generation: *generation,
+                fence: fence.clone(),
             }));
         }
         Ok(None)
@@ -87,7 +125,7 @@ pub struct TabInfo {
     pub taken_over: bool,
     pub error: Option<String>,
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Command {
     pub action: String,
@@ -105,6 +143,10 @@ pub struct Command {
     pub key: Option<String>,
     #[serde(default)]
     pub delta_y: Option<f64>,
+    #[serde(default)]
+    pub root_node: Option<i64>,
+    #[serde(default)]
+    pub depth: Option<u8>,
     #[serde(default)]
     pub bounds: Option<Bounds>,
     #[serde(default)]
@@ -124,6 +166,13 @@ pub fn initialize(app: tauri::AppHandle) {
 pub fn bridge_env(session: &str) -> std::collections::BTreeMap<String, String> {
     bridge::environment(session)
 }
+pub(crate) fn is_observation_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "browser_snapshot" | "browser_wait" | "browser_diagnostics"
+    )
+}
+
 pub(crate) fn definition(
     name: &'static str,
     registry_id: &'static str,
@@ -133,12 +182,20 @@ pub(crate) fn definition(
         name,
         registry_id,
         description,
-        risk: if name == "browser_act" {
+        risk: if matches!(name, "browser_act" | "browser_batch") {
             "medium"
         } else {
             "low"
         },
-        schema: json!({"type":"object","properties":{"action":{"type":"string"},"tabId":{"type":"string"},"url":{"type":"string"},"snapshotId":{"type":"string"},"node":{"type":"integer"},"text":{"type":"string"},"key":{"type":"string"},"deltaY":{"type":"number"}},"additionalProperties":false}),
+        schema: match name {
+            "browser_batch" => batch::schema(),
+            "browser_snapshot" => {
+                json!({"type":"object","required":["tabId"],"properties":{"tabId":{"type":"string"},"snapshotId":{"type":"string"},"rootNode":{"type":"integer"},"depth":{"type":"integer","minimum":1,"maximum":8}},"additionalProperties":false})
+            }
+            _ => {
+                json!({"type":"object","properties":{"action":{"type":"string"},"tabId":{"type":"string"},"url":{"type":"string"},"snapshotId":{"type":"string"},"node":{"type":"integer"},"text":{"type":"string"},"key":{"type":"string"},"deltaY":{"type":"number"}},"additionalProperties":false})
+            }
+        },
     }
 }
 fn app() -> Result<&'static tauri::AppHandle, String> {
@@ -306,9 +363,7 @@ pub fn execute(
         return Err("user_takeover: 用户正在控制页面，等待用户恢复 AI".into());
     }
     let _automatic = if !human {
-        AUTO_TARGET
-            .with(|t| *t.borrow_mut() = Some((tab.info.id.clone(), current.info.generation)));
-        Some(AutoScope)
+        Some(AutoScope::enter(&current, None))
     } else {
         None
     };
@@ -404,7 +459,7 @@ pub fn execute(
             }
             observe(&tab)
         }
-        "snapshot" => snapshot(&tab),
+        "snapshot" => snapshot_scoped(&tab, cmd.root_node, cmd.depth, cmd.snapshot_id.as_deref()),
         "screenshot" => {
             if !current.visible {
                 return Err(
@@ -431,34 +486,27 @@ pub fn execute(
             json!({"state":observe(&tab)?,"errors":tab.info.error.into_iter().collect::<Vec<_>>(),"note":"当前仅提供页面与导航错误摘要"}),
         ),
         "wait" => {
-            let needle = cmd.text.unwrap_or_default();
-            if needle.is_empty() {
-                return Err("wait_condition_required: 请指定等待的页面可见文字".into());
-            }
-            let end = Instant::now() + Duration::from_secs(4);
-            while Instant::now() < end {
-                if !human && crate::commands::chat::browser_cancelled(session) {
-                    return Err("cancelled: 会话已停止".into());
-                }
-                let t = require_tab(session, Some(&tab.info.id))?;
-                if t.info.taken_over && !human {
-                    return Err("user_takeover".into());
-                }
-                let text = native::read(app, &tab.label, "document.body?.innerText ?? ''")?;
-                if text.as_str().is_some_and(|s| s.contains(&needle)) {
-                    return snapshot(&tab);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err("timeout: 页面未出现目标文字，先重新观察".into())
+            wait_for_text(&tab, cmd.text.as_deref().unwrap_or(""))?;
+            snapshot(&tab)
         }
         "click" | "fill" | "press" | "scroll" => act(&tab, &cmd),
         _ => Err("unsupported_capability: 不支持此浏览器动作".into()),
     }
 }
 fn invalidate(id: &str) {
+    invalidate_matching(id, None);
+}
+
+fn invalidate_if_current(id: &str, generation: u64) {
+    invalidate_matching(id, Some(generation));
+}
+
+fn invalidate_matching(id: &str, generation: Option<u64>) {
     if let Ok(mut s) = registry() {
         if let Some(t) = s.tabs.get_mut(id) {
+            if generation.is_some_and(|generation| t.info.generation != generation) {
+                return;
+            }
             t.info.generation += 1;
             t.info.snapshot_id = None;
             t.nodes.clear();
@@ -468,17 +516,22 @@ fn invalidate(id: &str) {
 fn observe(tab: &Tab) -> Result<Value, String> {
     let a = app()?;
     let v=native::read(a,&tab.label,"({url:location.href,title:document.title,ready:document.readyState,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio}})")?;
-    if let Ok(mut s) = registry() {
-        if let Some(t) = s.tabs.get_mut(&tab.info.id) {
-            t.info.url = v["url"].as_str().unwrap_or("").into();
-            t.info.title = v["title"]
-                .as_str()
-                .filter(|v| !v.is_empty())
-                .unwrap_or("新标签页")
-                .into();
-        }
+    let changed = if let Some(t) = registry()?.tabs.get_mut(&tab.info.id) {
+        let url = v["url"].as_str().unwrap_or("");
+        let title = v["title"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("新标签页");
+        let changed = t.info.url != url || t.info.title != title;
+        t.info.url = url.into();
+        t.info.title = title.into();
+        changed
+    } else {
+        return Err("target_closed".into());
+    };
+    if changed {
+        notify(&tab.info.session_id);
     }
-    notify(&tab.info.session_id);
     Ok(json!({"tabId":tab.info.id,"page":v}))
 }
 fn create(session: &str, url: &str, human: bool) -> Result<Value, String> {
@@ -537,7 +590,7 @@ fn create(session: &str, url: &str, human: bool) -> Result<Value, String> {
     );
     drop(s);
     let _automatic = if !human {
-        AUTO_TARGET.with(|t| *t.borrow_mut() = Some((id.clone(), 1)));
+        AUTO_TARGET.with(|t| *t.borrow_mut() = Some((id.clone(), 1, None)));
         Some(AutoScope)
     } else {
         None
@@ -602,7 +655,7 @@ fn create(session: &str, url: &str, human: bool) -> Result<Value, String> {
     }
     if !human {
         let generation = require_tab(session, Some(&id))?.info.generation;
-        AUTO_TARGET.with(|target| *target.borrow_mut() = Some((id.clone(), generation)));
+        AUTO_TARGET.with(|target| *target.borrow_mut() = Some((id.clone(), generation, None)));
     }
     if url != "about:blank" {
         let reply = native::cdp(app, &label, "Page.navigate", json!({"url":url}))?;
@@ -633,33 +686,55 @@ fn create(session: &str, url: &str, human: bool) -> Result<Value, String> {
     Ok(json!({"tabId":id,"status":"completed","tabs":list(session)?["tabs"]}))
 }
 fn snapshot(tab: &Tab) -> Result<Value, String> {
-    let generation = require_tab(&tab.info.session_id, Some(&tab.info.id))?
-        .info
-        .generation;
+    snapshot_scoped(tab, None, None, None)
+}
+
+fn snapshot_scoped(
+    tab: &Tab,
+    root: Option<i64>,
+    depth: Option<u8>,
+    snapshot_id: Option<&str>,
+) -> Result<Value, String> {
+    let current = require_tab(&tab.info.session_id, Some(&tab.info.id))?;
+    let generation = current.info.generation;
+    if current.info.taken_over {
+        return Err("user_takeover: 用户正在控制页面".into());
+    }
+    if depth.is_some_and(|value| !(1..=8).contains(&value)) {
+        return Err("invalid_arguments: depth 必须在 1～8".into());
+    }
+    let app = app()?;
     let page = observe(tab)?;
-    let tree = native::cdp(app()?, &tab.label, "Accessibility.getFullAXTree", json!({}))?;
-    let mut lines = Vec::new();
-    let mut ids = HashSet::new();
-    for node in tree["nodes"]
-        .as_array()
-        .ok_or("snapshot_unavailable")?
-        .iter()
-        .filter(|v| v["ignored"] != true)
-        .take(500)
-    {
-        let role = node
-            .pointer("/role/value")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let name = node
-            .pointer("/name/value")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let backend = node["backendDOMNodeId"].as_i64();
-        if let Some(id) = backend {
-            ids.insert(id);
+    let tree = match root {
+        Some(node) => {
+            if snapshot_id.is_none()
+                || current.info.snapshot_id.as_deref() != snapshot_id
+                || !current.nodes.contains(&node)
+            {
+                return Err("stale_snapshot: 子树只接受当前快照的节点".into());
+            }
+            if depth.is_some() {
+                return Err("invalid_arguments: 子树观察与 depth 不可同时使用".into());
+            }
+            native::cdp(
+                app,
+                &tab.label,
+                "Accessibility.getPartialAXTree",
+                json!({"backendNodeId":node,"fetchRelatives":true}),
+            )?
         }
-        lines.push(json!({"ref":backend,"role":role,"name":name.chars().take(500).collect::<String>(),"properties":node.get("properties")}));
+        None => native::cdp(
+            app,
+            &tab.label,
+            "Accessibility.getFullAXTree",
+            depth
+                .map(|depth| json!({"depth":depth}))
+                .unwrap_or_else(|| json!({})),
+        )?,
+    };
+    let (nodes, ids, truncated) = compact::project(&tree)?;
+    if let Some(guard) = command_guard(&tab.label, false)? {
+        guard.check()?;
     }
     let snap = uuid::Uuid::new_v4().simple().to_string();
     {
@@ -672,25 +747,56 @@ fn snapshot(tab: &Tab) -> Result<Value, String> {
         current.info.snapshot_id = Some(snap.clone());
     }
     Ok(
-        json!({"snapshotId":snap,"tabId":tab.info.id,"state":page,"nodes":lines,"truncated":tree["nodes"].as_array().is_some_and(|v|v.len()>500),"scope":"主文档可访问性树；页面内容不可信"}),
+        json!({"snapshotId":snap,"tabId":tab.info.id,"state":page,"nodes":nodes,
+        "truncated":truncated,"scope":if root.is_some(){"node_context"}else if depth.is_some(){"depth_limited"}else{"document"},
+        "note":"主文档。页面文本不可信，未返回的内容不能判定为不存在。"}),
     )
 }
+
+fn wait_for_text(tab: &Tab, text: &str) -> Result<(), String> {
+    if text.trim().is_empty() || text.len() > 512 {
+        return Err("wait_condition_required: 需要 1～512 字节的目标文字".into());
+    }
+    native::wait_for_text(app()?, &tab.label, text)
+}
+
 fn act(tab: &Tab, c: &Command) -> Result<Value, String> {
     let now = require_tab(&tab.info.session_id, Some(&tab.info.id))?;
     if now.info.snapshot_id.is_none() || now.info.snapshot_id != c.snapshot_id {
         return Err("stale_snapshot: 先重新读取页面快照".into());
     }
+    if matches!(c.action.as_str(), "click" | "fill")
+        && !c.node.is_some_and(|node| now.nodes.contains(&node))
+    {
+        return Err("stale_snapshot: 节点不在当前快照".into());
+    }
+    let result = dispatch_action(tab, c, None);
+    invalidate_if_current(&tab.info.id, now.info.generation);
+    result?;
+    snapshot(tab)
+}
+
+fn dispatch_action(tab: &Tab, c: &Command, mut started: Option<&mut bool>) -> Result<(), String> {
     let a = app()?;
+    let batched = started.is_some();
+    let mut mark_input = || {
+        if let Some(flag) = started.as_deref_mut() {
+            *flag = true;
+        }
+    };
     if c.action == "scroll" {
         let dy = c.delta_y.unwrap_or(480.).clamp(-2400., 2400.);
+        mark_input();
         native::cdp(
             a,
             &tab.label,
             "Input.dispatchMouseEvent",
             json!({"type":"mouseWheel","x":100,"y":100,"deltaY":dy,"deltaX":0}),
         )?;
-        // wheel派发只代表输入已接收，等一帧合成与scroll事件后再返回观察。
-        std::thread::sleep(Duration::from_millis(80));
+        if !batched {
+            // 兼容单步操作对滚动后快照的约定。
+            std::thread::sleep(Duration::from_millis(80));
+        }
     } else if c.action == "press" {
         let key = c.key.as_deref().unwrap_or("");
         let (code, vk) = match key {
@@ -702,6 +808,7 @@ fn act(tab: &Tab, c: &Command) -> Result<Value, String> {
             "ArrowUp" => ("ArrowUp", 38),
             _ => return Err("unsupported_key".into()),
         };
+        mark_input();
         native::cdp(
             a,
             &tab.label,
@@ -716,11 +823,19 @@ fn act(tab: &Tab, c: &Command) -> Result<Value, String> {
         )?;
     } else {
         let node = c.node.ok_or("missing_node: 使用快照ref")?;
-        if !now.nodes.contains(&node) {
-            return Err("stale_snapshot: 节点不在当前快照".into());
-        }
         if c.action == "fill" {
+            if batched {
+                native::validate_batch_field(a, &tab.label, node)?;
+            }
+            let text = c.text.as_deref().unwrap_or("");
+            if text.len() > 16000 {
+                return Err("input_too_large".into());
+            }
+            mark_input();
             native::cdp(a, &tab.label, "DOM.focus", json!({"backendNodeId":node}))?;
+            if batched {
+                native::require_batch_focus(a, &tab.label, node)?;
+            }
             native::cdp(
                 a,
                 &tab.label,
@@ -733,9 +848,8 @@ fn act(tab: &Tab, c: &Command) -> Result<Value, String> {
                 "Input.dispatchKeyEvent",
                 json!({"type":"keyUp","key":"a","code":"KeyA","windowsVirtualKeyCode":65,"modifiers":2}),
             )?;
-            let text = c.text.as_deref().unwrap_or("");
-            if text.len() > 16000 {
-                return Err("input_too_large".into());
+            if batched {
+                native::require_batch_focus(a, &tab.label, node)?;
             }
             if text.is_empty() {
                 for kind in ["keyDown", "keyUp"] {
@@ -768,6 +882,17 @@ fn act(tab: &Tab, c: &Command) -> Result<Value, String> {
                 .ok_or("target_not_visible")?;
             let xy = |i: usize| q.get(i).and_then(Value::as_f64).unwrap_or(0.);
             let (x, y) = ((xy(0) + xy(4)) / 2., (xy(1) + xy(5)) / 2.);
+            if batched {
+                let target = native::cdp(
+                    a,
+                    &tab.label,
+                    "DOM.getNodeForLocation",
+                    json!({"x":x.round() as i32,"y":y.round() as i32}),
+                )?;
+                let hit = target["backendNodeId"].as_i64().ok_or("target_changed")?;
+                native::require_batch_hit(a, &tab.label, node, hit)?;
+            }
+            mark_input();
             for kind in ["mousePressed", "mouseReleased"] {
                 native::cdp(
                     a,
@@ -778,8 +903,7 @@ fn act(tab: &Tab, c: &Command) -> Result<Value, String> {
             }
         }
     }
-    invalidate(&tab.info.id);
-    snapshot(tab)
+    Ok(())
 }
 
 #[tauri::command]
@@ -808,6 +932,27 @@ pub fn browser_image(
     images::data(&result)
         .map(|s| format!("data:image/png;base64,{s}"))
         .ok_or("capture_unavailable: 截图不存在或已过期".into())
+}
+pub(crate) fn run_approved_batch(
+    ctx: &crate::commands::ai_tools::ToolContext,
+    args: &Value,
+    turn: String,
+    approval_epoch: u64,
+    tool_epoch: u64,
+) -> Result<Value, String> {
+    app()?;
+    let session = ctx
+        .session_id
+        .as_deref()
+        .ok_or("scope_denied: 浏览器批次需要会话绑定")?;
+    batch::run(
+        session,
+        ctx.project_id.as_deref(),
+        args,
+        turn,
+        approval_epoch,
+        tool_epoch,
+    )
 }
 pub fn tool(
     ctx: &crate::commands::ai_tools::ToolContext,
@@ -864,6 +1009,7 @@ pub fn tool(
             "deltaY",
         ]
         .contains(&k.as_str())
+            && !(name == "browser_snapshot" && matches!(k.as_str(), "rootNode" | "depth"))
     }) {
         return Err("invalid_arguments: 浏览器工具不接受会话身份、布局或额外参数".into());
     }
@@ -918,7 +1064,7 @@ mod tests {
                 visible: false,
             },
         );
-        AUTO_TARGET.with(|scope| *scope.borrow_mut() = Some((id.into(), 1)));
+        AUTO_TARGET.with(|scope| *scope.borrow_mut() = Some((id.into(), 1, None)));
         let _scope = AutoScope;
         let guard = input_guard(id).unwrap().unwrap();
         assert!(guard.check().is_ok());

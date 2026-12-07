@@ -92,6 +92,85 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT,
         FOREIGN KEY(nodeRunId,projectId) REFERENCES orchestration_node_run(id,projectId) ON DELETE RESTRICT
     );
+    CREATE TABLE IF NOT EXISTS orchestration_node_message (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, runId TEXT NOT NULL, nodeRunId TEXT NOT NULL,
+        seq INTEGER NOT NULL CHECK(seq>0),
+        role TEXT NOT NULL CHECK(role IN ('user','assistant','tool_use','tool_result')),
+        content TEXT NOT NULL, metaJson TEXT, createdAt INTEGER NOT NULL,
+        UNIQUE(nodeRunId,seq),
+        FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(nodeRunId,projectId) REFERENCES orchestration_node_run(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_node_messages ON orchestration_node_message(nodeRunId,seq);
+    CREATE TRIGGER IF NOT EXISTS orchestration_message_immutable BEFORE UPDATE ON orchestration_node_message BEGIN SELECT RAISE(ABORT,'节点消息只追加'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_message_nodelete BEFORE DELETE ON orchestration_node_message BEGIN SELECT RAISE(ABORT,'节点消息只追加'); END;
+    -- CR-136 / FEAT-031：整轮源码验收按 run 持久化轮次。验收阶段状态与运行状态分列，
+    -- 不把 checking／rework_ready／limit_reached 等新字符串写入受约束的 orchestration_run.status。
+    CREATE TABLE IF NOT EXISTS orchestration_acceptance_round (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, runId TEXT NOT NULL,
+        roundNo INTEGER NOT NULL CHECK(roundNo>0), roundId TEXT NOT NULL,
+        maxRounds INTEGER NOT NULL CHECK(maxRounds>0),
+        snapshotId TEXT NOT NULL, candidateNodeRunId TEXT NOT NULL,
+        candidateAttempt INTEGER NOT NULL CHECK(candidateAttempt>0), candidateHash TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('checking','collecting','passed','rework_ready','incomplete','limit_reached')),
+        complete INTEGER NOT NULL CHECK(complete IN (0,1)),
+        reportHash TEXT NOT NULL, reportJson TEXT NOT NULL CHECK(json_valid(reportJson)),
+        receiptJson TEXT NOT NULL CHECK(json_valid(receiptJson)),
+        createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+        UNIQUE(runId,roundNo), UNIQUE(runId,roundId),
+        FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_acceptance_run ON orchestration_acceptance_round(runId,roundNo);
+    CREATE TRIGGER IF NOT EXISTS orchestration_acceptance_immutable BEFORE UPDATE ON orchestration_acceptance_round
+      BEGIN SELECT RAISE(ABORT,'验收轮次回执不可覆盖，请创建新轮次'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_acceptance_nodelete BEFORE DELETE ON orchestration_acceptance_round
+      BEGIN SELECT RAISE(ABORT,'验收轮次保留用于追溯'); END;
+    CREATE TABLE IF NOT EXISTS orchestration_rework_plan (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, runId TEXT NOT NULL,
+        roundNo INTEGER NOT NULL CHECK(roundNo>0), idempotencyKey TEXT NOT NULL,
+        planJson TEXT NOT NULL CHECK(json_valid(planJson)), appliedAt INTEGER NOT NULL,
+        createdAt INTEGER NOT NULL,
+        UNIQUE(runId,roundNo), UNIQUE(projectId,idempotencyKey),
+        FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_rework_run ON orchestration_rework_plan(runId,roundNo);
+    CREATE TRIGGER IF NOT EXISTS orchestration_rework_immutable BEFORE UPDATE ON orchestration_rework_plan
+      BEGIN SELECT RAISE(ABORT,'返工计划只追加'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_rework_nodelete BEFORE DELETE ON orchestration_rework_plan
+      BEGIN SELECT RAISE(ABORT,'返工计划保留用于追溯'); END;
+    -- 启动即消费的验收轮次绑定。完成报告仍写 orchestration_acceptance_round；
+    -- 本表保存 launch 时的 roundNo、候选/快照和尝试次数，重启复用当前轮。
+    CREATE TABLE IF NOT EXISTS orchestration_acceptance_launch (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, runId TEXT NOT NULL,
+        roundNo INTEGER NOT NULL CHECK(roundNo>0), roundId TEXT NOT NULL,
+        maxRounds INTEGER NOT NULL CHECK(maxRounds>0), snapshotId TEXT NOT NULL,
+        candidateNodeRunId TEXT NOT NULL, candidateAttempt INTEGER NOT NULL CHECK(candidateAttempt>0),
+        candidateHash TEXT NOT NULL, nodeRunId TEXT NOT NULL,
+        attemptCount INTEGER NOT NULL CHECK(attemptCount>0),
+        status TEXT NOT NULL CHECK(status IN ('running','completed','failed','exhausted')),
+        createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+        UNIQUE(runId,roundNo), UNIQUE(runId,nodeRunId),
+        FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(nodeRunId,projectId) REFERENCES orchestration_node_run(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_acceptance_launch_run ON orchestration_acceptance_launch(runId,roundNo);
+    -- CR-136 v3：原 r11 语义评审按 Feature/文档分区执行。每区保存完整输入哈希、
+    -- 评审会话与执行身份、结论和受管原件；隐藏分区节点不进入运行投影。
+    CREATE TABLE IF NOT EXISTS orchestration_review_partition (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL, runId TEXT NOT NULL,
+        reviewNodeRunId TEXT NOT NULL, partitionId TEXT NOT NULL, kind TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','running','passed','failed','incomplete')),
+        inputHash TEXT NOT NULL, byteLength INTEGER NOT NULL,
+        nodeRunId TEXT, attempt INTEGER, sessionId TEXT, verdict TEXT, summary TEXT,
+        issuesJson TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(issuesJson)),
+        conclusionJson TEXT, artifactJson TEXT NOT NULL CHECK(json_valid(artifactJson)),
+        createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+        UNIQUE(runId,reviewNodeRunId,partitionId),
+        FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(reviewNodeRunId,projectId) REFERENCES orchestration_node_run(id,projectId) ON DELETE RESTRICT,
+        FOREIGN KEY(nodeRunId,projectId) REFERENCES orchestration_node_run(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_review_partition_run ON orchestration_review_partition(runId,reviewNodeRunId,partitionId);
     "#).map_err(|e|e.to_string())?;
     let has_root = conn
         .prepare("PRAGMA table_info(orchestration_authorization)")

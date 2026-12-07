@@ -64,6 +64,173 @@ fn finish(c: &Connection, rid: &str, id: &str, status: &str, output: &str) {
     run::update_node(c, "p", rid, &n.id, status, None, None, Some(output)).unwrap();
 }
 
+#[test]
+fn executable_input_uses_final_artifact_references_not_inline_context() {
+    let workspace = std::env::temp_dir().join(format!("cr136-handoff-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&workspace).unwrap();
+    let root = files::root(workspace.to_str().unwrap()).unwrap();
+    let conn = setup();
+    let mut definition = simple();
+    let mut consumer = exec("consumer");
+    consumer.config["inputFiles"] = json!(["fixture.md"]);
+    definition.nodes.splice(1..1, [exec("upstream"), consumer]);
+    definition.edges = vec![edge("start-up", "start", "upstream", None), edge("up-down", "upstream", "consumer", None), edge("down-end", "consumer", "end", None)];
+    let flow = publish(&conn, definition.clone(), "CLI 引用交接");
+    let original_file = "固定内容，不应进入提示词";
+    std::fs::write(root.join("fixture.md"), original_file).unwrap();
+    let snapshots = files::snapshots(root.to_str().unwrap(), &definition).unwrap();
+    std::fs::write(root.join("fixture.md"), "文件后续变化").unwrap();
+    let run_id = run::create(&conn, "p", &flow.summary.id, "manual", None, snapshots).unwrap();
+    run::advance(&conn, "p", &run_id).unwrap();
+    let large = "上游正文".repeat(52_000);
+    assert!(large.len() > 512 * 1024);
+    finish(&conn, &run_id, "upstream", "succeeded", &large);
+    let mut detail = run::advance(&conn, "p", &run_id).unwrap();
+    let next = detail.nodes.iter().find(|node| node.node_id == "consumer").unwrap();
+    let (text, consumed) = run::referenced_input(&root, &run_id, run::node_sources(&conn, &detail, next).unwrap()).unwrap();
+    assert!(text.len() < 2048 && !text.contains("上游正文") && !text.contains(original_file));
+    for (index, expected) in [large.as_str(), original_file].into_iter().enumerate() {
+        let path = consumed[index]["handoff"]["path"].as_str().unwrap();
+        assert!(text.contains(path));
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), expected);
+        assert!(consumed[index].get("content").is_none());
+    }
+    let reference = consumed[0]["handoff"].clone();
+    let upstream = detail.nodes.iter_mut().find(|node| node.node_id == "upstream").unwrap();
+    upstream.artifact = Some(json!({"handoff":reference}));
+    let next = detail.nodes.iter().find(|node| node.node_id == "consumer").unwrap();
+    let (_, reused) = run::referenced_input(&root, &run_id, run::node_sources(&conn, &detail, next).unwrap()).unwrap();
+    assert_eq!(reused[0]["handoff"], reference);
+    let path = reference["path"].as_str().unwrap();
+    std::fs::write(root.join(path), "被修改").unwrap();
+    assert!(run::referenced_input(&root, &run_id, run::node_sources(&conn, &detail, next).unwrap()).unwrap_err().contains("不一致"));
+    assert!(files::verify_handoff(&root, "another-run", &serde_json::from_value(reference).unwrap(), &large).unwrap_err().contains("不属于本次运行"));
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
+fn parallel_v2() -> FlowDefinition {
+    FlowDefinition {
+        schema_version: 1,
+        direction: "forward".into(),
+        origin: "manual".into(),
+        nodes: vec![
+            node("start", "start", json!({})),
+            node("split", "branch", json!({"mode":"parallel"})),
+            exec("left"), exec("right"),
+            node("merge", "join", json!({"mode":"local"})),
+            node("gate", "human", json!({"passRule":"人工核对"})),
+            node("end", "end", json!({})),
+        ],
+        edges: vec![
+            edge("s-b", "start", "split", None),
+            edge("b-l", "split", "left", None), edge("b-r", "split", "right", None),
+            edge("l-m", "left", "merge", None), edge("r-m", "right", "merge", None),
+            edge("m-g", "merge", "gate", None), edge("g-e", "gate", "end", None),
+        ],
+    }
+}
+
+#[test]
+fn v2_parallel_join_waits_for_both_and_human_decision_releases_successor() {
+    let conn = setup();
+    let definition = parallel_v2();
+    assert!(flow::validate(&definition).is_empty());
+    let flow = publish(&conn, definition, "v2 并行与人工门");
+    let id = run::create(&conn, "p", &flow.summary.id, "manual", None, json!({})).unwrap();
+    let started = run::advance(&conn, "p", &id).unwrap();
+    for branch in ["left", "right"] {
+        assert_eq!(started.nodes.iter().find(|node| node.node_id == branch).unwrap().status, "ready");
+    }
+    finish(&conn, &id, "left", "succeeded", "left evidence");
+    let waiting = run::advance(&conn, "p", &id).unwrap();
+    assert_eq!(waiting.nodes.iter().find(|node| node.node_id == "merge").unwrap().status, "pending");
+    finish(&conn, &id, "right", "succeeded", "right evidence");
+    let gated = run::advance(&conn, "p", &id).unwrap();
+    let gate = gated.nodes.iter().find(|node| node.node_id == "gate").unwrap();
+    assert_eq!(gate.status, "waiting_human");
+    assert_eq!(gated.nodes.iter().find(|node| node.node_id == "end").unwrap().status, "pending");
+    let decided = run::decide_end(&conn, "p", &id, &gate.id, "succeeded", "已核对两路证据").unwrap();
+    assert_eq!(decided.summary.status, "succeeded");
+    assert!(decided.events.iter().any(|event| event["type"] == "human_gate_decided"));
+    assert!(run::decide_end(&conn, "p", &id, &gate.id, "failed", "迟到决定").is_err());
+}
+
+#[test]
+fn v2_parallel_branch_failure_blocks_join_and_gate() {
+    let conn = setup();
+    let flow = publish(&conn, parallel_v2(), "v2 并行失败");
+    let id = run::create(&conn, "p", &flow.summary.id, "manual", None, json!({})).unwrap();
+    run::advance(&conn, "p", &id).unwrap();
+    finish(&conn, &id, "left", "failed", "failed evidence");
+    finish(&conn, &id, "right", "succeeded", "right evidence");
+    let failed = run::advance(&conn, "p", &id).unwrap();
+    assert_eq!(failed.summary.status, "failed");
+    assert_eq!(failed.nodes.iter().find(|node| node.node_id == "gate").unwrap().status, "blocked");
+}
+
+#[test]
+fn v2_model_join_uses_cli_validation_and_forwards_only_its_result() {
+    let conn = setup();
+    let mut definition = parallel_v2();
+    definition.nodes.iter_mut().find(|node| node.id == "merge").unwrap().config = json!({"mode":"model"});
+    assert!(flow::validate(&definition).iter().any(|issue| issue.focus.as_deref() == Some("merge") && issue.code == "REQUIRED"));
+    let config = exec("model").config;
+    definition.nodes.iter_mut().find(|node| node.id == "merge").unwrap().config = config;
+    definition.nodes.iter_mut().find(|node| node.id == "merge").unwrap().config["mode"] = json!("model");
+    definition.nodes.insert(6, exec("consumer"));
+    definition.edges.iter_mut().find(|item| item.id == "g-e").unwrap().to = "consumer".into();
+    definition.edges.push(edge("c-e", "consumer", "end", None));
+    assert_eq!(plan_executors(&definition).len(), 4);
+    let flow = publish(&conn, definition, "v2 模型汇总输入");
+    let id = run::create(&conn, "p", &flow.summary.id, "manual", None, json!({})).unwrap();
+    run::advance(&conn, "p", &id).unwrap();
+    finish(&conn, &id, "left", "succeeded", "raw left");
+    finish(&conn, &id, "right", "succeeded", "raw right");
+    let merging = run::advance(&conn, "p", &id).unwrap();
+    let merge = merging.nodes.iter().find(|node| node.node_id == "merge").unwrap();
+    assert_eq!(merge.status, "ready");
+    let input = run::node_input(&conn, &merging, merge).unwrap().0;
+    assert!(input.contains("raw left") && input.contains("raw right"));
+    finish(&conn, &id, "merge", "succeeded", "merged evidence");
+    let gated = run::advance(&conn, "p", &id).unwrap();
+    let gate = gated.nodes.iter().find(|node| node.node_id == "gate").unwrap();
+    let after = run::decide_end(&conn, "p", &id, &gate.id, "succeeded", "ok").unwrap();
+    let consumer = after.nodes.iter().find(|node| node.node_id == "consumer").unwrap();
+    let input = run::node_input(&conn, &after, consumer).unwrap().0;
+    assert!(input.contains("merged evidence"));
+    assert!(!input.contains("raw left"));
+}
+
+#[test]
+fn v2_system_actions_use_frozen_inputs_and_fail_without_source_consent() {
+    let conn = setup();
+    let mut definition = simple();
+    definition.nodes.insert(1, node("freeze", "system", json!({"action":"source_manifest"})));
+    definition.edges = vec![edge("s-f", "start", "freeze", None), edge("f-e", "freeze", "end", None)];
+    assert!(flow::validate(&definition).iter().any(|issue| issue.code == "SYSTEM_SOURCE_SCOPE"));
+    definition.direction = "reverse".into();
+    let flow = publish(&conn, definition, "v2 本地清单");
+    let id = run::create(&conn, "p", &flow.summary.id, "manual", None, json!({})).unwrap();
+    let failed = run::advance(&conn, "p", &id).unwrap();
+    assert_eq!(failed.summary.status, "failed");
+    let snapshots = json!({"__sourceScope":{"manifestHash":"frozen-hash","fileCount":2,"excludedDirs":["docs"]}});
+    let id = run::create(&conn, "p", &flow.summary.id, "manual", None, snapshots).unwrap();
+    let finished = run::advance(&conn, "p", &id).unwrap();
+    assert_eq!(finished.summary.status, "succeeded");
+    assert!(finished.nodes[1].output.as_deref().unwrap().contains("frozen-hash"));
+    assert!(finished.nodes.iter().all(|node| node.execution_task_id.is_none()));
+}
+
+#[test]
+fn v2_parallel_validation_rejects_boolean_edges_and_excessive_routes() {
+    let mut definition = parallel_v2();
+    definition.edges[1].condition = Some("true".into());
+    assert!(flow::validate(&definition).iter().any(|issue| issue.code == "PARALLEL_BRANCH"));
+    definition.edges[1].condition = None;
+    definition.nodes[1].config = json!({"mode":"conditional","source":"start","expression":"ok == true"});
+    assert!(flow::validate(&definition).iter().any(|issue| issue.code == "BRANCH"));
+}
+
 fn waiting_end(c: &Connection, name: &str) -> RunDetail {
     let mut def = simple();
     def.nodes[1].config = json!({"status":"waiting_human"});

@@ -1,5 +1,3 @@
-// Adapted from Ikaleio/lm-detector, commit 1ff1bf942da84b14652e9db9bd7df35aaf2e27a0.
-// MIT License, Copyright (c) 2026 xqy2006; see LICENSE-MIT.
 use std::fmt;
 
 /// An lmfpd error. The message is the same in every lmfpd SDK.

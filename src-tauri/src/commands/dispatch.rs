@@ -342,7 +342,7 @@ pub(crate) fn resolve_provider_config(
     cli_id: &str, session_id: &str, provider_id: &str, model_id: &str,
     effort: &str, data_dir: &std::path::Path, app: Option<&tauri::AppHandle>,
 ) -> Result<DispatchConfig, String> {
-    resolve_provider_config_inner(cli_id, session_id, provider_id, model_id, effort, data_dir, app, None, true)
+    resolve_provider_config_inner(cli_id, session_id, provider_id, model_id, effort, data_dir, app, None, true, false)
 }
 
 pub(crate) fn resolve_subagent_provider_config(
@@ -352,7 +352,16 @@ pub(crate) fn resolve_subagent_provider_config(
 ) -> Result<DispatchConfig, String> {
     if *cancel.borrow() || cancel.has_changed().is_err() { return Err("子智能体发送已停止".into()); }
     resolve_provider_config_inner(cli_id, agent_id, provider_id, model_id, effort, data_dir, app,
-        Some((parent_session_id, generation, cancel)), true)
+        Some((parent_session_id, generation, cancel)), true, false)
+}
+
+pub(crate) fn resolve_orchestration_provider_config(
+    cli_id: &str, attempt_id: &str, cancel: &tokio::sync::watch::Receiver<bool>,
+    provider_id: &str, model_id: &str, effort: &str, data_dir: &std::path::Path, app: &tauri::AppHandle,
+) -> Result<DispatchConfig, String> {
+    if *cancel.borrow() || cancel.has_changed().is_err() { return Err("cancelled：调用已取消".into()); }
+    resolve_provider_config_inner(cli_id, attempt_id, provider_id, model_id, effort, data_dir, Some(app),
+        Some((attempt_id, 1, cancel)), true, true)
 }
 
 /// CR-115 / BUG-031：为 CLI 子智能体附加当前项目中已启用的 MCP 与工作台能力。
@@ -429,6 +438,7 @@ fn resolve_provider_config_inner(
     effort: &str, data_dir: &std::path::Path, app: Option<&tauri::AppHandle>,
     subagent_owner: Option<(&str, u64, &tokio::sync::watch::Receiver<bool>)>,
     use_codex_profile: bool,
+    native_cli_effort: bool,
 ) -> Result<DispatchConfig, String> {
     let mut cfg = empty_config();
     let mut route_candidate = None;
@@ -494,7 +504,7 @@ fn resolve_provider_config_inner(
         match cli_id {
             "claude" => {
                 // 虚拟组ID不是CLI内置模型名；未选思考档时不能让SDK自行猜成adaptive/high。
-                let thinking_budget = if pid == crate::commands::model_routing::ROUTE_PROVIDER_ID && (effort.is_empty() || effort == "off") { Some(0) } else { claude_thinking_budget(effort) };
+                let thinking_budget = if native_cli_effort { None } else if pid == crate::commands::model_routing::ROUTE_PROVIDER_ID && (effort.is_empty() || effort == "off") { Some(0) } else { claude_thinking_budget(effort) };
                 // 实测：claude 不读进程环境的 ANTHROPIC_BASE_URL，须 --settings
                 let dir = make_temp_dir("claude")?;
                 cfg.temp_dir = Some(dir.clone());
@@ -538,8 +548,9 @@ fn resolve_provider_config_inner(
                     // codex 0.166 起只支持 responses（chat 已被移除，实测报错）
                     "model_providers.agent_workbench.wire_api=\"responses\"".to_string(),
                 ]);
-                if !effort.is_empty() && effort != "off" {
-                    cfg.codex_overrides.push(format!("model_reasoning_effort={}", toml_str(effort)));
+                if !effort.is_empty() && (effort != "off" || native_cli_effort) {
+                    let native_effort = if effort == "off" { "none" } else { effort };
+                    cfg.codex_overrides.push(format!("model_reasoning_effort={}", toml_str(native_effort)));
                 }
                 #[cfg(windows)]
                 cfg.codex_overrides.extend(codex_windows_overrides().map(str::to_string));
@@ -680,7 +691,7 @@ fn resolve_inner(
             cli_id, session_id, id, model_id, effort, &crate::storage_layout::root()?, Some(app),
         )?,
         Some(id) => resolve_provider_config_inner(
-            cli_id, session_id, id, model_id, effort, &crate::storage_layout::root()?, None, None, false,
+            cli_id, session_id, id, model_id, effort, &crate::storage_layout::root()?, None, None, false, false,
         )?,
         None => empty_config(),
     };
