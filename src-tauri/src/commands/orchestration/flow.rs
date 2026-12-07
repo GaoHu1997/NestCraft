@@ -117,7 +117,8 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
             }
             "system" => {
                 let action = cfg_str(&n.config, "action", "checkpoint");
-                if !matches!(action, "checkpoint" | "source_manifest" | "input_snapshot" | "require_input") {
+                if !matches!(action, "checkpoint" | "source_manifest" | "input_snapshot" | "require_input"
+                    | "reverse_profile" | "reverse_validate_requirements" | "reverse_validate_bundle") {
                     add("SYSTEM_ACTION", "本地动作无效".into(), Some(n.id.clone()));
                 }
                 if action == "source_manifest" && !def.is_reverse() {
@@ -260,6 +261,7 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
             }
         }
     }
+    out.extend(super::reverse_default::validate_definition(def));
     out
 }
 pub fn parse_expression(text: &str) -> Result<(String, bool, Value), String> {

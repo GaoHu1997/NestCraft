@@ -120,6 +120,20 @@ pub fn recover(conn: &Connection) -> Result<(), String> {
                         );
                     }
                 }
+                if node.node_id == "r11_accept"
+                    && cfg_str(&node.config, "reverseOutput", "") == run::ACCEPTANCE_PORT
+                {
+                    let _ = run::mark_acceptance_attempt_failed(
+                        conn,
+                        &pid,
+                        &id,
+                        &node.id,
+                        "应用中断，验收轮次保留并可按当前轮重试一次",
+                    );
+                }
+                if node.kind == "review" {
+                    let _ = run::interrupt_review_partitions(conn, &pid, &id, &node.id);
+                }
                 run::update_node(
                     conn,
                     &pid,
@@ -310,11 +324,19 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
             }
             let max_ms =
                 cfg_u64(&start_config(&detail.definition), "maxRunMinutes", 120) as i64 * 60_000;
-            if detail
-                .summary
-                .started_at
-                .is_some_and(|at| now - at > max_ms)
-                && matches!(detail.summary.status.as_str(), "running" | "waiting_human")
+            let default_reverse = super::reverse_default::is_default(&detail.definition);
+            let window_start = if default_reverse {
+                let retried: Option<i64> = conn.query_row(
+                    "SELECT MAX(createdAt) FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='run_retried'",
+                    params![pid, id], |row| row.get(0),
+                ).map_err(|error| error.to_string())?;
+                retried.or(detail.summary.started_at)
+            } else {
+                detail.summary.started_at
+            };
+            if window_start.is_some_and(|at| now - at > max_ms)
+                && (detail.summary.status == "running" || (detail.summary.status == "waiting_human"
+                    && !default_reverse))
             {
                 runtime::stop(&pid, Some(&id));
                 let cancelled = run::cancel(conn, &pid, &id)?;

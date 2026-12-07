@@ -47,6 +47,7 @@ impl Policy {
 
     pub(super) fn action(self, name: &str) -> Action {
         match self {
+            Self::Legacy | Self::Full if name == "browser_batch" => Action::Ask,
             Self::Legacy | Self::Full => Action::Allow,
             Self::Readonly | Self::Limited if readonly_tool(name) => Action::Allow,
             Self::Limited => Action::Ask,
@@ -62,7 +63,7 @@ impl Policy {
 // A tool must be audited here before it can run without approval. A description or
 // a capability id by itself does not establish that a tool has no side effects.
 fn readonly_tool(name: &str) -> bool {
-    matches!(name,
+    crate::browser::is_observation_tool(name) || matches!(name,
         "get_context" | "list_projects" | "get_requirements" | "read_requirement_doc"
         | "list_kbs" | "list_servers" | "read_skill" | "fs_read" | "fs_grep" | "fs_glob"
         | "knowledge_list" | "knowledge_search" | "knowledge_read" | "knowledge_read_many"

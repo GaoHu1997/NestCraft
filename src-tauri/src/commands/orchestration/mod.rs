@@ -1,10 +1,13 @@
 //! CR-121 / FEAT-031：应用存活期间的流程编排；不承诺关闭应用后的调度。
+#[cfg(test)]
+mod acceptance_tests;
 pub mod cron;
 pub mod engine;
 pub mod files;
 pub mod flow;
 pub mod ledger;
 pub mod planner;
+mod reverse_default;
 pub mod review;
 pub mod run;
 pub mod runtime;
@@ -158,6 +161,81 @@ pub fn orchestration_source_scope(
         scope::inventory(&root, &direction, direction == "reverse")
     })
 }
+
+fn reverse_executor(conn: &Connection, project_id: &str) -> Result<(Value, Value), String> {
+    let project_choice: Option<(String, String, String)> = conn.query_row(
+        "SELECT cliId,providerId,modelId FROM session WHERE projectId=?1 AND runner='cli'
+         AND cliId IN ('claude','codex') AND coalesce(providerId,'')<>'' AND coalesce(modelId,'')<>''
+         ORDER BY updatedAt DESC,id ASC LIMIT 1", [project_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional().map_err(|error| error.to_string())?;
+    let providers = crate::commands::providers::load_providers_inner(conn)?;
+    let select_cli = |provider: &str, model: &str, allowed: &[&str]| {
+        allowed
+            .iter()
+            .find(|cli| {
+                runtime::ensure_cli(conn, cli).is_ok()
+                    && crate::commands::model_route::resolve_for_cli(
+                        &providers, provider, cli, model,
+                    )
+                    .is_ok()
+            })
+            .map(|cli| (*cli).to_string())
+    };
+    let (cli, provider, model) = match project_choice {
+        Some(choice) => choice,
+        None => {
+            let raw: Option<String> = conn.query_row(
+                "SELECT value FROM setting_default WHERE scope='global' AND key='chat.lastModel' AND value IS NOT NULL",
+                [], |row| row.get(0),
+            ).optional().map_err(|error| error.to_string())?;
+            let choice = raw
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or_default();
+            let provider = cfg_str(&choice, "providerId", "");
+            let model = cfg_str(&choice, "modelId", "");
+            let cli = select_cli(provider, model, &["claude", "codex"]).unwrap_or_default();
+            (cli, provider.to_string(), model.to_string())
+        }
+    };
+    let execution = json!({"cli":cli,"providerId":provider,"model":model,"permission":"plan","effort":"","timeoutSec":1800,"retries":0});
+    let preferred = if cli == "codex" {
+        ["claude", "codex"]
+    } else {
+        ["codex", "claude"]
+    };
+    let reviewer = select_cli(&provider, &model, &preferred).unwrap_or_default();
+    let review = json!({"members":[
+        {"id":"content-review","cli":reviewer,"providerId":provider,"model":model,"role":"内容正确性"},
+        {"id":"coverage-review","cli":reviewer,"providerId":provider,"model":model,"role":"证据与覆盖"}
+    ],"rounds":1,"rule":"all_pass","timeoutSec":300});
+    Ok((execution, review))
+}
+
+#[tauri::command]
+pub async fn orchestration_reverse_default(project_id: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (root, execution, review) = with_conn(|conn| {
+            let root = store::project(conn, &project_id, Some("code"))?;
+            let (execution, review) = reverse_executor(conn, &project_id)?;
+            Ok((root, execution, review))
+        })?;
+        let source = scope::inventory(&root, "reverse", false)?;
+        if source.file_count == 0 && !source.truncated {
+            return Err("SOURCE_SCOPE_EMPTY：未发现产品源码".into());
+        }
+        let definition = reverse_default::template(&source.paths, &execution, &review);
+        let profile = start_config(&definition)["initialProfile"].clone();
+        Ok(json!({
+            "definition":definition,
+            "profile":profile,
+            "sourceFileCount":source.file_count,
+            "truncated":source.truncated
+        }))
+    })
+    .await
+    .map_err(|_| "读取逆向模板任务中断".to_string())?
+}
 fn plan_executors(definition: &FlowDefinition) -> Vec<PlanExecutor> {
     let mut rows = vec![];
     for node in &definition.nodes {
@@ -195,11 +273,7 @@ fn plan_executors(definition: &FlowDefinition) -> Vec<PlanExecutor> {
     }
     rows
 }
-fn prepare_plan(
-    conn: &Connection,
-    project_id: &str,
-    flow_id: &str,
-) -> Result<PlanPrepare, String> {
+fn prepare_plan(conn: &Connection, project_id: &str, flow_id: &str) -> Result<PlanPrepare, String> {
     let flow = flow::get(conn, project_id, flow_id)?;
     let definition = flow
         .published_definition
@@ -281,10 +355,7 @@ fn verify_start_consent(
     source_scope_hash: Option<&str>,
     source_consent: bool,
 ) -> Result<Option<SourceScope>, String> {
-    let published = flow
-        .published_definition
-        .as_ref()
-        .ok_or("请先发布流程")?;
+    let published = flow.published_definition.as_ref().ok_or("请先发布流程")?;
     let current_hash = flow
         .published_plan_hash
         .as_deref()
@@ -341,21 +412,31 @@ pub fn manual(
         Ok((root, flow, confirmed_scope))
     })?;
     let definition = detail.published_definition.as_ref().unwrap();
+    let frozen = if reverse_default::is_default(definition) {
+        let source = confirmed_scope
+            .as_ref()
+            .ok_or("SOURCE_SCOPE_REQUIRED：缺少默认逆向源码清单")?;
+        Some(scope::freeze(&root, source)?)
+    } else {
+        None
+    };
     let mut snapshots = files::snapshots(&root, definition)?;
     if let Some(scope) = &confirmed_scope {
         if let Some(object) = snapshots.as_object_mut() {
-            object.insert(
-                "__sourceScope".into(),
-                json!({
-                    "manifestHash":scope.manifest_hash,
-                    "fileCount":scope.file_count,
-                    "totalBytes":scope.total_bytes,
-                    "paths":scope.paths,
-                    "excludedDirs":scope.excluded_dirs,
-                    "generatedAt":scope.generated_at,
-                    "note":scope.note
-                }),
-            );
+            let mut captured = json!({
+                "manifestHash":scope.manifest_hash,
+                "fileCount":scope.file_count,
+                "totalBytes":scope.total_bytes,
+                "paths":scope.paths,
+                "excludedDirs":scope.excluded_dirs,
+                "generatedAt":scope.generated_at,
+                "note":scope.note
+            });
+            if let Some(frozen) = &frozen {
+                captured["snapshotId"] = json!(frozen.id);
+                object.insert("__reverseSources".into(), frozen.evidence_files.clone());
+            }
+            object.insert("__sourceScope".into(), captured);
         }
     }
     let executors = plan_executors(definition);
@@ -415,6 +496,9 @@ pub fn manual(
         let run_id = result.unwrap();
         tx.execute("INSERT INTO orchestration_request(projectId,requestId,flowId,runId,createdAt) VALUES(?1,?2,?3,?4,?5)",params![pid,request_id,flow_id,run_id,crate::models::now_ms()]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
+        if let Some(frozen) = frozen {
+            frozen.retain();
+        }
         run::get(c, pid, &run_id)
     })
 }
@@ -462,6 +546,48 @@ pub fn orchestration_run_get(project_id: String, run_id: String) -> Result<RunDe
     with_conn(|c| run::get(c, &project_id, &run_id))
 }
 #[tauri::command]
+pub fn orchestration_reverse_candidates(
+    project_id: String,
+    run_id: Option<String>,
+) -> Result<Vec<Value>, String> {
+    with_conn(|c| run::reverse_candidates(c, &project_id, run_id.as_deref()))
+}
+/// CR-136：历史候选显式分页；total/hasMore 由 SQL 计数，不静默截断。
+/// 需要在 lib.rs 的 invoke_handler 中登记（本工作包未获得 lib.rs 所有权）。
+#[tauri::command]
+pub fn orchestration_reverse_candidates_page(
+    project_id: String,
+    run_id: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    with_conn(|c| {
+        run::reverse_candidates_page(
+            c,
+            &project_id,
+            run_id.as_deref(),
+            offset.unwrap_or(0),
+            limit,
+        )
+    })
+}
+/// CR-136：按 run 查询整轮验收状态、全部报告回执与返工计划。
+#[tauri::command]
+pub fn orchestration_reverse_acceptance(
+    project_id: String,
+    run_id: String,
+) -> Result<Value, String> {
+    with_conn(|c| run::acceptance_report(c, &project_id, &run_id))
+}
+#[tauri::command]
+pub fn orchestration_node_messages(
+    project_id: String,
+    run_id: String,
+    node_run_id: String,
+) -> Result<Vec<NodeMessage>, String> {
+    with_conn(|c| run::messages(c, &project_id, &run_id, &node_run_id))
+}
+#[tauri::command]
 pub fn orchestration_run_cancel(project_id: String, run_id: String) -> Result<RunDetail, String> {
     let result = with_conn(|c| run::cancel(c, &project_id, &run_id))?;
     runtime::stop(&project_id, Some(&run_id));
@@ -491,6 +617,9 @@ pub async fn orchestration_run_retry(
                 None,
                 false,
             );
+        }
+        if !matches!(mode.as_str(), "retry" | "resume" | "rework") {
+            return Err("重跑模式无效".into());
         }
         with_conn(|c| {
             let original = run::get(c, &project_id, &run_id)?;

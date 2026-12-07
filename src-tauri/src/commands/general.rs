@@ -143,6 +143,9 @@ pub fn set_setting(key: String, value: Option<String>) -> Result<(), String> {
         rusqlite::params![key, value, now_ms()],
     )
     .map_err(|e| e.to_string())?;
+    if key == "aiTools.enabled" && value.as_deref() == Some("0") {
+        crate::browser::revoke_batches();
+    }
     Ok(())
 }
 

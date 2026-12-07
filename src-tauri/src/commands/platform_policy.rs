@@ -15,7 +15,7 @@ impl Permission {
 }
 /// Fail closed: a future/unknown tool and every external MCP tool require write permission.
 pub(crate) fn is_write_tool(name: &str) -> bool {
-    !matches!(name, "get_context" | "list_projects" | "get_requirements" | "read_requirement_doc" |
+    !crate::browser::is_observation_tool(name) && !matches!(name, "get_context" | "list_projects" | "get_requirements" | "read_requirement_doc" |
         "list_kbs" | "list_servers" | "read_skill" | "fs_read" | "knowledge_list" |
         "knowledge_search" | "knowledge_read" | "knowledge_read_many" | "knowledge_links" | "knowledge_graph" | "knowledge_cards" |
         "ssh_exec_status" | "fs_grep" | "fs_glob" | "web_search" | "web_fetch" | "memory_search" |

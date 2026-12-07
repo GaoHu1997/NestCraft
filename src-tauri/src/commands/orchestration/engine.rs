@@ -3,6 +3,24 @@ use super::{flow, types::*};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// CR-136 v3：验收节点只有报告 complete 且 status=passed 时才允许其后继放行。
+/// 模板缺少 acceptance 出口（v1/v2）时不触发该门禁。
+fn acceptance_gate(node: &NodeRun) -> Option<bool> {
+    let acceptance = node.node_id == "r11_accept"
+        && cfg_str(&node.config, "reverseOutput", "") == "acceptance_report:v1";
+    if !acceptance {
+        return None;
+    }
+    Some(
+        node.artifact
+            .as_ref()
+            .and_then(|artifact| artifact.get("acceptance"))
+            .is_some_and(|receipt| {
+                receipt["status"] == "passed" && receipt["complete"].as_bool() == Some(true)
+            }),
+    )
+}
+
 pub fn edge_states(def: &FlowDefinition, nodes: &[NodeRun]) -> BTreeMap<String, String> {
     let by: BTreeMap<_, _> = nodes.iter().map(|n| (n.node_id.as_str(), n)).collect();
     let parallel: std::collections::BTreeSet<_> = def.nodes.iter()
@@ -16,7 +34,10 @@ pub fn edge_states(def: &FlowDefinition, nodes: &[NodeRun]) -> BTreeMap<String, 
                     "blocked"
                 }
                 Some(n) if n.status == "succeeded" => {
-                    if n.kind == "branch" && !parallel.contains(edge.from.as_str()) {
+                    if acceptance_gate(n) == Some(false) {
+                        // 保留 pending，既不把后继结成终态，也不放行下游。
+                        "pending"
+                    } else if n.kind == "branch" && !parallel.contains(edge.from.as_str()) {
                         let selected = n
                             .output
                             .as_deref()
@@ -95,6 +116,19 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
             });
             continue;
         }
+        let facet = cfg_str(&spec.config, "reverseRequiredFacet", "");
+        if !facet.is_empty() && super::reverse_default::is_default(def) {
+            let profile = runs_profile(nodes);
+            if profile["facets"][facet] == "absent" {
+                moves.push(Move {
+                    node_id: node.id.clone(),
+                    status: "skipped".into(),
+                    reason: Some(profile["reasons"][facet].as_str().unwrap_or("冻结源码确认此分片不适用").to_string()),
+                    output: Some(json!({"status":"not_applicable","facet":facet,"specializationHash":profile["specializationHash"]}).to_string()),
+                });
+                continue;
+            }
+        }
         let (status, reason, output) = match spec.kind.as_str() {
             "join" if !spec.uses_execution_cli() => ("succeeded".into(), None, Some("{}".into())),
             "human" => ("waiting_human".into(), Some("等待本机用户确认".into()), None),
@@ -151,6 +185,13 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
     moves
 }
 
+fn runs_profile(runs: &[NodeRun]) -> Value {
+    runs.iter().find(|node| node.node_id == "r02" && node.status == "succeeded")
+        .and_then(|node| node.output.as_deref())
+        .and_then(|output| serde_json::from_str(output).ok())
+        .unwrap_or_default()
+}
+
 fn system_output(
     node: &FlowNode,
     snapshots: &Value,
@@ -168,8 +209,19 @@ fn system_output(
             let scope = snapshots.get("__sourceScope")
                 .filter(|scope| scope["manifestHash"].as_str().is_some())
                 .ok_or("缺少已确认的源码清单")?;
-            Ok(json!({"action":action,"output":output,"manifestHash":scope["manifestHash"],"fileCount":scope["fileCount"],"excludedDirs":scope["excludedDirs"]}))
+            let mut manifest = json!({"action":action,"output":output,"manifestHash":scope["manifestHash"],"fileCount":scope["fileCount"],"excludedDirs":scope["excludedDirs"]});
+            if super::reverse_default::is_default(definition) {
+                if scope["snapshotId"].as_str().is_none() {
+                    return Err("config_missing：缺少冻结源码代".into());
+                }
+                manifest["snapshotId"] = scope["snapshotId"].clone();
+                manifest["paths"] = scope["paths"].clone();
+                manifest["totalBytes"] = scope["totalBytes"].clone();
+            }
+            Ok(manifest)
         }
+        "reverse_profile" | "reverse_validate_requirements" | "reverse_validate_bundle" =>
+            super::reverse_default::system_output(node, snapshots, runs),
         "input_snapshot" => {
             let frozen: Vec<_> = files.into_iter().flatten().map(|file| {
                 json!({"path":file["path"],"hash":file["hash"]})
@@ -317,5 +369,32 @@ mod tests {
         assert!(advance(&g, &ns, &Value::Null).is_empty());
         ns[1].status = "skipped".into();
         assert_eq!(advance(&g, &ns, &Value::Null)[0].status, "skipped");
+    }
+
+    #[test]
+    fn acceptance_gate_only_releases_complete_passed_report() {
+        let mut acceptance = node("r11_accept", "exec", "succeeded");
+        acceptance.config = json!({"reverseOutput":"acceptance_report:v1"});
+        acceptance.artifact =
+            Some(json!({"acceptance":{"status":"rework_ready","complete":false}}));
+        let next = node("r11", "review", "pending");
+        let g = graph(
+            &[("r11_accept", "r11")],
+            &[acceptance.clone(), next.clone()],
+        );
+        assert_eq!(
+            edge_states(&g, &[acceptance.clone(), next.clone()])["0"],
+            "pending"
+        );
+        acceptance.artifact = Some(json!({"acceptance":{"status":"passed","complete":true}}));
+        assert_eq!(edge_states(&g, &[acceptance, next])["0"], "active");
+    }
+
+    #[test]
+    fn legacy_review_without_acceptance_node_releases_directly() {
+        let legacy = node("r10", "exec", "succeeded");
+        let review = node("r11", "review", "pending");
+        let g = graph(&[("r10", "r11")], &[legacy.clone(), review.clone()]);
+        assert_eq!(edge_states(&g, &[legacy, review])["0"], "active");
     }
 }

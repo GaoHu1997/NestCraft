@@ -38,6 +38,16 @@ html[data-theme=dark] .orch-panel,html[data-theme=dark] .orch-dialog-content,htm
 .orch-plan-strip.invalid .orch-plan-status{color:var(--or-danger);border-color:var(--or-danger);}
 .orch-plan-actions{display:flex;gap:6px;flex-wrap:wrap;flex:none;}
 .orch-plan-blockers{display:flex;flex-direction:column;gap:3px;padding:8px 12px;border-bottom:1px solid var(--or-danger);background:var(--or-danger-weak);color:var(--or-danger);font-size:11.5px;}
+
+/* UI-CR136-v3：运行详情概览／会话／上下文。会话复用消息渲染，滚动显隐沿用 UI-SCROLL-001。 */
+.orch-tabs{display:flex;gap:4px;border-bottom:1px solid var(--or-line);margin:8px 0 10px;}
+.orch-tab{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--or-sub);padding:6px 10px;font:inherit;font-size:12px;}
+.orch-tab.on{border-bottom-color:var(--or-accent);color:var(--or-accent);font-weight:650;}
+.orch-tab:focus-visible{outline:2px solid var(--or-accent);outline-offset:2px;}
+.orch-session{height:min(56vh,520px);min-height:280px;display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--or-line);border-radius:10px;background:var(--or-panel);}
+.orch-session>.chat-msgs{padding:10px 12px;}
+.orch-session>.orch-hint{padding:10px 12px;}
+.orch-panel.narrow .orch-session{height:min(50vh,420px);}
 .orch-send-confirm{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:9px 12px;border-top:1px solid var(--or-warn);background:var(--or-warn-weak);}
 .orch-send-copy{flex:1;min-width:220px;}
 .orch-send-copy b{display:block;font-size:11.5px;color:var(--or-text);}
@@ -150,3 +160,41 @@ html[data-theme=dark] .type-review{--kind-color:#4fd1c5!important;--kind-soft:#1
 .orch-drawer-body .orch-normalize-btn{border:0;background:transparent;padding:0;font-size:9px;min-height:0}
 .orch-add-menu{position:fixed;margin:0;padding:12px;width:380px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto;border:1px solid var(--or-line);border-radius:12px;background:var(--or-panel);color:var(--or-text);box-shadow:0 12px 32px #11182724;font:12px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;box-sizing:border-box}.orch-add-menu::backdrop{background:#0f172914}.orch-add-menu header{display:flex;align-items:flex-start;gap:8px;margin-bottom:10px}.orch-add-menu header>div{min-width:0;flex:1}.orch-add-menu header b{font-size:12px}.orch-add-menu header p{font-size:10px;margin:2px 0;color:var(--or-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.orch-add-menu header>button{border:0;background:transparent;color:var(--or-sub);padding:3px}.orch-add-types{display:grid;grid-template-columns:1fr 1fr;gap:6px}.orch-add-types>button{display:flex;align-items:center;gap:8px;min-width:0;border:1px solid var(--or-line);border-radius:8px;padding:9px 8px;background:var(--or-panel);color:var(--or-text);text-align:left;font:inherit}.orch-add-types>button:hover{background:var(--kind-soft);border-color:var(--kind-color)}.orch-add-kind-icon{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;background:var(--kind-soft);color:var(--kind-color)}.orch-add-types>button>span:last-child{flex:1;min-width:0}.orch-add-types b{display:block;font-size:11px}.orch-add-types small{display:block;font-size:9px;color:var(--or-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.orch-add-menu>.orch-hint{font-size:9px;margin:10px 0 0}.orch-panel.narrow .orch-main{min-height:700px}.orch-panel.narrow .orch-canvas-wrap{height:570px}.orch-panel.narrow .orch-plan-footer{gap:6px}.orch-panel.narrow .orch-canvas-tools{padding:8px;gap:4px}.orch-panel.narrow .orch-canvas-tools>div{width:100%}
 @media(max-width:620px){.orch-config-drawer{inset:0;width:100vw;height:100dvh;border-left:0}.orch-drawer-head{padding:12px 14px 10px}.orch-drawer-body{padding:13px 14px 20px}.orch-drawer-types>div{grid-template-columns:repeat(2,minmax(0,1fr))}.orch-drawer-foot{padding:9px 14px}.orch-add-menu{inset:auto 12px 12px!important;width:auto;max-height:72dvh}.orch-config-drawer .orch-fields-row{flex-direction:column}.orch-panel .orch-top .orch-auth-control{display:none}}
+
+/* UI-CR136-REVERSE-v1。滚动区域沿用应用统一的 UI-SCROLL-001 显隐。 */
+.orch-reverse-profile {
+  background: var(--or-panel);
+  border-bottom: 1px solid var(--or-line);
+  padding: 10px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.orch-reverse-profile > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.orch-reverse-profile code { color: var(--or-sub); }
+.orch-reverse-profile > details { max-height: min(30vh, 220px); overflow: auto; overscroll-behavior: contain; }
+.orch-reverse-profile ul, .orch-reverse-candidate ul { margin: 4px 0; padding-inline-start: 18px; }
+.orch-reverse-candidate { overflow-wrap: anywhere; }
+.orch-reverse-result-scroll {
+  max-height: min(54vh, 500px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.orch-reverse-result-scroll:focus-visible { outline: 2px solid var(--or-accent); outline-offset: 2px; }
+.orch-reverse-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.orch-reverse-counts > div { border: 1px solid var(--or-line); border-radius: 8px; padding: 6px 10px; }
+.orch-reverse-counts dt { color: var(--or-sub); font-size: 11px; }
+.orch-reverse-counts dd { color: var(--or-text); margin: 2px 0 0; font-size: 18px; font-weight: 650; }
+.orch-reverse-feature, .orch-reverse-story { border-left: 1px solid var(--or-line); padding-inline-start: 9px; }
+.orch-reverse-result-scroll > details { margin-top: 6px; border-top: 1px solid var(--or-line); }
+.orch-flow-node-wrap .orch-flow-node.st-skipped { border-inline-start-style: dashed; color: var(--or-sub); }
+.orch-reverse-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, 30%); }
+.orch-reverse-preview { padding: 13px; min-width: 0; overflow: auto; border-inline-start: 1px solid var(--or-line); background: var(--or-panel); }
+.orch-reverse-preview h3 { margin: 0 0 8px; font-size: 13px; }
+.orch-panel.narrow .orch-reverse-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+.orch-panel.narrow .orch-reverse-preview { border-inline-start: 0; border-top: 1px solid var(--or-line); }
+.orch-acceptance{border:1px solid var(--or-line);border-radius:8px;padding:8px 10px;margin:0 0 8px;background:var(--or-panel-2)}
+.orch-acceptance-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.orch-acceptance-rounds{margin:6px 0;padding-inline-start:18px;display:grid;gap:8px}
+.orch-acceptance-rounds>li{border-top:1px solid var(--or-line);padding-top:6px}
+.orch-acceptance-round-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.orch-acceptance-round-head code{overflow-wrap:anywhere;color:var(--or-sub);font-size:11px}

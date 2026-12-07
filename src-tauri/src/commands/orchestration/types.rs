@@ -70,6 +70,14 @@ impl FlowDefinition {
     pub fn is_reverse(&self) -> bool {
         self.direction() == "reverse"
     }
+    /// CR-136 v3：整轮源码验收节点。模板字段缺失（v1/v2 或尚未升级的 v3 草稿）
+    /// 时返回 None，共享调度保持原有行为。
+    pub fn acceptance_node(&self) -> Option<&FlowNode> {
+        self.nodes.iter().find(|node| {
+            node.id == "r11_accept"
+                && cfg_str(&node.config, "reverseOutput", "") == "acceptance_report:v1"
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +240,18 @@ pub struct NodeRun {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NodeMessage {
+    pub id: String,
+    pub run_id: String,
+    pub node_run_id: String,
+    pub seq: i64,
+    pub role: String,
+    pub content: String,
+    pub meta: Value,
+    pub created_at: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RunSummary {
     pub id: String,
     pub project_id: String,
@@ -261,6 +281,9 @@ pub struct RunDetail {
     pub history: Vec<NodeRun>,
     pub events: Vec<Value>,
     pub edges: Value,
+    /// CR-136：整轮验收轮次、报告与返工计划回执。v1/v2 或尚未开始时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Value>,
 }
 pub fn cfg_str<'a>(config: &'a Value, key: &str, fallback: &'a str) -> &'a str {
     config.get(key).and_then(Value::as_str).unwrap_or(fallback)

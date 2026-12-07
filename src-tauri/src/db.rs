@@ -11,6 +11,20 @@ static CONN: Mutex<Option<Connection>> = Mutex::new(None);
 static DB_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 static DB_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
+/// BUG-046：共享主连接等待写锁的时长。与 MCP 连接（ai_tools.rs:111）和
+/// LLD-CR060 的跨进程约定一致；足以覆盖知识库快照发布的短暂持锁。
+pub const BUSY_TIMEOUT_MS: u64 = 5000;
+
+/// BUG-046：是否可识别的并发写冲突。SQLite 的 busy/snapshot 两类扩展码都归到这里，
+/// 供上层给出「可直接重试」的提示，而不是伪装成配置损坏。
+pub fn is_busy_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("database is locked")
+        || lower.contains("database table is locked")
+        || lower.contains("sqlite_busy")
+        || lower.contains("busy_snapshot")
+}
+
 /// 打开（或创建）数据库并执行迁移。多线程共享一个连接（rusqlite 单写者足够）。
 pub fn init(path: &Path) -> Result<(), String> {
     init_connection(path,true)
@@ -20,6 +34,11 @@ pub fn init(path: &Path) -> Result<(), String> {
 pub(crate) fn init_client(path:&Path)->Result<(),String>{init_connection(path,false)}
 fn init_connection(path:&Path,recover:bool)->Result<(),String>{
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    // BUG-046：知识库后台经 knowledge_connection() 另开连接写同一 WAL 库，与共享主连接
+    // 真正并发。SQLite 默认 busy_timeout=0，任何锁等待都会立即放弃并报 database is locked。
+    // 取值与 MCP 连接（ai_tools.rs）及跨进程约定（LLD-CR060）一致。
+    conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
+        .map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
     migrate(&conn)?;

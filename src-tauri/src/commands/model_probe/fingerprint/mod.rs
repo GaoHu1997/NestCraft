@@ -1,6 +1,5 @@
 //! CR-120：固定公开参考的本地研究排名。此模块不接受身份归因，也不把闭集概率当真伪概率。
 mod analysis;
-mod codec;
 mod data;
 mod error;
 mod features;
@@ -9,28 +8,27 @@ mod types;
 
 use error::Error;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{
-    Arc, LazyLock, Mutex,
     atomic::{AtomicBool, Ordering},
+    Arc, LazyLock, Mutex,
 };
 use std::time::{Duration, Instant};
 use types::*;
 
 use super::{
-    ProbeOutcome, Status, Target, build_body, family_of, normalize_model_name, redact,
-    text_of_non_stream,
+    build_body, family_of, normalize_model_name, redact, text_of_non_stream, ProbeOutcome, Status,
+    Target,
 };
 
-const BANK: &[u8] = include_bytes!("assets/bank.json");
-const DETECTOR: &[u8] = include_bytes!("assets/detector.bin");
+const BANK: &[u8] = include_bytes!("assets/model_bank.json");
 const MANIFEST: &str = include_str!("assets/manifest.json");
 const TEMPLATES: &str = include_str!("assets/templates.json");
 static REFERENCE: LazyLock<Result<data::ReferenceData, Error>> = LazyLock::new(|| {
-    verify_assets(BANK, DETECTOR, TEMPLATES.as_bytes())?;
-    data::decode_data(BANK, DETECTOR, "bank.json", "detector.bin")
+    verify_assets(BANK, TEMPLATES.as_bytes())?;
+    data::decode_data(BANK, "model_bank.json")
 });
 static RUNS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -80,14 +78,10 @@ pub(super) fn cancel(id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn verify_assets(bank: &[u8], detector: &[u8], templates: &[u8]) -> Result<(), Error> {
+fn verify_assets(bank: &[u8], templates: &[u8]) -> Result<(), Error> {
     let manifest: Value =
         serde_json::from_str(MANIFEST).map_err(|_| Error::new("ARTIFACT_MISMATCH"))?;
-    for (name, bytes) in [
-        ("bank.json", bank),
-        ("detector.bin", detector),
-        ("templates.json", templates),
-    ] {
+    for (name, bytes) in [("model_bank.json", bank), ("templates.json", templates)] {
         let digest = format!("{:x}", Sha256::digest(bytes));
         if manifest["files"][name].as_str() != Some(digest.as_str()) {
             return Err(Error::new("ARTIFACT_MISMATCH"));
@@ -142,16 +136,51 @@ pub(super) fn challenges() -> Vec<(String, u64)> {
         .collect()
 }
 
-fn reference_json() -> Value {
-    json!({ "version":"fp-20261201", "modelCount":78, "sourceTier":"C", "retrievedAt":"2026-12-01", "builtAt":"2026-11-30T20:33:39.651864+00:00", "collectedAt":"按型号和采样批次记录，部分未知", "scope":"公开混合渠道，独立来源未逐条复核", "referenceSha256":"912bea10db55e22619288befc1bb992e0ea1f4128d26423969aab2f8b4510ed1", "detectorSha256":"338df18bc3bbba7da4a49ae3f6c371d903882ec675171b164726634ae2ffe747", "featureVersion":"shared-detector-v2", "challengeVersion":"multilingual-292-332-v1" })
+fn reference_json(data: Option<&data::ReferenceData>) -> Value {
+    if let Some(data) = data {
+        return json!({
+            "version": serde_json::from_str::<Value>(MANIFEST).ok()
+                .and_then(|manifest| manifest["version"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| "fp-aw".into()),
+            "modelCount": data.models.len(),
+            "sourceTier": data.source_tier,
+            "retrievedAt": "2026-12-04",
+            "builtAt": data.built_at,
+            "collectedAt": "按型号与采样批次记录，部分未知",
+            "scope": data.source_scope,
+            "referenceSha256": data.source_reference_sha256,
+            "bankSha256": data.bank_sha256,
+            "sourceCommit": data.source_commit,
+            "algorithmVersion": data.algorithm_version,
+            "featureVersion": data.feature_version,
+            "challengeVersion": data.challenge_version
+        });
+    }
+    let bank: Value = serde_json::from_slice(BANK).unwrap_or(Value::Null);
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap_or(Value::Null);
+    json!({
+        "version": manifest["version"],
+        "modelCount": bank["models"].as_array().map(Vec::len).unwrap_or(0),
+        "sourceTier": bank["sourceTier"],
+        "retrievedAt": "2026-12-04",
+        "builtAt": bank["builtAt"],
+        "collectedAt": "按型号与采样批次记录，部分未知",
+        "scope": bank["sourceScope"],
+        "referenceSha256": bank["sourceReferenceSha256"],
+        "bankSha256": manifest["files"]["model_bank.json"],
+        "sourceCommit": bank["sourceCommit"],
+        "algorithmVersion": bank["algorithmVersion"],
+        "featureVersion": bank["feature"]["version"],
+        "challengeVersion": bank["challengeVersion"]
+    })
 }
 
 fn unavailable(model: &str, state: &str, reason: &str, note: &str, samples: Vec<Value>) -> Value {
     json!({ "schemaVersion":2, "consistency":"unknown", "claimedFamily":family_of(model), "executionState":state,
-        "attributionState":"unavailable", "reasonCodes":[reason], "note":note, "validSamples":0, "candidates":[], "reference":reference_json(), "samples":samples, "probabilityScope":null })
+        "attributionState":"unavailable", "reasonCodes":[reason], "note":note, "validSamples":0, "candidates":[], "reference":reference_json(None), "samples":samples, "probabilityScope":null })
 }
 
-/// 引用核心解析器保持同源；对负数／小数额外拒绝整条，避免它们被宽松解析成正整数。
+/// 自研评分额外拒绝负数、小数和科学记数法，避免它们被宽松解析成正整数。
 fn invalid_numeric_text(text: &str) -> bool {
     static RE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?:[-−]\s*\d|\d\s*\.\s*\d|\d[eE][+-]?\d)").unwrap());
@@ -298,9 +327,9 @@ pub(super) fn analyze(
     };
     json!({ "schemaVersion":2, "consistency":"unknown", "claimedFamily":family_of(model), "executionState":if cancelled {"cancelled"} else if valid==0 {"failed"} else if valid<3 {"partial"} else {"complete"},
         "attributionState":if candidates.is_empty(){"unavailable"}else if disagreement{"ambiguous"}else{"ranked"}, "reasonCodes":reasons,"note":note,
-        "validSamples":valid,"candidates":candidates,"reference":reference_json(),"samples":samples,
+        "validSamples":valid,"candidates":candidates,"reference":reference_json(Some(data)),"samples":samples,
         "probabilityScope":if probability_allowed && analysis.probability.is_some() {Some("closed_set")}else{None}, "calibration":if probability_allowed {analysis.calibration}else{None}, "method":analysis.method,
-        "license":{"identifier":"MIT","copyright":"Copyright (c) 2026 xqy2006","text":include_str!("LICENSE-MIT")} })
+        "provenance":{"algorithm":"project-owned","sourceTier":data.source_tier} })
 }
 
 /// 与公开参考记录匹配协议／推理档位；只作采样配置，不用于操控候选排名。
@@ -312,7 +341,7 @@ fn sampling_condition(model: &str, protocol: &str) -> (Option<String>, bool) {
     } else {
         "chat_completions"
     };
-    let rows = bank["sampling_conditions"][&id].as_array();
+    let rows = bank["samplingConditions"][&id].as_array();
     let row = rows.and_then(|rows| rows.iter().find(|r| r["format"] == format));
     let effort = row
         .and_then(|r| r["reasoning_effort"].as_str())
@@ -513,9 +542,31 @@ pub(super) fn probe(
                     );
                 } else {
                     text = text_of_non_stream(target, &r);
-                    let raw_finish = if target.protocol == "anthropic" { &r.body["stop_reason"] }
-                        else { r.body.pointer("/choices/0/finish_reason").unwrap_or(&Value::Null) };
-                    finish = raw_finish.as_str().filter(|r| ["stop","end_turn","length","max_tokens","tool_calls","tool_use","stop_sequence","refusal","content_filter"].contains(r)).map(|r|json!(r)).unwrap_or(Value::Null);
+                    let raw_finish = if target.protocol == "anthropic" {
+                        &r.body["stop_reason"]
+                    } else {
+                        r.body
+                            .pointer("/choices/0/finish_reason")
+                            .unwrap_or(&Value::Null)
+                    };
+                    finish = raw_finish
+                        .as_str()
+                        .filter(|r| {
+                            [
+                                "stop",
+                                "end_turn",
+                                "length",
+                                "max_tokens",
+                                "tool_calls",
+                                "tool_use",
+                                "stop_sequence",
+                                "refusal",
+                                "content_filter",
+                            ]
+                            .contains(r)
+                        })
+                        .map(|r| json!(r))
+                        .unwrap_or(Value::Null);
                     usage = numeric_usage(&r.body["usage"]);
                     if text.is_empty() {
                         code = "EMPTY_VISIBLE_OUTPUT".into();
@@ -593,10 +644,10 @@ mod tests {
     #[test]
     fn assets_are_pinned_and_corruption_rejected() {
         assert!(REFERENCE.is_ok());
-        assert_eq!(REFERENCE.as_ref().as_ref().unwrap().models.len(), 78);
-        let mut corrupt = DETECTOR.to_vec();
+        assert_eq!(REFERENCE.as_ref().as_ref().unwrap().models.len(), 81);
+        let mut corrupt = BANK.to_vec();
         corrupt[100] ^= 1;
-        assert!(verify_assets(BANK, &corrupt, TEMPLATES.as_bytes()).is_err());
+        assert!(verify_assets(&corrupt, TEMPLATES.as_bytes()).is_err());
     }
     #[test]
     fn invalid_numeric_tokens_do_not_turn_positive() {
@@ -650,40 +701,17 @@ mod tests {
             assert_eq!(full["validSamples"], 3);
             assert_eq!(full["consistency"], "unknown");
             assert!(!full["candidates"].as_array().unwrap().is_empty());
+            assert_eq!(
+                full["candidates"][0]["modelId"].as_str(),
+                Some(f["model"].as_str().unwrap())
+            );
             let part = analyze("custom-alias", &outputs[..2], vec![], true, false);
             assert_eq!(part["executionState"], "partial");
-            assert!(
-                part["candidates"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|c| c["probability"].is_null())
-            );
-        }
-    }
-
-    #[test]
-    fn rust_matches_pinned_typescript_ranking() {
-        let fixtures: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/cr120-reference-golden.json"
-        ))
-        .unwrap();
-        let reference = REFERENCE.as_ref().unwrap();
-        for fixture in fixtures.as_array().unwrap() {
-            let outputs: Vec<Output> = serde_json::from_value(fixture["outputs"].clone()).unwrap();
-            let actual = analysis::analyze_outputs(&outputs, reference, false).unwrap();
-            for (actual, expected) in actual
-                .results
+            assert!(part["candidates"]
+                .as_array()
+                .unwrap()
                 .iter()
-                .zip(fixture["top"].as_array().unwrap())
-            {
-                assert_eq!(actual.model, expected["id"]);
-                assert!((actual.score - expected["score"].as_f64().unwrap()).abs() < 1e-9);
-                assert!(
-                    (actual.probability.unwrap() - expected["probability"].as_f64().unwrap()).abs()
-                        < 1e-9
-                );
-            }
+                .all(|c| c["probability"].is_null()));
         }
     }
 
@@ -804,12 +832,31 @@ mod tests {
 
     #[test]
     fn anthropic_three_visible_samples_use_messages_and_keep_usage_numeric() {
-        let fixture:Value=serde_json::from_str(include_str!("../../../../tests/fixtures/cr120-reference-replay.json")).unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/cr120-reference-replay.json"
+        ))
+        .unwrap();
         let replies=fixture[1]["outputs"].as_array().unwrap().iter().map(|o|(200,json!({"content":[{"type":"text","text":o["text"]}],"stop_reason":"end_turn","usage":{"input_tokens":50,"output_tokens":700,"private":"test-placeholder-secret"}}))).collect();
-        let (mut target,server)=loopback_server(replies);target.protocol="anthropic".into();
-        let (_,attr)=probe(&target,"claude-sonnet-5",false,&AtomicBool::new(false),&|_,_|{});
-        let requests=server.join().unwrap();assert_eq!(requests.len(),3);assert_eq!(attr["validSamples"],3);assert_eq!(attr["consistency"],"unknown");
-        assert!(requests.iter().all(|r|r.get("temperature").is_none()&&r["max_tokens"]==8192&&r.get("system").is_none()));
-        assert!(attr["samples"].as_array().unwrap().iter().all(|s|s["usage"]["private"].is_null()&&s["finishReason"]=="end_turn"));
+        let (mut target, server) = loopback_server(replies);
+        target.protocol = "anthropic".into();
+        let (_, attr) = probe(
+            &target,
+            "claude-sonnet-5",
+            false,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(attr["validSamples"], 3);
+        assert_eq!(attr["consistency"], "unknown");
+        assert!(requests.iter().all(|r| r.get("temperature").is_none()
+            && r["max_tokens"] == 8192
+            && r.get("system").is_none()));
+        assert!(attr["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["usage"]["private"].is_null() && s["finishReason"] == "end_turn"));
     }
 }

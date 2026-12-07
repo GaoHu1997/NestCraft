@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import type { FlowDefinition, FlowEdge, FlowNode, NodeRun, ValidationIssue } from "./types";
-import { isParallelBranch, nodeLabels, statusLabels, usesExecutionCli } from "./types";
+import { isParallelBranch, nodeLabels, reverseDefaultConfig, statusLabels, usesExecutionCli } from "./types";
 
 export interface FlowCanvasHandle {
   zoom: (action: "in" | "out" | "fit") => void;
@@ -195,6 +195,8 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
     return map;
   }, [props.definition.edges]);
   const selectedEdge = props.definition.edges.find(edge => edge.id === props.selected) ?? null;
+  const reverseTemplate = reverseDefaultConfig(props.definition);
+  const projectProfile = reverseTemplate?.initialProfile as { facets?: Record<string, string> } | undefined;
 
   const fit = () => {
     const element = scrollRef.current;
@@ -269,6 +271,11 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
           const node = item.node;
           const run = runs.get(node.id);
           const status = run?.status;
+          const facet = typeof node.config.reverseRequiredFacet === "string" ? node.config.reverseRequiredFacet : "";
+          const previewStatus = facet && !status ? projectProfile?.facets?.[facet] : undefined;
+          const statusLabel = facet && status === "skipped" ? "不适用" : status && (statusLabels[status] ?? status);
+          const facetLabel = previewStatus === "present" ? "初步适用"
+            : previewStatus === "absent" ? "初步不适用" : "待探查";
           const selected = props.selected === node.id;
           const invalid = issueNodes.has(node.id);
           const edges = outgoing.get(node.id) ?? [];
@@ -279,7 +286,7 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
           return <div className={`orch-flow-node-wrap type-${node.type}`} key={node.id} style={{ left: item.x, top: item.y, width: item.width, height: item.height }}>
             <button type="button" className={`orch-flow-node type-${node.type}${selected ? " sel" : ""}${invalid ? " invalid" : ""}${status ? ` st-${status}` : ""}`}
               data-flow-id={node.id} data-node-id={node.id} data-st={status ?? ""} aria-pressed={selected}
-              aria-label={`${nodeLabels[node.type]}：${node.title}${status ? `，${statusLabels[status] ?? status}` : ""}`}
+              aria-label={`${nodeLabels[node.type]}：${node.title}${statusLabel ? `，${statusLabel}` : ""}`}
               onClick={() => props.onSelect(node.id)}>
               <span className="orch-flow-node-head"><span className="orch-flow-kind-icon"><Icon name={nodeIcons[node.type]} size={18} /></span><span className="orch-flow-head-copy"><small>{kindLabel(node)}</small><b className="orch-flow-node-title">{node.title}</b></span></span>
               <span className="orch-flow-node-summary">{nodeSummary(node)}</span>
@@ -290,7 +297,8 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanva
                 {node.type === "end" && <span className="orch-flow-tag human">人工确认</span>}
                 {cli && <span className="orch-flow-tag cli">{cli}</span>}
                 {permission && <span className="orch-flow-tag permission">{permission}</span>}
-                {status && <span className="orch-flow-tag status">{statusLabels[status] ?? status}</span>}
+                {reverseTemplate && facet && !status && <span className="orch-flow-tag" title="启动后按冻结源码确认此分片是否适用">{facetLabel}</span>}
+                {statusLabel && <span className="orch-flow-tag status">{statusLabel}</span>}
               </span>
               <span className="orch-flow-card-foot"><span>{executorLabel(node)}</span><span>{props.readonly ? "查看" : "配置"} <Icon name="chevronRight" size={12} /></span></span>
             </button>

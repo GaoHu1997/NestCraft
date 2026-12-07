@@ -2129,7 +2129,7 @@ pub(crate) fn spawn_cli(
 pub(crate) enum CliLaunch<'a> {
     Session,
     IsolatedReview,
-    Orchestration { final_message: Option<&'a std::path::Path>, prompt_file: Option<&'a std::path::Path> },
+    Orchestration { final_message: Option<&'a std::path::Path>, prompt_file: Option<&'a std::path::Path>, file_output: bool },
 }
 
 /// 编排评审使用关闭工具的通道；普通会话保持原有参数与权限语义。
@@ -2215,6 +2215,8 @@ pub(crate) fn spawn_cli_scoped(
             }
             if review_only {
                 c.args(["--bare", "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands"]);
+            } else if matches!(launch, CliLaunch::Orchestration { file_output: true, .. }) {
+                c.args(["--tools", "Read,Glob,Grep,Write,Edit", "--setting-sources", "", "--disable-slash-commands"]);
             }
             c
         }
