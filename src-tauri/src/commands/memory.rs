@@ -839,6 +839,14 @@ pub fn sync_personal_at(conn:&Connection,root:&Path) -> Result<usize,String> {
     crate::commands::knowledge::memory_sync::sync(conn,&id).map_err(|e|format!("MEMORY_SYNC_FAILED：数据库已保存，个人知识库尚未同步，请刷新重试：{e}"))
 }
 
+/// BUG016-MEM：启动阶段更新个人镜像与索引，语义工作由调用方统一调度。
+/// 此接口不探测模型、不初始化/调用 ONNX，不启线程或入队。
+pub(crate) fn sync_personal_metadata_at(conn: &Connection, root: &Path) -> Result<usize, String> {
+    let id = ensure_memory_library(conn, root)?;
+    crate::commands::knowledge::memory_sync::sync_metadata(conn, &id)
+        .map_err(|e| format!("MEMORY_SYNC_FAILED：数据库已保存，个人知识库尚未同步，请刷新重试：{e}"))
+}
+
 #[cfg(test)]
 mod scope_fix_tests {
     use super::*;
@@ -854,9 +862,12 @@ mod scope_fix_tests {
             Self{c,root}
         }
         fn sync(&self) {
+            self.sync_with(sync_personal_at);
+        }
+        fn sync_with(&self, sync: fn(&Connection, &Path) -> Result<usize, String>) -> usize {
             for _ in 0..200 {
-                match sync_personal_at(&self.c,&self.root) {
-                    Ok(_)=>return,
+                match sync(&self.c,&self.root) {
+                    Ok(count)=>return count,
                     Err(e) if e.contains("MEMORY_SYNC_BUSY")=>std::thread::sleep(std::time::Duration::from_millis(25)),
                     Err(e)=>panic!("{e}"),
                 }
@@ -904,5 +915,54 @@ mod scope_fix_tests {
         merge(&f.c,"project:a",&[i],"manual",None).unwrap();
         assert_eq!(memory_store::find_by_key(&f.c,"global","preference","style").unwrap().unwrap().content,"fixture");
         assert_eq!(memory_store::find_by_key(&f.c,"project:a","preference","style").unwrap().unwrap().content,"project fixture");
+    }
+
+    #[test]
+    fn metadata_sync_persists_personal_notes_and_cleans_stale_revisions_without_model() {
+        let f = Fixture::new();
+        f.c.execute_batch("CREATE TABLE kb_embed(libraryId TEXT,noteId TEXT,chunkKey TEXT,sourcePath TEXT,revision TEXT,modelId TEXT,modelVersion TEXT,dim INTEGER,vector BLOB,preview TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId,chunkKey));").unwrap();
+        let items = parse_extraction(r#"[{"kind":"preference","memoryScope":"personal","memKey":"reply","content":"元数据测试偏好简洁中文"},{"kind":"decision","memoryScope":"project","content":"项目隔离测试内容"}]"#);
+        merge_routed(&f.c, Some("metadata-test"), &items, None).unwrap();
+        assert_eq!(f.sync_with(sync_personal_metadata_at), 2);
+        let library = ensure_memory_library(&f.c, &f.root).unwrap();
+        let active = memory_store::list(&f.c, Some("global"), None, Some("active"), 10).unwrap();
+        let rel = format!("记忆/nc-memory-{}.md", active[0].id);
+        let path = f.root.join("knowledge/memory").join(&rel);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("元数据测试偏好简洁中文"));
+        assert!(!text.contains("项目隔离测试内容"));
+        assert!(std::fs::read_to_string(f.root.join("knowledge/memory/画像/nc-memory-profile.md")).unwrap().contains("元数据测试偏好简洁中文"));
+        let (note, hash): (String, String) = f.c.query_row(
+            "SELECT noteId,contentHash FROM knowledge_note_index WHERE libraryId=?1 AND relativeUri=?2",
+            rusqlite::params![library, rel], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        let count: i64 = f.c.query_row("SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1", [&library], |r| r.get(0)).unwrap();
+        assert_eq!(count, 2, "个人索引只包含个人记忆和画像");
+        let query = crate::commands::kb_index::parse_query("元数据测试").unwrap();
+        assert!(!crate::commands::kb_index::search_library(&f.c, &library, &query).unwrap().0.is_empty());
+        f.c.execute(
+            "INSERT INTO kb_embed(libraryId,noteId,chunkKey,revision,vector) VALUES (?1,?2,'current',?3,X'0102'),(?1,?2,'stale','old-revision',X'03'),(?1,'removed-note','orphan','old-revision',X'04'),('other-library','other-note','other','old-revision',X'05')",
+            rusqlite::params![library, note, hash],
+        ).unwrap();
+        assert_eq!(f.sync_with(sync_personal_metadata_at), 2);
+        let rows: i64 = f.c.query_row("SELECT COUNT(*) FROM kb_embed", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 2, "清理过期/已删除笔记的向量，保留有效向量和其他库");
+        let vector: Vec<u8> = f.c.query_row("SELECT vector FROM kb_embed WHERE libraryId=?1 AND chunkKey='current'", [&library], |r| r.get(0)).unwrap();
+        assert_eq!(vector, vec![1u8, 2]);
+        memory_store::update_content(&f.c, &active[0].id, "元数据测试偏好详细中文", None).unwrap();
+        rebuild_profile(&f.c, "global").unwrap();
+        f.sync_with(sync_personal_metadata_at);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("详细中文"));
+        let rows: i64 = f.c.query_row("SELECT COUNT(*) FROM kb_embed WHERE libraryId=?1", [&library], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0, "修改正文后清理旧revision且不补建向量");
+        f.c.execute("INSERT INTO kb_embed(libraryId,noteId,chunkKey,revision) SELECT libraryId,noteId,'before-delete',contentHash FROM knowledge_note_index WHERE libraryId=?1 AND noteId=?2", rusqlite::params![library, note]).unwrap();
+        memory_store::soft_delete(&f.c, &active[0].id).unwrap();
+        rebuild_profile(&f.c, "global").unwrap();
+        assert_eq!(f.sync_with(sync_personal_metadata_at), 1);
+        assert!(!path.exists());
+        let rows: i64 = f.c.query_row("SELECT COUNT(*) FROM kb_embed WHERE libraryId=?1", [&library], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0);
+        let count: i64 = f.c.query_row("SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1", [&library], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
     }
 }

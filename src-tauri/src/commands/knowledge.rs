@@ -168,10 +168,9 @@ fn publish_note(conn: &Connection, id: &str, rel: &str, content: &str) -> Result
     tx.commit().map_err(|e| e.to_string())?;
     // CR-089：语义向量与正文解耦；编码失败只记日志，不影响已保存的正文。
     if is_md {
-        let chunks = semantic::chunk_text(content);
-        if let Err(error) = semantic::upsert_embeddings(conn, id, &note_id, rel, &hash, &chunks) {
-            eprintln!("[CR-089] 语义索引更新失败（正文已保存）：{error}");
-        }
+        // BUG-016: never infer while the save command holds MUTATION/shared DB.
+        // The worker reloads the committed source and compare-publishes its hash.
+        semantic::schedule_library(id);
     }
     Ok(note_id)
 }

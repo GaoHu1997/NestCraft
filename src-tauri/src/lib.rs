@@ -75,14 +75,6 @@ pub fn run() {
                     }
                 }
             }
-            if !smoke {
-                let memory_root=dir.clone();
-                std::thread::spawn(move ||{
-                    if let Ok(guard)=db::conn() {if let Some(conn)=guard.as_ref() {
-                        if let Err(error)=commands::memory::sync_personal_at(conn,&memory_root) {eprintln!("[MEM-FIX-001] 个人记忆回填未完成：{error}");}
-                    }}
-                });
-            }
             // CR-046：清理上次更新留下的旧版程序与未完成下载；保留已就绪的暂存包。
             updater::cleanup(app.handle());
             commands::sdk::seed_sdk_rows_pub()?;
@@ -99,8 +91,15 @@ pub fn run() {
                     commands::knowledge::semantic::set_model_root(model_dir);
                 }
                 let semantic_handle = app.handle().clone();
+                let memory_root = dir.clone();
                 std::thread::spawn(move || {
                     use tauri::Emitter;
+                    // Metadata first, no ONNX inside the shared business DB lock.
+                    if let Ok(guard) = db::conn() { if let Some(conn) = guard.as_ref() {
+                        if let Err(error) = commands::memory::sync_personal_metadata_at(conn, &memory_root) {
+                            eprintln!("[MEM-FIX-001] 个人记忆回填未完成：{error}");
+                        }
+                    }}
                     if commands::knowledge::semantic::installed_root().join(".disabled").is_file() { return; }
                     if !commands::knowledge::semantic::model_available() {
                         eprintln!("[CR-089] 本地语义模型未安装，开始首次下载（约 41MB）");
@@ -131,14 +130,7 @@ pub fn run() {
                         Err(_) => Vec::new(),
                     };
                     for library in libraries {
-                        let cancel = std::sync::atomic::AtomicBool::new(false);
-                        let started = std::time::Instant::now();
-                        match commands::knowledge::semantic::rebuild_library_embeddings(&library, &cancel, &|done, total| {
-                            if total > 0 && done % 200 == 0 { eprintln!("[CR-089] 语义索引 {library}: {done}/{total}"); }
-                        }) {
-                            Ok(count) => eprintln!("[CR-089] 语义索引完成 {library}: {count} 块, {}ms", started.elapsed().as_millis()),
-                            Err(error) => eprintln!("[CR-089] 语义索引失败 {library}: {error}"),
-                        }
+                        commands::knowledge::semantic::schedule_library(&library);
                     }
                 });
             }

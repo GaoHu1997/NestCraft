@@ -8,13 +8,31 @@ use std::collections::BTreeMap;
 const MARKER: &str = "<!-- nestcraft-personal-memory-v1 -->";
 
 pub(crate) fn sync(conn: &Connection, library: &str) -> Result<usize, String> {
+    sync_with_semantics(conn, library, true)
+}
+
+/// BUG016-MEM：启动阶段只同步元数据，不探测模型、推理或调度后台工作。
+pub(crate) fn sync_metadata(conn: &Connection, library: &str) -> Result<usize, String> {
+    sync_with_semantics(conn, library, false)
+}
+
+fn sync_with_semantics(conn: &Connection, library: &str, include_semantics: bool) -> Result<usize, String> {
     // 普通知识操作先取 MUTATION 再取 DB；此处调用者持 DB，所以只 try_lock，避免锁顺序死锁。
     let _mutation = files::MUTATION.try_lock().map_err(|_| "MEMORY_SYNC_BUSY：知识文件正在修改，请刷新重试".to_string())?;
-    sync_locked(conn,library)
+    sync_locked_with_semantics(conn, library, include_semantics)
 }
 
 // 仅knowledge已持MUTATION的owner文件操作调用，避免再取同一锁。
 pub(super) fn sync_locked(conn:&Connection,library:&str)->Result<usize,String> {
+    sync_locked_with_semantics(conn, library, true)
+}
+
+// 先检查模式再探测模型，元数据同步不得触及 ONNX 初始化。闭包便于无模型验证分支。
+fn semantic_sync_enabled(include_semantics: bool, model_available: impl FnOnce() -> bool) -> bool {
+    include_semantics && model_available()
+}
+
+fn sync_locked_with_semantics(conn: &Connection, library: &str, include_semantics: bool) -> Result<usize, String> {
     let kind: String = conn.query_row("SELECT sourceKind FROM knowledge_library WHERE id=?1 AND enabled=1", [library], |r| r.get(0)).map_err(|_| "MEMORY_LIBRARY_UNAVAILABLE".to_string())?;
     if kind != "personal-memory" { return Err("MEMORY_LIBRARY_INVALID".into()); }
     let mut root = enabled_root(conn, library)?;
@@ -57,7 +75,7 @@ pub(super) fn sync_locked(conn:&Connection,library:&str)->Result<usize,String> {
     let has_embed:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='kb_embed' AND type='table')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if has_embed {
         conn.execute("DELETE FROM kb_embed WHERE libraryId=?1 AND NOT EXISTS (SELECT 1 FROM knowledge_note_index n WHERE n.libraryId=kb_embed.libraryId AND n.noteId=kb_embed.noteId AND n.contentHash=kb_embed.revision)",[library]).map_err(|e|e.to_string())?;
-        if super::semantic::model_available() {
+        if semantic_sync_enabled(include_semantics, super::semantic::model_available) {
             for (rel,text) in &wanted {
                 let (nid,hash):(String,String)=conn.query_row("SELECT noteId,contentHash FROM knowledge_note_index WHERE libraryId=?1 AND relativeUri=?2",[library,rel],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
                 let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM kb_embed WHERE libraryId=?1 AND noteId=?2 AND revision=?3)",[library,&nid,&hash],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -85,4 +103,22 @@ pub(super) fn deleted_item(conn:&Connection,rel:&str)->Result<Option<String>,Str
     let Some(item)=memory_store::get(conn,id)? else {return Ok(None)};
     if item.scope!="global" {return Err("MEMORY_SCOPE_INVALID".into())}
     Ok(Some(item.id))
+}
+
+#[cfg(test)]
+mod metadata_mode_tests {
+    use super::semantic_sync_enabled;
+
+    #[test]
+    fn metadata_mode_never_probes_model() {
+        assert!(!semantic_sync_enabled(false, || panic!("元数据同步不得探测模型")));
+    }
+
+    #[test]
+    fn normal_mode_preserves_model_availability_gate() {
+        let mut probes = 0;
+        assert!(semantic_sync_enabled(true, || { probes += 1; true }));
+        assert_eq!(probes, 1);
+        assert!(!semantic_sync_enabled(true, || false));
+    }
 }

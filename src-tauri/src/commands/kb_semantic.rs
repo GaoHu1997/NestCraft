@@ -44,7 +44,14 @@ pub const EMBED_DIM: usize = 512;
 /// 单条截断 token 上限。
 pub const MAX_TOKENS: usize = 512;
 /// 批量上限。
-pub const MAX_BATCH: usize = 64;
+pub const MAX_BATCH: usize = 4;
+/// Bound preprocessing as well as ONNX execution; callers holding a DB lock must never wait here.
+static INFERENCE: Mutex<()> = Mutex::new(());
+static LAST_USED: OnceLock<Mutex<std::time::Instant>> = OnceLock::new();
+static REAPER: OnceLock<()> = OnceLock::new();
+#[path = "kb_semantic_worker.rs"]
+mod worker;
+pub(crate) use worker::schedule_library;
 /// 分块目标字符数（200–400 区间由切分器保证）。
 pub const CHUNK_MIN_CHARS: usize = 200;
 pub const CHUNK_MAX_CHARS: usize = 400;
@@ -129,6 +136,9 @@ struct Engine {
 // 惰性单例：onnxruntime 每进程仅允许一个环境，故引擎全局唯一。
 // Only successful initialization is retained; a first missing-model failure is recoverable.
 static ENGINE: Mutex<Option<Arc<Engine>>> = Mutex::new(None);
+// ort rc.15 permits only one Environment creation per process, even after drop.
+// Retain the lightweight environment; reclaim only the heavy Session/tokenizer.
+static ENVIRONMENT: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
 
 fn model_unavailable(detail: impl std::fmt::Display) -> String {
     format!("{ERR_MODEL_UNAVAILABLE}: {detail}")
@@ -208,12 +218,24 @@ fn build_engine(dir: PathBuf) -> Result<Engine, String> {
     ensure_dylib(&dir)?;
     let tokenizer = Tokenizer::from_file(dir.join(TOKENIZER_FILE))
         .map_err(|e| model_unavailable(format!("tokenizer.json 加载失败：{e}")))?;
-    let env = ort::init()
-        .build()
-        .map_err(|e| model_unavailable(format!("onnxruntime 环境初始化失败（检查 {ORT_DYLIB_FILE} 是否 >= 1.31.x）：{e}")))?;
-    let session = Session::builder(&env)
-        .map_err(|e| model_unavailable(format!("session builder 失败：{e}")))?
-        .commit_from_file(dir.join(MODEL_FILE))
+    let env = {
+        let mut slot = ENVIRONMENT.lock().map_err(|_| model_unavailable("环境锁不可用"))?;
+        if let Some(env) = slot.as_ref() { env.clone() } else {
+            let env = ort::init().build().map_err(|e| model_unavailable(format!("onnxruntime 环境初始化失败（检查 {ORT_DYLIB_FILE} 是否 >= 1.31.x）：{e}")))?;
+            *slot = Some(env.clone());
+            env
+        }
+    };
+    let builder = Session::builder(&env).map_err(model_unavailable)?;
+    let builder = builder.with_intra_threads(2).map_err(model_unavailable)?;
+    let builder = builder.with_parallel_execution(false).map_err(model_unavailable)?;
+    let builder = builder.with_intra_op_spinning(false).map_err(model_unavailable)?;
+    let builder = builder.with_inter_op_spinning(false).map_err(model_unavailable)?;
+    let builder = builder.with_memory_pattern(false).map_err(model_unavailable)?;
+    let mut builder = builder.with_execution_providers([
+        ort::ep::CPU::default().with_arena_allocator(false).build().error_on_failure()
+    ]).map_err(model_unavailable)?;
+    let session = builder.commit_from_file(dir.join(MODEL_FILE))
         .map_err(|e| model_unavailable(format!("模型加载失败（{}）：{e}", dir.join(MODEL_FILE).display())))?;
     Ok(Engine {
         _env: env,
@@ -225,12 +247,20 @@ fn build_engine(dir: PathBuf) -> Result<Engine, String> {
 
 /// Successful engine is shared; failed initialization can be retried after installation.
 fn engine() -> Result<Arc<Engine>, String> {
-    let _lease=super::plugins::lease("model")?;
+    // embed_texts holds the non-reentrant plugin lease for the whole inference.
     let dir=ensure_model()?;
-    let mut slot=ENGINE.lock().map_err(|_|model_unavailable("引擎锁不可用"))?;
+    let mut slot=ENGINE.try_lock().map_err(|_|infer_failed("SEMANTIC_BUSY: 引擎正在准备"))?;
+    *LAST_USED.get_or_init(|| Mutex::new(std::time::Instant::now())).lock().map_err(|_| infer_failed("空闲计时锁不可用"))? = std::time::Instant::now();
     if let Some(engine)=slot.as_ref() { return Ok(engine.clone()); }
     let engine=Arc::new(build_engine(dir)?);
     *slot=Some(engine.clone());
+    REAPER.get_or_init(|| { std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if let Ok(mut slot) = ENGINE.try_lock() {
+            let idle = LAST_USED.get().and_then(|v| v.lock().ok()).map(|v| v.elapsed().as_secs() >= 30).unwrap_or(false);
+            if idle && slot.as_ref().is_some_and(|e| Arc::strong_count(e) == 1) { *slot = None; }
+        }
+    }); });
     Ok(engine)
 }
 pub(super) fn release_engine() -> Result<(),String> {
@@ -240,9 +270,11 @@ pub(super) fn release_engine() -> Result<(),String> {
     Ok(())
 }
 
-/// 供测试/诊断：当前模型是否可用（不触发重初始化副作用以外的行为）。
+/// File-only readiness probe: unchanged startup must not create an ONNX session.
 pub fn model_available() -> bool {
-    engine().is_ok()
+    if installed_root().join(".disabled").is_file() { return false; }
+    ensure_model().map(|dir| dylib_in(&dir).is_some() || std::env::var_os("ORT_DYLIB_PATH")
+        .map(PathBuf::from).is_some_and(|p| p.is_file())).unwrap_or(false)
 }
 
 // ==================== 推理 ====================
@@ -285,8 +317,10 @@ pub fn embed_texts(texts: &[String]) -> Result<Vec<Vec<i8>>, String> {
             texts.len()
         )));
     }
+    let _admission = INFERENCE.try_lock().map_err(|_| infer_failed("SEMANTIC_BUSY: 模型繁忙，保留关键词检索"))?;
+    let _plugin = super::plugins::lease("model").map_err(|e| infer_failed(format!("SEMANTIC_BUSY: {e}")))?;
     let eng = engine()?;
-    // 分词（padding + truncation 至 512）。
+    // 分词（padding + truncation 至 512），准入覆盖预处理，避免并发张量累积。
     let mut ids_rows: Vec<Vec<i64>> = Vec::with_capacity(texts.len());
     let mut mask_rows: Vec<Vec<i64>> = Vec::with_capacity(texts.len());
     let mut type_rows: Vec<Vec<i64>> = Vec::with_capacity(texts.len());
@@ -460,10 +494,10 @@ pub fn upsert_embeddings(
     chunks: &[(String, String)],
 ) -> Result<usize, String> {
     // 先编码（外部推理），与 DB 写分离；失败即中止、不动旧行。
-    let texts: Vec<String> = chunks.iter().map(|(_, t)| t.clone()).collect();
-    let mut vectors: Vec<Vec<i8>> = Vec::with_capacity(texts.len());
-    for batch in texts.chunks(MAX_BATCH) {
-        let mut got = embed_texts(batch)?;
+    let mut vectors: Vec<Vec<i8>> = Vec::with_capacity(chunks.len());
+    for batch in chunks.chunks(MAX_BATCH) {
+        let texts: Vec<String> = batch.iter().map(|(_, t)| t.clone()).collect();
+        let mut got = embed_texts(&texts)?;
         vectors.append(&mut got);
     }
     if vectors.len() != chunks.len() {
@@ -544,11 +578,14 @@ pub fn semantic_search(
 
     let mut stmt = conn
         .prepare(
-            "SELECT noteId, chunkKey, sourcePath, vector, preview FROM kb_embed WHERE libraryId=?1",
+            "SELECT e.noteId,e.chunkKey,e.sourcePath,e.vector,e.preview FROM kb_embed e
+             JOIN knowledge_note_index n ON n.libraryId=e.libraryId AND n.noteId=e.noteId
+             WHERE e.libraryId=?1 AND e.revision=n.contentHash AND e.sourcePath=n.relativeUri
+             AND e.modelId=?2 AND e.modelVersion=?3 AND e.dim=?4 AND length(e.vector)=?4",
         )
         .map_err(|e| e.to_string())?;
     let mut rows = stmt
-        .query_map([library_id], |r| {
+        .query_map(rusqlite::params![library_id, MODEL_ID, MODEL_VERSION, EMBED_DIM], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -787,66 +824,9 @@ pub fn rebuild_library_embeddings(
     cancel: &AtomicBool,
     progress: &dyn Fn(usize, usize),
 ) -> Result<usize, String> {
-    // 模型先探测，缺失立即失败（避免读到一半才失败）。
-    let _ = ensure_model()?;
-    // 收集笔记清单（noteId, sourcePath 相对 uri, title）。
-    let (source_root, notes) = {
-        let guard = crate::db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        let source: String = conn
-            .query_row(
-                "SELECT sourceRef FROM knowledge_library WHERE id=?1 AND enabled=1 AND sourceKind IN ('managed-directory','personal-memory')",
-                [library_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| "知识库不存在、已禁用或不是受管本机目录".to_string())?;
-        let mut stmt = conn
-            .prepare("SELECT noteId, relativeUri, title FROM knowledge_note_index WHERE libraryId=?1 ORDER BY relativeUri")
-            .map_err(|e| e.to_string())?;
-        let rows: Vec<(String, String, String)> = stmt
-            .query_map([library_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        (PathBuf::from(source), rows)
-    };
-
-    let total = notes.len();
-    let mut done = 0usize;
-    for (idx, (note_id, rel, _title)) in notes.iter().enumerate() {
-        if cancel.load(Ordering::SeqCst) {
-            break;
-        }
-        // 读取原件文本（相对 root；越界/缺失跳过该篇，不中断整库）。
-        let abs = safe_join(&source_root, rel);
-        let content = match abs.and_then(|p| std::fs::read_to_string(&p).ok()) {
-            Some(c) => c,
-            None => {
-                progress(idx + 1, total);
-                continue;
-            }
-        };
-        let chunks = chunk_text(&content);
-        if chunks.is_empty() {
-            progress(idx + 1, total);
-            continue;
-        }
-        // 每篇独立事务 upsert（失败该篇跳过，记录错误但不中断整库）。
-        let r = (|| -> Result<(), String> {
-            let guard = crate::db::conn()?;
-            let conn = guard.as_ref().ok_or("db not initialized")?;
-            let revision = format!("{MODEL_VERSION}");
-            upsert_embeddings(conn, library_id, note_id, rel, &revision, &chunks)?;
-            Ok(())
-        })();
-        if let Err(e) = r {
-            eprintln!("[CR-089] 编码笔记失败 note={note_id}：{e}（跳过）");
-        } else {
-            done += 1;
-        }
-        progress(idx + 1, total);
-    }
-    Ok(done)
+    // Own connection: no shared business DB guard spans filesystem IO or inference.
+    let conn = crate::db::knowledge_connection()?;
+    worker::rebuild(&conn, library_id, cancel, progress, &mut |texts| embed_texts(texts))
 }
 
 /// 安全拼接：拒绝绝对路径与 `..` 越界。
@@ -1035,6 +1015,8 @@ mod tests {
         // 构造真实 md 内容：退款笔记 + 无关笔记。
         let refund = "# 退款与退货\n\n想退货怎么办？可以在订单详情页点击申请退款，填写原因后提交，客服审核通过后原路退款，一般 1-7 个工作日到账。";
         let disk = "# 运维手册\n\n服务器磁盘告警处理：检查 /var/log 分区使用率，清理旧日志，扩容磁盘。";
+        conn.execute("INSERT INTO knowledge_note_index VALUES('lib1','note_refund','退款','退款与退货.md','v1',0)",[]).unwrap();
+        conn.execute("INSERT INTO knowledge_note_index VALUES('lib1','note_disk','运维','运维手册.md','v1',0)",[]).unwrap();
         let refund_chunks = chunk_text(refund);
         let disk_chunks = chunk_text(disk);
         upsert_embeddings(&conn, lib, "note_refund", "退款与退货.md", "v1", &refund_chunks).unwrap();
