@@ -64,6 +64,16 @@
 
 事件只追加，不改写历史；迟到事件可审计但不变更当前权威状态。
 
+### 2.5 节点尝试会话消息（2026-12-04 增量）
+
+运行详情的“会话”页签读取节点尝试的只读消息流。首版采用独立表，避免把执行消息混入运行事件时间线，也不写入普通聊天的 `session`／`message` 表。
+
+| 表 | 字段与约束 |
+| --- | --- |
+| `orchestration_node_message` | `id` PK；`projectId`／`runId`／`nodeRunId` 复合外键，绑定同项目的节点尝试；`seq` INTEGER（单次尝试内从 1 递增）；`role` CHECK(`user`,`assistant`,`tool_use`,`tool_result`)；`content` TEXT（有界正文，单条上限 64 KiB，超出截断并记 `truncated`）；`metaJson` 可空（工具 ID、名称、错误标记、CLI）；`createdAt`；`UNIQUE(nodeRunId,seq)`；索引 `(nodeRunId,seq)`。单次尝试最多保留 500 条消息，超出不再采集。 |
+
+只追加：消息行禁止 UPDATE／DELETE，重试或新尝试写新的 `nodeRunId`；旧尝试保留。未采集消息的旧运行不物化空行，界面显示“未记录中间过程”，最终 `outputText` 仍可读。正文外置、折叠摘要、`sessionId` 绑定与返工链属于交接方案 v2.0 的后续增量，本表可在其落地时保留或迁移，不改变现有运行/节点语义。回退停用会话页签并保留数据，不删除已产生消息。
+
 ## 3. 关系图
 
 ```
@@ -73,6 +83,7 @@ orchestration_flow 1─n orchestration_flow_version
                    ▼
           orchestration_run 1─n orchestration_node_run
                                       │
+                                      ├─n orchestration_node_message
                                       ├─n orchestration_review_session 1─n review_message / review_vote
                                       ├──(引用) execution_task / execution_attempt
                                       └─n orchestration_event（也可挂 run/flow）
@@ -141,3 +152,21 @@ orchestration_flow 1─n orchestration_flow_version
 人工结束及人工评审命令可以直接推进运行至终态，因此均在其提交事务中写 `notification_available`（status、read=false），并在提交后发应用内提示。调度器复用同一按最近通知状态及状态周期去重机制：同周期重复轮询不再提示；显式重试发生run_retried/run_changed后，同样的失败终态仍产生一次新提示。提示展示不把持久化记录伪装已读。
 
 重启恢复覆盖running/waiting_human/stopping运行。尚未取得槽但已持久化pendingCalls的ready评审不能无限等待，记录中断并明确终止协议，不自动重发；真正等待本机人工决定的节点保留。项目有效并发上限从活跃运行冻结版本读取最小parallelism，queued不参与，不增加冗余项目配置字段。
+
+## 统一编排交接与返工数据增量（待评审）
+
+2026-12-04 v2.0 定稿增补，适用于版本化结构交接。下列为设计字段，尚未迁移。接口与放行流程见统一编排方案。 [LLD-CR136-统一编排交接与逆向质量方案.md](../LLD/LLD-CR136-统一编排交接与逆向质量方案.md#3-上游边和下游的接口)
+
+| 记录 | 保存内容与约束 |
+| --- | --- |
+| 启动输入与 preflight 完成事件 | `orchestration_run.inputSnapshotsJson` 保持启动时不可变。preflight 另封存代码基线、根身份、清单／策略、快照 ID、`codebase_context` 及哈希，用完成事件绑定启动输入版本。读取方式、索引代和降级原因一并保存；完成事件事务提交后才派发。重启只认已提交且原件可验证的完成事件，不回写原快照。 |
+| `orchestration_node_run.artifactJson`／`consumedJson` | 既有字段按 `schemaVersion` 增加出入端口和不可变的引用清单。清单按项目、Run、尝试及端口唯一判定发布，记录 artifact ID、固定字节哈希、父链、baseline 和可读范围。消费回执记录实际所用版本，用于返工影响判断。审核的业务草稿物料继续沿用既有导出和审阅语义。 |
+| `orchestration_event` 与受管正文 | 复用全局递增 `seq`，其值在单会话内允许有间隙。新增索引 `(projectId,nodeRunId,seq)`，分页先核对 session 归属再按序读取。事件保存稳定 messageId、正文引用／哈希、`captureStatus`、适配器来源、工具关联ID、来源事件ID和截断／缺失原因。大正文分段封存，不在事件 JSON 内累积全文；配对未闭合不进入可折叠完成区间。 |
+| `orchestration_node_run.sessionId`（新增可空列） | 新契约创建尝试时写入平台 ID，增加唯一索引，绑定已有执行尝试；旧运行保持 NULL 并显示未采集。开始事件记录父session／返工来源、captureCapabilities、宿主私有的 native 引用与兼容指纹。返工新session只采新增事件，原生回放保留来源而不伪装新事实；普通聊天查询不读取此投影。 |
+| 会话折叠清单与受管正文 | 每个已封存折叠块保存平台会话 ID、固定 `fromSeq/toSeq`、显式消息ID清单及源清单哈希、`sealedThroughSeq`、层级、下级块引用、规则／提示词／模型／可见策略版本和摘要内容哈希。折叠块本身作为不可变工件并以事件发布，不向终态 node_run 的 artifactJson 追加写入。索引按会话与序号分页。追加记录可从上次已覆盖区间继续折叠，二级摘要保留原文区间。原消息可按固定区间校验回读。 |
+| `orchestration_rework` | 新表，复合键 `(projectId, runId, id)`。`sourceNodeRunId`、`targetNodeRunId`、`resultNodeRunId` 为同项目同 Run 尝试外键。记录目标产物／哈希、缺陷指纹、状态、校验规则引用、执行通道、时间。`UNIQUE(projectId,runId,idempotencyKey)` 防重复受理。记录 `targetNodeId`；以 `(projectId,runId,targetNodeId)` 的未结状态部分唯一索引防止同一节点不同目标attempt并发返工。状态枚举为 accepted/running/validating/waiting_human/succeeded/failed/cancelled，前三者及 waiting_human 均为未结。执行状态仅引用 execution_*，不复制租约与 fence。 |
+| 逆向候选／需求投影 | 使用既有逆向审阅与接纳账本，关联 Run、候选版本和源证据，提交后通过现行需求扫描刷新 `requirement_index`。投影失败保留待刷新状态和恢复回执。 |
+
+文件先封存与校验，数据库事务再发布引用，两者不构成跨存储原子事务。孤立文件按对账结果处理，已发布文件缺失／损坏使消费阻塞。提交完成前产物对消费者不可见。发布和返工切换在同一 SQLite 写事务核对执行账本的有效尝试／fence、目标产物版本和最新发布事件 ID，追加新发布事件与失效回执。有效头由发布事件投影，终态 node_run 和旧 inputSnapshotsJson 均不更新。条件不符拒绝旧进程覆盖。结构化端口清单在节点进入终态前只发布一次；终态后的折叠／返工工件通过新事件或新attempt发布。重启对账按执行账本结算停机前已知结果，未知写入先核对文件和工作树。原件在活跃运行／返工／验收窗口内受引用保护；归档或保留期到期若删除正文，保留墓碑和缺失原因，不再承诺可以恢复该原文。读取权限可撤销，已封存的引用和哈希保持历史可查。
+
+迁移采用可重入的增量建表和索引，先备份并检查旧库。旧运行按契约版本读取，旧记录无须物化为新会话或新结构。回退关闭新契约模板、接纳和返工写入口，已生成历史由兼容读取保留。版本降级前在隔离副本验证读取旧数据及新表共存。正式接纳引发的存量文档写入按候选回执走人工审阅和同步恢复流程。 [DB-CR032-同步基线与语义追踪.md](DB-CR032-同步基线与语义追踪.md#3-安全与迁移恢复计划)

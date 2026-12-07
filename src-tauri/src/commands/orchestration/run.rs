@@ -1,7 +1,14 @@
-use super::{engine, flow, store, types::*};
+use super::{engine, files, flow, store, types::*};
 use crate::models::{new_id, now_ms};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// CR-136 v3 验收出口与阶段值。阶段值只写入 orchestration_acceptance_round，
+/// 不写入受约束的 orchestration_run.status。
+pub(super) const ACCEPTANCE_PORT: &str = "acceptance_report:v1";
+pub(super) const REVIEW_PARTITION_NODE_PREFIX: &str = "__r11_partition_";
+const DEFAULT_MAX_ACCEPTANCE_ROUNDS: u64 = 3;
 
 pub fn create(
     conn: &Connection,
@@ -24,6 +31,97 @@ pub fn create(
     tx.commit().map_err(|e| e.to_string())?;
     Ok(id)
 }
+
+/// 节点尝试的只读会话消息。消息只追加，重试写新的 nodeRunId，不覆盖历史。
+pub fn append_messages(
+    conn: &Connection,
+    pid: &str,
+    rid: &str,
+    node_run_id: &str,
+    messages: &[(String, String, Value)],
+) -> Result<(), String> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_node_run WHERE id=?1 AND projectId=?2 AND runId=?3)",
+            params![node_run_id, pid, rid],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !exists {
+        return Err("节点尝试不存在或不属于当前运行".into());
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    // 同一节点尝试内的产物修正会产生多次 CLI 调用；消息只能追加在既有序号之后，
+    // 不能从 1 重来，否则 INSERT OR IGNORE 会静默丢掉修正过程。
+    let next_seq: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(seq),0) FROM orchestration_node_message WHERE projectId=?1 AND runId=?2 AND nodeRunId=?3",
+            params![pid, rid, node_run_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    for (index, (role, content, meta)) in messages.iter().enumerate() {
+        tx.execute(
+            "INSERT OR IGNORE INTO orchestration_node_message(id,projectId,runId,nodeRunId,seq,role,content,metaJson,createdAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                new_id("flownode_message"),
+                pid,
+                rid,
+                node_run_id,
+                next_seq + (index as i64) + 1,
+                role,
+                content,
+                meta.to_string(),
+                now_ms()
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    tx.commit().map_err(|error| error.to_string())
+}
+
+pub fn messages(
+    conn: &Connection,
+    pid: &str,
+    rid: &str,
+    node_run_id: &str,
+) -> Result<Vec<NodeMessage>, String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_node_run WHERE id=?1 AND projectId=?2 AND runId=?3)",
+            params![node_run_id, pid, rid],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !exists {
+        return Err("节点尝试不存在或不属于当前运行".into());
+    }
+    let mut query = conn
+        .prepare("SELECT id,runId,nodeRunId,seq,role,content,COALESCE(metaJson,'{}'),createdAt FROM orchestration_node_message WHERE projectId=?1 AND runId=?2 AND nodeRunId=?3 ORDER BY seq")
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map(params![pid, rid, node_run_id], |row| {
+            let meta: String = row.get(6)?;
+            Ok(NodeMessage {
+                id: row.get(0)?,
+                run_id: row.get(1)?,
+                node_run_id: row.get(2)?,
+                seq: row.get(3)?,
+                role: row.get(4)?,
+                content: row.get(5)?,
+                meta: serde_json::from_str(&meta).unwrap_or_else(|_| json!({})),
+                created_at: row.get(7)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
 pub(crate) fn create_inner(
     conn: &Connection,
     pid: &str,
@@ -44,7 +142,9 @@ pub(crate) fn create_inner(
         return Err("触发来源无效".into());
     }
     if def.is_reverse() && trigger != "manual" {
-        return Err("REVERSE_MANUAL_ONLY：逆向编排需要逐次确认源码发送，不能由定时或补跑创建".into());
+        return Err(
+            "REVERSE_MANUAL_ONLY：逆向编排需要逐次确认源码发送，不能由定时或补跑创建".into(),
+        );
     }
     if let Some(t) = planned {
         if let Some(id)=conn.query_row("SELECT id FROM orchestration_run WHERE projectId=?1 AND flowId=?2 AND plannedAt=?3",params![pid,flow_id,t],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())? {return Ok(id);}
@@ -101,10 +201,11 @@ pub(crate) fn insert_node(
     run_id: &str,
     node: &FlowNode,
     attempt: i64,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let now = now_ms();
-    conn.execute("INSERT INTO orchestration_node_run(id,projectId,runId,nodeId,type,status,attempt,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,'pending',?6,?7,?7)",params![new_id("flownode"),pid,run_id,node.id,node.kind,attempt,now]).map_err(|e|e.to_string())?;
-    Ok(())
+    let id = new_id("flownode");
+    conn.execute("INSERT INTO orchestration_node_run(id,projectId,runId,nodeId,type,status,attempt,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,'pending',?6,?7,?7)",params![id,pid,run_id,node.id,node.kind,attempt,now]).map_err(|e|e.to_string())?;
+    Ok(id)
 }
 pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> {
     store::project(conn, pid, None)?;
@@ -145,6 +246,11 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     drop(q);
+    // v3 分区评审的内部尝试不进入运行投影，避免被调度器当作独立节点或污染节点历史。
+    let mut rows: Vec<NodeRun> = rows
+        .into_iter()
+        .filter(|node| !node.node_id.starts_with(REVIEW_PARTITION_NODE_PREFIX))
+        .collect();
     let mut latest = std::collections::BTreeMap::new();
     for n in &rows {
         latest.insert(n.node_id.clone(), n.id.clone());
@@ -179,9 +285,10 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         tokens.and_then(|n| u64::try_from(n).ok())
     };
     summary.cost = if cost_unknown > 0 { None } else { cost };
-    let mut events_q=conn.prepare("SELECT seq,eventType,payloadJson,createdAt FROM orchestration_event WHERE projectId=?1 AND runId=?2 ORDER BY seq DESC LIMIT 300").map_err(|e|e.to_string())?;
+    let mut events_q=conn.prepare("SELECT seq,eventType,payloadJson,createdAt FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND (nodeRunId IS NULL OR nodeRunId NOT LIKE '__r11_partition_%') ORDER BY seq DESC LIMIT 300").map_err(|e|e.to_string())?;
     let mut events=events_q.query_map(params![pid,id],|r|{let p:String=r.get(2)?;Ok(json!({"seq":r.get::<_,i64>(0)?,"type":r.get::<_,String>(1)?,"payload":serde_json::from_str::<Value>(&p).unwrap_or(Value::Null),"createdAt":r.get::<_,i64>(3)?}))}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     events.reverse();
+    let acceptance = acceptance_state(conn, pid, id)?;
     Ok(RunDetail {
         summary,
         definition,
@@ -189,6 +296,7 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         history,
         events,
         edges: serde_json::from_str(&edges).map_err(|e| e.to_string())?,
+        acceptance,
     })
 }
 pub fn list(
@@ -253,8 +361,18 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
     if !matches!(detail.summary.status.as_str(), "running" | "waiting_human") {
         return Ok(detail);
     }
+    let snapshots = if detail
+        .definition
+        .nodes
+        .iter()
+        .any(|node| node.kind == "system")
+    {
+        input_snapshots(conn, &detail)?
+    } else {
+        Value::Null
+    };
     for _ in 0..=detail.definition.nodes.len() {
-        let moves = engine::advance(&detail.definition, &detail.nodes);
+        let moves = engine::advance(&detail.definition, &detail.nodes, &snapshots);
         if moves.is_empty() {
             break;
         }
@@ -410,10 +528,9 @@ pub fn decide_end(
         .iter()
         .find(|n| n.id == node_run_id)
         .ok_or("该节点尝试不属于当前运行或已被新尝试替代")?;
-    if node.kind != "end"
-        || node.status != "waiting_human"
-        || cfg_str(&node.config, "status", "succeeded") != "waiting_human"
-    {
+    let confirmable = node.kind == "human"
+        || (node.kind == "end" && cfg_str(&node.config, "status", "succeeded") == "waiting_human");
+    if !confirmable || node.status != "waiting_human" {
         return Err("该节点当前不在等待人工结束确认，不能覆盖已有决定".into());
     }
     let decision = json!({
@@ -451,7 +568,11 @@ pub fn decide_end(
         Some(&detail.summary.flow_id),
         Some(run_id),
         Some(node_run_id),
-        "end_human_decided",
+        if node.kind == "end" {
+            "end_human_decided"
+        } else {
+            "human_gate_decided"
+        },
         decision,
     )?;
     set_status(&tx, pid, run_id, "running", Some("人工结束确认已记录"))?;
@@ -482,7 +603,7 @@ pub fn retry(
     if mode == "rerun" {
         return Err("整体重跑必须在锁外重新固定当前发布版本的全部文件，请使用运行重跑命令".into());
     }
-    if !matches!(mode, "retry" | "resume") {
+    if !matches!(mode, "retry" | "resume" | "rework") {
         return Err("重跑模式无效".into());
     }
     let target = detail
@@ -490,14 +611,36 @@ pub fn retry(
         .iter()
         .find(|n| n.node_id == node_id)
         .ok_or("节点不存在")?;
-    if !matches!(target.status.as_str(), "failed" | "blocked" | "cancelled")
+    if mode == "rework" {
+        if target.node_id == "r11_accept" {
+            return Err(
+                "验收节点不能使用 rework；自动验收只能走受限 record_acceptance 流程".into(),
+            );
+        }
+        if target.status != "succeeded" {
+            return Err("rework 只用于已成功节点；失败、阻塞或取消节点请使用 retry".into());
+        }
+        if matches!(target.kind.as_str(), "human" | "end" | "start") {
+            return Err("rework 只能用于可重新执行的生产或系统节点".into());
+        }
+        if acceptance_started(conn, pid, id)? {
+            return Err(
+                "ACCEPTANCE_CYCLE_ACTIVE：该运行已开始验收，显式 rework 会使原验收 launch/候选绑定过期，且不能重置 maxAcceptanceRounds；请新建运行周期"
+                    .into(),
+            );
+        }
+    } else if !matches!(target.status.as_str(), "failed" | "blocked" | "cancelled")
         && !(mode == "resume" && target.status == "succeeded")
     {
         return Err("只能重跑失败、阻塞或取消节点；已成功节点可从此继续".into());
     }
     let mut reset = std::collections::BTreeSet::from([node_id.to_string()]);
     let mut todo = vec![node_id.to_string()];
-    if mode == "resume" || matches!(target.kind.as_str(), "branch" | "join") {
+    if mode == "resume"
+        || mode == "rework"
+        || target.node_id == "r11_accept"
+        || matches!(target.kind.as_str(), "branch" | "join")
+    {
         while let Some(n) = todo.pop() {
             for e in detail.definition.edges.iter().filter(|e| e.from == n) {
                 if reset.insert(e.to.clone()) {
@@ -526,19 +669,1676 @@ pub fn retry(
         None,
         Some(id),
         None,
-        "run_retried",
+        // 验收技术重试不重置运行总时限；显式手动 retry/resume/rework 沿用 run_retried。
+        if node_id == "r11_accept" {
+            "acceptance_retry_requested"
+        } else {
+            "run_retried"
+        },
         json!({"nodeId":node_id,"mode":mode,"invalidatedDescendants":reset}),
     )?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(id.into())
 }
-pub fn node_input(
+
+fn acceptance_started(conn: &Connection, pid: &str, run_id: &str) -> Result<bool, String> {
+    let launch: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_acceptance_launch WHERE projectId=?1 AND runId=?2)",
+            params![pid, run_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if launch {
+        return Ok(true);
+    }
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orchestration_acceptance_round WHERE projectId=?1 AND runId=?2)",
+        params![pid, run_id],
+        |row| row.get(0),
+    )
+    .map_err(|error| error.to_string())
+}
+#[derive(Debug, Clone)]
+pub(super) struct AcceptanceRecord {
+    pub round_no: i64,
+    pub status: String,
+    pub complete: bool,
+    pub audit_complete: bool,
+    pub node_status: String,
+    pub rework_plan_id: Option<String>,
+    pub duplicate: bool,
+}
+
+/// 候选查询不再固定 LIMIT 20。无 run 过滤时也返回完整集合；需要显式分页时
+/// 使用 reverse_candidates_page，由 IPC 提供 offset/limit 与 total/hasMore。
+pub(super) fn reverse_candidates(
+    conn: &Connection,
+    project_id: &str,
+    run_id: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    let page = reverse_candidates_page(conn, project_id, run_id, 0, None)?;
+    Ok(page["items"].as_array().cloned().unwrap_or_default())
+}
+
+pub(super) fn reverse_candidates_page(
+    conn: &Connection,
+    project_id: &str,
+    run_id: Option<&str>,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    store::project(conn, project_id, Some("code"))?;
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM orchestration_node_run WHERE projectId=?1 AND (?2 IS NULL OR runId=?2) AND nodeId='r07' AND artifactJson IS NOT NULL",
+            params![project_id, run_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let limit_value = limit.map(|value| value.min(500) as i64).unwrap_or(i64::MAX);
+    let mut query = conn
+        .prepare(
+            "SELECT n.runId,n.id,n.attempt,n.status,n.outputText,n.artifactJson
+         FROM orchestration_node_run n WHERE n.projectId=?1 AND (?2 IS NULL OR n.runId=?2)
+         AND n.nodeId='r07' AND n.artifactJson IS NOT NULL
+         ORDER BY n.updatedAt DESC,n.id DESC LIMIT ?3 OFFSET ?4",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map(
+            params![project_id, run_id, limit_value, offset as i64],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let mut result = Vec::new();
+    for row in rows {
+        let (run, node_run, attempt, status, body, artifact) =
+            row.map_err(|error| error.to_string())?;
+        let artifact: Value = serde_json::from_str(&artifact).map_err(|error| error.to_string())?;
+        if !artifact["originals"].is_array() {
+            continue;
+        }
+        let candidate = match body {
+            Some(body) => {
+                serde_json::from_str::<Value>(&body).map_err(|error| error.to_string())?
+            }
+            None => artifact["candidate"].clone(),
+        };
+        if candidate["kind"] != "requirements_candidate" {
+            continue;
+        }
+        let hash = candidate_artifact_hash(&artifact);
+        let mut item = json!({"runId":run,"nodeRunId":node_run,"attempt":attempt,"status":status,
+            "validationError":artifact["validationError"],"requirements":candidate});
+        if let Some(hash) = hash {
+            let rounds = acceptance_rounds_for_run(conn, project_id, &run)?;
+            let matching: Vec<&Value> = rounds
+                .iter()
+                .filter(|round| round["candidateHash"].as_str() == Some(hash.as_str()))
+                .collect();
+            if let Some(latest) = matching
+                .iter()
+                .max_by_key(|round| round["roundNo"].as_i64())
+            {
+                let mut report = (*latest).clone();
+                report["acceptanceRoundCount"] = json!(matching.len());
+                item["acceptanceReport"] = report;
+            }
+        }
+        result.push(item);
+    }
+    Ok(json!({
+        "items":result,
+        "offset":offset,
+        "limit":limit,
+        "total":total,
+        "hasMore":offset + result.len() < total as usize
+    }))
+}
+
+fn candidate_artifact_hash(artifact: &Value) -> Option<String> {
+    artifact
+        .get("handoff")
+        .and_then(|handoff| handoff["hash"].as_str())
+        .or_else(|| artifact.get("candidateHash").and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+fn acceptance_rounds_for_run(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Vec<Value>, String> {
+    let mut query = conn
+        .prepare(
+            "SELECT roundNo,roundId,maxRounds,snapshotId,candidateNodeRunId,candidateAttempt,candidateHash,
+                    status,complete,reportHash,reportJson,receiptJson,createdAt,updatedAt
+             FROM orchestration_acceptance_round WHERE projectId=?1 AND runId=?2 ORDER BY roundNo",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map(params![project_id, run_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, bool>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, String>(11)?,
+                row.get::<_, i64>(12)?,
+                row.get::<_, i64>(13)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?;
+    let mut rounds = Vec::new();
+    for row in rows {
+        let (
+            round_no,
+            round_id,
+            max_rounds,
+            snapshot_id,
+            candidate_node,
+            candidate_attempt,
+            candidate_hash,
+            status,
+            complete,
+            report_hash,
+            report_json,
+            receipt_json,
+            created_at,
+            updated_at,
+        ) = row.map_err(|error| error.to_string())?;
+        let report: Value =
+            serde_json::from_str(&report_json).map_err(|error| error.to_string())?;
+        let receipt: Value =
+            serde_json::from_str(&receipt_json).map_err(|error| error.to_string())?;
+        let plan: Option<String> = conn
+            .query_row(
+                "SELECT planJson FROM orchestration_rework_plan WHERE projectId=?1 AND runId=?2 AND roundNo=?3",
+                params![project_id, run_id, round_no],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        rounds.push(json!({
+            "roundNo":round_no,
+            "roundId":round_id,
+            "maxAcceptanceRounds":max_rounds,
+            "snapshotId":snapshot_id,
+            "candidateNodeRunId":candidate_node,
+            "candidateRevision":candidate_attempt,
+            "candidateHash":candidate_hash,
+            "status":status,
+            "complete":complete,
+            "reportHash":report_hash,
+            "report":report,
+            "receipt":receipt,
+            "plan":plan.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
+            "createdAt":created_at,
+            "updatedAt":updated_at
+        }));
+    }
+    Ok(rounds)
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct AcceptanceLaunch {
+    pub id: String,
+    pub round_no: i64,
+    pub round_id: String,
+    pub max_rounds: u64,
+    pub snapshot_id: String,
+    pub candidate_node_run_id: String,
+    pub candidate_attempt: i64,
+    pub candidate_hash: String,
+    pub node_run_id: String,
+    pub attempt_count: i64,
+    pub status: String,
+}
+
+fn launch_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AcceptanceLaunch> {
+    Ok(AcceptanceLaunch {
+        id: row.get(0)?,
+        round_no: row.get(1)?,
+        round_id: row.get(2)?,
+        max_rounds: row.get(3)?,
+        snapshot_id: row.get(4)?,
+        candidate_node_run_id: row.get(5)?,
+        candidate_attempt: row.get(6)?,
+        candidate_hash: row.get(7)?,
+        node_run_id: row.get(8)?,
+        attempt_count: row.get(9)?,
+        status: row.get(10)?,
+    })
+}
+
+const LAUNCH_COLUMNS: &str = "id,roundNo,roundId,maxRounds,snapshotId,candidateNodeRunId,candidateAttempt,candidateHash,nodeRunId,attemptCount,status";
+
+fn acceptance_launch_by_node(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    node_run_id: &str,
+) -> Result<Option<AcceptanceLaunch>, String> {
+    conn.query_row(
+        &format!("SELECT {LAUNCH_COLUMNS} FROM orchestration_acceptance_launch WHERE projectId=?1 AND runId=?2 AND nodeRunId=?3"),
+        params![project_id, run_id, node_run_id],
+        launch_row,
+    )
+    .optional()
+    .map_err(|error| error.to_string())
+}
+
+fn acceptance_launch_by_round(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    round_no: i64,
+) -> Result<Option<AcceptanceLaunch>, String> {
+    conn.query_row(
+        &format!("SELECT {LAUNCH_COLUMNS} FROM orchestration_acceptance_launch WHERE projectId=?1 AND runId=?2 AND roundNo=?3"),
+        params![project_id, run_id, round_no],
+        launch_row,
+    )
+    .optional()
+    .map_err(|error| error.to_string())
+}
+
+fn acceptance_launches_for_run(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Vec<Value>, String> {
+    let mut query = conn
+        .prepare(&format!(
+            "SELECT {LAUNCH_COLUMNS} FROM orchestration_acceptance_launch WHERE projectId=?1 AND runId=?2 ORDER BY roundNo,attemptCount"
+        ))
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map(params![project_id, run_id], launch_row)
+        .map_err(|error| error.to_string())?;
+    rows.map(|row| {
+        row.map(|launch| {
+            json!({
+                "roundNo":launch.round_no,
+                "roundId":launch.round_id,
+                "maxAcceptanceRounds":launch.max_rounds,
+                "snapshotId":launch.snapshot_id,
+                "candidateNodeRunId":launch.candidate_node_run_id,
+                "candidateRevision":launch.candidate_attempt,
+                "candidateHash":launch.candidate_hash,
+                "nodeRunId":launch.node_run_id,
+                "attemptCount":launch.attempt_count,
+                "status":launch.status
+            })
+        })
+        .map_err(|error| error.to_string())
+    })
+    .collect()
+}
+
+pub(super) fn acceptance_state(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Option<Value>, String> {
+    let rounds = acceptance_rounds_for_run(conn, project_id, run_id)?;
+    let launches = acceptance_launches_for_run(conn, project_id, run_id)?;
+    if rounds.is_empty() && launches.is_empty() {
+        return Ok(None);
+    }
+    let latest = rounds.last().cloned();
+    let current = launches
+        .iter()
+        .rev()
+        .find(|launch| launch["status"] != "completed")
+        .cloned();
+    let next_round = match &latest {
+        Some(latest) if latest["status"] == "rework_ready" => {
+            latest["roundNo"].as_i64().unwrap_or(0) + 1
+        }
+        Some(latest) => latest["roundNo"].as_i64().unwrap_or(0),
+        None => current
+            .as_ref()
+            .and_then(|launch| launch["roundNo"].as_i64())
+            .unwrap_or(1),
+    };
+    Ok(Some(json!({
+        "runId":run_id,
+        "rounds":rounds,
+        "launches":launches,
+        "latest":latest,
+        "currentLaunch":current,
+        "nextRoundNo":next_round,
+        "maxAcceptanceRounds":rounds.last().map(|round| round["maxAcceptanceRounds"].clone())
+            .or_else(|| launches.last().map(|launch| launch["maxAcceptanceRounds"].clone()))
+            .unwrap_or(json!(DEFAULT_MAX_ACCEPTANCE_ROUNDS)),
+        "limitReached":rounds.last().is_some_and(|round| round["status"] == "limit_reached")
+    })))
+}
+
+/// 验收状态/报告回执查询。v1/v2 没有验收节点时返回空轮次，而不是伪造通过。
+pub fn acceptance_report(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Value, String> {
+    store::project(conn, project_id, None)?;
+    Ok(acceptance_state(conn, project_id, run_id)?.unwrap_or_else(|| {
+        json!({"runId":run_id,"rounds":[],"launches":[],"latest":null,"currentLaunch":null,"nextRoundNo":1,"maxAcceptanceRounds":DEFAULT_MAX_ACCEPTANCE_ROUNDS,"limitReached":false})
+    }))
+}
+
+fn max_acceptance_rounds(detail: &RunDetail) -> u64 {
+    let start = cfg_u64(&start_config(&detail.definition), "maxAcceptanceRounds", 0);
+    let node = detail
+        .definition
+        .acceptance_node()
+        .map(|node| cfg_u64(&node.config, "maxAcceptanceRounds", 0))
+        .unwrap_or(0);
+    let configured = if start > 0 {
+        start
+    } else if node > 0 {
+        node
+    } else {
+        DEFAULT_MAX_ACCEPTANCE_ROUNDS
+    };
+    configured.clamp(1, 20)
+}
+
+/// 产物修正与调度器使用同一个运行总预算窗口；默认逆向允许一次显式 run_retried
+/// 重新计时，但修正调用本身不会刷新窗口。预算耗尽时不再开始新的修正调用。
+pub(super) fn run_budget_exhausted(conn: &Connection, detail: &RunDetail) -> Result<bool, String> {
+    let max_ms = cfg_u64(&start_config(&detail.definition), "maxRunMinutes", 120) as i64 * 60_000;
+    let window_start = if super::reverse_default::is_default(&detail.definition) {
+        let retried: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(createdAt) FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='run_retried'",
+                params![detail.summary.project_id, detail.summary.id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        retried.or(detail.summary.started_at)
+    } else {
+        detail.summary.started_at
+    };
+    Ok(window_start.is_some_and(|start| now_ms() - start > max_ms))
+}
+
+pub(super) fn next_round_no(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(roundNo),0)+1 FROM orchestration_acceptance_round WHERE projectId=?1 AND runId=?2",
+        params![project_id, run_id],
+        |row| row.get(0),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn desired_acceptance_round(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<i64, String> {
+    let latest: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT roundNo,status FROM orchestration_acceptance_round WHERE projectId=?1 AND runId=?2 ORDER BY roundNo DESC LIMIT 1",
+            params![project_id, run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    match latest {
+        None => Ok(1),
+        Some((round_no, status)) if status == "rework_ready" => Ok(round_no + 1),
+        Some((_, status)) => Err(format!(
+            "acceptance_closed：最近轮次状态为 {status}，不再自动开启新的验收轮次"
+        )),
+    }
+}
+
+fn finalize_launch_incomplete(
+    conn: &Connection,
+    project_id: &str,
+    launch: &AcceptanceLaunch,
+    reason: &str,
+) -> Result<(), String> {
+    let run_id: String = conn
+        .query_row(
+            "SELECT runId FROM orchestration_acceptance_launch WHERE id=?1",
+            [&launch.id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_acceptance_round WHERE projectId=?1 AND runId=?2 AND roundNo=?3)",
+            params![project_id, run_id, launch.round_no],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !exists {
+        let report = json!({
+            "kind":"acceptance_report","schemaVersion":1,
+            "roundId":launch.round_id,"roundNo":launch.round_no,
+            "maxAcceptanceRounds":launch.max_rounds,"snapshotId":launch.snapshot_id,
+            "candidateRevision":launch.candidate_attempt.to_string(),
+            "candidateHash":launch.candidate_hash,"complete":false,"status":"incomplete",
+            "bidirectional":{
+                "requirementToSource":{"complete":false,"checkedEntityIds":[]},
+                "sourceToRequirement":{"complete":false,"scannedPaths":[]}
+            },
+            "checkedPaths":[],"issues":[],"previousIssueDispositions":[],
+            "unverifiedRanges":[],"crossPartitionFindings":[],"evidenceRefs":[],
+            "unknowns":[],"omissions":[],"technicalFailure":reason
+        });
+        let receipt = json!({
+            "kind":"acceptance_launch_failure","artifactStatus":"sealed","reason":reason,
+            "launch":{
+                "roundNo":launch.round_no,"roundId":launch.round_id,
+                "attemptCount":launch.attempt_count,"candidateHash":launch.candidate_hash,
+                "snapshotId":launch.snapshot_id
+            }
+        });
+        conn.execute(
+            "INSERT OR IGNORE INTO orchestration_acceptance_round(id,projectId,runId,roundNo,roundId,maxRounds,snapshotId,candidateNodeRunId,candidateAttempt,candidateHash,status,complete,reportHash,reportJson,receiptJson,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'incomplete',0,?11,?12,?13,?14,?14)",
+            params![
+                new_id("acceptround"),
+                project_id,
+                run_id,
+                launch.round_no,
+                launch.round_id,
+                launch.max_rounds as i64,
+                launch.snapshot_id,
+                launch.candidate_node_run_id,
+                launch.candidate_attempt,
+                launch.candidate_hash,
+                store::hash(report.to_string()),
+                report.to_string(),
+                receipt.to_string(),
+                now_ms()
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    conn.execute(
+        "UPDATE orchestration_acceptance_launch SET status='exhausted',updatedAt=?1 WHERE projectId=?2 AND id=?3",
+        params![now_ms(), project_id, launch.id],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// 验收任务开始即绑定 roundNo/roundId、快照和候选哈希；技术失败重试复用同一轮，
+/// 最多两次启动（首次 + 一次技术重试），超过后落一条 incomplete 轮次并停止。
+pub(super) fn ensure_acceptance_launch(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    node: &NodeRun,
+) -> Result<AcceptanceLaunch, String> {
+    let detail = get(conn, project_id, run_id)?;
+    if detail.definition.acceptance_node().is_none() {
+        return Err("acceptance_missing_node：当前模板没有验收节点".into());
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    let desired = desired_acceptance_round(&tx, project_id, run_id)?;
+    let max_rounds = max_acceptance_rounds(&detail);
+    if desired > max_rounds as i64 {
+        return Err("acceptance_limit_reached：已达到验收轮次上限，不能开启新轮次".into());
+    }
+    if let Some(mut launch) = acceptance_launch_by_round(&tx, project_id, run_id, desired)? {
+        if launch.node_run_id == node.id {
+            tx.commit().map_err(|error| error.to_string())?;
+            return Ok(launch);
+        }
+        if launch.attempt_count >= 2 {
+            finalize_launch_incomplete(
+                &tx,
+                project_id,
+                &launch,
+                "acceptance_retry_exhausted：验收技术失败已达到一次重试上限",
+            )?;
+            tx.commit().map_err(|error| error.to_string())?;
+            return Err(
+                "acceptance_retry_exhausted：验收技术失败已达到一次重试上限，本轮已记不完整".into(),
+            );
+        }
+        launch.attempt_count += 1;
+        launch.node_run_id = node.id.clone();
+        launch.status = "running".into();
+        tx.execute(
+            "UPDATE orchestration_acceptance_launch SET nodeRunId=?1,attemptCount=?2,status='running',updatedAt=?3 WHERE projectId=?4 AND id=?5",
+            params![launch.node_run_id, launch.attempt_count, now_ms(), project_id, launch.id],
+        )
+        .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
+        return Ok(launch);
+    }
+    let snapshots = input_snapshots(&tx, &detail)?;
+    let snapshot_id = snapshots["__sourceScope"]["snapshotId"]
+        .as_str()
+        .ok_or("acceptance_missing_snapshot：缺少冻结源码代")?
+        .to_string();
+    let candidate = acceptance_candidate(&tx, project_id, run_id)?;
+    let launch = AcceptanceLaunch {
+        id: new_id("acceptlaunch"),
+        round_no: desired,
+        round_id: format!("{run_id}:{desired}"),
+        max_rounds,
+        snapshot_id,
+        candidate_node_run_id: candidate.node_run_id,
+        candidate_attempt: candidate.attempt,
+        candidate_hash: candidate.hash,
+        node_run_id: node.id.clone(),
+        attempt_count: 1,
+        status: "running".into(),
+    };
+    tx.execute(
+        "INSERT INTO orchestration_acceptance_launch(id,projectId,runId,roundNo,roundId,maxRounds,snapshotId,candidateNodeRunId,candidateAttempt,candidateHash,nodeRunId,attemptCount,status,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,'running',?12,?12)",
+        params![
+            launch.id,
+            project_id,
+            run_id,
+            launch.round_no,
+            launch.round_id,
+            launch.max_rounds as i64,
+            launch.snapshot_id,
+            launch.candidate_node_run_id,
+            launch.candidate_attempt,
+            launch.candidate_hash,
+            launch.node_run_id,
+            now_ms()
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(launch)
+}
+
+pub(super) fn mark_acceptance_attempt_failed(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    node_run_id: &str,
+    reason: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE orchestration_acceptance_launch SET status='failed',updatedAt=?1 WHERE projectId=?2 AND runId=?3 AND nodeRunId=?4 AND status='running'",
+        params![now_ms(), project_id, run_id, node_run_id],
+    )
+    .map_err(|error| error.to_string())?;
+    store::event(
+        conn,
+        project_id,
+        None,
+        Some(run_id),
+        Some(node_run_id),
+        "acceptance_attempt_failed",
+        json!({"reason":reason}),
+    )?;
+    Ok(())
+}
+
+/// 验收技术失败结算。第二次同轮技术失败（attemptCount>=2）或产物修正耗尽时
+/// 立即写当前轮 incomplete 并把 launch 置 exhausted，不再要求第三次人工 retry。
+/// 取消只标记失败，不把用户取消伪装成技术失败次数。
+pub(super) fn settle_acceptance_failure(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    node_run_id: &str,
+    reason: &str,
+    force_exhausted: bool,
+    cancelled: bool,
+) -> Result<(), String> {
+    let Some(launch) = acceptance_launch_by_node(conn, project_id, run_id, node_run_id)? else {
+        return Ok(());
+    };
+    if matches!(launch.status.as_str(), "completed" | "exhausted") {
+        return Ok(());
+    }
+    let exhausted = !cancelled && (force_exhausted || launch.attempt_count >= 2);
+    if exhausted {
+        finalize_launch_incomplete(conn, project_id, &launch, reason)?;
+        store::event(
+            conn,
+            project_id,
+            None,
+            Some(run_id),
+            Some(node_run_id),
+            "acceptance_round_incomplete",
+            json!({
+                "roundNo":launch.round_no,
+                "roundId":launch.round_id,
+                "attemptCount":launch.attempt_count,
+                "reason":reason,
+                "forceExhausted":force_exhausted
+            }),
+        )?;
+    } else {
+        mark_acceptance_attempt_failed(conn, project_id, run_id, node_run_id, reason)?;
+    }
+    Ok(())
+}
+
+struct AcceptanceCandidate {
+    node_run_id: String,
+    attempt: i64,
+    hash: String,
+}
+
+fn acceptance_candidate(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<AcceptanceCandidate, String> {
+    let candidate: Option<(String, i64, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT id,attempt,artifactJson,outputText FROM orchestration_node_run
+             WHERE projectId=?1 AND runId=?2 AND nodeId='r07' AND status='succeeded' AND artifactJson IS NOT NULL
+             ORDER BY attempt DESC LIMIT 1",
+            params![project_id, run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let (node_run_id, attempt, artifact, output) =
+        candidate.ok_or("acceptance_missing_candidate：没有可绑定的 r07 候选")?;
+    let artifact: Value = artifact
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .ok_or("acceptance_missing_candidate：r07 产物引用无效")?;
+    let hash = candidate_artifact_hash(&artifact)
+        .or_else(|| output.as_deref().map(store::hash))
+        .ok_or("acceptance_missing_candidate：r07 候选缺少哈希")?;
+    Ok(AcceptanceCandidate {
+        node_run_id,
+        attempt,
+        hash,
+    })
+}
+
+fn launch_value(launch: &AcceptanceLaunch) -> Value {
+    json!({
+        "roundNo":launch.round_no,
+        "roundId":launch.round_id,
+        "maxAcceptanceRounds":launch.max_rounds,
+        "snapshotId":launch.snapshot_id,
+        "candidateNodeRunId":launch.candidate_node_run_id,
+        "candidateRevision":launch.candidate_attempt.to_string(),
+        "candidateHash":launch.candidate_hash,
+        "attemptCount":launch.attempt_count,
+        "status":launch.status
+    })
+}
+
+fn producer_receipts(detail: &RunDetail, previous_report: &Value) -> Vec<Value> {
+    let mut result = Vec::new();
+    for issue in previous_report["issues"].as_array().into_iter().flatten() {
+        let issue_id = issue["issueId"].as_str().unwrap_or("");
+        let producer = issue["producerNodeId"].as_str().unwrap_or("");
+        let node = detail
+            .nodes
+            .iter()
+            .find(|node| node.node_id == producer && node.status == "succeeded");
+        let Some(node) = node else {
+            result.push(json!({
+                "issueId":issue_id,"producerNodeId":producer,"status":"missing_receipt",
+                "reason":"生产节点当前没有成功尝试"
+            }));
+            continue;
+        };
+        let output = node.output.as_deref().unwrap_or("");
+        let parsed = serde_json::from_str::<Value>(output).unwrap_or(Value::Null);
+        let entries = parsed["issueReceipts"]
+            .as_array()
+            .or_else(|| parsed["reworkReceipts"].as_array());
+        let matched = entries.and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry["issueId"].as_str() == Some(issue_id))
+                .cloned()
+        });
+        result.push(json!({
+            "issueId":issue_id,
+            "producerNodeId":producer,
+            "nodeRunId":node.id,
+            "attempt":node.attempt,
+            "outputHash":store::hash(output),
+            "status":matched.as_ref().and_then(|entry| entry["status"].as_str()).unwrap_or("missing_receipt"),
+            "receipt":matched
+        }));
+    }
+    result
+}
+
+fn previous_acceptance_value(
+    conn: &Connection,
+    detail: &RunDetail,
+) -> Result<Option<Value>, String> {
+    let rounds = acceptance_rounds_for_run(conn, &detail.summary.project_id, &detail.summary.id)?;
+    let Some(round) = rounds.last() else {
+        return Ok(None);
+    };
+    let report = &round["report"];
+    Ok(Some(json!({
+        "roundNo":round["roundNo"],
+        "roundId":round["roundId"],
+        "status":round["status"],
+        "complete":round["complete"],
+        "reportHash":round["reportHash"],
+        "reportPath":round["receipt"]["handoff"]["path"],
+        "candidateHash":round["candidateHash"],
+        "issues":report["issues"],
+        "previousIssueDispositions":report["previousIssueDispositions"],
+        "unverifiedRanges":report["unverifiedRanges"],
+        "plan":round["plan"],
+        "producerReceipts":producer_receipts(detail, report)
+    })))
+}
+
+fn acceptance_context(
     conn: &Connection,
     detail: &RunDetail,
     node: &NodeRun,
+) -> Result<Value, String> {
+    let snapshots = input_snapshots(conn, detail)?;
+    let launch = acceptance_launch_by_node(
+        conn,
+        &detail.summary.project_id,
+        &detail.summary.id,
+        &node.id,
+    )?;
+    let (
+        round_id,
+        round_no,
+        max_rounds,
+        snapshot_id,
+        candidate_node,
+        candidate_attempt,
+        candidate_hash,
+        attempt_count,
+    ) = if let Some(launch) = &launch {
+        (
+            launch.round_id.clone(),
+            launch.round_no,
+            launch.max_rounds,
+            launch.snapshot_id.clone(),
+            launch.candidate_node_run_id.clone(),
+            launch.candidate_attempt,
+            launch.candidate_hash.clone(),
+            launch.attempt_count,
+        )
+    } else {
+        let snapshot_id = snapshots["__sourceScope"]["snapshotId"]
+            .as_str()
+            .ok_or("acceptance_missing_snapshot：缺少冻结源码代")?
+            .to_string();
+        let candidate = acceptance_candidate(conn, &detail.summary.project_id, &detail.summary.id)?;
+        let round_no = next_round_no(conn, &detail.summary.project_id, &detail.summary.id)?;
+        (
+            format!("{}:{}", detail.summary.id, round_no),
+            round_no,
+            max_acceptance_rounds(detail),
+            snapshot_id,
+            candidate.node_run_id,
+            candidate.attempt,
+            candidate.hash,
+            1,
+        )
+    };
+    Ok(json!({
+        "kind":"acceptance_round_context",
+        "schemaVersion":1,
+        "runId":detail.summary.id,
+        "roundId":round_id,
+        "roundNo":round_no,
+        "maxAcceptanceRounds":max_rounds,
+        "snapshotId":snapshot_id,
+        "candidateNodeRunId":candidate_node,
+        "candidateRevision":candidate_attempt.to_string(),
+        "candidateHash":candidate_hash,
+        "launchAttemptCount":attempt_count,
+        "sourcePathCount":manifest_paths(&snapshots).len(),
+        "previousRound":previous_acceptance_value(conn, detail)?
+    }))
+}
+
+fn array<'a>(value: &'a Value, field: &str) -> Result<&'a Vec<Value>, String> {
+    value[field]
+        .as_array()
+        .ok_or_else(|| format!("acceptance_report_invalid：{field} 缺少数组"))
+}
+
+fn non_empty_text<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
+    value[field]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| format!("acceptance_report_invalid：{field} 缺少正文"))
+}
+
+fn manifest_paths(snapshots: &Value) -> Vec<String> {
+    if let Some(paths) = snapshots["__sourceScope"]["paths"].as_array() {
+        return paths
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+    }
+    snapshots["__reverseSources"]
+        .as_object()
+        .map(|files| files.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+fn merge_acceptance_pages(files: &[(String, String)]) -> Result<Value, String> {
+    if let [(name, text)] = files {
+        if name == "result.json" {
+            return serde_json::from_str(text)
+                .map_err(|_| "acceptance_report_invalid：result.json 不是合法 JSON".to_string());
+        }
+    }
+    if files.is_empty() {
+        return Err("acceptance_report_missing：未写入验收报告".into());
+    }
+    let mut pages = Vec::with_capacity(files.len());
+    for (index, (name, text)) in files.iter().enumerate() {
+        let expected = format!("acceptance-{:03}.json", index + 1);
+        if name != &expected {
+            return Err(format!(
+                "acceptance_report_invalid：验收分页必须从 acceptance-001.json 连续编号，期望 {expected}"
+            ));
+        }
+        pages.push(
+            serde_json::from_str::<Value>(text)
+                .map_err(|_| format!("acceptance_report_invalid：{name} 不是合法 JSON"))?,
+        );
+    }
+    let mut merged = pages[0].clone();
+    let scalar_fields = [
+        "roundId",
+        "roundNo",
+        "maxAcceptanceRounds",
+        "snapshotId",
+        "candidateRevision",
+        "candidateHash",
+    ];
+    for page in pages.iter().skip(1) {
+        for field in scalar_fields {
+            if page.get(field) != merged.get(field) {
+                return Err(format!(
+                    "acceptance_report_invalid：各验收分页的 {field} 必须一致"
+                ));
+            }
+        }
+        // complete、status、bidirectional 以最后写入页面为准。
+        for field in ["complete", "status", "bidirectional"] {
+            if page.get(field).is_some() {
+                merged[field] = page[field].clone();
+            }
+        }
+        for field in [
+            "checkedPaths",
+            "issues",
+            "previousIssueDispositions",
+            "unverifiedRanges",
+            "crossPartitionFindings",
+            "evidenceRefs",
+            "unknowns",
+            "omissions",
+        ] {
+            let rows = page[field].as_array().cloned().unwrap_or_default();
+            if merged[field].is_null() {
+                merged[field] = json!([]);
+            }
+            let target = merged[field]
+                .as_array_mut()
+                .ok_or_else(|| format!("acceptance_report_invalid：{field} 不是数组"))?;
+            target.extend(rows);
+        }
+    }
+    Ok(merged)
+}
+
+fn open_issues(report: &Value) -> Result<(Vec<Value>, Vec<String>), String> {
+    let mut closed = BTreeSet::new();
+    for disposition in array(report, "previousIssueDispositions")? {
+        let status = non_empty_text(disposition, "status")?;
+        if matches!(status, "resolved" | "closed") {
+            closed.insert(non_empty_text(disposition, "issueId")?.to_string());
+        }
+    }
+    let mut current = BTreeSet::new();
+    let mut open = Vec::new();
+    for issue in array(report, "issues")? {
+        let id = non_empty_text(issue, "issueId")?.to_string();
+        current.insert(id.clone());
+        if !closed.contains(&id) {
+            open.push(issue.clone());
+        }
+    }
+    let mut unresolved_prior = Vec::new();
+    for disposition in array(report, "previousIssueDispositions")? {
+        let status = non_empty_text(disposition, "status")?;
+        let id = non_empty_text(disposition, "issueId")?.to_string();
+        if !matches!(status, "resolved" | "closed") && !current.contains(&id) {
+            unresolved_prior.push(id);
+        }
+    }
+    Ok((open, unresolved_prior))
+}
+
+fn checked_path_map(report: &Value) -> Result<BTreeMap<String, String>, String> {
+    let mut map = BTreeMap::new();
+    for row in array(report, "checkedPaths")? {
+        let path = non_empty_text(row, "path")?.to_string();
+        let status = non_empty_text(row, "status")?.to_string();
+        if let Some(previous) = map.insert(path.clone(), status.clone()) {
+            if previous != status {
+                return Err(format!(
+                    "acceptance_report_invalid：路径 {path} 出现互相矛盾的状态"
+                ));
+            }
+        }
+    }
+    Ok(map)
+}
+
+/// 整轮审计是否完整。`complete` 是质量通过信号，不能替代本判定；
+/// 只有双向核对、全路径处置、全清单巡检完成且无未验范围时，才允许派发返工。
+fn audit_complete(report: &Value, snapshots: &Value) -> bool {
+    let manifest = manifest_paths(snapshots);
+    if manifest.is_empty() {
+        return false;
+    }
+    let bidirectional_complete =
+        ["requirementToSource", "sourceToRequirement"]
+            .iter()
+            .all(|side| {
+                report["bidirectional"][side]["complete"]
+                    .as_bool()
+                    .unwrap_or(false)
+            });
+    if !bidirectional_complete {
+        return false;
+    }
+    let checked = match checked_path_map(report) {
+        Ok(checked) => checked,
+        Err(_) => return false,
+    };
+    if !manifest.iter().all(|path| checked.contains_key(path)) {
+        return false;
+    }
+    if checked.values().any(|status| status == "unresolved") {
+        return false;
+    }
+    if !array(report, "unverifiedRanges").is_ok_and(|rows| rows.is_empty()) {
+        return false;
+    }
+    let scanned: BTreeSet<String> = report["bidirectional"]["sourceToRequirement"]["scannedPaths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    if !manifest.iter().all(|path| scanned.contains(path)) {
+        return false;
+    }
+    if report["auditComplete"].as_bool() == Some(false) {
+        return false;
+    }
+    if let Some(partitions) = report["partitions"].as_array() {
+        if partitions.iter().any(|partition| {
+            matches!(
+                partition["status"].as_str(),
+                Some("failed" | "incomplete" | "unresolved" | "blocked")
+            )
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
+fn revision_matches(revision: &Value, attempt: i64, node_run_id: &str) -> bool {
+    revision.as_i64() == Some(attempt)
+        || revision.as_u64() == u64::try_from(attempt).ok()
+        || revision.as_str() == Some(attempt.to_string().as_str())
+        || revision.as_str() == Some(node_run_id)
+}
+
+fn rework_reset_nodes(definition: &FlowDefinition, producers: &BTreeSet<String>) -> Vec<String> {
+    let mut affected = BTreeSet::new();
+    let mut stack: Vec<String> = producers.iter().cloned().collect();
+    while let Some(id) = stack.pop() {
+        let Some(spec) = definition.nodes.iter().find(|node| node.id == id) else {
+            continue;
+        };
+        if id == "start" || spec.kind == "end" {
+            continue;
+        }
+        if !affected.insert(id.clone()) {
+            continue;
+        }
+        for edge in definition.edges.iter().filter(|edge| edge.from == id) {
+            stack.push(edge.to.clone());
+        }
+    }
+    affected.into_iter().collect()
+}
+
+/// 在单一事务内封存验收回执并推进有限返工。通过条件只认 complete+passed；
+/// 有未关闭问题时整轮汇总一次创建幂等返工计划；达到上限记录 limit_reached，
+/// 不伪造通过，也不调用要求终态的人工 retry。
+pub(super) fn record_acceptance(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    node_run_id: &str,
+    report: &Value,
+    mut artifact: Value,
+    usage: &Usage,
+) -> Result<AcceptanceRecord, String> {
+    let detail = get(conn, project_id, run_id)?;
+    let snapshots = input_snapshots(conn, &detail)?;
+    // 验收正文的结构、覆盖与同代证据绑定由 FEAT-005 专属模块校验；
+    // 共享层只追加轮次、候选哈希、快照与运行状态绑定。
+    let mut normalized_report = report.clone();
+    if let Some(revision) = normalized_report
+        .get("candidateRevision")
+        .and_then(Value::as_i64)
+    {
+        normalized_report["candidateRevision"] = json!(revision.to_string());
+    }
+    let bound_report = super::reverse_default::validate_acceptance_report(
+        &normalized_report.to_string(),
+        &snapshots,
+    )?;
+    let report = &bound_report;
+    let report_hash =
+        store::hash(serde_json::to_string(report).map_err(|error| error.to_string())?);
+    let round_no = report["roundNo"].as_u64().unwrap_or(0) as i64;
+    let round_id = report["roundId"].as_str().unwrap_or("").to_string();
+    let candidate_hash = report["candidateHash"].as_str().unwrap_or("").to_string();
+    let complete = report["complete"].as_bool().unwrap_or(false);
+    artifact["report"] = report.clone();
+
+    // 重复回执：同一 run/round 的同一候选与报告哈希直接返回既有结果，不再派发。
+    let existing: Option<(String, String, String, i64, bool, bool)> = conn
+        .query_row(
+            "SELECT reportHash,candidateHash,status,roundNo,complete,
+                    COALESCE(json_extract(receiptJson,'$.acceptance.fullAuditComplete'),0)
+             FROM orchestration_acceptance_round
+             WHERE projectId=?1 AND runId=?2 AND roundNo=?3",
+            params![project_id, run_id, round_no],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if let Some((
+        stored_hash,
+        stored_candidate,
+        status,
+        stored_round,
+        stored_complete,
+        stored_audit,
+    )) = existing
+    {
+        if stored_hash == report_hash && stored_candidate == candidate_hash {
+            let plan_id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM orchestration_rework_plan WHERE projectId=?1 AND runId=?2 AND roundNo=?3",
+                    params![project_id, run_id, stored_round],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            return Ok(AcceptanceRecord {
+                round_no: stored_round,
+                status,
+                complete: stored_complete,
+                audit_complete: stored_audit,
+                node_status: "unchanged".into(),
+                rework_plan_id: plan_id,
+                duplicate: true,
+            });
+        }
+        return Err("acceptance_round_conflict：同一验收轮次已存在不同回执".into());
+    }
+
+    let current_snapshot_id = snapshots["__sourceScope"]["snapshotId"]
+        .as_str()
+        .ok_or("acceptance_missing_snapshot：缺少冻结源码代")?
+        .to_string();
+    let candidate = acceptance_candidate(conn, project_id, run_id)?;
+    let existing_launch = acceptance_launch_by_round(conn, project_id, run_id, round_no)?;
+    let (
+        round_id,
+        max_rounds,
+        snapshot_id,
+        candidate_node,
+        candidate_attempt,
+        candidate_hash,
+        launch,
+        launch_is_new,
+    ) = if let Some(launch) = existing_launch {
+        if launch.status == "exhausted" {
+            return Err("acceptance_retry_exhausted：本轮验收已因技术失败停止".into());
+        }
+        if report["roundId"].as_str() != Some(launch.round_id.as_str()) {
+            return Err("acceptance_round_binding_mismatch：报告 roundId 与启动绑定不一致".into());
+        }
+        if report["snapshotId"].as_str() != Some(launch.snapshot_id.as_str()) {
+            return Err("acceptance_snapshot_mismatch：报告快照与启动绑定不一致".into());
+        }
+        if report["maxAcceptanceRounds"].as_u64() != Some(launch.max_rounds) {
+            return Err("acceptance_round_limit_mismatch：报告验收上限与启动绑定不一致".into());
+        }
+        if candidate_hash != launch.candidate_hash {
+            return Err("acceptance_candidate_mismatch：报告候选哈希与启动绑定不一致".into());
+        }
+        if !revision_matches(
+            &report["candidateRevision"],
+            launch.candidate_attempt,
+            &launch.candidate_node_run_id,
+        ) {
+            return Err("acceptance_candidate_mismatch：报告候选修订与启动绑定不一致".into());
+        }
+        if candidate.hash != launch.candidate_hash
+            || candidate.node_run_id != launch.candidate_node_run_id
+            || candidate.attempt != launch.candidate_attempt
+        {
+            return Err("acceptance_candidate_changed：验收启动后候选已变化".into());
+        }
+        (
+            launch.round_id.clone(),
+            launch.max_rounds,
+            launch.snapshot_id.clone(),
+            launch.candidate_node_run_id.clone(),
+            launch.candidate_attempt,
+            launch.candidate_hash.clone(),
+            launch,
+            false,
+        )
+    } else {
+        // 直接回执（测试或旧调用）没有 launch 行时，按下一轮绑定当前候选。
+        if report["snapshotId"].as_str() != Some(current_snapshot_id.as_str()) {
+            return Err("acceptance_snapshot_mismatch：报告快照与当前冻结源码代不一致".into());
+        }
+        if candidate_hash != candidate.hash {
+            return Err("acceptance_candidate_mismatch：报告候选哈希与当前候选不一致".into());
+        }
+        if !revision_matches(
+            &report["candidateRevision"],
+            candidate.attempt,
+            &candidate.node_run_id,
+        ) {
+            return Err("acceptance_candidate_mismatch：报告候选修订与当前候选不一致".into());
+        }
+        let max_rounds = max_acceptance_rounds(&detail);
+        if report["maxAcceptanceRounds"].as_u64() != Some(max_rounds) {
+            return Err("acceptance_round_limit_mismatch：报告验收上限与固定计划不一致".into());
+        }
+        let expected = next_round_no(conn, project_id, run_id)?;
+        if round_no != expected {
+            return Err(format!(
+                "acceptance_round_stale：报告轮次 {round_no} 与宿主期望轮次 {expected} 不一致"
+            ));
+        }
+        if round_no > max_rounds as i64 {
+            return Err("acceptance_limit_reached：不得在达到验收上限后自行开启新轮次".into());
+        }
+        let launch = AcceptanceLaunch {
+            id: new_id("acceptlaunch"),
+            round_no,
+            round_id: round_id.clone(),
+            max_rounds,
+            snapshot_id: current_snapshot_id.clone(),
+            candidate_node_run_id: candidate.node_run_id.clone(),
+            candidate_attempt: candidate.attempt,
+            candidate_hash: candidate.hash.clone(),
+            node_run_id: node_run_id.to_string(),
+            attempt_count: 1,
+            status: "running".into(),
+        };
+        (
+            round_id.clone(),
+            max_rounds,
+            current_snapshot_id.clone(),
+            candidate.node_run_id.clone(),
+            candidate.attempt,
+            candidate.hash.clone(),
+            launch,
+            true,
+        )
+    };
+
+    let declared_status = report["status"].as_str().unwrap_or("").to_string();
+    let (issues, unresolved_prior) = open_issues(report)?;
+    let audit_complete = audit_complete(report, &snapshots);
+    let at_limit = round_no >= max_rounds as i64;
+    let passed = declared_status == "passed"
+        && complete
+        && issues.is_empty()
+        && unresolved_prior.is_empty()
+        && audit_complete;
+    let mut status = if passed {
+        "passed"
+    } else if !issues.is_empty()
+        && unresolved_prior.is_empty()
+        && audit_complete
+        && matches!(declared_status.as_str(), "passed" | "rework_ready")
+    {
+        if at_limit {
+            "limit_reached"
+        } else {
+            "rework_ready"
+        }
+    } else if declared_status == "limit_reached" && at_limit && !issues.is_empty() && audit_complete
+    {
+        "limit_reached"
+    } else {
+        // incomplete／checking／collecting、审计未完成或无法组成可派发问题时停止；
+        // 不能因为出现 issues 就在未验完整轮前提前返工。
+        "incomplete"
+    };
+    let effective_complete = status == "passed" && complete;
+    let node_status = if matches!(status, "passed" | "rework_ready") {
+        "succeeded"
+    } else {
+        "failed"
+    };
+
+    let producers: BTreeSet<String> = issues
+        .iter()
+        .filter_map(|issue| issue["producerNodeId"].as_str())
+        .map(str::to_string)
+        .collect();
+    let mut reset_nodes = if status == "rework_ready" {
+        rework_reset_nodes(&detail.definition, &producers)
+    } else {
+        vec![]
+    };
+    if status == "rework_ready" && !reset_nodes.iter().any(|id| id == "r11_accept") {
+        // 没有可重跑的验收路径时不能假装已经派发返工。
+        status = "incomplete";
+        reset_nodes.clear();
+    }
+
+    artifact["acceptance"] = json!({
+        "status":status,
+        "reportStatus":declared_status,
+        "complete":effective_complete,
+        "fullAuditComplete":audit_complete,
+        "roundNo":round_no,
+        "roundId":round_id,
+        "maxAcceptanceRounds":max_rounds,
+        "snapshotId":snapshot_id,
+        "candidateNodeRunId":candidate_node,
+        "candidateRevision":candidate_attempt,
+        "candidateHash":candidate_hash,
+        "reportHash":report_hash,
+        "launchId":launch.id,
+        "launchAttemptCount":launch.attempt_count,
+        "openIssueCount":issues.len(),
+        "issueCount":report["issues"].as_array().map_or(0, Vec::len),
+        "reportPath":artifact["handoff"]["path"],
+    });
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    if launch_is_new {
+        tx.execute(
+            "INSERT INTO orchestration_acceptance_launch(id,projectId,runId,roundNo,roundId,maxRounds,snapshotId,candidateNodeRunId,candidateAttempt,candidateHash,nodeRunId,attemptCount,status,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'running',?13,?13)",
+            params![
+                launch.id,
+                project_id,
+                run_id,
+                launch.round_no,
+                launch.round_id,
+                launch.max_rounds as i64,
+                launch.snapshot_id,
+                launch.candidate_node_run_id,
+                launch.candidate_attempt,
+                launch.candidate_hash,
+                launch.node_run_id,
+                launch.attempt_count,
+                now_ms()
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    tx.execute(
+        "INSERT INTO orchestration_acceptance_round(id,projectId,runId,roundNo,roundId,maxRounds,snapshotId,candidateNodeRunId,candidateAttempt,candidateHash,status,complete,reportHash,reportJson,receiptJson,createdAt,updatedAt)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16)",
+        params![
+            new_id("acceptround"),
+            project_id,
+            run_id,
+            round_no,
+            round_id,
+            max_rounds as i64,
+            snapshot_id,
+            candidate_node,
+            candidate_attempt,
+            candidate_hash,
+            status,
+            effective_complete,
+            report_hash,
+            report.to_string(),
+            artifact.to_string(),
+            now_ms()
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+
+    let mut plan_id = None;
+    let mut plan_value = None;
+    if status == "rework_ready" {
+        let mut batches: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for issue in &issues {
+            let producer = issue["producerNodeId"].as_str().unwrap_or("").to_string();
+            let issue_id = issue["issueId"].as_str().unwrap_or("").to_string();
+            batches.entry(producer).or_default().push(issue_id);
+        }
+        let mut sorted_issue_ids: Vec<String> = issues
+            .iter()
+            .filter_map(|issue| issue["issueId"].as_str().map(str::to_string))
+            .collect();
+        sorted_issue_ids.sort();
+        let idempotency_key = store::hash(
+            serde_json::to_string(&json!([
+                run_id,
+                round_id,
+                round_no,
+                candidate_hash,
+                sorted_issue_ids
+            ]))
+            .map_err(|error| error.to_string())?,
+        );
+        let plan = json!({
+            "kind":"acceptance_rework_plan",
+            "schemaVersion":1,
+            "runId":run_id,
+            "roundId":round_id,
+            "roundNo":round_no,
+            "reportHash":report_hash,
+            "fullAuditComplete":audit_complete,
+            "candidateHash":candidate_hash,
+            "snapshotId":snapshot_id,
+            "maxAcceptanceRounds":max_rounds,
+            "issues":issues,
+            "batches":batches.iter().map(|(producer,ids)| json!({"producerNodeId":producer,"issueIds":ids})).collect::<Vec<_>>(),
+            "resetNodeIds":reset_nodes,
+            "createdAt":now_ms()
+        });
+        let existing_plan: Option<String> = tx
+            .query_row(
+                "SELECT id FROM orchestration_rework_plan WHERE projectId=?1 AND runId=?2 AND roundNo=?3",
+                params![project_id, run_id, round_no],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if existing_plan.is_none() {
+            let id = new_id("reworkplan");
+            tx.execute(
+                "INSERT INTO orchestration_rework_plan(id,projectId,runId,roundNo,idempotencyKey,planJson,appliedAt,createdAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+                params![
+                    id,
+                    project_id,
+                    run_id,
+                    round_no,
+                    idempotency_key,
+                    plan.to_string(),
+                    now_ms()
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+            plan_id = Some(id);
+            plan_value = Some(plan);
+        } else {
+            plan_id = existing_plan;
+            plan_value = tx
+                .query_row(
+                    "SELECT planJson FROM orchestration_rework_plan WHERE projectId=?1 AND runId=?2 AND roundNo=?3",
+                    params![project_id, run_id, round_no],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        }
+    }
+
+    tx.execute(
+        "UPDATE orchestration_node_run SET usageJson=?1,artifactJson=?2 WHERE id=?3 AND projectId=?4 AND status='running'",
+        params![
+            serde_json::to_string(usage).map_err(|error| error.to_string())?,
+            artifact.to_string(),
+            node_run_id,
+            project_id
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+
+    let report_text = report.to_string();
+    let reason = match status {
+        "passed" => None,
+        "rework_ready" => Some("验收发现问题，已汇总并创建整轮返工计划"),
+        "limit_reached" => Some("已达到验收轮次上限，保留候选与未解决问题，未通过"),
+        _ => Some("验收未完成或不完整，保留已发现问题和未验范围"),
+    };
+    let failure = match status {
+        "limit_reached" => Some("acceptance_limit_reached"),
+        "incomplete" => Some("acceptance_incomplete"),
+        _ => None,
+    };
+    if !update_node(
+        &tx,
+        project_id,
+        run_id,
+        node_run_id,
+        node_status,
+        reason,
+        failure,
+        Some(&report_text),
+    )? {
+        return Err("acceptance_stale_receipt：验收尝试已被新尝试替代".into());
+    }
+
+    if status == "rework_ready" {
+        let assignment = json!({
+            "kind":"acceptance_rework_assignment",
+            "artifactStatus":"sealed",
+            "planId":plan_id,
+            "roundNo":round_no,
+            "roundId":round_id,
+            "reportHash":report_hash,
+            "fullAuditComplete":audit_complete,
+            "candidateHash":candidate_hash,
+            "snapshotId":snapshot_id,
+            "plan":plan_value
+        });
+        for id in &reset_nodes {
+            let spec = detail
+                .definition
+                .nodes
+                .iter()
+                .find(|node| &node.id == id)
+                .ok_or_else(|| format!("返工节点 {id} 不在已发布定义中"))?;
+            let previous = detail
+                .nodes
+                .iter()
+                .find(|node| &node.node_id == id)
+                .ok_or_else(|| format!("返工节点 {id} 没有当前尝试"))?;
+            let new_attempt = insert_node(&tx, project_id, run_id, spec, previous.attempt + 1)?;
+            if spec.kind == "exec" {
+                // 把含全部 issues 的返工计划绑定到该尝试，node_sources 会作为受检原件注入。
+                tx.execute(
+                    "UPDATE orchestration_node_run SET artifactJson=?1 WHERE id=?2 AND projectId=?3 AND status='pending'",
+                    params![assignment.to_string(), new_attempt, project_id],
+                )
+                .map_err(|error| error.to_string())?;
+            }
+        }
+        tx.execute(
+            "UPDATE orchestration_run SET status='running',reason=?1,endedAt=NULL,updatedAt=?2 WHERE projectId=?3 AND id=?4",
+            params![
+                format!("验收返工第 {} 轮已派发", round_no),
+                now_ms(),
+                project_id,
+                run_id
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        store::event(
+            &tx,
+            project_id,
+            Some(&detail.summary.flow_id),
+            Some(run_id),
+            Some(node_run_id),
+            "acceptance_rework_planned",
+            json!({"roundNo":round_no,"roundId":round_id,"planId":plan_id,"issues":issues,"resetNodeIds":reset_nodes}),
+        )?;
+    }
+
+    tx.execute(
+        "UPDATE orchestration_acceptance_launch SET status='completed',nodeRunId=?1,updatedAt=?2 WHERE projectId=?3 AND id=?4",
+        params![node_run_id, now_ms(), project_id, launch.id],
+    )
+    .map_err(|error| error.to_string())?;
+    store::event(
+        &tx,
+        project_id,
+        Some(&detail.summary.flow_id),
+        Some(run_id),
+        Some(node_run_id),
+        if status == "passed" {
+            "acceptance_passed"
+        } else if status == "rework_ready" {
+            "acceptance_rework_ready"
+        } else {
+            "acceptance_stopped"
+        },
+        json!({"roundNo":round_no,"roundId":round_id,"status":status,"complete":effective_complete,"fullAuditComplete":audit_complete,"issueCount":issues.len(),"reportHash":report_hash,"candidateHash":candidate_hash,"launchId":launch.id,"launchAttemptCount":launch.attempt_count}),
+    )?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(AcceptanceRecord {
+        round_no,
+        status: status.to_string(),
+        complete: effective_complete,
+        audit_complete,
+        node_status: node_status.to_string(),
+        rework_plan_id: plan_id,
+        duplicate: false,
+    })
+}
+
+pub(super) fn acceptance_output(
+    node: &NodeRun,
+    files: &[(String, String)],
+    snapshots: &Value,
+    _detail: &RunDetail,
 ) -> Result<(String, Value), String> {
+    if cfg_str(&node.config, "reverseOutput", "") != ACCEPTANCE_PORT {
+        return Err("acceptance_report_invalid：节点不是验收出口".into());
+    }
+    let report = merge_acceptance_pages(files)?;
+    let bound = super::reverse_default::validate_acceptance_report(&report.to_string(), snapshots)
+        .map_err(|error| {
+            if error.starts_with("acceptance_report_invalid") {
+                error
+            } else {
+                format!("acceptance_report_invalid：{error}")
+            }
+        })?;
+    Ok((bound.to_string(), bound))
+}
+
+pub(super) fn acceptance_output_text(
+    node: &NodeRun,
+    raw: &str,
+    snapshots: &Value,
+) -> Result<(String, Value), String> {
+    if cfg_str(&node.config, "reverseOutput", "") != ACCEPTANCE_PORT {
+        return Err("acceptance_report_invalid：节点不是验收出口".into());
+    }
+    let report: Value = serde_json::from_str(raw).map_err(|error| {
+        format!(
+            "acceptance_report_invalid：验收正文不是结构化 JSON（第 {} 行第 {} 列）",
+            error.line(),
+            error.column()
+        )
+    })?;
+    let bound = super::reverse_default::validate_acceptance_report(&report.to_string(), snapshots)
+        .map_err(|error| {
+            if error.starts_with("acceptance_report_invalid") {
+                error
+            } else {
+                format!("acceptance_report_invalid：{error}")
+            }
+        })?;
+    Ok((bound.to_string(), bound))
+}
+
+pub(super) fn input_snapshots(conn: &Connection, detail: &RunDetail) -> Result<Value, String> {
+    let snapshots: String = conn
+        .query_row(
+            "SELECT inputSnapshotsJson FROM orchestration_run WHERE projectId=?1 AND id=?2",
+            params![detail.summary.project_id, detail.summary.id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    serde_json::from_str(&snapshots).map_err(|error| error.to_string())
+}
+
+pub struct NodeInput {
+    pub(super) label: String,
+    pub(super) text: String,
+    pub(super) record: Value,
+    pub(super) handoff: Option<Value>,
+}
+
+pub fn node_sources(
+    conn: &Connection,
+    detail: &RunDetail,
+    node: &NodeRun,
+) -> Result<Vec<NodeInput>, String> {
     let mut inputs = vec![];
-    let mut consumed = vec![];
     let edges = engine::edge_states(&detail.definition, &detail.nodes);
     let mut pending = vec![node.node_id.clone()];
     let mut seen = std::collections::BTreeSet::new();
@@ -553,42 +2353,1584 @@ pub fn node_input(
                 continue;
             }
             if let Some(n) = detail.nodes.iter().find(|n| n.node_id == edge.from) {
-                if matches!(n.kind.as_str(), "join" | "branch" | "start") {
+                let model_join = n.kind == "join" && cfg_str(&n.config, "mode", "local") == "model";
+                if !model_join
+                    && matches!(
+                        n.kind.as_str(),
+                        "join" | "branch" | "start" | "human" | "system"
+                    )
+                {
                     pending.push(n.node_id.clone());
                 }
-                if matches!(n.kind.as_str(), "exec" | "review") {
+                if model_join || matches!(n.kind.as_str(), "exec" | "review" | "human" | "system") {
                     if let Some(output) = &n.output {
-                        inputs.push(format!(
-                            "上游 {}（尝试{}）：\n{}",
-                            n.title, n.attempt, output
-                        ));
-                        consumed.push(json!({"nodeId":n.node_id,"nodeRunId":n.id,"attempt":n.attempt,"hash":store::hash(output)}));
+                        inputs.push(NodeInput {
+                            label: format!("上游 {}（尝试{}）", n.title, n.attempt),
+                            text: output.clone(),
+                            record: json!({"nodeId":n.node_id,"nodeRunId":n.id,"attempt":n.attempt,"hash":store::hash(output)}),
+                            handoff: n.artifact.as_ref().and_then(|item| item.get("handoff")).cloned(),
+                        });
                     }
                 }
             }
         }
     }
-    let snapshots: String = conn
-        .query_row(
-            "SELECT inputSnapshotsJson FROM orchestration_run WHERE projectId=?1 AND id=?2",
-            params![detail.summary.project_id, detail.summary.id],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    let snapshots: Value = serde_json::from_str(&snapshots).map_err(|e| e.to_string())?;
-    if let Some(list) = snapshots.get(&node.node_id).and_then(Value::as_array) {
+    let mut snapshots = input_snapshots(conn, detail)?;
+    if let Some(list) = snapshots
+        .get_mut(&node.node_id)
+        .and_then(Value::as_array_mut)
+    {
         for item in list {
-            inputs.push(format!(
-                "固定文件快照 {}：\n{}",
-                item["path"].as_str().unwrap_or(""),
-                item["content"].as_str().unwrap_or("")
-            ));
-            consumed.push(item.clone());
+            let record = item
+                .as_object_mut()
+                .ok_or("config_missing：固定输入快照无效")?;
+            let text = match record.remove("content") {
+                Some(Value::String(text)) => text,
+                _ => return Err("config_missing：固定输入快照缺少正文".into()),
+            };
+            if record.get("hash").and_then(Value::as_str) != Some(store::hash(&text).as_str()) {
+                return Err("config_missing：固定输入快照与历史摘要不一致".into());
+            }
+            inputs.push(NodeInput {
+                label: format!("固定文件快照 {}", item["path"].as_str().unwrap_or("")),
+                text,
+                record: item.take(),
+                handoff: None,
+            });
         }
     }
-    let text = inputs.join("\n\n");
-    if text.len() > 512 * 1024 {
-        return Err("节点输入超出512KiB，请缩小文件/产物范围".into());
+    if node
+        .artifact
+        .as_ref()
+        .is_some_and(|artifact| artifact["kind"] == "acceptance_rework_assignment")
+    {
+        let text = serde_json::to_string_pretty(node.artifact.as_ref().unwrap())
+            .map_err(|error| error.to_string())?;
+        inputs.push(NodeInput {
+            label: "整轮验收返工计划（全部问题、责任批次与预期修改）".into(),
+            text: text.clone(),
+            record: json!({"nodeId":"host-rework-plan","hash":store::hash(&text),"roundNo":node.artifact.as_ref().unwrap()["roundNo"]}),
+            handoff: None,
+        });
     }
+    if node.node_id == "r11_accept" && detail.definition.acceptance_node().is_some() {
+        let context = acceptance_context(conn, detail, node)?;
+        let text = serde_json::to_string_pretty(&context).map_err(|error| error.to_string())?;
+        inputs.push(NodeInput {
+            label: "宿主冻结的验收轮次与候选绑定".into(),
+            text: text.clone(),
+            record: json!({"nodeId":"host-acceptance-context","hash":store::hash(&text),"roundNo":context["roundNo"]}),
+            handoff: None,
+        });
+    }
+    Ok(inputs)
+}
+
+pub fn review_input(inputs: &[NodeInput]) -> Result<(String, Value), String> {
+    let text = inputs
+        .iter()
+        .map(|input| format!("{}：\n{}", input.label, input.text))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if text.len() > 512 * 1024 {
+        return Err("隔离评审的固定输入超出512KiB，请缩小评审范围".into());
+    }
+    Ok((
+        text,
+        json!(inputs.iter().map(|input| &input.record).collect::<Vec<_>>()),
+    ))
+}
+
+pub(super) fn reverse_review_input(
+    root: &std::path::Path,
+    run_id: &str,
+    detail: &RunDetail,
+    snapshots: &Value,
+) -> Result<(String, Value), String> {
+    const LIMIT: usize = 512 * 1024;
+    let bundle_node = detail
+        .nodes
+        .iter()
+        .find(|node| node.node_id == "r10" && node.status == "succeeded")
+        .ok_or("review_rejected：整包校验未完成")?;
+    let body = bundle_node
+        .output
+        .as_deref()
+        .ok_or("review_rejected：缺少整包正文")?;
+    let bundle: Value =
+        serde_json::from_str(body).map_err(|_| "review_rejected：整包正文不是结构化产物")?;
+    let file_produced = detail
+        .definition
+        .nodes
+        .iter()
+        .any(|node| node.id == "r07" && super::reverse_default::writes_artifacts(&node.config));
+    let eligible =
+        bundle["status"] == "ready_for_review" || (file_produced && bundle["status"] == "partial");
+    if bundle["kind"] != "candidate_bundle" || !eligible {
+        return Err("review_rejected：候选整包的覆盖尚不完整".into());
+    }
+    let mut consumed = Vec::new();
+    for id in ["r07", "r09"] {
+        let producer = detail
+            .nodes
+            .iter()
+            .find(|node| node.node_id == id && node.status == "succeeded")
+            .ok_or_else(|| format!("review_rejected：产物生产节点 {id} 未完成"))?;
+        let reference = producer
+            .artifact
+            .as_ref()
+            .and_then(|a| a.get("handoff"))
+            .cloned()
+            .ok_or_else(|| format!("review_rejected：{id} 缺少受管产物引用"))?;
+        let handoff: files::Handoff =
+            serde_json::from_value(reference).map_err(|_| "review_rejected：受管引用格式错误")?;
+        let output = producer
+            .output
+            .as_deref()
+            .ok_or("review_rejected：缺少受管产物正文")?;
+        files::verify_handoff(root, run_id, &handoff, output)?;
+        consumed.push(json!({"nodeId":id,"nodeRunId":producer.id,"attempt":producer.attempt,"handoff":handoff}));
+    }
+    let snapshot_id = snapshots["__sourceScope"]["snapshotId"]
+        .as_str()
+        .ok_or("review_rejected：缺少冻结源码代")?;
+    let mut frozen = format!("以下为同一源码快照的逆向候选、需求和设计正文及实证摘录。核对业务边界、父链、关键行为、遗漏和编造的内容，只提交评审结果。\n\n{body}\n\n证据摘录：\n");
+    let mut cache = std::collections::BTreeMap::<&str, String>::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for section in ["requirements", "designs"] {
+        let evidence = bundle[section]["evidenceRefs"]
+            .as_array()
+            .ok_or("review_rejected：整包缺少证据表")?;
+        for record in evidence {
+            let path = record["path"]
+                .as_str()
+                .ok_or("review_rejected：证据路径缺失")?;
+            let first = record["startLine"]
+                .as_u64()
+                .ok_or("review_rejected：证据起始行缺失")?;
+            let last = record["endLine"]
+                .as_u64()
+                .ok_or("review_rejected：证据结束行缺失")?;
+            if first == 0 || last < first {
+                return Err("review_rejected：证据行范围无效".into());
+            }
+            if !seen.insert((path, first, last)) {
+                continue;
+            }
+            if !cache.contains_key(path) {
+                let bytes = super::scope::read_frozen_source(
+                    snapshot_id,
+                    path,
+                    &snapshots["__reverseSources"][path],
+                )?;
+                cache.insert(path, String::from_utf8_lossy(&bytes).into_owned());
+            }
+            let lines = cache[path]
+                .lines()
+                .skip((first - 1) as usize)
+                .take((last - first + 1) as usize)
+                .collect::<Vec<_>>();
+            if lines.len() as u64 != last - first + 1 {
+                return Err("review_rejected：冻结源码行范围已失效".into());
+            }
+            frozen.push_str(
+                &serde_json::to_string(
+                    &json!({"path":path,"startLine":first,"endLine":last,"lines":lines}),
+                )
+                .map_err(|error| error.to_string())?,
+            );
+            frozen.push('\n');
+            if frozen.len() > LIMIT {
+                return Err(
+                    "review_rejected：冻结的完整候选与证据范围超过 512 KiB，需分区评审".into(),
+                );
+            }
+        }
+    }
+    if frozen.len() > LIMIT {
+        return Err("review_rejected：冻结整包超过 512 KiB".into());
+    }
+    consumed.push(json!({"nodeId":"r10","nodeRunId":bundle_node.id,"attempt":bundle_node.attempt,"bundleHash":store::hash(body),"snapshotId":snapshot_id,"excerptCount":seen.len()}));
+    Ok((frozen, json!(consumed)))
+}
+
+pub fn referenced_input(
+    root: &std::path::Path,
+    run_id: &str,
+    inputs: Vec<NodeInput>,
+) -> Result<(String, Value), String> {
+    referenced_input_in(root, None, run_id, inputs)
+}
+
+pub(super) fn referenced_input_in(
+    root: &std::path::Path,
+    destination: Option<&std::path::Path>,
+    run_id: &str,
+    inputs: Vec<NodeInput>,
+) -> Result<(String, Value), String> {
+    let mut references = Vec::with_capacity(inputs.len());
+    let mut consumed = Vec::with_capacity(inputs.len());
+    for mut input in inputs {
+        let handoff = match input.handoff {
+            Some(reference) => {
+                let handoff: files::Handoff = serde_json::from_value(reference)
+                    .map_err(|_| "config_missing：上游产物引用无效")?;
+                files::verify_handoff(root, run_id, &handoff, &input.text)?;
+                handoff
+            }
+            None => files::handoff(root, run_id, &input.text)?,
+        };
+        if let Some(destination) = destination {
+            files::project_handoff(root, destination, run_id, &handoff, &input.text)?;
+        }
+        references.push(json!({"label":input.label,"path":handoff.path}));
+        input.record["handoff"] = json!(handoff);
+        consumed.push(input.record);
+    }
+    let text = if references.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string_pretty(&references).map_err(|error| error.to_string())?
+    };
     Ok((text, json!(consumed)))
+}
+
+#[cfg(test)]
+pub fn node_input(
+    conn: &Connection,
+    detail: &RunDetail,
+    node: &NodeRun,
+) -> Result<(String, Value), String> {
+    review_input(&node_sources(conn, detail, node)?)
+}
+
+// ---------------------------------------------------------------------------
+// v3 原 r11 分区语义评审
+// ---------------------------------------------------------------------------
+
+const REVIEW_TEXT_LIMIT: usize = 512 * 1024;
+
+#[derive(Debug, Clone)]
+pub(super) struct ReviewPartition {
+    pub partition_id: String,
+    pub kind: String,
+    pub text: String,
+    pub input_hash: String,
+    pub meta: Value,
+}
+
+struct ReviewBundleData {
+    requirements: Value,
+    designs: Value,
+    design_documents: Vec<Value>,
+    evidence: BTreeMap<String, Value>,
+    snapshot_id: String,
+    consumed: Value,
+}
+
+fn load_review_bundle(detail: &RunDetail, snapshots: &Value) -> Result<ReviewBundleData, String> {
+    let bundle_node = detail
+        .nodes
+        .iter()
+        .find(|node| node.node_id == "r10" && node.status == "succeeded")
+        .ok_or("review_rejected：整包校验未完成")?;
+    let body = bundle_node
+        .output
+        .as_deref()
+        .ok_or("review_rejected：缺少整包正文")?;
+    let bundle: Value =
+        serde_json::from_str(body).map_err(|_| "review_rejected：整包正文不是结构化产物")?;
+    let file_produced = detail
+        .definition
+        .nodes
+        .iter()
+        .any(|node| node.id == "r07" && super::reverse_default::writes_artifacts(&node.config));
+    let eligible =
+        bundle["status"] == "ready_for_review" || (file_produced && bundle["status"] == "partial");
+    if bundle["kind"] != "candidate_bundle" || !eligible {
+        return Err("review_rejected：候选整包的覆盖尚不完整".into());
+    }
+    let snapshot_id = snapshots["__sourceScope"]["snapshotId"]
+        .as_str()
+        .ok_or("review_rejected：缺少冻结源码代")?
+        .to_string();
+    for section in ["requirements", "designs"] {
+        if let Some(value) = bundle[section]["snapshotId"].as_str() {
+            if value != snapshot_id {
+                return Err("review_rejected：整包引用了其他源码快照".into());
+            }
+        }
+    }
+    let requirements = bundle["requirements"].clone();
+    let designs = bundle["designs"].clone();
+    let design_documents = all_design_documents(&designs);
+    let mut evidence = BTreeMap::new();
+    for section in [&requirements, &designs] {
+        for row in section["evidenceRefs"].as_array().into_iter().flatten() {
+            if let Some(id) = row["id"].as_str() {
+                evidence
+                    .entry(id.to_string())
+                    .or_insert_with(|| row.clone());
+            }
+        }
+    }
+    let mut consumed = Vec::new();
+    for id in ["r07", "r09", "r10"] {
+        let Some(node) = detail
+            .nodes
+            .iter()
+            .find(|node| node.node_id == id && node.status == "succeeded")
+        else {
+            return Err(format!("review_rejected：产物生产节点 {id} 未完成"));
+        };
+        let hash = node
+            .artifact
+            .as_ref()
+            .and_then(|artifact| artifact["handoff"]["hash"].as_str())
+            .map(str::to_string)
+            .or_else(|| node.output.as_deref().map(store::hash))
+            .unwrap_or_default();
+        consumed.push(json!({
+            "nodeId":id,"nodeRunId":node.id,"attempt":node.attempt,
+            "outputHash":hash
+        }));
+    }
+    Ok(ReviewBundleData {
+        requirements,
+        designs,
+        design_documents,
+        evidence,
+        snapshot_id,
+        consumed: json!(consumed),
+    })
+}
+
+fn all_design_documents(designs: &Value) -> Vec<Value> {
+    let mut documents = Vec::new();
+    for category in ["PRD", "LLD", "UI", "DB"] {
+        for document in designs["categories"][category]["documents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if document["id"].as_str().is_some() {
+                documents.push(document.clone());
+            }
+        }
+    }
+    documents
+}
+
+struct FrozenExcerpts<'a> {
+    snapshot_id: &'a str,
+    snapshots: &'a Value,
+    cache: BTreeMap<String, String>,
+}
+
+impl<'a> FrozenExcerpts<'a> {
+    fn new(snapshot_id: &'a str, snapshots: &'a Value) -> Self {
+        Self {
+            snapshot_id,
+            snapshots,
+            cache: BTreeMap::new(),
+        }
+    }
+
+    fn read(&mut self, rows: &[Value]) -> Result<Vec<Value>, String> {
+        let mut seen = BTreeSet::new();
+        let mut excerpts = Vec::new();
+        for row in rows {
+            let path = row["path"]
+                .as_str()
+                .ok_or("review_rejected：证据路径缺失")?;
+            let first = row["startLine"]
+                .as_u64()
+                .ok_or("review_rejected：证据起始行缺失")?;
+            let last = row["endLine"]
+                .as_u64()
+                .ok_or("review_rejected：证据结束行缺失")?;
+            if first == 0 || last < first {
+                return Err("review_rejected：证据行范围无效".into());
+            }
+            if !seen.insert((path.to_string(), first, last)) {
+                continue;
+            }
+            if !self.cache.contains_key(path) {
+                let bytes = super::scope::read_frozen_source(
+                    self.snapshot_id,
+                    path,
+                    &self.snapshots["__reverseSources"][path],
+                )?;
+                self.cache.insert(
+                    path.to_string(),
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                );
+            }
+            let text = &self.cache[path];
+            let lines: Vec<&str> = text
+                .lines()
+                .skip((first - 1) as usize)
+                .take((last - first + 1) as usize)
+                .collect();
+            if lines.len() as u64 != last - first + 1 {
+                return Err("review_rejected：冻结源码行范围已失效".into());
+            }
+            excerpts.push(json!({
+                "path":path,"startLine":first,"endLine":last,"lines":lines
+            }));
+        }
+        Ok(excerpts)
+    }
+}
+
+fn collect_evidence_refs(value: &Value, output: &mut BTreeSet<String>) {
+    if let Some(rows) = value["evidenceRefs"].as_array() {
+        for row in rows {
+            if let Some(id) = row.as_str() {
+                if !id.trim().is_empty() {
+                    output.insert(id.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn evidence_rows<'a>(evidence: &'a BTreeMap<String, Value>, ids: &BTreeSet<String>) -> Vec<Value> {
+    ids.iter()
+        .filter_map(|id| evidence.get(id).cloned())
+        .collect()
+}
+
+fn empty_partition_part() -> Value {
+    json!({"stories":[],"acceptanceCriteria":[],"designs":[],"coverage":[],"evidenceExcerpts":[],"notes":[]})
+}
+
+fn merge_partition_part(target: &mut Value, source: &Value) {
+    for field in [
+        "stories",
+        "acceptanceCriteria",
+        "designs",
+        "coverage",
+        "evidenceExcerpts",
+        "notes",
+    ] {
+        let rows = source[field].as_array().cloned().unwrap_or_default();
+        let slot = target[field].as_array_mut().expect("分区片段数组已初始化");
+        slot.extend(rows);
+    }
+}
+
+fn partition_json(base: &Value, part: &Value) -> Value {
+    let mut value = base.clone();
+    value["part"] = part.clone();
+    value
+}
+
+fn partition_size(base: &Value, part: &Value) -> usize {
+    serde_json::to_string(&partition_json(base, part))
+        .map(|text| text.len())
+        .unwrap_or(usize::MAX)
+}
+
+fn split_utf8_content(text: &str, budget: usize) -> Vec<String> {
+    if budget == 0 || text.is_empty() {
+        return vec![text.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut end = (start + budget).min(text.len());
+        while end > start && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == start {
+            end = text[start..]
+                .char_indices()
+                .nth(1)
+                .map(|(index, _)| start + index)
+                .unwrap_or(text.len());
+        }
+        chunks.push(text[start..end].to_string());
+        start = end;
+    }
+    chunks
+}
+
+fn split_excerpt(excerpt: &Value, budget: usize) -> Result<Vec<Value>, String> {
+    let size = serde_json::to_string(excerpt)
+        .map(|text| text.len())
+        .unwrap_or(usize::MAX);
+    if size <= budget {
+        return Ok(vec![excerpt.clone()]);
+    }
+    let lines = excerpt["lines"]
+        .as_array()
+        .ok_or("review_partition_invalid：证据摘录缺少 lines")?;
+    let mut parts = Vec::new();
+    if lines.len() > 1 {
+        let mut current = Vec::new();
+        for line in lines {
+            let mut trial = current.clone();
+            trial.push(line.clone());
+            let mut probe = excerpt.clone();
+            probe["lines"] = json!(trial);
+            if serde_json::to_string(&probe)
+                .map(|t| t.len())
+                .unwrap_or(usize::MAX)
+                <= budget
+                || current.is_empty()
+            {
+                current = trial;
+            } else {
+                let mut done = excerpt.clone();
+                done["lines"] = json!(current);
+                parts.push(done);
+                current = vec![line.clone()];
+            }
+        }
+        if !current.is_empty() {
+            let mut done = excerpt.clone();
+            done["lines"] = json!(current);
+            parts.push(done);
+        }
+        return Ok(parts);
+    }
+    let line = lines.first().and_then(Value::as_str).unwrap_or("");
+    let overhead = size.saturating_sub(line.len());
+    let budget = budget.saturating_sub(overhead + 64).max(256);
+    let chunks = split_utf8_content(line, budget);
+    let count = chunks.len();
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        let mut part = excerpt.clone();
+        part["lines"] = json!([chunk]);
+        part["lineChunk"] = json!({"index":index,"count":count});
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return Err("review_partition_oversize：证据摘录无法在 512 KiB 内切分".into());
+    }
+    Ok(parts)
+}
+
+fn pack_excerpts(excerpts: &[Value], budget: usize) -> Result<Vec<Vec<Value>>, String> {
+    let mut groups: Vec<Vec<Value>> = Vec::new();
+    let mut current: Vec<Value> = Vec::new();
+    for excerpt in excerpts {
+        for part in split_excerpt(excerpt, budget)? {
+            let mut trial = current.clone();
+            trial.push(part.clone());
+            if serde_json::to_string(&trial)
+                .map(|t| t.len())
+                .unwrap_or(usize::MAX)
+                <= budget
+                || current.is_empty()
+            {
+                current = trial;
+            } else {
+                groups.push(std::mem::take(&mut current));
+                current = vec![part];
+            }
+            if current.len() == 1
+                && serde_json::to_string(&current)
+                    .map(|t| t.len())
+                    .unwrap_or(usize::MAX)
+                    > budget
+            {
+                return Err(
+                    "review_partition_oversize：单条证据摘录超过 512 KiB 且无法再切分".into(),
+                );
+            }
+        }
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    Ok(groups)
+}
+
+fn split_oversize_unit(base: &Value, unit: &Value, limit: usize) -> Result<Vec<Value>, String> {
+    if partition_size(base, unit) <= limit {
+        return Ok(vec![unit.clone()]);
+    }
+    let base_size = serde_json::to_string(base)
+        .map(|t| t.len())
+        .unwrap_or(usize::MAX);
+    if let Some(designs) = unit["designs"].as_array() {
+        if designs.len() == 1 {
+            if let Some(content) = designs[0]["content"].as_str() {
+                let mut head = unit.clone();
+                let mut document = head["designs"][0].clone();
+                document["content"] = json!("");
+                head["designs"] = json!([document]);
+                if partition_size(base, &head) > limit {
+                    return Err("review_partition_oversize：设计资料元数据超过 512 KiB".into());
+                }
+                let head_size = partition_size(base, &head);
+                let content_budget = limit.saturating_sub(head_size + 512).max(256);
+                let chunks = split_utf8_content(content, content_budget);
+                let count = chunks.len();
+                return chunks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, chunk)| {
+                        let mut part = head.clone();
+                        part["designs"][0]["content"] = json!(chunk);
+                        part["designs"][0]["contentChunk"] = json!({"index":index,"count":count});
+                        if partition_size(base, &part) > limit {
+                            Err("review_partition_oversize：设计文档分块后仍超过 512 KiB".into())
+                        } else {
+                            Ok(part)
+                        }
+                    })
+                    .collect();
+            }
+        }
+    }
+    if unit["evidenceExcerpts"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty())
+    {
+        let mut head = unit.clone();
+        head["evidenceExcerpts"] = json!([]);
+        if partition_size(base, &head) > limit {
+            return Err("review_partition_oversize：分区结构正文超过 512 KiB".into());
+        }
+        let head_size = partition_size(base, &head);
+        let excerpt_budget = limit.saturating_sub(head_size + 1024).max(256);
+        let groups = pack_excerpts(unit["evidenceExcerpts"].as_array().unwrap(), excerpt_budget)?;
+        let count = groups.len();
+        return groups
+            .into_iter()
+            .enumerate()
+            .map(|(index, group)| {
+                let mut part = head.clone();
+                part["evidenceExcerpts"] = json!(group);
+                part["evidenceChunk"] = json!({"index":index,"count":count});
+                if partition_size(base, &part) > limit {
+                    Err("review_partition_oversize：证据分块后仍超过 512 KiB".into())
+                } else {
+                    Ok(part)
+                }
+            })
+            .collect();
+    }
+    let _ = base_size;
+    Err("review_partition_oversize：单个分区实体超过 512 KiB 且无法安全切分".into())
+}
+
+fn pack_review_units(base: &Value, units: Vec<Value>, limit: usize) -> Result<Vec<Value>, String> {
+    let mut expanded = Vec::new();
+    for unit in units {
+        expanded.extend(split_oversize_unit(base, &unit, limit)?);
+    }
+    let mut chunks = Vec::new();
+    let mut current = empty_partition_part();
+    let mut current_empty = true;
+    for unit in expanded {
+        let mut trial = current.clone();
+        merge_partition_part(&mut trial, &unit);
+        if current_empty || partition_size(base, &trial) <= limit {
+            current = trial;
+            current_empty = false;
+        } else {
+            chunks.push(current);
+            current = empty_partition_part();
+            merge_partition_part(&mut current, &unit);
+            current_empty = false;
+            if partition_size(base, &current) > limit {
+                return Err("review_partition_oversize：分区超过 512 KiB 且无法切分".into());
+            }
+        }
+    }
+    if !current_empty {
+        chunks.push(current);
+    }
+    if chunks.is_empty() {
+        return Err("review_partition_missing：没有可交付的评审分区".into());
+    }
+    Ok(chunks)
+}
+
+fn string_ids(value: &Value, field: &str) -> BTreeSet<String> {
+    value[field]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn intersects(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
+    left.iter().any(|value| right.contains(value))
+}
+
+fn partition_meta(
+    feature_ids: BTreeSet<String>,
+    story_ids: BTreeSet<String>,
+    ac_ids: BTreeSet<String>,
+    design_ids: BTreeSet<String>,
+    surfaces: BTreeSet<String>,
+    chunk: usize,
+    count: usize,
+) -> Value {
+    json!({
+        "featureIds":feature_ids,
+        "storyIds":story_ids,
+        "acceptanceCriteriaIds":ac_ids,
+        "designDocumentIds":design_ids,
+        "coverageSurfaceIds":surfaces,
+        "chunkIndex":chunk,
+        "chunkCount":count
+    })
+}
+
+pub(super) fn build_review_partitions(
+    detail: &RunDetail,
+    snapshots: &Value,
+) -> Result<Vec<ReviewPartition>, String> {
+    let data = load_review_bundle(detail, snapshots)?;
+    let features = data.requirements["features"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let stories = data.requirements["stories"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let criteria = data.requirements["acceptanceCriteria"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let epics = data.requirements["epics"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let coverage = data.requirements["coverage"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut reader = FrozenExcerpts::new(&data.snapshot_id, snapshots);
+    let limit = REVIEW_TEXT_LIMIT.saturating_sub(8192);
+    let mut partitions = Vec::new();
+    let mut assigned_features = BTreeSet::new();
+    let mut assigned_stories = BTreeSet::new();
+    let mut assigned_acs = BTreeSet::new();
+    let mut assigned_designs = BTreeSet::new();
+    let mut assigned_coverage = BTreeSet::new();
+
+    for feature in &features {
+        let feature_id = feature["id"].as_str().unwrap_or("").to_string();
+        let feature_stories: Vec<Value> = stories
+            .iter()
+            .filter(|story| story["parentId"].as_str() == Some(feature_id.as_str()))
+            .cloned()
+            .collect();
+        let story_ids: BTreeSet<String> = feature_stories
+            .iter()
+            .filter_map(|story| story["id"].as_str().map(str::to_string))
+            .collect();
+        let feature_acs: Vec<Value> = criteria
+            .iter()
+            .filter(|criterion| {
+                criterion["storyId"]
+                    .as_str()
+                    .is_some_and(|id| story_ids.contains(id))
+            })
+            .cloned()
+            .collect();
+        let ac_ids: BTreeSet<String> = feature_acs
+            .iter()
+            .filter_map(|criterion| criterion["id"].as_str().map(str::to_string))
+            .collect();
+        let feature_docs: Vec<Value> = data
+            .design_documents
+            .iter()
+            .filter(|document| {
+                intersects(&string_ids(document, "storyIds"), &story_ids)
+                    || intersects(&string_ids(document, "acIds"), &ac_ids)
+            })
+            .cloned()
+            .collect();
+        let design_ids: BTreeSet<String> = feature_docs
+            .iter()
+            .filter_map(|document| document["id"].as_str().map(str::to_string))
+            .collect();
+        let mut surfaces = BTreeSet::new();
+        for story in &feature_stories {
+            surfaces.extend(string_ids(story, "surfaceIds"));
+        }
+        let epic = epics
+            .iter()
+            .find(|epic| epic["id"].as_str() == feature["parentId"].as_str())
+            .cloned()
+            .unwrap_or(Value::Null);
+        let base = json!({
+            "kind":"semantic_review_partition","schemaVersion":1,"scope":"feature",
+            "snapshotId":data.snapshot_id,"manifestHash":data.requirements["manifestHash"],
+            "epic":epic,"feature":feature,
+            "allStoryIds":story_ids,"allAcceptanceCriteriaIds":ac_ids,
+            "allDesignDocumentIds":design_ids,"consumed":data.consumed
+        });
+        let mut units = Vec::new();
+        for story in &feature_stories {
+            let story_id = story["id"].as_str().unwrap_or("").to_string();
+            let story_acs: Vec<Value> = feature_acs
+                .iter()
+                .filter(|criterion| criterion["storyId"].as_str() == Some(story_id.as_str()))
+                .cloned()
+                .collect();
+            let story_surfaces = string_ids(story, "surfaceIds");
+            let mut story_coverage = Vec::new();
+            for (index, row) in coverage.iter().enumerate() {
+                let entities = string_ids(row, "entityIds");
+                if entities.contains(&story_id)
+                    || row["surfaceId"]
+                        .as_str()
+                        .is_some_and(|surface| story_surfaces.contains(surface))
+                {
+                    story_coverage.push(row.clone());
+                    assigned_coverage.insert(index);
+                }
+            }
+            let mut refs = BTreeSet::new();
+            collect_evidence_refs(story, &mut refs);
+            for criterion in &story_acs {
+                collect_evidence_refs(criterion, &mut refs);
+            }
+            for row in &story_coverage {
+                collect_evidence_refs(row, &mut refs);
+            }
+            let excerpts = reader.read(&evidence_rows(&data.evidence, &refs))?;
+            units.push(json!({
+                "stories":[story],"acceptanceCriteria":story_acs,
+                "coverage":story_coverage,"evidenceExcerpts":excerpts,"notes":[]
+            }));
+            assigned_stories.insert(story_id);
+            for criterion in &story_acs {
+                if let Some(id) = criterion["id"].as_str() {
+                    assigned_acs.insert(id.to_string());
+                }
+            }
+        }
+        let mut feature_refs = BTreeSet::new();
+        collect_evidence_refs(feature, &mut feature_refs);
+        collect_evidence_refs(&epic, &mut feature_refs);
+        let mut feature_coverage = Vec::new();
+        for (index, row) in coverage.iter().enumerate() {
+            let entities = string_ids(row, "entityIds");
+            if entities.contains(&feature_id)
+                || feature["parentId"]
+                    .as_str()
+                    .is_some_and(|epic_id| entities.contains(epic_id))
+            {
+                feature_coverage.push(row.clone());
+                assigned_coverage.insert(index);
+                collect_evidence_refs(row, &mut feature_refs);
+            }
+        }
+        if !feature_coverage.is_empty() || !feature_refs.is_empty() {
+            let excerpts = reader.read(&evidence_rows(&data.evidence, &feature_refs))?;
+            units.push(json!({
+                "coverage":feature_coverage,"evidenceExcerpts":excerpts,"notes":[]
+            }));
+        }
+        for document in &feature_docs {
+            let mut refs = BTreeSet::new();
+            collect_evidence_refs(document, &mut refs);
+            let excerpts = reader.read(&evidence_rows(&data.evidence, &refs))?;
+            units.push(json!({
+                "designs":[document],"evidenceExcerpts":excerpts,"notes":[]
+            }));
+            if let Some(id) = document["id"].as_str() {
+                assigned_designs.insert(id.to_string());
+            }
+        }
+        if units.is_empty() {
+            units.push(json!({
+                "notes":["本 Feature 没有 Story/AC/设计文档，仅审阅 Feature 与父 Epic 元数据"]
+            }));
+        }
+        let chunks = pack_review_units(&base, units, limit)?;
+        let count = chunks.len();
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            let partition_id = if count == 1 {
+                format!("feature:{feature_id}")
+            } else {
+                format!("feature:{feature_id}:part-{:02}-of-{:02}", index + 1, count)
+            };
+            let mut value = chunk;
+            value["partitionId"] = json!(partition_id);
+            value["chunkIndex"] = json!(index);
+            value["chunkCount"] = json!(count);
+            let text = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+            if text.len() > REVIEW_TEXT_LIMIT {
+                return Err("review_partition_oversize：分区正文仍超过 512 KiB".into());
+            }
+            partitions.push(ReviewPartition {
+                partition_id: partition_id.clone(),
+                kind: "feature".into(),
+                input_hash: store::hash(&text),
+                text,
+                meta: partition_meta(
+                    BTreeSet::from([feature_id.clone()]),
+                    story_ids.clone(),
+                    ac_ids.clone(),
+                    design_ids.clone(),
+                    surfaces.clone(),
+                    index,
+                    count,
+                ),
+            });
+        }
+        assigned_features.insert(feature_id);
+    }
+
+    let leftover_stories: Vec<Value> = stories
+        .iter()
+        .filter(|story| {
+            story["id"]
+                .as_str()
+                .is_some_and(|id| !assigned_stories.contains(id))
+        })
+        .cloned()
+        .collect();
+    let leftover_docs: Vec<Value> = data
+        .design_documents
+        .iter()
+        .filter(|document| {
+            document["id"]
+                .as_str()
+                .is_some_and(|id| !assigned_designs.contains(id))
+        })
+        .cloned()
+        .collect();
+    let leftover_coverage: Vec<(usize, Value)> = coverage
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !assigned_coverage.contains(index))
+        .map(|(index, row)| (index, row.clone()))
+        .collect();
+    if !leftover_stories.is_empty() || !leftover_docs.is_empty() || !leftover_coverage.is_empty() {
+        let base = json!({
+            "kind":"semantic_review_partition","schemaVersion":1,"scope":"unassigned",
+            "snapshotId":data.snapshot_id,"manifestHash":data.requirements["manifestHash"],
+            "consumed":data.consumed
+        });
+        let mut units = Vec::new();
+        let mut unit_stories = BTreeSet::new();
+        let mut unit_acs = BTreeSet::new();
+        let mut unit_designs = BTreeSet::new();
+        let mut unit_surfaces = BTreeSet::new();
+        for story in &leftover_stories {
+            let story_id = story["id"].as_str().unwrap_or("").to_string();
+            let story_acs: Vec<Value> = criteria
+                .iter()
+                .filter(|criterion| criterion["storyId"].as_str() == Some(story_id.as_str()))
+                .cloned()
+                .collect();
+            let story_surfaces = string_ids(story, "surfaceIds");
+            unit_surfaces.extend(story_surfaces.clone());
+            let mut story_coverage = Vec::new();
+            for (_, row) in coverage.iter().enumerate() {
+                let entities = string_ids(row, "entityIds");
+                if entities.contains(&story_id)
+                    || row["surfaceId"]
+                        .as_str()
+                        .is_some_and(|surface| story_surfaces.contains(surface))
+                {
+                    story_coverage.push(row.clone());
+                }
+            }
+            let mut refs = BTreeSet::new();
+            collect_evidence_refs(story, &mut refs);
+            for criterion in &story_acs {
+                collect_evidence_refs(criterion, &mut refs);
+            }
+            for row in &story_coverage {
+                collect_evidence_refs(row, &mut refs);
+            }
+            let excerpts = reader.read(&evidence_rows(&data.evidence, &refs))?;
+            units.push(json!({
+                "stories":[story],"acceptanceCriteria":story_acs,
+                "coverage":story_coverage,"evidenceExcerpts":excerpts,"notes":[]
+            }));
+            unit_stories.insert(story_id);
+            for criterion in &story_acs {
+                if let Some(id) = criterion["id"].as_str() {
+                    unit_acs.insert(id.to_string());
+                }
+            }
+        }
+        let mut rest_coverage = Vec::new();
+        for (_, row) in leftover_coverage {
+            let mut refs = BTreeSet::new();
+            collect_evidence_refs(&row, &mut refs);
+            let excerpts = reader.read(&evidence_rows(&data.evidence, &refs))?;
+            rest_coverage.push(row);
+            if !excerpts.is_empty() {
+                units.push(json!({"coverage":[],"evidenceExcerpts":excerpts,"notes":[]}));
+            }
+        }
+        if !rest_coverage.is_empty() {
+            units.push(json!({"coverage":rest_coverage,"evidenceExcerpts":[],"notes":[]}));
+        }
+        for document in &leftover_docs {
+            let mut refs = BTreeSet::new();
+            collect_evidence_refs(document, &mut refs);
+            let excerpts = reader.read(&evidence_rows(&data.evidence, &refs))?;
+            units.push(json!({"designs":[document],"evidenceExcerpts":excerpts,"notes":[]}));
+            if let Some(id) = document["id"].as_str() {
+                unit_designs.insert(id.to_string());
+            }
+        }
+        if !units.is_empty() {
+            let chunks = pack_review_units(&base, units, limit)?;
+            let count = chunks.len();
+            for (index, chunk) in chunks.into_iter().enumerate() {
+                let partition_id = if count == 1 {
+                    "unassigned".to_string()
+                } else {
+                    format!("unassigned:part-{:02}-of-{:02}", index + 1, count)
+                };
+                let mut value = chunk;
+                value["partitionId"] = json!(partition_id);
+                value["chunkIndex"] = json!(index);
+                value["chunkCount"] = json!(count);
+                let text = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+                if text.len() > REVIEW_TEXT_LIMIT {
+                    return Err("review_partition_oversize：未分配分区超过 512 KiB".into());
+                }
+                partitions.push(ReviewPartition {
+                    partition_id: partition_id.clone(),
+                    kind: "unassigned".into(),
+                    input_hash: store::hash(&text),
+                    text,
+                    meta: partition_meta(
+                        BTreeSet::new(),
+                        unit_stories.clone(),
+                        unit_acs.clone(),
+                        unit_designs.clone(),
+                        unit_surfaces.clone(),
+                        index,
+                        count,
+                    ),
+                });
+            }
+        }
+    }
+
+    let all_features: BTreeSet<String> = features
+        .iter()
+        .filter_map(|feature| feature["id"].as_str().map(str::to_string))
+        .collect();
+    let all_stories: BTreeSet<String> = stories
+        .iter()
+        .filter_map(|story| story["id"].as_str().map(str::to_string))
+        .collect();
+    let all_acs: BTreeSet<String> = criteria
+        .iter()
+        .filter_map(|criterion| criterion["id"].as_str().map(str::to_string))
+        .collect();
+    let all_designs: BTreeSet<String> = data
+        .design_documents
+        .iter()
+        .filter_map(|document| document["id"].as_str().map(str::to_string))
+        .collect();
+    let mut covered_features = BTreeSet::new();
+    let mut covered_stories = BTreeSet::new();
+    let mut covered_acs = BTreeSet::new();
+    let mut covered_designs = BTreeSet::new();
+    for partition in &partitions {
+        covered_features.extend(string_ids(&partition.meta, "featureIds"));
+        covered_stories.extend(string_ids(&partition.meta, "storyIds"));
+        covered_acs.extend(string_ids(&partition.meta, "acceptanceCriteriaIds"));
+        covered_designs.extend(string_ids(&partition.meta, "designDocumentIds"));
+    }
+    for (name, all, covered) in [
+        ("feature", &all_features, &covered_features),
+        ("story", &all_stories, &covered_stories),
+        ("acceptanceCriteria", &all_acs, &covered_acs),
+        ("design", &all_designs, &covered_designs),
+    ] {
+        let missing: Vec<String> = all.difference(covered).cloned().collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "review_partition_coverage_missing：{name} 未进入任何评审分区：{}",
+                missing.join("、")
+            ));
+        }
+    }
+    if partitions.is_empty() {
+        return Err("review_partition_missing：候选整包没有可审阅实体".into());
+    }
+    Ok(partitions)
+}
+
+fn id_list(value: &Value, field: &str) -> Vec<String> {
+    value[field]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+pub(super) fn build_global_cross_check(
+    detail: &RunDetail,
+    snapshots: &Value,
+    partition_results: &[Value],
+) -> Result<ReviewPartition, String> {
+    let data = load_review_bundle(detail, snapshots)?;
+    let features = data.requirements["features"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let stories = data.requirements["stories"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let criteria = data.requirements["acceptanceCriteria"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let coverage = data.requirements["coverage"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let feature_ids: BTreeSet<String> = features
+        .iter()
+        .filter_map(|feature| feature["id"].as_str().map(str::to_string))
+        .collect();
+    let story_ids: BTreeSet<String> = stories
+        .iter()
+        .filter_map(|story| story["id"].as_str().map(str::to_string))
+        .collect();
+    let ac_ids: BTreeSet<String> = criteria
+        .iter()
+        .filter_map(|criterion| criterion["id"].as_str().map(str::to_string))
+        .collect();
+    let mut duplicate_story_ids = Vec::new();
+    let mut seen_stories = BTreeSet::new();
+    for story in &stories {
+        if let Some(id) = story["id"].as_str() {
+            if !seen_stories.insert(id.to_string()) {
+                duplicate_story_ids.push(id.to_string());
+            }
+        }
+    }
+    let mut duplicate_ac_ids = Vec::new();
+    let mut seen_acs = BTreeSet::new();
+    for criterion in &criteria {
+        if let Some(id) = criterion["id"].as_str() {
+            if !seen_acs.insert(id.to_string()) {
+                duplicate_ac_ids.push(id.to_string());
+            }
+        }
+    }
+    let stories_without_feature: Vec<Value> = stories
+        .iter()
+        .filter(|story| {
+            story["parentId"]
+                .as_str()
+                .is_none_or(|id| !feature_ids.contains(id))
+        })
+        .map(|story| json!({"storyId":story["id"],"parentId":story["parentId"]}))
+        .collect();
+    let criteria_without_story: Vec<Value> = criteria
+        .iter()
+        .filter(|criterion| {
+            criterion["storyId"]
+                .as_str()
+                .is_none_or(|id| !story_ids.contains(id))
+        })
+        .map(|criterion| json!({"acId":criterion["id"],"storyId":criterion["storyId"]}))
+        .collect();
+    let story_feature: BTreeMap<String, String> = stories
+        .iter()
+        .filter_map(|story| {
+            Some((
+                story["id"].as_str()?.to_string(),
+                story["parentId"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let cross_feature_documents: Vec<Value> = data
+        .design_documents
+        .iter()
+        .filter_map(|document| {
+            let parents: BTreeSet<String> = id_list(document, "storyIds")
+                .into_iter()
+                .filter_map(|id| story_feature.get(&id).cloned())
+                .collect();
+            (parents.len() > 1).then(|| {
+                json!({
+                    "documentId":document["id"],
+                    "featureIds":parents,
+                    "storyIds":id_list(document,"storyIds")
+                })
+            })
+        })
+        .collect();
+    let coverage_gaps: Vec<Value> = coverage
+        .iter()
+        .filter(|row| row["status"] != "covered")
+        .map(|row| json!({"surfaceId":row["surfaceId"],"status":row["status"],"reason":row["reason"]}))
+        .collect();
+    let mut covered_features = BTreeSet::new();
+    let mut covered_stories = BTreeSet::new();
+    let mut covered_acs = BTreeSet::new();
+    let mut covered_designs = BTreeSet::new();
+    for result in partition_results {
+        for id in result["meta"]["featureIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = id.as_str() {
+                covered_features.insert(id.to_string());
+            }
+        }
+        for id in result["meta"]["storyIds"].as_array().into_iter().flatten() {
+            if let Some(id) = id.as_str() {
+                covered_stories.insert(id.to_string());
+            }
+        }
+        for id in result["meta"]["acceptanceCriteriaIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = id.as_str() {
+                covered_acs.insert(id.to_string());
+            }
+        }
+        for id in result["meta"]["designDocumentIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = id.as_str() {
+                covered_designs.insert(id.to_string());
+            }
+        }
+    }
+    let design_ids: BTreeSet<String> = data
+        .design_documents
+        .iter()
+        .filter_map(|document| document["id"].as_str().map(str::to_string))
+        .collect();
+    let missing_features: Vec<String> =
+        feature_ids.difference(&covered_features).cloned().collect();
+    let missing_stories: Vec<String> = story_ids.difference(&covered_stories).cloned().collect();
+    let missing_acs: Vec<String> = ac_ids.difference(&covered_acs).cloned().collect();
+    let missing_designs: Vec<String> = design_ids.difference(&covered_designs).cloned().collect();
+    let cross_checks = json!({
+        "duplicateStoryIds":duplicate_story_ids,
+        "duplicateAcceptanceCriteriaIds":duplicate_ac_ids,
+        "storiesWithoutFeature":stories_without_feature,
+        "acceptanceCriteriaWithoutStory":criteria_without_story,
+        "crossFeatureDesignDocuments":cross_feature_documents,
+        "coverageGaps":coverage_gaps,
+        "missingFeatures":missing_features,
+        "missingStories":missing_stories,
+        "missingAcceptanceCriteria":missing_acs,
+        "missingDesignDocuments":missing_designs
+    });
+    let global = json!({
+        "kind":"semantic_review_global_cross_check","schemaVersion":1,
+        "snapshotId":data.snapshot_id,"manifestHash":data.requirements["manifestHash"],
+        "partitions":partition_results,
+        "features":features.iter().map(|feature| json!({
+            "id":feature["id"],"parentId":feature["parentId"],"title":feature["title"],
+            "value":feature["value"],"scope":feature["scope"]
+        })).collect::<Vec<_>>(),
+        "stories":stories.iter().map(|story| json!({
+            "id":story["id"],"parentId":story["parentId"],"title":story["title"],
+            "behavior":story["behavior"],"rules":story["rules"]
+        })).collect::<Vec<_>>(),
+        "acceptanceCriteria":criteria.iter().map(|criterion| json!({
+            "id":criterion["id"],"storyId":criterion["storyId"],
+            "given":criterion["given"],"when":criterion["when"],"then":criterion["then"]
+        })).collect::<Vec<_>>(),
+        "designDocuments":data.design_documents.iter().map(|document| json!({
+            "id":document["id"],"title":document["title"],
+            "storyIds":document["storyIds"],"acIds":document["acIds"]
+        })).collect::<Vec<_>>(),
+        "crossChecks":cross_checks,
+        "consumed":data.consumed
+    });
+    let text = serde_json::to_string(&global).map_err(|error| error.to_string())?;
+    if text.len() > REVIEW_TEXT_LIMIT {
+        return Err("review_partition_oversize：全局交叉检查超过 512 KiB，需按文档再分区".into());
+    }
+    Ok(ReviewPartition {
+        partition_id: "global:cross-check".into(),
+        kind: "global_cross_check".into(),
+        input_hash: store::hash(&text),
+        text,
+        meta: json!({
+            "featureIds":feature_ids,
+            "storyIds":story_ids,
+            "acceptanceCriteriaIds":ac_ids,
+            "designDocumentIds":design_ids
+        }),
+    })
+}
+
+pub(super) fn partitioned_review_verdict(
+    partitions: &[Value],
+    global: Option<&Value>,
+) -> (String, String) {
+    let incomplete = partitions
+        .iter()
+        .any(|partition| partition["status"] == "incomplete");
+    let failed = partitions
+        .iter()
+        .any(|partition| partition["status"] == "failed");
+    let all_passed = !partitions.is_empty()
+        && partitions
+            .iter()
+            .all(|partition| partition["status"] == "passed" && partition["verdict"] == "pass");
+    let global_passed = global
+        .is_some_and(|partition| partition["status"] == "passed" && partition["verdict"] == "pass");
+    if all_passed && global_passed {
+        (
+            "pass".into(),
+            format!("{} 个分区和全局交叉检查均通过", partitions.len()),
+        )
+    } else if incomplete || global.is_none_or(|partition| partition["status"] == "incomplete") {
+        (
+            "incomplete".into(),
+            "分区评审未完成或预算/取消中断，保留各区原件".into(),
+        )
+    } else {
+        (
+            "fail".into(),
+            format!(
+                "分区评审未全部通过；失败区 {}，全局 {}",
+                partitions
+                    .iter()
+                    .filter(|partition| partition["status"] != "passed")
+                    .count(),
+                if failed {
+                    "未通过"
+                } else {
+                    "缺失或未通过"
+                }
+            ),
+        )
+    }
+}
+
+pub(super) fn begin_review_partition(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    review_node_run_id: &str,
+    partition: &ReviewPartition,
+    handoff: &files::Handoff,
+    node_run_id: &str,
+    attempt: i64,
+) -> Result<String, String> {
+    let id = new_id("reviewpart");
+    let artifact = json!({
+        "kind":"review_partition","artifactStatus":"running",
+        "partitionId":partition.partition_id,"kindName":partition.kind,
+        "inputHash":partition.input_hash,"byteLength":partition.text.len(),
+        "input":handoff,"meta":partition.meta
+    });
+    conn.execute(
+        "INSERT INTO orchestration_review_partition(id,projectId,runId,reviewNodeRunId,partitionId,kind,status,inputHash,byteLength,nodeRunId,attempt,issuesJson,artifactJson,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,'running',?7,?8,?9,?10,'[]',?11,?12,?12)",
+        params![
+            id,
+            project_id,
+            run_id,
+            review_node_run_id,
+            partition.partition_id,
+            partition.kind,
+            partition.input_hash,
+            partition.text.len() as i64,
+            node_run_id,
+            attempt,
+            artifact.to_string(),
+            now_ms()
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(id)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_review_partition(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    partition_row_id: &str,
+    status: &str,
+    verdict: Option<&str>,
+    summary: Option<&str>,
+    issues: &[String],
+    conclusion: Option<&Value>,
+    session_id: Option<&str>,
+    node_run_id: &str,
+    attempt: i64,
+    artifact: Value,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE orchestration_review_partition SET status=?1,verdict=?2,summary=?3,issuesJson=?4,conclusionJson=?5,sessionId=?6,nodeRunId=?7,attempt=?8,artifactJson=?9,updatedAt=?10 WHERE projectId=?11 AND runId=?12 AND id=?13",
+        params![
+            status,
+            verdict,
+            summary,
+            json!(issues).to_string(),
+            conclusion.map(|value| value.to_string()),
+            session_id,
+            node_run_id,
+            attempt,
+            artifact.to_string(),
+            now_ms(),
+            project_id,
+            run_id,
+            partition_row_id
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub fn review_partitions(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    review_node_run_id: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    store::project(conn, project_id, None)?;
+    let mut query = conn
+        .prepare(
+            "SELECT partitionId,kind,status,inputHash,byteLength,nodeRunId,attempt,sessionId,verdict,summary,issuesJson,conclusionJson,artifactJson,createdAt,updatedAt
+             FROM orchestration_review_partition WHERE projectId=?1 AND runId=?2 AND (?3 IS NULL OR reviewNodeRunId=?3) ORDER BY createdAt,partitionId",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map(params![project_id, run_id, review_node_run_id], |row| {
+            let issues: String = row.get(10)?;
+            let conclusion: Option<String> = row.get(11)?;
+            let artifact: String = row.get(12)?;
+            Ok(json!({
+                "partitionId":row.get::<_,String>(0)?,
+                "kind":row.get::<_,String>(1)?,
+                "status":row.get::<_,String>(2)?,
+                "inputHash":row.get::<_,String>(3)?,
+                "byteLength":row.get::<_,i64>(4)?,
+                "nodeRunId":row.get::<_,Option<String>>(5)?,
+                "attempt":row.get::<_,Option<i64>>(6)?,
+                "sessionId":row.get::<_,Option<String>>(7)?,
+                "verdict":row.get::<_,Option<String>>(8)?,
+                "summary":row.get::<_,Option<String>>(9)?,
+                "issues":serde_json::from_str::<Value>(&issues).unwrap_or(json!([])),
+                "conclusion":conclusion.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
+                "artifact":serde_json::from_str::<Value>(&artifact).unwrap_or(json!({})),
+                "createdAt":row.get::<_,i64>(13)?,
+                "updatedAt":row.get::<_,i64>(14)?
+            }))
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn interrupt_review_partitions(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    review_node_run_id: &str,
+) -> Result<(), String> {
+    let mut query = conn
+        .prepare(
+            "SELECT id,nodeRunId,sessionId FROM orchestration_review_partition
+             WHERE projectId=?1 AND runId=?2 AND reviewNodeRunId=?3 AND status IN ('pending','running')",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map(params![project_id, run_id, review_node_run_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    drop(query);
+    for (partition_row, node_run_id, session_id) in rows {
+        if let Some(node_run_id) = node_run_id {
+            let session_id = match session_id {
+                Some(id) => Some(id),
+                None => super::review::get(conn, project_id, &node_run_id)
+                    .ok()
+                    .flatten()
+                    .map(|session| session.id),
+            };
+            if let Some(session_id) = session_id {
+                let _ = super::review::cancel(conn, project_id, &session_id, now_ms());
+            }
+            let _ = update_node(
+                conn,
+                project_id,
+                run_id,
+                &node_run_id,
+                "failed",
+                Some("运行中断，分区评审停止"),
+                Some("exec_failed"),
+                None,
+            );
+        }
+        conn.execute(
+            "UPDATE orchestration_review_partition SET status='incomplete',summary='运行中断，分区评审未完成',updatedAt=?1 WHERE projectId=?2 AND runId=?3 AND id=?4",
+            params![now_ms(), project_id, run_id, partition_row],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_unrun_review_partition(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    review_node_run_id: &str,
+    partition_id: &str,
+    kind: &str,
+    input_hash: &str,
+    byte_length: usize,
+    reason: &str,
+    input_handoff: Option<&files::Handoff>,
+) -> Result<String, String> {
+    let id = new_id("reviewpart");
+    let artifact = json!({
+        "kind":"review_partition","artifactStatus":"incomplete",
+        "partitionId":partition_id,"kindName":kind,"inputHash":input_hash,
+        "byteLength":byte_length,"input":input_handoff,"reason":reason
+    });
+    conn.execute(
+        "INSERT INTO orchestration_review_partition(id,projectId,runId,reviewNodeRunId,partitionId,kind,status,inputHash,byteLength,issuesJson,artifactJson,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,'incomplete',?7,?8,'[]',?9,?10,?10)",
+        params![
+            id,
+            project_id,
+            run_id,
+            review_node_run_id,
+            partition_id,
+            kind,
+            input_hash,
+            byte_length as i64,
+            artifact.to_string(),
+            now_ms()
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(id)
 }

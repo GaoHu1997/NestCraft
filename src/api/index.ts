@@ -890,11 +890,39 @@ export interface SkillScanItem {
 export interface SkillScanGroup { agent: string; root: string; exists: boolean; items: SkillScanItem[] }
 export const skillScanSources = () => invoke<SkillScanGroup[]>("skill_scan_sources");
 export const toolList = () => invoke<ToolEntry[]>("tool_list");
-// CR-093：AI 本地与联网搜索——联网后端配置、本地授权目录
-export interface SearchConfig { backend: "default" | "tavily"; tavilyBaseUrl: string; hasTavilyKey: boolean; timeoutSec: number; maxResults: number; webFetchEnabled: boolean; }
+// CR-093/CR-138：AI 本地与联网搜索——联网后端配置、本地授权目录
+export interface SearchConfig {
+  engines: string[];
+  timeout: number;
+  maxResults: number;
+  cacheTtl: number;
+  market: string;
+  safeSearch: "off" | "moderate" | "strict";
+  webFetch: boolean;
+  tavilyBase: string;
+  hasTavilyKey: boolean;
+  allEngines: string[];
+  platforms: { id: string; name: string }[];
+}
+export interface EngineTestResult { engine: string; ok: boolean; count?: number; failureClass?: string; elapsedMs?: number; message: string; }
 export const searchConfigGet = () => invoke<SearchConfig>("search_config_get");
-export const searchConfigSet = (input: { backend: "default" | "tavily"; tavilyBaseUrl?: string; tavilyKey?: string; timeoutSec?: number; maxResults?: number; webFetchEnabled?: boolean }) =>
-  invoke<void>("search_config_set", { backend: input.backend, tavilyBaseUrl: input.tavilyBaseUrl ?? null, tavilyKey: input.tavilyKey ?? null, timeoutSec: input.timeoutSec ?? null, maxResults: input.maxResults ?? null, webFetchEnabled: input.webFetchEnabled ?? null });
+export const searchConfigSet = (input: {
+  engines?: string[]; tavilyBaseUrl?: string; tavilyKey?: string;
+  timeoutSec?: number; maxResults?: number; cacheTtlMin?: number;
+  safeSearch?: string; bingMarket?: string; webFetchEnabled?: boolean;
+}) =>
+  invoke<void>("search_config_set", {
+    engines: input.engines ?? null,
+    tavilyBaseUrl: input.tavilyBaseUrl ?? null,
+    tavilyKey: input.tavilyKey ?? null,
+    timeoutSec: input.timeoutSec ?? null,
+    maxResults: input.maxResults ?? null,
+    cacheTtlMin: input.cacheTtlMin ?? null,
+    safeSearch: input.safeSearch ?? null,
+    bingMarket: input.bingMarket ?? null,
+    webFetchEnabled: input.webFetchEnabled ?? null,
+  });
+export const searchEngineTest = (engine: string) => invoke<EngineTestResult>("search_engine_test", { engine });
 // CR-104：本地搜索改为会话级授权——默认项目根，额外目录仅本会话有效。
 export interface SearchSessionScope { projectRoot: string | null; extraDirs: string[]; permissionMode: string }
 export const searchSessionScopeGet = (sessionId: string) => invoke<SearchSessionScope>("search_session_scope_get", { sessionId });

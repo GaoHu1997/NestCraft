@@ -2,7 +2,8 @@
 // 数据来自 kb_cards_graph（卡片文件为权威，SQLite 为投影）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  kbCardCreate, kbCardReviewQueue, kbCardSetStatus, kbCardsGraph, kbCardHubMembers, kbCardHubSet,
+  kbCardCreate, kbCardDelete, kbCardPromoteEntities, kbCardRestore, kbCardRecycleList, kbCardReviewQueue, kbCardSetStatus, kbCardsGraph, kbCardHubMembers, kbCardHubSet,
+  kbCardsExtract, kbCardsExtractModel, kbCardsFaces, kbCardsQuality, kbCardsSearch, type CardFaces, type CardQuality, type CardSearchResult,
   type CardInput, type CardLink, type CardType, type KnowledgeCard,
 } from '../../api/knowledge-cards';
 import './card-graph.css';
@@ -85,6 +86,12 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
   const [queue, setQueue] = useState<KnowledgeCard[]>([]);
   const [members, setMembers] = useState<{ hub: KnowledgeCard; items: KnowledgeCard[] } | null>(null);
   const [creating, setCreating] = useState(false);
+  const [quality, setQuality] = useState<CardQuality | null>(null);
+  const [faces, setFaces] = useState<CardFaces | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [searchResult, setSearchResult] = useState<CardSearchResult | null>(null);
+  const [notice, setNotice] = useState('');
+  const [recycle, setRecycle] = useState<KnowledgeCard[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -291,6 +298,44 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     try { setMembers({ hub, items: await kbCardHubMembers(libraryId, hub.cardId) }); } catch { setMembers({ hub, items: [] }); }
   };
 
+  const runModelExtract = async () => {
+    setBusy(true); setNotice('');
+    try {
+      const summary = await kbCardsExtractModel(libraryId, noteId ?? null);
+      setNotice(`模型生成 ${summary.created} 张候选卡${summary.skipped ? `，跳过 ${summary.skipped} 张` : ''}`);
+      setRefresh(value => value + 1);
+    } catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
+    finally { setBusy(false); }
+  };
+  const runExtract = async () => {
+    setBusy(true); setNotice('');
+    try {
+      const summary = await kbCardsExtract(libraryId, noteId ?? null);
+      setNotice(`已生成 ${summary.created} 张候选卡${summary.skipped ? `，跳过重复 ${summary.skipped} 张` : ''}`);
+      setRefresh(value => value + 1);
+    } catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
+    finally { setBusy(false); }
+  };
+  const runSearch = async () => {
+    if (!searchText.trim()) { setSearchResult(null); return; }
+    try { setSearchResult(await kbCardsSearch(libraryId, searchText.trim())); } catch { setSearchResult({ query: searchText, hubs: [], cards: [], fallback: true }); }
+  };
+  const openRecycle = async () => {
+    try { setRecycle(await kbCardRecycleList(libraryId)); } catch { setRecycle([]); }
+  };
+  const promoteEntities = async () => {
+    setBusy(true); setNotice('');
+    try { const summary = await kbCardPromoteEntities(libraryId); setNotice(`已生成 ${summary.created} 张概念卡候选`); setRefresh(value => value + 1); }
+    catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
+    finally { setBusy(false); }
+  };
+  const openFaces = async () => {
+    try { setFaces(await kbCardsFaces(libraryId)); } catch { setFaces(null); }
+  };
+  const openQuality = async () => {
+    try { setQuality(await kbCardsQuality(libraryId)); } catch { setQuality(null); }
+  };
+
   const submit = async (input: CardInput) => {
     setBusy(true); setFormError('');
     try {
@@ -309,8 +354,22 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     <div className="cg-top">
       <div className="cg-title">知识卡片图<span>实体已并入卡片</span></div>
       <div className="cg-legend" role="group" aria-label="按类型筛选">{TYPE_ORDER.map(type => <span key={type}><i style={{ background: TYPE_META[type].color }} />{TYPE_META[type].label}</span>)}</div>
+      <input className="cg-search" value={searchText} placeholder="搜卡片或方法…" onChange={event => setSearchText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void runSearch(); }} aria-label="检索卡片" />
+      <button type="button" className="btn sm cg-review" onClick={() => void runExtract()} disabled={busy}>规则抽取</button>
+      <button type="button" className="btn sm cg-review" onClick={() => void runModelExtract()} disabled={busy}>模型抽取</button>
+      <button type="button" className="btn sm cg-review" onClick={() => void openFaces()}>面</button>
+      <button type="button" className="btn sm cg-review" onClick={() => void openQuality()}>质量</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openQueue()}>待审阅<b>{queue.length || ''}</b></button>
+      <button type="button" className="btn sm cg-review" onClick={() => void openRecycle()}>回收站</button>
     </div>
+    {notice && <div className="cg-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
+    {searchResult && <aside className="cg-panel" aria-label="卡片检索结果">
+      <header><h2>检索 · {searchResult.query}</h2><button type="button" className="btn sm" aria-label="关闭检索结果" onClick={() => setSearchResult(null)}>×</button></header>
+      <div className="cg-panel-body">
+        {searchResult.fallback && <p className="caption">未命中枢纽卡，已回退到卡片/切片检索。</p>}
+        {searchResult.cards.length ? <ul>{searchResult.cards.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setSearchResult(null); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.status}{searchResult.hubs.some(hub => hub.cardId === card.cardId) ? ' · 枢纽' : ''}</small></button></li>)}</ul> : <p className="caption">没有命中的卡片。</p>}
+      </div>
+    </aside>}
     {entityFilter && <div className="cg-filter"><span>只看提到「{entityFilter}」的卡片</span><button type="button" aria-label="清除实体筛选" onClick={() => setEntityFilter(null)}>×</button></div>}
     {title && <div className="cg-state" role={error ? 'alert' : 'status'}><p>{title}</p>{error?.kind === 'error' && <button type="button" className="btn sm" onClick={() => setRefresh(value => value + 1)}>重试</button>}</div>}
     {!pending && !error && !active.length && <div className="cg-state" role="status"><p>还没有卡片。</p><p className="caption">从文档选区新建第一张卡，或把编纂页拆为卡片。</p></div>}
@@ -332,12 +391,41 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
         <div className="cg-actions">
           {selectedCard.status === 'proposed' && <><button type="button" className="btn sm primary" disabled={busy} onClick={() => { setBusy(true); void kbCardSetStatus(libraryId, selectedCard.cardId, 'active').then(() => setRefresh(value => value + 1)).finally(() => setBusy(false)); }}>接受卡片</button><button type="button" className="btn sm" disabled={busy} onClick={() => { setBusy(true); void kbCardSetStatus(libraryId, selectedCard.cardId, 'retracted').then(() => setRefresh(value => value + 1)).finally(() => setBusy(false)); }}>拒绝</button></>}
           {hubIds.has(selectedCard.cardId) && <button type="button" className="btn sm" onClick={() => void openMembers(selectedCard)}>管理枢纽成员</button>}
+          <button type="button" className="btn sm" onClick={() => { if (window.confirm('删除这张卡片？会进入卡片回收站，可恢复。')) { void kbCardDelete(libraryId, selectedCard.cardId).then(() => { setSelected(null); setRefresh(value => value + 1); }); } }}>删除卡片</button>
         </div>
       </div>
     </aside>}
     {queueOpen && <aside className="cg-panel" aria-label="待审阅卡片">
       <header><h2>待审阅卡片 {queue.length ? `· ${queue.length}` : ''}</h2><button type="button" className="btn sm" aria-label="关闭待审阅" onClick={() => setQueueOpen(false)}>×</button></header>
       <div className="cg-panel-body" onScroll={event => { const target = event.currentTarget; target.classList.add('scrolling'); window.clearTimeout((target as HTMLElement & { _t?: number })._t); (target as HTMLElement & { _t?: number })._t = window.setTimeout(() => target.classList.remove('scrolling'), 700); }}>{queue.length ? <ul>{queue.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setQueueOpen(false); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.relativeUri}</small></button><button type="button" className="btn sm" onClick={() => { void kbCardSetStatus(libraryId, card.cardId, 'active').then(() => { setQueue(items => items.filter(item => item.cardId !== card.cardId)); setRefresh(value => value + 1); }); }}>接受</button></li>)}</ul> : <p className="caption">没有待审阅的候选卡。</p>}</div>
+    </aside>}
+    {recycle && <aside className="cg-panel" aria-label="卡片回收站">
+      <header><h2>卡片回收站</h2><button type="button" className="btn sm" aria-label="关闭卡片回收站" onClick={() => setRecycle(null)}>×</button></header>
+      <div className="cg-panel-body">{recycle.length ? <ul>{recycle.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setRecycle(null); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · 已删除</small></button><button type="button" className="btn sm" onClick={() => { void kbCardRestore(libraryId, card.cardId).then(() => { setRecycle(items => items ? items.filter(item => item.cardId !== card.cardId) : items); setRefresh(value => value + 1); }); }}>恢复</button></li>)}</ul> : <p className="caption">回收站是空的。</p>}</div>
+    </aside>}
+    {faces && <aside className="cg-panel" aria-label="枢纽面视图">
+      <header><h2>面 · 枢纽视图</h2><button type="button" className="btn sm" aria-label="关闭面视图" onClick={() => setFaces(null)}>×</button></header>
+      <div className="cg-panel-body">
+        {faces.hubs.length ? <ul>{faces.hubs.map(hub => <li key={hub.hubId}><button type="button" onClick={() => { setSelected(hub.hubId); setFaces(null); }}>{hub.title}<small>{TYPE_META[hub.cardType].label}枢纽 · {hub.memberCount} 张成员卡{hub.predicates.length ? ' · ' + hub.predicates.map(([name, count]) => `${PREDICATE_LABEL[name] ?? name} ${count}`).join(' / ') : ''}</small></button></li>)}</ul> : <p className="caption">还没有方法卡或概念卡作为枢纽。</p>}
+        <p className="caption">未归入任何枢纽的卡片：{faces.uncategorized} 张。</p>
+      </div>
+    </aside>}
+    {quality && <aside className="cg-panel" aria-label="卡片质量">
+      <header><h2>卡片质量</h2><button type="button" className="btn sm" aria-label="关闭质量面板" onClick={() => setQuality(null)}>×</button></header>
+      <div className="cg-panel-body">
+        <ul className="cg-stats">
+          <li><b>{quality.total}</b><span>卡片总数</span></li>
+          <li><b>{quality.active}</b><span>生效</span></li>
+          <li><b>{quality.proposed}</b><span>待审阅</span></li>
+          <li><b>{quality.stale}</b><span>证据过期</span></li>
+          <li><b>{quality.orphan}</b><span>孤儿卡</span></li>
+          <li><b>{Math.round(quality.anchorCurrentRate * 100)}%</b><span>锚点命中</span></li>
+          <li><b>{Math.round(quality.hubCoverage * 100)}%</b><span>枢纽覆盖</span></li>
+          <li><b>{quality.duplicateAssertions}</b><span>重复断言</span></li>
+        </ul>
+        <p className="caption">数值来自实时查询；锚点命中为逐字复核。</p>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void promoteEntities()}>提升高频实体为概念卡</button>
+      </div>
     </aside>}
     {members && <aside className="cg-panel" aria-label="枢纽成员">
       <header><h2>枢纽成员 · {members.hub.title}</h2><button type="button" className="btn sm" aria-label="关闭枢纽成员" onClick={() => setMembers(null)}>×</button></header>

@@ -275,7 +275,12 @@ pub fn provider_save(app: tauri::AppHandle, draft: ProviderDraft) -> Result<Stri
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut secrets = secrets_read(&app)?;
+    // BUG-046：并发写冲突（如知识库后台正在发布快照）改回可识别文案，
+    // 让前端提示「可直接重试」，而不是让用户以为配置损坏。
     save_provider_inner(conn, draft, &mut secrets, |map| secrets_write(&app, map))
+        .map_err(|error| if db::is_busy_error(&error) {
+            format!("数据正被另一项任务占用，请稍后重试（并发写冲突）：{error}")
+        } else { error })
 }
 
 fn check_owned_ids<'a>(conn: &rusqlite::Connection, table: &str, pid: &str, ids: impl Iterator<Item = Option<&'a str>>) -> Result<(), String> {
@@ -326,7 +331,10 @@ fn save_provider_inner(
     if draft.id.is_none() && (pid.len() > 128 || !pid.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) {
         return Err("供应商ID仅允许字母、数字、短横线、下划线和点，最多128字符".into());
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // BUG-046：本事务先读后写。DEFERRED 在 WAL 下先取读快照，写升级若遇并发提交会返回
+    // SQLITE_BUSY_SNAPSHOT，且不经过 busy handler——busy_timeout 设多大都不会等。
+    // 改为 IMMEDIATE：事务开始即取写锁，冲突走 busy handler 等待。
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     if draft.id.is_none() && tx.query_row("SELECT COUNT(*) FROM provider WHERE id=?1", [&pid], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())? != 0 {
         return Err("供应商 ID 已存在".into());
     }
@@ -422,7 +430,8 @@ fn save_provider_inner(
 pub fn provider_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // BUG-046：同样先读后写（provider_secret_refs/unreferenced_secrets 在事务内查询），改 IMMEDIATE。
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     let refs = provider_secret_refs(&tx, &id)?;
     tx.execute("DELETE FROM provider WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
     // 先提交 DB，避免失败时删除仍在使用的密钥；只清理目标独占的 secretRef。
@@ -461,7 +470,8 @@ pub fn provider_key_reveal(app: tauri::AppHandle, provider_id: String, key_id: S
 
 /// 独立事务只写顺序；完整唯一集合防止跨供应商、遗漏或部分更新。
 fn reorder_inner(conn: &rusqlite::Connection, provider_id: Option<&str>, ids: &[String]) -> Result<(), String> {
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // BUG-046：排序先查完整 ID 集合再写，属先读后写，改 IMMEDIATE。
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     let sql = if provider_id.is_some() { "SELECT id FROM model WHERE providerId=?1" } else { "SELECT id FROM provider" };
     let expected: BTreeSet<String> = {
         let mut stmt = tx.prepare(sql).map_err(|e| e.to_string())?;
@@ -1524,5 +1534,135 @@ mod tests {
         assert!(model_candidates_from(&providers).is_empty());
         assert!(resolve_for_cli(&providers, "p-disabled", "codex", "remote-model").unwrap_err().contains("已停用"));
         assert!(resolve_for_cli(&providers, "p-missing", "codex", "remote-model").unwrap_err().contains("不存在"));
+    }
+}
+
+/// BUG-046：共享主连接在并发写者持锁时必须等待 busy_timeout，而不是立即失败。
+/// Rusqlite 的 Connection 不可跨线程移动，因此持锁方在子线程内完成「加锁-保持-释放」，
+/// 主线程在同一时刻对同一文件发起写事务，以此复现真实并发。
+#[cfg(test)]
+mod bug046_lock_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, Instant};
+
+    fn temp_db(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nestcraft-bug046-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("workbench.db")
+    }
+
+    fn open_main(path: &Path) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        // 与 db.rs::init_connection 保持一致。
+        conn.busy_timeout(Duration::from_millis(crate::db::BUSY_TIMEOUT_MS)).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS probe(x INTEGER)").unwrap();
+        conn
+    }
+
+    /// 子线程：持 IMMEDIATE 写锁 hold_ms 后提交。
+    fn hold_lock(path: std::path::PathBuf, hold_ms: u64, barrier: Arc<Barrier>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let holder = rusqlite::Connection::open(&path).unwrap();
+            holder.busy_timeout(Duration::from_millis(0)).unwrap();
+            let tx = rusqlite::Transaction::new_unchecked(&holder, rusqlite::TransactionBehavior::Immediate).unwrap();
+            tx.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+            barrier.wait();
+            std::thread::sleep(Duration::from_millis(hold_ms));
+            tx.commit().unwrap();
+        })
+    }
+
+    /// AC-BUG046-01/02：持锁方保持 400ms，主连接 IMMEDIATE 写应等待后成功。
+    #[test]
+    fn main_connection_waits_for_concurrent_writer_instead_of_failing_immediately() {
+        let path = temp_db("wait");
+        let main = open_main(&path);
+        let barrier = Arc::new(Barrier::new(2));
+        let handle = hold_lock(path.clone(), 400, barrier.clone());
+        barrier.wait();
+
+        let started = Instant::now();
+        let result = (|| -> Result<(), String> {
+            let tx = rusqlite::Transaction::new_unchecked(&main, rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            tx.execute("INSERT INTO probe VALUES (2)", []).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        })();
+        let waited = started.elapsed();
+        handle.join().unwrap();
+
+        assert!(result.is_ok(), "IMMEDIATE + busy_timeout 应等待后成功，实际：{result:?}");
+        assert!(waited >= Duration::from_millis(250), "应真实等待持锁方释放，实际仅 {waited:?}");
+        let rows: i64 = main.query_row("SELECT COUNT(*) FROM probe", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 2, "持锁方与主连接的写入都应落库");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// 负向对照：把同一场景换成 DEFERRED 先读后写，验证原缺陷机制仍然存在。
+    /// 该用例固定根因，防止有人把事务改回 DEFERRED。
+    #[test]
+    fn deferred_read_then_write_does_not_enjoy_the_same_waiting() {
+        let path = temp_db("deferred");
+        let main = open_main(&path);
+        let barrier = Arc::new(Barrier::new(2));
+        let handle = hold_lock(path.clone(), 400, barrier.clone());
+        barrier.wait();
+
+        let started = Instant::now();
+        let outcome = (|| -> Result<(), String> {
+            let tx = main.unchecked_transaction().map_err(|e| e.to_string())?;
+            tx.query_row("SELECT COUNT(*) FROM probe", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+            tx.execute("INSERT INTO probe VALUES (2)", []).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        })();
+        let elapsed = started.elapsed();
+        handle.join().unwrap();
+
+        if let Err(error) = &outcome {
+            assert!(crate::db::is_busy_error(error), "并发失败应可识别，实际：{error}");
+            assert!(elapsed < Duration::from_millis(250), "DEFERRED 升级不应等待 busy_timeout，实际 {elapsed:?}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// AC-BUG046-07：超时失败方整体回滚，不留下部分写入；成功方写入保留。
+    #[test]
+    fn busy_timeout_expiry_rolls_back_without_partial_rows() {
+        let path = temp_db("rollback");
+        let main = open_main(&path);
+        let barrier = Arc::new(Barrier::new(2));
+        let handle = hold_lock(path.clone(), 600, barrier.clone());
+        barrier.wait();
+
+        let result = (|| -> Result<(), String> {
+            let local = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+            local.busy_timeout(Duration::from_millis(100)).map_err(|e| e.to_string())?;
+            let local_tx = rusqlite::Transaction::new_unchecked(&local, rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            local_tx.execute("INSERT INTO probe VALUES (200)", []).map_err(|e| e.to_string())?;
+            local_tx.execute("INSERT INTO probe VALUES (201)", []).map_err(|e| e.to_string())?;
+            local_tx.commit().map_err(|e| e.to_string())
+        })();
+        handle.join().unwrap();
+
+        assert!(result.is_err(), "持锁 600ms 而等待仅 100ms，应超时失败");
+        assert!(crate::db::is_busy_error(&result.unwrap_err()), "超时应被识别为并发冲突");
+        let partial: i64 = main.query_row("SELECT COUNT(*) FROM probe WHERE x IN (200,201)", [], |r| r.get(0)).unwrap();
+        assert_eq!(partial, 0, "失败方不得留下部分写入");
+        let kept: i64 = main.query_row("SELECT COUNT(*) FROM probe WHERE x=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1, "成功方写入必须保留");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// AC-BUG046-04：并发错误必须可被识别，供上层给出可重试提示。
+    #[test]
+    fn busy_errors_are_recognisable() {
+        assert!(crate::db::is_busy_error("database is locked"));
+        assert!(crate::db::is_busy_error("SQLITE_BUSY_SNAPSHOT"));
+        assert!(crate::db::is_busy_error("database table is locked: provider"));
+        assert!(!crate::db::is_busy_error("供应商不存在"));
+        assert!(!crate::db::is_busy_error("UNIQUE constraint failed: model.modelId"));
     }
 }

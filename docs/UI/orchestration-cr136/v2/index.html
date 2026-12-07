@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>AI 编排草稿与提示词规范 · CR-136 v2</title>
+  <link rel="icon" type="image/png" href="../../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="../../workbench-v4/scrollbar.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="../../仿真原型UI.html" aria-label="返回唯一原型入口">
+      <span class="brand-mark" aria-hidden="true">N</span>
+      <span class="brand-copy"><b>栖造</b><small>NestCraft</small></span>
+    </a>
+    <span class="crumb">项目 / 任务 / <b>编排</b></span>
+    <span class="topbar-spacer"></span>
+    <span class="demo-tag">设计演示 · 合成样例</span>
+    <button class="icon-btn" id="themeBtn" type="button" aria-label="切换主题">◐</button>
+  </header>
+
+  <div class="app-shell">
+    <aside class="project-rail" aria-label="项目导航">
+      <div class="project-card">
+        <span class="project-mark" aria-hidden="true">AI</span>
+        <div><strong>AI_Delelovelop</strong><small>编码项目 · 本地目录</small></div>
+      </div>
+      <nav class="task-nav" aria-label="任务二级菜单">
+        <button type="button" data-nav="records">派发 <span>12</span></button>
+        <button type="button" data-nav="plan" class="on" aria-current="page">编排</button>
+      </nav>
+      <div class="rail-section">
+        <span class="rail-label">本次任务</span>
+        <button type="button" class="rail-item is-active" data-direction="reverse">源码逆向 · 需求候选</button>
+        <button type="button" class="rail-item" data-direction="forward">正向开发 · 待创建</button>
+      </div>
+      <div class="rail-note">
+        <b>节点配置在抽屉里</b>
+        <p>点击节点打开配置；连线上的「＋」选择类型并插入。生成、保存、确认都不会启动任务。</p>
+      </div>
+      <div class="rail-footer">
+        <span class="status-dot"></span>
+        <span>本地工作台</span>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="workspace-head">
+        <div class="title-block">
+          <div class="eyebrow">任务编排</div>
+          <h1 id="pageTitle">源码逆向</h1>
+          <p id="pageSub">AI 生成可编辑草稿；你确认后，才按节点所选 CLI 执行。</p>
+        </div>
+        <div class="head-actions">
+          <div class="direction-switch" role="group" aria-label="编排方向">
+            <button type="button" data-direction="forward">正向</button>
+            <button type="button" data-direction="reverse" aria-pressed="true">逆向</button>
+          </div>
+          <button class="btn" id="generateBtn" type="button">AI 生成编排</button>
+          <button class="btn" id="saveBtn" type="button">保存草稿</button>
+          <button class="btn primary" id="confirmBtn" type="button">确认计划</button>
+        </div>
+      </header>
+
+      <section class="plan-strip" id="planStrip" aria-live="polite">
+        <div class="plan-main">
+          <span class="status-pill" id="planStatus">AI 草稿 · 未确认</span>
+          <strong id="planTitle">AI 生成 8 个节点</strong>
+          <span id="planMeta">只读取源码清单，未读取正文；尚未创建运行。</span>
+        </div>
+        <span class="hash" id="planHash">plan: 9f3c…a71e</span>
+      </section>
+
+      <section class="canvas-panel" aria-label="编排画布">
+        <header class="canvas-head">
+          <div>
+            <h2>流程结构</h2>
+            <p id="flowSummary">8 个节点 · 2 路并行分支 · 人工审核收尾</p>
+          </div>
+          <div class="canvas-head-side">
+            <div class="legend" aria-label="节点图例">
+              <span><i class="dot exec"></i>执行</span>
+              <span><i class="dot review"></i>评审</span>
+              <span><i class="dot branch"></i>分支</span>
+              <span><i class="dot human"></i>人工</span>
+            </div>
+            <div class="canvas-tools" aria-label="画布缩放">
+              <button type="button" data-zoom="out" aria-label="缩小画布">−</button>
+              <span id="zoomLabel" aria-live="polite">100%</span>
+              <button type="button" data-zoom="in" aria-label="放大画布">＋</button>
+              <button class="fit" type="button" data-zoom="fit" title="适应画布宽度">适应</button>
+            </div>
+          </div>
+        </header>
+
+        <div class="flow-scroll" id="flowScroll" tabindex="0">
+          <div class="flow-lane" id="flowLane"></div>
+          <div class="empty-state" id="emptyState" hidden>
+            <div class="empty-mark">AI</div>
+            <h2>让 AI 先给一份编排草稿</h2>
+            <p>它只读取项目元数据和源码清单，评估可用 CLI、模型和业务域后拆节点。你可以修改任何一项，确认后才执行。</p>
+            <div class="empty-actions">
+              <button class="btn primary" type="button" data-action="generate">AI 生成编排</button>
+              <button class="btn" type="button" data-action="manual-draft">手动新建</button>
+            </div>
+            <div class="empty-note">不会读取源码正文 · 不会发送模型请求 · 不会启动任务</div>
+          </div>
+        </div>
+
+        <div class="send-confirm" id="sendConfirm" hidden>
+          <span class="send-icon" aria-hidden="true">!</span>
+          <div class="send-copy">
+            <b>源码发送确认</b>
+            <p id="sendSummary">只发送本次冻结清单内的允许源码；执行前仍会复核路径与权限。</p>
+          </div>
+          <div class="send-targets" id="sendTargets" aria-label="本次执行目标"></div>
+        </div>
+
+        <footer class="canvas-foot">
+          <span class="hash" id="executorSummary">执行器：Codex × 4 · 人工审核 × 1</span>
+          <span class="foot-spacer"></span>
+          <label class="consent" id="consentWrap" hidden>
+            <input type="checkbox" id="consent">
+            我确认向所示目标发送本次允许的源码
+          </label>
+          <button class="btn danger-outline" id="startBtn" type="button" disabled>开始逆向</button>
+        </footer>
+      </section>
+
+      <footer class="workspace-foot">
+        <span>UI-CR136-v2 · 设计演示</span>
+        <span><span id="scopeLabel">只读源码范围</span>：<b id="scopeCount">1,284 个文件</b></span>
+        <span>预算：<b id="budgetText">4 个分析分片 · 最长 20 分钟</b></span>
+        <span class="foot-spacer"></span>
+        <span class="foot-status" id="footStatus">未执行</span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="add-menu-scrim" id="addMenuScrim" hidden></div>
+  <div class="add-menu" id="addMenu" role="dialog" aria-label="选择节点类型" hidden></div>
+
+  <div class="drawer-scrim" id="drawerScrim" hidden></div>
+  <aside class="config-drawer" id="configDrawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" hidden>
+    <div id="drawerContent"></div>
+  </aside>
+
+  <dialog class="modal" id="generateModal" aria-labelledby="generateTitle">
+    <form method="dialog" class="modal-card">
+      <header>
+        <div>
+          <span class="eyebrow">AI 生成编排</span>
+          <h2 id="generateTitle">先给一份草稿，不直接执行</h2>
+        </div>
+        <button class="icon-btn" value="cancel" aria-label="关闭">×</button>
+      </header>
+      <div class="modal-body">
+        <div class="field">
+          <label for="plannerModel">规划模型</label>
+          <select id="plannerModel">
+            <option>已登记模型 · 编排专用</option>
+            <option>已登记模型 · 长上下文</option>
+          </select>
+          <small>规划模型只读取项目元数据和源码清单，不读取源码正文。</small>
+        </div>
+        <div class="field">
+          <label for="nodeLimit">编排规模</label>
+          <select id="nodeLimit">
+            <option value="standard">标准 · 含执行、评审、分支与人工门</option>
+            <option value="minimal">最小 · 只保留关键步骤</option>
+            <option value="deep">深度 · 四路并行分片</option>
+          </select>
+          <small>AI 会按业务域分片，不按文件数量拆节点；每个节点的 CLI 和模型都可修改。</small>
+        </div>
+        <div class="callout">
+          <b>生成后仍是草稿</b>
+          <p>不会启动 CLI、不会创建运行、不会发送源码。生成后点击任意节点打开配置抽屉，修改类型、CLI、模型、提示词和依赖。</p>
+        </div>
+      </div>
+      <footer>
+        <button class="btn" value="cancel">取消</button>
+        <button class="btn primary" id="modalGenerate" value="default">生成草稿</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

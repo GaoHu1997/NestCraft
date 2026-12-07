@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>默认逆向流程 · v3 整轮验收设计演示</title>
+  <link rel="icon" href="../../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="../../workbench-v4/scrollbar.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar"><a class="brand" href="../../仿真原型UI.html"><img src="../../brand-assets-v2/logo-sail.png" width="28" height="28" alt="">栖造</a><span>项目 / 任务 / 编排</span><span class="spacer"></span><small>设计演示 · 合成夹具 · 不执行真实逆向</small><button id="themeBtn" aria-label="切换主题">◐</button></header>
+  <div class="shell">
+    <aside class="rail"><strong>示例项目</strong><p>编码项目 · 本地目录</p><a href="../../仿真原型UI.html?design=orchestration-cr136">通用编排</a><b>源码逆向</b><p>默认模板 → 按项目微调</p><div class="note">候选、轮次与计数都是固定合成样例，用于评审流程和状态。未读取本仓库，也未连接模型。</div></aside>
+    <main>
+      <header class="page-head"><div><small>任务编排 / 默认逆向模板</small><h1>从代码恢复业务能力</h1><p>先取证，生成完整需求树和设计草稿，再整轮源码验收、汇总返工并逐项接纳。</p></div><div class="actions"><button id="reverseBtn">逆向 · 创建模板</button><button id="saveBtn">保存草稿</button><button class="primary" id="confirmBtn">确认计划</button></div></header>
+      <section class="profile-box"><div class="controls"><label>项目画像 <select id="profile"><option value="frontend_only">纯前端</option><option value="backend_only">纯后端</option><option value="fullstack" selected>前后端</option><option value="desktop_app">桌面应用</option><option value="cli_or_service">命令／服务</option><option value="unknown">待识别</option></select></label><label><input type="checkbox" id="integration" checked> 检测到数据／集成表面</label><span class="spacer"></span><label>状态演示 <select id="fixture"><option value="draft">模板草稿</option><option value="running">正在取证</option><option value="failed">产物校验失败</option><option value="partial">覆盖不完整</option><option value="ready">待人工核对</option><option value="accept_round1">验收第1轮 · 全轮问题返工</option><option value="accept_round2">验收第2轮 · 旧问题关闭与新问题</option><option value="accept_limit">验收第3轮 · 上限未通过</option><option value="accept_passed">三轮内验收通过</option><option value="legacy_v2">旧版 v2 运行（无验收字段）</option><option value="empty">空目录</option><option value="no_config">未配置模型</option><option value="no_permission">无目录权限</option></select></label></div><p id="profileReason"></p><details><summary>查看本次适配依据与范围</summary><div id="adaptation"></div></details></section>
+      <div class="plan-strip" role="status"><b id="planStatus">模板草稿 · 未确认</b><span id="planMeta"></span><span class="spacer"></span><code id="templateVersion">reverse-default@3</code></div>
+      <div class="body-grid">
+        <section class="panel"><header class="panel-head"><div><h2>默认流程</h2><p id="flowSummary"></p></div><small>点击节点查看职责与出口</small></header><div class="flow-scroll" id="flowScroll" tabindex="0"><div id="flow"></div></div></section>
+        <section class="panel"><header class="panel-head"><h2>候选与质量</h2><span class="tag">演示数据</span></header><div class="result-scroll" id="resultScroll" tabindex="0"><div id="result"></div></div></section>
+      </div>
+      <footer class="start-bar"><div><b id="startNote">草稿不会执行</b><p>使用项目已绑定配置；实际开始前复核计划、源码范围及发送同意。</p></div><button class="primary" id="startBtn" disabled>开始逆向 · 演示</button></footer>
+      <p class="toast" id="toast" role="status"></p>
+    </main>
+  </div>
+  <dialog id="consentDialog"><header><h2>确认源码发送</h2><button data-close="consentDialog" aria-label="关闭确认">×</button></header><div class="dialog-body"><p>计划已确认。以下范围只用于演示，实际运行由平台复核冻结清单。</p><dl><dt>范围</dt><dd>已授权产品源码；排除 docs、测试、历史、缓存及敏感区域</dd><dt>模型</dt><dd>项目已绑定模型（合成配置）</dd><dt>微调</dt><dd>仅已确认模板槽位内适配；增加发送范围、执行器或预算需重新确认。</dd></dl><label class="check"><input id="consent" type="checkbox"> 同意将本次允许范围发送给所选模型</label></div><footer><button data-close="consentDialog">返回查看</button><button class="primary" id="consentBtn" disabled>保留本次同意 · 演示</button></footer></dialog>
+  <dialog id="nodeDialog"><header><h2 id="nodeHeading">节点配置</h2><button data-close="nodeDialog" aria-label="关闭节点">×</button></header><div class="dialog-body node-body" id="nodeBody"></div><footer><button data-close="nodeDialog">取消</button><button class="primary" id="nodeSave">保存到草稿</button></footer></dialog>
+  <dialog id="existingDialog"><header><h2>已有模板草稿</h2></header><div class="dialog-body"><p>继续查看当前草稿，或另建一份默认模板。当前编辑保留在原草稿，不会被覆盖。</p></div><footer><button id="keepExisting">继续已有草稿</button><button id="createNew" class="primary">另建模板草稿 · 演示</button></footer></dialog>
+</body>
+</html>

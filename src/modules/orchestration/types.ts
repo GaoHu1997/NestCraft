@@ -1,11 +1,30 @@
 import type { ReviewSession } from "./review-types";
 
-export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "end";
+export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "system" | "human" | "end";
 export type FlowDirection = "forward" | "reverse";
 export type FlowOrigin = "manual" | "ai";
 export interface FlowNode { id: string; type: NodeKind; title: string; x: number; y: number; config: Record<string, unknown> }
 export interface FlowEdge { id: string; from: string; to: string; condition?: string | null }
 export interface FlowDefinition { schemaVersion: number; direction?: FlowDirection; origin?: FlowOrigin; nodes: FlowNode[]; edges: FlowEdge[] }
+export interface ReverseDefaultDraft {
+  definition: FlowDefinition;
+  profile: Record<string, unknown>;
+  sourceFileCount: number;
+  truncated?: boolean;
+  blockers?: string[];
+}
+export const reverseDefaultVersion = "reverse-default@3";
+const reverseDefaultVersions = new Set(["reverse-default@3", "reverse-default@2", "reverse-default@1"]);
+export function reverseDefaultConfig(definition: FlowDefinition | undefined): Record<string, unknown> | undefined {
+  if (definition?.direction !== "reverse") return undefined;
+  const start = definition.nodes.find(node => node.type === "start");
+  const version = start?.config.templateId;
+  return typeof version === "string" && reverseDefaultVersions.has(version) ? start?.config : undefined;
+}
+export const reversePortLabels: Record<string, string> = {
+  r01: "codebase_context:v1", r02: "project_profile:v1", r08: "requirements_validation:v1",
+  r10: "candidate_bundle:v1", r11_accept: "acceptance_report:v1", r11: "semantic_review:v1", r12: "人工核对记录",
+};
 export interface FlowSummary {
   id: string; projectId: string; scope: "code" | "work"; name: string; description: string;
   revision: number; enabled: boolean; publishedVersionId: string | null; versionNo: number | null;
@@ -21,7 +40,7 @@ export interface SourceScope {
   manifestHash: string; fileCount: number; totalBytes: number; paths: string[]; files: SourceFile[];
   truncated: boolean; excludedDirs: string[]; generatedAt: number; note: string;
 }
-export interface PlanExecutor { nodeId: string; title: string; kind: NodeKind; cli: string; providerId: string; model: string; permission: string }
+export interface PlanExecutor { nodeId: string; title: string; kind: NodeKind; cli: string; providerId: string; model: string; effort: string; permission: string }
 export interface PlanPrepare {
   projectId: string; flowId: string; direction: FlowDirection; planHash: string;
   publishedVersionId: string; versionNo: number; executors: PlanExecutor[]; sourceScope: SourceScope | null; blockers: string[];
@@ -41,17 +60,49 @@ export interface NodeRun {
   consumed: unknown; usage: Usage; config: Record<string, unknown>; artifact: Record<string, unknown> | null;
   review: ReviewSession | null;
 }
+export interface NodeMessage {
+  id: string; runId: string; nodeRunId: string; seq: number;
+  role: "user" | "assistant" | "tool_use" | "tool_result";
+  content: string; meta: Record<string, unknown>; createdAt: number;
+}
+export interface AcceptanceIssue {
+  issueId?: string; kind?: string; producerNodeId?: string; expectedChange?: string;
+  evidenceRefs?: unknown[]; entityIds?: string[];
+}
+export interface AcceptanceRound {
+  roundNo: number; roundId?: string; maxAcceptanceRounds?: number; snapshotId?: string;
+  candidateNodeRunId?: string; candidateRevision?: number | string; candidateHash: string;
+  status: string; complete?: boolean; reportHash?: string; report: Record<string, unknown>;
+  receipt?: Record<string, unknown>; plan?: Record<string, unknown> | null;
+  createdAt?: number; updatedAt?: number;
+}
+export interface AcceptanceState {
+  runId: string; rounds: AcceptanceRound[]; latest: AcceptanceRound | null;
+  nextRoundNo: number; maxAcceptanceRounds: number; limitReached: boolean;
+}
+/** 原生候选查询：历史候选可附对应候选哈希的最新验收回执。 */
+export interface ReverseCandidateItem {
+  runId: string; nodeRunId: string; attempt: number; status: string;
+  validationError?: unknown; requirements: Record<string, unknown>;
+  acceptanceReport?: AcceptanceRound & { acceptanceRoundCount?: number };
+}
+export interface ReverseCandidatePage { items: ReverseCandidateItem[]; offset: number; limit: number; total: number; hasMore: boolean }
 export interface RunSummary {
   id: string; projectId: string; flowId: string; name: string; versionId: string; versionNo: number;
   trigger: string; status: string; plannedAt: number | null; startedAt: number | null; endedAt: number | null;
   createdAt: number; reason: string | null; completed: number; total: number; tokens: number | null; cost: number | null;
 }
 export interface RunEvent { seq: number; type: string; payload: Record<string, unknown>; createdAt: number }
-export interface RunDetail extends RunSummary { definition: FlowDefinition; nodes: NodeRun[]; history: NodeRun[]; events: RunEvent[]; edges: Record<string, string> }
+export interface RunDetail extends RunSummary { definition: FlowDefinition; nodes: NodeRun[]; history: NodeRun[]; events: RunEvent[]; edges: Record<string, string>; acceptance?: AcceptanceState | null }
 export interface ProjectFile { path: string; name: string }
 export interface Artifact { runId: string; nodeRunId: string; path: string; createdAt: number; kind: "draft" }
 
-export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行", review: "评审", branch: "分支", join: "汇聚", end: "结束" };
+export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行节点", review: "评审节点", branch: "分支", join: "汇聚", system: "系统步骤", human: "人工门", end: "结束" };
+export const insertableKinds = ["exec", "review", "branch", "join", "system", "human"] as const;
+export type InsertableKind = typeof insertableKinds[number];
+export const isParallelBranch = (node: FlowNode | undefined) => node?.type === "branch" && node.config.mode === "parallel";
+export const usesExecutionCli = (node: FlowNode) => node.type === "exec" || (node.type === "join" && node.config.mode === "model");
+export const systemActions = { checkpoint: "记录检查点", source_manifest: "生成只读清单", input_snapshot: "冻结输入快照", require_input: "校验输入" };
 export const statusLabels: Record<string, string> = {
   pending: "等待", ready: "等待执行槽", queued: "排队中", running: "运行中", succeeded: "成功", failed: "失败",
   cancelled: "已停止", stopping: "停止中", skipped: "已跳过", blocked: "等待上游", waiting_human: "等待人工",

@@ -53,3 +53,7 @@
 ## 实现记录（2026-12-04，P0）
 
 独立工作区 `feature/FEAT-045-knowledge-cards` 已实现卡片文件与投影、逐字锚点校验（`KB_CARD_ANCHOR_NOT_FOUND`/`KB_CARD_ANCHOR_SHORT`）、跨文档枢纽约束（`KB_CARD_HUB_REQUIRED`/`KB_CARD_HUB_MISMATCH`，`contradicts`/`rebuts` 例外）、枢纽成员增删与待审阅状态流转。后端 `cargo check --lib` 通过，前端 `npm run build` 通过；4 项 Rust 单元测试已编译但受本机 `0xc0000139` 影响未执行（既有测试同样失败）。真实 Tauri/WebView2、真实知识库与用户验收未做。
+
+## P4 收尾记录（2026-12-04）
+
+枢纽成员删除后相关跨文档边降级为 `proposed`；高频实体（≥3 张卡）可提升为概念卡候选并回填 `promotedCardId`；删除卡片移入 `.cards/.recycle/` 并可从回收站恢复。Rust 测试已编译（执行受环境阻断），真实 Tauri 未验。

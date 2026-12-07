@@ -390,7 +390,7 @@ pub fn skill_scan_sources(app: tauri::AppHandle) -> Result<Vec<SkillScanGroup>, 
 // ---------- Tool（内置只读注册表） ----------
 
 /// CR-059：pub(crate) 供 ai_tools 单测校验「注册表 ↔ 工具目录」两侧不漂移。
-pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 81] = [
+pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 86] = [
 
     ("browser.tabs", "会话浏览器标签页", "low", "read"),
     ("browser.navigate", "导航已授权网页", "low", "read"),
@@ -399,6 +399,7 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 81] = [
     ("browser.wait", "等待页面条件", "low", "read"),
     ("browser.screenshot", "截取网页图片", "low", "read"),
     ("browser.diagnostics", "网页错误摘要", "low", "read"),
+    ("browser.batch", "工作台侧栏浏览器批量操作", "medium", "exec"),
     ("fs.read", "读取项目内文件", "low", "read"),
     ("workbench.discover_tools", "发现工具组及当前可见工具，不改变业务权限", "low", "read"),
     ("workbench.enable_tool_group", "按会话加载工具组，不增加任何业务授权", "low", "read"),
@@ -416,6 +417,10 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 81] = [
     ("fs.glob", "AI 在授权本地目录内按文件名/路径 glob 查找（只读）", "low", "read"),
     ("web.search", "AI 联网搜索（默认免 key 抓取，可配 Tavily）", "low", "read"),
     ("web.fetch", "AI 抓取网页并转为 Markdown 正文", "low", "read"),
+    ("web.advanced_search", "AI 带时间过滤的联网搜索", "low", "read"),
+    ("web.multi_search", "AI 多引擎并发搜索并合并去重", "low", "read"),
+    ("web.platform_search", "AI 平台检索（GitHub / Hacker News / Stack Overflow）", "low", "read"),
+    ("web.video_search", "AI 视频站内检索（YouTube/Vimeo/Bilibili）", "low", "read"),
     // 项目与需求
     ("workbench.requirement_sources", "读取完整需求源与场景/AC清单；包括未形成树节点的旧文档和问题", "low", "read"),
     ("workbench.requirement_manifest", "编译特性完整义务与缺口，不产生执行授权", "low", "read"),
@@ -526,7 +531,11 @@ pub fn tool_set_enabled(name: String, enabled: bool) -> Result<(), String> {
     if revoke_approvals {
         crate::commands::servers::approvals::invalidate_tool_requests(&tx, &name, now_ms())?;
     }
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e| e.to_string())?;
+    if !enabled && name.starts_with("browser.") {
+        crate::browser::revoke_batches();
+    }
+    Ok(())
 }
 
 // ---------- MCP ----------

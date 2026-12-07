@@ -24,6 +24,10 @@ src-tauri/dist/
 src-tauri/gen/schemas/
 # CR-115：本地验证用的独立 CARGO_TARGET_DIR 构建目录
 target-cr115/
+# 根目录及各会话本地 Cargo 目标目录（构建产物，可重新生成，不应入库）
+/target/
+/target-cr095/
+/target-grok-check/
 # Python 字节码缓存（scripts/*.py 的本地运行产物）
 __pycache__/
 *.pyc
@@ -44,6 +48,9 @@ mockbin/*.cmd
 .tmp-cx-home/
 .tmp-realcli/
 .tmp-cr085/
+# Agent 会话的本地诊断截图与二进制分析副本
+.tmp-codex-diag/
+.tmp-mimo/
 
 # 本地 SQLite 探查临时脚本与输出（不应入库）
 .tmp-dbq*

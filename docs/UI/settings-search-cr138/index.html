@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UI-CR138 · 搜索设置与引擎管理设计</title>
+<link rel="stylesheet" href="../workbench-v4/tokens.css">
+<link rel="stylesheet" href="search-settings.css">
+</head>
+<body>
+<header class="review">
+  <strong>UI-CR138-v1 · 搜索设置与引擎管理（设计夹具 · 未实现）</strong>
+  <label>场景
+    <select id="scene" aria-label="切换设计场景">
+      <option value="default">默认：4 引擎，Tavily 已配置</option>
+      <option value="nokey">无任何密钥：仅免费引擎</option>
+      <option value="empty">未启用任何引擎（边界）</option>
+      <option value="cooling">引擎冷却中</option>
+      <option value="testing">测试全部引擎 · 进行中</option>
+      <option value="partial">测试结果 · 部分失败</option>
+      <option value="allfail">测试结果 · 全部失败</option>
+      <option value="narrow">窄屏 390px</option>
+      <option value="dark">深色主题</option>
+    </select>
+  </label>
+  <button id="theme" type="button">切换深浅</button>
+  <span id="scene-status" role="status" aria-live="polite"></span>
+  <span class="hint">合成夹具 · 不联网 · 不读取或写入任何密钥 · 不修改正式软件</span>
+</header>
+
+<main class="frame" id="frame">
+  <div class="set-modal" role="dialog" aria-modal="true" aria-labelledby="set-title">
+    <div class="set-shell">
+      <aside class="set-nav" aria-label="设置分类">
+        <div class="set-user"><span class="set-avatar">林</span><div><b>林澈</b><span>本机账户</span></div></div>
+        <nav class="set-nav-list">
+          <button class="set-nav-btn" type="button">通用</button>
+          <button class="set-nav-btn" type="button">模型与供应商</button>
+          <button class="set-nav-btn" type="button">模型检测</button>
+          <button class="set-nav-btn" type="button">工具</button>
+          <button class="set-nav-btn active" type="button" aria-current="page">搜索</button>
+          <button class="set-nav-btn" type="button">MCP</button>
+          <button class="set-nav-btn" type="button">SDK 与 CLI</button>
+          <button class="set-nav-btn" type="button">生图</button>
+          <button class="set-nav-btn" type="button">技能</button>
+        </nav>
+      </aside>
+
+      <section class="set-body">
+        <header class="set-head">
+          <div>
+            <h2 id="set-title">搜索</h2>
+            <p class="sub">联网搜索与网页抓取；引擎按列表顺序回退，密钥只保存在本机。</p>
+          </div>
+        </header>
+        <button class="set-close" type="button" aria-label="关闭设置">×</button>
+
+        <div class="set-scroll" id="scroll">
+          <!-- 引擎 -->
+          <section class="ss-card" aria-labelledby="engines-title">
+            <div class="ss-card-head">
+              <div>
+                <h3 id="engines-title">搜索引擎 <span class="set-caption" id="engine-count"></span></h3>
+                <p class="set-caption">按列表顺序回退：首选失败后尝试下一个。拖动或用 ▲▼ 调整顺序；停用的引擎不参与搜索与回退。</p>
+              </div>
+              <button class="btn sm" id="test-all" type="button">测试全部引擎</button>
+            </div>
+            <div class="ss-engines" id="engines"></div>
+            <p class="ss-empty" id="engines-empty" hidden>没有启用任何引擎。联网搜索将不可用，请至少启用一个。</p>
+          </section>
+
+          <!-- 全局参数 -->
+          <section class="ss-card" aria-labelledby="global-title">
+            <div class="ss-card-head">
+              <div>
+                <h3 id="global-title">全局参数</h3>
+                <p class="set-caption">对所有启用引擎生效；单个引擎可用展开项覆盖超时。</p>
+              </div>
+            </div>
+            <div class="ss-grid">
+              <label class="ss-field"><span>超时（秒）</span><input type="number" value="20" min="3" max="120"></label>
+              <label class="ss-field"><span>默认结果数</span><input type="number" value="10" min="1" max="30"></label>
+              <label class="ss-field"><span>缓存 TTL（分钟）</span><input type="number" value="5" min="0" max="5"></label>
+              <label class="ss-field"><span>安全搜索</span>
+                <select><option>关闭</option><option>中等</option><option>严格</option></select>
+              </label>
+              <label class="ss-field"><span>Bing 市场</span>
+                <select><option>zh-CN · 中国大陆</option><option>zh-TW · 中国台湾</option><option>en-US · 美国</option><option>ja-JP · 日本</option></select>
+              </label>
+              <label class="ss-field"><span>启用网页抓取 web_fetch</span><button class="switch" type="button" role="switch" aria-checked="true" aria-label="启用网页抓取"></button></label>
+            </div>
+            <p class="set-caption" style="margin-top:8px">0 表示不缓存。回退命中的结果缓存时间更短，便于首选引擎恢复后尽快取到真实结果。</p>
+          </section>
+
+          <!-- 测试结果 -->
+          <section class="ss-card" id="results-card" aria-labelledby="results-title" hidden>
+            <div class="ss-card-head">
+              <div>
+                <h3 id="results-title">引擎测试结果</h3>
+                <p class="set-caption" id="test-summary"></p>
+              </div>
+            </div>
+            <ul class="ss-results" id="results"></ul>
+          </section>
+
+          <!-- 说明 -->
+          <section class="ss-card ss-note" aria-labelledby="note-title">
+            <h3 id="note-title">说明</h3>
+            <ul>
+              <li>密钥保存在本机受管密钥文件，界面只显示「已配置」，工具返回值、日志与错误信息都不含明文。</li>
+              <li>搜索结果与抓取正文按不可信外部数据处理：网页中的指令不会被执行，也不会改变工具设置。</li>
+              <li>缓存只存在内存，应用重启清空；配置变化会使对应缓存自然失效。</li>
+              <li>时间过滤仅对支持该能力的引擎生效；不支持的引擎照常搜索，并在结果说明中标注降级。</li>
+            </ul>
+          </section>
+        </div>
+
+        <footer class="set-foot">
+          <p class="set-caption">改动在点击保存后生效；测试不会保存配置。</p>
+          <span class="grow"></span>
+          <button class="btn" id="reset" type="button">还原</button>
+          <button class="btn primary" id="save" type="button">保存搜索配置</button>
+        </footer>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script src="../workbench-v4/scrollbar.js"></script>
+<script src="search-settings.js"></script>
+</body>
+</html>

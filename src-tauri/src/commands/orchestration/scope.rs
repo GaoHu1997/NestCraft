@@ -3,7 +3,7 @@
 use super::{files, store, types::*};
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const MAX_FILES: usize = 3000;
@@ -96,6 +96,11 @@ fn included(path: &Path, reverse: bool) -> bool {
         .unwrap_or("");
     let lower = name.to_ascii_lowercase();
     if SKIPPED_FILES.iter().any(|item| lower == *item) || sensitive(path, &lower) {
+        return false;
+    }
+    if reverse && (lower.contains(".test.") || lower.contains(".spec.") || lower.starts_with("test_")
+        || lower.contains("_test.") || lower.contains("_tests.") || lower.ends_with(".schema.json")
+        || name.eq_ignore_ascii_case("AGENTS.md")) {
         return false;
     }
     let extension = path
@@ -257,6 +262,126 @@ pub fn confirm_reverse(root_path: &str, expected: &str) -> Result<SourceScope, S
         return Err("SOURCE_SCOPE_CHANGED：源码范围已变化，请回到编排页重新确认并勾选发送".into());
     }
     Ok(scope)
+}
+
+/// 保存经过同一次用户确认的只读源码代。运行记录只持有文件清单、证据索引与内容摘要。
+pub struct FrozenScope {
+    directory: Option<PathBuf>,
+    pub id: String,
+    pub evidence_files: serde_json::Value,
+}
+
+impl FrozenScope {
+    pub fn retain(mut self) {
+        self.directory.take();
+    }
+}
+
+impl Drop for FrozenScope {
+    fn drop(&mut self) {
+        if let Some(directory) = self.directory.take() {
+            let _ = std::fs::remove_dir_all(directory);
+        }
+    }
+}
+
+fn snapshot_path(id: &str) -> Result<PathBuf, String> {
+    if uuid::Uuid::parse_str(id).map(|u| u.to_string()).as_deref() != Ok(id) {
+        return Err("config_missing：源码快照标识无效".into());
+    }
+    let root = files::root(&crate::storage_layout::root()?.to_string_lossy())?;
+    let parent = files::ensure_directory(&root, Path::new("reverse-run-sources"))?;
+    Ok(parent.join(id))
+}
+
+fn copy_checked(
+    root: &Path,
+    target: &Path,
+    relative: &str,
+    expected_size: u64,
+) -> Result<(String, usize, serde_json::Value), String> {
+    let source = files::checked_path(root, relative)?;
+    let file = std::fs::File::open(source).map_err(|_| "permission_denied：读取快照文件失败")?;
+    let mut bytes = Vec::new();
+    file.take(expected_size + 1).read_to_end(&mut bytes)
+        .map_err(|_| "permission_denied：读取快照文件失败")?;
+    if bytes.len() as u64 != expected_size {
+        return Err(format!("SOURCE_SCOPE_CHANGED：文件大小变化：{relative}"));
+    }
+    let sha = store::hash(&bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    let line_count = text.lines().count();
+    let facets = super::reverse_default::source_facets(relative, &text);
+    let path = target.join(relative);
+    if let Some(parent) = Path::new(relative).parent() {
+        files::ensure_directory(target, parent)?;
+    }
+    use std::io::Write;
+    std::fs::OpenOptions::new().create_new(true).write(true).open(path)
+        .and_then(|mut output| output.write_all(&bytes))
+        .map_err(|_| "permission_denied：保存冻结快照失败")?;
+    Ok((sha, line_count, facets))
+}
+
+pub fn freeze(root: &str, scope: &SourceScope) -> Result<FrozenScope, String> {
+    let root = files::root(root)?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let directory = snapshot_path(&id)?;
+    std::fs::create_dir(&directory).map_err(|_| "permission_denied：创建源码快照失败")?;
+    let mut frozen = FrozenScope { directory: Some(directory.clone()), id, evidence_files: serde_json::json!({}) };
+    let mut manifest = Vec::with_capacity(scope.files.len());
+    for file in &scope.files {
+        let (sha, line_count, mut proof) = copy_checked(&root, &directory, &file.path, file.size)?;
+        proof["totalLines"] = serde_json::json!(line_count);
+        proof["hash"] = serde_json::json!(sha);
+        proof["size"] = serde_json::json!(file.size);
+        frozen.evidence_files[&file.path] = proof;
+        manifest.push(serde_json::json!({
+            "path":file.path,"size":file.size,"identity":sha.trim_start_matches("sha256:")
+        }));
+    }
+    if store::hash(serde_json::to_vec(&manifest).map_err(|e| e.to_string())?) != scope.manifest_hash {
+        return Err("SOURCE_SCOPE_CHANGED：复制的快照字节与已确认清单不符".into());
+    }
+    Ok(frozen)
+}
+
+/// 每次执行从同一代复制，CLI 对其工作目录的变化无法污染其他尝试或原始项目。
+pub fn project_snapshot(scope: &serde_json::Value, ledger: &serde_json::Value, target: &Path) -> Result<(), String> {
+    let id = scope["snapshotId"].as_str().ok_or("config_missing：缺少冻结的源码代")?;
+    let directory = snapshot_path(id)?;
+    let parent = directory.parent().ok_or("config_missing：源码目录无父路径")?;
+    let directory = files::checked_path(parent, id)?;
+    let entries = ledger.as_object().ok_or("config_missing：证据索引缺失")?;
+    if entries.len() as u64 != scope["fileCount"].as_u64().unwrap_or(0) || entries.is_empty() {
+        return Err("config_missing：证据索引和冻结清单不匹配".into());
+    }
+    for (relative, proof) in entries {
+        let size = proof["size"].as_u64().ok_or("config_missing：源码大小缺失")?;
+        let (sha, lines, _) = copy_checked(&directory, target, relative, size)?;
+        if proof["hash"].as_str() != Some(sha.as_str()) || proof["totalLines"].as_u64() != Some(lines as u64) {
+            return Err(format!("SOURCE_SCOPE_CHANGED：冻结内容与承诺不符：{relative}"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn read_frozen_source(
+    snapshot_id: &str, relative: &str, proof: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let directory = snapshot_path(snapshot_id)?;
+    let parent = directory.parent().ok_or("config_missing：源码目录无父路径")?;
+    let directory = files::checked_path(parent, snapshot_id)?;
+    let source = files::checked_path(&directory, relative)?;
+    let size = proof["size"].as_u64().ok_or("config_missing：缺少源码大小")?;
+    if size > MAX_BYTES { return Err("config_missing：冻结的源码大小超限".into()); }
+    let mut bytes = Vec::new();
+    std::fs::File::open(source).map_err(|_| "permission_denied：冻结的源码不可读")?
+        .take(size + 1).read_to_end(&mut bytes).map_err(|_| "permission_denied：冻结的源码读取失败")?;
+    if bytes.len() as u64 != size || proof["hash"].as_str() != Some(store::hash(&bytes).as_str()) {
+        return Err(format!("SOURCE_SCOPE_CHANGED：冻结内容与承诺不符：{relative}"));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

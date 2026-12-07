@@ -20,7 +20,7 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
         label: "知识库",
         tools: &[
             "knowledge_list", "knowledge_search", "knowledge_read",
-            "knowledge_write", "knowledge_publish", "knowledge_delete", "knowledge_read_many", "knowledge_links", "knowledge_graph", "knowledge_entities",
+            "knowledge_write", "knowledge_publish", "knowledge_delete", "knowledge_read_many", "knowledge_links", "knowledge_graph", "knowledge_entities", "knowledge_cards",
             "knowledge_create", "knowledge_update", "knowledge_recycle", "knowledge_restore", "knowledge_operation_status",
 
         ],
@@ -43,8 +43,8 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
         label: "记忆",
         tools: &["memory_search", "memory_save", "memory_list", "memory_forget", "profile_get"],
     },
-    ToolGroup { id: "search", label: "联网搜索", tools: &["web_search", "web_fetch"] },
-    ToolGroup { id: "browser", label: "浏览器", tools: &["browser_tabs", "browser_navigate", "browser_snapshot", "browser_act", "browser_wait", "browser_screenshot", "browser_diagnostics"] },
+    ToolGroup { id: "search", label: "联网搜索", tools: &["web_search", "web_fetch", "advanced_search", "multi_search", "platform_search", "video_search"] },
+    ToolGroup { id: "browser", label: "浏览器", tools: &["browser_tabs", "browser_navigate", "browser_snapshot", "browser_act", "browser_wait", "browser_screenshot", "browser_diagnostics", "browser_batch"] },
     ToolGroup { id: "server", label: "服务器", tools: &["list_servers", "save_server", "ssh_connect", "ssh_disconnect", "ssh_exec", "ssh_exec_status", "server_prepare_upload", "server_prepare_download", "server_prepare_deploy", "server_operation_status", "server_deployment_plan", "server_deployment_status", "server_prepare_software_deployment", "server_request_deployment_approval", "server_reconcile_deployment", "server_cancel_deployment"] },
     ToolGroup { id: "artifacts", label: "已发布产物", tools: &["artifact_publication_list", "artifact_publication_detail", "artifact_publication_read"] },
     ToolGroup { id: "media", label: "生图", tools: &["generate_image"] },

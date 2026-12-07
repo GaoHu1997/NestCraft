@@ -1,12 +1,91 @@
-/* CR-093：设置·搜索页 */
-.set-search { display: flex; flex-direction: column; gap: 16px; }
-.set-search-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
-.set-search-card h3 { margin: 0; font-size: 14px; }
-.set-search-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.set-search-label { min-width: 150px; color: var(--muted, #6b7280); font-size: 13px; }
-.set-search-input { padding: 6px 10px; border: 1px solid var(--border, #d0d7de); border-radius: 6px; background: var(--bg, #fff); color: inherit; font-size: 13px; min-width: 240px; }
-.set-search-input.narrow { min-width: 90px; width: 90px; }
-.set-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
-.set-search-dirs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.set-search-dirs li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; }
-.set-search-dirs .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* CR-138：设置·搜索页（引擎管理）。颜色取自设置弹窗 --set-* 令牌，带回退；
+   滚动沿用设置页 .set-scroll 与全局 scrollbar 机制（UI-SCROLL-001），本文件不新增常显滚动条。 */
+.set-search { display: flex; flex-direction: column; gap: 14px; }
+
+.ss-card { border: 1px solid var(--set-line, #e6e8eb); border-radius: 8px; background: var(--set-surface, #fff); padding: 14px 16px; }
+.ss-card h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.ss-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.ss-card-head > div { min-width: 0; }
+.ss-card-head .set-caption { margin-top: 3px; display: block; }
+.set-search .set-caption { font-size: 11px; color: var(--set-muted, #86909c); }
+
+.ss-engines { display: flex; flex-direction: column; gap: 8px; }
+.ss-engine-wrap { display: flex; flex-direction: column; }
+.ss-engine {
+  display: grid; grid-template-columns: 18px 22px minmax(0, 1fr) auto 24px 32px;
+  align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid var(--set-line-soft, #eff1f3);
+  border-radius: 7px; background: var(--set-surface-2, #fafbfc);
+}
+.ss-engine.is-off { opacity: .62; }
+.ss-drag { width: 18px; height: 22px; padding: 0; border: 0; background: transparent; color: var(--set-muted, #86909c); cursor: grab; font-size: 12px; line-height: 1; letter-spacing: -1px; }
+.ss-drag:hover:not(:disabled) { color: var(--set-ink, #1f2329); }
+.ss-drag:active { cursor: grabbing; }
+.ss-drag:disabled { cursor: default; opacity: .35; }
+.ss-engine.ss-sort-source { opacity: .5; }
+.ss-engine-wrap.ss-drop-before .ss-engine { box-shadow: inset 0 3px 0 var(--set-primary, #2b6cf6); }
+.ss-engine-wrap.ss-drop-after .ss-engine { box-shadow: inset 0 -3px 0 var(--set-primary, #2b6cf6); }
+.ss-order { display: flex; flex-direction: column; gap: 1px; }
+.ss-order button {
+  width: 20px; height: 14px; padding: 0; border: 1px solid var(--set-line, #e6e8eb); border-radius: 3px;
+  background: var(--set-surface, #fff); color: var(--set-muted, #86909c); font-size: 9px; line-height: 1; cursor: pointer;
+}
+.ss-order button:disabled { opacity: .35; cursor: not-allowed; }
+.ss-engine-main { min-width: 0; }
+.ss-engine-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ss-engine-title b { font-size: 12.5px; }
+.ss-engine p { margin: 2px 0 0; font-size: 11px; color: var(--set-muted, #86909c); }
+.badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; line-height: 16px; }
+.badge.free { color: var(--set-success, #1a9d5a); background: #e9f8ef; }
+.badge.key { color: var(--set-warning, #b76a00); background: #fff6e6; }
+.ss-state { font-size: 10.5px; }
+.ss-state.ok { color: var(--set-success, #1a9d5a); }
+.ss-state.warn { color: var(--set-warning, #b76a00); }
+.ss-state.bad { color: var(--set-danger, #d93b3b); }
+.ss-caret { width: 24px; height: 24px; border: 0; border-radius: 5px; background: transparent; color: var(--set-muted, #86909c); cursor: pointer; font-size: 12px; }
+.ss-caret:hover { background: var(--set-surface-3, #f2f3f5); }
+.ss-caret[aria-expanded="true"] { transform: rotate(180deg); }
+.ss-caret-spacer { display: inline-block; width: 24px; }
+
+.ss-config { margin: 6px 0 2px 64px; padding: 10px 12px; border: 1px dashed var(--set-line-strong, #d7dbe0); border-radius: 7px; background: var(--set-surface, #fff); display: grid; gap: 8px; }
+.ss-config .row { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: 10px; }
+.ss-config .row > label { font-size: 11.5px; color: var(--set-muted, #86909c); }
+.ss-config .inline { display: flex; align-items: center; gap: 8px; }
+.ss-input {
+  height: 30px; padding: 0 9px; border: 1px solid var(--set-line-strong, #d7dbe0); border-radius: 6px;
+  background: var(--set-surface, #fff); color: inherit; font: inherit; font-size: 12px; width: 100%; min-width: 0;
+}
+.ss-input.narrow { max-width: 90px; }
+.ss-input.mono { font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace; }
+
+.ss-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; }
+.ss-field { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 10px; }
+.ss-field > span { font-size: 12px; color: var(--set-ink-2, #4e5969); }
+.ss-field .switch { justify-self: start; }
+
+.ss-empty { margin: 10px 0 0; padding: 10px; border: 1px dashed var(--set-line-strong, #d7dbe0); border-radius: 6px; color: var(--set-warning, #b76a00); font-size: 11.5px; }
+
+.ss-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.ss-results li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--set-line-soft, #eff1f3); border-radius: 6px; font-size: 11.5px; }
+.ss-results .msg { color: var(--set-muted, #86909c); }
+.ss-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--set-line-strong, #d7dbe0); }
+.ss-dot.ok { background: var(--set-success, #1a9d5a); }
+.ss-dot.bad { background: var(--set-danger, #d93b3b); }
+.ss-dot.skip { background: var(--muted-2, #a4abb5); }
+.ss-dot.run { background: var(--set-primary, #2b6cf6); animation: ss-pulse 1s infinite; }
+@keyframes ss-pulse { 50% { opacity: .35; } }
+
+.ss-note ul { margin: 8px 0 0; padding-left: 18px; color: var(--set-muted, #86909c); font-size: 11.5px; }
+.ss-note li { margin: 3px 0; }
+
+.ss-actions { display: flex; align-items: center; gap: 12px; padding-top: 4px; flex-wrap: wrap; }
+.ss-actions .grow { flex: 1; }
+.ss-actions .set-caption { margin: 0; }
+
+@media (max-width: 720px) {
+  .ss-grid { grid-template-columns: minmax(0, 1fr); }
+  .ss-field { grid-template-columns: 128px minmax(0, 1fr); }
+  .ss-engine { grid-template-columns: 16px 20px minmax(0, 1fr) 24px 30px; }
+  .ss-engine > .btn { grid-column: 2 / -1; justify-self: start; }
+  .ss-config { margin-left: 0; }
+  .ss-config .row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
