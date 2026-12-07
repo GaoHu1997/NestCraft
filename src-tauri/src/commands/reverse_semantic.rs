@@ -74,6 +74,55 @@ pub fn parse_and_validate(
     let validation = validate(&proposal, snapshot)?;
     Ok((proposal, validation))
 }
+
+pub(crate) fn structure_issues(value: &Value) -> Vec<Value> {
+    let mut issues = Vec::new();
+    let Some(nodes) = value.get("nodes").and_then(Value::as_array) else {
+        return vec![json!({"field":"nodes","expected":"nonempty Epic/Feature/Story array"})];
+    };
+    for kind in ["Epic", "Feature", "Story"] {
+        if !nodes.iter().any(|node| node["kind"] == kind) {
+            issues.push(json!({"field":"nodes","expected":format!("at least one {kind}")}));
+        }
+    }
+    let claims: BTreeSet<_> = value["claims"].as_array().into_iter().flatten()
+        .filter_map(|claim| claim["id"].as_str()).collect();
+    let mut ids = BTreeSet::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let path = format!("nodes[{index}]");
+        if let Some(id) = node["localId"].as_str() {
+            if !ids.insert(id) { issues.push(json!({"field":format!("{path}.localId"),"expected":"globally unique localId"})); }
+        }
+        let kind = node["kind"].as_str().unwrap_or("");
+        let parent = nodes.iter().find(|parent| parent["localId"] == node["parentLocalId"]);
+        let expected = match kind { "Epic" => None, "Feature" => Some("Epic"), "Story" => Some("Feature"), _ => Some("invalid") };
+        if expected.map_or(!node["parentLocalId"].is_null(), |kind| parent.map(|parent| parent["kind"].as_str()) != Some(Some(kind))) {
+            issues.push(json!({"field":format!("{path}.parentLocalId"),"expected":expected.unwrap_or("null")}));
+        }
+        if node["provenance"] != "inferred" { issues.push(json!({"field":format!("{path}.provenance"),"expected":"inferred"})); }
+        if kind == "Feature" && !nodes.iter().any(|child| child["kind"] == "Story" && child["parentLocalId"] == node["localId"]) {
+            issues.push(json!({"field":path,"expected":"Feature must have a child Story; move its scenarios into that Story"}));
+        }
+        let scenarios = node["scenarios"].as_array();
+        if kind == "Story" && scenarios.is_none_or(Vec::is_empty) {
+            issues.push(json!({"field":format!("{path}.scenarios"),"expected":"at least one Given/When/Then scenario with acceptance"}));
+        }
+        if kind != "Story" && scenarios.is_some_and(|items| !items.is_empty()) {
+            issues.push(json!({"field":format!("{path}.scenarios"),"expected":"[]; scenarios belong to child Story nodes only"}));
+        }
+        let mut check_refs = |field: String, references: &Value| {
+            if references.as_array().is_none_or(|values| values.is_empty() || values.iter().any(|id| !id.as_str().is_some_and(|id| claims.contains(id)))) {
+                issues.push(json!({"field":field,"expected":"nonempty references to existing claim ids"}));
+            }
+        };
+        check_refs(format!("{path}.claimIds"), &node["claimIds"]);
+        for (scenario_index, scenario) in scenarios.into_iter().flatten().enumerate() {
+            check_refs(format!("{path}.scenarios[{scenario_index}].claimIds"), &scenario["claimIds"]);
+        }
+    }
+    issues.truncate(32);
+    issues
+}
 pub fn validate(
     proposal: &SemanticProposal,
     snapshot: &FrozenSourceSnapshot,
@@ -287,6 +336,9 @@ pub fn validate(
     if story_count == 0 {
         return Err(invalid());
     }
+    if !structure_issues(&serde_json::to_value(proposal).map_err(|_| invalid())?).is_empty() {
+        return Err(invalid());
+    }
     unique(proposal.unknowns.iter().map(String::as_str))?;
     for unknown in &proposal.unknowns {
         text(unknown, false)?;
@@ -386,7 +438,7 @@ pub fn proposal_schema() -> Value {
         ],
     );
     let node = object(
-        json!({"localId":local,"kind":{"type":"string","enum":["Epic","Feature","Story"]},"parentLocalId":{"anyOf":[local,{"type":"null"}]},"title":string,"value":string,"scope":array(string.clone(),128),"excluded":array(string.clone(),128),"provenance":{"const":"inferred"},"claimIds":ids,"scenarios":array(scenario,1024)}),
+        json!({"localId":local,"kind":{"type":"string","enum":["Epic","Feature","Story"]},"parentLocalId":{"anyOf":[local,{"type":"null"}]},"title":string,"value":string,"scope":array(string.clone(),128),"excluded":array(string.clone(),128),"provenance":{"type":"string","const":"inferred"},"claimIds":ids,"scenarios":array(scenario,1024)}),
         &[
             "localId",
             "kind",
@@ -405,7 +457,7 @@ pub fn proposal_schema() -> Value {
         &["fileId", "reason"],
     );
     object(
-        json!({"schemaVersion":{"const":1},"snapshotId":hash,"manifestHash":hash,"claims":array(claim,1024),"nodes":array(node,256),"unknowns":array(string,1024),"coverage":object(json!({"analyzedFileIds":array(hash,512),"omitted":array(omitted,512)}), &["analyzedFileIds","omitted"])}),
+        json!({"schemaVersion":{"type":"integer","const":1},"snapshotId":hash,"manifestHash":hash,"claims":array(claim,1024),"nodes":array(node,256),"unknowns":array(string,1024),"coverage":object(json!({"analyzedFileIds":array(hash,512),"omitted":array(omitted,512)}), &["analyzedFileIds","omitted"])}),
         &[
             "schemaVersion",
             "snapshotId",

@@ -1087,6 +1087,27 @@ fn metadata_page_range_matches_original_frozen_byte_cap_and_next_cursor() {
 }
 
 #[test]
+fn live_source_cache_reuses_only_exact_bytes_and_never_persists_the_view() {
+    let fixture = Fixture::new();
+    let snapshot = reverse_source::live_project(&fixture.c, "p").unwrap();
+    let file = snapshot.file_for_path("src/approval.rs").unwrap();
+    let first = snapshot.analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES).unwrap();
+    let again = snapshot.analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES).unwrap();
+    assert_eq!(first.content, again.content);
+    assert_eq!(first.excerpt_hash, again.excerpt_hash);
+    let changed = SOURCE.replace("Err(403)", "Err(401)");
+    std::fs::write(fixture.root.join("src/approval.rs"), &changed).unwrap();
+    let fresh = snapshot.analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES).unwrap();
+    assert!(fresh.content.contains("Err(401)"));
+    assert_ne!(first.source_hash, fresh.source_hash);
+    assert_ne!(first.excerpt_hash, fresh.excerpt_hash);
+    let stored = serde_json::to_string(&snapshot).unwrap();
+    assert!(!stored.contains("Err(401)") && !stored.contains("live_cache"));
+    let decoded: reverse_source::FrozenSourceSnapshot = serde_json::from_str(&stored).unwrap();
+    assert_eq!(decoded.identity(), snapshot.identity());
+}
+
+#[test]
 fn live_scope_reads_large_files_without_copying_project_bodies() {
     let f = Fixture::new();
     let mut text = SOURCE.to_owned();
