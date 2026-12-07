@@ -1,0 +1,122 @@
+/* UI-CR139-v1 | 沿用会话阅读列、输入条与 UI-SCROLL-001 共享滚动样式。 */
+[data-cr138-chat] .c138-review-tools {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding: 4px 14px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface-2);
+}
+.c138-review-tools select {
+  max-width: 100%;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 3px 5px;
+  font: inherit;
+}
+[data-cr138-chat] .c138-preflight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0 0 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: 11.5px/1.5 var(--font);
+  overflow-wrap: anywhere;
+}
+.c138-preflight b { color: var(--ink); }
+.c138-preflight button { margin-left: auto; }
+[data-cr138-chat] .c138-status {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  margin: 8px 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: 12px/1.55 var(--font);
+}
+.c138-status-main {
+  display: grid;
+  grid-template-columns: 14px auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 39px;
+  padding: 5px 9px;
+}
+.c138-status-main b { color: var(--ink); }
+.c138-status-main span { min-width: 0; overflow-wrap: anywhere; }
+.c138-status[data-cr138-status="failed"] .c138-status-main > .ico { color: var(--danger); }
+.c138-status[data-cr138-status="warn"] .c138-status-main > .ico { color: var(--warning); }
+.c138-status[data-cr138-status="done"] .c138-status-main > .ico { color: var(--success); }
+.c138-error-toggle {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+}
+.c138-error-toggle:hover { background: var(--surface-3); color: var(--ink); }
+.c138-error-toggle[aria-expanded="true"] .ico { transform: rotate(90deg); }
+.c138-error-detail { padding: 0 9px 9px 31px; overflow-wrap: anywhere; }
+[data-cr138-chat] :is(.c138-error-detail, .c138-request) pre, .c138-sent-preview pre {
+  max-height: 128px;
+  margin: 6px 0 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 11.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+[data-cr138-chat] .c138-request {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.c138-request p { margin: 4px 0; color: var(--muted); }
+.c138-request-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.c138-replies { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; }
+.c138-replies label { display: inline-flex; align-items: center; gap: 4px; }
+.c138-modal-text { margin: 0; color: var(--ink); line-height: 1.55; }
+.c138-sent-preview { margin-top: 10px; color: var(--muted); font-size: 12px; }
+.c138-fresh-dialog .dlg-f { flex-wrap: wrap; }
+[data-cr138-chat] .chat-proto-tool-body pre { overscroll-behavior: contain; }
+[data-cr138-chat] [data-ai-popup="cli"] { height: min(330px, 65dvh); }
+[data-cr138-chat] .wb-scroll > .c138-status { max-width: var(--c116-col, none); margin-inline: auto; }
+[data-cr138-chat] .ai-pop-stat { max-width: min(250px, calc(100vw - 30px)); }
+@media (max-width: 600px) {
+  [data-cr138-chat] .c138-review-tools { justify-content: flex-start; padding-inline: 10px; }
+  .c138-status-main { grid-template-columns: 14px minmax(0, 1fr) auto; align-items: start; }
+  .c138-status-main > span { grid-column: 2 / 3; }
+  .c138-status-main > button { grid-column: 3; grid-row: 1 / 3; align-self: center; }
+  .c138-error-detail { padding-left: 9px; }
+}

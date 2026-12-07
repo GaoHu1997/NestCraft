@@ -1,27 +1,31 @@
-//! CLI SDK 管理（对照 dsh-maestro-codex 的任务状态机与检测逻辑移植）。
-//!
-//! - 安装/卸载 = npm 全局任务：`npm install -g <pkg>` / `npm uninstall -g <pkg>`
-//! - 任务状态机：queued → running → done|failed|cancelled|timeout；事件日志环形上限
-//! - 已安装检测：`npm ls -g --depth=0 --json` + `<cmd> --version` 兜底
-//! - 会话候选过滤：只列已安装且启用的 CLI（CR-012）
+//! CLI SDK 目录、检测和安装任务。
+//! CR-139 的新增执行器检测独立于原有运行入口，受管 DSH 以版本代次安装。
 
 use crate::db;
-use crate::models::{now_ms, new_id, SdkJob, SdkState};
+use crate::models::{new_id, now_ms, SdkJob, SdkState};
 use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 
-pub const SDK_PACKAGES: [(&str, &str); 3] = [
-    ("claude", "@anthropic-ai/claude-code"),
-    ("codex", "@openai/codex"),
-    ("grok", "@xai-official/grok"),
-];
+mod catalog;
+mod managed;
+
+pub use catalog::{
+    ensure_executor_surface, executor_descriptor, executor_readiness, ExecutorSurface,
+};
+use catalog::{ExecutorDescriptor, ExecutorReadiness, EXECUTORS};
+
+fn legacy_package(id: &str) -> Option<&'static str> {
+    executor_descriptor(id)
+        .filter(|descriptor| descriptor.legacy)?
+        .install_channels[0]
+        .package
+}
 
 fn spawn_cmd(cmd: &mut Command) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
 }
@@ -38,7 +42,7 @@ static RUNNING_BY_SDK: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::ne
 
 fn job_log(job: &Arc<Mutex<SdkJob>>, line: String) {
     let mut j = job.lock().unwrap();
-    if j.logs.len() > 800 {
+    if j.logs.len() >= 800 {
         j.logs.remove(0);
     }
     j.logs.push(line.chars().take(4000).collect());
@@ -48,10 +52,19 @@ fn job_log(job: &Arc<Mutex<SdkJob>>, line: String) {
 fn seed_sdk_rows() -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    for (id, pkg) in SDK_PACKAGES.iter() {
+    seed_sdk_rows_in(conn)
+}
+
+fn seed_sdk_rows_in(conn: &rusqlite::Connection) -> Result<(), String> {
+    for descriptor in EXECUTORS {
+        let package = descriptor
+            .install_channels
+            .iter()
+            .find_map(|channel| channel.package)
+            .unwrap_or("");
         conn.execute(
             "INSERT OR IGNORE INTO cli_sdk (id, package, enabled, installState, updatedAt) VALUES (?1,?2,1,'unknown',?3)",
-            rusqlite::params![id, pkg, now_ms()],
+            rusqlite::params![descriptor.id, package, now_ms()],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -81,12 +94,12 @@ async fn detect_one(id: &str) -> SdkState {
             enabled: true,
             id: id.to_string(),
             install_state: "installed".into(),
-            package: SDK_PACKAGES.iter().find(|(i, _)| *i == id).map(|(_, p)| p.to_string()).unwrap_or_default(),
+            package: legacy_package(id).unwrap_or_default().to_string(),
             path: Some(mp),
             version: Some("9.9.9-mock".into()),
         };
     }
-    let pkg = SDK_PACKAGES.iter().find(|(i, _)| *i == id).map(|(_, p)| p.to_string()).unwrap_or_default();
+    let pkg = legacy_package(id).unwrap_or_default().to_string();
     let mut state = SdkState {
         enabled: true,
         id: id.to_string(),
@@ -106,7 +119,10 @@ async fn detect_one(id: &str) -> SdkState {
                     let pkg_name = &state.package;
                     if let Some(info) = deps.get(pkg_name) {
                         state.install_state = "installed".into();
-                        state.version = info.get("version").and_then(|x| x.as_str()).map(|s| s.to_string());
+                        state.version = info
+                            .get("version")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string());
                         if let Some(bin) = info.get("path").and_then(|x| x.as_str()) {
                             state.path = Some(bin.to_string());
                         }
@@ -141,8 +157,9 @@ async fn detect_one(id: &str) -> SdkState {
 pub async fn sdk_list() -> Result<Vec<SdkState>, String> {
     seed_sdk_rows()?;
     let mut out = Vec::new();
-    for (id, _) in SDK_PACKAGES.iter() {
-        let mut st = detect_one(id).await;
+    // 存量任务等仍消费此兼容 IPC。设置管理用 sdk_snapshot 的目录。
+    for descriptor in EXECUTORS.iter().filter(|descriptor| descriptor.legacy) {
+        let mut st = detect_one(descriptor.id).await;
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         persist_detection(conn, &mut st)?;
@@ -159,6 +176,9 @@ pub struct SdkSnapshot {
     pub states: Vec<SdkState>,
     /// 上次检测时间（毫秒时间戳）；unknown 表示从未成功检测。
     pub checked_at: i64,
+    pub catalog_version: &'static str,
+    pub descriptors: &'static [ExecutorDescriptor],
+    pub readiness: Vec<ExecutorReadiness>,
 }
 
 pub(crate) const DETECT_TTL_MS: i64 = 10 * 60 * 1000;
@@ -168,37 +188,70 @@ pub fn sdk_snapshot() -> Result<SdkSnapshot, String> {
     seed_sdk_rows()?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    sdk_snapshot_in(conn)
+}
+
+fn sdk_snapshot_in(conn: &rusqlite::Connection) -> Result<SdkSnapshot, String> {
     let mut stmt = conn
         .prepare("SELECT id, package, enabled, installState, version, path, updatedAt FROM cli_sdk")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
-            Ok((SdkState {
-                enabled: r.get::<_, i64>(2)? != 0,
-                id: r.get(0)?,
-                install_state: r.get(3)?,
-                package: r.get(1)?,
-                path: r.get(5)?,
-                version: r.get(4)?,
-            }, r.get::<_, i64>(6)?))
+            Ok((
+                SdkState {
+                    enabled: r.get::<_, i64>(2)? != 0,
+                    id: r.get(0)?,
+                    install_state: r.get(3)?,
+                    package: r.get(1)?,
+                    path: r.get(5)?,
+                    version: r.get(4)?,
+                },
+                r.get::<_, i64>(6)?,
+            ))
         })
         .map_err(|e| e.to_string())?;
     let mut states = Vec::new();
     let mut newest = 0i64;
     for row in rows {
         let (state, updated) = row.map_err(|e| e.to_string())?;
-        newest = newest.max(updated);
-        states.push(state);
+        if catalog::is_legacy_executor(&state.id) {
+            newest = newest.max(updated);
+            states.push(state);
+        }
     }
-    Ok(SdkSnapshot { states, checked_at: newest })
+    let mut readiness = Vec::with_capacity(EXECUTORS.len());
+    for descriptor in EXECUTORS {
+        if !descriptor.legacy {
+            let record = catalog::load_record(conn, descriptor.id)?;
+            states.push(catalog::project_state(conn, &record)?);
+        }
+        let value = executor_readiness(conn, descriptor.id)?;
+        newest = newest.max(value.checked_at.unwrap_or(0));
+        readiness.push(value);
+    }
+    Ok(SdkSnapshot {
+        states,
+        checked_at: newest,
+        catalog_version: catalog::CATALOG_VERSION,
+        descriptors: EXECUTORS,
+        readiness,
+    })
 }
 
 /// 单项检测（CR-059 D5/E4）：并发调用、逐项上屏；`force=false` 且缓存新鲜时直接短路。
 #[tauri::command]
-pub async fn sdk_detect_one(sdk_id: String, force: bool) -> Result<SdkState, String> {
+pub async fn sdk_detect_one(
+    sdk_id: String,
+    force: bool,
+    configured_path: Option<String>,
+) -> Result<SdkState, String> {
     seed_sdk_rows()?;
-    if !SDK_PACKAGES.iter().any(|(id, _)| *id == sdk_id.as_str()) {
-        return Err(format!("未知 SDK：{sdk_id}"));
+    let descriptor = executor_descriptor(&sdk_id).ok_or_else(|| format!("未知 SDK：{sdk_id}"))?;
+    if !descriptor.legacy {
+        return detect_external(&sdk_id, force, configured_path).await;
+    }
+    if configured_path.is_some() {
+        return Err("现有 SDK 不支持在此修改可执行入口".into());
     }
     if !force {
         let fresh = {
@@ -243,39 +296,247 @@ pub async fn sdk_detect_one(sdk_id: String, force: bool) -> Result<SdkState, Str
     Ok(st)
 }
 
+async fn detect_external(
+    id: &str,
+    force: bool,
+    configured_path: Option<String>,
+) -> Result<SdkState, String> {
+    let reservation = reserve_operation(id)?;
+    let mut record = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        let record = catalog::load_record(conn, id)?;
+        let fresh = record.last_attempt.as_ref().is_some_and(|attempt| {
+            attempt.reason_code.is_none()
+                && (0..DETECT_TTL_MS).contains(&(now_ms() - attempt.checked_at))
+        });
+        if !force && configured_path.is_none() && fresh {
+            return catalog::project_state(conn, &record);
+        }
+        record
+    };
+    let root = db::data_dir()?;
+    let expected = record.clone();
+    if let Some(path) = configured_path {
+        if path.is_empty() {
+            record.configured_path = None;
+        } else {
+            if path.len() > 32768
+                || path.contains('\0')
+                || !std::path::Path::new(&path).is_absolute()
+            {
+                return Err("entryNotAbsolute：请选择绝对路径的可执行入口".into());
+            }
+            record.configured_path = Some(path);
+        }
+    }
+    let path_changed = record.configured_path != expected.configured_path;
+    if path_changed {
+        record.revision = record.revision.saturating_add(1);
+    }
+    let record = catalog::detect_record(record, &root).await;
+    if path_changed && record.configured_path.is_some() {
+        if let Some(reason) = record
+            .last_attempt
+            .as_ref()
+            .and_then(|attempt| attempt.reason_code.as_ref())
+        {
+            return Err(reason.clone()); // 保存新入口失败时保留上次生效配置。
+        }
+    }
+    let state = publish_instance(&expected, &record)?;
+    drop(reservation);
+    Ok(state)
+}
+
+fn publish_instance(
+    expected: &catalog::InstanceRecord,
+    record: &catalog::InstanceRecord,
+) -> Result<SdkState, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    let current = catalog::load_record(&tx, &expected.executor_id)?;
+    if serde_json::to_value(&current).map_err(|_| "EXECUTOR_CACHE_INVALID")?
+        != serde_json::to_value(expected).map_err(|_| "EXECUTOR_CACHE_INVALID")?
+    {
+        return Err("EXECUTOR_INSTANCE_CHANGED：执行器实例已在另一操作中更新，请刷新后重试".into());
+    }
+    catalog::save_record(&tx, record)?;
+    let state = catalog::project_state(&tx, record)?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(state)
+}
+
 fn persist_detection(conn: &rusqlite::Connection, state: &mut SdkState) -> Result<(), String> {
     conn.execute(
         "UPDATE cli_sdk SET installState=?2, version=?3, path=?4, updatedAt=?5 WHERE id=?1",
-        rusqlite::params![state.id, state.install_state, state.version, state.path, now_ms()],
-    ).map_err(|e| e.to_string())?;
+        rusqlite::params![
+            state.id,
+            state.install_state,
+            state.version,
+            state.path,
+            now_ms()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
     // 检测只更新安装事实，启停始终使用当前持久化值（避免异步检测覆盖用户开关）。
-    state.enabled = conn.query_row("SELECT enabled FROM cli_sdk WHERE id=?1", [&state.id], |r| r.get::<_, i64>(0))
-        .map_err(|e| e.to_string())? != 0;
+    state.enabled = conn
+        .query_row(
+            "SELECT enabled FROM cli_sdk WHERE id=?1",
+            [&state.id],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| e.to_string())?
+        != 0;
     Ok(())
 }
 
 fn npm_registry() -> Result<Option<String>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let value: Option<String> = conn.query_row(
-        "SELECT value FROM setting_default WHERE scope='global' AND key='npmRegistry'", [], |r| r.get(0),
-    ).optional().map_err(|e| e.to_string())?.flatten();
-    Ok(value.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM setting_default WHERE scope='global' AND key='npmRegistry'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    Ok(value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
 }
 
 fn apply_registry(command: &mut Command, registry: Option<&str>) {
-    if let Some(registry) = registry { command.arg("--registry").arg(registry); }
+    if let Some(registry) = registry {
+        command.arg("--registry").arg(registry);
+    }
 }
 
 /// 安装/卸载任务启动；返回 jobId，进度用 sdk_job 轮询。
+struct OperationReservation {
+    sdk_id: String,
+    id: String,
+    _disk_lock: Option<std::fs::File>,
+}
+
+impl Drop for OperationReservation {
+    fn drop(&mut self) {
+        let mut running = RUNNING_BY_SDK.lock().unwrap();
+        if running.get(&self.sdk_id) == Some(&self.id) {
+            running.remove(&self.sdk_id);
+        }
+    }
+}
+
+fn reserve_operation(sdk_id: &str) -> Result<OperationReservation, String> {
+    let disk_lock = if executor_descriptor(sdk_id).is_some_and(|descriptor| !descriptor.legacy) {
+        Some(lock_external_operation(&db::data_dir()?, sdk_id)?)
+    } else {
+        None
+    };
+    let mut running = RUNNING_BY_SDK.lock().unwrap();
+    if running.contains_key(sdk_id) {
+        return Err("该 SDK 已有进行中的任务".into());
+    }
+    let id = new_id("npm");
+    running.insert(sdk_id.into(), id.clone());
+    Ok(OperationReservation {
+        sdk_id: sdk_id.into(),
+        id,
+        _disk_lock: disk_lock,
+    })
+}
+
+fn lock_external_operation(root: &std::path::Path, sdk_id: &str) -> Result<std::fs::File, String> {
+    use std::fs::{OpenOptions, TryLockError};
+    let root = root.canonicalize().map_err(|_| "SDK 数据目录不可访问")?;
+    let path = root.join(format!(".sdk-executor-v1-{sdk_id}.lock"));
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // 不跟随 reparse point，持有期间也不共享删除权限。
+        options.custom_flags(0x00200000).share_mode(3);
+    }
+    let file = options.open(&path).map_err(|_| "无法打开 SDK 操作锁")?;
+    let metadata = file.metadata().map_err(|_| "无法核对 SDK 操作锁")?;
+    if !metadata.is_file() || path.canonicalize().ok().as_ref() != Some(&path) {
+        return Err("SDK 操作锁路径无效".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("SDK 操作锁路径无效".into());
+        }
+    }
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => "该 SDK 已有进行中的任务",
+        TryLockError::Error(_) => "无法取得 SDK 操作锁",
+    })?;
+    Ok(file)
+}
+
+fn register_job(
+    reservation: &OperationReservation,
+    kind: &str,
+) -> (Arc<Mutex<SdkJob>>, tokio::sync::watch::Receiver<bool>) {
+    let at = now_ms();
+    let job = Arc::new(Mutex::new(SdkJob {
+        created_at: at,
+        error: None,
+        id: reservation.id.clone(),
+        kind: kind.into(),
+        logs: vec![],
+        phase: "queued".into(),
+        sdk_id: reservation.sdk_id.clone(),
+        updated_at: at,
+    }));
+    let (abort, receiver) = tokio::sync::watch::channel(false);
+    JOBS.lock().unwrap().insert(
+        reservation.id.clone(),
+        JobEntry {
+            abort: Arc::new(abort),
+            job: job.clone(),
+        },
+    );
+    (job, receiver)
+}
+
+fn managed_job_policy(
+    id: &str,
+    kind: &str,
+    version: Option<&str>,
+    channel: Option<&str>,
+) -> Result<(), String> {
+    if id != "dsh" {
+        return Err("请使用官方手动安装渠道，应用只执行版本检测".into());
+    }
+    if kind == "install" && (version != Some(managed::DSH_VERSION) || channel != Some("prerelease"))
+    {
+        return Err(format!(
+            "请选择预发布通道中的固定版本 {}",
+            managed::DSH_VERSION
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn sdk_run_job(sdk_id: String, kind: String, version: Option<String>) -> Result<String, String> {
+pub async fn sdk_run_job(
+    sdk_id: String,
+    kind: String,
+    version: Option<String>,
+    channel: Option<String>,
+) -> Result<String, String> {
     seed_sdk_rows()?;
-    let pkg = SDK_PACKAGES
-        .iter()
-        .find(|(i, _)| *i == sdk_id.as_str())
-        .map(|(_, p)| p.to_string())
-        .ok_or_else(|| format!("未知 SDK：{}", sdk_id))?;
+    let descriptor = executor_descriptor(&sdk_id).ok_or_else(|| format!("未知 SDK：{sdk_id}"))?;
     if kind != "install" && kind != "uninstall" {
         return Err("任务类型必须是 install 或 uninstall".into());
     }
@@ -283,156 +544,238 @@ pub async fn sdk_run_job(sdk_id: String, kind: String, version: Option<String>) 
     if kind == "uninstall" && std::env::var("SMOKE_MOCKBIN").is_ok() {
         return Err("冒烟模式禁止真实卸载".into());
     }
-    {
-        let running = RUNNING_BY_SDK.lock().unwrap();
-        if running.contains_key(&sdk_id) {
-            return Err("该 SDK 已有进行中的任务".into());
-        }
+    if !descriptor.legacy {
+        managed_job_policy(&sdk_id, &kind, version.as_deref(), channel.as_deref())?;
+        return launch_managed_job(&sdk_id, &kind);
     }
-    let job_id = new_id("npm");
-    let job = Arc::new(Mutex::new(SdkJob {
-        created_at: now_ms(),
-        error: None,
-        id: job_id.clone(),
-        kind: kind.clone(),
-        logs: vec![],
-        phase: "queued".into(),
-        sdk_id: sdk_id.clone(),
-        updated_at: now_ms(),
-    }));
-    let (abort_tx, mut abort_rx) = tokio::sync::watch::channel(false);
-    JOBS.lock().unwrap().insert(
-        job_id.clone(),
-        JobEntry { abort: Arc::new(abort_tx), job: job.clone() },
-    );
-    RUNNING_BY_SDK.lock().unwrap().insert(sdk_id.clone(), job_id.clone());
-    let job_id_task = job_id.clone();
-
-    // 注册表（与版本查询复用同一持久化源）。
+    let pkg = legacy_package(&sdk_id).ok_or("SDK 包未登记")?.to_string();
+    // 在注册任务之前读取设置，失败时无需清理占位。
     let registry = npm_registry()?;
+    let reservation = reserve_operation(&sdk_id)?;
+    let job_id = reservation.id.clone();
+    let (job, mut abort_rx) = register_job(&reservation, &kind);
 
     let spec = match (&kind[..], &version) {
         ("install", Some(v)) if !v.is_empty() => format!("{}@{}", pkg, v),
         _ => pkg.clone(),
     };
-    let mut args: Vec<String> = if kind == "install" {
-        vec!["install".into(), "-g".into(), spec]
+    let (action, target) = if kind == "install" {
+        ("install", spec)
     } else {
-        vec!["uninstall".into(), "-g".into(), pkg.clone()]
+        ("uninstall", pkg.clone())
     };
-    if let Some(reg) = &registry {
-        if !reg.is_empty() {
-            args.push("--registry".into());
-            args.push(reg.clone());
-        }
-    }
-
     tokio::spawn(async move {
+        let _reservation = reservation;
         {
-            let mut j = job.lock().unwrap();
-            j.phase = "running".into();
-            j.updated_at = now_ms();
+            let mut current = job.lock().unwrap();
+            current.phase = "running".into();
+            current.updated_at = now_ms();
         }
-        job_log(&job, format!("$ npm {}", args.join(" ")));
-        let mut cmd = Command::new(crate::util::resolve_command("npm"));
-        cmd.args(&args);
-        spawn_cmd(&mut cmd);
-        // 以 kill_on_drop + abort watch 实现取消
-        let mut child = match cmd.kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
-            Ok(c) => c,
-                Err(e) => {
-                    let mut j = job.lock().unwrap();
-                    j.phase = "failed".into();
-                    j.error = Some(format!("npm 启动失败：{}", e));
-                    cleanup(&sdk_id, &job_id_task);
-                    return;
-                }
-        };
-        // npm 不读 stdin：立即关闭写端（take+drop，避免子进程等待 EOF）
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            let _ = stdin.flush().await;
-            drop(stdin);
-        }
-        let mut stdout = child.stdout.take().unwrap();
-        let mut stderr = child.stderr.take().unwrap();
-        let j1 = job.clone();
-        let j2 = job.clone();
-        let t1 = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = stdout.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-                job_log(&j1, String::from_utf8_lossy(&buf[..n]).trim().to_string());
-            }
-        });
-        let t2 = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = stderr.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-                job_log(&j2, String::from_utf8_lossy(&buf[..n]).trim().to_string());
-            }
-        });
-        loop {
-            tokio::select! {
-                st = child.wait() => {
-                    let _ = t1.await; let _ = t2.await;
-                    match st {
-                        Ok(s) if s.success() => {
-                            let mut j = job.lock().unwrap();
-                            j.phase = "done".into();
-                            j.updated_at = now_ms();
-                        }
-                        Ok(s) => {
-                            let mut j = job.lock().unwrap();
-                            if abort_rx.has_changed().unwrap_or(false) {
-                                j.phase = "cancelled".into();
-                            } else {
-                                j.phase = "failed".into();
-                                j.error = Some(format!("npm 退出码：{}", s.code().unwrap_or(-1)));
-                            }
-                            j.updated_at = now_ms();
-                        }
-                        Err(e) => {
-                            let mut j = job.lock().unwrap();
-                            j.phase = "failed".into();
-                            j.error = Some(e.to_string());
-                            j.updated_at = now_ms();
-                        }
-                    }
-                    break;
-                }
-                _ = abort_rx.changed() => {
-                    let _ = child.kill().await;
-                }
-            }
-        }
-        cleanup(&sdk_id, &job_id_task);
+        job_log(&job, format!("npm {action} · {pkg}"));
+        let result = run_legacy_job(action, &target, registry.as_deref(), &mut abort_rx).await;
+        settle_job(&job, result);
+        cleanup_jobs();
     });
 
     Ok(job_id)
 }
 
-fn cleanup(sdk_id: &str, job_id: &str) {
-    RUNNING_BY_SDK.lock().unwrap().remove(sdk_id);
-    // 保留最近 60 个终态任务
-    let mut jobs = JOBS.lock().unwrap();
-    if jobs.len() > 80 {
-        let remove: Vec<String> = jobs
-            .keys()
-            .take(jobs.len() - 60)
-            .cloned()
-            .collect();
-        for k in remove {
-            jobs.remove(&k);
+async fn run_legacy_job(
+    action: &str,
+    target: &str,
+    registry: Option<&str>,
+    abort: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<(), managed::JobError> {
+    use std::process::Stdio;
+    use tokio::time::{timeout, Duration};
+    if *abort.borrow() {
+        return Err(managed::JobError::Cancelled);
+    }
+    let mut command = Command::new(crate::util::resolve_command("npm"));
+    command
+        .args([action, "-g", target])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    apply_registry(&mut command, registry);
+    spawn_cmd(&mut command);
+    let mut child = command.spawn().map_err(|_| "npm 启动失败".to_string())?;
+    // 任意 registry 或 npm 错误正文都可能携带凭证，日志只保留可信操作名和退出码。
+    let status = tokio::select! {
+        biased;
+        _ = abort.changed() => Err(managed::JobError::Cancelled),
+        result = timeout(Duration::from_secs(10 * 60), child.wait()) => match result {
+            Ok(Ok(status)) => Ok(status),
+            Ok(Err(_)) => Err(managed::JobError::Failed("无法读取 npm 任务退出状态".into())),
+            Err(_) => Err(managed::JobError::Timeout),
+        },
+    };
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("npm 退出码：{}", status.code().unwrap_or(-1)).into()),
+        Err(error) => {
+            let _ = child.start_kill();
+            let _ = timeout(Duration::from_secs(3), child.wait()).await;
+            Err(error)
         }
     }
-    let _ = job_id;
+}
+
+fn settle_job(job: &Arc<Mutex<SdkJob>>, result: Result<(), managed::JobError>) {
+    let mut current = job.lock().unwrap();
+    let (phase, error) = match result {
+        Ok(()) => ("done", None),
+        Err(managed::JobError::Cancelled) => ("cancelled", None),
+        Err(managed::JobError::Timeout) => ("timeout", Some("安装任务等待超时".into())),
+        Err(managed::JobError::Failed(error)) => ("failed", Some(error)),
+    };
+    current.phase = phase.into();
+    current.error = error;
+    current.updated_at = now_ms();
+}
+
+fn launch_managed_job(id: &str, kind: &str) -> Result<String, String> {
+    let reservation = reserve_operation(id)?;
+    let root = db::data_dir()?;
+    let expected = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        catalog::load_record(conn, id)?
+    };
+    if kind == "uninstall"
+        && (expected.managed_install.is_none() || expected.configured_path.is_some())
+    {
+        return Err("只能卸载当前由应用管理的 DSH 安装".into());
+    }
+    if kind == "install" && expected.configured_path.is_some() {
+        return Err("请先清除自定义入口，再切换到受管 DSH 安装".into());
+    }
+    let job_id = reservation.id.clone();
+    let (job, mut abort) = register_job(&reservation, kind);
+    let install = kind == "install";
+    tokio::spawn(async move {
+        let _reservation = reservation;
+        job.lock().unwrap().phase = "running".into();
+        let result = if install {
+            run_managed_install(&root, &expected, &job, &mut abort).await
+        } else {
+            run_managed_uninstall(root, &expected, &job, &abort).await
+        };
+        settle_job(&job, result);
+        cleanup_jobs();
+    });
+    Ok(job_id)
+}
+
+async fn run_managed_install(
+    root: &std::path::Path,
+    expected: &catalog::InstanceRecord,
+    job: &Arc<Mutex<SdkJob>>,
+    abort: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<(), managed::JobError> {
+    let candidate = managed::install(root, abort, |line| job_log(job, line.into())).await?;
+    let mut next = expected.clone();
+    next.managed_install = Some(candidate.clone());
+    let next = catalog::detect_record(next, root).await;
+    let result = publish_managed_install(expected, &next, job, abort);
+    if result.is_err() {
+        let root = root.to_path_buf();
+        let cleaned =
+            tokio::task::spawn_blocking(move || managed::uninstall(&root, &candidate)).await;
+        if !matches!(cleaned, Ok(Ok(()))) {
+            job_log(job, "未发布的安装代次已隔离，等待安全回收".into());
+        }
+    }
+    result
+}
+
+fn publish_managed_install(
+    expected: &catalog::InstanceRecord,
+    next: &catalog::InstanceRecord,
+    job: &Arc<Mutex<SdkJob>>,
+    abort: &tokio::sync::watch::Receiver<bool>,
+) -> Result<(), managed::JobError> {
+    // 与取消使用同一任务锁。已经发布的候选不因迟到取消而撤回。
+    let mut current = job.lock().unwrap();
+    if *abort.borrow() {
+        return Err(managed::JobError::Cancelled);
+    }
+    if let Some(reason) = next
+        .last_attempt
+        .as_ref()
+        .and_then(|attempt| attempt.reason_code.as_ref())
+    {
+        return Err(format!("{reason}：受管入口未通过版本复核，保留上次成功安装").into());
+    }
+    publish_instance(expected, next)?;
+    current.phase = "done".into();
+    Ok(())
+}
+
+async fn run_managed_uninstall(
+    root: std::path::PathBuf,
+    expected: &catalog::InstanceRecord,
+    job: &Arc<Mutex<SdkJob>>,
+    abort: &tokio::sync::watch::Receiver<bool>,
+) -> Result<(), managed::JobError> {
+    let install = expected
+        .managed_install
+        .clone()
+        .ok_or("DSH 没有受管安装".to_string())?;
+    if *abort.borrow() {
+        return Err(managed::JobError::Cancelled);
+    }
+    job_log(job, "正在卸载当前受管 DSH 版本；保留用户配置和历史".into());
+    let expected = expected.clone();
+    let job = job.clone();
+    let abort = abort.clone();
+    tokio::task::spawn_blocking(move || {
+        managed::check_uninstall(&root, &install)?;
+        let mut next = expected.clone();
+        next.managed_install = None;
+        if next
+            .last_success
+            .as_ref()
+            .is_some_and(|instance| instance.platform_owned)
+        {
+            next.last_success = None;
+        }
+        next.last_attempt = None;
+        next.revision = next.revision.saturating_add(1);
+        {
+            let mut current = job.lock().unwrap();
+            if *abort.borrow() {
+                return Err(managed::JobError::Cancelled);
+            }
+            // 先撤下权威指针。数据库提交失败时保留旧记录和文件。
+            publish_instance(&expected, &next)?;
+            current.phase = "done".into();
+        }
+        if managed::uninstall(&root, &install).is_err() {
+            job_log(&job, "已撤下当前受管入口；该代次文件等待安全回收".into());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "受管卸载任务被中断".to_string())?
+}
+
+fn cleanup_jobs() {
+    let mut jobs = JOBS.lock().unwrap();
+    let mut terminal: Vec<_> = jobs
+        .iter()
+        .filter_map(|(id, entry)| {
+            let job = entry.job.lock().unwrap();
+            (!matches!(job.phase.as_str(), "queued" | "running"))
+                .then_some((job.updated_at, id.clone()))
+        })
+        .collect();
+    terminal.sort();
+    let excess = terminal.len().saturating_sub(60);
+    for (_, id) in terminal.into_iter().take(excess) {
+        jobs.remove(&id);
+    }
 }
 
 #[tauri::command]
@@ -451,7 +794,10 @@ pub async fn sdk_job(job_id: String) -> Result<Option<SdkJob>, String> {
 pub async fn sdk_cancel(job_id: String) -> Result<(), String> {
     let entry = JOBS.lock().unwrap().get(&job_id).cloned();
     if let Some(e) = entry {
-        let _ = e.abort.send(true);
+        let job = e.job.lock().unwrap();
+        if matches!(job.phase.as_str(), "queued" | "running") {
+            let _ = e.abort.send(true);
+        }
     }
     Ok(())
 }
@@ -462,14 +808,29 @@ pub async fn sdk_cancel(job_id: String) -> Result<(), String> {
 /// - 注册表地址来自 `npmRegistry` 设置，缺省 npmjs 官方；
 /// - 网络失败返回明确错误，由前端显示「版本列表获取失败，点击刷新重试」。
 #[tauri::command]
-pub async fn sdk_versions(sdk_id: String) -> Result<Vec<String>, String> {
-    let pkg = SDK_PACKAGES
-        .iter()
-        .find(|(i, _)| *i == sdk_id.as_str())
-        .map(|(_, p)| p.to_string())
-        .ok_or_else(|| format!("未知 SDK：{}", sdk_id))?;
-    let registry = npm_registry()?
-        .unwrap_or_else(|| "https://registry.npmjs.org".to_string());
+pub async fn sdk_versions(sdk_id: String, channel: Option<String>) -> Result<Vec<String>, String> {
+    let descriptor = executor_descriptor(&sdk_id).ok_or_else(|| format!("未知 SDK：{sdk_id}"))?;
+    let channel = channel.as_deref().unwrap_or("stable");
+    if !matches!(channel, "stable" | "prerelease") {
+        return Err("未知 SDK 版本通道".into());
+    }
+    if !descriptor.legacy {
+        return Ok(descriptor
+            .install_channels
+            .iter()
+            .filter_map(|item| {
+                (item.prerelease == (channel == "prerelease"))
+                    .then_some(item.pinned_version)
+                    .flatten()
+            })
+            .map(str::to_string)
+            .collect());
+    }
+    if channel == "prerelease" {
+        return Ok(vec![]);
+    }
+    let pkg = legacy_package(&sdk_id).ok_or("SDK 包未登记")?;
+    let registry = npm_registry()?.unwrap_or_else(|| "https://registry.npmjs.org".to_string());
     let base = registry.trim_end_matches('/');
     let encoded = pkg.replace('/', "%2F");
     let url = format!("{base}/{encoded}");
@@ -482,7 +843,10 @@ pub async fn sdk_versions(sdk_id: String) -> Result<Vec<String>, String> {
 /// 同步拉取 registry 元数据（ureq 为阻塞实现，放到 blocking 线程执行）。
 fn fetch_registry_json(url: &str) -> Result<serde_json::Value, String> {
     let response = ureq::get(url)
-        .set("Accept", "application/vnd.npm.install-v1+json, application/json")
+        .set(
+            "Accept",
+            "application/vnd.npm.install-v1+json, application/json",
+        )
         .timeout(std::time::Duration::from_secs(15))
         .call()
         .map_err(|e| format!("版本列表获取失败：{e}"))?;
@@ -510,13 +874,20 @@ fn pick_stable_versions(meta: &serde_json::Value, limit: usize) -> Vec<String> {
 fn semver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let parts = |v: &str| -> Vec<i64> {
         v.split(['.', '+'])
-            .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+            .map(|p| {
+                p.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+            })
             .map(|p| p.parse::<i64>().unwrap_or(0))
             .collect()
     };
     let (pa, pb) = (parts(a), parts(b));
     for i in 0..pa.len().max(pb.len()) {
-        let (x, y) = (pa.get(i).copied().unwrap_or(0), pb.get(i).copied().unwrap_or(0));
+        let (x, y) = (
+            pa.get(i).copied().unwrap_or(0),
+            pb.get(i).copied().unwrap_or(0),
+        );
         if x != y {
             return x.cmp(&y);
         }
@@ -526,6 +897,8 @@ fn semver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[tauri::command]
 pub fn sdk_set_enabled(sdk_id: String, enabled: bool) -> Result<(), String> {
+    executor_descriptor(&sdk_id).ok_or("UNKNOWN_EXECUTOR")?;
+    seed_sdk_rows()?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     conn.execute(
@@ -541,6 +914,10 @@ pub fn sdk_set_enabled(sdk_id: String, enabled: bool) -> Result<(), String> {
 pub fn sdk_cli_candidates() -> Result<Vec<SdkState>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    sdk_cli_candidates_in(conn)
+}
+
+fn sdk_cli_candidates_in(conn: &rusqlite::Connection) -> Result<Vec<SdkState>, String> {
     let mut stmt = conn
         .prepare("SELECT id, package, enabled, installState, version, path FROM cli_sdk WHERE enabled=1 AND installState='installed'")
         .map_err(|e| e.to_string())?;
@@ -556,7 +933,10 @@ pub fn sdk_cli_candidates() -> Result<Vec<SdkState>, String> {
             })
         })
         .map_err(|e| e.to_string())?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter(|state| catalog::is_legacy_executor(&state.id))
+        .collect())
 }
 
 #[cfg(test)]
@@ -568,21 +948,159 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE cli_sdk(id TEXT PRIMARY KEY,enabled INTEGER,installState TEXT,version TEXT,path TEXT,updatedAt INTEGER);
             INSERT INTO cli_sdk VALUES('claude',0,'unknown',NULL,NULL,1);").unwrap();
-        let mut state = SdkState { id: "claude".into(), package: "test".into(), enabled: true,
-            install_state: "installed".into(), version: Some("test-version".into()), path: None };
+        let mut state = SdkState {
+            id: "claude".into(),
+            package: "test".into(),
+            enabled: true,
+            install_state: "installed".into(),
+            version: Some("test-version".into()),
+            path: None,
+        };
         persist_detection(&conn, &mut state).unwrap();
         assert!(!state.enabled);
-        assert_eq!(conn.query_row("SELECT enabled FROM cli_sdk", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(
+            conn.query_row("SELECT enabled FROM cli_sdk", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         conn.execute("UPDATE cli_sdk SET enabled=1", []).unwrap();
         persist_detection(&conn, &mut state).unwrap();
         assert!(state.enabled);
     }
 
     #[test]
+    fn six_sdk_descriptors_keep_external_detection_outside_legacy_candidates() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE cli_sdk(id TEXT PRIMARY KEY,package TEXT,enabled INTEGER,installState TEXT,version TEXT,path TEXT,updatedAt INTEGER);
+            CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,updatedAt INTEGER,PRIMARY KEY(scope,key));
+            INSERT INTO cli_sdk VALUES('claude','legacy-package',0,'installed','1.2.3','fixture',1),
+            ('codex','legacy-package',1,'installed','1.2.3','fixture',1);").unwrap();
+        seed_sdk_rows_in(&conn).unwrap();
+        seed_sdk_rows_in(&conn).unwrap();
+        let mut mimo = catalog::load_record(&conn, "mimo").unwrap();
+        mimo.last_success = Some(catalog::ExecutorInstance {
+            instance_id: "fixture-id".into(),
+            executor_id: "mimo".into(),
+            path: "fixture".into(),
+            entry_kind: "native".into(),
+            node_path: None,
+            entry_hash: "fixture".into(),
+            version: "0.1.18".into(),
+            platform: "windows".into(),
+            arch: "x86_64".into(),
+            profile: "native".into(),
+            configuration_scope: "native".into(),
+            install_source: "userManaged".into(),
+            platform_owned: false,
+            checked_at: 1,
+        });
+        mimo.last_attempt = Some(catalog::DetectionAttempt {
+            checked_at: 2,
+            reason_code: Some("versionTimeout".into()),
+        });
+        catalog::save_record(&conn, &mimo).unwrap();
+        let snapshot = sdk_snapshot_in(&conn).unwrap();
+        assert_eq!(snapshot.descriptors.len(), 6);
+        assert_eq!(snapshot.states.len(), 6);
+        let claude = snapshot
+            .states
+            .iter()
+            .find(|state| state.id == "claude")
+            .unwrap();
+        assert!(!claude.enabled);
+        assert_eq!(claude.package, "legacy-package");
+        assert_eq!(
+            snapshot
+                .states
+                .iter()
+                .find(|state| state.id == "mimo")
+                .unwrap()
+                .version
+                .as_deref(),
+            Some("0.1.18")
+        );
+        let readiness = snapshot
+            .readiness
+            .iter()
+            .find(|readiness| readiness.executor_id == "mimo")
+            .unwrap();
+        assert_eq!(readiness.install, "invalid");
+        assert_eq!(readiness.adapter, "unverified");
+        assert!(readiness
+            .reason_codes
+            .iter()
+            .any(|reason| reason == "versionTimeout"));
+        assert_eq!(
+            conn.query_row(
+                "SELECT installState FROM cli_sdk WHERE id='mimo'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "unknown"
+        );
+        let candidates = sdk_cli_candidates_in(&conn).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id, "codex");
+    }
+
+    #[tokio::test]
+    async fn manual_install_and_implicit_dsh_prerelease_are_rejected() {
+        assert!(managed_job_policy("mimo", "install", None, None).is_err());
+        assert!(managed_job_policy("zcode", "uninstall", None, None).is_err());
+        assert!(managed_job_policy("dsh", "install", Some(managed::DSH_VERSION), None).is_err());
+        assert!(managed_job_policy("dsh", "install", Some("latest"), Some("prerelease")).is_err());
+        assert!(managed_job_policy(
+            "dsh",
+            "install",
+            Some(managed::DSH_VERSION),
+            Some("prerelease")
+        )
+        .is_ok());
+        assert!(sdk_versions("dsh".into(), None).await.unwrap().is_empty());
+        assert_eq!(
+            sdk_versions("dsh".into(), Some("prerelease".into()))
+                .await
+                .unwrap(),
+            [managed::DSH_VERSION]
+        );
+    }
+
+    #[test]
+    fn concurrent_operations_reserve_one_slot_per_sdk() {
+        let primary = reserve_operation("test-sdk-a").unwrap();
+        assert!(reserve_operation("test-sdk-a").is_err());
+        let secondary = reserve_operation("test-sdk-b").unwrap();
+        drop(primary);
+        assert!(reserve_operation("test-sdk-a").is_ok());
+        assert!(reserve_operation("test-sdk-b").is_err());
+        drop(secondary);
+    }
+
+    #[test]
+    fn external_operation_lock_is_exclusive_across_file_handles() {
+        let directory = std::env::temp_dir().join(new_id("cr138-lock"));
+        std::fs::create_dir(&directory).unwrap();
+        let first = lock_external_operation(&directory, "dsh").unwrap();
+        assert!(lock_external_operation(&directory, "dsh").is_err());
+        assert!(lock_external_operation(&directory, "mimo").is_ok());
+        drop(first);
+        assert!(lock_external_operation(&directory, "dsh").is_ok());
+        for id in ["dsh", "mimo"] {
+            std::fs::remove_file(directory.join(format!(".sdk-executor-v1-{id}.lock"))).unwrap();
+        }
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
     fn versions_registry_is_single_literal_argument() {
         let mut command = Command::new("npm");
         apply_registry(&mut command, Some("https://registry.example.test"));
-        let args: Vec<_> = command.as_std().get_args().map(|s| s.to_string_lossy().to_string()).collect();
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
         assert_eq!(args, vec!["--registry", "https://registry.example.test"]);
     }
 
@@ -599,7 +1117,10 @@ mod tests {
         let picked = pick_stable_versions(&meta, 10);
         assert_eq!(picked.len(), 10);
         assert_eq!(picked[0], "2.7.0", "最新稳定版应排首位");
-        assert!(!picked.iter().any(|v| v.contains('-')), "预发布不应出现在列表");
+        assert!(
+            !picked.iter().any(|v| v.contains('-')),
+            "预发布不应出现在列表"
+        );
         // semver 比较不按字典序：1.10.0 必须大于 1.2.0
         assert_eq!(semver_cmp("1.10.0", "1.2.0"), std::cmp::Ordering::Greater);
         assert_eq!(semver_cmp("2.0.0", "2.0.0"), std::cmp::Ordering::Equal);

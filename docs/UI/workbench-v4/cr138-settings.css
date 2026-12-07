@@ -1,0 +1,79 @@
+/* UI-CR139-v1：继承 UI-CR085 / UI-CR099 设置卡与 UI-SCROLL-001。 */
+[data-cr138-settings] .c138-settings-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-sm);
+  background: var(--surface-3);
+  color: var(--muted);
+}
+[data-cr138-settings] .c138-settings-options {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+[data-cr138-settings] .c138-settings-options b {
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+[data-cr138-settings] .c138-settings-options p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+[data-cr138-settings] .c138-settings-input {
+  width: 100%;
+  min-width: 0;
+}
+[data-cr138-settings] .c138-path-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+[data-cr138-settings] .c138-settings-diagnostics {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+[data-cr138-settings] .c138-settings-diagnostics summary {
+  padding: 8px 10px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+[data-cr138-settings] .c138-settings-diag-scroll {
+  max-height: 176px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: 0 10px 8px;
+  border-top: 1px solid var(--line-soft);
+}
+[data-cr138-settings] .c138-settings-diag-scroll dl { margin: 0; }
+[data-cr138-settings] .c138-settings-diag-scroll dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 100px) minmax(0, 1fr);
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+[data-cr138-settings] .c138-settings-diag-scroll dt { color: var(--muted); }
+[data-cr138-settings] .c138-settings-diag-scroll dd { margin: 0; overflow-wrap: anywhere; }
+[data-cr138-settings] .c138-settings-diag-scroll > p,
+[data-cr138-settings] .c138-settings-diag-scroll > .btn { margin-top: 8px; }
+[data-cr138-settings] .s85-record-state.已取消 { color: var(--muted); }
+@media (max-width: 720px) {
+  [data-cr138-settings] .c138-cli-card .s85-cli-head { gap: 6px; }
+  [data-cr138-settings] .c138-cli-card .s85-cli-heading { gap: 6px; }
+  [data-cr138-settings] .c138-cli-card .s85-cli-head > .tag { flex-shrink: 0; }
+  [data-cr138-settings] .c138-settings-diag-scroll dl > div { grid-template-columns: minmax(0, 78px) minmax(0, 1fr); }
+}

@@ -34,6 +34,7 @@
     resources['model-routing'] = 'workbench-v4/index.html?settings=routes';
     resources['model-fingerprint'] = 'workbench-v4/index.html?settings=probe&cr120=ranked';
     resources['session-defaults'] = 'workbench-v4/index.html?demo=session-defaults';
+    resources['cli-integration'] = 'workbench-v4/index.html?demo=cli-integration';
     resources['platform-permission-approval'] = 'workbench-v4/bug037-grok-approval.html?runtime=platform';
     resources['top-tabs'] = 'workbench-v4/index.html?demo=top-tabs';
     resources['top-tabs-overflow'] = 'workbench-v4/index.html?demo=top-tabs-overflow&openPop=1';
@@ -68,6 +69,18 @@
       const query = new URLSearchParams(location.search);
       for (const key of ['theme', 'fixture', 'direction']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'cli-integration') {
+      const query = new URLSearchParams(location.search);
+      if (['light', 'dark'].includes(query.get('theme'))) target.searchParams.set('theme', query.get('theme'));
+      const panel = query.get('panel');
+      target.searchParams.set('panel', ['sdk', 'cli', 'chat'].includes(panel) ? panel : 'sdk');
+      if (panel !== 'chat' && ['mimo', 'zcode', 'dsh'].includes(query.get('executor'))) {
+        target.searchParams.set('executor', query.get('executor'));
+        for (const key of ['fixture', 'fail']) {
+          if (/^[a-z0-9-]{1,24}$/.test(query.get(key) || '')) target.searchParams.set(key, query.get(key));
+        }
       }
     }
     if (scene === 'cr107-approvals') {

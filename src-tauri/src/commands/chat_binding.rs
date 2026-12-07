@@ -598,7 +598,9 @@ pub fn confirm_fresh(
             return Err(format!("未知原因码：{}", code));
         }
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    super::external_chat::ledger::ensure_clear(&tx, session_id, None)?;
     let updated = tx
         .execute(
             "UPDATE session SET nativeThreadRef=NULL, nativeCompatibilityKey=NULL, nativeGrantRevision=NULL,

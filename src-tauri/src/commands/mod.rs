@@ -11,6 +11,8 @@ pub mod execution_evidence_host;
 pub mod execution_verification;
 pub mod orchestration;
 pub mod chat;
+pub(crate) mod executor_capabilities;
+pub(crate) mod external_chat;
 pub(crate) mod grok;
 pub mod chat_binding;
 pub(crate) mod chat_recovery;

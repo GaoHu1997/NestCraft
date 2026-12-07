@@ -773,17 +773,98 @@ export interface SdkJob {
 }
 
 export const sdkList = () => invoke<SdkState[]>("sdk_list");
-/** CR-059 D5/E4：只读缓存快照（不 spawn npm），用于首帧渲染。 */
-export interface SdkSnapshot { states: SdkState[]; checkedAt: number }
+/** CR-139：SDK 目录和检测缓存来自同一份后端投影。 */
+export type ExecutorSurface = "ordinaryChat" | "subagent" | "task" | "orchestration" | "review";
+export type SdkVersionChannel = "stable" | "prerelease";
+export interface ExecutorInstallChannel {
+  kind: "managedNpm" | "manualOfficial";
+  package: string | null;
+  officialUrl: string;
+  pinnedVersion: string | null;
+  minimumNode: string | null;
+  prerelease: boolean;
+}
+export interface ExecutorDescriptor {
+  id: string;
+  displayName: string;
+  installChannels: ExecutorInstallChannel[];
+  binaryCandidates: string[];
+  adapterKey: string;
+  supportedSurfaces: ExecutorSurface[];
+  testedVersionRanges: { range: string; status: string }[];
+}
+export interface ExecutorInstance {
+  instanceId: string;
+  executorId: string;
+  path: string;
+  entryKind: "native" | "nodeScript";
+  nodePath: string | null;
+  entryHash: string;
+  version: string;
+  platform: string;
+  arch: string;
+  profile: string;
+  configurationScope: string;
+  installSource: "platformManaged" | "userManaged";
+  platformOwned: boolean;
+  checkedAt: number;
+}
+export interface ExecutorReadiness {
+  executorId: string;
+  instanceId: string | null;
+  revision: number;
+  enabled: boolean;
+  install: "missing" | "detected" | "invalid";
+  adapter: "unsupported" | "unverified" | "verified";
+  auth: "unknown" | "required" | "ready";
+  provider: "unknown" | "unconfigured" | "ready";
+  reasonCodes: string[];
+  checkedAt: number | null;
+  instance: ExecutorInstance | null;
+}
+export interface SdkSnapshot {
+  states: SdkState[];
+  checkedAt: number;
+  catalogVersion?: "executor-catalog-v1";
+  descriptors?: ExecutorDescriptor[];
+  readiness?: ExecutorReadiness[];
+}
 export const sdkSnapshot = () => invoke<SdkSnapshot>("sdk_snapshot");
-/** CR-059 D5/E4：单项检测；force=false 且缓存新鲜（TTL 10 分钟）时由后端短路。 */
-export const sdkDetectOne = (sdkId: string, force = false) =>
-  invoke<SdkState>("sdk_detect_one", { sdkId, force });
-export const sdkRunJob = (sdkId: string, kind: "install" | "uninstall", version?: string) =>
-  invoke<string>("sdk_run_job", { sdkId, kind, version });
+export type ExecutorSupport = "supported" | "unsupported" | "unverified";
+export type ExecutorCapability =
+  | "modelSelection" | "effortSelection" | "permissionModes" | "approvals"
+  | "questions" | "attachments" | "mcpStdio" | "mcpHttp" | "mcpSse"
+  | "skills" | "nativeResume" | "resumeReplay" | "cancel"
+  | "clientFilesystem" | "clientTerminal" | "subagents" | "usageCompleteTurn";
+export type ExecutorModelApi = "openai-chat-completions" | "openai-responses" | "anthropic-messages";
+export interface ExecutorPermissionOption {
+  id: string;
+  nativeId: string;
+  name: string;
+  description: string;
+}
+/** 设置和会话共用的只读能力投影；未验证能力不得在前端自行推断为可用。 */
+export interface ExecutorCapabilityProjection {
+  schemaVersion: number;
+  executorId: string;
+  controlProtocol: "acp" | "zcodeAppServer";
+  availableForChat: boolean;
+  reasonCodes: string[];
+  features: Record<ExecutorCapability, ExecutorSupport>;
+  modelApis: ExecutorModelApi[];
+  permissions: ExecutorPermissionOption[];
+}
+export const executorCapabilitySnapshot = (executorId: string) =>
+  invoke<ExecutorCapabilityProjection>("executor_capability_snapshot", { executorId });
+/** `configuredPath` 仅供新增执行器保存通过检测的入口，空串恢复自动路径。 */
+export const sdkDetectOne = (sdkId: string, force = false, configuredPath?: string) =>
+  invoke<SdkState>("sdk_detect_one", { sdkId, force, ...(configuredPath === undefined ? {} : { configuredPath }) });
+export const sdkRunJob = (sdkId: string, kind: "install" | "uninstall", version?: string, channel?: SdkVersionChannel) =>
+  invoke<string>("sdk_run_job", { sdkId, kind, version, ...(channel ? { channel } : {}) });
 export const sdkJob = (jobId: string) => invoke<SdkJob | null>("sdk_job", { jobId });
 export const sdkCancel = (jobId: string) => invoke<void>("sdk_cancel", { jobId });
-export const sdkVersions = (sdkId: string) => invoke<string[]>("sdk_versions", { sdkId });
+export const sdkVersions = (sdkId: string, channel?: SdkVersionChannel) =>
+  invoke<string[]>("sdk_versions", { sdkId, ...(channel ? { channel } : {}) });
 export const sdkSetEnabled = (sdkId: string, enabled: boolean) =>
   invoke<void>("sdk_set_enabled", { sdkId, enabled });
 export const sdkCliCandidates = () => invoke<SdkState[]>("sdk_cli_candidates");
