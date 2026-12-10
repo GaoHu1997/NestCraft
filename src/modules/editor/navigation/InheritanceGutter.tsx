@@ -20,6 +20,7 @@ import "./navigation.css";
 interface MarkerInfo {
   /** 1-based 行号（类型声明行）。 */
   line: number;
+  col: number;
   implCount: number;
   superCount: number;
   /** 点击 ↓ 的目标。 */
@@ -38,7 +39,7 @@ const markersField = StateField.define<MarkerInfo[]>({
     if (!tr.docChanged || !value.length) return value;
     // 编辑后按位置映射到新行，避免标记跳错行；下一次防抖重算会覆盖。
     return value.map((m) => {
-      const pos = tr.state.doc.line(Math.min(m.line, tr.state.doc.lines)).from;
+      const pos = tr.startState.doc.line(Math.min(m.line, tr.startState.doc.lines)).from;
       return { ...m, line: tr.state.doc.lineAt(tr.changes.mapPos(pos, -1)).number };
     });
   },
@@ -57,38 +58,38 @@ class InheritanceMarker extends GutterMarker {
   }
   override toDOM(): Node {
     const el = document.createElement("span");
-    el.className = `cda-nav-gutter-mark cda-nav-gutter-${this.kind}`;
-    el.textContent = this.kind === "down" ? "↓" : this.kind === "up" ? "↑" : "↓↑";
+    el.className = "cda-nav-gutter-group";
     el.title = this.info.title;
-    el.setAttribute("role", "button");
-    el.setAttribute("aria-label", this.info.title);
+    for (const kind of this.kind === "both" ? ["down", "up"] : [this.kind]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `cda-nav-gutter-mark cda-nav-gutter-${kind}`;
+      button.textContent = kind === "down" ? "↓" : "↑";
+      button.title = this.info.title;
+      button.setAttribute("aria-label", `${kind === "down" ? "跳转到实现" : "跳转到父类型"} · ${this.info.title}`);
+      el.appendChild(button);
+    }
     return el;
   }
 }
 
-const markerSets = new WeakMap<MarkerInfo[], RangeSet<GutterMarker>>();
-
-function markerSet(items: readonly MarkerInfo[]): RangeSet<GutterMarker> {
-  let set = markerSets.get(items as MarkerInfo[]);
-  if (!set) {
+function markerSet(items: readonly MarkerInfo[], view: EditorView): RangeSet<GutterMarker> {
     const ranges = items.map((info) => {
       const kind = info.implCount > 0 && info.superCount > 0 ? "both" : info.implCount > 0 ? "down" : "up";
-      return new InheritanceMarker(info, kind).range(info.line - 1);
+      return new InheritanceMarker(info, kind).range(view.state.doc.line(Math.min(info.line, view.state.doc.lines)).from);
     });
-    set = RangeSet.of(ranges, true);
-    markerSets.set(items as MarkerInfo[], set);
-  }
-  return set;
+    return RangeSet.of(ranges, true);
 }
 
 interface GutterDeps {
   index: () => Promise<SymbolIndex | null>;
   currentPath: () => string | null;
   openAt: (path: string, line: number, col?: number) => void;
+  navigate?: (kind: "implementation" | "super", offset: number) => void;
 }
 
 /** 收集当前文件的继承标记（纯函数，便于排查）。 */
-export function collectMarkers(path: string, index: SymbolIndex): MarkerInfo[] {
+export function collectMarkers(path: string, index: SymbolIndex, firstLine = 1, lastLine = Number.POSITIVE_INFINITY): MarkerInfo[] {
   const out: MarkerInfo[] = [];
   let types;
   try {
@@ -97,6 +98,7 @@ export function collectMarkers(path: string, index: SymbolIndex): MarkerInfo[] {
     return out;
   }
   for (const type of types) {
+    if (type.line < firstLine || type.line > lastLine) continue;
     let impls, supers;
     try {
       impls = index.implementationsOf(type.name, path);
@@ -114,6 +116,7 @@ export function collectMarkers(path: string, index: SymbolIndex): MarkerInfo[] {
     parts.push("基于语法索引，可能不全");
     out.push({
       line: type.line,
+      col: type.col,
       implCount: impls.length,
       superCount: supers.length,
       implTarget: impls[0] ? { path: impls[0].path, line: impls[0].line, col: impls[0].col } : null,
@@ -133,7 +136,7 @@ class MarkersPlugin {
   }
 
   update(update: { docChanged: boolean; viewportChanged: boolean }): void {
-    if (update.docChanged || update.viewportChanged) this.refresh();
+    if (update.docChanged || update.viewportChanged) { this.generation++; this.refresh(); }
   }
 
   refresh(): void {
@@ -146,16 +149,20 @@ class MarkersPlugin {
     if (!view.dom.isConnected) return;
     const path = this.deps.currentPath();
     if (!path) return;
+    const doc = view.state.doc;
     const generation = ++this.generation;
     try {
       const index = await this.deps.index();
-      if (!index || generation !== this.generation || !view.dom.isConnected) return;
+      if (!index || generation !== this.generation || !view.dom.isConnected || doc !== view.state.doc || path !== this.deps.currentPath()) return;
       if (!index.supports(path)) {
         this.apply([]);
         return;
       }
-      this.apply(collectMarkers(path, index));
+      const firstLine = view.state.doc.lineAt(view.viewport.from).number - 60;
+      const lastLine = view.state.doc.lineAt(view.viewport.to).number + 60;
+      this.apply(collectMarkers(path, index, firstLine, lastLine));
     } catch {
+      if (generation !== this.generation || doc !== view.state.doc || path !== this.deps.currentPath()) return;
       // 索引不可用时静默降级：不显示标记，不打断编辑。
       this.apply([]);
     }
@@ -203,14 +210,30 @@ export function inheritanceGutter(deps: GutterDeps): Extension {
     ),
     gutter({
       class: "cda-nav-gutter",
-      markers: (view) => markerSet(view.state.field(markersField)),
+      markers: (view) => markerSet(view.state.field(markersField), view),
       domEventHandlers: {
+        keydown(view, line, event) {
+          const keyboard = event as KeyboardEvent;
+          if (!["Enter", " "].includes(keyboard.key) || !deps.navigate) return false;
+          const info = markerAtLine(view, view.state.doc.lineAt(line.from).number, keyboard.target instanceof Element ? keyboard.target : null);
+          if (!info) return false;
+          keyboard.preventDefault();
+          const kind = keyboard.target instanceof Element && keyboard.target.closest(".cda-nav-gutter-up") ? "super" : "implementation";
+          deps.navigate(kind, view.state.doc.line(info.line).from + info.col - 1);
+          return true;
+        },
         mousedown(view, line, event) {
           const e = event as MouseEvent;
           if (e.button !== 0) return false;
           const lineNumber = view.state.doc.lineAt(line.from).number;
           const info = markerAtLine(view, lineNumber, e.target instanceof Element ? e.target : null);
           if (!info) return false;
+          if (deps.navigate) {
+            const kind = e.target instanceof Element && e.target.closest(".cda-nav-gutter-up") ? "super" : "implementation";
+            e.preventDefault();
+            deps.navigate(kind, view.state.doc.line(lineNumber).from + info.col - 1);
+            return true;
+          }
           const target = info.implTarget ?? info.superTarget;
           if (!target) return false;
           e.preventDefault();

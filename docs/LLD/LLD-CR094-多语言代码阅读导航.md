@@ -1,5 +1,7 @@
 # LLD-CR094：多语言代码阅读导航（Java / C# / Python）实现方案
 
+> 2026-12-10增量以[本轮工作包](WP-FEAT007-20261210-编码阅读完善.md)及UI-CR094-v2为准：[验证](../Test/REPORT-FEAT007-20261210-编码阅读完善.md)。图标/直接点击/类型级入口/gutter偏移修正，不接LSP，不扩方法语义。历史分工与验证记录保留。
+
 - 关联需求：[CR-094](../PRD/CR-094-多语言代码阅读导航.md)；Story：[STORY-110](../Plan/Story/STORY-110-多语言符号索引适配层.md)（适配层）、[STORY-111](../Plan/Story/STORY-111-接口实现与父类型跳转.md)（双向跳转）、[STORY-112](../Plan/Story/STORY-112-继承gutter标记与语言标识.md)（gutter 与语言标识）；归属 FEAT-007。
 - 设计基准：[UI-CR094-v1](../UI/文档/UI-CR094-多语言代码阅读导航.md)；落地位置 `src/modules/editor/navigation/`。
 - 日期：2026-11-26；负责人：lead；授权依据：用户 2026-11-26「先支持 java/C#/python 然后尽量 ide 精确，不行就精度损失吧……按这个来做，我授权你设计完成后进入开发，过程中有需要我决策的，都按照推荐来即可」。

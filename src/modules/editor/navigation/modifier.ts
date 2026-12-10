@@ -30,6 +30,10 @@ export function isNavGesture(e: { ctrlKey: boolean; metaKey: boolean; altKey: bo
   return gesture(e);
 }
 
+export function isImplementationGesture(event: { ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
+  return event.altKey && !event.shiftKey && (isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey);
+}
+
 let held = false;
 let installed = false;
 const listeners = new Set<(held: boolean) => void>();

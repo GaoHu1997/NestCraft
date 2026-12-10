@@ -222,7 +222,7 @@ fn cr111_v4_platform_loop_journals_real_typed_deployment_receipts_without_replay
         assert_eq!(plan["status"], "prepared");
         let plan_id = plan["planId"].as_str().unwrap();
         let (pending, _, _) = run(&[("server_request_deployment_approval",json!({"hostId":host,"planId":plan_id,"manifestHash":plan["manifestHash"]}))]);
-        assert!(!pending.tool_results[0].2);
+        assert!(!pending.tool_results[0].2, "{:?}", pending.tool_results);
         let approval: Value = serde_json::from_str(&pending.tool_results[0].1).unwrap();
         assert_eq!(approval["state"], "pending");
         assert_eq!(approval.as_object().unwrap().len(), 2);

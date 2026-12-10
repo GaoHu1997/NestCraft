@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Icon } from "@/components/icons";
+import { FileTypeIcon } from "../FileTypeIcon";
 import "./navigation.css";
 
 export interface GotoTarget {
@@ -22,8 +23,7 @@ export interface GotoTarget {
 }
 
 function shortPath(path: string): string {
-  const parts = path.replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts.slice(-2).join("/") || path;
+  return path.replace(/\\/g, "/");
 }
 
 export function GotoPopup(props: {
@@ -122,6 +122,7 @@ export function GotoPopup(props: {
         <Icon name="code" size={14} />
         <span>{title}</span>
       </div>
+      <div className="cda-nav-precision">基于语法索引，可能不全</div>
       <input
         ref={inputRef}
         className="cda-nav-picker-filter"
@@ -147,12 +148,12 @@ export function GotoPopup(props: {
               onClick={() => pick(target)}
             >
               <span className="cda-nav-pick-ico" aria-hidden="true">
-                <Icon name="code" size={13} />
+                <FileTypeIcon path={target.path} />
               </span>
               <span className="cda-nav-pick-main">
                 <span className="cda-nav-pick-name">{target.name}</span>
                 {target.note ? <span className="cda-nav-pick-note">{target.note}</span> : null}
-                <span className="cda-nav-pick-loc">
+                <span className="cda-nav-pick-loc" title={target.path}>
                   {shortPath(target.path)}:{target.line}
                 </span>
                 {target.preview ? <span className="cda-nav-pick-src">{target.preview}</span> : null}

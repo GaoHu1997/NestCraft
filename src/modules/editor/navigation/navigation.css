@@ -164,15 +164,13 @@
   white-space: nowrap;
 }
 
-.cda-nav-gutter {
-  width: 14px;
-}
+.cda-nav-gutter { width: 24px; }
 
 .cda-nav-gutter-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
+  width: 12px;
   height: 100%;
   font-size: 10px;
   line-height: 1;
@@ -181,6 +179,11 @@
   opacity: .75;
   user-select: none;
 }
+
+.cda-nav-gutter-group { display: inline-flex; justify-content: center; width: 24px; }
+.cda-nav-gutter-mark { border: 0; background: transparent; padding: 0; font: 12px/1 Consolas, monospace; }
+.cda-nav-precision { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; padding: 5px 12px; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); font-size: 11.5px; color: var(--ink-2); }
+.cda-nav-precision > span { flex: 1; min-width: 0; }
 
 .cda-nav-gutter-mark:hover {
   opacity: 1;

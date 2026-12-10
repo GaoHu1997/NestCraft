@@ -1,5 +1,7 @@
 # 项目文档导航
 
+2026-12-10，FEAT-007编码阅读与高亮覆盖已实现、验证中：主流图标、无需预先悬停的Ctrl点击（含Java类和方法定义）、类型实现入口、多目标、精度提示，以及YAML/XML等常见格式的语法着色。高亮核心与组件177项及截图、阅读核心40项/组件24项、CR132回归41项与类型/构建均通过。原生/全量视觉和用户验收开放。[方案](LLD/WP-FEAT007-20261210-编码阅读完善.md)／[实际验证](Test/REPORT-FEAT007-20261210-编码阅读完善.md)／[阅读设计](UI/仿真原型UI.html?design=editor-reading)／[高亮设计](UI/仿真原型UI.html?design=editor-syntax)。
+
 2026-12-10，RESEARCH-035 已在独立工作区完成首次 GenOffice 验证：DOCX 3359 项通过；PPTX 类型检查与选定核心样例通过，但全量 182 项受 Windows 缺少 `xmllint` 阻塞；XLSX gateway 539 项通过、1 项默认高迭代哈希超时；Docs／Slides 构建及 Rust XLSX sidecar 检查通过。未运行桌面 UI、未做 ONLYOFFICE 同样本速度比较，不得据此宣布更快或可替换。[验证记录](Test/REPORT-RESEARCH035-GenOffice独立工作区验证.md)
 
 2026-12-09，知识库内嵌 Office 代码复用调研已交付、方案待评审：主体代码可按许可移植，企业目录与第三方 MPL 部分单独处理；建议 PPTX 先验证，再评估 DOCX／XLSX。同样本速度与保存兼容性未测，正式软件未改。[源码依据与接入方案](调研/RESEARCH-035-内嵌Office引擎复用与性能可行性.md)／[调研追踪](Plan/Story/STORY-118-知识库编辑与绘图技术调研.md)。

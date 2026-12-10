@@ -13,7 +13,7 @@ npm run tauri dev    # 开发运行（首次编译 Rust 需数分钟）
 
 - 本地安装包：`npm run tauri build`（NSIS，未含签名配置）。
 - 本地免安装 exe：`npx tauri build --no-bundle --target x86_64-pc-windows-msvc`，产物在 `src-tauri/target/x86_64-pc-windows-msvc/release/`。
-- GitHub 发布：`.github/workflows/release-windows.yml` 通过手动触发或推送 `v*` 标签构建 Windows x64 免安装 exe，生成 `nestcraft-win64.json` 更新清单并创建 Release；当前只发布免安装 exe，不发布安装包。0.0.11 发布启动：推送 `v0.0.11` 标签触发 CI 与免安装 exe 构建，Release 资产核验结果随流水线完成后补记。历史发布：[v0.0.10](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.10)、[v0.0.9](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.9)、[v0.0.7](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.7)、[v0.0.6](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.6)、[v0.0.5](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.5)、[v0.0.4](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.4)、[v0.0.3](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.3)、[v0.0.2](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.2)、[v0.0.1](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.1)。
+- GitHub 发布：`.github/workflows/release-windows.yml` 通过手动触发或推送 `v*` 标签构建 Windows x64 免安装 exe，生成 `nestcraft-win64.json` 更新清单并创建 Release；当前只发布免安装 exe，不发布安装包。0.0.12 发布启动：推送 `v0.0.12` 标签触发 CI 与免安装 exe 构建，Release 资产核验结果随流水线完成后补记。历史发布：[v0.0.10](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.10)、[v0.0.9](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.9)、[v0.0.7](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.7)、[v0.0.6](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.6)、[v0.0.5](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.5)、[v0.0.4](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.4)、[v0.0.3](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.3)、[v0.0.2](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.2)、[v0.0.1](https://github.com/GaoHu1997/NestCraft/releases/tag/v0.0.1)。
 - 持续集成：`.github/workflows/ci.yml` 在 push / PR 到 main 时执行前端类型检查与构建、`cargo check`、`cargo test --lib`。
 
 环境要求：Node 24+、Rust 1.99+（MSVC 工具链）、git、Windows WebView2。
@@ -51,6 +51,6 @@ docs/                研发文档（正式）+ tmp/（过程）+ 参考/（本�
 
 ## 状态
 
-当前版本 **0.0.11**：0.0.10 之后 CR-139/CR-140~CR-148、BUG-041/042/046/051/052 与 FEAT-008/011/018/023/025/031/045 等批量成果（执行器目录与会话适配、启动首屏、知识库/OOXML 与卡片索引修复、AI 会话审批与 Worktree 绑定、需求流程与定时编排、模型指纹与检测、CLI 实时统计、会话工作区与用量布局、工具派发修复等）已入库；0.0.8~0.0.10 已依次发布（详见历史 Release），本地验证 npm run build（tsc + vite build）exit 0、cargo check --all-targets exit 0、cargo test --lib 结果随流水线核验；CI 与免安装 exe 发布流水线随 v0.0.11 标签执行，Release 资产核验与运行时逐项验收待补记。当前状态：**待用户验收**。
+当前版本 **0.0.12**：0.0.11 之后 CR-094 多语言代码阅读导航（文件类型图标、Ctrl/⌘ 点击定义跳转、类型级实现入口与继承 gutter、YAML/XML 等语法高亮）已入库；并修复 0.0.11 CI 剩余 3 项失败（平台会话部署审批权限档位归一化、无项目会话图片工具目录期望、`setting_default` 测试夹具列数）；本地验证 `npm run build`（tsc + vite build）exit 0、`cargo check --all-targets` exit 0、三个定向测试通过，完整 `cargo test --lib` 结果随流水线核验；CI 与免安装 exe 发布流水线随 v0.0.12 标签执行，Release 资产核验与运行时逐项验收待补记。当前状态：**待用户验收**。
 
 2026-11-25 修复 BUG-001（便携版首次启动迁移 3.5 GB 历史数据被系统判「未响应」）：启动同步段只迁核心数据（含数据库），`chat/<cli>-profiles` 改为后台续传，迁移由「目标目录存在即整目录跳过」改为逐文件合并（缺失补齐、已有不覆盖），并新增 `data/logs/startup.log` 记录耗时。验证：`cargo test --lib` 538 通过 / 0 失败 / 8 忽略（新增 2 项）、`cargo check --all-targets` exit 0；全新目录 + 真实 3.5 GB 源实测窗口 3.8 s 出现且全程响应，详见 [REPORT-BUG-001](docs/Test/REPORT-BUG-001-首启迁移未响应修复验证.md)。**修复仅入源码，便携版 exe 需重新打包后才生效。**

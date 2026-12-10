@@ -1102,7 +1102,10 @@ fn bug017_all_project_kinds_send_full_catalog_in_both_protocols() {
             }
             *crate::db::conn().unwrap() = Some(Connection::open(&path).unwrap());
             let mut expected: std::collections::BTreeMap<String, Value> = crate::commands::ai_tools::workbench_tools()
-                .into_iter().map(|d| (d.name.into(), d.schema)).collect();
+                .into_iter()
+                // 无项目会话下 image_artifact_read/export 按设计不可见（需 project+session 作用域）
+                .filter(|d| kind.is_some() || !matches!(d.name, "image_artifact_read" | "image_artifact_export"))
+                .map(|d| (d.name.into(), d.schema)).collect();
             expected.extend(memory::tool_defs().into_iter().map(|d| (d.name.into(), d.schema)));
             expected.insert("mcp__mock__probe".into(), json!({"type":"object","properties":{}}));
             // CR-115：平台工具清单追加固定启用的 subagent（不属于工作台目录）。
@@ -1253,7 +1256,7 @@ fn bug017_disabled_catalog_and_prompt_restore_together() {
     for state in ["single-off", "single-on", "global-off", "global-on"] {
         match state {
             "single-on" => {c.execute("UPDATE capability SET enabled=1", []).unwrap();}
-            "global-off" => {c.execute("INSERT INTO setting_default VALUES('global','aiTools.enabled','0')", []).unwrap();}
+            "global-off" => {c.execute("INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','0',1)", []).unwrap();}
             "global-on" => {c.execute("UPDATE setting_default SET value='1'", []).unwrap();}
             _ => {}
         }

@@ -1,4 +1,5 @@
 import { Icon } from "@/components/icons";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
@@ -255,7 +256,7 @@ export function EditorTabs({
               }}
               onDoubleClick={() => onKeep?.(t.path)}
             >
-              <span className="cda-tab-name ellipsis">{baseName(t.path)}</span>
+              <FileTypeIcon path={t.path} /><span className="cda-tab-name ellipsis">{baseName(t.path)}</span>
               {t.dirty && <span className="cda-dirty" title="有未保存修改" />}
               <button
                 className="cda-tab-close"

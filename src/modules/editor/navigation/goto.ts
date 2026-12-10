@@ -12,7 +12,7 @@ import { EditorView, ViewPlugin, Decoration } from "@codemirror/view";
 import type { DecorationSet, ViewUpdate } from "@codemirror/view";
 import { StateEffect, StateField } from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
-import { isNavGesture, onNavModifier } from "./modifier";
+import { isNavGesture, isImplementationGesture, onNavModifier } from "./modifier";
 import { sharedIndex } from "./symbols";
 import type { SymbolDef, SymbolIndex, TypeTarget } from "./symbols";
 import { historyOf } from "./history";
@@ -24,6 +24,32 @@ export interface GotoDeps {
   openAt: (path: string, line: number, col?: number) => void;
   notify: (msg: string, kind?: "info" | "warn") => void;
   currentPath: () => string | null;
+  currentScope?: () => string;
+  currentText?: () => string | null;
+}
+
+let requestGeneration = 0;
+let pickerIsCurrent: (() => boolean) | null = null;
+
+export function invalidateNavigation(): void {
+  requestGeneration++;
+  closeGotoPicker();
+}
+
+function captureNavigation(deps: GotoDeps) {
+  const generation = ++requestGeneration;
+  const path = deps.currentPath();
+  const scope = deps.currentScope?.();
+  const readText = deps.currentText ?? (() => textProvider?.() ?? null);
+  const text = readText();
+  const isCurrent = () => generation === requestGeneration && path === deps.currentPath() && scope === deps.currentScope?.() && text === readText();
+  return { path, text, isCurrent };
+}
+
+async function indexForNavigation(deps: GotoDeps, isCurrent: () => boolean, message: string): Promise<SymbolIndex> {
+  const timer = setTimeout(() => { if (isCurrent()) deps.notify(message, "info"); }, 200);
+  try { return await deps.index(); }
+  finally { clearTimeout(timer); }
 }
 
 /* ---------------- 文本来源（由扩展在视图创建时注入） ---------------- */
@@ -75,9 +101,11 @@ function emitPicker(state: GotoPickerState): void {
 /** 宿主在 GotoPopup 的 onPick 中调用：记录目标位置并打开。 */
 export function pickGotoTarget(target: GotoTarget): void {
   try {
+    if (!pickerState.open || !pickerState.targets.includes(target)) return;
+    if (pickerIsCurrent && !pickerIsCurrent()) { closeGotoPicker(); return; }
     historyOf(target.path, target.line, target.col);
     const open = lastOpenAt;
-    emitPicker({ open: false, title: "", targets: [] });
+    closeGotoPicker();
     if (open) open(target.path, target.line, target.col);
   } catch {
     /* 静默降级 */
@@ -86,6 +114,8 @@ export function pickGotoTarget(target: GotoTarget): void {
 
 /** 宿主在 GotoPopup 的 onClose / 遮罩关闭中调用。 */
 export function closeGotoPicker(): void {
+  pickerIsCurrent = null;
+  if (!pickerState.open) return;
   emitPicker({ open: false, title: "", targets: [] });
 }
 
@@ -134,18 +164,18 @@ function typeTargetToGoto(t: TypeTarget): GotoTarget {
 /* ---------------- 跳转编排 ---------------- */
 
 export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<void> {
+  const { path, text, isCurrent } = captureNavigation(deps);
   try {
-    const path = deps.currentPath();
     if (!path) {
       deps.notify("未找到定义", "warn");
       return;
     }
-    const index = await deps.index();
+    const index = await indexForNavigation(deps, isCurrent, "正在查找定义…");
+    if (!isCurrent()) return;
     if (!index.supports(path)) {
       deps.notify("当前文件类型暂不支持跳转", "warn");
       return;
     }
-    const text = textProvider ? textProvider() : null;
     if (text == null) {
       deps.notify("未找到定义", "warn");
       return;
@@ -170,10 +200,12 @@ export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<
       deps.openAt(target.path, target.line, target.col);
       return;
     }
+    pickerIsCurrent = isCurrent;
     emitPicker({ open: true, title: `跳转到定义（${defs.length} 处）`, targets: defs.map(toTarget) });
   } catch {
+    if (!isCurrent()) return;
     try {
-      deps.notify("未找到定义", "warn");
+      deps.notify("定义查询失败，当前文档仍可编辑", "warn");
     } catch {
       /* 提示失败也不得抛到编辑器外 */
     }
@@ -189,18 +221,18 @@ async function gotoRelation(
   query: (index: SymbolIndex, word: string, path: string) => TypeTarget[],
   labels: { empty: (word: string) => string; title: (word: string, count: number) => string }
 ): Promise<void> {
+  const { path, text, isCurrent } = captureNavigation(deps);
   try {
-    const path = deps.currentPath();
     if (!path) {
       deps.notify(labels.empty(""), "warn");
       return;
     }
-    const index = await deps.index();
+    const index = await indexForNavigation(deps, isCurrent, "正在查找类型关系…");
+    if (!isCurrent()) return;
     if (!index.supports(path)) {
       deps.notify("当前文件类型暂不支持跳转", "warn");
       return;
     }
-    const text = textProvider ? textProvider() : null;
     if (text == null) {
       deps.notify(labels.empty(""), "warn");
       return;
@@ -208,6 +240,11 @@ async function gotoRelation(
     const word = wordRange(text, offset);
     if (!word) {
       deps.notify(labels.empty(""), "warn");
+      return;
+    }
+    const definition = index.resolve(text, path, offset);
+    if (definition.some(target => target.kind === "method") && !definition.some(target => ["class", "interface", "enum", "struct", "record", "type", "object", "protocol"].includes(target.kind))) {
+      deps.notify("暂不支持方法级实现或父类型查询，请在类型名称处重试", "warn");
       return;
     }
     const targets = query(index, word.word, path);
@@ -228,10 +265,12 @@ async function gotoRelation(
       deps.openAt(t.path, t.line, t.col);
       return;
     }
+    pickerIsCurrent = isCurrent;
     emitPicker({ open: true, title: labels.title(word.word, targets.length), targets: targets.map(typeTargetToGoto) });
   } catch {
+    if (!isCurrent()) return;
     try {
-      deps.notify(labels.empty(""), "warn");
+      deps.notify("类型关系查询失败，当前文档仍可编辑", "warn");
     } catch {
       /* 提示失败也不得抛到编辑器外 */
     }
@@ -296,9 +335,9 @@ export function navigationExtension(opts: {
     if (!root) return Promise.resolve(FALLBACK_INDEX);
     if (!indexPromise || indexRoot !== root) {
       indexRoot = root;
-      indexPromise = sharedIndex(root).catch(() => {
+      indexPromise = sharedIndex(root).catch(error => {
         indexPromise = null;
-        return FALLBACK_INDEX;
+        throw error;
       });
     }
     return indexPromise;
@@ -307,7 +346,6 @@ export function navigationExtension(opts: {
   // 每个视图的悬停状态
   const generation = new WeakMap<EditorView, number>();
   const lastDeco = new WeakMap<EditorView, string>();
-  let hoverHit: { from: number; to: number } | null = null;
 
   const setDeco = (view: EditorView, from: number, to: number): void => {
     const key = `${from}:${to}`;
@@ -321,7 +359,6 @@ export function navigationExtension(opts: {
   };
 
   const clearDeco = (view: EditorView): void => {
-    hoverHit = null;
     if (lastDeco.get(view) === "") return;
     lastDeco.set(view, "");
     try {
@@ -366,7 +403,6 @@ export function navigationExtension(opts: {
       }
       if (generation.get(view) !== gen) return;
       if (defs.length > 0) {
-        hoverHit = { from: word.start, to: word.end };
         setDeco(view, word.start, word.end);
       } else {
         clearDeco(view);
@@ -385,14 +421,14 @@ export function navigationExtension(opts: {
       });
     }
     destroy(): void {
+      invalidateNavigation();
       this.off();
-      hoverHit = null;
     }
     update(update: ViewUpdate): void {
       // 文档变化后装饰已被 StateField 清空，重置记录以便下次悬停重新装饰。
       if (update.docChanged) {
+        invalidateNavigation();
         lastDeco.delete(this.view);
-        hoverHit = null;
       }
     }
   }
@@ -410,17 +446,16 @@ export function navigationExtension(opts: {
 
   const clickHandler = EditorView.domEventHandlers({
     mousedown(event, view) {
-      if (!isNavGesture(event) || event.button !== 0) return false;
-      const hit = hoverHit;
-      if (!hit) return false;
+      if ((!isNavGesture(event) && !isImplementationGesture(event)) || event.button !== 0) return false;
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (pos == null) return false;
-      if (pos < hit.from - 1 || pos > hit.to + 1) return false;
       event.preventDefault();
       const offset = pos;
       clearDeco(view);
-      void gotoDefinitionAt(
-        { index: getIndex, openAt: opts.openAt, notify: opts.notify, currentPath: opts.currentPath },
+      view.focus();
+      const navigate = isImplementationGesture(event) ? gotoImplementationsAt : gotoDefinitionAt;
+      void navigate(
+        { index: getIndex, openAt: opts.openAt, notify: opts.notify, currentPath: opts.currentPath, currentScope: opts.rootUri, currentText: () => view.state.doc.toString() },
         offset
       );
       return true;

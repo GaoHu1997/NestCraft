@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { delimiter } from 'node:path';
+import { build } from 'esbuild';
+const nodePaths = process.env.NODE_PATH?.split(delimiter).filter(Boolean);
+const bundled = await build({ stdin: { contents: `export * from './src/modules/editor/file-types'; export * from './src/modules/editor/navigation/goto'; export * from './src/modules/editor/navigation/symbols'; export * from './src/modules/editor/navigation/modifier'; export * from './src/modules/editor/navigation/InheritanceGutter';`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'esm', write: false, loader: { '.css': 'empty' }, nodePaths });
+const api = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
+const checks = [];
+function check(label, actual, expected) { assert.deepEqual(actual, expected, label); checks.push(label); }
+for (const [file, type] of [['Foo.java','java'],['Foo.CS','csharp'],['foo.py','python'],['main.rs','rust'],['main.go','go'],['foo.h','c'],['foo.cpp','cpp'],['foo.kt','kotlin'],['App.vue','vue'],['x.tsx','typescript'],['x.jsx','javascript'],['pom.xml','xml'],['data.json','json'],['x.yml','yaml'],['x.md','markdown'],['x.sql','sql'],['x.ps1','shell'],['Dockerfile','docker'],['.env.local','config'],['x.xyz','unknown'],['__proto__','unknown'],['D:\\foo\\Foo.JAVA','java']]) check(file, api.fileTypeFor(file).id, type);
+const files = [
+  { path: 'Pay.java', text: 'package demo;\n\npublic interface Pay {\n void pay();\n}\n' },
+  { path: 'A.java', text: 'package demo;\npublic class A implements Pay {\n public void pay() {}\n public void chargeOnce() {}\n}\n' },
+  { path: 'B.java', text: 'package demo;\npublic class B implements Pay { public void pay() {} }\n' },
+  { path: 'Use.java', text: 'package demo;\npublic class Use {\n void run() { new A().chargeOnce(); }\n}\n' },
+];
+const index = api.buildIndexFromTexts(files);
+check('两个类型实现', index.implementationsOf('Pay', 'Pay.java').map(target => target.name).sort(), ['A','B']);
+check('无方法类型冒充', index.implementationsOf('pay', 'Pay.java'), []);
+check('视口外类型不查询', api.collectMarkers('Pay.java', index, 30, 60).length, 0);
+check('gutter在第三行', api.collectMarkers('Pay.java', index).map(marker => marker.line), [3]);
+let currentPath = 'Pay.java';
+let scope = 'one';
+let text = files[0].text;
+const opened = [], notices = [], pickers = [];
+const deps = { index: async () => index, currentPath: () => currentPath, currentText: () => text, currentScope: () => scope, openAt: (...args) => opened.push(args), notify: message => notices.push(message) };
+const off = api.onGotoPicker(state => pickers.push(state));
+await api.gotoImplementationsAt(deps, text.indexOf('Pay'));
+check('多个实现打开选择器', pickers.at(-1).targets.length, 2);
+check('不默认跳第一个', opened.length, 0);
+api.pickGotoTarget(pickers.at(-1).targets[0]);
+check('选择后跳转', opened.length, 1);
+await api.gotoImplementationsAt(deps, text.indexOf('pay()'));
+check('方法级明确限制', /暂不支持方法级/.test(notices.at(-1)), true);
+await api.gotoImplementationsAt(deps, text.indexOf('Pay'));
+const closedTarget = pickers.at(-1).targets[0];
+api.closeGotoPicker();
+api.pickGotoTarget(closedTarget);
+check('关闭选择器后旧目标不跳转', opened.length, 1);
+await api.gotoImplementationsAt(deps, text.indexOf('Pay'));
+api.pickGotoTarget(closedTarget);
+check('新选择器不能提交旧列表目标', opened.length, 1);
+const staleTarget = pickers.at(-1).targets[0];
+scope = 'two';
+api.pickGotoTarget(staleTarget);
+check('旧项目选择不跳转', opened.length, 1);
+let release;
+const held = new Promise(resolve => release = resolve);
+const delayed = { ...deps, index: () => held };
+const pending = api.gotoDefinitionAt(delayed, text.indexOf('Pay'));
+currentPath = 'A.java';
+release(index);
+await pending;
+check('迟到文件结果不跳转', opened.length, 1);
+currentPath = 'Pay.java';
+let releaseText;
+const pendingText = api.gotoDefinitionAt({ ...deps, index: () => new Promise(resolve => releaseText = resolve) }, text.indexOf('Pay'));
+text += '\n';
+releaseText(index);
+await pendingText;
+check('文档变化丢弃结果', opened.length, 1);
+await api.gotoDefinitionAt({ ...deps, index: async () => { throw new Error('offline'); } }, 1);
+check('失败提示而非静默', /查询失败/.test(notices.at(-1)), true);
+currentPath = files[3].path;
+text = files[3].text;
+await api.gotoDefinitionAt(deps, text.indexOf('chargeOnce') + 2);
+check('跨文件Java方法定位到定义行列', opened.at(-1), ['A.java', 4, 14]);
+check('实现鼠标手势', api.isImplementationGesture({ ctrlKey: true, metaKey: false, altKey: true, shiftKey: false }), true);
+check('普通定义鼠标手势', api.isNavGesture({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }), true);
+check('避免Shift组合误触', api.isImplementationGesture({ ctrlKey: true, metaKey: false, altKey: true, shiftKey: true }), false);
+off();
+console.log(`编码阅读核心检查 ${checks.length}/${checks.length} 通过`);

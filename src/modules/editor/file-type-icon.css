@@ -1,0 +1,1 @@
+.file-type-icon { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; border-radius: 3px; color: var(--file-color); background: color-mix(in srgb, var(--file-color) 13%, transparent); font: 700 8px/1 "Segoe UI", sans-serif; letter-spacing: -.5px; }

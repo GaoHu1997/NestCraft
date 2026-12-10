@@ -1,6 +1,6 @@
 /**
  * 编码区（CR-014 AC-09）：左文件树 + 右页签栏 + CodeMirror 6 编辑器。
- * - 语言按扩展名：md/js/jsx/ts/tsx/py/json；行号由 basicSetup 默认开启。
+ * - 语言按文件名由 syntax.ts 选择；行号由 basicSetup 默认开启。
  * - 修改 mark dirty；Ctrl+S = fsWriteFile(rootUri, path, content)，成功清脏标记并 toast。
  * - 非文本扩展名（png/jpg/pdf/zip/exe…）显示只读提示 Empty。
  * - 主题跟随 html[data-theme]（MutationObserver）：深色 oneDark，浅色默认。
@@ -20,13 +20,6 @@ import type { LocateDetail } from "@/modules/locate";
 import { undoDepth, redoDepth } from "@codemirror/commands";
 import { basicSetup } from "codemirror";
 import { oneDark } from "@codemirror/theme-one-dark";
-import { StreamLanguage } from "@codemirror/language";
-import { java, csharp, c, cpp, kotlin, scala } from "@codemirror/legacy-modes/mode/clike";
-import { go } from "@codemirror/legacy-modes/mode/go";
-import { markdown } from "@codemirror/lang-markdown";
-import { javascript } from "@codemirror/lang-javascript";
-import { python } from "@codemirror/lang-python";
-import { json } from "@codemirror/lang-json";
 import * as api from "@/api";
 import { directoryPage } from "@/api/editor-performance";
 import { Confirm, Empty, renderMarkdown, useToast } from "@/components/ui";
@@ -34,9 +27,10 @@ import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth } from "@/components/
 import { FileTree } from "./FileTree";
 import { EditorTabs, baseName, type TabCloseAction } from "./EditorTabs";
 import { GotoPopup } from "./navigation/GotoPopup";
-import { navigationExtension, onGotoPicker, pickGotoTarget, closeGotoPicker, gotoImplementationsAt, gotoSupertypesAt } from "./navigation/goto";
+import { navigationExtension, onGotoPicker, pickGotoTarget, closeGotoPicker, gotoDefinitionAt, gotoImplementationsAt, gotoSupertypesAt, invalidateNavigation } from "./navigation/goto";
 import type { GotoPickerState, GotoDeps } from "./navigation/goto";
 import { inheritanceGutter } from "./navigation/InheritanceGutter";
+import { languageInfoFor } from "./navigation/adapters/registry";
 import { FileContextMenu, type ContextMenuEntry } from "./FileContextMenu";
 import { sharedIndex, resetSharedIndex } from "./navigation/symbols";
 import { historyBack, historyForward, clearHistory } from "./navigation/history";
@@ -45,6 +39,7 @@ import { loadDocument, DocumentSaveSession } from "./document-session";
 import { lineEndings, preserveLineEndings } from "./line-endings";
 import { WindowPreview } from "./WindowPreview";
 import { DirectoryTreeSession } from "./directory-session";
+import { languageFor } from "./syntax";
 import "./CodeArea.css";
 
 const DEFAULT_FONT_SIZE = 13;
@@ -88,52 +83,6 @@ function extOf(path: string): string {
 
 const isBinaryPath = (path: string) => BINARY_EXT.has(extOf(path));
 const isMarkdownPath = (path: string) => ["md", "markdown"].includes(extOf(path));
-
-/** 语言按扩展名选择（未识别的返回空数组 = 纯文本）。 */
-function languageFor(path: string): Extension | Extension[] {
-  switch (extOf(path)) {
-    case "md":
-    case "markdown":
-      return markdown();
-    case "js":
-    case "mjs":
-    case "cjs":
-    case "jsx":
-      return javascript({ jsx: true });
-    case "ts":
-    case "mts":
-    case "cts":
-    case "tsx":
-      return javascript({ jsx: true, typescript: true });
-    case "py":
-      return python();
-    case "json":
-      return json();
-    // CR-094：Java / C# / C / C++ / Kotlin / Scala / Go 的语法高亮（只影响显示，不做语义导航）。
-    case "java":
-      return StreamLanguage.define(java);
-    case "cs":
-      return StreamLanguage.define(csharp);
-    case "c":
-    case "h":
-      return StreamLanguage.define(c);
-    case "cpp":
-    case "cc":
-    case "cxx":
-    case "hpp":
-    case "hh":
-      return StreamLanguage.define(cpp);
-    case "kt":
-    case "kts":
-      return StreamLanguage.define(kotlin);
-    case "scala":
-      return StreamLanguage.define(scala);
-    case "go":
-      return StreamLanguage.define(go);
-    default:
-      return [];
-  }
-}
 
 const fontTheme = (px: number): Extension => EditorView.theme({ "&": { fontSize: `${px}px`, lineHeight: "1.6" } });
 
@@ -345,6 +294,8 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     openAt: (p, l, c) => { void locateTargetRef.current(p, l, c); },
     notify: (msg, kind) => toastRef.current(msg, kind === "warn" ? "warn" : "info"),
     currentPath: () => activeRef.current,
+    currentScope: () => rootUriRef.current,
+    currentText: () => viewRef.current?.state.doc.toString() ?? null,
   };
 
   const gutterExt = useMemo(
@@ -352,6 +303,10 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       index: () => sharedIndex(rootUriRef.current).catch(() => null),
       currentPath: () => activeRef.current,
       openAt: (p, l, c) => { void locateTargetRef.current(p, l, c); },
+      navigate: (kind, offset) => {
+        const deps = navDepsRef.current;
+        if (deps) void (kind === "implementation" ? gotoImplementationsAt : gotoSupertypesAt)(deps, offset);
+      },
     }),
     []
   );
@@ -700,6 +655,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   // 索引与导航历史随项目切换重置；建索引放后台，首屏不抢资源。
   useEffect(() => {
     resetSharedIndex();
+    invalidateNavigation();
     clearHistory();
     const timer = window.setTimeout(() => { void sharedIndex(rootUri).catch(() => {}); }, 800);
     return () => window.clearTimeout(timer);
@@ -715,7 +671,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       if (!visibleRef.current) return;
       if (document.querySelector("dialog[open],[role='dialog']")) return;
       const el = event.target instanceof Element ? event.target : null;
-      if (el?.closest("input,textarea,[role='textbox']")) return;
+      if (el?.closest("input,textarea,[role='textbox']") && !el.closest(".cm-content")) return;
       const view = viewRef.current;
       if (!view) return;
       const deps = navDepsRef.current;
@@ -754,6 +710,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   }, [visible]);
 
   const editorMenuEntries: ContextMenuEntry[] = [
+    { kind: "item", key: "definition", label: "跳转到定义", icon: "code" },
     { kind: "item", key: "impl", label: "跳转到实现", icon: "steps" },
     { kind: "item", key: "super", label: "跳转到父类型", icon: "arrowUp" },
   ];
@@ -763,7 +720,8 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     const deps = navDepsRef.current;
     setEditorMenu(null);
     if (!menu || !deps) return;
-    if (key === "impl") void gotoImplementationsAt(deps, menu.offset);
+    if (key === "definition") void gotoDefinitionAt(deps, menu.offset);
+    else if (key === "impl") void gotoImplementationsAt(deps, menu.offset);
     else if (key === "super") void gotoSupertypesAt(deps, menu.offset);
   };
 
@@ -935,6 +893,10 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
             </div>
           )}
         </div>
+        {showEditor && active && languageInfoFor(active) && <div className="cda-nav-precision">
+          <span>{languageInfoFor(active)!.name} · 基于语法索引，可能不全</span>
+          <button type="button" className="btn sm" title={languageInfoFor(active)!.precisionNote} onClick={() => toast(languageInfoFor(active)!.precisionNote, "info")}>语言限制</button>
+        </div>}
       </section>
       <GotoPopup open={picker.open} title={picker.title} targets={picker.targets} onPick={pickGotoTarget} onClose={closeGotoPicker} />
       {editorMenu && (

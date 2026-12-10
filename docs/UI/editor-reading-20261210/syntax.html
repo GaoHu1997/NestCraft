@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>编码语法高亮 · UI-CR094-v3</title>
+<style>
+:root{--paper:#fff;--panel:#f8fafc;--line:#e7ebf0;--ink:#172b4d;--muted:#8994a6;--keyword:#770088;--string:#aa1111;--comment:#aa5500;--number:#116644;--tag:#117700;--attr:#0000cc}html[data-theme=dark]{--paper:#282c34;--panel:#22272e;--line:#343d4b;--ink:#abb2bf;--muted:#7d8794;--keyword:#c678dd;--string:#98c379;--comment:#7d8799;--number:#d19a66;--tag:#e06c75;--attr:#d19a66}*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:transparent transparent}body{margin:0;background:var(--paper);color:var(--ink);font:13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}button,select{font:inherit;background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:5px;padding:4px 8px}.lab{display:flex;gap:8px;align-items:center;min-height:48px;padding:8px 12px;border-bottom:1px solid var(--line)}.tabs{height:40px;background:var(--panel);padding:8px 12px;border-bottom:1px solid var(--line)}.code{height:calc(100vh - 88px);overflow:auto;white-space:pre;font:13px/20.8px Consolas,monospace;padding:4px 0}.line{display:flex;min-height:20.8px}.ln{width:56px;flex:0 0 56px;padding-right:8px;text-align:right;color:var(--muted);user-select:none}.keyword{color:var(--keyword)}.string{color:var(--string)}.comment{color:var(--comment)}.number{color:var(--number)}.tag{color:var(--tag)}.attr{color:var(--attr)}.scrollbar-active{scrollbar-color:var(--muted) transparent}::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:transparent;border:3px solid transparent;background-clip:content-box;border-radius:8px}.scrollbar-active::-webkit-scrollbar-thumb{background:var(--muted);background-clip:content-box}::-webkit-scrollbar-track{background:transparent}@media(max-width:600px){.lab b{display:none}}
+</style>
+<style>html[data-theme=dark] .tag{color:#e5c07b}html[data-theme=dark] .xml .attr{color:#e06c75}html[data-theme=dark] .number{color:#e5c07b}</style>
+<div class="lab"><b>UI-CR094-v3 · 合成高亮样例</b><select id="sample" aria-label="高亮样例"></select><button id="theme">切换主题</button></div>
+<div class="tabs" id="filename"></div><div class="code" id="code" tabindex="0"></div>
+<script>
+const samples={
+ 'application.yaml':['<span class="comment"># 合成配置</span>','<span class="attr">server</span>:','  <span class="attr">port</span>: <span class="number">8080</span>','  <span class="attr">name</span>: <span class="string">"demo"</span>'],
+ 'application.yml':['<span class="comment"># 合成配置</span>','<span class="attr">enabled</span>: <span class="number">true</span>','<span class="attr">name</span>: <span class="string">"demo"</span>'],
+ 'pom.xml':['<span class="comment">&lt;!-- 合成项目 --&gt;</span>','&lt;<span class="tag">project</span> <span class="attr">version</span>=<span class="string">"1.0"</span>&gt;','  &lt;<span class="tag">name</span>&gt;demo&lt;/<span class="tag">name</span>&gt;','&lt;/<span class="tag">project</span>&gt;'],
+ 'main.rs':['<span class="keyword">fn</span> main() {','    <span class="keyword">let</span> name = <span class="string">"demo"</span>;','    <span class="keyword">let</span> count = <span class="number">42</span>;','}'],
+ 'query.sql':['<span class="comment">-- 合成查询</span>','<span class="keyword">SELECT</span> name <span class="keyword">FROM</span> items','<span class="keyword">WHERE</span> id = <span class="number">42</span>;'],
+ 'style.css':['<span class="tag">.demo</span> {','  <span class="attr">color</span>: <span class="keyword">red</span>;','  <span class="attr">width</span>: <span class="number">12px</span>;','}'],
+ 'unknown.xyz':['unknown syntax = "plain text"','未知格式保持纯文本，不猜测语言。']
+};
+const select=document.querySelector('#sample'),code=document.querySelector('#code');
+for(const name of Object.keys(samples)){const option=document.createElement('option');option.value=option.textContent=name;select.append(option);}
+function render(){document.querySelector('#filename').textContent=select.value;code.classList.toggle('xml',select.value.endsWith('.xml'));code.innerHTML=[...samples[select.value],...Array.from({length:80},()=>select.value==='unknown.xyz'?'合成滚动样例':'<span class="comment">'+(select.value.endsWith('.xml')?'&lt;!-- 合成滚动样例 --&gt;':'# 合成滚动样例')+'</span>')].map((line,index)=>'<div class="line"><span class="ln">'+(index+1)+'</span><span>'+line+'</span></div>').join('');code.scrollTop=0;}
+select.onchange=render;document.querySelector('#theme').onclick=()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark';render();
+let timer;code.addEventListener('scroll',()=>{code.classList.add('scrollbar-active');clearTimeout(timer);timer=setTimeout(()=>code.classList.remove('scrollbar-active'),700);});
+</script>
+</html>

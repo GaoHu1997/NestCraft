@@ -4,6 +4,7 @@ import * as perf from "@/api/editor-performance";
 import * as fsOps from "@/api/fs-ops";
 import { Confirm, Empty, useToast } from "@/components/ui";
 import { FileContextMenu, type ContextMenuEntry } from "./FileContextMenu";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { invalidNameReason, joinRel, ROOT, splitExtension } from "./file-ops";
 import { virtualRange } from "./performance-model";
 import { DirectoryTreeSession, type TreeNode } from "./directory-session";
@@ -331,7 +332,7 @@ export function FileTree({ rootUri, onOpenFile, onPathRemoved, onPathRenamed, si
           onClick={e => { setFocusKey(rowKey(row)); setSelected(row.node.path); viewport.current?.focus(); if (row.node.isDir) { if (e.detail === 1) toggle(row.node); } else if (singleOpens && e.detail === 1) onOpenFile(row.node.path, previewOpen ? { preview: true } : undefined); }}
           onDoubleClick={() => { if (!row.node.isDir && !singleOpens) onOpenFile(row.node.path); }}
           onContextMenu={e => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, node: row.node }); }}>
-          <span className={`cda-chevron ${row.node.isDir ? "" : "leaf"}`}><Icon name={row.node.expanded ? "chevronDown" : "chevronRight"} size={12} /></span><Icon name={row.node.isDir ? row.node.expanded ? "folderOpen" : "folder" : "file"} size={14} /><span className="cda-tree-name ellipsis">{row.node.name}</span>{row.node.loading && <span className="cda-loading">…</span>}
+          <span className={`cda-chevron ${row.node.isDir ? "" : "leaf"}`}><Icon name={row.node.expanded ? "chevronDown" : "chevronRight"} size={12} /></span>{row.node.isDir ? <Icon name={row.node.expanded ? "folderOpen" : "folder"} size={14} /> : <FileTypeIcon path={row.node.name} />}<span className="cda-tree-name ellipsis">{row.node.name}</span>{row.node.loading && <span className="cda-loading">…</span>}
         </div>;
       })}</div>}
     </div>
