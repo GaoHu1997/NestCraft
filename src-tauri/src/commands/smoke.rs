@@ -33,7 +33,7 @@ pub fn smoke_should_run() -> bool {
 }
 
 #[tauri::command]
-pub fn smoke_prepare_fixtures(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+pub fn smoke_prepare_fixtures(_app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let base = crate::storage_layout::category("logs")?.join("smoke");
     std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
 
@@ -132,7 +132,7 @@ a 追加修改行
 }
 
 #[tauri::command]
-pub fn smoke_report_write(app: tauri::AppHandle, content: String) -> Result<String, String> {
+pub fn smoke_report_write(_app: tauri::AppHandle, content: String) -> Result<String, String> {
     let path = crate::storage_layout::category("logs")?.join("smoke-report.md");
     std::fs::write(&path, &content).map_err(|e| e.to_string())?;
     println!("SMOKE-REPORT-BEGIN {}", path.to_string_lossy());
@@ -143,7 +143,7 @@ pub fn smoke_report_write(app: tauri::AppHandle, content: String) -> Result<Stri
 
 /// 聚焦套件报告（执行账本 + 双向同步）：单独落盘，不覆盖全量报告。
 #[tauri::command]
-pub fn smoke_report_write_execution(app: tauri::AppHandle, content: String) -> Result<String, String> {
+pub fn smoke_report_write_execution(_app: tauri::AppHandle, content: String) -> Result<String, String> {
     let path = crate::storage_layout::category("logs")?.join("smoke-report-execution.md");
     std::fs::write(&path, &content).map_err(|e| e.to_string())?;
     println!("SMOKE-EXEC-REPORT-BEGIN {}", path.to_string_lossy());
@@ -196,7 +196,7 @@ pub fn smoke_token_suite_flag() -> bool {
 
 /// grok 真实链路报告落盘（独立文件）。
 #[tauri::command]
-pub fn smoke_report_write_grok(app: tauri::AppHandle, content: String) -> Result<String, String> {
+pub fn smoke_report_write_grok(_app: tauri::AppHandle, content: String) -> Result<String, String> {
     let path = crate::storage_layout::category("logs")?.join("smoke-report-grok.md");
     std::fs::write(&path, &content).map_err(|e| e.to_string())?;
     println!("SMOKE-GROK-REPORT-BEGIN {}", path.to_string_lossy());
@@ -270,7 +270,7 @@ pub fn smoke_spawn_probe() -> Result<serde_json::Value, String> {
 /// 复刻 chat 后端的 spawn 时序（tokio + 管道 stdin + shutdown），验证 mock 全链路。
 #[tauri::command]
 pub async fn smoke_mock_full() -> Result<serde_json::Value, String> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::AsyncBufReadExt;
     let resolved = {
         let pinned = crate::db::conn().ok().and_then(|g| {
             let conn = g.as_ref()?;
@@ -292,7 +292,6 @@ pub async fn smoke_mock_full() -> Result<serde_json::Value, String> {
         .stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd.kill_on_drop(true).spawn().map_err(|e| format!("spawn: {}", e))?;
@@ -444,7 +443,7 @@ pub(crate) const SMOKE_MODEL_ID: &str = "tierflow";
 /// CR-061：内置预置供应商已移除，冒烟链路改为在冒烟库中自建供应商，
 /// 不再依赖任何预置行，也不触碰用户自己的供应商数据。
 #[tauri::command]
-pub fn smoke_set_tierflow_key(app: tauri::AppHandle, key: String) -> Result<String, String> {
+pub fn smoke_set_tierflow_key(_app: tauri::AppHandle, key: String) -> Result<String, String> {
     let path = crate::storage_layout::category("secrets")?.join("secrets.json");
     let mut map: std::collections::BTreeMap<String, String> = std::fs::read_to_string(&path)
         .ok()
@@ -507,7 +506,7 @@ pub fn smoke_set_tierflow_key(app: tauri::AppHandle, key: String) -> Result<Stri
 
 /// 冒烟进度标记：前端每完成一段就写一次，便于定位卡点。
 #[tauri::command]
-pub fn smoke_progress(app: tauri::AppHandle, label: String) -> Result<(), String> {
+pub fn smoke_progress(_app: tauri::AppHandle, label: String) -> Result<(), String> {
     let p = crate::storage_layout::category("logs")?.join("smoke-progress.txt");
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p).map_err(|e| e.to_string())?;

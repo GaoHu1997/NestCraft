@@ -4,6 +4,9 @@ use super::openxml_parts::{self as parts, ChartCache, EmbeddedTemp};
 use quick_xml::events::Event;
 use std::{collections::{HashMap, HashSet}, fs::File, io::{Read, Write}, ops::Range, path::{Path, PathBuf}};
 
+#[path = "kb_office_ole.rs"]
+mod ole;
+
 const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CHART_CONFLICT: &str = "SAVE_FAILED: 外链图表内容或对应关系已改变，编辑副本保留，原件未覆盖";
 
@@ -13,10 +16,15 @@ pub(crate) struct OfflineCharts {
     embedded: HashMap<String, Embedded>,
     workbook_backup: Option<EmbeddedTemp>,
     charts: HashMap<String, ChartIdentity>,
+    ole: ole::Plan,
 }
 struct Embedded { plan: OfflineCharts, chart_parts: Vec<String> }
 impl OfflineCharts {
-    pub(crate) fn is_empty(&self) -> bool { self.links.is_empty() && self.embedded.is_empty() && self.workbook_backup.is_none() }
+    /// SC06/07：只读对象提示，普通缓存外链与工作簿备份不是惰性OLE。
+    pub(crate) fn has_inert_objects(&self) -> bool {
+        !self.ole.is_empty() || self.embedded.values().any(|embedded| embedded.plan.has_inert_objects())
+    }
+    pub(crate) fn is_empty(&self) -> bool { self.links.is_empty() && self.embedded.is_empty() && self.workbook_backup.is_none() && self.ole.is_empty() }
 }
 struct Link {
     part: String,
@@ -224,6 +232,7 @@ fn prepare_inner(source: &Path, output: &Path) -> Result<OfflineCharts, String> 
     if !plan.links.is_empty() || !plan.embedded.is_empty() {
         plan.charts = chart_identities(&mut archive, &names)?;
     }
+    plan.ole = ole::prepare(&mut archive, &names, &mut changes)?;
     drop(archive);
     if !plan.is_empty() { write_package(source, output, changes)?; }
     Ok(plan)
@@ -492,6 +501,8 @@ fn restore_inner(plan: &OfflineCharts, source: &Path, output: &Path) -> Result<(
         changes.insert(name.clone(), Replacement::File(restored.path().into()));
         temporaries.push(restored);
     }
+    ole::restore(&plan.ole, &mut archive, &names, &mut changes)?;
     drop(archive);
-    write_package(source, output, changes)
+    write_package(source, output, changes)?;
+    ole::verify(&plan.ole,output)
 }

@@ -5,6 +5,7 @@ use serde_json::json;
 fn fixture() -> rusqlite::Connection {
     let c = super::tests::page_conn();
     c.execute_batch("ALTER TABLE session ADD nativeCompatibilityKey TEXT;
+        CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,updatedAt INTEGER,PRIMARY KEY(scope,key));
         ALTER TABLE session ADD nativeGrantRevision INTEGER;
         ALTER TABLE execution_session_turn ADD turnSeq INTEGER;
         ALTER TABLE execution_session_turn ADD mode TEXT;
@@ -88,7 +89,7 @@ fn cr125_create_persists_platform_permission_and_keeps_legacy_callers() {
         let id = create_or_reuse_session(&c, SessionCreateOptions {
             runner: Some("platform"), permission_id: Some(platform_mode), ..Default::default()
         }).unwrap();
-        assert_eq!(read(&id), ("platform".into(), Some(platform_mode.into())));
+        assert_eq!(read(&id), ("platform".into(), Some(format!("platform:{platform_mode}"))));
     }
     let legacy_id = create_or_reuse_session(&c, SessionCreateOptions::default()).unwrap();
     assert_eq!(read(&legacy_id), ("cli".into(), None));

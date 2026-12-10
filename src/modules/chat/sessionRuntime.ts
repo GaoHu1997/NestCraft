@@ -45,6 +45,12 @@ export interface SessionTask {
 
 /** CR-062：子智能体过程事件，只读详情按时间顺序展示；未知字段不补造。 */
 export interface SubagentEvent {
+  originTurnId?: string | null;
+  originToolCallId?: string | null;
+  turnId?: string | null;
+  /** 父轮卡片位置；sequence仍只表示本子运行代内的事件顺序。 */
+  messageSequence?: number | null;
+  parentToolCallId?: string | null;
   at: number;
   /** 事件种类：状态变化 / 正文 / 工具调用 / 工具结果 / 最终产出 */
   kind: "status" | "text" | "thinking" | "tool" | "result" | "output";
@@ -67,6 +73,8 @@ export interface SubagentEvent {
 
 export interface SubagentRow {
   id: string;
+  /** 本代结构化请求目标；null 表示未知，不从任务文字或父会话推断。 */
+  requestedCli?: string | null;
   cli: string | null;
   /** 同一运行代次已收到进程启动证据的 CLI，目标配置和失败通知不能补造。 */
   startedCli?: string | null;
@@ -75,14 +83,24 @@ export interface SubagentRow {
   duration: string | null;
   tokens: string | null;
   status: "运行中" | "成功" | "待确认" | "失败" | "已停止";
+  /** 身份与生命周期分别显示，兼容内部已有终态枚举。 */
+  stateLabel?: string;
   output?: string | null;
   parentId?: string | null;
   /** CR-062：执行任务标识（事件携带时显示，否则保持未知）。 */
   taskId?: string | null;
   /** CR-062：本次运行内的过程记录；刷新或重启后不承诺恢复。 */
   events?: SubagentEvent[];
+  /** 详情只在过程内容变化时重新投影，避免轮询使消息视图反复贴底。 */
+  eventRevision?: number;
+  /** 仅持久快照恢复的行；真实live事件接纳后清除，避免旧快照覆盖live。 */
+  hydrated?: boolean;
   fullTask?: string;
   parentToolCallId?: string;
+  turnId?: string | null;
+  messageSequence?: number | null;
+  originTurnId?: string | null;
+  originToolCallId?: string | null;
   generation?: number;
   /** 有界去重账本；不会因为两个 delta 的文本相同而丢弃。 */
   eventIds?: string[];
@@ -218,15 +236,70 @@ export function getRuntime(sid: string): SessionRuntime {
   return rt;
 }
 
-/** CR-115：刷新持久历史时保留本进程已收到的子代理卡片，仍不把过程写入数据库。 */
-export function retainSubagentMessages<T extends { id: string; role: string; createdAt?: number }>(snapshot: T[], cached: T[]): T[] {
+/** BUG-052：父轮位置与子事件局部序号分离；时间戳不参与消息保序。 */
+export function retainSubagentMessages<T extends {
+  id: string; role: string; createdAt?: number; turnId?: string | null; messageSequence?: number | null;
+  toolId?: string | null; parentToolCallId?: string | null; producerId?: string | null; agentGeneration?: number | null;
+}>(snapshot: T[], cached: T[]): T[] {
   const merged = [...snapshot];
   const ids = new Set(snapshot.map(message => message.id));
+  const pending = [...snapshot.filter(message => message.role === "subagent")];
   for (const message of cached) {
     if (message.role !== "subagent" || ids.has(message.id)) continue;
-    const at = message.createdAt == null ? -1 : merged.findIndex(row => row.createdAt != null && row.createdAt > message.createdAt!);
-    if (at < 0) merged.push(message); else merged.splice(at, 0, message);
+    // 新持久身份可能替代旧内存ID，但只有同轮、同代理、同调用、同代可合并。
+    if (message.turnId && message.producerId && snapshot.some(row => row.role === "subagent"
+      && row.turnId === message.turnId && row.producerId === message.producerId
+      && row.parentToolCallId === message.parentToolCallId && (row.agentGeneration ?? 1) === (message.agentGeneration ?? 1))) continue;
+    pending.push(message);
     ids.add(message.id);
+  }
+  for (const message of pending) {
+    const original = merged.findIndex(row => row.id === message.id);
+    if (original >= 0) merged.splice(original, 1);
+    const lastUser = merged.reduce((last, row, index) => row.role === "user" ? index : last, -1);
+    // 旧持久卡不带轮次时，不能借最后一轮复用的toolId将历史卡挪入当前轮。
+    if (!message.turnId && original >= 0 && original <= lastUser) {
+      merged.splice(original, 0, message);
+      continue;
+    }
+    const inScope = (row: T, index: number) => message.turnId ? row.turnId === message.turnId : index > lastUser;
+    let at = -1;
+    if (message.parentToolCallId) {
+      const calls = merged.map((row, index) => ({ row, index })).filter(({ row, index }) =>
+        row.role === "tool_use" && row.toolId === message.parentToolCallId && inScope(row, index));
+      if (calls.length === 1) {
+        at = calls[0].index + 1;
+        // 多个代次共用父锚点时保留已经插入的卡片次序。
+        while (at < merged.length && merged[at].role === "subagent"
+          && merged[at].parentToolCallId === message.parentToolCallId && inScope(merged[at], at)) at++;
+      }
+    }
+    if (at < 0 && message.turnId && message.messageSequence != null) {
+      at = merged.findIndex(row => row.turnId === message.turnId && row.messageSequence != null && row.messageSequence > message.messageSequence!);
+      if (at < 0) {
+        const prior = merged.map((row, index) => ({ row, index })).filter(({ row }) => row.turnId === message.turnId);
+        if (prior.length) at = prior[prior.length - 1].index + 1;
+      }
+    }
+    // 缺新字段的旧内存卡只使用真实缓存邻接身份，不按createdAt重排。
+    if (at < 0) {
+      const cachedIndex = cached.findIndex(row => row.id === message.id);
+      if (cachedIndex >= 0) {
+        for (let index = cachedIndex + 1; index < cached.length; index++) {
+          if (cached[index].role === "user") break;
+          const next = merged.findIndex((row, position) => row.id === cached[index].id && inScope(row, position));
+          if (next >= 0) { at = next; break; }
+        }
+        if (at < 0) for (let index = cachedIndex - 1; index >= 0; index--) {
+          const previous = merged.findIndex((row, position) => row.id === cached[index].id
+            && (inScope(row, position) || !message.turnId && position === lastUser));
+          if (previous >= 0) { at = previous + 1; break; }
+          if (cached[index].role === "user") break;
+        }
+      }
+    }
+    // 无可信锚点的记录保留原有位置，不猜测业务顺序或最终正文。
+    merged.splice(at >= 0 ? at : original >= 0 ? original : merged.length, 0, message);
   }
   return merged;
 }
@@ -273,12 +346,39 @@ export function hasBlockingChildren(sid: string): boolean {
 export interface SubagentInput {
   id: string; task: string; status: string;
   cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null;
-  actualCli?: string | null; processStarted?: boolean | null;
+  requestedCli?: string | null; actualCli?: string | null; processStarted?: boolean | null;
   output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null;
   kind?: string | null; toolName?: string | null; isError?: boolean | null;
   taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null;
   generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null;
+  turnId?: string | null; messageSequence?: number | null; originTurnId?: string | null; originToolCallId?: string | null;
   toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null;
+}
+
+export type SubagentCli = "codex" | "claude" | "grok";
+export const knownSubagentCli = (value: unknown): SubagentCli | null => value === "codex" || value === "claude" || value === "grok" ? value : null;
+const subagentCliName = (value: SubagentCli): string => value === "codex" ? "Codex" : value === "claude" ? "Claude Code" : "Grok";
+
+/** 仅兼容运行时本身的旧结构化 cli，不接受消息中可能来自父会话的 cli 回退。 */
+export function requestedSubagentCli(row: SubagentRow): SubagentCli | null {
+  return row.id.startsWith("codex-native:") ? "codex" : knownSubagentCli(row.requestedCli === undefined ? row.cli : row.requestedCli);
+}
+
+/** CR-141：卡片、顶部清单及只读详情使用同一个身份与差异描述。 */
+export function presentSubagentIdentity(actual: unknown, requested: unknown) {
+  const actualCli = knownSubagentCli(actual);
+  const requestedCli = knownSubagentCli(requested);
+  const displayCli = actualCli ?? requestedCli;
+  const difference = actualCli && requestedCli && actualCli !== requestedCli
+    ? `实际执行器与请求目标 ${subagentCliName(requestedCli)} 不符，需由主会话处理。`
+    : null;
+  const roleDescription = actualCli ? `实际执行 · ${subagentCliName(actualCli)}`
+    : requestedCli ? `请求目标 · ${subagentCliName(requestedCli)} · 尚未确认启动` : "CLI 未知";
+  const description = difference ? `${roleDescription}；${difference}` : roleDescription;
+  const shortDescription = actualCli
+    ? difference && requestedCli ? `实际 ${subagentCliName(actualCli)} / 目标 ${subagentCliName(requestedCli)}` : subagentCliName(actualCli)
+    : requestedCli ? `请求 ${subagentCliName(requestedCli)}` : "CLI 未知";
+  return { actualCli, displayCli, roleDescription, shortDescription, difference, description };
 }
 
 /** 新调用用独立名称；旧调用只识别明确任务标签，不能截取免责声明作标题。 */
@@ -290,43 +390,63 @@ export function subagentTaskName(taskName?: string | null, task?: string | null)
 
 export function upsertSubagent(sid: string, input: SubagentInput) {
   const rt = getRuntime(sid);
-  const status = input.status === "failed" ? "失败" : input.status === "done" || input.status === "success" || input.status === "completed" ? "成功" : input.status === "stopped" ? "已停止" : input.status === "running" ? "运行中" : "待确认";
+  const status = input.status === "failed" || input.status === "launch_failed" ? "失败"
+    : input.status === "done" || input.status === "success" || input.status === "completed" ? "成功"
+    : input.status === "stopped" ? "已停止" : input.status === "running" ? "运行中" : "待确认";
   const prior = rt.subagents.find(a => a.id === input.id);
   const generation = input.generation ?? prior?.generation ?? 1;
   const eventId = input.eventId || (input.sequence != null ? `${input.id}:${generation}:${input.sequence}` : undefined);
-  if (eventId && prior?.eventIds?.includes(eventId)) return prior;
   const staleGeneration = generation < (prior?.generation ?? generation);
-  const staleSequence = generation === prior?.generation && input.sequence != null && input.sequence < (prior.lastSequence ?? 0);
+  // 旧代数据不能进入当前代的去重账本、状态或输出。
+  if (staleGeneration) return prior!;
   const restarting = !!prior && generation > (prior.generation ?? 1);
+  if (eventId && !restarting && prior?.eventIds?.includes(eventId)) return prior;
+  // 已绑定本代父轮的记录只接受同轮事件；跨轮续接必须显式推进代次。
+  if (prior && !restarting && prior.turnId && input.turnId && prior.turnId !== input.turnId) return prior;
+  const staleSequence = generation === prior?.generation && input.sequence != null && input.sequence < (prior.lastSequence ?? 0);
   // 同代次终态不被迟到的运行／待确认事件重新唤醒。
   if (prior && !restarting && ["成功", "失败", "已停止"].includes(prior.status) && ["运行中", "待确认"].includes(status)) return prior;
   const now = Date.now();
   const statusChanged = !prior || restarting || prior.status !== status;
   const events = prior?.events ?? [];
-  const knownCli = (value: unknown): string | null => value === "codex" || value === "claude" || value === "grok" ? value : null;
-  const startedCli = (input.processStarted === true ? knownCli(input.actualCli) ?? knownCli(input.cli) : null)
-    ?? (input.processStarted !== false && (input.status === "running" || (input.id.startsWith("codex-native:") && status === "成功")) ? knownCli(input.cli) : null)
-    ?? (restarting ? null : prior?.startedCli ?? null);
+  const native = input.id.startsWith("codex-native:");
+  const requestedCli = native ? "codex" : input.requestedCli !== undefined ? knownSubagentCli(input.requestedCli)
+    : (prior && !restarting ? requestedSubagentCli(prior) : null) ?? knownSubagentCli(input.cli);
+  const hasStartEvidence = input.processStarted !== false && (input.processStarted === true || status === "运行中" || (native && status === "成功"));
+  const confirmedCli = hasStartEvidence ? native ? "codex" : knownSubagentCli(input.actualCli) : null;
+  const previousActual = restarting ? null : prior?.startedCli;
+  // 旧版 running 事件的 cli 可补首次启动身份，同代文本增量不能覆盖已确认的执行器。
+  const startedCli = confirmedCli ?? previousActual ?? (hasStartEvidence ? knownSubagentCli(input.cli) : null);
+  const stateLabel = input.status === "dispatching" ? "派发中" : status === "失败" && startedCli ? "执行失败"
+    : status === "失败" && (input.processStarted === false || input.status === "launch_failed") ? "启动失败" : status;
   const row: SubagentRow = {
     id: input.id,
-    cli: input.cli ?? prior?.cli ?? null,
+    cli: requestedCli,
+    requestedCli,
     startedCli,
     title: input.taskName?.trim() || prior?.title || subagentTaskName(null, input.fullTask || input.task),
     model: input.model ?? prior?.model ?? null,
     duration: input.durationMs != null ? formatDur(input.durationMs) : restarting || input.durationMs === null ? null : prior?.duration ?? null,
     tokens: input.tokens != null ? `${input.tokens >= 1000 ? (input.tokens / 1000).toFixed(1) + "k" : input.tokens}` : restarting || input.tokens === null ? null : prior?.tokens ?? null,
     status,
+    stateLabel,
     output: input.output ?? (restarting ? null : prior?.output ?? null),
     parentId: input.parentId ?? prior?.parentId ?? null,
     taskId: input.taskId ?? prior?.taskId ?? null,
     events,
+    eventRevision: prior?.eventRevision,
+    hydrated: false,
     fullTask: input.fullTask ?? prior?.fullTask ?? input.task,
-    parentToolCallId: input.parentToolCallId ?? prior?.parentToolCallId,
+    parentToolCallId: input.parentToolCallId ?? (restarting ? undefined : prior?.parentToolCallId),
+    turnId: input.turnId ?? (restarting ? undefined : prior?.turnId),
+    messageSequence: input.messageSequence ?? (restarting ? undefined : prior?.messageSequence),
+    originTurnId: input.originTurnId ?? prior?.originTurnId ?? prior?.turnId ?? input.turnId,
+    originToolCallId: input.originToolCallId ?? prior?.originToolCallId ?? prior?.parentToolCallId ?? input.parentToolCallId,
     generation,
-    eventIds: prior?.eventIds ?? [],
+    eventIds: restarting ? [] : prior?.eventIds ?? [],
     lastSequence: input.sequence ?? (restarting ? 0 : prior?.lastSequence),
     startedAt: restarting ? status === "运行中" ? now : undefined : prior?.startedAt ?? (status === "运行中" ? now : undefined),
-    endedAt: status === "运行中" || status === "待确认" ? undefined : prior?.endedAt ?? now,
+    endedAt: status === "运行中" || status === "待确认" ? undefined : restarting ? now : prior?.endedAt ?? now,
   };
   if (prior) { if (!staleGeneration && !staleSequence) Object.assign(prior, row); } else rt.subagents.push(row);
   const target = prior ?? row;
@@ -335,7 +455,9 @@ export function upsertSubagent(sid: string, input: SubagentInput) {
     target.eventIds.push(eventId);
     if (target.eventIds.length > 2000) target.eventIds.splice(0, target.eventIds.length - 2000);
   }
-  const identity = { generation, sequence: input.sequence ?? undefined, eventId: input.eventId ?? undefined };
+  const identity = { generation, sequence: input.sequence ?? undefined, eventId: input.eventId ?? undefined,
+    turnId: input.turnId ?? target.turnId, messageSequence: input.messageSequence ?? target.messageSequence,
+    originTurnId: input.originTurnId ?? target.originTurnId, originToolCallId: input.originToolCallId ?? target.originToolCallId };
   if (statusChanged && !staleGeneration && !staleSequence) pushAgentEvent(target, { at: now, kind: "status", status, fullTask: target.fullTask, ...identity });
   if (input.content != null || input.kind === "tool_use") {
     const kind = input.kind === "tool_use" ? "tool" : input.kind === "tool_result" ? "result" : input.kind === "thinking" ? "thinking" : input.kind === "output" ? "output" : "text";
@@ -354,9 +476,45 @@ export function upsertSubagent(sid: string, input: SubagentInput) {
   return target;
 }
 
+/** 从已核验的持久nativeSubagent元数据恢复只读详情，不重放运行状态。 */
+export function hydrateSubagent(sid: string, input: SubagentInput & { turnId: string; generation: number }, events: SubagentEvent[]): SubagentRow | null {
+  if (!input.turnId || !Number.isSafeInteger(input.generation) || input.generation < 1) return null;
+  const prior = findSubagent(sid, input.id);
+  const sameGeneration = prior && (prior.generation ?? 1) === input.generation;
+  if (prior && ((prior.generation ?? 1) > input.generation
+    || sameGeneration && (prior.turnId !== input.turnId || !prior.hydrated))) return prior;
+  const accepted = events.filter(event => event && ["status", "text", "thinking", "tool", "result", "output"].includes(event.kind)
+    && (event.turnId == null || event.turnId === input.turnId) && (event.generation == null || event.generation === input.generation));
+  const priorSequence = sameGeneration ? prior.lastSequence ?? 0 : 0;
+  const sequence = Math.max(0, ...accepted.map(event => event.sequence ?? 0), ...accepted.flatMap(event => event.fragments?.map(fragment => fragment.sequence) ?? []));
+  if (sameGeneration && sequence < priorSequence) return prior;
+  const terminal = ["done", "success", "completed", "failed", "launch_failed", "stopped"].includes(input.status);
+  const previousEvents = sameGeneration ? [...(prior.events ?? [])] : [];
+  const row = upsertSubagent(sid, { ...input, status: terminal ? input.status : "awaiting_user", eventId: null, sequence: null, content: null, output: input.output });
+  const restored: SubagentRow = { ...row, events: previousEvents, eventRevision: row.eventRevision ?? 0 };
+  // 展示事件归一化后只保留块首eventId；去重必须沿用完整原始事件账本。
+  const seen = new Set(sameGeneration ? prior.eventIds ?? [] : []);
+  for (const event of previousEvents) if (event.eventId) seen.add(event.eventId);
+  for (const event of accepted) {
+    if (event.eventId && seen.has(event.eventId)) continue;
+    if (!event.eventId && event.sequence != null && event.messageId && previousEvents.some(previous =>
+      previous.kind === event.kind && previous.messageId === event.messageId
+      && previous.fragments?.some(fragment => fragment.sequence === event.sequence))) continue;
+    if (event.eventId) seen.add(event.eventId);
+    pushAgentEvent(restored, { ...event, turnId: input.turnId, generation: input.generation, textMode: event.textMode ?? "snapshot" });
+  }
+  row.events = restored.events;
+  row.eventRevision = restored.eventRevision;
+  row.hydrated = true;
+  row.eventIds = [...seen].slice(-2000);
+  row.lastSequence = Math.max(priorSequence, sequence);
+  return row;
+}
+
 /** CR-122：按消息身份归一化；同文 delta 仍保留，最终 snapshot 确认同一消息。 */
 function pushAgentEvent(row: SubagentRow, ev: SubagentEvent) {
   if (!row.events) row.events = [];
+  row.eventRevision = (row.eventRevision ?? 0) + 1;
   if ((ev.kind === "text" || ev.kind === "thinking" || ev.kind === "output") && ev.messageId) {
     const prior = row.events.find(x => x.kind === ev.kind && x.messageId === ev.messageId && x.generation === ev.generation);
     const target = prior ?? ev;
@@ -388,8 +546,11 @@ export function settleSubagents(sid: string, stopped = false): number {
   for (const a of rt.subagents) {
     if (a.status !== "运行中" && a.status !== "待确认") continue;
     a.status = next;
+    a.stateLabel = next;
     a.endedAt = a.endedAt ?? Date.now();
-    pushAgentEvent(a, { at: Date.now(), kind: "status", status: next });
+    pushAgentEvent(a, { at: Date.now(), kind: "status", status: next,
+      generation: a.generation, turnId: a.turnId, parentToolCallId: a.parentToolCallId,
+      messageSequence: a.messageSequence, originTurnId: a.originTurnId, originToolCallId: a.originToolCallId });
     count++;
   }
   return count;

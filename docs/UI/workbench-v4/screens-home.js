@@ -66,6 +66,32 @@
   }
   function cliTile(cli, size) { return UI.cliLogo(cli, size); }
 
+  /* CR-144：仅用于可见路径；原 path 保留为演示选择/保存值。 */
+  const displayPath = value => {
+    const path = String(value || "");
+    const unc = /^[\\/]{2}\?[\\/]UNC[\\/]/i;
+    if (unc.test(path)) return path.replace(unc, "\\\\").replace(/\//g, "\\");
+    if (/^[\\/]{2}\?[\\/][a-z]:(?:[\\/]|$)/i.test(path)) return path.slice(4).replace(/\//g, "\\");
+    return path;
+  };
+  // 仅显式载入合成评审实例；不读取磁盘、不覆盖已有快照或默认夹具。
+  if (new URLSearchParams(location.search).get("fixture") === "cr144-projects") {
+    const samples = [
+      ["无描述", null, "\\\\?\\D:\\work\\demo"],
+      ["空串描述", "", "//?/D:/work/demo"],
+      ["空白描述", "  \n  ", "\\\\?\\UNC\\server\\share\\demo"],
+      ["有描述", "仅显示这条项目描述。", "//?/UNC/server/share/demo"],
+      ["长路径", "可编辑的项目说明", "\\\\?\\D:\\" + "很长的项目目录\\".repeat(24)],
+      ["普通UNC", "保留普通地址语义", "\\\\server\\share\\demo"],
+      ["非Windows地址", "保留地址大小写", "https://example.invalid/CaseSensitive"]
+    ];
+    D.projects = samples.map(([name, desc, path], i) => ({ ...D.projects[0], id:"CR144-" + (i + 1), name, desc, path, tags:[], owner:"演示", ownerInitials:"演", updated:"合成样例" }));
+    store.active = "home";
+    store.homePage = "projects";
+    store.projQuery = "";
+    store.projectFilter = "all";
+  }
+
   /* ================= 项目管理 ================= */
   function projectsPage() {
     const q = (store.projQuery || "").trim().toLowerCase();
@@ -92,7 +118,7 @@
             <div class="proj-card-t"><b>${esc(p.name)}</b><span>${esc(p.id)} · ${p.kind === "code" ? "编码" : "办公"}</span></div>
             <button class="icon-btn" data-act="project-edit" data-id="${p.id}" title="编辑项目">${icon("edit")}</button>
           </div>
-          <p class="proj-card-desc">${esc(p.desc)}</p>
+          ${p.desc?.trim() ? `<p class="proj-card-desc" title="${esc(p.desc)}">${esc(p.desc)}</p>` : ""}
           <div class="proj-card-tags">${p.tags.map(t => `<span class="tag gray">${esc(t)}</span>`).join("")}${s.running ? `<span class="tag blue">${s.running} 个运行</span>` : ""}</div>
           <div class="proj-card-progress"><div class="bar"><i style="width:${pct}%"></i></div><span class="num">${s.done}/${s.total}</span></div>
           <div class="proj-card-f">
@@ -121,7 +147,7 @@
       <div class="form-row two"><div><label>项目标识</label><input class="input" id="pf-key" value="${esc(p.key)}" placeholder="BOOKING"></div><div><label>类型</label><select class="select" id="pf-kind"><option value="code" ${p.kind === "code" ? "selected" : ""}>编码项目</option><option value="work" ${p.kind === "work" ? "selected" : ""}>办公项目</option></select></div></div>
       <div class="form-row"><label>负责人</label><input class="input" id="pf-owner" value="${esc(p.owner)}" placeholder="填写负责人"></div>
       <div class="form-row"><label>项目描述</label><textarea class="textarea" id="pf-desc" rows="3" placeholder="一句话说明项目目标">${esc(p.desc)}</textarea></div>
-      <div class="form-row"><label>本地目录</label><div class="input-with-btn"><input class="input" id="pf-path" value="${esc(p.path || "")}" placeholder="尚未选择"><button class="btn" type="button" data-act="dir-pick">${icon("folder", "ico-14")}浏览…</button></div><small>从本机目录树选择，不手工输入路径。</small></div>
+      <div class="form-row"><label>本地目录</label><div class="input-with-btn"><input class="input" id="pf-path" value="${esc(displayPath(p.path))}" title="${esc(displayPath(p.path))}" data-raw-path="${esc(p.path || "")}" placeholder="尚未选择" readonly><button class="btn" type="button" data-act="dir-pick">${icon("folder", "ico-14")}浏览…</button></div><small>从本机目录树选择，不手工输入路径。</small></div>
     </div>`;
     openDialog(dlgShell(mode === "edit" ? "编辑项目" : "新建项目", mode === "edit" ? esc(p.id) : "创建后会出现在项目卡片列表中", body,
       `<button class="btn" data-act="close-dialog">取消</button><button class="btn primary" data-act="project-save" data-mode="${mode}" data-id="${esc(p.id)}">${mode === "edit" ? "保存" : "创建项目"}</button>`, "modal-lg"));
@@ -132,10 +158,13 @@
      icon/iconColor 由悬浮层成对写入，此处不再读图标草稿。 */
   function captureProjectForm() {
     const field = id => document.getElementById(id)?.value;
-    store.projectFormDraft = { name: field('pf-name'), key: field('pf-key'), kind: field('pf-kind'), owner: field('pf-owner'), desc: field('pf-desc'), path: field('pf-path') };
+    store.projectFormDraft = { name: field('pf-name'), key: field('pf-key'), kind: field('pf-kind'), owner: field('pf-owner'), desc: field('pf-desc'), path: document.getElementById('pf-path')?.dataset.rawPath || field('pf-path') };
   }
   document.addEventListener("click", e => {
-    if (e.target.closest("[data-act='project-save']")) captureProjectForm();
+    if (e.target.closest("[data-act='project-save']")) {
+      captureProjectForm();
+      store.projectPathDraft = store.projectFormDraft.path;
+    }
   }, true);
   function dirPicker() {
     const folders = ["work", "work/booking-service", "work/ops-console", "work/research-booking", "work/nestcraft-site", "work/archive", "projects", "projects/demo"];

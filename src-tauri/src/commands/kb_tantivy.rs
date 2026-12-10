@@ -7,7 +7,7 @@ use tantivy::{Index, IndexReader, IndexWriter, Searcher, Term, ReloadPolicy, Doc
 use tantivy::schema::{Schema, Field, TextOptions, TextFieldIndexing, IndexRecordOption, TantivyDocument, Value as TvValue, STORED, INDEXED};
 use tantivy::query::{Query, BooleanQuery, TermQuery, BoostQuery, Occur, EmptyQuery};
 use tantivy::collector::TopDocs;
-use tantivy::tokenizer::{WhitespaceTokenizer,TokenStream};
+use tantivy::tokenizer::WhitespaceTokenizer;
 use std::io::Write;
 use tantivy::directory::Directory;
 pub(super) const FORMAT: &str = "nestcraft-tantivy-immutable-v2";
@@ -269,6 +269,29 @@ impl tantivy::directory::TerminatingWrite for ObservedWrite {
     fn terminate_ref(&mut self,token:tantivy::directory::AntiCallToken)->std::io::Result<()>{let r=self.inner.terminate_ref(token);if let Err(e)=&r{self.trace.record("terminate",&self.path,e);}r}
 }
 
+// This single background registration can race a short card transaction. Keep
+// its bounded wait local; never replay directory creation or change worker policy.
+struct RegistrationBusyScope<'a> {conn:&'a Connection,previous:Duration}
+impl<'a> RegistrationBusyScope<'a> {
+    fn enter(conn:&'a Connection)->Result<Self,String>{
+        let milliseconds:u64=conn.query_row("PRAGMA busy_timeout",[],|r|r.get(0)).map_err(db_error)?;
+        let scope=Self{conn,previous:Duration::from_millis(milliseconds)};
+        conn.busy_timeout(Duration::from_secs(5)).map_err(db_error)?;
+        Ok(scope)
+    }
+}
+impl Drop for RegistrationBusyScope<'_> {
+    fn drop(&mut self){let _=self.conn.busy_timeout(self.previous);}
+}
+fn register_created_entity(conn:&Connection,library:&str,generation:i64,entity:&str)->Result<(),String>{
+    let _wait=RegistrationBusyScope::enter(conn)?;
+    conn.execute("INSERT INTO kb_snap_managed_entity(libraryId,generation,entityId) VALUES(?1,?2,?3)",params![library,generation,entity]).map(|_|()).map_err(db_error)
+}
+
+#[cfg(test)]
+#[path="kb_tantivy_registration_tests.rs"]
+mod registration_tests;
+
 pub(super) struct Writer {index:Index, writer:IndexWriter, fields:Fields, path:PathBuf,trace:IoTrace,pins:Arc<files::SnapshotPins>}
 impl Writer {
     pub(super) fn create(conn:&Connection,spec:&BuildSpec)->Result<Self,String> {
@@ -276,8 +299,8 @@ impl Writer {
         let ownership=serde_json::to_vec(&identity(conn,&spec.library,spec.generation)?).map_err(err)?;
         let pins=files::SnapshotPins::parent(&path,true)?.create_generation(path.file_name().ok_or("INDEX_PATH_UNSAFE")?)?;
         let entity=pins.entity()?;
-        if let Err(error)=conn.execute("INSERT INTO kb_snap_managed_entity(libraryId,generation,entityId) VALUES(?1,?2,?3)",params![spec.library,spec.generation,entity]){
-            let cleanup=pins.delete_created();return Err(format!("{}; created_entity_rollback={cleanup:?}",db_error(error)));
+        if let Err(error)=register_created_entity(conn,&spec.library,spec.generation,&entity){
+            let cleanup=pins.delete_created();return Err(format!("{error}; created_entity_rollback={cleanup:?}"));
         }
         let pins=Arc::new(pins);pins.verify()?;
         // Registration precedes ownership I/O: failed or partial ownership is still recoverable.

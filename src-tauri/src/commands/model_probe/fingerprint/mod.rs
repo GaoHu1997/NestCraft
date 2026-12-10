@@ -22,6 +22,7 @@ use super::{
     build_body, family_of, normalize_model_name, redact, text_of_non_stream, ProbeOutcome, Status,
     Target,
 };
+use super::{wire, ProbeApi, Restriction, RestrictionKind};
 
 const BANK: &[u8] = include_bytes!("assets/model_bank.json");
 const MANIFEST: &str = include_str!("assets/manifest.json");
@@ -246,7 +247,7 @@ pub(super) fn analyze(
                 .map(str::to_string)
         })
         .collect();
-    if valid < 3 {
+    if valid < 3 && reasons.is_empty() {
         reasons.push("INSUFFICIENT_NUMBERS".into());
     }
     if !compatible {
@@ -314,10 +315,21 @@ pub(super) fn analyze(
             })
             .unwrap_or_else(|| "没有足够的有效数字回复，无法归因。".into())
     } else if valid < 3 {
-        format!(
-            "样本不足：{} / 3 条有效；仅展示部分排名，无校准概率。",
-            valid
-        )
+        match samples.iter().find(|s| {
+            matches!(
+                s["reasonCode"].as_str(),
+                Some("QUOTA_EXCEEDED" | "RATE_LIMITED" | "HTTP_429" | "CONTEXT_BUDGET_EXCEEDED")
+            )
+        }) {
+            Some(sample) => format!(
+                "{}仅展示部分排名，无校准概率。",
+                sample["error"].as_str().unwrap_or("")
+            ),
+            None => format!(
+                "样本不足：{} / 3 条有效；仅展示部分排名，无校准概率。",
+                valid
+            ),
+        }
     } else if disagreement {
         "多条样本的首选候选不一致，无法接受身份归因。".into()
     } else if !compatible {
@@ -333,14 +345,10 @@ pub(super) fn analyze(
 }
 
 /// 与公开参考记录匹配协议／推理档位；只作采样配置，不用于操控候选排名。
-fn sampling_condition(model: &str, protocol: &str) -> (Option<String>, bool) {
+fn sampling_condition(model: &str, api: ProbeApi) -> (Option<String>, Option<u64>, bool) {
     let bank: Value = serde_json::from_slice(BANK).expect("checked built-in metadata");
     let id = normalize_model_name(model);
-    let format = if protocol == "anthropic" {
-        "messages"
-    } else {
-        "chat_completions"
-    };
+    let format = api.format();
     let rows = bank["samplingConditions"][&id].as_array();
     let row = rows.and_then(|rows| rows.iter().find(|r| r["format"] == format));
     let effort = row
@@ -348,13 +356,15 @@ fn sampling_condition(model: &str, protocol: &str) -> (Option<String>, bool) {
         .filter(|e| !["default", "none", ""].contains(e))
         .map(str::to_string);
     // Anthropic档位可能需要额外thinking契约；本轮不猜测转换。
-    let supported = row.is_some() && (protocol != "anthropic" || effort.is_none());
+    let supported = row.is_some() && (api != ProbeApi::Messages || effort.is_none());
     (
-        if protocol == "anthropic" {
+        if api == ProbeApi::Messages {
             None
         } else {
             effort
         },
+        row.and_then(|r| r["max_tokens"].as_u64())
+            .filter(|limit| *limit > 0),
         supported,
     )
 }
@@ -363,20 +373,26 @@ fn sample_body(
     target: &Target,
     model: &str,
     prompt: &str,
+    count: u64,
     reasoning: bool,
     effort: Option<&str>,
+    reference_max: Option<u64>,
 ) -> Value {
-    let extra = effort
-        .map(|e| json!({"reasoning_effort":e}))
-        .unwrap_or(json!({}));
-    // 不发送temperature/top_p；明确给正文／推理总预算，匹配受支持的参考配置。
+    let extra = match (target.api, effort) {
+        (ProbeApi::Chat, Some(e)) => json!({"reasoning_effort":e}),
+        (ProbeApi::Responses, Some(e)) => json!({"reasoning":{"effort":e}}),
+        _ => Value::Null,
+    };
+    // 每个整数及分隔符可占约三个输出 token，另留少量正文和推理空间。
+    let estimated = (count * 3 + 32) * if reasoning { 2 } else { 1 };
+    let requested = estimated.min(reference_max.unwrap_or(u64::MAX));
     build_body(
         target,
         model,
         None,
         &[("user", prompt)],
-        if reasoning { 16384 } else { 8192 },
-        false,
+        requested as u32,
+        target.api == ProbeApi::Responses,
         reasoning,
         &extra,
     )
@@ -398,7 +414,12 @@ fn numeric_usage(value: &Value) -> Value {
         }
     }
     for key in ["reasoning_tokens", "cached_tokens"] {
-        for section in ["completion_tokens_details", "prompt_tokens_details"] {
+        for section in [
+            "completion_tokens_details",
+            "prompt_tokens_details",
+            "output_tokens_details",
+            "input_tokens_details",
+        ] {
             if let Some(n) = value[section][key].as_u64() {
                 output.insert(key.into(), json!(n));
             }
@@ -407,10 +428,12 @@ fn numeric_usage(value: &Value) -> Value {
     Value::Object(output)
 }
 
-fn request_sample(
-    target: &Target,
-    body: &Value,
-) -> Result<super::JsonResponse, (&'static str, String)> {
+enum SampleReply {
+    Response(super::JsonResponse),
+    Restricted(Restriction),
+}
+
+fn request_sample(target: &Target, body: &Value) -> Result<SampleReply, (&'static str, String)> {
     use std::io::Read;
     let payload =
         serde_json::to_vec(body).map_err(|_| ("REQUEST_FAILED", "采样请求构造失败".into()))?;
@@ -423,10 +446,20 @@ fn request_sample(
         agent
             .post(&target.url)
             .set("Content-Type", "application/json")
-            .set("Accept", "application/json"),
+            .set(
+                "Accept",
+                if target.api == ProbeApi::Responses {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                },
+            ),
         target,
     );
     let response = match request.send_bytes(&payload) {
+        Err(ureq::Error::Status(429, r)) => {
+            return Ok(SampleReply::Restricted(Restriction::read(r, &target.key)))
+        }
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
         Err(e) => {
             let mut timed = false;
@@ -449,6 +482,26 @@ fn request_sample(
         }
     };
     let status = response.status();
+    let ttfb_ms = start.elapsed().as_millis() as u64;
+    if target.api == ProbeApi::Responses
+        && (200..300).contains(&status)
+        && !wire::is_json_response(&response)
+    {
+        let body = super::read_stream(
+            target.api,
+            response.into_reader(),
+            start,
+            super::MAX_STREAM_BYTES,
+        )
+        .and_then(|capture| capture.into_responses_body())
+        .map_err(|note| ("INVALID_RESPONSE", note))?;
+        return Ok(SampleReply::Response(super::JsonResponse {
+            status,
+            body,
+            headers: vec![],
+            ttfb_ms,
+        }));
+    }
     let mut bytes = Vec::new();
     response
         .into_reader()
@@ -463,12 +516,12 @@ fn request_sample(
         Err(_) if !(200..300).contains(&status) => json!({}),
         Err(_) => return Err(("INVALID_RESPONSE", "接口返回了无法解析的响应。".into())),
     };
-    Ok(super::JsonResponse {
+    Ok(SampleReply::Response(super::JsonResponse {
         status,
         body,
         headers: vec![],
-        ttfb_ms: start.elapsed().as_millis() as u64,
-    })
+        ttfb_ms,
+    }))
 }
 
 pub(super) fn probe(
@@ -495,14 +548,52 @@ pub(super) fn probe(
             ),
         );
     }
-    let (effort, compatible) = sampling_condition(model, &target.protocol);
+    if let Some(restriction) = target.restriction() {
+        if !cancelled.load(Ordering::SeqCst) {
+            let mut attr = unavailable(
+                model,
+                "skipped",
+                restriction.code(),
+                &restriction.sample_note(),
+                vec![],
+            );
+            attr["restriction"] = restriction.diagnostic();
+            return (
+                ProbeOutcome {
+                    status: Status::Na,
+                    ms: 0,
+                    note: restriction.sample_note(),
+                },
+                attr,
+            );
+        }
+    }
+    let (effort, reference_max, mut compatible) = sampling_condition(model, target.api);
     let mut outputs = Vec::new();
     let mut samples = Vec::new();
+    let mut retry_used = false;
     for (i, (prompt, count)) in challenges().into_iter().enumerate() {
         if cancelled.load(Ordering::SeqCst) {
             break;
         }
-        let body = sample_body(target, model, &prompt, reasoning, effort.as_deref());
+        let body = sample_body(
+            target,
+            model,
+            &prompt,
+            count,
+            reasoning,
+            effort.as_deref(),
+            reference_max,
+        );
+        let bounded = target.limits.apply(&body, target.api);
+        let effective_max = bounded
+            .as_ref()
+            .ok()
+            .and_then(wire::output_limit)
+            .map(|(_, limit)| limit);
+        if reference_max.is_some() && effective_max != reference_max {
+            compatible = false;
+        }
         let began = Instant::now();
         let mut text = String::new();
         let mut error = String::new();
@@ -510,12 +601,65 @@ pub(super) fn probe(
         let mut finish = Value::Null;
         let mut usage = Value::Null;
         let mut http = 0;
-        match request_sample(target, &body) {
+        let mut diagnostic = Value::Null;
+        let mut first_restriction = Value::Null;
+        let mut attempts = 0;
+        let mut interrupted = false;
+        const CAPACITY: &str = "模型配置的上下文或输出额度不足以采集有效指纹。";
+        let result = match bounded.as_ref().ok().filter(|_| {
+            effective_max.is_some_and(|n| {
+                n >= features::minimum_numbers(count)
+                    .saturating_mul(2)
+                    .saturating_sub(1)
+            })
+        }) {
+            None => Err(("CONTEXT_BUDGET_EXCEEDED", CAPACITY.into())),
+            Some(body) => {
+                attempts = 1;
+                let initial = request_sample(target, body);
+                if let Ok(SampleReply::Restricted(reason)) = &initial {
+                    if reason.kind == RestrictionKind::Rate
+                        && !retry_used
+                        && reason.retry_after.is_some_and(|n| n <= 3)
+                    {
+                        let until =
+                            Instant::now() + Duration::from_secs(reason.retry_after.unwrap_or(0));
+                        while !cancelled.load(Ordering::SeqCst) && Instant::now() < until {
+                            std::thread::sleep(
+                                Duration::from_millis(50)
+                                    .min(until.saturating_duration_since(Instant::now())),
+                            );
+                        }
+                        if !cancelled.load(Ordering::SeqCst) {
+                            retry_used = true;
+                            attempts += 1;
+                            first_restriction = reason.diagnostic();
+                            request_sample(target, body)
+                        } else {
+                            initial
+                        }
+                    } else {
+                        initial
+                    }
+                } else {
+                    initial
+                }
+            }
+        };
+        match result {
             Err((reason, e)) => {
                 code = reason.into();
                 error = e;
             }
-            Ok(r) => {
+            Ok(SampleReply::Restricted(reason)) => {
+                http = 429;
+                code = reason.code().into();
+                error = reason.sample_note();
+                diagnostic = reason.diagnostic();
+                target.restrict(&reason);
+                interrupted = true;
+            }
+            Ok(SampleReply::Response(r)) => {
                 http = r.status;
                 if !(200..300).contains(&r.status) {
                     code = "HTTP_ERROR".into();
@@ -526,9 +670,14 @@ pub(super) fn probe(
                         .unwrap_or("");
                     if r.status == 400
                         && message.to_ascii_lowercase().contains("unsupported")
-                        && ["temperature", "reasoning_effort", "max_completion_tokens"]
-                            .iter()
-                            .any(|p| message.contains(p))
+                        && [
+                            "temperature",
+                            "reasoning_effort",
+                            "max_completion_tokens",
+                            "max_output_tokens",
+                        ]
+                        .iter()
+                        .any(|p| message.contains(p))
                     {
                         code = "UNSUPPORTED_PARAMETER".into();
                     }
@@ -542,21 +691,14 @@ pub(super) fn probe(
                     );
                 } else {
                     text = text_of_non_stream(target, &r);
-                    let raw_finish = if target.protocol == "anthropic" {
-                        &r.body["stop_reason"]
-                    } else {
-                        r.body
-                            .pointer("/choices/0/finish_reason")
-                            .unwrap_or(&Value::Null)
-                    };
-                    finish = raw_finish
-                        .as_str()
+                    finish = wire::finish_reason(target.api, &r.body)
                         .filter(|r| {
                             [
                                 "stop",
                                 "end_turn",
                                 "length",
                                 "max_tokens",
+                                "max_output_tokens",
                                 "tool_calls",
                                 "tool_use",
                                 "stop_sequence",
@@ -568,16 +710,25 @@ pub(super) fn probe(
                         .map(|r| json!(r))
                         .unwrap_or(Value::Null);
                     usage = numeric_usage(&r.body["usage"]);
-                    if text.is_empty() {
+                    if matches!(
+                        finish.as_str(),
+                        Some(
+                            "length"
+                                | "max_tokens"
+                                | "max_output_tokens"
+                                | "content_filter"
+                                | "refusal"
+                        )
+                    ) {
+                        code = "TRUNCATED_OUTPUT".into();
+                        error = "数字输出未完整结束，本条不参与归因。".into();
+                        text.clear();
+                    } else if text.is_empty() {
                         code = "EMPTY_VISIBLE_OUTPUT".into();
                         error = "接口没有返回可见数字，无法归因。".into();
                     } else if invalid_numeric_text(&text) {
                         code = "INVALID_SEQUENCE".into();
                         error = "数字回复含负数、小数或科学记数法，本条不参与排名。".into();
-                        text.clear();
-                    } else if matches!(finish.as_str(), Some("length" | "max_tokens")) {
-                        code = "TRUNCATED_OUTPUT".into();
-                        error = "数字输出被token上限截断，本条不参与校准。".into();
                         text.clear();
                     } else if features::parse_numbers(&text).len()
                         < features::minimum_numbers(count) as usize
@@ -598,7 +749,10 @@ pub(super) fn probe(
             text: safe.clone(),
             expected_count: count,
         });
-        samples.push(json!({"index":i,"expectedCount":count,"text":safe,"promptSha256":format!("{:x}",Sha256::digest(prompt.as_bytes())),"reasonCode":code,"error":error,"httpStatus":http,"finishReason":finish,"usage":usage,"durationMs":began.elapsed().as_millis() as u64,"condition":{"protocol":target.protocol,"reasoningEffort":effort,"temperature":null,"maxTokens":if reasoning{16384}else{8192}}}));
+        samples.push(json!({"index": i, "expectedCount": count, "text": safe, "promptSha256": format!("{:x}",Sha256::digest(prompt.as_bytes())),
+            "reasonCode": code, "error": error, "httpStatus": http, "finishReason": finish, "usage": usage, "durationMs": began.elapsed().as_millis() as u64,
+            "attempts": attempts, "restriction": diagnostic, "firstRestriction": first_restriction,
+            "condition": {"protocol": target.api.protocol(), "format": target.api.format(), "reasoningEffort": effort, "temperature": null, "maxTokens": effective_max}}));
         progress(
             i + 1,
             outputs
@@ -609,6 +763,9 @@ pub(super) fn probe(
                 })
                 .count(),
         );
+        if interrupted {
+            break;
+        }
     }
     let was_cancelled = cancelled.load(Ordering::SeqCst);
     if outputs.is_empty() {
@@ -678,15 +835,18 @@ mod tests {
     }
     #[test]
     fn reasoning_body_omits_unsupported_temperature() {
-        let t = Target {
-            url: "http://127.0.0.1".into(),
-            protocol: "openai".into(),
-            key: "placeholder".into(),
-            extra_headers: vec![],
-        };
-        let b = sample_body(&t, "gpt-6.2-sol", "prompt", true, Some("low"));
+        let t = Target::new(
+            "http://127.0.0.1".into(),
+            ProbeApi::Chat,
+            "placeholder".into(),
+            vec![],
+            Default::default(),
+        );
+        let b = sample_body(&t, "gpt-6.2-sol", "prompt", 300, true, Some("low"), None);
         assert!(b.get("temperature").is_none());
-        assert_eq!(b["max_completion_tokens"], 16384);
+        assert!(b["max_completion_tokens"]
+            .as_u64()
+            .is_some_and(|n| n >= 900 && n < 8192));
         assert_eq!(b["reasoning_effort"], "low");
     }
     #[test]
@@ -761,12 +921,13 @@ mod tests {
             requests
         });
         (
-            Target {
-                url: format!("http://{address}/v1/chat/completions"),
-                protocol: "openai".into(),
-                key: "test-placeholder-secret".into(),
-                extra_headers: vec![],
-            },
+            Target::new(
+                format!("http://{address}/v1/chat/completions"),
+                ProbeApi::Chat,
+                "test-placeholder-secret".into(),
+                vec![],
+                Default::default(),
+            ),
             join,
         )
     }
@@ -838,7 +999,8 @@ mod tests {
         .unwrap();
         let replies=fixture[1]["outputs"].as_array().unwrap().iter().map(|o|(200,json!({"content":[{"type":"text","text":o["text"]}],"stop_reason":"end_turn","usage":{"input_tokens":50,"output_tokens":700,"private":"test-placeholder-secret"}}))).collect();
         let (mut target, server) = loopback_server(replies);
-        target.protocol = "anthropic".into();
+        target.url = ProbeApi::Messages.endpoint(&target.url).unwrap();
+        target.api = ProbeApi::Messages;
         let (_, attr) = probe(
             &target,
             "claude-sonnet-5",
@@ -850,9 +1012,15 @@ mod tests {
         assert_eq!(requests.len(), 3);
         assert_eq!(attr["validSamples"], 3);
         assert_eq!(attr["consistency"], "unknown");
-        assert!(requests.iter().all(|r| r.get("temperature").is_none()
-            && r["max_tokens"] == 8192
-            && r.get("system").is_none()));
+        assert!(requests
+            .iter()
+            .zip(attr["samples"].as_array().unwrap())
+            .all(|(r, sample)| {
+                r.get("temperature").is_none()
+                    && r.get("system").is_none()
+                    && r["max_tokens"] == sample["condition"]["maxTokens"]
+                    && r["max_tokens"].as_u64().is_some_and(|n| n < 8192)
+            }));
         assert!(attr["samples"]
             .as_array()
             .unwrap()

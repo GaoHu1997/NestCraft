@@ -36,9 +36,9 @@ pub const REASON_CODES: [&str; 11] = [
     "UNSUPPORTED_CLI",
 ];
 
-/// claude/codex 具备原生续接通道；grok 的 `--print --json` 通道无线程概念（本轮登记不支持）。
+/// 新执行器只有通过独立驱动预检才会发送；此处仅声明原生绑定可表示，不签发运行资格。
 pub fn cli_supported(cli_id: &str) -> bool {
-    matches!(cli_id, "claude" | "codex")
+    matches!(cli_id, "claude" | "codex" | "mimo" | "dsh" | "kimi")
 }
 
 /// 用户显式「重建上下文」确认的标记前缀（`confirm_fresh` 用 `new_id("fresh")` 写入）。

@@ -6,6 +6,17 @@ fn main() {
     // 由派发层把本应用自身作为 `workbench` MCP 服务器交给 CLI 子进程；
     // stdin EOF 正常退出，启动失败以非零码退出并把原因写到 stderr。
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--app-dispatch-mcp-stdio") {
+        if args.len() == 1 {
+            match agent_workbench_lib::commands::child_dispatch_stdio::run() {
+                Ok(()) => return,
+                Err(error) => eprintln!("dispatch MCP stdio failed: {error}"),
+            }
+        } else {
+            eprintln!("dispatch MCP stdio does not take arguments");
+        }
+        std::process::exit(1);
+    }
     if args.iter().any(|a| a == "--app-mcp-stdio") {
         match agent_workbench_lib::commands::ai_tools::run_stdio_server(&args) {
             Ok(()) => return,

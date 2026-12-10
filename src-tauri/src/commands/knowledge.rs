@@ -726,7 +726,7 @@ pub fn kb_copy_doc(id: String, relative_uri: String, parent_relative_uri: String
     Ok(node)
 }
 #[tauri::command]
-pub fn kb_recycle_doc(app: tauri::AppHandle, id: String, relative_uri: String) -> Result<RecycleItem, String> {
+pub fn kb_recycle_doc(_app: tauri::AppHandle, id: String, relative_uri: String) -> Result<RecycleItem, String> {
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -741,7 +741,7 @@ pub fn kb_recycle_list(_app: tauri::AppHandle, id: String) -> Result<Vec<Recycle
     files::recycle_list(&recycle_store(conn)?, &id)
 }
 #[tauri::command]
-pub fn kb_recycle_restore(app: tauri::AppHandle, id: String, recycle_id: String) -> Result<NoteNode, String> {
+pub fn kb_recycle_restore(_app: tauri::AppHandle, id: String, recycle_id: String) -> Result<NoteNode, String> {
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;

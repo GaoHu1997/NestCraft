@@ -97,9 +97,10 @@ pub fn snapshots(root_path: &str, definition: &FlowDefinition) -> Result<Value, 
     let mut total = 0usize;
     for node in &definition.nodes {
         let mut rows = vec![];
-        if let Some(files) = node.config.get("inputFiles").and_then(Value::as_array) {
+        for (key, usage) in [("inputFiles", "input"), ("referenceFiles", "reference")] {
+          if let Some(files) = node.config.get(key).and_then(Value::as_array) {
             if files.len() > 32 {
-                return Err("config_missing：每节点最多32个输入文件".into());
+                return Err(format!("config_missing：节点「{}」每类资料最多32个文件", node.title));
             }
             for file in files {
                 let relative = file
@@ -128,8 +129,11 @@ pub fn snapshots(root_path: &str, definition: &FlowDefinition) -> Result<Value, 
                 }
                 let content =
                     String::from_utf8(bytes).map_err(|_| "config_missing：输入须使用UTF-8文本")?;
-                rows.push(json!({"path":relative,"content":content,"hash":store::hash(&content),"capturedAt":crate::models::now_ms(),"source":"project-file"}));
+                rows.push(json!({"path":relative,"content":content,"hash":store::hash(&content),"capturedAt":crate::models::now_ms(),"source":"project-file","usage":usage}));
             }
+          } else if node.config.get(key).is_some_and(|value| !value.is_null()) {
+            return Err(format!("config_missing：节点「{}」的资料须为路径数组", node.title));
+          }
         }
         snapshot.insert(node.id.clone(), json!(rows));
     }

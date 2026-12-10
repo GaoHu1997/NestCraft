@@ -20,19 +20,28 @@ impl HttpModel {
 }
 impl Model for HttpModel {
  fn complete(&mut self,_stage:&str,instruction:&str,data:&str,max_output_tokens:usize,cancel:&AtomicBool)->Result<Completion,String>{
+  self.complete_bounded(instruction,data,max_output_tokens,cancel,Duration::from_secs(90),MAX_TEXT*2)
+ }
+}
+impl HttpModel {
+ pub(crate) fn complete_bounded(&mut self,instruction:&str,data:&str,max_output_tokens:usize,cancel:&AtomicBool,timeout:Duration,max_response_bytes:usize)->Result<Completion,String>{
   stopped(cancel)?;
-  let agent=ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(90)).build();
+  let agent=ureq::AgentBuilder::new().redirects(0).timeout(timeout).build();
   let mut req=agent.post(&self.endpoint).set("Content-Type","application/json");
   req=match self.protocol{Protocol::Anthropic=>req.set("x-api-key",&self.secret).set("anthropic-version","2023-06-01"),_=>req.set("Authorization",&format!("Bearer {}",self.secret))};
   for(k,v)in &self.headers{req=req.set(k,v);}
-  let response=req.send_json(self.payload(instruction,data,max_output_tokens)).map_err(|e|match e{ureq::Error::Status(code,_)=>format!("COMPILE_HTTP_STATUS_{code}"),_=>"COMPILE_HTTP_FAILED".into()})?;
-  let mut bytes=vec![];response.into_reader().take((MAX_TEXT*2+1)as u64).read_to_end(&mut bytes).map_err(|_|"COMPILE_HTTP_READ")?;
-  stopped(cancel)?;if bytes.len()>MAX_TEXT*2{return Err("COMPILE_HTTP_BUDGET".into());}
+  let response=req.send_string(&self.payload(instruction,data,max_output_tokens).to_string()).map_err(|e|match e{ureq::Error::Status(code,_)=>format!("COMPILE_HTTP_STATUS_{code}"),_=>"COMPILE_HTTP_FAILED".into()})?;
+  let mut bytes=vec![];response.into_reader().take((max_response_bytes+1)as u64).read_to_end(&mut bytes).map_err(|_|"COMPILE_HTTP_READ")?;
+  stopped(cancel)?;if bytes.len()>max_response_bytes{return Err("COMPILE_HTTP_BUDGET".into());}
   let value:Value=serde_json::from_slice(&bytes).map_err(|_|"COMPILE_HTTP_JSON")?;
   parse_response(self.protocol,&value,max_output_tokens)
  }
 }
 pub fn parse_response(protocol:Protocol,value:&Value,max_tokens:usize)->Result<Completion,String>{
+ if value.pointer("/choices/0/message/tool_calls").and_then(Value::as_array).is_some_and(|calls| !calls.is_empty())
+  || value.pointer("/choices/0/message/function_call").is_some_and(|call| !call.is_null())
+  || value.get("content").and_then(Value::as_array).is_some_and(|blocks| blocks.iter().any(|block| block["type"]=="tool_use"))
+  || value.get("output").and_then(Value::as_array).is_some_and(|blocks| blocks.iter().any(|block| block["type"].as_str().is_some_and(|kind| kind.ends_with("_call")))) {return Err("COMPILE_HTTP_TOOL_OUTPUT".into());}
  let (text,used)=match protocol{
   Protocol::Chat=>{if value["choices"][0]["finish_reason"]!="stop"{return Err("COMPILE_HTTP_INCOMPLETE".into());}(value["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string(),value["usage"]["completion_tokens"].as_u64())},
   Protocol::Responses=>{if value["status"]!="completed"{return Err("COMPILE_HTTP_INCOMPLETE".into());}(value["output"].as_array().map(|a|a.iter().flat_map(|v|v["content"].as_array().into_iter().flatten()).filter_map(|v|if v["type"]=="output_text"{v["text"].as_str()}else{None}).collect::<Vec<_>>().join("")).unwrap_or_default(),value["usage"]["output_tokens"].as_u64())},
@@ -44,3 +53,7 @@ pub fn parse_response(protocol:Protocol,value:&Value,max_tokens:usize)->Result<C
  if used>max_tokens{return Err("COMPILE_OUTPUT_BUDGET".into());}
  Ok(Completion{text,output_tokens:used})
 }
+
+#[cfg(test)]
+#[path="chat_title_http_tests.rs"]
+mod title_tests;

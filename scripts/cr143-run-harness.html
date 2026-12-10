@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CR-143 正式运行组件隔离验证</title>
+  <link rel="stylesheet" href="/cr143-run-harness.css">
+  <style>
+    .fixture-appbar{height:54px;background:var(--surface);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:20px;padding:0 20px}
+    .fixture-brand{display:flex;align-items:center;gap:8px;font-size:15px}.fixture-brand img{width:26px;height:26px}
+    .fixture-project{border-left:1px solid var(--line);padding-left:20px}.fixture-nav{display:flex;align-self:stretch;gap:4px}
+    .fixture-nav span{display:flex;align-items:center;padding:0 17px;color:var(--muted)}.fixture-nav .selected{color:var(--primary);border-bottom:2px solid var(--primary)}
+    .fixture-spacer{flex:1}.fixture-synthetic{font-size:11px;color:var(--muted)}.fixture-theme{width:30px;font-size:17px}
+    .fixture-workspace{height:calc(100dvh - 54px);display:grid;grid-template-columns:230px minmax(0,1fr)}
+    .fixture-sidebar{background:var(--surface);border-right:1px solid var(--line);min-height:0;display:flex;flex-direction:column}
+    .fixture-sidebar h2{height:66px;display:flex;align-items:center;padding:0 16px;font-size:14px}.fixture-search{padding:0 12px 12px}
+    .fixture-search input{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 9px;font-size:12px}
+    .fixture-task-list{padding:0 8px;overflow:auto;min-height:0;flex:1}.fixture-task-row{height:40px;display:flex;align-items:center;gap:9px;padding:0 10px;margin:2px 0;border-radius:6px}
+    .fixture-task-row.selected{background:color-mix(in srgb,var(--primary) 9%,transparent);color:var(--primary)}
+    .fixture-dot{width:7px;height:7px;border-radius:50%;background:#a4abb5}.fixture-dot.running{background:#4385eb}.fixture-dot.succeeded{background:#29a67d}.fixture-dot.failed{background:#d25762}
+    .fixture-sidebar-foot{border-top:1px solid var(--line);padding:12px 16px;font-size:11px;color:var(--muted)}
+    .fixture-main{min-width:0;min-height:0;display:flex;flex-direction:column}.fixture-task-header{background:var(--surface);padding:23px 28px 0;border-bottom:1px solid var(--line)}
+    .fixture-title{display:flex;align-items:center;gap:10px}.fixture-title h1{font-size:21px;font-weight:650;letter-spacing:-.4px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .fixture-title button{flex-shrink:0}.fixture-copy{width:30px;height:30px;font-size:17px}.fixture-stop{padding:6px 12px;border:1px solid var(--line);border-radius:6px}
+    .fixture-description{margin-top:5px;min-height:24px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+    .fixture-viewbar{display:flex;gap:22px;align-items:center;margin-top:16px;height:40px}.fixture-viewbar span{padding:8px 0;height:40px;color:var(--muted)}
+    .fixture-viewbar .selected{border-bottom:2px solid var(--primary);color:var(--primary);font-weight:600}.fixture-save{margin-left:auto;font-size:11px}
+    .fixture-run-body{flex:1;min-height:0;display:flex}.fixture-workspace.session{grid-template-columns:minmax(0,1fr)}
+    .fixture-workspace.session>.fixture-sidebar,.fixture-workspace.session .fixture-task-header{display:none}
+    @media(max-width:1100px){.fixture-workspace{grid-template-columns:200px minmax(0,1fr)}.fixture-task-header{padding:20px 20px 0}.fixture-synthetic{display:none}}
+    @media(max-width:720px){.fixture-appbar{padding:0 12px;gap:12px}.fixture-brand b{display:none}.fixture-project{font-size:11px;padding-left:12px}.fixture-nav span{padding:0 10px}
+      .fixture-workspace{display:flex;flex-direction:column}.fixture-sidebar{max-height:172px;border-right:0;border-bottom:1px solid var(--line)}.fixture-sidebar h2{height:44px;min-height:44px}.fixture-search,.fixture-sidebar-foot{display:none}
+      .fixture-task-list{max-height:120px}.fixture-task-row{min-height:34px;height:34px}.fixture-main{flex:1}.fixture-task-header{padding:14px 14px 0}.fixture-title{gap:5px}.fixture-title h1{font-size:17px}
+      .fixture-description{font-size:11px;gap:4px;padding-bottom:2px}.fixture-viewbar{margin-top:7px;height:36px}.fixture-viewbar span{height:36px;font-size:12px}.fixture-save{font-size:10px}
+    }
+  </style>
+</head>
+<body><div id="root"></div><script type="module" src="/cr143-run-harness.js"></script></body>
+</html>

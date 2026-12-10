@@ -7,7 +7,7 @@ static BYTES: AtomicUsize = AtomicUsize::new(0);
 static SEARCHES: AtomicUsize = AtomicUsize::new(0);
 static BACKGROUND_BYTES: AtomicUsize = AtomicUsize::new(0);
 fn take(counter: &'static AtomicUsize, amount: usize, max: usize) -> Result<(), String> {
-    counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| used.checked_add(amount).filter(|next| *next <= max))
+    counter.try_update(Ordering::AcqRel, Ordering::Acquire, |used| used.checked_add(amount).filter(|next| *next <= max))
         .map(|_| ()).map_err(|_| "BUSY_RETRY: 编码区任务或内存预算已满".to_string())
 }
 pub struct TaskPermit { counter: &'static AtomicUsize }

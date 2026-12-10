@@ -76,7 +76,16 @@
 .s85-record-state.error { color: var(--danger); }
 .s85-record-log { margin: 0; padding: 12px; min-height: 0; min-width: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); font-size: 10.5px; line-height: 1.8; }
 .s85-record-empty { padding: 24px 12px; color: var(--muted); font-size: 12px; text-align: center; }
+/* UI-CR140-015-v1：顶部左半 registry，右半操作右对齐；浮层向下打开。 */
+.s140-sdk-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: end; position: relative; }
+.s140-sdk-toolbar .s85-registry-controls { flex-wrap: nowrap; }
+.s140-sdk-toolbar .s85-registry-controls .input { flex-basis: 0; }
+.s140-sdk-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.s140-sdk-toolbar .s85-record-dock { position: static; width: auto; margin: 0; padding: 0; }
+.s140-sdk-toolbar .s85-record-panel { position: absolute; top: calc(100% + 8px); right: 0; width: min(560px, 100%); z-index: 6; }
+.s140-sdk-toolbar .s85-record-trigger { min-height: 32px; box-shadow: none; }
 @media (max-width: 720px) {
+  .s140-sdk-toolbar { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .s85-model-grid { grid-template-columns: minmax(0, 1fr); }
   .s85-sdk-head { gap: 8px; padding: 10px; flex-wrap: wrap; }
   .s85-sdk-head > .s85-heading-copy { flex-basis: calc(100% - 66px); }

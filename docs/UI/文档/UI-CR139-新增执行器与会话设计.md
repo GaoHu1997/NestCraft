@@ -1,5 +1,71 @@
 # UI-CR139-v1 新增执行器与普通会话
 
+> **当前设置与范围 UI-CR139-v3（2026-12-09）**：用户取消Antigravity，撤下ZCode新增执行，新增Kimi官方npm。MiMo/DSH新安装同样使用npm，模型、凭据引用、路由及工具/MCP/Skill/权限取平台。此前v2/v3直接PE、Google登录或独立模型工具路线不再作为现行设计；以下旧节保留其历史证据。
+
+## v3.1 官方标识（2026-12-09）
+
+用户反馈「logo 也需要是官方的，我看现在是默认的」，继承本轮编码授权。SC-139-01／02 的 SDK 和 CLI 卡片沿用 24px 槽。SC-139-04 的会话切换按钮和运行时列表分别使用 16px／20px 槽。保留官方图形、原色及比例，沿用原组件资源失败提示。现有退役历史和会话资格使用原场景规则。
+
+Kimi 采用官方仓库 Black Background 品牌图形，MiMo 采用小米 MiMo 官网 32px 方形 ICO，DSH 采用 DeepSeek Harness 官方文档图标。来源、用途、许可文件和哈希登记在 [NOTICE.json](../workbench-v4/brand-icons/NOTICE.json)。三个文件原样保存。UI-ICON-001 适用，UI-SCROLL-001 同上一版，复跑设置正文与检测详情、宽窄和浅深主题。无码前设计验收共 58 项通过、37 张截图。已实际查看 SDK 浅色与会话菜单深色，正式界面按该稿与同源资源接入。
+
+| 资源 | SHA-256 |
+| --- | --- |
+| `workbench-v4/core.js` | `249104016a130dc430ffc89571630c0066b40a9393d2c658f98d1ad54993e6c3` |
+| `workbench-v4/brand-icons/NOTICE.json` | `78cf9ac3436be9254a5d3495cfc4831cf5ae3eb6ffd47157b6fdd8af3ab46cb0` |
+| `workbench-v4/brand-icons/mimo.ico` | `fc3c0ff6c811da899f3a2f42f36944b7fcc0cb0a57e4ceba32770e5e9a88a2e5` |
+| `workbench-v4/brand-icons/kimi.svg` | `cb4c4b45d348ac1e6e6536d450eee0b32bcea63b5527ae86c1e7c035960ba6b7` |
+| `workbench-v4/brand-icons/dsh.svg` | `035b68e57ac4490f6880e25f4e7f534d7b50b249308ccea77af34cc5d9e840c3` |
+| `workbench-v4/cr138-settings.js` | `4cf72346b21acbb8927ef1ab81bf2d43865f8eaf16a080a43607d203fa2a5684` |
+| `workbench-v4/cr138-settings.css` | `39b97a72485a9013cce21cd90810b9167b1a9306929f711788e7ac683412042b` |
+| `workbench-v4/cr138-chat.js` | `f102585c108b109fc6b786a9d824ea6b19c7622a565c230963acb51d8eac9ef7` |
+
+## v3 当前准入
+
+当前细化已对齐：Kimi Code显示名与npm shim路径；MiMo认证提示统一指平台端点／凭据，不显示独立登录；权限值default映射真实native模式。最新52/52复验、31图。
+
+唯一入口：`仿真原型UI.html?design=cli-integration&panel=sdk|cli&executor=kimi|mimo|dsh`；历史退役示例 `panel=chat&scenario=retired`。不显示Antigravity占位或ZCode设置卡。不改独立 message-zcode 消息样式及许可证。
+
+- SC-139-01：SDK仅展示官方npm包，Kimi为`@moonshot-ai/kimi-code`；沿用Codex/Claude目标版本、刷新、安装／更新、受管卸载与所有权。包内原生载体不另设exe安装路线。安装失败／取消保留旧值；DSH预发布显式切换，Node不足提示更新，已有合格应用运行时可复用，不新增下载、不改PATH。只登记实际版本/安装，不提前声称可用于会话。
+- SC-139-02：Kimi沿用平台模型路由的兜底／0～5槽、模型思考、有效权限及保存／放弃；工具来源固定说明“平台启用并授权的工具”。配置在安装前可保存，实际运行按平台配置/授权复核。没有Google登录、Gemini独立密钥或CLI内置模型入口。路径/启动配置/可展开诊断与v2同源；业务数据、模型值与任务回执皆为合成演示。
+- SC-139-03/08：沿用CR-140顶部registry与操作记录，日志和子诊断独立滚动。浅深/1440×900、1280×720、390×844已生成检查结果；初始／实际滚动／连续／停止700ms／嵌套及编辑状态检查。软件成对和WebView2/原生菜单/触控尚待验证，不能代签。
+- SC-139-04～07：普通会话继续使用现有消息、权限、工具审批和历史；ZCode退役旧会话仍显示原内容，提示“此执行器已移除”，发送禁用，用户另建会话选择可用运行时。新候选只有通过本次平台模型和工具合同的目标，不能将SDK安装完成等同可用。
+
+最新 `node scripts/cr139-v3-design-check.mjs` 52/52检查、0页面异常、31图。主代理实际查看SDK Kimi、窄屏CLI深色和退役历史，浅深动态序列沿本次输出保存。当前UI设置和退役行为准入；软件未验收。
+
+| 资源 | SHA-256 |
+| --- | --- |
+| cr138-settings.js | `73933803bc4df4c957b947c7f90235675fdcf2c668a0e6742dbe41654988df79` |
+| cr138-chat.js | `035fe5205cbae870184af2934cf2e1e96d05d97da9fae909df7e2d1cd4ebd801` |
+| 仿真原型UI.html | `fc7a0b567cbfe363f88c40c1c62ec1faf3f90a32f10e8d1869998f273eb3723a` |
+| UI-CR049-滚动条按需显示.md | `a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c` |
+| CR-049-滚动条仅在滚动时显示.md | `16c9f4297ff0332051f4f754001c73e2fd90ae86aed98701725cc484e7c60c66` |
+
+[本轮检查](../../Test/cr139-v3/design/results.json)／[动态记录](../../Test/cr139-v3/design/scroll-sequence.json)／[现行执行包](../../LLD/WP-CR139-v3-Kimi与Antigravity-CLI.md)。
+
+
+> **现行设置基线 UI-CR139-v2（2026-12-09）**：SDK／CLI 设置部分由本节替代下文v1；普通会话SC-04～07继续继承v1，未由软件反向覆盖。用户明确「同意，授权编码」，适用统一安装→配置→普通会话方案。[执行包](../../LLD/WP-CR139-v2-统一安装配置与运行.md)。
+
+## v2 设置设计与准入
+
+- 可操作入口仍为本文下方唯一入口，`panel=sdk|cli&executor=mimo|zcode|dsh&fixture=ready|missing|external|running|node-low|source-unavailable`。所有安装、模型、审批、账户与任务均为合成夹具，不能代替真实发行证明。
+- SC-139-01：三个新增项提供目标版本、刷新、安装／更新、受管卸载。MiMo示例0.1.16～18；ZCode示例4.0.0，实际允许版本由真实受管发行核验决定；DSH稳定与预发布显式分开，当前稳定空态，预发布候选rc3～5。版本不可用时无空白更新文案。安装中、取消、失败保留旧值、外部安装、活动实例、Node不足、源不可用均有明确状态。
+- SC-139-02：复用Codex的兜底／0～5模型槽、供应商模型和所选模型思考，保存／放弃修改。未安装也可先配置模型。MiMo／ZCode仅已支持权限，DSH只显示逐次审批说明。入口输入、检测详情为补充。配置可保存不代表运行资格；原模型失效保留并提示。
+- SC-139-03：继承v1任务记录、最多五条、取消、错误与长日志，不更改CR-140顶部registry左半／记录右侧布局。
+- SC-139-08：Chrome158，1440×900、1280×720、390×844，浅深主题。48项设计检查、30张截图已生成；主代理实际图审宽窄设置、各目标安装/配置及浅深滚动序列。设计与正式软件的成对验证仍待实现，不据设计检查声称软件一致。
+- UI-SCROLL-001采用UI-CR049-v1，设置正文、长配置／检测详情及操作日志适用。已实查透明→实际滚动显色→连续→停止700ms透明，子详情滚动不唤醒父区，草稿／输入焦点／选区及宽度保持。原生下拉菜单、触控和实际WebView2未验证，不能代签通过。
+
+| v2资源 | SHA-256 |
+| --- | --- |
+| [cr138-settings.js](../workbench-v4/cr138-settings.js) | `7485e1036cdafab4b4be4beccaa2c8bd8d6d0142db0fb35717bc29fcf2b05ef4` |
+| [cr138-settings.css](../workbench-v4/cr138-settings.css) | `39b97a72485a9013cce21cd90810b9167b1a9306929f711788e7ac683412042b` |
+| UI-CR049-滚动条按需显示.md | `a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c` |
+| CR-049-滚动条仅在滚动时显示.md | `16c9f4297ff0332051f4f754001c73e2fd90ae86aed98701725cc484e7c60c66` |
+
+实际结果：[REPORT-CR139-v2](../../Test/REPORT-CR139-v2-统一安装配置与运行验证.md)，[设计检查原始记录](../../Test/cr139-v2/design/results.json)、[动态序列](../../Test/cr139-v2/design/scroll-sequence.json)。此前一轮新增槽后放弃崩溃已修正，最终48/48通过；不是正式软件测试。
+
+软件设置准入：受影响SC-01～03/08可进入实现，软件侧按本版本同条件对照；原生菜单/触控/WebView2仍为待验收。三个Feature各自责任与共享文件顺序遵循执行包。
+
+
 2026-12-04。采用用户「按方案执行」「继续」推进本版可操作设计。用户已于同日回复「授权开发」。受影响的软件界面待本版完成浏览器实查和各 Feature 的设计准入。范围、技术方案及分包见 [CR-139](../../PRD/CR-139-新增CLI执行器与会话适配方案.md)、[LLD-CR139](../../LLD/LLD-CR139-执行器目录与会话适配方案.md) 与 [工作包清单](../../LLD/WP-CR139-单特性执行与验收清单.md)。
 
 > 编号说明：2026-12-07 合并前核对发现 main 已占用 CR-138（AI 联网搜索工具完善），本设计统一迁移为 CR-139；`cr138-*` 资源文件名与 CSS 标识保留为既有原型 slug，不代表需求编号。

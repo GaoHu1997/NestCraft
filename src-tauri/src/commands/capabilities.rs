@@ -19,7 +19,7 @@ mod cr085_skills;
 
 
 #[tauri::command]
-pub fn skill_list(app: tauri::AppHandle) -> Result<Vec<SkillEntry>, String> {
+pub fn skill_list(_app: tauri::AppHandle) -> Result<Vec<SkillEntry>, String> {
     let skills_dir = crate::storage_layout::category("skills")?;
     std::fs::create_dir_all(&skills_dir).map_err(|e| e.to_string())?;
     let _lock = cr085_skills::lock()?;
@@ -94,7 +94,7 @@ pub fn skill_save(app: tauri::AppHandle, draft: SkillDraft) -> Result<(), String
 }
 
 #[tauri::command]
-pub fn skill_delete(app: tauri::AppHandle, name: String) -> Result<(), String> {
+pub fn skill_delete(_app: tauri::AppHandle, name: String) -> Result<(), String> {
     let dir = crate::storage_layout::category("skills")?.join(&name);
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -126,7 +126,7 @@ pub fn skill_set_enabled(name: String, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn skill_read(app: tauri::AppHandle, name: String) -> Result<String, String> {
+pub fn skill_read(_app: tauri::AppHandle, name: String) -> Result<String, String> {
     let _lock = cr085_skills::lock()?;
     let name = cr085_skills::slug(&name)?;
     let root = crate::storage_layout::category("skills")?;
@@ -255,7 +255,7 @@ pub struct SkillImportResult {
 
 #[tauri::command]
 pub fn skill_import_folder(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     path: String,
     slug: Option<String>,
 ) -> Result<SkillImportResult, String> {
@@ -328,7 +328,7 @@ pub fn skill_import_folder(
 
 /// 跨 agent 技能扫描：只读固定候选目录，不执行任何指令、不读凭据。
 #[tauri::command]
-pub fn skill_scan_sources(app: tauri::AppHandle) -> Result<Vec<SkillScanGroup>, String> {
+pub fn skill_scan_sources(_app: tauri::AppHandle) -> Result<Vec<SkillScanGroup>, String> {
     let home = dirs::home_dir().ok_or("无法定位用户主目录")?;
     let skills_root = crate::storage_layout::category("skills")?;
     let imported: Vec<String> = std::fs::read_dir(&skills_root)
@@ -390,7 +390,7 @@ pub fn skill_scan_sources(app: tauri::AppHandle) -> Result<Vec<SkillScanGroup>, 
 // ---------- Tool（内置只读注册表） ----------
 
 /// CR-059：pub(crate) 供 ai_tools 单测校验「注册表 ↔ 工具目录」两侧不漂移。
-pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 86] = [
+pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 88] = [
 
     ("browser.tabs", "会话浏览器标签页", "low", "read"),
     ("browser.navigate", "导航已授权网页", "low", "read"),
@@ -405,6 +405,8 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 86] = [
     ("workbench.enable_tool_group", "按会话加载工具组，不增加任何业务授权", "low", "read"),
     ("workbench.get_context", "获取当前会话绑定的项目上下文", "low", "config"),
     ("workbench.generate_image", "AI 生成图片（按配置顺序尝试生图模型，失败自动顺延）", "medium", "config"),
+    ("workbench.image_artifact_read", "查看本轮有权访问的生成图片，核验文件并返回实际属性及可用预览。", "low", "read"),
+    ("workbench.image_artifact_export", "将本轮有权访问的生成图片导出到当前项目，保留原件和已有文件。", "medium", "write"),
     ("workbench.read_skill", "AI 读取已启用技能的正文（任务匹配时先读再执行）", "low", "config"),
     ("workbench.open_panel", "AI 请求打开右侧预览面板（文件/需求/知识/办公文件）", "low", "config"),
     ("workbench.memory_search", "AI 检索个人记忆（只读，返回摘要不含原文对话）", "low", "read"),
@@ -1077,7 +1079,6 @@ async fn mcp_stdio_tools(
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd
@@ -1500,7 +1501,6 @@ async fn mcp_stdio_call(
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
     let mut child = cmd
@@ -1692,7 +1692,6 @@ struct PendingMcpAuth {
 }
 
 static MCP_PENDING: OnceLock<Mutex<BTreeMap<String, PendingMcpAuth>>> = OnceLock::new();
-static MCP_SECRET_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn pending_auth() -> &'static Mutex<BTreeMap<String, PendingMcpAuth>> {
     MCP_PENDING.get_or_init(|| Mutex::new(BTreeMap::new()))

@@ -6,7 +6,9 @@
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
-use chrono::{Datelike, TimeZone};
+use chrono::TimeZone;
+#[cfg(test)]
+use chrono::Datelike;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

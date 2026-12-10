@@ -111,7 +111,6 @@ impl russh::server::Handler for Handler {
 
 #[derive(Clone)]
 struct ServerImpl {
-    handle: Arc<tokio::sync::watch::Sender<bool>>,
     auth_attempts: Arc<AtomicUsize>,
 }
 
@@ -130,9 +129,8 @@ pub async fn start() -> Result<u16, String> {
 pub async fn start_with_auth_counter() -> Result<(u16,Arc<AtomicUsize>),String> {
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let (tx, _rx) = tokio::sync::watch::channel(false);
     let auth_attempts=Arc::new(AtomicUsize::new(0));
-    let mut server = ServerImpl { handle: Arc::new(tx), auth_attempts:auth_attempts.clone() };
+    let mut server = ServerImpl { auth_attempts:auth_attempts.clone() };
     let config = Arc::new(russh::server::Config {
         keys: vec![russh::keys::key::KeyPair::generate_ed25519().ok_or("密钥生成失败")?],
         auth_rejection_time: std::time::Duration::from_millis(10),
@@ -143,6 +141,3 @@ pub async fn start_with_auth_counter() -> Result<(u16,Arc<AtomicUsize>),String> 
     });
     Ok((port,auth_attempts))
 }
-
-/// 便于 lib.rs 的 server 依赖引用（避免 unused 警告）。
-pub fn _unused(_: &ServerImpl) {}

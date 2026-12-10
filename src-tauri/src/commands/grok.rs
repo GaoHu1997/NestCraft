@@ -4,7 +4,36 @@ use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
 use tauri::ipc::Channel;
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, process::Child, sync::{oneshot, watch}};
 
-static PENDING: Mutex<BTreeMap<String, oneshot::Sender<bool>>> = Mutex::new(BTreeMap::new());
+/// 宿主冻结的父轮身份；CLI 提供的原生 sessionId 不能替代它。
+#[derive(Clone, Debug)]
+pub struct ApprovalContext {
+    pub session_id: String,
+    pub turn_id: String,
+    pub agent_id: Option<String>,
+    pub generation: Option<u64>,
+}
+
+impl ApprovalContext {
+    fn valid(&self) -> bool {
+        [&self.session_id, &self.turn_id].into_iter().all(|value| valid_identity(value))
+            && match (&self.agent_id, self.generation) {
+                (None, None) => true,
+                (Some(agent), Some(generation)) => valid_identity(agent) && generation > 0,
+                _ => false,
+            }
+    }
+}
+
+fn valid_identity(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
+struct PendingRequest {
+    session_id: String,
+    abort: watch::Receiver<bool>,
+    sender: oneshot::Sender<bool>,
+}
+static PENDING: Mutex<BTreeMap<String, PendingRequest>> = Mutex::new(BTreeMap::new());
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const APPROVAL_LIMIT: usize = 16 * 1024;
 const MODEL_WRITE_RETRY_LIMIT: u32 = 4;
@@ -47,21 +76,41 @@ pub fn launch_binary(registered: &str) -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-pub fn answer(id: &str, decision: &str) -> Result<(), String> {
+pub fn answer(session_id: &str, id: &str, decision: &str) -> Result<(), String> {
     let allow = match decision {
         "allowOnce" => true,
         "deny" => false,
         _ => return Err("无效的工具审批决定".into()),
     };
-    PENDING.lock().map_err(|_| "审批状态不可用")?.remove(id)
-        .ok_or("该审批请求已结束")?.send(allow).map_err(|_| "该审批请求已结束".into())
+    let mut requests = PENDING.lock().map_err(|_| "审批状态不可用")?;
+    let request = requests.get(id).ok_or("该审批请求已结束")?;
+    if session_id.is_empty() || request.session_id != session_id {
+        return Err("该审批不属于当前会话".into());
+    }
+    let stopped = *request.abort.borrow();
+    let request = requests.remove(id).ok_or("该审批请求已结束")?;
+    drop(requests);
+    if stopped { return Err("会话已停止，该审批已失效".into()); }
+    request.sender.send(allow).map_err(|_| "该审批请求已结束".into())
 }
 
-struct Pending<'a> { id: String, channel: &'a Channel<Value>, status: &'static str }
+struct Pending<'a> {
+    id: String,
+    context: &'a ApprovalContext,
+    tool_id: &'a str,
+    channel: &'a Channel<Value>,
+    abort: watch::Receiver<bool>,
+    status: &'static str,
+}
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         if let Ok(mut pending) = PENDING.lock() { pending.remove(&self.id); }
-        let _ = self.channel.send(json!({"type":"approvalSettled", "requestId":self.id,"status":self.status}));
+        let status = if *self.abort.borrow() && !matches!(self.status, "allowed" | "denied") {
+            "cancelled"
+        } else { self.status };
+        let _ = self.channel.send(json!({"type":"approvalSettled", "requestId":self.id,"status":status,
+            "sessionId":self.context.session_id,"turnId":self.context.turn_id,"toolId":self.tool_id,
+            "agentId":self.context.agent_id,"generation":self.context.generation}));
     }
 }
 
@@ -72,15 +121,27 @@ fn selected(params: &Value, kind: &str) -> Value {
         .unwrap_or_else(|| json!({"outcome":"cancelled"}))
 }
 
-async fn decide(channel: &Channel<Value>, task: Option<&str>, params: &Value) -> (Value, Option<&'static str>) {
+async fn decide(
+    channel: &Channel<Value>, task: Option<&str>, params: &Value,
+    context: &ApprovalContext, abort: &watch::Receiver<bool>,
+) -> (Value, Option<&'static str>) {
+    decide_with_timeout(channel, task, params, context, abort, Duration::from_secs(300)).await
+}
+
+async fn decide_with_timeout(
+    channel: &Channel<Value>, task: Option<&str>, params: &Value,
+    context: &ApprovalContext, abort: &watch::Receiver<bool>, timeout: Duration,
+) -> (Value, Option<&'static str>) {
     let tool = &params["toolCall"];
+    let tool_id = tool["toolCallId"].as_str().or_else(|| tool["id"].as_str()).unwrap_or_default();
     let name = tool.pointer("/_meta/x.ai~1tool/name").and_then(Value::as_str)
         .or_else(|| tool["kind"].as_str()).unwrap_or("工具");
     let title = tool["title"].as_str().unwrap_or(name);
     let input = &tool["rawInput"];
     let raw = serde_json::to_string_pretty(input).unwrap_or_default();
     // 授权前必须能完整审阅参数。疑似凭证不能透过审批事件发送到前端。
-    if input.is_null() || raw.len() > APPROVAL_LIMIT || title.len() > APPROVAL_LIMIT
+    if !context.valid() || !valid_identity(tool_id) || *abort.borrow()
+        || input.is_null() || raw.len() > APPROVAL_LIMIT || title.len() > APPROVAL_LIMIT
         || super::chat::sanitize_error_detail(raw.trim()).as_deref() != Some(raw.trim())
         || super::chat::sanitize_error_detail(title.trim()).as_deref() != Some(title.trim())
         || selected(params, "allow_once")["outcome"] == "cancelled" {
@@ -88,18 +149,38 @@ async fn decide(channel: &Channel<Value>, task: Option<&str>, params: &Value) ->
     }
     let id = uuid::Uuid::new_v4().to_string();
     let (send, receive) = oneshot::channel();
-    if PENDING.lock().map(|mut requests| requests.insert(id.clone(), send)).is_err() {
+    if PENDING.lock().map(|mut requests| requests.insert(id.clone(), PendingRequest {
+        session_id: context.session_id.clone(), abort: abort.clone(), sender: send,
+    })).is_err() {
         return (selected(params, "reject_once"), Some("Grok 工具审批状态不可用，操作未执行。"));
     }
-    let mut pending = Pending { id, channel, status: "ended" };
+    let mut pending = Pending { id, context, tool_id, channel, abort: abort.clone(), status: "unavailable" };
     if channel.send(json!({"type":"approvalRequest","requestId":pending.id,"toolName":name,
-        "inputJson":raw,"risk":"工具操作","toolTitle":title,"agentTask":task})).is_err() {
+        "sessionId":context.session_id,"turnId":context.turn_id,"toolId":tool_id,
+        "agentId":context.agent_id,"generation":context.generation,
+        "inputJson":raw,"risk":"工具操作","toolTitle":title,"agentTask":task,
+        "expiresAt":crate::models::now_ms().saturating_add(timeout.as_millis().min(i64::MAX as u128) as i64)})).is_err() {
+        pending.status = "channel_error";
         return (selected(params, "reject_once"), Some("Grok 无法显示工具审批，操作未执行。"));
     }
-    match tokio::time::timeout(Duration::from_secs(300), receive).await {
-        Ok(Ok(true)) => { pending.status = "allowed"; (selected(params,"allow_once"), None) }
-        Ok(Ok(false)) => { pending.status = "denied"; (selected(params,"reject_once"), Some("已拒绝 Grok 请求的工具操作。")) }
-        _ => (selected(params,"reject_once"), Some("Grok 工具审批已过期，操作未执行。")),
+    let mut cancelled = abort.clone();
+    tokio::select! {
+        biased;
+        result = cancelled.wait_for(|stopped| *stopped) => {
+            if result.is_ok() {
+                pending.status = "cancelled";
+                (selected(params,"reject_once"), Some("会话已停止，Grok 工具未执行。"))
+            } else {
+                (selected(params,"reject_once"), Some("Grok 会话控制通道已失效，操作未执行。"))
+            }
+        }
+        result = tokio::time::timeout(timeout, receive) => match result {
+            Ok(Ok(true)) if !*abort.borrow() => { pending.status = "allowed"; (selected(params,"allow_once"), None) }
+            Ok(Ok(true)) => { pending.status = "cancelled"; (selected(params,"reject_once"), Some("会话已停止，Grok 工具未执行。")) }
+            Ok(Ok(false)) => { pending.status = "denied"; (selected(params,"reject_once"), Some("用户已拒绝 Grok 请求的工具操作。")) }
+            Ok(Err(_)) => (selected(params,"reject_once"), Some("Grok 工具审批通道已失效，操作未执行。")),
+            Err(_) => { pending.status = "expired"; (selected(params,"reject_once"), Some("Grok 工具审批已过期，操作未执行。")) }
+        },
     }
 }
 
@@ -234,8 +315,10 @@ async fn send_prompt(stdin: &mut tokio::process::ChildStdin, session: &str, prom
 
 pub async fn stream(
     child: &mut Child, abort: &mut watch::Receiver<bool>, cwd: &Path, prompt: &str, model_id: &str,
-    channel: &Channel<Value>, task: Option<&str>, mut frame: impl FnMut(Value) -> Result<(), String>,
+    channel: &Channel<Value>, task: Option<&str>, approval_context: &ApprovalContext,
+    mut frame: impl FnMut(Value) -> Result<(), String>,
 ) -> Result<bool, String> {
+    let approval_abort = abort.clone();
     #[cfg(windows)]
     let cwd = {
         let path = cwd.to_string_lossy();
@@ -322,7 +405,7 @@ pub async fn stream(
                                 let _ = status;
                                 return Err("Grok 等待工具审批时退出，操作未执行。".into());
                             }
-                            decision = decide(channel, task, params) => decision,
+                            decision = decide(channel, task, params, approval_context, &approval_abort) => decision,
                         }
                     } else { (json!({"outcome":"cancelled"}), None) };
                     denied = reason.or(denied);
@@ -458,7 +541,10 @@ pub async fn stream(
     };
     if *abort.borrow() { return Ok(true); }
     let result = tokio::select! { biased;
-        _ = abort.changed() => Ok(true),
+        stopped = abort.wait_for(|stopped| *stopped) => match stopped {
+            Ok(_) => Ok(true),
+            Err(_) => Err("Grok 会话控制通道已失效".into()),
+        },
         result = work => result.map(|()| false),
     };
     // stdin 的拥有者在上面的返回/取消时已释放，正常结束给 CLI 时间写会话日志。
@@ -596,5 +682,111 @@ mod tests {
         assert!(summary.contains("tierflow"));
         assert!(summary.contains("diag-local"));
         assert!(detail.contains("model_not_found"));
+    }
+
+    fn approval_context() -> ApprovalContext {
+        ApprovalContext {
+            session_id: "parent-session".into(), turn_id: "parent-turn".into(),
+            agent_id: Some("agent-fixture".into()), generation: Some(2),
+        }
+    }
+
+    fn permission_params() -> Value {
+        json!({
+            "toolCall":{"toolCallId":"native-tool", "kind":"execute", "title":"生成随机数",
+                "rawInput":{"command":"Get-Random"}, "_meta":{"x.ai/tool":{"name":"run_terminal_command"}}},
+            "options":[{"kind":"allow_once","optionId":"allow-1"},{"kind":"reject_once","optionId":"reject-1"}]
+        })
+    }
+
+    #[tokio::test]
+    async fn cr141_native_approval_is_bound_single_use_and_distinguishes_outcomes() {
+        use std::sync::Arc;
+        use tauri::ipc::InvokeResponseBody;
+        for (decision, stop, status) in [
+            (Some("allowOnce"), false, "allowed"), (Some("deny"), false, "denied"),
+            (Some("allowOnce"), true, "cancelled"), (None, false, "expired"),
+        ] {
+            let (stop_tx, abort) = watch::channel(false);
+            let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+            let captured = events.clone();
+            let channel = Channel::new(move |body| {
+                if let InvokeResponseBody::Json(raw) = body {
+                    let event: Value = serde_json::from_str(&raw).unwrap();
+                    if event["type"] == "approvalRequest" {
+                        assert_eq!(event["sessionId"], "parent-session");
+                        assert_eq!(event["turnId"], "parent-turn");
+                        assert_eq!(event["toolId"], "native-tool");
+                        assert_eq!(event["agentId"], "agent-fixture");
+                        assert_eq!(event["generation"], 2);
+                        let id = event["requestId"].as_str().unwrap();
+                        assert!(answer("another-session", id, "allowOnce").is_err());
+                        assert!(answer("parent-session", id, "allowAlways").is_err());
+                        if let Some(decision) = decision { answer("parent-session", id, decision).unwrap(); }
+                        if stop { stop_tx.send(true).unwrap(); }
+                    }
+                    captured.lock().unwrap().push(event);
+                }
+                Ok(())
+            });
+            let context = approval_context();
+            let params = permission_params();
+            let (outcome, reason) = decide_with_timeout(&channel, Some("随机数任务"), &params, &context, &abort, Duration::from_millis(15)).await;
+            assert_eq!(outcome["optionId"], if status == "allowed" { "allow-1" } else { "reject-1" });
+            assert_eq!(reason.is_none(), status == "allowed");
+            if status != "denied" { assert!(!reason.unwrap_or_default().contains("用户已拒绝")); }
+            let events = events.lock().unwrap();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[1]["status"], status);
+            for field in ["requestId", "sessionId", "turnId", "toolId", "agentId", "generation"] {
+                assert_eq!(events[0][field], events[1][field]);
+            }
+            assert!(answer("parent-session", events[0]["requestId"].as_str().unwrap(), "allowOnce").is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn cr141_native_approval_requires_reviewable_identity_and_one_time_option() {
+        let (_stop, abort) = watch::channel(false);
+        let channel = Channel::new(|_| panic!("invalid approval must not be shown"));
+        let mut bad_context = approval_context();
+        bad_context.turn_id.clear();
+        let mut no_tool_id = permission_params();
+        no_tool_id["toolCall"].as_object_mut().unwrap().remove("toolCallId");
+        let mut no_allow_once = permission_params();
+        no_allow_once["options"] = json!([{"kind":"allow_always", "optionId":"all"}]);
+        let mut secret_input = permission_params();
+        secret_input["toolCall"]["rawInput"] = json!({"authorization":"Bearer fixture-secret"});
+        for (context, params) in [
+            (bad_context, permission_params()), (approval_context(), no_tool_id),
+            (approval_context(), no_allow_once), (approval_context(), secret_input),
+        ] {
+            let (outcome, reason) = decide_with_timeout(&channel, None, &params, &context, &abort, Duration::from_millis(1)).await;
+            assert!(reason.is_some());
+            assert_ne!(outcome["optionId"], "all");
+            assert_ne!(outcome["optionId"], "allow-1");
+        }
+    }
+
+    #[tokio::test]
+    async fn cr141_native_dropped_request_is_unavailable_and_cannot_be_answered_later() {
+        use std::sync::Arc;
+        use tauri::ipc::InvokeResponseBody;
+        let (_stop, abort) = watch::channel(false);
+        let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let captured = events.clone();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(raw) = body { captured.lock().unwrap().push(serde_json::from_str(&raw).unwrap()); }
+            Ok(())
+        });
+        let context = approval_context();
+        let params = permission_params();
+        assert!(tokio::time::timeout(Duration::from_millis(10), decide_with_timeout(
+            &channel, None, &params, &context, &abort, Duration::from_secs(1),
+        )).await.is_err());
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["status"], "unavailable");
+        assert!(answer("parent-session", events[0]["requestId"].as_str().unwrap(), "allowOnce").is_err());
     }
 }

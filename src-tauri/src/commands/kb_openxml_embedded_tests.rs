@@ -1,6 +1,8 @@
 //! BUG-022 v3：真实ZIP结构的嵌入包回归，不启动Office或读取用户文件。
 use super::*;
 use std::io::{Cursor, Write};
+#[path = "kb_office_ole_tests.rs"]
+mod ole_tests;
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -394,4 +396,79 @@ fn bug022_embedded_workbook_external_formulas_use_values_and_restore_original() 
     let mut zip=zip::ZipArchive::new(File::open(&restored).unwrap()).unwrap();let mut actual=Vec::new();zip.by_name(path).unwrap().read_to_end(&mut actual).unwrap();drop(zip);
     assert_eq!(actual,original_book);
     for file in [source,offline,restored]{std::fs::remove_file(file).unwrap();}std::fs::remove_dir(directory).unwrap();
+}
+
+/// CR-142 第 3 条：合法 CFB 结构的 OLE 对象构造器（512 字节头 + 若干扇区）。
+
+#[test]
+#[ignore = "CR142_OLE_NATIVE指向隔离转换器与合成样件目录；仅测试内核转换，不代表桌面签名保存"]
+fn cr142_ole_native_roundtrip() {
+    let dir=std::path::PathBuf::from(std::env::var("CR142_OLE_NATIVE").unwrap());
+    let converter=dir.join("converter/x2t.exe");assert!(converter.is_file());
+    for (format,root,bin_format,file_format) in [("docx","word",8193,65),("pptx","ppt",8195,129),("xlsx","xl",8194,257)] {
+        let host=dir.join(format!("host.{format}"));let mut p=unpack(&host);p.put(&format!("{root}/embeddings/oleObject1.bin"),cfb(2));std::fs::write(&host,p.bytes()).unwrap();
+        let before=std::fs::read(&host).unwrap();let offline=dir.join(format!("offline.{format}"));let plan=chart_links::prepare(&host,&offline,format).unwrap();
+        let bin=dir.join(format!("Editor-{format}.bin"));let saved=dir.join(format!("kernel-saved.{format}"));
+        for (stage,input,output,ft) in [("open",offline.as_path(),bin.as_path(),bin_format),("save",bin.as_path(),saved.as_path(),file_format)] {
+            let params=dir.join(format!("params-{format}-{stage}.xml"));
+            let temp=dir.join(format!("temp-{}",uuid::Uuid::new_v4().simple()));std::fs::create_dir(&temp).unwrap();
+            let esc=|p:&Path|p.to_str().unwrap().replace('&',"&amp;").replace('<',"&lt;");
+            std::fs::write(&params,format!("<TaskQueueDataConvert><m_sFileFrom>{}</m_sFileFrom><m_sFileTo>{}</m_sFileTo><m_nFormatTo>{ft}</m_nFormatTo><m_sFontDir>{}</m_sFontDir><m_sAllFontsPath>{}</m_sAllFontsPath><m_sTempDir>{}</m_sTempDir><m_bDontSaveAdditional>true</m_bDontSaveAdditional></TaskQueueDataConvert>",esc(input),esc(output),esc(&dir.join("fonts")),esc(&dir.join("converter/AllFonts.js")),esc(&temp))).unwrap();
+            let result=std::process::Command::new(&converter).arg(&params).current_dir(dir.join("converter")).env("TEMP",dir.join("temp")).env("TMP",dir.join("temp")).output().unwrap();
+            eprintln!("native {format} {stage} status={} bytes={}",result.status,std::fs::metadata(output).map(|m|m.len()).unwrap_or(0));assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));assert!(output.is_file());
+        }
+        let restored=dir.join(format!("restored.{format}"));chart_links::restore(&plan,&saved,&restored,format).unwrap();
+        let restored_package=unpack(&restored);assert_eq!(restored_package.0.iter().find(|(n,_)|n==&format!("{root}/embeddings/oleObject1.bin")).unwrap().1,cfb(2));
+        let reopened=dir.join(format!("reopened.{format}"));chart_links::prepare(&restored,&reopened,format).unwrap();assert_eq!(std::fs::read(&host).unwrap(),before);
+        let reopen_bin=dir.join(format!("Reopened-{format}.bin"));let params=dir.join(format!("params-{format}-reopen.xml"));
+        let esc=|p:&Path|p.to_str().unwrap().replace('&',"&amp;").replace('<',"&lt;");
+        let temp=dir.join(format!("reopen-temp-{}",uuid::Uuid::new_v4().simple()));std::fs::create_dir(&temp).unwrap();
+        let original_params=std::fs::read_to_string(dir.join(format!("params-{format}-open.xml"))).unwrap();
+        let mut xml=original_params.replace(&esc(&offline),&esc(&reopened)).replace(&esc(&bin),&esc(&reopen_bin));
+        let start=xml.find("<m_sTempDir>").unwrap()+12;let end=xml[start..].find("</m_sTempDir>").unwrap()+start;xml.replace_range(start..end,&esc(&temp));std::fs::write(&params,xml).unwrap();
+        let result=std::process::Command::new(&converter).arg(params).current_dir(dir.join("converter")).output().unwrap();
+        eprintln!("native {format} reopen status={} bytes={}",result.status,std::fs::metadata(&reopen_bin).map(|m|m.len()).unwrap_or(0));assert!(result.status.success());assert!(reopen_bin.is_file());
+    }
+}
+
+fn cfb(_sectors: usize) -> Vec<u8> {
+    let mut object=cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    let biff=[0x09,0x08,0x08,0x00,0x00,0x06,0x05,0x00,0xbb,0x0d,0xcc,0x07,0x0a,0x00,0x00,0x00];
+    object.create_stream("/Workbook").unwrap().write_all(&biff).unwrap();
+    object.into_inner().into_inner()
+}
+fn ole_host(format:&str)->Package {
+    let mut host=Package::new(format);
+    let (root,source,body,target)=match format {
+        "docx"=>("word","word/document.xml",r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>before</w:t></w:r><w:r><w:object><o:OLEObject Type="Embed" ProgID="Excel.Sheet.8" r:id="ole1"/></w:object></w:r><w:r><w:t>after</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#,"embeddings/oleObject1.bin"),
+        "pptx"=>("ppt","ppt/slides/slide1.xml",r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Object"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="100" y="200"/><a:ext cx="3000000" cy="900000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj r:id="ole1" progId="Excel.Sheet.8"><p:embed/></p:oleObj></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>"#,"../embeddings/oleObject1.bin"),
+        _=>("xl","xl/worksheets/sheet1.xml",r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>before</t></is></c></row></sheetData><oleObjects><oleObject progId="Excel.Sheet.8" shapeId="2" r:id="ole1"><objectPr><anchor><from><col>1</col><colOff>0</colOff><row>2</row><rowOff>0</rowOff></from><to><col>4</col><colOff>0</colOff><row>5</row><rowOff>0</rowOff></to></anchor></objectPr></oleObject></oleObjects></worksheet>"#,"../embeddings/oleObject1.bin"),
+    };
+    let name=format!("{root}/embeddings/oleObject1.bin");host.put(&name,cfb(2));host.declaration(&name,"application/vnd.openxmlformats-officedocument.oleObject");host.put(source,body);
+    let (parent,file)=source.rsplit_once('/').unwrap();host.put(&format!("{parent}/_rels/{file}.rels"),format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="ole1" Type="{REL}oleObject" Target="{target}"/></Relationships>"#));
+    host
+}
+#[test]
+fn cr142_ole_objects_open_in_all_three_formats(){for format in ["docx","pptx","xlsx"]{check(&ole_host(format).bytes(),format).unwrap();}}
+#[test]
+fn cr142_disguised_ole_is_still_rejected(){for (format,root) in [("docx","word"),("pptx","ppt"),("xlsx","xl")]{let mut host=ole_host(format);host.put(&format!("{root}/embeddings/oleObject1.bin"),b"not compound");assert!(check(&host.bytes(),format).unwrap_err().contains("OLE"));}}
+#[test]
+fn cr142_macro_with_ole_is_still_rejected(){let mut host=ole_host("docx");host.put("word/vbaProject.bin",b"macro");assert!(check(&host.bytes(),"docx").unwrap_err().contains("宏"));}
+fn unpack(path:&Path)->Package{let mut zip=zip::ZipArchive::new(File::open(path).unwrap()).unwrap();let mut p=Package(Vec::new());for i in 0..zip.len(){let mut f=zip.by_index(i).unwrap();let mut data=Vec::new();f.read_to_end(&mut data).unwrap();p.put(f.name(),data);}p}
+#[test]
+fn cr142_ole_is_deactivated_for_kernel_and_restored_on_save(){
+    for (format,root) in [("docx","word"),("pptx","ppt"),("xlsx","xl")]{
+        let host=ole_host(format);let dir=std::env::temp_dir().join(format!("nestcraft-ole-{}",uuid::Uuid::new_v4()));std::fs::create_dir(&dir).unwrap();
+        let source=dir.join(format!("source.{format}"));let offline=dir.join(format!("offline.{format}"));let saved=dir.join(format!("saved.{format}"));let restored=dir.join(format!("restored.{format}"));
+        let original=host.bytes();std::fs::write(&source,&original).unwrap();let plan=chart_links::prepare(&source,&offline,format).unwrap();assert!(!plan.is_empty());
+        let mut edited=unpack(&offline);assert!(!edited.0.iter().any(|(n,_)|n==&format!("{root}/embeddings/oleObject1.bin")));
+        assert!(edited.0.iter().any(|(_,b)|String::from_utf8_lossy(b).contains("嵌入式对象 · 暂不支持预览")));
+        for (_,b) in &edited.0 {assert!(!String::from_utf8_lossy(b).contains(r#"progId="Excel"#)&&!String::from_utf8_lossy(b).contains(r#"ProgID="Excel"#));}
+        for (_,b) in &mut edited.0 {*b=String::from_utf8_lossy(b).replace(">before<",">edited body<").into_bytes();}
+        std::fs::write(&saved,edited.bytes()).unwrap();chart_links::restore(&plan,&saved,&restored,format).unwrap();let restored_package=unpack(&restored);
+        assert_eq!(restored_package.0.iter().find(|(n,_)|n==&format!("{root}/embeddings/oleObject1.bin")).unwrap().1,cfb(2));
+        if format!="pptx" {assert!(restored_package.0.iter().any(|(_,b)|String::from_utf8_lossy(b).contains("edited body")));}check(&std::fs::read(&restored).unwrap(),format).unwrap();assert_eq!(std::fs::read(&source).unwrap(),original);
+        let second=dir.join(format!("second.{format}"));assert!(!chart_links::prepare(&restored,&second,format).unwrap().is_empty());
+        for f in [source,offline,saved,restored,second]{std::fs::remove_file(f).unwrap();}std::fs::remove_dir(dir).unwrap();
+    }
 }

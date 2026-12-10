@@ -5,6 +5,8 @@ import { EditorView } from 'prosemirror-view';
 import { baseKeymap, chainCommands, setBlockType, toggleMark, wrapIn } from 'prosemirror-commands';
 import { keymap } from 'prosemirror-keymap';
 import { history, undo, redo } from 'prosemirror-history';
+import { undoInputRule } from 'prosemirror-inputrules';
+import { markdownInputRules, markdownDividerOnEnter, markdownCodeFenceOnEnter } from './markdownInputRules';
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list';
 import { goToNextCell, TableView, tableEditing } from 'prosemirror-tables';
 import { importMarkdown, markdownSchema as schema } from './markdownEditing';
@@ -48,6 +50,7 @@ export function MarkdownInlineEditor(props: {
   const [error, setError] = useState('');
   const [menu, setMenu] = useState(false);
   const [slash, setSlash] = useState<number | null>(null);
+  const [format, setFormat] = useState('p');
   const checkpoint = useRef<() => boolean>(() => true);
   const lastToc = useRef<TocEntry[]>([]);
   const toc = () => {
@@ -83,13 +86,19 @@ export function MarkdownInlineEditor(props: {
     };
     const schedule = () => { window.clearTimeout(timer); timer = window.setTimeout(serialize, 180); };
     const instance = new EditorView(host.current, {
-      state: retained?.state ?? EditorState.create({ doc: doc.doc, plugins: [history(), keymap({
-        'Mod-z': undo, 'Mod-y': redo, 'Mod-Shift-z': redo, 'Mod-b': toggleMark(m.strong), 'Mod-i': toggleMark(m.em),
-        'Enter': chainCommands(splitListItem(n.list_item), baseKeymap.Enter),
+      state: retained?.state ?? EditorState.create({ doc: doc.doc, plugins: [history(), markdownInputRules, keymap({
+        'Mod-z': chainCommands(undoInputRule, undo), 'Backspace': chainCommands(undoInputRule, baseKeymap.Backspace), 'Mod-y': redo, 'Mod-Shift-z': redo, 'Mod-b': toggleMark(m.strong), 'Mod-i': toggleMark(m.em),
+        'Enter': chainCommands(markdownCodeFenceOnEnter, markdownDividerOnEnter, splitListItem(n.list_item), baseKeymap.Enter),
         'Tab': chainCommands(goToNextCell(1), sinkListItem(n.list_item)), 'Shift-Tab': chainCommands(goToNextCell(-1), liftListItem(n.list_item)),
       }), keymap(baseKeymap), tableEditing()] }),
       editable: () => callbacks.current.editing,
-      nodeViews: { table: node => new TableView(node, 145), image: node => {
+      nodeViews: { code_block: node => {
+        const rendered = DOMSerializer.renderSpec(document, n.code_block.spec.toDOM!(node));
+        const dom = rendered.dom as HTMLElement, contentDOM = rendered.contentDOM!;
+        return { dom, contentDOM, ignoreMutation: mutation => mutation.type === 'attributes'
+          && mutation.target === dom && mutation.attributeName === 'class'
+          && Array.from(dom.classList).every(value => value === 'scrollbar-active') };
+      }, table: node => new TableView(node, 145), image: node => {
         const dom = document.createElement('span'); dom.contentEditable = 'false';
         dom.className = 'kb-md-image-token'; dom.textContent = `图片 · ${node.attrs.alt || node.attrs.url}`;
         let active = true;
@@ -111,8 +120,24 @@ export function MarkdownInlineEditor(props: {
         const text = event.clipboardData?.getData('text/plain').replace(/\r\n?/g, '\n');
         if (!callbacks.current.editing || !text) return true;
         const { state } = editor;
-        if (!text.includes('\n') || state.selection.$from.parent.type.spec.code) editor.dispatch(state.tr.insertText(text).scrollIntoView());
-        else editor.dispatch(state.tr.replaceSelection(Slice.maxOpen(Fragment.fromArray(text.split('\n').map(line => n.paragraph.create(null, line ? schema.text(line) : null))))).scrollIntoView());
+        const insideCell = Array.from({ length: state.selection.$from.depth }, (_, index) => state.selection.$from.node(index + 1)).some(node => node.type === n.table_cell || node.type === n.table_header);
+        if (insideCell || state.selection.$from.parent.type.spec.code) { editor.dispatch(state.tr.insertText(text).scrollIntoView()); return true; }
+        // Parse marked Markdown even when it consists of a single block. A pasted
+        // block has no identity in the source document: never retain its origin.
+        if (/^(?:#{1,6} |>|[-+*] |\d+\. |\[[ xX]\] |```|---(?:$|\s))/m.test(text)) {
+          try {
+            const parsed = importMarkdown(text);
+            if (!parsed.hasProtected) {
+              const detach = (node: PMNode): PMNode => node.isText ? node : node.type.create({ ...node.attrs, origin: null }, Fragment.fromArray(Array.from({ length: node.childCount }, (_, index) => detach(node.child(index)))), node.marks);
+              const nodes: PMNode[] = [];
+              parsed.doc.forEach(node => nodes.push(detach(node)));
+              const tr = state.tr.replaceSelection(Slice.maxOpen(Fragment.fromArray(nodes)));
+              tr.doc.check(); editor.dispatch(tr.scrollIntoView()); return true;
+            }
+          } catch { /* Keep literal text if this structure cannot be inserted here. */ }
+        }
+        if (!text.includes('\n')) { editor.dispatch(state.tr.insertText(text).scrollIntoView()); return true; }
+        editor.dispatch(state.tr.replaceSelection(Slice.maxOpen(Fragment.fromArray(text.split('\n').map(line => n.paragraph.create(null, line ? schema.text(line) : null))))).scrollIntoView());
         return true;
       },
       handleDOMEvents: {
@@ -147,6 +172,8 @@ export function MarkdownInlineEditor(props: {
           instance.updateState(instance.state); return;
         }
         instance.updateState(next);
+        const parent = next.selection.$from.parent;
+        setFormat(parent.type === n.heading ? String(parent.attrs.level) : 'p');
         retainedEditors.set(identity, { original: doc, state: next });
         if (changed) { pending = true; callbacks.current.onPending?.(); if (!composing) schedule(); }
       },
@@ -175,8 +202,8 @@ export function MarkdownInlineEditor(props: {
   const tool = (label: string, content: React.ReactNode, command: Command) => <button type="button" aria-label={label} title={label} onMouseDown={keep} onClick={() => run(command)}>{content}</button>;
   return <section hidden={!props.editing} className="kb-md-editor" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget) && checkpoint.current()) props.onFlush(); }}>
     <div className="kb-format-bar" role="toolbar" aria-label="正文格式">
-      <select aria-label="段落格式" value="" onChange={event => run(event.target.value === 'p' ? setBlockType(n.paragraph) : setBlockType(n.heading, { level: +event.target.value }))}>
-        <option value="" disabled>正文</option><option value="p">正文段落</option><option value="1">标题 1</option><option value="2">标题 2</option><option value="3">标题 3</option>
+      <select aria-label="段落格式" value={format} onChange={event => run(event.target.value === 'p' ? setBlockType(n.paragraph) : setBlockType(n.heading, { level: +event.target.value }))}>
+        <option value="p">正文</option>{[1,2,3,4,5,6].map(level => <option key={level} value={level}>标题 {level}</option>)}
       </select><span className="kb-format-divider" />
       {tool('加粗', <b>B</b>, toggleMark(m.strong))}{tool('斜体', <i>I</i>, toggleMark(m.em))}{tool('删除线', <s>S</s>, toggleMark(m.strike))}
       <span className="kb-format-divider" />
@@ -188,7 +215,7 @@ export function MarkdownInlineEditor(props: {
           setMenu(false); setSlash(null); run(id === 'heading' ? setBlockType(n.heading, { level: 2 }) : id === 'list' ? wrapInList(n.bullet_list) : id === 'quote' ? wrapIn(n.blockquote) : insert(id));
         }}>{label}</button>)}</span>}
       </span>
-      <span className="spacer" />{tool('撤销', '↶', undo)}{tool('重做', '↷', redo)}
+      <span className="spacer" />{tool('撤销', '↶', chainCommands(undoInputRule, undo))}{tool('重做', '↷', redo)}
     </div>
     {error && <div className="kw-save-error" role="alert">{error}</div>}
     <div ref={host} className="kb-md-paper" />

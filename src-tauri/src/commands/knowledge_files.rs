@@ -114,6 +114,12 @@ fn validate_diagram(name: &str, content: &str) -> Result<(), String> {
     }
     Ok(())
 }
+// Card authority/projection files are a separate namespace, never originals.
+// Windows resolves this directory case-insensitively; other platforms retain case.
+pub(super) fn is_card_namespace_component(name: &str) -> bool {
+    #[cfg(windows)] { name.eq_ignore_ascii_case(".cards") }
+    #[cfg(not(windows))] { name == ".cards" }
+}
 pub(super) fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 240 || name.trim() != name || name.ends_with('.')
         || name == "." || name == ".." || name.starts_with(TEMP_PREFIX)
@@ -719,7 +725,7 @@ pub(super) fn save_markdown(root: &mut SafeRoot, rel: &str, expected: &str, cont
 }
 
 #[cfg(windows)]
-fn save_guarded<F: FnMut(SaveStage, &Path)>(root: &mut SafeRoot, rel: &str, expected: &str, content: &str, mut hook: F) -> Result<String, String> {
+fn save_guarded<F: FnMut(SaveStage, &Path)>(root: &mut SafeRoot, rel: &str, expected: &str, content: &str, hook: F) -> Result<String, String> {
     save_bytes_guarded(root, rel, expected, content.as_bytes(), TEXT_LIMIT, hook)
 }
 
@@ -785,7 +791,7 @@ pub(super) fn entries(root: &mut SafeRoot) -> Result<Vec<Entry>, String> {
         children.sort_by_key(|e| e.file_name());
         for child in children {
             let name = child.file_name().into_string().map_err(|_| "文件名不是有效Unicode")?;
-            if name == ".git" || name == "node_modules" || name.starts_with(TEMP_PREFIX) { continue; }
+            if name == ".git" || name == "node_modules" || name.starts_with(TEMP_PREFIX) || is_card_namespace_component(&name) { continue; }
             let uri = child_uri(rel, &name)?;
             let meta = fs::symlink_metadata(child.path()).map_err(|_| format!("文件状态不可读取：{uri}"))?;
             if link(&meta) { return Err(format!("目录包含symlink/reparse，扫描拒绝：{uri}")); }
@@ -1231,7 +1237,7 @@ pub(super) fn recycle_markdown_checked(store:&Path,library_id:&str,root:&mut Saf
         let id=uuid::Uuid::new_v4().to_string();
         let bucket=recycle_dir(store,library_id)?.join(&id);
         fs::create_dir(&bucket).map_err(|_|"无法建立回收项")?;
-        let mut target_root=SafeRoot::new(&bucket)?;
+        let target_root=SafeRoot::new(&bucket)?;
         let item=RecycleItem{id,name:rel.rsplit('/').next().unwrap_or(rel).into(),relative_uri:rel.into(),deleted_at:recycle_now(),is_dir:false};
         let meta=serde_json::json!({"id":item.id,"name":item.name,"relativeUri":item.relative_uri,"deletedAt":item.deleted_at,"isDir":false});
         let metadata=bucket.join("meta.json");

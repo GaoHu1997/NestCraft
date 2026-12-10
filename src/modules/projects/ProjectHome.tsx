@@ -7,6 +7,7 @@ import { useApp } from "@/store/app";
 import { Confirm, Empty, Field, Modal, useToast } from "@/components/ui";
 import "./projects.css";
 import { requestLocate } from "@/modules/locate";
+import { displayPath } from "@/utils/displayPath";
 
 /** CR-072：负责人首字母圆（中文取首字，英文取首字母）。 */
 function ownerInitial(owner: string): string {
@@ -109,7 +110,7 @@ export function ProjectHome() {
                   <Icon name="edit" />
                 </button>
               </div>
-              <p className={`proj-card-desc${p.description ? "" : " none"}`} title={p.description || p.rootUri}>{p.description || p.rootUri}</p>
+              {p.description?.trim() && <p className="proj-card-desc" title={p.description}>{p.description}</p>}
               <div className="proj-card-tags">
                 {p.tags.map(t => <span key={t} className="tag">{t}</span>)}
                 {p.runningCount > 0 && <span className="tag blue">{p.runningCount} 个运行</span>}
@@ -223,7 +224,7 @@ function ProjectFormModal({ project, onClose, onSaved, onRequestDelete, onIconCh
       <Field label="项目描述"><textarea className="textarea" rows={3} value={description} onChange={e => setDescription(e.target.value)} disabled={busy} placeholder="一句话说明项目目标" /></Field>
       <Field label="项目标签" hint="用顿号或逗号分隔，例如：核心、基础设施、研究"><input className="input" value={tagsText} onChange={e => setTagsText(e.target.value)} disabled={busy} placeholder="核心、研究" /></Field>
       <Field label="本地目录" hint="从本机目录选择；取消选择后保留当前表单。">
-        <div className="input-with-btn"><input className="input mono" value={rootUri} placeholder="尚未选择" readOnly /><button className="btn" type="button" disabled={busy || picking} onClick={pick}>{picking ? "选择中…" : "浏览…"}</button></div>
+        <div className="input-with-btn"><input className="input mono" value={displayPath(rootUri)} title={displayPath(rootUri)} placeholder="尚未选择" readOnly /><button className="btn" type="button" disabled={busy || picking} onClick={pick}>{picking ? "选择中…" : "浏览…"}</button></div>
       </Field>
     </div>
     {iconAnchor && project && <IconPopover open title={project.name} kind="project"

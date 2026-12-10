@@ -15,7 +15,14 @@
     <button data-action="layout">切换侧栏</button>
     <button data-action="theme">深色</button>
     <label>侧栏宽 <input id="width" type="range" min="320" max="620" step="4" value="520"><output id="width-value">520px</output></label>
-    <select id="scenario" aria-label="评审场景"><option value="normal">混合任务</option><option value="empty">空会话</option><option value="long">长列表与长输出</option><option value="loading">加载中</option><option value="missing">记录不可用</option><option value="config">Anthropic 配置错误</option></select>
+    <select id="scenario" aria-label="评审场景"><option value="normal">混合任务</option><option value="empty">空会话</option><option value="long">长列表与长输出</option><option value="loading">加载中</option><option value="missing">记录不可用</option><option value="config">Anthropic 配置错误</option><option value="bug052-receipts">BUG-052 · 三 CLI final 后回执</option><option value="bug052-claude">BUG-052 · Claude 原生快照重开</option><option value="bug052-grok">BUG-052 · Grok 正文工具边界</option><option value="bug052-codex">BUG-052 · Codex 新代与旧代迟到</option><option value="bug052-tool-id">BUG-052 · 跨轮相同 toolId</option></select>
+  </div>
+  <div id="bug052-controls" class="review-bar" aria-label="BUG-052 确定性设计操作" hidden>
+    <label>主 CLI <select id="bug052-cli" aria-label="主 CLI"><option value="codex">Codex</option><option value="claude">Claude</option><option value="grok">Grok</option></select></label>
+    <label>实际派发顺序 <select id="bug052-order" aria-label="实际派发顺序"><option value="grok-codex">Grok → Codex</option><option value="codex-grok">Codex → Grok</option></select></label>
+    <label>收尾 <select id="bug052-outcome" aria-label="收尾状态"><option value="final">模型最终正文</option><option value="unknown">未知／未收齐</option><option value="failed">父收尾失败</option><option value="stopped">已停止</option><option value="host">仅宿主回报</option></select></label>
+    <button data-action="bug052-next">下一步事件</button><button data-action="bug052-reopen">模拟快照重开</button><button data-action="bug052-reset">重置场景</button>
+    <output id="bug052-step" role="status" aria-live="polite"></output>
   </div>
   <header class="app-head"><img src="../brand-assets-v2/favicon.png" alt=""><b>栖造 NestCraft</b><span>项目 / 会话交互评审</span><span class="push"></span><span class="muted">工作台　需求　设计　任务　编码</span></header>
   <main class="workspace" data-layout="workbench">

@@ -841,6 +841,11 @@ fn order_members(
     let mut state = selector_state().lock().unwrap_or_else(|e| e.into_inner());
     order_with_state(group, candidates, now, &mut state)
 }
+
+pub(crate) fn title_candidates(model: &str, protocol: &str) -> Result<Vec<ModelCandidate>, String> {
+    let (group, _, candidates) = resolve_group(model, protocol)?;
+    Ok(order_members(&group, &candidates, crate::models::now_ms()).into_iter().map(|(_, candidate)| candidate).collect())
+}
 fn order_with_state(
     group: &RouteGroup,
     candidates: &[(RouteMember, ModelCandidate)],
@@ -903,7 +908,7 @@ fn payload_compatible(payload: &Value, candidate: &ModelCandidate) -> bool {
         .or_else(|| payload.get("max_output_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(4096);
-    let input = payload.to_string().len().saturating_add(256) as u64;
+    let input = super::platform_agent::estimated_model_input(payload) as u64;
     if input.saturating_add(output)
         > candidate.context_window.filter(|n| *n > 0).unwrap_or(32768) as u64
         || candidate
@@ -1709,6 +1714,27 @@ mod tests {
             &c
         ));
         assert!(!payload_compatible(&json!({"reasoning_effort":"high"}), &c));
+    }
+
+    #[test]
+    fn cr141_managed_image_checks_vision_and_capacity_without_treating_base64_as_text() {
+        let (_, mut candidate) = row("vision-fixture");
+        candidate.context_window = Some(32768);
+        candidate.vision = true;
+        let data = "AAAA".repeat(65536);
+        let openai=json!({"messages":[{"role":"user","content":[
+            {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{data}")}}
+        ]}]});
+        let anthropic=json!({"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"read-image",
+            "content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}]}]}]});
+        for payload in [openai,anthropic] {
+            assert!(payload_compatible(&payload,&candidate));
+            candidate.vision=false;
+            assert!(!payload_compatible(&payload,&candidate));
+            candidate.vision=true;
+        }
+        assert!(!payload_compatible(&json!({"messages":[{"role":"user","content":data}]}),&candidate));
+        assert!(!payload_compatible(&json!({"messages":[],"tools":[{"schema":{"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}}]}),&candidate));
     }
     #[test]
     fn url_auth_and_json_validation_are_safe() {

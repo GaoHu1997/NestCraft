@@ -67,6 +67,39 @@ pub struct Move {
     pub reason: Option<String>,
     pub output: Option<String>,
 }
+
+/// 只有宿主为这次尝试写入的退回任务才能激活被指定的入口。
+/// 正常依赖的未选中边仍保持 skipped，不能把整个普通 DAG 环放行。
+pub(super) fn is_return_entry(def: &FlowDefinition, node: &NodeRun) -> bool {
+    let Some(assignment) = node.artifact.as_ref() else {
+        return false;
+    };
+    node.attempt > 1
+        && assignment["kind"] == "flow_return_assignment"
+        && def.edges.iter().any(|edge| {
+            if !edge.is_return()
+                || assignment["edgeId"].as_str() != Some(edge.id.as_str())
+                || assignment["fromNodeId"].as_str() != Some(edge.from.as_str())
+            {
+                return false;
+            }
+            if edge.to == node.node_id {
+                return true;
+            }
+            let Some(branch) = def.nodes.iter().find(|spec| spec.id == edge.from) else {
+                return false;
+            };
+            assignment["targetNodeId"].as_str() == Some(node.node_id.as_str())
+                && assignment["targetNodeIds"].as_array().is_some_and(|targets| {
+                    targets.iter().any(|target| target.as_str() == Some(node.node_id.as_str()))
+                })
+                && branch.config["reworkTargets"].as_array().is_some_and(|targets| {
+                    targets.iter().any(|target| target.as_str() == Some(node.node_id.as_str()))
+                })
+                && flow::return_target_allowed(def, branch, edge, &node.node_id)
+        })
+}
+
 pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Vec<Move> {
     let edges = edge_states(def, nodes);
     let mut moves = vec![];
@@ -77,7 +110,7 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
         let Some(spec) = def.nodes.iter().find(|n| n.id == node.node_id) else {
             continue;
         };
-        let incoming: Vec<_> = def.edges.iter().filter(|e| e.to == node.node_id).collect();
+        let incoming: Vec<_> = def.edges.iter().filter(|e| e.to == node.node_id && !e.is_return()).collect();
         if spec.kind == "start" {
             moves.push(Move {
                 node_id: node.id.clone(),
@@ -87,6 +120,7 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
             });
             continue;
         }
+        let return_entry = is_return_entry(def, node);
         let missing: Vec<_> = incoming
             .iter()
             .filter(|e| edges[&e.id] == "blocked")
@@ -104,10 +138,10 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
         if incoming.iter().any(|e| edges[&e.id] == "pending") {
             continue;
         }
-        if incoming.is_empty() {
+        if !return_entry && incoming.is_empty() {
             continue;
         }
-        if incoming.iter().all(|e| edges[&e.id] == "skipped") {
+        if !return_entry && incoming.iter().all(|e| edges[&e.id] == "skipped") {
             moves.push(Move {
                 node_id: node.id.clone(),
                 status: "skipped".into(),
@@ -330,6 +364,7 @@ mod tests {
                     from: (*a).into(),
                     to: (*b).into(),
                     condition: None,
+                    kind: None,
                 })
                 .collect(),
         }

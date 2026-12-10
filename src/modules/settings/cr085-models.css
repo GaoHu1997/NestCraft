@@ -43,7 +43,7 @@
 .cr108-probe-identity{margin-top:8px;overflow-wrap:anywhere}
 .set-provider-card,.set-model-item{position:relative}
 /* CR-135：拖动落点只用视觉表达，不显示文字提示。 */
-.set-scroll:has(.cr135-provider-list){padding-top:32px}
+.set-scroll:has(> div:not([hidden]) .cr135-provider-list){padding-top:32px}
 .set-provider-card.cr135-sort-source{opacity:.55;border-style:dashed}
 .set-model-item.cr135-sort-source{opacity:.55;outline:1px dashed var(--set-line-strong);outline-offset:-1px}
 .set-provider-card.cr085-drop-before,.set-provider-card.cr085-drop-after,.set-model-item.cr085-drop-before,.set-model-item.cr085-drop-after{background:var(--set-primary-soft)}
@@ -71,7 +71,7 @@
 .cr085-result.has-attribution{height:auto;min-height:108px}
 .cr085-probe-progress{position:absolute;left:12px;bottom:6px;width:calc(100% - 24px);height:3px}
 @media(max-width:720px){
- .set-scroll:has(.cr135-provider-list){padding-top:24px}
+ .set-scroll:has(> div:not([hidden]) .cr135-provider-list){padding-top:24px}
  .cr085-provider-identity{grid-template-columns:repeat(2,minmax(0,1fr))}
  .cr085-key-row{flex-wrap:wrap}.cr085-key-identity{min-width:0}.cr085-key-identity b{max-width:80px}
  .cr085-key-row .set-key-actions{margin-left:24px;flex-wrap:wrap}

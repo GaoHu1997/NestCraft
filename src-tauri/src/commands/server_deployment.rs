@@ -18,10 +18,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
+#[cfg(test)]
+use std::path::Path;
 // FEAT017 owns this opaque, non-serde, non-Clone type and its private constructor.
 use super::approvals::deployment::DeploymentDispatchTicket as DispatchTicket;
 use crate::ssh::{deployment as transport, SshConnection};

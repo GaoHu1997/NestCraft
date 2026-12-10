@@ -436,13 +436,17 @@ fn start_runtime() -> Result<(), String> {
     fs::write(root.join("nginx/conf/ds.conf"), ds).map_err(|e| e.to_string())?;
     let common = root.join("nginx/conf/includes/http-common.conf");
     let text = fs::read_to_string(&common).map_err(|e| e.to_string())?;
-    let text = regex::Regex::new(r"server (?:localhost|127\.0\.0\.1):\d+ max_fails")
-        .unwrap()
-        .replace(&text, format!("server 127.0.0.1:{back} max_fails"));
+    static RE_UPSTREAM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"server (?:localhost|127\.0\.0\.1):\d+ max_fails").unwrap()
+    });
+    let text = RE_UPSTREAM.replace(&text, format!("server 127.0.0.1:{back} max_fails"));
     fs::write(&common, text.as_bytes()).map_err(|e| e.to_string())?;
     let request_limits=root.join("nginx/conf/includes/ds-common.conf");
     let text=fs::read_to_string(&request_limits).map_err(|e|e.to_string())?;
-    let text=regex::Regex::new(r"client_max_body_size\s+[^;]+;").unwrap().replace_all(&text,"client_max_body_size 0;").into_owned();
+    static RE_MAX_BODY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"client_max_body_size\s+[^;]+;").unwrap()
+    });
+    let text=RE_MAX_BODY.replace_all(&text,"client_max_body_size 0;").into_owned();
     fs::write(&request_limits,text.as_bytes()).map_err(|e|e.to_string())?;
     // Installer has duplicate nginx.conf sources; the second includes ds.conf.
     fs::copy(
@@ -616,6 +620,7 @@ pub struct SessionView {
     saved: u64,
     converted: bool,
     ready: bool,
+    has_inert_objects: bool,
 }
 struct Session {
     view: SessionView,
@@ -865,6 +870,7 @@ fn open_document(
             session_id: sid.clone(), url: format!("{bridge}/session/{sid}/host"),
             phase: "loading".into(), error: String::new(), relative_uri: output_rel.clone(),
             hash: prepared.hash.clone(), saved: 0, converted, ready: false,
+            has_inert_objects: prepared.charts.has_inert_objects(),
         };
         let document_type = match output_format.as_str() {
             "xls" | "xlsx" => "cell", "ppt" | "pps" | "pot" | "pptx" => "slide", _ => "word",
@@ -975,17 +981,34 @@ fn flush_session(item: &Arc<Mutex<Session>>) -> Result<(), String> {
     body["token"] = json!(signed(&command, &secret)?);
     let result: Value = agent()
         .post(&format!("{origin}/coauthoring/CommandService.ashx"))
-        .send_json(body)
+        .send_json(body.clone())
         .map_err(|e| format!("保存请求失败：{e}，当前编辑保留"))?
         .into_json()
         .map_err(|e| e.to_string())?;
-    let code = result["error"].as_i64().unwrap_or(-1);
+    let mut code = result["error"].as_i64().unwrap_or(-1);
+    // 编辑器已标记修改但服务端尚未收到同步时，命令服务会返回4；短暂重试后再等待签名回调。
+    if code == 4 && ["dirty", "saving", "error"].contains(&prior.as_str()) {
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(250));
+            let retry: Value = agent()
+                .post(&format!("{origin}/coauthoring/CommandService.ashx"))
+                .send_json(body.clone())
+                .map_err(|e| format!("保存请求失败：{e}，当前编辑保留"))?
+                .into_json()
+                .map_err(|e| e.to_string())?;
+            code = retry["error"].as_i64().unwrap_or(-1);
+            if code != 4 {
+                break;
+            }
+        }
+    }
     if code == 4 && !["dirty", "saving", "error"].contains(&prior.as_str()) {
         return Ok(());
     }
     if code != 0 && code != 4 {
         return Err(format!("文档保存尚未就绪（{code}），请保留编辑并重试"));
     }
+    eprintln!("office_flush command_code={code}");
     let start = Instant::now();
     loop {
         {
@@ -1246,7 +1269,7 @@ fn handle(mut request: tiny_http::Request, origin: &str, secret: &str) {
             let config = config.to_string().replace('<', "\\u003c");
             let sid = p[2];
             let html = format!(
-                r#"<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><style>html,body,#editor{{height:100%;width:100%;margin:0;overflow:hidden}}</style><div id="editor"></div><script src="{origin}/web-apps/apps/api/documents/api.js"></script><script>const config={config};const emit=(name,value)=>fetch('/session/{sid}/event',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{name,value}})}});config.events={{onDocumentReady:()=>emit('ready'),onDocumentStateChange:e=>emit(e.data?'dirty':'sync'),onError:e=>emit('error',e.data?.errorDescription||'Office读取失败')}};window.doc=new DocsAPI.DocEditor('editor',config);</script></html>"#
+                r#"<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><style>html,body,#editor{{height:100%;width:100%;margin:0;overflow:hidden}}</style><div id="editor"></div><script src="{origin}/web-apps/apps/api/documents/api.js"></script><script>const config={config};const emit=(name,value)=>{{const body=JSON.stringify({{name,value}});const send=(n)=>fetch('/session/{sid}/event',{{method:'POST',headers:{{'Content-Type':'application/json'}},body}}).then((r)=>{{if(!r.ok)throw Error('retry')}}).catch(()=>{{if(n<8)setTimeout(()=>send(n+1),300*(n+1))}});send(0)}};config.events={{onDocumentReady:()=>emit('ready'),onDocumentStateChange:e=>emit(e.data?'dirty':'sync'),onError:e=>emit('error',e.data?.errorDescription||'Office读取失败')}};window.doc=new DocsAPI.DocEditor('editor',config);</script></html>"#
             );
             respond(request, 200, "text/html; charset=utf-8", html.into_bytes());
         }
@@ -1322,6 +1345,10 @@ fn commit(s: &mut Session, url: &str) -> Result<(), String> {
     s.view.hash = hash; s.view.saved += 1; s.view.phase = "saved".into(); s.view.error.clear();
     persist(s); Ok(())
 }
+
+#[cfg(test)]
+#[path = "kb_onlyoffice_session_view_tests.rs"]
+mod session_view_tests;
 
 #[cfg(test)]
 mod tests {

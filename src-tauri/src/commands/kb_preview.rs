@@ -434,7 +434,18 @@ mod tests {
         check_xml("[Content_Types].xml", declaration, &names).unwrap();
         let mut types=openxml_parts::ContentTypes::default();
         types.record("Default Extension=\"bin\" ContentType=\"application/vnd.openxmlformats-officedocument.oleObject\"").unwrap();
-        assert!(types.validate(&names,&HashSet::new()).is_err());
+        // 类型层仅识别受支持的容器声明；声明不是CFB/关系/位置层的安全放行证据。
+        types.validate(&names,&HashSet::new()).unwrap();
+        let mut disguised=openxml_parts::ContentTypes::default();
+        disguised.record("Default Extension=\"bin\" ContentType=\"image/png\"").unwrap();
+        assert!(disguised.validate(&names,&HashSet::new()).is_err());
+        let mut wrong_use=names.clone();wrong_use.insert("word/media/unknown.bin".into());
+        assert!(types.validate(&wrong_use,&HashSet::new()).is_err());
+        let f=Fixture::new();let path=f.root.join("declared-unsafe.docx");
+        let declarations=br#"<Types><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/></Types>"#;
+        fs::write(&path,stored_zip(&[("[Content_Types].xml",declarations),("_rels/.rels",b"<Relationships/>"),("word/document.xml",b"<document/>"),("word/embeddings/object.bin",b"unsafe")])).unwrap();
+        let error=check_office(&mut File::open(&path).unwrap(),"docx").unwrap_err();
+        assert!(error.contains("UNSUPPORTED_RESTRICTED")&&error.contains("嵌入对象")&&error.contains("OLE")&&error.contains("word/embeddings/object.bin"),"{error}");
         assert!(check_xml("word/document.xml", b"<w:oleObject/>", &HashSet::new()).is_err());
     }
     #[test]
@@ -748,10 +759,10 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
         *budget = budget.checked_sub(part.size()).ok_or("UNSUPPORTED_RESTRICTED: OpenXML压缩膨胀率异常")?;
         let lower=name.to_ascii_lowercase();
         let reason=if lower.contains("vbaproject") {Some("文档包含宏，当前不支持打开")}
-            else if lower.contains("/embeddings/") && openxml_parts::embedded_format(&name).is_none() && openxml_parts::embedded_relationship_source(&name).is_none() {Some("文档包含嵌入对象，当前不支持打开")}
+            else if lower.contains("/embeddings/") && openxml_parts::embedded_format(&name).is_none() && openxml_parts::embedded_relationship_source(&name).is_none() && !openxml_parts::ole_part(&name) {Some("文档包含嵌入对象，当前不支持打开")}
             else if lower.contains("/activex/") {Some("文档包含活动控件，当前不支持打开")}
             else if lower.contains("/externallinks/") && !(depth>0 && format=="xlsx" && (openxml_parts::workbook_link_part(&name)||openxml_parts::relationship_source(&name).is_some_and(|source|openxml_parts::workbook_link_part(&source)))) {Some("文档包含外部更新关系，当前不支持打开")}
-            else if lower.ends_with(".bin")&&openxml_parts::printer_type(&name).is_none() {Some("文档包含未支持的二进制部件")}
+            else if lower.ends_with(".bin")&&openxml_parts::printer_type(&name).is_none()&&!openxml_parts::ole_part(&name) {Some("文档包含未支持的二进制部件")}
             else if lower.contains("encryptedpackage") {Some("文档包含加密部件")}
             else if [".html",".htm",".js",".exe",".dll"].iter().any(|suffix|lower.ends_with(suffix)) {Some("文档包含未支持的活动部件")}
             else {None};
@@ -787,6 +798,14 @@ fn check_openxml_package(file: &mut File, format: &str, depth: usize, budget: &m
             if copied!=size {return Err(openxml_parts::restricted(&name,"嵌入文档内容或CRC无效"));}
             check_openxml_package(temporary.file(),embedded_format,depth+1,budget)
                 .map_err(|error|openxml_io_error(error.clone(), &openxml_parts::restricted(&name,&error)))?;
+            continue;
+        }
+        if openxml_parts::ole_part(&name) {
+            // CR-142 第 3 条：只放行受检惰性 CFB；交给内核前替换为格式合法的静态文本或形状占位。
+            let mut bytes=Vec::new();
+            copy_checked(&mut part,&mut bytes).map_err(|error|openxml_io_error(error,"CORRUPT: OLE部件无法读取或CRC无效"))?;
+            if bytes.len() as u64 != part.size() {return Err(openxml_parts::restricted(&name,"OLE部件长度不一致"));}
+            openxml_parts::validate_ole(&bytes).map_err(|reason|openxml_parts::restricted(&name,&format!("嵌入对象受限：{reason}")))?;
             continue;
         }
         if openxml_parts::printer_type(&name).is_some() {

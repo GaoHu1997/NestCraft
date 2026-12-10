@@ -16,12 +16,14 @@ const kindNames = { vision: "Vision", epic: "Epic", feature: "Feature", story: "
 const MINDMAP_CHILD: Record<string, "epic" | "feature" | "story"> = { vision: "epic", epic: "feature", feature: "story" };
 const mindmapChildKind = (kind: string): api.RequirementNode["kind"] => MINDMAP_CHILD[kind] ?? "story";
 
-export function RequirementsReading({ project, sources, loading, errors: sourceErrors, warnings, complete, revision, focusEntityId, onFocusDone, onReload, onNew, onEdit, onDelete, onAddChild, onDispatch, onOpenModel,
+export function RequirementsReading({ project, sources, loading, errors: sourceErrors, warnings, complete, revision, focusEntityId, onFocusDone, onReload, onNew, onEdit, onDelete, onAddChild, onDispatch, onOpenModel, dispatching, dispatchNotice,
   panelEdit, panelEditForm, panelCreate, panelCreateForm, onPanelEdit, onPanelCreate }: {
   project: api.Project; sources: ReadingSource[]; loading: boolean; errors: string[]; warnings: string[]; complete: boolean; revision: number;
   focusEntityId?: string | null; onFocusDone?: () => void; onReload: () => void; onNew: () => void;
   onEdit: (node: api.RequirementNode) => void; onDelete: (node: api.RequirementNode) => void;
-  onAddChild: (node: api.RequirementNode) => void; onDispatch: (node: api.RequirementNode) => void;
+  onAddChild: (node: api.RequirementNode) => void; onDispatch: (node: api.RequirementNode, displayedContent?: string) => void;
+  dispatching?: boolean;
+  dispatchNotice?: React.ReactNode;
   /** UI-CR066 r2：打开数据库／领域设计模型文档（跳到「设计 → 数据库」）。 */
   onOpenModel?: (model: DesignModel) => void;
   /** UI-CR073：导图右侧就地编辑面板（编辑态）。 */
@@ -172,7 +174,11 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
     const Heading = mode === "preview" ? PREVIEW_HEADING[source.kind] ?? "h2" : "h1";
     return <section key={source.key} className="req-entity" data-source-uri={source.sourceUri} data-entity-id={source.entityId ?? undefined}>
       <div className="req-entity-meta"><span>{kindNames[source.kind]}</span>{source.entityId && <span>{source.entityId}</span>}<span>{node?.status ?? "未登记状态"}</span></div>
-      <Heading id={`${idFor(source)}-title`}>{source.title}</Heading><p className="req-source">项目源文件：{source.sourceUri}</p>
+      {mode === "document" && node && node.kind !== "vision" ? <div className="requirement-flow-title">
+        <Heading id={`${idFor(source)}-title`}>{source.title}</Heading>
+        <button className="btn primary" disabled={dispatching || read?.state !== "ready"} onClick={() => onDispatch(node, read?.text)}>{dispatching ? "生成中…" : "派发"}</button>
+      </div> : <Heading id={`${idFor(source)}-title`}>{source.title}</Heading>}
+      <p className="req-source">项目源文件：{source.sourceUri}</p>
       {source.warning && <p className="req-source-warning">{source.warning}</p>}
       {source.error && <div className="req-source-error" role="alert">源清单错误：{source.error}<button className="btn sm" onClick={onReload}>重新扫描源</button></div>}
       {read?.state === "error" ? <div className="req-source-error" role="alert"><b>读取文档失败</b><p>{read.error}</p><button className="btn sm" onClick={() => void load(source, true)}>重试读取</button></div>
@@ -287,9 +293,10 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
           {isMap ? <span className="req-toolbar-caption">思维导图：Vision → Epic → Feature → Story</span> : isPreview ? <span className="req-toolbar-caption">全项目需求全文</span> : null}
           <span className="spacer" />
           {(showTree && !treePane.visible) || (!isMap && !tocPane.visible) ? <span className="req-pane-restore">{restoreRest}</span> : null}
-          {current?.node && <><button className="btn sm" onClick={() => onEdit(current.node!)}><Icon name="edit" size={14} />编辑</button>{current.kind !== "vision" && <button className="btn sm" onClick={() => onDispatch(current.node!)}><Icon name="play" size={14} />正向编排</button>}</>}
+          {current?.node && <button className="btn sm" onClick={() => onEdit(current.node!)}><Icon name="edit" size={14} />编辑</button>}
         </div>
       </div>
+      {dispatchNotice}
       <div className="req-body">
         {isMap
           ? <RequirementMindmapPane sources={sources} models={models} vision={vision} zoom={zoom} collapsed={mapCollapsed} selectedId={mapSelected}
@@ -349,7 +356,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
         </aside>}
       </div>
     </div>
-    {menu && <div ref={menuRef} className="req-menu" role="menu" style={{ left: menu.left, top: menu.top }}>{["epic", "feature"].includes(menu.source.kind) && <button role="menuitem" onClick={() => menuAction(onAddChild)}><Icon name="plus" size={14} />{menu.source.kind === "epic" ? "新增特性" : "新增用户故事"}</button>}<button role="menuitem" onClick={() => menuAction(onEdit)}>编辑</button><button role="menuitem" disabled={menu.source.kind === "vision"} onClick={() => menuAction(onDispatch)}>正向编排</button><div className="menu-sep" /><button role="menuitem" className="danger" disabled={menu.source.kind === "vision"} onClick={() => menuAction(onDelete)}>删除</button></div>}
+    {menu && <div ref={menuRef} className="req-menu" role="menu" style={{ left: menu.left, top: menu.top }}>{["epic", "feature"].includes(menu.source.kind) && <button role="menuitem" onClick={() => menuAction(onAddChild)}><Icon name="plus" size={14} />{menu.source.kind === "epic" ? "新增特性" : "新增用户故事"}</button>}<button role="menuitem" onClick={() => menuAction(onEdit)}>编辑</button><div className="menu-sep" /><button role="menuitem" className="danger" disabled={menu.source.kind === "vision"} onClick={() => menuAction(onDelete)}>删除</button></div>}
   </div>;
 }
 

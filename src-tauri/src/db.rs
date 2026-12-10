@@ -367,6 +367,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_session_runner(conn)?;
     // CR-104：会话权限档位（默认 NULL＝default），供本地搜索范围按会话收紧（DB-CR104）。
     migrate_cr095_session_permission(conn)?;
+    crate::commands::chat_worktree::migrate(conn)?;
     crate::commands::external_chat::ledger::migrate(conn)?;
     // CR-070：平台摘要与精确回放（原 message 保留）。
     crate::commands::platform_context::migrate(conn)?;
@@ -386,6 +387,7 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     // CR-047 / FEAT-019 基线：任务执行账本、工作包义务与检查点（DB-FEAT-019 / DB-CR047 的 M0 子集）。
     crate::commands::execution::ensure_schema(conn)?;
     crate::commands::orchestration::store::ensure_schema(conn)?;
+    crate::commands::requirement_orchestration::ensure_schema(conn)?;
     // CR-032 / FEAT-004/005 基线：双向同步共同基线、批次与目标写入日志（DB-CR032 的 M0 子集）。
     crate::commands::sync::ensure_schema(conn)?;
     // CR-092 / FEAT-026：个人记忆派生表 memory_item / memory_profile（DB-FEAT-026）。纯新增、幂等。

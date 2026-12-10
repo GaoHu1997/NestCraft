@@ -4,7 +4,7 @@ export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "system
 export type FlowDirection = "forward" | "reverse";
 export type FlowOrigin = "manual" | "ai";
 export interface FlowNode { id: string; type: NodeKind; title: string; x: number; y: number; config: Record<string, unknown> }
-export interface FlowEdge { id: string; from: string; to: string; condition?: string | null }
+export interface FlowEdge { id: string; from: string; to: string; condition?: string | null; kind?: "normal" | "return" }
 export interface FlowDefinition { schemaVersion: number; direction?: FlowDirection; origin?: FlowOrigin; nodes: FlowNode[]; edges: FlowEdge[] }
 export interface ReverseDefaultDraft {
   definition: FlowDefinition;
@@ -97,15 +97,20 @@ export interface RunDetail extends RunSummary { definition: FlowDefinition; node
 export interface ProjectFile { path: string; name: string }
 export interface Artifact { runId: string; nodeRunId: string; path: string; createdAt: number; kind: "draft" }
 
-export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行节点", review: "评审节点", branch: "分支", join: "汇聚", system: "系统步骤", human: "人工门", end: "结束" };
+export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行节点", review: "评审节点", branch: "判断", join: "汇聚", system: "系统步骤", human: "人工门", end: "结束" };
 export const insertableKinds = ["exec", "review", "branch", "join", "system", "human"] as const;
 export type InsertableKind = typeof insertableKinds[number];
 export const isParallelBranch = (node: FlowNode | undefined) => node?.type === "branch" && node.config.mode === "parallel";
+export const isSixStepReverse = (definition: FlowDefinition) => definition.direction === "reverse" && definition.nodes.some(node =>
+  node.type === "start" && node.config.templateRef === "reverse" && node.config.templateVersion === 2);
+export const reworkTargetIds = (node?: FlowNode) => Array.isArray(node?.config.reworkTargets)
+  ? node.config.reworkTargets.filter((id): id is string => typeof id === "string") : [];
 export const usesExecutionCli = (node: FlowNode) => node.type === "exec" || (node.type === "join" && node.config.mode === "model");
 export const systemActions = { checkpoint: "记录检查点", source_manifest: "生成只读清单", input_snapshot: "冻结输入快照", require_input: "校验输入" };
 export const statusLabels: Record<string, string> = {
-  pending: "等待", ready: "等待执行槽", queued: "排队中", running: "运行中", succeeded: "成功", failed: "失败",
-  cancelled: "已停止", stopping: "停止中", skipped: "已跳过", blocked: "等待上游", waiting_human: "等待人工",
+  pending: "待执行", ready: "等待执行槽", queued: "排队中", running: "运行中", succeeded: "已成功", failed: "失败",
+  cancelled: "已取消", stopping: "停止中", skipped: "已跳过", blocked: "等待上游", waiting_human: "等待人工",
+  rework: "返工中",
 };
 export const triggerLabels: Record<string, string> = { manual: "手动", cron: "定时", catchup: "补跑" };
 export const isActive = (status: string) => ["running", "queued", "waiting_human", "stopping"].includes(status);

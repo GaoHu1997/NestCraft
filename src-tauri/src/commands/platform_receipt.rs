@@ -67,18 +67,32 @@ fn permission_matches(receipts:&[Receipt],current:&str)->bool {
     receipts.iter().all(|receipt|receipt.permission.is_empty() || receipt.permission==current)
 }
 
-fn user_hash(conn: &Connection, session: &str, turn: &str) -> Result<String, String> {
+fn user_hash_source(conn: &Connection, session: &str, turn: &str, stable: bool) -> Result<Value, String> {
     let (content, refs, meta): (String, Option<String>, Option<String>) = conn.query_row(
         "SELECT content,refsJson,metaJson FROM message WHERE sessionId=?1 AND id=?2 AND role='user'",
         params![session, turn], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| invalid())?;
-    // Model step statistics legitimately change between checkpoint and crash.
-    // Every other field, including the managed input origin, remains bound.
+    // Preserve the checkpoint's array serialization contract, while sharing
+    // the host-field projection with the durable lifecycle.
     let mut meta = meta.map(|text| serde_json::from_str::<Value>(&text)).transpose().map_err(|_| invalid())?;
     if let Some(Value::Object(object)) = meta.as_mut() {
-        object.remove("sessionStats");
+        crate::commands::platform_turn_lifecycle::strip_host_observations(object, stable);
         if object.is_empty() {meta=None;}
     }
-    Ok(memory::hash(&json!([session,turn,content,refs,meta]).to_string()))
+    Ok(json!([session,turn,content,refs,meta]))
+}
+
+fn user_hash(conn: &Connection, session: &str, turn: &str) -> Result<String, String> {
+    let source = user_hash_source(conn, session, turn, true)?;
+    Ok(format!("{}{}", crate::commands::platform_turn_lifecycle::INPUT_HASH_VERSION, memory::hash(&source.to_string())))
+}
+
+fn user_matches(conn: &Connection, session: &str, turn: &str, stored: &str) -> Result<bool, String> {
+    let stable = user_hash(conn, session, turn)?;
+    let prefix = crate::commands::platform_turn_lifecycle::INPUT_HASH_VERSION;
+    if stored.starts_with(prefix) { return Ok(stored == stable); }
+    if !crate::commands::platform_turn_lifecycle::is_legacy_input_hash(stored) { return Ok(false); }
+    if Some(stored) == stable.strip_prefix(prefix) { return Ok(true); }
+    Ok(stored == memory::hash(&user_hash_source(conn, session, turn, false)?.to_string()))
 }
 
 fn checkpoint_hash(session: &str, turn: &str, checkpoint: &Checkpoint) -> Result<String, String> {
@@ -107,7 +121,7 @@ fn input_receipts(conn:&Connection,input:&Input<'_>)->Result<Vec<Receipt>,String
         return Err(invalid());
     }
     let Some(previous)=load(conn,input.session,input.turn)? else {return Ok(Vec::new());};
-    if previous.user_hash!=user_hash(conn,input.session,input.turn)? {return Err(invalid());}
+    if !user_matches(conn,input.session,input.turn,&previous.user_hash)? {return Err(invalid());}
     Ok(previous.receipts)
 }
 
@@ -285,7 +299,7 @@ pub(super) fn recover(conn: &Connection, session: &crate::models::SessionMeta, m
         let later_user:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM message WHERE sessionId=?1 AND role='user' AND rowid>(SELECT rowid FROM message WHERE id=?2))",
             params![session.id,turn],|r|r.get(0)).map_err(|e|e.to_string())?;
         if later_user {return Err("OPERATION_RECEIPT_INVALID：旧中断轮次已有后续输入，需核实原历史，未自动重放".into());}
-        if user_hash(&tx,&session.id,&turn)?!=checkpoint.user_hash {return Err(invalid());}
+        if !user_matches(&tx,&session.id,&turn,&checkpoint.user_hash)? {return Err(invalid());}
         let scope=if managed {memory::managed_scope_stamp(session)} else {memory::scope_stamp(&tx,session)?};
         let accepted=if managed {scope.value==checkpoint.scope_hash} else {memory::accepted_scope(&tx,&scope,&checkpoint.scope_hash)?};
         if !accepted {return Err("CONTEXT_SOURCE_CHANGED：中断回执的资料来源或授权已变化，未自动重放".into());}
@@ -306,4 +320,25 @@ pub(super) fn recover(conn: &Connection, session: &crate::models::SessionMeta, m
         tx.commit().map_err(|e|e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cr141_tests {
+    use super::*;
+
+    #[test]
+    fn cr141_receipt_input_uses_the_same_host_field_projection_and_reads_legacy() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE message(id TEXT,sessionId TEXT,role TEXT,content TEXT,refsJson TEXT,metaJson TEXT);
+            INSERT INTO message VALUES('u','s','user','question','[]','{\"origin\":\"managed\",\"attachments\":[1]}');").unwrap();
+        let stable = user_hash(&conn, "s", "u").unwrap();
+        let legacy = memory::hash(&user_hash_source(&conn, "s", "u", false).unwrap().to_string());
+        conn.execute("UPDATE message SET metaJson=?1", [r#"{"origin":"managed","attachments":[1],"turnId":"u","workDurationMs":42,"workDurationSource":"host_monotonic","sessionStats":{"complete":false}}"#]).unwrap();
+        assert!(user_matches(&conn, "s", "u", &stable).unwrap());
+        assert!(user_matches(&conn, "s", "u", &legacy).unwrap());
+        conn.execute("UPDATE message SET metaJson=?1", [r#"{"origin":"ordinary","attachments":[1]}"#]).unwrap();
+        assert!(!user_matches(&conn, "s", "u", &stable).unwrap());
+        assert!(!user_matches(&conn, "s", "u", &legacy).unwrap());
+        assert!(!user_matches(&conn, "s", "u", "input-v999:unknown").unwrap());
+    }
 }

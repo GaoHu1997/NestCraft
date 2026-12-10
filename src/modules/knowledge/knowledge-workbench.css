@@ -98,10 +98,29 @@
 .knowledge-workspace .kw-onlyoffice-state .btn {margin:6px;}
 .knowledge-workspace .kw-onlyoffice-notice {padding:10px;color:var(--danger);border-bottom:1px solid var(--line);line-height:1.6;overflow-wrap:anywhere;}
 .knowledge-workspace .kw-onlyoffice-notice .btn {margin-left:10px;}
+/* UI-CR142-v2 SC06: short host caption only, outside the native document DOM. */
+.knowledge-workspace .kw-onlyoffice-inert-hint {flex:none;margin:10px auto 0;padding:0 12px 10px;width:100%;max-width:760px;box-sizing:border-box;text-align:left;color:var(--muted);font-size:11.5px;line-height:1.6;}
+.knowledge-workspace .kw-onlyoffice-notice h2 {margin:0 0 6px;font-size:18px;}
+.knowledge-workspace .kw-onlyoffice-notice p {margin:0 0 6px;}
 
 .knowledge-workspace .kw-plugin-logo.onlyoffice {background:#e85c35;color:white;}
 .knowledge-workspace .kw-onlyoffice {position:relative;}
 .knowledge-workspace .kw-onlyoffice-block {position:absolute;inset:0;z-index:3;background:var(--surface);opacity:.94;display:grid;place-items:center;font-size:13px;}
+/* CR-142：单一等待浮层（阶段 + 秒级计时 + 取消），替代原来的多状态叠加。 */
+.knowledge-workspace .kw-onlyoffice-wait {position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;background:color-mix(in srgb,var(--surface) 94%,transparent);}
+/* WAIT-13：打开阶段只显示本应用单层等待，完全遮住编辑器自身加载画面；保存阶段保留可辨识正文。 */
+.knowledge-workspace .kw-onlyoffice[data-phase="reading"] .kw-onlyoffice-wait,
+.knowledge-workspace .kw-onlyoffice[data-phase="preparing"] .kw-onlyoffice-wait,
+.knowledge-workspace .kw-onlyoffice[data-phase="starting"] .kw-onlyoffice-wait,
+.knowledge-workspace .kw-onlyoffice[data-phase="checking"] .kw-onlyoffice-wait {background:var(--surface);}
+.knowledge-workspace .kw-onlyoffice-wait h2 {font-size:17px;font-weight:650;margin:0;}
+.knowledge-workspace .kw-onlyoffice-wait p {margin:0;color:var(--muted);font-size:12px;max-width:32em;}
+.knowledge-workspace .kw-onlyoffice-wait .elapsed {font-family:var(--mono);font-size:11.5px;color:var(--muted-2);letter-spacing:.02em;}
+.knowledge-workspace .kw-onlyoffice-wait .slow {color:var(--warning);font-size:11.5px;}
+.knowledge-workspace .kw-onlyoffice-wait .actions {display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;justify-content:center;}
+.knowledge-workspace .kw-onlyoffice-wait .spinner {width:22px;height:22px;border-radius:50%;border:2px solid var(--line-strong);border-top-color:var(--primary);animation:kw-wait-spin .9s linear infinite;}
+@keyframes kw-wait-spin {to {transform:rotate(360deg);}}
+@media (prefers-reduced-motion: reduce) {.knowledge-workspace .kw-onlyoffice-wait .spinner {animation-duration:2.4s;}}
 
 /* UI-CR111-v2: read-only references remain outside the document/editor DOM. */
 .knowledge-workspace .kw-references-card {max-width:780px;margin:16px auto 50px;padding:20px 22px;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:13px;overflow-wrap:anywhere;}
@@ -126,3 +145,12 @@
 .knowledge-workspace .kb-grant-row > .small {white-space:nowrap;}
 @media(max-width:640px) {.knowledge-workspace .kw-references-card {margin:12px 12px 35px;padding:16px;}}
 @media(max-width:640px) {.knowledge-workspace .kb-grant-row {align-items:flex-start;}.knowledge-workspace .kb-grant-row > .small {white-space:normal;}.knowledge-workspace .kw-update-stages li {gap:8px;}}
+
+/* UI-CR142-v2: only this stable phase node is announced, never the ticking clock. */
+.kw-open-announcement {position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
+.knowledge-workspace .kw-metadata-wait {position:relative;min-height:420px;height:calc(100vh - 200px);}
+/* UI-CR142-v2 local overlay palette, matching the approved standalone scene. */
+.knowledge-workspace .kw-onlyoffice-wait {background:color-mix(in srgb,#fff 94%,transparent);}
+.knowledge-workspace .kw-onlyoffice-wait .btn {padding:5px 11px;}
+html[data-theme='dark'] .knowledge-workspace .kw-onlyoffice-wait {background:color-mix(in srgb,#171a1f 94%,transparent);}
+html[data-theme='dark'] .knowledge-workspace .kw-onlyoffice-wait .btn {background:#171a1f;border-color:#3a424e;color:#e8eaee;}@media(max-width:640px) {.knowledge-workspace .kw-onlyoffice-wait h2 {font-size:15.5px;} .knowledge-workspace .kw-onlyoffice {min-height:420px;height:calc(100vh - 190px);} .knowledge-workspace .kw-onlyoffice-frame {min-height:360px;}}

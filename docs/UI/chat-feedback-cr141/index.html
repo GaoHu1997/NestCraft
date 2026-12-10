@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="ui-revision" content="UI-CR141-v4.1-cancel">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · AI 会话反馈修复设计</title>
+  <link rel="icon" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../chat-runtime-bug034/style.css">
+  <link rel="stylesheet" href="../chat-dispatch-cr130/review.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="../workbench-v4/scrollbar.js" defer></script>
+  <script src="design.js" defer></script>
+</head>
+<body>
+  <div class="review-bar">
+    <span>UI-CR141-v4 · 合成设计</span>
+    <label>场景<select id="scenario" aria-label="设计场景">
+      <option value="pending">审批等待</option><option value="complete">结果已交付</option>
+      <option value="partial">部分失败</option><option value="denied">用户拒绝</option>
+      <option value="expired">审批过期</option><option value="stopped">已停止</option>
+      <option value="approval-channel">审批未送达</option><option value="approval-send-failed">提交审批失败</option><option value="server-pending">服务器审批等待</option>
+      <option value="server-result">服务器命令已回注</option><option value="server-denied">服务器请求被拒绝</option><option value="server-error">服务器非零退出</option>
+      <option value="server-revoked">服务器授权已撤销</option><option value="fallback">主会话收尾失败</option>
+      <option value="server-cancelled">服务器请求已取消</option><option value="server-dispatched-stop">已派发后停止等待</option>
+      <option value="concurrent">两个子任务并发审批</option><option value="background">后台会话待审批</option>
+      <option value="save-failed">回复保存失败</option>
+      <option value="title">任务摘要标题</option><option value="title-first">首条消息与历史标题</option><option value="title-sidecar">后台语义标题 · v4.3</option><option value="models">模型与独立档位记忆</option>
+      <option value="logos">创建即目标 Logo</option><option value="artifact">平台图片交付</option>
+      <option value="artifact-denied">产物导出被拒绝</option><option value="scroll">长文与嵌套滚动</option>
+    </select></label>
+    <label id="server-cancel-case" hidden>取消来源<select id="server-cancel-reason" aria-label="服务器取消来源">
+      <option value="cli-request-cancelled">CLI 取消本次请求</option><option value="cli-connection-lost">CLI 工具连接断开</option>
+      <option value="cli-run-ended">CLI 原轮结束</option><option value="cli-child-stopped">CLI 子运行停止</option><option value="parent-stopped">父会话停止</option>
+    </select></label>
+    <button id="theme" type="button">深色</button>
+    <button id="title-drawer" type="button" hidden aria-expanded="false">会话历史</button>
+    <button id="title-many" type="button" hidden>演示长列表</button>
+  </div>
+  <header class="app-head"><img src="../brand-assets-v2/favicon.png" alt=""><b>栖造 NestCraft</b><span class="muted">项目会话</span></header>
+  <main class="workspace" data-layout="workbench">
+    <aside class="history"><div class="history-head"><b>会话历史</b></div><div class="review-history-list" tabindex="0"><button id="history-title" class="history-row active">三个 CLI 分别生成图片</button><button class="history-row">核对服务器 Docker 状态</button><button class="history-row">整理项目发布说明</button><div id="title-many-rows"></div></div><div class="history-foot">全部记录均为合成演示</div></aside>
+    <section class="conversation" aria-label="项目会话">
+      <header class="chat-head"><b id="chat-title">三个 CLI 分别生成图片</b><span class="muted">栖造平台</span></header>
+      <div class="message-area"><div id="messages" class="messages" tabindex="0" aria-label="会话消息"></div></div>
+      <div class="composer-wrap">
+        <div id="approval-slot" aria-label="输入区待审操作" hidden></div>
+        <div id="conversation-input" class="composer">
+          <textarea id="draft" rows="2" placeholder="描述你想构建的内容" aria-label="消息输入">保留这段尚未发送的草稿</textarea>
+          <div class="composer-tools"><div class="leading"><button class="runtime" aria-label="当前运行时"><img src="../brand-assets-v2/favicon.png" alt="">完全访问</button></div><div class="trailing"><button id="model-trigger" class="model" aria-label="选择模型" aria-haspopup="dialog" aria-expanded="false"><span id="model-label">示例供应商 · 模型 A</span><span id="effort-label" class="effort">High</span><span>⌄</span></button><button class="send" aria-label="发送演示消息">↑</button></div></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <section id="model-popup" class="popover model-popup" role="dialog" aria-label="选择模型" hidden>
+    <header><b>模型</b><span id="popup-choice" class="muted">模型 A · High</span><button id="model-close" aria-label="关闭模型选择">×</button></header>
+    <label class="search-label"><input id="model-search" class="model-search" type="search" placeholder="搜索模型…" aria-label="搜索模型"></label>
+    <div class="model-grid"><div id="providers" class="model-providers" aria-label="模型供应商"></div><div id="models" class="model-list" aria-label="可用模型"></div></div>
+    <div class="model-level"><div class="level-head"><b>思考等级</b><span id="level-value">High</span></div><input id="effort-range" type="range" min="0" max="3" value="3" step="1" aria-label="思考等级"><div id="levels" class="level-buttons"></div></div>
+    <p id="model-feedback" class="model-feedback" role="status" hidden></p>
+  </section>
+  <dialog id="artifact-modal" class="artifact-modal" aria-modal="true" aria-labelledby="artifact-modal-title"><header><b id="artifact-modal-title">玄武湖风景图.png · 合成预览</b><button id="artifact-close" aria-label="关闭图片预览">×</button></header><div id="artifact-large" class="artifact-large"></div><p class="artifact-modal-note">设计占位图，PNG／1672 × 941 为合成场景属性；不是本轮真实生图结果。</p></dialog>
+</body>
+</html>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "@/api";
 import { useApp, routeKey } from "@/store/app";
 import type { Route } from "@/store/app";
@@ -10,21 +10,25 @@ import { usePaneWidth, ResizeHandle, PaneToggle } from "@/components/pane-resize
 import { TopWindowTabsDropdown, useTopWindowTabs } from "@/components/top-window-tabs";
 import { useWindowChrome } from "@/store/window-chrome";
 import { OverviewHome } from "@/modules/overview/OverviewHome";
-import { ChatPanel } from "@/modules/chat/ChatPanel";
 import type { ChatController } from "@/modules/chat/ChatPanel";
 import { ProjectChatHost } from "@/modules/workbench/ProjectChatHost";
 import { officeFileList } from "@/modules/office/office-model";
 import { useOfficeVersion } from "@/modules/office/OfficeFileTree";
 import { onLocate } from "@/modules/locate";
-import * as ProjectsModule from "@/modules/projects";
-import * as KnowledgeModule from "@/modules/knowledge";
-import * as ServersModule from "@/modules/servers";
-import { observeServerChanges } from "@/modules/servers/HostList";
+import { HostList, observeServerChanges } from "@/modules/servers/HostList";
 import { osLabel, osLogoSrc } from "@/modules/servers/hostVisual";
-import { OperationApprovals, type ApprovalReceipt } from "@/modules/servers/OperationApproval";
+import { OperationApprovals, reconcilePendingApprovals, type ApprovalReceipt } from "@/modules/servers/OperationApproval";
 import { requestDeploymentSelection } from "@/modules/servers/deploymentSelection";
 import { SettingsCenter } from "@/modules/settings";
 import { UpdateBadge } from "@/modules/update/UpdateBadge";
+import "@/modules/servers/servers.css";
+
+const ProjectHome = lazy(() => import("@/modules/projects/ProjectHome").then(module => ({ default: module.ProjectHome })));
+const ProjectWorkspace = lazy(() => import("@/modules/projects/Workspace").then(module => ({ default: module.ProjectWorkspace })));
+const KnowledgeHome = lazy(() => import("@/modules/knowledge/KnowledgeHome").then(module => ({ default: module.Home })));
+const KnowledgeReader = lazy(() => import("@/modules/knowledge/Reader").then(module => ({ default: module.Reader })));
+const ServerWorkbench = lazy(() => import("@/modules/servers").then(module => ({ default: module.Workbench })));
+const ChatPanel = lazy(() => import("@/modules/chat/ChatPanel").then(module => ({ default: module.ChatPanel })));
 
 const NAV_ITEMS = [
   // CR-078：主菜单「工作台」更名「概览」，路由键 workbench 保持不变；图标 grid → layout。
@@ -137,17 +141,14 @@ export default function App() {
       const sequence = ++requested;
       const revision = approvalRevision.current;
       api.serverPendingApprovals()
-        .then(list => {
+        .then(pending => {
           if (!alive || sequence <= applied || revision !== approvalRevision.current) return;
           applied = sequence;
           setApprovalLoadState("ready");
+          const list = pending.filter(item => item.approvalRoute !== "chat");
           if (list.some(item => !observedApprovals.current.has(item.id))) setApprovalQueueOpen(true);
           observedApprovals.current = new Set(list.map(item => item.id));
-          setApprovals(previous => {
-            const inFlight = previous.find(item => item.id === approvalInFlight.current);
-            const next = inFlight && !list.some(item => item.id === inFlight.id) ? [...list, inFlight] : list;
-            return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
-          });
+          setApprovals(previous => reconcilePendingApprovals(previous, list, approvalInFlight.current));
         })
         .catch(() => { if (alive) setApprovalLoadState("error"); });
     };
@@ -306,19 +307,46 @@ export default function App() {
   );
 }
 
-function WindowContent({ route, visible }: { route: Route; visible: boolean }) {
-  if (route.page === "project") return <ProjectWindow projectId={route.projectId} tab={route.tab} visible={visible} />;
-  if (route.page === "knowledge-lib") return <KnowledgeModule.Reader libId={route.libId} noteId={route.noteId} visible={visible} />;
-  if (route.page === "server") return <ServersModule.Workbench hostId={route.hostId} visible={visible} />;
-  return <HomeWindow route={route} visible={visible} />;
+function ContentLoading({ failed = false }: { failed?: boolean }) {
+  return <div className="startup-screen" data-scope="pane" data-state={failed ? "error" : "loading"} role="status" aria-busy={!failed}>
+    <div className="startup-content">
+      {!failed && <div className="startup-indicator" aria-hidden="true" />}
+      <h1 className="startup-name">栖造 NestCraft</h1>
+      <p className="startup-message">{failed ? "工作台加载失败，请重新加载。" : "正在打开工作台…"}</p>
+      {failed && <button className="startup-retry" type="button" onClick={() => window.location.reload()}>重新加载</button>}
+    </div>
+  </div>;
 }
 
-function HomeWindow({ route, visible }: { route: Route; visible: boolean }) {
+class DeferredContent extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? <ContentLoading failed /> : <Suspense fallback={<ContentLoading />}>{this.props.children}</Suspense>;
+  }
+}
+
+function WindowContent({ route, visible }: { route: Route; visible: boolean }) {
+  if (route.page === "project") return <DeferredContent><ProjectWindow projectId={route.projectId} tab={route.tab} visible={visible} /></DeferredContent>;
+  if (route.page === "knowledge-lib") return <DeferredContent><KnowledgeReader libId={route.libId} noteId={route.noteId} visible={visible} /></DeferredContent>;
+  if (route.page === "server") return <DeferredContent><ServerWorkbench hostId={route.hostId} visible={visible} /></DeferredContent>;
+  return <HomeWindow page={route.page} />;
+}
+
+type HomePage = Extract<Route, { page: "workbench" | "projects" | "knowledge" | "servers" }>["page"];
+
+function HomeWindow({ page }: { page: HomePage }) {
+  const [visited, setVisited] = useState<HomePage[]>(["workbench"]);
+  if (!visited.includes(page)) setVisited([...visited, page]);
   return <div className="nc-home-window">
-    <section hidden={route.page !== "workbench"}><OverviewHome /></section>
-    <section hidden={route.page !== "projects"}><ProjectsModule.Home /></section>
-    <section hidden={route.page !== "knowledge"}><KnowledgeModule.Home /></section>
-    <section hidden={route.page !== "servers"}><ServersModule.Home /></section>
+    <section hidden={page !== "workbench"}><OverviewHome /></section>
+    {visited.includes("projects") && <section hidden={page !== "projects"}><DeferredContent><ProjectHome /></DeferredContent></section>}
+    {visited.includes("knowledge") && <section hidden={page !== "knowledge"}><DeferredContent><KnowledgeHome /></DeferredContent></section>}
+    {visited.includes("servers") && <section hidden={page !== "servers"}><HostList /></section>}
   </div>;
 }
 
@@ -386,7 +414,7 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Ex
           restoreSidebarDraft.current = !showSidebar;
         }
       }}>
-      <div className="nc-project-content"><ProjectsModule.Workspace projectId={projectId} tab={tab} visible={visible} chatController={chatController} chatSlotRef={setWorkbenchChatSlot} /></div>
+      <div className="nc-project-content"><ProjectWorkspace projectId={projectId} tab={tab} visible={visible} chatController={chatController} chatSlotRef={setWorkbenchChatSlot} /></div>
       {project && <aside {...ai.paneProps} hidden={!showSidebar} className={`${ai.paneProps.className} nc-chat-host`} style={ai.style}>
         <ResizeHandle pane={ai} label="AI 侧栏" />
         <div ref={setSidebarChatSlot} className="project-chat-slot" data-project-chat-slot="sidebar" />

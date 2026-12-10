@@ -1,0 +1,21 @@
+import ts from 'typescript';
+import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {join,relative,resolve,sep} from 'node:path';
+
+const root=resolve(import.meta.dirname,'..');
+const sha=file=>createHash('sha256').update(readFileSync(file)).digest('hex');
+const config=join(root,'tsconfig.json');
+const source=ts.readConfigFile(config,ts.sys.readFile);
+if(source.error)throw new Error(ts.flattenDiagnosticMessageText(source.error.messageText,'\n'));
+const options=ts.parseJsonConfigFileContent(source.config,ts.sys,root);
+const roots=['src/modules/orchestration/FlowCanvas.tsx','src/modules/orchestration/RunView.tsx','src/vite-env.d.ts'].map(file=>join(root,file));
+const program=ts.createProgram(roots,options.options);
+const diagnostics=[...options.errors,...ts.getPreEmitDiagnostics(program)].map(item=>({file:item.file?relative(root,item.file.fileName).replaceAll('\\','/'):null,line:item.file&&item.start!==undefined?item.file.getLineAndCharacterOfPosition(item.start).line+1:null,code:item.code,message:ts.flattenDiagnosticMessageText(item.messageText,'\n')}));
+const inputs=program.getSourceFiles().filter(file=>!file.isDeclarationFile&&resolve(file.fileName).startsWith(root+sep)).map(file=>({file:relative(root,file.fileName).replaceAll('\\','/'),sha256:sha(file.fileName)}));
+const output=resolve(process.env.CR143_GEOMETRY_EVIDENCE??join(root,'docs/Test/cr143-return-geometry'),'typecheck');
+mkdirSync(output,{recursive:true});
+writeFileSync(join(output,'verification-source.mjs'),readFileSync(import.meta.filename));
+writeFileSync(join(output,'results.json'),JSON.stringify({scope:'FEAT-031 FlowCanvas、RunView及真实导入依赖，仓库原strict选项',roots,compilerConfigHash:sha(config),verificationHash:sha(import.meta.filename),inputs,diagnostics,passed:diagnostics.length===0},null,2)+'\n');
+console.log(JSON.stringify({passed:diagnostics.length===0,files:inputs.length,diagnostics}));
+process.exitCode=diagnostics.length?1:0;

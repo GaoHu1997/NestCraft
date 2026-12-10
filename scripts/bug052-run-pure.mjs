@@ -1,0 +1,20 @@
+// 不运行浏览器；只验证正式导出的纯数据投影和内存runtime。
+import { build } from "esbuild";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { resolve, dirname } from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const out = resolve(root, "docs/Test/bug052-integration");
+await mkdir(out, { recursive: true });
+const sources = ["src/modules/chat/MessageList.tsx", "src/modules/chat/SubagentPanel.tsx", "src/modules/chat/sessionRuntime.ts", "scripts/bug052-checks.ts", "scripts/bug052-fixtures.ts"];
+const hash = async () => Object.fromEntries(await Promise.all(sources.map(async f => [f, createHash("sha256").update(await readFile(resolve(root, f))).digest("hex")])));
+const before = await hash();
+await build({ absWorkingDir: root, entryPoints: ["scripts/bug052-checks.ts"], outfile: resolve(out, "pure-checks.cjs"), bundle: true, platform: "node", format: "cjs", target: "node20", alias: { "@": resolve(root, "src") }, loader: { ".css": "empty" }, logLevel: "warning" });
+const module = await import(pathToFileURL(resolve(out, "pure-checks.cjs")).href);
+const results = module.checks();
+const after = await hash();
+const report = { executedAt: new Date().toISOString(), scope: "pure projection and in-memory runtime only; not backend dispatch, database, CLI or UI", sourceStable: JSON.stringify(before) === JSON.stringify(after), before, after, results, passed: results.filter(r => r.passed).length, total: results.length, visual: "unverified" };
+await writeFile(resolve(out, "pure-results.json"), JSON.stringify(report, null, 2));
+console.log(JSON.stringify(report, null, 2));
+if (report.passed !== report.total || !report.sourceStable) process.exitCode = 1;

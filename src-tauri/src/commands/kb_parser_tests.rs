@@ -62,3 +62,59 @@ pub(super) fn test_docx()->Vec<u8>{package(&[("[Content_Types].xml","<Types/>"),
  let bytes=test_docx();assert_eq!(ooxml(&bytes,"docx",&AtomicBool::new(true)).unwrap_err(),"CANCELLED");
 }
 #[test]fn cancelled_parse_is_not_publishable_metadata(){let temp=std::env::temp_dir().join(format!("cr117-parser-{}.pdf",uuid::Uuid::new_v4()));std::fs::write(&temp,synthetic_pdf(true)).unwrap();let result=parse(&mut File::open(&temp).unwrap(),"synthetic.pdf",&AtomicBool::new(true));std::fs::remove_file(&temp).unwrap();assert_eq!(result.unwrap_err(),"CANCELLED");}
+
+// CR-142: OPC internal relationship targets are package URIs, not OS file paths.
+#[test]
+fn cr142_xlsx_package_root_relationship_reaches_public_parser() {
+    let workbook = format!("<workbook xmlns='{X}' xmlns:r='{R}'><sheets><sheet name='原生证据' r:id='rId1'/></sheets></workbook>");
+    let relations = format!("<Relationships xmlns='{REL}'><Relationship Id='rId1' Type='{R}/worksheet' Target='/xl/worksheets/sheet1.xml'/></Relationships>");
+    let sheet = format!("<worksheet xmlns='{X}'><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>数据卡片是指保留原始单元格来源并明确口径的记录。</t></is></c></row></sheetData></worksheet>");
+    let types = "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/><Default Extension='xml' ContentType='application/xml'/><Override PartName='/xl/workbook.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/><Override PartName='/xl/worksheets/sheet1.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'/></Types>";
+    let root_rel = format!("<Relationships xmlns='{REL}'><Relationship Id='rId1' Type='{R}/officeDocument' Target='xl/workbook.xml'/></Relationships>");
+    let bytes = package(&[("[Content_Types].xml", types), ("_rels/.rels", &root_rel), ("xl/workbook.xml", &workbook), ("xl/_rels/workbook.xml.rels", &relations), ("xl/worksheets/sheet1.xml", &sheet)]);
+    let temp = std::env::temp_dir().join(format!("cr142-root-{}.xlsx", uuid::Uuid::new_v4()));
+    std::fs::write(&temp, bytes).unwrap();
+    let parsed = parse(&mut File::open(&temp).unwrap(), "root.xlsx", &AtomicBool::new(false)).unwrap();
+    std::fs::remove_file(&temp).unwrap();
+    assert_eq!(parsed.coverage, "text_ready", "{}", parsed.warning);
+    assert_eq!(parsed.blocks.len(), 1);
+    assert!(parsed.blocks[0].text.contains("数据卡片是指保留原始单元格来源"));
+    assert_eq!(parsed.blocks[0].locator["partUri"], "xl/worksheets/sheet1.xml");
+    assert_eq!(parsed.blocks[0].locator["sheetName"], "原生证据");
+    assert_eq!(parsed.blocks[0].locator["cellRange"], "A1");
+}
+#[test]
+fn cr142_internal_targets_normalize_relative_and_package_root_uris() {
+    for (base, value, expected) in [
+        ("xl/workbook.xml", "worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
+        ("xl/workbook.xml", "/xl/worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
+        ("xl/workbook.xml", "./worksheets/../worksheets/sheet1.xml", "xl/worksheets/sheet1.xml"),
+        ("ppt/presentation.xml", "/ppt/slides/slide1.xml", "ppt/slides/slide1.xml"),
+        ("xl/worksheets/sheet1.xml", "../sharedStrings.xml", "xl/sharedStrings.xml"),
+        ("xl/workbook.xml", "/xl/worksheets/../sharedStrings.xml", "xl/sharedStrings.xml"),
+    ] { assert_eq!(target(base, value).unwrap(), expected, "{base} -> {value}"); }
+}
+#[test]
+fn cr142_internal_targets_reject_external_empty_and_root_escape() {
+    for value in ["", " ", "/", ".", "..", "/..", "/../secret.xml", "../../secret.xml", "//server/share.xml", "///xl/worksheets/sheet1.xml", "http://example.invalid/evil.xml", "https://example.invalid/evil.xml", "file:///secret.xml", "C:/secret.xml", "C:\\secret.xml", "xl\\worksheets\\sheet1.xml", "\0", "worksheets//sheet1.xml", "worksheets/", " /xl/worksheets/sheet1.xml"] {
+        assert!(target("xl/workbook.xml", value).is_err(), "must reject {value:?}");
+    }
+}
+#[test]
+fn cr142_external_relationships_are_not_resolved_or_loaded() {
+    let relation = format!("<Relationships xmlns='{REL}'><Relationship Id='internal' Target='/xl/worksheets/sheet1.xml'/><Relationship Id='remote' TargetMode='External' Target='https://example.invalid/private.xml'/><Relationship Id='local' TargetMode='External' Target='file:///private.xml'/></Relationships>");
+    let mut parts = BTreeMap::new();
+    parts.insert("xl/_rels/workbook.xml.rels".into(), relation.into_bytes());
+    let resolved = relations(&parts, "xl/workbook.xml", &AtomicBool::new(false)).unwrap();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved["internal"], "xl/worksheets/sheet1.xml");
+    assert!(!resolved.contains_key("remote") && !resolved.contains_key("local"));
+}
+#[test]
+fn cr142_package_root_relationship_never_reads_outside_zip() {
+    let workbook = format!("<workbook xmlns='{X}' xmlns:r='{R}'><sheets><sheet name='合成' r:id='rId1'/></sheets></workbook>");
+    let relation = format!("<Relationships xmlns='{REL}'><Relationship Id='rId1' Target='/outside-sheet.xml'/></Relationships>");
+    let bytes = package(&[("[Content_Types].xml", "<Types/>"), ("xl/workbook.xml", &workbook), ("xl/_rels/workbook.xml.rels", &relation)]);
+    let error = ooxml(&bytes, "xlsx", &AtomicBool::new(false)).unwrap_err();
+    assert!(error.contains("缺少outside-sheet.xml"), "{error}");
+}

@@ -26,7 +26,7 @@
 - `api/index.ts`：扩展类型与 `createProject/updateProject/kbUpdateMeta` 签名；新增可选参数保持向后兼容。
 - 项目管理 `ProjectHome.tsx`：
   - 搜索 placeholder、过滤范围扩展；副标题「双击卡片或点击「打开」进入项目；点击编辑修改项目信息」；双击卡片进入（`onDoubleClick`），保留「打开」按钮。
-  - 卡片：描述用 `description`（空则回退 rootUri 弱化显示）；标签 `tags` + `N 个运行`（runningCount>0）；进度条 `storyDone/storyTotal`；负责人首字母圆 + 姓名；更新时间；打开。
+  - 卡片：描述用 `description`，空描述不渲染正文及对应title，不回退 `rootUri`；标签 `tags` + `N 个运行`（runningCount>0）；进度条 `storyDone/storyTotal`；负责人首字母圆 + 姓名；更新时间；打开。2026-12-08 [CR-144](../PRD/CR-144-启动项目显示与AI子智能体反馈.md)替代原“空则回退rootUri”方案；软件尚未按本次修订修改。既有路径位置只作用户可读显示转换，不改变存储／磁盘访问规范路径；验收见STORY-096的AC-CR144-001-02～03，先补可视稿再正式实现。
   - 删除入口从卡片底部移到「编辑项目」弹窗底部（避免与设计稿底部三元素冲突，功能不丢）。
   - `ProjectFormModal`：启用 负责人/项目描述/标签（逗号或顿号分隔）输入并提交。
 - 知识库 `KnowledgeHome.tsx`：单列卡片；「描述 · 负责人」；授权项目名标签（由 grants 映射项目名）；篇数·更新时间（updatedAt 由 revision/文件时间近似或用最后扫描时间，缺则显示篇数）；操作保留 图标/管理授权/进入，重新扫描与删除收进次级；新增「编辑信息」入口设置 owner/description。

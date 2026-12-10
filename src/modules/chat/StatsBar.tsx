@@ -1,4 +1,5 @@
-import { useChatOverlay } from "./overlay";
+import { useEffect } from "react";
+import { ChatConfigPopup, useChatOverlay } from "./overlay";
 import { formatDur } from "./sessionRuntime";
 import "./stats-bar.css";
 
@@ -171,6 +172,12 @@ export function StatsBar(props: { data: StatsData }) {
   const { total, partialTotal, cacheHitPct, contextUsed, contextLimit, ctxPct } = data;
   const find = (id: StatGroupId) => view.groups.find(g => g.id === id);
   const session = find("session"), tokens = find("tokens"), context = find("context");
+  const hasSession = Boolean(session), hasTokens = Boolean(tokens), hasContext = Boolean(context);
+  useEffect(() => {
+    if ((open === "session" && !hasSession) || (open === "tokens" && !hasTokens) || (open === "context" && !hasContext)) {
+      overlay.close(false);
+    }
+  }, [open, hasSession, hasTokens, hasContext, overlay.close]);
   // CR-101 R-CR101-1：三组全无可信数据时整条不渲染——不输出容器、不留 padding／min-height
   // 空白、不提供只能打开空浮层的入口。可信零值仍会生成片段，因此不会被这里误隐藏。
   if (!session && !tokens && !context) return null;
@@ -191,6 +198,7 @@ export function StatsBar(props: { data: StatsData }) {
       <span className="chat-stat-wrap chat-session-stat-wrap">
         <button
           className={`chat-stat-btn ${open === "session" ? "on" : ""}`}
+          ref={button => overlay.registerTrigger("session", button)}
           aria-label="会话统计"
           aria-expanded={open === "session"}
           title="会话统计"
@@ -200,7 +208,7 @@ export function StatsBar(props: { data: StatsData }) {
           {groupText(session)}
         </button>
         {open === "session" && (
-          <div className="chat-stat-pop" data-chat-overlay="session" role="dialog" aria-label="会话统计详情">
+          <ChatConfigPopup name="session" className="chat-stat-pop" label="会话统计详情">
             <div className="chat-stat-pop-head">
               <b>会话统计</b>
               <span className="muted">{props.data.scopeLabel ? `${props.data.scopeLabel}${props.data.running ? " · 运行中" : ""}` : data.msgs != null ? `${data.msgs} 条消息` : unknown}</span>
@@ -215,7 +223,7 @@ export function StatsBar(props: { data: StatsData }) {
               <Row label="输出速度（TPS）" value={tpsLabel ?? unknown} />
             </div>
             </div>
-          </div>
+          </ChatConfigPopup>
         )}
       </span>
       )}
@@ -224,6 +232,7 @@ export function StatsBar(props: { data: StatsData }) {
       <span className="chat-stat-wrap">
         <button
           className={`chat-stat-btn ${open === "tokens" ? "on" : ""}`}
+          ref={button => overlay.registerTrigger("tokens", button)}
           aria-label="Token 用量"
           aria-expanded={open === "tokens"}
           title="Token 用量"
@@ -233,7 +242,7 @@ export function StatsBar(props: { data: StatsData }) {
           {groupText(tokens)}
         </button>
         {open === "tokens" && (
-          <div className="chat-stat-pop" data-chat-overlay="tokens" role="dialog" aria-label="Token 用量详情">
+          <ChatConfigPopup name="tokens" className="chat-stat-pop" label="Token 用量详情">
             <div className="chat-stat-pop-head">
               <b>Token 用量</b>
               <span className="muted">{total != null ? `${total.toLocaleString()} tok` : partialTotal != null ? `已知部分 ${partialTotal.toLocaleString()} tok（部分字段未上报）` : unknown}</span>
@@ -246,7 +255,7 @@ export function StatsBar(props: { data: StatsData }) {
               <Row label="输出" value={data.tokensOut != null ? `${fmtTok(data.tokensOut)} tok` : unknown} />
             </div>
             </div>
-          </div>
+          </ChatConfigPopup>
         )}
       </span>
       )}
@@ -255,6 +264,7 @@ export function StatsBar(props: { data: StatsData }) {
       <span className="chat-stat-wrap">
         <button
           className={`chat-stat-btn ${open === "context" ? "on" : ""}`}
+          ref={button => overlay.registerTrigger("context", button)}
           aria-label="上下文用量"
           aria-expanded={open === "context"}
           title="上下文用量"
@@ -264,7 +274,7 @@ export function StatsBar(props: { data: StatsData }) {
           {groupText(context)}
         </button>
         {open === "context" && (
-          <div className="chat-stat-pop" data-chat-overlay="context" role="dialog" aria-label="上下文详情">
+          <ChatConfigPopup name="context" className="chat-stat-pop" label="上下文详情">
             <div className="chat-stat-pop-head">
               <b>上下文</b>
               <span className="muted">
@@ -283,7 +293,7 @@ export function StatsBar(props: { data: StatsData }) {
             </div>
             <div className="chat-stat-rows"><Row label="系统提示词" value="未上报" /><Row label="工具定义" value="未上报" /><Row label="对话消息" value="未上报" /></div>
             </div>
-          </div>
+          </ChatConfigPopup>
         )}
       </span>
       )}

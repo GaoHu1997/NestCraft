@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import type { PendingApproval, DeploymentApprovalView } from "@/api";
 import { DeploymentApprovalContent, DeploymentApprovalJob, softwareDeployment, deploymentApprovalResult } from "./DeploymentApprovalContent";
 import "./OperationApproval.css";
@@ -31,6 +31,15 @@ const resultStates: Record<string, { label: string; tone: "success" | "failed" |
 };
 
 export type ApprovalReceipt = { item: PendingApproval; status: string; message?: string; deployment?: DeploymentApprovalView | null };
+
+export function reconcilePendingApprovals(previous: PendingApproval[], received: PendingApproval[], busyId: string | null): PendingApproval[] {
+  const busy = busyId === null ? undefined : previous.find(item => item.id === busyId);
+  const next = busy && !received.some(item => item.id === busyId) ? [...received, busy] : received;
+  if (previous.length !== next.length) return next;
+  if (next.length === 0 || previous === next) return previous;
+  return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+}
+
 const unconfirmed = { label: "结果未确认", tone: "unknown", message: "未收到可确认的审批结果，请核对实际状态。请勿重试原申请。" } as const;
 const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 
@@ -57,21 +66,24 @@ export function OperationApprovals({ items, busy, receipts = [], decide, onClose
   const pending = items.filter(item => !byId.has(item.id));
   const queue = [...pending, ...[...byId.values()].map(receipt => receipt.item)].sort((a, b) => b.createdAt - a.createdAt);
   const visible = queue.length > 0 || open;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!visible || !open || !dialog) return;
     const previous = document.activeElement;
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
+    dialog.setAttribute("aria-modal", "true");
     listRef.current?.focus({ preventScroll: true });
     return () => {
-      dialog.close();
+      dialog.removeAttribute("aria-modal");
+      if (dialog.open) dialog.close();
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
     };
   }, [visible, open]);
 
   if (!visible) return null;
   return <div className="srv-operation-approvals"><dialog ref={dialogRef} className="modal nc-dialog nc-dialog-auto" aria-labelledby={titleId}
-    aria-modal="true" onCancel={event => { event.preventDefault(); onClose(); }}>
+    onClose={event => { if (!event.currentTarget.open) event.currentTarget.removeAttribute("aria-modal"); }}
+    onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className="modal-head"><div><h2 id={titleId}>运维操作待审批</h2>
       <span>{pending.length ? `AI 提交了 ${pending.length} 条请求，请逐项决定` : receipts.some(receipt => receipt.status === "unconfirmed") ? "当前显示申请结果" : "当前显示申请终态"}</span></div>
       <button type="button" className="modal-close" onClick={onClose} aria-label="关闭">×</button>

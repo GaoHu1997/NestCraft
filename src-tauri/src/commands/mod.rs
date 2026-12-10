@@ -11,6 +11,7 @@ pub mod execution_evidence_host;
 pub mod execution_verification;
 pub mod orchestration;
 pub mod chat;
+pub(crate) mod chat_worktree;
 pub(crate) mod executor_capabilities;
 pub(crate) mod external_chat;
 pub(crate) mod grok;
@@ -34,14 +35,19 @@ pub mod model_probe;
 // CR-115：平台主代理派发 CLI 子智能体（只启动 CLI，平台 runtime 不执行）
 pub mod subagent;
 pub(crate) mod codex_child_dispatch;
+pub(crate) mod cli_ssh_approval;
+#[doc(hidden)]
+pub mod child_dispatch_stdio;
 pub mod platform_agent;
 pub(crate) mod platform_context;
 pub(crate) mod platform_turn_lifecycle;
 pub mod projects;
+pub mod requirement_orchestration;
 pub(crate) mod model_route;
 pub(crate) mod model_routing;
 pub(crate) mod model_routing_gateway;
 pub mod image_gen;
+pub(crate) mod image_artifacts;
 pub mod providers;
 // CR-078：概览页日程与待办
 pub mod schedule;

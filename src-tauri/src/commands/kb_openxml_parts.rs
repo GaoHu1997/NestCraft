@@ -21,6 +21,136 @@ pub(super) fn embedded_relationship_source(name: &str) -> Option<String> {
     Some(source)
 }
 
+/// OLE 复合文档（CFB）头部签名。CR-142 第 3 条：`embeddings/` 下的真实 OLE 对象。
+const OLE_SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+/// `embeddings/` 下、非 ZIP 嵌入包的 OLE 复合文档候选。
+/// 扩展名必须是 `.bin`／`.ole`，避免把未知二进制误当 OLE 放行。
+pub(super) fn ole_part(name: &str) -> bool {
+    if !is_embedding(name) || embedded_format(name).is_some() { return false; }
+    name.rsplit_once('.')
+        .map(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "bin" | "ole"))
+        .unwrap_or(false)
+}
+
+/// 严格解析目录/FAT/MiniFAT并实际读完每个流；只接受无活动内容的旧版Word/Excel对象。
+/// 原对象仍须由离线计划完全移除，绝不传给文档内核。
+pub(super) fn validate_ole(bytes: &[u8]) -> Result<(), String> {
+    use std::io::{Cursor, Read};
+    use super::super::onlyoffice::open_task::checkpoint;
+    if bytes.len() < 512 || bytes[..8] != OLE_SIGNATURE { return Err("OLE签名或结构无效".into()); }
+    validate_ole_chains(bytes)?;
+    let mut cfb = cfb::CompoundFile::open_strict(Cursor::new(bytes)).map_err(|_| "OLE目录或扇区表无效")?;
+    let entries: Vec<_> = cfb.walk().take(8193).map(|e|(e.path().to_owned(),e.is_stream(),e.len(),e.clsid().to_string())).collect();
+    if entries.len()>8192 { return Err("OLE目录超限".into()); }
+    let excel = cfb.is_stream("/Workbook") || cfb.is_stream("/Book");
+    let word = cfb.is_stream("/WordDocument");
+    if excel == word { return Err("OLE对象类型未知或不唯一".into()); }
+    let mut expanded=0u64;
+    for (path,stream,len,clsid) in entries {
+        checkpoint()?;
+        let name=path.to_string_lossy().to_ascii_lowercase();
+        if name.chars().any(|c|c.is_control() && !['\u{1}','\u{5}'].contains(&c)) { return Err("OLE目录含非法字符".into()); }
+        if name=="/" {
+            let allowed=if excel { ["00000000-0000-0000-0000-000000000000","00020820-0000-0000-c000-000000000046"] } else { ["00000000-0000-0000-0000-000000000000","00020906-0000-0000-c000-000000000046"] };
+            if !allowed.contains(&clsid.as_str()) { return Err("OLE对象类不受支持".into()); }
+            continue;
+        }
+        if !stream || !["/workbook","/book","/worddocument","/0table","/1table","/data","/\u{1}compobj","/\u{1}ole","/\u{1}objinfo","/\u{5}summaryinformation","/\u{5}documentsummaryinformation"].contains(&name.as_str()) {
+            return Err("OLE含宏、控件、外链或未知流".into());
+        }
+        expanded=expanded.checked_add(len).ok_or("OLE展开量异常")?;
+        if expanded>bytes.len() as u64 { return Err("OLE流累计长度越界".into()); }
+        let mut s=cfb.open_stream(&path).map_err(|_|"OLE流链无效")?;
+        let mut data=Vec::new();
+        let mut block=[0u8;65536];
+        loop { checkpoint()?;let n=s.read(&mut block).map_err(|_|"OLE流扇区无效")?;if n==0{break;}data.extend_from_slice(&block[..n]); }
+        if data.len() as u64!=len { return Err("OLE流长度不符".into()); }
+        if name=="/\u{1}ole" && (data.len()<8 || u32::from_le_bytes(data[4..8].try_into().unwrap())&1!=0) { return Err("OLE含活动链接".into()); }
+        // BIFF外部工作簿、DDE、宏页和加密记录在惰性白名单之外。
+        if name=="/workbook" || name=="/book" {
+            let mut at=0;let mut bof=false;let mut eof=false;
+            while at+4<=data.len() {
+                let id=u16::from_le_bytes(data[at..at+2].try_into().unwrap());
+                let size=u16::from_le_bytes(data[at+2..at+4].try_into().unwrap()) as usize;at+=4;
+                if at+size>data.len(){return Err("OLE工作簿记录越界".into());}
+                if [0x002f,0x01ae,0x0023,0x0017,0x00d3].contains(&id) {return Err("OLE工作簿含外链、宏或加密".into());}
+                if id==0x0809 {if size<4||!matches!(u16::from_le_bytes(data[at+2..at+4].try_into().unwrap()),0x0005|0x0010|0x0020){return Err("OLE工作簿含未知或宏子流".into());}bof=true;}
+                if id==0x0085 && (size<6 || data[at+5]!=0) {return Err("OLE工作簿含非普通工作表".into());}
+                if id==0x000a {eof=true;}
+                at+=size;
+            }
+            if at!=data.len()||!bof||!eof {return Err("OLE工作簿结构无效".into());}
+        }
+        if name=="/worddocument" {
+            if data.len()<32 || data[..2]!=[0xec,0xa5] || u16::from_le_bytes(data[10..12].try_into().unwrap())&0x8100!=0 {return Err("OLE Word正文头部无效或已加密".into());}
+        }
+        let ascii=String::from_utf8_lossy(&data).to_ascii_lowercase();
+        let wide=String::from_utf16_lossy(&data.chunks_exact(2).map(|b|u16::from_le_bytes([b[0],b[1]])).collect::<Vec<_>>()).to_ascii_lowercase();
+        if name=="/worddocument" && [ascii,wide].iter().any(|s|s.split('\u{13}').skip(1).any(|field|{let instruction=field.split(['\u{14}','\u{15}']).next().unwrap_or("").trim_start();["ddeauto","dde ","includetext ","includepicture "].iter().any(|v|instruction.starts_with(v))})) {return Err("OLE Word字段含活动或外部引用".into());}
+    }
+    Ok(())
+}
+
+fn validate_ole_chains(bytes: &[u8]) -> Result<(), String> {
+    const FREE:u32=0xffff_ffff;const END:u32=0xffff_fffe;
+    let u32at=|at:usize|->Result<u32,String>{Ok(u32::from_le_bytes(bytes.get(at..at+4).ok_or("OLE扇区表越界")?.try_into().unwrap()))};
+    let shift=u16::from_le_bytes(bytes[30..32].try_into().unwrap());
+    let version=u16::from_le_bytes(bytes[26..28].try_into().unwrap());
+    if !matches!((version,shift),(3,9)|(4,12)) || bytes[28..30]!=[0xfe,0xff] || bytes[32..34]!=[6,0] {return Err("OLE版本或扇区大小无效".into());}
+    let sector=1usize<<shift;if bytes.len()%sector!=0||bytes.len()<sector*2{return Err("OLE扇区长度无效".into());}
+    let count=bytes.len()/sector-1;
+    let sector_bytes=|id:u32|->Result<&[u8],String>{if id as usize>=count{return Err("OLE扇区越界".into());}Ok(&bytes[(id as usize+1)*sector..(id as usize+2)*sector])};
+    let values=|data:&[u8]|data.chunks_exact(4).map(|v|u32::from_le_bytes(v.try_into().unwrap())).collect::<Vec<_>>();
+    let fat_count=u32at(44)? as usize;if fat_count==0||fat_count>count{return Err("OLE FAT数量无效".into());}
+    let mut fat_ids:Vec<_>=values(&bytes[76..512]).into_iter().filter(|i|*i!=FREE).collect();
+    let mut difat=u32at(68)?;let difat_count=u32at(72)? as usize;let mut difat_seen=HashSet::new();
+    if difat_count>count{return Err("OLE DIFAT数量越界".into());}
+    for _ in 0..difat_count {if !difat_seen.insert(difat){return Err("OLE DIFAT循环".into());}let v=values(sector_bytes(difat)?);fat_ids.extend(v[..v.len()-1].iter().filter(|i|**i!=FREE).copied());difat=*v.last().unwrap();}
+    if difat_count>0&&difat!=END{return Err("OLE DIFAT链未结束".into());}
+    if fat_ids.len()!=fat_count||fat_ids.iter().copied().collect::<HashSet<_>>().len()!=fat_count{return Err("OLE FAT目录不一致".into());}
+    let mut fat=Vec::new();for id in &fat_ids{fat.extend(values(sector_bytes(*id)?));}
+    if fat.len()<count{return Err("OLE FAT缺少扇区".into());}
+    for id in &fat_ids{if fat[*id as usize]!=0xffff_fffd{return Err("OLE FAT扇区标识无效".into());}}
+    for id in &difat_seen{if fat[*id as usize]!=0xffff_fffc{return Err("OLE DIFAT扇区标识无效".into());}}
+    fn acyclic(table:&[u32],limit:usize)->Result<(),String>{
+        let mut done=vec![false;limit];
+        for start in 0..limit {if done[start]{continue;}let mut path=HashSet::new();let mut id=start as u32;
+            while id<0xffff_fffa {let i=id as usize;if i>=limit{return Err("OLE分配链越界".into());}if done[i]{break;}if !path.insert(i){return Err("OLE分配链循环".into());}id=table[i];}
+            for i in path{done[i]=true;}
+        }Ok(())
+    }
+    acyclic(&fat,count)?;
+    fn chain(table:&[u32],start:u32)->Result<Vec<u32>,String>{let mut result=Vec::new();let mut id=start;while id!=0xffff_fffe {if id as usize>=table.len()||result.len()>table.len(){return Err("OLE流链无效".into());}result.push(id);id=table[id as usize];}Ok(result)}
+    let dir_chain=chain(&fat,u32at(48)?)?;let mut directory=Vec::new();for id in &dir_chain{directory.extend_from_slice(sector_bytes(*id)?);}
+    let mini_count=u32at(64)? as usize;if mini_count>count{return Err("OLE MiniFAT数量越界".into());}
+    let mini_chain=if mini_count==0{Vec::new()}else{chain(&fat,u32at(60)?)?};if mini_chain.len()!=mini_count{return Err("OLE MiniFAT长度不符".into());}
+    let mut mini=Vec::new();for id in &mini_chain{mini.extend(values(sector_bytes(*id)?));}acyclic(&mini,mini.len())?;
+    let mut allocated:HashSet<u32>=fat_ids.into_iter().chain(difat_seen).chain(dir_chain).chain(mini_chain).collect();let mut mini_allocated=HashSet::new();
+    for entry in directory.chunks_exact(128) {
+        let kind=entry[66];if kind!=2&&kind!=5{continue;}
+        let start=u32::from_le_bytes(entry[116..120].try_into().unwrap());let len=u64::from_le_bytes(entry[120..128].try_into().unwrap());
+        if len==0{continue;}let small=kind==2&&len<4096;
+        let table=if small{&mini}else{&fat};let ids=chain(table,start)?;let unit=if small{64}else{sector} as u64;
+        if ids.len() as u64!=len.div_ceil(unit){return Err("OLE流扇区数量不符".into());}
+        let used=if small{&mut mini_allocated}else{&mut allocated};for id in ids{if !used.insert(id){return Err("OLE流扇区重叠".into());}}
+    }
+    Ok(())
+}
+
+/// OLE 关系：`oleObject`／`package` 类型，源部件是当前格式的 XML 主部件或图表，
+/// 目标是 `embeddings/` 下的 `.bin`／`.ole`。
+pub(super) fn ole_relationship(name: &str, attrs: &HashMap<String, String>) -> bool {
+    let Some(source) = relationship_source(name) else { return false; };
+    let source_ok = source == "word/document.xml"
+        || (source.starts_with("word/") && ["header", "footer", "footnotes", "endnotes"].iter().any(|p|source.trim_start_matches("word/").starts_with(p)) && source.ends_with(".xml"))
+        || (source.starts_with("ppt/slides/slide") && source.ends_with(".xml"))
+        || (source.starts_with("xl/worksheets/sheet") && source.ends_with(".xml"));
+    source_ok
+        && !attrs.get("targetmode").is_some_and(|m|!m.eq_ignore_ascii_case("Internal"))
+        && attrs.get("type").is_some_and(|kind| relationship_is(kind, "oleObject") || relationship_is(kind, "package"))
+}
+
 fn package_type(format: &str) -> &'static str {
     match format {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -219,7 +349,7 @@ impl EmbeddedLinks {
                 None
             } else { relationship_target(name, attrs.get("target").ok_or("CORRUPT: 关系缺少Target")?, names)? };
             if !external && (relationship_is(&kind, "package") || relationship_is(&kind, "oleObject")) {
-                if target.as_ref().and_then(|path| embedded_format(path)).is_none() {
+                if target.as_ref().and_then(|path| embedded_format(path)).is_none() && !(ole_relationship(name, &attrs) && target.as_ref().is_some_and(|path|ole_part(path))) {
                     return Err(restricted(name, "部件包含宏、活动对象或外部更新字段"));
                 }
             }
@@ -256,11 +386,17 @@ impl EmbeddedLinks {
             }
             let valid = self.relationships.get(&key).is_some_and(|(kind, target)| {
                 let format = target.as_ref().and_then(|path| embedded_format(path));
-                format.is_some() && if *chart {
+                (format.is_some() || (!*chart && target.as_ref().is_some_and(|p|ole_part(p)))) && if *chart {
                     format == Some("xlsx") && relationship_is(kind, "package")
                 } else { relationship_is(kind, "package") || relationship_is(kind, "oleObject") }
             });
             if !valid { return Err(restricted(source, "部件包含宏、活动对象或外部更新字段")); }
+        }
+        for ((rels,id),(kind,target)) in &self.relationships {
+            if target.as_ref().is_some_and(|p|ole_part(p)) {
+                let source=relationship_source(rels).ok_or("CORRUPT: OLE关系源无效")?;
+                if !self.references.iter().any(|(s,i,chart)|s==&source&&i==id&&!*chart) || !(relationship_is(kind,"oleObject")||relationship_is(kind,"package")) { return Err(restricted(rels,"OLE关系缺少唯一对象位置")); }
+            }
         }
         if self.external != used_external { return Err("UNSUPPORTED_RESTRICTED: 外部关系没有对应的缓存图表".into()); }
         if self.workbook_external!=self.workbook_references { return Err("UNSUPPORTED_RESTRICTED: 外链工作簿关系不完整".into()); }
@@ -347,10 +483,11 @@ impl ContentTypes {
         for name in names {
             let lower = name.to_ascii_lowercase();
             let kind = self.kind(name).unwrap_or("");
-            if ["vbaproject", "macroenabled", "oleobject", "activex"].iter().any(|v| kind.contains(v)) {
+            if ["vbaproject", "macroenabled", "activex"].iter().any(|v| kind.contains(v)) {
                 return Err(restricted(name, "部件声明包含宏或活动对象，当前不支持打开"));
             }
-            let expected = if let Some(format) = embedded_format(name) { Some(package_type(format)) }
+            let expected = if ole_part(name) { Some("application/vnd.openxmlformats-officedocument.oleobject") }
+                else if let Some(format) = embedded_format(name) { Some(package_type(format)) }
                 else if let Some(source) = embedded_relationship_source(name) {
                     if !names.contains(&source) { return Err("CORRUPT: 嵌入文档关系缺少来源部件".into()); }
                     Some("application/vnd.openxmlformats-package.relationships+xml")
@@ -361,10 +498,11 @@ impl ContentTypes {
                 else { None };
             if let Some(expected) = expected {
                 if kind != expected { return Err(restricted(name, "部件内容类型与用途不符或缺失")); }
-                if lower.ends_with(".bin") && !printers.contains(name) {
+                if printer_type(name).is_some() && !printers.contains(name) {
                     return Err(restricted(name, "打印设置缺少有效的包内关系"));
                 }
             }
+            if !ole_part(name) && kind.contains("oleobject") { return Err(restricted(name,"OLE声明与部件用途不符")); }
             if expected.is_none() && ["image/svg+xml","application/vnd.openxmlformats-officedocument.vmldrawing"].contains(&kind) {
                 return Err(restricted(name, "图形声明与包内路径不符"));
             }

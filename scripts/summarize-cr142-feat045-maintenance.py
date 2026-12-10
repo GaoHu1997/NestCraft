@@ -1,0 +1,8 @@
+"""Read-only verification of source coordinates in the native authority card after movement."""
+from pathlib import Path
+import json,hashlib
+root=Path(__file__).resolve().parents[1];run=root/'docs/Test/cr142-feat045/native/2026-12-07T16-44-17-853Z';r=json.loads((run/'result.json').read_text(encoding='utf-8'));base=Path(r['base']);assert base.parent==root/'docs/tmp'
+m=r['maintenance'];before=m['originalCard'];moved=m['movedCard'];old=next(f['text']for f in r['authorityFiles']if f['relativeUri']==before['relativeUri']);file=Path(r['libraryRoot'])/moved['relativeUri'];new=file.read_text(encoding='utf-8');assert old.split('---',2)[2]==new.split('---',2)[2],'author body bytes unchanged'
+anchor=next(a for a in moved['anchors']if a['relativeUri']=='01-claim.md');original=next(a for a in before['anchors']if a['relativeUri']=='01-claim.md');assert anchor['startByte']>original['startByte'];assert f"startByte: {anchor['startByte']}"in new;assert anchor['parseGeneration']in new;assert anchor['quote']==original['quote'];assert moved['cardId']==before['cardId']and moved['status']=='active'
+record={'scope':'native source move real IPC; file contents independently read after process ended','cardId':moved['cardId'],'oldStart':original['startByte'],'newStart':anchor['startByte'],'oldParseGeneration':original['parseGeneration'],'newParseGeneration':anchor['parseGeneration'],'quoteRetained':True,'authorBodyBytesUnchanged':True,'authorityCoordinatesMatchMovedCard':True,'file':str(file),'sha256':hashlib.sha256(file.read_bytes()).hexdigest(),'laterRewriteIndexFailed':r['fatal']}
+(run/'maintenance-summary.json').write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8');print(json.dumps(record,ensure_ascii=True))

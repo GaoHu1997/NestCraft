@@ -5,6 +5,7 @@ use super::execution_artifact_publications::{
 use super::published_inputs::{self, PublicationHost, RequiredInput, RunBinding};
 use super::*;
 use crate::commands::projects::{self, RequirementFeatureManifest};
+#[cfg(test)]
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},

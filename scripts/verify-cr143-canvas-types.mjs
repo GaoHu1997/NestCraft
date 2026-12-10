@@ -1,0 +1,20 @@
+import ts from "typescript";
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+
+const root = path.resolve(import.meta.dirname, "..");
+const configFile = path.join(root, "tsconfig.json");
+const configuration = ts.readConfigFile(configFile, ts.sys.readFile);
+if (configuration.error) throw new Error(ts.flattenDiagnosticMessageText(configuration.error.messageText, "\n"));
+const parsed = ts.parseJsonConfigFileContent(configuration.config, ts.sys, root);
+const roots = ["src/modules/orchestration/FlowCanvas.tsx", "src/modules/orchestration/NodeConfigDrawer.tsx", "src/vite-env.d.ts"].map(file => path.join(root, file));
+const program = ts.createProgram(roots, parsed.options);
+const diagnostics = [...parsed.errors, ...ts.getPreEmitDiagnostics(program)].map(item => ({ file: item.file ? path.relative(root, item.file.fileName).replaceAll("\\", "/") : null, line: item.file && item.start != null ? item.file.getLineAndCharacterOfPosition(item.start).line + 1 : null, code: item.code, message: ts.flattenDiagnosticMessageText(item.messageText, "\n") }));
+const files = program.getSourceFiles().filter(file => !file.isDeclarationFile && path.resolve(file.fileName).startsWith(root + path.sep)).map(file => ({ file: path.relative(root, file.fileName).replaceAll("\\", "/"), sha256: createHash("sha256").update(fs.readFileSync(file.fileName)).digest("hex") }));
+const output = path.join(root, "docs/Test/cr143-canvas-forms/typecheck.json");
+fs.mkdirSync(path.dirname(output), { recursive: true });
+fs.writeFileSync(output, JSON.stringify({ executedAt: new Date().toISOString(), command: "node scripts/verify-cr143-canvas-types.mjs", scope: "FlowCanvas、NodeConfigDrawer及真实导入依赖，使用仓库原strict编译选项；不是全仓类型检查", roots: roots.map(file => path.relative(root, file)), compilerOptionsHash: createHash("sha256").update(fs.readFileSync(configFile)).digest("hex"), files, diagnostics, passed: diagnostics.length === 0 }, null, 2));
+for (const diagnostic of diagnostics) console.error(`${diagnostic.file ?? "tsconfig"}:${diagnostic.line ?? 0} TS${diagnostic.code} ${diagnostic.message}`);
+console.log(JSON.stringify({ passed: diagnostics.length === 0, diagnostics: diagnostics.length, sourceFiles: files.length, output }));
+if (diagnostics.length) process.exitCode = 1;

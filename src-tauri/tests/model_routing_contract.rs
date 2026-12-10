@@ -1,5 +1,7 @@
 //! CR-118：直接编译正式路由模块的隔离契约测试；不初始化工作台数据库或受管密钥。
 //! Tauri宿主以外的配置依赖均拒绝访问。HTTP与SQLite测试使用各自临时夹具。
+// CR-141：直接使用正式库的共享图片预算，避免独立装配复制算法或引入预算桩。
+use agent_workbench_lib::commands::platform_agent;
 #[path = "../src/models.rs"]
 mod models;
 #[path = "../src/commands/model_route.rs"]

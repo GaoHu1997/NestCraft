@@ -14,6 +14,7 @@ export interface CardAnchor {
   endByte: number;
   sourceHash: string;
   status: string;
+  parseGeneration?: string;
 }
 
 export interface KnowledgeCard {
@@ -90,7 +91,7 @@ export const kbCardReviewQueue = (libraryId: string) =>
   invoke<KnowledgeCard[]>('kb_card_review_queue', { libraryId });
 export interface ExtractSummary { created: number; skipped: number; byType: Record<string, number>; }
 export interface CardSearchResult { query: string; hubs: KnowledgeCard[]; cards: KnowledgeCard[]; fallback: boolean; }
-export interface CardQuality { total: number; active: number; proposed: number; stale: number; orphan: number; duplicateAssertions: number; anchorCurrentRate: number; hubCoverage: number; }
+export interface CardQuality { total: number; active: number; proposed: number; stale: number; orphan: number; duplicateAssertions: number; anchorCurrentRate: number; hubCoverage: number; autoFailed: number; autoFailures: AutoRunFailure[]; }
 export interface HubFace { hubId: string; title: string; cardType: CardType; memberCount: number; predicates: [string, number][]; timeBuckets: [string, number][]; }
 export interface CardFaces { hubs: HubFace[]; uncategorized: number; }
 
@@ -98,6 +99,37 @@ export const kbCardsExtractModel = (libraryId: string, noteId?: string | null) =
   invoke<ExtractSummary>('kb_cards_extract_model', { libraryId, noteId: noteId ?? null });
 export const kbCardsExtract = (libraryId: string, noteId?: string | null) =>
   invoke<ExtractSummary>('kb_cards_extract', { libraryId, noteId: noteId ?? null });
+
+// CR-142 第 2 条：打开卡片视图时自动增量抽取与锚点复核。
+export interface AutoRunFailure { noteId: string; relativeUri: string; reason: string; }
+export interface AutoRunSummary {
+  documentsTotal: number; documentsDone: number; documentsAttempted: number;
+  documentsSkipped: number; documentsRemaining: number;
+  created: number; skippedDuplicate: number; failed: AutoRunFailure[]; cancelled: boolean;
+}
+export interface RecheckSummary { checked: number; relocated: number; stale: number; failed: number; }
+export const kbCardsAutoRun = async (libraryId: string, runId: string, onProgress: (summary: AutoRunSummary) => void, projectId?: string, signal?: AbortSignal) => {
+  const { Channel } = await import('@tauri-apps/api/core');
+  if (signal?.aborted) throw new Error('KB_CARD_CANCELLED');
+  const channel = new Channel<AutoRunSummary>();
+  const cancel = () => { void kbCardsAutoCancel(libraryId, runId, projectId).catch(() => {}); };
+  channel.onmessage = result => { if (signal?.aborted) cancel(); else onProgress(result); };
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    return await invoke<AutoRunSummary>('kb_cards_auto_run', { libraryId, limit: 50, runId, action: 'run', projectId: projectId ?? null, channel });
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    channel.onmessage = () => {};
+  }
+};
+export const kbCardsAutoCancel = async (libraryId: string, runId: string, projectId?: string) => {
+  const { Channel } = await import('@tauri-apps/api/core');
+  const channel = new Channel<AutoRunSummary>();
+  channel.onmessage = () => {};
+  return invoke<AutoRunSummary>('kb_cards_auto_run', { libraryId, runId, action: 'cancel', projectId: projectId ?? null, channel });
+};
+export const kbCardRecheck = (libraryId: string, projectId?: string) =>
+  invoke<RecheckSummary>('kb_card_recheck', { libraryId, projectId: projectId ?? null });
 export const kbCardsSearch = (libraryId: string, query: string, projectId?: string) =>
   invoke<CardSearchResult>('kb_cards_search', { libraryId, query, projectId: projectId ?? null });
 export const kbCardsQuality = (libraryId: string) => invoke<CardQuality>('kb_cards_quality', { libraryId });

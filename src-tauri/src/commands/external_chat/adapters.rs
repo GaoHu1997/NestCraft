@@ -24,11 +24,32 @@ impl Call {
     pub fn notification(self, wire: WireProtocol) -> Value {
         wire.notification(self.method, Some(self.params))
     }
+
+    pub(super) fn mcp_servers(mut self, servers: &[Value]) -> Self {
+        self.params["mcpServers"] = Value::Array(servers.to_vec());
+        self
+    }
 }
 
 pub(super) struct Mimo;
 pub(super) struct Dsh;
 pub(super) struct Zcode;
+pub(super) struct Kimi;
+
+impl Kimi {
+    pub fn open(cwd: &str, native: Option<&str>) -> Call {
+        match native {
+            Some(session) => Call::new("session/resume", json!({"cwd":cwd,"mcpServers":[],"sessionId":session})),
+            None => acp_new(cwd),
+        }
+    }
+
+    pub fn configuration(native: &str, model: &str, effort: Option<&str>, mode: &str) -> Vec<Call> {
+        let mut calls = vec![acp_configuration(native,"model",model),acp_configuration(native,"mode",mode)];
+        if let Some(effort) = effort { calls.push(acp_configuration(native,"thinking",effort)); }
+        calls
+    }
+}
 
 impl Mimo {
     pub fn open(cwd: &str, native: Option<&str>) -> (Call, Phase) {

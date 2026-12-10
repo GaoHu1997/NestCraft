@@ -134,7 +134,7 @@ pub async fn execution_evidence_get(window: tauri::Window, request: Request<'_>)
 }
 
 #[tauri::command]
-pub async fn execution_evidence_prepare(window: tauri::Window, request: Request<'_>) -> Result<PreparedPlan, String> {
+pub(crate) async fn execution_evidence_prepare(window: tauri::Window, request: Request<'_>) -> Result<PreparedPlan, String> {
     let i: PrepareInput = input(request.body())?;
     let _actor = TrustedEvidenceActor::from_window(&window)?;
     blocking(move || evidence::prepare_evidence_only_plan(&connect(false)?, &i.request)).await
@@ -154,7 +154,7 @@ pub async fn execution_evidence_confirm(window: tauri::Window, request: Request<
 }
 
 #[tauri::command]
-pub async fn execution_evidence_start(window: tauri::Window, request: Request<'_>) -> Result<RunView, String> {
+pub(crate) async fn execution_evidence_start(window: tauri::Window, request: Request<'_>) -> Result<RunView, String> {
     let i: StartInput = input(request.body())?;
     let actor = TrustedEvidenceActor::from_window(&window)?;
     blocking(move || {
@@ -190,7 +190,7 @@ pub async fn execution_evidence_import(window: tauri::Window, request: Request<'
 }
 
 #[tauri::command]
-pub async fn execution_evidence_settle(window: tauri::Window, request: Request<'_>) -> Result<EvidenceAssessment, String> {
+pub(crate) async fn execution_evidence_settle(window: tauri::Window, request: Request<'_>) -> Result<EvidenceAssessment, String> {
     let i: SettleInput = input(request.body())?;
     let actor = TrustedEvidenceActor::from_window(&window)?;
     blocking(move || {
@@ -214,7 +214,7 @@ pub async fn execution_evidence_query_plan(window: tauri::Window, request: Reque
 }
 
 #[tauri::command]
-pub async fn execution_evidence_query_run(window: tauri::Window, request: Request<'_>) -> Result<EvidenceAssessment, String> {
+pub(crate) async fn execution_evidence_query_run(window: tauri::Window, request: Request<'_>) -> Result<EvidenceAssessment, String> {
     let i: RunInput = input(request.body())?;
     let actor = TrustedEvidenceActor::from_window(&window)?;
     blocking(move || {
@@ -226,7 +226,7 @@ pub async fn execution_evidence_query_run(window: tauri::Window, request: Reques
 }
 
 #[tauri::command]
-pub async fn execution_evidence_query_request(window: tauri::Window, request: Request<'_>) -> Result<RequestProjection, String> {
+pub(crate) async fn execution_evidence_query_request(window: tauri::Window, request: Request<'_>) -> Result<RequestProjection, String> {
     let i: RequestInput = input(request.body())?;
     let reader = TrustedEvidenceReader::from_window(&window)?;
     blocking(move || {

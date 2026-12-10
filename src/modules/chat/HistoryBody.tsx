@@ -150,7 +150,8 @@ export function HistoryBody(props: HistoryBodyProps) {
     editingRef.current = null; setEditing(null); blurAfterComposition.current = false;
     const title = valueRef.current.trim();
     if (!title) { toast("标题不能为空", "warn"); return; }
-    if (title !== target.title) props.onRename(target, title);
+    // CR-141：同名确认也表示用户选定名称，后端须永久取消自动补标题资格。
+    props.onRename(target, title);
   };
   const startRename = (s: SessionMeta) => {
     setMenuFor(null); editingRef.current = s; valueRef.current = s.title ?? "";

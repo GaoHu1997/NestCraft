@@ -1,0 +1,7 @@
+"""Assert current published snapshot excludes all card-authority members; synthetic mode=ro DB."""
+from pathlib import Path
+import json,sqlite3,sys
+root=Path(__file__).resolve().parents[1];run=Path(sys.argv[1]).resolve();r=json.loads((run/'result.json').read_text(encoding='utf-8'));base=Path(r['base']).resolve();assert base.parent==root/'docs/tmp'and base.name.startswith('cr142-f045-native-')
+conn=sqlite3.connect((base/'data/db/workbench-smoke.db').as_uri()+'?mode=ro',uri=True);conn.row_factory=sqlite3.Row;lib=r['libraryId'];gen=conn.execute('SELECT activeGeneration FROM kb_snap_control WHERE libraryId=?',[lib]).fetchone()[0];members=[dict(m)for m in conn.execute('SELECT * FROM kb_snap_member WHERE libraryId=? AND generation=?',[lib,gen])];excluded=[m for m in members if '.cards'in m['relativeUri'].split('/')];assert not excluded,'card assets found in current snapshot';conn.close();cards=Path(r['libraryRoot'])/'.cards';authority=list(cards.glob('*.card.md'));assert authority,'card authority files disappeared'
+report={'scope':'current generation only, smoke database mode=ro','libraryId':lib,'activeGeneration':gen,'currentMembers':members,'cardMembers':excluded,'cardAssetsExcluded':True,'authorityFilesRemain':len(authority),'allOldCardMetadataAbsentFromCurrent':True}
+(run/'snapshot-exclusions.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8');print(json.dumps({'activeGeneration':gen,'members':len(members),'cardMembers':len(excluded),'authorityFilesRemain':len(authority)}))

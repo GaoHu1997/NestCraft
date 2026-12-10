@@ -5,6 +5,7 @@ import { kbPreviewOpen, kbPreviewRead, kbPreviewClose, type KnowledgePreview } f
 import type { KnowledgeFileInfo } from '@/api';
 
 import './document-preview.css';
+import { DocumentOpenWait } from './DocumentOpenWait';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 const RANGE_SIZE = 64 * 1024;
@@ -78,13 +79,15 @@ export function previewFailure(error: unknown): { title: string; message: string
 }
 
 /** UI-CR048-KB-v7: continuous pages, bounded canvas window and IPC range reads. */
-export function PagedDocumentPreview({ libraryId, info, visible, exporting, onExport, onNavigation, requestedPage, onRefreshDirectory }: {
-  libraryId: string; info: KnowledgeFileInfo; visible: boolean; exporting?: boolean; onExport: () => void;
+export function PagedDocumentPreview({ openedAt, libraryId, info, visible, exporting, onExport, onNavigation, requestedPage, onRefreshDirectory }: {
+  openedAt?: number; libraryId: string; info: KnowledgeFileInfo; visible: boolean; exporting?: boolean; onExport: () => void;
   onNavigation: (state: PreviewNavigation | null) => void; requestedPage?: { page: number; fraction?: number; itemId?: string; sequence?: number; focus?: boolean };
   onRefreshDirectory: () => void;
 
 }) {
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'painting' | 'ready' | 'failed'>('loading');
+  const [startedAt, setStartedAt] = useState(() => openedAt ?? performance.now());
+  const abortRef = useRef<() => void>(() => undefined);
   const [error, setError] = useState('');
   const [page, setPage] = useState(1); const [pages, setPages] = useState(0);
   const [outline, setOutline] = useState<{ status: PreviewOutlineStatus; entries: PreviewOutlineEntry[] }>({ status: 'loading', entries: [] });
@@ -101,6 +104,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
   const navRef = useRef(onNavigation); navRef.current = onNavigation;
 
   const cancel = useCallback(() => {
+    abortRef.current();
     const request = requestRef.current; requestRef.current = '';
     if (request) void kbPreviewClose(libraryId, request).catch(() => undefined);
     documentRef.current = null; setPhase('failed'); setError('CANCELLED'); setOutline({ status: 'error', entries: [] }); navRef.current(null);
@@ -119,6 +123,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
       setOutline({ status: 'error', entries: [] }); navRef.current(null); void loading?.destroy().catch(() => undefined);
       void kbPreviewClose(libraryId, requestId).catch(() => undefined);
     };
+    abortRef.current = () => { alive = false; range?.abort(); void loading?.destroy().catch(() => undefined); };
     setPhase('loading');
     void (async () => {
       const preview: KnowledgePreview = await kbPreviewOpen(libraryId, info.noteId, requestId);
@@ -163,7 +168,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
       const pdf = await loading.promise;
       if (!alive || requestRef.current !== requestId) { await pdf.destroy(); return; }
       if (!pdf.numPages || pdf.numPages > 10000) throw new Error('TOO_LARGE: 页数为空或超过10000页');
-      documentRef.current = pdf; setPages(pdf.numPages); setPhase('ready');
+      documentRef.current = pdf; setPages(pdf.numPages); setPhase('painting');
       void readPdfOutline(pdf, () => !alive || requestRef.current !== requestId).then(entries => {
         if (!alive || requestRef.current !== requestId) return;
         setOutline({ status: entries.length ? 'ready' : 'empty', entries });
@@ -243,6 +248,7 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
     });
     observer.observe(stage); return () => observer.disconnect();
   }, [phase, scrollState]);
+  const firstPaint = useCallback((ok: boolean) => { if (!requestRef.current) return; if (ok) setPhase('ready'); else { const requestId = requestRef.current; requestRef.current = ''; setPhase('failed'); setError('CORRUPT: PDF 首屏无法绘制'); abortRef.current(); void kbPreviewClose(libraryId, requestId).catch(() => undefined); } }, [libraryId]);
   const rememberSize = useCallback((number: number, size: PageSize) => setSizes(previous => previous[number]?.width === size.width && previous[number]?.height === size.height ? previous : { ...previous, [number]: size }), []);
   const numPages = useMemo(() => Array.from({ length: pages }, (_, i) => i + 1), [pages]);
   const changeZoom = (value: string) => {
@@ -254,28 +260,32 @@ export function PagedDocumentPreview({ libraryId, info, visible, exporting, onEx
   const failure = previewFailure(error);
 
   const manualScroll = () => { outlineAnchor.current = null; };
+  const waiting = phase === 'loading' || phase === 'painting';
   return <div className="kp-paged-document" data-design-version="UI-CR048-KB-v8" data-note-id={info.noteId}>
+    <span className="kw-open-announcement" role="status" aria-live="polite">{waiting ? '正在读取文档…' : phase === 'ready' ? '文档已打开' : failure.title}</span>
+    {waiting && <DocumentOpenWait title="正在读取文档…" detail={phase === 'painting' ? '正在绘制 PDF 首屏。' : '正在核对文件版本并读取页面…'} startedAt={startedAt} onCancel={cancel}/>}
     {phase === 'ready' && <div className="kp-preview-toolbar"><span>第 {page} / {pages} 页 · 连续阅读</span><select aria-label="缩放" value={zoom} onChange={event => changeZoom(event.target.value)}><option value="fit">适合宽度</option><option value="100">100%</option><option value="125">125%</option></select></div>}
-    <div className="kp-preview-stage" ref={stageRef} tabIndex={0} onScroll={scrollState} onWheel={manualScroll} onTouchStart={manualScroll} onPointerDown={manualScroll} onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) manualScroll(); }} aria-label="文档连续阅读区" aria-busy={phase === 'loading'}>
-      {phase === 'ready' && documentRef.current ? <div className="kp-continuous-pages" ref={listRef}>
+    <div className="kp-preview-stage" ref={stageRef} tabIndex={0} onScroll={scrollState} onWheel={manualScroll} onTouchStart={manualScroll} onPointerDown={manualScroll} onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) manualScroll(); }} aria-label="文档连续阅读区" aria-busy={waiting}>
+      {(phase === 'ready' || phase === 'painting') && documentRef.current ? <div className="kp-continuous-pages" ref={listRef}>
         {numPages.map(number => {
           const size = scalePage(sizes[number] ?? sizes[1] ?? { width: 595, height: 842 });
           return <section className="kp-page-slot" key={number} data-page={number} aria-label={`第 ${number} 页`}>
             <div className="kp-pdf-page" style={{ width: size.width, height: size.height }}>
-              {number >= windowPages.first && number <= windowPages.last && <ContinuousPage pdf={documentRef.current!} page={number} scalePage={scalePage} onSize={rememberSize} />}
+              {number >= windowPages.first && number <= windowPages.last && <ContinuousPage pdf={documentRef.current!} page={number} scalePage={scalePage} onSize={rememberSize} waitingForFirstPage={phase === 'painting'} onPaint={number === 1 && phase === 'painting' ? firstPaint : undefined} />}
             </div><div className="kp-page-number">第 {number} 页</div>
           </section>;
         })}
-      </div> : <section className="kp-preview-state" role={phase === 'failed' ? 'alert' : 'status'}><h2>{phase === 'loading' ? '正在读取原件' : failure.title}</h2><p>{phase === 'loading' ? '正在核对文件版本并读取页面…' : failure.message}</p>{phase !== 'failed' ? <button className="btn" onClick={cancel}>取消</button> : <>{failure.retry && <button className="btn" onClick={() => setGeneration(value => value + 1)}>重试</button>}{failure.download && <button className="btn" disabled={exporting} onClick={onExport}>下载原件</button>}{!failure.download && <button className="btn" onClick={onRefreshDirectory}>刷新目录</button>}</>}</section>}
+      </div> : phase === 'failed' ? <section className="kp-preview-state" role="alert"><h2>{failure.title}</h2><p>{failure.message}</p>{failure.retry && <button className="btn" onClick={() => { setStartedAt(performance.now()); setGeneration(value => value + 1); }}>重新打开文档</button>}{failure.download && <button className="btn" disabled={exporting} onClick={onExport}>下载原件</button>}{!failure.download && <button className="btn" onClick={onRefreshDirectory}>刷新目录</button>}</section> : null}
     </div>
   </div>;
 }
 
 type PageSize = { width: number; height: number };
-function ContinuousPage({ pdf, page, scalePage, onSize }: { pdf: PDFDocumentProxy; page: number; scalePage: (size: PageSize) => PageSize & { scale: number }; onSize: (page: number, size: PageSize) => void }) {
+function ContinuousPage({ pdf, page, scalePage, onSize, onPaint, waitingForFirstPage }: { pdf: PDFDocumentProxy; page: number; scalePage: (size: PageSize) => PageSize & { scale: number }; onSize: (page: number, size: PageSize) => void; onPaint?: (ok: boolean) => void; waitingForFirstPage: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null), text = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [retry, setRetry] = useState(0);
+  const paintCallback = useRef(onPaint); paintCallback.current = onPaint;
   useEffect(() => {
     const element = canvas.current, layer = text.current;
     if (!element || !layer) return;
@@ -299,9 +309,9 @@ function ContinuousPage({ pdf, page, scalePage, onSize }: { pdf: PDFDocumentProx
       await paint.promise; if (!alive) return;
       const textContentSource = await data.getTextContent(); if (!alive) return;
       textLayer = new TextLayer({ textContentSource, container: layer, viewport });
-      await textLayer.render(); if (alive) setState('ready');
-    })().catch(() => { if (alive) setState('error'); });
+      await textLayer.render(); if (alive) { setState('ready'); paintCallback.current?.(true); }
+    })().catch(() => { if (alive) { setState('error'); paintCallback.current?.(false); } });
     return () => { alive = false; paint?.cancel(); textLayer?.cancel(); element.width = 0; element.height = 0; };
   }, [pdf, page, scalePage, onSize, retry]);
-  return <><canvas ref={canvas} aria-label={`第 ${page} 页内容`} style={{ visibility: state === 'ready' ? 'visible' : 'hidden' }} /><div ref={text} className="textLayer" />{state === 'loading' && <div className="kp-page-loading" role="status">正在读取第 {page} 页…</div>}{state === 'error' && <div className="kp-page-loading" role="alert">第 {page} 页暂时无法显示 <button className="btn sm" onClick={() => setRetry(value => value + 1)}>重试</button></div>}</>;
+  return <><canvas ref={canvas} aria-label={`第 ${page} 页内容`} style={{ visibility: state === 'ready' ? 'visible' : 'hidden' }} /><div ref={text} className="textLayer" />{state === 'loading' && !waitingForFirstPage && <div className="kp-page-loading" role="status">正在读取第 {page} 页…</div>}{state === 'error' && <div className="kp-page-loading" role="alert">第 {page} 页暂时无法显示 <button className="btn sm" onClick={() => setRetry(value => value + 1)}>重试</button></div>}</>;
 }

@@ -7,7 +7,7 @@
 - 分组：窗口／导航、文件／资料与格式、编辑／布局、AI／工具／运行、状态／设置；不是业务权限库存。
 - 显示：14px紧凑／16px默认／20px大入口；不以字符×、✓或字母块代替正式图标；图标按钮32／28，窗口控制46×32，文字间隔6。
 - 颜色：平台图形使用 currentColor＋主题令牌，支持hover／focus／disabled／selected；官方品牌保留原图形与原色，不强套平台stroke。
-- 官方CLI：Claude品牌星芒、Codex采用OpenAI官方厂商标志、Grok产品图形，来源与派生方式在 `workbench-v4/brand-icons/NOTICE.json`。它们不是已核定的CLI专属新Logo。Dsh仅原型演示且无核定官方标志，明确not available，不映射其他品牌。
+- 官方CLI：Claude品牌星芒、Codex采用OpenAI官方厂商标志、Grok产品图形，来源与派生方式在 `workbench-v4/brand-icons/NOTICE.json`。它们不是已核定的CLI专属新Logo。CR-139-v3.1 新增 Kimi Code 官方仓库品牌图形、小米 MiMo 官网标识与 DeepSeek Harness 官方文档图标。
 - 界面帆船透明无背景／边框，系统shortcut/taskbar使用独立薄荷底图；两个用途不得混用。
 - 弹窗基准：确认460／普通620／预检760／文档820／设置1040×700，视口内边距至少12×24、仅正文滚动、最顶层Escape。
 - 对齐：56px顶栏；整宽40px首页／对象Tab；对象内部44px页签与AI头共用基线；1px结构分割線连续，间距使用4／8／12／16阶梯。

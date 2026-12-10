@@ -209,10 +209,14 @@ fn note_id_of(conn: &Connection, library_id: &str, path: &str) -> Option<String>
 pub fn replace_for_note(conn: &Connection, library_id: &str, note_id: &str, rel: &str, content: &str) -> Result<usize, String> {
     let paths = indexed_paths(conn, library_id)?;
     conn.execute("DELETE FROM kb_link WHERE libraryId=?1 AND sourceNoteId=?2", [library_id, note_id]).map_err(|e| e.to_string())?;
+    insert_links(conn, library_id, note_id, rel, content, &paths)
+}
+
+fn insert_links(conn: &Connection, library_id: &str, note_id: &str, rel: &str, content: &str, paths: &[String]) -> Result<usize, String> {
     let revision = super::files::hash(content.as_bytes());
     let mut n = 0usize;
     for link in extract_links(content) {
-        let (state, target) = resolve_target(&link.name, rel, &paths);
+        let (state, target) = resolve_target(&link.name, rel, paths);
         let target_note = target.as_deref().and_then(|p| note_id_of(conn, library_id, p));
         conn.execute(
             "INSERT INTO kb_link(libraryId,sourceNoteId,sourcePath,sourceRevision,ordinal,rawTarget,name,targetPath,targetNoteId,heading,state,snippet)
@@ -229,20 +233,20 @@ fn state_str(s: LinkState) -> &'static str {
 }
 
 /// Rebuild every link row for a library inside the caller's transaction.
-pub fn rebuild_tx(conn: &Connection, library_id: &str, root: &mut super::files::SafeRoot) -> Result<usize, String> {
+pub(super) fn rebuild_tx(conn: &Connection, library_id: &str, root: &mut super::files::SafeRoot) -> Result<usize, String> {
     let paths = indexed_paths(conn, library_id)?;
     conn.execute("DELETE FROM kb_link WHERE libraryId=?1", [library_id]).map_err(|e| e.to_string())?;
     let mut total = 0usize;
     for path in &paths {
         let note_id = note_id_of(conn, library_id, path).unwrap_or_else(|| super::files::file_id(path));
         let content = match super::files::read_text(root, path) { Ok((c, _)) => c, Err(_) => continue };
-        total += replace_for_note(conn, library_id, &note_id, path, &content)?;
+        total += insert_links(conn, library_id, &note_id, path, &content, &paths)?;
     }
     Ok(total)
 }
 
 /// Rebuild every link row for a library from the currently indexed Markdown contents.
-pub fn rebuild_from_root(conn: &Connection, library_id: &str, root: &mut super::files::SafeRoot) -> Result<usize, String> {
+pub(super) fn rebuild_from_root(conn: &Connection, library_id: &str, root: &mut super::files::SafeRoot) -> Result<usize, String> {
     ensure_schema(conn)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let total = rebuild_tx(&tx, library_id, root)?;
@@ -309,7 +313,7 @@ pub fn rename_preview(conn: &Connection, library_id: &str, old_rel: &str) -> Res
 }
 
 /// Apply link rewriting after a successful rename/move inside the library root.
-pub fn apply_move(conn: &Connection, library_id: &str, root: &mut super::files::SafeRoot, old_rel: &str, new_rel: &str) -> Result<usize, String> {
+pub(super) fn apply_move(conn: &Connection, library_id: &str, root: &mut super::files::SafeRoot, old_rel: &str, new_rel: &str) -> Result<usize, String> {
     ensure_schema(conn)?;
     let paths = indexed_paths(conn, library_id)?;
     let sources: Vec<(String, String)> = conn.prepare("SELECT DISTINCT sourceNoteId, sourcePath FROM kb_link WHERE libraryId=?1 AND targetPath=?2")

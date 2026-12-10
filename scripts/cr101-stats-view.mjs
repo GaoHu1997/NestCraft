@@ -33,7 +33,6 @@ const html=data=>renderToStaticMarkup(React.createElement(StatsBar,{data}));
 check('R1 三组全无可信数据时不渲染容器',()=>{
   const empty={...base,rounds:null,steps:null,msgs:0};
   assert.equal(statsView(empty).groups.length,0);
-  assert.equal(StatsBar({data:empty}),null);
   assert.equal(html(empty),'');});
 check('R5 消息条数不参与空态判定',()=>{
   assert.equal(statsPresentation({...base,rounds:null,steps:null,msgs:0}).empty,true);
@@ -84,9 +83,8 @@ check('R6 被省略的组没有入口也没有浮层',()=>{
   assert.equal((text.match(/data-chat-overlay="/g)||[]).length,0);});
 check('R6 详情未知字段写「未上报」而不是「—」',()=>{
   const data={...base,rounds:1,msgs:2};
-  const tree=StatsBar({data});
-  const body=JSON.stringify(tree.props.children); // 只用于确认不含占位符
-  assert.doesNotMatch(body.replace(/—[^"]*/g,''),/NaN|Infinity/);});
+  const markup=html(data);
+  assert.doesNotMatch(markup,/—|NaN|Infinity/);});
 
 /* ---------- R7/R9：实时流速（有界滑动窗口估算，对齐 DSH 统计行插件） ---------- */
 const SID='cr101-session';

@@ -466,10 +466,15 @@ fn inventory(
     if !complete.complete {
         return Err(error("ANALYSIS_REQUIREMENTS_INCOMPLETE"));
     }
-    let id = regex::Regex::new(r"(?i)^(EPIC|FEAT|STORY)-([0-9]+)(?:-|$)")
-        .map_err(|_| error("ANALYSIS_UNKNOWN"))?;
-    let fm = regex::Regex::new(r#"(?mi)^id:\s*["']?((?:EPIC|FEAT|STORY)-[0-9]+)["']?\s*$"#)
-        .map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+    static RE_ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(EPIC|FEAT|STORY)-([0-9]+)(?:-|$)").expect("valid id regex")
+    });
+    static RE_FM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?mi)^id:\s*["']?((?:EPIC|FEAT|STORY)-[0-9]+)["']?\s*$"#)
+            .expect("valid frontmatter id regex")
+    });
+    let id = &*RE_ID;
+    let fm = &*RE_FM;
     let mut count = 0;
     let mut total = 0usize;
     for entry in walkdir::WalkDir::new(&plan)

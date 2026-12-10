@@ -716,6 +716,7 @@ export interface ProbeReport {
   protocol: string;
   score: number;
   grade: string;
+  ratingAvailable?: boolean;
   verdict: string;
   channel: string;
   summary: string;
@@ -733,6 +734,7 @@ export interface ProbeHistoryItem {
   protocol: string;
   score: number;
   grade: string;
+  ratingAvailable?: boolean;
   verdict: string;
   channel: string;
   summary: string;
@@ -777,7 +779,7 @@ export const sdkList = () => invoke<SdkState[]>("sdk_list");
 export type ExecutorSurface = "ordinaryChat" | "subagent" | "task" | "orchestration" | "review";
 export type SdkVersionChannel = "stable" | "prerelease";
 export interface ExecutorInstallChannel {
-  kind: "managedNpm" | "manualOfficial";
+  kind: "managedNpm" | "managedArchive" | "manualOfficial";
   package: string | null;
   officialUrl: string;
   pinnedVersion: string | null;
@@ -801,6 +803,7 @@ export interface ExecutorInstance {
   nodePath: string | null;
   entryHash: string;
   version: string;
+  packageVersion?: string | null;
   platform: string;
   arch: string;
   profile: string;
@@ -820,6 +823,9 @@ export interface ExecutorReadiness {
   provider: "unknown" | "unconfigured" | "ready";
   reasonCodes: string[];
   checkedAt: number | null;
+  configuredPath?: string | null;
+  nodeReady?: boolean | null;
+  nodeReason?: string | null;
   instance: ExecutorInstance | null;
 }
 export interface SdkSnapshot {
@@ -853,6 +859,10 @@ export interface ExecutorCapabilityProjection {
   features: Record<ExecutorCapability, ExecutorSupport>;
   modelApis: ExecutorModelApi[];
   permissions: ExecutorPermissionOption[];
+  /** 可提前保存的配置候选，独立于 availableForChat 和已核验运行能力。 */
+  configurationModelApis?: ExecutorModelApi[];
+  configurationPermissions?: ExecutorPermissionOption[];
+  configurationModels?: ModelCandidate[];
 }
 export const executorCapabilitySnapshot = (executorId: string) =>
   invoke<ExecutorCapabilityProjection>("executor_capability_snapshot", { executorId });
@@ -1097,9 +1107,9 @@ export interface ChatMessage {
   createdAt: number;
 }
 
-export type ChatEvent =
+export type ChatEvent = (
   | { type: "turnStarted"; turnId: string; startedAt: number }
-  | { type: "turnAccepted"; userMessageId: string }
+  | { type: "turnAccepted"; userMessageId: string; generatedTitle?: string | null }
   | { type: "generationStep"; id: string; phase: "start" | "end"; modelMs?: number | null; ttftMs?: number | null }
   /** FEAT-012：已接纳/已持久化真实平台步骤后通知，只刷新统计，不修改消息。 */
   | { type: "sessionStats"; sessionId: string }
@@ -1109,11 +1119,11 @@ export type ChatEvent =
   | { type: "toolUpdate"; toolId: string; content: string }
   | { type: "planUpdate"; items: { text: string; status: "pending" | "in_progress" | "completed" }[] }
   | { type: "toolResult"; toolId: string; content: string; isError: boolean; exitCode?: number | null }
-  | { type: "approvalRequest"; requestId: string; sessionId?: string; toolName: string; inputJson: string; risk: string; toolTitle?: string; agentTask?: string | null }
-  | { type: "approvalSettled"; requestId: string; status: "allowed" | "denied" | "ended" }
+  | { type: "approvalRequest"; requestId: string; sessionId?: string; turnId?: string; toolId?: string; agentId?: string | null; generation?: number | null; toolName: string; inputJson: string; risk: string; toolTitle?: string; agentTask?: string | null; expiresAt?: number; source?: "server" | "platform" | "grok" }
+  | { type: "approvalSettled"; requestId: string; sessionId?: string; turnId?: string; toolId?: string; agentId?: string | null; generation?: number | null; status: "allowed" | "denied" | "expired" | "cancelled" | "unavailable" | "channel_error" | "ended"; detail?: string; source?: "server" | "platform" | "grok"; serverStatus?: string; executed?: boolean | null; cancelReason?: string | null }
 
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens: number }
-  | { type: "subagent"; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null; taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null; generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null; toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null }
+  | { type: "subagent"; actualCli?: string | null; requestedCli?: string | null; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null; taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null; generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null; toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null }
   /** CR-102：detail 为内核/平台原始错误全文；delayMs 内核重连未知时为 null。 */
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number | null; reason: string; detail?: string | null }
   | { type: "hostSummary"; content: string; turnId: string }
@@ -1128,7 +1138,9 @@ export type ChatEvent =
       blocked?: boolean;
       reasonCode?: string | null;
       refFingerprint?: string | null;
-    };
+      finalMessageId?: string | null;
+      finalSource?: "model" | "host";
+    }) & { turnId?: string; messageId?: string; messageSequence?: number; originTurnId?: string; originToolCallId?: string };
 
 export interface ContextRef {
   kind: "file" | "requirement" | "knowledge" | "session" | "command" | "skill";
@@ -1213,8 +1225,22 @@ export const chatSessionConfigure = (args: {
   providerId?: string;
   modelId?: string;
   effort?: string;
+  /** CR-141：档位提交绑定点击时的稳定模型，拒绝迟到A档位写入B。 */
+  expectedProviderId?: string;
+  expectedModelId?: string;
 }) => invoke<SessionMeta>("chat_session_update", { ...args, ordinaryConfiguration: true });
 export const chatSessionGet = (id: string) => invoke<SessionMeta>("chat_session_get", { id });
+export interface ChatWorktreeStatus {
+  state: "unsupported" | "unavailable" | "local" | "planned" | "ready" | "missing";
+  canChange: boolean;
+  path: string | null;
+  baseCommit: string | null;
+  reason: string | null;
+}
+export const chatWorktreeStatus = (projectId: string, sessionId: string | null) =>
+  invoke<ChatWorktreeStatus>("chat_worktree_status", { projectId, sessionId });
+export const chatWorktreeSet = (projectId: string, sessionId: string, enabled: boolean) =>
+  invoke<ChatWorktreeStatus>("chat_worktree_set", { projectId, sessionId, enabled });
 export const chatSessionUpdate = (args: {
   id: string;
   title?: string;
@@ -1223,10 +1249,13 @@ export const chatSessionUpdate = (args: {
   providerId?: string;
   modelId?: string;
   effort?: string;
+  expectedProviderId?: string;
+  expectedModelId?: string;
   unread?: string;
   /** CR-069：切换运行通道；仅无消息且未运行的会话允许，后端校验。 */
   runner?: "cli" | "platform";
 }) => invoke<void>("chat_session_update", args);
+export const chatSessionGenerateTitle = (id: string) => invoke<SessionMeta>("chat_session_generate_title", { id });
 export const chatSessionDelete = (id: string) => invoke<void>("chat_session_delete", { id });
 export const chatMessages = (sessionId: string) => invoke<ChatMessage[]>("chat_messages", { sessionId });
 /** CR-037 AC-06：fresh 重建确认；CAS 失配（已有新轮）会抛错，前端刷新后重试。 */
@@ -1234,21 +1263,22 @@ export const chatSessionConfirmFresh = (sessionId: string, expectedBindingRevisi
   invoke<void>("chat_session_confirm_fresh", { sessionId, expectedBindingRevision, reasonCode: reasonCode ?? null });
 export const chatAbort = (sessionId: string) => invoke<void>("chat_abort", { sessionId });
 export const chatStatus = (id: string) => invoke<boolean>("chat_status", { id });
-export const chatApproveTool = (requestId: string, decision: string, sessionId = "") =>
-  invoke<void>("chat_approve_tool", { requestId, decision, sessionId });
+export const chatApproveTool = (requestId: string, decision: "allowOnce" | "deny", sessionId: string, turnId: string, toolId: string) =>
+  invoke<void>("chat_approve_tool", { requestId, decision, sessionId, turnId, toolId });
 export interface PlatformOperation { turnId: string; operationHash: string; tool: string; state: string; startedAt: number; evidence: string | null; confirmedAt: number | null }
 export const chatPlatformOperations = (sessionId: string) => invoke<PlatformOperation[]>("chat_platform_operations", { sessionId });
 export const chatPlatformOperationReconcile = (sessionId: string, turnId: string, operationHash: string, evidence: string, confirmed: boolean) =>
   invoke<void>("chat_platform_operation_reconcile", { sessionId, turnId, operationHash, evidence, confirmed });
 export const chatSend = (
   payload: { sessionId: string; content: string; refs: ContextRef[]; attachments: AttachmentMeta[]; permissionId?: string },
-  onEvent: (ev: ChatEvent) => void
+  onEvent: (ev: ChatEvent) => void,
+  worktreeExpected?: boolean,
 ) => {
   // Channel 由 @tauri-apps/api/core 的 Channel 提供
   return import("@tauri-apps/api/core").then(({ invoke: inv, Channel }) => {
     const ch = new Channel<ChatEvent>();
     ch.onmessage = onEvent;
-    return inv<void>("chat_send", { payload, channel: ch });
+    return inv<void>("chat_send", { payload, channel: ch, worktreeExpected });
   });
 };
 
@@ -1376,6 +1406,7 @@ export interface PendingApproval {
   fingerprint: string | null;
   operation: { planId: string; manifestHash: string; planRevision?: number; manifest: Record<string, unknown> } | null;
   status?: string;
+  approvalRoute?: "chat" | "operations";
   deployment?: DeploymentApprovalView | null;
   command: string;
   risk: string;
@@ -1385,6 +1416,9 @@ export const serverPendingApprovals = () => invoke<PendingApproval[]>("server_pe
 /** 批准时命令在主应用侧执行，结果写回审批记录，供 AI 通过 ssh_exec_status 读取。 */
 export const serverDecideApproval = (requestId: string, decision: "approve" | "reject") =>
   invoke<{ status: string; executed?: boolean | null; result?: unknown; deployment?: DeploymentApprovalView | null }>("server_decide_approval", { requestId, decision });
+/** CR-141：会话来源的服务器请求需要完整身份，沿原提案执行并由原轮通知结算。 */
+export const serverDecideChatApproval = (requestId: string, decision: "approve" | "reject", sessionId: string, turnId: string, toolId: string) =>
+  invoke<{ status: string; executed?: boolean | null; result?: unknown }>("server_decide_approval", { requestId, decision, sessionId, turnId, toolId });
 export const serverMetrics = (hostId: string) => invoke<HostMetrics>("server_metrics", { hostId });
 
 // ---------- 知识库 ----------

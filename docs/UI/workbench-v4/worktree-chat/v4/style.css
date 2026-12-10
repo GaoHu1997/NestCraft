@@ -1,0 +1,25 @@
+/* UI-CR148-v1：继承CR146-v1.2；只改运行时／权限展示与发送状态。 */
+.runtime { width:28px; padding:0; flex:0 0 28px; }
+.permission { width:auto; padding:0 5px; gap:5px; flex:0 0 auto; }
+.permission span { display:inline; white-space:nowrap; font-size:11px; }
+.runtime-controls { flex:0 0 auto; }
+.send-controls { flex:1 1 auto; justify-content:flex-end; }
+.model { overflow:hidden; }
+.messages[data-conversation=true] { display:block; }
+.message { max-width:720px; margin:0 auto 14px; font-size:14px; line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
+.message.user { width:fit-content; max-width:90%; margin-right:0; padding:9px 13px; border-radius:12px; background:var(--surface-2); }
+.message.system { color:var(--muted); font-size:12px; }
+.message.error { color:var(--danger); padding:0; }
+.message details { border:1px solid var(--line-soft); border-radius:9px; padding:9px 12px; }
+.message summary { cursor:pointer; }
+.message code { white-space:pre-wrap; }
+.draft-extras { display:flex; gap:6px; padding:0 17px 6px; flex-wrap:wrap; }
+.draft-extras span { padding:2px 7px; border:1px solid var(--line-soft); border-radius:5px; font-size:11px; color:var(--muted); }
+.choice img { width:20px; height:20px; object-fit:contain; flex:none; }
+.choice > .cli-icon { flex:0 0 20px; }
+.choice > .cli-icon img { width:16px; height:16px; }
+.choice .cli-mark { width:20px; height:20px; display:grid; place-items:center; font-weight:600; flex:none; }
+.runtime .cli-mark { width:16px; height:16px; display:grid; place-items:center; font-weight:600; font-size:12px; }
+.runtime[aria-expanded=true],.permission[aria-expanded=true] { color:var(--primary); }
+.chat[data-layout=sidebar] .permission span { display:inline; }
+@media(max-width:650px) { .review { gap:6px; }.review>div { gap:5px; } }

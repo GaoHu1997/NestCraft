@@ -1,17 +1,66 @@
+"""运行正式模型检测与选路模块的隔离测试，保留旧 CR-120 验证记录。"""
 from pathlib import Path
-import re,subprocess,json,hashlib
-root=Path(__file__).resolve().parents[1];host=root/'docs/tmp/cr120-test-host';host.mkdir(parents=True,exist_ok=True)
-(host/'Cargo.toml').write_text('[package]\nname="cr120-test-host"\nversion="0.1.0"\nedition="2024"\n[lib]\npath="lib.rs"\n[dependencies]\nserde={version="1",features=["derive"]}\nserde_json="1"\nsha2="0.10"\nregex="1"\nuuid={version="1",features=["v4"]}\nureq={version="2",features=["json"]}\n',encoding='utf-8')
-source=(root/'src-tauri/src/commands/model_probe.rs').read_text(encoding='utf-8')
-def function(name):
- start=re.search(r'(?m)^(?:pub )?fn '+name+r'\(',source).start()
- next=re.search(r'(?m)^(?:pub )?fn |^// -{5}|^#\[derive|^struct |^enum ',source[start+1:])
- return source[start:start+1+next.start()].strip()
-helpers='\n\n'.join(function(n) for n in ['redact','apply_auth','build_body','normalize_model_name','family_of','random_num','text_of_non_stream'])
-lib='use serde_json::{json,Value};\nuse std::time::Duration;\nstruct Target{url:String,protocol:String,key:String,extra_headers:Vec<(String,String)>}\nstruct JsonResponse{status:u16,body:Value,headers:Vec<(String,String)>,ttfb_ms:u64}\n#[derive(Debug)] enum Status{Na}\nstruct ProbeOutcome{status:Status,ms:u64,note:String}\n'+helpers+'\n#[path="'+(root/'src-tauri/src/commands/model_probe/fingerprint/mod.rs').as_posix()+'"]\nmod fingerprint;\n'
-(host/'lib.rs').write_text(lib,encoding='utf-8')
-result=subprocess.run(['cargo','test','--offline','--manifest-path',str(host/'Cargo.toml'),'--target-dir',str(root/'docs/tmp/cr120-test-target'),'--','--test-threads=1'],cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=240)
-(root/'docs/Test/cr120-isolated-tests.log').write_bytes(result.stdout)
-print(result.stdout.decode(errors='replace')[-2000:])
-(root/'docs/Test/cr120-isolated-test-result.json').write_text(json.dumps({'exitCode':result.returncode,'kind':'same production fingerprint module, parent helpers extracted verbatim; no Tauri host/DB integration','moduleSha256':hashlib.sha256((root/'src-tauri/src/commands/model_probe/fingerprint/mod.rs').read_bytes()).hexdigest()},ensure_ascii=False,indent=2),encoding='utf-8')
+import shutil
+import subprocess
+
+root = Path(__file__).resolve().parents[1]
+src = root / 'src-tauri'
+production = src / 'src/commands'
+lab = root / 'docs/tmp/cr120-probe-isolated'
+cmd = lab / 'src/commands'
+cmd.mkdir(parents=True, exist_ok=True)
+(lab / 'tests/fixtures').mkdir(parents=True, exist_ok=True)
+shutil.copytree(production / 'model_probe', cmd / 'model_probe', dirs_exist_ok=True)
+for name in ('client_identity.rs', 'model_route.rs', 'model_probe_cr108_tests.rs'):
+    shutil.copy2(production / name, cmd / name)
+shutil.copy2(src / 'src/models.rs', lab / 'src/models.rs')
+shutil.copy2(src / 'tests/fixtures/cr120-reference-replay.json', lab / 'tests/fixtures/cr120-reference-replay.json')
+
+# 仅移除 Tauri 命令入口；请求、选路、SQL 读取与评分使用正式代码。
+source = (production / 'model_probe.rs').read_text(encoding='utf-8')
+start = source.index('#[tauri::command]\npub async fn model_probe_run(')
+end = source.index('fn run_probes(', start)
+source = (source[:start] + source[end:]).replace('#[tauri::command]\n', '')
+(cmd / 'model_probe.rs').write_text(source, encoding='utf-8')
+provider = (production / 'providers.rs').read_text(encoding='utf-8')
+start = provider.index('pub(crate) fn load_providers_inner(')
+end = provider.index('\n#[tauri::command]', start)
+(cmd / 'providers.rs').write_text(
+    'use crate::models::{Provider,ProviderKey,ProviderEndpoint,ModelConfig};\n'
+    + provider[start:end], encoding='utf-8')
+(cmd / 'mod.rs').write_text('pub mod model_probe;\nmod providers;\nmod model_route;\nmod client_identity;\n', encoding='utf-8')
+(lab / 'src/lib.rs').write_text('''#![allow(dead_code, unused_variables)]
+extern crate self as tauri;
+pub use url::Url;
+mod commands;
+mod models;
+mod db {
+    use std::sync::{LazyLock, Mutex, MutexGuard};
+    static DB: LazyLock<Mutex<Option<rusqlite::Connection>>> = LazyLock::new(Mutex::default);
+    pub fn conn() -> Result<MutexGuard<'static, Option<rusqlite::Connection>>, String> {
+        DB.lock().map_err(|e| e.to_string())
+    }
+}
+''', encoding='utf-8')
+(lab / 'Cargo.toml').write_text('''[package]
+name="bug051-probe-verifier"
+version="0.1.0"
+edition="2021"
+[dependencies]
+serde={version="1",features=["derive"]}
+serde_json="1"
+sha2="0.10"
+regex="1"
+uuid={version="1",features=["v4"]}
+chrono={version="0.4",features=["serde"]}
+ureq={version="2",features=["json"]}
+url="2"
+rusqlite={version="0.32",features=["bundled"]}
+''', encoding='utf-8')
+result = subprocess.run([
+    'cargo', 'test', '--offline', '--manifest-path', str(lab / 'Cargo.toml'),
+    '--target-dir', str(root / 'docs/tmp/cr120-test-target'), '--', '--test-threads=1',
+], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
+(lab / 'isolated.log').write_bytes(result.stdout)
+print(result.stdout.decode('utf-8', errors='replace'))
 raise SystemExit(result.returncode)

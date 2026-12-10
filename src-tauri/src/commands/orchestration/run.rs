@@ -130,51 +130,24 @@ pub(crate) fn create_inner(
     planned: Option<i64>,
     snapshots: Value,
 ) -> Result<String, String> {
-    store::authorized(conn, pid)?;
     let flow = flow::get(conn, pid, flow_id)?;
     let version = flow
         .summary
         .published_version_id
         .as_ref()
         .ok_or("请先发布流程再运行")?;
+    store::version_access(conn, pid, version)?;
     let def = flow.published_definition.as_ref().ok_or("已发布版本缺失")?;
     if !matches!(trigger, "manual" | "cron" | "catchup") {
         return Err("触发来源无效".into());
-    }
-    if def.is_reverse() && trigger != "manual" {
-        return Err(
-            "REVERSE_MANUAL_ONLY：逆向编排需要逐次确认源码发送，不能由定时或补跑创建".into(),
-        );
     }
     if let Some(t) = planned {
         if let Some(id)=conn.query_row("SELECT id FROM orchestration_run WHERE projectId=?1 AND flowId=?2 AND plannedAt=?3",params![pid,flow_id,t],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())? {return Ok(id);}
     }
     let config = start_config(def);
+    let status = initial_status(conn, pid, flow_id, trigger, planned, &config)?;
     let now = now_ms();
-    let active:i64=conn.query_row("SELECT COUNT(*) FROM orchestration_run WHERE projectId=?1 AND flowId=?2 AND status IN ('running','waiting_human','stopping')",params![pid,flow_id],|r|r.get(0)).map_err(|e|e.to_string())?;
-    let queued:i64=conn.query_row("SELECT COUNT(*) FROM orchestration_run WHERE projectId=?1 AND flowId=?2 AND status='queued'",params![pid,flow_id],|r|r.get(0)).map_err(|e|e.to_string())?;
-    if active > 0 || queued > 0 {
-        if cfg_str(&config, "overlap", "skip") == "skip"
-            || queued >= cfg_u64(&config, "queueLimit", 1) as i64
-        {
-            store::event(
-                conn,
-                pid,
-                Some(flow_id),
-                None,
-                None,
-                "run_dropped",
-                json!({"trigger":trigger,"plannedAt":planned,"reason":if cfg_str(&config,"overlap","skip")=="skip"{"运行中跳过本次"}else{"排队上限已满"}}),
-            )?;
-            return Err("RUN_DROPPED：运行中或队列已满，本次已丢弃并留痕".into());
-        }
-    }
     let id = new_id("flowrun");
-    let status = if active > 0 || queued > 0 {
-        "queued"
-    } else {
-        "running"
-    };
     let edge_states: serde_json::Map<_, _> = def
         .edges
         .iter()
@@ -194,6 +167,31 @@ pub(crate) fn create_inner(
         json!({"trigger":trigger,"plannedAt":planned,"status":status,"versionId":version}),
     )?;
     Ok(id)
+}
+pub(crate) fn initial_status(
+    conn: &Connection,
+    pid: &str,
+    flow_id: &str,
+    trigger: &str,
+    planned: Option<i64>,
+    config: &Value,
+) -> Result<&'static str, String> {
+    let (active, queued): (i64, i64) = conn.query_row(
+        "SELECT COUNT(CASE WHEN status<>'queued' THEN 1 END),COUNT(CASE WHEN status='queued' THEN 1 END) FROM orchestration_run WHERE projectId=?1 AND flowId=?2 AND status IN ('running','waiting_human','stopping','queued')",
+        params![pid, flow_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|error| error.to_string())?;
+    if active == 0 && queued == 0 {
+        return Ok("running");
+    }
+    let skip = cfg_str(config, "overlap", "skip") == "skip";
+    if !skip && queued < cfg_u64(config, "queueLimit", 1) as i64 {
+        return Ok("queued");
+    }
+    store::event(conn, pid, Some(flow_id), None, None, "run_dropped", json!({
+        "trigger":trigger, "plannedAt":planned, "reason":if skip {"运行中跳过本次"} else {"排队上限已满"}
+    }))?;
+    Err("RUN_DROPPED：运行中或队列已满，本次已丢弃并留痕".into())
 }
 pub(crate) fn insert_node(
     conn: &Connection,
@@ -247,7 +245,7 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         .map_err(|e| e.to_string())?;
     drop(q);
     // v3 分区评审的内部尝试不进入运行投影，避免被调度器当作独立节点或污染节点历史。
-    let mut rows: Vec<NodeRun> = rows
+    let rows: Vec<NodeRun> = rows
         .into_iter()
         .filter(|node| !node.node_id.starts_with(REVIEW_PARTITION_NODE_PREFIX))
         .collect();
@@ -374,9 +372,32 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
     for _ in 0..=detail.definition.nodes.len() {
         let moves = engine::advance(&detail.definition, &detail.nodes, &snapshots);
         if moves.is_empty() {
+            if apply_returns(conn, &detail)? {
+                detail = get(conn, pid, id)?;
+                continue;
+            }
             break;
         }
         for m in moves {
+            let exhausted = selected_return(&detail.definition, m.output.as_deref())
+                .map(|edge| {
+                    let source = detail.definition.nodes.iter().find(|node| node.id == edge.from)
+                        .ok_or("退回判断节点不存在")?;
+                    let count = return_count(conn, pid, id, &edge.id)?;
+                    Ok::<bool, String>(count >= cfg_u64(&source.config, "maxReturns", 3))
+                })
+                .transpose()?
+                .unwrap_or(false);
+            if exhausted {
+                let edge = selected_return(&detail.definition, m.output.as_deref()).ok_or("退回线不存在")?;
+                let source = detail.definition.nodes.iter().find(|node| node.id == edge.from)
+                    .ok_or("退回判断节点不存在")?;
+                if cfg_str(&source.config, "onReturnLimit", "stop") == "continue" {
+                    continue_after_return_limit(conn, &detail, &m.node_id, m.output.as_deref())?;
+                    continue;
+                }
+                return stop_after_return_limit(conn, &detail, &m.node_id, m.output.as_deref());
+            }
             update_node(
                 conn,
                 pid,
@@ -393,6 +414,9 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
             )?;
         }
         detail = get(conn, pid, id)?;
+        if apply_returns(conn, &detail)? {
+            detail = get(conn, pid, id)?;
+        }
     }
     let edges = serde_json::to_string(&engine::edge_states(&detail.definition, &detail.nodes))
         .map_err(|e| e.to_string())?;
@@ -402,9 +426,272 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
     )
     .map_err(|e| e.to_string())?;
     if let Some(status) = engine::outcome(&detail.nodes) {
-        set_status(conn, pid, id, status, None)?;
+        let reason = detail.nodes.iter().filter_map(|node| node.reason.as_deref())
+            .find(|reason| reason.starts_with("RETURN_LIMIT_REACHED"));
+        set_status(conn, pid, id, status, reason)?;
     }
     get(conn, pid, id)
+}
+fn selected_return<'a>(definition: &'a FlowDefinition, output: Option<&str>) -> Option<&'a FlowEdge> {
+    let output: Value = serde_json::from_str(output?).ok()?;
+    let selected = output["selectedEdgeId"].as_str()?;
+    definition.edges.iter().find(|edge| edge.id == selected && edge.is_return())
+}
+fn return_count(conn: &Connection, pid: &str, run_id: &str, edge_id: &str) -> Result<u64, String> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='return_applied' AND json_extract(payloadJson,'$.edgeId')=?3",
+        params![pid, run_id, edge_id],
+        |row| row.get(0),
+    ).map_err(|error| error.to_string())
+}
+
+fn continue_after_return_limit(
+    conn: &Connection,
+    detail: &RunDetail,
+    branch_id: &str,
+    output: Option<&str>,
+) -> Result<(), String> {
+    let edge = selected_return(&detail.definition, output).ok_or("退回线不存在")?;
+    let spec = detail.definition.nodes.iter().find(|node| node.id == edge.from)
+        .ok_or("退回判断节点不存在")?;
+    let next = detail.definition.edges.iter().find(|next| next.from == edge.from
+        && !next.is_return() && next.condition.as_deref() == Some("true"))
+        .ok_or("config_missing：次数耗尽继续需要判断的true正常后继")?;
+    let review = detail.nodes.iter().find(|node| node.node_id == cfg_str(&spec.config, "source", ""))
+        .and_then(|node| node.output.as_deref()).ok_or("config_missing：缺少当前评审结论")?;
+    let review: Value = serde_json::from_str(review).map_err(|error| error.to_string())?;
+    let mut value: Value = serde_json::from_str(output.ok_or("缺少判断输出")?).map_err(|error| error.to_string())?;
+    value["selectedEdgeId"] = json!(next.id);
+    value["limitReached"] = json!(true);
+    value["continued"] = json!(true);
+    value["returnEdgeId"] = json!(edge.id);
+    value["returnCount"] = json!(return_count(conn, &detail.summary.project_id, &detail.summary.id, &edge.id)?);
+    value["reviewOutput"] = review.clone();
+    value["verdict"] = review["verdict"].clone();
+    value["issues"] = review["issues"].clone();
+    let pid = &detail.summary.project_id;
+    let run_id = &detail.summary.id;
+    conn.execute_batch("SAVEPOINT orchestration_return_continue").map_err(|error| error.to_string())?;
+    let result = (|| {
+        update_node(conn, pid, run_id, branch_id, "succeeded", Some("评审未通过，返工次数已耗尽，携带未解决问题继续"), None, Some(&value.to_string()))?;
+        store::event(conn, pid, Some(&detail.summary.flow_id), Some(run_id), Some(branch_id),
+            "return_limit_continued", value)?;
+        Ok::<(), String>(())
+    })();
+    if let Err(error) = result {
+        let _ = conn.execute_batch("ROLLBACK TO orchestration_return_continue; RELEASE orchestration_return_continue");
+        return Err(error);
+    }
+    conn.execute_batch("RELEASE orchestration_return_continue").map_err(|error| error.to_string())
+}
+
+const RETURN_LIMIT_REASON: &str =
+    "RETURN_LIMIT_REACHED：评审退回次数已耗尽，已停止本次运行，请检查结论后再处理";
+
+fn stop_after_return_limit(
+    conn: &Connection,
+    detail: &RunDetail,
+    branch_id: &str,
+    output: Option<&str>,
+) -> Result<RunDetail, String> {
+    let pid = &detail.summary.project_id;
+    let run_id = &detail.summary.id;
+    let edge = selected_return(&detail.definition, output).ok_or("退回线不存在")?;
+    conn.execute_batch("SAVEPOINT orchestration_return_stop")
+        .map_err(|error| error.to_string())?;
+    let result = (|| {
+        update_node(
+            conn, pid, run_id, branch_id, "failed", Some(RETURN_LIMIT_REASON),
+            Some("review_rejected"), output,
+        )?;
+        set_status(conn, pid, run_id, "stopping", Some(RETURN_LIMIT_REASON))?;
+        // 先清除尚未派发的节点和人工等待，调度器不会在本轮继续启动并行支路。
+        let stopping = get(conn, pid, run_id)?;
+        for node in &stopping.nodes {
+            if node.kind == "review" {
+                super::review::cancel(conn, pid, &node.id, now_ms())?;
+            }
+            if node.id != branch_id && node.status != "running" && !terminal(&node.status) {
+                update_node(
+                    conn, pid, run_id, &node.id, "cancelled", Some(RETURN_LIMIT_REASON),
+                    Some("review_rejected"), None,
+                )?;
+            }
+        }
+        store::event(
+            conn, pid, Some(&detail.summary.flow_id), Some(run_id), Some(branch_id),
+            "return_limit_reached",
+            json!({"edgeId":edge.id,"targetNodeId":edge.to,"returnCount":return_count(conn,pid,run_id,&edge.id)?,"reason":RETURN_LIMIT_REASON}),
+        )?;
+        Ok::<(), String>(())
+    })();
+    if let Err(error) = result {
+        let _ = conn.execute_batch("ROLLBACK TO orchestration_return_stop; RELEASE orchestration_return_stop");
+        return Err(error);
+    }
+    conn.execute_batch("RELEASE orchestration_return_stop")
+        .map_err(|error| error.to_string())?;
+    super::runtime::stop(pid, Some(run_id));
+    settle_stopping(conn, pid, run_id)
+}
+
+/// 调用方可以在每轮停止轮询中使用同一结算逻辑；仍有活动进程时保留 stopping。
+/// 评审退回耗尽属于失败，不得被通用取消路径改写成用户取消。
+pub fn settle_stopping(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> {
+    let detail = get(conn, pid, id)?;
+    if detail.summary.status != "stopping" {
+        return Ok(detail);
+    }
+    super::runtime::stop(pid, Some(id));
+    if detail.nodes.iter().any(|node| super::runtime::active(&node.id)) {
+        return Ok(detail);
+    }
+    let reason = detail.summary.reason.as_deref();
+    let timeout = reason.is_some_and(|reason| reason.starts_with("timeout"));
+    let return_limit = reason.is_some_and(|reason| reason.starts_with("RETURN_LIMIT_REACHED"));
+    let node_reason = if return_limit {
+        RETURN_LIMIT_REASON
+    } else if timeout {
+        "运行总时长超限"
+    } else {
+        "已停止"
+    };
+    for node in &detail.nodes {
+        if !terminal(&node.status) {
+            update_node(
+                conn, pid, id, &node.id, if timeout { "failed" } else { "cancelled" },
+                Some(node_reason), if timeout { Some("timeout") } else if return_limit { Some("review_rejected") } else { None }, None,
+            )?;
+        }
+    }
+    let stopped = get(conn, pid, id)?;
+    let edges = serde_json::to_string(&engine::edge_states(&stopped.definition, &stopped.nodes))
+        .map_err(|error| error.to_string())?;
+    conn.execute(
+        "UPDATE orchestration_run SET edgesJson=?1,updatedAt=?2 WHERE id=?3 AND projectId=?4",
+        params![edges, now_ms(), id, pid],
+    ).map_err(|error| error.to_string())?;
+    // 结束后不沿用普通用户取消的进行时文案；特殊停止原因继续保留。
+    let final_reason = reason.filter(|reason| *reason != "正在停止运行中的进程");
+    set_status(conn, pid, id, if timeout || return_limit { "failed" } else { "cancelled" }, final_reason)?;
+    get(conn, pid, id)
+}
+
+/// 每条问题的每个显式标记都要合法；任一漏标/越界即整批回统一入口。
+fn return_targets(detail: &RunDetail, branch: &NodeRun, edge: &FlowEdge) -> BTreeSet<String> {
+    let fallback = || BTreeSet::from([edge.to.clone()]);
+    let Some(spec) = detail.definition.nodes.iter().find(|spec| spec.id == branch.node_id) else {
+        return fallback();
+    };
+    let Some(allowed) = branch.config.get("reworkTargets").and_then(Value::as_array) else {
+        return fallback();
+    };
+    let Some(review) = detail.nodes.iter().find(|node| node.node_id == cfg_str(&branch.config, "source", ""))
+        .and_then(|node| node.output.as_deref()).and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
+        return fallback();
+    };
+    let Some(issues) = review["issues"].as_array().filter(|issues| !issues.is_empty()) else {
+        return fallback();
+    };
+    let mut targets = BTreeSet::new();
+    for issue in issues {
+        let Some(issue) = issue.as_str() else { return fallback(); };
+        let mut marked = false;
+        for (offset, _) in issue.match_indices("targetNodeId=") {
+            // 只接受独立的固定标记，不从mytargetNodeId之类的普通文本提权。
+            if issue[..offset].chars().next_back().is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+                return fallback();
+            }
+            let tail = &issue[offset + "targetNodeId=".len()..];
+            let target = tail.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '，' | '；' | ')' | ']' | '}' | '"' | '\''))
+                .next().unwrap_or("");
+            if target.is_empty() || !allowed.iter().any(|allowed| allowed.as_str() == Some(target))
+                || !flow::return_target_allowed(&detail.definition, spec, edge, target) {
+                return fallback();
+            }
+            marked = true;
+            targets.insert(target.to_string());
+        }
+        if !marked {
+            return fallback();
+        }
+    }
+    if targets.is_empty() { fallback() } else { targets }
+}
+
+fn apply_returns(conn: &Connection, detail: &RunDetail) -> Result<bool, String> {
+    for branch in detail.nodes.iter().filter(|node| node.kind == "branch" && node.status == "succeeded") {
+        let Some(edge) = selected_return(&detail.definition, branch.output.as_deref()) else {
+            continue;
+        };
+        let applied: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND nodeRunId=?3 AND eventType='return_applied')",
+            params![detail.summary.project_id, detail.summary.id, branch.id],
+            |row| row.get(0),
+        ).map_err(|error| error.to_string())?;
+        if applied {
+            continue;
+        }
+        let targets = return_targets(detail, branch, edge);
+        let mut reset = targets.clone();
+        let mut pending: Vec<_> = targets.iter().cloned().collect();
+        while let Some(node_id) = pending.pop() {
+            for next in detail.definition.edges.iter().filter(|next| next.from == node_id && !next.is_return()) {
+                if reset.insert(next.to.clone()) {
+                    pending.push(next.to.clone());
+                }
+            }
+        }
+        let review_source = cfg_str(&branch.config, "source", "");
+        if !reset.contains(review_source)
+            || !detail.definition.nodes.iter().any(|node| node.id == review_source && node.kind == "review")
+        {
+            return Err("config_missing：退回路径不能重新执行判断所用的评审，请修改退回目标".into());
+        }
+        if detail.nodes.iter().any(|node| reset.contains(&node.node_id) && matches!(node.status.as_str(), "running" | "waiting_human")) {
+            continue;
+        }
+        let pid = &detail.summary.project_id;
+        let run_id = &detail.summary.id;
+        conn.execute_batch("SAVEPOINT orchestration_return").map_err(|error| error.to_string())?;
+        let result = (|| {
+            let turn = return_count(conn, pid, run_id, &edge.id)? + 1;
+            let review_output = detail.nodes.iter().find(|node| node.node_id == cfg_str(&branch.config, "source", ""))
+                .and_then(|node| node.output.clone());
+            let assignment = json!({"kind":"flow_return_assignment","edgeId":edge.id,"fromNodeId":edge.from,
+                "targetNodeIds":targets,"sourceNodeId":review_source,"reviewOutput":review_output,"returnNo":turn});
+            for spec in detail.definition.nodes.iter().filter(|spec| reset.contains(&spec.id)) {
+                let previous = detail.nodes.iter().find(|node| node.node_id == spec.id).ok_or("返工节点缺少当前尝试")?;
+                if !terminal(&previous.status) {
+                    update_node(conn, pid, run_id, &previous.id, "cancelled", Some("评审退回，后继使用新尝试"), None, None)?;
+                }
+                let fresh_id = insert_node(conn, pid, run_id, spec, previous.attempt + 1)?;
+                if targets.contains(&spec.id) {
+                    let mut context = assignment.clone();
+                    context["targetNodeId"] = json!(spec.id);
+                    // 只把宿主明确绑定的自身上一产物作为返工资料，不把历史尝试伪装成有效祖先。
+                    if previous.status == "succeeded" {
+                        if let Some(output) = &previous.output {
+                            context["previousResult"] = json!({"nodeId":previous.node_id,"nodeRunId":previous.id,
+                                "attempt":previous.attempt,"output":output,"hash":store::hash(output),
+                                "handoff":previous.artifact.as_ref().and_then(|artifact| artifact.get("handoff"))});
+                        }
+                    }
+                    conn.execute("UPDATE orchestration_node_run SET artifactJson=?1 WHERE id=?2 AND projectId=?3", params![context.to_string(), fresh_id, pid])
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            store::event(conn, pid, Some(&detail.summary.flow_id), Some(run_id), Some(&branch.id), "return_applied", json!({"edgeId":edge.id,"targetNodeId":edge.to,"targetNodeIds":targets,"returnNo":turn,"maxReturns":cfg_u64(&branch.config,"maxReturns",3),"invalidatedNodeIds":reset,"assignment":assignment}))?;
+            Ok::<(), String>(())
+        })();
+        if let Err(error) = result {
+            let _ = conn.execute_batch("ROLLBACK TO orchestration_return; RELEASE orchestration_return");
+            return Err(error);
+        }
+        conn.execute_batch("RELEASE orchestration_return").map_err(|error| error.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 pub fn set_status(
     conn: &Connection,
@@ -477,6 +764,9 @@ pub fn cancel(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Strin
     ) {
         return Ok(detail);
     }
+    if detail.summary.status == "stopping" {
+        return settle_stopping(conn, pid, id);
+    }
     set_status(conn, pid, id, "stopping", Some("正在停止运行中的进程"))?;
     for n in &detail.nodes {
         if n.kind == "review" {
@@ -517,7 +807,7 @@ pub fn decide_end(
         return Err("请填写确认理由，且不得超过16KiB".into());
     }
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    store::authorized(&tx, pid)?;
+    store::run_access(&tx, pid, run_id)?;
     let detail = get(&tx, pid, run_id)?;
     if detail.summary.status != "waiting_human" {
         return Err("该运行当前不在等待人工确认，可能已停止或已有决定".into());
@@ -592,7 +882,7 @@ pub fn retry(
     node_id: &str,
     mode: &str,
 ) -> Result<String, String> {
-    store::authorized(conn, pid)?;
+    store::run_access(conn, pid, id)?;
     let detail = get(conn, pid, id)?;
     if matches!(
         detail.summary.status.as_str(),
@@ -642,7 +932,7 @@ pub fn retry(
         || matches!(target.kind.as_str(), "branch" | "join")
     {
         while let Some(n) = todo.pop() {
-            for e in detail.definition.edges.iter().filter(|e| e.from == n) {
+            for e in detail.definition.edges.iter().filter(|e| e.from == n && !e.is_return()) {
                 if reset.insert(e.to.clone()) {
                     todo.push(e.to.clone());
                 }
@@ -2340,6 +2630,8 @@ pub fn node_sources(
 ) -> Result<Vec<NodeInput>, String> {
     let mut inputs = vec![];
     let edges = engine::edge_states(&detail.definition, &detail.nodes);
+    let return_entry = engine::is_return_entry(&detail.definition, node);
+    let ancestors = cfg_str(&node.config, "inputMode", "") == "ancestors";
     let mut pending = vec![node.node_id.clone()];
     let mut seen = std::collections::BTreeSet::new();
     while let Some(target) = pending.pop() {
@@ -2347,22 +2639,30 @@ pub fn node_sources(
             .definition
             .edges
             .iter()
-            .filter(|e| e.to == target && edges.get(&e.id).is_some_and(|s| s == "active"))
+            .filter(|edge| {
+                !edge.is_return() && edge.to == target
+                    && (edges.get(&edge.id).is_some_and(|state| state == "active")
+                        || (target == node.node_id && return_entry
+                            && detail.nodes.iter().any(|upstream| upstream.node_id == edge.from && upstream.status == "succeeded")))
+            })
         {
             if !seen.insert(edge.from.clone()) {
                 continue;
             }
             if let Some(n) = detail.nodes.iter().find(|n| n.node_id == edge.from) {
+                if ancestors && n.status != "succeeded" {
+                    continue;
+                }
                 let model_join = n.kind == "join" && cfg_str(&n.config, "mode", "local") == "model";
-                if !model_join
+                if ancestors || (!model_join
                     && matches!(
                         n.kind.as_str(),
                         "join" | "branch" | "start" | "human" | "system"
-                    )
+                    ))
                 {
                     pending.push(n.node_id.clone());
                 }
-                if model_join || matches!(n.kind.as_str(), "exec" | "review" | "human" | "system") {
+                if ancestors || model_join || matches!(n.kind.as_str(), "exec" | "review" | "human" | "system") {
                     if let Some(output) = &n.output {
                         inputs.push(NodeInput {
                             label: format!("上游 {}（尝试{}）", n.title, n.attempt),
@@ -2412,6 +2712,53 @@ pub fn node_sources(
             record: json!({"nodeId":"host-rework-plan","hash":store::hash(&text),"roundNo":node.artifact.as_ref().unwrap()["roundNo"]}),
             handoff: None,
         });
+    }
+    if node.artifact.as_ref().is_some_and(|artifact| artifact["kind"] == "flow_return_assignment") {
+        let assignment = node.artifact.as_ref().unwrap();
+        let text = serde_json::to_string_pretty(assignment).map_err(|error| error.to_string())?;
+        inputs.push(NodeInput {
+            label: "评审退回意见与指定修正目标".into(),
+            text: text.clone(),
+            record: json!({"nodeId":"host-flow-return","hash":store::hash(&text)}),
+            handoff: None,
+        });
+        if let Some(previous) = assignment.get("previousResult") {
+            let output = previous["output"].as_str().ok_or("config_missing：返工上一产物缺少正文")?;
+            if previous["nodeId"].as_str() != Some(node.node_id.as_str())
+                || previous["hash"].as_str() != Some(store::hash(output).as_str()) {
+                return Err("config_missing：返工上一产物绑定或摘要无效".into());
+            }
+            inputs.push(NodeInput {
+                label: "本节点上一产物（仅供修正，不作为当前结果）".into(),
+                text: output.to_string(),
+                record: json!({"nodeId":node.node_id,"nodeRunId":previous["nodeRunId"],
+                    "attempt":previous["attempt"],"hash":previous["hash"],"previousAttempt":true}),
+                handoff: previous.get("handoff").filter(|handoff| !handoff.is_null()).cloned(),
+            });
+        }
+    } else if ancestors {
+        // 当前评审已被新尝试替换时，单独交付最近否决任务；不复活旧attempt作为当前祖先。
+        let mut query = conn.prepare("SELECT payloadJson FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='return_applied' ORDER BY seq DESC")
+            .map_err(|error| error.to_string())?;
+        let rows = query.query_map(params![detail.summary.project_id, detail.summary.id], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let event: Value = serde_json::from_str(&row.map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+            let assignment = &event["assignment"];
+            let relevant = assignment["targetNodeIds"].as_array().is_some_and(|targets| targets.iter().any(|target|
+                target.as_str().is_some_and(|target| flow::normal_reachable(&detail.definition, target, &node.node_id))));
+            if !relevant {
+                continue;
+            }
+            let text = serde_json::to_string_pretty(assignment).map_err(|error| error.to_string())?;
+            inputs.push(NodeInput {
+                label: "最近评审否决与返工任务（历史意见，非当前评审结论）".into(),
+                text: text.clone(),
+                record: json!({"nodeId":"host-flow-return","hash":store::hash(&text),"returnNo":assignment["returnNo"]}),
+                handoff: None,
+            });
+            break;
+        }
     }
     if node.node_id == "r11_accept" && detail.definition.acceptance_node().is_some() {
         let context = acceptance_context(conn, detail, node)?;
@@ -3934,3 +4281,7 @@ pub(super) fn record_unrun_review_partition(
     .map_err(|error| error.to_string())?;
     Ok(id)
 }
+
+#[cfg(test)]
+#[path = "return_cr143_tests.rs"]
+mod return_cr143_tests;

@@ -69,6 +69,29 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
       FOREIGN KEY(flowId,projectId) REFERENCES orchestration_flow(id,projectId),
       FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId)
     );
+    CREATE TABLE IF NOT EXISTS orchestration_action_request (
+      projectId TEXT NOT NULL REFERENCES project(id) ON DELETE RESTRICT,
+      requestId TEXT NOT NULL, flowId TEXT NOT NULL, revision INTEGER NOT NULL,
+      action TEXT NOT NULL CHECK(action IN ('start','schedule_enable','schedule_pause')),
+      versionId TEXT, runId TEXT,
+      createdAt INTEGER NOT NULL, PRIMARY KEY(projectId,requestId),
+      FOREIGN KEY(flowId,projectId) REFERENCES orchestration_flow(id,projectId) ON DELETE RESTRICT,
+      FOREIGN KEY(versionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT,
+      FOREIGN KEY(runId,projectId) REFERENCES orchestration_run(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE TABLE IF NOT EXISTS orchestration_version_access (
+      versionId TEXT NOT NULL, projectId TEXT NOT NULL, rootUri TEXT NOT NULL,
+      sourcePathsHash TEXT, createdAt INTEGER NOT NULL, PRIMARY KEY(versionId,projectId),
+      FOREIGN KEY(versionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT
+    );
+    CREATE TRIGGER IF NOT EXISTS orchestration_action_immutable BEFORE UPDATE ON orchestration_action_request
+      BEGIN SELECT RAISE(ABORT,'编排操作回执只追加'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_action_nodelete BEFORE DELETE ON orchestration_action_request
+      BEGIN SELECT RAISE(ABORT,'编排操作回执保留用于追溯'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_access_immutable BEFORE UPDATE ON orchestration_version_access
+      BEGIN SELECT RAISE(ABORT,'运行目录与范围绑定不可覆盖'); END;
+    CREATE TRIGGER IF NOT EXISTS orchestration_access_nodelete BEFORE DELETE ON orchestration_version_access
+      BEGIN SELECT RAISE(ABORT,'运行目录与范围绑定保留用于追溯'); END;
     CREATE TABLE IF NOT EXISTS orchestration_event (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, eventId TEXT NOT NULL UNIQUE, projectId TEXT NOT NULL REFERENCES project(id) ON DELETE RESTRICT,
         flowId TEXT, runId TEXT, nodeRunId TEXT, eventType TEXT NOT NULL,
@@ -216,6 +239,63 @@ pub fn authorized(conn: &Connection, id: &str) -> Result<(), String> {
         return Err(
             "permission_denied：项目编排执行已撤销或授权目录已变更，请在编排页重新授权".into(),
         );
+    }
+    Ok(())
+}
+pub fn version_access(conn: &Connection, pid: &str, version: &str) -> Result<(), String> {
+    let bound: Option<String> = conn
+        .query_row(
+            "SELECT rootUri FROM orchestration_version_access WHERE projectId=?1 AND versionId=?2",
+            params![pid, version],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    match bound {
+        Some(bound) => {
+            let root = project(conn, pid, None)?;
+            let canonical = super::files::root(&root)?.to_string_lossy().into_owned();
+            if canonical != bound {
+                return Err("permission_denied：项目目录已改变，请按当前目录重新运行或启用定时".into());
+            }
+            Ok(())
+        }
+        None => authorized(conn, pid),
+    }
+}
+pub fn run_access(conn: &Connection, pid: &str, run_id: &str) -> Result<(), String> {
+    let version: String = conn
+        .query_row(
+            "SELECT versionId FROM orchestration_run WHERE projectId=?1 AND id=?2",
+            params![pid, run_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "运行不存在或不属于本项目".to_string())?;
+    version_access(conn, pid, &version)
+}
+pub fn source_paths_hash(scope: &super::types::SourceScope) -> String {
+    hash(serde_json::to_vec(&scope.paths).unwrap_or_default())
+}
+pub fn verify_source_paths(
+    conn: &Connection,
+    pid: &str,
+    version: &str,
+    scope: Option<&super::types::SourceScope>,
+) -> Result<(), String> {
+    let expected: Option<String> = conn
+        .query_row(
+            "SELECT sourcePathsHash FROM orchestration_version_access WHERE projectId=?1 AND versionId=?2",
+            params![pid, version],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .flatten();
+    if let Some(expected) = expected {
+        let current = scope.ok_or("SOURCE_SCOPE_REQUIRED：缺少定时版本的源码范围")?;
+        if source_paths_hash(current) != expected {
+            return Err("SOURCE_SCOPE_CHANGED：定时版本的源码路径范围已变化，请检查后重新启用".into());
+        }
     }
     Ok(())
 }

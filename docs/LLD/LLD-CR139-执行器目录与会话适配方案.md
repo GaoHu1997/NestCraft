@@ -1,5 +1,23 @@
 # LLD-CR139：执行器目录与会话适配方案
 
+## 当前实现方案（v5，2026-12-09）
+
+当前详细方案与身份／责任见 [WP-CR139-v3](WP-CR139-v3-Kimi与Antigravity-CLI.md)。新安装只执行官方 npm 生命周期，独立 prefix／代次和实际 bin／lock／版本核验，失败不切旧实例，lease 保护运行中的代次；旧 native 安装记录兼容回读。Node不足提示更新，既有合格运行时可复用，不新增直接下载渠道。
+
+平台模型由 prepare_provider_with_tools 输出受管配置及精确回执预期；平台工具由 prepare_platform_tools 输出真实 ACP mcpServers、非空工具白名单、指纹及整轮审批桥。driver 在 new／load／resume 注入该服务器，prompt 前 activate，退出 finish。Kimi 三 API、model／thinking／default 以当前真实 npm 发行核验；MiMo／DSH 各按真实能力限制。项目 MCP、plugin、Skills 不能覆盖平台来源，未通过版本保留不可用原因。
+
+数据库复用现有 cli_sdk、executor-sdk setting、cli.preferences.* 及会话绑定，无 SQL schema 迁移；旧记录新增可选字段默认兼容。ZCode／Antigravity退役 guard 在创建／切换／分叉／发送前明确拒绝，读历史不改。视觉只依据 UI-CR139-v3／UI-CR049-v1；验证必须注明真实 npm、合成模型／工具、假进程和组件 IPC 的各自边界。
+
+<details><summary>历史方案及验证记录（与现行冲突的清单、PE、登录条款已失效）</summary>
+
+
+> 2026-12-09最新：用户「那就不考虑 Antigravity」，取消该目标，移除其界面与候选占位；ZCode退役执行、历史保留，新增Kimi官方npm。现行安装操作统一npm，模型及工具全部采用平台配置。
+
+> **现行纠正（2026-12-09）**：用户明确「怎么是 exe codex 等现在应该是通过 npm 安装的把，所有的模型/工具都需要使用 平台的」。统一npm安装／版本／更新／卸载，CLI模型、凭据引用、路由与工具授权只使用平台；不保留直接下载PE作为新安装渠道，不引入Google账号或独立模型工具源。Kimi官方npm已实查存在；Antigravity官方npm尚未找到，CLI平台通用模型／工具未核实，相关接入保持未就绪，不用第三方wrapper或SDK冒充CLI。此前v3直接PE和Google登录方案已被本纠正替代，保留为历史分析。移除ZCode及Kimi的已明确部分继续正式开发。
+
+
+> 2026-12-09 现行增量 v4：按用户「同意，授权编码」统一 SDK 安装→CLI 配置→普通会话，安装／配置旧限制由 [WP-CR139-v2](WP-CR139-v2-统一安装配置与运行.md) 替代，协议、安全与历史证据继续保留。
+
 - 版本 v3，2026-12-04。承接 v2 独立评审结论，补充固定源协议核查、数据设计与原型准入。用户已授权正式开发。独立后端按分包准入推进，受影响的软件界面等待原型视觉验证。
 - 范围：[CR-139](../PRD/CR-139-新增CLI执行器与会话适配方案.md)；验收单源：[STORY-174](../Plan/Story/STORY-174-新增执行器目录与实例就绪.md)、[STORY-175](../Plan/Story/STORY-175-新增执行器能力与配置适配.md)、[STORY-176](../Plan/Story/STORY-176-新增执行器普通会话适配.md)。
 - 目标：在现有设置与普通会话链路引入 MiMo Code、ZCode、DSH，统一平台事件与能力合同，保留各原生协议差异。
@@ -204,3 +222,5 @@ UI-CR139-v1 已接入唯一公开原型入口，覆盖下列设计场景。**新
 5. DSH 预发布版本是否进入首期验证按推荐“显式预发布通道”处理，未验证不进可用候选。
 
 以上是开发准入前待完成工作，允许方案评审判断路线合理，不允许把它们标成已实现、真实兼容或已验收。
+
+</details>

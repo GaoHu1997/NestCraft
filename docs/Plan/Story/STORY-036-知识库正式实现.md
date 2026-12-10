@@ -182,6 +182,8 @@
 
 ## CR-117：多格式canonical正文与统一快照索引（P0-A）
 
+2026-12-08 CR-142必要依赖缺陷：真实原生五格式发布中，有效XLSX的包根关系目标被误拒，coverage failed且只有metadata，不能算AC-STORY-036-117-01通过；[只读原件/发布warning证据](../../Test/cr142-feat045/native/2026-12-07T15-45-36-321Z/xlsx-failure-readonly.json)。用户CR-142四格式编码授权下，独立FEAT-008上下文修内部URI解析、保外部/UNC/越界门禁，并核parser版本使旧失败可重解析；具体方案/红绿/集成结果见[分包记录](../../LLD/WP-CR142-正式开发与集成.md#原生发现的两个必要缺陷与责任分包)，不改变本Story唯一归属，不迁移真实库。状态验证中，尚待修后真实原件整链复验。
+
 - 状态：正式实现中；FEAT-008 writer范围。保留原件权威、派生可重建、published同代和verified freshness；不含实体图实现、UI/Reader、Wiki编纂和用户数据迁移。
 - AC-STORY-036-117-01：PDF文本层、DOCX段落/表格、PPTX slide/shape、XLSX sheet/cell经应用内canonical parser进入`kb_snapshot`正文chunk；每块有连续UTF-8 byte范围和真实locator或unknown精度。
 - AC-STORY-036-117-02：解析输出显式coverage=`text_ready|metadata_only|unsupported|failed`及warnings/error；扫描、加密、损坏、未知结构保留原件，不以预览HTML/截图或空正文冒充完成；PDF不能将metadata-only记为本AC通过。

@@ -69,10 +69,13 @@ export function Icon({ name, size = 16, className, title, children, ...props }: 
   </svg>;
 }
 
-const CLI_BRANDS: Readonly<Record<string, { label: string; provenance: string }>> = {
+const CLI_BRANDS: Readonly<Record<string, { label: string; provenance: string; file?: string }>> = {
   claude: { label: "Claude Code", provenance: "Claude family official brand mark" },
   codex: { label: "Codex", provenance: "OpenAI official manufacturer mark" },
   grok: { label: "Grok", provenance: "Grok official product mark, not CLI-exclusive" },
+  mimo: { label: "MiMo Code", provenance: "小米 MiMo 官网品牌标识", file: "mimo.ico" },
+  kimi: { label: "Kimi Code", provenance: "Kimi Code 官方品牌标识" },
+  dsh: { label: "DeepSeek Harness", provenance: "DeepSeek Harness 官方文档标识" },
 };
 export type CliLogoProps = Omit<HTMLAttributes<HTMLSpanElement>, "id"> & { id: string; size?: number };
 
@@ -87,7 +90,7 @@ export function CliLogo({ id, size = 20, className, title, style, children, ...p
     data-cli={id} title={unavailable ? description : title ?? description}
     style={{ width: size, height: size, ...style }}>
     {unavailable ? <Icon name="alert" size={size} aria-hidden="true" /> :
-      <img src={`/ui/brand-icons/${id}.svg`} width={size} height={size} alt="" aria-hidden="true" draggable={false} onError={() => setFailedId(id)} />}
+      <img src={`/ui/brand-icons/${brand.file ?? `${id}.svg`}`} width={size} height={size} alt="" aria-hidden="true" draggable={false} onError={() => setFailedId(id)} />}
     {children}
   </span>;
 }

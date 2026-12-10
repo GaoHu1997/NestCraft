@@ -805,8 +805,8 @@
         ${hist.length ? hist.map(h => `<button type="button" role="option" class="probe-hist-item${st.histPick === h.id ? " on" : ""}" data-act="probe-hist-pick" data-id="${esc(h.id)}">
             <span class="h-when">${esc(h.time)}</span>
             <span class="h-target">${esc(h.providerName)}<span class="mono"> · ${esc(h.modelId)}</span></span>
-            <span class="h-score mono">${h.score}</span>
-            ${probeGradeBadge(h.grade)}
+            <span class="h-score mono">${h.ratingAvailable === false ? "—" : h.score}</span>
+            ${h.ratingAvailable === false ? '<span class="grade-badge">—</span>' : probeGradeBadge(h.grade)}
           </button>`).join("") : `<p class="caption probe-hist-empty">还没有检测记录</p>`}
       </div>` : "";
     return `<div class="probe-section" aria-label="模型检测">
@@ -826,7 +826,8 @@
           <option value=""${st.modelId ? "" : " selected"} disabled>${provider ? "选择模型" : "先选择供应商"}</option>
           ${models.map(m => `<option value="${esc(m.id)}"${st.modelId === m.id ? " selected" : ""}>${esc(m.name)} · ${esc(m.id)}</option>`).join("")}
         </select>
-        <button class="btn sm primary" data-act="probe-run" title="包含3条约300整数的指纹采样，会消耗目标模型额度；每条输出上限8192，推理模型16384 tokens，无自动重试。"${!provider || !model || running ? " disabled" : ""}>${running ? icon("clock", "ico-14") + " 检测中…" : icon("play", "ico-14") + " 开始检测"}</button>
+        <button class="btn sm primary" data-act="probe-run" title="包含 3 条约 300 个整数的指纹采样，会消耗目标模型额度。输出预算受模型配置的上下文窗口和最大输出约束。"${!provider || !model || running ? " disabled" : ""}>${running ? icon("clock", "ico-14") + " 检测中…" : icon("play", "ico-14") + " 开始检测"}</button>
+        ${st.phase === "history" ? '<button class="btn sm" data-act="probe-hist-exit">退出历史回看</button>' : ""}
         <span class="caption probe-run-hint">端点与密钥自动取自已保存配置，无需填写；历史保留最近 10 次。</span>
       </div>
       ${resultBlock}
@@ -878,7 +879,7 @@
   function probeHistoryDialog() {
     const st = probeState();
     st.histOpen = !st.histOpen;
-    refreshSettings();
+    Screens.refreshSettings();
   }
 
   // 选中历史：收起下拉，结果区、归因面板与 20 针列表切到该次结果。
@@ -891,8 +892,14 @@
     st.phase = "history";
     st.done = h.probes.length;
     st.probes = h.probes.slice();
-    st.result = { score: h.score, grade: h.grade, verdict: h.verdict, channel: h.channel, summary: h.summary, duration: h.duration, attribution: h.attribution || null, modelId: h.modelId, modelName: h.modelId, providerName: h.providerName };
-    refreshSettings();
+    st.result = { score: h.score, grade: h.grade, verdict: h.verdict, channel: h.channel, summary: h.summary, duration: h.duration, ratingAvailable: h.ratingAvailable, clientIdentity: h.clientIdentity, attribution: h.attribution || null, modelId: h.modelId, modelName: h.modelId, providerName: h.providerName };
+    Screens.refreshSettings();
+  }
+
+  function probeExitHistory() {
+    const st = probeState();
+    Object.assign(st, { histOpen: false, histPick: null, phase: "idle", done: 0, probes: [], result: null });
+    Screens.refreshSettings();
   }
 
   document.addEventListener("change", e => {
@@ -1297,6 +1304,7 @@
   Screens.probeRun = probeRun;
   Screens.probeHistoryDialog = probeHistoryDialog;
   Screens.probePickHistory = probePickHistory;
+  Screens.probeExitHistory = probeExitHistory;
 })();
 
 

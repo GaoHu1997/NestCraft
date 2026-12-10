@@ -15,7 +15,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+#[path = "image_gen_decode.rs"]
+mod decode;
 
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 const MAX_N: u32 = 4;
@@ -167,11 +171,54 @@ pub fn image_gen_save(config: ImageGenConfig) -> Result<(), String> {
 #[serde(rename_all = "camelCase")]
 pub struct ImageResult {
     pub images: Vec<String>,
+    /// 实际落盘文件属性，与上游请求参数 params_used 分开。
+    pub artifacts: Vec<ImageArtifact>,
     pub model: Option<String>,
     pub prompt: String,
     pub params_used: Value,
     pub revisions: Vec<String>,
     pub attempts: Vec<Value>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageArtifact {
+    pub file_path: String,
+    pub mime: String,
+    pub byte_size: u64,
+    /// 从实际图片像素解码取得的宽高。
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub sha256: String,
+}
+
+/// 仅检查调用者已通过可信引用取得的字节，不提供路径或权限解析能力。
+pub fn inspect_artifact_bytes(bytes: &[u8], file_path: &str) -> Result<ImageArtifact, String> {
+    use sha2::{Digest, Sha256};
+    if bytes.is_empty() || bytes.len() as u64 > MAX_BODY {
+        return Err("生成图片为空或超过32MiB上限".into());
+    }
+    let (mime, width, height) = decode::decode_dimensions(bytes)?;
+    Ok(ImageArtifact {
+        file_path: file_path.to_string(), mime: mime.into(), byte_size: bytes.len() as u64,
+        width: Some(width), height: Some(height), sha256: format!("{:x}", Sha256::digest(bytes)),
+    })
+}
+
+/// 仅供宿主对已生成文件做事实核验；工具调用者不能凭此函数获得任意路径权限。
+pub fn inspect_artifact(path: &Path) -> Result<ImageArtifact, String> {
+    let mut bytes = Vec::new();
+    #[cfg(windows)]
+    let file = crate::commands::fs::guard::read_file(path).map_err(|_| "生成图片无法安全读取")?;
+    #[cfg(not(windows))]
+    let file = {
+        let meta = std::fs::symlink_metadata(path).map_err(|_| "生成图片无法读取")?;
+        if !meta.is_file() || meta.file_type().is_symlink() { return Err("生成图片不是普通文件".into()); }
+        std::fs::File::open(path).map_err(|_| "生成图片无法读取")?
+    };
+    file.take(MAX_BODY + 1)
+        .read_to_end(&mut bytes).map_err(|_| "生成图片无法读取")?;
+    inspect_artifact_bytes(&bytes, &path.to_string_lossy())
 }
 
 struct ProviderAccess {
@@ -194,7 +241,7 @@ fn mask_error(message: &str, secret: &str) -> String {
 }
 
 /// 取某模型所属供应商的端点与密钥（复用受管密钥；不单独填写）。
-fn provider_access(data_dir: &Path, provider_id: &str, model_id: &str) -> Result<ProviderAccess, String> {
+fn provider_access(_data_dir: &Path, provider_id: &str, model_id: &str) -> Result<ProviderAccess, String> {
     let (protocol, disabled): (String, bool) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -362,28 +409,74 @@ fn generate_one(
     Err(last_error)
 }
 
-/// 落盘：默认 `<data_dir>/<outputDir>/<prompt 前 40 字>-<时间戳>.png`；同名自动加序号，永不覆盖。
+/// 落盘：扩展名取实际解码格式，同名自动加序号，永不覆盖。
+fn prepare_output_dir(data_dir: &Path, output_dir: &str) -> Result<PathBuf, String> {
+    let output_dir = output_dir.replace('\\', "/");
+    if output_dir.is_empty() || Path::new(&output_dir).is_absolute()
+        || output_dir.contains(':') || output_dir.split('/').any(|part| matches!(part, ".." | "." | "")) {
+        return Err("生成图片输出目录必须是数据根内相对目录".into());
+    }
+    let mut dir = data_dir.to_path_buf();
+    // 必须在创建子目录之前拒绝重解析点；不能先create_dir_all再校验而在根外留下目录。
+    for component in output_dir.split('/') {
+        dir.push(component);
+        #[cfg(windows)]
+        let parent = crate::commands::fs::guard::RootedPath::new(
+            &data_dir.to_string_lossy(), &dir.to_string_lossy(), true,
+        ).map_err(|_| "图片输出目录无法安全锁定")?;
+        #[cfg(not(windows))]
+        if std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            return Err("图片输出目录不能是符号链接".into());
+        }
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+            Err(error) => return Err(format!("创建输出目录失败：{error}")),
+        }
+        #[cfg(windows)]
+        parent.verify().map_err(|_| "图片输出目录在创建期间已变化")?;
+        let canonical_root = data_dir.canonicalize().map_err(|_| "数据根目录不可访问")?;
+        if !dir.canonicalize().map_err(|_| "图片输出目录不可访问")?.starts_with(&canonical_root) {
+            return Err("图片输出目录越过数据根".into());
+        }
+    }
+    Ok(dir)
+}
+
 fn persist_image(data_dir: &Path, output_dir: &str, prompt: &str, index: usize, source: &str) -> Result<PathBuf, String> {
-    let dir = data_dir.join(output_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建输出目录失败：{}", e))?;
+    // 保存值也要复核，不能只依赖设置页的路径校验。
+    let dir = prepare_output_dir(data_dir, output_dir)?;
+    let bytes = if source.starts_with("http://") || source.starts_with("https://") {
+        let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(60)).build();
+        let response = agent.get(source).call().map_err(|_| "下载生成图片失败".to_string())?;
+        let mut buf = Vec::new();
+        response.into_reader().take(MAX_BODY + 1).read_to_end(&mut buf).map_err(|_| "读取图片失败".to_string())?;
+        buf
+    } else {
+        base64::engine::general_purpose::STANDARD.decode(source).map_err(|_| "图片 base64 解码失败".to_string())?
+    };
+    let properties = inspect_artifact_bytes(&bytes, "")?;
+    let extension = match properties.mime.as_str() { "image/jpeg" => "jpg", "image/webp" => "webp", _ => "png" };
     let stem: String = prompt.chars().filter(|c| c.is_alphanumeric()).take(40).collect();
     let stem = if stem.is_empty() { "image".to_string() } else { stem };
     let stamp = now_ms();
     for seq in 0..1000 {
         let suffix = if seq == 0 { String::new() } else { format!("-{}", seq) };
-        let name = format!("{}-{}-{}{}.png", stem, stamp, index + 1, suffix);
+        let name = format!("{}-{}-{}{}.{}", stem, stamp, index + 1, suffix, extension);
         let path = dir.join(name);
-        if path.exists() { continue; }
-        let bytes = if source.starts_with("http://") || source.starts_with("https://") {
-            let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(60)).build();
-            let response = agent.get(source).call().map_err(|_| "下载生成图片失败".to_string())?;
-            let mut buf = Vec::new();
-            response.into_reader().take(MAX_BODY + 1).read_to_end(&mut buf).map_err(|_| "读取图片失败".to_string())?;
-            buf
-        } else {
-            base64::engine::general_purpose::STANDARD.decode(source).map_err(|_| "图片 base64 解码失败".to_string())?
+        #[cfg(windows)]
+        let pinned = crate::commands::fs::guard::RootedPath::new(
+            &data_dir.to_string_lossy(), &path.to_string_lossy(), true,
+        ).map_err(|_| "图片输出目录无法安全锁定")?;
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("写入图片失败：{error}")),
         };
-        std::fs::write(&path, bytes).map_err(|e| format!("写入图片失败：{}", e))?;
+        file.write_all(&bytes).map_err(|e| format!("写入图片失败：{}", e))?;
+        file.sync_all().map_err(|_| "生成图片未能完整保存")?;
+        #[cfg(windows)]
+        pinned.verify().map_err(|_| "图片输出目录在保存期间已变化")?;
         return Ok(path);
     }
     Err("同名文件过多，未能落盘".into())
@@ -439,18 +532,23 @@ pub fn run_generate(
         if let Some(q) = quality.filter(|v| !v.trim().is_empty()) { effective.quality = q.to_string(); }
         match generate_one(&access, &model_id, prompt, &effective, count, timeout_secs) {
             Ok((sources, used, revisions)) => {
-                let mut paths = Vec::new();
+                let mut artifacts = Vec::new();
                 for (index, source) in sources.iter().enumerate() {
                     match persist_image(data_dir, &output_dir, prompt, index, source) {
-                        Ok(path) => paths.push(path.to_string_lossy().to_string()),
+                        Ok(path) => match inspect_artifact(&path) {
+                            Ok(artifact) => artifacts.push(artifact),
+                            Err(e) => result.attempts.push(json!({ "model": key, "error": e })),
+                        },
                         Err(e) => { result.attempts.push(json!({ "model": key, "error": e })); }
                     }
                 }
-                if paths.is_empty() {
-                    result.attempts.push(json!({ "model": key, "error": "图片已生成但全部落盘失败" }));
-                    continue;
+                if artifacts.is_empty() {
+                    // 上游已成功生成，文件保存／核验失败不能触发再次付费生成。
+                    return Err(format!("图片已生成但保存或图片解码核验失败，未自动重新生图：{}",
+                        serde_json::to_string(&result.attempts).unwrap_or_default()));
                 }
-                result.images = paths;
+                result.images = artifacts.iter().map(|artifact| artifact.file_path.clone()).collect();
+                result.artifacts = artifacts;
                 result.model = Some(key);
                 result.params_used = used;
                 result.revisions = revisions;
@@ -531,5 +629,125 @@ mod tests {
             let escaped = bad.contains("..") || bad.starts_with('/') || bad.starts_with('\\') || bad.contains(':');
             assert!(escaped, "{} 应被拒绝", bad);
         }
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        // 完整合成灰度PNG：数据行、压缩与CRC均匹配尺寸；不是修改IHDR后的损坏图片。
+        fn chunk(bytes: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let begin = bytes.len();
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(data);
+            let mut crc = 0xffff_ffffu32;
+            for byte in &bytes[begin..] {
+                crc ^= *byte as u32;
+                for _ in 0..8 { crc = (crc >> 1) ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 }; }
+            }
+            bytes.extend_from_slice(&(!crc).to_be_bytes());
+        }
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header = width.to_be_bytes().to_vec();
+        header.extend_from_slice(&height.to_be_bytes());
+        header.extend_from_slice(&[8, 0, 0, 0, 0]);
+        chunk(&mut bytes, b"IHDR", &header);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&vec![0; (width as usize + 1) * height as usize]).unwrap();
+        chunk(&mut bytes, b"IDAT", &encoder.finish().unwrap());
+        chunk(&mut bytes, b"IEND", &[]);
+        bytes
+    }
+
+    #[test]
+    fn cr141_image_attributes_come_from_bytes_not_requested_size() {
+        let bytes = png(1254, 1254);
+        let artifact = inspect_artifact_bytes(&bytes, "actual.png").unwrap();
+        assert_eq!(artifact.mime, "image/png");
+        assert_eq!(artifact.width, Some(1254));
+        assert_eq!(artifact.height, Some(1254));
+        assert_eq!(artifact.byte_size, bytes.len() as u64);
+        assert_eq!(artifact.sha256.len(), 64);
+        assert_eq!(inspect_artifact_bytes(&bytes, "different.png").unwrap().sha256, artifact.sha256);
+        assert_ne!(inspect_artifact_bytes(&png(1672, 941), "actual.png").unwrap().sha256, artifact.sha256);
+        assert!(inspect_artifact_bytes(b"not an image", "pretend.png").is_err());
+        assert!(inspect_artifact_bytes(&png(0, 1), "bad.png").is_err());
+        assert!(inspect_artifact_bytes(&bytes[..24], "truncated.png").is_err());
+        assert!(inspect_artifact_bytes(&vec![0u8; MAX_BODY as usize + 1], "large.png").is_err());
+    }
+
+    #[test]
+    fn cr141_image_formats_are_identified_from_real_pixel_decoding() {
+        // 本地 Pillow 编码的 7×5 合成纯色 JPEG、WebP（有损／无损），与平台图片来源无关。
+        let encoded = [
+            ("image/jpeg", "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAFAAcBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APP6/9k="),
+            ("image/webp", "UklGRjwAAABXRUJQVlA4IDAAAAAQAgCdASoHAAUAAUAmJaACdLoB+AH4AAPIAP7vvVf+wdMGXP8V7/1OEuQY+hQAAAA="),
+            ("image/webp", "UklGRh4AAABXRUJQVlA4TBEAAAAvBgABAAdQuC70uf+BiOh/AAA="),
+        ];
+        for (mime, source) in encoded {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(source).unwrap();
+            let artifact = inspect_artifact_bytes(&bytes, "wrong.png").unwrap();
+            assert_eq!((artifact.mime.as_str(), artifact.width, artifact.height), (mime, Some(7), Some(5)));
+            assert_eq!(artifact.byte_size, bytes.len() as u64);
+            assert!(inspect_artifact_bytes(&bytes[..bytes.len() - 2], "truncated").is_err());
+        }
+
+        // 过去可伪装成图片的 SOF 和 VP8X 头各自没有实际完整像素。
+        let jpeg_header = [0xff,0xd8,0xff,0xc0,0x00,0x0b,0x08,0x01,0x02,0x03,0x04,0x01,0x01,0x11,0x00,0xff,0xd9];
+        let webp_header = b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\xff\x03\0\xff\x01\0";
+        assert!(inspect_artifact_bytes(&jpeg_header, "header.jpg").is_err());
+        assert!(inspect_artifact_bytes(webp_header, "header.webp").is_err());
+
+        let mut corrupt_png = png(7, 5);
+        let idat = corrupt_png.windows(4).position(|part| part == b"IDAT").unwrap();
+        corrupt_png[idat + 4] ^= 1;
+        assert!(inspect_artifact_bytes(&corrupt_png, "bad.png").is_err());
+    }
+
+    #[test]
+    fn cr141_animated_images_decode_every_frame_and_respect_limits() {
+        let mut apng = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut apng, 7, 5);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_animated(2, 0).unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[64; 35]).unwrap();
+            writer.write_image_data(&[192; 35]).unwrap();
+            writer.finish().unwrap();
+        }
+        let image = inspect_artifact_bytes(&apng, "animated.png").unwrap();
+        assert_eq!((image.width, image.height), (Some(7), Some(5)));
+        let index = apng.windows(4).position(|part| part == b"fdAT").unwrap();
+        // 后一帧损坏但首帧可读时拒绝，避免只核验首帧。
+        apng[index + 8] ^= 1;
+        assert!(inspect_artifact_bytes(&apng, "damaged-second-frame.png").is_err());
+
+        let mut webp = base64::engine::general_purpose::STANDARD.decode("UklGRogAAABXRUJQVlA4WAoAAAACAAAABgAABAAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAAYAAAQAADwAAAJWUDhMEQAAAC8GAAEAB1CgAhWo/4GI6H8AAEFOTUYqAAAAAAAAAAAABgAABAAAPAAAAFZQOEwRAAAALwYAAQAHUOACF7j/gYjofwAA").unwrap();
+        let image = inspect_artifact_bytes(&webp, "animated.webp").unwrap();
+        assert_eq!((image.width, image.height), (Some(7), Some(5)));
+        let last_frame = webp.windows(4).rposition(|part| part == b"VP8L").unwrap();
+        webp[last_frame + 8] = 0;
+        assert!(inspect_artifact_bytes(&webp, "damaged-second-frame.webp").is_err());
+
+        // 像素数与边长先于解码输出分配；数据行仅几字节也不能绕过上限。
+        assert!(inspect_artifact_bytes(&png(16_385, 1), "too-wide.png").is_err());
+    }
+
+    #[test]
+    fn cr141_persisted_image_is_verified_and_never_overwrites_existing_file() {
+        let root = std::env::temp_dir().join(format!("cr141-image-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = base64::engine::general_purpose::STANDARD.encode(png(1672, 941));
+        let one = persist_image(&root, "generated-images", "fixture", 0, &source).unwrap();
+        let two = persist_image(&root, "generated-images", "fixture", 0, &source).unwrap();
+        assert_ne!(one, two);
+        assert_eq!(inspect_artifact(&one).unwrap().width, Some(1672));
+        assert_eq!(inspect_artifact(&one).unwrap().sha256, inspect_artifact(&two).unwrap().sha256);
+        assert!(persist_image(&root, "../outside", "fixture", 0, &source).is_err());
+        assert!(persist_image(&root, "generated-images", "fixture", 0, "bm90LWFuLWltYWdl").is_err());
+        assert!(prepare_output_dir(&root, "nested/inside").unwrap().is_dir());
+        std::fs::write(root.join("ordinary-file"), "fixture").unwrap();
+        assert!(prepare_output_dir(&root, "ordinary-file/child").is_err());
+        assert!(!root.join("ordinary-file/child").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

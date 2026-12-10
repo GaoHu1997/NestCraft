@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN" data-design-version="UI-CR143-v1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>任务编排 · 栖造</title>
+  <link rel="icon" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="../workbench-v4/scrollbar.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="appbar">
+    <a class="brand" href="../仿真原型UI.html" title="返回工作台"><img src="../brand-assets-v2/favicon.png" alt=""><b>栖造</b></a>
+    <span class="project-name" id="projectName">预约服务</span>
+    <nav aria-label="项目页面"><button data-action="requirements">需求</button><button data-action="tasks" class="active">任务</button></nav>
+    <span class="spacer"></span><small class="demo">设计演示 · 合成样例</small>
+    <button class="icon-button" data-action="theme" aria-label="切换主题">◐</button>
+  </header>
+  <div id="app"></div>
+  <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+  <div id="drawerHost"></div>
+  <div id="popoverHost"></div>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

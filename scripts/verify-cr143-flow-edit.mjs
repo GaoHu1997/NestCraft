@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+const result = await build({ stdin: { contents: 'export * from "./src/modules/orchestration/flow-edit.ts"; export * from "./src/modules/orchestration/templates.ts"; export * from "./src/modules/orchestration/draft-save.ts";', resolveDir: process.cwd() }, bundle: true, write: false, platform: "node", format: "esm", logLevel: "error" });
+const methods = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString("base64")}`);
+const checks = [];
+const check = (name, work) => { work(); checks.push(name); };
+const make = kind => methods.newNode(kind, 0, [], [], []);
+const blank = methods.flowTemplate("blank", [], [], []);
+const flow = methods.insertOnEdge(blank, blank.edges[0].id, "exec", make).definition;
+check("普通依赖环不能创建", () => assert.throws(() => methods.setDependencies(flow, "start", [flow.nodes.find(node => node.type === "exec").id]), /循环/));
+check("开始与结束不能删除", () => { assert.throws(() => methods.removeFromFlow(flow, "start")); assert.throws(() => methods.removeFromFlow(flow, "end")); });
+check("单列汇聚能插入和删除", () => { const joined = methods.insertOnEdge(flow, flow.edges.at(-1).id, "join", make); const removed = methods.removeFromFlow(joined.definition, joined.nodeId); assert.equal(removed.nodes.length, flow.nodes.length); assert.equal(methods.hasDependencyCycle(removed), false); });
+let large = methods.flowTemplate("blank", [], [], []);
+for (let index = 0; index < 130; index++) large = methods.insertOnEdge(large, large.edges.at(-1).id, "exec", make).definition;
+check("130个业务节点不触发产品上限", () => assert.equal(large.nodes.length, 132));
+check("模板实例不修改模板与其它实例", () => { const first = methods.flowTemplate("reverse", [], [], []), second = methods.flowTemplate("reverse", [], [], []); first.nodes[1].config.prompt = "独立修改"; assert.notEqual(second.nodes[1].config.prompt, first.nodes[1].config.prompt); assert.equal(second.nodes.some(node => node.type === "human"), false); });
+check("默认评审路径显式退回且正常边无环", () => { const value = methods.flowTemplate("forward", [], [], []); assert.equal(value.edges.filter(edge => edge.kind === "return").length, 1); assert.equal(methods.hasDependencyCycle(value), false); });
+const parallel = methods.insertOnEdge(flow, flow.edges.at(-1).id, "branch", make);
+const parent = parallel.definition.nodes.find(node => node.id === parallel.nodeId);
+let routes = methods.branchRoutes(parallel.definition, parent);
+for (let index = 0; index < 9; index++) routes.push({ edgeId: crypto.randomUUID(), label: `新分支${index}`, scope: "" });
+check("并行节点超过6分支仍可编辑", () => { const value = methods.saveNodeDraft(parallel.definition, parent, [flow.nodes.find(node => node.type === "exec").id], routes, make); assert.equal(methods.branchRoutes(value, parent).length, 11); assert.equal(methods.hasDependencyCycle(value), false); });
+check("自动保存返回旧编辑时仍保留最新草稿与新revision", () => { const original = { id: "flow", projectId: "p", scope: "code", name: "旧", description: "", revision: 1, definition: blank }; const sent = methods.changedDraft(methods.savedDraft(original), { ...original, name: "已发送" }); const current = methods.changedDraft(sent, { ...sent.detail, name: "最新" }); const applied = methods.applySavedDraft(current, sent, { ...sent.detail, revision: 2 }); assert.equal(applied.detail.name, "最新"); assert.equal(applied.detail.revision, 2); assert.equal(applied.dirty, true); });
+const reverse = methods.flowTemplate("reverse", [{ protocol: "anthropic", providerId: "fixture", modelId: "fixture-model" }], [{ id: "claude", enabled: true, installState: "installed" }], ["claude"]);
+const reverseNode = id => reverse.nodes.find(node => node.id === id);
+const categories = ["prd", "lld", "db", "ui"];
+check("新版逆向模板六阶段、四路资料且不含测试资料节点", () => {
+  assert.equal(reverse.direction, "reverse");
+  assert.equal(reverseNode("start").config.templateVersion, 2);
+  assert.equal(reverse.nodes.length, 15);
+  assert.equal(reverse.edges.length, 19);
+  assert.deepEqual(reverse.nodes.filter(node => node.config.documentKind).map(node => node.config.documentKind), categories);
+  const fork = reverseNode("documents-fork"), join = reverseNode(fork.config.joinId);
+  assert.equal(fork.config.mode, "parallel");
+  assert.deepEqual(reverse.edges.filter(edge => edge.from === fork.id).map(edge => edge.to), categories);
+  assert.deepEqual(reverse.edges.filter(edge => edge.to === join.id).map(edge => edge.from), categories);
+  assert.equal(methods.hasDependencyCycle(reverse), false);
+});
+check("两处评审独立并支持同一CLI，耗尽不改判通过", () => {
+  for (const stage of ["requirements", "documents"]) {
+    const review = reverseNode(`${stage}-review`), gate = reverseNode(`${stage}-gate`);
+    assert.equal(review.config.rule, "all_pass");
+    assert.equal(review.config.rounds, 1);
+    assert.deepEqual(review.config.members.map(member => member.cli), ["claude", "claude"]);
+    assert.equal(new Set(review.config.members.map(member => member.id)).size, 2);
+    assert.equal(gate.config.source, review.id);
+    assert.equal(gate.config.maxReturns, 2);
+    assert.equal(gate.config.onReturnLimit, "continue");
+    assert.equal(reverse.edges.filter(edge => edge.from === gate.id && edge.kind === "return").length, 1);
+  }
+});
+check("逆向交接保留真实登记契约与独立提示词", () => {
+  assert.equal(reverseNode("extract").config.resultAction, "register-requirements");
+  for (const category of categories) assert.equal(reverseNode(category).config.resultAction, "write-design-documents");
+  const cliNodes = reverse.nodes.filter(node => node.type === "exec" || node.type === "review");
+  assert.equal(new Set(cliNodes.map(node => node.config.prompt)).size, cliNodes.length);
+  assert.ok(cliNodes.every(node => node.config.inputMode === "ancestors"));
+  assert.ok(cliNodes.filter(node => node.type === "exec").every(node => node.config.permission === "plan" && node.config.sourceScope === "project-source"));
+});
+check("资料退回共用并行入口，编辑目标不误挂其它阶段", () => {
+  const gate = reverseNode("documents-gate"), fork = reverseNode("documents-fork");
+  assert.deepEqual(gate.config.reworkTargets, categories);
+  assert.deepEqual(methods.reworkTargetOptions(reverse, gate, fork.id).map(node => node.id), categories);
+  assert.equal(reverse.edges.find(edge => edge.from === gate.id && edge.kind === "return").to, fork.id);
+  const redirected = methods.setDecisionPaths(reverse, gate.id, "summary", "ui");
+  assert.deepEqual(redirected.nodes.find(node => node.id === gate.id).config.reworkTargets, ["ui"]);
+  const routes = methods.branchRoutes(reverse, fork).filter(route => route.label !== "DB资料");
+  const reduced = methods.saveNodeDraft(reverse, fork, ["requirements-gate"], routes, make);
+  assert.deepEqual(reduced.nodes.find(node => node.id === gate.id).config.reworkTargets, ["prd", "lld", "ui"]);
+  assert.deepEqual(gate.config.reworkTargets, categories);
+});
+console.log(JSON.stringify({ passed: checks.length, checks, unverified: ["后端图校验/执行", "完整桌面视觉"] }, null, 2));

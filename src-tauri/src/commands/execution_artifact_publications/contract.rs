@@ -1,6 +1,8 @@
 //! One authoritative DTO module, imported by FEAT019. No duplicate revision DTO.
 use serde::{Deserialize, Serialize};
-pub(crate) use crate::commands::execution::delivery::{ArtifactEntry, DeliveryContext, VerifiedArtifactRevision};
+#[cfg(test)]
+pub(crate) use crate::commands::execution::delivery::{ArtifactEntry, DeliveryContext};
+pub(crate) use crate::commands::execution::delivery::VerifiedArtifactRevision;
 pub(crate) type PubResult<T> = Result<T, String>;
 pub(crate) const SINGLE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 pub(crate) const TOTAL_BYTES_LIMIT: u64 = 256 * 1024 * 1024;

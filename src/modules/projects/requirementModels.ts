@@ -1,4 +1,5 @@
 import * as api from "@/api";
+import { displayPath } from "@/utils/displayPath";
 
 /** UI-CR066 r2：数据库／领域设计模型的只读投影。
  *  CR-029 §2.2 明确：模型沿用设计工作区「数据库设计」含义，不是供应商 AI 模型；
@@ -16,7 +17,7 @@ export interface DesignModel {
 }
 
 export function projectRelativePath(root: string, path: string): string {
-  const normalize = (value: string) => value.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\//, "");
+  const normalize = (value: string) => displayPath(value).replace(/\\/g, "/");
   const base = normalize(root).replace(/\/$/, "");
   const full = normalize(path);
   return full.toLowerCase().startsWith(`${base.toLowerCase()}/`) ? full.slice(base.length + 1) : full;

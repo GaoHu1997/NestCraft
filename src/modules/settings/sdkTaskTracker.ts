@@ -217,6 +217,11 @@ function createOperation(sdkId: string, action: SdkAction, target: string | null
 /** 登记一个已创建的后端任务并开始全程跟踪。 */
 export async function trackJob(sdkId: string, jobId: string, action: "install" | "uninstall", target: string | null): Promise<void> {
   await hydrate();
+  const existing = tracked.get(sdkId);
+  if (existing) {
+    if (existing.jobId === jobId) return;
+    throw new Error("该 SDK 已有正在跟踪的任务，请等待原任务结束");
+  }
   const operation = createOperation(sdkId, action, target, jobId);
   tracked.set(sdkId, { jobId, opId: operation.id, job: null, startedAt: Date.now() });
   startPolling();
@@ -261,7 +266,21 @@ export function isBusy(sdkId: string): boolean {
 }
 
 export function busyJob(sdkId: string): SdkJob | null {
-  return tracked.get(sdkId)?.job ?? null;
+  const entry = tracked.get(sdkId);
+  if (!entry) return null;
+  if (entry.job) return entry.job;
+  // 任务已创建而首次快照未到达时仍持锁。查询缺失／失败也不能解除它。
+  const operation = operations.find(item => item.id === entry.opId);
+  return {
+    id: entry.jobId,
+    sdkId,
+    kind: operation?.action === "uninstall" ? "uninstall" : "install",
+    phase: "queued",
+    error: null,
+    logs: [...(operation?.logs ?? [])],
+    createdAt: entry.startedAt,
+    updatedAt: entry.startedAt,
+  };
 }
 
 /** 用户显式停止跟踪：仅解除本地锁，不伪造后端终态，并保留可见记录。 */

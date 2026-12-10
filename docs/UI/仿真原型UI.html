@@ -20,6 +20,7 @@
     resources['subagent-delivery'] = 'workbench-v4/bug031-subagent-summary.html';
     resources['grok-approval'] = 'workbench-v4/bug037-grok-approval.html';
     resources['chat-history'] = 'chat-history-cr124/index.html';
+    resources['chat-worktree'] = 'workbench-v4/worktree-chat/v4/index.html';
     resources['chat-error-style'] = 'error-style-review-cr127/index.html?only=C&theme=light&preview=wide';
     resources['code-review'] = 'code-review-cr125/index.html';
     resources['code-review-cr132'] = 'code-review-cr132/index.html';
@@ -59,17 +60,55 @@
     resources['cr111-platform-turn'] = 'chat-resume-design/index.html';
     resources['cr111-business-tools'] = 'feat023-tools-cr111/index.html';
     resources['cr138-search-settings'] = 'settings-search-cr138/index.html';
+    resources['cr140-startup'] = 'startup-cr140/index.html';
+    resources['cr144-projects'] = 'workbench-v4/index.html?fixture=cr144-projects';
+    resources['cr140-general'] = 'general-cr140/index.html?settings=general';
+    resources['chat-feedback-cr141'] = 'chat-feedback-cr141/index.html';
+    resources['knowledge-cr142'] = 'knowledge-cr142/index.html';
+    resources['knowledge-cr142-cards'] = 'knowledge-cards-cr142/index.html';
+    // CR-143：现行任务入口统一使用通用编排，旧资源保留作历史证据。
+    for (const name of ['orchestration', 'task-navigation', 'orchestration-cr136', 'reverse-template-cr136', 'orchestration-cr143', 'task-workflow-cr133']) {
+      resources[name] = 'orchestration-cr143/index.html';
+    }
     if (scene === 'cr111-deployment' && new URLSearchParams(location.search).get('scene') === 'terminal-results') resources['cr111-deployment'] = 'server-deployment-cr111/terminal-results.html';
     const target = new URL(Object.prototype.hasOwnProperty.call(resources, scene) ? resources[scene] : 'workbench-v4/index.html', location.href);
+    if (scene === 'chat-worktree') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['theme', 'layout', 'scenario', 'stats', 'send', 'runtime', 'permission']) if (query.has(key)) target.searchParams.set(key, query.get(key));
+    }
+    if (resources[scene] === 'orchestration-cr143/index.html') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['theme', 'scene', 'fresh', 'project', 'projectName', 'source', 'sourceKind', 'sourceName', 'sourceDescription']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'chat-review') {
+      const query = new URLSearchParams(location.search);
+      const scenario = query.get('scenario');
+      if (['bug052-receipts', 'bug052-claude', 'bug052-grok', 'bug052-codex', 'bug052-tool-id'].includes(scenario)) target.searchParams.set('scenario', scenario);
+      if (['light', 'dark'].includes(query.get('theme'))) target.searchParams.set('theme', query.get('theme'));
+    }
+    if (scene === 'model-fingerprint') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['cr120', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
     if (scene === 'cr109-reader') {
       const query = new URLSearchParams(location.search);
       for (const key of ['format', 'state', 'theme', 'narrow', 'outline']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
-    if (scene === 'cr138-search-settings') {
+    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141') {
       const query = new URLSearchParams(location.search);
-      for (const key of ['scene', 'theme']) {
+      for (const key of scene === 'chat-feedback-cr141' ? ['scene', 'theme', 'case'] : ['scene', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'knowledge-cr142' || scene === 'knowledge-cr142-cards') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'sub', 'state', 'theme']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
@@ -84,7 +123,8 @@
       if (['light', 'dark'].includes(query.get('theme'))) target.searchParams.set('theme', query.get('theme'));
       const panel = query.get('panel');
       target.searchParams.set('panel', ['sdk', 'cli', 'chat'].includes(panel) ? panel : 'sdk');
-      if (panel !== 'chat' && ['mimo', 'zcode', 'dsh'].includes(query.get('executor'))) {
+      if (panel === 'chat' && /^[a-z0-9-]{1,36}$/.test(query.get('scenario') || '')) target.searchParams.set('scenario', query.get('scenario'));
+      if (panel !== 'chat' && ['mimo', 'kimi', 'dsh'].includes(query.get('executor'))) {
         target.searchParams.set('executor', query.get('executor'));
         for (const key of ['fixture', 'fail']) {
           if (/^[a-z0-9-]{1,24}$/.test(query.get(key) || '')) target.searchParams.set(key, query.get(key));

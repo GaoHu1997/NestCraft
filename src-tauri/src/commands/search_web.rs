@@ -9,8 +9,8 @@
 use crate::db;
 use serde_json::{json, Value};
 use std::io::Read;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::search_tools::{data_root, read_secrets, setting_get, setting_set};
 
@@ -276,11 +276,12 @@ fn tr_key(tr: Option<&TimeRange>) -> String {
 // ---------- 文本清洗与边界 ----------
 
 pub fn strip_tags(s: &str) -> String {
-    let re = regex::Regex::new(r"(?s)<[^>]+>").unwrap();
-    let no = re.replace_all(s, " ");
+    use std::sync::LazyLock;
+    static TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?s)<[^>]+>").unwrap());
+    static WS_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s+").unwrap());
+    let no = TAG_RE.replace_all(s, " ");
     let decoded = decode_entities(&no);
-    let ws = regex::Regex::new(r"\s+").unwrap();
-    ws.replace_all(&decoded, " ").trim().to_string()
+    WS_RE.replace_all(&decoded, " ").trim().to_string()
 }
 
 fn decode_entities(s: &str) -> String {
@@ -297,17 +298,20 @@ fn decode_entities(s: &str) -> String {
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (
+                (bytes[index + 1] as char).to_digit(16),
+                (bytes[index + 2] as char).to_digit(16),
+            ) {
+                out.push((high * 16 + low) as u8);
+                index += 3;
                 continue;
             }
         }
-        out.push(bytes[i]);
-        i += 1;
+        out.push(bytes[index]);
+        index += 1;
     }
     String::from_utf8_lossy(&out).to_string()
 }
@@ -316,13 +320,14 @@ fn percent_decode(s: &str) -> String {
 fn clean_snippet(raw: &str) -> String {
     let mut s = raw.to_string();
     for noise in [
-        "Sign in", "Sign up", "Log in", "Login", "Subscribe", "Subscribe now",
-        "登录", "注册", "登录后查看", "立即注册", "订阅", "扫码", "广告",
+        "Sign in", "Sign up", "Log in", "Login", "Subscribe now", "Subscribe",
+        "登录后查看", "立即注册", "登录", "注册", "订阅", "扫码", "广告",
     ] {
         s = s.replace(noise, " ");
     }
-    let ws = regex::Regex::new(r"\s+").unwrap();
-    ws.replace_all(&s, " ").trim().to_string()
+    use std::sync::LazyLock;
+    static WS_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s+").unwrap());
+    WS_RE.replace_all(&s, " ").trim().to_string()
 }
 
 pub fn truncate_chars(s: &str, n: usize) -> String {
@@ -347,9 +352,11 @@ pub fn wrap_untrusted(text: &str) -> String {
 // ---------- 相关性守卫（简化版） ----------
 
 fn query_tokens(query: &str) -> Vec<String> {
+    use std::sync::LazyLock;
+    static CJK_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[\u{4e00}-\u{9fff}]+").unwrap());
     let mut out: Vec<String> = Vec::new();
-    let cjk = regex::Regex::new(r"[\u{4e00}-\u{9fff}]+").unwrap();
-    for m in cjk.find_iter(query) {
+    for m in CJK_RE.find_iter(query) {
         let run: Vec<char> = m.as_str().chars().collect();
         if run.len() == 2 {
             out.push(run.iter().collect());
@@ -393,50 +400,37 @@ fn looks_relevant(query: &str, results: &[Value]) -> bool {
 // ---------- SSRF 地址门 ----------
 
 pub fn url_allowed_strong(url: &str) -> Result<(), String> {
-    let u = url.trim();
-    let lower = u.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+    let url = url.trim();
+    if !url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
         return Err("仅支持 http/https 链接".into());
     }
-    let after = &u[u.find("://").unwrap() + 3..];
-    let host_port = after.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host_port.split('@').last().unwrap_or(host_port);
-    let host = host.split(':').next().unwrap_or(host);
-    if host.is_empty() {
-        return Err("URL 缺少主机名".into());
-    }
-    let h = host.to_ascii_lowercase();
-    if h == "localhost" || h.ends_with(".local") || h.ends_with(".internal") || h == "0.0.0.0" {
+    let parsed = tauri::Url::parse(url).map_err(|_| "URL 格式无效".to_string())?;
+    let host = parsed.host_str().ok_or("URL 缺少主机名")?.trim_end_matches('.');
+    if host == "localhost" || host.ends_with(".local") || host.ends_with(".internal") {
         return Err("出于安全考虑，拒绝访问本机/内网地址".into());
     }
-    // IPv6 字面量：拒绝回环与 ULA/链路本地
-    if h.contains(':') {
-        let raw = h.trim_start_matches('[').trim_end_matches(']');
-        if raw == "::1"
-            || raw.starts_with("fc")
-            || raw.starts_with("fd")
-            || raw.starts_with("fe80")
-            || raw.starts_with("::ffff:")
-        {
-            return Err("出于安全考虑，拒绝访问本机/内网地址".into());
+    let literal = host.trim_start_matches('[').trim_end_matches(']');
+    match literal.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(address)) => {
+            if address.is_loopback() || address.is_unspecified() || address.is_unique_local()
+                || address.is_unicast_link_local() || address.to_ipv4_mapped().is_some()
+            {
+                return Err("出于安全考虑，拒绝访问本机/内网地址".into());
+            }
         }
-        return Ok(());
-    }
-    let parts: Vec<&str> = h.split('.').collect();
-    if parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok()) {
-        let o0: u8 = parts[0].parse().unwrap();
-        let o1: u8 = parts[1].parse().unwrap();
-        if o0 == 127 || o0 == 10 || o0 == 0 || (o0 == 192 && o1 == 168) || (o0 == 172 && (16..=31).contains(&o1)) {
-            return Err("出于安全考虑，拒绝访问本机/内网地址".into());
+        Ok(std::net::IpAddr::V4(address)) => {
+            let octets = address.octets();
+            if address.is_private() || address.is_loopback() || octets[0] == 0 {
+                return Err("出于安全考虑，拒绝访问本机/内网地址".into());
+            }
+            if address.is_link_local() {
+                return Err("出于安全考虑，拒绝访问链路本地/云元数据地址".into());
+            }
+            if octets[0] == 100 && (64..=127).contains(&octets[1]) {
+                return Err("出于安全考虑，拒绝访问运营商级 NAT 地址".into());
+            }
         }
-        // 169.254.0.0/16（含云元数据 169.254.169.254）
-        if o0 == 169 && o1 == 254 {
-            return Err("出于安全考虑，拒绝访问链路本地/云元数据地址".into());
-        }
-        // 100.64.0.0/10 CGNAT
-        if o0 == 100 && (64..=127).contains(&o1) {
-            return Err("出于安全考虑，拒绝访问运营商级 NAT 地址".into());
-        }
+        Err(_) => {}
     }
     Ok(())
 }
@@ -449,13 +443,22 @@ struct RawResponse {
     final_url: String,
 }
 
+fn redirect_target(current: &str, location: &str) -> Result<String, String> {
+    let target = if location.starts_with("//") {
+        tauri::Url::parse(&format!("https:{location}"))
+    } else {
+        tauri::Url::parse(current).and_then(|base| base.join(location))
+    };
+    target.map(String::from).map_err(|_| "HTTP 重定向 Location 无效".into())
+}
+
 /// 抓取字节，手动跟随重定向并逐跳复检地址（≤5 跳）。仅访问 http/https 公网地址。
 fn fetch_bytes(url: &str, timeout: u64, max_bytes: u64, accept_lang: &str) -> Result<RawResponse, String> {
     let mut current = url.trim().to_string();
     for _ in 0..6 {
         url_allowed_strong(&current)?;
         let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(timeout.max(3)))
+            .timeout(request_budget(timeout)?)
             .redirects(0)
             .build();
         let resp = agent
@@ -468,20 +471,7 @@ fn fetch_bytes(url: &str, timeout: u64, max_bytes: u64, accept_lang: &str) -> Re
                 let status = r.status();
                 if (300..400).contains(&status) {
                     if let Some(loc) = r.header("location") {
-                        let next = if loc.starts_with("http://") || loc.starts_with("https://") {
-                            loc.to_string()
-                        } else if loc.starts_with("//") {
-                            format!("https:{loc}")
-                        } else if loc.starts_with('/') {
-                            // 相对路径，基于当前 host
-                            let base = &current[..current.find("://").unwrap() + 3];
-                            let host_end = base.find('/').unwrap_or(base.len());
-                            format!("{}{}", &base[..host_end], loc)
-                        } else {
-                            let dir = current.rfind('/').map(|i| &current[..=i]).unwrap_or(&current);
-                            format!("{dir}{loc}")
-                        };
-                        current = next;
+                        current = redirect_target(&current, loc)?;
                         continue;
                     }
                     return Err(format!("HTTP {status} 重定向缺少 Location"));
@@ -507,7 +497,7 @@ fn fetch_bytes(url: &str, timeout: u64, max_bytes: u64, accept_lang: &str) -> Re
 fn post_json(url: &str, body: &Value, timeout: u64) -> Result<Value, String> {
     url_allowed_strong(url)?;
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(timeout.max(3)))
+        .timeout(request_budget(timeout)?)
         .build();
     let resp = agent
         .post(url)
@@ -622,13 +612,18 @@ fn engine_ddg(query: &str, count: usize, timeout: u64, tr: Option<&TimeRange>) -
     if html.contains("anomaly") || html.contains("captcha") || html.contains("unusual traffic") {
         return Err(EngineError::new(FailureClass::BotWall, "DuckDuckGo 触发反爬"));
     }
-    let re_a = regex::Regex::new(r#"(?s)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap();
-    let re_snip = regex::Regex::new(r#"(?s)<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>"#).unwrap();
-    let titles: Vec<(String, String)> = re_a
+    use std::sync::LazyLock;
+    static RE_A: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap()
+    });
+    static RE_SNIP: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>"#).unwrap()
+    });
+    let titles: Vec<(String, String)> = RE_A
         .captures_iter(&html)
         .map(|c| (decode_ddg_url(&c[1]), strip_tags(&c[2])))
         .collect();
-    let snippets: Vec<String> = re_snip.captures_iter(&html).map(|c| strip_tags(&c[1])).collect();
+    let snippets: Vec<String> = RE_SNIP.captures_iter(&html).map(|c| strip_tags(&c[1])).collect();
     let mut out = Vec::new();
     for (i, (url, title)) in titles.iter().enumerate() {
         if out.len() >= count {
@@ -655,19 +650,24 @@ fn engine_bing(query: &str, count: usize, timeout: u64, market: &str) -> Result<
     let raw = fetch_bytes(&url, timeout, 4 * 1024 * 1024, ACCEPT_LANG)
         .map_err(|e| EngineError::new(classify(&e), format!("Bing 抓取失败：{e}")))?;
     let html = decode_body(&raw.content_type, &raw.body);
-    let re_block = regex::Regex::new(r#"(?s)<li class="b_algo".*?</li>"#).unwrap();
-    let re_h2 = regex::Regex::new(r#"(?s)<h2[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap();
-    let re_p = regex::Regex::new(r#"(?s)<p[^>]*>(.*?)</p>"#).unwrap();
+    use std::sync::LazyLock;
+    static RE_BLOCK: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#"(?s)<li class="b_algo".*?</li>"#).unwrap());
+    static RE_H2: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)<h2[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap()
+    });
+    static RE_P: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#"(?s)<p[^>]*>(.*?)</p>"#).unwrap());
     let mut out = Vec::new();
-    for block in re_block.find_iter(&html) {
+    for block in RE_BLOCK.find_iter(&html) {
         if out.len() >= count {
             break;
         }
         let b = block.as_str();
-        if let Some(c) = re_h2.captures(b) {
+        if let Some(c) = RE_H2.captures(b) {
             let url = c[1].to_string();
             let title = strip_tags(&c[2]);
-            let snippet = re_p.captures(b).map(|p| strip_tags(&p[1])).unwrap_or_default();
+            let snippet = RE_P.captures(b).map(|p| strip_tags(&p[1])).unwrap_or_default();
             if !url.is_empty() && !title.is_empty() {
                 out.push(result_json(title, url, snippet, None));
             }
@@ -1053,13 +1053,15 @@ pub fn run_multi(query: &str, max_arg: Option<usize>, engines_arg: Option<&Vec<S
 
 fn absolutize_links(md: &str, base: &str) -> String {
     // 将 markdown 中 ](/path) 与 ](path) 相对链接转绝对；并剥离常见跟踪参数。
-    let re = regex::Regex::new(r"\]\((/[^)\s]+|[^)\s:/][^)\s]*)\)").unwrap();
+    use std::sync::LazyLock;
+    static LINK_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\]\((/[^)\s]+|[^)\s:/][^)\s]*)\)").unwrap());
     let base_root = {
         let scheme_end = base.find("://").map(|i| i + 3).unwrap_or(0);
         let host_end = base[scheme_end..].find('/').map(|i| scheme_end + i).unwrap_or(base.len());
         &base[..host_end]
     };
-    let out = re.replace_all(md, |caps: &regex::Captures| {
+    let out = LINK_RE.replace_all(md, |caps: &regex::Captures| {
         let link = &caps[1];
         let abs = if link.starts_with('/') {
             format!("{base_root}{link}")
@@ -1303,6 +1305,43 @@ pub fn run_video(query: &str, source_arg: Option<&str>, max_arg: Option<usize>) 
 
 // ---------- 引擎测试 ----------
 
+#[derive(Default)]
+struct EngineTestSlots { active: std::collections::BTreeSet<String> }
+impl EngineTestSlots {
+    fn reserve(&mut self, engine: &str) -> Result<(), String> {
+        if !ALL_ENGINES.contains(&engine) { return Err("未知搜索引擎".into()); }
+        if self.active.contains(engine) { return Err("该引擎正在测试，请等待本次结果".into()); }
+        if self.active.len() >= 2 { return Err("已有两个引擎正在测试，请稍后重试".into()); }
+        self.active.insert(engine.to_string());
+        Ok(())
+    }
+}
+fn engine_test_slots() -> &'static Mutex<EngineTestSlots> {
+    static SLOTS: OnceLock<Mutex<EngineTestSlots>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(EngineTestSlots::default()))
+}
+pub(crate) struct EngineTestPermit { engine: String }
+impl Drop for EngineTestPermit {
+    fn drop(&mut self) { if let Ok(mut slots) = engine_test_slots().lock() { slots.active.remove(&self.engine); } }
+}
+pub(crate) fn reserve_engine_test(engine: &str) -> Result<EngineTestPermit, String> {
+    engine_test_slots().lock().map_err(|_| "搜索测试状态不可用".to_string())?.reserve(engine)?;
+    Ok(EngineTestPermit { engine: engine.to_string() })
+}
+
+// 只对当前阻塞测试线程设置总预算，重定向不能每跳重新获得完整超时。
+thread_local! { static TEST_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; }
+struct TestDeadline;
+impl Drop for TestDeadline { fn drop(&mut self) { TEST_DEADLINE.with(|deadline| deadline.set(None)); } }
+fn request_budget(timeout: u64) -> Result<Duration, String> {
+    let normal = Duration::from_secs(timeout.max(3));
+    TEST_DEADLINE.with(|deadline| match deadline.get() {
+        Some(end) => end.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
+            .map(|left| left.min(normal)).ok_or_else(|| "搜索测试已超时".to_string()),
+        None => Ok(normal),
+    })
+}
+
 pub fn test_engine(engine: &str) -> Value {
     let query = "DeepSeek Harness";
     let mut timeout = 20u64;
@@ -1317,6 +1356,9 @@ pub fn test_engine(engine: &str) -> Value {
             tavily_key = data_root(conn).ok().and_then(|d| read_secrets(&d).get("search.tavily").cloned());
         }
     }
+    timeout = timeout.clamp(3, 120);
+    TEST_DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + Duration::from_secs(timeout))));
+    let _deadline = TestDeadline;
     let cfg = EngineCfg { timeout, market, tavily_base, tavily_key };
     let started = now_ms();
     match run_engine(engine, query, 5, None, &cfg) {
@@ -1404,6 +1446,35 @@ pub fn config_save(
 // ---------- 单测（不联网） ----------
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn engine_test_slots_bound_and_deduplicate() {
+        let mut slots = super::EngineTestSlots::default();
+        assert!(slots.reserve("bing").is_ok());
+        assert!(slots.reserve("bing").is_err());
+        assert!(slots.reserve("ddg").is_ok());
+        assert!(slots.reserve("tavily").is_err());
+        slots.active.remove("bing");
+        assert!(slots.reserve("tavily").is_ok());
+        assert!(slots.reserve("unknown").is_err());
+    }
+    #[test]
+    fn engine_test_budget_is_shared_across_requests() {
+        super::TEST_DEADLINE.with(|d| d.set(Some(std::time::Instant::now() + std::time::Duration::from_millis(80))));
+        let _guard = super::TestDeadline;
+        let first = super::request_budget(20).unwrap();
+        assert!(first <= std::time::Duration::from_millis(80));
+        super::TEST_DEADLINE.with(|d| d.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(1))));
+        assert!(super::request_budget(20).is_err());
+        drop(_guard);
+        assert_eq!(super::request_budget(20).unwrap(), std::time::Duration::from_secs(20));
+    }
+    #[test]
+    fn engine_test_permit_releases_after_error() {
+        let first = super::reserve_engine_test("bing").unwrap();
+        assert!(super::reserve_engine_test("bing").is_err());
+        drop(first);
+        assert!(super::reserve_engine_test("bing").is_ok());
+    }
     use super::*;
 
     #[test]
@@ -1430,12 +1501,25 @@ mod tests {
     fn url_gate_blocks_private() {
         assert!(url_allowed_strong("https://example.com/a").is_ok());
         assert!(url_allowed_strong("http://localhost/x").is_err());
+        assert!(url_allowed_strong("http://localhost.:8080/x").is_err());
+        assert!(url_allowed_strong("http://127.0.0.1/x").is_err());
+        assert!(url_allowed_strong("http://127.1/x").is_err());
+        assert!(url_allowed_strong("http://0x7f000001/x").is_err());
+        assert!(url_allowed_strong("http://172.16.5.5/").is_err());
         assert!(url_allowed_strong("http://10.1.2.3/").is_err());
         assert!(url_allowed_strong("http://192.168.0.1/").is_err());
         assert!(url_allowed_strong("http://169.254.169.254/latest").is_err());
         assert!(url_allowed_strong("http://100.64.0.1/").is_err());
         assert!(url_allowed_strong("http://[::1]/").is_err());
+        assert!(url_allowed_strong("http://[0:0:0:0:0:0:0:1]:8080/").is_err());
+        assert!(url_allowed_strong("http://[::]/").is_err());
+        assert!(url_allowed_strong("http://[fd00::1]/").is_err());
+        assert!(url_allowed_strong("http://[febf::1]/").is_err());
+        assert!(url_allowed_strong("http://[::ffff:127.0.0.1]/").is_err());
+        assert!(url_allowed_strong("http://8.8.8.8/").is_ok());
+        assert!(url_allowed_strong("https://[2606:4700:4700::1111]/").is_ok());
         assert!(url_allowed_strong("ftp://example.com/").is_err());
+        assert!(url_allowed_strong("http:example.com").is_err());
     }
 
     #[test]
@@ -1445,8 +1529,24 @@ mod tests {
     }
 
     #[test]
+    fn redirect_targets_use_the_response_url() {
+        let base = "http://example.com:8080/items/current?page=1";
+        for (location, expected) in [
+            ("/latest", "http://example.com:8080/latest"),
+            ("../next", "http://example.com:8080/next"),
+            ("?page=2", "http://example.com:8080/items/current?page=2"),
+            ("//cdn.example.com/item", "https://cdn.example.com/item"),
+            ("https://example.org/item", "https://example.org/item"),
+        ] {
+            assert_eq!(redirect_target(base, location).unwrap(), expected);
+        }
+        assert!(redirect_target(base, "https://[invalid").is_err());
+    }
+
+    #[test]
     fn snippet_clean_and_truncate() {
         assert_eq!(clean_snippet("登录后查看  一段   文本"), "一段 文本");
+        assert_eq!(clean_snippet("立即注册 Subscribe now 一段文本"), "一段文本");
         assert_eq!(truncate_chars("abcdef", 3), "abc…");
         assert_eq!(truncate_chars("abc", 3), "abc");
     }
@@ -1464,5 +1564,26 @@ mod tests {
         assert!(looks_relevant("Rust 编程", &results));
         let off = vec![json!({"title":"今日天气","snippet":"晴天","url":"https://weather.com"})];
         assert!(!looks_relevant("量子计算论文", &off));
+    }
+
+    #[test]
+    fn percent_and_ddg_url_decoding() {
+        assert_eq!(percent_decode("https%3A%2F%2Fa.com%2Fb"), "https://a.com/b");
+        assert_eq!(percent_decode("%E4%B8%AD%E6%96%87"), "中文");
+        for invalid in ["%中", "%a中", "%", "%2", "%GG", "中文%2G"] {
+            assert_eq!(percent_decode(invalid), invalid);
+        }
+        assert_eq!(decode_ddg_url("//duckduckgo.com/l/?uddg=https%3A%2F%2Fx.com"), "https://x.com");
+        assert_eq!(decode_ddg_url("https://plain.com"), "https://plain.com");
+    }
+
+    #[test]
+    fn strip_tags_and_entities() {
+        assert_eq!(strip_tags("<b>Hello</b> &amp; <i>world</i>"), "Hello & world");
+    }
+
+    #[test]
+    fn urlencode_basic() {
+        assert_eq!(urlencode("a b&c"), "a+b%26c");
     }
 }

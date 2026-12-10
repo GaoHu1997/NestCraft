@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UI-CR140-001-v2 · 启动首屏</title>
+  <style>
+    :root { color-scheme: light; --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; --startup-accent:#0f9f8f; }
+    @media(prefers-color-scheme:dark) { :root { color-scheme:dark; --startup-bg:#17191d; --startup-ink:#e8eaee; --startup-muted:#9aa3ae; --startup-line:#3a404a; } }
+    html[data-startup-theme="light"] { color-scheme:light; --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; }
+    html[data-startup-theme="dark"] { color-scheme:dark; --startup-bg:#17191d; --startup-ink:#e8eaee; --startup-muted:#9aa3ae; --startup-line:#3a404a; }
+    html,body { margin:0; background:var(--startup-bg); }
+    .startup-screen { min-height:100dvh; display:grid; place-items:center; box-sizing:border-box; padding:32px; color:var(--startup-ink); background:var(--startup-bg); font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; text-align:center; }
+    .startup-content { display:flex; flex-direction:column; align-items:center; gap:12px; max-width:360px; }
+    .startup-name { margin:0; font-size:20px; font-weight:600; letter-spacing:2px; }
+    .startup-message { margin:0; color:var(--startup-muted); }
+    .startup-indicator { width:22px; height:22px; border:2px solid var(--startup-line); border-top-color:var(--startup-accent); border-radius:50%; animation:startup-spin .8s linear infinite; }
+    .startup-retry { margin-top:4px; min-height:32px; padding:0 14px; border:1px solid var(--startup-line); border-radius:6px; color:var(--startup-ink); background:transparent; font:inherit; cursor:pointer; }
+    .startup-retry:focus-visible { outline:2px solid var(--startup-accent); outline-offset:3px; }
+    .startup-screen[data-state="error"] .startup-indicator { display:none; }
+    .startup-screen[data-state="native"] .startup-content { visibility:hidden; }
+    .startup-screen[data-state="native"] { background:#f5f6f8; }
+    .startup-screen[data-scope="pane"] { min-height:0; height:100dvh; }
+    [hidden] { display:none!important; }
+    @keyframes startup-spin { to { transform:rotate(360deg); } }
+    @media(prefers-reduced-motion:reduce) { .startup-indicator { animation:none; } }
+    .design-controls { position:fixed; top:16px; right:16px; display:flex; gap:8px; color:var(--startup-ink); font:12px "Microsoft YaHei",sans-serif; }
+    .design-controls select { padding:5px; background:var(--startup-bg); color:inherit; border:1px solid var(--startup-line); border-radius:5px; }
+  </style>
+</head>
+<body>
+  <main class="startup-screen" id="startup-screen" role="status" aria-live="polite" aria-busy="true" data-state="loading">
+    <div class="startup-content">
+      <div class="startup-indicator" aria-hidden="true"></div>
+      <h1 class="startup-name">栖造 NestCraft</h1>
+      <p class="startup-message" id="startup-message">正在打开工作台…</p>
+      <button class="startup-retry" id="startup-retry" type="button" hidden>重新加载</button>
+    </div>
+  </main>
+  <aside class="design-controls" aria-label="设计状态">
+    <select aria-label="场景" id="scene"><option value="native">原生窗口首次显示</option><option value="loading">HTML 正在加载</option><option value="error">加载失败</option><option value="route-loading">首次打开页面</option><option value="route-error">页面加载失败</option></select>
+    <select aria-label="主题" id="theme"><option value="light">浅色</option><option value="dark">深色</option></select>
+  </aside>
+  <script>
+    const query = new URLSearchParams(location.search);
+    const scene = document.getElementById('scene');
+    const theme = document.getElementById('theme');
+    scene.value = ['native', 'error', 'route-loading', 'route-error'].includes(query.get('scene')) ? query.get('scene') : 'loading';
+    theme.value = query.get('theme') === 'dark' ? 'dark' : 'light';
+    function render() {
+      const pane = scene.value.startsWith('route-');
+      const failed = scene.value.endsWith('error');
+      const screen = document.getElementById('startup-screen');
+      screen.dataset.scope = pane ? 'pane' : 'window';
+      screen.dataset.state = pane ? scene.value.slice(6) : scene.value;
+      screen.setAttribute('aria-busy', String(!failed));
+      document.getElementById('startup-message').textContent = failed ? '工作台加载失败，请重新加载。' : '正在打开工作台…';
+      document.getElementById('startup-retry').hidden = !failed;
+      document.documentElement.dataset.startupTheme = theme.value;
+    }
+    scene.addEventListener('change', render);
+    theme.addEventListener('change', render);
+    document.getElementById('startup-retry').addEventListener('click', () => { scene.value = scene.value === 'route-error' ? 'route-loading' : 'loading'; render(); });
+    render();
+  </script>
+</body>
+</html>

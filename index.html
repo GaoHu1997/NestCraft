@@ -5,9 +5,52 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>栖造 NestCraft</title>
     <link rel="icon" type="image/png" href="/brand/favicon.png" />
+    <!-- UI-CR140-001-v1：不依赖应用脚本、主题文件或外部图片的启动首屏。 -->
+    <style>
+      :root { --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; --startup-accent:#0f9f8f; }
+      @media(prefers-color-scheme:dark) { :root { --startup-bg:#17191d; --startup-ink:#e8eaee; --startup-muted:#9aa3ae; --startup-line:#3a404a; } }
+      html,body { margin:0; background:var(--startup-bg); }
+      .startup-screen { min-height:100dvh; display:grid; place-items:center; box-sizing:border-box; padding:32px; color:var(--startup-ink); background:var(--startup-bg); font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; text-align:center; }
+      .startup-screen[data-scope="pane"] { min-height:0; flex:1; }
+      html[data-theme="light"] .startup-screen[data-scope="pane"] { --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; }
+      html[data-theme="dark"] .startup-screen[data-scope="pane"] { --startup-bg:#17191d; --startup-ink:#e8eaee; --startup-muted:#9aa3ae; --startup-line:#3a404a; }
+      .startup-content { display:flex; flex-direction:column; align-items:center; gap:12px; max-width:360px; }
+      .startup-name { margin:0; font-size:20px; font-weight:600; line-height:1.6; letter-spacing:2px; }
+      .startup-message { margin:0; color:var(--startup-muted); line-height:1.6; }
+      .startup-indicator { width:22px; height:22px; box-sizing:content-box; border:2px solid var(--startup-line); border-top-color:var(--startup-accent); border-radius:50%; animation:startup-spin .8s linear infinite; }
+      .startup-retry { margin-top:4px; min-height:32px; padding:0 14px; border:1px solid var(--startup-line); border-radius:6px; color:var(--startup-ink); background:transparent; font:inherit; cursor:pointer; }
+      .startup-retry:focus-visible { outline:2px solid var(--startup-accent); outline-offset:3px; }
+      .startup-screen[data-state="error"] .startup-indicator, .startup-retry[hidden] { display:none; }
+      @keyframes startup-spin { to { transform:rotate(360deg); } }
+      @media(prefers-reduced-motion:reduce) { .startup-indicator { animation:none; } }
+    </style>
+    <script>
+      // 模块资源自身失败时 main.tsx 尚未执行，兜底必须早于应用模块安装。
+      function showStartupFailure() {
+        const screen = document.getElementById('startup-screen');
+        if (!screen) return;
+        screen.dataset.state = 'error';
+        screen.setAttribute('aria-busy', 'false');
+        document.getElementById('startup-message').textContent = '工作台加载失败，请重新加载。';
+        document.getElementById('startup-retry').hidden = false;
+      }
+      window.addEventListener('app:startup-failed', showStartupFailure);
+      window.addEventListener('error', function (event) {
+        if (event.target instanceof HTMLScriptElement && event.target.type === 'module') showStartupFailure();
+      }, true);
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main class="startup-screen" id="startup-screen" role="status" aria-live="polite" aria-busy="true" data-state="loading">
+        <div class="startup-content">
+          <div class="startup-indicator" aria-hidden="true"></div>
+          <h1 class="startup-name">栖造 NestCraft</h1>
+          <p class="startup-message" id="startup-message">正在打开工作台…</p>
+          <button class="startup-retry" id="startup-retry" type="button" onclick="location.reload()" hidden>重新加载</button>
+        </div>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,3 +1,13 @@
 /* UI-CR120-v1.1：继承结果区正文布局，窄屏长错误也必须完整显示。
    滚动仍由现有设置正文、探针列表与UI-SCROLL-001管理。 */
 .probe-section .probe-result.cr085-result.has-attribution { height: auto; }
+
+/* UI-CR140-014-v1：目标与历史同一行；局部覆盖，不改变其他设置工具栏。 */
+.probe-section .cr140-probe-toolbar { display: flex; align-items: center; gap: 8px; margin-top: 0; flex-wrap: wrap; }
+.probe-section .cr140-probe-toolbar > .select { flex: 1 1 140px; min-width: 0; max-width: 220px; width: 180px; }
+.probe-section .cr140-probe-toolbar > .btn { flex: 0 0 auto; }
+.probe-section .cr140-probe-toolbar > .probe-hist-wrap { margin-left: auto; }
+.probe-section .cr140-probe-toolbar .probe-hist-pop { width: min(320px, calc(100vw - 64px)); }
+@media (max-width: 720px) {
+  .probe-section .cr140-probe-toolbar > .select { flex-basis: calc(50% - 4px); max-width: none; }
+}

@@ -96,6 +96,39 @@ fn finish_fixture(
 }
 
 #[test]
+fn cr141_failed_terminal_save_retains_reason_and_recovers_receipts_without_reexecution() {
+    let (conn, session) = fixture(0, 32768);
+    let (prepared, messages) = build_prepared(&conn, session.clone(), false);
+    let db = Arc::new(Mutex::new(conn));
+    assert!(!finish_fixture(&db, &prepared, &messages).is_error);
+    let conn = db.lock().unwrap();
+    conn.execute_batch("CREATE TABLE fixture_effect(n INTEGER);INSERT INTO fixture_effect VALUES(1);
+        CREATE TRIGGER fixture_terminal_fault BEFORE INSERT ON message WHEN NEW.role='assistant'
+        BEGIN SELECT RAISE(ABORT,'fixture terminal write failed'); END;").unwrap();
+    // A durable host observation after the checkpoint must not invalidate its
+    // original input. No business tool is called anywhere in recovery.
+    conn.execute("UPDATE message SET metaJson=?1 WHERE id=?2", params![json!({"turnId":prepared.user_id,"workDurationMs":2345,"workDurationSource":"host_monotonic"}).to_string(), prepared.user_id]).unwrap();
+    let mut outcome = StreamOutcome::default();
+    outcome.push_text("最终答复");
+    outcome.set_work_timing(&prepared.user_id, &prepared.user_id, 3456);
+    let error = prepared.persist_terminal(&conn, &outcome, &messages, None).unwrap_err();
+    assert!(error.contains("fixture terminal write failed"));
+    assert!(!error.contains("失败记录亦未保存"));
+    let (state, reason): (String, String) = conn.query_row("SELECT state,reason FROM platform_turn_lifecycle WHERE turnId=?1", [&prepared.user_id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    assert_eq!((state.as_str(), reason.as_str()), ("interrupted", "terminal-persist-failed"));
+    let saved: String = conn.query_row("SELECT content FROM message WHERE id=?1", [format!("msg-{}-failure", prepared.user_id)], |row| row.get(0)).unwrap();
+    assert!(saved.starts_with("回复保存失败：") && saved.contains("fixture terminal write failed"));
+    assert_eq!(conn.query_row("SELECT count(*) FROM platform_turn_checkpoint", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(conn.query_row("SELECT count(*) FROM session_context_turn", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    conn.execute_batch("DROP TRIGGER fixture_terminal_fault;").unwrap();
+    receipt::recover(&conn, &session, false).unwrap();
+    receipt::recover(&conn, &session, false).unwrap();
+    assert_eq!(conn.query_row("SELECT count(*) FROM message WHERE role='tool_result' AND content=?1", [RESULT], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(conn.query_row("SELECT n FROM fixture_effect", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(conn.query_row("SELECT reason FROM platform_turn_lifecycle WHERE turnId=?1", [&prepared.user_id], |row| row.get::<_, String>(0)).unwrap(), "terminal-persist-failed");
+}
+
+#[test]
 fn receipt_window_recovers_across_process_exit() {
     if let Ok(stage) = std::env::var("NC25_RECEIPT_STAGE") {
         let conn = Connection::open(std::env::var_os("NC25_RECEIPT_DB").unwrap()).unwrap();

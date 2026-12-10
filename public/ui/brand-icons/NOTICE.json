@@ -20,5 +20,27 @@
     "file": "grok.svg",
     "sha256": "0815d4094d4abd31d97a2b6decc0f640cd9387913d5cb2a85ce9dfc54dfbe758"
   },
-  "terms": "仅准确标识各已支持CLI产品或厂商，不表示第三方认可；官方品牌资产不是项目线图标，也不按MIT授权推定。"
+  "terms": "仅准确标识各已支持CLI产品或厂商，不表示第三方认可；官方品牌资产不是项目线图标，也不按MIT授权推定。",
+  "kimi": {
+    "source": "https://raw.githubusercontent.com/MoonshotAI/kimi-code/9c123416783a6077ebfd720e4e49f0d070fad6b1/scripts/icon-tools/brand/Black%20Background.svg",
+    "classification": "Kimi Code 官方品牌图形（Black Background 版本）",
+    "derivation": "官方资产原样复制",
+    "file": "kimi.svg",
+    "sha256": "cb4c4b45d348ac1e6e6536d450eee0b32bcea63b5527ae86c1e7c035960ba6b7",
+    "license": "Kimi-LICENSE.txt"
+  },
+  "mimo": {
+    "source": "https://cdn.cnbj1.fds.api.mi-img.com/aife/mimo-blog-fe/doc_build/mimo.ico",
+    "classification": "小米 MiMo 官网方形图标，MiMo 品牌标识",
+    "derivation": "官方资产原样复制",
+    "file": "mimo.ico",
+    "sha256": "fc3c0ff6c811da899f3a2f42f36944b7fcc0cb0a57e4ceba32770e5e9a88a2e5"
+  },
+  "dsh": {
+    "source": "https://deepseek-harness.github.io/deepseek-harness/favicon.svg",
+    "classification": "DeepSeek Harness 官方文档站点图标",
+    "derivation": "官方资产原样复制",
+    "file": "dsh.svg",
+    "sha256": "035b68e57ac4490f6880e25f4e7f534d7b50b249308ccea77af34cc5d9e840c3"
+  }
 }

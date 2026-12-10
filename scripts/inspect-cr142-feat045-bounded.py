@@ -1,0 +1,6 @@
+from pathlib import Path
+import json,sqlite3,sys,hashlib
+root=Path(__file__).resolve().parents[1];run=Path(sys.argv[1]).resolve();r=json.loads((run/'result.json').read_text(encoding='utf-8'));b=r['bounded'];base=Path(r['base']).resolve();assert base.parent==root/'docs/tmp';c=sqlite3.connect((base/'data/db/workbench-smoke.db').as_uri()+'?mode=ro',uri=True);c.row_factory=sqlite3.Row;rows=[dict(x)for x in c.execute('SELECT * FROM kb_card_auto_document WHERE libraryId=?',[b['libraryId']])];cards=[dict(x)for x in c.execute('SELECT cardId,relativeUri,status FROM kb_card WHERE libraryId=?',[b['libraryId']])];c.close();assert len(rows)==51 and all(x['state']=='done'for x in rows);assert len(cards)==51;authority=[]
+for card in cards:
+ p=Path(b['libraryRoot'])/card['relativeUri'];assert p.is_file();authority.append({'cardId':card['cardId'],'relativeUri':card['relativeUri'],'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'bytes':p.stat().st_size})
+record={'scope':'native bounded51 actual smoke DB mode=ro; authority files independently read','libraryId':b['libraryId'],'completionRows':rows,'cards':cards,'authorityFiles':authority,'doneCount':51,'authorityCount':51};(run/'bounded-readonly.json').write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8');print('51done/51authority independently verified')

@@ -1,0 +1,14 @@
+"""Reproduce review metric acceptance against hash-exact old static production source, never revert live source."""
+from pathlib import Path
+import json,subprocess,hashlib,os,datetime
+ROOT=Path(__file__).resolve().parents[1];OUT=ROOT/'docs/tmp/cr142-review-red-frozen';EVID=ROOT/'docs/Test/evidence-cr142/ole180/review-fixes'
+sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+old=OUT/'kb_office_ole.rs';assert sha(old)=='5c9375e779dcfd4d3bc03ed16f80d3156cea7cfe9fc805cff2273d2df96c7bd7'
+chart_source=ROOT/'src-tauri/src/commands/kb_office_chart_links.rs';chart=chart_source.read_text(encoding='utf-8').replace('#[path = "kb_office_ole.rs"]',f'#[path="{old.as_posix()}"]');(OUT/'kb_office_chart_links.rs').write_text(chart,encoding='utf-8')
+h=(ROOT/'docs/tmp/cr142-ole-harness/harness.rs').read_text(encoding='utf-8').replace(chart_source.as_posix(),(OUT/'kb_office_chart_links.rs').as_posix());at=h.index('mod embedded_tests;')+len('mod embedded_tests;');h=h[:at]+f'\n#[path="{(ROOT/"src-tauri/src/commands/kb_office_ole_visual_tests.rs").as_posix()}"] mod visual_tests;'+h[at:];hp=OUT/'harness.rs';hp.write_text(h,encoding='utf-8')
+args=json.loads((ROOT/'docs/tmp/cr142-ole-harness/build.json').read_text(encoding='utf-8'))['command'];args[args.index('--test')+1]=str(hp);exe=OUT/'metric-red.exe';args[args.index('-o')+1]=str(exe)
+r=subprocess.run(args,cwd=ROOT,capture_output=True);(EVID/'metric-red-build.log').write_bytes(r.stdout+r.stderr)
+if r.returncode:print((r.stdout+r.stderr).decode('utf-8','replace'));raise SystemExit(r.returncode)
+cmd=[str(exe),'cr142_visual_unrelated_extent','--ignored','--nocapture'];r=subprocess.run(cmd,cwd=ROOT,capture_output=True,env={**os.environ,'CR142_VISUAL_ROOT':str(ROOT)});(EVID/'metric-red-actual.log').write_bytes(r.stdout+b'\n'+r.stderr)
+report={'at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'classification':'Expected red: assertion that unrelated metrics must be rejected failed because old restore accepted the changed VML shape','sourceHashes':{'oldStaticOle':sha(old),'currentChartSource':sha(chart_source),'visualTest':sha(ROOT/'src-tauri/src/commands/kb_office_ole_visual_tests.rs'),'nativeFixture':sha(ROOT/'docs/Test/evidence-cr142/ole180/visual-probe/roundtrip.docx')},'buildCommand':args,'testCommand':cmd,'runtimeFixtureRoot':str(ROOT),'exitCode':r.returncode,'exeSha256':sha(exe),'log':'metric-red-actual.log','expectedFailureObserved':r.returncode!=0 and b'unrelated ext cannot substitute true VML style dimensions' in r.stderr,'liveOleSourceSha256':sha(ROOT/'src-tauri/src/commands/kb_office_ole.rs')}
+(EVID/'metric-red-actual.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8');print(json.dumps(report,ensure_ascii=False,indent=2));raise SystemExit(0 if report['expectedFailureObserved'] else 1)

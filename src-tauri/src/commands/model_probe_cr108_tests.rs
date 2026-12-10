@@ -78,12 +78,15 @@ fn cr108_actual_json_sse_and_responses_keep_one_snapshot_and_credentials() {
             requests
         });
         let route = if protocol == "openai" { "/v1/chat/completions" } else { "/v1/messages" };
-        let target = Target { url: format!("http://{address}{route}"), protocol: protocol.into(), key: "fixture-not-a-secret".into(), extra_headers: headers };
+        let api = if protocol == "openai" { ProbeApi::Chat } else { ProbeApi::Messages };
+        let target = Target::new(format!("http://{address}{route}"), api, "fixture-not-a-secret".into(), headers, ProbeLimits::default());
         let result = send_json(&target, &json!({"model":"fixture","stream":false}), Duration::from_secs(3));
         assert!(result.is_ok(), "{protocol}/{preset} JSON: {:?}", result.err());
         let result = send_stream(&target, &json!({"model":"fixture","stream":true}), Duration::from_secs(3));
         assert!(result.is_ok(), "{protocol}/{preset} SSE: {:?}", result.err());
-        let outcome = probe_responses_api(&target, "fixture");
+        let responses = (api == ProbeApi::Chat).then(|| Target::new(ProbeApi::Responses.endpoint(&target.url).unwrap(), ProbeApi::Responses,
+            target.key.clone(), target.extra_headers.clone(), target.limits));
+        let outcome = probe_responses_api(responses.as_ref(), "fixture");
         assert!(matches!((protocol, outcome.status), ("openai", Status::Pass) | ("anthropic", Status::Na)), "{protocol}/{preset} Responses: {}", outcome.note);
         std::thread::scope(|scope| {
             for _ in 0..2 {

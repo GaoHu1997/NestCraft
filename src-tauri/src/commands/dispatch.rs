@@ -13,6 +13,12 @@ use crate::db;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+pub(crate) mod external_config;
+
+#[cfg(test)]
+#[path = "dispatch_grok_model_tests.rs"]
+mod grok_model_tests;
+
 /// 思考档位 → claude thinking token 预算（headless 只认这个环境变量）。
 fn claude_thinking_budget(effort: &str) -> Option<u32> {
     match effort {
@@ -60,10 +66,14 @@ pub struct DispatchConfig {
     /// 该目录与 claude/codex 的 profile 同性质——按会话稳定保留、不随 Drop 删除，
     /// 因此这里只记录路径用于诊断，不参与清理。
     pub grok_mcp_file: Option<PathBuf>,
-    /// 本次路由组的 Grok 模型声明；只含本地入口与环境变量名，不写密钥。
+    /// 本次选择的 Grok 模型声明；只含端点与环境变量名，不写密钥。
     grok_model_config: Option<String>,
     /// 子路由只在本次 DispatchConfig 生命周期内有效。
     subagent_route: Option<crate::commands::model_routing_gateway::SubagentRouteLease>,
+    /// 本代次生成图片的受管能力，进程结束／停止后撤回；绝不从工具参数构造。
+    image_scope: Option<crate::commands::image_artifacts::ChildScopeLease>,
+    /// CLI原MCP请求的审批等待，配置/父轮结束立即撤销。
+    cli_approval: Option<crate::commands::cli_ssh_approval::CliApprovalBridge>,
     /// 实际使用的供应商/模型信息（不含密钥）
     pub display: ProviderDisplay,
 }
@@ -151,12 +161,14 @@ fn toml_key(v: &str) -> String {
 #[derive(Clone)]
 struct McpRow {
     id: String,
+    builtin: bool,
     name: String,
     transport: String,
     command: Option<String>,
     args: Vec<String>,
     env: BTreeMap<String, String>,
     url: Option<String>,
+    auth_mode: String,
     auth_status: String,
 }
 
@@ -164,7 +176,7 @@ fn enabled_mcp_servers() -> Result<Vec<McpRow>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut stmt = conn
-        .prepare("SELECT id, name, transport, command, argsJson, envJson, url, authStatus FROM mcp_server WHERE enabled=1")
+        .prepare("SELECT id, name, transport, command, argsJson, envJson, url, authMode, authStatus FROM mcp_server WHERE enabled=1 ORDER BY id")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
@@ -176,14 +188,16 @@ fn enabled_mcp_servers() -> Result<Vec<McpRow>, String> {
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, Option<String>>(6)?,
-                r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "unauthenticated".into()),
+                r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "oauth".into()),
+                r.get::<_, Option<String>>(8)?.unwrap_or_else(|| "unauthenticated".into()),
             ))
         })
         .map_err(|e| e.to_string())?;
     Ok(rows
         .filter_map(|r| r.ok())
-        .map(|(id, name, transport, command, args_json, env_json, url, auth_status)| McpRow {
+        .map(|(id, name, transport, command, args_json, env_json, url, auth_mode, auth_status)| McpRow {
             id,
+            builtin: false,
             name,
             transport,
             command,
@@ -196,6 +210,7 @@ fn enabled_mcp_servers() -> Result<Vec<McpRow>, String> {
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default(),
             url,
+            auth_mode,
             auth_status,
         })
         .collect())
@@ -218,9 +233,9 @@ pub(crate) fn ai_tools_enabled_from_setting(value: Option<String>) -> bool {
 
 /// CR-059：内置 workbench MCP 的注入条件。None = 不注入。
 /// 冒烟模式（TAURI_SMOKE=1）不注入——mock CLI 不实现 MCP，保持冒烟链路确定性；
-/// 设置键 `aiTools.enabled`（缺省开）= "0" 时整体关闭；与用户自配 MCP 同名时用户配置优先。
+/// 设置键 `aiTools.enabled`（缺省开）= "0" 时整体关闭。
 fn built_in_workbench_config(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     project_id: Option<&str>,
     execution_feature_id: Option<&str>,
 ) -> Result<Option<(PathBuf, Option<String>, Option<String>)>, String> {
@@ -230,14 +245,7 @@ fn built_in_workbench_config(
     let enabled = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        let value: Option<Option<String>> = conn
-            .query_row(
-                "SELECT value FROM setting_default WHERE scope='global' AND key='aiTools.enabled'",
-                [],
-                |r| r.get(0),
-            )
-            .ok();
-        ai_tools_enabled_from_setting(value.flatten())
+        super::ai_tools::workbench_master_enabled(conn)?
     };
     if !enabled {
         return Ok(None);
@@ -282,17 +290,19 @@ fn built_in_workbench_row(
     }
     McpRow {
         id: "builtin-workbench".into(),
+        builtin: true,
         name: "workbench".into(),
         transport: "stdio".into(),
         command: Some(exe.to_string_lossy().to_string()),
         args,
         env: session_id.map(crate::browser::bridge_env).unwrap_or_default(),
         url: None,
+        auth_mode: "none".into(),
         auth_status: "unauthenticated".into(),
     }
 }
 
-/// CR-059：把内置 workbench 行并入用户自配 MCP 清单（同名时用户配置优先；纯函数便于单测）。
+/// CR-144：给同名外部配置分配本轮别名，内置服务器保持固定启动身份。
 fn merge_built_in_workbench(
     servers: Vec<McpRow>,
     data_dir: &std::path::Path,
@@ -301,12 +311,22 @@ fn merge_built_in_workbench(
     session_id: Option<&str>,
 ) -> Vec<McpRow> {
     let mut servers = servers;
-    if !servers.iter().any(|s| s.name == "workbench") {
-        servers.insert(
-            0,
-            built_in_workbench_row(data_dir, project_id, execution_feature_id, session_id),
-        );
+    let mut names = servers.iter().map(|server| server.name.clone()).collect::<std::collections::HashSet<_>>();
+    for server in &mut servers {
+        if server.name == "workbench" {
+            let identifier = server.id.chars().filter(char::is_ascii_alphanumeric).take(12).collect::<String>();
+            let base = format!("workbench_ext_{}", if identifier.is_empty() { "mcp" } else { &identifier });
+            let mut alias = base.clone();
+            let mut suffix = 2;
+            while names.contains(&alias) {
+                alias = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+            names.insert(alias.clone());
+            server.name = alias;
+        }
     }
+    servers.insert(0, built_in_workbench_row(data_dir, project_id, execution_feature_id, session_id));
     servers
 }
 
@@ -327,6 +347,8 @@ pub(crate) fn empty_config() -> DispatchConfig {
         grok_mcp_file: None,
         grok_model_config: None,
         subagent_route: None,
+        image_scope: None,
+        cli_approval: None,
         display: ProviderDisplay::default(),
     }
 }
@@ -383,6 +405,10 @@ pub(crate) fn resolve_cli_subagent_provider_config(
     app: Option<&tauri::AppHandle>,
     cwd: Option<&std::path::Path>,
     codex_host_dispatch: bool,
+    parent_turn_id: &str,
+    child_permission: &str,
+    parent: &super::platform_agent::ParentPermissionSnapshot,
+    channel: &tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<DispatchConfig, String> {
     if *cancel.borrow() || cancel.has_changed().is_err() {
         return Err("子智能体发送已停止".into());
@@ -391,8 +417,9 @@ pub(crate) fn resolve_cli_subagent_provider_config(
     let (project, feature): (Option<String>, Option<String>) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
+        parent.recheck(conn, parent_session_id)?;
         conn.query_row(
-            "SELECT projectId,featureId FROM session WHERE id=?1 AND (runner='platform' OR (?2=1 AND runner='cli' AND cliId='codex'))",
+            "SELECT projectId,featureId FROM session WHERE id=?1 AND (runner='platform' OR (?2=1 AND runner='cli' AND cliId IN ('codex','claude','grok')))",
             rusqlite::params![parent_session_id, codex_host_dispatch],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(|_| "没有与派发入口匹配的父会话".to_string())?
@@ -418,6 +445,9 @@ pub(crate) fn resolve_cli_subagent_provider_config(
         project_id,
         execution_feature_id,
     )? {
+        if data_dir != dir {
+            return Err("子智能体工具的数据目录与宿主不同，未启动工具".into());
+        }
         servers = merge_built_in_workbench(
             servers,
             &dir,
@@ -428,6 +458,20 @@ pub(crate) fn resolve_cli_subagent_provider_config(
     }
     if *cancel.borrow() || cancel.has_changed().is_err() {
         return Err("子智能体发送已停止".into());
+    }
+    if let Some(workbench) = servers.iter_mut().find(|server| server.builtin) {
+        let project_id = project_id.ok_or("子智能体产物能力缺少项目身份")?;
+        workbench.args.push("--require-child-scope".into());
+        let scope = crate::commands::image_artifacts::issue_child_scope(data_dir,parent_session_id,
+            parent_turn_id,agent_id,generation,project_id,execution_feature_id,child_permission,cli_id,parent)?;
+        scope.bind_cancel(cancel.clone())?;
+        let scope_token = scope.token().to_owned();
+        attach_image_scope(cli_id, &mut config, workbench, scope);
+        let context = crate::commands::ai_tools::ToolContext { project_id: project.clone(),
+            data_dir: data_dir.to_path_buf(), execution_feature_id: feature.clone(), session_id: Some(parent_session_id.into()) };
+        let bridge = crate::commands::cli_ssh_approval::CliApprovalBridge::start_with_parent(context, parent_turn_id,
+            parent, Some((agent_id,generation,cli_id,child_permission)), channel.clone(), cancel.clone(), Some(&scope_token))?;
+        attach_cli_approval(cli_id, &mut config, workbench, bridge);
     }
     apply_capabilities(app, cli_id, &servers, &mut config, cwd)?;
     Ok(config)
@@ -442,6 +486,7 @@ fn resolve_provider_config_inner(
 ) -> Result<DispatchConfig, String> {
     let mut cfg = empty_config();
     let mut route_candidate = None;
+    let mut grok_model = None;
     {
         let pid = provider_id;
         let (name, protocol, base_url, secret) = if pid == crate::commands::model_routing::ROUTE_PROVIDER_ID {
@@ -471,6 +516,9 @@ fn resolve_provider_config_inner(
         // CR-068 J06：候选与派发共用同一资格 resolver；CLI 决定有效协议，
         // 供应商默认协议只作偏好；空协议密钥通用，显式协议才限制用途。
         let route = crate::commands::model_route::resolve_for_cli(&providers, pid, cli_id, model_id)?;
+        if cli_id == "grok" {
+            grok_model = Some(grok_provider_model(&providers, pid, model_id)?);
+        }
         let name = providers
             .iter()
             .find(|provider| provider.id == pid)
@@ -587,6 +635,8 @@ fn resolve_provider_config_inner(
                     cfg.env.insert("GROK_MODELS_BASE_URL".into(), grok_base.clone());
                     cfg.env.insert("GROK_MODELS_LIST_URL".into(), format!("{grok_base}/models"));
                     cfg.grok_model_config = Some(grok_route_model_config(candidate, &grok_base));
+                } else if let Some((candidate, backend)) = grok_model.as_ref() {
+                    cfg.grok_model_config = Some(grok_model_config(candidate, &grok_base, backend));
                 }
                 write_grok_config(&profile, &[], cfg.grok_model_config.as_deref())?;
                 cfg.profile_dir = Some(profile);
@@ -616,8 +666,10 @@ pub fn resolve(
     effort: &str,
     project_id: Option<&str>,
     cwd: Option<&std::path::Path>,
+    channel: &tauri::ipc::Channel<serde_json::Value>,
+    permission: Option<&str>,
 ) -> Result<Option<DispatchConfig>, String> {
-    resolve_inner(app, cli_id, session_id, provider_id, model_id, effort, project_id, cwd, true)
+    resolve_inner(app, cli_id, session_id, provider_id, model_id, effort, project_id, cwd, true, Some((channel,permission)))
 }
 
 /// Managed worker supplies its own profile and authorized capabilities. Never
@@ -634,7 +686,7 @@ pub(crate) fn resolve_managed_codex(
     if provider_id == crate::commands::model_routing::ROUTE_PROVIDER_ID {
         return Err("受管 Codex 需要冻结具体供应商，未启用会话路由组".into());
     }
-    resolve_inner(app, "codex", "", Some(provider_id), model_id, effort, None, None, false)?
+    resolve_inner(app, "codex", "", Some(provider_id), model_id, effort, None, None, false, None)?
         .ok_or_else(|| "PROVIDER_CONFIG_MISSING".into())
 }
 
@@ -648,8 +700,9 @@ fn resolve_inner(
     project_id: Option<&str>,
     cwd: Option<&std::path::Path>,
     ambient_capabilities: bool,
+    approval: Option<(&tauri::ipc::Channel<serde_json::Value>, Option<&str>)>,
 ) -> Result<Option<DispatchConfig>, String> {
-    let mcp_servers = if ambient_capabilities {
+    let (mut mcp_servers, execution_feature) = if ambient_capabilities {
         let mut mcp_servers = enabled_mcp_servers()?;
         // CR-047：执行会话的唯一 Feature 身份来自持久会话，不接受前端自报。
         let execution_feature = {
@@ -680,9 +733,9 @@ fn resolve_inner(
                 Some(session_id),
             );
         }
-        mcp_servers
+        (mcp_servers, execution_feature)
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     let provider_id = provider_id.filter(|id| !id.is_empty());
     let has_provider = provider_id.is_some();
@@ -696,6 +749,34 @@ fn resolve_inner(
         None => empty_config(),
     };
     if ambient_capabilities {
+        // 普通 CLI 的父轮只能使用宿主已预留的本轮 lease 核验子产物；
+        // 不从最近一条消息推断轮次，不把令牌交给其它外部 MCP。
+        if let (Some(project), Some(turn), Some(workbench)) = (
+            project_id, crate::commands::chat::browser_turn(session_id),
+            mcp_servers.iter_mut().find(|server| server.builtin),
+        ) {
+            let parent = {
+                let guard = db::conn()?;
+                let conn = guard.as_ref().ok_or("db not initialized")?;
+                super::platform_agent::ParentPermissionSnapshot::capture(conn, session_id, approval.and_then(|(_, permission)| permission))?
+            };
+            let scope = crate::commands::image_artifacts::issue_parent_scope(
+                &crate::storage_layout::root()?, session_id, &turn, project, execution_feature.as_deref(), &parent,
+            )?;
+            let cancel = crate::commands::chat::image_scope_cancel(session_id, &turn)
+                .ok_or("图片能力缺少活跃父轮")?;
+            scope.bind_cancel(cancel)?;
+            attach_image_scope(cli_id, &mut cfg, workbench, scope);
+        }
+        if let (Some((channel, permission)), Some(workbench)) = (approval.filter(|_| matches!(cli_id, "codex" | "claude" | "grok")),
+            mcp_servers.iter_mut().find(|server| server.builtin)) {
+            let turn = crate::commands::chat::browser_turn(session_id).ok_or("CLI审批桥缺少宿主原轮")?;
+            let abort = crate::commands::chat::image_scope_cancel(session_id,&turn).ok_or("CLI审批桥缺少活跃父轮")?;
+            let context = crate::commands::ai_tools::ToolContext { project_id: project_id.map(str::to_owned),
+                data_dir: crate::storage_layout::root()?, execution_feature_id: execution_feature.clone(), session_id: Some(session_id.into()) };
+            let bridge = crate::commands::cli_ssh_approval::CliApprovalBridge::start(context,&turn,permission,None,channel.clone(),abort)?;
+            attach_cli_approval(cli_id, &mut cfg, workbench, bridge);
+        }
         apply_capabilities(app, cli_id, &mcp_servers, &mut cfg, cwd)?;
     }
     // CR-059：codex 的 MCP 走 TOML 覆盖（无 mcp_config_file），因此「是否需要派发配置」
@@ -711,6 +792,62 @@ fn resolve_inner(
         return Ok(None);
     }
     Ok(Some(cfg))
+}
+
+fn attach_image_scope(
+    cli_id: &str,
+    config: &mut DispatchConfig,
+    workbench: &mut McpRow,
+    scope: crate::commands::image_artifacts::ChildScopeLease,
+) {
+    let environment = scope.environment();
+    config.strip_prefixes.push(crate::commands::image_artifacts::TOKEN_ENV.into());
+    // Codex uses its env_vars bridge. Claude and Grok set this value only in
+    // the built-in stdio server's configuration.
+    if cli_id == "codex" {
+        config.env.extend(environment.clone());
+    }
+    workbench.env.extend(environment);
+    config.image_scope = Some(scope);
+}
+
+fn attach_cli_approval(
+    cli: &str, config: &mut DispatchConfig, workbench: &mut McpRow,
+    bridge: crate::commands::cli_ssh_approval::CliApprovalBridge,
+) {
+    let environment = bridge.environment();
+    if cli == "codex" { config.env.extend(environment.clone()); }
+    config.strip_prefixes.push("NESTCRAFT_CLI_APPROVAL_".into());
+    workbench.env.extend(environment);
+    config.cli_approval = Some(bridge);
+}
+
+impl DispatchConfig {
+    pub(crate) fn activate_server_approval(&self) {
+        if let Some(bridge) = &self.cli_approval { bridge.activate(); }
+    }
+
+    /// 仅当旧凭据已撤销且一条服务器调用都未接纳时，可自动重跑。
+    pub(crate) fn retire_server_approval_for_retry(&self) -> bool {
+        self.cli_approval.as_ref().is_none_or(|bridge| bridge.retire_for_retry())
+    }
+
+    pub(crate) async fn finish_server_approval(&self) {
+        if let Some(bridge) = &self.cli_approval { bridge.finish().await; }
+    }
+}
+
+fn http_mcp_token(
+    server: &McpRow,
+    token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    match server.auth_mode.as_str() {
+        "none" => Ok(None),
+        "oauth" | "bearer" if server.auth_status == "authenticated" => token_of(server)?
+            .map(Some)
+            .ok_or_else(|| format!("HTTP MCP「{}」缺少认证凭据，无法派发", server.name)),
+        _ => Err(format!("HTTP MCP「{}」未授权，无法派发", server.name)),
+    }
 }
 
 /// CR-059：claude 的 MCP 配置（纯函数，便于单测锁定注入内容）。
@@ -731,14 +868,16 @@ fn claude_mcp_config(servers: &[McpRow], token_of: &dyn Fn(&McpRow) -> Result<Op
                 entry.insert("args".into(), serde_json::json!(safe_args));
             }
             if !s.env.is_empty() { entry.insert("env".into(), serde_json::json!(s.env)); }
+            if s.builtin {
+                entry.insert("timeout".into(), serde_json::json!(crate::commands::cli_ssh_approval::TOOL_TIMEOUT_SEC * 1000));
+            }
             allowed.push(format!("mcp__{}", s.name));
         } else {
-            if s.auth_status != "authenticated" { return Err(format!("HTTP MCP「{}」未授权，无法派发", s.name)); }
             let url = s.url.as_deref().filter(|v| !v.trim().is_empty()).ok_or_else(|| format!("HTTP MCP「{}」缺少URL", s.name))?;
-            let token = token_of(s)?;
+            let token = http_mcp_token(s, token_of)?;
+            entry.insert("type".into(), serde_json::json!("http"));
+            entry.insert("url".into(), serde_json::json!(url));
             if let Some(token) = token {
-                entry.insert("type".into(), serde_json::json!("http"));
-                entry.insert("url".into(), serde_json::json!(url));
                 entry.insert("headers".into(), serde_json::json!({"Authorization": format!("Bearer {}", token)}));
             }
         }
@@ -763,13 +902,27 @@ fn codex_mcp_overrides(servers: &[McpRow], token_of: &dyn Fn(&McpRow) -> Result<
             let mut parts = vec![format!("command={}", toml_str(s.command.as_deref().unwrap_or("")))];
             if !s.args.is_empty() { parts.push(format!("args=[{}]", s.args.iter().map(|a| toml_str(a)).collect::<Vec<_>>().join(", "))); }
             // CR-119：Codex MCP 子进程也必须收到会话绑定的宿主桥环境，不能只转 command/args。
-            if !s.env.is_empty() { parts.push(format!("env={{ {} }}",s.env.iter().map(|(k,v)|format!("{}={}",toml_key(k),toml_str(v))).collect::<Vec<_>>().join(", "))); }
+            let secret_keys = [crate::commands::image_artifacts::TOKEN_ENV, crate::commands::cli_ssh_approval::TOKEN_ENV];
+            let configured = s.env.iter().filter(|(key,_)| !secret_keys.contains(&key.as_str()))
+                .map(|(key,value)| format!("{}={}",toml_key(key),toml_str(value))).collect::<Vec<_>>();
+            if !configured.is_empty() { parts.push(format!("env={{ {} }}", configured.join(", "))); }
+            // Codex consumes env_vars from its launch environment. Keep the
+            // actual short-lived token out of the process command line.
+            let secrets = secret_keys.iter().filter(|key| s.builtin && s.env.contains_key(**key))
+                .map(|key|toml_str(key)).collect::<Vec<_>>();
+            if !secrets.is_empty() {
+                parts.push(format!("env_vars=[{}]", secrets.join(", ")));
+            }
+            if s.builtin {
+                parts.push(format!("tool_timeout_sec={}", crate::commands::cli_ssh_approval::TOOL_TIMEOUT_SEC));
+                parts.push("required=true".into());
+                parts.push("startup_timeout_sec=30".into());
+            }
             parts.push("default_tools_approval_mode=\"approve\"".into());
             parts.join(", ")
         } else if s.transport == "http" {
-            if s.auth_status != "authenticated" { return Err(format!("HTTP MCP「{}」未授权，无法派发给Codex", s.name)); }
             let url = s.url.as_deref().filter(|v| !v.trim().is_empty()).ok_or_else(|| format!("HTTP MCP「{}」缺少URL", s.name))?;
-            if let Some(token) = token_of(s)? {
+            if let Some(token) = http_mcp_token(s, token_of)? {
                 let env_key = format!("AGENT_WORKBENCH_MCP_TOKEN_{}", s.id.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>());
                 config.envs.push((env_key.clone(), token));
                 format!("url={}, bearer_token_env_var={}", toml_str(url), toml_str(&env_key))
@@ -801,6 +954,9 @@ fn grok_mcp_config_toml(servers: &[McpRow]) -> Option<String> {
         }
         sections.push_str(&format!("\n[mcp_servers.{}]\n", toml_key(&s.name)));
         sections.push_str(&format!("command = {}\n", toml_str(command)));
+        if s.builtin {
+            sections.push_str(&format!("tool_timeout_sec = {}\n", crate::commands::cli_ssh_approval::TOOL_TIMEOUT_SEC));
+        }
         if !s.args.is_empty() {
             let args = s.args.iter().map(|a| toml_str(a)).collect::<Vec<_>>().join(", ");
             sections.push_str(&format!("args = [{}]\n", args));
@@ -834,13 +990,29 @@ fn write_grok_mcp_config(grok_home: &std::path::Path, servers: &[McpRow]) -> Res
     write_grok_config(grok_home, servers, None)
 }
 
+fn grok_provider_model(
+    providers: &[crate::models::Provider], provider_id: &str, model_id: &str,
+) -> Result<(crate::models::ModelCandidate, &'static str), String> {
+    let route = crate::commands::model_route::resolve_for_cli(providers, provider_id, "grok", model_id)?;
+    let provider = providers.iter().find(|provider| provider.id == provider_id)
+        .ok_or("Grok 模型供应商不存在")?;
+    let candidate = crate::commands::model_route::model_candidates_from(providers).into_iter()
+        .find(|candidate| candidate.provider_id == provider_id
+            && candidate.model_id == model_id.trim() && candidate.protocol == route.protocol)
+        .ok_or("Grok 所选模型不在有效模型目录中")?;
+    let backend = if provider.api_mode == "Responses" { "responses" } else { "chat_completions" };
+    Ok((candidate, backend))
+}
+
 fn grok_route_model_config(candidate: &crate::models::ModelCandidate, base: &str) -> String {
-    // Grok 1.0.77 的 [model.<id>] 契约：目录键与线上 model 均保留虚拟组 ID。
-    // 成员仍由网关按组策略选择；不替换成第一个真实成员或内置模型。
+    grok_model_config(candidate, base, "chat_completions")
+}
+
+fn grok_model_config(candidate: &crate::models::ModelCandidate, base: &str, backend: &str) -> String {
     let mut content = format!(
-        "[features]\ntelemetry = false\n[model.{}]\nmodel = {}\nname = {}\nbase_url = {}\nenv_key = \"XAI_API_KEY\"\napi_backend = \"chat_completions\"\ncontext_window = {}\n",
+        "[features]\ntelemetry = false\n[model.{}]\nmodel = {}\nname = {}\nbase_url = {}\nenv_key = \"XAI_API_KEY\"\napi_backend = {}\ncontext_window = {}\n",
         toml_str(&candidate.model_id), toml_str(&candidate.model_id), toml_str(&candidate.display_name.replace(['\r', '\n', '\t'], " ")),
-        toml_str(base), candidate.context_window.filter(|n| *n > 0).unwrap_or(32768),
+        toml_str(base), toml_str(backend), candidate.context_window.filter(|n| *n > 0).unwrap_or(32768),
     );
     if let Some(max) = candidate.max_tokens.filter(|n| *n > 0) {
         content.push_str(&format!("max_completion_tokens = {max}\n"));
@@ -855,7 +1027,7 @@ fn write_grok_config(grok_home: &std::path::Path, servers: &[McpRow], model: Opt
     std::fs::create_dir_all(grok_home).map_err(|e| format!("创建 grok 会话配置目录失败：{}", e))?;
     let path = grok_home.join("config.toml");
     // 该目录专属本会话（由 stable_profile_dir 生成），可直接写；若上一轮遗留则覆盖。
-    std::fs::write(&path, content).map_err(|e| format!("写入 grok MCP 配置失败：{}", e))?;
+    write_private(&path, &content).map_err(|e| format!("写入 grok MCP 配置失败：{e}"))?;
     Ok(Some(path))
 }
 
@@ -865,7 +1037,7 @@ fn apply_capabilities(
     cli_id: &str,
     servers: &[McpRow],
     cfg: &mut DispatchConfig,
-    cwd: Option<&std::path::Path>,
+    _cwd: Option<&std::path::Path>,
 ) -> Result<(), String> {
     if let Some(dir) = skill_dir(app) {
         cfg.add_dirs.push(dir);
@@ -995,25 +1167,70 @@ mod tests {
         assert!(!row2.args.iter().any(|a| a == "--session-id"));
     }
 
-    /// CR-059：合并语义——注入置顶、开关关闭不注入、用户自配同名 workbench 优先。
     #[test]
-    fn merge_built_in_workbench_respects_switch_and_user_config() {
+    fn cr144_mcp_same_name_keeps_trusted_builtin_and_user_config() {
         let dir = std::path::Path::new("D:/app-data");
         let user = McpRow {
-            id: "m1".into(), name: "user-mcp".into(), transport: "stdio".into(),
+            id: "m1".into(), builtin: false, name: "user-mcp".into(), transport: "stdio".into(),
             command: Some("node".into()), args: vec!["x.js".into()], env: BTreeMap::new(),
-            url: None, auth_status: "unauthenticated".into(),
+            url: None, auth_mode: "none".into(), auth_status: "unauthenticated".into(),
         };
         let merged = merge_built_in_workbench(vec![user.clone()], dir, Some("p1"), None, Some("s1"));
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].name, "workbench", "内置服务器应置于清单首位");
         assert_eq!(merged[1].name, "user-mcp");
-        // 用户已自配同名 workbench：用户配置优先，不重复注入
-        let clash = McpRow { id: "m2".into(), name: "workbench".into(), transport: "stdio".into(),
-            command: Some("node".into()), args: vec![], env: BTreeMap::new(), url: None, auth_status: "unauthenticated".into() };
-        let merged2 = merge_built_in_workbench(vec![clash], dir, None, None, None);
-        assert_eq!(merged2.len(), 1);
-        assert_eq!(merged2[0].id, "m2");
+        let clash = McpRow { id: "builtin-workbench".into(), builtin: false, name: "workbench".into(), transport: "stdio".into(),
+            command: Some("node".into()), args: vec![], env: BTreeMap::new(), url: None, auth_mode: "none".into(), auth_status: "unauthenticated".into() };
+        let conflict = McpRow { id: "other-id".into(), name: "workbench_ext_builtinworkb".into(), ..user };
+        let merged = merge_built_in_workbench(vec![clash, conflict], dir, None, None, None);
+        assert_eq!(merged.len(), 3);
+        assert!(merged[0].builtin);
+        assert!(!merged[1].builtin);
+        assert_eq!(merged[1].name, "workbench_ext_builtinworkb_2");
+        assert_eq!(merged[1].id, "builtin-workbench");
+        let (claude, _) = claude_mcp_config(&merged, &|_| Ok(None)).unwrap();
+        assert_eq!(claude["mcpServers"]["workbench"]["args"][0], "--app-mcp-stdio");
+        assert_eq!(claude["mcpServers"][merged[1].name.as_str()]["command"], "node");
+        let codex = codex_mcp_overrides(&merged, &|_| Ok(None)).unwrap();
+        assert!(!codex.overrides[1].contains("tool_timeout_sec"));
+        assert!(grok_mcp_config_toml(&merged).unwrap().contains("[mcp_servers.workbench_ext_builtinworkb_2]"));
+    }
+
+    #[test]
+    fn cr144_mcp_http_respects_saved_auth_mode_for_claude_and_codex() {
+        let server = McpRow {
+            id: "fixture-http".into(), builtin: false, name: "fixture_http".into(),
+            transport: "http".into(), command: None, args: vec![], env: BTreeMap::new(),
+            url: Some("http://127.0.0.1:32123/mcp".into()),
+            auth_mode: "none".into(), auth_status: "unauthenticated".into(),
+        };
+        let no_credential = |_: &McpRow| panic!("免认证或未授权的配置不应读取凭据");
+        let (config, _) = claude_mcp_config(std::slice::from_ref(&server), &no_credential).unwrap();
+        let entry = &config["mcpServers"]["fixture_http"];
+        assert_eq!(entry["type"], "http");
+        assert_eq!(entry["url"], "http://127.0.0.1:32123/mcp");
+        assert!(entry.get("headers").is_none());
+        let codex = codex_mcp_overrides(std::slice::from_ref(&server), &no_credential).unwrap();
+        assert_eq!(codex.overrides, ["mcp_servers.fixture_http={ url=\"http://127.0.0.1:32123/mcp\" }"]);
+        assert!(codex.envs.is_empty());
+        assert!(grok_mcp_config_toml(std::slice::from_ref(&server)).is_none());
+
+        for mode in ["oauth", "bearer"] {
+            let mut authenticated_server = McpRow { auth_mode: mode.into(), ..server.clone() };
+            let servers = std::slice::from_ref(&authenticated_server);
+            assert!(claude_mcp_config(servers, &no_credential).is_err());
+            assert!(codex_mcp_overrides(servers, &no_credential).is_err());
+
+            authenticated_server.auth_status = "authenticated".into();
+            let servers = std::slice::from_ref(&authenticated_server);
+            assert!(claude_mcp_config(servers, &|_| Ok(None)).is_err());
+            assert!(codex_mcp_overrides(servers, &|_| Ok(None)).is_err());
+            let (claude, _) = claude_mcp_config(servers, &|_| Ok(Some("fixture-token".into()))).unwrap();
+            assert_eq!(claude["mcpServers"]["fixture_http"]["headers"]["Authorization"], "Bearer fixture-token");
+            let codex = codex_mcp_overrides(servers, &|_| Ok(Some("fixture-token".into()))).unwrap();
+            assert!(codex.overrides[0].contains("bearer_token_env_var="));
+            assert_eq!(codex.envs[0].1, "fixture-token");
+        }
     }
 
     /// CR-059：开关语义——缺省启用，仅显式 "0" 关闭。
@@ -1054,9 +1271,32 @@ mod tests {
         assert!(line.starts_with("mcp_servers.workbench={"), "实际：{line}");
         assert!(line.contains("--app-mcp-stdio"));
         assert!(line.contains("--app-data-dir"));
+        assert!(line.contains(&format!("tool_timeout_sec={}", crate::commands::cli_ssh_approval::TOOL_TIMEOUT_SEC)));
+        assert!(line.contains("required=true, "));
+        assert!(line.contains("startup_timeout_sec=30, "));
         assert!(line.contains("default_tools_approval_mode=\"approve\""));
         assert!(envs.is_empty(), "stdio 服务器不需要令牌环境变量");
     }
+
+    #[test]
+    fn cr148_codex_external_stdio_stays_optional() {
+        let server = McpRow {
+            id: "external-stdio".into(), builtin: false, name: "external".into(), transport: "stdio".into(),
+            command: Some("external-mcp.exe".into()), args: vec!["--stdio".into()],
+            env: BTreeMap::new(), url: None, auth_mode: "none".into(), auth_status: "unauthenticated".into(),
+        };
+        let CodexMcpConfig { overrides, envs, sources } = codex_mcp_overrides(&[server], &|_| Ok(None)).unwrap();
+        assert_eq!(sources, ["external"]);
+        assert_eq!(overrides.len(), 1);
+        let line = &overrides[0];
+        assert!(line.starts_with("mcp_servers.external={"), "实际：{line}");
+        assert!(!line.contains("required="));
+        assert!(!line.contains("startup_timeout_sec="));
+        assert!(!line.contains("tool_timeout_sec="));
+        assert!(line.contains("default_tools_approval_mode=\"approve\""));
+        assert!(envs.is_empty());
+    }
+
     #[test]
     fn cr119_codex_passes_browser_bridge_environment(){
         let mut row=built_in_workbench_row(std::path::Path::new("D:/data"),None,None,Some("fixture"));
@@ -1076,7 +1316,7 @@ mod tests {
             add_dirs: vec![], codex_overrides: vec!["mcp_servers.workbench={ command=\"x\" }".into()],
             codex_mcp_sources: vec!["workbench".into()],
             ignore_user_config: false, display: ProviderDisplay::default(), grok_mcp_file: None,
-            grok_model_config: None, subagent_route: None,
+            grok_model_config: None, subagent_route: None, image_scope: None, cli_approval: None,
         };
         assert!(!cfg.codex_overrides.is_empty(), "codex 覆盖存在时必须保留派发配置");
     }
@@ -1087,15 +1327,15 @@ mod tests {
     #[test]
     fn grok_mcp_toml_contains_stdio_servers_and_skips_http() {
         let stdio = McpRow {
-            id: "b1".into(), name: "workbench".into(), transport: "stdio".into(),
+            id: "b1".into(), builtin: false, name: "workbench".into(), transport: "stdio".into(),
             command: Some("C:\\app\\agent-workbench.exe".into()),
             args: vec!["--app-mcp-stdio".into(), "--app-data-dir".into(), "C:\\data".into()],
-            env: BTreeMap::new(), url: None, auth_status: "unauthenticated".into(),
+            env: BTreeMap::new(), url: None, auth_mode: "none".into(), auth_status: "unauthenticated".into(),
         };
         let http = McpRow {
-            id: "h1".into(), name: "remote".into(), transport: "http".into(),
+            id: "h1".into(), builtin: false, name: "remote".into(), transport: "http".into(),
             command: None, args: vec![], env: BTreeMap::new(),
-            url: Some("https://example.invalid/mcp".into()), auth_status: "authenticated".into(),
+            url: Some("https://example.invalid/mcp".into()), auth_mode: "oauth".into(), auth_status: "authenticated".into(),
         };
         let toml = grok_mcp_config_toml(&[stdio, http]).unwrap();
         assert!(toml.contains("[mcp_servers.workbench]"), "应含 workbench 段：{toml}");
@@ -1106,14 +1346,16 @@ mod tests {
         // 无可用 stdio 服务器时不产生内容（不写空文件）
         assert!(grok_mcp_config_toml(&[]).is_none());
         assert!(grok_mcp_config_toml(&[McpRow {
-            id: "h2".into(), name: "only-http".into(), transport: "http".into(),
+            id: "h2".into(), builtin: false, name: "only-http".into(), transport: "http".into(),
             command: None, args: vec![], env: BTreeMap::new(), url: None,
+            auth_mode: "oauth".into(),
             auth_status: "authenticated".into(),
         }]).is_none());
         // 命令为空的 stdio 项被跳过
         assert!(grok_mcp_config_toml(&[McpRow {
-            id: "e1".into(), name: "empty".into(), transport: "stdio".into(),
+            id: "e1".into(), builtin: false, name: "empty".into(), transport: "stdio".into(),
             command: Some("   ".into()), args: vec![], env: BTreeMap::new(), url: None,
+            auth_mode: "none".into(),
             auth_status: "unauthenticated".into(),
         }]).is_none());
     }
@@ -1123,9 +1365,9 @@ mod tests {
     #[test]
     fn grok_mcp_write_targets_isolated_grok_home() {
         let row = McpRow {
-            id: "b1".into(), name: "workbench".into(), transport: "stdio".into(),
+            id: "b1".into(), builtin: false, name: "workbench".into(), transport: "stdio".into(),
             command: Some("app.exe".into()), args: vec!["--app-mcp-stdio".into()],
-            env: BTreeMap::new(), url: None, auth_status: "unauthenticated".into(),
+            env: BTreeMap::new(), url: None, auth_mode: "none".into(), auth_status: "unauthenticated".into(),
         };
         let home = std::env::temp_dir().join(format!("grok-home-{}", uuid::Uuid::new_v4().simple()));
         // 首次写入：目录被创建、文件内容含服务器段
@@ -1156,7 +1398,7 @@ mod tests {
             add_dirs: vec![], codex_overrides: vec![], ignore_user_config: false,
             codex_mcp_sources: vec![],
             display: ProviderDisplay::default(), grok_mcp_file: None,
-            grok_model_config: None, subagent_route: None,
+            grok_model_config: None, subagent_route: None, image_scope: None, cli_approval: None,
         };
         drop(config);
         assert!(!provider.exists());
@@ -1174,7 +1416,7 @@ mod tests {
             add_dirs: vec![], codex_overrides: vec![], ignore_user_config: false,
             codex_mcp_sources: vec![],
             display: ProviderDisplay::default(), grok_mcp_file: None,
-            grok_model_config: None, subagent_route: None,
+            grok_model_config: None, subagent_route: None, image_scope: None, cli_approval: None,
         };
         drop(config);
         assert!(dir.exists(), "profile 目录不得随 Drop 删除");
@@ -1245,7 +1487,7 @@ mod tests {
         assert!(declaration.contains("model = \"route-test::openai\"") && declaration.contains("env_key = \"XAI_API_KEY\""));
         assert!(!declaration.contains("api_key ="));
         write_grok_config(&home, &[], Some(&declaration)).unwrap();
-        let row = McpRow { id:"mcp".into(), name:"workbench".into(), transport:"stdio".into(), command:Some("placeholder.exe".into()), args:vec![], env:Default::default(), url:None, auth_status:"unauthenticated".into() };
+        let row = McpRow { id:"mcp".into(), builtin: false, name:"workbench".into(), transport:"stdio".into(), command:Some("placeholder.exe".into()), args:vec![], env:Default::default(), url:None, auth_mode:"none".into(), auth_status:"unauthenticated".into() };
         write_grok_config(&home, &[row], Some(&declaration)).unwrap();
         let body = std::fs::read_to_string(home.join("config.toml")).unwrap();
         assert!(body.contains("[model.\"route-test::openai\"]") && body.contains("[mcp_servers.workbench]"));
@@ -1257,7 +1499,7 @@ mod tests {
 }
 
 /// 受管 Skill 目录。
-pub fn skill_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+pub fn skill_dir(_app: &tauri::AppHandle) -> Option<PathBuf> {
     let dir = crate::storage_layout::category("skills").ok()?;
     if dir.is_dir() {
         Some(dir)

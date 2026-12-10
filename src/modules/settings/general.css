@@ -85,11 +85,10 @@ html[data-theme="dark"] .g-dirty { color: #e0a04a; }
 .g-identity-preset:disabled { cursor: not-allowed; }
 .g-identity-preset:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--set-primary-soft); }
 
-/* ---------- CR-099：粘附条与滚动容器边界（修穿模） ----------
-   原实现用负上边距把粘附条伸进 .set-scroll 的 padding-top，
-   滚动到中段时正文会在 padding 区域从条上方露出。取消该上内边距，
-   让粘附条正好贴住容器顶边并整幅不透明覆盖。 */
-.set-scroll:has(.g-general) { padding-top: 0; }
+/* ---------- CR-140：粘附条与当前可见页的滚动边界 ----------
+   设置各页常驻挂载，不能让隐藏模型页的顶部留白覆盖通用页。
+   只在直接可见页为通用时取消上内边距，工具条贴住滚动区顶边。 */
+.set-scroll:has(> div:not([hidden]) > .g-general) { padding-top: 0; }
 .set-scroll .g-bar { margin-top: 0; background: var(--set-surface); }
 
 /* ---------- 紧凑密度（跟随设置项即时生效） ---------- */

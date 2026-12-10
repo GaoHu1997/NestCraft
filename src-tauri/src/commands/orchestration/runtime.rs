@@ -249,14 +249,15 @@ pub fn launch(app: &tauri::AppHandle, detail: &RunDetail, node: &NodeRun) {
                         );
                     }
                 }
+                let (status, failure) = terminal_error(cancelled, &error);
                 run::update_node(
                     conn,
                     &detail.summary.project_id,
                     &detail.summary.id,
                     &node.id,
-                    if cancelled { "cancelled" } else { "failed" },
+                    status,
                     Some(&error),
-                    Some(classify(&error)),
+                    failure,
                     None,
                 )?;
                 Ok(())
@@ -271,6 +272,16 @@ pub fn launch(app: &tauri::AppHandle, detail: &RunDetail, node: &NodeRun) {
         );
     });
 }
+
+/// 停止调用产生的错误属于取消回执，不作为节点执行故障分类。
+fn terminal_error(cancelled: bool, error: &str) -> (&'static str, Option<&'static str>) {
+    if cancelled {
+        ("cancelled", None)
+    } else {
+        ("failed", Some(classify(error)))
+    }
+}
+
 pub fn classify(error: &str) -> &'static str {
     let s = error.to_lowercase();
     for class in [
@@ -353,17 +364,12 @@ fn validate_executor(
     }
     let provider = cfg_str(config, "providerId", "");
     let model = cfg_str(config, "model", "");
-    let effort = if review_only {
-        ""
-    } else {
-        cfg_str(config, "effort", "")
-    };
+    let effort = cfg_str(config, "effort", "");
     let invalid_effort = "config_missing：当前 CLI 或模型不支持所选思考等级，请重新选择";
-    if !review_only
-        && (config
+    if config
             .get("effort")
             .is_some_and(|value| !value.is_null() && !value.is_string())
-            || !supports_native_effort(cli, effort))
+            || !supports_native_effort(cli, effort)
     {
         return Err(invalid_effort.into());
     }
@@ -392,12 +398,25 @@ fn validate_executor(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "cr143_runtime_tests.rs"]
+mod cr143_runtime_tests;
+
 pub fn preflight(
     conn: &rusqlite::Connection,
     pid: &str,
     def: &FlowDefinition,
 ) -> Result<(), String> {
     store::authorized(conn, pid)?;
+    preflight_current(conn, pid, def)
+}
+pub fn preflight_current(
+    conn: &rusqlite::Connection,
+    pid: &str,
+    def: &FlowDefinition,
+) -> Result<(), String> {
+    let root = store::project(conn, pid, None)?;
+    files::root(&root)?;
     let providers = if def
         .nodes
         .iter()
@@ -408,6 +427,11 @@ pub fn preflight(
         vec![]
     };
     for node in &def.nodes {
+        if let Some(reason) = super::flow::result_action_blocker(&node.config) {
+            return Err(format!("not_connected：节点「{}」：{reason}", node.title));
+        }
+        configured_input(&node.config, "")
+            .map_err(|error| format!("节点「{}」：{error}", node.title))?;
         if node.config["nativeExport"].as_bool() == Some(true) {
             return Err("not_connected：原生Office格式导出尚未接入".into());
         }
@@ -422,7 +446,8 @@ pub fn preflight(
             vec![]
         };
         for config in members {
-            validate_executor(conn, &providers, config, node.kind == "review")?;
+            validate_executor(conn, &providers, config, node.kind == "review")
+                .map_err(|error| format!("节点「{}」：{error}", node.title))?;
         }
     }
     Ok(())
@@ -450,6 +475,57 @@ fn frozen_source_instruction(source_index: Option<&str>) -> String {
     format!(
         "\n\n宿主冻结源码索引\n只读文件：{source_index}。证据行号必须按 files[].totalLines 的真实值核对，行号从 1 起且含端点；禁止自动截行、越界或引用清单外路径。"
     )
+}
+
+/// 是否读取冻结源码由运行快照决定，与节点的原生权限档位无关。
+/// 每次尝试独立投影，节点写入不会污染启动快照或其它尝试。
+fn source_execution_root(node: &NodeRun, snapshots: &Value) -> Result<Option<Scratch>, String> {
+    if node.kind == "review" || snapshots["__sourceScope"]["snapshotId"].as_str().is_none() {
+        return Ok(None);
+    }
+    let scratch = Scratch::new("reverse-source")?;
+    scope::project_snapshot(
+        &snapshots["__sourceScope"],
+        &snapshots["__reverseSources"],
+        &scratch.0,
+    )?;
+    if reverse_default::writes_artifacts(&node.config) {
+        files::ensure_directory(
+            &scratch.0,
+            std::path::Path::new(reverse_default::ARTIFACT_DIRECTORY),
+        )?;
+    }
+    Ok(Some(scratch))
+}
+
+/// 配置说明与引用取自同一份不可变 NodeRun，保存到 inputText 后交给真实 CLI。
+fn configured_node_input(node: &NodeRun, input: &str) -> Result<String, String> {
+    configured_input(&node.config, input)
+}
+
+fn configured_input(config: &Value, input: &str) -> Result<String, String> {
+    let mut sections = vec![];
+    for (field, label) in [
+        ("input", "输入资料说明"),
+        ("reference", "参考信息"),
+        ("outputLabel", "预期输出结果"),
+    ] {
+        match config.get(field) {
+            Some(Value::String(value)) if !value.trim().is_empty() => {
+                sections.push(format!("{label}：\n{value}"));
+            }
+            Some(Value::String(_)) | Some(Value::Null) | None => {}
+            _ => return Err(format!("config_missing：节点{label}必须是文本")),
+        }
+    }
+    if !input.is_empty() {
+        sections.push(input.to_string());
+    }
+    let text = sections.join("\n\n");
+    if text.len() > 512 * 1024 {
+        return Err("config_missing：节点资料说明和引用合计超出512KiB，请缩小本节点输入".into());
+    }
+    Ok(text)
 }
 
 #[derive(Default)]
@@ -588,7 +664,7 @@ pub(super) fn repairable_artifact_error(error: &str) -> bool {
 /// 用量、原始截止时间与取消边界。测试可直接注入真实校验逻辑，不依赖 Tauri。
 pub(super) async fn run_artifact_repair<T, P, PF, V, D>(
     max_repairs: u64,
-    mut abort: watch::Receiver<bool>,
+    abort: watch::Receiver<bool>,
     deadline: tokio::time::Instant,
     mut produce: P,
     mut validate: V,
@@ -1332,6 +1408,9 @@ async fn execute_node(
     node: &NodeRun,
     abort: watch::Receiver<bool>,
 ) -> Result<(), String> {
+    if let Some(reason) = super::flow::result_action_blocker(&node.config) {
+        return Err(format!("not_connected：节点「{}」：{reason}", node.title));
+    }
     let pid = &detail.summary.project_id;
     let rid = &detail.summary.id;
     let timeout_secs = cfg_u64(&node.config, "timeoutSec", 1800).clamp(1, 86400);
@@ -1347,7 +1426,7 @@ async fn execute_node(
         && node.node_id == "r11"
         && detail.definition.acceptance_node().is_some();
     let (sources, root, snapshots) = with_conn(|conn| {
-        store::authorized(conn, pid)?;
+        store::run_access(conn, pid, rid)?;
         let current = run::get(conn, pid, rid)?;
         if current.summary.status == "stopping" {
             return Err("cancelled：运行正在停止".into());
@@ -1356,7 +1435,7 @@ async fn execute_node(
             // 验收一启动就绑定 roundNo/roundId、快照与候选哈希，技术失败时复用当前轮。
             run::ensure_acceptance_launch(conn, pid, rid, node)?;
         }
-        let snapshots = if official_reverse {
+        let snapshots = if official_reverse || detail.definition.uses_project_source() {
             run::input_snapshots(conn, &current)?
         } else {
             Value::Null
@@ -1367,29 +1446,13 @@ async fn execute_node(
             snapshots,
         ))
     })?;
-    let execution_root = if official_reverse && node.kind != "review" {
-        let scratch = Scratch::new("reverse-source")?;
-        scope::project_snapshot(
-            &snapshots["__sourceScope"],
-            &snapshots["__reverseSources"],
-            &scratch.0,
-        )?;
-        if reverse_default::writes_artifacts(&node.config) {
-            files::ensure_directory(
-                &scratch.0,
-                std::path::Path::new(reverse_default::ARTIFACT_DIRECTORY),
-            )?;
-        }
-        Some(scratch)
-    } else {
-        None
-    };
+    let execution_root = source_execution_root(node, &snapshots)?;
     let source_index = execution_root
         .as_ref()
         .map(|scratch| files::write_source_index(&scratch.0, &snapshots))
         .transpose()?;
     let project_root = files::root(&root)?;
-    let (input, consumed) = if partition_review {
+    let (mut input, consumed) = if partition_review {
         (String::new(), json!([]))
     } else if node.kind == "review" {
         if official_reverse {
@@ -1402,6 +1465,18 @@ async fn execute_node(
     } else {
         run::referenced_input(&project_root, rid, sources)?
     };
+    if !partition_review {
+        input = configured_node_input(node, &input)?;
+    }
+    if node.kind == "review" && !partition_review {
+        let prompt = cfg_str(&node.config, "prompt", "");
+        if !prompt.is_empty() {
+            input = format!("本节点评审提示词：\n{prompt}\n\n输入资料与参考信息：\n{input}");
+            if input.len() > 512 * 1024 {
+                return Err("config_missing：评审提示词与资料合计超出512KiB，请缩小评审范围".into());
+            }
+        }
+    }
     with_conn(|conn| {
         conn.execute("UPDATE orchestration_node_run SET inputText=?1,consumedJson=?2 WHERE id=?3 AND projectId=?4",params![input,consumed.to_string(),node.id,pid]).map_err(|e|e.to_string())?;
         Ok(())
@@ -1533,7 +1608,7 @@ async fn execute_node(
         // 注入当前 facet 的完整 ID 清单。只追加说明，不改写 shortID、候选或命中文档。
         let mut prompt =
             exec_prompt_with_shard_instruction(official_reverse, node, &detail.nodes, prompt);
-        if file_output {
+        if source_index.is_some() {
             prompt.push_str(&frozen_source_instruction(source_index.as_deref()));
         }
         let launch_root = execution_root
@@ -1628,7 +1703,7 @@ async fn execute_node(
                                     (files, initial_usage, process_failure)
                                 } else {
                                     with_conn(|conn| {
-                                        store::authorized(conn, &pid)?;
+                                        store::run_access(conn, &pid, &rid)?;
                                         let state = run::get(conn, &pid, &rid)?;
                                         if *abort.borrow()
                                             || !matches!(
@@ -1917,14 +1992,15 @@ async fn execute_node(
                             conn, pid, rid, &node.id, &error, false, stopping,
                         );
                     }
+                    let (status, failure) = terminal_error(stopping, &error);
                     run::update_node(
                         conn,
                         pid,
                         rid,
                         &node.id,
-                        if stopping { "cancelled" } else { "failed" },
+                        status,
                         Some(&error),
-                        Some(classify(&error)),
+                        failure,
                         None,
                     )?;
                     let repair_exhausted = error.starts_with("reverse_artifact_repair_exhausted")
@@ -1990,7 +2066,7 @@ async fn call_cli(
 ) -> Result<CallResult, String> {
     let _slot = slot(pid, rid, node, parallelism, deadline, &mut abort).await?;
     let (claim, output_budget) = with_conn(|conn| {
-        store::authorized(conn, pid)?;
+        store::run_access(conn, pid, rid)?;
         let providers = crate::commands::providers::load_providers_inner(conn)?;
         validate_executor(conn, &providers, config, review_only)?;
         if !matches!(
@@ -3179,12 +3255,14 @@ mod tests {
                     from: "s".into(),
                     to: "r".into(),
                     condition: None,
+                    kind: None,
                 },
                 FlowEdge {
                     id: "re".into(),
                     from: "r".into(),
                     to: "e".into(),
                     condition: None,
+                    kind: None,
                 },
             ],
         };
@@ -3806,7 +3884,7 @@ async fn execute_partitioned_review(
             }
         }
     }
-    let mut global_result = None;
+    let global_result;
     let stop_reason = if *abort.borrow() {
         "取消，未执行"
     } else if budget_unknown {
@@ -4094,10 +4172,14 @@ async fn execute_partitioned_review(
         } else {
             "failed"
         };
-        let failure = match verdict.as_str() {
-            "incomplete" => Some("review_incomplete"),
-            "fail" => Some("review_rejected"),
-            _ => None,
+        let failure = if stopping {
+            None
+        } else {
+            match verdict.as_str() {
+                "incomplete" => Some("review_incomplete"),
+                "fail" => Some("review_rejected"),
+                _ => None,
+            }
         };
         if !run::update_node(
             &tx,

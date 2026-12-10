@@ -96,9 +96,20 @@ fn xml_impl(bytes:&[u8],cancel:Option<&AtomicBool>)->Result<Node,String>{
 fn part(parts:&BTreeMap<String,Vec<u8>>,name:&str)->Result<Node,String>{xml(parts.get(name).ok_or_else(||format!("CORRUPT: 缺少{name}"))?)}
 fn part_cancel(parts:&BTreeMap<String,Vec<u8>>,name:&str,cancel:&AtomicBool)->Result<Node,String>{xml_cancel(parts.get(name).ok_or_else(||format!("CORRUPT: 缺少{name}"))?,cancel)}
 fn target(base:&str,value:&str)->Result<String,String>{
- if value.contains(['\\',':','\0'])||value.starts_with('/') {return Err("RESTRICTED: 外部或绝对部件路径".into());}
- let mut bits:Vec<&str>=base.split('/').filter(|s|!s.is_empty()).collect();bits.pop();
- for bit in value.split('/'){match bit{""|"."=>{},".."=>{bits.pop().ok_or("RESTRICTED: 部件越界")?;},x=>bits.push(x)}}Ok(bits.join("/"))
+ // Relationship targets are OPC package URIs. A single leading slash is the
+ // package root, never an OS path; the normalized name only indexes `parts`.
+ if value.is_empty()||value.contains(['\\',':','\0','?','#'])||value.chars().any(|c|c.is_whitespace()||c.is_control())||value.starts_with("//") {
+  return Err("RESTRICTED: 外部或无效部件路径".into());
+ }
+ let rooted=value.starts_with('/');
+ let relative=if rooted{&value[1..]}else{value};
+ if relative.is_empty()||relative.split('/').any(|s|s.is_empty())||matches!(relative.rsplit('/').next(),Some("."|"..")) {
+  return Err("RESTRICTED: 无效部件路径".into());
+ }
+ let mut bits:Vec<&str>=if rooted{vec![]}else{let mut dir=base.split('/').filter(|s|!s.is_empty()).collect::<Vec<_>>();dir.pop();dir};
+ for bit in relative.split('/'){match bit{"."=>{},".."=>{bits.pop().ok_or("RESTRICTED: 部件越界")?;},x=>bits.push(x)}}
+ if bits.is_empty(){return Err("RESTRICTED: 无效部件路径".into());}
+ Ok(bits.join("/"))
 }
 fn relations(parts:&BTreeMap<String,Vec<u8>>,base:&str,cancel:&AtomicBool)->Result<BTreeMap<String,String>,String>{
  let(dir,name)=base.rsplit_once('/').ok_or("OOXML_PART")?;let rel=format!("{dir}/_rels/{name}.rels");

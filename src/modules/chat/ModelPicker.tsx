@@ -1,11 +1,11 @@
 import { Icon, CliLogo } from "@/components/icons";
 import { useApp } from "@/store/app";
 import { ResizeHandle, usePaneWidth } from "@/components/pane-resize";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, isValidElement, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EffortMap, ModelCandidate, SdkState } from "@/api";
 import { EFFORT_ORDER, protocolAllowed } from "@/modules/settings/modelCapacity";
 import { permissionLabel, permissionOptions as cliPermissionOptions, type PermissionId } from "@/modules/settings/cliCapabilities";
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 import "./model-picker.css";
 import { ChatConfigPopup, useChatOverlay } from "./overlay";
 
@@ -53,12 +53,10 @@ export function compatibleModels(candidates: ModelCandidate[], cliId: string | n
 function fmtCtx(n: number | null): string {
   if (n == null || !Number.isFinite(n) || n <= 0) return "—";
   if (n >= 1_000_000) return `${Number.isInteger(n / 1_000_000) ? n / 1_000_000 : (n / 1_000_000).toFixed(1)}M`;
-  return n >= 1000 ? `${Math.round(n / 1000)}K` : String(n);
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 }
-function defaultEffort(m: ModelCandidate): string {
-  const keys = effectiveEfforts(m.efforts);
-  return m.defaultEffort && keys.includes(m.defaultEffort) ? m.defaultEffort : keys.find(k => k.toLowerCase() === "off") ?? keys[0] ?? "";
-}
+
+type ModelSelectionPatch = { providerId?: string; modelId?: string; effort?: string; expectedProviderId?: string; expectedModelId?: string };
 
 export function ModelPicker(props: {
   addControl?: ReactNode;
@@ -71,7 +69,7 @@ export function ModelPicker(props: {
   cliCandidates: SdkState[];
   models: ModelCandidate[];
   locked?: boolean;
-  onChange: (patch: { cliId?: string; providerId?: string; modelId?: string; effort?: string; permissionId?: PermissionId }) => void | Promise<void>;
+  onChange: (patch: ModelSelectionPatch & { cliId?: string; permissionId?: PermissionId }) => boolean | void | Promise<boolean | void>;
   /** CR-069：会话运行通道（缺省 cli）。 */
   runner?: "cli" | "platform";
   onRuntimeChange: (target: { runner: "platform" } | { runner: "cli"; cliId: string }) => void;
@@ -85,9 +83,17 @@ export function ModelPicker(props: {
   const permissionRef = useRef<HTMLButtonElement>(null);
   const modelRef = useRef<HTMLButtonElement>(null);
   const modelGridRef = useRef<HTMLDivElement>(null);
+  const [narrowModelMenu, setNarrowModelMenu] = useState(() => window.matchMedia("(max-width: 720px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 720px)");
+    const update = () => setNarrowModelMenu(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
   const providerPane = usePaneWidth(overlay.scopeId, "model-providers", {
-    default: 112, min: 96, max: 180, side: "left", containerRef: modelGridRef,
-    reserve: 8, minCenter: 140, visible: true, disabled: props.locked,
+    default: narrowModelMenu ? 105 : 120, min: 96, max: 180, side: "left", containerRef: modelGridRef,
+    minCenter: 140, visible: true, disabled: props.locked,
   });
   const { registerTrigger } = overlay;
   useLayoutEffect(() => {
@@ -98,38 +104,58 @@ export function ModelPicker(props: {
   }, [registerTrigger]);
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState(props.providerId);
+  const [modelSaveError, setModelSaveError] = useState("");
+  const modelSaveAttempt = useRef(0);
   const runner = props.runner ?? "cli";
   const platformRunner = runner === "platform";
   // 同组只展示一项；已选内部协议精确匹配，失效时不冒充其他协议已选。
   const models = useMemo(() => compatibleModels(props.models, props.cliId, runner, { providerId: props.providerId, modelId: props.modelId }), [props.models, props.cliId, runner, props.providerId, props.modelId]);
   const curModel = models.find(m => m.providerId === props.providerId && m.modelId === props.modelId) ?? null;
-  const lastRouteModel = useRef<ModelCandidate | null>(null);
-  if (curModel?.providerId === "__route_groups__") lastRouteModel.current = curModel;
-  const rememberedRoute = lastRouteModel.current?.modelId === props.modelId && props.providerId === "__route_groups__" ? lastRouteModel.current : null;
+  const lastSelectedModel = useRef<ModelCandidate | null>(null);
+  const previous = lastSelectedModel.current;
+  const previousSelected = previous?.providerId === props.providerId && previous.modelId === props.modelId ? previous : null;
+  const effortKeys = effectiveEfforts(curModel?.efforts);
+  const noLegalEffort = !!curModel && Object.keys(curModel.efforts).length > 0 && !effortKeys.length;
+  useLayoutEffect(() => {
+    if (curModel && (!noLegalEffort || !previousSelected)) lastSelectedModel.current = curModel;
+  }, [curModel, noLegalEffort, previousSelected]);
+  // 候选接口只返回可用项。当前项失效时，保留同一已知项作为只读行，绝不回填可用候选。
+  const unavailableModel = !curModel ? previousSelected : null;
   const groups = useMemo(() => {
     const map = new Map<string, { id: string; name: string; models: ModelCandidate[] }>();
     for (const m of models) {
       if (!map.has(m.providerId)) map.set(m.providerId, { id: m.providerId, name: m.providerName, models: [] });
       map.get(m.providerId)!.models.push(m);
     }
+    if (unavailableModel) {
+      const group = map.get(unavailableModel.providerId);
+      if (group) group.models.unshift(unavailableModel);
+      else map.set(unavailableModel.providerId, { id: unavailableModel.providerId, name: unavailableModel.providerName, models: [unavailableModel] });
+    }
     return [...map.values()];
-  }, [models]);
+  }, [models, unavailableModel]);
   useEffect(() => {
     if (overlay.activeOverlay === "model") { setProvider(props.providerId ?? groups[0]?.id ?? null); setQuery(""); }
+    setModelSaveError("");
+    return () => { modelSaveAttempt.current += 1; };
   }, [overlay.activeOverlay]);
   const platformOk = props.models.length > 0;
   const runtimeLabel = platformRunner ? "栖造 NestCraft" : props.cliId ?? "未配置";
-  const effortKeys = effectiveEfforts(curModel?.efforts);
   const selectedEffort = props.effort || curModel?.defaultEffort || "";
   const effortStale = !!selectedEffort && !!curModel && !effortKeys.includes(selectedEffort);
   const cliStale = !!props.cliId && !props.cliCandidates.some(c => c.id === props.cliId);
   const modelStale = !!props.modelId && !curModel;
-  const effortLabel = effortStale ? `${displayEffort(selectedEffort)}（失效）` : !curModel ? "未配置" : effortKeys.length ? selectedEffort ? displayEffort(selectedEffort) : "未选择档位" : "默认";
-  const providerLabel = curModel?.providerName ?? props.models.find(m => m.providerId === props.providerId)?.providerName ?? (props.providerId === "__route_groups__" ? "路由组" : props.providerId) ?? "未配置";
-  const modelLabel = `${curModel?.displayName || rememberedRoute?.displayName || (props.providerId === "__route_groups__" ? "已失效的路由组" : props.modelId) || "未配置"}${modelStale || !curModel && platformRunner ? "（不可用）" : ""}`;
-  const fullModelLabel = `${providerLabel} · ${modelLabel} ${effortLabel}`;
+  const effortLabel = noLegalEffort ? "无合法档位" : effortStale ? `${displayEffort(selectedEffort)}（失效）`
+    : !curModel ? previousSelected && selectedEffort ? displayEffort(selectedEffort) : "未配置"
+      : effortKeys.length ? selectedEffort ? displayEffort(selectedEffort) : "未选择档位" : "默认";
+  const providerLabel = curModel?.providerName ?? unavailableModel?.providerName ?? props.models.find(m => m.providerId === props.providerId)?.providerName ?? (props.providerId === "__route_groups__" ? "路由组" : props.providerId) ?? "未配置";
+  const selectedModelName = curModel?.displayName || unavailableModel?.displayName || (props.providerId === "__route_groups__" ? "已失效的路由组" : props.modelId) || "未配置";
+  const modelLabel = `${selectedModelName}${modelStale || !curModel && platformRunner ? "（不可用）" : ""}`;
+  const triggerEffortLabel = noLegalEffort ? "需重选" : effortLabel;
+  const fullModelLabel = `${providerLabel} · ${modelLabel} ${triggerEffortLabel}`;
   const currentProvider = groups.find(g => g.id === provider) ?? groups[0];
-  const rows = currentProvider?.models.filter(m => `${m.displayName} ${m.modelId}`.toLowerCase().includes(query.toLowerCase())) ?? [];
+  const searchQuery = query.trim().toLowerCase();
+  const rows = currentProvider?.models.filter(m => `${m.displayName} ${m.modelId}`.toLowerCase().includes(searchQuery)) ?? [];
   const currentPermission = props.permissionId ?? "default";
   // BUG-035：只取当前 CLI 已验证的档位；不可用项不出现（与设置页 PermissionSelect 同源）。
   const permissions = cliPermissionOptions(props.cliId).filter(p => p.enabled);
@@ -140,21 +166,44 @@ export function ModelPicker(props: {
   const permissionDisabled = props.locked || !permissions.length;
   const platformPermissionId = props.platformPermission === undefined ? "limited" : props.platformPermission;
   const platformPermission = PLATFORM_PERMISSIONS.find(p => p.id === platformPermissionId);
+  const activePermissionName = platformRunner ? platformPermission?.name ?? "请选择权限" : permissionName;
+  const activePermissionHint = platformRunner ? platformPermission?.desc : nativePermission;
+  const configurationInvalid = modelStale || effortStale || noLegalEffort || platformRunner && !curModel;
+  const sendControl = configurationInvalid && isValidElement<{ disabled?: boolean; "aria-label"?: string }>(props.sendControl)
+    && props.sendControl.props["aria-label"] === "发送"
+    ? cloneElement(props.sendControl, { disabled: true }) : props.sendControl;
+  const saveModelSelection = async (patch: ModelSelectionPatch, failure: string) => {
+    const attempt = ++modelSaveAttempt.current;
+    setModelSaveError("");
+    try {
+      if (await props.onChange(patch) !== false) return;
+    } catch { /* 回调拒绝与返回失败使用相同的菜单反馈。 */ }
+    if (attempt === modelSaveAttempt.current) setModelSaveError(failure);
+  };
+  const changeEffort = (effort: string) => saveModelSelection({ effort,
+    ...(props.providerId && props.modelId ? { expectedProviderId: props.providerId, expectedModelId: props.modelId } : {}),
+  }, "思考等级保存失败，仍使用上次保存的档位；请重试。");
+  const modelFeedback = modelSaveError || (modelStale ? "当前选定模型不可用，请重新选择；不会静默切换模型。"
+    : noLegalEffort ? "当前模型没有有效思考档位，请重新选择模型。"
+    : effortStale ? "当前思考档位已失效，请重新选择。" : "");
+  const visibleEfforts = modelStale || noLegalEffort ? effectiveEfforts(previousSelected?.efforts) : effortKeys;
+  const levelDisabled = props.locked || modelStale || noLegalEffort;
   return <>
     <div className="chat-controls-leading">
       {props.addControl}
-    <button type="button" ref={cliRef} className={`chat-ctl-chip cli ${!platformRunner && cliStale ? "stale" : ""}`} data-chat-overlay-trigger="cli" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-cli`} disabled={props.locked} aria-label={`切换运行时：${runtimeLabel}`} title={props.locked ? "运行快照已锁定" : `切换运行时：${runtimeLabel}${!platformRunner && cliStale ? "（已失效）" : ""}`} aria-expanded={overlay.activeOverlay === "cli"} onClick={e => overlay.toggle("cli", e.currentTarget)}>
+      {props.addControl && <span className="chat-controls-divider" aria-hidden="true" />}
+    <button type="button" ref={cliRef} className={`chat-ctl-chip cli ${!platformRunner && cliStale ? "stale" : ""}`} data-chat-overlay-trigger="cli" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-cli`} disabled={props.locked} aria-label={`切换运行时：${runtimeLabel}`} title={`切换运行时：${runtimeLabel}${!platformRunner && cliStale ? "（已失效）" : ""}${props.locked ? " · 运行快照已锁定" : ""}`} aria-expanded={overlay.activeOverlay === "cli"} onClick={e => overlay.toggle("cli", e.currentTarget)}>
       {platformRunner ? <NestCraftLogo size={16} /> : <CliLogo id={props.cliId ?? "unknown"} size={16} />}
     </button>
     {platformRunner
-      ? <button ref={permissionRef} className="chat-ctl-chip perm" data-chat-overlay-trigger="perm" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-perm`} disabled={props.locked} aria-label="助理权限" title={props.locked ? "运行快照已锁定" : platformPermission?.desc ?? "请选择平台会话权限"} aria-expanded={overlay.activeOverlay === "perm"} onClick={e => overlay.toggle("perm", e.currentTarget)}><ShieldIcon />{platformPermission?.name ?? "请选择权限"}</button>
-      : <button ref={permissionRef} className={`chat-ctl-chip perm ${permissionStale ? "stale" : ""}`} data-chat-overlay-trigger="perm" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-perm`} disabled={permissionDisabled} aria-label="权限模式" title={props.locked ? "运行快照已锁定" : nativePermission} aria-expanded={overlay.activeOverlay === "perm"} onClick={e => overlay.toggle("perm", e.currentTarget)}><ShieldIcon />{permissionName}</button>}
+      ? <button ref={permissionRef} className={`chat-ctl-chip perm${platformPermission ? "" : " stale"}`} data-chat-overlay-trigger="perm" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-perm`} disabled={props.locked} aria-label={`助理权限：${activePermissionName}`} title={[activePermissionName, activePermissionHint, props.locked && "运行快照已锁定"].filter(Boolean).join(" · ")} aria-expanded={overlay.activeOverlay === "perm"} onClick={e => overlay.toggle("perm", e.currentTarget)}><ShieldIcon /><span className="chat-permission-caption">{activePermissionName}</span></button>
+      : <button ref={permissionRef} className={`chat-ctl-chip perm ${permissionStale ? "stale" : ""}`} data-chat-overlay-trigger="perm" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-perm`} disabled={permissionDisabled} aria-label={`权限模式：${activePermissionName}`} title={[activePermissionName, activePermissionHint, props.locked && "运行快照已锁定"].filter(Boolean).join(" · ")} aria-expanded={overlay.activeOverlay === "perm"} onClick={e => overlay.toggle("perm", e.currentTarget)}><ShieldIcon /><span className="chat-permission-caption">{activePermissionName}</span></button>}
     </div>
     <div className="chat-controls-trailing">
-    <button ref={modelRef} className={`chat-ctl-chip model ${modelStale || effortStale ? "stale" : ""}`} data-chat-overlay-trigger="model" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-model`} disabled={props.locked} aria-label={`选择模型：${fullModelLabel}`} title={`${fullModelLabel}${props.locked ? " · 运行／审批快照已锁定" : ""}`} aria-expanded={overlay.activeOverlay === "model"} onClick={e => overlay.toggle("model", e.currentTarget)}>
-      <span className="chat-model-name ellipsis">{providerLabel} · {modelLabel}</span><span className="chat-model-effort">{effortLabel}</span><Icon name="chevronDown" size={12} />
+    <button ref={modelRef} className={`chat-ctl-chip model ${modelStale || effortStale || noLegalEffort ? "stale" : ""}`} data-chat-overlay-trigger="model" aria-haspopup="dialog" aria-controls={`${overlay.scopeId}-config-model`} disabled={props.locked} aria-label={`选择模型：${fullModelLabel}`} title={`${fullModelLabel}${props.locked ? " · 运行／审批快照已锁定" : ""}`} aria-expanded={overlay.activeOverlay === "model"} onClick={e => overlay.toggle("model", e.currentTarget)}>
+      <span className="chat-model-name ellipsis"><span className="chat-model-provider">{providerLabel} · </span>{modelLabel}</span><span className="chat-model-effort">{triggerEffortLabel}</span><Icon name="chevronDown" size={12} />
     </button>
-      {props.sendControl}
+      {sendControl}
     </div>
     {overlay.activeOverlay === "cli" && <ChatConfigPopup name="cli" className="chat-cli-pop" label="切换运行时">
       <div className="chat-pop-head">运行时<button className="chat-iconbtn chat-pop-close" aria-label="关闭运行时选择" onClick={() => overlay.close(true)}><Icon name="x" size={14} /></button></div>
@@ -178,24 +227,61 @@ export function ModelPicker(props: {
       <div className="chat-menu-hint">{platformRunner ? "助理权限由平台工具白名单与运行策略决定；不套用 CLI 档位。" : "按当前 CLI 已验证的档位显示；不支持的档位不出现。"}</div>
     </ChatConfigPopup>}
     {overlay.activeOverlay === "model" && <ChatConfigPopup name="model" className="chat-model-pop" label="选择模型">
-      <div className="chat-pop-head">模型 <span title={fullModelLabel}><b>{modelLabel}</b> {providerLabel}</span><button className="chat-iconbtn chat-pop-close" aria-label="关闭模型选择" onClick={() => overlay.close(true)}><Icon name="x" size={14} /></button></div>
-      <label className="chat-model-search"><SearchIcon /><input value={query} onChange={e => setQuery(e.target.value)} autoFocus placeholder="搜索模型…" aria-label="搜索模型" /></label>
-      <div ref={modelGridRef} className="chat-model-grid pane-container"><div className={`chat-model-provider-pane ${providerPane.paneProps.className}`} style={providerPane.style} data-pane-side="left" data-pane-scope={providerPane.scope} data-pane-name={providerPane.pane}><div id={`${overlay.scopeId}-model-providers`} className="chat-model-providers">{groups.map(g => <button className={`chat-provider-row ${g.id === currentProvider?.id ? "on" : ""}`} key={g.id} disabled={props.locked} onClick={() => setProvider(g.id)}><span className="ellipsis">{g.name}</span><span>{g.models.length}</span></button>)}</div><ResizeHandle pane={providerPane} label="模型供应商列" controls={`${overlay.scopeId}-model-providers`} /></div>
-        <div className="chat-model-list">{rows.map(m => <button className={`chat-model-row ${m.providerId === props.providerId && m.modelId === props.modelId ? "on" : ""}`} key={`${m.modelRowId}:${m.protocol}`} disabled={props.locked} title={m.modelId} onClick={() => { void props.onChange({ providerId: m.providerId, modelId: m.modelId, effort: defaultEffort(m) }); }}><span className="mr-name ellipsis">{m.displayName || m.modelId}</span><span className="mr-caps"><span className="m-cap ctx" role="img" title={`上下文 ${fmtCtx(m.contextWindow)}`} aria-label={`上下文 ${fmtCtx(m.contextWindow)}`}><b>{fmtCtx(m.contextWindow)}</b></span><span className={`m-cap vision ${m.vision ? "on" : "off"}`} role="img" title={`视觉：${m.vision ? "支持" : "不支持"}`} aria-label={`视觉：${m.vision ? "支持" : "不支持"}`}><EyeIcon /></span><span className={`m-cap think ${supportsThinking(m.efforts) ? "on" : "off"}`} role="img" title={`思考：${supportsThinking(m.efforts) ? "支持" : "未声明"}`} aria-label={`思考：${supportsThinking(m.efforts) ? "支持" : "未声明"}`}><ThinkingIcon /></span></span></button>)}
-          {!rows.length && <div className="chat-menu-hint">{groups.length ? "没有匹配，换个关键词。" : "无可用模型；请在设置中配置供应商、密钥与端点。"}</div>}
+      <header className="chat-pop-head">
+        <b>模型</b><span title={fullModelLabel}>{selectedModelName} · {triggerEffortLabel}</span>
+        <button className="chat-pop-close" type="button" aria-label="关闭模型选择" onClick={() => overlay.close(true)}>×</button>
+      </header>
+      <input className="chat-model-search" type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索模型…" aria-label="搜索模型" />
+      <div ref={modelGridRef} className="chat-model-grid pane-container">
+        <div className={`chat-model-provider-pane ${providerPane.paneProps.className}`} style={providerPane.style}
+          data-pane-side="left" data-pane-scope={providerPane.scope} data-pane-name={providerPane.pane}>
+          <div id={`${overlay.scopeId}-model-providers`} className="chat-model-providers" aria-label="模型供应商">
+            {groups.map(g => <button type="button" className={`chat-provider-row ${g.id === currentProvider?.id ? "on" : ""}`} key={g.id}
+              aria-pressed={g.id === currentProvider?.id} disabled={props.locked} onClick={() => setProvider(g.id)}>
+              <span className="ellipsis">{g.name}</span><span>{g.models.length}</span>
+            </button>)}
+          </div>
+          <ResizeHandle pane={providerPane} label="模型供应商列" controls={`${overlay.scopeId}-model-providers`} />
+        </div>
+        <div className="chat-model-list" aria-label="可用模型">
+          {rows.map(m => {
+            const selected = m.providerId === props.providerId && m.modelId === props.modelId;
+            const unavailable = m === unavailableModel;
+            const canThink = supportsThinking(m.efforts);
+            const context = fmtCtx(m.contextWindow);
+            return <button type="button" className={`chat-model-row ${selected ? "on" : ""}`} key={`${m.modelRowId}:${m.protocol}`}
+              disabled={props.locked || unavailable} aria-pressed={selected} title={m.modelId}
+              onClick={() => { void saveModelSelection({ providerId: m.providerId, modelId: m.modelId }, "模型保存失败，仍使用原模型；请重试。"); }}>
+              <span className="mr-name ellipsis">{m.displayName || m.modelId}{unavailable && "（不可用）"}</span>
+              <span className="mr-caps">
+                <span className="m-cap ctx" role="img" title={`上下文 ${context}`} aria-label={`上下文 ${context}`}>{context}</span>
+                <span className={`m-cap vision ${m.vision ? "on" : "off"}`} role="img" title={`视觉：${m.vision ? "支持" : "不支持"}`} aria-label={`视觉：${m.vision ? "支持" : "不支持"}`}><EyeIcon /></span>
+                <span className={`m-cap think ${canThink ? "on" : "off"}`} role="img" title={`思考：${canThink ? "支持" : "未声明"}`} aria-label={`思考：${canThink ? "支持" : "未声明"}`}><ThinkingIcon /></span>
+              </span>
+            </button>;
+          })}
+          {!rows.length && <p className="chat-model-empty">{groups.length ? "没有匹配模型" : "无可用模型；请在设置中配置模型。"}</p>}
         </div>
       </div>
-      <div className={`chat-model-level ${!effortKeys.length ? "disabled" : ""}`}><div className="chat-level-head"><b>思考等级</b><span>{effortLabel}</span></div>
-        {effortKeys.length > 0 ? <><input className="chat-effort-range" style={{ "--effort-percent": `${effortKeys.length > 1 ? Math.max(0, effortKeys.indexOf(selectedEffort)) / (effortKeys.length - 1) * 100 : 0}%` } as CSSProperties} type="range" min={0} max={Math.max(0, effortKeys.length - 1)} step={1} value={Math.max(0, effortKeys.indexOf(selectedEffort))} disabled={props.locked || effortKeys.length === 1} aria-label="思考等级" onChange={e => { void props.onChange({ effort: effortKeys[Number(e.target.value)] }); }} /><div className="chat-level-labels">{effortKeys.map(k => <button key={k} className={k === selectedEffort ? "on" : ""} disabled={props.locked} title={curModel?.efforts[k] === null ? "有效档位：不下发思考参数" : `下发 ${curModel?.efforts[k]}`} aria-pressed={k === selectedEffort} onClick={() => { void props.onChange({ effort: k }); }}>{displayEffort(k)}</button>)}</div></> : <div className="chat-level-note">{curModel ? "该模型未声明思考档位。" : "当前模型未配置或已失效。"}选择可用模型后可调整。</div>}
-        {effortStale && <div className="chat-level-note">保留原值，但它已失效；发送前须重新选择。</div>}
+      <div className="chat-model-level" data-unavailable={modelStale || noLegalEffort}>
+        <div className="chat-level-head"><b>思考等级</b><span>{effortLabel}</span></div>
+        {(visibleEfforts.length > 0 || modelStale || noLegalEffort) && <>
+          <input className="chat-effort-range" type="range" min={0} max={Math.max(1, visibleEfforts.length - 1)} step={1}
+            value={noLegalEffort ? 0 : Math.max(0, visibleEfforts.indexOf(selectedEffort))} disabled={levelDisabled || visibleEfforts.length <= 1}
+            aria-label="思考等级" aria-valuetext={effortLabel} onChange={e => { void changeEffort(effortKeys[Number(e.target.value)]); }} />
+          <div className="chat-level-labels">{visibleEfforts.map(k => <button type="button" key={k} className={!noLegalEffort && k === selectedEffort ? "on" : ""}
+            disabled={levelDisabled} aria-pressed={!noLegalEffort && k === selectedEffort}
+            title={levelDisabled ? undefined : curModel?.efforts[k] === null ? "有效档位：不下发思考参数" : `下发 ${curModel?.efforts[k]}`}
+            onClick={() => { void changeEffort(k); }}>{displayEffort(k)}</button>)}</div>
+        </>}
       </div>
+      {modelFeedback && <p className="chat-model-feedback" role="status">{modelFeedback}</p>}
     </ChatConfigPopup>}
   </>;
 }
 function NestCraftLogo({ size }: { size: number }) {
   return <img src="/brand/logo-sail.png" alt="" width={size} height={size} style={{ objectFit: "contain" }} />;
 }
-function EyeIcon() { return <Icon name="eye" size={13} />; }
-function ThinkingIcon() { return <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4z" /></svg>; }
+function EyeIcon() { return <span aria-hidden="true">◉</span>; }
+function ThinkingIcon() { return <span aria-hidden="true">✦</span>; }
 export function ShieldIcon() { return <Icon name="shield" size={13} />; }
-function SearchIcon() { return <Icon name="search" size={14} />; }

@@ -89,3 +89,34 @@
   .ss-config { margin-left: 0; }
   .ss-config .row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
+
+/* UI-CR140-027-v1：结果与引擎同组，正文和保存条保持可达。 */
+.ss-test-summary { margin: 0 0 10px !important; }
+.ss-inline-result { display:flex; align-items:flex-start; gap:8px; margin-top:3px; padding:8px 12px; border:1px solid var(--set-line-soft); border-radius:0 0 7px 7px; font-size:11.5px; overflow-wrap:anywhere; }
+.ss-inline-result .ss-dot { flex:none; margin-top:5px; }
+.ss-inline-result.ok { color:var(--set-success); }
+.ss-inline-result.fail { color:var(--set-danger); }
+.ss-inline-result.running, .ss-inline-result.waiting { color:var(--set-primary); }
+.set-search .ss-actions { position:sticky; bottom:-28px; z-index:2; margin:0 -24px -28px; padding:12px 24px; border-top:1px solid var(--set-line-soft); background:var(--set-surface); }
+@media(max-width:720px) { .set-search .ss-actions { bottom:-16px; margin:0 -16px -16px; padding:10px 16px; } }
+
+.ss-inline-result > .btn { margin-left:auto; flex:none; }
+.set-search .ss-card h3 > .set-caption { display:inline; margin:0 0 0 6px; }
+
+/* UI-CR140-027-v1.2：按先行有效设计统一本次内区栅格与反馈间距。 */
+.set-search .ss-card-head .set-caption { margin-top:3px; }
+.set-search .ss-card-head .btn.sm, .set-search .ss-engine .btn.sm, .set-search .ss-inline-result .btn.sm { min-height:26px; padding:0 9px; font-size:11.5px; }
+.set-search .ss-card h3 > .set-caption { margin:0; }
+.set-search .ss-test-summary { line-height:16.5px; }
+.ss-engines { gap:10px; }
+.ss-engine { grid-template-columns:16px 40px minmax(0,1fr) auto 26px 34px; }
+.ss-engine p { line-height:16.5px; }
+.ss-order button { height:13px; }
+.ss-caret, .ss-caret-spacer { width:26px; }
+.ss-inline-result .btn { min-height:26px; }
+@media(max-width:720px) { .ss-engine { grid-template-columns:14px 34px minmax(0,1fr) 24px 30px; } }
+.set-search .ss-card h3 { line-height:19.5px; }
+.set-search .ss-card-head p { line-height:16.5px; }
+.ss-engine { min-height:57.25px; }
+.ss-engine-wrap:last-child { margin-bottom:4px; }
+.set-search .ss-card-head h3 { height:19.5px; }

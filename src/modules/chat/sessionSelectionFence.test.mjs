@@ -79,6 +79,34 @@ test('read begun after acknowledgement can refresh a changed external snapshot',
   assert.equal(fence.fromRead(latest, revision), latest);
 });
 
+test('a confirmed title survives an older read without keeping old list data', async () => {
+  const fence = new SessionSelectionFence();
+  const read = fence.readRevision();
+  const page = deferred();
+  const pending = page.promise.then(items => items.map(meta => fence.fromRead(meta, read)));
+  fence.confirmTitle('draft-B', '人工名称');
+  page.resolve([row({ title: '旧标题', unread: 'success' }), row({ id: 'other', title: '其他会话' })]);
+  const [selected, other] = await pending;
+  assert.equal(selected.title, '人工名称');
+  assert.equal(selected.unread, 'success');
+  assert.equal(other.title, '其他会话');
+  const fresh = row({ title: '宿主更新的名称' });
+  assert.equal(fence.fromRead(fresh, fence.readRevision()), fresh);
+});
+
+test('title confirmations and configuration confirmations protect their own fields', () => {
+  const fence = new SessionSelectionFence();
+  const read = fence.readRevision();
+  fence.confirmTitle('draft-B', '同名人工确认');
+  fence.confirm(row({ title: '旧配置回执标题', modelId: 'new-model' }));
+  const old = row({ title: '旧列表标题', modelId: 'old-model' });
+  assert.equal(fence.fromRead(old, read).title, '同名人工确认');
+  assert.equal(fence.fromRead(old, read).modelId, 'new-model');
+  const titleOnly = fence.fromTitleRead(old, read);
+  assert.equal(titleOnly.title, '同名人工确认');
+  assert.equal(titleOnly.modelId, 'old-model');
+});
+
 test('same-id draft reuse can confirm metadata without changing selection or composer data', () => {
   const fence = new SessionSelectionFence();
   const intent = fence.begin();

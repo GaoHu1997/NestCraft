@@ -1,0 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
+const input=path.resolve(process.argv[2]??'');
+if(!input.startsWith(path.resolve('docs/Test/evidence-cr142/native-feat009/office-cancel-')))throw Error('Only this task generated evidence is accepted');
+const data=JSON.parse(fs.readFileSync(input,'utf8'));
+const transitions=[];let previous='';for(const sample of data.samples){const key=sample.phase+'|'+sample.count;if(key!==previous){transitions.push({at:sample.at,phase:sample.phase,count:sample.count,elapsed:sample.elapsed,text:sample.text});previous=key;}}
+const summary={scope:data.scope,controlledHostDelay:data.controlledHostDelay??false,hostRoutes:data.hostRoutes??[],candidateSha256:data.candidateSha256,fixture:data.fixture,testOwner:data.testOwner,passed:data.checks.filter(c=>c.passed).length,failed:data.checks.filter(c=>!c.passed).length,errors:data.errors,sampleCount:data.samples.length,maximumWaits:Math.max(...data.samples.map(s=>s.count)),maximumElapsed:Math.max(0,...data.samples.map(s=>Number(s.elapsed?.match(/\d+/)?.[0]??0))),clicks:data.clicks,transitions,liveChanges:data.liveChanges,limitations:[data.controlledHostDelay?'Controlled original localhost host response delayed32s; not natural cold-start; clock and backend unchanged':'Natural startup cancellation/retry only; no controlled delay or clock changes','Duplicate live DOM mutation records at the same time/text are not proof of multiple screen-reader announcements','No per-second live DOM mutations observed; actual assistive-technology delivery remains untested','Backend state polling from test driver is not proof UI polling ceased']};
+fs.writeFileSync(path.join(path.dirname(input),'summary.json'),JSON.stringify(summary,null,2));console.log(JSON.stringify(summary,null,2));

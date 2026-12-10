@@ -513,6 +513,7 @@ fn legacy_v2_template_without_acceptance_node_keeps_release_behavior() {
         from: "r10".into(),
         to: "r11".into(),
         condition: None,
+        kind: None,
     });
     assert!(definition.acceptance_node().is_none());
     let flow = publish_flow(&conn, definition, "v2 兼容");

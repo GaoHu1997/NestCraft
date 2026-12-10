@@ -239,7 +239,7 @@ window.CR085Sdk = (() => {
   const statusName = status => ({ running: "进行中", success: "成功", error: "失败" }[status] || status);
   function records() {
     const current = state.history.find(r => r.id === state.selected) || state.history[0];
-    return `<div class="s85-record-dock"><button class="btn sm s85-record-trigger" type="button" ${attrs("records-toggle")} aria-expanded="${state.recordsOpen}" aria-controls="s85-record-panel">${icon("clock", "ico-14")}操作记录${state.history.length ? ` <span>${state.history.length}</span>` : ""}${icon(state.recordsOpen ? "chevronDown" : "chevronUp", "ico-14")}</button>
+    return `<div class="s85-record-dock"><button class="btn sm s85-record-trigger" type="button" ${attrs("records-toggle")} aria-expanded="${state.recordsOpen}" aria-controls="s85-record-panel">${icon("clock", "ico-14")}操作记录${state.history.length ? ` <span>${state.history.length}</span>` : ""}${icon(state.recordsOpen ? "chevronUp" : "chevronDown", "ico-14")}</button>
       ${state.recordsOpen ? `<section class="s85-record-panel" id="s85-record-panel" aria-label="操作记录"><div class="s85-record-title"><b>操作记录</b><span>最近 5 次 · 合成日志</span><button class="icon-btn" type="button" ${attrs("records-toggle")} aria-label="收起操作记录">${icon("x", "ico-14")}</button></div>
         ${!current ? '<p class="s85-record-empty">暂无操作记录</p>' : `<div class="s85-record-layout"><div class="s85-record-list" data-s85-scroll="record-list" aria-label="选择操作记录">${state.history.map(r => `<button type="button" class="s85-record-item ${r.id === current.id ? "on" : ""}" ${attrs("record-select", r.id)} aria-pressed="${r.id === current.id}" aria-controls="s85-record-log"><span>${esc(r.label)}</span><span><time datetime="${r.at}">${time(r.at)}</time><b class="s85-record-state ${r.status}">${statusName(r.status)}</b></span></button>`).join("")}</div>
         <pre class="s85-record-log mono" id="s85-record-log" data-s85-scroll="log:${current.id}" tabindex="0" aria-label="${esc(current.label)}日志">${esc(current.logs.join("\n"))}</pre></div>`}
@@ -247,8 +247,8 @@ window.CR085Sdk = (() => {
   }
   function sdkList() {
     const busy = Object.keys(state.busy).length > 0;
-    return `<div class="s85-sdk-pane"><div class="s85-registry"><label for="s85-registry">npm registry</label><div class="s85-registry-controls"><input class="input mono" id="s85-registry" ${attrs("registry")} value="${esc(state.registry)}" autocomplete="url"><button class="btn sm" type="button" ${attrs("registry-save")}${busy ? " disabled" : ""}>保存</button><button class="btn sm" type="button" ${attrs("refresh-all")}${busy ? " disabled" : ""}>${icon("refresh", "ico-14")}刷新</button></div>${feedback("registry")}${feedback("all")}</div>
-      <div class="s85-sdk-list">${D.settings.sdks.map(sdkCard).join("")}</div>${records()}</div>`;
+    return `<div class="s85-sdk-pane" data-sdk-layout="UI-CR140-015-v1"><div class="s140-sdk-toolbar"><div class="s85-registry"><label for="s85-registry">npm registry</label><div class="s85-registry-controls"><input class="input mono" id="s85-registry" ${attrs("registry")} value="${esc(state.registry)}" autocomplete="url"><button class="btn sm" type="button" ${attrs("registry-save")}${busy ? " disabled" : ""}>保存</button></div>${feedback("registry")}${feedback("all")}</div><div class="s140-sdk-actions"><button class="btn sm" type="button" ${attrs("refresh-all")}${busy ? " disabled" : ""}>${icon("refresh", "ico-14")}刷新</button>${records()}</div></div>
+      <div class="s85-sdk-list">${D.settings.sdks.map(sdkCard).join("")}</div></div>`;
   }
   function content(tab) {
     if (tab !== "cli") return null;

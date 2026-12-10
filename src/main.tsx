@@ -1,6 +1,5 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import App from "./App";
 import { AppProvider } from "./store/app";
 import { ToastProvider } from "./components/ui";
 import { invoke } from "./api";
@@ -29,6 +28,8 @@ async function mountApp() {
     const module = await import("./smoke/design-preview");
     await module.installDesignPreview();
   }
+  // CR-140：主应用及其业务模块加载时保留静态首屏，导入失败可进入同一重试状态。
+  const { default: App } = await import("./App");
   createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
       <AppProvider>
@@ -89,6 +90,6 @@ async function mountApp() {
   }
 }
 void mountApp().catch(error => {
-  const root = document.getElementById("root");
-  if (root) root.textContent = `界面加载失败：${String(error)}`;
+  console.error("工作台初始化失败", error);
+  window.dispatchEvent(new Event("app:startup-failed"));
 });

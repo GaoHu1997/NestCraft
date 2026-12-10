@@ -1,31 +1,31 @@
-/* UI-CR139-v1 | 普通会话设计夹具，使用当前工作台及消息控件。 */
+/* UI-CR139-v3 | 普通会话设计夹具，使用当前工作台及消息控件。 */
 window.CR139Chat = (() => {
   "use strict";
   const query = new URLSearchParams(location.search);
   if (query.get("demo") !== "cli-integration") return null;
 
-  const { D, store, esc, icon } = UI;
+  const { D, store, esc, icon, cliLogo } = UI;
   const projectId = "PRJ-1042";
-  const brands = { mimo: "MiMo Code", zcode: "ZCode", dsh: "DSH" };
+  const brands = { mimo: "MiMo Code", kimi: "Kimi Code CLI", dsh: "DSH" };
   const scenes = {
     default: ["平台新会话", "platform"],
-    mimo: ["MiMo Code · 已就绪", "mimo"], zcode: ["ZCode · 已就绪", "zcode"], dsh: ["DSH · 已就绪", "dsh"],
-    "invalid-model": ["旧模型失效", "mimo"], "empty-model": ["没有可用模型", "zcode"],
-    unauthenticated: ["需要登录", "mimo"], "permission-invalid": ["旧权限档位失效", "zcode"],
-    running: ["运行中配置锁定", "zcode"], approval: ["等待工具审批", "zcode"],
-    "approval-expired": ["审批已过期", "mimo"], question: ["等待用户回答", "zcode"],
-    "target-exit": ["执行器退出", "zcode"], "unknown-request": ["无法处理的请求", "dsh"],
+    mimo: ["MiMo Code · 已就绪", "mimo"], kimi: ["Kimi Code CLI · 已就绪", "kimi"], retired: ["退役会话 · 保留历史", "zcode"], dsh: ["DSH · 已就绪", "dsh"],
+    "invalid-model": ["旧模型失效", "mimo"], "empty-model": ["没有可用模型", "kimi"],
+    unauthenticated: ["平台配置未就绪", "kimi"], "permission-invalid": ["旧权限档位失效", "kimi"],
+    running: ["运行中配置锁定", "kimi"], approval: ["等待工具审批", "kimi"],
+    "approval-expired": ["审批已过期", "mimo"], question: ["等待用户回答", "kimi"],
+    "target-exit": ["执行器退出", "kimi"], "unknown-request": ["无法处理的请求", "dsh"],
     "dsh-stop": ["DSH · 首轮停止", "dsh"], "stop-unknown": ["DSH · 无法确认停止", "dsh"],
     "submission-unknown": ["DSH · 输入可能已提交", "dsh"],
     "mimo-replay": ["MiMo Code · 恢复历史", "mimo"], "dsh-resume": ["DSH · 继续历史", "dsh"],
-    "zcode-resume": ["ZCode · 继续历史", "zcode"], "resume-failed": ["暂时无法继续会话", "mimo"],
-    error: ["最终失败详情", "zcode"], statistics: ["用量覆盖不完整", "mimo"],
+    "kimi-resume": ["Kimi Code CLI · 继续历史", "kimi"], "resume-failed": ["暂时无法继续会话", "mimo"],
+    error: ["最终失败详情", "kimi"], statistics: ["用量覆盖不完整", "mimo"],
     long: ["长内容与嵌套滚动", "mimo"]
   };
   const phaseFor = {
     running: "running", approval: "approval", question: "question", "dsh-stop": "running",
     "stop-unknown": "stop-unknown", "submission-unknown": "submission-unknown",
-    "mimo-replay": "resumable", "dsh-resume": "resumable", "zcode-resume": "resumable", "resume-failed": "resumable",
+    "mimo-replay": "resumable", "dsh-resume": "resumable", "kimi-resume": "resumable", "resume-failed": "resumable",
     "approval-expired": "expired", "target-exit": "exit", "unknown-request": "unsupported", error: "failed"
   };
   const lockedPhases = new Set(["running", "approval", "question", "recovering", "stopping", "closing"]);
@@ -40,7 +40,7 @@ window.CR139Chat = (() => {
   const scope = () => UI.activeWindow()?.refId === projectId && !window.OfficeAI?.isActive();
   const current = () => scope() ? AIPanel.activeSession()?.cr138 : null;
   const layout = () => document.querySelector(".wb-conv, .ai-panel");
-  const translate = id => brands[id] || (id === platform ? "栖造 NestCraft" : D.settings.clis.find(item => item.id === id)?.name || "CLI");
+  const translate = id => brands[id] || (id === "zcode" ? "ZCode" : undefined) || (id === platform ? "栖造 NestCraft" : D.settings.clis.find(item => item.id === id)?.name || "CLI");
   const fail = (title, detail, code) => ({ role: "error", title, detail, code });
   const event = (eventType, extra = {}) => ({ role: "cr138-event", eventType, ...extra });
   const append = (session, ...items) => session.messages.push(...items);
@@ -138,10 +138,11 @@ window.CR139Chat = (() => {
   function seed(key) {
     const [title, brand] = scenes[key];
     const phase = phaseFor[key] || "idle";
-    const messages = ["default", "zcode", "dsh", "empty-model", "unauthenticated", "permission-invalid"].includes(key)
+    const messages = ["default", "kimi", "antigravity", "dsh", "empty-model", "unauthenticated", "permission-invalid"].includes(key)
       ? [] : ["dsh-stop", "running", "submission-unknown", "stop-unknown"].includes(key)
         ? [{ role: "user", text: promptExample, time: "10:12" }]
         : baseMessages(key === "long");
+    if (key === "retired") messages.push(fail("此执行器已移除", "此前的会话内容仍可查看。请新建会话选择可用的执行器。", "CLI_RETIRED"));
     if (key === "approval") messages.push(event("approval"));
     if (key === "approval-expired") messages.push(event("approval", { outcome: "expired" }));
     if (key === "question") messages.push(event("question"));
@@ -234,10 +235,10 @@ window.CR139Chat = (() => {
   function restoreHistory(session) {
     const state = session.cr138;
     if (state.brand === "dsh") return;
-    if (state.scene !== "mimo-replay" && state.scene !== "zcode-resume") return;
+    if (state.scene !== "mimo-replay" && state.scene !== "kimi-resume") return;
     // 合成恢复数据包含本地已有的消息。按原生身份合并，避免出现第二份旧消息或工具卡。
     const history = baseMessages();
-    if (state.scene === "zcode-resume") history.reverse();
+    if (state.scene === "kimi-resume") history.reverse();
     const known = new Set(session.messages.map(message => message.demoNativeMessageId).filter(Boolean));
     for (const message of history) {
       if (known.has(message.demoNativeMessageId)) continue;
@@ -249,7 +250,7 @@ window.CR139Chat = (() => {
   function send(session) {
     const state = session.cr138;
     if (pendingPhases.has(state.phase)) { stopTurn(session); return; }
-    if (blockedPhases.has(state.phase) || lockedPhases.has(state.phase)) return;
+    if (blockedPhases.has(state.phase) || lockedPhases.has(state.phase) || state.scene === "retired") return;
     const text = store.aiInput.trim();
     if (!text) return;
     if (!readiness(state.brand, state).ready || !descriptor(state.brand)?.approval) {
@@ -325,7 +326,7 @@ window.CR139Chat = (() => {
 
   function readiness(id, state) {
     if (state?.brand === id) {
-      if (state.scene === "unauthenticated") return { ready: false, status: "需要登录", reason: "在官方终端执行 mimo auth login，完成后重新检测。" };
+      if (state.scene === "unauthenticated") return { ready: false, status: "需要登录", reason: "请先在 CLI 管理检查平台模型与工具配置。" };
       if (state.scene === "empty-model") return { ready: false, status: "无可用模型", reason: "检查当前执行器的模型配置。" };
     }
     return readRuntime(id);
@@ -335,7 +336,7 @@ window.CR139Chat = (() => {
     const sendButton = layout()?.querySelector(".ai-send");
     if (!state || !sendButton) return;
     const stop = pendingPhases.has(state.phase);
-    const disabled = !stop && (lockedPhases.has(state.phase) || blockedPhases.has(state.phase) || !store.aiInput.trim());
+    const disabled = !stop && (lockedPhases.has(state.phase) || blockedPhases.has(state.phase) || state.scene === "retired" || !store.aiInput.trim());
     const label = stop ? "停止" : "发送";
     sendButton.disabled = disabled;
     sendButton.title = blockedPhases.has(state.phase) ? "当前会话暂时不能继续发送" : lockedPhases.has(state.phase) && !stop ? "正在确认停止" : label;
@@ -415,7 +416,7 @@ window.CR139Chat = (() => {
       }
       const runtime = host.querySelector("#ai-anchor-cli");
       if (runtime) {
-        runtime.innerHTML = icon("terminal", "ico-16");
+        runtime.innerHTML = cliLogo(state.brand, 16);
         const label = `切换运行时：${translate(state.brand)}`;
         runtime.setAttribute("aria-label", label);
         if (!runtime.disabled) runtime.title = label;
@@ -435,14 +436,14 @@ window.CR139Chat = (() => {
     const fragment = document.createElement("template");
     fragment.innerHTML = original.runnerPopup();
     for (const old of fragment.content.querySelectorAll('[data-act="ai-cli-set"]')) {
-      if (reviewId(old.dataset.id)) old.remove();
+      if (reviewId(old.dataset.id) || old.dataset.id === "zcode") old.remove();
     }
     const separator = fragment.content.querySelector(".menu-sep");
     for (const [id, name] of Object.entries(brands)) {
       const status = readiness(id, modelState);
       const selected = modelState.brand === id;
       const detail = status.ready ? status.version || "可用于会话" : status.status;
-      separator?.insertAdjacentHTML("beforebegin", `<button type="button" class="menu-item ${selected ? "on" : ""}" data-act="ai-cli-set" data-id="${id}" ${!status.ready ? 'disabled aria-disabled="true"' : ""}>${icon("terminal", "ico-16")}<span class="mi-main"><b>${name}</b><span>${esc(detail)}</span></span>${selected ? `<span class="check">${icon("check", "ico-14")}</span>` : ""}</button>`);
+      separator?.insertAdjacentHTML("beforebegin", `<button type="button" class="menu-item ${selected ? "on" : ""}" data-act="ai-cli-set" data-id="${id}" ${!status.ready ? 'disabled aria-disabled="true"' : ""}>${cliLogo(id, 20)}<span class="mi-main"><b>${name}</b><span>${esc(detail)}</span></span>${selected ? `<span class="check">${icon("check", "ico-14")}</span>` : ""}</button>`);
     }
     return fragment.innerHTML;
   }

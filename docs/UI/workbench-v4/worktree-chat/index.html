@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会话独立 Worktree · UI-CR145-v1</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../base.css">
+  <link rel="stylesheet" href="../cr079.css">
+  <link rel="stylesheet" href="./worktree.css">
+  <script defer src="../scrollbar.js"></script>
+  <script defer src="./worktree.js"></script>
+</head>
+<body>
+  <main class="design-frame">
+    <header class="fixture" aria-label="设计情景控制">
+      <label>情景 <select id="scenario"><option value="local">空白会话</option><option value="draft">待创建</option><option value="ready">已创建／重开</option><option value="missing">目录失效</option><option value="failed">创建失败（可重试）</option><option value="used">普通历史会话</option><option value="unavailable">Git 无提交／不可用</option><option value="unsupported">非编码项目</option></select></label>
+      <label>布局 <select id="layout"><option value="workbench">工作台</option><option value="sidebar">AI 侧栏</option></select></label>
+      <label>主题 <select id="theme"><option value="light">浅色</option><option value="dark">深色</option></select></label>
+    </header>
+    <section class="chat-frame" aria-label="会话">
+      <div class="chat-head"><strong>新会话</strong><button type="button" id="new" title="新会话" aria-label="新会话">＋</button></div>
+      <div class="chat-empty"><img src="../../brand-assets-v2/logo-sail.png" alt=""><span>有什么可以帮你？</span></div>
+      <div class="ai-composer">
+        <div class="ai-hat" role="group" aria-label="运行与工作区">
+          <span class="ai-hat-spacer"></span>
+          <div class="ai-hat-branch-wrap" id="branch-wrap">
+            <button class="ai-hat-branch" id="branch" type="button" aria-haspopup="menu" aria-expanded="false" title="当前分支：main（点击查看分支）"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 8v8m12-8a6 6 0 0 1-6 6H6"/></svg><span>main</span><span aria-hidden="true">⌄</span></button>
+            <div class="ai-branch-menu" role="menu" id="branches" aria-label="分支列表" hidden></div>
+          </div>
+          <span class="worktree-status" id="status" role="status" hidden></span>
+          <button class="worktree-location" id="location" type="button" hidden></button>
+          <label class="ai-hat-worktree" id="option"><input type="checkbox" id="worktree"><span>worktree</span></label>
+        </div>
+        <textarea aria-label="会话输入" rows="2" id="prompt" placeholder="描述你想构建的内容，/ 调用指令，@ 文件或对话"></textarea>
+        <div class="tools"><span class="sample-tools" aria-label="运行时与权限">＋　栖造　受限</span><button type="button" class="send" id="send" aria-label="发送">↑</button></div>
+      </div>
+      <p class="feedback" id="feedback" role="alert" hidden></p>
+      <p class="feedback" id="notice" role="status" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

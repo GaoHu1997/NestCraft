@@ -341,7 +341,7 @@ pub(crate) fn mutate(project:&str,operation:&str,args:&Value)->Result<Value,Stri
     let _mutation=files::MUTATION.lock().map_err(|_|"知识操作锁不可用")?;
     let result={
         let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-        let lib=library(args)?;
+        let _lib=library(args)?;
         let store=super::recycle_store(conn)?;
         let out=mutate_conn(conn,project,operation,args,&store)?;
         out

@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { ModelCandidate, SdkState } from "@/api";
 import type { ReviewConfig, ReviewMember, ReviewRule } from "./review-types";
 import { reviewRuleLabels } from "./review-types";
+import { executionEfforts } from "./effort";
 import "./review.css";
 
 export interface ReviewInspectorProps {
@@ -11,6 +12,7 @@ export interface ReviewInspectorProps {
   models: ModelCandidate[];
   clis: SdkState[];
   reviewClis?: string[];
+  compact?: boolean;
 }
 
 function matchesCli(model: ModelCandidate, cli: string): boolean {
@@ -18,7 +20,7 @@ function matchesCli(model: ModelCandidate, cli: string): boolean {
 }
 const modelKey = (provider: string, model: string) => JSON.stringify([provider, model]);
 
-export function ReviewInspector({ value, onChange, disabled = false, models, clis, reviewClis = ["claude", "codex"] }: ReviewInspectorProps) {
+export function ReviewInspector({ value, onChange, disabled = false, models, clis, reviewClis = ["claude", "codex"], compact = false }: ReviewInspectorProps) {
   const prefix = useId();
   const config = value as unknown as Partial<ReviewConfig>;
   const members = Array.isArray(config.members) ? config.members : [];
@@ -38,32 +40,38 @@ export function ReviewInspector({ value, onChange, disabled = false, models, cli
         const available = clis.find(cli => cli.id === member.cli);
         const candidates = models.filter(model => matchesCli(model, member.cli));
         const selectedModel = candidates.find(model => model.providerId === member.providerId && model.modelId === member.model);
+        const effortOptions = executionEfforts(member.cli, selectedModel);
+        const staleEffort = !!member.effort && !effortOptions.includes(member.effort);
         return <div className="orch-review-member" key={member.id}>
           <span className={`orch-review-logo cli-${member.cli}`} aria-hidden="true">{member.cli.slice(0, 1).toUpperCase()}</span>
           <div className="orch-review-member-fields">
-            <select aria-label={`成员 ${index + 1} CLI`} value={member.cli} onChange={event => {
+            <label>{compact && <span>CLI</span>}<select aria-label={`成员 ${index + 1} CLI`} value={member.cli} onChange={event => {
               const cli = event.target.value;
-              const model = models.find(candidate => matchesCli(candidate, cli));
-              patchMember(member.id, { cli, providerId: model?.providerId ?? "", model: model?.modelId ?? "", effort: model?.defaultEffort ?? "" });
+              patchMember(member.id, { cli });
             }}>
+              {!["claude", "codex", "grok"].includes(member.cli) && <option value={member.cli} disabled>{member.cli || "请选择 CLI"}（当前不可用）</option>}
               {["claude", "codex", "grok"].map(cli => {
                 const sdk = clis.find(item => item.id === cli);
                 const unavailable = !sdk?.enabled || sdk.installState !== "installed";
                 const isolated = reviewClis.includes(cli);
                 return <option value={cli} key={cli} disabled={unavailable || !isolated}>{cli}{unavailable ? "（未安装或未启用）" : !isolated ? "（评审隔离未接入）" : ""}</option>;
               })}
-            </select>
-            <select aria-label={`成员 ${index + 1} 模型`} value={modelKey(member.providerId, member.model)} onChange={event => {
+            </select></label>
+            <label>{compact && <span>模型</span>}<select aria-label={`成员 ${index + 1} 模型`} value={modelKey(member.providerId, member.model)} onChange={event => {
               const [providerId, model] = JSON.parse(event.target.value) as [string, string];
-              const candidate = candidates.find(item => item.providerId === providerId && item.modelId === model);
-              patchMember(member.id, { providerId, model, effort: candidate?.defaultEffort ?? "" });
+              patchMember(member.id, { providerId, model });
             }}>
               {!selectedModel && <option value={modelKey(member.providerId, member.model)} disabled>{member.model ? `${member.model}（不可用）` : "请选择模型"}</option>}
               {candidates.map(model => <option key={`${model.providerId}:${model.modelRowId}`} value={modelKey(model.providerId, model.modelId)}>{model.providerName} / {model.displayName || model.modelId}</option>)}
-            </select>
-            <input aria-label={`成员 ${index + 1} 角色提示词`} placeholder="角色 / 提示词" value={member.role} maxLength={16000} onChange={event => patchMember(member.id, { role: event.target.value })} />
+            </select></label>
+            <label>{compact && <span>思考等级</span>}<select aria-label={`成员 ${index + 1} 思考等级`} value={member.effort ?? ""} aria-invalid={staleEffort} onChange={event => patchMember(member.id, { effort: event.target.value })}>
+              {staleEffort && <option value={member.effort} disabled>{member.effort}（不支持）</option>}
+              <option value="">默认</option>{effortOptions.map(level => <option key={level} value={level}>{level}</option>)}
+            </select></label>
+            <label>{compact && <span>角色提示词</span>}<textarea aria-label={`成员 ${index + 1} 角色提示词`} placeholder="角色 / 提示词" value={member.role} maxLength={16000} rows={3} onChange={event => patchMember(member.id, { role: event.target.value })} /></label>
             {(!available?.enabled || available.installState !== "installed") && <span className="orch-review-error">CLI 未安装或未启用，请到设置 → SDK 管理修复。</span>}
             {!selectedModel && <span className="orch-review-error">请在设置 → 模型配置可用的供应商与模型。</span>}
+            {staleEffort && <span className="orch-review-error">当前 CLI 或模型不支持所选思考等级，请重新选择。</span>}
             {!member.role.trim() && <span className="orch-review-error">请填写该成员的评审关注点。</span>}
             {!reviewClis.includes(member.cli) && <span className="orch-review-error">此 CLI 的评审工具隔离尚未接入，无法启动此成员；可选择已支持的 CLI。</span>}
           </div>
@@ -71,7 +79,7 @@ export function ReviewInspector({ value, onChange, disabled = false, models, cli
         </div>;
       })}
       <button className="orch-review-button" type="button" onClick={addMember} disabled={disabled || members.length >= 32}>＋ 添加成员</button>
-      {members.length < 2 && <div className="orch-review-error" role="alert">至少需要两位成员，无法保存。</div>}
+      {members.length < 2 && <div className="orch-review-error" role="alert">运行前至少需要两位评审成员，当前草稿已保留。</div>}
       <div className="orch-review-field"><label htmlFor={`${prefix}-rounds`}>讨论轮数</label><select id={`${prefix}-rounds`} value={rounds} onChange={event => patch({ rounds: Number(event.target.value) })}>{[1, 2, 3].map(round => <option key={round} value={round}>{round} 轮{round === 1 ? "（默认）" : ""}</option>)}</select></div>
       <div className="orch-review-field"><label htmlFor={`${prefix}-rule`}>结论规则</label><select id={`${prefix}-rule`} value={rule} onChange={event => patch({ rule: event.target.value as ReviewRule })}>{Object.entries(reviewRuleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
       {rule === "chair" && <div className="orch-review-field"><label htmlFor={`${prefix}-chair`}>主席成员</label><select id={`${prefix}-chair`} value={config.chairId ?? ""} onChange={event => patch({ chairId: event.target.value || null })}><option value="">请选择主席</option>{members.map((member, index) => <option key={member.id} value={member.id}>{index + 1}. {member.cli} · {member.role || "待配置角色"}</option>)}</select>{!members.some(member => member.id === config.chairId) && <span className="orch-review-error">请选择一位已配置成员。</span>}</div>}

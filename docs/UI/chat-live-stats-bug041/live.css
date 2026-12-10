@@ -9,9 +9,11 @@
 .cli-badge img { width: 17px; height: 17px; }
 html[data-theme="dark"] .cli-badge img { filter: invert(1); }
 .agent-main small { display: flex; flex-wrap: wrap; gap: 0 4px; }
-.agent-detail { padding: 6px 12px; border-top: 1px solid var(--line-soft); }
-.agent-detail summary { color: var(--muted); }
-.agent-detail span { display: block; padding: 4px 0; }
+.child-view .child-meta { display: flex; align-items: center; gap: 8px; }
+.child-view .child-meta img { width: 18px; height: 18px; }
+.child-view #child-output { white-space: pre-wrap; }
+.child-view .child-crumb { flex: 1; }
+.child-view .child-crumb b { min-width: 0; }
 .agent-usage { min-width: 58px; color: var(--muted); }
 .agent-usage, #stat-inline, .stat-rows { font-variant-numeric: tabular-nums; }
 .agent-usage b { display: block; color: var(--ink-2); font-weight: 500; }

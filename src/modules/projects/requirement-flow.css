@@ -1,0 +1,35 @@
+.requirement-flow-fields { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 1fr); gap: 12px; }
+.requirement-flow-fields > label { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 12px; font-weight: 600; }
+.requirement-flow-fields select { width: 100%; min-width: 0; padding: 8px 10px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; font: inherit; font-weight: 400; }
+.requirement-flow-picker > p { margin: 8px 0 0; }
+.requirement-flow-title { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 8px 0 16px; }
+.req-entity .requirement-flow-title h1 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.requirement-flow-title > button { flex: 0 0 auto; }
+.requirement-flow-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
+.requirement-flow-notice { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--paper); font-size: 12px; }
+.requirement-flow-notice > div { display: flex; flex: 1 1 240px; flex-direction: column; gap: 4px; min-width: 0; }
+.requirement-flow-notice strong { font-size: 12px; font-weight: 600; }
+.requirement-flow-notice p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.requirement-flow-notice.failed p, .requirement-flow-notice.unavailable p { color: var(--danger); }
+.task-unified-host { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.task-unified-warning { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex: 0 0 auto; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--danger); }
+.task-legacy-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; }
+.task-legacy-detail > .task-detail { flex: 1; min-height: 0; }
+.task-legacy-header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 18px 22px; border-bottom: 1px solid var(--line); }
+.task-legacy-header h2 { flex: 1; min-width: 0; margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.task-legacy-header p { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12px; }
+.task-legacy-body { flex: 1; min-height: 0; overflow: auto; padding: 18px 22px; }
+.task-legacy-body h3 { margin: 0 0 14px; font-size: 14px; }
+.task-legacy-body .task-reverse-run-detail { border: 0; padding: 0; margin: 0; }
+/* 让历史记录的滚动区使用共享 WebKit 滑块，保留真实溢出时的原生轨道。 */
+@supports selector(::-webkit-scrollbar) {
+  .task-legacy-detail .task-reverse-run-events {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .task-legacy-detail .task-reverse-run-events[data-history-overflow] { scrollbar-gutter: stable; }
+}
+@media (max-width: 720px) {
+  .requirement-flow-notice { padding-inline: 12px; }
+  .task-legacy-header, .task-legacy-body { padding: 14px; }
+}

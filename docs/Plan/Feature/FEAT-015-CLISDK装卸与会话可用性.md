@@ -1,5 +1,9 @@
 # FEAT-015：CLI SDK 装卸与会话可用性
 
+> 2026-12-09 CR-139-v3：继承用户「同意，授权编码」，本Feature责任Story按[现行分包计划](../../LLD/WP-CR139-v3-Kimi与Antigravity-CLI.md)推进。ZCode活跃执行退役、Antigravity取消，新增Kimi官方npm，MiMo／DSH统一npm；模型／工具全部取平台。设计52项通过，正式组件49项通过；真实安装／工具闭环仍验证中，未用户验收。[本轮报告](../../Test/REPORT-CR139-v3-npm与平台配置验证.md)。
+
+> 2026-12-07 CR-140：用户「授权编码」，[STORY-077 顶部操作增量](../Story/STORY-077-CLI与SDK管理评审调整.md#cr-140sdk顶部操作2026-12-07) 验证中；registry 左半、记录入口同排居右。采用 [UI-CR140-015-v1](../../UI/文档/UI-CR140-FEAT015-SDK顶部操作.md) 与 [单 Feature 方案](../../LLD/LLD-CR140-FEAT015-SDK顶部操作.md)，正式布局已实现，隔离组件34项通过、完整视觉/滚动待验；[报告](../../Test/REPORT-CR140-FEAT015-SDK顶部操作.md)，不覆盖历史验收。
+
 - 类型：Feature
 - 所属 Epic：[EPIC-007 AI 设置与引擎管理](../Epic/EPIC-007-AI设置与引擎管理.md)
 - 目标用户与价值：用户能了解引擎安装状态并从可用引擎中选择。

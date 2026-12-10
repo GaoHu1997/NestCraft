@@ -5,15 +5,15 @@ import { useToast } from "@/components/ui";
 import type { ToastKind } from "@/components/ui";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { AttachmentMeta, ChatMessage, ContextRef } from "@/api";
-import { chatApproveTool } from "@/api";
 import { requestLocate } from "@/modules/locate";
 import { ThinkingIndicator } from "./ThinkingIndicator";
-import { formatDur, subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
+import { formatDur, knownSubagentCli, presentSubagentIdentity, requestedSubagentCli, subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
 import { AttachmentImages, ImageGallery, type GalleryItem } from "./AttachmentImages";
 import { decodeImgSrc, imgFallbackPath, resolveImgPath } from "./imageSource";
 import { changedInputPaths, classifyTool, formatMessageDuration, formatWorkDuration, presentAgent, presentToolInput, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
 import { TurnNavigator, type TurnNavItem } from "./TurnNavigator";
 import { presentTerminalError, promoteLastTerminalFailure } from "./chatErrors";
+import { approvalForTurn, approvalKey, approvalReceiptText, isApprovalStatus, readServerApprovalFacts, type ApprovalStatus, type PendingApproval, type ServerApprovalFacts } from "./chatApprovals";
 import "./message-zcode.css";
 
 /**
@@ -75,10 +75,21 @@ export interface UiMessage {
   retryDetail?: string | null;
   /** BUG-033：终态失败所属后端轮次；用于快照去重、稳定 ID 与回读定位。 */
   turnId?: string | null;
+  /** BUG-052：父轮稳定块序号，不能使用子事件 sequence 代替。 */
+  messageSequence?: number;
+  /** 显式 false 表示过程正文；只有缺字段的旧历史允许严格尾条兼容。 */
+  isFinal?: boolean;
+  finalSource?: "model" | "host";
+  /** 最初派发仅用于追溯，不作为本代调用锚点。 */
+  originTurnId?: string | null;
+  originToolCallId?: string | null;
   /** CR-127：失败原始详情（已脱敏）；缺失时详情回退到 content。 */
   errorDetail?: string | null;
   approvalId?: string;
-  approvalStatus?: "pending" | "allowed" | "denied" | "ended";
+  approvalStatus?: ApprovalStatus;
+  approvalRequest?: PendingApproval;
+  approvalDetail?: string;
+  approvalFacts?: ServerApprovalFacts;
 }
 
 export interface OfficeFileRef {
@@ -121,14 +132,16 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
   const meta = parseJson<Record<string, unknown>>(m.metaJson) ?? {};
   const refs = parseJson<ContextRef[]>(m.refsJson);
   const u = (meta.usage ?? null) as { inputTokens?: number; outputTokens?: number } | null;
+  const native = m.role === "system" && meta.kind === "nativeSubagent";
+  const nativeState = native && typeof meta.status === "string" ? subagentState(meta.status) : null;
   return {
     id: m.id,
-    role: meta.kind === "turnFailure" ? "error" : m.role,
-    content: m.role === "tool_use" ? "" : m.content,
+    role: meta.kind === "turnFailure" ? "error" : native ? "subagent" : m.role,
+    content: m.role === "tool_use" ? "" : native && typeof meta.output === "string" ? meta.output : m.content,
     thinking: typeof meta.thinking === "string" ? meta.thinking : null,
     toolId: typeof meta.toolId === "string" ? meta.toolId : null,
-    toolName: m.role === "tool_use" ? m.content : null,
-    isError: meta.isError === true,
+    toolName: m.role === "tool_use" ? m.content : typeof meta.toolName === "string" ? meta.toolName : null,
+    isError: meta.isError === true || nativeState === "执行失败" || nativeState === "启动失败",
     inputJson: typeof meta.input === "string" ? meta.input : null,
     toolOutput: typeof meta.toolOutput === "string" ? meta.toolOutput : null,
     exitCode: typeof meta.exitCode === "number" ? meta.exitCode : null,
@@ -137,7 +150,12 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
     createdAt: m.createdAt,
     attachments: Array.isArray(meta.attachments) ? meta.attachments as AttachmentMeta[] : [],
     usage: u ? { input: u.inputTokens ?? 0, output: u.outputTokens ?? 0 } : null,
-    sourceLabel: typeof meta.sourceLabel === "string" ? meta.sourceLabel : typeof meta.cli === "string" ? meta.cli : null,
+    sourceLabel: nativeState ?? (typeof meta.sourceLabel === "string" ? meta.sourceLabel : typeof meta.cli === "string" ? meta.cli : null),
+    cli: typeof meta.cli === "string" ? meta.cli : null,
+    actualCli: knownSubagentCli(meta.actualCli),
+    requestedCli: knownSubagentCli(meta.requestedCli),
+    agentDuration: native && typeof meta.durationMs === "number" && Number.isFinite(meta.durationMs) && meta.durationMs >= 0 ? formatMessageDuration(meta.durationMs) : null,
+    agentTokens: native && typeof meta.tokens === "number" && Number.isFinite(meta.tokens) && meta.tokens >= 0 ? String(meta.tokens) : null,
     producerId: typeof meta.producerId === "string" ? meta.producerId : null,
     producerTask: typeof meta.producerTask === "string" ? meta.producerTask : null,
     kind: typeof meta.kind === "string" ? meta.kind : null,
@@ -148,7 +166,26 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
     agentGeneration: typeof meta.generation === "number" ? meta.generation : null,
     fullTask: typeof meta.fullTask === "string" ? meta.fullTask : null,
     turnId: typeof meta.turnId === "string" ? meta.turnId : null,
+    messageSequence: typeof meta.messageSequence === "number" && Number.isSafeInteger(meta.messageSequence) && meta.messageSequence >= 0 ? meta.messageSequence : undefined,
+    isFinal: typeof meta.isFinal === "boolean" ? meta.isFinal : undefined,
+    finalSource: meta.finalSource === "model" || meta.finalSource === "host" ? meta.finalSource : undefined,
+    originTurnId: typeof meta.originTurnId === "string" ? meta.originTurnId : null,
+    originToolCallId: typeof meta.originToolCallId === "string" ? meta.originToolCallId : null,
     errorDetail: typeof meta.errorDetail === "string" ? meta.errorDetail : null,
+    approvalId: typeof meta.approvalId === "string" ? meta.approvalId : undefined,
+    approvalStatus: isApprovalStatus(meta.approvalStatus) ? meta.approvalStatus : undefined,
+    approvalDetail: typeof meta.approvalDetail === "string" ? meta.approvalDetail : undefined,
+    approvalFacts: meta.approvalSource === "server" ? readServerApprovalFacts({ executed: meta.approvalExecuted, serverStatus: meta.approvalServerStatus, cancelReason: meta.approvalCancelReason }) : undefined,
+    approvalRequest: meta.kind === "grokApproval" && typeof meta.approvalId === "string" && meta.approvalSessionId === m.sessionId
+      && typeof meta.turnId === "string" && typeof meta.toolId === "string" && typeof meta.toolName === "string" && typeof meta.input === "string"
+      ? { requestId: meta.approvalId, sessionId: m.sessionId, turnId: meta.turnId, toolId: meta.toolId, toolName: meta.toolName,
+          inputJson: meta.input, risk: typeof meta.risk === "string" ? meta.risk : "", toolTitle: m.content,
+          agentId: typeof meta.producerId === "string" ? meta.producerId : undefined,
+          generation: typeof meta.generation === "number" ? meta.generation : undefined,
+          agentTask: typeof meta.producerTask === "string" ? meta.producerTask : undefined,
+          expiresAt: typeof meta.expiresAt === "number" ? meta.expiresAt : undefined,
+          source: meta.approvalSource === "server" ? "server" : undefined }
+      : undefined,
   };
 }
 
@@ -423,76 +460,200 @@ interface ToolPair {
 type ToolItem = { kind: "tool"; pair: ToolPair; part: "call" | "result" | "both" };
 type Block = UiMessage | ToolItem;
 
-function sameSubagentRun(row: SubagentRow, generation: number, parentToolCallId: string | null | undefined, agentId: string | null | undefined): boolean {
-  return (row.generation ?? 1) === generation
+function subagentState(status: string): string {
+  switch (status) {
+    case "done": case "completed": case "success": return "已完成";
+    case "running": return "运行中";
+    case "async_launched": return "派发中";
+    case "failed": return "执行失败";
+    case "launch_failed": return "启动失败";
+    case "stopped": case "cancelled": return "已停止";
+    case "awaiting_user": return "待确认";
+    case "not_dispatched": return "未派发";
+    default: return status;
+  }
+}
+
+function sameSubagentRun(row: SubagentRow, generation: number, parentToolCallId: string | null | undefined, agentId: string | null | undefined, turnId?: string | null): boolean {
+  return (!row.turnId || !!turnId && row.turnId === turnId)
+    && (row.generation ?? 1) === generation
     && (!agentId || row.id === agentId)
     && (row.parentToolCallId ? row.parentToolCallId === parentToolCallId : !!agentId && row.id === agentId);
 }
 
-const cliBrandName = (cli?: string | null): string | null => cli === "codex" ? "Codex" : cli === "claude" ? "Claude Code" : cli === "grok" ? "Grok" : null;
-const supportedCli = (cli: unknown): string | null => typeof cli === "string" && cliBrandName(cli) ? cli : null;
+export function hasSubagentRuntime(message: UiMessage, subagents: readonly SubagentRow[], messages?: readonly UiMessage[]): boolean {
+  return !!message.producerId && subagents.some(row => {
+    if (!sameSubagentRun(row, message.agentGeneration ?? 1, message.parentToolCallId, message.producerId, message.turnId)) return false;
+    if (row.turnId || !messages) return true;
+    const lastUser = messages.map(candidate => candidate.role).lastIndexOf("user");
+    const current = messages.slice(lastUser + 1);
+    return current.includes(message) && current.filter(candidate => candidate.role === "subagent"
+      && sameSubagentRun(row, candidate.agentGeneration ?? 1, candidate.parentToolCallId, candidate.producerId, candidate.turnId)).length === 1;
+  });
+}
 
 function withSubagentRuntime(row: SubagentRow, message?: UiMessage): UiMessage {
   return mkMsg({
     ...message, id: message?.id ?? `subagent-${row.id}-${row.generation ?? 1}`, role: "subagent",
     producerId: row.id, producerTask: row.title, fullTask: row.fullTask,
+    turnId: row.turnId ?? message?.turnId,
+    messageSequence: row.messageSequence ?? message?.messageSequence,
+    originTurnId: row.originTurnId ?? message?.originTurnId,
+    originToolCallId: row.originToolCallId ?? message?.originToolCallId,
     parentToolCallId: row.parentToolCallId ?? message?.parentToolCallId, agentGeneration: row.generation ?? 1,
-    cli: row.cli ?? message?.cli, sourceLabel: row.status, content: row.output ?? message?.content ?? "",
-    actualCli: row.startedCli ?? message?.actualCli ?? null,
+    cli: row.cli ?? message?.cli, sourceLabel: row.stateLabel ?? row.status, content: row.output ?? message?.content ?? "",
+    actualCli: row.startedCli === undefined ? message?.actualCli ?? null : row.startedCli,
+    requestedCli: requestedSubagentCli(row),
     agentDuration: row.duration ?? (row.startedAt != null ? formatDur(Math.max(0, (row.endedAt ?? Date.now()) - row.startedAt)) : null), agentTokens: row.tokens, isError: row.status === "失败",
     createdAt: message?.createdAt ?? row.startedAt,
   });
 }
 
-/** 持久化工具与运行时代理是同一次派发的两种投影，仅按真实身份关联。 */
+/** 持久化回执只确认同轮、同调用、同代次的卡片，保留最早真实调用位置。 */
 export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly SubagentRow[] = []): UiMessage[] {
-  const calls = msgs.filter(m => m.role === "tool_use" && (m.toolName === "subagent" || m.toolName === "codex_spawn_agent") && m.toolId);
-  const replacements = new Map<string, UiMessage>();
-  const consumed = new Set<string>();
-  for (const call of calls) {
-    const result = msgs.find(m => m.role === "tool_result" && m.toolId === call.toolId);
+  const boundaries = new Map<UiMessage, number>();
+  let boundary = 0;
+  const unique = new Map<string, UiMessage>();
+  for (const message of msgs) {
+    if (message.role === "user") boundary++;
+    boundaries.set(message, boundary);
+    const key = JSON.stringify([boundary, message.turnId ?? null, message.id]);
+    // 同一稳定ID的重发不新增位置；快照可以确认原块内容。
+    const previous = unique.get(key);
+    const confirmed = previous ? { ...previous, ...message } : message;
+    boundaries.set(confirmed, boundary);
+    unique.set(key, confirmed);
+  }
+  const ordered = [...unique.values()];
+  const lastBoundary = boundary;
+  const sameTurn = (a: UiMessage, b: UiMessage) => boundaries.get(a) === boundaries.get(b)
+    && (!a.turnId || !b.turnId || a.turnId === b.turnId);
+  const runtimeFor = (message: UiMessage, generation: number, parent: string | null | undefined, agentId: string | null | undefined) => subagents.find(row => {
+    if (!sameSubagentRun(row, generation, parent, agentId, message.turnId)) return false;
+    if (row.turnId) return true;
+    // 旧runtime无轮次时仅兼容最新用户轮内唯一调用，不能覆盖历史轮。
+    if (boundaries.get(message) !== lastBoundary) return false;
+    const matches = ordered.filter(candidate => boundaries.get(candidate) === lastBoundary && candidate.role === "subagent"
+      && sameSubagentRun(row, candidate.agentGeneration ?? 1, candidate.parentToolCallId, candidate.producerId, candidate.turnId));
+    return matches.length <= 1;
+  });
+  const replacements = new Map<UiMessage, UiMessage>();
+  const consumed = new Set<UiMessage>();
+  for (const call of ordered) {
+    if (call.role !== "tool_use" || !call.toolId) continue;
+    const dispatch = call.toolName === "subagent";
+    const native = call.toolName === "codex_spawn_agent" || call.toolName === "codex_send_input";
+    const claude = call.toolName === "Task" || call.toolName === "Agent";
+    if (!dispatch && !native && !claude) continue;
+    const result = ordered.find(message => {
+      if (message.role !== "tool_result" || consumed.has(message) || message.toolId !== call.toolId || !sameTurn(call, message)) return false;
+      const receipt = parseJson<Record<string, unknown>>(message.content);
+      const resultGeneration = message.agentGeneration ?? (typeof receipt?.generation === "number" ? receipt.generation : null);
+      return (call.agentGeneration == null || resultGeneration == null || call.agentGeneration === resultGeneration)
+        && (!call.producerId || !message.producerId || call.producerId === message.producerId);
+    });
     const input = parseJson<Record<string, unknown>>(call.inputJson) ?? {};
     const output = parseJson<Record<string, unknown>>(result?.content ?? null) ?? {};
-    const native = call.toolName === "codex_spawn_agent";
-    const agentId = typeof output.agentId === "string" ? (native ? `codex-native:${output.agentId}` : output.agentId) : null;
-    const generation = typeof output.generation === "number" ? output.generation : 1;
-    const liveMessage = msgs.find(m => !consumed.has(m.id) && m.role === "subagent" && (m.agentGeneration ?? 1) === generation
-      && (!agentId || !m.producerId || m.producerId === agentId)
-      && (m.parentToolCallId ? m.parentToolCallId === call.toolId : agentId != null && m.producerId === agentId));
-    const runtime = subagents.find(row => sameSubagentRun(row, generation, call.toolId, agentId ?? liveMessage?.producerId));
+    const rawAgentId = typeof output.agentId === "string" ? output.agentId : null;
+    const agentId = rawAgentId && native && !rawAgentId.startsWith("codex-native:") ? `codex-native:${rawAgentId}` : rawAgentId;
+    const generation = call.agentGeneration ?? (typeof output.generation === "number" ? output.generation : null);
+    const candidates = ordered.filter(message => !consumed.has(message) && message.role === "subagent" && sameTurn(call, message)
+      && (generation == null || (message.agentGeneration ?? 1) === generation)
+      && (!agentId || message.producerId === agentId)
+      && (message.parentToolCallId ? message.parentToolCallId === call.toolId : !!agentId && message.producerId === agentId));
+    const liveMessage = candidates.length === 1 ? candidates[0] : undefined;
+    // Task/Agent与send_input只有可信本代原生卡时才合并，普通工具及未知续接保持原文。
+    if ((claude || call.toolName === "codex_send_input") && !liveMessage) continue;
+    const runGeneration = generation ?? liveMessage?.agentGeneration ?? 1;
+    const runtime = runtimeFor(liveMessage ?? call, runGeneration, call.toolId, agentId ?? liveMessage?.producerId);
     const live = runtime ? withSubagentRuntime(runtime, liveMessage) : liveMessage;
     const fullTask = live?.fullTask || (typeof output.fullTask === "string" ? output.fullTask : typeof input.task === "string" ? input.task : "");
     const name = live?.producerTask || subagentTaskName(typeof output.taskName === "string" ? output.taskName : typeof input.taskName === "string" ? input.taskName : native ? fullTask.split(/\r?\n/).find(line => line.trim())?.trim().slice(0, 60) : null, fullTask);
     const receiptState = output.source === "nestcraft_dispatch" ? output.status === "done" || output.status === "completed" ? "已完成"
       : output.status === "failed" && output.processStarted === true ? "执行失败" : output.status === "failed" || output.status === "launch_failed" ? "启动失败"
       : output.status === "stopped" ? "已停止" : output.status === "not_dispatched" ? "未派发" : null : null;
-    const state = live?.sourceLabel || receiptState || (result?.isError || output.status === "failed" ? "启动失败" : call.streaming && output.status === "async_launched" ? "派发中" : result ? "历史记录 · 当前状态未知" : call.streaming ? "派发中" : "派发结果未记录");
-    // async_launched 只证明登记成功；原生完成的 spawn 或宿主启动证据才证明实际执行器。
+    const state = receiptState || live?.sourceLabel || (result?.isError || output.status === "failed" ? "启动失败" : call.streaming && output.status === "async_launched" ? "派发中" : result ? "历史记录 · 当前状态未知" : call.streaming ? "派发中" : "派发结果未记录");
     const resultCli = result && agentId
-      ? native && !result.isError && output.status === "completed" ? "codex" : output.processStarted === true ? supportedCli(output.actualCli) : null
+      ? native && !result.isError && output.status === "completed" ? "codex" : output.processStarted === true ? knownSubagentCli(output.actualCli) : null
       : null;
+    const actualCli = knownSubagentCli(live?.actualCli) ?? resultCli;
+    const requestedCli = native ? "codex" : knownSubagentCli(live?.requestedCli) ?? knownSubagentCli(output.requestedCli)
+      ?? knownSubagentCli(input.requestedCli) ?? knownSubagentCli(input.cli);
+    const anchor = liveMessage && ordered.indexOf(liveMessage) < ordered.indexOf(call) ? liveMessage : call;
     const card = mkMsg({
-      ...live, id: call.id, role: "subagent", producerId: live?.producerId ?? (resultCli ? agentId : null),
-      producerTask: name, fullTask, parentToolCallId: call.toolId, agentGeneration: generation,
-      cli: live?.cli ?? resultCli,
-      actualCli: supportedCli(live?.actualCli) ?? resultCli,
-      requestedCli: supportedCli(input.cli),
-      content: live?.content || (output.source === "nestcraft_dispatch" && typeof output.output === "string" ? output.output : result?.isError ? native ? "Codex 未能启动子智能体。" : result.content : ""), sourceLabel: state,
+      ...live, id: liveMessage?.kind === "nativeSubagent" ? liveMessage.id : anchor.id, role: "subagent", turnId: call.turnId ?? live?.turnId,
+      messageSequence: anchor.messageSequence ?? call.messageSequence ?? live?.messageSequence,
+      producerId: live?.producerId ?? (resultCli ? agentId : null),
+      producerTask: name, fullTask, parentToolCallId: call.toolId, agentGeneration: runGeneration,
+      cli: live?.cli ?? resultCli, actualCli: native && actualCli ? "codex" : actualCli, requestedCli,
+      content: receiptState && typeof output.output === "string" ? output.output : live?.content || (output.source === "nestcraft_dispatch" && typeof output.output === "string" ? output.output : result?.isError ? native ? "Codex 未能启动子智能体。" : result.content : ""),
+      sourceLabel: state,
       agentDuration: live?.agentDuration ?? (output.source === "nestcraft_dispatch" && typeof output.durationMs === "number" && Number.isFinite(output.durationMs) && output.durationMs >= 0 ? formatMessageDuration(output.durationMs) : null),
       agentTokens: live?.agentTokens ?? (output.source === "nestcraft_dispatch" && typeof output.tokens === "number" && Number.isFinite(output.tokens) && output.tokens >= 0 ? String(output.tokens) : null),
-      isError: live?.isError || result?.isError || false, createdAt: call.createdAt ?? live?.createdAt,
+      isError: live?.isError || result?.isError || state === "执行失败" || state === "启动失败", createdAt: anchor.createdAt ?? live?.createdAt,
       agentRawInput: call.inputJson, agentRawResult: result?.content ?? null,
     });
-    replacements.set(call.id, card);
-    if (result) consumed.add(result.id);
-    if (liveMessage) consumed.add(liveMessage.id);
+    replacements.set(anchor, card);
+    if (anchor !== call) consumed.add(call);
+    if (result) consumed.add(result);
+    if (liveMessage && anchor !== liveMessage) consumed.add(liveMessage);
   }
-  // 续接代次各有独立卡片，不把后续结果覆盖到首代派发卡。
-  return msgs.filter(m => !consumed.has(m.id)).map(m => {
-    const replacement = replacements.get(m.id);
+  return ordered.filter(message => !consumed.has(message)).map(message => {
+    const replacement = replacements.get(message);
     if (replacement) return replacement;
-    const runtime = m.role === "subagent" && subagents.find(row => sameSubagentRun(row, m.agentGeneration ?? 1, m.parentToolCallId, m.producerId));
-    return runtime ? withSubagentRuntime(runtime, m) : m;
+    const runtime = message.role === "subagent" && runtimeFor(message, message.agentGeneration ?? 1, message.parentToolCallId, message.producerId);
+    if (runtime) return withSubagentRuntime(runtime, message);
+    if (message.role === "subagent" && message.producerId?.startsWith("codex-native:")) {
+      return { ...message, requestedCli: "codex", actualCli: knownSubagentCli(message.actualCli) ? "codex" : null };
+    }
+    return message;
+  });
+}
+
+/** CR141-NATIVE-V02：审批只覆盖同轮匹配子卡的显示，不改写子运行生命周期。 */
+export function projectSubagentApprovals(msgs: UiMessage[], context: {
+  sessionId?: string;
+  working?: boolean;
+  subagents?: readonly SubagentRow[];
+  now?: number;
+}): UiMessage[] {
+  if (!context.working || !context.sessionId) return msgs;
+  const first = msgs.map(message => message.role).lastIndexOf("user");
+  const turnId = first >= 0 ? msgs[first].turnId : null;
+  if (!turnId) return msgs;
+  const current = msgs.slice(first + 1);
+  if (current.some(message => message.role === "error")) return msgs;
+  const approvals = current.filter(message => message.role === "system" && message.kind === "grokApproval"
+    && message.approvalRequest && message.approvalId === message.approvalRequest.requestId
+    && message.turnId === turnId && approvalForTurn(message.approvalRequest, context.sessionId!, turnId));
+  const settled = new Set(approvals.filter(message => isApprovalStatus(message.approvalStatus) && message.approvalStatus !== "pending")
+    .map(message => approvalKey(message.approvalRequest!)));
+  const now = context.now ?? Date.now();
+  const pending = approvals.filter(message => message.approvalStatus === "pending" && !settled.has(approvalKey(message.approvalRequest!)))
+    .map(message => message.approvalRequest!)
+    .filter(request => request.agentId && request.generation != null
+      && (request.expiresAt == null || Number.isFinite(request.expiresAt) && request.expiresAt > now));
+  if (!pending.length) return msgs;
+  const latest = new Map<string, number>();
+  for (const message of msgs) {
+    if (message.role === "subagent" && message.producerId && Number.isSafeInteger(message.agentGeneration) && message.agentGeneration! > 0) {
+      latest.set(message.producerId, Math.max(latest.get(message.producerId) ?? 0, message.agentGeneration!));
+    }
+  }
+  for (const row of context.subagents ?? []) {
+    if (Number.isSafeInteger(row.generation) && row.generation! > 0) latest.set(row.id, Math.max(latest.get(row.id) ?? 0, row.generation!));
+  }
+  return msgs.map((message, index) => {
+    if (index <= first || message.role !== "subagent" || message.isError || !message.producerId
+      || !Number.isSafeInteger(message.agentGeneration) || message.agentGeneration! <= 0
+      || latest.get(message.producerId) !== message.agentGeneration
+      || message.turnId != null && message.turnId !== turnId
+      || !["运行中", "派发中", "待确认", "等待审批"].includes(message.sourceLabel ?? "")) return message;
+    // 原生 spawn 的 completed 只是创建完成；只有宿主派发终态回执能阻止恢复待审。
+    const receipt = parseJson<Record<string, unknown>>(message.agentRawResult ?? null);
+    if (receipt?.source === "nestcraft_dispatch" && ["done", "success", "completed", "failed", "launch_failed", "stopped", "not_dispatched"].includes(String(receipt.status))) return message;
+    if (!pending.some(request => request.agentId === message.producerId && request.generation === message.agentGeneration)) return message;
+    return { ...message, sourceLabel: "等待审批" };
   });
 }
 
@@ -786,8 +947,10 @@ export function MessageList(props: {
   };
 
   const orderedMsgs = useMemo(
-    () => promoteLastTerminalFailure(mergeSubagentCalls(props.msgs, props.subagents)),
-    [props.msgs, props.subagents, props.subagentRevision],
+    () => promoteLastTerminalFailure(projectSubagentApprovals(mergeSubagentCalls(props.msgs, props.subagents), {
+      sessionId: props.sessionKey, working: props.working, subagents: props.subagents,
+    })),
+    [props.msgs, props.subagents, props.subagentRevision, props.sessionKey, props.working],
   );
   const turns = useMemo(() => buildTurns(buildBlocks(orderedMsgs)), [orderedMsgs]);
   /* CR-096 R2：概览卡片拆「第 N 轮」+ 摘要两行；摘要放宽到 40 字，超出由 CSS 两行省略。 */
@@ -832,7 +995,7 @@ export function MessageList(props: {
     const index = Math.max(0, imgs.indexOf(el as HTMLImageElement));
     setGallery({ items, index, back: el });
   };
-  const renderMessage = (m: UiMessage, opts: { replyActions?: boolean; onRetry?: () => void; onEdit?: () => void } = {}) => <MessageRow key={m.id} m={m} showReplyActions={opts.replyActions} onRetry={opts.onRetry} onEdit={opts.onEdit} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} canLocate={canLocate} onOpenAgent={props.onOpenAgent} onImageOpen={openMarkdownGallery} />;
+  const renderMessage = (m: UiMessage, opts: { replyActions?: boolean; onRetry?: () => void; onEdit?: () => void } = {}) => <MessageRow key={m.id} m={m} showReplyActions={opts.replyActions} onRetry={opts.onRetry} onEdit={opts.onEdit} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} canLocate={canLocate} onOpenAgent={m.role === "subagent" && hasSubagentRuntime(m, props.subagents ?? [], orderedMsgs) ? props.onOpenAgent : undefined} onImageOpen={openMarkdownGallery} />;
   return (
     <>
       <div className="chat-msgs-wrap">
@@ -841,14 +1004,17 @@ export function MessageList(props: {
             const user = turn.user;
             const working = !!props.working && index === turns.length - 1;
             const hostNotes = turn.reply.filter((b): b is UiMessage => !("pair" in b) && b.kind === "subagentSummary");
-            const approvals = turn.reply.filter((b): b is UiMessage => !("pair" in b) && b.kind === "grokApproval");
+            const approvals = turn.reply.filter((b): b is UiMessage => !("pair" in b) && b.kind === "grokApproval" && b.approvalStatus !== "pending");
             const reply = turn.reply.filter(b => "pair" in b || (b.kind !== "subagentSummary" && b.kind !== "grokApproval"));
             const tail = reply[reply.length - 1];
-            const final = !working && tail && !("pair" in tail) && tail.role === "assistant" && !!tail.content && !tail.streaming ? tail : null;
+            const hasFinalSemantics = turn.reply.some(block => !("pair" in block) && (block.isFinal !== undefined || block.finalSource !== undefined));
+            const markedFinals = reply.filter((block): block is UiMessage => !("pair" in block) && block.role === "assistant" && block.isFinal === true && !!block.content && !block.streaming);
+            const explicitFinal = markedFinals[markedFinals.length - 1];
+            const final = !working ? explicitFinal ?? (!hasFinalSemantics && tail && !("pair" in tail) && tail.role === "assistant" && !!tail.content && !tail.streaming ? tail : null) : null;
             const terminalError = tail && !("pair" in tail) && tail.role === "error" ? tail : null;
             // CR-102：重连提示/恢复留痕不进过程折叠——它们是用户必须看到的一行流程状态，
             // 提升到回合主流程（过程折叠之后、最终答复/错误卡之前）。
-            const rawProcess = final || terminalError ? reply.slice(0, -1) : reply;
+            const rawProcess = reply.filter(block => block !== final && block !== terminalError);
             const isFlowNote = (b: Block): b is UiMessage => !("pair" in b) && (b.kind === "retrying" || b.kind === "recovered");
             const flowNotes = rawProcess.filter(isFlowNote);
             const process = rawProcess.filter(b => !isFlowNote(b));
@@ -858,7 +1024,7 @@ export function MessageList(props: {
               {user && renderMessage(user, { onEdit: !props.readOnly && props.onEditUserMessage ? () => props.onEditUserMessage!(user.id, user.content) : undefined })}
               {hasProcess || working ? <ExecutionProcess blocks={process} working={working} visible={props.visible !== false} startedAt={turn.user?.workStartedAt ?? turn.user?.createdAt} recordedDuration={turn.user?.workDurationMs} durationSource={turn.user?.workDurationSource} renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} /> : renderMessage(block))}
               {flowNotes.map(b => renderMessage(b))}
-              {approvals.map(b => props.readOnly ? null : <GrokApproval key={b.id} message={b} />)}
+              {approvals.map(b => <ApprovalReceipt key={b.id} message={b} />)}
               {changedFiles.length > 0 && <details className="chat-turn-files">
                 <summary><Icon name="file" size={13} /><span>本轮改动 {changedFiles.length} 个文件</span></summary>
                 <div className="chat-turn-files-list">{changedFiles.map(p => <button type="button" key={p} className="chat-turn-file" title={p} onClick={() => { if (canLocate) requestLocate({ kind: "file", path: p, projectId: props.projectId, rootUri: props.rootUri }); else navigator.clipboard?.writeText(p).catch(() => {}); }}>{p.split(/[\\/]/).pop()}</button>)}</div>
@@ -911,33 +1077,13 @@ function messageTime(ts?: number): string {
   return ts != null ? new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : "时间未知";
 }
 
-function GrokApproval({ message }: { message: UiMessage }) {
-  const [sending, setSending] = useState(false);
-  const [expired, setExpired] = useState(false);
-  const toast = useToast();
-  const status = expired ? "ended" : message.approvalStatus;
-  const decide = async (decision: "allowOnce" | "deny") => {
-    if (!message.approvalId || status !== "pending" || sending) return;
-    setSending(true);
-    try { await chatApproveTool(message.approvalId, decision); }
-    catch (error) {
-      if (String(error).includes("该审批请求已结束")) setExpired(true);
-      else { setSending(false); toast("提交审批失败，请重试", "warn"); }
-    }
-  };
-  const platform = message.approvalId?.startsWith("platform-");
-  return <section className="chat-approval" aria-label={platform ? "平台工具审批" : "Grok 工具审批"}>
-    <strong>{platform ? "平台请求执行工具" : "Grok 请求执行工具"}</strong>
-    <p>{message.producerTask ? `子智能体「${message.producerTask}」` : "当前会话"} · {toolDisplayName(message.toolName) ?? message.toolName}</p>
-    {status === "pending" ? <>
-      {message.content && message.content !== message.toolName && <p>{message.content}</p>}
-      <pre>{message.inputJson}</pre>
-      <div className="chat-approval-actions">
-        <button type="button" disabled={sending} onClick={() => void decide("deny")}>拒绝</button>
-        <button type="button" disabled={sending} onClick={() => void decide("allowOnce")}>允许一次</button>
-      </div>
-    </> : <p role="status">{status === "allowed" ? "已允许一次" : status === "denied" ? "已拒绝本次操作" : "该请求已结束"}</p>}
-  </section>;
+function ApprovalReceipt({ message }: { message: UiMessage }) {
+  const title = message.content || toolDisplayName(message.toolName) || "工具审批";
+  return <details className="chat-approval-receipt" data-approval-receipt={message.approvalId}>
+    <summary>{title} · {approvalReceiptText(message.approvalStatus ?? "ended", message.approvalRequest?.source, message.approvalFacts)}</summary>
+    {message.approvalDetail && <p>{message.approvalDetail}</p>}
+    {message.inputJson && <pre tabIndex={0} aria-label="原审批参数">{message.inputJson}</pre>}
+  </details>;
 }
 
 function MessageRow(props: {
@@ -1047,23 +1193,29 @@ function MessageRow(props: {
   }
   if (m.role === "subagent") {
     const hasOutput = !!m.content && m.content !== m.producerTask;
+    const hasFullTask = !!m.fullTask && m.fullTask !== m.producerTask;
     const agent = presentAgent(m.sourceLabel);
-    const actualCli = supportedCli(m.actualCli);
-    const requestedCli = supportedCli(m.requestedCli);
-    const cliDescription = actualCli ? `实际执行 · ${cliBrandName(actualCli)}` : requestedCli ? `请求目标 · ${cliBrandName(requestedCli)} · 启动未确认` : "CLI 未知";
+    const identity = presentSubagentIdentity(m.actualCli, m.requestedCli);
+    const state = m.sourceLabel || agent.status;
+    const tone = m.isError || state.includes("失败") ? "bad" : state === "已完成" || state === "成功" ? "good" : "warning";
     return (
       <div className="chat-msg subagent">
         <details className="chat-agent-event" data-agent-id={m.producerId ?? undefined} data-agent-generation={m.agentGeneration ?? undefined} data-parent-tool-id={m.parentToolCallId ?? undefined}>
           <summary className="chat-agent-event-head">
-            {actualCli ? <span className="chat-agent-cli-mark" data-actual-cli={actualCli} title={cliDescription}><CliLogo id={actualCli} size={16} /></span> : <ProcessIcon kind="agent" />}
+            <span className={identity.displayCli ? "chat-agent-cli-mark" : "chat-agent-generic-mark"} data-display-cli={identity.displayCli ?? undefined} data-actual-cli={identity.actualCli ?? undefined} title={identity.description}>
+              {identity.displayCli ? <CliLogo id={identity.displayCli} size={16} /> : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-label="执行器未知"><path d="M9 3h6v6H9ZM2 16h6v6H2ZM16 16h6v6h-6ZM12 9v4M5 16v-3h14v3" /></svg>}
+            </span>
             <span className="chat-agent-kind">子智能体调用</span>
             <span className="chat-agent-task" title={m.producerTask || "任务名称未提供"}>{m.producerTask || "任务名称未提供"}</span>
-            <span className="chat-agent-state">{m.sourceLabel || agent.status}</span>
+            <span className="chat-agent-state" data-agent-tone={tone}>{state}</span>
             <Icon className="chat-agent-chevron" name="chevronRight" size={14} />
           </summary>
           <div className="chat-agent-details">
-            <div className="chat-agent-full-task">{m.fullTask || m.producerTask || "任务名称未提供"}</div>
-            <div className="chat-agent-meta">{cliDescription} · {m.agentDuration || "耗时未上报"} · {m.agentTokens ? `${m.agentTokens} tokens` : "tokens 未上报"}</div>
+            {hasFullTask && <div className="chat-agent-full-task">{m.fullTask}</div>}
+            <div className="chat-agent-meta">
+              <span>{identity.roleDescription} · {m.agentDuration || "耗时未上报"} · {m.agentTokens ? `${m.agentTokens} tokens` : "tokens 未上报"}</span>
+              {identity.difference && <p className="chat-agent-cli-difference">{identity.difference}</p>}
+            </div>
             {hasOutput && <div className="chat-agent-output">{m.content}</div>}
             {m.producerId && props.onOpenAgent && (
               <button type="button" className="chat-agent-open" title="查看子智能体只读详情" aria-label={`查看子智能体 ${m.producerTask || m.producerId} 的只读详情`} onClick={() => props.onOpenAgent?.(m.producerId!)}>

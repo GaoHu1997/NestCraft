@@ -649,17 +649,20 @@ window.AIPanel = (function () {
     const modelDisabled = busy;
     const modelUnavailable = !(D.ai.modelCatalog.providers || []).some(p => p.enabled !== false && p.available !== false && visibleModels(p).some(usableModel));
     const images = draftImages();
+    const worktree = window.CR079?.workspace(activeSession(), busy);
     const stop = store.aiBusy && !store.aiInput.trim() && !images.length;
     const sendLabel = stop ? "停止" : "发送";
-    const sendDisabled = !stop && ((!store.aiInput.trim() && !images.length) || (images.length && !canAttachImages()));
+    const sendDisabled = worktree?.state === "creating" || (!stop && ((!store.aiInput.trim() && !images.length) || (images.length && !canAttachImages())));
     return `      <div class="ai-composer-wrap ${workbench ? "wb-composer" : ""}">
         <div class="ai-plan-dock">${ChatDock.render(activeSession())}</div>
         ${store.aiMenu ? menuHtml() : ""}
         <div class="ai-composer">
           <div class="ai-hat" role="group" aria-label="运行与工作区">
             <span class="ai-hat-spacer"></span>
-            ${store.gitBranch ? `<div class="ai-hat-branch-wrap"><button type="button" class="ai-hat-branch" data-act="ai-branch" aria-haspopup="menu" aria-expanded="${store.aiBranchMenu ? "true" : "false"}" title="当前分支：${esc(store.gitBranch)}（点击查看其它分支）">${icon("branch", "ico-13")}<span class="ellipsis">${esc(store.gitBranch)}</span>${icon("chevronDown", "ico-12")}</button>${store.aiBranchMenu ? `<div class="ai-branch-menu" role="menu" aria-label="选择分支">${(store.gitBranches || []).map(b => `<button type="button" class="ai-branch-item ${b === store.gitBranch ? "on" : ""}" role="menuitem" data-act="ai-branch-pick" data-branch="${esc(b)}">${b === store.gitBranch ? icon("check", "ico-12") : '<span class="ai-branch-dot"></span>'}<span class="ellipsis">${esc(b)}</span></button>`).join("")}</div>` : ""}</div>` : ""}
-            <label class="ai-hat-worktree" title="勾选后当前会话将在独立 git worktree 工作区执行"><input type="checkbox" data-act="ai-worktree" ${store.aiWorktree ? "checked" : ""} ${busy ? "disabled" : ""}><span>worktree</span></label>
+            ${store.gitBranch && !worktree?.selected ? `<div class="ai-hat-branch-wrap"><button type="button" class="ai-hat-branch" data-act="ai-branch" aria-haspopup="menu" aria-expanded="${store.aiBranchMenu ? "true" : "false"}" title="当前分支：${esc(store.gitBranch)}（点击查看其它分支）">${icon("branch", "ico-13")}<span class="ellipsis">${esc(store.gitBranch)}</span>${icon("chevronDown", "ico-12")}</button>${store.aiBranchMenu ? `<div class="ai-branch-menu" role="menu" aria-label="选择分支">${(store.gitBranches || []).map(b => `<button type="button" class="ai-branch-item ${b === store.gitBranch ? "on" : ""}" role="menuitem" data-act="ai-branch-pick" data-branch="${esc(b)}">${b === store.gitBranch ? icon("check", "ico-12") : '<span class="ai-branch-dot"></span>'}<span class="ellipsis">${esc(b)}</span></button>`).join("")}</div>` : ""}</div>` : ""}
+            ${worktree?.state === "planned" || worktree?.state === "creating" ? `<span class="ai-hat-worktree-status" role="status">${worktree.state === "creating" ? "准备中…" : "首发创建"}</span>` : ""}
+            ${worktree?.state === "ready" ? `<button type="button" class="ai-hat-branch" data-act="ai-worktree-location" aria-label="工作目录，复制 Worktree 路径" title="${esc(worktree.path)} · 点击复制路径">工作目录</button>` : ""}
+            ${worktree ? `<label class="ai-hat-worktree" title="${esc(worktree.title)}"><input type="checkbox" data-act="ai-worktree" ${worktree.selected ? "checked" : ""} ${worktree.canChange ? "" : "disabled"}><span>worktree</span></label>` : ""}
           </div>
           ${referenceMarkup(refDrafts.get(activeSession()), true)}
           ${imageMarkup(images, true)}
@@ -696,7 +699,7 @@ window.AIPanel = (function () {
       <div class="ai-top">
         <button class="icon-btn" data-act="ai-history" title="会话历史" aria-label="会话历史" aria-expanded="${store.aiHistory}">${icon("history")}</button>
         <div class="ai-drop-wrap" ${D.ai.subagents.length ? "" : "hidden"}>
-          <button class="ai-count" data-act="ai-subagents" aria-expanded="${store.aiTop === "agents"}">${icon("users", "ico-14")}${D.ai.subagents.length} 子智能体${icon("chevronDown", "ico-12")}</button>
+          <button class="ai-count" data-act="ai-subagents" aria-expanded="${store.aiTop === "agents"}">${icon("users", "ico-14")}${D.ai.subagents.length} 个子智能体${icon("chevronDown", "ico-12")}</button>
           ${store.aiTop === "agents" ? aiTopPop() : ""}
         </div>
         <div class="ai-drop-wrap" ${D.ai.background.length ? "" : "hidden"}>
@@ -821,6 +824,18 @@ window.AIPanel = (function () {
     if (images.length && !canAttachImages()) return;
     if (session.modelChoice && !usableModel(currentModel())) { toast("请先选择可用模型，草稿已保留", "warn"); return; }
     if (session.permissionChoice === "请选择权限") { toast("请先选择会话权限，草稿已保留", "warn"); return; }
+    if (session.worktree === "creating") return;
+    if (session.worktree === "planned") {
+      session.worktree = "creating";
+      UI.render();
+      setTimeout(() => {
+        if (activeSession() !== session) { session.worktree = "planned"; return; }
+        session.worktree = "ready";
+        send();
+        UI.render();
+      }, 450);
+      return;
+    }
     const payload = { text, images, refs: refDrafts.get(session) || [] };
     store.aiInput = "";
     store.aiMenu = null;

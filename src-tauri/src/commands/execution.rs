@@ -3374,7 +3374,6 @@ impl ProcessAdapter {
 const PROCESS_CAPTURE_LIMIT: usize = 64 * 1024;
 
 fn drain_bounded(mut input: impl std::io::Read, limit: usize) -> Vec<u8> {
-    use std::io::Read;
     let mut captured = Vec::new();
     let mut buffer = [0u8; 8192];
     loop {

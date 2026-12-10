@@ -72,7 +72,7 @@ pub struct HostDraft {
 }
 
 #[tauri::command]
-pub fn server_list(app: tauri::AppHandle) -> Result<Vec<ServerHost>, String> {
+pub fn server_list(_app: tauri::AppHandle) -> Result<Vec<ServerHost>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut stmt = conn
@@ -512,6 +512,20 @@ pub(crate) fn submit_tool_approval_scoped(host_id:&str,command:&str,project_id:O
     approvals::create_scoped_global(host_id,command,project_id,session_id)
 }
 
+/// 平台工具调用的完整身份由宿主提供，和冻结提案一起持久化。
+pub(crate) fn submit_chat_tool_approval(
+    host_id: &str,
+    command: &str,
+    project_id: Option<&str>,
+    session_id: &str,
+    turn_id: &str,
+    tool_id: &str,
+) -> Result<String, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    approvals::create_chat_scoped(conn, host_id, command, project_id, session_id, turn_id, tool_id, now_ms())
+}
+
 /// 由 stdio 工具进程调用：读取某个审批请求的当前结论。
 /// 返回 pending / approved / rejected / expired；不存在返回 missing。
 pub(crate) fn tool_approval_status(request_id: &str) -> Result<String, String> {
@@ -539,6 +553,7 @@ pub struct PendingApproval {
     pub fingerprint: Option<String>,
     pub operation: Option<Value>,
     pub status: String,
+    pub approval_route: String,
     pub deployment: Option<Value>,
     pub command: String,
     pub risk: String,
@@ -561,6 +576,7 @@ pub fn server_pending_approvals() -> Result<Vec<PendingApproval>, String> {
         fingerprint: row.get("target").and_then(|v| v.get("fingerprint")).and_then(Value::as_str).map(str::to_string),
         operation: row.get("operation").filter(|v|!v.is_null()).cloned(),
         status: row["status"].as_str().unwrap_or("pending").to_string(),
+        approval_route: row["approvalRoute"].as_str().unwrap_or("operations").to_string(),
         deployment: row.get("deployment").cloned(),
         command: row.get("command").and_then(Value::as_str).unwrap_or_default().to_string(),
         risk: row.get("risk").and_then(Value::as_str).unwrap_or("high").to_string(),
@@ -575,15 +591,35 @@ pub async fn server_decide_approval(
     app: tauri::AppHandle,
     request_id: String,
     decision: String,
+    session_id: Option<String>,
+    turn_id: Option<String>,
+    tool_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     if decision != "approve" && decision != "reject" { return Err("decision 必须是 approve 或 reject".into()); }
-    if decision == "reject" {
-        let guard = db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?;
-        if !approvals::reject(conn, &request_id, now_ms())? { return Err("审批请求已过期或已被处理，不能重复决定".into()); }
-        return Ok(serde_json::json!({"status":"rejected","decision":"rejected","executed":false}));
-    }
+    let source = match (session_id.as_deref(), turn_id.as_deref(), tool_id.as_deref()) {
+        (None, None, None) => None,
+        (Some(session), Some(turn), Some(tool)) => Some((session, turn, tool)),
+        _ => return Err("会话审批需要完整的会话、轮次和工具调用身份".into()),
+    };
     let epoch = new_id("exec");
-    let frozen = { let guard = db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?; approvals::claim_and_freeze(conn, &request_id, now_ms(), &epoch)? };
+    let frozen = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        approvals::migrate(conn)?;
+        if let Some((session, _, _)) = source { super::chat::require_user_session(conn, session)?; }
+        if decision == "reject" {
+            approvals::waiter::with_decision_source(conn, &request_id, source, || {
+                if !approvals::reject(conn, &request_id, now_ms())? {
+                    return Err("审批请求已过期或已被处理，不能重复决定".into());
+                }
+                Ok(())
+            })?;
+            return Ok(serde_json::json!({"status":"rejected","decision":"rejected","executed":false}));
+        }
+        approvals::waiter::with_decision_source(conn, &request_id, source, || {
+            approvals::claim_and_freeze(conn, &request_id, now_ms(), &epoch)
+        })?
+    };
     let preflight = async {
         if approvals::current_target_hash(&frozen.host_id)? != frozen.target_hash {
             return Err("主机、信任或凭据已变化，命令未执行；请重新申请".to_string());
@@ -612,7 +648,9 @@ pub async fn server_decide_approval(
         Err(error) => {
             let guard = db::conn()?;
             let conn = guard.as_ref().ok_or("db not initialized")?;
-            approvals::finish(conn, &request_id, &epoch, serde_json::json!({"message":error}), "failed", now_ms())?;
+            if approvals::finish(conn, &request_id, &epoch, serde_json::json!({"message":error}), "failed", now_ms()).is_err() {
+                return approvals::status_view(conn, &request_id);
+            }
             return Ok(serde_json::json!({"status":"failed","decision":"approved","executed":false,"result":{"message":error}}));
         }
     };
@@ -638,8 +676,7 @@ pub async fn server_decide_approval(
     }
     if let Err(error) = approvals::mark_dispatch(&request_id, &epoch, &frozen.target_hash) {
         let guard=db::conn()?; let conn=guard.as_ref().ok_or("db not initialized")?;
-        let _=approvals::finish(conn,&request_id,&epoch,serde_json::json!({"message":error,"executed":false}),"failed",now_ms());
-        return approvals::status_view(conn,&request_id);
+        return approvals::waiter::settle_dispatch_failure(conn,&request_id,&epoch,&error,now_ms());
     }
     let outcome: Result<Value,String> = if frozen.operation.is_some() {
         let operation_request=request_id.clone();
@@ -789,7 +826,7 @@ pub async fn server_exec_approved(
     app: tauri::AppHandle,
     request_id: String,
 ) -> Result<serde_json::Value, String> {
-    let outcome = server_decide_approval(app, request_id, "approve".into()).await?;
+    let outcome = server_decide_approval(app, request_id, "approve".into(), None, None, None).await?;
     if matches!(outcome["status"].as_str(), Some("succeeded") | Some("failed")) && outcome["result"]["exitCode"].is_i64() {
         return Ok(serde_json::json!({"needsApproval":false,"exitCode":outcome["result"]["exitCode"],"output":outcome["result"]["output"]}));
     }
@@ -800,6 +837,8 @@ pub async fn server_exec_approved(
 pub fn server_exec_reject(request_id: String) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    approvals::migrate(conn)?;
+    approvals::waiter::require_decision_source(conn, &request_id, None)?;
     if approvals::cancel(conn, &request_id, "用户取消申请", now_ms())? { Ok(()) }
     else { Err("审批请求不存在、正在执行或已处理".into()) }
 }

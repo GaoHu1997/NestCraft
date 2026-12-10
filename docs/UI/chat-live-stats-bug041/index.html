@@ -12,8 +12,10 @@
     <strong>会话实时统计</strong><span>合成事件演示</span>
     <select id="scenario" aria-label="评审场景">
       <option value="dispatch">CLI 会话派发子智能体</option>
+      <option value="failed">仅启动失败的派发记录</option>
       <option value="direct">普通 CLI 会话</option>
       <option value="limited">CLI 仅提供整轮边界</option>
+      <option value="matrix">CR-144 状态与只读返回</option>
       <option value="long">多条派发记录</option>
       <option value="empty">新会话</option>
     </select>
@@ -29,7 +31,6 @@
           <div id="agent-menu" class="popover agent-menu" role="dialog" aria-label="子智能体" hidden>
             <header><b>子智能体</b><span class="muted" id="agent-summary"></span></header>
             <div class="agent-list" tabindex="0" aria-label="派发记录"></div>
-            <details class="agent-detail" hidden><summary>派发详情</summary><span></span></details>
           </div>
         </div>
       </header>
@@ -58,6 +59,12 @@
           <dl class="stat-rows"></dl>
         </div>
       </div>
+    </section>
+    <section class="conversation child-view" aria-label="子智能体只读详情" hidden>
+      <header class="chat-head"><nav class="child-crumb" aria-label="会话位置"><button type="button" data-back aria-label="返回主会话">←</button><button type="button" data-back>主会话</button><span>/</span><b id="child-title"></b></nav><span id="child-state" class="state"></span></header>
+      <div class="child-meta" id="child-meta"></div>
+      <div class="message-area"><div class="messages" tabindex="0" aria-label="子会话消息"><p id="child-output"></p><details class="raw"><summary>原始调用与结果</summary><pre id="child-raw"></pre></details></div></div>
+      <div class="readonly"><span>子智能体由主会话派发，这里只读</span><button type="button" data-back>返回主会话</button></div>
     </section>
   </main>
   <script src="../workbench-v4/scrollbar.js"></script>

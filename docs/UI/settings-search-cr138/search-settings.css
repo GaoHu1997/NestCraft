@@ -59,7 +59,7 @@ html[data-theme="dark"] body { background: #15181c; }
   background: var(--set-surface); border: 1px solid var(--set-line); border-radius: 10px;
   box-shadow: var(--set-shadow); overflow: hidden; position: relative; display: flex;
 }
-.set-shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); width: 100%; height: 100%; }
+.set-shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); width: 100%; height: 100%; }
 .set-nav { background: var(--set-surface-2); border-right: 1px solid var(--set-line); display: flex; flex-direction: column; min-height: 0; }
 .set-user { display: flex; align-items: center; gap: 10px; padding: 16px 14px; border-bottom: 1px solid var(--set-line-soft); }
 .set-avatar { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: #e3f5f1; color: #0f9f8f; font-size: 12px; }
@@ -209,3 +209,20 @@ html[data-theme="dark"] .badge.model { color: #b49cfa; background: #2a2440; }
 .frame.narrow .ss-config { margin-left: 0; }
 .frame.narrow .ss-config .row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .frame.narrow .set-foot { padding: 10px 14px; }
+
+/* UI-CR140-027-v1：反馈紧邻引擎，不创建嵌套滚动区。 */
+.ss-inline-result { margin: -3px 0 4px; padding: 8px 12px; border: 1px solid var(--set-line-soft); border-radius: 0 0 7px 7px; font-size: 11.5px; overflow-wrap: anywhere; }
+.ss-inline-result.ok { color: var(--set-success); }
+.ss-inline-result.bad { color: var(--set-danger); }
+.ss-inline-result.run, .ss-inline-result.wait { color: var(--set-primary); }
+#test-summary { margin: 0 0 10px; }
+
+.ability-tabs { display:flex; gap:16px; border-bottom:1px solid var(--set-line); flex-shrink:0; }
+.ability-tabs button { border:0; padding:8px 2px; color:var(--set-muted); background:transparent; font:inherit; }
+.ability-tabs [aria-selected="true"] { color:var(--set-primary); box-shadow:0 2px var(--set-primary); }
+
+.ss-inline-result { display:flex; align-items:flex-start; gap:8px; }
+.ss-inline-result .ss-dot { flex:none; margin-top:5px; }
+.ss-inline-result .btn { margin-left:auto; flex:none; }
+
+.ss-caret-spacer { display:inline-block; width:26px; }

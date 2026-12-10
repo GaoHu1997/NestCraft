@@ -1,4 +1,4 @@
-/* UI-BUG041-v1。使用固定合成事件，所有计时仅用于评审。 */
+/* UI-CR147-v2。使用固定合成事件，所有计时仅用于评审。 */
 (() => {
   const $ = (selector) => document.querySelector(selector);
   const symbols = {
@@ -23,7 +23,23 @@
   let stoppedAt = null;
   let boundaries = [];
   let replay;
-  let selected;
+  let child;
+  let savedDraft;
+  let menuExitTimer;
+  const agentAnchor = $('.agent-anchor');
+  const mainView = $('.conversation');
+  const childView = $('.child-view');
+  const matrix = [
+    ['运行任务', '运行中', 'codex', '合成正文：正在核验任务。'],
+    ['成功任务', '成功', 'claude', '合成结果：已完成核验。'],
+    ['失败任务', '失败', 'grok', '合成失败原因：命令退出码 1。'],
+    ['停止任务', '已停止', 'codex', '合成结果：用户已停止。'],
+    ['待审任务', '待审批', 'claude', '等待审批；未执行待批准的操作。'],
+    ['无事件任务', '成功', 'grok', '最终输出：没有过程事件，保留已取得结果。'],
+    ['失效任务', '已完成', 'codex', '该子智能体记录已不可用'],
+    ['纯历史调用', '启动失败', 'claude', '原始结果：CLI 配置不可用，尚未启动。'],
+  ];
+  const brand = row => row.cli ? `<img src="../workbench-v4/brand-icons/${row.cli}.svg" alt="${row.cli}">` : icon('agents');
 
   const seconds = (ms) => `${Math.floor(ms / 1000)} 秒`;
   const elapsed = () => stoppedAt ?? finishedAt ?? performance.now() - since;
@@ -31,8 +47,14 @@
   const active = () => phase < 4 && stoppedAt === null;
 
   function rows() {
-    if (!['dispatch', 'long'].includes(scenario.value) || phase === 0) return [];
+    if (scenario.value === 'failed') return taskTitles.map((title, index) => ({ title, cli: ['codex', 'claude', 'grok'][index], source: ['请求 Codex', '请求 Claude', '请求 Grok'][index], status: '启动失败', started: false, tokens: '未上报', duration: '未启动', tone: 'bad' }));
+    if (scenario.value === 'matrix' || scenario.value === 'long') {
+      const fixed = matrix.map(([title, status, cli, output], i) => ({ title, status, cli, source: cli === 'claude' ? 'Claude Code' : cli === 'codex' ? 'Codex' : 'Grok', output, runtime: i !== 7, started: i !== 7, tokens: i === 0 ? '未上报' : '640 tok', duration: i === 0 ? seconds(elapsed()) : '18 秒', tone: status === '失败' || status === '启动失败' ? 'bad' : status === '运行中' || status === '待审批' ? 'running' : status === '成功' ? 'good' : '' }));
+      return scenario.value === 'long' ? fixed.concat(Array.from({ length: 16 }, (_, i) => ({ ...fixed[1], title: `长列表合成记录 ${i + 1}` }))) : fixed;
+    }
+    if (scenario.value !== 'dispatch' || phase === 0) return [];
     const first = {
+      cli: 'codex', runtime: phase >= 2, output: '合成执行正文与最终输出。',
       title: taskTitles[0], source: phase >= 2 ? 'Codex' : '请求 Codex', started: phase >= 2,
       status: complete() ? '成功' : stoppedAt !== null ? (phase >= 2 ? '已停止' : '派发已取消') : phase >= 2 ? '运行中' : '派发中',
       tokens: complete() ? '640 tok' : phase >= 3 ? '480 tok · 已上报' : '未上报',
@@ -41,8 +63,8 @@
     };
     const extra = { status: phase >= 2 ? '启动失败' : stoppedAt !== null ? '派发已取消' : '派发中',
       duration: '未启动', tokens: '未上报', tone: phase >= 2 ? 'bad' : 'running' };
-    const base = [first, { ...extra, title: taskTitles[1], source: '请求 Claude' }, { ...extra, title: taskTitles[2], source: '请求 Grok' }];
-    return scenario.value === 'long' ? base.concat(Array.from({length: 14}, (_, i) => ({ ...extra, title: `示例派发 ${i + 4}`, source: '请求 CLI' }))) : base;
+    const base = [first, { ...extra, title: taskTitles[1], source: '请求 Claude', cli: 'claude' }, { ...extra, title: taskTitles[2], source: '请求 Grok', cli: 'grok' }];
+    return base;
   }
 
   function renderAgents(updateLists) {
@@ -50,25 +72,28 @@
     const started = agents.filter((row) => row.started).length;
     const pending = agents.filter((row) => row.status === '派发中').length;
     const failed = agents.filter((row) => row.status === '启动失败').length;
-    $('.agent-anchor').hidden = !agents.length;
-    const summary = [started ? `${started} 子智能体` : '', pending ? `${pending} 派发中` : '', failed ? `${failed} 启动失败` : ''].filter(Boolean).join(' · ');
-    $('#agent-count').textContent = summary || `${agents.length} 派发记录`;
-    $('#agent-summary').textContent = summary || '仅本会话';
+    agentAnchor.hidden = started === 0;
+    if (agentAnchor.hidden && !agentMenu.hidden) closeMenus();
+    const label = `${started} 个子智能体`;
+    const statusCounts = [pending ? `${pending} 派发中` : '', failed ? `${failed} 启动失败` : ''].filter(Boolean).join(' · ');
+    $('#agent-count').textContent = label;
+    $('#agent-summary').textContent = statusCounts || '仅本会话';
     if (updateLists) {
       const list = $('.agent-list');
       const offset = list.scrollTop;
       const focused = document.activeElement?.dataset.agent;
       const opened = [...document.querySelectorAll('#calls details[open]')].map((node) => node.dataset.call);
-      list.innerHTML = agents.map((row, i) => `<button type="button" class="agent-row" data-agent="${i}"><span class="cli-badge" aria-hidden="true">${row.started ? '<img src="../workbench-v4/brand-icons/codex.svg" alt="">' : icon('agents')}</span><span class="agent-main"><b>${row.title}</b><small>${row.source} <span class="state ${row.tone}">· ${row.status}</span></small></span><span class="agent-usage"><b>${row.tokens}</b><span data-duration="${i}"></span></span>${icon('right')}</button>`).join('');
+      list.innerHTML = agents.map((row, index) => {
+        const content = `<span class="cli-badge" aria-hidden="true">${brand(row)}</span><span class="agent-main"><b>${row.title}</b><small>${row.source} <span class="state ${row.tone}">· ${row.status}</span></small></span><span class="agent-usage"><b>${row.tokens}</b><span data-duration="${index}"></span></span>`;
+        return row.runtime
+          ? `<button type="button" class="agent-row" data-agent="${index}" aria-label="查看子会话 ${row.title}">${content}${icon('right')}</button>`
+          : `<div class="agent-row">${content}</div>`;
+      }).join('');
       list.scrollTop = offset;
       if (focused != null) list.querySelector(`[data-agent="${focused}"]`)?.focus({ preventScroll: true });
-      $('#calls').innerHTML = agents.map((row, i) => `<details class="agent-card" data-call="${i}" ${opened.includes(String(i)) ? 'open' : ''}><summary><span class="glyph">${icon('agents')}</span><span>子智能体调用</span><span class="task-name">${row.title}</span><span class="state ${row.tone}">${row.status}</span>${icon('right')}</summary><div class="call-details">${row.source} · ${row.status === '启动失败' ? '当前调度入口未启动该 CLI' : row.tokens}</div></details>`).join('');
+      $('#calls').innerHTML = agents.map((row, i) => `<details class="agent-card" data-call="${i}" ${opened.includes(String(i)) ? 'open' : ''}><summary><span class="glyph">${icon('agents')}</span><span>子智能体调用</span><span class="task-name">${row.title}</span><span class="state ${row.tone}">${row.status}</span>${icon('right')}</summary><div class="call-details">${row.source} · ${row.status === '启动失败' ? '当前调度入口未启动该 CLI' : row.tokens}<details class="raw"><summary>原始调用与结果</summary><pre>合成参数：${row.title}\n${row.output ?? row.status}</pre></details></div></details>`).join('');
     }
     document.querySelectorAll('[data-duration]').forEach((node, i) => { node.textContent = agents[i]?.duration ?? ''; });
-    if (selected != null && agents[selected]) {
-      const row = agents[selected];
-      $('.agent-detail span').textContent = `${row.title} · ${row.source} · ${row.status} · ${row.status === '启动失败' ? '当前调度入口未启动该 CLI' : `${row.duration} · ${row.tokens}`}`;
-    }
   }
 
   function renderStats() {
@@ -116,8 +141,7 @@
     finishedAt = null;
     stoppedAt = null;
     boundaries = [];
-    selected = null;
-    $('.agent-detail').hidden = true;
+    back();
     closeMenus();
     render(true);
   }
@@ -134,6 +158,7 @@
   }
 
   function closeMenus() {
+    clearTimeout(menuExitTimer);
     for (const [menu, trigger] of [[agentMenu, agentTrigger], [statMenu, statTrigger]]) {
       menu.hidden = true;
       trigger.setAttribute('aria-expanded', 'false');
@@ -148,19 +173,51 @@
       trigger.setAttribute('aria-expanded', String(open));
     });
   }
+  agentAnchor.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'mouse') clearTimeout(menuExitTimer);
+  });
+  agentAnchor.addEventListener('pointerleave', event => {
+    if (event.pointerType !== 'mouse' || agentMenu.hidden) return;
+    clearTimeout(menuExitTimer);
+    menuExitTimer = setTimeout(closeMenus, 180);
+  });
+  function back() {
+    if (child == null) return;
+    child = null;
+    childView.hidden = true;
+    mainView.hidden = false;
+    if (savedDraft) {
+      const draft = $('#draft');
+      draft.focus({ preventScroll: true });
+      draft.setSelectionRange(savedDraft.start, savedDraft.end, savedDraft.direction);
+      draft.scrollTop = savedDraft.scroll;
+    }
+  }
+  document.querySelectorAll('[data-back]').forEach(button => button.addEventListener('click', back));
   agentMenu.addEventListener('click', (event) => {
     const button = event.target.closest('[data-agent]');
     if (!button) return;
-    selected = Number(button.dataset.agent);
-    $('.agent-detail').hidden = false;
-    $('.agent-detail').open = true;
-    renderAgents(false);
+    const row = rows()[Number(button.dataset.agent)];
+    if (!row?.runtime) return;
+    const draft = $('#draft');
+    savedDraft = { start: draft.selectionStart, end: draft.selectionEnd, direction: draft.selectionDirection, scroll: draft.scrollTop };
+    child = Number(button.dataset.agent);
+    closeMenus();
+    mainView.hidden = true;
+    childView.hidden = false;
+    $('#child-title').textContent = row.title;
+    $('#child-state').textContent = row.status;
+    $('#child-meta').innerHTML = `${brand(row)} ${row.source} · ${row.duration} · ${row.tokens}`;
+    $('#child-output').textContent = row.output ?? '暂无过程记录';
+    $('#child-raw').textContent = Array.from({ length: 36 }, (_, i) => `合成记录 ${i + 1}：${row.output ?? row.title}`).join('\n');
+    childView.querySelector('[data-back]').focus({ preventScroll: true });
   });
   document.addEventListener('click', (event) => {
     if (!event.target.closest('.agent-anchor, .popover, .stats, #next')) closeMenus();
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || event.isComposing) return;
+    if (child != null) { back(); return; }
     const trigger = !agentMenu.hidden ? agentTrigger : !statMenu.hidden ? statTrigger : null;
     if (trigger) { closeMenus(); trigger.focus({ preventScroll: true }); }
   });

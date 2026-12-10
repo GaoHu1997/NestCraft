@@ -18,6 +18,15 @@ use tokio::sync::watch;
 pub(super) const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
 pub(super) const DSH_VERSION: &str = "0.2.2-rc.5";
 pub(super) const DSH_NODE_MIN: &str = "24.9.0";
+pub(super) const DSH_VERSIONS: &[&str] = &["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3"];
+fn dsh_integrity(version: &str) -> Result<&'static str, String> {
+    match version {
+        "0.2.2-rc.5" => Ok(DSH_INTEGRITY),
+        "0.2.2-rc.4" => Ok("sha512-DRJaTWIk4ObkDOHxld+XjFgHdKzX5UApE7PjzE/Espy44m1fT4pY7LRJCMDCFD+ArIJ+Gwl1FL9g1/UlMwNvpw=="),
+        "0.2.2-rc.3" => Ok("sha512-S+4oUYVKWuc1SCMMp1mpUa2llxVy0o9gIgp7TDg/Ea7PuvXVkAfnykqSH1/oDXVB+y5VzEm0QIJulo1LIB3qRg=="),
+        _ => Err("managedVersionUnsupported：该 DSH 版本尚无受管安装合同".into()),
+    }
+}
 const DSH_INTEGRITY: &str = "sha512-cNbp12tLYLUTXaVli7zwwMjzmmEVCD1PRldg4oKtXM4+lFYckcaliMS2PU/FoThB4iAN/fKOSID0nrtRZU4Gjw==";
 const RECEIPT: &str = "nestcraft-install-v1.json";
 const CORE: &str = "node_modules/@deepseek-ai/dsh";
@@ -79,7 +88,7 @@ fn is_link(metadata: &fs::Metadata) -> bool {
 }
 
 /// 逐组件检查，拒绝符号链接和 Windows junction/reparse point。
-fn checked_path(root: &Path, relative: &Path, create_dirs: bool) -> Result<PathBuf, String> {
+pub(super) fn checked_path(root: &Path, relative: &Path, create_dirs: bool) -> Result<PathBuf, String> {
     let root = root.canonicalize().map_err(io_error)?;
     if !root.is_dir() {
         return Err("managedRootInvalid：数据根不是目录".into());
@@ -114,7 +123,7 @@ fn generations(root: &Path, create: bool) -> Result<PathBuf, String> {
 }
 
 fn validate_install(value: &Install) -> Result<(), String> {
-    if value.version != DSH_VERSION
+    if !DSH_VERSIONS.contains(&value.version.as_str())
         || value.generation.len() != 32
         || !value
             .generation
@@ -140,7 +149,7 @@ fn checked_file(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn hash_file(path: &Path, max_bytes: u64) -> Result<String, String> {
+pub(super) fn hash_file(path: &Path, max_bytes: u64) -> Result<String, String> {
     let mut file = File::open(path).map_err(io_error)?;
     if file.metadata().map_err(io_error)?.len() > max_bytes {
         return Err("managedFileTooLarge：受管文件超过校验上限".into());
@@ -177,14 +186,14 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Result<
     serde_json::from_slice(&bytes).map_err(|_| "managedMetadataInvalid：安装元数据不合法".into())
 }
 
-fn validate_package(directory: &Path) -> Result<(), String> {
+fn validate_package(directory: &Path, version: &str) -> Result<(), String> {
     let manifest: serde_json::Value = read_json(
         &checked_file(directory, &format!("{CORE}/package.json"))?,
         2 * 1024 * 1024,
     )?;
     let bin = manifest.get("bin");
     if manifest["name"] != DSH_PACKAGE
-        || manifest["version"] != DSH_VERSION
+        || manifest["version"] != version
         || !(bin.and_then(|value| value.as_str()) == Some("lib/bin.js")
             || bin
                 .and_then(|value| value.get("dsh"))
@@ -195,8 +204,8 @@ fn validate_package(directory: &Path) -> Result<(), String> {
     }
     for section in ["dependencies", "optionalDependencies"] {
         if let Some(dependencies) = manifest[section].as_object() {
-            for (name, version) in dependencies {
-                if name.starts_with("@deepseek-ai/dsh") && version.as_str() != Some(DSH_VERSION) {
+            for (name, dependency_version) in dependencies {
+                if name.starts_with("@deepseek-ai/dsh") && dependency_version.as_str() != Some(version) {
                     return Err("managedDependencyMismatch：DSH 依赖未固定为同版".into());
                 }
             }
@@ -207,9 +216,9 @@ fn validate_package(directory: &Path) -> Result<(), String> {
         16 * 1024 * 1024,
     )?;
     if !matches!(lock["lockfileVersion"].as_u64(), Some(2 | 3))
-        || lock["packages"][""]["dependencies"][DSH_PACKAGE] != DSH_VERSION
-        || lock["packages"][CORE]["version"] != DSH_VERSION
-        || lock["packages"][CORE]["integrity"] != DSH_INTEGRITY
+        || lock["packages"][""]["dependencies"][DSH_PACKAGE] != version
+        || lock["packages"][CORE]["version"] != version
+        || lock["packages"][CORE]["integrity"] != dsh_integrity(version)?
     {
         return Err("managedIntegrityMismatch：DSH 锁版或发行完整性不符".into());
     }
@@ -230,7 +239,7 @@ fn validate_package(directory: &Path) -> Result<(), String> {
             .rsplit("node_modules/")
             .next()
             .is_some_and(|name| name.starts_with("@deepseek-ai/dsh"))
-            && package["version"] != DSH_VERSION
+            && package["version"] != version
         {
             return Err("managedDependencyMismatch：DSH 锁文件含不同版依赖".into());
         }
@@ -243,7 +252,7 @@ fn validate_package(directory: &Path) -> Result<(), String> {
         if installed["version"] != package["version"] {
             return Err("managedDependencyMismatch：依赖磁盘清单与锁文件不符".into());
         }
-        validate_required_dependencies(directory, packages, name, &installed)?;
+        validate_required_dependencies(directory, packages, name, &installed, version)?;
     }
     checked_file(directory, CORE_SCRIPT)?;
     Ok(())
@@ -254,6 +263,7 @@ fn validate_required_dependencies(
     packages: &serde_json::Map<String, serde_json::Value>,
     owner: &str,
     manifest: &serde_json::Value,
+    version: &str,
 ) -> Result<(), String> {
     let Some(dependencies) = manifest["dependencies"].as_object() else {
         return Ok(());
@@ -290,7 +300,7 @@ fn validate_required_dependencies(
         )?;
         if installed["version"] != locked["version"]
             || (name.starts_with("@deepseek-ai/dsh")
-                && (installed["name"] != *name || installed["version"] != DSH_VERSION))
+                && (installed["name"] != *name || installed["version"] != version))
         {
             return Err("managedDependencyMismatch：必需依赖未以锁定版本安装".into());
         }
@@ -333,7 +343,7 @@ fn receipt(directory: &Path, install: &Install) -> Result<Receipt, String> {
 pub(super) fn entry(root: &Path, install: &Install) -> Result<Entry, String> {
     let directory = generation_path(root, install)?;
     let receipt = receipt(&directory, install)?;
-    validate_package(&directory)?;
+    validate_package(&directory, &install.version)?;
     let script = checked_file(&directory, CORE_SCRIPT)?;
     let node = receipt.node.canonicalize().map_err(io_error)?;
     if !receipt.node.is_absolute()
@@ -390,10 +400,10 @@ pub(super) async fn probe_version(root: &Path, install: &Install) -> Result<Stri
     let output = std::str::from_utf8(&output)
         .map_err(|_| "managedVersionEncoding")?
         .trim();
-    if output.trim_start_matches('v') != DSH_VERSION {
+    if output.trim_start_matches('v') != install.version {
         return Err("managedVersionMismatch：入口未报告固定 DSH 版本".into());
     }
-    Ok(DSH_VERSION.into())
+    Ok(install.version.clone())
 }
 
 fn reserve_probe(root: &Path, install: &Install) -> Result<PathBuf, String> {
@@ -413,7 +423,7 @@ fn reserve_probe(root: &Path, install: &Install) -> Result<PathBuf, String> {
     Ok(marker)
 }
 
-fn job_cleanup_unknown(error: &JobError) -> bool {
+pub(super) fn job_cleanup_unknown(error: &JobError) -> bool {
     matches!(error, JobError::Failed(reason) if reason == "managedCleanupUnconfirmed")
 }
 
@@ -437,7 +447,7 @@ fn node_version_supported(bytes: &[u8]) -> bool {
 }
 
 /// Windows 规范化路径只用于文件身份校验。Node 的脚本解析和 npm prefix 要普通绝对路径。
-fn node_argument_path(path: &Path) -> Result<PathBuf, String> {
+pub(super) fn node_argument_path(path: &Path) -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
         use std::path::Prefix;
@@ -491,13 +501,25 @@ fn node_and_npm() -> Result<(PathBuf, PathBuf), String> {
 }
 
 /// 所有命令使用 Node 可执行文件和独立 argv；没有 shell、npm 生命周期脚本或用户 npmrc。
-async fn run_node(
+pub(super) async fn run_node(
     node: &Path,
     args: &[OsString],
     directory: &Path,
     abort: &mut watch::Receiver<bool>,
     duration: Duration,
     capture: bool,
+) -> Result<Vec<u8>, JobError> {
+    run_tool(node, args, directory, abort, duration, if capture { 512 } else { 0 }).await
+}
+
+/// 外部安装器分析也使用同一监督进程树；`capture_limit` 为严格输出上限。
+pub(super) async fn run_tool(
+    node: &Path,
+    args: &[OsString],
+    directory: &Path,
+    abort: &mut watch::Receiver<bool>,
+    duration: Duration,
+    capture_limit: usize,
 ) -> Result<Vec<u8>, JobError> {
     if *abort.borrow() {
         return Err(JobError::Cancelled);
@@ -515,7 +537,14 @@ async fn run_node(
         .current_dir(&directory)
         .env_clear()
         .env("DSH_HOME", &directory)
-        .env("DSH_TELEMETRY_DISABLED", "1");
+        .env("DSH_TELEMETRY_DISABLED", "1")
+        .env("MIMOCODE_HOME", &directory)
+        .env("MIMOCODE_CONFIG_DIR", &directory)
+        .env("KIMI_CODE_HOME", &directory)
+        .env("ZCODE_DATA_BASE_DIR", &directory)
+        .env("XDG_CONFIG_HOME", &directory)
+        .env("XDG_DATA_HOME", &directory)
+        .env("XDG_CACHE_HOME", &directory);
     for name in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
@@ -535,7 +564,7 @@ async fn run_node(
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    command.stdout(if capture {
+    command.stdout(if capture_limit != 0 {
         Stdio::piped()
     } else {
         Stdio::null()
@@ -563,7 +592,7 @@ async fn run_node(
                 if count == 0 {
                     break;
                 }
-                if bytes.len() + count <= 512 {
+                if bytes.len() + count <= capture_limit {
                     bytes.extend_from_slice(&buffer[..count]);
                 } else {
                     oversized = true;
@@ -627,6 +656,7 @@ async fn run_node(
 
 pub(super) async fn install(
     root: &Path,
+    target: &str,
     abort: &mut watch::Receiver<bool>,
     log: impl Fn(&str),
 ) -> Result<Install, JobError> {
@@ -634,34 +664,31 @@ pub(super) async fn install(
         return Err(JobError::Cancelled);
     }
     let root = root.canonicalize().map_err(io_error)?;
-    let (node, npm) = node_and_npm()?;
+    dsh_integrity(target)?;
+    let existing = node_and_npm().ok();
+    let existing_usable = if let Some((node, _)) = &existing {
+        run_node(node, &["--version".into()], &root, abort, Duration::from_secs(5), true)
+            .await.ok().is_some_and(|version| node_version_supported(&version))
+    } else { false };
+    let (node, npm) = if existing_usable {
+        existing.ok_or("nodeMissing".to_string())?
+    } else {
+        log("系统 Node 不满足要求，正在准备官方校验的应用私有 Node；系统配置保持不变");
+        super::native::ensure_node(&root, abort).await?
+    };
     #[cfg(windows)]
     let _node_pin = {
         use std::os::windows::fs::OpenOptionsExt;
-        fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&node)
-            .map_err(io_error)?
+        fs::OpenOptions::new().read(true).share_mode(1).open(&node).map_err(io_error)?
     };
     log("正在核验 Node 运行时；本次不会创建执行器会话");
-    let version = run_node(
-        &node,
-        &["--version".into()],
-        &root,
-        abort,
-        Duration::from_secs(5),
-        true,
-    )
-    .await?;
+    let version = run_node(&node, &["--version".into()], &root, abort, Duration::from_secs(5), true).await?;
     if !node_version_supported(&version) {
-        return Err(JobError::Failed(format!(
-            "nodeVersionUnsupported：DSH 要求 Node ≥ {DSH_NODE_MIN} 的稳定运行时"
-        )));
+        return Err(JobError::Failed(format!("nodeVersionUnsupported：DSH 要求 Node ≥ {DSH_NODE_MIN} 的稳定运行时")));
     }
     let value = Install {
         generation: uuid::Uuid::new_v4().simple().to_string(),
-        version: DSH_VERSION.into(),
+        version: target.into(),
     };
     let parent = generations(&root, true)?;
     let directory = parent.join(&value.generation);
@@ -691,7 +718,7 @@ async fn install_generation(
         directory.join("package.json"),
         serde_json::to_vec(&serde_json::json!({
             "name": "nestcraft-managed-dsh", "version": "0.0.0", "private": true,
-            "dependencies": { DSH_PACKAGE: DSH_VERSION }
+            "dependencies": { DSH_PACKAGE: value.version }
         }))
         .map_err(|_| "managedMetadataInvalid".to_string())?,
     )
@@ -706,7 +733,7 @@ async fn install_generation(
         "--prefix".into(),
         cli_directory.as_os_str().into(),
         "--save-exact".into(),
-        format!("{DSH_PACKAGE}@{DSH_VERSION}").into(),
+        format!("{DSH_PACKAGE}@{}", value.version).into(),
         "--ignore-scripts".into(),
         "--bin-links=false".into(),
         "--package-lock=true".into(),
@@ -732,7 +759,7 @@ async fn install_generation(
         false,
     )
     .await?;
-    validate_package(&directory)?;
+    validate_package(&directory, &value.version)?;
     if *abort.borrow() {
         return Err(JobError::Cancelled);
     }
@@ -762,12 +789,18 @@ async fn install_generation(
 }
 
 /// 删除前扫描链接与越界；没有有效所有权记录的隔离代次不会被清理。
-fn validate_tree(directory: &Path) -> Result<(), String> {
+pub(super) fn validate_tree(directory: &Path) -> Result<(), String> {
+    validate_tree_with_limit(directory, DEFAULT_TREE_ENTRY_LIMIT)
+}
+
+const DEFAULT_TREE_ENTRY_LIMIT: usize = 100_000;
+
+pub(super) fn validate_tree_with_limit(directory: &Path, entry_limit: usize) -> Result<(), String> {
     let mut pending = vec![(directory.to_path_buf(), 0u16)];
     let mut count = 0usize;
     while let Some((path, depth)) = pending.pop() {
         count += 1;
-        if count > 100_000 || depth > 80 {
+        if count > entry_limit || depth > 80 {
             return Err("managedTreeTooLarge：受管目录超过核验上限".into());
         }
         let metadata = fs::symlink_metadata(&path).map_err(io_error)?;
@@ -818,10 +851,28 @@ pub(super) fn uninstall(root: &Path, install: &Install) -> Result<(), String> {
 // 保留代次的父目录身份，阻止并发替换受管树的祖先后误删外部数据。
 fn remove_generation(root: &Path, generation: &str, directory: &Path) -> Result<(), String> {
     let parent = generations(root, false)?;
+    remove_owned_directory(root, &parent, generation, directory)
+}
+
+pub(super) fn remove_owned_directory(root: &Path, parent: &Path, generation: &str, directory: &Path) -> Result<(), String> {
+    remove_owned_directory_with_limit(root, parent, generation, directory, DEFAULT_TREE_ENTRY_LIMIT)
+}
+
+pub(super) fn remove_owned_directory_with_limit(
+    root: &Path,
+    parent: &Path,
+    generation: &str,
+    directory: &Path,
+    entry_limit: usize,
+) -> Result<(), String> {
+    let root = root.canonicalize().map_err(io_error)?;
+    let relative = parent.strip_prefix(&root).map_err(|_| "managedPathEscaped")?;
+    if relative.as_os_str().is_empty() || checked_path(&root, relative, false)? != parent {
+        return Err("managedPathEscaped：受管清理父目录越界".into());
+    }
     #[cfg(windows)]
     let _parents = {
         use std::os::windows::fs::OpenOptionsExt;
-        let root = root.canonicalize().map_err(io_error)?;
         let mut guards = Vec::new();
         let mut ancestors: Vec<_> = parent
             .ancestors()
@@ -843,12 +894,12 @@ fn remove_generation(root: &Path, generation: &str, directory: &Path) -> Result<
         }
         guards
     };
-    if generations(root, false)? != parent
-        || checked_path(&parent, Path::new(generation), false)? != directory
+    if checked_path(&root, relative, false)? != parent
+        || checked_path(parent, Path::new(generation), false)? != directory
     {
         return Err("managedPathChanged：受管目录在清理前改变".into());
     }
-    validate_tree(directory)?;
+    validate_tree_with_limit(directory, entry_limit)?;
     fs::remove_dir_all(directory).map_err(io_error)
 }
 
@@ -1082,7 +1133,7 @@ mod tests {
             read_json(&directory.join("package-lock.json"), 16 * 1024).unwrap();
         lock["packages"][CORE]["integrity"] = "sha512-different".into();
         fs::write(directory.join("package-lock.json"), lock.to_string()).unwrap();
-        assert!(validate_package(&directory)
+        assert!(validate_package(&directory, DSH_VERSION)
             .unwrap_err()
             .contains("managedIntegrityMismatch"));
     }
@@ -1135,13 +1186,13 @@ mod tests {
             .remove(package)
             .unwrap();
         fs::write(&path, lock.to_string()).unwrap();
-        assert!(validate_package(&directory)
+        assert!(validate_package(&directory, DSH_VERSION)
             .unwrap_err()
             .contains("managedDependencyMissing"));
         lock["packages"][package] = missing;
         fs::write(path, lock.to_string()).unwrap();
         fs::remove_file(directory.join(package).join("package.json")).unwrap();
-        assert!(validate_package(&directory).is_err());
+        assert!(validate_package(&directory, DSH_VERSION).is_err());
     }
 
     #[test]
@@ -1154,7 +1205,7 @@ mod tests {
             "version":"0.1.0-alpha","resolved":"https://registry.npmjs.org/@deepseek-ai/dsh-acp-app/example.tgz"
         });
         fs::write(directory.join("package-lock.json"), lock.to_string()).unwrap();
-        assert!(validate_package(&directory)
+        assert!(validate_package(&directory, DSH_VERSION)
             .unwrap_err()
             .contains("managedDependencyMismatch"));
         lock["packages"]
@@ -1164,7 +1215,7 @@ mod tests {
         lock["packages"][CORE]["resolved"] =
             "https://registry.npmjs.org.attacker.test/package.tgz".into();
         fs::write(directory.join("package-lock.json"), lock.to_string()).unwrap();
-        assert!(validate_package(&directory)
+        assert!(validate_package(&directory, DSH_VERSION)
             .unwrap_err()
             .contains("managedSourceMismatch"));
     }
@@ -1174,7 +1225,7 @@ mod tests {
         let fixture = Fixture::new();
         let (_sender, mut abort) = watch::channel(true);
         assert!(matches!(
-            install(&fixture.0, &mut abort, |_| panic!("no task log expected")).await,
+            install(&fixture.0, DSH_VERSION, &mut abort, |_| panic!("no task log expected")).await,
             Err(JobError::Cancelled)
         ));
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);

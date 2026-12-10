@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 
 #[path = "server_approval_deployment.rs"]
 pub(crate) mod deployment;
-pub(crate) use deployment::{ApprovedDeploymentBinding, DeploymentDispatchTicket};
+pub(crate) use deployment::DeploymentDispatchTicket;
+#[path = "server_approval_wait.rs"]
+pub(crate) mod waiter;
 
 pub(crate) fn is_software_deployment(frozen:&FrozenRequest)->bool { deployment::is_software(frozen.operation.as_ref()) }
 pub(crate) fn issue_deployment_ticket(conn:&Connection,id:&str,epoch:&str,frozen:FrozenRequest,
@@ -24,6 +26,8 @@ pub(crate) fn deployment_unknown(conn:&Connection,id:&str,epoch:&str,now:i64)->R
 
 const APPROVAL_TTL_MS: i64 = 10 * 60 * 1000;
 const EXECUTION_DEADLINE_MS: i64 = 60 * 1000;
+// 来源字段与提案同事务写入，旧CLI和独立运维继续使用原面板。
+const CHAT_APPROVAL_ROUTE: &str = "(a.operationJson IS NULL AND (a.sourceTurnId IS NOT NULL OR a.sourceToolCallId IS NOT NULL))";
 
 #[derive(Debug, Clone)]
 pub(crate) struct FrozenRequest {
@@ -48,7 +52,7 @@ fn canonical_hash(value: &Value) -> String {
 /// Idempotent additive migration. Existing approvals remain historical records; legacy
 /// pending rows have no trusted target snapshot and intentionally cannot execute.
 pub fn migrate(conn: &Connection) -> Result<(), String> {
-    if conn.query_row("SELECT count(*) FROM pragma_table_info('tool_approval') WHERE name IN ('targetJson','targetHash','commandHash','decision','executorEpoch','startedAt','deadlineAt','completedAt','dispatchedAt','operationJson','projectId','sessionId')",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?==12
+    if conn.query_row("SELECT count(*) FROM pragma_table_info('tool_approval') WHERE name IN ('targetJson','targetHash','commandHash','decision','executorEpoch','startedAt','deadlineAt','completedAt','dispatchedAt','operationJson','projectId','sessionId','sourceTurnId','sourceToolCallId')",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?==14
         && conn.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('server_operation_epoch','idx_tool_approval_deadline')",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?==2 { return migrate_deployment(conn); }
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
@@ -130,6 +134,8 @@ fn migrate_inner(conn: &Connection) -> Result<(), String> {
         ("operationJson", "TEXT"),
         ("projectId", "TEXT"),
         ("sessionId", "TEXT"),
+        ("sourceTurnId", "TEXT"),
+        ("sourceToolCallId", "TEXT"),
     ];
     for (name, ty) in additions {
         if !columns.contains(name) {
@@ -513,7 +519,7 @@ fn create_with_scope(
     if command.trim_start().starts_with("nestcraft-software") {
         return Err("deployment_typed_approval_required".into());
     }
-    insert_pending(conn, host_id, command, origin, scope, None, now)
+    insert_pending(conn, host_id, command, origin, scope, None, None, now)
 }
 
 fn insert_pending(
@@ -523,6 +529,7 @@ fn insert_pending(
     origin: &str,
     scope: Option<(Option<&str>, &str)>,
     software: Option<SoftwareOrigin<'_>>,
+    source: Option<(&str, &str)>,
     now: i64,
 ) -> Result<String, String> {
     migrate(conn)?;
@@ -533,6 +540,11 @@ fn insert_pending(
     let (project_id, session_id) = scope
         .map(|(project, session)| (project, Some(session)))
         .unwrap_or_default();
+    if let Some((turn_id, tool_id)) = source {
+        if session_id.is_none() || software.is_some() || !waiter::valid_id(turn_id) || !waiter::valid_id(tool_id) {
+            return Err("会话审批来源不完整".into());
+        }
+    }
     if matches!(&software, Some(SoftwareOrigin::Ai(_)))
         || software.is_none() && matches!(origin, "builtin-tool" | "server-ai")
     {
@@ -566,6 +578,9 @@ fn insert_pending(
     }
     let target = freeze_target(&tx, host_id)?;
     let operation = managed_operation(&tx, host_id, command, &target)?;
+    if source.is_some() && operation.is_some() {
+        return Err("会话命令审批不接受受管计划".into());
+    }
     // A legacy managed plan must not acquire authority via a nested spec.kind.
     if deployment::is_software(operation.as_ref()) != software.is_some() {
         return Err("deployment_typed_approval_required".into());
@@ -606,10 +621,12 @@ fn insert_pending(
         tx.commit().map_err(|e|e.to_string())?;
         return Ok(original);
     }
+    let (source_turn_id, source_tool_id) = source.map(|(turn, tool)| (Some(turn), Some(tool))).unwrap_or_default();
     tx.execute(
-        "INSERT INTO tool_approval (id,hostId,command,risk,status,origin,createdAt,targetJson,targetHash,commandHash,decision,operationJson,projectId,sessionId)
-         VALUES (?1,?2,?3,'high','pending',?4,?5,?6,?7,?8,NULL,?9,?10,?11)",
-        params![id, host_id, command, origin, now, target_json, target_hash, command_hash, operation.map(|v|v.to_string()),project_id,session_id],
+        "INSERT INTO tool_approval (id,hostId,command,risk,status,origin,createdAt,targetJson,targetHash,commandHash,decision,operationJson,projectId,sessionId,sourceTurnId,sourceToolCallId)
+         VALUES (?1,?2,?3,'high','pending',?4,?5,?6,?7,?8,NULL,?9,?10,?11,?12,?13)",
+        params![id, host_id, command, origin, now, target_json, target_hash, command_hash,
+            operation.map(|v|v.to_string()),project_id,session_id,source_turn_id,source_tool_id],
     ).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(id)
@@ -636,6 +653,25 @@ pub(crate) fn create_scoped_global(
         "builtin-tool",
         Some((project_id, session_id)),
         crate::models::now_ms(),
+    )
+}
+
+pub(crate) fn create_chat_scoped(
+    conn: &Connection,
+    host_id: &str,
+    command: &str,
+    project_id: Option<&str>,
+    session_id: &str,
+    turn_id: &str,
+    tool_id: &str,
+    now: i64,
+) -> Result<String, String> {
+    let normalized = command.trim_start();
+    if normalized.starts_with("nestcraft-software") || normalized.starts_with("nestcraft-managed:") {
+        return Err("会话命令审批不接受受管计划标识".into());
+    }
+    insert_pending(
+        conn, host_id, command, "builtin-tool", Some((project_id, session_id)), None, Some((turn_id, tool_id)), now,
     )
 }
 
@@ -687,7 +723,7 @@ fn request_software_approval(
     }
     let marker = format!("nestcraft-software:{plan_id}:{manifest_hash}");
     insert_pending(conn, host_id, &marker, "builtin-tool", Some((Some(project), session)),
-        Some(source), now)
+        Some(source), None, now)
 }
 
 /// Read the original recorded decision without migrating, refreshing TTL,
@@ -757,12 +793,12 @@ pub fn pending(conn: &Connection) -> Result<Vec<Value>, String> {
     migrate(conn)?;
     let now = crate::models::now_ms();
     expire_pending(conn, now)?;
-    let mut stmt = conn.prepare(
-        "SELECT id,hostId,command,risk,createdAt,targetJson,operationJson,status FROM tool_approval
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id,hostId,command,risk,createdAt,targetJson,operationJson,status,{CHAT_APPROVAL_ROUTE} FROM tool_approval AS a
          WHERE origin IN ('builtin-tool','server-ai') AND (status='pending' OR
           (CASE WHEN json_valid(operationJson) THEN json_extract(operationJson,'$.manifest.spec.kind') END)='software-deployment')
          ORDER BY CASE WHEN status IN ('pending','executing') THEN 0 ELSE 1 END,createdAt DESC LIMIT 20",
-    ).map_err(|e| e.to_string())?;
+    )).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
             let mut target = r
@@ -779,7 +815,8 @@ pub fn pending(conn: &Connection) -> Result<Vec<Value>, String> {
                 "id": r.get::<_, String>(0)?, "hostId": r.get::<_, String>(1)?,
                 "command": r.get::<_, String>(2)?, "risk": r.get::<_, String>(3)?,
                 "createdAt": r.get::<_, i64>(4)?,
-                "target": target, "operation":operation, "status":r.get::<_,String>(7)?
+                "target": target, "operation":operation, "status":r.get::<_,String>(7)?,
+                "approvalRoute": if r.get::<_,bool>(8)? { "chat" } else { "operations" }
             }))
         })
         .map_err(|e| e.to_string())?;
@@ -932,13 +969,17 @@ fn mark_dispatch_conn(
     epoch: &str,
     target_hash: &str,
 ) -> Result<(), String> {
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     recheck_claim_conn(&tx, request_id, epoch, target_hash)?;
-    if tx.execute("UPDATE tool_approval SET dispatchedAt=?3 WHERE id=?1 AND executorEpoch=?2 AND status='executing' AND dispatchedAt IS NULL",
-        params![request_id,epoch,crate::models::now_ms()]).map_err(|e|e.to_string())?!=1 {
-        return Err("审批已发出或执行权失效，未重复发送".into());
-    }
-    tx.commit().map_err(|e| e.to_string())
+    // 同一 conn 当前处于上面的写事务；闭包消费 tx，使取消守卫覆盖 COMMIT。
+    waiter::with_live(conn, request_id, || {
+        if tx.execute("UPDATE tool_approval SET dispatchedAt=?3 WHERE id=?1 AND executorEpoch=?2 AND status='executing' AND dispatchedAt IS NULL",
+            params![request_id,epoch,crate::models::now_ms()]).map_err(|e|e.to_string())?!=1 {
+            return Err("审批已发出或执行权失效，未重复发送".into());
+        }
+        tx.commit().map_err(|e| e.to_string())
+    })
 }
 
 pub fn finish(
@@ -1008,8 +1049,12 @@ pub fn status_view(conn: &Connection, request_id: &str) -> Result<Value, String>
         .flatten();
     let result =
         read_note(conn, request_id)?.and_then(|note| serde_json::from_str::<Value>(&note).ok());
+    let dispatched: Option<i64> = conn.query_row(
+        "SELECT dispatchedAt FROM tool_approval WHERE id=?1", [request_id], |row| row.get(0),
+    ).optional().map_err(|error| error.to_string())?.flatten();
     let executed = match status.as_str() {
         "unknown" | "approved" | "dispatched" => Value::Null,
+        "executing" if dispatched.is_some() => Value::Null,
         "succeeded" => json!(true),
         "failed"
             if result
@@ -1055,7 +1100,7 @@ pub(crate) fn status_view_scoped(
 mod tests {
     use super::*;
 
-    fn fixture() -> Connection {
+    pub(super) fn fixture() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE session(id TEXT PRIMARY KEY,projectId TEXT,serverId TEXT,permissionMode TEXT,sessionRole TEXT NOT NULL DEFAULT 'ordinary');

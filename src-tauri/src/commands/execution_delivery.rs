@@ -3223,10 +3223,6 @@ AC-STORY-001-01: observable result
         assert!(validate_artifacts(&a).is_err());
     }
 }
-/// Compatibility path for existing FEAT019 proposal imports. This re-exports
-/// the SAME module and DTO; it is not a second service or a second CAS.
-pub(crate) use crate::commands::execution_artifact_publications as publications;
-
 /// Runtime-safe package authority. Reuses the execution owner's resolver and
 /// coverage/source validator; the queued-only confirmation UI is not a gate
 /// for a running consumer. No execution.rs target change is required.

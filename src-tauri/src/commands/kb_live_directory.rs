@@ -1,7 +1,7 @@
 use super::{checked_source, files, forbidden_link, source_ref, stat_revision, DirectoryPage, Entry, MAX_PAGE, PAGE_BYTES};
 use crate::{db, models::new_id};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use tauri::{Emitter, WebviewWindow};
@@ -67,6 +67,11 @@ pub fn kb_live_directory_close(window: WebviewWindow, library_id: String, sessio
     drop(watch);
 }
 
+fn ignored_card_change(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).ok().is_some_and(|relative| relative.components().any(|part| {
+        matches!(part, std::path::Component::Normal(name) if name.to_str().is_some_and(files::is_card_namespace_component))
+    }))
+}
 fn ensure_watch(window: &WebviewWindow, scope: &Scope, session: &str, root: &Path, directory: &Path) {
     let mut state = match runtime().lock() { Ok(state) => state, Err(_) => return };
     let replace = state.watches.get(scope).is_some_and(|watch| watch.root != root || watch.token != session);
@@ -86,7 +91,7 @@ fn ensure_watch(window: &WebviewWindow, scope: &Scope, session: &str, root: &Pat
                     if matches!(event.kind, EventKind::Access(_)) { return; }
                     let mut parents = HashSet::new();
                     for path in event.paths {
-                        if path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(".nestcraft-kb-save-")) { continue; }
+                        if ignored_card_change(&source, &path) || path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(".nestcraft-kb-save-")) { continue; }
                         // A directory may itself have been replaced or deleted.
                         if path == source { let _ = window.emit("kb-live-directory", Change { library_id: library_id.clone(), parents: None }); return; }
                         if let Some(parent) = path.parent().and_then(|parent| parent.strip_prefix(&source).ok()) {
@@ -111,6 +116,8 @@ fn ensure_watch(window: &WebviewWindow, scope: &Scope, session: &str, root: &Pat
 }
 
 fn list(root: &mut files::SafeRoot, parent: &str) -> Result<(Vec<DirectoryEntry>, usize), String> {
+    files::relative(parent)?;
+    if parent.split('/').any(files::is_card_namespace_component) { return Ok((Vec::new(), 0)); }
     let path = root.parent(parent).map_err(|error| format!("DIRECTORY_UNAVAILABLE: {error}"))?;
     let before = fs::symlink_metadata(&path).and_then(|m| m.modified()).ok();
     let mut entries = Vec::new();
@@ -118,7 +125,7 @@ fn list(root: &mut files::SafeRoot, parent: &str) -> Result<(Vec<DirectoryEntry>
     for item in fs::read_dir(&path).map_err(|error| format!("DIRECTORY_UNAVAILABLE: {error}"))? {
         let item = item.map_err(|error| format!("DIRECTORY_READ_FAILED: {error}"))?;
         let Ok(name) = item.file_name().into_string() else { continue };
-        if name == ".git" || name == "node_modules" || name.starts_with(".nestcraft-kb-save-") { continue; }
+        if name == ".git" || name == "node_modules" || name.starts_with(".nestcraft-kb-save-") || files::is_card_namespace_component(&name) { continue; }
         let Ok(uri) = files::child_uri(parent, &name) else { continue };
         let metadata = match item.metadata() {
             Ok(metadata) => metadata,
@@ -141,6 +148,27 @@ fn list(root: &mut files::SafeRoot, parent: &str) -> Result<(Vec<DirectoryEntry>
 mod tests {
     use super::*;
 
+    #[test]
+    fn cr142_card_namespace_is_hidden_and_does_not_trigger_original_changes() {
+        let directory = std::env::temp_dir().join(new_id("kb-live-cards"));
+        fs::create_dir_all(directory.join(".cards/nested")).unwrap();
+        fs::write(directory.join("original.md"), "original").unwrap();
+        fs::write(directory.join(".cards-note.md"), "similar original name").unwrap();
+        fs::write(directory.join(".cards/authority.card.md"), "derived").unwrap();
+        fs::write(directory.join(".cards/.card-write.pending"), "uncommitted").unwrap();
+        let mut root = files::SafeRoot::new(&directory).unwrap();
+        let (entries, _) = list(&mut root, "").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(!entries.iter().any(|entry| files::is_card_namespace_component(&entry.name)));
+        assert!(list(&mut root, ".cards/nested").unwrap().0.is_empty());
+        assert!(ignored_card_change(&directory, &directory.join(".cards/authority.card.md")));
+        assert!(ignored_card_change(&directory, &directory.join("notes/.cards/.card-write.pending")));
+        assert!(!ignored_card_change(&directory, &directory.join(".cards-note.md")));
+        assert!(!ignored_card_change(&directory, &directory.join("notes/original.md")));
+        #[cfg(windows)] assert!(ignored_card_change(&directory, &directory.join(".CARDS/authority.card.md")));
+        drop(root);
+        fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn directory_pages_follow_disk_and_keep_existing_identity() {
         let directory = std::env::temp_dir().join(new_id("kb-live-test"));

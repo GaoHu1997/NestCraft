@@ -1,5 +1,5 @@
 //! CR-139 / FEAT-015 可信目录与实例检测。
-use super::managed;
+use super::{managed, native, npm};
 use crate::models::{now_ms, SdkState};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ pub const CATALOG_VERSION: &str = "executor-catalog-v1";
 const INSTANCE_SCHEMA: u32 = 1;
 const VERSION_OUTPUT_LIMIT: usize = 16 * 1024;
 const ENTRY_SIZE_LIMIT: u64 = 512 * 1024 * 1024;
-const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,21 +71,10 @@ const GROK_SURFACES: &[ExecutorSurface] = &[
 ];
 const CHAT_ONLY: &[ExecutorSurface] = &[ExecutorSurface::OrdinaryChat];
 
-const fn npm(package: &'static str, url: &'static str) -> InstallChannel {
+const fn npm_channel(package: &'static str, url: &'static str) -> InstallChannel {
     InstallChannel {
         kind: "managedNpm",
         package: Some(package),
-        official_url: url,
-        pinned_version: None,
-        minimum_node: None,
-        prerelease: false,
-    }
-}
-
-const fn manual(url: &'static str) -> InstallChannel {
-    InstallChannel {
-        kind: "manualOfficial",
-        package: None,
         official_url: url,
         pinned_version: None,
         minimum_node: None,
@@ -102,7 +91,7 @@ pub static EXECUTORS: &[ExecutorDescriptor] = &[
         supported_surfaces: ALL_SURFACES,
         tested_version_ranges: &[],
         legacy: true,
-        install_channels: &[npm(
+        install_channels: &[npm_channel(
             "@anthropic-ai/claude-code",
             "https://docs.anthropic.com/en/docs/claude-code",
         )],
@@ -115,7 +104,7 @@ pub static EXECUTORS: &[ExecutorDescriptor] = &[
         supported_surfaces: ALL_SURFACES,
         tested_version_ranges: &[],
         legacy: true,
-        install_channels: &[npm(
+        install_channels: &[npm_channel(
             "@openai/codex",
             "https://github.com/openai/codex#readme",
         )],
@@ -128,30 +117,24 @@ pub static EXECUTORS: &[ExecutorDescriptor] = &[
         supported_surfaces: GROK_SURFACES,
         tested_version_ranges: &[],
         legacy: true,
-        install_channels: &[npm(
+        install_channels: &[npm_channel(
             "@xai-official/grok",
             "https://github.com/xai-org/grok-cli#readme",
         )],
     },
     ExecutorDescriptor {
-        id: "mimo",
-        display_name: "MiMo Code",
-        binary_candidates: &["mimo"],
-        adapter_key: "mimo-acp",
-        supported_surfaces: CHAT_ONLY,
-        tested_version_ranges: &[],
-        legacy: false,
-        install_channels: &[manual("https://github.com/XiaomiMiMo/MiMo-Code#readme")],
+        id: "mimo", display_name: "MiMo Code", binary_candidates: &["mimo"],
+        adapter_key: "mimo-acp", supported_surfaces: CHAT_ONLY, tested_version_ranges: &[], legacy: false,
+        install_channels: &[npm_channel("@mimo-ai/cli", "https://github.com/XiaomiMiMo/MiMo-Code#readme")],
     },
     ExecutorDescriptor {
-        id: "zcode",
-        display_name: "ZCode",
-        binary_candidates: &["zcode"],
-        adapter_key: "zcode-app-server",
-        supported_surfaces: CHAT_ONLY,
-        tested_version_ranges: &[],
-        legacy: false,
-        install_channels: &[manual("https://github.com/zai-org/ZCode#readme")],
+        id: "kimi", display_name: "Kimi Code", binary_candidates: &["kimi"],
+        adapter_key: "kimi-acp", supported_surfaces: CHAT_ONLY, tested_version_ranges: &[], legacy: false,
+        install_channels: &[InstallChannel {
+            kind: "managedNpm", package: Some("@moonshot-ai/kimi-code"),
+            official_url: "https://github.com/MoonshotAI/kimi-code#readme", pinned_version: None,
+            minimum_node: Some("22.19.0"), prerelease: false,
+        }],
     },
     ExecutorDescriptor {
         id: "dsh",
@@ -165,7 +148,7 @@ pub static EXECUTORS: &[ExecutorDescriptor] = &[
             kind: "managedNpm",
             package: Some(managed::DSH_PACKAGE),
             official_url: "https://github.com/deepseek-ai/deepseek-harness#readme",
-            pinned_version: Some(managed::DSH_VERSION),
+            pinned_version: None,
             minimum_node: Some(managed::DSH_NODE_MIN),
             prerelease: true,
         }],
@@ -200,6 +183,8 @@ pub struct ExecutorInstance {
     pub node_path: Option<String>,
     pub entry_hash: String,
     pub version: String,
+    #[serde(default)]
+    pub package_version: Option<String>,
     pub platform: String,
     pub arch: String,
     pub profile: String,
@@ -229,6 +214,9 @@ pub struct ExecutorReadiness {
     pub provider: String,
     pub reason_codes: Vec<String>,
     pub checked_at: Option<i64>,
+    pub configured_path: Option<String>,
+    pub node_ready: Option<bool>,
+    pub node_reason: Option<String>,
     pub instance: Option<ExecutorInstance>,
 }
 
@@ -242,6 +230,14 @@ pub(super) struct InstanceRecord {
     pub last_success: Option<ExecutorInstance>,
     pub last_attempt: Option<DetectionAttempt>,
     pub managed_install: Option<managed::Install>,
+    #[serde(default)]
+    pub native_install: Option<native::Install>,
+    #[serde(default)]
+    pub npm_install: Option<npm::Install>,
+    #[serde(default)]
+    pub node_ready: Option<bool>,
+    #[serde(default)]
+    pub node_reason: Option<String>,
 }
 
 fn instance_key(id: &str) -> String {
@@ -269,6 +265,10 @@ pub(super) fn load_record(conn: &Connection, id: &str) -> Result<InstanceRecord,
             last_success: None,
             last_attempt: None,
             managed_install: None,
+            native_install: None,
+            npm_install: None,
+            node_ready: None,
+            node_reason: None,
         });
     };
     let record: InstanceRecord =
@@ -280,6 +280,9 @@ pub(super) fn load_record(conn: &Connection, id: &str) -> Result<InstanceRecord,
             .as_ref()
             .is_some_and(|instance| instance.executor_id != id || instance.instance_id.is_empty())
         || (id != "dsh" && record.managed_install.is_some())
+        || record.native_install.as_ref().is_some_and(|install| !matches!(id, "mimo" | "zcode") || install.executor_id != id)
+        || record.npm_install.as_ref().is_some_and(|install| !npm::IDS.contains(&id) || install.executor_id != id)
+        || [record.managed_install.is_some(), record.native_install.is_some(), record.npm_install.is_some()].iter().filter(|v| **v).count() > 1
     {
         return Err("EXECUTOR_CACHE_INVALID".into());
     }
@@ -335,7 +338,7 @@ pub(super) fn project_state(
         version: record
             .last_success
             .as_ref()
-            .map(|instance| instance.version.clone()),
+            .map(|instance| instance.package_version.clone().unwrap_or_else(|| instance.version.clone())),
         path: record
             .last_success
             .as_ref()
@@ -375,6 +378,9 @@ pub fn executor_readiness(conn: &Connection, id: &str) -> Result<ExecutorReadine
             provider: "unknown".into(),
             reason_codes: reasons,
             checked_at: None,
+            configured_path: None,
+            node_ready: None,
+            node_reason: None,
             instance: None,
         });
     }
@@ -397,11 +403,10 @@ pub fn executor_readiness(conn: &Connection, id: &str) -> Result<ExecutorReadine
     if record.last_success.is_none() {
         reasons.push("notInstalled".into());
     }
-    reasons.extend([
-        "adapterUnverified".into(),
-        "authUnverified".into(),
-        "providerUnverified".into(),
-    ]);
+    let supported = record.last_success.as_ref().is_some_and(|instance|
+        crate::commands::external_chat::driver::supports_release(id, &instance.version));
+    if !supported { reasons.push("adapterUnverified".into()); }
+    reasons.extend(["authUnverified".into(), "providerUnverified".into()]);
     let install = match (failure, record.last_success.is_some()) {
         (Some("entryMissing"), false) | (None, false) => "missing",
         (Some(_), _) => "invalid",
@@ -416,11 +421,14 @@ pub fn executor_readiness(conn: &Connection, id: &str) -> Result<ExecutorReadine
         revision: record.revision,
         enabled: state.enabled,
         install: install.into(),
-        adapter: "unverified".into(),
+        adapter: if supported { "verified" } else { "unverified" }.into(),
         auth: "unknown".into(),
         provider: "unknown".into(),
         reason_codes: reasons,
         checked_at,
+        configured_path: record.configured_path,
+        node_ready: record.node_ready,
+        node_reason: record.node_reason,
         instance: record.last_success,
     })
 }
@@ -565,7 +573,7 @@ fn reason_code(error: String) -> String {
 fn parse_version(text: &str) -> Option<String> {
     static VERSION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let regex = VERSION.get_or_init(|| regex::Regex::new(
-        r"(?i)^(?:(?:mimo(?: code)?|zcode(?:[- ]cli)?|dsh|deepseek harness)(?:\s+version)?[\s:]+)?v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$",
+        r"(?i)^(?:(?:mimo(?: code)?|kimi(?: code)?|zcode(?:[- ]cli)?|dsh|deepseek harness)(?:\s+version)?[\s:]+)?v?([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$",
     ).expect("fixed version output expression"));
     text.lines().find_map(|line| {
         regex
@@ -589,6 +597,15 @@ fn command_on_path(binary: &str) -> Option<PathBuf> {
 }
 
 pub(super) async fn detect_record(mut record: InstanceRecord, root: &Path) -> InstanceRecord {
+    if npm::IDS.contains(&record.executor_id.as_str()) {
+        let (_sender, mut abort) = tokio::sync::watch::channel(false);
+        let checked = npm::node(root, &record.executor_id, &mut abort).await;
+        record.node_ready = Some(checked.is_ok());
+        record.node_reason = checked.err().map(|_| {
+            let min = npm::package(&record.executor_id).map(|p| p.3).unwrap_or((0,0,0));
+            format!("要求 Node.js ≥ {}.{}.{}；请更新 Node 后重新检测。", min.0, min.1, min.2)
+        });
+    }
     let reason_code = match detect_instance(&record, root).await {
         Ok(instance) => {
             if record.last_success.as_ref().map(|old| &old.instance_id)
@@ -614,7 +631,15 @@ async fn detect_instance(record: &InstanceRecord, root: &Path) -> Result<Executo
         .managed_install
         .as_ref()
         .filter(|_| record.configured_path.is_none());
-    let (program, script, source) = if let Some(install) = active_install {
+    let native_install = record.native_install.as_ref().filter(|_| record.configured_path.is_none());
+    let npm_install = record.npm_install.as_ref().filter(|_| record.configured_path.is_none());
+    let (program, script, source) = if let Some(install) = npm_install {
+        let entry = npm::entry(root, install).map_err(reason_code)?;
+        if entry.node.is_some() { (entry.program, Some(entry.entry), "platformManaged") }
+        else { (entry.program, None, "platformManaged") }
+    } else if let Some(install) = native_install {
+        (native::entry(root, install).map_err(reason_code)?, None, "platformManaged")
+    } else if let Some(install) = active_install {
         let root = root.to_path_buf();
         let install = install.clone();
         let entry = tokio::task::spawn_blocking(move || managed::entry(&root, &install))
@@ -638,14 +663,18 @@ async fn detect_instance(record: &InstanceRecord, root: &Path) -> Result<Executo
     };
     let entry = script.as_ref().unwrap_or(&program);
     let hash = fingerprint(entry.clone()).await?;
-    let version = if let Some(install) = active_install {
+    let version = if let Some(install) = npm_install {
+        npm::probe_version(root, install).await.map_err(reason_code)?
+    } else if let Some(install) = native_install {
+        native::probe_version(root, install).await.map_err(reason_code)?
+    } else if let Some(install) = active_install {
         managed::probe_version(root, install)
             .await
             .map_err(reason_code)?
     } else {
         version_probe(&program).await?
     };
-    if source == "platformManaged" && version != managed::DSH_VERSION {
+    if source == "platformManaged" && active_install.is_some_and(|install| version != install.version) {
         return Err("managedVersionMismatch".into());
     }
     if hash != fingerprint(entry.clone()).await? {
@@ -698,6 +727,7 @@ async fn detect_instance(record: &InstanceRecord, root: &Path) -> Result<Executo
         node_path,
         entry_hash: hash,
         version,
+        package_version: native_install.map(|install| install.version.clone()),
         platform: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
         profile: profile.into(),
@@ -716,7 +746,7 @@ mod tests {
     fn catalog_separates_install_channel_identity_and_unverified_surfaces() {
         let ids: std::collections::BTreeSet<_> = EXECUTORS.iter().map(|row| row.id).collect();
         assert_eq!(ids.len(), 6);
-        for id in ["mimo", "zcode", "dsh"] {
+        for id in ["mimo", "kimi", "dsh"] {
             let descriptor = executor_descriptor(id).unwrap();
             assert!(descriptor.tested_version_ranges.is_empty());
             for surface in [
@@ -730,16 +760,16 @@ mod tests {
         }
         assert_eq!(
             executor_descriptor("mimo").unwrap().install_channels[0].kind,
-            "manualOfficial"
+            "managedNpm"
         );
         assert!(executor_descriptor("mimo").unwrap().install_channels[0]
             .package
-            .is_none());
+            .is_some());
         let value = serde_json::to_value(EXECUTORS).unwrap();
         assert_eq!(value[5]["installChannels"][0]["prerelease"], true);
         assert_eq!(
             value[5]["installChannels"][0]["pinnedVersion"],
-            "0.2.2-rc.5"
+            serde_json::Value::Null
         );
     }
 
@@ -748,21 +778,21 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,updatedAt INTEGER,PRIMARY KEY(scope,key));
             CREATE TABLE cli_sdk(id TEXT PRIMARY KEY,enabled INTEGER,installState TEXT);
-            INSERT INTO cli_sdk VALUES('zcode',0,'unknown');").unwrap();
-        let record = load_record(&conn, "zcode").unwrap();
+            INSERT INTO cli_sdk VALUES('kimi',0,'unknown');").unwrap();
+        let record = load_record(&conn, "kimi").unwrap();
         save_record(&conn, &record).unwrap();
         assert!(
-            !project_state(&conn, &load_record(&conn, "zcode").unwrap())
+            !project_state(&conn, &load_record(&conn, "kimi").unwrap())
                 .unwrap()
                 .enabled
         );
-        let readiness = executor_readiness(&conn, "zcode").unwrap();
+        let readiness = executor_readiness(&conn, "kimi").unwrap();
         assert_eq!(readiness.adapter, "unverified");
         assert_eq!(readiness.auth, "unknown");
         assert_eq!(readiness.provider, "unknown");
         conn.execute("UPDATE setting_default SET value='{}'", [])
             .unwrap();
-        assert!(load_record(&conn, "zcode").is_err());
+        assert!(load_record(&conn, "kimi").is_err());
     }
 
     #[cfg(windows)]
@@ -780,6 +810,10 @@ mod tests {
             last_success: None,
             last_attempt: None,
             managed_install: None,
+            native_install: None,
+            npm_install: None,
+            node_ready: None,
+            node_reason: None,
         };
         let record = detect_record(record, &root).await;
         let first = record

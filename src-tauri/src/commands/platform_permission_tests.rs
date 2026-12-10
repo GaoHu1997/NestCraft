@@ -30,9 +30,11 @@ fn cr130_snapshot_is_authoritative_and_preserves_legacy() {
         "id":"fixture", "title":"Fixture", "draft":"", "createdAt":0, "updatedAt":0,
         "messageCount":0, "runner":"platform", "sessionRole":"ordinary"
     })).unwrap();
-    assert_eq!(Policy::from_session(&session, None), Ok(Policy::Legacy));
+    assert_eq!(Policy::from_session(&session, None), Ok(Policy::Limited));
     session.permission_mode = Some("full".into());
-    assert_eq!(Policy::from_session(&session, Some("readonly")), Ok(Policy::Legacy));
+    assert_eq!(Policy::from_session(&session, None), Ok(Policy::Limited));
+    assert!(Policy::from_session(&session, Some("full")).is_err());
+    assert!(Policy::from_session(&session, Some("readonly")).is_err());
     for (value, policy) in [("readonly", Policy::Readonly), ("limited", Policy::Limited), ("full", Policy::Full)] {
         session.permission_mode = Some(format!("platform:{value}"));
         assert_eq!(Policy::from_session(&session, Some(value)), Ok(policy));
@@ -42,9 +44,24 @@ fn cr130_snapshot_is_authoritative_and_preserves_legacy() {
     session.permission_mode = Some("platform:invalid".into());
     assert!(Policy::from_session(&session, None).is_err());
     session.session_role = "executor".into();
+    assert!(Policy::from_session(&session, None).is_err());
+    session.permission_mode = Some("platform:limited".into());
     assert_eq!(Policy::from_session(&session, None), Ok(Policy::Legacy));
     session.runner = "cli".into();
     assert!(Policy::from_session(&session, None).is_err());
+}
+
+#[test]
+fn cr144_full_allows_ordinary_tools_and_preserves_batch_approval() {
+    let session: crate::models::SessionMeta = serde_json::from_value(json!({
+        "id":"full-fixture", "title":"Fixture", "draft":"", "createdAt":0, "updatedAt":0,
+        "messageCount":0, "runner":"platform", "sessionRole":"ordinary", "permissionMode":"platform:full"
+    })).unwrap();
+    let policy = Policy::from_session(&session, Some("full")).unwrap();
+    for tool in ["knowledge_create", "generate_image", "subagent", "mcp__external__write"] {
+        assert_eq!(policy.action(tool), Action::Allow, "{tool}");
+    }
+    assert_eq!(policy.action("browser_batch"), Action::Ask);
 }
 
 #[test]
@@ -64,7 +81,7 @@ fn cr130_approval_requires_complete_clean_json() {
 async fn cr130_one_shot_approval_settles_every_path() {
     for (decision, stop, expected_status) in [
         (Some("allowOnce"), false, "allowed"), (Some("deny"), false, "denied"),
-        (Some("allowOnce"), true, "ended"), (None, false, "ended"),
+        (Some("allowOnce"), true, "cancelled"), (None, false, "expired"),
     ] {
         let (stop_tx, stop_rx) = watch::channel(false);
         let events: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -76,11 +93,16 @@ async fn cr130_one_shot_approval_settles_every_path() {
                 if event["type"] == "approvalRequest" {
                     assert_eq!(event["toolName"], "open_panel");
                     assert_eq!(event["inputJson"], "{}");
+                    assert_eq!(event["sessionId"], "approval-session");
+                    assert_eq!(event["turnId"], "approval-turn");
+                    assert_eq!(event["toolId"], "approval-tool");
+                    assert!(event["expiresAt"].as_i64().unwrap() > 0);
                     let id = event["requestId"].as_str().unwrap();
                     assert!(id.starts_with(APPROVAL_PREFIX));
-                    assert!(answer(id, "allowAlways").is_err());
+                    assert!(answer("approval-session", id, "allowAlways").is_err());
+                    assert!(answer("other-session", id, "allowOnce").is_err());
                     if let Some(decision) = decision {
-                        super::super::super::chat::chat_approve_tool(String::new(), id.to_string(), decision.to_string()).unwrap();
+                        answer("approval-session", id, decision).unwrap();
                     }
                     if stop { stop_sender.send(true).unwrap(); }
                 }
@@ -88,13 +110,99 @@ async fn cr130_one_shot_approval_settles_every_path() {
             }
             Ok(())
         });
-        let result = approve_with_timeout(&channel, &stop_rx, "open_panel", "{}", Duration::from_millis(20)).await;
+        let result = approve_with_timeout(&channel, &stop_rx, "approval-session", "approval-turn", "approval-tool", "open_panel", "{}", Duration::from_millis(20)).await;
         assert_eq!(result.is_ok(), expected_status == "allowed");
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1]["type"], "approvalSettled");
         assert_eq!(events[1]["status"], expected_status);
         assert_eq!(events[1]["requestId"], events[0]["requestId"]);
-        assert!(answer(events[0]["requestId"].as_str().unwrap(), "allowOnce").is_err());
+        assert_eq!(events[1]["sessionId"], events[0]["sessionId"]);
+        assert_eq!(events[1]["turnId"], events[0]["turnId"]);
+        assert_eq!(events[1]["toolId"], events[0]["toolId"]);
+        assert!(answer("approval-session", events[0]["requestId"].as_str().unwrap(), "allowOnce").is_err());
     }
+}
+
+#[tokio::test]
+async fn cr141_approval_rejects_missing_identity_and_unreviewable_input_before_sending() {
+    let (_stop, abort) = watch::channel(false);
+    let channel = Channel::new(|_| panic!("invalid request must not reach UI"));
+    for (session, turn, tool, input) in [
+        ("", "turn", "tool", "{}"), ("session", "", "tool", "{}"),
+        ("session", "turn", "", "{}"), ("session", "turn", "tool", r#"{"password":"fixture"}"#),
+    ] {
+        assert!(approve_with_timeout(&channel, &abort, session, turn, tool, "open_panel", input, Duration::from_millis(1)).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn cr141_approval_cancellation_is_not_a_user_denial() {
+    let (stop, abort) = watch::channel(false);
+    let captured: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let events = captured.clone();
+    let channel = Channel::new(move |body| {
+        if let InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            if event["type"] == "approvalRequest" { stop.send(true).unwrap(); }
+            events.lock().unwrap().push(event);
+        }
+        Ok(())
+    });
+    let error = approve_with_timeout(&channel, &abort, "s", "t", "call", "open_panel", "{}", Duration::from_secs(1)).await.unwrap_err();
+    assert!(error.contains("停止") && !error.contains("拒绝"));
+    assert_eq!(captured.lock().unwrap()[1]["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn cr141_parallel_approvals_keep_each_session_and_decision() {
+    let (_stop_a, abort_a) = watch::channel(false);
+    let (_stop_b, abort_b) = watch::channel(false);
+    let captured: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let events = captured.clone();
+    let channel = Channel::new(move |body| {
+        if let InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            let is_request = event["type"] == "approvalRequest";
+            let mut events = events.lock().unwrap();
+            events.push(event);
+            let requests = events.iter().filter(|item| item["type"] == "approvalRequest").collect::<Vec<_>>();
+            if is_request && requests.len() == 2 {
+                for item in requests {
+                    let session = item["sessionId"].as_str().unwrap();
+                    let id = item["requestId"].as_str().unwrap();
+                    let wrong_session = if session == "session-a" { "session-b" } else { "session-a" };
+                    assert!(answer(wrong_session, id, "allowOnce").is_err());
+                    answer(session, id, if session == "session-a" { "allowOnce" } else { "deny" }).unwrap();
+                }
+            }
+        }
+        Ok(())
+    });
+    let (first, second) = tokio::join!(
+        approve_with_timeout(&channel, &abort_a, "session-a", "turn-a", "call-a", "open_panel", "{}", Duration::from_secs(1)),
+        approve_with_timeout(&channel, &abort_b, "session-b", "turn-b", "call-b", "open_panel", "{}", Duration::from_secs(1)),
+    );
+    assert!(first.is_ok());
+    assert!(second.unwrap_err().contains("用户已拒绝"));
+    let events = captured.lock().unwrap();
+    let settled = events.iter().filter(|item| item["type"] == "approvalSettled").collect::<Vec<_>>();
+    assert_eq!(settled.len(), 2);
+    assert!(settled.iter().any(|item| item["sessionId"] == "session-a" && item["status"] == "allowed"));
+    assert!(settled.iter().any(|item| item["sessionId"] == "session-b" && item["status"] == "denied"));
+}
+
+#[tokio::test]
+async fn cr141_lost_control_channel_is_unavailable_instead_of_user_denial() {
+    let (stop, abort) = watch::channel(false);
+    drop(stop);
+    let captured: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let events = captured.clone();
+    let channel = Channel::new(move |body| {
+        if let InvokeResponseBody::Json(raw) = body { events.lock().unwrap().push(serde_json::from_str(&raw).unwrap()); }
+        Ok(())
+    });
+    let error = approve_with_timeout(&channel, &abort, "session", "turn", "call", "open_panel", "{}", Duration::from_secs(1)).await.unwrap_err();
+    assert!(error.contains("通道已失效") && !error.contains("拒绝"));
+    assert_eq!(captured.lock().unwrap()[1]["status"], "unavailable");
 }

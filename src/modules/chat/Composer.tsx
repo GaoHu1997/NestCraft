@@ -1,5 +1,5 @@
 import { Icon } from "@/components/icons";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import * as api from "@/api";
 import type { AttachmentMeta, ContextRef, FileNode, KnowledgeLibrary, McpServer, NoteNode, SessionMeta, SkillEntry, ToolEntry } from "@/api";
@@ -8,40 +8,9 @@ import { useChatOverlay } from "./overlay";
 
 import { AttachmentImages, imageTypes, maxImages, readImage } from "./AttachmentImages";
 import { ComposerHat } from "./ComposerHat";
+import { getComposerDraft as getDraft, setComposerDraft as setDraft, subscribeComposerDraft as subscribe } from "./sendDraftState";
+export { migrateComposerDraft, clearComposerDraft, restoreComposerDraft } from "./sendDraftState";
 import "./composer-reference.css";
-
-interface DraftExtras { refs: ContextRef[]; atts: AttachmentMeta[] }
-const empty: DraftExtras = { refs: [], atts: [] };
-const extras = new Map<string, DraftExtras>();
-const listeners = new Set<() => void>();
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-};
-const getDraft = (key: string) => extras.get(key) ?? empty;
-const setDraft = (key: string, value: DraftExtras) => {
-  if (value === empty) extras.delete(key);
-  else extras.set(key, value);
-  listeners.forEach(listener => listener());
-};
-export function migrateComposerDraft(from: string, to: string) {
-  if (from === to || !extras.has(from) || extras.has(to)) return;
-  setDraft(to, getDraft(from));
-  setDraft(from, empty);
-}
-export function clearComposerDraft(key: string, sent?: DraftExtras) {
-  const current = getDraft(key);
-  if (!sent || (sent.refs === current.refs && sent.atts === current.atts)) setDraft(key, empty);
-}
-export function restoreComposerDraft(key: string, refs: ContextRef[], atts: AttachmentMeta[]) {
-  if (!refs.length && !atts.length) return;
-  const current = getDraft(key);
-  const mergedRefs = [...current.refs];
-  for (const ref of refs) {
-    if (!mergedRefs.some(r => r.kind === ref.kind && r.objectId === ref.objectId && r.libraryId === ref.libraryId)) mergedRefs.push(ref);
-  }
-  setDraft(key, { refs: mergedRefs, atts: [...current.atts, ...atts] });
-}
 
 function detectTrigger(value: string, caret: number) {
   const before = value.slice(0, caret);
@@ -68,6 +37,7 @@ export function Composer(props: {
   value: string;
   streaming: boolean;
   disabled?: boolean;
+  suspended?: boolean;
   /** 编辑消息模式：只影响占位提示，提交仍走 onSend（由 ChatPanel 负责按编辑后文本重发）。 */
   editingMessage?: boolean;
   controls?: ReactNode;
@@ -109,10 +79,14 @@ export function Composer(props: {
     setQuery("");
     setImageError("");
   }, [props.scopeKey]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const ta = textarea.current;
-    if (ta) { ta.style.height = "auto"; ta.style.height = `${Math.max(36, Math.min(336, ta.scrollHeight))}px`; }
-  }, [props.value]);
+    if (!ta || props.suspended) return;
+    const scrollTop = ta.scrollTop;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.max(36, Math.min(336, ta.scrollHeight))}px`;
+    ta.scrollTop = scrollTop;
+  }, [props.value, props.suspended]);
   // 打开系统文件选择器，把所选文件的完整绝对路径插入到光标处（只插路径，不上传/复制文件内容）。
   const insertLocalFiles = async () => {
     const ta = textarea.current;
@@ -136,7 +110,7 @@ export function Composer(props: {
   };
   const doSend = async () => {
     const text = props.value.trim();
-    if (!canSend || props.disabled || sending.current) return;
+    if (!canSend || props.disabled || sending.current || composing.current) return;
     const goal = /^\/goal(?:\s+([\s\S]*))?$/.exec(text);
     if (goal) {
       const target = goal[1]?.trim();
@@ -203,6 +177,7 @@ export function Composer(props: {
     overlay.open(kind, textarea.current);
   };
   const isPicker = overlay.activeOverlay === "@" || overlay.activeOverlay === "/";
+  const workspaceComposer = props.hat?.worktree != null && props.hat.worktree.state !== "unsupported";
   const options = () => visibleReferenceRows(overlay.scopeRef.current?.querySelector(`[data-chat-overlay="${overlay.activeOverlay}"]`));
   const addControl = <button type="button" className="chat-ctl-chip icon-only" data-chat-overlay-trigger="+" title="添加" aria-label="添加" aria-expanded={overlay.activeOverlay === "+"} onClick={e => { overlay.toggle("+", e.currentTarget); }}><Icon name="plus" /></button>;
   const sendControl = <button type="button" className="chat-send" aria-label={stop ? "停止" : "发送"} title={stop ? "停止" : props.streaming ? "按设定立即发送或排队" : "发送"} disabled={busy || props.disabled || !canSend && !stop || hasImages && !imageEnabled} onClick={() => { if (stop) void props.onStop(); else void doSend(); }}><Icon name={stop ? "stop" : "arrowUp"} /></button>;
@@ -222,15 +197,15 @@ export function Composer(props: {
       </div>
     </div>}
     {(overlay.activeOverlay === "@" || overlay.activeOverlay === "/") && <ReferencePopover key={overlay.activeOverlay} trigger={overlay.activeOverlay} query={query} rootUri={props.rootUri} projectId={props.projectId} serverId={props.serverId} office={props.office} officeFiles={props.officeFiles} sessions={props.sessions} onSessionSearch={props.onSessionSearch} onPick={pick} onGoal={props.onCreateGoal || props.onOpenGoal ? () => insertToken("/goal ") : undefined} focusSearch={range.current === null} />}
-    <div className="chat-composer" onDragOver={e => { if (imageEnabled && e.dataTransfer.types.includes("Files")) e.preventDefault(); }} onDrop={e => { if (!imageEnabled || !e.dataTransfer.files.length) return; e.preventDefault(); void addImages(Array.from(e.dataTransfer.files)); }}>
-      {props.hat && <ComposerHat {...props.hat} />}
+    {props.hat && <ComposerHat {...props.hat} />}
+    <div className={`chat-composer${workspaceComposer ? " chat-composer-workspace" : ""}`} onDragOver={e => { if (imageEnabled && e.dataTransfer.types.includes("Files")) e.preventDefault(); }} onDrop={e => { if (!imageEnabled || !e.dataTransfer.files.length) return; e.preventDefault(); void addImages(Array.from(e.dataTransfer.files)); }}>
       {draft.refs.length > 0 && <div className="chat-chips">
         {draft.refs.map(r => <span className="chat-chip" key={`${r.kind}-${r.objectId}-${r.libraryId ?? ""}`}><span className="ellipsis">{r.display}</span><button type="button" className="chat-chip-x" aria-label={`移除引用 ${r.display}`} onClick={() => setDraft(props.scopeKey, { ...draft, refs: draft.refs.filter(x => x !== r) })}><Icon name="x" size={12} /></button></span>)}
       </div>}
       <AttachmentImages key={props.scopeKey} attachments={draft.atts} onRemove={i => { setDraft(props.scopeKey, { ...draft, atts: draft.atts.filter((_, j) => j !== i) }); setImageError(""); }} />
       {(imageError || hasImages && !imageEnabled) && <div className="chat-composer-error small" role="alert">{imageError || blockedImage}</div>}
       <textarea ref={textarea} className="chat-ta" data-chat-overlay-trigger="input" rows={1}
-        placeholder={props.editingMessage ? "正在编辑消息：修改后按 Enter 作为新回合发送" : props.office ? "描述办公意图，/ 调用指令，@ 项目资料或对话" : "描述你想构建的内容，/ 调用指令，@ 文件或对话"}
+        placeholder={props.editingMessage ? "正在编辑消息：修改后按 Enter 作为新回合发送" : props.office ? "描述办公意图，/ 调用指令，@ 项目资料或对话" : workspaceComposer ? "描述你想构建的内容…" : "描述你想构建的内容，/ 调用指令，@ 文件或对话"}
         value={props.value}
         onChange={e => { props.onChange(e.currentTarget.value); if (!composing.current && !(e.nativeEvent as InputEvent).isComposing) updateTrigger(e.currentTarget); }}
         onCompositionStart={() => { composing.current = true; }}

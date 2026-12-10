@@ -318,12 +318,14 @@ window.UI = (function () {
   }
   /* 品牌标志资源版本：SVG 内容变更时递增，使浏览器缓存失效（避免旧画布尺寸继续生效）。 */
   const BRAND_ASSET_VERSION = { grok: 2 };
+  const CLI_BRAND_FILES = { claude: "claude.svg", codex: "codex.svg", grok: "grok.svg", mimo: "mimo.ico", kimi: "kimi.svg", dsh: "dsh.svg" };
   function cliLogo(id, size) {
-    const known = ["claude", "codex", "grok"].includes(id);
+    const file = Object.hasOwn(CLI_BRAND_FILES, id) ? CLI_BRAND_FILES[id] : "";
+    const known = !!file;
     const px = [14, 16, 18, 20, 24, 28, 32, 48].includes(Number(size)) ? Number(size) : 20;
-    const status = known ? "官方资源加载中；失败标记未就绪" : id === "dsh" ? "无可核验的独立官方 CLI 标志 · not available" : "官方图标资源未就绪";
+    const status = known ? "官方资源加载中；失败标记未就绪" : "官方图标资源未就绪";
     const ver = BRAND_ASSET_VERSION[id] ? `?v=${BRAND_ASSET_VERSION[id]}` : "";
-    return `<span class="cli-logo cli-brand ${known ? "asset-pending" : "asset-unavailable"}" style="width:${px}px;height:${px}px" title="${esc(id + " · " + status)}" aria-label="${esc(id + " · " + status)}" data-cli-brand="${esc(id)}">${known ? `<img src="./brand-icons/${id}.svg${ver}" alt="${esc(id)} 官方品牌标志" data-cli-asset="${esc(id)}">` : icon("error", "ico-14")}<span class="sr-only">${esc(status)}</span></span>`;
+    return `<span class="cli-logo cli-brand ${known ? "asset-pending" : "asset-unavailable"}" style="width:${px}px;height:${px}px" title="${esc(id + " · " + status)}" aria-label="${esc(id + " · " + status)}" data-cli-brand="${esc(id)}">${known ? `<img src="./brand-icons/${file}${ver}" alt="${esc(id)} 官方品牌标志" data-cli-asset="${esc(id)}">` : icon("error", "ico-14")}<span class="sr-only">${esc(status)}</span></span>`;
   }
   /* CR-051：扩展名 → 图标符号 + 类型色令牌（与 UI-CR051 §5.2 映射表唯一来源一致）。 */
   const FILE_TYPE_META = {

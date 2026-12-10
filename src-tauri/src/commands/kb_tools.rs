@@ -622,7 +622,7 @@ fn path_from_rel(rel: &str) -> std::path::PathBuf {
 
 // ==================== Tauri 命令（供主代理注册） ====================
 
-fn run_with_conn<F>(tool: &'static str, args: &Value, library: Option<&str>, note: Option<&str>, f: F) -> Result<Value, String>
+fn run_with_conn<F>(tool: &'static str, _args: &Value, library: Option<&str>, note: Option<&str>, f: F) -> Result<Value, String>
 where
     F: FnOnce(&Connection) -> Result<Value, String>,
 {

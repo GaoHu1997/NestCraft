@@ -1,45 +1,43 @@
 /* WP-074-F012 / UI-CR074-v1：仅统计展示，不覆盖其它会话组件。 */
-.chat-stats.cr074-stats {
+.chat-panel .chat-stats.cr074-stats {
   justify-content: center;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  gap: 1px 10px;
   font-size: 11px;
-  padding: 8px 0 0;
+  padding: 5px 3px 0;
+  width: 100%;
 }
 /* CR-101 R-CR101-1：空态一律不渲染容器；这里做防御，保证即使上游产出空容器也不留空白占位
    （不用零高度裁切、不禁滚、不改变正文宽度）。 */
 .chat-stats.cr074-stats:empty { display: none; }
-.chat-stats.cr074-stats .chat-stat-btn {
+.chat-panel .chat-stats.cr074-stats .chat-stat-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 2px 0;
+  gap: 5px;
+  padding: 2px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-height: 26px;
+  max-width: 100%;
+  text-align: left;
 }
-.chat-stats.cr074-stats .chat-stat-icon { width: 15px; height: 15px; flex: 0 0 auto; }
-.chat-stats.cr074-stats .chat-context-ring { width: 17px; height: 17px; flex: 0 0 auto; }
+.chat-panel .chat-stats.cr074-stats .chat-stat-wrap { flex: 0 0 auto; max-width: 100%; }
+.chat-stats.cr074-stats .chat-stat-icon { width: 13px; height: 13px; flex: 0 0 auto; }
+.chat-stats.cr074-stats .chat-context-ring { width: 13px; height: 13px; flex: 0 0 auto; }
 /* UI-SCROLL-001 / UI-CR049-v1：正文原生滚动沿用共享显隐机制，不设滚动宽度、不隐藏正文。
    外层保留定位箭头；仅溢出的详情正文滚动，短统计条不增加横向滚动控件。 */
-.chat-stats.cr074-stats .chat-stat-pop-body {
+.chat-stat-pop.chat-config-pop .chat-stat-pop-body {
   max-height: min(360px, calc(100dvh - 180px));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.chat-stats.cr074-stats .chat-stat-pop-head .muted {
+.chat-stat-pop.chat-config-pop .chat-stat-pop-head .muted {
   min-width: 0;
   overflow-wrap: anywhere;
   text-align: right;
 }
-/* BUG-041：活动字段加长时仍锚在当前会话统计区内。 */
-.chat-stats.cr074-stats { position: relative; }
-.chat-stats.cr074-stats .chat-session-stat-wrap { position: static; }
-.chat-stats.cr074-stats .chat-stat-pop[data-chat-overlay="session"] {
-  position: absolute; left: auto; right: 0; bottom: calc(100% + 4px);
-  width: min(370px, 100%); max-width: 100%;
-}
-.chat-stats.cr074-stats .chat-stat-pop[data-chat-overlay="session"]::after { display: none; }
-@media (max-width: 600px) {
-  .chat-stats.cr074-stats { gap: 7px 12px; }
-  .chat-stats.cr074-stats .chat-stat-btn { font-size: 10px; }
-}
+/* CR-146：与工作区共用portal锚点；视口／聊天栏约束由真实触发器测量。 */
+.chat-stat-pop.chat-config-pop { position:fixed; inset:auto; width:306px; max-width:calc(100vw - 16px); padding:8px 10px 6px; border-radius:12px; }
+.chat-stat-pop.chat-config-pop::after { display:none; }

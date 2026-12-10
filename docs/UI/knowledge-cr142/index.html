@@ -1,0 +1,795 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>UI-CR142 · 知识库四项修正</title>
+<style>
+/* ============ 主题令牌（与 workbench-v4/tokens.css 同源，独立内联避免外部依赖） ============ */
+:root{
+  --surface:#ffffff; --surface-2:#f7f8fa; --surface-3:#eef0f4; --ink:#1a1f27; --ink-2:#3d4653;
+  --muted:#6b7480; --muted-2:#9aa3ae; --line:#e2e6ec; --line-strong:#c9d0d9;
+  --primary:#1f5ee6; --primary-soft:#e8effd; --primary-strong:#1a4fc4;
+  --violet:#6f5bd6; --teal:#0f9f8f; --warning:#b76a00; --success:#1a9d5a; --danger:#d93b3b;
+  --type-claim:#1f5ee6; --type-method:#6f5bd6; --type-case:#0f9f8f; --type-data:#b76a00;
+  --type-concept:#1a9d5a; --type-question:#d93b3b;
+  --shadow-pop:0 10px 30px rgba(19,25,36,.16); --shadow-md:0 4px 14px rgba(19,25,36,.10);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  color-scheme:light;
+}
+html[data-theme="dark"]{
+  --surface:#171a1f; --surface-2:#1d2128; --surface-3:#242932; --ink:#e8eaee; --ink-2:#c2c8d1;
+  --muted:#98a1ad; --muted-2:#6d7682; --line:#2b313a; --line-strong:#3a424e;
+  --primary:#5b8bf0; --primary-soft:#1e2a44; --primary-strong:#7aa2f5;
+  --violet:#9a86ee; --teal:#3fc0b0; --warning:#e0a03a; --success:#48c184; --danger:#f06a6a;
+  --type-claim:#5b8bf0; --type-method:#9a86ee; --type-case:#3fc0b0; --type-data:#e0a03a;
+  --type-concept:#48c184; --type-question:#f06a6a;
+  --shadow-pop:0 10px 30px rgba(0,0,0,.5); --shadow-md:0 4px 14px rgba(0,0,0,.35);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;font:13px/1.6 var(--font);color:var(--ink);background:var(--surface-2)}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);padding:5px 11px}
+button:hover{background:var(--surface-3)}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--primary);color:#fff;border-color:transparent}
+button.primary:hover{background:var(--primary-strong)}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.muted{color:var(--muted)}
+.mono{font-family:var(--mono)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ============ UI-SCROLL-001：滚动条只在滚动时显示，停止 700ms 隐藏 ============ */
+.scroll{scrollbar-width:thin;scrollbar-color:transparent transparent;overflow:auto}
+.scroll::-webkit-scrollbar{width:10px;height:10px}
+.scroll::-webkit-scrollbar-track{background:transparent}
+.scroll::-webkit-scrollbar-thumb{background:transparent;border-radius:8px;border:3px solid transparent;background-clip:content-box}
+.scroll.scrolling{scrollbar-color:var(--muted-2) transparent}
+.scroll.scrolling::-webkit-scrollbar-thumb{background:var(--muted-2);background-clip:content-box}
+.scroll.scrolling:hover{scrollbar-color:var(--muted) transparent}
+.scroll.scrolling:hover::-webkit-scrollbar-thumb{background:var(--muted);background-clip:content-box}
+
+/* ============ 外壳 ============ */
+.app{display:grid;grid-template-rows:auto 1fr;height:100%}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--line)}
+.bar b{font-size:13px}
+.bar .spacer{flex:1}
+.bar label{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
+.bar select{padding:4px 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface)}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid var(--line-strong);color:var(--muted)}
+.chip .dot{width:7px;height:7px;border-radius:50%;background:var(--muted-2)}
+.stage{min-height:0;padding:16px;display:grid}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.panel-head{display:flex;gap:10px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
+.panel-head b{font-size:13px;color:var(--ink)}
+.panel-body{padding:14px;min-height:0}
+
+/* ============ 场景 1：Markdown 快捷输入 ============ */
+.md-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media (max-width:900px){.md-grid{grid-template-columns:minmax(0,1fr)}}
+.md-pane{display:flex;flex-direction:column;gap:8px;min-width:0}
+.md-pane h3{margin:0;font-size:12px;color:var(--muted);font-weight:600}
+.md-paper{border:1px solid var(--line);border-radius:8px;padding:16px 18px;background:var(--surface);min-height:280px;font-size:14px;line-height:1.8;overflow:auto}
+.md-paper:focus{outline:2px solid var(--primary-soft);outline-offset:0}
+.md-source{width:100%;border:1px solid var(--line);border-radius:8px;padding:14px 16px;background:var(--surface-3);font-family:var(--mono);font-size:12.5px;line-height:1.85;resize:none;min-height:280px;white-space:pre-wrap}
+.md-source:focus{outline:2px solid var(--primary-soft);outline-offset:0;background:var(--surface)}
+.md-paper h1,.md-paper h2,.md-paper h3,.md-paper h4,.md-paper h5,.md-paper h6{margin:.5em 0 .3em;line-height:1.35}
+.md-paper h1{font-size:1.6em}.md-paper h2{font-size:1.35em}.md-paper h3{font-size:1.2em}
+.md-paper h4{font-size:1.08em}.md-paper h5{font-size:1em}.md-paper h6{font-size:.94em;color:var(--ink-2)}
+.md-paper blockquote{margin:.5em 0;padding-left:12px;border-left:3px solid var(--line-strong);color:var(--ink-2)}
+.md-paper ul,.md-paper ol{margin:.4em 0;padding-left:22px}
+.md-paper pre{margin:.5em 0;padding:10px 12px;background:var(--surface-3);border-radius:6px;font-family:var(--mono);font-size:12px;overflow:auto}
+.md-paper hr{border:0;border-top:1px solid var(--line-strong);margin:1em 0}
+.md-paper code{font-family:var(--mono);font-size:.92em;background:var(--surface-3);padding:1px 5px;border-radius:4px}
+.md-hint{display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.md-hint kbd{font-family:var(--mono);font-size:10px;border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:4px;padding:1px 5px;background:var(--surface)}
+
+/* ============ 场景 2：卡片自动整理 ============ */
+.cg-wrap{position:relative;display:block;min-height:420px;border-radius:10px;overflow:hidden;
+  background:radial-gradient(ellipse at 45% 48%,var(--primary-soft),var(--surface-2) 76%);border:1px solid var(--line)}
+.cg-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:1}
+.cg-top{position:relative;z-index:2;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:9px 12px;background:color-mix(in srgb,var(--surface) 82%,transparent);border-bottom:1px solid var(--line);backdrop-filter:blur(6px)}
+.cg-top .title{font-size:12px;font-weight:650}
+.cg-top .title span{font-weight:400;color:var(--muted);margin-left:6px;font-size:11px}
+.cg-legend{display:flex;gap:9px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.cg-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+.cg-notice{position:absolute;z-index:3;left:12px;right:12px;bottom:12px;display:flex;gap:10px;align-items:center;
+  padding:9px 12px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);
+  box-shadow:var(--shadow-md);font-size:12px}
+.cg-notice .elapsed{font-family:var(--mono);font-size:11px;color:var(--muted)}
+.cg-notice .spacer{flex:1}
+.cg-sheet{position:absolute;z-index:4;top:50px;right:14px;width:min(314px,calc(100% - 28px));max-height:440px;
+  display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;background:var(--surface);
+  box-shadow:var(--shadow-pop);overflow:hidden}
+.cg-sheet header{display:flex;gap:8px;align-items:flex-start;padding:11px 13px;border-bottom:1px solid var(--line)}
+.cg-sheet h2{margin:0;font-size:14px;line-height:1.45;flex:1;min-width:0}
+.cg-sheet .cg-body{padding:11px 13px 13px;overflow:auto;min-height:0}
+.cg-meta{margin:0 0 8px;font-size:11px;color:var(--muted)}
+.cg-qualifier{margin:0 0 8px;font-size:12px;color:var(--ink-2)}
+.cg-body h3{margin:12px 0 6px;font-size:11px;color:var(--muted);font-weight:600}
+.cg-entities{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0}
+.cg-entities span{font-size:10px;color:var(--muted)}
+.cg-entities button{font-size:11px;padding:1px 8px;border-radius:999px;border-style:dashed;background:transparent}
+.cg-anchor{font-size:11px;color:var(--muted);margin-bottom:8px}
+.cg-anchor blockquote{margin:4px 0;padding:6px 9px;border-left:2px solid var(--line-strong);background:var(--surface-3);border-radius:0 5px 5px 0;font-size:12px;color:var(--ink-2)}
+.cg-stale{display:inline-flex;gap:5px;align-items:center;padding:1px 8px;border-radius:999px;font-size:10px;background:color-mix(in srgb,var(--danger) 12%,transparent);color:var(--danger);border:1px solid color-mix(in srgb,var(--danger) 30%,transparent)}
+.cg-node{fill:var(--surface);stroke-width:1.6}
+
+/* ============ 场景 3：Office 嵌入对象 ============ */
+.oo-doc{max-width:760px;margin:0 auto;background:#fff;color:#1a1f27;border:1px solid var(--line);border-radius:8px;padding:34px 40px;font-family:"Times New Roman","Songti SC","SimSun",serif;font-size:14px;line-height:1.95;box-shadow:var(--shadow-md)}
+html[data-theme="dark"] .oo-doc{background:#f4f5f7;color:#1a1f27}
+.oo-doc h1{font-size:19px;margin:0 0 14px;font-family:var(--font);line-height:1.4}
+.oo-doc h2{font-size:15px;margin:18px 0 8px;font-family:var(--font)}
+.oo-doc p{margin:0 0 10px}
+.oo-embed{display:flex;gap:12px;align-items:center;margin:14px 0;padding:14px 16px;
+  border:1px dashed #a8b1bd;border-radius:6px;background:#f7f8fa;color:#5b6572;font-family:var(--font);font-size:12px}
+.oo-embed .glyph{width:34px;height:34px;border-radius:5px;display:grid;place-items:center;background:#e6eaf0;color:#4a5562;font-size:15px;flex:none}
+.oo-embed b{display:block;font-size:12.5px;color:#3d4653}
+.oo-embed small{color:#79828e;font-size:11px}
+.oo-format-doc{font-family:var(--font);padding:18px;min-width:0;overflow:auto}
+.oo-ppt-slide{position:relative;aspect-ratio:16/9;min-width:650px;min-height:300px;background:white;color:#1a1f27;border:1px solid #dfe4eb;box-sizing:border-box;padding:22px}
+.oo-ppt-slide h1{margin:0;font-size:20px}.oo-ppt-subtitle{font-size:12px;color:#5b6572;margin-top:12px}
+.oo-format-placeholder{position:absolute;left:6%;top:34%;width:88%;min-height:100px;margin:0;box-sizing:border-box;overflow-wrap:anywhere}
+.oo-format-placeholder>span:not(.glyph){min-width:0}.oo-format-placeholder small{display:block;line-height:1.6}
+.oo-origin-note{font-size:11.5px;line-height:1.65;color:var(--muted);margin:12px 0 0!important;overflow-wrap:anywhere}
+.oo-xlsx-sheet{position:relative;min-width:650px;background:white;color:#1a1f27}.oo-xlsx-sheet table{width:100%;border-collapse:collapse;font:12px/1.8 var(--font)}
+.oo-xlsx-sheet th,.oo-xlsx-sheet td{border:1px solid #dfe4eb;height:30px;min-width:76px;text-align:left;padding:3px 8px}.oo-xlsx-sheet th{background:#f3f5f8;color:#5b6572}
+.oo-xlsx-placeholder{left:100px;top:128px;width:480px;min-height:108px}
+.oo-error{margin:0 auto;max-width:620px;text-align:center;padding:24px;line-height:1.8}
+.oo-error h2{font-size:17px;margin:0 0 8px}
+.oo-error p{margin:6px 0;color:var(--ink-2);font-size:12.5px;overflow-wrap:anywhere}
+.oo-error .actions{display:flex;gap:8px;justify-content:center;margin-top:14px;flex-wrap:wrap}
+
+/* ============ 场景 4：Office 等待浮层 ============ */
+.wait-host{position:relative;min-height:420px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);overflow:hidden;display:grid}
+.wait-host .ghost{position:absolute;inset:0;padding:24px;color:var(--muted-2);font-size:12px;display:grid;place-items:center;text-align:center}
+.kw-onlyoffice-wait{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+  background:color-mix(in srgb,var(--surface) 94%,transparent);padding:24px;text-align:center}
+.kw-onlyoffice-wait h2{margin:0;font-size:17px;font-weight:650}
+.kw-onlyoffice-wait p{margin:0;color:var(--muted);font-size:12px;max-width:32em}
+.kw-onlyoffice-wait .elapsed{font-family:var(--mono);font-size:11.5px;color:var(--muted-2);letter-spacing:.02em}
+.kw-onlyoffice-wait .actions{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;justify-content:center}
+.kw-onlyoffice-wait .slow{color:var(--warning);font-size:11.5px}
+.spinner{width:22px;height:22px;border-radius:50%;border:2px solid var(--line-strong);border-top-color:var(--primary);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spinner{animation-duration:2.4s}}
+.wait-note{max-width:640px;margin:12px auto 0;font-size:11.5px;color:var(--muted);line-height:1.7}
+.wait-note b{color:var(--ink-2)}
+.sr-only{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ============ 窄屏 ============ */
+@media (max-width:640px){
+  .bar{padding:8px 10px;gap:6px}
+  .stage{padding:10px}
+  .panel-body{padding:10px}
+  .cg-sheet{top:auto;bottom:10px;right:10px;left:10px;width:auto;max-height:52vh}
+  .oo-doc{padding:20px 18px;font-size:13px}
+  .kw-onlyoffice-wait h2{font-size:15.5px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="bar">
+    <b>UI-CR142 · 知识库四项修正</b>
+    <span class="chip"><span class="dot"></span>设计稿 · 合成样例 · 不读写本地文件</span>
+    <span class="spacer"></span>
+    <label>场景
+      <select id="scene" aria-label="选择设计场景">
+        <option value="markdown">1 · Markdown 快捷输入</option>
+        <option value="cards">2 · 卡片自动整理</option>
+        <option value="embed">3 · Office 嵌入对象</option>
+        <option value="wait">4 · Office 等待浮层</option>
+      </select>
+    </label>
+    <label id="format-wrap" hidden>格式
+      <select id="office-format" aria-label="选择Office设计格式"><option value="word">Word</option><option value="ppt">PowerPoint</option><option value="xlsx">Excel</option></select>
+    </label>
+    <label id="sub-wrap">状态
+      <select id="sub" aria-label="选择场景状态"></select>
+    </label>
+    <button id="theme" type="button">切换深色</button>
+  </div>
+  <main class="stage" id="stage"></main>
+</div>
+
+<script>
+'use strict';
+// ===================== 通用：滚动按需显示（UI-SCROLL-001） =====================
+const scrollTimers = new WeakMap();
+function armScroll(root) {
+  root.querySelectorAll('.scroll').forEach(el => {
+    if (el.dataset.scrollArmed) return;
+    el.dataset.scrollArmed = '1';
+    el.addEventListener('scroll', () => {
+      el.classList.add('scrolling');
+      clearTimeout(scrollTimers.get(el));
+      scrollTimers.set(el, setTimeout(() => el.classList.remove('scrolling'), 700));
+    }, { passive: true });
+  });
+}
+
+// ===================== 主题 =====================
+const themeBtn = document.getElementById('theme');
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  themeBtn.textContent = dark ? '切换浅色' : '切换深色';
+}
+themeBtn.addEventListener('click', () => applyTheme(document.documentElement.dataset.theme !== 'dark'));
+
+// ===================== 场景定义 =====================
+const SCENES = {
+  markdown: { label: 'Markdown 快捷输入', states: [
+    ['idle', '空白行，等待输入'], ['heading', '输入 ### 后变三级标题'], ['nested', '引用内再输入 > '],
+    ['ordered', '输入 1. 变有序列表'], ['code', '输入 ```＋可选语言，再按 Enter 或空格变代码块'], ['inline', '行内 **粗** 与 `码`'],
+    ['undo', 'Ctrl+Z 回到纯文本'], ['hr', '输入 --- 变分隔线'] ] },
+  cards: { label: '卡片自动整理', states: [
+    ['initial', '首屏：已有卡片立即可交互'], ['running', '正在自动整理 · 计时中'],
+    ['cancelled', '已取消，保留已生成卡'], ['limit', '达到单轮上限'], ['stale', '证据过期自动标记'],
+    ['failed', '单篇失败聚合'], ['empty', '空库'], ['denied', '无权限'] ] },
+  embed: { label: 'Office 嵌入对象', states: [
+    ['reading', '只读阅读 + 嵌入对象占位'], ['small', '小原图标对象：可读静态框（合成96pt×48pt）'], ['editing', '编辑模式（对象不可交互）'],
+    ['saving', '含惰性对象：保存并核验中（唯一等待）'], ['failed', '含惰性对象：失败后保稿'], ['normal-reading', '普通文档：阅读无对象提示'], ['normal-editing', '普通文档：编辑无对象提示'], ['normal-saving', '普通文档：一般保存唯一等待'], ['normal-failed', '普通文档：失败无对象提示'], ['rejected', '仍拒绝：宏／ActiveX／外链'],
+    ['corrupt', '仍拒绝：CFB 结构损坏'] ] },
+  wait: { label: 'Office 等待浮层', states: [
+    ['checking', '阶段：检查本机服务'], ['starting', '阶段：启动服务'],
+    ['preparing', '阶段：准备文档'], ['reading', '阶段：读取文档'],
+    ['saving', '阶段：保存并切换（不可取消）'], ['slow', '超过 30 秒追加提示'],
+    ['failed', '失败回到错误区'], ['cancelled', '已取消打开'], ['pdf', 'PDF：首屏绘制前仍等待'], ['metadata', '点击后读取文件信息'], ['pdfready', 'PDF 就绪：正文独立滚动与页码同步'] ] },
+};
+
+const sceneSel = document.getElementById('scene');
+const subSel = document.getElementById('sub');
+const subWrap = document.getElementById('sub-wrap');
+const officeFormat = document.getElementById('office-format');
+const formatWrap = document.getElementById('format-wrap');
+const stage = document.getElementById('stage');
+let waitTimer = 0, waitSeconds = 0, waitPhase = 'checking';
+
+function fillSubs() {
+  const conf = SCENES[sceneSel.value];
+  subSel.replaceChildren(...conf.states.map(([v, label]) => {
+    const o = document.createElement('option'); o.value = v; o.textContent = label; return o;
+  }));
+  subWrap.hidden = false;
+}
+
+// ===================== 场景 1：Markdown 快捷输入 =====================
+// 简化行级解析器：只覆盖本设计稿演示的语法，用于呈现「输入即转换」的结果，不是正式实现。
+function escapeHtml(text) {
+  return text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+function inlineMd(text) {
+  return escapeHtml(text)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/~~([^~]+)~~/g, '<s>$1</s>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
+}
+function renderMarkdownPreview(source) {
+  const lines = source.split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      const lang = line.replace(/^\s*```/, '').trim();
+      const code = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) { code.push(lines[i]); i++; }
+      i++;
+      out.push(`<pre><code data-lang="${escapeHtml(lang)}">${escapeHtml(code.join('\n'))}</code></pre>`);
+      continue;
+    }
+    if (/^\s*(---|___|\*\*\*)\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) { out.push(`<h${heading[1].length}>${inlineMd(heading[2])}</h${heading[1].length}>`); i++; continue; }
+    if (/^\s*>\s?/.test(line)) {
+      const quotes = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        let depth = 0, content = lines[i];
+        while (/^\s*>\s?/.test(content)) { depth++; content = content.replace(/^\s*>\s?/, ''); }
+        quotes.push({ depth, content });
+        i++;
+      }
+      let html = '', currentDepth = 0, buffer = [];
+      const flush = () => {
+        if (!buffer.length) return;
+        let inner = buffer.map(q => `<p>${inlineMd(q)}</p>`).join('');
+        for (let d = 0; d < currentDepth; d++) inner = `<blockquote>${inner}</blockquote>`;
+        html += inner;
+        buffer = [];
+      };
+      for (const q of quotes) {
+        if (q.depth !== currentDepth) { flush(); currentDepth = q.depth; }
+        buffer.push(q.content);
+      }
+      flush();
+      out.push(html);
+      continue;
+    }
+    if (/^\s*[-+*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-+*]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-+*]\s+/, '')); i++; }
+      out.push('<ul>' + items.map(it => `<li>${inlineMd(it)}</li>`).join('') + '</ul>');
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*\d+\.\s+/, '')); i++; }
+      out.push('<ol>' + items.map(it => `<li>${inlineMd(it)}</li>`).join('') + '</ol>');
+      continue;
+    }
+    if (/^\s*$/.test(line)) { i++; continue; }
+    const para = [];
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^(#{1,6})\s|^\s*>|^\s*[-+*]\s|^\s*\d+\.\s|^\s*```/.test(lines[i])) { para.push(lines[i]); i++; }
+    out.push(`<p>${inlineMd(para.join(' '))}</p>`);
+  }
+  return out.join('') || '<p class="muted">（右侧会实时显示转换结果）</p>';
+}
+function renderMarkdown(state) {
+  const wrap = document.createElement('div');
+  wrap.className = 'md-grid';
+  const before = document.createElement('div');
+  before.className = 'md-pane';
+  before.innerHTML = '<h3>输入内容（可直接编辑）</h3>';
+  const after = document.createElement('div');
+  after.className = 'md-pane';
+  after.innerHTML = '<h3>转换结果</h3>';
+
+  const samples = {
+    idle: '在这里输入 Markdown 语法。\n例如：行首输入 ### 加空格。\n\n试试把光标放到行首，输入 > 或 - 加空格。',
+    heading: '### 三级标题\n\n正文段落。',
+    nested: '> 引用第一层\n> 第二行\n\n> > 引用第二层',
+    ordered: '1. 第一步\n2. 第二步\n3. 第三步',
+    code: '```ts\nconst a: number = 1;\n```',
+    inline: '这是 **粗体**、*斜体*、`行内代码` 与 ~~删除线~~。',
+    undo: '### 三级标题\n\n（按一次 Ctrl+Z，本行回到纯文本）',
+    hr: '第一段。\n\n---\n\n第二段。',
+  };
+
+  const area = document.createElement('textarea');
+  area.className = 'md-source scroll';
+  area.setAttribute('aria-label', 'Markdown 输入区（演示）');
+  area.value = samples[state] || samples.idle;
+  const paper = document.createElement('div');
+  paper.className = 'md-paper scroll';
+  paper.setAttribute('role', 'textbox');
+  paper.setAttribute('aria-label', '转换结果预览');
+  const render = () => { paper.innerHTML = renderMarkdownPreview(area.value); };
+  area.addEventListener('input', render);
+  render();
+  before.append(area);
+  after.append(paper);
+
+  const hint = document.createElement('div');
+  hint.className = 'md-hint';
+  hint.innerHTML = '<span>块级：<kbd>#</kbd>～<kbd>######</kbd> 标题 · <kbd>&gt;</kbd> 引用 · <kbd>-</kbd> 列表 · <kbd>1.</kbd> 有序 · <kbd>[ ]</kbd> 待办 · 三个反引号＋可选语言，再按 Enter 或空格 代码 · <kbd>---</kbd> 分隔线</span>' +
+    '<span>行内：<kbd>**粗**</kbd> · <kbd>*斜*</kbd> · <kbd>`码`</kbd> · <kbd>~~删~~</kbd></span>' +
+    '<span>中文输入法组合期间不转；受保护块内不转；表格单元格禁用标题。</span>';
+  wrap.append(before, after);
+  const panel = document.createElement('section');
+  panel.className = 'panel';
+  panel.innerHTML = '<div class="panel-head"><b>编辑正文</b><span>·</span><span>输入即转换，撤销一次回到纯文本</span></div>';
+  const body = document.createElement('div');
+  body.className = 'panel-body';
+  body.append(wrap, hint);
+  panel.append(body);
+  stage.replaceChildren(panel);
+  armScroll(stage);
+}
+
+// ===================== 场景 2：卡片自动整理 =====================
+const CARD_TYPES = [
+  { key: 'claim', label: '主张', color: 'var(--type-claim)' },
+  { key: 'method', label: '方法', color: 'var(--type-method)' },
+  { key: 'case', label: '案例', color: 'var(--type-case)' },
+  { key: 'data', label: '数据', color: 'var(--type-data)' },
+  { key: 'concept', label: '概念', color: 'var(--type-concept)' },
+  { key: 'question', label: '问题', color: 'var(--type-question)' },
+];
+const DEMO_CARDS = [
+  { id: 'c1', type: 'method', title: '分阶段交付能降低集成风险', hub: true, x: .5, y: .5, r: 12 },
+  { id: 'c2', type: 'claim', title: '证书轮换必须幂等', x: .26, y: .3, r: 7 },
+  { id: 'c3', type: 'case', title: '某银行双活切换演练', x: .74, y: .3, r: 7 },
+  { id: 'c4', type: 'data', title: 'P95 延迟 84ms', x: .2, y: .72, r: 7 },
+  { id: 'c5', type: 'concept', title: '枢纽卡：跨文档关系的许可证', hub: true, x: .78, y: .74, r: 11 },
+  { id: 'c6', type: 'question', title: '离线缓存何时失效？', x: .5, y: .16, r: 7 },
+];
+const DEMO_LINKS = [['c1','c2'],['c1','c3'],['c1','c4'],['c1','c6'],['c5','c3'],['c5','c4'],['c2','c5']];
+
+function renderCards(state) {
+  const wrap = document.createElement('div');
+  wrap.className = 'cg-wrap';
+  const canvas = document.createElement('canvas');
+  canvas.className = 'cg-canvas';
+  canvas.setAttribute('aria-label', '三维知识卡片图：卡片按类型着色，点击查看详情');
+  canvas.tabIndex = 0;
+  wrap.append(canvas);
+
+  const top = document.createElement('div');
+  top.className = 'cg-top';
+  top.innerHTML = '<span class="title">知识卡片图<span>实体已并入卡片 · 自动整理</span></span>' +
+    '<span class="cg-legend">' + CARD_TYPES.map(t => `<span><i style="background:${t.color}"></i>${t.label}</span>`).join('') + '</span>' +
+    '<span class="spacer" style="flex:1"></span>' +
+    '<button type="button" class="primary" id="cg-run">自动整理</button>';
+  wrap.append(top);
+
+  let notice = null;
+  if (state === 'running' || state === 'limit' || state === 'failed' || state === 'cancelled') {
+    notice = document.createElement('div');
+    notice.className = 'cg-notice';
+    notice.setAttribute('role', 'status');
+    if (state === 'running') {
+      notice.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px"></span>' +
+        '<span>正在自动整理卡片 · <b>3/12</b> 篇</span>' +
+        '<span class="elapsed" id="cg-elapsed" aria-hidden="true">已等待 4 秒</span>' +
+        '<span class="spacer" style="flex:1"></span><button type="button" id="cg-cancel">取消整理</button>';
+    } else if (state === 'limit') {
+      notice.innerHTML = '<span>已整理 <b>50</b> 篇，剩余 <b>17</b> 篇将在下次继续</span>' +
+        '<span class="spacer" style="flex:1"></span><button type="button">查看全部</button>';
+    } else if (state === 'cancelled') {
+      notice.innerHTML = '<span>已取消整理，已生成的 <b>38</b> 张卡片保留</span>' +
+        '<span class="spacer" style="flex:1"></span><button type="button" class="primary">继续整理</button>';
+    } else {
+      notice.innerHTML = '<span>本轮 <b>2</b> 篇文档整理失败</span>' +
+        '<span class="spacer" style="flex:1"></span><button type="button">在质量看板查看</button>';
+    }
+    wrap.append(notice);
+  }
+
+  if (state === 'empty') {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--muted);font-size:12.5px';
+    empty.innerHTML = '<div><b style="display:block;color:var(--ink);font-size:14px;margin-bottom:6px">还没有卡片。</b>打开视图会自动整理，无需手动抽取。</div>';
+    wrap.append(empty);
+  }
+  if (state === 'denied') {
+    const denied = document.createElement('div');
+    denied.style.cssText = 'position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--muted);font-size:12.5px';
+    denied.innerHTML = '<div role="alert"><b style="display:block;color:var(--ink);font-size:14px;margin-bottom:6px">当前无权查看这个知识库的卡片。</b>不显示卡片、关系与整理进度。</div>';
+    wrap.append(denied);
+  }
+
+  // 卡片详情浮层
+  if (state === 'stale' || state === 'initial') {
+    const sheet = document.createElement('aside');
+    sheet.className = 'cg-sheet';
+    sheet.setAttribute('aria-label', '卡片详情');
+    sheet.innerHTML =
+      '<header><h2>' + (state === 'stale' ? '证书轮换必须幂等' : '分阶段交付能降低集成风险') +
+      '</h2><button type="button" class="cg-close" aria-label="关闭卡片详情" style="padding:0 6px;background:transparent;border:0;font-size:16px;color:var(--muted)">×</button></header>' +
+      '<div class="cg-body scroll">' +
+        '<p class="cg-meta">' + (state === 'stale' ? '主张卡 · 证据已过期' : '方法卡 · 生效 · 枢纽') + '</p>' +
+        (state === 'stale'
+          ? '<p style="margin:0 0 10px"><span class="cg-stale">⚠ 证据已过期</span></p>'
+          : '<p class="cg-qualifier">成立条件 <b>多团队并行、接口冻结后</b></p>') +
+        '<p style="margin:0 0 10px;font-size:12.5px;color:var(--ink-2)">' +
+          (state === 'stale'
+            ? '原文中该句已被改写，逐字引文不再命中。可重新定位锚点，或把卡片标记为已被取代。'
+            : '把交付切成可独立验收的小段，每段结束都回到可运行状态，避免多团队在同一时间点集中集成。') +
+        '</p>' +
+        '<div class="cg-entities"><span>提到的实体</span><button type="button">分阶段交付</button><button type="button">集成风险</button></div>' +
+        '<h3>关系</h3>' +
+        '<ul style="margin:0;padding-left:16px;font-size:12px;color:var(--ink-2)">' +
+          '<li>→ 支持 某银行双活切换演练</li><li>→ 以…度量 P95 延迟 84ms</li>' +
+        '</ul>' +
+        '<h3>证据</h3>' +
+        '<div class="cg-anchor">需求文档.md · 第 12 段' +
+          '<blockquote>' + (state === 'stale' ? '（原引文已失效，等待重新定位）' : '把交付切成可独立验收的小段，每段结束都回到可运行状态。') + '</blockquote>' +
+          (state === 'stale' ? '<button type="button" style="margin-top:4px">重新定位锚点</button>' : '<button type="button" style="margin-top:4px">打开原文位置</button>') +
+        '</div>' +
+        '<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button type="button" class="primary">打开来源文档</button><button type="button">所属枢纽</button></div>' +
+      '</div>';
+    wrap.append(sheet);
+  }
+
+  const panel = document.createElement('section');
+  panel.className = 'panel';
+  panel.style.padding = '0';
+  panel.innerHTML = '<div class="panel-head"><b>' + SCENES.cards.label + '</b><span>·</span><span>打开视图即自动整理，无需点击</span></div>';
+  const body = document.createElement('div');
+  body.className = 'panel-body';
+  body.style.padding = '10px';
+  body.append(wrap);
+  panel.append(body);
+
+  const note = document.createElement('p');
+  note.className = 'wait-note';
+  note.innerHTML = '<b>规则：</b>规则抽取直接生效上图；模型抽取仍为手动且只产候选。单轮上限 50 篇，超过时显示剩余篇数。自动维护按四级重定位，零命中或多处命中才标「证据过期」。同一库 10 分钟内不重复全量复核。';
+  const holder = document.createElement('div');
+  holder.append(panel, note);
+  stage.replaceChildren(holder);
+
+  // canvas 绘制
+  requestAnimationFrame(() => drawCards(canvas, state));
+  window.addEventListener('resize', () => drawCards(canvas, state), { once: true });
+  const cancelBtn = wrap.querySelector('#cg-cancel');
+  if (cancelBtn) cancelBtn.addEventListener('click', () => { subSel.value = 'cancelled'; render(); });
+  const runBtn = wrap.querySelector('#cg-run');
+  if (runBtn) runBtn.addEventListener('click', () => { subSel.value = 'running'; render(); });
+  const closeBtn = wrap.querySelector('.cg-close');
+  if (closeBtn) closeBtn.addEventListener('click', () => { subSel.value = 'running'; render(); });
+  armScroll(stage);
+}
+
+function drawCards(canvas, state, attempt = 0) {
+  const rect = canvas.getBoundingClientRect();
+  if ((rect.width < 8 || rect.height < 8) && attempt < 30) {
+    requestAnimationFrame(() => drawCards(canvas, state, attempt + 1));
+    return;
+  }
+  if (rect.width < 8 || rect.height < 8) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const wantW = Math.round(rect.width * dpr), wantH = Math.round(rect.height * dpr);
+  if (canvas.width !== wantW) canvas.width = wantW;
+  if (canvas.height !== wantH) canvas.height = wantH;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  if (state === 'empty' || state === 'denied') return;
+  const W = rect.width, H = rect.height;
+  const pos = new Map(DEMO_CARDS.map(c => [c.id, [c.x * W, c.y * H]]));
+  // 连线
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(120,132,148,.42)';
+  ctx.setLineDash([]);
+  DEMO_LINKS.forEach(([a, b]) => {
+    const p = pos.get(a), q = pos.get(b);
+    if (!p || !q) return;
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+    const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+    const ang = Math.atan2(q[1] - p[1], q[0] - p[0]);
+    ctx.save(); ctx.translate(mx, my); ctx.rotate(ang);
+    ctx.fillStyle = 'rgba(120,132,148,.6)';
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-4, -2.4); ctx.lineTo(-4, 2.4); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  });
+  // 卡片点
+  const css = getComputedStyle(document.documentElement);
+  DEMO_CARDS.forEach(card => {
+    const [x, y] = pos.get(card.id);
+    const color = css.getPropertyValue('--type-' + card.type).trim() || '#1f5ee6';
+    if (card.hub) {
+      ctx.beginPath(); ctx.arc(x, y, card.r * 1.55, 0, Math.PI * 2);
+      ctx.strokeStyle = color; ctx.globalAlpha = .38; ctx.lineWidth = 1.2; ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    ctx.beginPath(); ctx.arc(x, y, card.r, 0, Math.PI * 2);
+    ctx.fillStyle = color; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1; ctx.stroke();
+  });
+  // 标签（限 6 个，避免重叠）
+  ctx.font = '600 11px ' + (css.getPropertyValue('--font') || 'sans-serif');
+  ctx.textBaseline = 'middle';
+  DEMO_CARDS.slice(0, 6).forEach(card => {
+    const [x, y] = pos.get(card.id);
+    const label = card.title.length > 14 ? card.title.slice(0, 13) + '…' : card.title;
+    const w = ctx.measureText(label).width;
+    const tx = Math.min(Math.max(x + card.r + 7, 6), W - w - 8);
+    ctx.fillStyle = css.getPropertyValue('--surface').trim() || '#fff';
+    ctx.globalAlpha = .78;
+    ctx.fillRect(tx - 3, y - 8, w + 6, 16);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = css.getPropertyValue('--ink-2').trim() || '#3d4653';
+    ctx.fillText(label, tx, y);
+  });
+}
+
+// ===================== 场景 3：Office 嵌入对象 =====================
+function renderEmbed(state) {
+  const format = officeFormat.value;
+  const smallSource = state === 'small';
+  const hasInertObjects = !state.startsWith('normal-');
+  state = smallSource ? 'reading' : state.replace(/^normal-/, '');
+  const panel = document.createElement('section');
+  panel.className = 'panel'; panel.dataset.hasInertObjects = String(hasInertObjects); panel.dataset.officeMode = state; panel.dataset.officeFormat = format;
+  const fileLabel = format === 'ppt' ? '合成对象幻灯片.pptx' : format === 'xlsx' ? '合成对象工作表.xlsx' : '产品说明.docx';
+  panel.innerHTML = '<div class="panel-head"><b>'+fileLabel+'</b><span>·</span><span>ONLYOFFICE · 本机</span><span style="flex:1"></span><span class="chip">' +
+    (state === 'editing' ? '编辑' : state === 'saving' ? '正在保存…' : '阅读') + '</span></div>';
+  const body = document.createElement('div');
+  body.className = 'panel-body scroll';
+
+  if (state === 'rejected' || state === 'corrupt' || state === 'failed') {
+    const err = document.createElement('div');
+    err.className = 'oo-error';
+    err.setAttribute('role', 'alert');
+    err.innerHTML = '<h2>'+(state === 'failed' ? '保存失败' : '无法打开文档')+'</h2>' +
+      (state === 'failed' ? '<p>保存失败，当前编辑内容和恢复副本已保留，原件未覆盖。可重试保存。</p>' : state === 'rejected'
+        ? '<p>UNSUPPORTED_RESTRICTED: 文档包含宏，当前不支持打开（部件：<code>word/vbaProject.bin</code>）</p>' +
+          '<p class="muted" style="font-size:11.5px">真正的宏、ActiveX、外部更新与活动外链继续整份拒绝；仅含普通 OLE 嵌入对象的文档已可阅读。</p>'
+        : '<p>CORRUPT: OpenXML 部件无效</p>' +
+          '<p class="muted" style="font-size:11.5px">嵌入对象的复合文档结构损坏（扇区越界／目录项名含控制字符），不交给内核。</p>') +
+      '<div class="actions"><button type="button" class="primary">'+(state === 'failed' ? '重试保存' : '重新打开文档')+'</button><button type="button">下载原件</button></div>';
+    body.append(err);
+    panel.append(body);
+    stage.replaceChildren(panel);
+    armScroll(stage);
+    return;
+  }
+
+  const doc = document.createElement('article');
+  doc.className = 'oo-doc scroll';
+  doc.style.maxHeight = '440px';
+  doc.innerHTML =
+    '<h1>产品说明</h1>' +
+    '<p>本文说明 NestCraft 知识库对 Office 文档的阅读支持范围。</p>' +
+    '<h2>一、嵌入对象</h2>' +
+    '<p>文档中可以包含由其他程序创建、嵌入到当前文件中的对象。下面是一处嵌入式对象：</p>' +
+    '<div class="oo-embed" role="group" aria-label="嵌入式对象，暂不支持预览">' +
+      '<span class="glyph" aria-hidden="true">▣</span>' +
+      '<span><b>嵌入式对象 · 暂不支持预览</b><small>原件中的对象已保留；可下载原件后用本机 Office 打开。</small></span>' +
+    '</div>' +
+    '<p>该对象不会被自动执行，也不会联网读取外部数据。编辑并保存后，对象仍原样保留在文件中。</p>' +
+    '<h2>二、安全边界</h2>' +
+    '<p>含宏、ActiveX 控件、外部更新关系或活动外链的文档仍会被整份拒绝，并给出具体部件名。</p>' +
+    '';
+  if (smallSource) {
+    const placeholder=doc.querySelector('.oo-embed'); placeholder.style.minHeight='72px'; placeholder.style.minWidth='min(260px,100%)'; placeholder.dataset.originalWidthPt='96'; placeholder.dataset.originalHeightPt='48';
+    const note=document.createElement('p');note.className='small-source-note';note.style.cssText='font:11.5px/1.6 var(--font);color:var(--muted)';note.textContent='合成源对象为96pt×48pt小图标。此处为可读静态说明框，非原对象缩略图；原段落位置与原对象/尺寸保留，保存恢复时不改变原始片段。';placeholder.before(note);
+  }
+  if (!hasInertObjects) doc.innerHTML = '<h1>普通Office文档</h1><p>此合成文档不含惰性嵌入对象。</p><h2>一、普通正文</h2><p>阅读与编辑沿用现有界面，不展示对象提示；保存时仅显示一般保存说明。</p>';
+  if (format !== 'word') {
+    doc.classList.add('oo-format-doc');
+    doc.style.maxHeight='none';
+    const placeholder=hasInertObjects?'<div class="oo-embed oo-format-placeholder '+(format==='xlsx'?'oo-xlsx-placeholder':'')+'" role="group" aria-label="嵌入式对象，暂不支持预览" data-origin="'+(format==='ppt'?'slide-xfrm-48-144':'sheet-anchor-B4')+'" data-original-width-pt="'+(smallSource?'96':'360')+'" data-original-height-pt="'+(smallSource?'48':'96')+'"><span class="glyph" aria-hidden="true">▣</span><span><b>嵌入式对象 · 暂不支持预览</b><small>原件中的对象已保留；可下载原件后用本机 Office 打开。</small></span></div>':'';
+    const note=hasInertObjects?'合成'+(smallSource?'96pt×48pt小源图标':'普通尺寸源对象')+'。静态说明框不是原对象缩略图；显示仅为可读目的扩展，原'+(format==='ppt'?'object xfrm左上原位置及原尺寸':'objectPr anchor B4起点和原锚点尺寸')+'在恢复时逐字保留，不覆盖正文或单元格。':'普通文档合成对照：hasInertObjects=false，无对象占位或对象提示。';
+    if(format==='ppt')doc.innerHTML='<section class="oo-ppt-slide"><h1>合成幻灯片：对象安全阅读</h1><p class="oo-ppt-subtitle">原正文保留，静态框只替代对象预览位置。</p>'+placeholder+'</section><p class="oo-origin-note">'+note+'</p>';
+    else {let rows='<tr><th></th>'+['A','B','C','D','E','F'].map(c=>'<th>'+c+'</th>').join('')+'</tr>';for(let r=1;r<=12;r++)rows+='<tr><th>'+r+'</th>'+Array.from({length:6},(_,c)=>'<td>'+(c===0&&r===1?'合成数据':c===0&&r===2?'42':'')+'</td>').join('')+'</tr>';doc.innerHTML='<section class="oo-xlsx-sheet"><table aria-label="合成工作表网格">'+rows+'</table>'+placeholder+'</section><p class="oo-origin-note">'+note+'</p>';}
+  }
+  body.append(doc);
+  if(format!=='word'&&innerWidth<=640){const hint=document.createElement('p');hint.className='oo-origin-note oo-horizontal-instruction';hint.textContent='窄屏保留原'+(format==='ppt'?'幻灯片':'工作表')+'布局，可横向滚动查看完整静态说明框；仅实际滚动显示滑块，停止700ms后隐藏。';body.append(hint);}
+
+  if (state === 'editing') {
+    const bar = document.createElement('div');
+    bar.style.cssText = 'max-width:760px;margin:10px auto 0;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;font-family:var(--font)';
+    bar.innerHTML = (hasInertObjects ? '<span class="muted oo-inert-edit-hint" style="font-size:11.5px;margin-right:auto">对象不可交互；保存时原样恢复</span>' : '') +
+      '<button type="button">取消</button><button type="button" class="primary">保存</button>';
+    body.append(bar);
+  }
+  if (state === 'saving') {
+    body.style.position = 'relative';
+    const detail = hasInertObjects ? '正在保存并核验嵌入对象，原件保护中。' : '保存过程不可中断，避免半写。';
+    const live = document.createElement('span'); live.className = 'sr-only'; live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite'); live.textContent = '正在保存并切换文档…'; body.append(live);
+    const wait = document.createElement('div'); wait.className = 'kw-onlyoffice-wait'; wait.setAttribute('aria-label', '文档打开等待');
+    wait.innerHTML = '<span class="spinner" aria-hidden="true"></span><h2>正在保存并切换文档…</h2><p class="oo-inert-save-detail">'+detail+'</p><p class="elapsed" aria-hidden="true">已等待 0 秒</p><span class="muted">保存中，不可取消</span>';
+    body.append(wait); let seconds=0; waitTimer=setInterval(()=>{wait.querySelector('.elapsed').textContent='已等待 '+(++seconds)+' 秒';},1000);
+  }
+  panel.append(body);
+  stage.replaceChildren(panel);
+  armScroll(stage);
+}
+
+// ===================== 场景 4：Office 等待浮层 =====================
+const WAIT_COPY = {
+  pdf: { phase: 'reading', title: '正在读取文档…', detail: '正在绘制 PDF 首屏。', canCancel: true },
+  metadata: { phase: 'preparing', title: '正在准备文档…', detail: '正在读取文件信息。', canCancel: true },
+  checking: { phase: 'checking', title: '正在检查本机文档服务…', detail: '首次打开需要确认受管内核可用。', canCancel: true },
+  starting: { phase: 'starting', title: '正在启动文档服务…', detail: '服务就绪后自动打开当前文档。', canCancel: true },
+  preparing: { phase: 'preparing', title: '正在准备文档…', detail: '正在检查文档及图表。', canCancel: true },
+  reading: { phase: 'reading', title: '正在读取文档…', detail: '本机文档服务正在加载正文。', canCancel: true },
+  saving: { phase: 'saving', title: '正在保存并切换文档…', detail: '保存过程不可中断，避免半写。', canCancel: false },
+  slow: { phase: 'reading', title: '正在读取文档…', detail: '本机文档服务正在加载正文。', canCancel: true, slow: true },
+};
+
+function renderPdfReady() {
+  const panel = document.createElement('section'); panel.className = 'panel';
+  panel.innerHTML = '<div class="panel-head"><b>CR142 合成 PDF</b><span>连续阅读</span></div>';
+  const body = document.createElement('div'); body.className = 'panel-body'; body.style.cssText = 'display:flex;flex-direction:column;min-height:0;height:min(650px,65vh);padding:0';
+  const toolbar = document.createElement('div'); toolbar.style.cssText = 'flex:none;padding:9px 20px;background:var(--surface-2);border-bottom:1px solid var(--line);font-size:13px'; toolbar.textContent = '第 1 / 8 页 · 连续阅读';
+  const viewport = document.createElement('div'); viewport.className = 'pdf-ready-stage scroll'; viewport.setAttribute('aria-label', 'PDF 连续阅读区'); viewport.tabIndex = 0; viewport.style.cssText = 'flex:1;min-height:0;overflow:auto;padding:28px;background:var(--surface-2)';
+  for (let number = 1; number <= 8; number++) {
+    const page = document.createElement('section'); page.dataset.page = number; page.style.cssText = 'max-width:760px;min-height:760px;margin:0 auto 28px;background:white;color:#1f2329;border:1px solid var(--line);padding:28px;box-sizing:border-box'; page.innerHTML = '<h2>CR142 Synthetic Native PDF Page '+number+'</h2><p>合成设计样例 · 第 '+number+' 页正文</p><p style="margin-top:600px">第 '+number+' 页 · 合成正文尾部</p>'; viewport.append(page);
+  }
+  viewport.addEventListener('scroll', () => { const y = viewport.getBoundingClientRect().top + viewport.clientHeight * .4; const pages = [...viewport.children]; const current = pages.find(el => el.getBoundingClientRect().bottom >= y) || pages.at(-1); toolbar.textContent = '第 '+current.dataset.page+' / 8 页 · 连续阅读'; });
+  body.append(toolbar, viewport); panel.append(body); stage.replaceChildren(panel); armScroll(stage);
+}
+
+function renderWait(state) {
+  if (state === 'pdfready') { renderPdfReady(); return; }
+  const panel = document.createElement('section');
+  panel.className = 'panel';
+  panel.innerHTML = '<div class="panel-head"><b>投资策略展望.pptx</b><span>·</span><span>ONLYOFFICE · 本机</span></div>';
+  const body = document.createElement('div');
+  body.className = 'panel-body';
+  body.style.padding = '10px';
+
+  if (state === 'failed' || state === 'cancelled') {
+    const host = document.createElement('div');
+    host.className = 'wait-host';
+    host.style.setProperty('--t', '0');
+    const inner = document.createElement('div');
+    inner.className = 'oo-error';
+    inner.setAttribute('role', state === 'failed' ? 'alert' : 'status');
+    inner.innerHTML = state === 'failed'
+      ? '<h2>无法打开文档</h2><p>文档未能在规定时间内就绪，请重新打开。</p>'
+      : '<h2>已取消打开</h2><p class="muted">计时已复位，可随时重新打开。</p>';
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const reopen = document.createElement('button'); reopen.type = 'button'; reopen.className = 'primary'; reopen.textContent = '重新打开文档';
+    reopen.addEventListener('click', () => { subSel.value = 'checking'; render(); });
+    const download = document.createElement('button'); download.type = 'button'; download.textContent = '下载原件';
+    actions.append(reopen, download);
+    inner.append(actions);
+    host.append(inner);
+    body.append(host);
+  } else {
+    const conf = WAIT_COPY[state] || WAIT_COPY.checking;
+    const host = document.createElement('div');
+    host.className = 'wait-host';
+    host.innerHTML = '<div class="ghost">（文档正文区域，等待时被单一等待浮层覆盖）</div>';
+    const wait = document.createElement('div');
+    wait.className = 'kw-onlyoffice-wait';
+    wait.setAttribute('aria-label', '文档打开等待');
+    wait.setAttribute('aria-busy', 'true');
+    wait.innerHTML =
+      '<span class="spinner" aria-hidden="true"></span>' +
+      '<h2>' + conf.title + '</h2>' +
+      '<p>' + conf.detail + '</p>' +
+      '<p class="elapsed" id="wait-elapsed" aria-hidden="true">正在开始…</p>' +
+      '<p class="slow" id="wait-slow" ' + (conf.slow ? '' : 'hidden') + '>仍在处理，可取消后重试</p>' +
+      '<div class="actions">' +
+        (conf.canCancel ? '<button type="button" id="wait-cancel">取消打开</button>' : '<span class="muted" style="font-size:11.5px">保存中，不可取消</span>') +
+      '</div>' +
+      '<span class="sr-only" id="wait-live" aria-live="polite"></span>';
+    host.append(wait);
+    body.append(host);
+
+    const elapsed = wait.querySelector('#wait-elapsed');
+    const slow = wait.querySelector('#wait-slow');
+    const live = wait.querySelector('#wait-live');
+    live.textContent = conf.title;
+    clearInterval(waitTimer);
+    waitSeconds = conf.slow ? 31 : (state === 'reading' ? 6 : state === 'preparing' ? 2 : 0);
+    const tick = () => {
+      elapsed.textContent = '已等待 ' + waitSeconds + ' 秒';
+      if (waitSeconds >= 30) slow.hidden = false;
+      waitSeconds += 1;
+    };
+    tick();
+    waitTimer = setInterval(tick, 1000);
+    const cancel = wait.querySelector('#wait-cancel');
+    if (cancel) cancel.addEventListener('click', () => { clearInterval(waitTimer); subSel.value = 'cancelled'; render(); });
+  }
+  panel.append(body);
+  stage.replaceChildren(panel);
+  armScroll(stage);
+}
+
+// ===================== 路由 =====================
+function render() {
+  clearInterval(waitTimer);
+  const scene = sceneSel.value, sub = subSel.value;
+  formatWrap.hidden = scene !== 'embed';
+  if (scene === 'markdown') renderMarkdown(sub);
+  else if (scene === 'cards') renderCards(sub);
+  else if (scene === 'embed') renderEmbed(sub);
+  else renderWait(sub);
+}
+
+sceneSel.addEventListener('change', () => { fillSubs(); render(); });
+subSel.addEventListener('change', render);
+officeFormat.addEventListener('change', render);
+
+// 初始场景可由 ?scene=&sub=&theme= 指定，供设计验证与仿真入口复用。
+const params = new URLSearchParams(location.search);
+if(['word','ppt','xlsx'].includes(params.get('format')))officeFormat.value=params.get('format');
+fillSubs();
+if (Object.prototype.hasOwnProperty.call(SCENES, params.get('scene'))) {
+  sceneSel.value = params.get('scene');
+  fillSubs();
+}
+const subValues = SCENES[sceneSel.value].states.map(([v]) => v);
+subSel.value = subValues.includes(params.get('sub')) ? params.get('sub') : subValues[0];
+applyTheme(params.get('theme') === 'dark');
+render();
+
+// 供自动化验证读取的稳定标记
+document.documentElement.dataset.designVersion = 'UI-CR142-v2';
+window.__CR142__ = { scenes: Object.keys(SCENES), state: () => ({ scene: sceneSel.value, sub: subSel.value }) };
+</script>
+</body>
+</html>

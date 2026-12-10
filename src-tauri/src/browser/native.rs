@@ -30,7 +30,7 @@ pub fn cdp(
     let view = app.get_webview(label).ok_or("target_closed: 页面已关闭")?;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     let deadline = Instant::now() + timeout;
     let expired = Arc::new(AtomicBool::new(false));

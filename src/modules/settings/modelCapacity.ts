@@ -62,7 +62,8 @@ export type CliWireProtocol = "openai" | "anthropic";
 /** 当前 CLI 可执行的协议；未知 CLI 不缩小范围（由后端按实际 combo 拒绝）。 */
 export function protocolsForCli(cliId: string | null | undefined): CliWireProtocol[] {
   if (cliId === "claude") return ["anthropic"];
-  if (cliId === "codex" || cliId === "grok") return ["openai"];
+  if (cliId === "codex" || cliId === "grok" || cliId === "mimo") return ["openai"];
+  if (cliId === "zcode" || cliId === "antigravity") return [];
   return ["openai", "anthropic"];
 }
 

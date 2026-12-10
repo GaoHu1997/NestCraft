@@ -1,6 +1,8 @@
 //! CR-121 / FEAT-031：应用存活期间的流程编排；不承诺关闭应用后的调度。
 #[cfg(test)]
 mod acceptance_tests;
+mod actions;
+pub(super) use actions::capture_inputs;
 pub mod cron;
 pub mod engine;
 pub mod files;
@@ -8,6 +10,7 @@ pub mod flow;
 pub mod ledger;
 pub mod planner;
 mod reverse_default;
+mod reverse_template;
 pub mod review;
 pub mod run;
 pub mod runtime;
@@ -31,11 +34,7 @@ fn capabilities(conn: &Connection, pid: &str) -> Result<Value, String> {
     let scope: String = conn
         .query_row("SELECT type FROM project WHERE id=?1", [pid], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    let authorized = store::authorized(conn, pid).is_ok();
-    let mut reasons = vec![];
-    if !authorized {
-        reasons.push("项目编排执行已撤销或授权目录已变更；请在编排页重新授权".to_string());
-    }
+    let mut reasons: Vec<String> = vec![];
     if !std::path::Path::new(&root).is_dir() {
         reasons.push("项目目录不存在；请检查项目设置".into());
     }
@@ -62,7 +61,7 @@ fn capabilities(conn: &Connection, pid: &str) -> Result<Value, String> {
         reasons.push("没有可用模型；请到设置→模型管理配置供应商、密钥与模型".into());
     }
     Ok(
-        json!({"authorized":authorized,"root":root,"scope":scope,"reasons":reasons,"reviewClis":["claude","codex"],"note":"仅在应用运行期间触发；评审限无工具通道（Codex需支持严格配置的版本）；原生Office导出未接入"}),
+        json!({"root":root,"scope":scope,"reasons":reasons,"reviewClis":["claude","codex"],"note":"仅在应用运行期间触发；评审限无工具通道（Codex需支持严格配置的版本）；原生Office导出未接入"}),
     )
 }
 #[tauri::command]
@@ -345,8 +344,35 @@ pub async fn orchestration_ai_draft(
         .map_err(|_| "AI 编排规划任务中断")?
 }
 #[tauri::command]
-pub fn orchestration_cron_preview(expression: String, after: Option<i64>) -> Result<Value, String> {
-    cron::preview(&expression, after.unwrap_or_else(crate::models::now_ms))
+pub fn orchestration_cron_preview(expression: String, after: Option<i64>, timezone: Option<String>) -> Result<Value, String> {
+    cron::preview_in(&expression, timezone.as_deref().unwrap_or_default(), after.unwrap_or_else(crate::models::now_ms))
+}
+
+#[tauri::command]
+pub async fn orchestration_start(
+    project_id: String,
+    flow_id: String,
+    expected_revision: i64,
+    request_id: String,
+    rerun_of: Option<String>,
+) -> Result<RunDetail, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        actions::start_current(
+            &project_id,
+            &flow_id,
+            expected_revision,
+            &request_id,
+            rerun_of.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "运行创建任务中断")?
+}
+
+#[tauri::command]
+pub async fn orchestration_schedule_current(project_id: String, flow_id: String, expected_revision: i64, request_id: String, enabled: bool) -> Result<FlowDetail, String> {
+    tauri::async_runtime::spawn_blocking(move || actions::schedule(&project_id, &flow_id, expected_revision, &request_id, enabled))
+        .await.map_err(|_| "更新定时任务中断")?
 }
 fn verify_start_consent(
     flow: &FlowDetail,
@@ -393,14 +419,7 @@ pub fn manual(
     if request_id.trim().is_empty() || request_id.len() > 200 {
         return Err("requestId须为1～200字节幂等标识".into());
     }
-    if let Some(run_id) = with_conn(|c| {
-        let existing:Option<(String,String)>=c.query_row("SELECT flowId,runId FROM orchestration_request WHERE projectId=?1 AND requestId=?2",params![pid,request_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
-        match existing {
-            Some((flow, run)) if flow == flow_id => Ok(Some(run)),
-            Some(_) => Err("IDEMPOTENCY_CONFLICT：同一请求号已用于其它流程".into()),
-            None => Ok(None),
-        }
-    })? {
+    if let Some(run_id) = with_conn(|c| actions::legacy_run_receipt(c, pid, flow_id, request_id))? {
         return with_conn(|c| run::get(c, pid, &run_id));
     }
     let (root, detail, confirmed_scope) = with_conn(|c| {
@@ -442,7 +461,9 @@ pub fn manual(
     let executors = plan_executors(definition);
     with_conn(|c| {
         let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
-        if let Some((existing_flow,existing))=tx.query_row("SELECT flowId,runId FROM orchestration_request WHERE projectId=?1 AND requestId=?2",params![pid,request_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(|e|e.to_string())?{if existing_flow!=flow_id{return Err("IDEMPOTENCY_CONFLICT：请求号已占用".into());}return run::get(&tx,pid,&existing);}
+        if let Some(existing) = actions::legacy_run_receipt(&tx, pid, flow_id, request_id)? {
+            return run::get(&tx, pid, &existing);
+        }
         let current = flow::get(&tx, pid, flow_id)?;
         if current.summary.published_version_id != detail.summary.published_version_id
             || current.published_plan_hash.as_deref() != plan_hash
@@ -623,7 +644,8 @@ pub async fn orchestration_run_retry(
         }
         with_conn(|c| {
             let original = run::get(c, &project_id, &run_id)?;
-            runtime::preflight(c, &project_id, &original.definition)?;
+            store::run_access(c, &project_id, &run_id)?;
+            runtime::preflight_current(c, &project_id, &original.definition)?;
             let id = run::retry(c, &project_id, &run_id, &node_id, &mode)?;
             run::get(c, &project_id, &id)
         })
@@ -654,7 +676,7 @@ fn decide_review(
     reason: &str,
 ) -> Result<RunDetail, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    store::authorized(&tx, project_id)?;
+    store::run_access(&tx, project_id, run_id)?;
     let detail = run::get(&tx, project_id, run_id)?;
     if detail.summary.status != "waiting_human" {
         return Err("该运行当前不在等待人工终裁，可能已经停止".into());

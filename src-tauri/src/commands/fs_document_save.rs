@@ -303,7 +303,7 @@ pub fn fs_perf_save_release_v2(window: WebviewWindow, root_uri: String, request_
     let _state = op.state.try_lock().map_err(|_| "SAVE_IN_PROGRESS")?;
     saves().lock().map_err(|_| "SAVE_BUSY")?.remove(&request_id); Ok(())
 }
-pub fn destroy_instance(instance: &guard::Instance) {
+pub(super) fn destroy_instance(instance: &guard::Instance) {
     // Destroyed 的窗口不能继续占用保存注册表或 journal 句柄：先持久化 cancelled，
     // 再在确认没有活跃写入（拿到状态锁）后移除。移除后仍可通过 reconcile 从 journal
     // 读到同一终态，因为 status 命令在内存未命中时会回退磁盘对账。

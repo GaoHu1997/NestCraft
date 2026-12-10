@@ -25,7 +25,7 @@ pub(super) fn gateway_permit()->Result<GatewayPermit,String>{GATEWAY_ACTIVE.comp
 struct Permit;
 impl Drop for Permit {fn drop(&mut self){ACTIVE.fetch_sub(1,Ordering::AcqRel);}}
 fn admit()->Result<Permit,String>{
-    ACTIVE.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|if n<2{Some(n+1)}else{None})
+    ACTIVE.try_update(Ordering::AcqRel,Ordering::Acquire,|n|if n<2{Some(n+1)}else{None})
         .map(|_|Permit).map_err(|_|"BUSY_RETRY: 原件核验繁忙".into())
 }
 fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}

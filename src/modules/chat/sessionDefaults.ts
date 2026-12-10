@@ -5,10 +5,9 @@ export function platformPermissionChoice(value: string | null | undefined): Plat
   return value === "readonly" || value === "limited" || value === "full" ? value : null;
 }
 
-/** A bare CLI value on a historical platform row does not grant a platform permission. */
 export function platformSessionPermission(value: string | null | undefined): PlatformPermissionId | null | undefined {
   if (value == null || ["default", "plan", "agent", "auto", "full"].includes(value)) return undefined;
-  return value.startsWith("platform:") ? platformPermissionChoice(value.slice(9)) : null;
+  return platformPermissionChoice(value.startsWith("platform:") ? value.slice("platform:".length) : value);
 }
 
 export function cliDefaultPermission(raw: string | null, cli: string): string {

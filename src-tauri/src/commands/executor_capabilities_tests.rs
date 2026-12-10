@@ -16,7 +16,7 @@ fn database() -> Connection {
         INSERT INTO provider_endpoint VALUES('a','p','anthropic','https://example.invalid/anthropic',1,2);
         INSERT INTO model VALUES('r','p','model/a','同名模型',1,0,0,'{"low":"low","high":"high","off":null}',NULL,10000,1000,0,1);
         INSERT INTO model VALUES('r2','p','model/b','同名模型',1,0,0,'{}',NULL,10000,1000,0,2);
-        INSERT INTO cli_sdk VALUES('mimo','',1,'not-installed',NULL,NULL,1),('zcode','',1,'not-installed',NULL,NULL,1),('dsh','',1,'not-installed',NULL,NULL,1);
+        INSERT INTO cli_sdk VALUES('mimo','',1,'not-installed',NULL,NULL,1),('kimi','',1,'not-installed',NULL,NULL,1),('dsh','',1,'not-installed',NULL,NULL,1);
         "#).unwrap();
     db
 }
@@ -50,8 +50,8 @@ fn layer() -> CapabilityLayer {
         ]
         .into(),
         permissions: vec![PermissionOption {
-            id: "build".into(),
-            native_id: "build".into(),
+            id: "default".into(),
+            native_id: "default".into(),
             name: "默认模式".into(),
             description: "需要时逐次审批".into(),
         }],
@@ -98,10 +98,11 @@ fn protocol_and_capabilities_are_intersections_and_unknown_closes() {
     assert_eq!(current.model_apis, [ModelApi::OpenaiChatCompletions].into());
     assert!(current.permissions.is_empty());
     assert!(intersect_capabilities(stamp("unknown"), &handshake, &host).is_err());
+    assert!(intersect_capabilities(stamp("zcode"), &handshake, &host).is_err());
     let mut invalid = handshake;
     invalid.evidence_revision.clear();
-    let current = intersect_capabilities(stamp("zcode"), &invalid, &host).unwrap();
-    assert_eq!(current.control_protocol, ControlProtocol::ZcodeAppServer);
+    let current = intersect_capabilities(stamp("kimi"), &invalid, &host).unwrap();
+    assert_eq!(current.control_protocol, ControlProtocol::Acp);
     assert!(current.model_apis.is_empty());
 }
 
@@ -167,7 +168,7 @@ fn exact_api_checks_provider_format_key_protocol_and_model_scope() {
 fn options_and_stale_native_configuration_do_not_admit_prompt() {
     let db = database();
     let source = layer();
-    let effective = intersect_capabilities(stamp("zcode"), &source, &source).unwrap();
+    let effective = intersect_capabilities(stamp("kimi"), &source, &source).unwrap();
     let model = mapping();
     let requested = BTreeSet::from([Capability::McpStdio]);
     let scope = LaunchScope {
@@ -182,7 +183,7 @@ fn options_and_stale_native_configuration_do_not_admit_prompt() {
         &model,
         scope.clone(),
         Some("low"),
-        Some("build"),
+        Some("default"),
         requested.clone(),
     )
     .unwrap();
@@ -191,14 +192,14 @@ fn options_and_stale_native_configuration_do_not_admit_prompt() {
         Some("fixture-universal")
     );
     assert_eq!(current.model.native_effort.as_deref(), Some("native-low"));
-    assert_eq!(current.native_permission_id.as_deref(), Some("build"));
+    assert_eq!(current.native_permission_id.as_deref(), Some("default"));
     assert!(build_launch(
         &db,
         &effective,
         &model,
         scope.clone(),
         Some("high"),
-        Some("build"),
+        Some("default"),
         requested.clone()
     )
     .unwrap_err()
@@ -219,7 +220,7 @@ fn options_and_stale_native_configuration_do_not_admit_prompt() {
         &model,
         scope.clone(),
         Some("low"),
-        Some("build"),
+        Some("default"),
         BTreeSet::from([Capability::Subagents])
     )
     .is_err());
@@ -267,7 +268,7 @@ fn options_and_stale_native_configuration_do_not_admit_prompt() {
         &model,
         scope.clone(),
         Some("low"),
-        Some("build"),
+        Some("default"),
         requested,
     )
     .unwrap();
@@ -306,7 +307,7 @@ fn cache_is_scoped_and_misses_after_instance_configuration_or_account_changes() 
     }
     db.execute("UPDATE setting_default SET value='{\"schemaVersion\":2}' WHERE scope='executor-capability'", []).unwrap();
     assert!(load_capability_hint(&db, &current.stamp).unwrap().is_none());
-    for id in ["mimo", "zcode", "dsh"] {
+    for id in ["mimo", "kimi", "dsh", "antigravity"] {
         let projection = capability_projection(&db, id).unwrap();
         assert!(!projection.available_for_chat);
         assert!(projection.model_apis.is_empty());
@@ -321,4 +322,49 @@ fn cache_is_scoped_and_misses_after_instance_configuration_or_account_changes() 
             assert!(sdk::ensure_executor_surface(id, surface).is_err());
         }
     }
+}
+
+#[test]
+fn configuration_uses_exact_api_without_claiming_runtime_readiness() {
+    let db = database();
+    let mimo = configuration_models(&db, "mimo").unwrap();
+    assert_eq!(mimo.len(), 1);
+    assert_eq!(mimo[0].model_id, "model/a");
+    assert_eq!(mimo[0].protocol, "openai");
+    let selection = resolve_provider_selection(&db, "mimo", "p", "model/a", Some("low")).unwrap();
+    assert_eq!(selection.model_id, "model/a");
+    assert_eq!(selection.native_provider_id, "nestcraft");
+    assert_eq!(selection.native_effort.as_deref(), Some("low"));
+    assert_eq!(selection.secret_ref.as_deref(), Some("fixture-universal"));
+    let projection = capability_projection(&db, "mimo").unwrap();
+    assert!(!projection.available_for_chat);
+    assert!(projection.permissions.is_empty());
+    assert_eq!(projection.configuration_models.len(), 1);
+    assert_eq!(projection.configuration_permissions[0].id, "default");
+    assert!(validate_configuration_permission("dsh", Some("default")).unwrap().is_none());
+    for id in ["mimo", "kimi", "dsh", "antigravity"] {
+        assert!(validate_configuration_permission(id, Some("full")).is_err());
+        assert!(resolve_provider_selection(&db, id, "p", "model/a", Some("typo")).is_err());
+    }
+    db.execute("UPDATE provider SET apiMode='Responses' WHERE id='p'", []).unwrap();
+    assert!(configuration_models(&db, "mimo").unwrap().is_empty());
+    assert!(resolve_provider_selection(&db, "mimo", "p", "model/a", None).is_err());
+    let dsh = resolve_provider_selection(&db, "dsh", "p", "model/a", None).unwrap();
+    assert_eq!(dsh.model_api, ModelApi::OpenaiResponses);
+    assert_eq!(dsh.secret_ref.as_deref(), Some("fixture-responses"));
+}
+
+#[test]
+fn configuration_refuses_missing_secret_and_preserves_effort_wire_spelling() {
+    let db = database();
+    db.execute("UPDATE model SET effortsJson=?1 WHERE modelId='model/a'", [r#"{"high":"ultra","off":null,"typo":"x","max":"max"}"#]).unwrap();
+    let rows = configuration_models(&db, "dsh").unwrap();
+    let current = rows.iter().find(|row| row.model_id == "model/a" && row.protocol == "openai").unwrap();
+    assert_eq!(current.efforts.get("high"), Some(&Some("ultra".into())));
+    assert!(!current.efforts.contains_key("typo"));
+    assert_eq!(current.efforts.get("max"), Some(&Some("max".into())));
+    let selected = resolve_provider_selection(&db, "dsh", "p", "model/a", Some("high")).unwrap();
+    assert_eq!(selected.native_effort.as_deref(), Some("ultra"));
+    db.execute("UPDATE provider_key SET secretRef=NULL WHERE id='universal'", []).unwrap();
+    assert!(matches!(resolve_provider_selection(&db, "mimo", "p", "model/a", None), Err(error) if error.contains("providerAuthenticationRequired")));
 }

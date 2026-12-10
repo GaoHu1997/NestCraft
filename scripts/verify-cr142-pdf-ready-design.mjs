@@ -1,0 +1,8 @@
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const require = createRequire(import.meta.url); const { chromium } = require('C:/Users/gaohu/AppData/Local/npm-cache/_npx/e41f203b7505f1fb/node_modules/playwright');
+const browser = await chromium.launch({ channel:'msedge', headless:true, ignoreDefaultArgs:['--hide-scrollbars'] });
+try { const page = await browser.newPage({ viewport:{width:1440,height:900} }); const url=pathToFileURL(resolve('docs/UI/knowledge-cr142/index.html'));url.search='scene=wait&sub=pdfready'; await page.goto(url.href); const stage=page.locator('.pdf-ready-stage'); await stage.waitFor(); await stage.screenshot({path:'docs/Test/evidence-cr142/native-round1/pdf-ready-design-before.png'}); await stage.hover(); for(let step=0;step<8;step++){await page.mouse.wheel(0,900);await page.waitForTimeout(120);} const result=await page.evaluate(()=>({page:document.querySelector('.panel-body').firstElementChild.textContent,top:document.querySelector('.pdf-ready-stage').scrollTop,height:document.querySelector('.pdf-ready-stage').clientHeight,total:document.querySelector('.pdf-ready-stage').scrollHeight})); assert(result.page.includes('第 8 / 8 页'));assert(result.top>0&&result.height<result.total);await stage.screenshot({path:'docs/Test/evidence-cr142/native-round1/pdf-ready-design-after.png'});writeFileSync('docs/Test/evidence-cr142/native-round1/pdf-ready-design-check.json',JSON.stringify(result,null,2));console.log(result); } finally {await browser.close();}

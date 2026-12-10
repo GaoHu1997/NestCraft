@@ -146,7 +146,7 @@ pub fn fs_perf_release_file(window: WebviewWindow, root_uri: String, path: Strin
     let pins = guard::RootedPath::new(&root_uri, &path, true)?; let (_, instance) = owner(&window, &pins.root_id)?;
     guard::release_managed(&instance, &pins.root_id, &pins.path); Ok(())
 }
-pub fn destroy_instance(instance: &guard::Instance) {
+pub(super) fn destroy_instance(instance: &guard::Instance) {
     if let Ok(mut map) = docs().lock() { map.retain(|_, lease| { if lease.instance.nonce == instance.nonce { lease.cancel.store(true, Ordering::Release); false } else { true } }); }
     guard::destroy_managed(instance);
 }

@@ -59,3 +59,5 @@
   color: var(--ink-2, #444); cursor: pointer; user-select: none; flex: 0 0 auto;
 }
 .ai-hat-worktree input { accent-color: var(--primary, #2b5cf6); width: 14px; height: 14px; margin: 0; }
+.ai-hat-worktree:has(input:disabled) { cursor: default; color: var(--muted); }
+.ai-hat-worktree-status { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }

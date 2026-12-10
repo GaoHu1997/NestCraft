@@ -81,6 +81,16 @@ where
 /// 避免数据库连接仍指向旧库、新写入却落到新根的分叉状态。
 static ACTIVE: OnceLock<PathBuf> = OnceLock::new();
 
+pub(crate) fn bind_stdio_root(data_dir: &Path) -> Result<(), String> {
+    if !data_dir.is_absolute() {
+        return Err("MCP 工作台数据目录必须使用绝对路径".into());
+    }
+    if ACTIVE.get_or_init(|| data_dir.to_path_buf()) != data_dir {
+        return Err("MCP 工作台数据目录与已绑定目录不同".into());
+    }
+    Ok(())
+}
+
 pub fn root() -> Result<PathBuf, String> {
     let chosen = active_root()?;
     fs::create_dir_all(&chosen).map_err(|e| format!("无法创建数据存储目录 {}：{e}", chosen.display()))?;

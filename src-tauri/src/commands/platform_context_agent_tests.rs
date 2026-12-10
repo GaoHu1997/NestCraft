@@ -545,6 +545,49 @@ fn bug031_failure_and_host_summary_survive_history_reload() {
 }
 
 #[test]
+fn cr141_real_host_timing_survives_success_failure_and_stop_settlement() {
+    for mode in ["success", "failure", "stop"] {
+        let (conn, session) = fixture(0, 32768);
+        let input = payload();
+        let mut prepared = context_runtime::Prepared::load(&conn, session, input.content.clone()).unwrap();
+        let (_sender, abort) = tokio::sync::watch::channel(false);
+        prepared.accept(&conn, &input, &abort).unwrap();
+        let mut outcome = StreamOutcome::default();
+        outcome.push_text("保留的任务结果");
+        outcome.set_work_timing(&prepared.user_id, &prepared.user_id, 1234);
+        let transcript = vec![ChatMsg::User(input.content), ChatMsg::Assistant { text: outcome.assistant_text.clone(), tool_calls: vec![], raw_blocks: vec![] }];
+        if mode == "stop" {
+            prepared.persist_interrupted(&conn, &outcome, &transcript).unwrap();
+        } else {
+            prepared.persist_terminal(&conn, &outcome, &transcript, (mode == "failure").then_some("模型末次请求失败")).unwrap();
+        }
+        let (state, meta): (String, String) = conn.query_row("SELECT l.state,m.metaJson FROM platform_turn_lifecycle l JOIN message m ON m.id=l.turnId WHERE l.turnId=?1", [&prepared.user_id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(state, if mode == "success" { "completed" } else { "interrupted" });
+        assert_eq!(serde_json::from_str::<Value>(&meta).unwrap()["workDurationMs"], 1234);
+        assert_eq!(conn.query_row("SELECT count(*) FROM message WHERE role='assistant' AND content='保留的任务结果'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(memory::load_history(&conn, &prepared.scope).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn cr141_unwritable_database_does_not_claim_failure_record_is_durable() {
+    let (conn, session) = fixture(0, 32768);
+    let input = payload();
+    let mut prepared = context_runtime::Prepared::load(&conn, session, input.content.clone()).unwrap();
+    let (_sender, abort) = tokio::sync::watch::channel(false);
+    prepared.accept(&conn, &input, &abort).unwrap();
+    let mut outcome = StreamOutcome::default();
+    outcome.push_text("未能落库的结果");
+    outcome.set_work_timing(&prepared.user_id, &prepared.user_id, 1234);
+    conn.execute_batch("PRAGMA query_only=ON").unwrap();
+    let error = prepared.persist_terminal(&conn, &outcome, &[ChatMsg::User(input.content)], None).unwrap_err();
+    assert!(error.contains("失败记录亦未保存"));
+    conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+    assert_eq!(conn.query_row("SELECT count(*) FROM message WHERE role<>'user'", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(conn.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId=?1", [&prepared.user_id], |row| row.get::<_, String>(0)).unwrap(), "accepted");
+}
+
+#[test]
 fn bug031_summary_only_includes_runs_from_current_turn() {
     let sid = crate::models::new_id("bug031-test");
     let mut current = crate::commands::subagent::AgentSnapshot {
@@ -559,13 +602,40 @@ fn bug031_summary_only_includes_runs_from_current_turn() {
     outcome.push_tool_use("spawn".into(),"subagent".into(),"{}".into());
     outcome.push_tool_result("spawn".into(),json!({"agentId":current.id,"generation":current.generation}).to_string(),false,None);
     let summary=current_turn_subagent_summary(&sid,&outcome).unwrap();
-    assert!(summary.contains("无生图工具") && summary.contains("交付待核验"));
+    assert!(summary.contains("无生图工具") && summary.contains("执行已结束"));
+    assert!(!summary.contains("交付待核验"));
     assert!(!summary.contains("不应混入旧结果"));
     outcome.tool_results[0].2=true;
     outcome.tool_results[0].1="CLI 未安装".into();
     let rejected=current_turn_subagent_summary(&sid,&outcome).unwrap();
     assert!(rejected.contains("派发失败") && rejected.contains("CLI 未安装"));
     assert!(!rejected.contains("无生图工具"),"派发失败不借用已有子任务");
+}
+
+#[test]
+fn cr141_subagent_fallback_requires_missing_answer_failure_or_stop() {
+    let session = crate::models::new_id("cr141-fallback");
+    let child = crate::commands::subagent::AgentSnapshot {
+        id: "completed-child".into(), generation: 1, cli: "grok".into(), task: "获取结果".into(),
+        status: "completed".into(), output: "实际结果 19".into(), tokens: None, duration_ms: None,
+    };
+    crate::commands::subagent::seed_notification(&session, child.clone());
+    let mut outcome = StreamOutcome::default();
+    outcome.push_tool_use("launch-child".into(), "subagent".into(), "{}".into());
+    outcome.push_tool_result("launch-child".into(), json!({"agentId":child.id,"generation":1}).to_string(), false, None);
+    let final_answer = ChatMsg::Assistant { text: "合计结果为 19。".into(), tool_calls: vec![], raw_blocks: vec![] };
+    assert!(subagent_delivery_fallback(&session, &outcome, &[final_answer.clone()], &Ok(())).is_none());
+    for reason in ["供应商连接中断", "发送已停止"] {
+        let failed = subagent_delivery_fallback(&session, &outcome, &[final_answer.clone()], &Err(reason.into())).unwrap();
+        assert!(failed.contains(reason) && failed.contains("实际结果 19"));
+    }
+    let process_only = ChatMsg::Assistant {
+        text: "我将派发子任务。".into(),
+        tool_calls: vec![ToolCall {id:"launch-child".into(), name:"subagent".into(), arguments:"{}".into()}],
+        raw_blocks: vec![],
+    };
+    let missing = subagent_delivery_fallback(&session, &outcome, &[process_only], &Ok(())).unwrap();
+    assert!(missing.contains("主模型未返回最终答复") && missing.contains("实际结果 19"));
 }
 
 #[test]

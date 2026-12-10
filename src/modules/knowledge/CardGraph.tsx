@@ -3,18 +3,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   kbCardCreate, kbCardDelete, kbCardPromoteEntities, kbCardRestore, kbCardRecycleList, kbCardReviewQueue, kbCardSetStatus, kbCardsGraph, kbCardHubMembers, kbCardHubSet,
-  kbCardsExtract, kbCardsExtractModel, kbCardsFaces, kbCardsQuality, kbCardsSearch, type CardFaces, type CardQuality, type CardSearchResult,
-  type CardInput, type CardLink, type CardType, type KnowledgeCard,
+  kbCardsExtractModel, kbCardsFaces, kbCardsQuality, kbCardsSearch, kbCardsAutoRun, kbCardRecheck,
+  type CardFaces, type CardQuality, type CardSearchResult,
+  type AutoRunSummary, type CardInput, type CardLink, type CardType, type KnowledgeCard,
 } from '../../api/knowledge-cards';
 import './card-graph.css';
 
 const TYPE_META: Record<CardType, { label: string; color: string }> = {
-  claim: { label: '主张', color: '#1f5ee6' },
-  method: { label: '方法', color: '#6f5bd6' },
-  case: { label: '案例', color: '#0f9f8f' },
-  data: { label: '数据', color: '#b76a00' },
-  concept: { label: '概念', color: '#1a9d5a' },
-  question: { label: '问题', color: '#d93b3b' },
+  claim: { label: '主张', color: 'var(--primary)' },
+  method: { label: '方法', color: 'var(--violet)' },
+  case: { label: '案例', color: 'var(--teal)' },
+  data: { label: '数据', color: 'var(--warning)' },
+  concept: { label: '概念', color: 'var(--success)' },
+  question: { label: '问题', color: 'var(--danger)' },
 };
 const TYPE_ORDER: CardType[] = ['claim', 'method', 'case', 'data', 'concept', 'question'];
 const PREDICATE_LABEL: Record<string, string> = {
@@ -29,6 +30,7 @@ const INVERSE: Record<string, string> = {
   qualifies: '被限定', exemplifies: '被例证', derived_from: '派生出了',
   specializes: '被特化', prerequisite: '前置依赖',
 };
+const lastRechecks = new Map<string, { revision: string; at: number }>();
 const isDenied = (error: unknown) => String(error).includes('KB_ACCESS_DENIED');
 
 export interface CardGraphProps {
@@ -97,6 +99,13 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
   const [refresh, setRefresh] = useState(0);
   const [entityFilter, setEntityFilter] = useState<string | null>(null);
   const [view, setView] = useState({ yaw: -0.42, pitch: 0.24, dist: 430 });
+  // CR-142 第 2 条：打开视图后自动增量整理与锚点复核。
+  const [autoState, setAutoState] = useState<{ phase: 'running'|'cancelling'|'done'|'cancelled'|'failed'; done: number; total: number; created: number; failed: number; remaining: number; error: string } | null>(null);
+  const [autoSeconds, setAutoSeconds] = useState(0);
+  const [autoRequest, setAutoRequest] = useState(0);
+  const autoTask = useRef<{ library: string; runId: string; controller: AbortController } | null>(null);
+  const scrollTimers = useRef(new Map<HTMLElement, ReturnType<typeof setTimeout>>());
+  const scrollPositions = useRef(new WeakMap<HTMLElement, [number, number]>());
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef(view);
@@ -107,26 +116,105 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     setPending(true);
     try {
       const data = await kbCardsGraph(libraryId);
-      if (!alive()) return;
+      if (!alive()) return false;
       setGraph({ cards: data.cards, links: data.links });
-      void kbCardReviewQueue(libraryId).then(setQueue).catch(() => setQueue([]));
+      void kbCardReviewQueue(libraryId).then(data => { if (alive()) setQueue(data); }).catch(() => { if (alive()) setQueue([]); });
       setError(null);
       setSelected(current => (current && data.cards.some(card => card.cardId === current) ? current : null));
+      return true;
     } catch (reason) {
-      if (!alive()) return;
+      if (!alive()) return false;
       if (isDenied(reason)) { setGraph(null); setSelected(null); }
       setError({ kind: isDenied(reason) ? 'denied' : 'error', message: String(reason) });
+      return false;
     } finally {
       if (alive()) setPending(false);
     }
   }, [libraryId]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || refresh === 0) return;
     let alive = true;
     void load(() => alive);
     return () => { alive = false; };
-  }, [visible, revision, refresh, load]);
+  }, [refresh, load, visible]);
+
+  useEffect(() => {
+    if (autoState?.phase !== 'running' && autoState?.phase !== 'cancelling') return;
+    const started = performance.now();
+    setAutoSeconds(0);
+    const timer = setInterval(() => setAutoSeconds(Math.floor((performance.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [autoState?.phase === 'running' || autoState?.phase === 'cancelling']);
+
+  // One opening/manual request is exactly one bounded backend round. File
+  // fingerprints decide incrementality; UI lifecycle never marks a document done.
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    const controller = new AbortController();
+    const runId = crypto.randomUUID();
+    setAutoState(null);
+    setQuality(null); setQueue([]); setSelected(null); setNotice('');
+    void (async () => {
+      if (!await load(() => alive) || !alive) return;
+      try {
+        const key = String(revision ?? '');
+        const last = lastRechecks.get(libraryId);
+        if (!last || key !== last.revision || !key || Date.now() - last.at >= 10 * 60_000) {
+          try {
+            const check = await kbCardRecheck(libraryId);
+            if (!alive) return;
+            if (!check.failed) lastRechecks.set(libraryId, { revision: key, at: Date.now() });
+            if (check.relocated || check.stale) await load(() => alive);
+          } catch (reason) {
+            if (isDenied(reason)) throw reason;
+            // The existing graph remains usable; extraction has independent
+            // authorization and per-document failure accounting.
+          }
+        }
+        if (!alive) return;
+        autoTask.current = { library: libraryId, runId, controller };
+        setAutoState({ phase: 'running', done: 0, total: 0, created: 0, failed: 0, remaining: 0, error: '' });
+        const apply = (result: AutoRunSummary) => {
+          if (!alive) return;
+          setAutoState(current => ({ phase: current?.phase === 'cancelling' ? 'cancelling' : 'running', done: result.documentsAttempted, total: result.documentsTotal - result.documentsSkipped, created: result.created, failed: result.failed.length, remaining: result.documentsRemaining, error: '' }));
+          if (result.documentsDone) void load(() => alive);
+        };
+        const result = await kbCardsAutoRun(libraryId, runId, apply, undefined, controller.signal);
+        if (!alive) return;
+        if (autoTask.current?.runId === runId) autoTask.current = null;
+        setAutoState({ phase: result.cancelled ? 'cancelled' : 'done', done: result.documentsAttempted, total: result.documentsTotal - result.documentsSkipped, created: result.created, failed: result.failed.length, remaining: result.documentsRemaining, error: '' });
+        await load(() => alive);
+      } catch (reason) {
+        if (!alive) return;
+        if (isDenied(reason)) { setGraph(null); setSelected(null); setError({ kind: 'denied', message: String(reason) }); setAutoState(null); }
+        else setAutoState(current => ({ phase: String(reason).includes('KB_CARD_CANCELLED') ? 'cancelled' : 'failed', done: current?.done ?? 0, total: current?.total ?? 0, created: current?.created ?? 0, failed: current?.failed ?? 0, remaining: current?.remaining ?? 0, error: String(reason) }));
+      } finally {
+        if (autoTask.current?.runId === runId) autoTask.current = null;
+      }
+    })();
+    return () => { alive = false; controller.abort(); };
+  }, [visible, libraryId, revision, autoRequest, load]);
+
+  useEffect(() => () => { for (const timer of scrollTimers.current.values()) clearTimeout(timer); scrollTimers.current.clear(); }, []);
+  const cancelAuto = () => {
+    const task = autoTask.current;
+    if (!task) return;
+    setAutoState(current => current ? { ...current, phase: 'cancelling' } : current);
+    task.controller.abort();
+  };
+  const runAuto = () => { if (!autoTask.current) setAutoRequest(value => value + 1); };
+  const onScroll = (event: React.UIEvent<HTMLElement>) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || !target.matches('.cg-body,.cg-panel-body,.cg-dialog-body')) return;
+    const previous = scrollPositions.current.get(target) ?? [0, 0];
+    if (previous[0] === target.scrollTop && previous[1] === target.scrollLeft) return;
+    scrollPositions.current.set(target, [target.scrollTop, target.scrollLeft]);
+    target.classList.add('scrolling');
+    clearTimeout(scrollTimers.current.get(target));
+    scrollTimers.current.set(target, setTimeout(() => { target.classList.remove('scrolling'); scrollTimers.current.delete(target); }, 700));
+  };
 
   const active = useMemo(() => {
     const cards = graph?.cards ?? [];
@@ -140,7 +228,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
   }, [graph, entityFilter]);
 
   const { positions, hubIds } = useMemo(() => layout(active), [active]);
-  const selectedCard = active.find(card => card.cardId === selected) ?? null;
+  const selectedCard = active.find(card => card.cardId === selected) ?? queue.find(card => card.cardId === selected) ?? null;
   const relations = useMemo(() => {
     if (!selectedCard || !graph) return [];
     return graph.links.filter(link => link.fromCardId === selectedCard.cardId || link.toCardId === selectedCard.cardId);
@@ -203,7 +291,8 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
       for (const [cardId, point] of ordered) {
         const card = active.find(item => item.cardId === cardId);
         if (!card) continue;
-        const color = TYPE_META[card.cardType]?.color ?? '#2b6cf6';
+        const token = TYPE_META[card.cardType]?.color ?? 'var(--primary)';
+        const color = getComputedStyle(container).getPropertyValue(token.slice(4, -1)).trim() || '#1f5ee6';
         const radius = nodeRadius(card);
         const isHub = hubIds.has(card.cardId);
         if (isHub) {
@@ -233,14 +322,16 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
         const y = item.point.y + nodeRadius(item.card) + 15;
         if (placed.some(other => Math.abs(other.y - y) < 21 && Math.abs(other.x - item.point.x) < (other.w + widthText) / 2 + 8)) continue;
         placed.push({ x: item.point.x, y, w: widthText });
-        ctx.fillStyle = 'rgba(31,35,41,.92)';
+        ctx.fillStyle = getComputedStyle(container).getPropertyValue('--ink').trim() || '#1a1f27';
         ctx.fillText(label, item.point.x, y);
       }
     };
     draw();
     const observer = new ResizeObserver(draw);
     observer.observe(container);
-    return () => observer.disconnect();
+    const themeObserver = new MutationObserver(draw);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
+    return () => { observer.disconnect(); themeObserver.disconnect(); };
   }, [active, positions, graph, selected, view, hubIds, entityFilter]);
 
   useEffect(() => {
@@ -307,15 +398,6 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     } catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
     finally { setBusy(false); }
   };
-  const runExtract = async () => {
-    setBusy(true); setNotice('');
-    try {
-      const summary = await kbCardsExtract(libraryId, noteId ?? null);
-      setNotice(`已生成 ${summary.created} 张候选卡${summary.skipped ? `，跳过重复 ${summary.skipped} 张` : ''}`);
-      setRefresh(value => value + 1);
-    } catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
-    finally { setBusy(false); }
-  };
   const runSearch = async () => {
     if (!searchText.trim()) { setSearchResult(null); return; }
     try { setSearchResult(await kbCardsSearch(libraryId, searchText.trim())); } catch { setSearchResult({ query: searchText, hubs: [], cards: [], fallback: true }); }
@@ -349,20 +431,41 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
 
   if (!visible) return null;
   const title = pending && !graph ? '正在读取卡片…' : error ? (error.kind === 'denied' ? '当前无权查看这个知识库的卡片。' : '暂时无法读取卡片图。') : null;
-  return <section className="card-graph" ref={host} aria-label="知识卡片图">
-    <canvas ref={canvas} tabIndex={0} aria-label="知识卡片星链：拖动旋转，滚轮缩放，点击卡片查看详情" />
-    <div className="cg-top">
+  return <section className="card-graph" ref={host} aria-label="知识卡片图" onScrollCapture={onScroll}>
+    <canvas ref={canvas} tabIndex={0} aria-label="知识卡片星链：拖动旋转，滚轮缩放，点击卡片查看详情" onKeyDown={event => {
+      if (event.key === 'Escape') { setSelected(null); return; }
+      if (event.key === 'Enter' || event.key.startsWith('Arrow')) { event.preventDefault(); const index = active.findIndex(card => card.cardId === selected); const direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1; setSelected(active[(index + direction + active.length) % active.length]?.cardId ?? null); }
+    }} />
+    {error?.kind !== 'denied' && <div className="cg-top">
       <div className="cg-title">知识卡片图<span>实体已并入卡片</span></div>
       <div className="cg-legend" role="group" aria-label="按类型筛选">{TYPE_ORDER.map(type => <span key={type}><i style={{ background: TYPE_META[type].color }} />{TYPE_META[type].label}</span>)}</div>
       <input className="cg-search" value={searchText} placeholder="搜卡片或方法…" onChange={event => setSearchText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void runSearch(); }} aria-label="检索卡片" />
-      <button type="button" className="btn sm cg-review" onClick={() => void runExtract()} disabled={busy}>规则抽取</button>
+      <button type="button" className="btn sm cg-review" onClick={runAuto} disabled={busy || autoState?.phase === 'running' || autoState?.phase === 'cancelling'}>自动整理</button>
       <button type="button" className="btn sm cg-review" onClick={() => void runModelExtract()} disabled={busy}>模型抽取</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openFaces()}>面</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openQuality()}>质量</button>
       <button type="button" className="btn sm cg-review" onClick={() => void openQueue()}>待审阅<b>{queue.length || ''}</b></button>
       <button type="button" className="btn sm cg-review" onClick={() => void openRecycle()}>回收站</button>
-    </div>
-    {notice && <div className="cg-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
+    </div>}
+    {notice && !autoState && <div className="cg-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
+    {autoState && (autoState.phase === 'running' || autoState.phase === 'cancelling') && <div className="cg-notice" data-kind="auto" role="status">
+      <span className="cg-spin" aria-hidden="true" />
+      <span>正在自动整理卡片 · <b>{autoState.done}/{autoState.total || '…'}</b> 篇</span>
+      <span className="cg-elapsed" aria-hidden="true">{`已等待 ${autoSeconds} 秒`}</span>
+      <span className="spacer" />
+      <button type="button" className="btn sm" onClick={cancelAuto} disabled={autoState.phase === 'cancelling'}>{autoState.phase === 'cancelling' ? '正在取消…' : '取消整理'}</button>
+    </div>}
+    {autoState && autoState.phase !== 'running' && autoState.phase !== 'cancelling' && <div className="cg-notice" data-kind="auto" role="status">
+      {autoState.phase === 'cancelled'
+        ? <span>已取消整理，已生成的 {autoState.created} 张卡片保留</span>
+        : autoState.phase === 'failed'
+          ? <span>本轮 {autoState.failed || 1} 篇文档整理失败：{autoState.error.replace(/^[A-Z_]+:\s*/, '')}</span>
+          : <span>{autoState.remaining > 0 ? `已整理 ${autoState.done} 篇，剩余 ${autoState.remaining} 篇将在下次继续` : autoState.done > 0 ? `已自动整理 ${autoState.done} 篇，生成 ${autoState.created} 张卡片` : '卡片已是最新'}{autoState.failed ? `；本轮 ${autoState.failed} 篇文档整理失败` : ''}</span>}
+      <span className="spacer" />
+      {(autoState.phase === 'cancelled' || autoState.remaining > 0) && <button type="button" className="btn sm" onClick={runAuto}>继续整理</button>}
+      {autoState.failed > 0 && <button type="button" className="btn sm" onClick={() => void openQuality()}>在质量看板查看</button>}
+      <button type="button" className="btn sm" onClick={() => setAutoState(null)}>关闭</button>
+    </div>}
     {searchResult && <aside className="cg-panel" aria-label="卡片检索结果">
       <header><h2>检索 · {searchResult.query}</h2><button type="button" className="btn sm" aria-label="关闭检索结果" onClick={() => setSearchResult(null)}>×</button></header>
       <div className="cg-panel-body">
@@ -372,12 +475,13 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     </aside>}
     {entityFilter && <div className="cg-filter"><span>只看提到「{entityFilter}」的卡片</span><button type="button" aria-label="清除实体筛选" onClick={() => setEntityFilter(null)}>×</button></div>}
     {title && <div className="cg-state" role={error ? 'alert' : 'status'}><p>{title}</p>{error?.kind === 'error' && <button type="button" className="btn sm" onClick={() => setRefresh(value => value + 1)}>重试</button>}</div>}
-    {!pending && !error && !active.length && <div className="cg-state" role="status"><p>还没有卡片。</p><p className="caption">从文档选区新建第一张卡，或把编纂页拆为卡片。</p></div>}
-    <button type="button" className="btn sm cg-create" disabled={!noteId} title={noteId ? '用当前文档新建卡片' : '先在左侧目录选择一篇文档'} onClick={() => setCreating(true)}>新建卡片</button>
+    {!pending && !error && !active.length && <div className="cg-state" role="status"><p>还没有卡片。</p><p className="caption">打开视图会自动整理，无需手动抽取。</p></div>}
+    {error?.kind !== 'denied' && <button type="button" className="btn sm cg-create" disabled={!noteId} title={noteId ? '用当前文档新建卡片' : '先在左侧目录选择一篇文档'} onClick={() => setCreating(true)}>新建卡片</button>}
     {selectedCard && <aside className="cg-sheet" aria-label="卡片详情">
       <header><h2>{selectedCard.title}</h2><button type="button" className="btn sm" aria-label="关闭卡片详情" onClick={() => setSelected(null)}>×</button></header>
-      <div className="cg-body" onScroll={event => { const target = event.currentTarget; target.classList.add('scrolling'); window.clearTimeout((target as HTMLElement & { _t?: number })._t); (target as HTMLElement & { _t?: number })._t = window.setTimeout(() => target.classList.remove('scrolling'), 700); }}>
-        <p className="cg-meta">{TYPE_META[selectedCard.cardType].label}卡 · {selectedCard.status}{selectedCard.hubIds.length ? ' · 枢纽成员' : ''}</p>
+      <div className="cg-body">
+        <p className="cg-meta">{TYPE_META[selectedCard.cardType].label}卡 · {({ active: '生效', stale: '证据已过期', proposed: '待接受', draft: '草稿', superseded: '已被取代', retracted: '已撤回' })[selectedCard.status]}{selectedCard.hubIds.length ? ' · 枢纽成员' : ''}</p>
+        {selectedCard.status === 'stale' && <p><span className="cg-stale">⚠ 证据已过期</span></p>}
         {selectedCard.qualifier && <p className="cg-qualifier">成立条件 <b>{selectedCard.qualifier}</b></p>}
         <p>{selectedCard.body}</p>
         {!!selectedCard.entities.length && <div className="cg-entities"><span>提到的实体</span>{selectedCard.entities.map(name => <button type="button" key={name} aria-pressed={entityFilter === name} onClick={() => setEntityFilter(entityFilter === name ? null : name)}>{name}</button>)}</div>}
@@ -397,7 +501,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     </aside>}
     {queueOpen && <aside className="cg-panel" aria-label="待审阅卡片">
       <header><h2>待审阅卡片 {queue.length ? `· ${queue.length}` : ''}</h2><button type="button" className="btn sm" aria-label="关闭待审阅" onClick={() => setQueueOpen(false)}>×</button></header>
-      <div className="cg-panel-body" onScroll={event => { const target = event.currentTarget; target.classList.add('scrolling'); window.clearTimeout((target as HTMLElement & { _t?: number })._t); (target as HTMLElement & { _t?: number })._t = window.setTimeout(() => target.classList.remove('scrolling'), 700); }}>{queue.length ? <ul>{queue.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setQueueOpen(false); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.relativeUri}</small></button><button type="button" className="btn sm" onClick={() => { void kbCardSetStatus(libraryId, card.cardId, 'active').then(() => { setQueue(items => items.filter(item => item.cardId !== card.cardId)); setRefresh(value => value + 1); }); }}>接受</button></li>)}</ul> : <p className="caption">没有待审阅的候选卡。</p>}</div>
+      <div className="cg-panel-body">{queue.length ? <ul>{queue.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setQueueOpen(false); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.relativeUri}</small></button><button type="button" className="btn sm" onClick={() => { void kbCardSetStatus(libraryId, card.cardId, 'active').then(() => { setQueue(items => items.filter(item => item.cardId !== card.cardId)); setRefresh(value => value + 1); }); }}>接受</button></li>)}</ul> : <p className="caption">没有待审阅的候选卡。</p>}</div>
     </aside>}
     {recycle && <aside className="cg-panel" aria-label="卡片回收站">
       <header><h2>卡片回收站</h2><button type="button" className="btn sm" aria-label="关闭卡片回收站" onClick={() => setRecycle(null)}>×</button></header>
@@ -422,7 +526,9 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
           <li><b>{Math.round(quality.anchorCurrentRate * 100)}%</b><span>锚点命中</span></li>
           <li><b>{Math.round(quality.hubCoverage * 100)}%</b><span>枢纽覆盖</span></li>
           <li><b>{quality.duplicateAssertions}</b><span>重复断言</span></li>
+          <li><b>{quality.autoFailed ?? 0}</b><span>整理失败</span></li>
         </ul>
+        {!!quality.autoFailures?.length && <ul>{quality.autoFailures.map(failure => <li key={failure.noteId}><span>{failure.relativeUri}<small>{failure.reason}</small></span></li>)}</ul>}
         <p className="caption">数值来自实时查询；锚点命中为逐字复核。</p>
         <button type="button" className="btn sm" disabled={busy} onClick={() => void promoteEntities()}>提升高频实体为概念卡</button>
       </div>

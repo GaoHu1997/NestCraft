@@ -38,11 +38,13 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            let startup_started = std::time::Instant::now();
             // V10-ISO-01：在任何旧根／系统应用目录解析和迁移前固定既有 smoke 模式。
             let startup_mode = storage_layout::StartupMode::from_env();
             commands::servers::deployment::release::initialize_host(startup_mode);
             let smoke = startup_mode.is_smoke();
             let dir = storage_layout::root().map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+            let data_root_ms = startup_started.elapsed().as_millis();
             // 迁移来源按优先级：上次切换前的数据根 > 系统应用数据目录；合并式迁移幂等不覆盖。
             // 启动同步段只迁核心数据（含数据库）；chat/<cli>-profiles 可达数 GB，放后台续传，
             // 避免跨盘复制阻塞窗口消息循环、被系统判为「未响应」（BUG-001）。
@@ -55,13 +57,13 @@ pub fn run() {
             for name in storage_layout::CATEGORIES { let _ = std::fs::create_dir_all(dir.join(name)); }
             commands::fs::document::save::initialize_recovery(dir.join("editor"))
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
-            // CR-055 FEAT-007：启动时按保留策略（最近 32 条 / 7 天）静默回收已终态保存的
-            // backup/temp/journal。失败不影响启动——材料只是诊断与恢复线索，不参与保存正确性。
-            let _ = commands::fs::document::save::gc_materials(Default::default());
+            let storage_ready_ms = startup_started.elapsed().as_millis();
             // TAURI_SMOKE=1：冒烟测试模式，使用独立隔离库（默认每次全新）并触发前端套件。
             // SMOKE_KEEP_DB=1：保留上次冒烟库——用于 CR-037「重启后仍属原会话」续接验证。
             let db_path = startup_mode.prepare_database(&dir);
             db::init(&db_path)?;
+            commands::chat::start_title_backfill(app.handle().clone());
+            let database_ready_ms = startup_started.elapsed().as_millis();
             commands::servers::initialize_change_events(app.handle());
             commands::execution::worker::initialize_host(app.handle().clone())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
@@ -75,6 +77,7 @@ pub fn run() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             browser::initialize(app.handle().clone());
             commands::knowledge::onlyoffice::prewarm();
+            let host_ready_ms = startup_started.elapsed().as_millis();
             // CR-092：首启幂等创建内置「个人记忆库」（sourceKind='personal-memory'）与 memory/{画像,记忆,日志}。
             if !smoke {
                 if let Ok(guard) = db::conn() {
@@ -184,7 +187,13 @@ pub fn run() {
             }
             // 窗口与数据库就绪后再做后台续传，避免和启动同步段争 IO。
             commands::orchestration::scheduler::start(app.handle().clone());
-            storage_layout::log_startup(&dir, "setup finished; window ready");
+            let setup_ready_ms = startup_started.elapsed().as_millis();
+            storage_layout::log_startup(&dir, &format!(
+                "setup finished; window ready; data_root_ms={data_root_ms} storage_ready_ms={storage_ready_ms} database_ready_ms={database_ready_ms} host_ready_ms={host_ready_ms} setup_ready_ms={setup_ready_ms}"
+            ));
+            std::thread::spawn(|| {
+                let _ = commands::fs::document::save::gc_materials(Default::default());
+            });
             if !smoke { storage_layout::spawn_deferred_migration(dir.clone(), deferred); }
             Ok(())
         })
@@ -209,6 +218,8 @@ pub fn run() {
             commands::orchestration::orchestration_plan_prepare,
             commands::orchestration::orchestration_ai_draft,
             commands::orchestration::orchestration_cron_preview,
+            commands::orchestration::orchestration_start,
+            commands::orchestration::orchestration_schedule_current,
             commands::orchestration::orchestration_run_now,
             commands::orchestration::orchestration_run_list,
             commands::orchestration::orchestration_run_get,
@@ -274,6 +285,8 @@ pub fn run() {
             commands::projects::delete_project,
             commands::projects::read_requirements_ipc,
             commands::projects::read_requirement_sources_ipc,
+            commands::requirement_orchestration::requirement_orchestration_preview,
+            commands::requirement_orchestration::requirement_orchestration_generate,
             commands::projects::read_doc,
             commands::projects::write_doc,
             // 文件系统（编码区）
@@ -417,8 +430,11 @@ pub fn run() {
             commands::chat::chat_sessions_page,
             commands::chat::chat_session_create,
             commands::chat::chat_session_get,
+            commands::chat_worktree::chat_worktree_status,
+            commands::chat_worktree::chat_worktree_set,
             commands::chat::chat_session_set_permission,
             commands::chat::chat_session_update,
+            commands::chat::chat_session_generate_title,
             commands::chat::chat_session_delete,
             commands::chat::chat_session_pin,
             commands::chat::chat_session_fork,
@@ -511,6 +527,8 @@ pub fn run() {
             commands::knowledge::cards::kb_card_hub_members,
             commands::knowledge::cards::kb_card_review_queue,
             commands::knowledge::cards::kb_cards_extract,
+            commands::knowledge::cards::kb_cards_auto_run,
+            commands::knowledge::cards::kb_card_recheck,
             commands::knowledge::cards::kb_cards_extract_model,
             commands::knowledge::cards::kb_cards_search,
             commands::knowledge::cards::kb_cards_quality,

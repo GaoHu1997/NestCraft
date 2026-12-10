@@ -48,13 +48,17 @@ window.CR085Settings = (() => {
   }
   function probe() {
     const t=document.createElement('template');t.innerHTML=clean(L.probeSection(),'probe');
+    // UI-CR140-014-v1：目标选择与历史共用一条工具栏；保留完整检测状态与历史行为。
+    const toolbar=t.content.querySelector('.probe-pick'), history=t.content.querySelector('.probe-hist-wrap');
+    if(toolbar && history) { toolbar.classList.add('cr140-probe-toolbar'); toolbar.append(history); t.content.querySelector('.probe-head')?.remove(); }
     t.content.querySelectorAll('#probe-model option[value]').forEach(o=>{const p=D.settings.providers.find(p=>p.id===store.probe.providerId),m=p?.models.find(m=>m.id===o.value);if(m)o.textContent=m.name;});
     const result=t.content.querySelector('.probe-result'), st=Screens.probeState(), r=st.result;
     const identity = st.phase === 'running' || st.phase === 'done' ? st.requestIdentity : D.settings.general.chat?.identity;
-    const mode = st.phase === 'history' ? '未记录（历史记录）' : identity?.enabled === true
+    const mode = st.phase === 'history' ? (r?.clientIdentity === 'default' ? '默认（未模拟）' : '未记录（历史记录）') : identity?.enabled === true
       ? ({codex: 'Codex', claude: 'Claude'}[identity.preset] || '默认（未模拟）') : '默认（未模拟）';
     t.content.querySelector('.probe-pick')?.insertAdjacentHTML('afterend', `<div class="caption c108-probe-identity">客户端身份：${esc(mode)}</div>`);
-    if(result){result.className='probe-result c85-result';result.innerHTML=`<div class="c85-result-grid"><div><span class="c85-result-label" data-fixed-label="status">状态</span><b>${st.phase==='running'?'检测中':r?'已检测':'待检测'}</b></div><div><span class="c85-result-label" data-fixed-label="score">评分</span><b>${r?esc(r.score):'—'} <small>/ 100</small></b></div><div><span class="c85-result-label" data-fixed-label="grade">等级</span><b>${r?esc(r.grade):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="verdict">真伪</span><b>${r?esc(r.verdict):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="channel">渠道</span><b>${r?esc(r.channel):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="duration">耗时</span><b>${r?esc(r.duration):'—'}</b></div></div><div class="c85-result-summary">${esc(st.phase==='running'?`已检测 ${st.done} / 20`:r?.summary||'')}</div>${st.phase==='running'?`<progress class="c85-probe-progress" max="20" value="${st.done}" aria-label="检测进度"></progress>`:''}`;}
+    const ratingAvailable = r && r.ratingAvailable !== false;
+    if(result){result.className='probe-result c85-result';result.innerHTML=`<div class="c85-result-grid"><div><span class="c85-result-label" data-fixed-label="status">状态</span><b>${st.phase==='running'?'检测中':r?ratingAvailable?'已检测':'证据不足':'待检测'}</b></div><div><span class="c85-result-label" data-fixed-label="score">评分</span><b>${ratingAvailable?`${esc(r.score)} <small>/ 100</small>`:'—'}</b></div><div><span class="c85-result-label" data-fixed-label="grade">等级</span><b>${ratingAvailable?esc(r.grade):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="verdict">真伪</span><b>${r?esc(r.verdict):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="channel">渠道</span><b>${r?esc(r.channel):'—'}</b></div><div><span class="c85-result-label" data-fixed-label="duration">耗时</span><b>${r?esc(r.duration):'—'}</b></div></div><div class="c85-result-summary">${esc(st.phase==='running'?`已检测 ${st.done} / 20`:r?.summary||'')}</div>${st.phase==='running'?`<progress class="c85-probe-progress" max="20" value="${st.done}" aria-label="检测进度"></progress>`:''}`;}
     return t.innerHTML;
   }
   function content(tab){

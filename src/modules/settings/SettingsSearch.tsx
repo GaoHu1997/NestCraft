@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api";
 import { useToast } from "@/components/ui";
 import { errMsg } from "./shared";
@@ -13,7 +13,7 @@ const ENGINE_META: Record<string, { name: string; free: boolean; desc: string }>
   tavily: { name: "Tavily", free: false, desc: "AI 优化结果，支持时间过滤；未配置密钥时会跳过。" },
 };
 
-type TestState = { state: "running" | "ok" | "fail" | "skip"; text: string; meta?: string };
+type TestState = { state: "waiting" | "running" | "ok" | "fail" | "skip"; text: string; meta?: string };
 
 const MARKETS: { id: string; label: string }[] = [
   { id: "zh-CN", label: "zh-CN · 中国大陆" },
@@ -43,6 +43,10 @@ export function SettingsSearch() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, TestState>>({});
   const [testing, setTesting] = useState(false);
+  const testBusy = useRef(false);
+  const testRevision = useRef(0);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; testRevision.current++; }; }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -126,32 +130,30 @@ export function SettingsSearch() {
     }
   };
 
-  const runTest = async (id: string): Promise<void> => {
-    setTests((prev) => ({ ...prev, [id]: { state: "running", text: "测试中…" } }));
-    try {
-      const r = await api.searchEngineTest(id);
-      if (r.ok) {
-        setTests((prev) => ({ ...prev, [id]: { state: "ok", text: "成功", meta: `${r.count ?? 0} 条 · ${r.elapsedMs ?? 0}ms` } }));
-      } else if (r.failureClass === "auth") {
-        setTests((prev) => ({ ...prev, [id]: { state: "skip", text: `已跳过：${r.message}` } }));
-      } else {
-        setTests((prev) => ({ ...prev, [id]: { state: "fail", text: `失败（${r.failureClass ?? "unknown"}）`, meta: r.message } }));
-      }
-    } catch (e) {
-      setTests((prev) => ({ ...prev, [id]: { state: "fail", text: "测试失败", meta: errMsg(e) } }));
-    }
-  };
-
-  const testAll = async () => {
-    if (testing) return;
+  // 同步门禁防快速双击；固定本批引擎，后台最多两路，不阻塞窗口。
+  const runTests = async (ids: string[]) => {
+    if (testBusy.current || saving || !ids.length) return;
+    testBusy.current = true;
+    const revision = ++testRevision.current;
     setTesting(true);
-    try {
-      for (const id of engines.slice()) {
-        await runTest(id);
+    setTests(Object.fromEntries(ids.map(id => [id, { state: "waiting" as const, text: "等待中" }])));
+    const current = () => alive.current && revision === testRevision.current;
+    const update = (id: string, result: TestState) => { if (current()) setTests(prev => ({ ...prev, [id]: result })); };
+    let cursor = 0;
+    const worker = async () => {
+      while (current() && cursor < ids.length) {
+        const id = ids[cursor++];
+        update(id, { state: "running", text: "测试中…" });
+        try {
+          const r = await api.searchEngineTest(id);
+          update(id, r.ok ? { state: "ok", text: "成功", meta: `${r.count ?? 0} 条 · ${r.elapsedMs ?? 0}ms` }
+            : r.failureClass === "auth" ? { state: "skip", text: `已跳过：${r.message}` }
+            : { state: "fail", text: `失败（${r.failureClass ?? "unknown"}）`, meta: r.message });
+        } catch (e) { update(id, { state: "fail", text: "测试失败", meta: errMsg(e) }); }
       }
-    } finally {
-      setTesting(false);
-    }
+    };
+    try { await Promise.all([worker(), worker()]); }
+    finally { testBusy.current = false; if (current()) setTesting(false); }
   };
 
   if (loading) return <p className="set-caption">加载搜索配置中…</p>;
@@ -163,7 +165,10 @@ export function SettingsSearch() {
       </p>
     );
 
-  const resultIds = engines.filter((id) => tests[id]);
+  const resultIds = Object.keys(tests);
+  const summary = testing ? "正在测试已保存配置，最多两个引擎同时进行…" : resultIds.length
+    ? `${resultIds.length} 个引擎：${resultIds.filter(id => tests[id].state === "ok").length} 成功 · ${resultIds.filter(id => tests[id].state === "fail").length} 失败 · ${resultIds.filter(id => tests[id].state === "skip").length} 跳过`
+    : "测试使用已保存配置；结果显示在对应引擎下方。";
 
   return (
     <div className="set-search">
@@ -174,12 +179,13 @@ export function SettingsSearch() {
             <h3 id="ss-engines-title">
               搜索引擎 <span className="set-caption">{engines.length} / {order.length} 启用</span>
             </h3>
-            <p className="set-caption">按列表顺序回退：首选失败后尝试下一个。用 ▲▼ 调整顺序；停用的引擎不参与搜索与回退。</p>
+            <p className="set-caption">按列表顺序回退：首选失败后尝试下一个。拖动或用 ▲▼ 调整顺序；停用的引擎不参与搜索与回退。</p>
           </div>
-          <button className="btn sm" type="button" id="test-all" disabled={engines.length === 0 || testing} onClick={() => void testAll()}>
+          <button className="btn sm" type="button" id="test-all" disabled={engines.length === 0 || testing || saving} onClick={() => void runTests(engines.slice())}>
             {testing ? "测试中…" : "测试全部引擎"}
           </button>
         </div>
+        <p className="ss-test-summary set-caption" role="status">{summary}</p>
         <div className="ss-engines">
           {order.map((id) => {
             const meta = ENGINE_META[id] ?? { name: id, free: false, desc: "" };
@@ -211,7 +217,7 @@ export function SettingsSearch() {
                     </div>
                     <p>{meta.desc}</p>
                   </div>
-                  <button className="btn sm" type="button" disabled={!enabled || testing} onClick={() => void runTest(id)}>测试</button>
+                  <button className="btn sm" type="button" disabled={!enabled || testing || saving} onClick={() => void runTests([id])}>测试</button>
                   {!meta.free ? (
                     <button className="ss-caret" type="button" aria-expanded={expanded === id} aria-label={`展开 ${meta.name} 配置`} onClick={() => setExpanded(expanded === id ? null : id)}>⌄</button>
                   ) : (
@@ -219,6 +225,11 @@ export function SettingsSearch() {
                   )}
                   <SettingsSwitch checked={enabled} label={`${enabled ? "停用" : "启用"} ${meta.name}`} onChange={() => toggle(id)} />
                 </div>
+                {t && <div className={`ss-inline-result ${t.state}`} role="status">
+                  <span className={`ss-dot ${t.state === "ok" ? "ok" : t.state === "fail" ? "bad" : t.state === "skip" ? "skip" : "run"}`} />
+                  <span>{t.text}{t.meta ? ` · ${t.meta}` : ""}</span>
+                  {t.state === "fail" && <button className="btn sm" type="button" disabled={!enabled} onClick={() => setEngines(prev => prev.filter(engine => engine !== id))}>{enabled ? "禁用" : "已停用"}</button>}
+                </div>}
                 {expanded === id && !meta.free && (
                   <div className="ss-config">
                     <div className="row"><label>API 地址</label><input className="ss-input mono" value={tavilyBase} onChange={(e) => setTavilyBase(e.target.value)} aria-label="Tavily API 地址" /></div>
@@ -267,32 +278,6 @@ export function SettingsSearch() {
         <p className="set-caption" style={{ marginTop: 8 }}>0 表示不缓存。回退命中的结果缓存时间更短，便于首选引擎恢复后尽快取到真实结果。</p>
       </section>
 
-      {/* 测试结果 */}
-      {resultIds.length > 0 && (
-        <section className="ss-card" aria-labelledby="ss-results-title">
-          <div className="ss-card-head">
-            <div>
-              <h3 id="ss-results-title">引擎测试结果</h3>
-              <p className="set-caption">{testing ? "正在逐个测试已启用引擎（互不影响）" : `共 ${resultIds.length} 个引擎`}</p>
-            </div>
-          </div>
-          <ul className="ss-results">
-            {resultIds.map((id) => {
-              const t = tests[id];
-              const meta = ENGINE_META[id] ?? { name: id, free: false, desc: "" };
-              return (
-                <li key={id}>
-                  <span className={"ss-dot " + (t.state === "ok" ? "ok" : t.state === "fail" ? "bad" : t.state === "skip" ? "skip" : "run")} />
-                  <span><b>{meta.name}</b> <span className="msg">{t.text}</span></span>
-                  <span className="msg">{t.meta ?? ""}</span>
-                  {t.state === "fail" && <button className="btn sm" type="button" onClick={() => toggle(id)}>禁用</button>}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
       {/* 说明 */}
       <section className="ss-card ss-note" aria-labelledby="ss-note-title">
         <h3 id="ss-note-title">说明</h3>
@@ -306,10 +291,10 @@ export function SettingsSearch() {
 
       {/* 底部动作 */}
       <div className="ss-actions">
-        <p className="set-caption">改动在点击保存后生效；测试不会保存配置。</p>
+        <p className="set-caption">改动在点击保存后生效；测试使用已保存配置，不会保存草稿。</p>
         <span className="grow" />
-        <button className="btn" type="button" disabled={saving} onClick={() => void load()}>还原</button>
-        <button className="btn primary" type="button" disabled={saving} onClick={() => void save()}>{saving ? "保存中…" : "保存搜索配置"}</button>
+        <button className="btn" type="button" disabled={saving || testing} onClick={() => { setTests({}); void load(); }}>还原</button>
+        <button className="btn primary" type="button" disabled={saving || testing} onClick={() => void save()}>{saving ? "保存中…" : "保存搜索配置"}</button>
       </div>
     </div>
   );

@@ -1,322 +1,220 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import type { FlowDefinition, FlowEdge, FlowNode, NodeRun, ValidationIssue } from "./types";
-import { isParallelBranch, nodeLabels, reverseDefaultConfig, statusLabels, usesExecutionCli } from "./types";
+import { isParallelBranch, isSixStepReverse, nodeLabels, reworkTargetIds, statusLabels, usesExecutionCli } from "./types";
+import { useStableOverflowGutter } from "./useStableOverflowGutter";
 
+export interface FlowViewport {
+  scale: number; left: number; top: number;
+  horizontalOffset?: number; viewportWidth?: number; outerWidth?: number; worldWidth?: number;
+}
 export interface FlowCanvasHandle {
   zoom: (action: "in" | "out" | "fit") => void;
   focus: (id: string) => void;
+  getViewport: () => FlowViewport;
+  restoreViewport: (value: FlowViewport) => void;
 }
 
 interface Props {
-  definition: FlowDefinition;
-  selected: string | null;
-  onSelect: (id: string | null) => void;
-  onChange: (definition: FlowDefinition) => void;
-  readonly?: boolean;
-  runs?: NodeRun[];
-  issues?: ValidationIssue[];
+  definition: FlowDefinition; selected: string | null; onSelect: (id: string | null) => void;
+  onChange: (definition: FlowDefinition) => void; readonly?: boolean; runs?: NodeRun[]; issues?: ValidationIssue[];
   onInsertAfter?: (nodeId: string, edgeId: string, anchor: DOMRect) => void;
-  onDelete?: (nodeId: string) => void;
-  onNormalize?: (nodeId: string) => void;
+  onDelete?: (nodeId: string) => void; onNormalize?: (nodeId: string) => void;
+  onScaleChange?: (percent: number) => void;
 }
 
-interface PositionedNode {
-  node: FlowNode;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  depth: number;
-}
-
-interface Layout {
-  nodes: PositionedNode[];
-  byId: Map<string, PositionedNode>;
-  width: number;
-  height: number;
-  parallelLayers: Array<{ y: number; count: number }>;
-}
-
-const NODE_GAP = 26;
-const LAYER_GAP = 58;
+interface Position { node: FlowNode; x: number; y: number; width: number; height: number }
 export const nodeIcons: Record<string, IconName> = { start: "play", exec: "terminal", review: "checkCircle", branch: "branch", join: "gitMerge", system: "sliders", human: "user", end: "check" };
+const nodeSymbols: Record<string, string> = { start: "▶", exec: "›_", review: "✓", branch: "◇", join: "⑂", end: "■" };
+const cliLabel = (cli: string) => ({ codex: "Codex", claude: "Claude", grok: "Grok" })[cli] ?? cli;
 
-function nodeWidth(kind: string): number {
-  return kind === "start" || kind === "end" ? 166 : 404;
-}
-
-function nodeHeight(kind: string): number {
-  return kind === "start" || kind === "end" ? 36 : 146;
-}
-
-function computeLayout(definition: FlowDefinition, availableWidth: number): Layout {
-  const nodes = definition.nodes;
-  const indegree = new Map<string, number>();
-  const outgoing = new Map<string, string[]>();
-  for (const node of nodes) {
-    indegree.set(node.id, 0);
-    outgoing.set(node.id, []);
-  }
-  for (const edge of definition.edges) {
-    if (!indegree.has(edge.from) || !indegree.has(edge.to)) continue;
-    indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1);
-    outgoing.get(edge.from)?.push(edge.to);
-  }
-  const start = nodes.find(node => node.type === "start");
-  const depth = new Map<string, number>();
-  for (const node of nodes) depth.set(node.id, 0);
-  const queue = nodes.filter(node => (indegree.get(node.id) ?? 0) === 0).map(node => node.id);
-  if (start && !queue.includes(start.id)) queue.unshift(start.id);
-  const visited = new Set<string>();
-  while (queue.length) {
-    const id = queue.shift() as string;
-    if (visited.has(id)) continue;
-    visited.add(id);
-    for (const target of outgoing.get(id) ?? []) {
-      depth.set(target, Math.max(depth.get(target) ?? 0, (depth.get(id) ?? 0) + 1));
-      const next = (indegree.get(target) ?? 0) - 1;
-      indegree.set(target, next);
-      if (next <= 0) queue.push(target);
+function computeLayout(definition: FlowDefinition) {
+  const levels = new Map(definition.nodes.map(node => [node.id, 0]));
+  const normal = definition.edges.filter(edge => edge.kind !== "return");
+  for (let index = 0; index < definition.nodes.length; index++) {
+    let changed = false;
+    for (const edge of normal) {
+      const level = levels.get(edge.from), target = levels.get(edge.to);
+      if (level == null || target == null || level < target) continue;
+      levels.set(edge.to, level + 1); changed = true;
     }
+    if (!changed) break;
   }
-  nodes.forEach((node, index) => {
-    if (!visited.has(node.id)) depth.set(node.id, index);
+  const groups = new Map<number, FlowNode[]>();
+  definition.nodes.forEach(node => { const level = levels.get(node.id) ?? 0; groups.set(level, [...(groups.get(level) ?? []), node]); });
+  const columns = Math.max(1, ...[...groups.values()].map(row => row.length));
+  const reverse = isSixStepReverse(definition);
+  const returns = definition.edges.filter(edge => edge.kind === "return").flatMap(edge => {
+    const targets = reverse ? [...new Set(reworkTargetIds(definition.nodes.find(node => node.id === edge.from)))].filter(id => levels.has(id)) : [];
+    return (targets.length ? targets : [edge.to]).map(to => ({ edge, to, directed: targets.length > 0 }));
   });
-  const layers = new Map<number, FlowNode[]>();
-  for (const node of nodes) {
-    const level = depth.get(node.id) ?? 0;
-    const rows = layers.get(level) ?? [];
-    rows.push(node);
-    layers.set(level, rows);
-  }
-  for (const rows of layers.values()) {
-    rows.sort((left, right) => left.x - right.x || left.title.localeCompare(right.title, "zh-CN"));
-  }
-  const maxColumns = Math.max(1, ...Array.from(layers.values(), rows => rows.length));
-  const narrow = availableWidth < 620;
-  const width = narrow ? Math.max(240, availableWidth - 24) : Math.max(452, maxColumns * (292 + NODE_GAP) + 56);
-  const positioned: PositionedNode[] = [];
-  const parallelLayers: Array<{ y: number; count: number }> = [];
-  let cursor = 30;
-  for (const [level, rows] of [...layers.entries()].sort((left, right) => left[0] - right[0])) {
-    const maxHeight = Math.max(...rows.map(node => nodeHeight(node.type)));
-    const ids = new Set(rows.map(node => node.id));
-    const incoming = definition.edges.filter(edge => ids.has(edge.to));
-    if (level > 0 && rows.length > 1 && incoming.length > 0 && incoming.every(edge => !edge.condition)) {
-      parallelLayers.push({ y: cursor - 25, count: rows.length });
-    }
-    rows.forEach((node, index) => {
-      const itemWidth = Math.min(nodeWidth(node.type), rows.length > 1 && !narrow ? 292 : width - 24);
-      const itemHeight = nodeHeight(node.type);
-      positioned.push({
-        node,
-        x: width / 2 + (narrow ? 0 : (index - (rows.length - 1) / 2) * (292 + NODE_GAP)) - itemWidth / 2,
-        y: cursor + (maxHeight - itemHeight) / 2 + (narrow ? index * (maxHeight + LAYER_GAP) : 0),
-        width: itemWidth,
-        height: itemHeight,
-        depth: level,
-      });
+  const routes = [...normal.map(edge => ({ edge, to: edge.to, directed: false, lane: undefined })),
+    ...returns.map((route, index) => ({ ...route, lane: reverse ? index : undefined }))];
+  const width = Math.max(700, columns * 310 + 200) + (reverse ? Math.max(200, returns.length * 25 + 30) : 0);
+  const positions: Position[] = [];
+  let cursor = 20;
+  for (const [, row] of [...groups.entries()].sort(([left], [right]) => left - right)) {
+    row.forEach((node, index) => {
+      const terminal = node.type === "start" || node.type === "end";
+      const nodeWidth = terminal ? 148 : 258;
+      positions.push({ node, x: width / 2 + (index - (row.length - 1) / 2) * 310 - nodeWidth / 2, y: cursor, width: nodeWidth, height: terminal ? 44 : 86 });
     });
-    cursor += (maxHeight + LAYER_GAP) * (narrow ? rows.length : 1);
+    cursor += Math.max(...row.map(node => ["start", "end"].includes(node.type) ? 44 : 86)) + 53;
   }
-  return {
-    nodes: positioned,
-    byId: new Map(positioned.map(item => [item.node.id, item])),
-    width,
-    height: Math.max(360, cursor + 34),
-    parallelLayers,
-  };
+  return { width, height: Math.max(250, cursor + 15), positions, routes, reverse, byId: new Map(positions.map(item => [item.node.id, item])) };
 }
 
-function nodeSummary(node: FlowNode): string {
-  const config = node.config;
-  const prompt = String(config.prompt ?? "").replace(/\s+/g, " ").trim();
-  const rationale = String(config.rationale ?? "").replace(/\s+/g, " ").trim();
-  if (prompt) return prompt.slice(0, 96) + (prompt.length > 96 ? "…" : "");
-  if (rationale) return rationale.slice(0, 96) + (rationale.length > 96 ? "…" : "");
-  if (node.type === "start") return config.trigger === "cron" ? `定时 ${String(config.cron ?? "")}` : "手动触发 · 不调用模型";
-  if (node.type === "end") return "仅在明确确认后完成，不代替需求验收";
-  if (node.type === "review") {
-    const members = Array.isArray(config.members) ? config.members.length : 0;
-    return `${members || 2} 位评审 · ${String(config.rule ?? "all_pass")}`;
+function subtitle(node: FlowNode, definition: FlowDefinition): string {
+  if (node.type === "branch" && !isParallelBranch(node)) {
+    if (node.config.onReturnLimit === "continue") return `通过继续 · 最多${Number(node.config.maxReturns ?? 3) + 1}轮含首轮`;
+    const target = definition.edges.find(edge => edge.from === node.id && edge.kind === "return");
+    return `通过继续 · 不通过返回${definition.nodes.find(item => item.id === target?.to)?.title ?? "指定上游"}`;
   }
-  if (node.type === "branch") return isParallelBranch(node) ? String(config.strategy ?? "全部分支并行执行，完成后汇聚") : String(config.expression ?? "等待设置条件");
-  if (node.type === "join") return "等待全部被激活的上游完成";
-  if (node.type === "human") return String(config.passRule || "由本机用户核对后决定，AI 不代签");
-  if (node.type === "system") return String(config.outputLabel || "按已冻结输入执行本地规则，不调用模型");
-  return "等待配置";
+  if (node.type === "branch") return String(node.config.strategy || "全部分支并行执行");
+  if (node.type === "join" && !usesExecutionCli(node)) return "等待所有上游完成";
+  if (node.type === "system") return String(node.config.outputLabel || "按本地规则执行");
+  if (node.type === "human") return "本机用户核对";
+  const member = node.type === "review" && Array.isArray(node.config.members) ? node.config.members[0] as Record<string, unknown> | undefined : undefined;
+  return `${cliLabel(String(member?.cli || node.config.cli || "待选择 CLI"))} · ${String(member?.model || node.config.model || "待选择模型")}`;
 }
 
-function executorLabel(node: FlowNode): string {
-  const config = node.config;
-  if (usesExecutionCli(node)) {
-    return [String(config.cli ?? "待配置 CLI"), String(config.permission ?? "plan")].filter(Boolean).join(" · ");
+function pathFor(edge: FlowEdge, from: Position, to: Position, outside: number, lane?: number): string {
+  if (edge.kind === "return") {
+    if (lane !== undefined) return `M ${from.x + from.width} ${from.y + from.height / 2} H ${outside} V ${to.y - 21 - lane * 3} H ${to.x + to.width / 2} V ${to.y}`;
+    return `M ${from.x + from.width} ${from.y + from.height / 2} H ${outside} V ${to.y + to.height / 2} H ${to.x + to.width}`;
   }
-  if (node.type === "review") {
-    const members = Array.isArray(config.members) ? config.members : [];
-    return members.map(member => String((member as Record<string, unknown>).cli ?? "待配置")).join(" · ") || "待配置评审成员";
-  }
-  if (node.type === "start") return config.trigger === "cron" ? "系统 · 定时" : "系统 · 自动";
-  if (node.type === "end") return "人工门";
-  if (node.type === "human") return "本机用户 · 人工确认";
-  if (node.type === "system") return "本地规则 · 不调用模型";
-  if (node.type === "branch") return isParallelBranch(node) ? "全部并行执行" : "按条件选择一路";
-  return "系统 · 汇聚";
-}
-
-function kindLabel(node: FlowNode): string {
-  return nodeLabels[node.type];
-}
-
-function edgePath(from: PositionedNode, to: PositionedNode): string {
-  const startX = from.x + from.width / 2;
-  const startY = from.y + from.height;
-  const endX = to.x + to.width / 2;
-  const endY = to.y;
-  if (Math.abs(startX - endX) < 1) return `M ${startX} ${startY} V ${endY}`;
-  const middleY = startY + Math.max(18, (endY - startY) / 2);
-  return `M ${startX} ${startY} V ${middleY} H ${endX} V ${endY}`;
+  const startX = from.x + from.width / 2, endX = to.x + to.width / 2;
+  const middle = (from.y + from.height + to.y) / 2;
+  return `M ${startX} ${from.y + from.height} V ${middle} H ${endX} V ${to.y}`;
 }
 
 export const FlowCanvas = forwardRef<FlowCanvasHandle, Props>(function FlowCanvas(props, ref) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  useStableOverflowGutter(scroll);
   const [scale, setScale] = useState(1);
-  const [availableWidth, setAvailableWidth] = useState(900);
-  const autoFit = useRef(true);
-  const layout = useMemo(() => computeLayout(props.definition, availableWidth), [props.definition, availableWidth]);
+  const scaleRef = useRef(scale); scaleRef.current = scale;
+  const horizontalOffset = useRef(0);
+  const viewport = useRef<{ width: number; outerWidth: number; worldWidth: number; worldHeight: number; scale: number; left: number; visible: boolean } | null>(null);
+  const pendingRestore = useRef<FlowViewport | null>(null);
+  const marker = useId().replace(/:/g, "");
+  const layout = useMemo(() => computeLayout(props.definition), [props.definition]);
+  const worldWidth = useRef(layout.width); worldWidth.current = layout.width;
   const runs = useMemo(() => new Map((props.runs ?? []).map(run => [run.nodeId, run])), [props.runs]);
-  const issueNodes = useMemo(() => new Set((props.issues ?? []).map(issue => issue.focus).filter(Boolean) as string[]), [props.issues]);
-  const outgoing = useMemo(() => {
-    const map = new Map<string, FlowEdge[]>();
-    for (const edge of props.definition.edges) {
-      map.set(edge.from, [...(map.get(edge.from) ?? []), edge]);
-    }
-    return map;
-  }, [props.definition.edges]);
-  const selectedEdge = props.definition.edges.find(edge => edge.id === props.selected) ?? null;
-  const reverseTemplate = reverseDefaultConfig(props.definition);
-  const projectProfile = reverseTemplate?.initialProfile as { facets?: Record<string, string> } | undefined;
-
-  const fit = () => {
-    const element = scrollRef.current;
+  const invalid = useMemo(() => new Set((props.issues ?? []).map(issue => issue.focus)), [props.issues]);
+  const alignViewport = () => {
+    const element = scroll.current;
     if (!element) return;
-    // 纵向流程优先保持可读的 100%，仅按宽度收缩，剩余高度交给画布滚动。
-    const next = Math.min(1, Math.max(0.6, (element.clientWidth - 12) / layout.width));
-    setScale(Number.isFinite(next) ? next : 1);
-  };
-
-  useImperativeHandle(ref, () => ({
-    zoom: action => {
-      if (action === "fit") {
-        autoFit.current = true;
-        fit();
+    const width = element.clientWidth;
+    if (!width) { if (viewport.current) viewport.current.visible = false; return; }
+    const outerWidth = element.getBoundingClientRect().width;
+    const currentScale = scaleRef.current, currentWorldWidth = worldWidth.current;
+    const centeredLeft = Math.max(0, (currentWorldWidth * currentScale - width) / 2);
+    const restore = pendingRestore.current;
+    if (restore && restore.scale === currentScale) {
+      const hasAnchor = typeof restore.horizontalOffset === "number" && Number.isFinite(restore.horizontalOffset);
+      const sameWidth = restore.outerWidth === undefined ? restore.viewportWidth === width : restore.outerWidth === outerWidth;
+      const sameGeometry = sameWidth && restore.worldWidth === currentWorldWidth;
+      element.scrollLeft = hasAnchor && !sameGeometry ? centeredLeft + restore.horizontalOffset! * currentScale : restore.left;
+      element.scrollTop = restore.top;
+      horizontalOffset.current = hasAnchor ? restore.horizontalOffset! : (element.scrollLeft - centeredLeft) / currentScale;
+      pendingRestore.current = null;
+    } else {
+      const previous = viewport.current;
+      if (previous && previous.outerWidth === outerWidth && previous.worldWidth === currentWorldWidth && previous.worldHeight === layout.height && previous.scale === currentScale) {
+        if (previous.visible && previous.width === width) return;
+        // 原生滚动轨道变化或画布重新显示时，沿用原滚动位置。
+        element.scrollLeft = previous.left;
       } else {
-        autoFit.current = false;
-        setScale(current => Math.min(1.4, Math.max(0.5, current + (action === "in" ? 0.1 : -0.1))));
+        // 布局或图发生变化时，按图中心恢复世界坐标中的水平偏移。
+        element.scrollLeft = Math.max(0, Math.min(element.scrollWidth - width, centeredLeft + horizontalOffset.current * currentScale));
       }
-    },
+    }
+    viewport.current = { width, outerWidth, worldWidth: currentWorldWidth, worldHeight: layout.height, scale: currentScale, left: element.scrollLeft, visible: true };
+  };
+  const alignViewportRef = useRef(alignViewport); alignViewportRef.current = alignViewport;
+  const rememberHorizontalScroll = () => {
+    const element = scroll.current, previous = viewport.current;
+    if (!element || !previous?.visible || !element.clientWidth || previous.width !== element.clientWidth || previous.scale !== scaleRef.current || previous.worldWidth !== worldWidth.current) return;
+    if (element.scrollLeft === previous.left || element.getBoundingClientRect().width !== previous.outerWidth) return;
+    const centeredLeft = Math.max(0, (worldWidth.current * scaleRef.current - element.clientWidth) / 2);
+    horizontalOffset.current = (element.scrollLeft - centeredLeft) / scaleRef.current;
+    previous.left = element.scrollLeft;
+  };
+  const fit = () => setScale(Math.min(1, Math.max(.4, ((scroll.current?.clientWidth ?? layout.width) - 16) / layout.width)));
+  useEffect(() => { props.onScaleChange?.(Math.round(scale * 100)); }, [scale, props.onScaleChange]);
+  useImperativeHandle(ref, () => ({
+    zoom: action => { if (action === "fit") fit(); else setScale(value => Math.min(1.5, Math.max(.4, value + (action === "in" ? .1 : -.1)))); },
     focus: id => {
-      const element = scrollRef.current?.querySelector<HTMLElement>(`[data-flow-id="${CSS.escape(id)}"]`);
+      const element = scroll.current?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`);
       element?.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
       element?.focus({ preventScroll: true });
     },
-  }), [layout.height, layout.width]);
-
+    getViewport: () => {
+      alignViewportRef.current();
+      rememberHorizontalScroll();
+      return { scale: scaleRef.current, left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0,
+        horizontalOffset: horizontalOffset.current, viewportWidth: scroll.current?.clientWidth ?? 0,
+        outerWidth: scroll.current?.getBoundingClientRect().width, worldWidth: worldWidth.current };
+    },
+    restoreViewport: value => {
+      pendingRestore.current = value;
+      setScale(value.scale);
+      if (scaleRef.current === value.scale) alignViewportRef.current();
+    },
+  }), [layout.width]);
+  // 父容器从会话隐藏态恢复时scale/图宽可能不变，提交后就消费恢复请求，不等待Observer通知。
+  useLayoutEffect(() => { alignViewportRef.current(); });
   useEffect(() => {
-    if (!autoFit.current || !scrollRef.current) return;
-    const frame = requestAnimationFrame(fit);
-    return () => cancelAnimationFrame(frame);
-  }, [layout.width, layout.height]);
-
-  useEffect(() => {
-    const element = scrollRef.current;
+    const element = scroll.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => {
-      setAvailableWidth(element.clientWidth);
-      if (autoFit.current) fit();
-    });
+    const observer = new ResizeObserver(() => alignViewportRef.current());
     observer.observe(element);
     return () => observer.disconnect();
-  }, [layout.width, layout.height]);
-
-  const scaledWidth = Math.max(1, layout.width * scale);
-  const scaledHeight = Math.max(1, layout.height * scale);
-  return <div className="orch-flow-scroll" ref={scrollRef} data-scale={Math.round(scale * 100)} aria-label="纵向流程画布，点击节点打开配置抽屉">
-    <div className="orch-flow-stage" style={{ width: scaledWidth, height: scaledHeight }}>
-      <div className="orch-flow-canvas" style={{ width: layout.width, height: layout.height, transform: `scale(${scale})` }}
-        onClick={event => { if (event.target === event.currentTarget) props.onSelect(null); }}>
-        <svg className="orch-flow-edges" width={layout.width} height={layout.height} aria-hidden="true">
-          <defs>
-            <marker id="orch-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 0 L 10 5 L 0 10 z" className="orch-flow-arrow" />
-            </marker>
-          </defs>
-          {props.definition.edges.map(edge => {
-            const from = layout.byId.get(edge.from), to = layout.byId.get(edge.to);
+  }, []);
+  return <div className="orch-flow-scroll" ref={scroll} tabIndex={0} data-scale={Math.round(scale * 100)} onScroll={rememberHorizontalScroll} aria-label={props.readonly ? "运行流程图" : "流程编辑画布"}>
+    <div className="orch-flow-stage" style={{ width: layout.width * scale, height: layout.height * scale }}>
+      <div className="orch-flow-canvas" style={{ width: layout.width, height: layout.height, transform: `scale(${scale})` }} onClick={event => { if (event.target === event.currentTarget) props.onSelect(null); }}>
+        <svg className="orch-flow-edges" width={layout.width} height={layout.height} aria-label="节点依赖与评审退回连线">
+          <defs>{["normal", "return", "passed"].map(kind => <marker key={kind} id={`${marker}-${kind}`} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7" className={`orch-flow-arrow ${kind}`} /></marker>)}</defs>
+          {layout.routes.map(({ edge, to: target, directed, lane }) => {
+            const from = layout.byId.get(edge.from), to = layout.byId.get(target);
             if (!from || !to) return null;
-            const path = edgePath(from, to);
-            const active = selectedEdge?.id === edge.id;
-            return <g key={edge.id} className={`orch-flow-edge${active ? " on" : ""}`}>
-              <path d={path} className="orch-flow-edge-hit" tabIndex={0} role="button" aria-label={`连线 ${from.node.title} 到 ${to.node.title}`}
-                onClick={() => props.onSelect(edge.id)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect(edge.id); } }} />
-              <path d={path} className="orch-flow-edge-line" markerEnd="url(#orch-flow-arrow)" />
+            const kind = edge.kind === "return" ? "return" : from.node.type === "branch" && !isParallelBranch(from.node) ? "passed" : "normal";
+            const outside = lane === undefined ? Math.max(from.x + from.width, to.x + to.width) + 65 : layout.width - 25 * (lane + 1);
+            const path = pathFor(edge, from, to, outside, lane);
+            const selected = props.selected === edge.id;
+            const middle = (from.y + from.height + to.y) / 2;
+            const outcome = edge.condition === "true" ? from.node.config.onReturnLimit === "continue" ? "通过／耗尽携问题继续" : "通过" : "不通过";
+            const returnLabel = directed ? `未到上限 · 补${to.node.title}` : from.node.config.onReturnLimit === "continue" ? "未到上限 · 返回补充" : "不通过 · 返回修改";
+            return <g key={`${edge.id}:${target}`} className={`orch-flow-edge ${kind}${selected ? " on" : ""}`}>
+              {!props.readonly && <path d={path} className="orch-flow-edge-hit" role="button" tabIndex={0} aria-label={`连线 ${from.node.title} 到 ${to.node.title}`} onClick={() => props.onSelect(directed ? from.node.id : edge.id)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect(directed ? from.node.id : edge.id); } }} />}
+              <path d={path} className="orch-flow-edge-line" markerEnd={`url(#${marker}-${kind})`} />
+              {kind === "return" ? <text className="orch-flow-edge-text" x={outside + 9} y={from.y - 15} transform={`rotate(-90 ${outside + 9} ${from.y - 15})`}>{returnLabel}</text> : edge.condition && <text className="orch-flow-edge-text" x={to.x + to.width / 2 + 13} y={middle + 4}>{outcome}</text>}
             </g>;
           })}
         </svg>
-        {layout.parallelLayers.map(layer => <div className="orch-flow-parallel" key={`parallel-${layer.y}`} style={{ top: layer.y, left: "50%" }}>
-          <span>并行分片 {layer.count} 路 · 全部完成后合并</span>
-        </div>)}
-        {layout.nodes.map((item, index) => {
-          const node = item.node;
-          const run = runs.get(node.id);
-          const status = run?.status;
-          const facet = typeof node.config.reverseRequiredFacet === "string" ? node.config.reverseRequiredFacet : "";
-          const previewStatus = facet && !status ? projectProfile?.facets?.[facet] : undefined;
-          const statusLabel = facet && status === "skipped" ? "不适用" : status && (statusLabels[status] ?? status);
-          const facetLabel = previewStatus === "present" ? "初步适用"
-            : previewStatus === "absent" ? "初步不适用" : "待探查";
-          const selected = props.selected === node.id;
-          const invalid = issueNodes.has(node.id);
-          const edges = outgoing.get(node.id) ?? [];
-          const parentBranch = props.definition.edges.some(edge => edge.to === node.id && props.definition.nodes.some(parent => parent.id === edge.from && parent.type === "branch"));
-          const canInsert = Boolean(props.onInsertAfter) && !props.readonly && node.type !== "end" && edges.length === 1 && node.type !== "branch" && !parentBranch;
-          const cli = node.config.cli ? String(node.config.cli) : "";
-          const permission = node.config.permission ? String(node.config.permission) : "";
-          return <div className={`orch-flow-node-wrap type-${node.type}`} key={node.id} style={{ left: item.x, top: item.y, width: item.width, height: item.height }}>
-            <button type="button" className={`orch-flow-node type-${node.type}${selected ? " sel" : ""}${invalid ? " invalid" : ""}${status ? ` st-${status}` : ""}`}
-              data-flow-id={node.id} data-node-id={node.id} data-st={status ?? ""} aria-pressed={selected}
-              aria-label={`${nodeLabels[node.type]}：${node.title}${statusLabel ? `，${statusLabel}` : ""}`}
-              onClick={() => props.onSelect(node.id)}>
-              <span className="orch-flow-node-head"><span className="orch-flow-kind-icon"><Icon name={nodeIcons[node.type]} size={18} /></span><span className="orch-flow-head-copy"><small>{kindLabel(node)}</small><b className="orch-flow-node-title">{node.title}</b></span></span>
-              <span className="orch-flow-node-summary">{nodeSummary(node)}</span>
-              <span className="orch-flow-node-meta">
-                <span className="orch-flow-step">#{index + 1}</span>
-                <span className="orch-flow-tag kind">{nodeLabels[node.type]}</span>
-                {node.type === "review" && <span className="orch-flow-tag">独立复核</span>}
-                {node.type === "end" && <span className="orch-flow-tag human">人工确认</span>}
-                {cli && <span className="orch-flow-tag cli">{cli}</span>}
-                {permission && <span className="orch-flow-tag permission">{permission}</span>}
-                {reverseTemplate && facet && !status && <span className="orch-flow-tag" title="启动后按冻结源码确认此分片是否适用">{facetLabel}</span>}
-                {statusLabel && <span className="orch-flow-tag status">{statusLabel}</span>}
-              </span>
-              <span className="orch-flow-card-foot"><span>{executorLabel(node)}</span><span>{props.readonly ? "查看" : "配置"} <Icon name="chevronRight" size={12} /></span></span>
+        {layout.reverse && [["scan", "阶段一 · 需求取证与评审"], ["documents-fork", "阶段二 · 追踪资料并行生成与评审"]].map(([id, title]) => {
+          const position = layout.byId.get(id);
+          return position && <span key={id} className="orch-reverse-stage" style={{ top: position.y - 27, left: position.x - 75 }}>{title}</span>;
+        })}
+        {layout.positions.map(item => {
+          const node = item.node, run = runs.get(node.id);
+          const state = run?.attempt && run.attempt > 1 && ["running", "ready", "pending"].includes(run.status) ? "rework" : run?.status;
+          const terminal = node.type === "start" || node.type === "end";
+          const title = terminal ? nodeLabels[node.type] : node.title;
+          const accessibleTitle = terminal && node.title !== title ? `${title}，${node.title}` : title;
+          return <div key={node.id} className={`orch-flow-node-wrap type-${node.type}`} style={{ left: item.x, top: item.y, width: item.width, height: item.height }}>
+            <button type="button" data-flow-id={node.id} data-node-id={node.id} data-st={state ?? ""} title={terminal ? node.title : undefined} aria-pressed={props.selected === node.id} aria-label={`${accessibleTitle}${state ? `，${statusLabels[state] ?? state}` : ""}`} className={`orch-flow-node type-${node.type}${terminal ? " terminal" : ""}${props.selected === node.id ? " sel" : ""}${invalid.has(node.id) ? " invalid" : ""}${state ? ` st-${state}` : ""}`} onClick={() => props.onSelect(node.id)}>
+              <span className="orch-flow-node-head"><span className="orch-flow-kind-icon">{nodeSymbols[node.type] ? <span>{nodeSymbols[node.type]}</span> : <Icon name={nodeIcons[node.type]} size={14} />}</span><span className="orch-flow-node-title">{title}</span>{state && <span className="orch-flow-state">{statusLabels[state] ?? state}</span>}</span>
+              {!terminal && <span className="orch-flow-node-sub">{subtitle(node, props.definition)}</span>}
             </button>
-            {!props.readonly && node.type !== "start" && node.type !== "end" && <span className="orch-flow-card-actions">
-              {node.type === "exec" && props.onNormalize && <button type="button" aria-label={`规范「${node.title}」提示词`} onClick={() => props.onNormalize?.(node.id)}><Icon name="sparkles" size={13} /></button>}
-              {props.onDelete && node.type !== "join" && <button type="button" aria-label={`删除「${node.title}」`} onClick={() => props.onDelete?.(node.id)}><Icon name="trash" size={13} /></button>}
-            </span>}
-            {canInsert && <button type="button" className="orch-flow-insert" title="在此节点后插入执行节点" aria-label={`在「${node.title}」之后插入节点`}
-              onClick={event => props.onInsertAfter?.(node.id, edges[0].id, event.currentTarget.getBoundingClientRect())}>＋</button>}
           </div>;
         })}
-        {selectedEdge && (() => {
-          const from = layout.byId.get(selectedEdge.from), to = layout.byId.get(selectedEdge.to);
+        {!props.readonly && props.onInsertAfter && props.definition.edges.filter(edge => edge.kind !== "return").map(edge => {
+          const from = layout.byId.get(edge.from), to = layout.byId.get(edge.to);
           if (!from || !to) return null;
-          return <div className="orch-flow-edge-label" style={{ left: to.x + to.width / 2 + 8, top: from.y + from.height + Math.max(18, (to.y - from.y - from.height) / 2) - 12 }}>
-            <b>连线</b> {from.node.title} → {to.node.title}{selectedEdge.condition ? ` · ${selectedEdge.condition === "true" ? "通过" : "否则"}` : ""}
-          </div>;
-        })()}
+          return <button key={`insert-${edge.id}`} className="orch-flow-insert" style={{ left: to.x + to.width / 2 - 10.5, top: (from.y + from.height + to.y) / 2 - 10.5 }} aria-label={`在「${from.node.title}」之后插入节点`} onClick={event => props.onInsertAfter?.(from.node.id, edge.id, event.currentTarget.getBoundingClientRect())}>＋</button>;
+        })}
       </div>
     </div>
   </div>;

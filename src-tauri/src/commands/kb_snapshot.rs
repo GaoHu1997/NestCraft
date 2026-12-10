@@ -622,6 +622,7 @@ pub(super) fn stat_token(meta:&fs::Metadata)->String{
 fn walk_files(root_path:&Path,relative:&str,depth:usize,cancel:&AtomicBool,visit:&mut impl FnMut(&str)->Result<(),String>)->Result<(),String>{
     check_cancel(cancel)?;
     if depth>32{return Err("DEPTH_UNSUPPORTED: 库目录超过32层，未发布部分索引".into());}
+    if relative.split('/').any(files::is_card_namespace_component){return Ok(());}
     let mut root=files::SafeRoot::new(root_path)?;
     let path=root.parent(relative)?;
     let before=fs::metadata(&path).map_err(|e|e.to_string())?.modified().ok();
@@ -630,7 +631,7 @@ fn walk_files(root_path:&Path,relative:&str,depth:usize,cancel:&AtomicBool,visit
         let entry=entry.map_err(|e|e.to_string())?;
         let name=entry.file_name().into_string().map_err(|_|"PATH_ENCODING_INVALID")?;
         // These exclusions match the existing knowledge directory scanner.
-        if name==".git"||name=="node_modules"||name.starts_with(".nestcraft-kb-save-"){continue;}
+        if name==".git"||name=="node_modules"||name.starts_with(".nestcraft-kb-save-")||files::is_card_namespace_component(&name){continue;}
         let rel=files::child_uri(relative,&name)?;
         if rel.len()>16*1024{return Err("PATH_TOO_LARGE".into());}
         let meta=fs::symlink_metadata(entry.path()).map_err(|e|e.to_string())?;
@@ -1481,6 +1482,31 @@ mod snapshot_tests {
         for collision in [true,false]{let(f,stage,args)=project_fixture();let old=active_snapshot(&f.conn,&f.lib).unwrap().unwrap();let queued=super::super::compile_host::project::submit_conn(&f.conn,"project",&args,&stage).unwrap();let path=f.root.join(queued["path"].as_str().unwrap());
         if collision{fs::create_dir_all(path.parent().unwrap()).unwrap();fs::write(&path,"人工内容").unwrap();}else{let staged:String=f.conn.query_row("SELECT stagedPath FROM kb_compile_project",[],|r|r.get(0)).unwrap();fs::write(staged,"changed").unwrap();}
         assert!(project_build(&f,queued["operationId"].as_str().unwrap()).is_err());assert_eq!(active_snapshot(&f.conn,&f.lib).unwrap().unwrap().generation,old.generation);if collision{assert_eq!(fs::read_to_string(path).unwrap(),"人工内容");}else{assert!(!path.exists());}fs::remove_dir_all(stage).unwrap();}
+    }
+    #[test]
+    fn cr142_card_namespace_is_excluded_from_original_snapshot() {
+        let f = Fixture::new();
+        f.write("original.md", "original source needle");
+        f.write(".cards-style.md", "similar filename remains original");
+        fs::create_dir_all(f.root.join(".cards/nested")).unwrap();
+        f.write(".cards/authority.card.md", "card namespace must not be original source");
+        f.write(".cards/nested/derived.md", "nested card namespace must not be source");
+        f.write(".cards/.card-write-test.pending", "uncommitted derived card");
+        #[cfg(windows)]
+        let _locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).write(true).share_mode(0)
+                .open(f.root.join(".cards/.card-write-test.pending")).unwrap()
+        };
+        let spec = f.build();
+        let paths = {
+            let mut q = f.conn.prepare("SELECT relativeUri FROM kb_snap_member WHERE libraryId=?1 AND generation=?2 ORDER BY relativeUri").unwrap();
+            q.query_map(params![f.lib, spec.generation], |r| r.get::<_, String>(0)).unwrap()
+                .collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(paths, vec![".cards-style.md", "original.md"]);
+        assert!(f.search("original source needle").0.iter().any(|h| h.relative_uri == "original.md"));
+        assert!(f.search("card namespace").0.is_empty());
     }
     #[test]
     fn canonical_pdf_docx_search_locator_reuse_both_engines(){

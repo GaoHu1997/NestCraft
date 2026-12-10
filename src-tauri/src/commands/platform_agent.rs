@@ -20,8 +20,21 @@ pub(crate) fn approve_platform_tool(session_id: &str, request_id: &str, decision
 }
 pub(crate) fn invalidate_approvals(session: &str) { policy::invalidate(session); }
 pub(crate) fn browser_approval_epoch(session: &str) -> u64 { policy::approval_epoch(session) }
+pub(crate) async fn request_cli_builtin_approval(
+    session: &str,
+    turn: &str,
+    tool_id: &str,
+    name: &str,
+    args: &Value,
+    channel: &tauri::ipc::Channel<Value>,
+    abort: &tokio::sync::watch::Receiver<bool>,
+    child: Option<(&str, u64)>,
+) -> Result<u64, String> {
+    let child = child.ok_or("原工具缺少子代次身份，未提交审批")?;
+    policy::request_child_approval(session, turn, tool_id, name, args, channel, abort, Some(child)).await
+}
 pub(crate) use policy::track_background;
-pub(crate) use policy::{is_write_tool, Permission};
+pub(crate) use policy::{is_write_tool, Permission, ParentPermissionSnapshot};
 pub(crate) fn unknown_operations(conn:&rusqlite::Connection,session:&str)->Result<Vec<Value>,String>{policy::unknown_operations(conn,session)}
 pub(crate) fn reconcile_operation(conn:&rusqlite::Connection,session:&str,turn:&str,hash:&str,evidence:&str,confirmed:bool)->Result<(),String>{policy::reconcile(conn,session,turn,hash,evidence,confirmed)}
 
@@ -29,13 +42,15 @@ pub(crate) fn reconcile_operation(conn:&rusqlite::Connection,session:&str,turn:&
 mod context_runtime;
 #[path = "platform_permission.rs"]
 mod permission;
+#[path = "platform_image_input.rs"]
+mod image_input;
 
 pub(crate) fn uses_platform_approval(request_id: &str) -> bool {
     request_id.starts_with(permission::APPROVAL_PREFIX)
 }
 
-pub(crate) fn answer_platform_approval(request_id: &str, decision: &str) -> Result<(), String> {
-    permission::answer(request_id, decision)
+pub(crate) fn answer_platform_approval(session_id: &str, request_id: &str, decision: &str) -> Result<(), String> {
+    permission::answer(session_id, request_id, decision)
 }
 
 #[path = "platform_receipt.rs"]
@@ -729,10 +744,18 @@ fn mcp_tool_name(server_name: &str, tool: &str) -> String {
 /// 生成模型可见工具定义（每轮重读）：工作台目录全部启用项 + MCP 缓存工具 + 技能读取。
 /// CR-086：不再按固定白名单过滤——平台持有的能力与 CLI 通道同源。
 fn platform_tool_defs(conn: &rusqlite::Connection) -> Vec<PlatformTool> {
+    platform_tool_defs_inner(conn, None)
+}
+
+fn platform_tool_defs_inner(
+    conn: &rusqlite::Connection,
+    ctx: Option<&crate::commands::ai_tools::ToolContext>,
+) -> Vec<PlatformTool> {
     if !business_tools_enabled(conn) {return Vec::new();}
     let mut defs: Vec<PlatformTool> = crate::commands::ai_tools::workbench_tools()
         .into_iter()
-        .filter(|d| crate::commands::ai_tools::tool_enabled(conn, d.registry_id))
+        .filter(|d| crate::commands::ai_tools::tool_enabled(conn, d.registry_id)
+            && ctx.is_none_or(|ctx| crate::commands::ai_tools::image_tool_visible(conn, ctx, d)))
         .map(PlatformTool::from)
         .collect();
     for cached in crate::commands::capabilities::mcp_cached_tools(conn) {
@@ -780,7 +803,7 @@ pub(crate) fn subagent_tool_def() -> PlatformTool {
                 "task": {"type": "string", "description": "自包含任务说明（最多 16000 字符）；子代理看不到本会话上下文"},
                 "taskName": {"type": "string", "maxLength": 80, "description": "具体任务短名称，建议2～40字，如「检查登录回归」；完整任务仍放task中"},
                 "model": {"type": "string", "description": "可选：仅在用户点名模型时指定平台配置中的模型 ID 或供应商ID/模型ID。省略则按该 CLI 的任务模型槽和兜底模型选择，端点与密钥由平台注入。"},
-                "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "可选：权限档，默认 agent（codex workspace-write / claude acceptEdits）；grok 只支持 default/agent/full"}
+                "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "可选：仅在任务明确需要进一步限制时指定。省略时继承该 CLI 已保存的权限策略，并受本轮父权限上限约束；不要补入固定 agent 默认值。显式请求不能超过用户已保存授权或父上限。grok 只支持 default/agent/full。"}
             },
             "required": ["cli", "task"],
             "additionalProperties": false
@@ -848,7 +871,7 @@ fn platform_tool_defs_scoped(conn: &rusqlite::Connection, ctx: &crate::commands:
         // CR-095 / BUG-017: groups organize the prompt directory, not the
         // ordinary platform runtime's catalog. Keep capability switches here;
         // authorization and Feature boundaries are still checked at dispatch.
-        return platform_tool_defs(conn);
+        return platform_tool_defs_inner(conn, Some(ctx));
     }
     let project_id = ctx.project_id.as_deref();
     let session_id = ctx.session_id.as_deref();
@@ -863,7 +886,8 @@ fn platform_tool_defs_scoped(conn: &rusqlite::Connection, ctx: &crate::commands:
     let mut defs: Vec<PlatformTool> = crate::commands::ai_tools::workbench_tools()
         .into_iter()
         .filter(|d| crate::commands::ai_tools::tool_enabled(conn, d.registry_id) && allowed.contains(d.name)
-            && business_cr111::catalog_allows(conn, ctx, d.name))
+            && business_cr111::catalog_allows(conn, ctx, d.name)
+            && crate::commands::ai_tools::image_tool_visible(conn, ctx, d))
         .map(PlatformTool::from)
         .collect();
     if managed {
@@ -1022,6 +1046,20 @@ impl ToolOutcome {
     }
 
     fn journal_result(&self, name: &str) -> (&'static str, bool) {
+        // CR-141: this entry now waits for the original server approval and
+        // command result. A submission receipt is never command success.
+        if name == "ssh_exec" {
+            if let Ok(value) = serde_json::from_str::<Value>(&self.content) {
+                if value.get("requestId").and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
+                    match value.get("status").and_then(Value::as_str) {
+                        Some("succeeded") if value.get("executed") == Some(&Value::Bool(true)) => return ("succeeded", false),
+                        Some("failed" | "rejected" | "expired" | "invalidated" | "cancelled") => return ("failed", true),
+                        Some("pending" | "executing" | "unknown" | "missing") => return ("unknown", true),
+                        _ => {}
+                    }
+                }
+            }
+        }
         // The typed domain distinguishes a committed cancel request from a
         // confirmed remote stop. Keep its original body and fence replay, but
         // do not turn acceptance of the request into a tool transport error.
@@ -1086,6 +1124,7 @@ async fn run_business_tool(ctx: &crate::commands::ai_tools::ToolContext, name: &
             None=>ToolOutcome::error("当前运行环境不支持 MCP 调用"),
         };
     }
+    if *abort.borrow() { return ToolOutcome::error("发送已停止；工具未执行"); }
     let owned=ctx.clone();
     let name=name.to_string();let args=args.clone();let effect=policy::is_write_tool(&name);
     let guard=match ctx.session_id.as_deref().map(policy::track_background).transpose(){Ok(guard)=>guard,Err(error)=>return ToolOutcome::error(error)};
@@ -1094,6 +1133,60 @@ async fn run_business_tool(ctx: &crate::commands::ai_tools::ToolContext, name: &
     tokio::select! {
         result=task=>match result {Ok(result)=>result,Err(_)=>ToolOutcome::unknown("工具执行任务异常，结果未知")},
         _=wait_for_abort(&mut stopped)=>if effect {ToolOutcome::unknown("OPERATION_CANCELLED_UNKNOWN：本地工具结果未知，后台执行可能仍在收敛；未自动重放")}else{ToolOutcome::error("发送已停止")},
+    }
+}
+
+fn server_approval_outcome(view: Value) -> ToolOutcome {
+    match view.get("status").and_then(Value::as_str) {
+        Some("succeeded") if view.get("executed") == Some(&Value::Bool(true)) => ToolOutcome::delivered(view.to_string(), false),
+        Some("failed" | "rejected" | "expired" | "invalidated" | "cancelled") => ToolOutcome::delivered(view.to_string(), true),
+        _ => ToolOutcome::unknown(view.to_string()),
+    }
+}
+
+/// Only the host-owned ssh_exec pending receipt can enter this wait. Keep the
+/// journal claim alive until the same approval has a real execution terminal;
+/// never resubmit the command, and never keep a database lock across await.
+async fn settle_server_approval(
+    ctx: &crate::commands::ai_tools::ToolContext, call: &ToolCall, turn_id: &str,
+    result: ToolOutcome, channel: &tauri::ipc::Channel<Value>,
+    abort: &tokio::sync::watch::Receiver<bool>,
+    database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
+) -> ToolOutcome {
+    use crate::commands::servers::approvals::waiter;
+    if call.name != "ssh_exec" || result.is_error { return result; }
+    let Ok(value) = serde_json::from_str::<Value>(&result.content) else { return result; };
+    if value.get("needsApproval") != Some(&Value::Bool(true)) || value.get("status").and_then(Value::as_str) != Some("pending") {
+        return result;
+    }
+    let Some(request_id) = value.get("requestId").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+        return ToolOutcome::unknown("服务器已提交审批，但缺少可核验的请求身份；未重新执行操作");
+    };
+    let Some(session_id) = ctx.session_id.as_deref() else {
+        return ToolOutcome::unknown("服务器已提交审批，但父会话身份缺失；未重新执行操作");
+    };
+    let bound = with_platform_connection(database, |conn|
+        waiter::bind_to_turn(conn, request_id, ctx.project_id.as_deref(), session_id, turn_id, &call.id));
+    let binding = match bound {
+        Ok(binding) => binding,
+        Err(error) => return ToolOutcome::unknown(json!({"requestId":request_id,"status":"unknown",
+            "message":format!("无法关联原审批结果：{error}"),"replayAllowed":false}).to_string()),
+    };
+    let _=channel.send(json!({"type":"toolUpdate","toolId":call.id,"sessionId":session_id,
+        "turnId":turn_id,"content":"等待服务器审批及原命令执行结果…"}));
+    let view = waiter::wait_for_approval(&binding, abort, database, |event| {
+        channel.send(event).map_err(|_| "来源会话无法显示审批".into())
+    }).await;
+    match view {
+        Ok(view) => {
+            let _ = channel.send(waiter::settled_result_event(&binding, &view));
+            server_approval_outcome(view)
+        }
+        Err(error) => {
+            let _ = channel.send(waiter::settled_event(&binding, "unknown"));
+            ToolOutcome::unknown(json!({"requestId":request_id,"status":"unknown",
+                "message":error,"replayAllowed":false}).to_string())
+        }
     }
 }
 
@@ -1106,8 +1199,17 @@ async fn run_journaled_tool(ctx: &crate::commands::ai_tools::ToolContext, name: 
     database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
     checkpoint: Option<receipt::Input<'_>>,
     source: Option<(&context_runtime::Prepared,&context_runtime::SourceWriteFence)>) -> (ToolOutcome,Option<context_runtime::SourceAdvance>) {
-    run_journaled_tool_with(name,args,turn,turn_id,abort,approval,database,checkpoint,source,
+    run_journaled_tool_with(name,args,turn,turn_id,abort,approval,database,checkpoint,source,None,
         run_business_tool(ctx,name,args,app,abort,database)).await
+}
+
+fn platform_tool_permission(
+    conn: &rusqlite::Connection, session_id: &str, parent: Option<&ParentPermissionSnapshot>,
+) -> Result<Permission, String> {
+    let Some(parent) = parent else { return policy::permission(conn, session_id); };
+    if parent.runner != "platform" { return Err("会话运行时已变更，工具未执行".into()); }
+    parent.recheck(conn, session_id)?;
+    Permission::try_parse(Some(&parent.effective_permission))
 }
 
 async fn run_journaled_tool_with(
@@ -1116,12 +1218,13 @@ async fn run_journaled_tool_with(
     database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
     checkpoint: Option<receipt::Input<'_>>,
     source: Option<(&context_runtime::Prepared,&context_runtime::SourceWriteFence)>,
+    parent: Option<&ParentPermissionSnapshot>,
     execute: impl std::future::Future<Output=ToolOutcome>,
 ) -> (ToolOutcome,Option<context_runtime::SourceAdvance>) {
     let hash = policy::operation_hash(name,args);
     if *abort.borrow(){return (ToolOutcome::error("发送已停止；工具未执行"),None);}
     let claim = with_platform_connection(database, |conn| {
-        let current=policy::permission(conn,&turn.session_id)?;
+        let current=platform_tool_permission(conn,&turn.session_id,parent)?;
         if current==policy::Permission::Readonly || (current==policy::Permission::Limited && approval.is_none()) || approval.is_some_and(|epoch|epoch!=policy::approval_epoch(&turn.session_id)) {return Err("权限或审批已变化；工具未执行".into());}
         if !business_tools_enabled(conn) {return Err("工具已停用；未执行".into());}
         let enabled=platform_subagent_tool(name)
@@ -1190,7 +1293,8 @@ async fn run_platform_journaled_tool(mut context: Option<&mut context_runtime::P
     ctx: &crate::commands::ai_tools::ToolContext, call: &ToolCall, args: &Value,
     turn: &PlatformTurn, turn_id: &str, app: Option<&tauri::AppHandle>,
     abort: &tokio::sync::watch::Receiver<bool>, approval: Option<u64>,
-    messages: &[ChatMsg], outcome: &StreamOutcome, channel: &tauri::ipc::Channel<Value>)
+    messages: &[ChatMsg], outcome: &StreamOutcome, channel: &tauri::ipc::Channel<Value>,
+    parent: Option<&ParentPermissionSnapshot>)
     -> ToolOutcome {
     let mut fence=None;
     if context_runtime::source_write_tool(&call.name) {
@@ -1234,13 +1338,22 @@ async fn run_platform_journaled_tool(mut context: Option<&mut context_runtime::P
             return task.await.unwrap_or_else(|_| ToolOutcome::unknown("浏览器批次异常终止"));
         }
         if platform_subagent_tool(&call.name) {
-            run_subagent_tool(ctx, &turn.session_id, call, args, channel, abort, app).await
+            run_subagent_tool(ctx, &turn.session_id, turn_id, call, args, channel, abort, app, parent).await
+        } else if call.name == "ssh_exec" {
+            // 原轮身份与冻结提案首次落库即属于聊天，不能先进入全局运维队列再补绑。
+            // 共享入口复核正式 schema、项目／Feature、开关、权限与业务门禁；不从参数读取来源。
+            let result = match with_platform_connection(database,|conn|
+                crate::commands::ai_tools::submit_host_ssh_approval_on(conn,ctx,args,turn_id,&call.id)) {
+                Ok(value)=>ToolOutcome::delivered(value.to_string(),false),
+                Err(error)=>ToolOutcome::error(error),
+            };
+            settle_server_approval(ctx,call,turn_id,result,channel,abort,database).await
         } else {
             run_business_tool(ctx, &call.name, args, app, abort, database).await
         }
     };
     let (result,advance)=run_journaled_tool_with(&call.name,args,turn,turn_id,abort,approval,
-        database,checkpoint,source,execute).await;
+        database,checkpoint,source,parent,execute).await;
     if let Some(context)=context.as_deref_mut() {context.apply_source_advance(advance);}
     result
 }
@@ -1384,7 +1497,7 @@ fn resolve_platform_turn(
 }
 
 /// CR-071：所有上下文／摘要预检在user持久化之前；接纳后异步执行，与CLI通道返回语义一致。
-pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: tauri::ipc::Channel<Value>) -> Result<(),String> {
+pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: tauri::ipc::Channel<Value>,worktree_expected:Option<bool>) -> Result<(),String> {
     let (mut running,abort)=crate::commands::chat::reserve_turn(&payload.session_id)?;
     let session = {
         let guard = crate::db::conn()?;
@@ -1392,21 +1505,19 @@ pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: t
         crate::commands::chat::load_session(conn, &payload.session_id)?
     };
     let snapshot_policy = permission::Policy::from_session(&session, payload.permission_id.as_deref())?;
-    if let Some(requested)=payload.permission_id.as_deref().filter(|_| !session.permission_mode.as_deref().unwrap_or("").starts_with("platform:")) {
-        let normalized=match requested {"readonly"|"limited"|"full"=>requested,_=>return Err("平台会话权限值无效".into())};
-        let guard=crate::db::conn()?; let conn=guard.as_ref().ok_or("db not initialized")?;
-        let persisted:Option<String>=conn.query_row("SELECT permissionMode FROM session WHERE id=?1",[&session.id],|r|r.get(0)).map_err(|e|e.to_string())?;
-        if policy::Permission::parse(persisted.as_deref())!=policy::Permission::parse(Some(normalized)) {return Err("会话权限已变化，请刷新配置后重新发送".into());}
-    }
+    let parent = ParentPermissionSnapshot::from_values(&session.runner, session.permission_mode.as_deref(),
+        snapshot_policy.frozen_mode().map(Permission::as_str))?;
     let ctx=crate::commands::ai_tools::ToolContext {project_id:session.project_id.clone(),data_dir:crate::storage_layout::root()?,execution_feature_id:session.feature_id.clone(),session_id:Some(session.id.clone())};
     {
         let guard=crate::db::conn()?; let conn=guard.as_ref().ok_or("db not initialized")?;
         crate::commands::execution::worker::consumer_scope::recheck_platform_if_managed(conn,&ctx)?;
     }
     let managed=crate::commands::execution::worker::consumer_scope::is_managed_session(&ctx);
-    let ordinary_prompt=if managed {None} else {Some(crate::commands::chat::build_prompt(&app,&payload,session.project_id.as_deref())?)};
+    let workspace=super::chat_worktree::prepare(&app,&session,worktree_expected).await?;
+    if *abort.borrow() { return Err("发送已停止".into()); }
+    let ordinary_prompt=if managed {None} else {Some(crate::commands::chat::build_prompt(&app,&payload,session.project_id.as_deref(),workspace.as_ref())?)};
 
-    let (turn,mut prepared,mut defs)={
+    let (turn,mut prepared,mut defs,image_input_at_start)={
         let guard=crate::db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
         // Rebuild original, verified history before any model request or new
         // user admission. This does not execute a tool or obtain approval.
@@ -1415,12 +1526,14 @@ pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: t
             Some(prompt)=>context_runtime::Prepared::load(conn,session.clone(),prompt)?,
             None=>context_runtime::Prepared::load_managed(conn,session.clone(),&payload)?,
         };
-        (resolve_platform_turn(conn,&app,&session)?,prepared,platform_tool_defs_scoped(conn, &ctx))
+        let turn=resolve_platform_turn(conn,&app,&session)?;
+        let image_input_at_start=platform_image_model(conn,&turn).unwrap_or(false);
+        (turn,prepared,platform_tool_defs_scoped(conn, &ctx),image_input_at_start)
     };
     if !crate::commands::execution::worker::consumer_scope::is_managed_session(&ctx) {
         defs.extend(crate::commands::platform_context::tool_defs().into_iter().map(PlatformTool::from));
     }
-    let permission = { let guard = crate::db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?; policy::permission(conn,&session.id)? };
+    let permission = { let guard = crate::db::conn()?; let conn = guard.as_ref().ok_or("db not initialized")?; platform_tool_permission(conn,&session.id,Some(&parent))? };
     defs.retain(|def| platform_tool_visible(permission, &def.name) && consumer_tool_allowed(&ctx,&def.name));
     snapshot_policy.filter(&mut defs);
 
@@ -1432,6 +1545,7 @@ pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: t
     }
     {
         let guard=crate::db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+        parent.recheck(conn, &session.id)?;
         crate::commands::execution::worker::consumer_scope::recheck_platform_if_managed(conn,&ctx)?;
         running.bind_platform_user(&prepared.user_id);
         if let Err(error)=prepared.accept(conn,&payload,&abort) {send_usage(&channel,prepared.usage);return Err(error);}
@@ -1448,9 +1562,9 @@ pub async fn send_platform(app: tauri::AppHandle,payload: SendPayload,channel: t
         prepared.base_len=messages.len();
         let mut outcome=StreamOutcome::default();
         outcome.usage=prepared.usage;
-        let result=run_tool_loop_context(&turn,&ctx,&mut messages,&channel,&abort,&mut outcome,Some(&mut prepared),Some(&app_for_tools),snapshot_policy).await;
+        let result=run_tool_loop_context_frozen(&turn,&ctx,&mut messages,&channel,&abort,&mut outcome,Some(&mut prepared),Some(&app_for_tools),snapshot_policy,image_input_at_start,Some(&parent)).await;
         if let Err(error)=&result {close_pending_pairs(&mut messages,&mut outcome,error);}
-        if let Some(summary) = current_turn_subagent_summary(&turn.session_id, &outcome) {
+        if let Some(summary) = subagent_delivery_fallback(&turn.session_id, &outcome, &messages, &result) {
             // 宿主回报进入可见历史，不作为助手推理或工具通知送回模型。
             let text = format!("\n\n{summary}");
             outcome.push_host_summary(&text);
@@ -1510,6 +1624,31 @@ fn budgeted_body(turn: &PlatformTurn, messages: &[ChatMsg], defs: &[PlatformTool
     Ok(body)
 }
 
+fn platform_image_model(conn: &rusqlite::Connection, turn: &PlatformTurn) -> Result<bool,String> {
+    let (provider, model): (Option<String>,Option<String>)=conn.query_row(
+        "SELECT providerId,modelId FROM session WHERE id=?1",[&turn.session_id],
+        |row|Ok((row.get(0)?,row.get(1)?))).map_err(|_|"图片核验缺少可信模型身份".to_string())?;
+    if model.as_deref()!=Some(turn.model_id.as_str()) { return Ok(false); }
+    let Some(provider)=provider else { return Ok(false); };
+    if provider==crate::commands::model_routing::ROUTE_PROVIDER_ID {
+        let providers=crate::commands::providers::load_providers_inner(conn)?;
+        let real=crate::commands::model_route::model_candidates_from(&providers);
+        return Ok(crate::commands::model_routing::candidates(conn,&real)?.iter()
+            .any(|candidate|candidate.model_id==turn.model_id && candidate.protocol==turn.protocol && candidate.vision));
+    }
+    let endpoint:Option<(String,String)>=conn.query_row(
+        "SELECT p.protocol,e.baseUrl FROM provider p JOIN provider_endpoint e ON e.providerId=p.id AND e.protocol=p.protocol WHERE p.id=?1 AND p.disabled=0 AND e.enabled=1 ORDER BY e.createdAt,e.id LIMIT 1",
+        [&provider],|row|Ok((row.get(0)?,row.get(1)?))).ok();
+    if !endpoint.is_some_and(|(protocol,url)|protocol==turn.protocol
+        && platform_chat_url(&url,&protocol).ok().as_deref()==Some(turn.base_url.as_str())) { return Ok(false); }
+    conn.query_row("SELECT vision!=0 FROM model WHERE providerId=?1 AND modelId=?2",
+        rusqlite::params![provider,turn.model_id],|row|row.get(0)).map_err(|_|"图片核验模型能力不存在".into())
+}
+
+/// 父轮与独立路由契约共用真实预算；仅计算输入，不授予工具或运行权限。
+#[doc(hidden)]
+pub fn estimated_model_input(body:&Value)->usize { image_input::estimated_input(body) }
+
 struct ModelFailure { message: String, partial: ModelReply, retryable: bool, response_started: bool }
 #[derive(Default)]
 struct Capture {
@@ -1526,15 +1665,6 @@ async fn wait_for_abort(rx: &mut tokio::sync::watch::Receiver<bool>) {
 }
 
 /// 阻塞读取只更新内存；取消时封闭Channel，后台读超时后退出，不再写DB或发事件。
-async fn request_model_attempt(turn: &PlatformTurn, messages: &[ChatMsg], defs: &[PlatformTool],
-    channel: Option<&tauri::ipc::Channel<Value>>, abort: &tokio::sync::watch::Receiver<bool>,
-    budget: &crate::commands::platform_context::ContextBudget, before_send:Option<ModelSendGuard>) -> Result<ModelReply,ModelFailure> {
-
-    let body=budgeted_body(turn,messages,defs,budget).and_then(|b|{budget.check(&b)?;Ok(b)});
-    let body=match body {Ok(b)=>b,Err(message)=>return Err(ModelFailure {message,partial:ModelReply::default(),retryable:false,response_started:false})};
-    request_model_payload(turn,body,channel,abort,before_send).await
-}
-
 type ModelSendGuard = std::sync::Arc<dyn Fn() -> Result<(),String> + Send + Sync>;
 async fn request_model_payload(turn: &PlatformTurn, body: Value,
     channel: Option<&tauri::ipc::Channel<Value>>, abort: &tokio::sync::watch::Receiver<bool>,
@@ -1674,8 +1804,20 @@ async fn request_model_captured(turn: &PlatformTurn, messages: &[ChatMsg], defs:
 async fn request_model_captured_guarded(turn: &PlatformTurn, messages: &[ChatMsg], defs: &[PlatformTool],
     channel: Option<&tauri::ipc::Channel<Value>>, abort: &tokio::sync::watch::Receiver<bool>,
     budget: &crate::commands::platform_context::ContextBudget, before_send:Option<ModelSendGuard>) -> Result<ModelReply,ModelFailure> {
+    request_model_prepared_guarded(turn, || {
+        let body=budgeted_body(turn,messages,defs,budget)?;
+        budget.check(&body)?;
+        Ok(body)
+    },channel,abort,before_send).await
+}
+
+/// 每次真正重试前重建临时请求，图片能力和来源校验不得跨重试缓存。
+async fn request_model_prepared_guarded(turn: &PlatformTurn,
+    mut prepare: impl FnMut() -> Result<Value,String>, channel: Option<&tauri::ipc::Channel<Value>>,
+    abort: &tokio::sync::watch::Receiver<bool>, before_send:Option<ModelSendGuard>) -> Result<ModelReply,ModelFailure> {
     for attempt in 0..=2 {
-        let failure=match request_model_attempt(turn,messages,defs,channel,abort,budget,before_send.clone()).await {Ok(reply)=>return Ok(reply),Err(failure)=>failure};
+        let body=prepare().map_err(|message|ModelFailure{message,partial:ModelReply::default(),retryable:false,response_started:false})?;
+        let failure=match request_model_payload(turn,body,channel,abort,before_send.clone()).await {Ok(reply)=>return Ok(reply),Err(failure)=>failure};
         if attempt==2 || !failure.retryable || *abort.borrow() {return Err(failure);}
         let delay=if attempt==0 {250}else{750};
         if let Some(channel)=channel {let _=channel.send(json!({"type":"retrying","attempt":attempt+1,"maxAttempts":2,"delayMs":delay,"reason":"模型服务暂时不可用","detail":failure.message}));}
@@ -1696,6 +1838,7 @@ async fn request_model(turn: &PlatformTurn,messages: &[ChatMsg],defs: &[Platform
 }
 
 /// 工具循环入口保留既有行为测试；生产平台轮次使用带上下文的同一实现。
+#[cfg(test)]
 async fn run_tool_loop(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome) -> Result<(),String> {
     run_tool_loop_context(turn,ctx,messages,channel,abort,outcome,None,None,permission::Policy::Legacy).await
@@ -1705,6 +1848,29 @@ fn merge_reply(outcome: &mut StreamOutcome, reply: &ModelReply) {
     outcome.push_thinking(&reply.thinking);
     outcome.push_text(&reply.text);
     context_runtime::add_usage(&mut outcome.usage,reply.usage);
+}
+
+/// Process/tool preambles are not a final answer. A successful terminal model
+/// reply is the last assistant exchange and has no outstanding tool calls.
+fn final_model_answer(messages: &[ChatMsg]) -> Option<&str> {
+    match messages.last() {
+        Some(ChatMsg::Assistant {text,tool_calls,..}) if tool_calls.is_empty() && !text.trim().is_empty() => Some(text.trim()),
+        _ => None,
+    }
+}
+
+fn subagent_delivery_fallback(
+    session_id: &str,
+    outcome: &StreamOutcome,
+    messages: &[ChatMsg],
+    result: &Result<(), String>,
+) -> Option<String> {
+    if result.is_ok() && final_model_answer(messages).is_some() {
+        return None;
+    }
+    let summary = current_turn_subagent_summary(session_id, outcome)?;
+    let reason = result.as_ref().err().map(String::as_str).unwrap_or("主模型未返回最终答复");
+    Some(format!("主会话未能完成交付：{}\n\n{summary}", literal_summary_text(reason)))
 }
 
 /// 只收集本轮实际派发／续接成功的运行身份，不混入此前轮次的子任务。
@@ -1727,10 +1893,10 @@ fn current_turn_subagent_summary(session_id: &str, outcome: &StreamOutcome) -> O
     let rows: Vec<_> = crate::commands::subagent::list_subagents(session_id).into_iter()
         .filter(|row| runs.get(&row.id).is_some_and(|generation| row.generation >= *generation)).collect();
     if rows.is_empty() && rejected.is_empty() { return None; }
-    let mut text = String::from("**子智能体执行回报（平台记录）**\n\n以下为各子任务的实际回报。产物交付状态以核验结果为准。\n");
+    let mut text = String::from("**当前轮次已取得的子任务结果**\n");
     for row in rows {
         let state = match row.status.as_str() {
-            "completed" | "done" => "执行已结束 · 交付待核验",
+            "completed" | "done" => "执行已结束",
             "failed" => "执行失败",
             "stopped" => "已停止",
             _ => "结果待确认",
@@ -1782,7 +1948,7 @@ fn append_subagent_notifications(session_id: &str, messages: &mut Vec<ChatMsg>) 
         );
         if !already_added {
             messages.push(ChatMsg::User(format!(
-                "{SUBAGENT_NOTIFICATION_PREFIX}{}",
+                "{SUBAGENT_NOTIFICATION_PREFIX}{}\n请汇总原任务的全部实际结果。需要交付文件时，先用本轮真实工具核验受管产物，再给出用户能打开的结果。处理部分失败时说明具体原因与已有成果；子任务结束状态只证明执行结束。",
                 crate::commands::subagent::format_task_notification(&notification)
             )));
         }
@@ -1811,7 +1977,9 @@ fn validate_platform_read(conn: &rusqlite::Connection,ctx: &crate::commands::ai_
     let project=ctx.project_id.as_deref().or(given).ok_or("读取缺少项目身份")?;
     let path=args.get("path").and_then(Value::as_str).ok_or("读取缺少path")?;
     let root: String=conn.query_row("SELECT rootUri FROM project WHERE id=?1",[project],|r|r.get(0)).map_err(|_|"读取项目不存在".to_string())?;
-    let target=crate::commands::chat::checked_file_ref(conn,project,std::path::Path::new(&root),path)?;
+    let workspace=super::chat_worktree::active(conn,project,ctx.session_id.as_deref())?;
+    let root=workspace.as_ref().map(|binding| binding.cwd()).unwrap_or_else(|| std::path::Path::new(&root));
+    let target=crate::commands::chat::checked_file_ref(conn,project,root,path)?;
     if std::fs::canonicalize(&ctx.data_dir).ok().is_some_and(|data|target.starts_with(data)) {return Err("禁止读取应用私密配置目录".into());}
     Ok(())
 }
@@ -1859,9 +2027,10 @@ fn validate_subagent_control(call:&ToolCall)->Result<(),String> {
 
 // Subagent writes use the same claim-before-dispatch path as other platform tools.
 async fn run_subagent_tool(
-    ctx: &crate::commands::ai_tools::ToolContext, session: &str, call: &ToolCall,
+    ctx: &crate::commands::ai_tools::ToolContext, session: &str, turn_id: &str, call: &ToolCall,
     args: &Value, channel: &tauri::ipc::Channel<Value>,
     abort: &tokio::sync::watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    parent: Option<&ParentPermissionSnapshot>,
 ) -> ToolOutcome {
     use crate::commands::subagent;
     if !consumer_tool_allowed(ctx, &call.name) {
@@ -1872,13 +2041,19 @@ async fn run_subagent_tool(
     }
     let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("").trim();
     let result = match call.name.as_str() {
-        "subagent" => subagent::spawn_cli_subagent_for_tool(ctx, session, Some(&call.id), args, channel, abort, app)
-            .map(|snapshot| json!({
-                "status":"async_launched", "agentId":snapshot.id, "cli":snapshot.cli,
-                "task":snapshot.task, "taskName":snapshot.task,
-                "fullTask":args.get("task").and_then(Value::as_str),
-                "parentToolCallId":call.id, "generation":snapshot.generation
-            })),
+        "subagent" => {
+            let Some(parent) = parent else {
+                return ToolOutcome::error("子智能体缺少可信父轮权限快照，未执行");
+            };
+            subagent::spawn_cli_subagent_for_turn(ctx, session, turn_id, Some(&call.id), args, channel, abort, app, parent)
+                .map(|snapshot| json!({
+                    "status":"async_launched", "agentId":snapshot.id, "cli":snapshot.cli,
+                    "task":snapshot.task, "taskName":snapshot.task,
+                    "fullTask":args.get("task").and_then(Value::as_str),
+                    "parentToolCallId":call.id, "turnId":turn_id,
+                    "requestedCli":snapshot.cli, "generation":snapshot.generation
+                }))
+        },
         "wait_subagent" => {
             let ids: Option<Vec<String>> = args.get("agentIds").and_then(Value::as_array)
                 .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect());
@@ -1893,8 +2068,11 @@ async fn run_subagent_tool(
         "stop_subagent" => subagent::stop_subagent(session,agent_id)
             .and_then(|snapshot| serde_json::to_value(snapshot).map_err(|error| error.to_string())),
         "send_message" => {
+            let Some(parent) = parent else {
+                return ToolOutcome::error("子智能体缺少可信父轮权限快照，未执行");
+            };
             let message = args.get("message").and_then(Value::as_str).unwrap_or("").trim();
-            subagent::send_subagent_message(ctx,session,agent_id,message,channel,abort,app)
+            subagent::send_subagent_message_for_turn(ctx,session,turn_id,agent_id,message,channel,abort,app,parent)
                 .map(|(snapshot,delivery)| json!({
                     "status":"success", "agentId":snapshot.id, "delivery":delivery, "state":snapshot.status
                 }))
@@ -1916,10 +2094,18 @@ fn with_platform_connection<T>(database: Option<&std::sync::Arc<std::sync::Mutex
     }
 }
 
+#[cfg(test)]
 async fn run_tool_loop_context(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
     context: Option<&mut context_runtime::Prepared>, app: Option<&tauri::AppHandle>, policy: permission::Policy) -> Result<(),String> {
-    let result=run_tool_loop_with_policy(turn,ctx,messages,channel,abort,outcome,context,None,app,policy).await;
+    run_tool_loop_context_frozen(turn,ctx,messages,channel,abort,outcome,context,app,policy,false,None).await
+}
+
+async fn run_tool_loop_context_frozen(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
+    channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
+    context: Option<&mut context_runtime::Prepared>, app: Option<&tauri::AppHandle>, policy: permission::Policy,
+    image_input_at_start: bool, parent: Option<&ParentPermissionSnapshot>) -> Result<(),String> {
+    let result=run_tool_loop_with_policy(turn,ctx,messages,channel,abort,outcome,context,None,app,policy,image_input_at_start,parent).await;
     if result.is_err() {
         // 父轮失败或停止也要回收已派发进程，不能把它们留给一个已经结束的通道。
         for agent in crate::commands::subagent::list_subagents(&turn.session_id) {
@@ -1949,14 +2135,15 @@ async fn run_tool_loop_database(turn: &PlatformTurn,ctx: &crate::commands::ai_to
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
     context: Option<&mut context_runtime::Prepared>, database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
     app: Option<&tauri::AppHandle>) -> Result<(),String> {
-    run_tool_loop_with_policy(turn,ctx,messages,channel,abort,outcome,context,database,app,permission::Policy::Legacy).await
+    run_tool_loop_with_policy(turn,ctx,messages,channel,abort,outcome,context,database,app,permission::Policy::Legacy,false,None).await
 }
 
 /// 唯一循环实现；隔离连接仅用于测试。权限在 reserve_turn 后冻结。
 async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai_tools::ToolContext,messages: &mut Vec<ChatMsg>,
     channel: &tauri::ipc::Channel<Value>,abort: &tokio::sync::watch::Receiver<bool>,outcome: &mut StreamOutcome,
     mut context: Option<&mut context_runtime::Prepared>, database: Option<&std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>>,
-    app: Option<&tauri::AppHandle>, policy: permission::Policy) -> Result<(),String> {
+    app: Option<&tauri::AppHandle>, policy: permission::Policy, image_input_at_start:bool,
+    parent: Option<&ParentPermissionSnapshot>) -> Result<(),String> {
     // 无会话上下文（内部循环 / 单元测试）时使用宽松预算，避免 mock 多轮累积被默认 32K 窗口误拦；
     // 真实会话始终由 Prepared 携带的真实模型窗口约束。
     let budget=context.as_ref().map(|c|c.budget.clone()).unwrap_or_else(||crate::commands::platform_context::ContextBudget::from_model(Some(262_144),None));
@@ -1966,6 +2153,7 @@ async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai
     // CR-099：同工具同参数连续失败次数与「整轮全部失败」轮数，用于提前止损。
     let mut call_failures=std::collections::HashMap::<String,usize>::new();
     let mut all_error_rounds=0usize;
+    let mut current_images=image_input::CurrentImageReads::default();
     let turn_id=context.as_ref().map(|c|c.user_id.clone()).unwrap_or_else(||crate::models::new_id("stats-turn"));
     outcome.session_stats=Some(crate::commands::chat::stats::TurnStats::new(&turn.session_id,&turn_id));
     let scope_guard=consumer_model_guard(ctx,database);
@@ -1980,11 +2168,9 @@ async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai
         if let Some(c)=context.as_deref_mut() {
             with_platform_connection(database,|conn|c.verify(conn))?;
         }
-        let mode=match policy {
-            permission::Policy::Readonly => policy::Permission::Readonly,
-            permission::Policy::Limited => policy::Permission::Limited,
-            permission::Policy::Full => policy::Permission::Full,
-            permission::Policy::Legacy => with_platform_connection(database,|conn|policy::permission(conn,&turn.session_id))?,
+        let mode = match (parent, policy.frozen_mode()) {
+            (None, Some(mode)) => mode,
+            (parent, _) => with_platform_connection(database, |conn| platform_tool_permission(conn, &turn.session_id, parent))?,
         };
         let mut defs=with_platform_connection(database,|conn|Ok(if context.is_none() && ctx.session_id.is_none() { platform_tool_defs(conn) } else { platform_tool_defs_scoped(conn, ctx) }))?;
         if context.is_some() && !crate::commands::execution::worker::consumer_scope::is_managed_session(ctx) {
@@ -1996,13 +2182,24 @@ async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai
         // CR-099：工具启停或项目绑定可能在本轮变化，能力目录与本轮 tools 一起刷新后再投影消息。
         if let Some(c)=context.as_deref_mut() {
             c.set_tool_names(&defs, true);
-            with_platform_connection(database,|conn|{c.refresh_projection(messages);Ok(())})?;
+            with_platform_connection(database,|_conn|{c.refresh_projection(messages);Ok(())})?;
         }
         let projected=if let Some(c)=context.as_deref_mut(){with_platform_connection(database,|conn|c.model_projection(conn,messages))?}else{messages.clone()};
         if context.is_some(){crate::commands::platform_context::validate_pairs(&projected)?;}
         let body=budgeted_body(turn,&projected,&defs,&budget)?;
         let _=channel.send(json!({"type":"generationStep","id":round.to_string(),"phase":"start"}));
-        let captured=request_model_captured_guarded(turn,&projected,&defs,Some(channel),abort,&budget,scope_guard.clone()).await;
+        let captured=request_model_prepared_guarded(turn,|| {
+            let mut payload=budgeted_body(turn,&projected,&defs,&budget)?;
+            budget.check(&payload)?;
+            if !current_images.is_empty() {
+                let vision=image_input_at_start && with_platform_connection(database,|conn|platform_image_model(conn,turn))?;
+                let visible=defs.iter().any(|definition|definition.name=="image_artifact_read");
+                current_images.attach(&mut payload,&projected,&turn.protocol,visible,vision,&budget,|reference|
+                    with_platform_connection(database,|conn|crate::commands::image_artifacts::mcp_content_on(
+                        conn,ctx,&json!({"artifactRef":reference}),None,crate::models::now_ms())));
+            }
+            Ok(payload)
+        },Some(channel),abort,scope_guard.clone()).await;
 
         // 每次已进入生成调用恰一次闭合；工具数量和外层done不参与计数。
         let (observed,status)=match &captured {
@@ -2110,9 +2307,14 @@ async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai
                     permission::Action::Ask => { permission::reviewable_input(&call.arguments).map_err(str::to_string)?; }
                     permission::Action::Allow => {}
                 }
-                if context.is_some() && !internal && consumer_tool_allowed(ctx,&call.name) {
-                    with_platform_connection(database, |conn| validate_platform_read(conn, ctx, &call.name, &args))?;
-
+                if parent.is_some() || context.is_some() {
+                    with_platform_connection(database, |conn| {
+                        if let Some(parent) = parent { parent.recheck(conn, &turn.session_id)?; }
+                        if context.is_some() && !internal && consumer_tool_allowed(ctx,&call.name) {
+                            validate_platform_read(conn, ctx, &call.name, &args)?;
+                        }
+                        Ok(())
+                    })?;
                 }
                 validate_subagent_control(&call)?;
                 Ok(args)
@@ -2122,29 +2324,32 @@ async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai
                 Ok(_) if !allowed || !enabled => ToolOutcome::error(format!("工具 {} 不可用（未在允许清单或已停用）", call.name)),
                 Ok(_) if exhausted => ToolOutcome::error(format!("工具 {} 使用相同参数已连续失败 {MAX_SAME_CALL_FAILURES} 次；请改变参数或换用其他方案，不要重复同一调用", call.name)),
                 Ok(_) if duplicate => ToolOutcome::error("相同调用已执行过，未重复执行；如需继续请改变参数或确认结果"),
+                Ok(_) if platform_write_tool(&call.name) && mode == Permission::Readonly =>
+                    ToolOutcome::error("平台会话处于只读权限；写入未执行"),
                 Ok(args) if call.name == "browser_batch" => {
-                    match policy::request_approval(&turn.session_id, &call.name, &args, channel, abort).await {
+                    match policy::request_approval(&turn.session_id, &turn_id, &call.id, &call.name, &args, channel, abort).await {
                         Err(error) => ToolOutcome::error(error),
-                        Ok(epoch) => run_platform_journaled_tool(context.as_deref_mut(), database, ctx, &call, &args, turn, &turn_id, app, abort, Some(epoch), messages, outcome, channel).await,
+                        Ok(epoch) => run_platform_journaled_tool(context.as_deref_mut(), database, ctx, &call, &args, turn, &turn_id, app, abort, Some(epoch), messages, outcome, channel, parent).await,
                     }
                 }
                 Ok(args) if policy.action(&call.name) == permission::Action::Ask => {
-                    match permission::approve(channel,abort,&call.name,&serde_json::to_string_pretty(&args).map_err(|e|e.to_string())?).await {
+                    let epoch = policy::approval_epoch(&turn.session_id);
+                    match permission::approve(channel,abort,&turn.session_id,&turn_id,&call.id,&call.name,&serde_json::to_string_pretty(&args).map_err(|e|e.to_string())?).await {
                         Err(error) => ToolOutcome::error(error),
                         Ok(()) if *abort.borrow() => ToolOutcome::error("会话已停止，工具未执行"),
-                        Ok(()) if platform_write_tool(&call.name) => run_platform_journaled_tool(context.as_deref_mut(),database,ctx,&call,&args,turn,&turn_id,app,abort,Some(policy::approval_epoch(&turn.session_id)),messages,outcome,channel).await,
+                        Ok(()) if policy::approval_epoch(&turn.session_id) != epoch => ToolOutcome::error("审批已失效；工具未执行"),
+                        Ok(()) if platform_write_tool(&call.name) => run_platform_journaled_tool(context.as_deref_mut(),database,ctx,&call,&args,turn,&turn_id,app,abort,Some(epoch),messages,outcome,channel,parent).await,
                         Ok(()) => run_business_tool(ctx,&call.name,&args,app,abort,database).await,
                     }
                 }
-                Ok(_) if platform_write_tool(&call.name) && with_platform_connection(database,|conn|policy::permission(conn,&turn.session_id))?==policy::Permission::Readonly => ToolOutcome::error("平台会话处于只读权限；写入未执行"),
-                Ok(args) if platform_write_tool(&call.name) && with_platform_connection(database,|conn|policy::permission(conn,&turn.session_id))?==policy::Permission::Limited => {
-                    match policy::request_approval(&turn.session_id,&call.name,&args,channel,abort).await {
+                Ok(args) if platform_write_tool(&call.name) && mode == Permission::Limited => {
+                    match policy::request_approval(&turn.session_id,&turn_id,&call.id,&call.name,&args,channel,abort).await {
                         Err(error)=>ToolOutcome::error(error),
-                        Ok(epoch)=>run_platform_journaled_tool(context.as_deref_mut(),database,ctx,&call,&args,turn,&turn_id,app,abort,Some(epoch),messages,outcome,channel).await,
+                        Ok(epoch)=>run_platform_journaled_tool(context.as_deref_mut(),database,ctx,&call,&args,turn,&turn_id,app,abort,Some(epoch),messages,outcome,channel,parent).await,
                     }
                 }
                 Ok(args) if platform_write_tool(&call.name) =>
-                    run_platform_journaled_tool(context.as_deref_mut(),database,ctx,&call,&args,turn,&turn_id,app,abort,None,messages,outcome,channel).await,
+                    run_platform_journaled_tool(context.as_deref_mut(),database,ctx,&call,&args,turn,&turn_id,app,abort,None,messages,outcome,channel,parent).await,
                 Ok(args) if internal => {
                     let result = with_platform_connection(database, |conn| {
                         context.as_deref_mut().ok_or("上下文不存在")?.tool(conn, &call.name, &args, &body)
@@ -2155,7 +2360,7 @@ async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai
                     }
                 }
                 Ok(args) if platform_subagent_tool(&call.name) =>
-                    run_subagent_tool(ctx, &turn.session_id, &call, &args, channel, abort, app).await,
+                    run_subagent_tool(ctx, &turn.session_id, &turn_id, &call, &args, channel, abort, app, parent).await,
                 Ok(args) => run_business_tool(ctx,&call.name,&args,app,abort,database).await
             };
             let source_error=context.as_deref_mut().and_then(|prepared|
@@ -2170,6 +2375,7 @@ async fn run_tool_loop_with_policy(turn: &PlatformTurn,ctx: &crate::commands::ai
                 }
             } else { result };
 
+            current_images.remember(&call,&result.content,result.is_error);
             // 拒绝与重复调用也回填结果，保持平台新回放的工具交换完整。
             let wire_content=if !internal {
                 context.as_deref_mut().map(|c|c.wire_result(&call.id,&result.content)).unwrap_or_else(||result.content.clone())
@@ -2223,6 +2429,137 @@ pub(crate) use tests::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cr141_platform_ssh_waits_for_original_receipt_and_never_resubmits() {
+        use crate::commands::servers::approvals;
+        use std::time::Duration;
+
+        let data_dir = std::env::temp_dir().join(crate::models::new_id("cr141-ssh-wait"));
+        std::fs::create_dir_all(data_dir.join("db")).unwrap();
+        crate::db::init(&data_dir.join("db/workbench.db")).unwrap();
+        let session = "cr141-ssh-parent";
+        let host = crate::commands::servers::server_save_at(&data_dir, crate::commands::servers::HostDraft {
+            id: None, name: "隔离主机".into(), host: "127.0.0.1".into(), port: 2222,
+            username: "fixture".into(), auth_type: "none".into(), secret: None,
+            key_path: None, group_tag: None, os: None,
+        }).unwrap();
+        {
+            let guard = crate::db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
+            let target = crate::ssh::trust::HostKeyTarget::new("127.0.0.1", 2222, "fixture").unwrap();
+            let fingerprint = "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let now = crate::models::now_ms();
+            let probe = crate::ssh::trust::record_probe(conn, &target, fingerprint, now).unwrap();
+            crate::ssh::trust::confirm(conn, &probe.challenge_id, fingerprint, now).unwrap();
+            conn.execute("INSERT INTO session(id,runner,permissionMode,createdAt,updatedAt) VALUES(?1,'platform','platform:full',1,1)", [session]).unwrap();
+        }
+        let ctx = crate::commands::ai_tools::ToolContext {
+            project_id: None, data_dir, execution_feature_id: None, session_id: Some(session.into()),
+        };
+        let turn = PlatformTurn {
+            session_id: session.into(), project_id: None, protocol: "openai".into(),
+            base_url: String::new(), api_key: String::new(), model_id: "fixture".into(),
+            effort: None, efforts: EffortMap::new(), extra_headers: Vec::new(), client_identity: None,
+        };
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let recorded = events.clone();
+        let channel = tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(text) = body {
+                recorded.lock().unwrap().push(serde_json::from_str(&text).unwrap());
+            }
+            Ok(())
+        });
+        for state in ["succeeded", "failed", "cancelled", "rejected"] {
+            let turn_id = format!("turn-{state}");
+            let tool_id = format!("ssh-{state}");
+            let args = json!({"hostId":host, "command":format!("echo fixture-{state}")});
+            let call = ToolCall { id: tool_id.clone(), name: "ssh_exec".into(), arguments: args.to_string() };
+            let (stop, abort) = tokio::sync::watch::channel(false);
+            let transcript = vec![ChatMsg::User("检查合成主机".into())];
+            let outcome = StreamOutcome::default();
+            let mut execution = Box::pin(run_platform_journaled_tool(None, None, &ctx, &call,
+                &args, &turn, &turn_id, None, &abort, None, &transcript, &outcome, &channel, None));
+            let operation = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let found = {
+                        let guard = crate::db::conn().unwrap();
+                        let conn = guard.as_ref().unwrap();
+                        if conn.query_row("SELECT count(*) FROM sqlite_master WHERE name='tool_approval'", [], |row| row.get::<_,i64>(0)).unwrap() == 0 {
+                            None
+                        } else {
+                            match conn.query_row("SELECT id FROM tool_approval WHERE sessionId=?1 AND sourceTurnId=?2 AND sourceToolCallId=?3",
+                                rusqlite::params![session, turn_id, tool_id], |row| row.get::<_, String>(0)) {
+                                Ok(id) if approvals::waiter::require_live(conn, &id).is_ok() => Some(id),
+                                Ok(_) => None,
+                                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                                Err(error) => panic!("原审批身份查询失败：{error}"),
+                            }
+                        }
+                    };
+                    if let Some(id) = found { break id; }
+                    tokio::select! {
+                        result = &mut execution => panic!("等待原审批前提前返回：{}",result.content),
+                        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                }
+            }).await.unwrap();
+            assert!(events.lock().unwrap().iter().any(|event| event["type"] == "approvalRequest"
+                && event["source"] == "server" && event["sessionId"] == session && event["turnId"] == turn_id
+                && event["toolId"] == tool_id && event["requestId"] == operation));
+            {
+                let guard = crate::db::conn().unwrap();
+                let conn = guard.as_ref().unwrap();
+                assert_eq!(approvals::read_status(conn, &operation).unwrap(), "pending");
+                let pending=approvals::pending(conn).unwrap();
+                assert_eq!(pending.iter().find(|row|row["id"]==operation).unwrap()["approvalRoute"],"chat");
+                assert!(approvals::waiter::require_decision_source(conn,&operation,None).is_err(),"全局运维决定不能消费会话原请求");
+                assert_eq!(conn.query_row("SELECT state FROM platform_operation WHERE sessionId=?1 AND turnId=?2", rusqlite::params![session, turn_id], |row| row.get::<_, String>(0)).unwrap(), "started");
+            }
+            match state {
+                "succeeded" | "failed" => {
+                    let now = crate::models::now_ms();
+                    let frozen = {
+                        let guard = crate::db::conn().unwrap();
+                        approvals::claim_and_freeze(guard.as_ref().unwrap(), &operation, now, "isolated-executor").unwrap()
+                    };
+                    approvals::mark_dispatch(&operation, "isolated-executor", &frozen.target_hash).unwrap();
+                    let guard = crate::db::conn().unwrap();
+                    approvals::finish(guard.as_ref().unwrap(), &operation, "isolated-executor",
+                        json!({"exitCode":if state=="succeeded"{0}else{2},"output":"隔离执行结果"}), state, now + 1).unwrap();
+                }
+                "cancelled" => stop.send(true).unwrap(),
+                _ => {
+                    let guard = crate::db::conn().unwrap();
+                    assert!(approvals::reject(guard.as_ref().unwrap(), &operation, crate::models::now_ms()).unwrap());
+                }
+            }
+            let result = tokio::time::timeout(Duration::from_secs(5), execution).await.unwrap();
+            let value: Value = serde_json::from_str(&result.content).unwrap();
+            assert_eq!(value["requestId"], operation);
+            assert_eq!(value["status"], state);
+            assert_eq!(result.is_error, state != "succeeded");
+            let settled = match state { "succeeded" => "allowed", "failed"=>"ended", "rejected" => "denied", _ => "cancelled" };
+            assert!(events.lock().unwrap().iter().any(|event| event["type"] == "approvalSettled"
+                && event["source"] == "server" && event["sessionId"] == session && event["turnId"] == turn_id
+                && event["requestId"] == operation && event["status"] == settled));
+            if state == "succeeded" { assert_eq!(value["result"]["result"]["output"], "隔离执行结果"); }
+            if state == "failed" {
+                let events=events.lock().unwrap();
+                let failure=events.iter().find(|event|event["type"]=="approvalSettled" && event["requestId"]==operation).unwrap();
+                assert_eq!(failure["executed"],true);assert_eq!(failure["exitCode"],2);
+                assert_eq!(failure["serverStatus"],"failed");
+                assert!(failure["detail"].as_str().unwrap().contains("退出码 2"));
+            }
+            let guard = crate::db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
+            assert_eq!(conn.query_row("SELECT count(*) FROM tool_approval WHERE sessionId=?1 AND command=?2",
+                rusqlite::params![session, args["command"].as_str().unwrap()],|row|row.get::<_,i64>(0)).unwrap(), 1);
+            assert_eq!(conn.query_row("SELECT state FROM platform_operation WHERE sessionId=?1 AND turnId=?2", rusqlite::params![session,turn_id],|row|row.get::<_,String>(0)).unwrap(), if state == "succeeded" {state} else {"failed"});
+            assert!(approvals::claim_and_freeze(conn, &operation, crate::models::now_ms(), "late").is_err());
+        }
+    }
+
     #[test]
     fn cr119_browser_image_is_multimodal_in_both_protocols(){
         let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aC9sAAAAASUVORK5CYII=";
@@ -3543,7 +3880,7 @@ mod tests {
             let target=crate::ssh::trust::HostKeyTarget::new("127.0.0.1",port,"smoke").unwrap();
             let now=crate::models::now_ms();let probe=crate::ssh::trust::record_probe(conn,&target,&fingerprint,now).unwrap();
             crate::ssh::trust::confirm(conn,&probe.challenge_id,&fingerprint,now).unwrap();
-            conn.execute("INSERT INTO session(id,runner,permissionMode,createdAt,updatedAt) VALUES('bug042','platform','full',1,1)",[]).unwrap();
+            conn.execute("INSERT INTO session(id,runner,permissionMode,createdAt,updatedAt) VALUES('bug042','platform','platform:full',1,1)",[]).unwrap();
             crate::commands::tool_groups::enable_group(conn,"bug042","server").unwrap();
         }
         let ctx = crate::commands::ai_tools::ToolContext {
@@ -3706,13 +4043,18 @@ mod tests {
             }
             let captured = Arc::new(Mutex::new(Vec::new()));
             let events = captured.clone();
+            let approval_session = turn.session_id.clone();
             let channel = tauri::ipc::Channel::new(move |body| {
                 if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
                     let event: Value = serde_json::from_str(&raw).unwrap();
                     if event["type"] == "approvalRequest" {
                         let request_id = event["requestId"].as_str().unwrap().to_string();
+                        assert_eq!(event["sessionId"], approval_session);
+                        assert_eq!(event["toolId"], "panel");
+                        assert!(event["turnId"].as_str().is_some_and(|turn| !turn.is_empty()));
                         assert_eq!(serde_json::from_str::<Value>(event["inputJson"].as_str().unwrap()).unwrap(), serde_json::from_str::<Value>(args).unwrap());
-                        super::super::chat::chat_approve_tool(String::new(), request_id, decision.expect("unexpected approval").into()).unwrap();
+                        assert!(permission::answer("other-session", &request_id, "allowOnce").is_err());
+                        permission::answer(&approval_session, &request_id, decision.expect("unexpected approval")).unwrap();
                     }
                     events.lock().unwrap().push(event);
                 }
@@ -3722,7 +4064,7 @@ mod tests {
             let mut messages = vec![ChatMsg::User("本地合成审批验证".into())];
             let mut outcome = StreamOutcome::default();
             runtime.block_on(run_tool_loop_with_policy(&turn, &ctx, &mut messages, &channel, &abort,
-                &mut outcome, None, Some(&database), None, policy)).unwrap();
+                &mut outcome, None, Some(&database), None, policy,false,None)).unwrap();
             let request: Value = serde_json::from_str(&log.lock().unwrap()[0]).unwrap();
             let defs = request["tools"].as_array().unwrap();
             assert!(defs.iter().any(|tool| tool["function"]["name"] == "get_context"));
@@ -3760,7 +4102,7 @@ mod tests {
             conn.execute(
                 "INSERT INTO session (id, projectId, runner, permissionMode, createdAt, updatedAt)
                  VALUES (?1, NULL, 'platform', 'limited', 0, 0),
-                        (?2, ?3, 'platform', 'full', 0, 0)",
+                        (?2, ?3, 'platform', 'platform:full', 0, 0)",
                 rusqlite::params![session_id, write_session_id, project_id],
             ).unwrap();
         }
@@ -4008,3 +4350,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "platform_image_loop_tests.rs"]
+mod image_loop_tests;

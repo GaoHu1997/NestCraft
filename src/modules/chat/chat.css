@@ -306,7 +306,7 @@
 .chat-drop-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px; }
 .chat-drop-f { padding: 6px 10px; border-top: 1px solid var(--line-soft); background: var(--panel-2); font-size: 10px; color: var(--muted); }
 .chat-agent-row { display: flex; align-items: center; gap: 8px; padding: 7px; border-radius: 6px; }
-.chat-agent-row:hover { background: var(--hover-bg); }
+button.chat-agent-row:hover { background: var(--hover-bg); }
 .chat-agent-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.4; }
 .chat-agent-main b { font-size: 11.5px; font-weight: 550; }
 .chat-agent-main span { font-size: 10px; color: var(--muted); }
@@ -669,16 +669,16 @@ button.chat-agent-row:focus-visible { outline: 2px solid var(--primary-line); ou
 .chat-agent-anchor .chat-agent-main { line-height: 1.75; }
 .chat-agent-anchor .chat-agent-main b { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-agent-anchor .chat-agent-main > span { font-size: 11px; white-space: nowrap; }
-.chat-agent-anchor .chat-agent-list-state { font-size: inherit; }
+.chat-agent-anchor .chat-agent-main > .chat-agent-list-identity { white-space: normal; overflow-wrap: anywhere; }
+.chat-agent-brand-mark { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; }
+html[data-theme='dark'] .chat-agent-brand-mark:is([data-display-cli='codex'],[data-display-cli='grok']) { background: #dce0e5; }
+.chat-agent-anchor .chat-agent-list-state { font-size: inherit; white-space: nowrap; }
 .chat-agent-anchor .chat-agent-list-state.good { color: var(--good-ink); }
 .chat-agent-anchor .chat-agent-list-state.bad { color: var(--danger); }
 .chat-agent-anchor .chat-agent-list-state.warn { color: var(--warn-deep); }
 .chat-agent-usage { display: flex; flex: 0 0 auto; flex-direction: column; text-align: right; font-size: 11px; line-height: 1.75; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .chat-agent-usage > span:last-child { color: var(--muted); }
 .chat-live-agents.chat-agent-anchor > .chat-drop { width: min(524px, 100%); }
-.chat-agent-dispatch-detail { padding: 6px 12px; border-top: 1px solid var(--line); }
-.chat-agent-dispatch-detail p { margin: 4px 0; }
-.chat-agent-dispatch-detail pre { white-space: pre-wrap; overflow: auto; max-height: 160px; overflow-wrap: anywhere; }
 @container (max-width: 400px) {
   .chat-agent-anchor .chat-agent-row { gap: 6px; }
   .chat-agent-usage { font-size: 10px; }

@@ -9,8 +9,81 @@ use tokio::sync::{oneshot, watch};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Permission { Readonly, Limited, Full }
 impl Permission {
+    pub(crate) fn try_parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            Some("readonly" | "platform:readonly") => Ok(Self::Readonly),
+            Some("limited" | "platform:limited") | None
+                | Some("default" | "plan" | "agent" | "auto") => Ok(Self::Limited),
+            Some("full" | "platform:full") => Ok(Self::Full),
+            _ => Err("平台会话权限无效，请重新选择".into()),
+        }
+    }
+
+    pub(crate) fn from_stored(value: Option<&str>) -> Result<Self, String> {
+        Self::try_parse(super::super::chat::stored_platform_permission(value)?)
+    }
+
     pub fn parse(value: Option<&str>) -> Self {
-        match value.and_then(|value| value.strip_prefix("platform:").or(Some(value))) { Some("readonly") => Self::Readonly, Some("full") => Self::Full, _ => Self::Limited }
+        Self::from_stored(value).unwrap_or(Self::Readonly)
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self { Self::Readonly => "readonly", Self::Limited => "limited", Self::Full => "full" }
+    }
+}
+
+/// Host-only turn authority. Keep the stored value for revocation checks and
+/// the admitted effective mode for execution; a legacy NULL is not that mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParentPermissionSnapshot {
+    pub(crate) runner: String,
+    pub(crate) stored_permission: Option<String>,
+    pub(crate) effective_permission: String,
+}
+
+impl ParentPermissionSnapshot {
+    pub(crate) fn from_values(runner: &str, stored: Option<&str>, effective: Option<&str>) -> Result<Self, String> {
+        let effective_permission = match runner {
+            "platform" => {
+                let stored_mode = Permission::from_stored(stored)?;
+                let mode = match effective {
+                    Some(mode) => Permission::try_parse(Some(mode))?,
+                    None => stored_mode,
+                };
+                mode.as_str().to_string()
+            },
+            "cli" => {
+                if stored.is_some_and(|mode| !matches!(mode, "default" | "plan" | "agent" | "auto" | "full")) {
+                    return Err("父轮CLI权限无效，不能派发".into());
+                }
+                match effective.or(stored).unwrap_or("default") {
+                    mode @ ("default" | "plan" | "agent" | "auto" | "full") => mode.to_string(),
+                    _ => return Err("父轮CLI权限无效，不能派发".into()),
+                }
+            },
+            _ => return Err("父轮运行时无效，不能派发".into()),
+        };
+        Ok(Self { runner: runner.into(), stored_permission: stored.map(str::to_owned), effective_permission })
+    }
+
+    pub(crate) fn capture(conn: &Connection, session_id: &str, effective: Option<&str>) -> Result<Self, String> {
+        let (runner, stored): (String, Option<String>) = conn.query_row(
+            "SELECT runner,permissionMode FROM session WHERE id=?1", [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(|_| "父轮会话不存在，不能派发")?;
+        Self::from_values(&runner, stored.as_deref(), effective)
+    }
+
+    pub(crate) fn recheck(&self, conn: &Connection, session_id: &str) -> Result<(), String> {
+        let (runner, stored): (String, Option<String>) = conn.query_row(
+            "SELECT runner,permissionMode FROM session WHERE id=?1", [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(|_| "父轮会话不存在，授权已失效")?;
+        if runner != self.runner || stored != self.stored_permission {
+            return Err("父轮权限或运行时已变更，授权已失效".into());
+        }
+        Self::from_values(&self.runner, self.stored_permission.as_deref(), Some(&self.effective_permission))?;
+        Ok(())
     }
 }
 /// Fail closed: a future/unknown tool and every external MCP tool require write permission.
@@ -24,16 +97,16 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
         "execution_task_list" | "execution_event_list" | "execution_task_get" | "execution_artifact_list" |
         "get_requirement_sources" | "requirement_sources" | "requirement_manifest" | "reverse_list" | "reverse_read" | "reverse_draft_get" | "reverse_draft_list" |
         "execution_status" | "execution_evidence" | "ssh_managed_status" | "reverse_document" | "server_operation_status" |
-        "reverse_source_read" | "reverse_revision_read" | "server_deployment_plan" | "server_deployment_status" | "artifact_publication_list" | "artifact_publication_detail" | "artifact_publication_read")
+        "reverse_source_read" | "reverse_revision_read" | "server_deployment_plan" | "server_deployment_status" | "artifact_publication_list" | "artifact_publication_detail" | "artifact_publication_read" | "image_artifact_read")
 }
 pub(super) fn permission(conn: &Connection, session: &str) -> Result<Permission, String> {
     let value: Option<String> = conn.query_row("SELECT permissionMode FROM session WHERE id=?1", [session], |r| r.get(0))
         .map_err(|e| format!("无法读取平台会话权限：{e}"))?;
-    Ok(Permission::parse(value.as_deref()))
+    Permission::from_stored(value.as_deref())
 }
 pub(super) fn visible(mode: Permission, name: &str) -> bool { mode != Permission::Readonly || !is_write_tool(name) }
 
-struct Pending { session: String, sender: oneshot::Sender<bool> }
+struct Pending { session: String, abort: watch::Receiver<bool>, sender: oneshot::Sender<bool> }
 static PENDING: OnceLock<Mutex<BTreeMap<String, Pending>>> = OnceLock::new();
 fn pending() -> &'static Mutex<BTreeMap<String, Pending>> { PENDING.get_or_init(Default::default) }
 /// Only chat_approve_tool trusted host IPC calls this function; never registered as an AI tool.
@@ -42,6 +115,10 @@ pub(crate) fn decide(session_id: &str, request_id: &str, decision: &str) -> Resu
     let mut requests = pending().lock().map_err(|_| "审批状态锁不可用")?;
     if requests.get(request_id).map(|request| request.session.as_str()) != Some(session_id) {
         return Err("审批已过期、已处理或不属于当前会话".into());
+    }
+    if requests.get(request_id).is_some_and(|request| *request.abort.borrow()) {
+        requests.remove(request_id);
+        return Err("会话已停止，该审批已失效".into());
     }
     let request = requests.remove(request_id).ok_or("审批已失效")?;
     drop(requests);
@@ -65,24 +142,60 @@ pub(crate) fn invalidate(session: &str) {
     if let Ok(mut all)=EPOCHS.get_or_init(Default::default).lock(){let value=all.entry(session.into()).or_default();*value=value.saturating_add(1);}
     if let Ok(mut all) = pending().lock() { all.retain(|_, request| request.session != session); }
 }
-struct PendingGuard(String);
-impl Drop for PendingGuard { fn drop(&mut self) { if let Ok(mut all) = pending().lock() { all.remove(&self.0); } } }
-pub(super) async fn request_approval(session: &str, tool: &str, arguments: &Value,
+struct PendingGuard<'a> {
+    id: String, session: &'a str, turn: &'a str, tool_id: &'a str,
+    child: Option<(&'a str, u64)>,
+    channel: &'a tauri::ipc::Channel<Value>, status: &'static str,
+}
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut all) = pending().lock() { all.remove(&self.id); }
+        let _=self.channel.send(serde_json::json!({"type":"approvalSettled","requestId":self.id,
+            "sessionId":self.session,"turnId":self.turn,"toolId":self.tool_id,"status":self.status,
+            "agentId":self.child.map(|(agent, _)| agent),"generation":self.child.map(|(_, generation)| generation)}));
+    }
+}
+pub(super) async fn request_approval(session: &str, turn: &str, tool_id: &str, tool: &str, arguments: &Value,
     channel: &tauri::ipc::Channel<Value>, abort: &watch::Receiver<bool>) -> Result<u64, String> {
+    request_child_approval(session, turn, tool_id, tool, arguments, channel, abort, None).await
+}
+
+pub(super) async fn request_child_approval(
+    session: &str, turn: &str, tool_id: &str, tool: &str, arguments: &Value,
+    channel: &tauri::ipc::Channel<Value>, abort: &watch::Receiver<bool>, child: Option<(&str, u64)>,
+) -> Result<u64, String> {
     let epoch=approval_epoch(session);
     if *abort.borrow() { return Err("发送已停止；工具未执行".into()); }
+    let invalid = |value: &str| value.is_empty() || value.len() > 256 || value.chars().any(char::is_control);
+    if [session,turn,tool_id,tool].into_iter().any(invalid)
+        || child.is_some_and(|(agent, generation)| invalid(agent) || generation == 0) {
+        return Err("审批调用身份无效；工具未执行".into());
+    }
+    let input=super::permission::reviewable_input(&arguments.to_string()).map_err(str::to_owned)?;
     let id = crate::models::new_id("platform-approval");
     let (sender, receiver) = oneshot::channel();
-    pending().lock().map_err(|_| "审批状态锁不可用")?.insert(id.clone(), Pending { session: session.into(), sender });
-    let _guard = PendingGuard(id.clone());
+    pending().lock().map_err(|_| "审批状态锁不可用")?.insert(id.clone(), Pending { session: session.into(), abort:abort.clone(), sender });
+    let mut guard = PendingGuard {id:id.clone(),session,turn,tool_id,child,channel,status:"unavailable"};
     channel.send(serde_json::json!({"type":"approvalRequest","requestId":id,"sessionId":session,
-        "toolName":tool,"inputJson":arguments.to_string(),"risk":"write"})).map_err(|_| "审批界面不可用；工具未执行".to_string())?;
+        "turnId":turn,"toolId":tool_id,"toolName":tool,"inputJson":input,"risk":"write",
+        "agentId":child.map(|(agent, _)| agent),"generation":child.map(|(_, generation)| generation),
+        "expiresAt":crate::models::now_ms().saturating_add(300_000)})).map_err(|_| {
+            guard.status="channel_error";"审批界面不可用；工具未执行".to_string()
+        })?;
     let mut stopped = abort.clone();
-    let wait = async { loop { if *stopped.borrow() { break; } if stopped.changed().await.is_err() { std::future::pending::<()>().await; } } };
     tokio::select! {
-        decision = receiver => match decision { Ok(true) if approval_epoch(session)==epoch => Ok(epoch), Ok(true)=>Err("审批已失效；工具未执行".into()), Ok(false) => Err("用户拒绝本次操作；工具未执行".into()), Err(_) => Err("审批已失效；工具未执行".into()) },
-        _ = wait => Err("发送已停止；工具未执行".into()),
-        _ = tokio::time::sleep(std::time::Duration::from_secs(300)) => Err("审批已过期；工具未执行".into()),
+        biased;
+        result = stopped.wait_for(|value|*value) => {
+            if result.is_ok() {guard.status="cancelled";Err("发送已停止；工具未执行".into())}
+            else {Err("会话控制通道已失效；工具未执行".into())}
+        },
+        decision = receiver => match decision {
+            Ok(true) if !*abort.borrow() && approval_epoch(session)==epoch => {guard.status="allowed";Ok(epoch)},
+            Ok(true) => Err("审批已失效；工具未执行".into()),
+            Ok(false) => {guard.status="denied";Err("用户拒绝本次操作；工具未执行".into())},
+            Err(_) => Err("审批已失效；工具未执行".into()),
+        },
+        _ = tokio::time::sleep(std::time::Duration::from_secs(300)) => {guard.status="expired";Err("审批已过期；工具未执行".into())},
     }
 }
 
@@ -156,6 +269,35 @@ pub(super) fn reconcile(conn:&Connection,session:&str,turn:&str,hash:&str,eviden
         assert_eq!(Permission::parse(Some("default")),Permission::Limited);
         for name in ["requirement_manifest","reverse_list","reverse_read"]{assert!(!is_write_tool(name),"{name}");}
     }
+    #[test] fn cr144_platform_modes_separate_stored_and_effective_full() {
+        for (bare, expected) in [("readonly", Permission::Readonly), ("limited", Permission::Limited), ("full", Permission::Full)] {
+            assert_eq!(Permission::try_parse(Some(bare)), Ok(expected));
+            assert_eq!(Permission::try_parse(Some(&format!("platform:{bare}"))), Ok(expected));
+        }
+        assert_eq!(Permission::from_stored(Some("full")), Ok(Permission::Limited));
+        assert_eq!(Permission::from_stored(Some("platform:full")), Ok(Permission::Full));
+        for value in ["", "FULL", "platform:auto", "platform:full:full", "future"] {
+            assert!(Permission::try_parse(Some(value)).is_err(), "{value}");
+            assert_eq!(Permission::parse(Some(value)), Permission::Readonly);
+        }
+        assert_eq!(Permission::try_parse(None), Ok(Permission::Limited));
+    }
+
+    #[test] fn cr144_parent_snapshot_keeps_effective_mode_and_revokes_on_stored_change() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,runner TEXT,permissionMode TEXT);INSERT INTO session VALUES('s','cli',NULL);").unwrap();
+        let parent = ParentPermissionSnapshot::capture(&conn, "s", Some("full")).unwrap();
+        assert_eq!(parent.stored_permission, None);
+        assert_eq!(parent.effective_permission, "full");
+        parent.recheck(&conn, "s").unwrap();
+        conn.execute("UPDATE session SET permissionMode='plan' WHERE id='s'", []).unwrap();
+        assert!(parent.recheck(&conn, "s").is_err());
+        assert!(ParentPermissionSnapshot::from_values("platform", Some("platform:future"), None).is_err());
+        assert!(ParentPermissionSnapshot::from_values("platform", Some("platform:future"), Some("full")).is_err());
+        assert!(ParentPermissionSnapshot::from_values("cli", Some("future"), Some("full")).is_err());
+        assert!(ParentPermissionSnapshot::from_values("future", None, Some("full")).is_err());
+    }
+
     #[test] fn journal_blocks_cross_round_and_unknown_replay_but_not_new_intent() {
         let conn=Connection::open_in_memory().unwrap(); conn.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY);INSERT INTO session VALUES('s');").unwrap();
         let h=operation_hash("write",&serde_json::json!({"b":2,"a":1}));
@@ -166,10 +308,59 @@ pub(super) fn reconcile(conn:&Connection,session:&str,turn:&str,hash:&str,eviden
         assert!(begin(&conn,"s","turn3","write",&h).unwrap_err().contains("OPERATION_UNKNOWN"));
     }
     #[tokio::test] async fn approvals_are_single_use_and_revocable() {
-        let (tx,rx)=oneshot::channel(); pending().lock().unwrap().insert("test-approval".into(),Pending{session:"s".into(),sender:tx});
+        let (_stop,abort)=watch::channel(false);
+        let (tx,rx)=oneshot::channel(); pending().lock().unwrap().insert("test-approval".into(),Pending{session:"s".into(),abort:abort.clone(),sender:tx});
         assert!(decide("other","test-approval","approve").is_err());
         decide("s","test-approval","approve").unwrap(); assert!(rx.await.unwrap()); assert!(decide("s","test-approval","approve").is_err());
-        let (tx,rx)=oneshot::channel(); pending().lock().unwrap().insert("test-revoke".into(),Pending{session:"s".into(),sender:tx}); invalidate("s"); assert!(rx.await.is_err());
+        let (tx,rx)=oneshot::channel(); pending().lock().unwrap().insert("test-revoke".into(),Pending{session:"s".into(),abort,sender:tx}); invalidate("s"); assert!(rx.await.is_err());
+    }
+    #[tokio::test] async fn cr141_legacy_approval_binds_turn_tool_and_settles_once() {
+        use std::sync::Arc;
+        let events=Arc::new(Mutex::new(Vec::<Value>::new()));
+        let observed=events.clone();
+        let channel=tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw)=body {
+                let event:Value=serde_json::from_str(&raw).unwrap();
+                if event["type"]=="approvalRequest" {
+                    assert_eq!(event["sessionId"],"cr141-policy-bound");
+                    assert_eq!(event["turnId"],"turn-bound");
+                    assert_eq!(event["toolId"],"tool-bound");
+                    let id=event["requestId"].as_str().unwrap();
+                    assert!(decide("another-session",id,"approve").is_err());
+                    decide("cr141-policy-bound",id,"approve").unwrap();
+                    assert!(decide("cr141-policy-bound",id,"approve").is_err());
+                }
+                observed.lock().unwrap().push(event);
+            }
+            Ok(())
+        });
+        let (_stop,abort)=watch::channel(false);
+        request_approval("cr141-policy-bound","turn-bound","tool-bound","write",&serde_json::json!({"target":"fixture"}),&channel,&abort).await.unwrap();
+        let observed=events.lock().unwrap();
+        assert_eq!(observed.len(),2);
+        assert_eq!(observed[1]["type"],"approvalSettled");
+        assert_eq!(observed[1]["status"],"allowed");
+        assert_eq!(observed[1]["toolId"],"tool-bound");
+    }
+    #[tokio::test] async fn cr141_legacy_approval_stop_cannot_be_user_denial_or_late_allow() {
+        use std::sync::Arc;
+        let (stop,abort)=watch::channel(false);
+        let events=Arc::new(Mutex::new(Vec::<Value>::new()));
+        let observed=events.clone();
+        let channel=tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw)=body {
+                let event:Value=serde_json::from_str(&raw).unwrap();
+                if event["type"]=="approvalRequest" {
+                    stop.send(true).unwrap();
+                    assert!(decide("cr141-policy-stopped",event["requestId"].as_str().unwrap(),"approve").is_err());
+                }
+                observed.lock().unwrap().push(event);
+            }
+            Ok(())
+        });
+        let error=request_approval("cr141-policy-stopped","turn-stopped","tool-stopped","write",&serde_json::json!({"target":"fixture"}),&channel,&abort).await.unwrap_err();
+        assert!(error.contains("停止"));
+        assert_eq!(events.lock().unwrap().last().unwrap()["status"],"cancelled");
     }
     #[test] fn reconciliation_preserves_unknown_and_requires_settled_scope(){
         let conn=Connection::open_in_memory().unwrap();conn.execute_batch("PRAGMA foreign_keys=ON;CREATE TABLE session(id TEXT PRIMARY KEY);INSERT INTO session VALUES('reconcile-s');").unwrap();

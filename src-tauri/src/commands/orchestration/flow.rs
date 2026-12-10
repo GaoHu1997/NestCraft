@@ -4,6 +4,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+pub(super) fn result_action_blocker(config: &Value) -> Option<&'static str> {
+    let action = config.get("resultAction")?;
+    Some(match action.as_str() {
+        Some("register-requirements") => "逆向需求登记尚未接通，未登记的产物不能作为需求页结果。",
+        Some("write-design-documents") => "逆向资料登记尚未接通，未回读的产物不能作为已登记资料。",
+        _ => "不支持此结果登记动作。",
+    })
+}
+
 pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
     let mut out = vec![];
     let mut add = |code: &str, message: String, focus: Option<String>| {
@@ -22,8 +31,8 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
     if !matches!(def.origin.as_str(), "manual" | "ai") {
         add("ORIGIN", "编排来源必须是手动或 AI 草稿".into(), None);
     }
-    if def.nodes.is_empty() || def.nodes.len() > 200 || def.edges.len() > 800 {
-        add("SIZE", "节点需1～200个，连线最多800条".into(), None);
+    if def.nodes.is_empty() {
+        add("SIZE", "流程至少需要开始与结束节点".into(), None);
     }
     let mut nodes = BTreeMap::new();
     for n in &def.nodes {
@@ -36,6 +45,9 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 "节点标题或坐标无效".into(),
                 Some(n.id.clone()),
             );
+        }
+        if let Some(reason) = result_action_blocker(&n.config) {
+            add("RESULT_NOT_CONNECTED", reason.into(), Some(n.id.clone()));
         }
         if n.uses_execution_cli() {
             for key in ["cli", "providerId", "model", "prompt"] {
@@ -61,16 +73,12 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 if !matches!(trigger, "manual" | "cron") {
                     add("TRIGGER", "触发方式无效".into(), Some(n.id.clone()));
                 }
-                if def.is_reverse() && trigger == "cron" {
-                    add(
-                        "REVERSE_CRON",
-                        "逆向编排需要逐次确认源码发送，不能启用定时触发".into(),
-                        Some(n.id.clone()),
-                    );
-                }
                 if trigger == "cron" {
                     if let Err(e) = Cron::parse(cfg_str(&n.config, "cron", "")) {
                         add("CRON", e, Some(n.id.clone()));
+                    }
+                    if let Err(e) = super::cron::validate_timezone(cfg_str(&n.config, "timezone", "")) {
+                        add("TIMEZONE", e, Some(n.id.clone()));
                     }
                 }
                 if !matches!(cfg_str(&n.config, "catchUp", "skip"), "skip" | "once")
@@ -106,6 +114,24 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                         Some(n.id.clone()),
                     );
                 }
+                if let Some(policy) = n.config.get("onReturnLimit") {
+                    if !matches!(policy.as_str(), Some("stop" | "continue")) {
+                        add("RETURN_POLICY", "次数耗尽策略只支持stop或continue".into(), Some(n.id.clone()));
+                    }
+                }
+                if let Some(targets) = n.config.get("reworkTargets") {
+                    let valid = targets.as_array().is_some_and(|targets| {
+                        let mut seen = BTreeSet::new();
+                        targets.iter().all(|target| target.as_str().is_some_and(|target| {
+                            seen.insert(target)
+                                && def.edges.iter().any(|edge| edge.from == n.id && edge.is_return()
+                                    && return_target_allowed(def, n, edge, target))
+                        }))
+                    });
+                    if !valid {
+                        add("RETURN_TARGETS", "责任节点白名单必须是本阶段退回入口之后、评审之前的上游执行节点，且不能重复".into(), Some(n.id.clone()));
+                    }
+                }
                 if !n.is_parallel_branch() && cfg_str(&n.config, "source", "").is_empty() {
                     add("SOURCE", "请选择条件来源节点".into(), Some(n.id.clone()));
                 }
@@ -120,9 +146,6 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 if !matches!(action, "checkpoint" | "source_manifest" | "input_snapshot" | "require_input"
                     | "reverse_profile" | "reverse_validate_requirements" | "reverse_validate_bundle") {
                     add("SYSTEM_ACTION", "本地动作无效".into(), Some(n.id.clone()));
-                }
-                if action == "source_manifest" && !def.is_reverse() {
-                    add("SYSTEM_SOURCE_SCOPE", "只有逆向流程会冻结源码清单".into(), Some(n.id.clone()));
                 }
             }
             "end" => {
@@ -155,6 +178,19 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 Some(e.id.clone()),
             );
             continue;
+        }
+        if e.is_return() {
+            let source = nodes[&e.from];
+            if source.kind != "branch" || source.is_parallel_branch() || e.condition.as_deref() != Some("false") {
+                add("RETURN_SOURCE", "退回线必须来自判断节点的不通过出口".into(), Some(e.id.clone()));
+            }
+            if matches!(nodes[&e.to].kind.as_str(), "start" | "end" | "human") {
+                add("RETURN_TARGET", "退回目标必须是上游执行、评审或汇聚节点".into(), Some(e.id.clone()));
+            }
+            continue;
+        }
+        if !matches!(e.kind.as_deref(), None | Some("normal")) {
+            add("EDGE_KIND", "未知连线类型".into(), Some(e.id.clone()));
         }
         adj.entry(e.from.clone()).or_default().push(e.to.clone());
         reverse
@@ -244,7 +280,7 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 }
                 continue;
             }
-            if outgoing != 2 || !conditions.contains(&"true") || !conditions.contains(&"false") {
+            if conditions.len() != 2 || !conditions.contains(&"true") || !conditions.contains(&"false") {
                 add(
                     "BRANCH",
                     "分支必须各有一条true和false出边".into(),
@@ -259,11 +295,59 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                     Some(n.id.clone()),
                 );
             }
+            for edge in def.edges.iter().filter(|edge| edge.from == n.id && edge.is_return()) {
+                if !reachable(vec![n.id.clone()], &reverse).contains(&edge.to) {
+                    add("RETURN_TARGET", "退回目标必须在当前判断的上游".into(), Some(edge.id.clone()));
+                }
+                if nodes.get(source).is_none_or(|source| source.kind != "review") {
+                    add("RETURN_REVIEW", "退回判断必须使用上游评审结论".into(), Some(n.id.clone()));
+                } else if !reachable(vec![edge.to.clone()], &adj).contains(source) {
+                    add(
+                        "RETURN_REVIEW_SCOPE",
+                        "退回目标必须能够重新执行本次判断所用的评审，不能复用上一轮结论".into(),
+                        Some(edge.id.clone()),
+                    );
+                }
+                if n.config.get("maxReturns").is_some_and(|value| value.as_u64().is_none()) {
+                    add("RETURN_LIMIT", "返工次数必须为非负整数".into(), Some(n.id.clone()));
+                }
+            }
         }
     }
     out.extend(super::reverse_default::validate_definition(def));
     out
 }
+/// 责任节点必须位于同一返回入口与本次评审之间；配置白名单不能授予跨阶段入口。
+pub(super) fn return_target_allowed(
+    def: &FlowDefinition,
+    branch: &FlowNode,
+    edge: &FlowEdge,
+    target: &str,
+) -> bool {
+    let source = cfg_str(&branch.config, "source", "");
+    edge.is_return() && edge.from == branch.id
+        && def.nodes.iter().any(|node| node.id == target && node.kind == "exec")
+        && def.nodes.iter().any(|node| node.id == source && node.kind == "review")
+        && normal_reachable(def, &edge.to, target)
+        && normal_reachable(def, target, source)
+}
+
+pub(super) fn normal_reachable(def: &FlowDefinition, from: &str, to: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![from.to_string()];
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if id == to {
+            return true;
+        }
+        pending.extend(def.edges.iter().filter(|edge| !edge.is_return() && edge.from == id)
+            .map(|edge| edge.to.clone()));
+    }
+    false
+}
+
 pub fn parse_expression(text: &str) -> Result<(String, bool, Value), String> {
     let (field, eq, value) = if let Some((a, b)) = text.split_once("==") {
         (a, true, b)
@@ -302,14 +386,15 @@ pub fn save(conn: &Connection, input: &SaveFlowInput) -> Result<FlowDetail, Stri
     if input.name.trim().is_empty() || input.name.chars().count() > 100 {
         return Err("名称需1～100字".into());
     }
-    let issues = validate(&input.definition);
+    // 草稿可暂未配置完整；执行/启用定时才应用全部运行准入条件。
+    let issues: Vec<_> = validate(&input.definition).into_iter().filter(|issue| matches!(issue.code.as_str(), "SCHEMA" | "NODE_ID" | "NODE_FIELD" | "NODE_TYPE" | "EDGE_DUP" | "EDGE_ENDPOINT" | "EDGE_KIND")).collect();
     if !issues.is_empty() {
         return Err(serde_json::to_string(&issues).unwrap());
     }
     let definition = serde_json::to_string(&input.definition).map_err(|e| e.to_string())?;
     let now = now_ms();
     let id = if let Some(id) = &input.id {
-        let changed=conn.execute("UPDATE orchestration_flow SET name=?1,description=?2,draftJson=?3,draftRevision=draftRevision+1,updatedAt=?4 WHERE id=?5 AND projectId=?6 AND scope=?7 AND draftRevision=?8",params![input.name.trim(),input.description,definition,now,id,input.project_id,input.scope,input.revision]).map_err(|e|e.to_string())?;
+        let changed=conn.execute("UPDATE orchestration_flow SET name=?1,description=?2,draftJson=?3,draftRevision=draftRevision+1,enabled=0,nextPlannedAt=NULL,updatedAt=?4 WHERE id=?5 AND projectId=?6 AND scope=?7 AND draftRevision=?8",params![input.name.trim(),input.description,definition,now,id,input.project_id,input.scope,input.revision]).map_err(|e|e.to_string())?;
         if changed != 1 {
             return Err("REVISION_CONFLICT：草稿已更新或不属于本项目，请重新载入".into());
         }
@@ -334,20 +419,15 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<FlowDetail, String>
         let published_plan_hash=published.as_ref().map(|v|store::hash(v));
         let definition:FlowDefinition=serde_json::from_str(&draft).map_err(|e|format!("草稿损坏：{e}"))?;
         let published_definition=published.map(|v|serde_json::from_str(&v)).transpose().map_err(|e|e.to_string())?;
-        summary.direction=published_definition.as_ref().unwrap_or(&definition).direction().to_string();
+        summary.direction=definition.direction().to_string();
         Ok(FlowDetail{summary,definition,published_definition,draft_plan_hash,published_plan_hash})
     })?;
-    let config = start_config(
-        detail
-            .published_definition
-            .as_ref()
-            .unwrap_or(&detail.definition),
-    );
+    let config = start_config(&detail.definition);
     detail.summary.trigger = cfg_str(&config, "trigger", "manual").into();
     if detail.summary.trigger == "cron" {
         let text = cfg_str(&config, "cron", "");
         detail.summary.cron = Some(text.into());
-        detail.summary.next_runs = Cron::parse(text)?.next(now_ms(), 5)?;
+        detail.summary.next_runs = super::cron::next_for_config(&config, now_ms(), 5).unwrap_or_default();
     }
     let last:Option<(String,Option<i64>)>=conn.query_row("SELECT status,startedAt FROM orchestration_run WHERE projectId=?1 AND flowId=?2 ORDER BY createdAt DESC LIMIT 1",params![pid,id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
     if let Some((s, t)) = last {
@@ -374,6 +454,13 @@ pub fn publish(
     id: &str,
     revision: i64,
 ) -> Result<FlowDetail, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let result = freeze_current(&tx, pid, id, revision)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(result)
+}
+/// 调用者控制事务，使版本冻结与运行／定时启用能够原子提交。
+pub(crate) fn freeze_current(conn: &Connection, pid: &str, id: &str, revision: i64) -> Result<FlowDetail, String> {
     let draft = get(conn, pid, id)?;
     if revision != draft.summary.revision {
         return Err("REVISION_CONFLICT：发布的草稿已变化".into());
@@ -382,7 +469,7 @@ pub fn publish(
     if !issues.is_empty() {
         return Err(serde_json::to_string(&issues).unwrap());
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = conn;
     let version = new_id("flowver");
     let now = now_ms();
     let data = serde_json::to_string(&draft.definition).map_err(|e| e.to_string())?;
@@ -404,6 +491,5 @@ pub fn publish(
         "flow_published",
         json!({"versionId":version,"revision":revision,"versionNo":next}),
     )?;
-    tx.commit().map_err(|e| e.to_string())?;
     get(conn, pid, id)
 }

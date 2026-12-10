@@ -1,0 +1,9 @@
+/* UI-CR140-014-v1：仅调整模型检测目标工具栏，继承完整20针与归因设计。 */
+.probe-section .cr140-probe-toolbar { display: flex; align-items: center; gap: 8px; margin-top: 0; flex-wrap: wrap; }
+.probe-section .cr140-probe-toolbar > .select { flex: 1 1 140px; min-width: 0; max-width: 220px; width: 180px; }
+.probe-section .cr140-probe-toolbar > .btn { flex: 0 0 auto; }
+.probe-section .cr140-probe-toolbar > .probe-hist-wrap { margin-left: auto; order: 10; }
+.probe-section .cr140-probe-toolbar .probe-hist-pop { width: min(320px, calc(100vw - 64px)); }
+@media (max-width: 720px) {
+  .probe-section .cr140-probe-toolbar > .select { flex-basis: calc(50% - 4px); max-width: none; }
+}

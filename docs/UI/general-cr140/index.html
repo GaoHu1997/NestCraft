@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <base href="../workbench-v4/">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; form-action 'none'">
+  <title>栖造 NestCraft · 工作台原型</title>
+  <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="ai.css">
+  <link rel="stylesheet" href="cr036.css">
+  <link rel="stylesheet" href="office.css">
+  <link rel="stylesheet" href="cr039.css">
+  <link rel="stylesheet" href="cr042.css">
+  <link rel="stylesheet" href="cr044.css">
+  <link rel="stylesheet" href="cr046.css">
+  <link rel="stylesheet" href="requirements-workspace.css">
+  <link rel="stylesheet" href="code-reading.css">
+  <link rel="stylesheet" href="knowledge-workspace.css">
+  <link rel="stylesheet" href="pane-resize.css">
+  <link rel="stylesheet" href="ai-anchors.css">
+  <link rel="stylesheet" href="cr047.css">
+  <link rel="stylesheet" href="live-doc.css">
+  <link rel="stylesheet" href="window-tabs.css">
+  <link rel="stylesheet" href="tab-overflow.css">
+  <link rel="stylesheet" href="cr037.css">
+  <link rel="stylesheet" href="mcp-oauth.css">
+  <link rel="stylesheet" href="cr058.css">
+  <link rel="stylesheet" href="cr059.css">
+  <link rel="stylesheet" href="cr062.css">
+  <link rel="stylesheet" href="cr063.css">
+  <link rel="stylesheet" href="cr065.css">
+  <link rel="stylesheet" href="cr067.css">
+  <link rel="stylesheet" href="workbench.css">
+  <link rel="stylesheet" href="cr068.css">
+  <link rel="stylesheet" href="cr069.css">
+  <link rel="stylesheet" href="cr070.css">
+  <!-- CR-073：项目管理、需求工作区与设计预览界面修正（10 项）。 -->
+  <link rel="stylesheet" href="cr073.css">
+   <link rel="stylesheet" href="cr074.css">
+   <link rel="stylesheet" href="chat-dock.css">
+  <link rel="stylesheet" href="cr075.css">
+  <!-- CR-078：主菜单「工作台」更名「概览」，首页重建为日程 / 用量两 Tab（设计资源）。 -->
+  <link rel="stylesheet" href="cr078.css">
+  <!-- CR-079：会话框顶部运行栏（CLI/助理、分支、worktree）。 -->
+  <link rel="stylesheet" href="cr079.css">
+  <link rel="stylesheet" href="cr085-abilities.css">
+  <link rel="stylesheet" href="cr085-sdk.css">
+  <link rel="stylesheet" href="cr085-settings.css">
+  <link rel="stylesheet" href="cr091-general.css">
+  <!-- CR-099：设置中心评审二轮与能力管理合并（左栏五项、模型管理入口重排、检测归因并入、能力四 tab）。 -->
+  <link rel="stylesheet" href="cr099.css">
+  <!-- CR-135：模型管理 · 供应商拖动落点提示与列表顶部留白（仅设计演示）。 -->
+  <link rel="stylesheet" href="cr135-settings.css">
+  <link rel="stylesheet" href="message-reference.css">
+  <!-- CR-096：AI 会话字号与聊天区视觉校正（字号统一、消息区背景、帽子灰底、轮次概览浮框、工作台隐藏侧栏开关）。
+       必须排在 message-reference.css 之后：本版要收敛该资源定义的 16/18px 正文与 #f8f8f8 灰底。 -->
+  <link rel="stylesheet" href="cr096.css">
+  <!-- CR-100：AI 侧栏按实际容器宽度适配（运行栏收缩、消息缩进、浮层宽度、长内容不撑破）。
+       必须排在 cr096.css 之后：本版用容器查询补窄栏档位，不覆盖 CR-096 字号与灰帽取值。 -->
+  <link rel="stylesheet" href="cr100.css">
+  <!-- CR-116：工作台会话列收敛、左右拖动、原轮次小条左移、过程图标与间距重做。
+       必须排在 cr096.css 之后：沿用其余右侧历史浮层规则，但轮次小条改由本版左侧定位；
+       并覆盖 message-reference.css 的过程块间距与 workbench.css 的 860px 居中限宽。 -->
+  <link rel="stylesheet" href="cr116.css">
+  <link rel="stylesheet" href="cr118.css">
+  <link rel="stylesheet" href="../task-navigation-cr126/task-navigation.css">
+  <!-- CR-128：顶部窗口标签页移至 Logo 旁、移除面包屑与双向下折叠按钮。 -->
+  <link rel="stylesheet" href="cr128-top-tabs.css">
+  <!-- UI-CR111-FEAT001-v1：窄视口 AI 侧栏默认收起；打开时从项目页签下方开始。 -->
+  <link rel="stylesheet" href="cr111-f001-narrow.css">
+  <link rel="stylesheet" href="cr138-settings.css">
+  <link rel="stylesheet" href="cr138-chat.css">
+
+  <link rel="stylesheet" href="../general-cr140/general.css">
+</head>
+<body>
+  <div class="app" id="app"></div>
+  <dialog id="dialog"></dialog>
+  <dialog id="dialog2" class="sub-dialog"></dialog>
+  <div class="toast-wrap" id="toasts" role="status" aria-live="polite"></div>
+  <script src="scrollbar.js"></script>
+  <script src="data.js"></script>
+  <script src="data2.js"></script>
+  <script src="../feat023-tools-cr111/tools.js"></script>
+  <script src="../feat023-tools-cr111/baseline.js"></script>
+  <script src="cr111-feat023-adapter.js"></script>
+  <script src="core.js"></script>
+  <script src="live-doc.js"></script>
+  <script src="screens-home.js"></script>
+  <script src="screens-project.js"></script>
+  <script src="screens-more.js"></script>
+  <!-- CR-075：服务器列表、主机表单与自动连接工作台（设计资源，覆盖本页服务器屏幕）。 -->
+  <script src="cr075.js"></script>
+  <script src="chat-dock.js"></script>
+  <script src="message-presentation.js"></script>
+  <script src="ai.js"></script>
+  <script src="office-model.js"></script>
+  <script src="office.js"></script>
+  <script src="office-ai.js"></script>
+  <!-- CR-054：会话中心工作台。必须在 core/screens/office 之后、main 之前加载。 -->
+  <script src="workbench.js"></script>
+  <script src="cr068.js"></script>
+  <script src="cr074.js"></script>
+   <script src="main.js"></script>
+  <script src="requirements-workspace.js"></script>
+  <!-- CR-066：标准层级思维导图（连线、目录、右侧悬浮详情、节点内新增）。依赖 requirements-workspace 的实体集合接口。 -->
+  <script src="requirements-mindmap.js"></script>
+  <script src="code-reading.js"></script>
+  <script src="knowledge-workspace.js"></script>
+  <script src="pane-resize.js"></script>
+  <script src="ai-anchors.js"></script>
+  <script src="cr047.js"></script>
+  <script src="live-doc-navigation.js"></script>
+  <script src="window-tabs.js"></script>
+  <script src="tab-overflow.js"></script>
+  <script src="cr037.js"></script>
+  <script src="cr069.js"></script>
+  <!-- CR-079：会话框顶部运行栏逻辑（依赖 main 的 __actions）。 -->
+  <script src="cr079.js"></script>
+  <!-- CR-070：导航精简与图标悬浮层。依赖 core/screens，须在 main.js 之前加载。 -->
+  <script src="cr070.js"></script>
+  <!-- CR-078：概览页（日程 / 用量）。覆盖式接管 Screens.home("workbench")，须在 screens-home.js 之后、main.js 之前加载。 -->
+  <script src="cr078.js"></script>
+  <!-- CR-085：设置精简与配置交互，仅合成演示，不接真实业务。 -->
+  <script src="cr085-abilities.js"></script>
+  <script src="cr085-sdk.js"></script>
+  <script src="cr085-settings.js"></script>
+  <!-- CR-091：设置 → 通用 布局重排（分组、补充项、单一草稿保存）。仅合成演示，须在 cr085-settings.js 之后加载。 -->
+  <script src="cr091-general.js"></script>
+  <!-- CR-099：设置中心评审二轮与能力管理合并。须在 cr085-* / cr091-general.js 之后，
+       因为它在既有设置渲染结果上做补丁（左栏、模型管理入口、检测归因、能力四 tab）。 -->
+  <script src="cr099.js"></script>
+  <script src="cr130-chat-defaults.js"></script>
+  <script src="cr108-modalities.js"></script>
+  <script src="cr108-sort.js"></script>
+  <!-- CR-135：只显示拖动落点提示，排序仍由 CR-108 完成。 -->
+  <script src="cr135-sort.js"></script>
+
+  <script src="cr120.js"></script>
+  <!-- CR-096：轮次概览浮框（R2）挂载与滚动高亮；依赖 ai.js 的 AIPanel 与 core.js 的 UI.render，须在其后加载。 -->
+  <script src="cr096.js"></script>
+  <!-- CR-116：会话列收敛、左右拖动把手、原轮次小条左移与过程图标挂载。
+       依赖 ai.js 的会话 DOM 与 core.js 的 UI.render；须在 cr096.js 之后加载，
+       以便隐藏其右侧定位并把小条改到左侧，同时保留原悬停摘要与点击跳转。 -->
+  <script src="cr116.js"></script>
+  <script src="cr118.js"></script>
+  <script src="bug023.js"></script>
+  <!-- CR-126：任务侧栏仅派发／编排；设计演示，不接真实执行。 -->
+  <script src="../task-navigation-cr126/orchestration-demo.js"></script>
+  <script src="../task-navigation-cr126/task-navigation.js"></script>
+  <!-- CR-128：顶部窗口标签栏溢出折叠测量与折叠标签页下拉。 -->
+  <script src="cr128-top-tabs.js"></script>
+  <!-- UI-CR111-FEAT001-v1：AI 草稿的焦点与选区随窄屏侧栏开合恢复。 -->
+  <script src="cr111-f001-narrow.js"></script>
+  <!-- UI-CR139-v1：只在 ?demo=cli-integration 下挂载的设置与普通会话演示。 -->
+  <script src="cr138-settings.js"></script>
+  <script src="cr138-chat.js"></script>
+
+  <!-- CR-026 执行计划桥接（execution-plan-model.js / execution-closure.js / execution-closure.css）
+       为并行会话产物，文件原地保留；本版新外壳未挂载，待合并确认后再接入，避免两套派发流程互相覆盖。 -->
+  <script src="../general-cr140/general.js"></script>
+</body>
+</html>

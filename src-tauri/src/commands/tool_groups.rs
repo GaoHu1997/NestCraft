@@ -47,7 +47,7 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup { id: "browser", label: "浏览器", tools: &["browser_tabs", "browser_navigate", "browser_snapshot", "browser_act", "browser_wait", "browser_screenshot", "browser_diagnostics", "browser_batch"] },
     ToolGroup { id: "server", label: "服务器", tools: &["list_servers", "save_server", "ssh_connect", "ssh_disconnect", "ssh_exec", "ssh_exec_status", "server_prepare_upload", "server_prepare_download", "server_prepare_deploy", "server_operation_status", "server_deployment_plan", "server_deployment_status", "server_prepare_software_deployment", "server_request_deployment_approval", "server_reconcile_deployment", "server_cancel_deployment"] },
     ToolGroup { id: "artifacts", label: "已发布产物", tools: &["artifact_publication_list", "artifact_publication_detail", "artifact_publication_read"] },
-    ToolGroup { id: "media", label: "生图", tools: &["generate_image"] },
+    ToolGroup { id: "media", label: "生图", tools: &["generate_image", "image_artifact_read", "image_artifact_export"] },
     ToolGroup { id: "panel", label: "预览面板", tools: &["open_panel"] },
 ];
 

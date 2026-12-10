@@ -204,6 +204,7 @@ pub(super) fn template(paths: &[String], execution: &Value, review: &Value) -> F
                 from: from.into(),
                 to: to.into(),
                 condition: None,
+                kind: None,
             })
             .collect(),
     }
@@ -2338,6 +2339,7 @@ mod tests {
             from: "r10".into(),
             to: "r11".into(),
             condition: None,
+            kind: None,
         });
         assert!(is_default(&def));
         assert!(

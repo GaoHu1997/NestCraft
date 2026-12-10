@@ -16,6 +16,7 @@ fn edge(id: &str, from: &str, to: &str, condition: Option<&str>) -> FlowEdge {
         from: from.into(),
         to: to.into(),
         condition: condition.map(str::to_string),
+        kind: None,
     }
 }
 fn exec(id: &str) -> FlowNode {
@@ -202,23 +203,29 @@ fn v2_model_join_uses_cli_validation_and_forwards_only_its_result() {
 }
 
 #[test]
-fn v2_system_actions_use_frozen_inputs_and_fail_without_source_consent() {
-    let conn = setup();
-    let mut definition = simple();
-    definition.nodes.insert(1, node("freeze", "system", json!({"action":"source_manifest"})));
-    definition.edges = vec![edge("s-f", "start", "freeze", None), edge("f-e", "freeze", "end", None)];
-    assert!(flow::validate(&definition).iter().any(|issue| issue.code == "SYSTEM_SOURCE_SCOPE"));
-    definition.direction = "reverse".into();
-    let flow = publish(&conn, definition, "v2 本地清单");
-    let id = run::create(&conn, "p", &flow.summary.id, "manual", None, json!({})).unwrap();
-    let failed = run::advance(&conn, "p", &id).unwrap();
-    assert_eq!(failed.summary.status, "failed");
-    let snapshots = json!({"__sourceScope":{"manifestHash":"frozen-hash","fileCount":2,"excludedDirs":["docs"]}});
-    let id = run::create(&conn, "p", &flow.summary.id, "manual", None, snapshots).unwrap();
-    let finished = run::advance(&conn, "p", &id).unwrap();
-    assert_eq!(finished.summary.status, "succeeded");
-    assert!(finished.nodes[1].output.as_deref().unwrap().contains("frozen-hash"));
-    assert!(finished.nodes.iter().all(|node| node.execution_task_id.is_none()));
+fn explicit_source_action_works_for_all_template_sources_and_requires_frozen_input() {
+    // CR-143以显式用途决定源码输入，替代旧SYSTEM_SOURCE_SCOPE方向限制。
+    // 源码捕获缺失仍必须失败，不能因模板通用而绕过受检输入。
+    for direction in ["forward", "reverse"] {
+        let conn = setup();
+        let mut definition = simple();
+        definition.direction = direction.into();
+        definition.nodes.insert(1, node("freeze", "system", json!({"action":"source_manifest"})));
+        definition.edges = vec![edge("s-f", "start", "freeze", None), edge("f-e", "freeze", "end", None)];
+        assert!(definition.uses_project_source());
+        assert!(flow::validate(&definition).is_empty());
+        let flow = publish(&conn, definition, "本次显式源码清单");
+        let id = run::create(&conn, "p", &flow.summary.id, "manual", None, json!({})).unwrap();
+        let failed = run::advance(&conn, "p", &id).unwrap();
+        assert_eq!(failed.summary.status, "failed");
+        let snapshots = json!({"__sourceScope":{"manifestHash":"frozen-hash","fileCount":2,"excludedDirs":["docs"]}});
+        let id = run::create(&conn, "p", &flow.summary.id, "manual", None, snapshots).unwrap();
+        let finished = run::advance(&conn, "p", &id).unwrap();
+        assert_eq!(finished.summary.status, "succeeded");
+        let local = finished.nodes.iter().find(|node| node.node_id == "freeze").unwrap();
+        assert!(local.output.as_deref().unwrap().contains("frozen-hash"));
+        assert!(finished.nodes.iter().all(|node| node.execution_task_id.is_none()));
+    }
 }
 
 #[test]
@@ -1213,26 +1220,28 @@ fn legacy_definition_without_direction_or_origin_reads_as_forward_manual() {
 }
 
 #[test]
-fn reverse_rejects_cron_trigger_and_non_manual_run_creation() {
+fn every_template_source_can_use_valid_cron_but_invalid_or_manual_config_is_rejected() {
     let mut def = reverse_simple();
     def.nodes[0].config = json!({"trigger":"cron","cron":"0 0 9 * * *"});
     let issues = flow::validate(&def);
-    assert!(issues.iter().any(|item| item.code == "REVERSE_CRON"));
+    assert!(issues.iter().any(|item| item.code == "CRON"), "六字段表达式仍非法");
 
     let c = setup();
-    let published = publish(&c, reverse_simple(), "逆向禁止自动触发");
-    let error = run::create(
-        &c,
-        "p",
-        &published.summary.id,
-        "cron",
-        None,
-        json!({}),
-    )
-    .unwrap_err();
-    assert!(error.starts_with("REVERSE_MANUAL_ONLY"));
-    let error = scheduler::set_enabled(&c, "p", &published.summary.id, true).unwrap_err();
-    assert!(error.starts_with("REVERSE_MANUAL_ONLY"));
+    def.nodes[0].config = json!({"trigger":"cron","cron":"0 9 * * *","timezone":"UTC"});
+    assert!(flow::validate(&def).is_empty());
+    let published = publish(&c, def, "通用模板定时");
+    let enabled = scheduler::set_enabled(&c, "p", &published.summary.id, true).unwrap();
+    assert!(enabled.summary.enabled);
+    assert_eq!(enabled.summary.next_runs.len(), 5);
+    let run_id = run::create(&c, "p", &published.summary.id, "cron", Some(1234), json!({})).unwrap();
+    let running = run::get(&c, "p", &run_id).unwrap();
+    assert_eq!(running.summary.trigger, "cron");
+    assert_eq!(running.summary.planned_at, Some(1234));
+    assert_eq!(run::advance(&c, "p", &run_id).unwrap().summary.status, "succeeded");
+
+    let manual = publish(&c, reverse_simple(), "手动模板没有定时规则");
+    let error = scheduler::set_enabled(&c, "p", &manual.summary.id, true).unwrap_err();
+    assert!(error.starts_with("config_missing"));
 }
 
 #[test]

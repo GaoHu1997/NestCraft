@@ -22,6 +22,7 @@ pub(crate) struct AccessPolicy {
     project_id: String,
     project_root: String,
     data_root: PathBuf,
+    worktree_mirror: Option<(PathBuf, PathBuf)>,
     libraries: Vec<LibraryScope>,
 }
 
@@ -44,7 +45,7 @@ pub(crate) fn within(path: &Path, root: &Path) -> bool {
     }
 }
 
-fn lexical_absolute(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn lexical_absolute(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("KNOWLEDGE_SCOPE_UNVERIFIABLE: 知识库路径不是绝对目录".into());
     }
@@ -138,6 +139,8 @@ impl AccessPolicy {
         let project_root = super::project_root_uri(conn, project)?
             .to_string_lossy()
             .to_string();
+        let worktree_mirror = crate::commands::chat_worktree::active(conn, project, ctx.session_id.as_deref())?
+            .map(|binding| (binding.cwd().to_path_buf(), binding.source().to_path_buf()));
         let data_root = fs::canonicalize(&ctx.data_dir)
             .map_err(|_| "PRIVATE_DATA_SCOPE_UNVERIFIABLE: 应用私密数据目录无法核验")?;
         if !data_root.is_dir() {
@@ -178,6 +181,7 @@ impl AccessPolicy {
             project_id: project.into(),
             project_root,
             data_root,
+            worktree_mirror,
             libraries,
         })
     }
@@ -197,20 +201,29 @@ impl AccessPolicy {
         Path::new(&self.project_root)
     }
 
+    pub(crate) fn working_root(&self) -> &Path {
+        self.worktree_mirror.as_ref().map(|(cwd, _)| cwd.as_path()).unwrap_or_else(|| self.project_root())
+    }
+
     fn authorize(&self, canonical: &Path) -> Result<(), String> {
         if within(canonical, &self.data_root) {
             return Err("PRIVATE_DATA_DENIED: 禁止读取应用私密配置目录".into());
         }
+        let source_equivalent = self.worktree_mirror.as_ref().and_then(|(cwd, source)| {
+            canonical.strip_prefix(cwd).ok().map(|relative| source.join(relative))
+        });
+        let matches_root = |root: &Path| within(canonical, root)
+            || source_equivalent.as_ref().is_some_and(|source| within(source, root));
         for library in &self.libraries {
             if library
                 .canonical_root
                 .as_ref()
-                .is_some_and(|root| within(canonical, root))
+                .is_some_and(|root| matches_root(root))
             {
                 if !library.enabled || !library.readable {
                     return Err("KNOWLEDGE_DENIED: 文件位于未授权或停用的知识库".into());
                 }
-            } else if library.canonical_root.is_none() && within(canonical, &library.lexical_root) {
+            } else if library.canonical_root.is_none() && matches_root(&library.lexical_root) {
                 return Err("KNOWLEDGE_SCOPE_UNVERIFIABLE: 知识库范围无法核验".into());
             }
         }

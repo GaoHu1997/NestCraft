@@ -1,405 +1,365 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { ModelCandidate, Project, SdkState } from "@/api";
 import { modelCandidates, sdkCliCandidates } from "@/api";
+import { Icon } from "@/components/icons";
 import { Modal, useToast } from "@/components/ui";
-import { ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { useApp } from "@/store/app";
-import { FlowCanvas } from "./FlowCanvas";
-import type { FlowCanvasHandle } from "./FlowCanvas";
+import { FlowCanvas, type FlowCanvasHandle, type FlowViewport } from "./FlowCanvas";
 import { NodeConfigDrawer } from "./NodeConfigDrawer";
 import { NodeTypeMenu } from "./NodeTypeMenu";
 import { insertOnEdge, removeFromFlow } from "./flow-edit";
+import { applySavedDraft, changedDraft, draftSaveInput, savedDraft, type FlowDraft } from "./draft-save";
 import { RunView } from "./RunView";
-import { flowTemplate, newNode } from "./templates";
+import { flowTemplate, newNode, reverseTemplateDescription, type FlowTemplate } from "./templates";
+import { readRequirementSource } from "./requirement-source";
 import * as api from "./api";
-import type { Capabilities, FlowDefinition, FlowDetail, FlowDirection, FlowSummary, InsertableKind, PlanPrepare, ReverseDefaultDraft, ValidationIssue } from "./types";
-import { flowDateTime, isActive, nodeLabels, reverseDefaultConfig, reverseDefaultVersion, statusLabels } from "./types";
+import type { Capabilities, FlowDetail, FlowDirection, FlowSummary, InsertableKind, RunDetail, ValidationIssue } from "./types";
+import { flowDateTime, isActive, statusLabels } from "./types";
 import "./orchestration.css";
+import "./cr143.css";
 
-interface Draft { detail: FlowDetail; dirty: boolean; isNew: boolean; history: FlowDefinition[]; reversePreview?: ReverseDefaultDraft }
-const clone = <T,>(value: T): T => structuredClone(value);
-const errorText = (e: unknown) => typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
-const projectTypes: Record<string, string> = {
-  frontend_only: "纯前端", backend_only: "纯后端", fullstack: "前后端",
-  desktop_app: "桌面应用", cli_or_service: "命令／服务", unknown: "待识别",
-};
-
-function ReverseProfile({ profile, count, nodes, blockers }: {
-  profile: unknown; count?: number; nodes: FlowDefinition["nodes"]; blockers?: string[];
-}) {
-  const data = profile && typeof profile === "object" ? profile as Record<string, unknown> : {};
-  const kind = String(data.kind ?? "unknown");
-  const facets = data.facets && typeof data.facets === "object" ? data.facets as Record<string, unknown> : {};
-  const reasons = data.reasons && typeof data.reasons === "object" ? data.reasons as Record<string, unknown> : {};
-  const version = nodes.find(node => node.type === "start")?.config.templateId;
-  const facetLabels: Record<string, string> = { interaction: "交互", service: "服务与命令", integration: "数据与集成" };
-  return <section className="orch-reverse-profile" aria-label="默认逆向模板与项目画像">
-    <div><strong>项目画像 · {projectTypes[kind] ?? kind}</strong><code>{String(version ?? reverseDefaultVersion)}</code></div>
-    <p className="orch-hint">{count == null ? "初步按目录元数据识别。" : `初步盘点 ${count.toLocaleString()} 个源码文件。`}运行前重新核对源码范围。</p>
-    {!!blockers?.length && <ul className="orch-error">{blockers.map((value, index) => <li key={index}>{value}</li>)}</ul>}
-    <details><summary>查看本次适配依据与范围</summary>
-      <ul>{Object.entries(facets).map(([id, facet]) => {
-        const state = facet === "present" ? "启用" : facet === "absent" ? "不适用" : "待探查";
-        const reason = typeof reasons[id] === "string" ? reasons[id] : "";
-        return <li key={id}>{facetLabels[id] ?? id} · {state}{reason && ` · ${reason}`}</li>;
-      })}</ul>
-      <p>R04～R06 按项目表面启用，全部适用分片完成后生成统一需求树；整轮源码验收默认 3 轮含首次。草稿含 {nodes.filter(node => /^r\d{2}(_accept)?$/i.test(node.id)).length || 13} 个职责节点。</p>
-    </details>
-  </section>;
+export interface RequirementScope { kind: "epic" | "feature" | "story"; id: string; version?: string }
+export interface RequirementPickerProps { projectId: string; value: RequirementScope | null; onChange: (value: RequirementScope | null) => void; disabled: boolean }
+export interface RequirementAdapter {
+  Picker: ComponentType<RequirementPickerProps>;
+  generate: (input: { projectId: string; scope: RequirementScope; name: string; requestId: string }) => Promise<{ flowId: string }>;
+}
+export interface LegacyFlowItem { id: string; name: string; status: string | null }
+interface Props {
+  project: Project; active?: boolean; runFocus?: { flowId: string; runId?: string; nonce?: number } | null;
+  entry?: { direction: FlowDirection; template?: FlowTemplate; nonce: number } | null;
+  requirementAdapter?: RequirementAdapter; legacyItems?: LegacyFlowItem[]; legacyDetail?: (id: string) => ReactNode;
+  legacyFocus?: string | null; legacyFocusNonce?: number;
 }
 
-function ReverseDraftResult() {
-  return <section className="orch-reverse-preview" aria-label="候选与质量">
-    <h3>候选与质量</h3>
-    <p className="orch-note">等待开始</p>
-    <p>运行后可核对史诗、特性、用户故事、验收标准和源码证据。</p>
-    <p>由平台校验覆盖与产物，再交独立评审。</p>
-    <p className="orch-hint">相似度 · 未做基线对照</p>
-  </section>;
-}
+const errorText = (error: unknown) => typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+const templateOptions: Array<[FlowTemplate, string, string]> = [["forward", "正向", "从目标到结果"], ["reverse", "逆向", "从现状到理解"], ["blank", "空白", "自由搭建流程"]];
 
-export function OrchestrationPanel({ project, active = true, runFocus, entry }: { project: Project; active?: boolean; runFocus?: { flowId: string; runId: string } | null; entry?: { direction: FlowDirection; nonce: number } | null }) {
+export function OrchestrationPanel({ project, active = true, runFocus, entry, requirementAdapter, legacyItems = [], legacyDetail, legacyFocus, legacyFocusNonce }: Props) {
   const toast = useToast(), { setSettingsOpen } = useApp();
-  const [flows, setFlows] = useState<FlowSummary[]>([]), [selectedFlow, setSelectedFlow] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({}), draftsRef = useRef(drafts); draftsRef.current = drafts;
-  const [cap, setCap] = useState<Capabilities | null>(null), [models, setModels] = useState<ModelCandidate[]>([]), [clis, setClis] = useState<SdkState[]>([]);
-  const [loading, setLoading] = useState(true), [detailLoading, setDetailLoading] = useState(false), [error, setError] = useState(""), [capError, setCapError] = useState("");
-  const [busy, setBusy] = useState(false), [view, setView] = useState<"edit" | "run">("edit"), [runId, setRunId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!runFocus) return;
-    setSelectedFlow(runFocus.flowId);
-    setRunId(runFocus.runId);
-    setView("run");
-  }, [runFocus]);
-  const [selectedNode, setSelectedNode] = useState<string | null>(null), [issues, setIssues] = useState<ValidationIssue[]>([]);
-  const [create, setCreate] = useState(false), [newName, setNewName] = useState(""), [template, setTemplate] = useState<"blank" | "weekly" | FlowDirection>("blank");
-  const [direction, setDirection] = useState<FlowDirection>("forward");
-  const [reverseConflict, setReverseConflict] = useState<{ id: string; name: string; running: boolean } | null>(null);
-  const [reverseLoading, setReverseLoading] = useState(false);
-  const [reverseError, setReverseError] = useState("");
-  const [plans, setPlans] = useState<Record<string, PlanPrepare>>({});
-  const [confirmations, setConfirmations] = useState<Record<string, { planHash: string; sourceConsent: boolean }>>({});
-  const [aiOpen, setAiOpen] = useState(false), [aiObjective, setAiObjective] = useState(""), [aiMaxNodes, setAiMaxNodes] = useState(9);
-  const [aiProvider, setAiProvider] = useState(""), [aiModel, setAiModel] = useState(""), [aiProtocol, setAiProtocol] = useState("");
-  const [aiBusy, setAiBusy] = useState(false), [aiError, setAiError] = useState("");
-  useEffect(() => {
-    if (!aiOpen || models.length === 0) return;
-    if (models.some(model => model.providerId === aiProvider && model.modelId === aiModel && model.protocol === aiProtocol)) return;
-    const first = models.find(model => model.protocol === "openai") ?? models[0];
-    setAiProvider(first.providerId);
-    setAiModel(first.modelId);
-    setAiProtocol(first.protocol);
-  }, [aiOpen, models, aiProvider, aiModel, aiProtocol]);
-  const [auth, setAuth] = useState(false), [authReason, setAuthReason] = useState(""), [authError, setAuthError] = useState("");
-  const [connect, setConnect] = useState(false), [from, setFrom] = useState(""), [to, setTo] = useState(""), [condition, setCondition] = useState("");
-  const [drawer, setDrawer] = useState(false), [compact, setCompact] = useState(false), [narrow, setNarrow] = useState(false);
-  const [normalizeNode, setNormalizeNode] = useState<string | null>(null);
-  const [addMenu, setAddMenu] = useState<{ edgeId: string; nodeId: string; x: number; y: number } | null>(null);
-  const root = useRef<HTMLDivElement>(null), editor = useRef<HTMLDivElement>(null), canvas = useRef<FlowCanvasHandle>(null);
-  const request = useRef(0), detailRequest = useRef(0), busyRef = useRef(false), handledEntry = useRef<number | null>(null);
-  const activeProject = useRef(project.id); activeProject.current = project.id;
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const listPane = usePaneWidth(`orchestration:${project.id}`, "flows", { default: 218, min: 180, max: 360, side: "left", containerRef: editor, visible: true, reserve: 0, minCenter: 320, disabled: narrow });
-  const draft = selectedFlow ? drafts[selectedFlow] : undefined;
-  const definition = draft?.detail.definition;
-  const reverseConfig = reverseDefaultConfig(definition);
-  const reversePreview = draft?.reversePreview;
-  const definitionRef = useRef(definition); definitionRef.current = definition;
-  const draftDirection = draft?.detail.direction ?? direction;
-  const authorized = cap?.authorized === true;
-  const authLoaded = cap !== null;
-  const authClass = !authLoaded ? "loading" : authorized ? "on" : "off";
-  const cliReady = clis.some(cli => cli.enabled && cli.installState === "installed" && models.some(model => model.protocol === (cli.id === "claude" ? "anthropic" : "openai")));
-  const reviewReady = clis.some(cli => cap?.reviewClis.includes(cli.id) && cli.enabled && cli.installState === "installed" && models.some(model => model.protocol === (cli.id === "claude" ? "anthropic" : "openai")));
-  const blockers = useMemo(() => [...new Set([...(cap?.reasons ?? []), ...(capError ? [capError] : []), ...(!cliReady ? ["没有已安装并启用且配置可用模型的 CLI"] : [])])], [cap, capError, cliReady]);
-  const canExecute = authorized && cliReady && !capError && !(cap?.reasons.length);
-  const selectedPlan = selectedFlow ? plans[selectedFlow] ?? null : null;
-  const selectedConfirmation = selectedFlow ? confirmations[selectedFlow] ?? null : null;
-  const planConfirmed = Boolean(selectedConfirmation && selectedPlan && selectedConfirmation.planHash === selectedPlan.planHash && selectedConfirmation.planHash === draft?.detail.publishedPlanHash && !draft?.dirty && !draft?.isNew);
-  const sourceScope = selectedPlan?.sourceScope ?? null;
-  const planBlocked = Boolean(selectedPlan?.blockers.length);
-  const canConfirmPlan = Boolean(authorized && draft && selectedFlow && !draft.isNew && !draft.dirty && draft.detail.publishedVersionId && !busy);
-  const canStartRun = Boolean(canExecute && planConfirmed && selectedPlan && !planBlocked && (draftDirection !== "reverse" || selectedConfirmation?.sourceConsent));
-  const flowList = useMemo(() => [...Object.values(drafts).filter(item => item.isNew).map(item => item.detail), ...flows], [drafts, flows]);
+  const [flows, setFlows] = useState<FlowSummary[]>([]), [drafts, setDrafts] = useState<Record<string, FlowDraft>>({});
+  const draftsRef = useRef(drafts); draftsRef.current = drafts;
+  const [selected, setSelected] = useState<string | null>(null), [legacySelected, setLegacySelected] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true), [detailLoading, setDetailLoading] = useState(false), [error, setError] = useState("");
+  const [cap, setCap] = useState<Capabilities | null>(null), [capError, setCapError] = useState("");
+  const [models, setModels] = useState<ModelCandidate[]>([]), [clis, setClis] = useState<SdkState[]>([]);
+  const [view, setView] = useState<"edit" | "run">("edit"), [runId, setRunId] = useState<string | null>(null);
+  const [currentRun, setCurrentRun] = useState<RunDetail | null>(null);
+  const [sessionOpen, setSessionOpen] = useState(false), [search, setSearch] = useState("");
+  const [busy, setBusy] = useState(false), busyRef = useRef(false);
+  const [nodeId, setNodeId] = useState<string | null>(null), [issues, setIssues] = useState<ValidationIssue[]>([]);
+  const [addMenu, setAddMenu] = useState<{ nodeId: string; edgeId: string; x: number; y: number } | null>(null);
+  const [createOpen, setCreateOpen] = useState(false), [newName, setNewName] = useState("新任务"), [template, setTemplate] = useState<FlowTemplate>("forward");
+  const [requirement, setRequirement] = useState<RequirementScope | null>(null), [createError, setCreateError] = useState("");
+  const [recheckRequired, setRecheckRequired] = useState(false);
+  const canvas = useRef<FlowCanvasHandle>(null), editorViewport = useRef<FlowViewport | null>(null);
+  const [zoom, setZoom] = useState(100);
+  const projectRef = useRef(project.id); projectRef.current = project.id;
+  const projectEpoch = useRef(0), selectionEpoch = useRef(0), focusedFlow = useRef<string | null>(null);
+  const listRequest = useRef(0), detailRequest = useRef(0), handledEntry = useRef<number | null>(null);
+  const [detailRetry, setDetailRetry] = useState(0);
+  const pendingSaves = useRef(new Map<string, Promise<FlowDetail>>());
+  const runRequests = useRef(new Map<string, string>()), createRequest = useRef<string | null>(null);
+  const patchDrafts = useCallback((update: (current: Record<string, FlowDraft>) => Record<string, FlowDraft>) => {
+    const next = update(draftsRef.current); draftsRef.current = next; setDrafts(next);
+  }, []);
+  const current = selected ? drafts[selected] : undefined;
+  const definition = current?.detail.definition;
+  const start = definition?.nodes.find(node => node.type === "start");
+  const scheduled = start?.config.trigger === "cron";
+  const requirementSource = readRequirementSource(start?.config.requirementSource);
+  const hasRequirementBlockers = !!requirementSource?.blockers.length;
+  const Picker = requirementAdapter?.Picker;
 
   const load = useCallback(async (quiet = false) => {
-    const seq = ++request.current; if (!quiet) { setLoading(true); setError(""); }
-    try { const value = await api.flowList(project.id, project.kind); if (seq !== request.current) return; setFlows(value); setError(""); setSelectedFlow(id => id && (value.some(flow => flow.id === id) || draftsRef.current[id]) ? id : value[0]?.id ?? null); }
-    catch (e) { if (seq === request.current) setError(errorText(e)); }
-    finally { if (seq === request.current) setLoading(false); }
+    const request = ++listRequest.current;
+    if (!quiet) { setLoading(true); setError(""); }
+    try {
+      const result = await api.flowList(project.id, project.kind);
+      if (request !== listRequest.current || projectRef.current !== project.id) return;
+      if (result.some(flow => flow.projectId !== project.id || flow.scope !== project.kind)) throw new Error("任务列表不属于当前项目，请重新读取。");
+      setFlows(current => {
+        const focused = current.find(flow => flow.id === focusedFlow.current);
+        return focused && !result.some(flow => flow.id === focused.id) ? [focused, ...result] : result;
+      });
+      if (!quiet) setError("");
+      setSelected(id => id && (id === focusedFlow.current || result.some(flow => flow.id === id) || draftsRef.current[id]) ? id : result[0]?.id ?? null);
+    } catch (cause) { if (request === listRequest.current && !quiet) setError(errorText(cause)); }
+    finally { if (request === listRequest.current) setLoading(false); }
   }, [project.id, project.kind]);
   const loadCapabilities = useCallback(async () => {
-    const result = await Promise.allSettled([api.capabilities(project.id), modelCandidates(), sdkCliCandidates()]);
-    const [capability, candidates, sdk] = result;
-    if (capability.status === "fulfilled") setCap(capability.value); else setCap(null);
-    if (candidates.status === "fulfilled") setModels(candidates.value); else setModels([]);
-    if (sdk.status === "fulfilled") setClis(sdk.value); else setClis([]);
-    setCapError(result.flatMap(item => item.status === "rejected" ? [errorText(item.reason)] : []).join("；"));
+    const results = await Promise.allSettled([api.capabilities(project.id), modelCandidates(), sdkCliCandidates()]);
+    if (projectRef.current !== project.id) return;
+    const [capability, candidates, sdk] = results;
+    setCap(capability.status === "fulfilled" ? capability.value : null);
+    setModels(candidates.status === "fulfilled" ? candidates.value : []);
+    setClis(sdk.status === "fulfilled" ? sdk.value : []);
+    setCapError(results.flatMap(result => result.status === "rejected" ? [errorText(result.reason)] : []).join("；"));
   }, [project.id]);
-  useEffect(() => { void load(); void loadCapabilities(); return () => { request.current++; }; }, [load, loadCapabilities]);
-  useEffect(() => { if (!active) return; void loadCapabilities(); const timer = window.setInterval(() => void load(true), 5000); return () => clearInterval(timer); }, [active, load, loadCapabilities]);
   useEffect(() => {
-    if (!selectedFlow || draftsRef.current[selectedFlow]) { setDetailLoading(false); return; }
-    const seq = ++detailRequest.current; setDetailLoading(true); setIssues([]); setSelectedNode(null);
-    void api.flowGet(project.id, selectedFlow).then(detail => { if (seq !== detailRequest.current) return; setDrafts(old => ({ ...old, [detail.id]: { detail, dirty: false, isNew: false, history: [] } })); setSelectedNode(detail.definition.nodes[0]?.id ?? null); }).catch(e => { if (seq === detailRequest.current) setError(errorText(e)); }).finally(() => { if (seq === detailRequest.current) setDetailLoading(false); });
+    projectEpoch.current++; selectionEpoch.current++; focusedFlow.current = null; busyRef.current = false; setBusy(false);
+    patchDrafts(() => ({})); setSelected(null); setLegacySelected(null); setNodeId(null); setView("edit");
+    setRunId(null); setCurrentRun(null); setSessionOpen(false); setSearch(""); setIssues([]);
+    pendingSaves.current.clear(); runRequests.current.clear(); editorViewport.current = null;
+    void load(); void loadCapabilities();
+    return () => { listRequest.current++; detailRequest.current++; };
+  }, [load, loadCapabilities, patchDrafts]);
+  useEffect(() => {
+    if (!active) return;
+    void loadCapabilities();
+    const timer = window.setInterval(() => void load(true), 5000);
+    return () => clearInterval(timer);
+  }, [active, load, loadCapabilities]);
+  useEffect(() => {
+    if (!selected || draftsRef.current[selected] || legacySelected) { setDetailLoading(false); return; }
+    const request = ++detailRequest.current; setDetailLoading(true);
+    void api.flowGet(project.id, selected).then(detail => {
+      if (request !== detailRequest.current || projectRef.current !== project.id) return;
+      if (detail.projectId !== project.id || detail.id !== selected || detail.scope !== project.kind) throw new Error("任务详情不属于当前项目或流程，请重新读取。");
+      patchDrafts(current => ({ ...current, [detail.id]: savedDraft(detail) }));
+      setFlows(current => current.some(flow => flow.id === detail.id) ? current.map(flow => flow.id === detail.id ? detail : flow) : [detail, ...current]);
+    }).catch(cause => { if (request === detailRequest.current) setError(errorText(cause)); }).finally(() => { if (request === detailRequest.current) setDetailLoading(false); });
     return () => { detailRequest.current++; };
-  }, [project.id, selectedFlow]);
-  useEffect(() => { if (!root.current) return; const observer = new ResizeObserver(([entry]) => { setCompact(entry.contentRect.width < 980); setNarrow(entry.contentRect.width < 650); }); observer.observe(root.current); return () => observer.disconnect(); }, []);
-  useEffect(() => { setDrawer(false); setAddMenu(null); setNormalizeNode(null); }, [selectedFlow, view]);
+  }, [project.id, project.kind, selected, legacySelected, patchDrafts, detailRetry]);
   useEffect(() => {
-    let ended = false; const stops: (() => void)[] = [];
-    void listen<{ projectId: string; runId: string; status: string }>("orchestration-notification", event => {
+    if (!runFocus) return;
+    focusedFlow.current = runFocus.flowId; selectionEpoch.current++;
+    setLegacySelected(null); setSelected(runFocus.flowId); setRunId(runFocus.runId ?? null);
+    setView(runFocus.runId ? "run" : "edit"); setCurrentRun(null); setNodeId(null); setSessionOpen(false); setCreateOpen(false); setIssues([]); setError("");
+  }, [project.id, runFocus?.flowId, runFocus?.runId, runFocus?.nonce]);
+  useEffect(() => {
+    if (!legacyFocus) return;
+    focusedFlow.current = null; selectionEpoch.current++;
+    setLegacySelected(legacyFocus); setCreateOpen(false); setNodeId(null); setSessionOpen(false);
+  }, [project.id, legacyFocus, legacyFocusNonce]);
+  useEffect(() => {
+    if (!entry || !active || handledEntry.current === entry.nonce) return;
+    handledEntry.current = entry.nonce;
+    setTemplate(entry.template ?? entry.direction); setCreateOpen(true); setCreateError(""); setRecheckRequired(false); setNewName("新任务"); setRequirement(null); createRequest.current = null;
+  }, [entry, active]);
+  useEffect(() => {
+    if (!createOpen) return;
+    const frame = requestAnimationFrame(() => { const input = document.getElementById("orch143-new-name") as HTMLInputElement | null; input?.focus({ preventScroll: true }); input?.select(); });
+    return () => cancelAnimationFrame(frame);
+  }, [createOpen]);
+  useEffect(() => {
+    let closed = false, unlisten: (() => void) | undefined;
+    void listen<{ projectId: string; status: string }>("orchestration-notification", event => {
       if (event.payload.projectId !== project.id) return;
-      toast(`流程${statusLabels[event.payload.status] ?? event.payload.status}。可在运行记录查看详情。`, event.payload.status === "failed" ? "warn" : "info"); void load(true);
-    }).then(stop => { if (ended) stop(); else stops.push(stop); }).catch(() => undefined);
-    return () => { ended = true; stops.forEach(stop => stop()); };
+      void load(true);
+      toast(`流程${statusLabels[event.payload.status] ?? event.payload.status}。可在运行记录查看。`, event.payload.status === "failed" ? "warn" : "info");
+    }).then(stop => { if (closed) stop(); else unlisten = stop; }).catch(() => undefined);
+    return () => { closed = true; unlisten?.(); };
   }, [project.id, load, toast]);
 
-  const selectFlow = (id: string) => { setSelectedFlow(id); setIssues([]); const selected = drafts[id]?.detail ?? flows.find(flow => flow.id === id); if (selected?.direction) setDirection(selected.direction); setSelectedNode(drafts[id]?.detail.definition.nodes[0]?.id ?? null); setDrawer(false); };
-  const keepReverse = () => {
-    if (!reverseConflict) return;
-    selectFlow(reverseConflict.id);
-    setRunId(null);
-    setView(reverseConflict.running ? "run" : "edit");
-    setReverseConflict(null);
-  };
-  const invalidatePlan = (id: string | null | undefined) => {
-    if (!id) return;
-    setPlans(old => { const next = { ...old }; delete next[id]; return next; });
-    setConfirmations(old => { const next = { ...old }; delete next[id]; return next; });
-  };
-  const updateDefinition = (next: FlowDefinition) => {
-    if (!selectedFlow || !authorized) return;
-    setDrafts(old => { const value = old[selectedFlow]; if (!value || JSON.stringify(next) === JSON.stringify(value.detail.definition)) return old; return { ...old, [selectedFlow]: { ...value, detail: { ...value.detail, definition: next }, dirty: true, history: [...value.history.slice(-29), clone(value.detail.definition)] } }; });
-    invalidatePlan(selectedFlow);
-    setIssues([]);
-  };
-  const updateName = (name: string) => { if (selectedFlow) { setDrafts(old => ({ ...old, [selectedFlow]: { ...old[selectedFlow], detail: { ...old[selectedFlow].detail, name }, dirty: true } })); invalidatePlan(selectedFlow); } };
-  const selectNode = (id: string | null) => { setSelectedNode(id); setNormalizeNode(null); setDrawer(!!id); };
-  const adopt = (detail: FlowDetail, previousId = selectedFlow) => { setDrafts(old => { const next = { ...old }; const previous = old[previousId ?? ""]; if (previousId && previousId !== detail.id) delete next[previousId]; next[detail.id] = { detail, dirty: false, isNew: false, history: previous?.history ?? [], reversePreview: previous?.reversePreview }; return next; }); invalidatePlan(detail.id); setSelectedFlow(detail.id); setDirection(detail.direction); void load(true); };
-  const save = async (): Promise<FlowDetail | null> => {
-    if (!draft || !selectedFlow) return null;
-    const problems = await api.flowValidate(draft.detail.definition); setIssues(problems);
-    if (!draft.detail.name.trim()) { setError("请输入流程名称。"); return null; }
-    if (problems.length) { setError("流程存在校验问题，请点击问题定位并修复后保存。"); if (problems[0].focus) selectNode(problems[0].focus); return null; }
-    const detail = await api.flowSave({ projectId: project.id, scope: project.kind, id: draft.isNew ? null : draft.detail.id, name: draft.detail.name, description: draft.detail.description, revision: draft.isNew ? 0 : draft.detail.revision, definition: draft.detail.definition }); adopt(detail); return detail;
-  };
-  const operate = async (fn: () => Promise<void>) => {
-    if (busyRef.current) return; busyRef.current = true; setBusy(true); setError("");
-    try { await fn(); } catch (e) { const text = errorText(e); setError(text); try { const parsed: unknown = JSON.parse(text); if (Array.isArray(parsed)) setIssues(parsed as ValidationIssue[]); } catch { /* 保留原错误 */ } toast(text, "err"); }
-    finally { busyRef.current = false; setBusy(false); }
-  };
-  const schedule = (flow: FlowSummary) => void operate(async () => { const detail = await api.flowSchedule(project.id, flow.id, !flow.enabled); setFlows(old => old.map(item => item.id === detail.id ? detail : item)); setDrafts(old => { const local = old[detail.id]; return local ? { ...old, [detail.id]: { ...local, detail: { ...local.detail, enabled: detail.enabled, nextRuns: detail.nextRuns } } } : old; }); toast(detail.enabled ? "定时调度已启用；仅在应用运行期间触发。" : "调度已暂停，历史运行保留。"); });
-  const createNode = (kind: InsertableKind) => newNode(kind, definition?.nodes.length ?? 0, models, clis, cap?.reviewClis ?? []);
-  const removeNode = (id: string) => {
-    if (!definition || reverseConfig || !authorized || busy) return;
-    try { updateDefinition(removeFromFlow(definition, id)); setSelectedNode(null); setDrawer(false); }
-    catch (error) { toast(errorText(error), "warn"); }
-  };
-  const undo = () => { if (!selectedFlow) return; setDrafts(old => { const value = old[selectedFlow], prior = value.history[value.history.length - 1]; return prior ? { ...old, [selectedFlow]: { ...value, detail: { ...value.detail, definition: prior }, history: value.history.slice(0, -1), dirty: true } } : old; }); invalidatePlan(selectedFlow); setIssues([]); };
-  const addDraft = (newDefinition: FlowDefinition, name: string, reversePreview?: ReverseDefaultDraft) => {
-    const id = `local:${crypto.randomUUID()}`;
-    const detail: FlowDetail = { id, projectId: project.id, scope: project.kind, name, description: "", revision: 0, enabled: false, publishedVersionId: null, versionNo: null, trigger: "manual", cron: null, nextRuns: [], lastStatus: null, lastStartedAt: null, updatedAt: Date.now(), direction: newDefinition.direction ?? "forward", definition: newDefinition, publishedDefinition: null, draftPlanHash: "", publishedPlanHash: null };
-    setDrafts(old => ({ ...old, [id]: { detail, dirty: true, isNew: true, history: [], reversePreview } }));
-    setSelectedFlow(id); setSelectedNode(newDefinition.nodes[0]?.id ?? null); setCreate(false); setView("edit"); setIssues([]);
-    setDirection(detail.direction);
-  };
-  const loadReverseDefault = (name?: string) => void operate(async () => {
-    setReverseConflict(null); setReverseError(""); setReverseLoading(true);
-    try {
-      const preview = await api.reverseDefault(project.id);
-      if (!mounted.current || activeProject.current !== project.id) return;
-      if (!reverseDefaultConfig(preview.definition)) throw new Error("宿主未返回受管的默认逆向模板。");
-      const base = name || "源码逆向编排";
-      const names = new Set([...flows, ...Object.values(draftsRef.current).map(item => item.detail)].map(item => item.name));
-      let uniqueName = base;
-      for (let suffix = 2; names.has(uniqueName); suffix++) {
-        const ending = ` ${suffix}`;
-        uniqueName = `${base.slice(0, 100 - ending.length)}${ending}`;
+  const persist = useCallback((flowId: string): Promise<FlowDetail> => {
+    const pending = pendingSaves.current.get(flowId);
+    if (pending) return pending;
+    const requestProject = project.id, epoch = projectEpoch.current;
+    const operation = (async () => {
+      while (projectRef.current === requestProject && projectEpoch.current === epoch) {
+        const sent = draftsRef.current[flowId];
+        if (!sent) throw new Error("任务草稿已变化，请重新打开。");
+        if (!sent.dirty) return sent.detail;
+        patchDrafts(current => ({ ...current, [flowId]: { ...current[flowId], status: "saving", error: "" } }));
+        try {
+          const saved = await api.flowSave(draftSaveInput(sent));
+          if (projectRef.current !== requestProject || projectEpoch.current !== epoch) throw new Error("项目已切换，原任务保存结果保留于原项目。");
+          patchDrafts(current => current[flowId] ? { ...current, [flowId]: applySavedDraft(current[flowId], sent, saved) } : current);
+          setFlows(current => current.map(flow => flow.id === saved.id ? saved : flow));
+        } catch (cause) {
+          if (projectRef.current === requestProject && projectEpoch.current === epoch) patchDrafts(current => current[flowId] ? { ...current, [flowId]: { ...current[flowId], status: "error", error: errorText(cause) } } : current);
+          throw cause;
+        }
       }
-      addDraft(preview.definition, uniqueName, preview);
-    } catch (cause) {
-      if (mounted.current && activeProject.current === project.id) setReverseError(errorText(cause));
-    } finally {
-      if (mounted.current && activeProject.current === project.id) setReverseLoading(false);
-    }
-  });
-  const openReverseDefault = () => {
-    if (busyRef.current || project.kind !== "code") return;
-    setCreate(false); setAiOpen(false); setView("edit");
-    const current = selectedFlow ? draftsRef.current[selectedFlow] : undefined;
-    const unsaved = current?.dirty ? current : Object.values(draftsRef.current).find(item => item.detail.direction === "reverse" && item.dirty);
-    const running = flows.find(item => item.direction === "reverse" && item.lastStatus && isActive(item.lastStatus));
-    if (unsaved || running) {
-      const keep = unsaved?.detail ?? running!;
-      setReverseConflict({ id: keep.id, name: keep.name, running: !unsaved });
-      return;
-    }
-    loadReverseDefault();
-  };
+      throw new Error("项目已切换。");
+    })();
+    pendingSaves.current.set(flowId, operation);
+    void operation.finally(() => { if (pendingSaves.current.get(flowId) === operation) pendingSaves.current.delete(flowId); }).catch(() => undefined);
+    return operation;
+  }, [project.id, patchDrafts]);
   useEffect(() => {
-    if (!entry || !active || loading || busy || handledEntry.current === entry.nonce) return;
-    handledEntry.current = entry.nonce;
-    if (entry.direction === "reverse") { openReverseDefault(); return; }
-    setDirection("forward");
-    setAiObjective("按已确认需求完成实现、验证、文档同步与交叉评审。");
-    setAiError("");
-    setAiOpen(true);
-  }, [entry?.nonce, active, loading, busy, project.id]);
-  const createFlow = () => {
-    if (template === "reverse") { loadReverseDefault(newName.trim()); return; }
-    addDraft(flowTemplate(template, models, clis, cap?.reviewClis ?? []), newName.trim());
+    const timers = Object.entries(drafts).filter(([, draft]) => draft.dirty && draft.status === "pending").map(([id]) => window.setTimeout(() => { void persist(id).catch(() => undefined); }, 350));
+    return () => timers.forEach(clearTimeout);
+  }, [drafts, persist]);
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => { if (Object.values(draftsRef.current).some(draft => draft.dirty)) { event.preventDefault(); event.returnValue = ""; } };
+    window.addEventListener("beforeunload", guard); return () => window.removeEventListener("beforeunload", guard);
+  }, []);
+  useEffect(() => {
+    if (view === "edit" && editorViewport.current) requestAnimationFrame(() => canvas.current?.restoreViewport(editorViewport.current!));
+  }, [view]);
+
+  const edit = (change: Partial<Pick<FlowDetail, "name" | "description" | "definition">>) => {
+    if (!selected || busyRef.current) return;
+    patchDrafts(current => current[selected] ? { ...current, [selected]: changedDraft(current[selected], { ...current[selected].detail, ...change }) } : current);
+    setIssues([]); setError("");
   };
-  const openNew = (next: FlowDirection | "blank" | "weekly" = direction) => { setTemplate(next); setNewName(project.kind === "work" || next === "weekly" ? "办公流程" : next === "reverse" ? "源码逆向编排" : next === "forward" ? "正向开发编排" : "新流程"); setCreate(true); };
-  const insertAfter = (nodeId: string, edgeId: string, anchor: DOMRect) => {
-    if (!reverseConfig && authorized && !busy) setAddMenu({ nodeId, edgeId, x: anchor.right, y: anchor.top });
+  const operate = async (action: () => Promise<void>) => {
+    if (busyRef.current) return;
+    const epoch = projectEpoch.current, selection = selectionEpoch.current;
+    busyRef.current = true; setBusy(true); setError("");
+    try { await action(); }
+    catch (cause) {
+      if (epoch !== projectEpoch.current || selection !== selectionEpoch.current) return;
+      const message = errorText(cause); setError(message);
+      try { const parsed: unknown = JSON.parse(message); if (Array.isArray(parsed)) setIssues(parsed as ValidationIssue[]); } catch {}
+    } finally { if (epoch === projectEpoch.current) { busyRef.current = false; setBusy(false); } }
   };
-  const insertKind = (kind: InsertableKind) => {
-    if (!definition || !addMenu || !authorized || busy) return;
-    try { const result = insertOnEdge(definition, addMenu.edgeId, kind, createNode); updateDefinition(result.definition); setAddMenu(null); selectNode(result.nodeId); }
-    catch (error) { toast(errorText(error), "warn"); }
+  const choose = (id: string, legacy = false) => {
+    focusedFlow.current = null; selectionEpoch.current++;
+    if (canvas.current) editorViewport.current = canvas.current.getViewport();
+    setLegacySelected(legacy ? id : null); if (!legacy) setSelected(id);
+    setView("edit"); setRunId(null); setCurrentRun(null); setNodeId(null); setIssues([]); setError(""); setSessionOpen(false); editorViewport.current = null; setZoom(100);
   };
-  const generateAiDraft = async () => {
-    if (aiBusy) return;
-    if (!aiProvider || !aiModel || !aiProtocol) {
-      setAiError("请选择可用的规划模型。");
+  const changeView = (next: "edit" | "run") => {
+    if (next === view) return;
+    if (canvas.current) editorViewport.current = canvas.current.getViewport();
+    setView(next); setNodeId(null); setSessionOpen(false);
+  };
+  const createNode = (kind: InsertableKind) => newNode(kind, definition?.nodes.length ?? 0, models, clis, cap?.reviewClis ?? []);
+  const insert = (kind: InsertableKind) => {
+    if (!definition || !addMenu) return;
+    try { const result = insertOnEdge(definition, addMenu.edgeId, kind, createNode); edit({ definition: result.definition }); setAddMenu(null); setNodeId(result.nodeId); }
+    catch (cause) { setError(errorText(cause)); }
+  };
+  const removeNode = (id: string) => {
+    if (!definition) return;
+    try { edit({ definition: removeFromFlow(definition, id) }); setNodeId(null); }
+    catch (cause) { setError(errorText(cause)); }
+  };
+  const create = (recheck = false) => void operate(async () => {
+    if (recheckRequired && !recheck) return;
+    if (recheck) createRequest.current = null;
+    setCreateError("");
+    if (!newName.trim()) { setCreateError("请输入任务名称。"); return; }
+    const requestProject = project.id, epoch = projectEpoch.current;
+    try {
+      let detail: FlowDetail;
+      if (template === "forward" && requirement) {
+        if (!requirementAdapter) throw new Error("暂无可用需求规划能力，可稍后重试或从空白模板开始。");
+        createRequest.current ??= crypto.randomUUID();
+        const scope = recheck ? { kind: requirement.kind, id: requirement.id } : requirement;
+        if (recheck) setRequirement(scope);
+        const result = await requirementAdapter.generate({ projectId: project.id, scope, name: newName.trim(), requestId: createRequest.current });
+        detail = await api.flowGet(project.id, result.flowId);
+      } else {
+        detail = await api.flowSave({ projectId: project.id, scope: project.kind, id: null, name: newName.trim(), description: template === "reverse" ? reverseTemplateDescription : "按当前目标完成工作，并复核输出结果。", revision: 0, definition: flowTemplate(template, models, clis, cap?.reviewClis ?? []) });
+      }
+      if (projectRef.current !== requestProject || projectEpoch.current !== epoch) return;
+      patchDrafts(current => ({ ...current, [detail.id]: savedDraft(detail) }));
+      setFlows(current => [detail, ...current.filter(flow => flow.id !== detail.id)]); choose(detail.id); setCreateOpen(false); createRequest.current = null;
+    } catch (cause) { if (projectRef.current === requestProject && projectEpoch.current === epoch) { const message = errorText(cause); setCreateError(message); setRecheckRequired(/REQUIREMENT_(?:BASELINE|SCOPE)_CHANGED/.test(message)); } }
+  });
+  const runCurrent = async (rerunOf?: string, ownerIsCurrent = () => true): Promise<RunDetail | undefined> => {
+    if (!selected) return;
+    const epoch = projectEpoch.current, selection = selectionEpoch.current;
+    const isCurrent = () => epoch === projectEpoch.current && selection === selectionEpoch.current && ownerIsCurrent();
+    const detail = await persist(selected);
+    if (!isCurrent()) return;
+    const source = readRequirementSource(detail.definition.nodes.find(node => node.type === "start")?.config.requirementSource);
+    if (source?.blockers.length && (rerunOf || !detail.enabled)) { setView("edit"); setError("关联需求暂未满足执行条件，草稿可继续修改。"); const id = detail.definition.nodes.find(node => node.type === "start")?.id; if (id) setNodeId(id); return; }
+    const isSchedule = detail.definition.nodes.find(node => node.type === "start")?.config.trigger === "cron";
+    if (!rerunOf && isSchedule && detail.enabled) {
+      const key = `${detail.id}:${detail.revision}:pause`;
+      const requestId = runRequests.current.get(key) ?? crypto.randomUUID(); runRequests.current.set(key, requestId);
+      const saved = await api.scheduleCurrent(project.id, detail.id, detail.revision, requestId, false);
+      runRequests.current.delete(key);
+      if (!isCurrent()) return;
+      patchDrafts(current => ({ ...current, [saved.id]: savedDraft(saved) })); setFlows(current => current.map(flow => flow.id === saved.id ? saved : flow));
+      toast("定时已暂停。"); return;
+    }
+    const problems = await api.flowValidate(detail.definition);
+    if (!isCurrent()) return;
+    setIssues(problems);
+    if (problems.length) {
+      const registration = problems.find(problem => problem.code === "RESULT_NOT_CONNECTED");
+      setView("edit"); setError(registration?.message ?? "请补全节点配置后再运行。");
+      const focus = registration?.focus ?? problems[0].focus;
+      if (focus) { setNodeId(focus); canvas.current?.focus(focus); }
       return;
     }
-    setAiBusy(true); setAiError("");
+    const key = `${detail.id}:${detail.revision}:${rerunOf ? `rerun:${rerunOf}` : isSchedule ? detail.enabled ? "pause" : "schedule" : "run"}`;
+    const requestId = runRequests.current.get(key) ?? crypto.randomUUID(); runRequests.current.set(key, requestId);
+    if (isSchedule && !rerunOf) {
+      const saved = await api.scheduleCurrent(project.id, detail.id, detail.revision, requestId, !detail.enabled);
+      runRequests.current.delete(key);
+      if (!isCurrent()) return;
+      patchDrafts(current => ({ ...current, [saved.id]: savedDraft(saved) })); setFlows(current => current.map(flow => flow.id === saved.id ? saved : flow));
+      toast(saved.enabled ? "定时已启用，仅在应用运行期间触发。" : "定时已暂停。");
+    } else {
+      const result = await api.startCurrent(project.id, detail.id, detail.revision, requestId, rerunOf);
+      runRequests.current.delete(key);
+      if (!isCurrent()) return;
+      setRunId(result.id); changeView("run"); void load(true);
+      return result;
+    }
+    runRequests.current.delete(key);
+  };
+  const run = () => void operate(async () => { await runCurrent(); });
+  const rerun = async (original: RunDetail, ownerIsCurrent: () => boolean): Promise<RunDetail | null> => {
+    if (busyRef.current) throw new Error("当前操作暂不可用。");
+    if (original.projectId !== project.id || original.flowId !== selected || original.status !== "failed") throw new Error("该失败运行不属于当前任务。");
+    const epoch = projectEpoch.current, selection = selectionEpoch.current;
+    const isCurrent = () => epoch === projectEpoch.current && selection === selectionEpoch.current && ownerIsCurrent();
+    busyRef.current = true; setBusy(true); setError("");
     try {
-      const result = await api.aiDraft({
-        projectId: project.id, direction, objective: aiObjective.trim(),
-        providerId: aiProvider, modelId: aiModel, protocol: aiProtocol, maxNodes: aiMaxNodes,
-      });
-      const id = `local:${crypto.randomUUID()}`;
-      const detail: FlowDetail = {
-        id, projectId: project.id, scope: project.kind,
-        name: direction === "reverse" ? "源码逆向编排 · AI 草案" : "正向开发编排 · AI 草案",
-        description: result.summary, revision: 0, enabled: false, publishedVersionId: null, versionNo: null,
-        trigger: "manual", cron: null, nextRuns: [], lastStatus: null, lastStartedAt: null, updatedAt: Date.now(),
-        direction: result.definition.direction ?? direction, definition: result.definition, publishedDefinition: null,
-        draftPlanHash: "", publishedPlanHash: null,
-      };
-      setDrafts(old => ({ ...old, [id]: { detail, dirty: true, isNew: true, history: [] } }));
-      setSelectedFlow(id); setDirection(detail.direction); setSelectedNode(result.definition.nodes[0]?.id ?? null);
-      setView("edit"); setIssues([]); setAiOpen(false);
-      toast(`AI 已生成 ${result.definition.nodes.length} 个节点的草稿；尚未保存、发布或运行。`);
-    } catch (error) {
-      const text = errorText(error);
-      setAiError(text); toast(text, "err");
-    } finally {
-      setAiBusy(false);
-    }
+      const result = await runCurrent(original.id, ownerIsCurrent);
+      if (!isCurrent()) return null;
+      if (!result) throw new Error("请核对当前流程配置后再运行。");
+      return result;
+    } catch (cause) {
+      if (!isCurrent()) return null;
+      throw cause;
+    } finally { if (epoch === projectEpoch.current) { busyRef.current = false; setBusy(false); } }
   };
-  const confirmPlan = () => void operate(async () => {
-    if (!draft || !selectedFlow) return;
-    if (draft.isNew || draft.dirty || !draft.detail.publishedVersionId) {
-      throw new Error("请先保存并发布当前草稿，再确认执行计划。");
-    }
-    const prepared = await api.planPrepare(project.id, draft.detail.id);
-    setPlans(old => ({ ...old, [draft.detail.id]: prepared }));
-    if (prepared.planHash !== draft.detail.publishedPlanHash) {
-      throw new Error("PLAN_NOT_CONFIRMED：服务端返回的计划 hash 与当前发布版本不一致，请重新载入。");
-    }
-    setConfirmations(old => ({ ...old, [draft.detail.id]: { planHash: prepared.planHash, sourceConsent: false } }));
-    toast(prepared.blockers.length ? `计划已生成，但有 ${prepared.blockers.length} 项阻塞；暂不能开始。` : "计划已确认；请核对执行目标与源码范围。");
-  });
-  const changeSourceConsent = (checked: boolean) => {
-    if (!selectedFlow) return;
-    setConfirmations(old => {
-      const current = old[selectedFlow];
-      return current ? { ...old, [selectedFlow]: { ...current, sourceConsent: checked } } : old;
-    });
-  };
-  const startRun = () => void operate(async () => {
-    if (!draft || !selectedFlow || !selectedPlan || !selectedConfirmation) return;
-    if (!planConfirmed) throw new Error("PLAN_NOT_CONFIRMED：计划未确认或已修改，请重新确认。");
-    if (selectedPlan.blockers.length) throw new Error(selectedPlan.blockers.join("；"));
-    if (draft.detail.direction === "reverse" && !selectedConfirmation.sourceConsent) throw new Error("请先勾选源码发送确认。");
-    const run = await api.runNow(project.id, draft.detail.id, crypto.randomUUID(), selectedPlan.planHash, selectedPlan.sourceScope?.manifestHash ?? null, selectedConfirmation.sourceConsent);
-    invalidatePlan(selectedFlow);
-    setRunId(run.id); setView("run");
-    toast("已按确认计划创建运行；执行记录进入运行视图。");
-  });
-  const currentNode = definition?.nodes.find(node => node.id === selectedNode) ?? null, currentEdge = definition?.edges.find(edge => edge.id === selectedNode) ?? null;
-  const closeDrawer = () => { setDrawer(false); if (selectedNode) canvas.current?.focus(selectedNode); };
-  const openAuthDialog = () => { setAuthReason(""); setAuthError(""); setAuth(true); };
-  const openAiDialog = () => {
-    setAiError("");
-    if (!aiObjective.trim()) setAiObjective(direction === "reverse" ? "识别现有源码中的业务能力、证据与未知项，产出可人工确认的需求候选。" : "按已确认需求完成实现、验证、文档同步与交叉评审。");
-    setAiOpen(true);
-  };
-  const planStatusLabel = !draft ? "" : draft.isNew ? "草稿 · 未保存" : draft.dirty ? "有未确认修改" : planConfirmed ? "计划已确认" : selectedPlan ? "计划已生成 · 待确认" : draft.detail.publishedVersionId ? "已发布 · 待确认" : "未发布";
-  const planTone = draft ? (draft.isNew || draft.dirty ? "invalid" : planConfirmed ? "confirmed" : "") : "";
-  const planHashText = selectedPlan?.planHash ?? draft?.detail.publishedPlanHash ?? draft?.detail.draftPlanHash ?? "";
-  const executorRows = selectedPlan ? Object.entries(selectedPlan.executors.reduce<Record<string, number>>((acc, row) => { const key = `${row.cli}${row.model ? ` / ${row.model}` : ""}${row.kind === "review" && !row.effort ? "" : ` / ${row.effort || "不指定"}`}`; acc[key] = (acc[key] ?? 0) + 1; return acc; }, {})).map(([key, count]) => `${key} × ${count}`) : [];
+  const stop = () => void operate(async () => { if (currentRun) { const epoch = projectEpoch.current, selection = selectionEpoch.current; const stopped = await api.runCancel(project.id, currentRun.id); if (epoch === projectEpoch.current && selection === selectionEpoch.current) setCurrentRun(stopped); } });
+  const openNew = () => { setCreateOpen(true); setNewName("新任务"); setTemplate("forward"); setRequirement(null); setCreateError(""); setRecheckRequired(false); createRequest.current = null; };
+  const list = useMemo(() => flows.map(flow => drafts[flow.id] ? { ...drafts[flow.id].detail, lastStatus: flow.lastStatus, lastStartedAt: flow.lastStartedAt } : flow), [flows, drafts]);
+  const visibleList = list.filter(flow => flow.name.includes(search));
+  const visibleLegacy = legacyItems.filter(item => item.name.includes(search));
+  const selectedLegacy = legacyItems.find(item => item.id === legacySelected);
+  const latestStatus = list.find(flow => flow.id === selected)?.lastStatus;
+  const saveStatus = current?.status === "error" ? "保存失败" : current?.dirty ? "保存中…" : "✓ 已自动保存";
 
-  return <div className={`orch-panel ${compact ? "compact" : ""} ${narrow ? "narrow" : ""}`} ref={root} data-ui-version="UI-CR136-v2" data-testid="orchestration-panel">
-    <div className="orch-top"><h2>编排</h2>{project.kind === "code" && <div className="orch-direction-switch" role="group" aria-label="编排方向"><button className={direction === "forward" ? "on" : ""} aria-pressed={direction === "forward"} disabled={reverseLoading} onClick={() => { setDirection("forward"); setTemplate("forward"); }}>正向</button><button className={direction === "reverse" ? "on" : ""} aria-pressed={direction === "reverse"} disabled={busy || loading} onClick={openReverseDefault}>逆向</button></div>}<div className="orch-view-switch" role="group" aria-label="编排视图"><button className={view === "edit" ? "on" : ""} onClick={() => setView("edit")}>流程</button><button className={view === "run" ? "on" : ""} onClick={() => setView("run")}>运行</button></div><span className="orch-spacer" /><div className={`orch-auth-control ${authClass}`} role="group" aria-label="项目编排授权" title={!authLoaded ? "正在读取授权状态" : authorized ? "编排执行默认已授权；撤销后阻止新的执行" : "编排执行已撤销；授权后恢复"}><span className="orch-auth-state"><span className="orch-auth-dot" aria-hidden="true" />{!authLoaded ? "读取授权…" : authorized ? "已授权" : "未授权"}</span><button className="orch-btn" disabled={!authLoaded} onClick={openAuthDialog}>{!authLoaded ? "授权…" : authorized ? "撤销授权" : "授权执行"}</button></div><button className="orch-btn ghost" onClick={() => { void load(); void loadCapabilities(); }}>刷新</button></div>
-    {view === "run" ? <RunView projectId={project.id} flows={flows} initialFlowId={selectedFlow?.startsWith("local:") ? null : selectedFlow} initialRunId={runId} authorized={authorized} active={active} /> : <div className="orch-editor" ref={editor}>
-      <aside className="orch-list-col" style={narrow ? undefined : listPane.style}>
-        <div className="orch-list-head"><h3>流程</h3><button className="orch-btn primary" onClick={() => openNew()} disabled={busy}>＋ 新建</button></div>
-        <button className="orch-btn" disabled={busy} onClick={() => openNew("weekly")}>从周报模板新建</button>
-        <button className="orch-btn orch-ai-entry" disabled={busy || !canExecute} title={!canExecute ? blockers.join("；") : "只生成可编辑草稿，不启动任务"} onClick={openAiDialog}>AI 生成编排</button>
-        <div className="orch-flow-list" aria-label="流程列表">
-          {loading ? <p className="orch-hint" role="status">读取流程…</p> : error && !flowList.length ? <div className="orch-empty"><b>无法读取流程</b><p>{error}</p><button className="orch-btn" onClick={() => void load()}>重试</button></div> : !flowList.length ? <div className="orch-empty"><b>还没有流程</b><p>新建流程，或从周报模板开始。</p><button className="orch-btn" onClick={() => openNew()}>新建流程</button></div> : flowList.map(flow => <div className={`orch-flow-card ${selectedFlow === flow.id ? "on" : ""}`} key={flow.id}>
-            <button className="orch-flow-select" onClick={() => selectFlow(flow.id)} aria-pressed={selectedFlow === flow.id}><h3>{drafts[flow.id]?.detail.name ?? flow.name}<span className={`orch-pill ${flow.enabled ? "ok" : "idle"}`}>{flow.enabled ? "启用" : "暂停"}</span>{drafts[flow.id]?.dirty && <span title="未保存草稿" className="orch-dirty">●</span>}</h3><div className="orch-flow-meta"><span className={`orch-pill ${flow.direction === "reverse" ? "reverse" : "forward"}`}>{flow.direction === "reverse" ? "逆向" : "正向"}</span><span className={`orch-pill ${flow.trigger === "cron" ? "cron" : ""}`}>{flow.trigger === "cron" ? `cron ${flow.cron}` : "手动触发"}</span><span className={`orch-pill ${flow.lastStatus === "succeeded" ? "ok" : flow.lastStatus === "failed" ? "err" : "idle"}`}>上次 {flow.lastStatus ? statusLabels[flow.lastStatus] ?? flow.lastStatus : "尚未运行"}</span></div></button>
-            <div className="orch-flow-meta orch-flow-times"><span>上次：{flowDateTime(flow.lastStartedAt)}</span><span>{flow.enabled ? "下次" : "预览"}：{flow.nextRuns.length ? flowDateTime(flow.nextRuns[0]) : "—"}</span>{flow.trigger === "cron" && flow.publishedVersionId && <button className="orch-btn ghost" disabled={busy || (!flow.enabled && !canExecute)} aria-label={flow.enabled ? "暂停调度" : "启用调度"} title={!canExecute && !flow.enabled ? blockers.join("；") : flow.enabled ? "定时调度已启用" : "定时调度已暂停"} onClick={() => schedule(flow)}>{flow.enabled ? "暂停" : "恢复"}</button>}</div>
-          </div>)}
-        </div>
-        {!narrow && <ResizeHandle pane={listPane} label="流程列表" />}
-      </aside>
-      <main className="orch-main">
-        {blockers.length > 0 && <div className="orch-banner"><div>{blockers.map((reason, index) => <div key={index}>{reason}</div>)}</div><button className="orch-btn" onClick={() => setSettingsOpen(true)}>前往设置</button></div>}
-        {reverseLoading && <div className="orch-banner" role="status">正在识别项目画像并创建逆向草稿…</div>}
-        {reverseError && <div className="orch-banner" role="alert"><span>无法创建逆向草稿。{reverseError}</span><button className="orch-btn" disabled={busy} onClick={openReverseDefault}>重试</button></div>}
-        {error && flowList.length > 0 && <div className="orch-banner" role="alert">{error}</div>}
-        {detailLoading ? <div className="orch-empty" role="status">读取流程详情…</div> : !draft || !definition ? <div className="orch-empty"><b>选择或新建流程</b><p>在画布编排节点，并查看真实运行记录。</p><button className="orch-btn primary" onClick={() => openNew()}>新建流程</button></div> : <>
-          {reverseConfig && <ReverseProfile profile={reversePreview?.profile ?? reverseConfig.initialProfile} count={reversePreview?.sourceFileCount} blockers={reversePreview?.truncated ? [...(reversePreview.blockers ?? []), "部分目录不可读或达到盘点上限，启动前需重新核对。"] : reversePreview?.blockers} nodes={definition.nodes} />}
-          <div className={`orch-plan-strip ${planTone}`} aria-live="polite">
-            <div className="orch-plan-strip-main"><span className="orch-plan-status">{planStatusLabel}</span><strong>{draft.isNew ? "尚未保存或发布" : `${definition.nodes.length} 个节点 · ${draftDirection === "reverse" ? "源码逆向" : "正向开发"}`}</strong><span className="orch-hint">{draftDirection === "reverse" ? "确认计划与源码发送分离；确认不会启动任务。" : "确认计划后才可开始；修改、保存或发布都会使确认失效。"}</span></div>
-            <div className="orch-plan-actions">{!reverseConfig && <button className="orch-btn" disabled={busy || !canExecute} title={!canExecute ? blockers.join("；") : "只生成可编辑草稿"} onClick={openAiDialog}>AI 生成编排</button>}<button className="orch-btn primary" disabled={!canConfirmPlan} title={!canConfirmPlan ? "请先保存并发布，且确保当前没有未保存修改" : "服务端重新计算计划 hash"} onClick={confirmPlan}>{planConfirmed ? "重新确认计划" : "确认计划"}</button></div>
-          </div>
-          <div className="orch-canvas-bar"><input className="orch-flow-name" aria-label="流程名称" value={draft.detail.name} disabled={!authorized || busy} maxLength={100} onChange={e => updateName(e.target.value)} /><span className="orch-hint">{draft.isNew ? "未保存" : `草稿 r${draft.detail.revision}`} · {draft.detail.versionNo ? `已发布 v${draft.detail.versionNo}` : "未发布"}{draft.dirty ? " · 有更改" : ""}</span><span className="orch-spacer" />
-            <button className="orch-btn" disabled={busy || !authorized} onClick={() => void operate(async () => { if (await save()) toast("草稿已保存。"); })}>{issues.length ? "修复后保存" : "保存"}</button>
-            <button className="orch-btn primary" disabled={busy || !authorized} onClick={() => void operate(async () => { const saved = draft.dirty || draft.isNew ? await save() : draft.detail; if (!saved) return; const published = await api.flowPublish(project.id, saved.id, saved.revision); adopt(published, saved.id); toast(`已发布 v${published.versionNo}；已有运行仍使用原版本。`); })}>发布</button>
-          </div>
-          <div className="orch-canvas-tools"><div><b>流程结构</b><span className="orch-hint">{definition.nodes.filter(node => !["start", "end"].includes(node.type)).length} 个节点 · {reverseConfig ? "点击查看职责与必需产物" : "点击节点配置，连线「＋」添加"}</span></div><span className="orch-spacer" /><button className="orch-btn" disabled={!authorized || busy || !draft.history.length} onClick={undo}>撤销</button>{!reverseConfig && <button className="orch-btn" disabled={!authorized || busy || definition.nodes.length < 2} onClick={() => { setFrom(currentNode?.id ?? definition.nodes[0]?.id ?? ""); setTo(definition.nodes.find(node => node.id !== currentNode?.id)?.id ?? ""); setCondition(""); setConnect(true); }}>连线</button>}<button className="orch-btn" aria-label="缩小画布" onClick={() => canvas.current?.zoom("out")}>−</button><button className="orch-btn" onClick={() => canvas.current?.zoom("fit")}>适应画布</button><button className="orch-btn" aria-label="放大画布" onClick={() => canvas.current?.zoom("in")}>＋</button></div>
-          {!!issues.length && <div className="orch-validation" role="alert"><b>校验问题（{issues.length}）</b>{issues.map((issue, index) => <button key={`${issue.code}:${index}`} onClick={() => { if (issue.focus) { selectNode(issue.focus); canvas.current?.focus(issue.focus); } }}>{issue.message}</button>)}</div>}
-          <div className={`orch-canvas-wrap${reverseConfig ? " orch-reverse-workspace" : ""}`}>
-            <FlowCanvas key={draft.detail.id} ref={canvas} definition={definition} selected={selectedNode} onSelect={selectNode} onChange={updateDefinition} readonly={!authorized || busy} issues={issues} onInsertAfter={reverseConfig ? undefined : insertAfter} onDelete={reverseConfig ? undefined : removeNode} onNormalize={reverseConfig ? undefined : id => { selectNode(id); setNormalizeNode(id); }} />
-            {reverseConfig && <ReverseDraftResult />}
-          </div>
-          {selectedPlan && !!selectedPlan.blockers.length && <div className="orch-plan-blockers" role="alert"><b>确认前仍有阻塞</b>{selectedPlan.blockers.map((reason, index) => <span key={index}>{reason}</span>)}</div>}
-          {selectedPlan && planConfirmed && draftDirection === "reverse" && selectedPlan.sourceScope && <div className="orch-send-confirm">
-            <div className="orch-send-copy"><b>源码发送确认</b><p>本次允许 {selectedPlan.sourceScope.fileCount.toLocaleString()} 个源码文件，共 {Math.round(selectedPlan.sourceScope.totalBytes / 1024).toLocaleString()} KiB；排除 {selectedPlan.sourceScope.excludedDirs.slice(0, 6).join("、")}{selectedPlan.sourceScope.excludedDirs.length > 6 ? " 等" : ""}。服务端开始前会重新计算范围 hash。</p></div>
-            <div className="orch-send-targets" aria-label="源码发送目标">{executorRows.map(row => <span key={row}>{row}</span>)}</div>
-            <label className="orch-send-consent"><input type="checkbox" checked={selectedConfirmation?.sourceConsent ?? false} onChange={event => changeSourceConsent(event.currentTarget.checked)} />我确认向所示目标发送本次允许的源码</label>
-          </div>}
-          <div className="orch-plan-footer"><span className="orch-plan-hash" title={planHashText}>plan: {planHashText ? `${planHashText.replace(/^sha256:/, "").slice(0, 18)}…` : "未生成"}</span><span>执行器：{executorRows.length ? executorRows.join(" · ") : "确认计划后显示"}</span><span className="orch-spacer" /><span>{selectedPlan ? (planConfirmed ? "计划已冻结 · 未执行" : "计划待确认 · 未执行") : "尚未确认"}</span><button className="orch-btn primary" disabled={busy || !canStartRun} title={!canExecute ? blockers.join("；") : !planConfirmed ? "请先确认计划" : planBlocked ? selectedPlan?.blockers.join("；") : draftDirection === "reverse" && !selectedConfirmation?.sourceConsent ? "请先勾选源码发送确认" : "按已确认计划创建运行"} onClick={startRun}>{draftDirection === "reverse" ? "开始逆向" : "开始执行"}</button></div>
-        </>}
-      </main>
-      {definition && drawer && (currentNode || currentEdge) && <NodeConfigDrawer key={`${selectedFlow}:${selectedNode}`} projectId={project.id} scope={project.kind} definition={definition} node={currentNode} edge={currentEdge} disabled={!authorized || busy} models={models} clis={clis} reviewClis={cap?.reviewClis ?? []} createNode={createNode} onDelete={removeNode} onClose={closeDrawer} normalizeOnOpen={normalizeNode === selectedNode} onSave={(next, original) => { if (JSON.stringify(original) !== JSON.stringify(definitionRef.current)) throw new Error("草稿已发生变化，请重新打开节点配置。"); updateDefinition(next); }} />}
-      {definition && addMenu && <NodeTypeMenu anchor={{ x: addMenu.x, y: addMenu.y }} title={definition.nodes.find(node => node.id === addMenu.nodeId)?.title ?? "节点"} disabled={{ ...(!canExecute ? { exec: blockers.join("；") } : {}), ...(!canExecute || !reviewReady ? { review: "没有已核实隔离的评审 CLI" } : {}) }} onChoose={insertKind} onClose={() => setAddMenu(null)} />}
-    </div>}
-    {reverseConflict && <Modal title={reverseConflict.running ? "已有逆向运行" : "已有未保存草稿"} onClose={() => setReverseConflict(null)} width={460}
-      footer={<><button className="orch-btn" onClick={keepReverse}>{reverseConflict.running ? "查看原运行" : "继续已有草稿"}</button><button className="orch-btn primary" onClick={() => loadReverseDefault()}>另建模板草稿</button></>}>
-      <div className="orch-dialog-content"><p><b>{reverseConflict.name}</b> · {reverseConflict.running ? "运行中" : "有未保存的修改"}</p><p>另建模板会保留原有记录。</p></div>
+  return <div className={`orch-panel orch-cr143${sessionOpen ? " session-open" : ""}`}>
+    <aside className="orch143-sidebar" aria-label="编排任务列表">
+      <div className="orch143-sidebar-head"><h2>编排</h2><button className="orch-btn primary" onClick={openNew} disabled={busy}>＋ 新建</button></div>
+      <div className="orch143-search"><input aria-label="搜索任务" placeholder="搜索任务" value={search} onChange={event => setSearch(event.target.value)} /></div>
+      <div className="orch143-list">
+        {visibleList.map(flow => <button key={flow.id} className={`orch143-task${flow.id === selected && !legacySelected ? " on" : ""}`} title={flow.name} onClick={() => choose(flow.id)}><i className={`orch143-dot ${flow.lastStatus ?? ""}`} /><span>{flow.name || "未命名任务"}</span>{flow.trigger === "cron" && <Icon name="clock" size={12} />}</button>)}
+        {visibleLegacy.map(item => <button key={`legacy-${item.id}`} className={`orch143-task${legacySelected === item.id ? " on" : ""}`} title={item.name} onClick={() => choose(item.id, true)}><i className={`orch143-dot ${item.status ?? ""}`} /><span>{item.name}</span></button>)}
+        {!loading && !visibleList.length && !visibleLegacy.length && <p className="orch143-list-empty">{search ? "没有匹配的任务" : "暂无任务"}</p>}
+      </div>
+      <div className="orch143-sidebar-foot">所有任务统一在这里管理</div>
+    </aside>
+    <main className="orch143-main">
+      {legacySelected ? <><header className="orch143-header"><div className="orch143-title-row"><h1>{selectedLegacy?.name ?? "历史记录暂未读取"}</h1><span className="orch-status">历史任务</span></div><p className="orch143-description">保留原始执行记录与来源。</p></header><div className="orch143-legacy">{legacyDetail?.(legacySelected) ?? <div className="orch-empty"><p>{selectedLegacy ? "请从任务来源打开该历史记录。" : "历史记录暂未读取，请在任务来源重新读取。"}</p></div>}</div></> : <>
+        {current && <header className="orch143-header">
+          <div className="orch143-title-row"><input className="orch143-title" aria-label="任务名称" style={{ width: `${Math.min(32, Math.max(10, (currentRun && view === "run" ? currentRun.name : current.detail.name).length + 1))}em` }} value={currentRun && view === "run" ? currentRun.name : current.detail.name} disabled={busy || view === "run"} maxLength={100} onChange={event => edit({ name: event.target.value })} /><button className="orch143-icon" title="复制任务编码" aria-label="复制任务编码" onClick={() => void navigator.clipboard.writeText(current.detail.id).then(() => toast("已复制任务编码。")).catch(() => toast("复制失败，请检查剪贴板权限。", "warn"))}><Icon name="copy" size={17} /></button>{view === "run" && currentRun && <span className={`orch-status ${currentRun.status}`}>{statusLabels[currentRun.status] ?? currentRun.status}</span>}<span className="orch-spacer" />{view === "run" && currentRun && isActive(currentRun.status) ? <button className="orch-btn orch143-primary" disabled={busy || currentRun.status === "stopping"} onClick={stop}>{busy || currentRun.status === "stopping" ? "停止中…" : "停止"}</button> : <button className="orch-btn primary orch143-primary" aria-describedby={hasRequirementBlockers ? "orch143-requirement-blocked" : undefined} disabled={busy || current.status === "error" || hasRequirementBlockers && !current.detail.enabled} onClick={run}>{busy ? "处理中…" : scheduled ? current.detail.enabled ? "暂停定时" : "启用定时" : <>▶ 运行</>}</button>}</div>
+          <div className="orch143-description">{view === "run" && currentRun ? <><span>开始于 {flowDateTime(currentRun.startedAt)}</span><span>· {currentRun.trigger === "cron" ? "定时触发" : "手动执行"}</span><span>· 运行版本 v{currentRun.versionNo}</span></> : <><input aria-label="任务说明" style={{ width: `${Math.min(46, Math.max(12, current.detail.description.length + 1))}em` }} value={current.detail.description} disabled={busy} onChange={event => edit({ description: event.target.value })} /><span>· {scheduled ? `定时${current.detail.enabled ? "已启用" : "未启用"}${current.detail.nextRuns[0] ? ` · 下次 ${flowDateTime(current.detail.nextRuns[0])}` : ""}` : "手动执行"}</span>{latestStatus && <span className={`orch-status ${latestStatus}`}>{statusLabels[latestStatus] ?? latestStatus}</span>}</>}</div>
+          <div className="orch143-views"><button className={view === "edit" ? "on" : ""} onClick={() => changeView("edit")}>流程</button><button className={view === "run" ? "on" : ""} onClick={() => changeView("run")}>运行记录</button><span className={`orch143-save${current.status === "error" ? " error" : ""}`} role="status" title={current.error}>{saveStatus}{current.status === "error" && <button onClick={() => void persist(current.detail.id).catch(() => undefined)}>重试</button>}</span></div>
+        </header>}
+        {error && <div className="orch143-alert error" role="alert"><span>{error}</span><button className="orch143-icon" aria-label="关闭错误提示" onClick={() => setError("")}><Icon name="x" size={14} /></button></div>}
+        {current?.status === "error" && <div className="orch143-alert error" role="alert">{current.error}。当前输入已保留，保存成功后才能执行。</div>}
+        {loading || detailLoading ? <div className="orch-empty" role="status"><Icon name="loader" size={23} /><p>正在读取任务…</p></div> : !current ? <div className="orch-empty">{error ? <><b>暂时无法读取任务</b><p>已有草稿已保留，请重试。</p><button className="orch-btn" onClick={() => { setDetailRetry(value => value + 1); void load(); }}>重试</button></> : <><span className="orch143-empty-mark"><Icon name="workflow" size={26} /></span><h2>把目标变成一条流程</h2><p>点击左上方「新建」，从正向、逆向或空白模板开始。</p></>}</div> : view === "run" ? <RunView projectId={project.id} flows={list} initialFlowId={current.detail.id} initialRunId={runId} authorized active={active} onSessionChange={setSessionOpen} onRunChange={setCurrentRun} onRerun={rerun} /> : definition && <section className="orch143-canvas-shell">
+          {(!!capError || !!cap?.reasons.length) && <div className="orch143-alert"><span>{capError || cap?.reasons.join("；")}</span><button className="orch-btn" onClick={() => setSettingsOpen(true)}>设置</button><button className="orch143-icon" title="重新读取执行能力" aria-label="重新读取执行能力" onClick={() => void loadCapabilities()}><Icon name="refresh" size={14} /></button></div>}
+          {hasRequirementBlockers && <div className="orch143-alert error" id="orch143-requirement-blocked" role="alert"><span>关联需求暂未满足执行条件，草稿可继续修改。</span><button className="orch-btn" onClick={() => setNodeId(start?.id ?? null)}>查看开始节点</button></div>}
+          {!!issues.length && <div className="orch-validation" role="alert">{issues.map((issue, index) => <button key={`${issue.code}:${index}`} onClick={() => { if (issue.focus) { setNodeId(issue.focus); canvas.current?.focus(issue.focus); } }}>{issue.message}</button>)}</div>}
+          <div className="orch143-canvas-top"><small>点击节点配置 · 点击连线 ＋ 添加</small><div className="orch143-tools"><button onClick={() => canvas.current?.zoom("out")} aria-label="缩小画布">−</button><span>{zoom}%</span><button onClick={() => canvas.current?.zoom("in")} aria-label="放大画布">＋</button><button onClick={() => canvas.current?.zoom("fit")}>适应</button></div></div>
+          <FlowCanvas key={current.detail.id} ref={canvas} definition={definition} selected={nodeId} onSelect={setNodeId} onChange={next => edit({ definition: next })} readonly={busy} issues={issues} onScaleChange={setZoom} onInsertAfter={(nodeId, edgeId, anchor) => setAddMenu({ nodeId, edgeId, x: anchor.right, y: anchor.top })} />
+          <footer className="orch143-canvas-bottom"><span>模板内容均可修改，节点可自由添加</span><span>{definition.nodes.length} 个节点</span></footer>
+        </section>}
+      </>}
+    </main>
+    {definition && nodeId && view === "edit" && <NodeConfigDrawer key={`${selected}:${nodeId}`} projectId={project.id} scope={project.kind} definition={definition} node={definition.nodes.find(node => node.id === nodeId) ?? null} edge={definition.edges.find(edge => edge.id === nodeId) ?? null} disabled={busy} models={models} clis={clis} reviewClis={cap?.reviewClis ?? []} createNode={createNode} onChange={next => edit({ definition: next })} onClose={() => setNodeId(null)} onDelete={removeNode} />}
+    {definition && addMenu && <NodeTypeMenu anchor={addMenu} title={definition.nodes.find(node => node.id === addMenu.nodeId)?.title ?? "节点"} disabled={{}} onChoose={insert} onClose={() => setAddMenu(null)} />}
+    {createOpen && <Modal title="新建编排" width={560} onClose={() => { if (!busy) setCreateOpen(false); }} footer={<><button className="orch-btn" disabled={busy} onClick={() => setCreateOpen(false)}>取消</button><button className="orch-btn primary" disabled={busy} onClick={() => create(recheckRequired)}>{busy ? requirement && template === "forward" ? "正在生成流程…" : "正在创建…" : recheckRequired ? "重新核对并生成" : "创建流程"}</button></>}>
+      <div className="orch-dialog-content orch143-create"><div className="orch-field"><label htmlFor="orch143-new-name">任务名称</label><input id="orch143-new-name" aria-label="新任务名称" autoFocus disabled={busy} value={newName} maxLength={100} onChange={event => { setNewName(event.target.value); createRequest.current = null; setRecheckRequired(false); setCreateError(""); }} /></div><div className="orch-field"><label>从流程模板开始</label><div className="orch143-templates">{templateOptions.map(([id, title, description]) => <button key={id} disabled={busy} aria-pressed={template === id} className={template === id ? "on" : ""} onClick={() => { setTemplate(id); setCreateError(""); setRecheckRequired(false); createRequest.current = null; }}><b>{title}</b><small>{description}</small></button>)}</div></div>
+        {template === "forward" && (Picker ? <Picker projectId={project.id} value={requirement} disabled={busy} onChange={scope => { setRequirement(scope); createRequest.current = null; setCreateError(""); setRecheckRequired(false); }} /> : <p className="orch-hint">可直接创建模板；从需求页派发可使用当前选中的需求范围。</p>)}
+        <p className="orch-note">模板只是起点。节点、提示词和输入输出都可以修改；CLI 与模型在节点中选择。</p><p className="orch143-create-error orch-error" role={createError ? "alert" : undefined}>{createError}</p>
+      </div>
     </Modal>}
-    {create && <Modal title="新建编排草稿" onClose={() => setCreate(false)} width={460} footer={<><button className="orch-btn" onClick={() => setCreate(false)}>取消</button><button className="orch-btn primary" disabled={busy || !newName.trim() || template === "weekly" && (!canExecute || !reviewReady)} onClick={createFlow}>创建草稿</button></>}><div className="orch-dialog-content"><div className="orch-field"><label htmlFor="orch-new-name">流程名称</label><input id="orch-new-name" autoFocus value={newName} maxLength={100} onChange={e => setNewName(e.target.value)} /></div><div className="orch-field"><label htmlFor="orch-template">方向预设</label><select id="orch-template" value={template} onChange={e => setTemplate(e.target.value as "blank" | "weekly" | FlowDirection)}><option value="blank">空白流程</option><option value="forward">正向：需求快照 → 实现 → 验证 → 同步 → 人工验收</option><option value="reverse">逆向：按项目画像取证 → 需求树 → 质量校验 → 人工核对</option><option value="weekly" disabled={!canExecute || !reviewReady}>周报：资料汇总 → 评审 → 成果草稿</option></select></div><p className="orch-hint">模板只创建可编辑的节点、CLI、模型与连线，不保存、不发布、不执行。AI 生成走独立入口。</p>{(!canExecute || !reviewReady) && <p className="orch-error">周报模板需要项目执行授权、可用模型与受限评审 CLI。</p>}</div></Modal>}
-    {aiOpen && <Modal title="AI 生成编排草稿" onClose={() => { if (!aiBusy) setAiOpen(false); }} width={560} footer={<><button className="orch-btn" disabled={aiBusy} onClick={() => setAiOpen(false)}>取消</button><button className="orch-btn primary" disabled={aiBusy || !aiProvider || !aiModel || models.length === 0} onClick={() => void generateAiDraft()}>{aiBusy ? "规划中…" : "生成草稿"}</button></>}><div className="orch-dialog-content">
-      <div className="orch-ai-boundary"><b>只生成草稿，不执行</b><p>规划模型只读取项目元数据、CLI／模型能力和源码路径摘要，不读取源码正文；生成、保存、发布都不会启动 CLI 或创建运行。</p></div>
-      <div className="orch-field"><label>编排方向</label><div className="orch-ai-direction" role="group" aria-label="AI 编排方向"><button type="button" className={direction === "forward" ? "on" : ""} onClick={() => setDirection("forward")}>正向开发</button><button type="button" className={direction === "reverse" ? "on" : ""} onClick={() => setDirection("reverse")}>源码逆向</button></div><span className="orch-hint">方向只换预设节点、输入范围、默认权限和输出契约；共用同一编排器与运行账本。</span></div>
-      <div className="orch-field"><label htmlFor="orch-ai-objective">本次目标（可选）</label><textarea id="orch-ai-objective" rows={3} value={aiObjective} onChange={event => setAiObjective(event.currentTarget.value)} maxLength={4000} /></div>
-      <div className="orch-field"><label htmlFor="orch-ai-model">规划模型</label><select id="orch-ai-model" value={`${aiProvider}|${aiModel}|${aiProtocol}`} onChange={event => { const [providerId, modelId, protocol] = event.currentTarget.value.split("|"); setAiProvider(providerId); setAiModel(modelId); setAiProtocol(protocol); }} disabled={models.length === 0}>{models.map(model => <option key={`${model.providerId}:${model.modelId}:${model.protocol}:${model.modelRowId}`} value={`${model.providerId}|${model.modelId}|${model.protocol}`}>{model.protocol} · {model.providerName} / {model.displayName || model.modelId}</option>)}</select><span className="orch-hint">规划模型不获得工具权限，不执行节点；执行节点 CLI 由生成后的草稿决定，仍可修改。</span></div>
-      <div className="orch-field"><label htmlFor="orch-ai-limit">节点上限</label><select id="orch-ai-limit" value={aiMaxNodes} onChange={event => setAiMaxNodes(Number(event.currentTarget.value))}><option value={5}>最小 · 最多 5 个</option><option value={9}>标准 · 最多 9 个</option><option value={12}>深度 · 最多 12 个</option></select></div>
-      {models.length === 0 && <p className="orch-error">没有可用模型；请到设置 → 模型管理配置供应商、密钥与模型。</p>}
-      {aiError && <p className="orch-error" role="alert">{aiError}</p>}
-      <p className="orch-hint">若无可用 CLI、模型路由或真实规划模型，生成会直接失败；不会用规则草稿冒充 AI，也不会静默切换 CLI。</p>
-    </div></Modal>}
-    {auth && <Modal title={authorized ? "撤销项目编排授权" : "授权项目编排执行"} onClose={() => setAuth(false)} width={480} footer={<><button className="orch-btn" disabled={busy} onClick={() => setAuth(false)}>取消</button><button className="orch-btn primary" disabled={busy || !authReason.trim()} onClick={() => void operate(async () => { try { const next = await api.authorize(project.id, !authorized, authReason.trim()); setCap(next); setAuth(false); void loadCapabilities(); toast(next.authorized ? "本项目编排执行已授权。" : "本项目编排执行授权已撤销。"); } catch (e) { setAuthError(errorText(e)); throw e; } })}>{authorized ? "确认撤销" : "确认授权"}</button></>}><div className="orch-dialog-content"><p>项目：<b>{project.name}</b></p><p className="orch-path">范围：{cap?.root || project.rootUri}</p><p>{authorized ? "本项目默认已授权编排执行。撤销后阻止新的手动与 cron 执行；正在进行的运行可在运行记录中停止；历史记录保留，可随时重新授权。" : "本项目编排执行当前已撤销。授权后允许已发布流程按手动或 cron 触发。CLI 按节点已选权限执行，授权不会扩大文件范围或升级 CLI 权限。"}</p><p>仅在应用运行期间触发；模型费用由本机已配置供应商产生。费用未上报时显示未知。</p><div className="orch-field"><label htmlFor="orch-auth-reason">{authorized ? "撤销" : "授权"}理由（必填）</label><textarea id="orch-auth-reason" autoFocus value={authReason} onChange={e => setAuthReason(e.target.value)} rows={3} /></div>{authError && <p className="orch-error" role="alert">{authError}</p>}</div></Modal>}
-    {connect && definition && <Modal title="连接节点" onClose={() => setConnect(false)} width={440} footer={<><button className="orch-btn" onClick={() => setConnect(false)}>取消</button><button className="orch-btn primary" disabled={!from || !to || from === to || definition.edges.some(edge => edge.from === from && edge.to === to) || definition.nodes.find(node => node.id === from)?.type === "branch" && !condition} onClick={() => { const edge = { id: crypto.randomUUID(), from, to, condition: definition.nodes.find(node => node.id === from)?.type === "branch" ? condition : null }; updateDefinition({ ...definition, edges: [...definition.edges, edge] }); setConnect(false); selectNode(edge.id); }}>连接</button></>}><div className="orch-dialog-content"><div className="orch-field"><label htmlFor="orch-from">上游节点</label><select id="orch-from" value={from} onChange={e => setFrom(e.target.value)}>{definition.nodes.map(node => <option key={node.id} value={node.id}>{node.title}</option>)}</select></div><div className="orch-field"><label htmlFor="orch-to">下游节点</label><select id="orch-to" value={to} onChange={e => setTo(e.target.value)}>{definition.nodes.map(node => <option key={node.id} value={node.id}>{node.title}</option>)}</select></div>{definition.nodes.find(node => node.id === from)?.type === "branch" && <div className="orch-field"><label htmlFor="orch-condition">分支条件</label><select id="orch-condition" value={condition} onChange={e => setCondition(e.target.value)}><option value="">请选择</option><option value="true">条件成立</option><option value="false">否则</option></select></div>}<p className="orch-hint">保存时检查环、不可达节点和分支条件；禁止自身连接或重复连接。</p></div></Modal>}
   </div>;
 }

@@ -11,7 +11,7 @@ static BACKGROUND_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub(crate) struct BackgroundPermit;
 impl Drop for BackgroundPermit { fn drop(&mut self) { BACKGROUND_COUNT.fetch_sub(1,Ordering::AcqRel); } }
 pub(crate) fn try_background_permit() -> Result<BackgroundPermit,String> {
-    BACKGROUND_COUNT.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|if n<MAX_WORKERS {Some(n+1)} else {None})
+    BACKGROUND_COUNT.try_update(Ordering::AcqRel,Ordering::Acquire,|n|if n<MAX_WORKERS {Some(n+1)} else {None})
         .map(|_|BackgroundPermit).map_err(|_|"BUSY_RETRY: 知识后台任务合计最多两个".into())
 }
 const PAGE_BYTES: usize = 256 * 1024;
@@ -220,6 +220,9 @@ fn insert_batch(conn:&Connection,library:&str,parent:&str,generation:&str,batch:
     tx.commit().map_err(|e|e.to_string())
 }
 fn scan_directory(conn:&Connection,library:&str,parent:&str,rel:&str,source:&str,generation:&str,token:&AtomicBool)->Result<(),String>{
+    cancelled(token)?;
+    files::relative(rel)?;
+    if rel.split('/').any(files::is_card_namespace_component){return Err("DERIVED_NAMESPACE: 卡片目录不属于原文目录".into());}
     let mut root=files::SafeRoot::new(Path::new(source))?;
     let directory=root.parent(rel)?;
     let before=fs::metadata(&directory).map_err(|e|e.to_string())?.modified().ok();
@@ -228,7 +231,7 @@ fn scan_directory(conn:&Connection,library:&str,parent:&str,rel:&str,source:&str
         cancelled(token)?;
         let entry=entry.map_err(|_|"DIRECTORY_READ_FAILED")?;
         let name=entry.file_name().into_string().map_err(|_|"文件名不是有效Unicode")?;
-        if name==".git" || name=="node_modules" || name.starts_with(".nestcraft-kb-save-"){continue;}
+        if name==".git" || name=="node_modules" || name.starts_with(".nestcraft-kb-save-") || files::is_card_namespace_component(&name){continue;}
         let uri=files::child_uri(rel,&name)?;
         let meta=fs::symlink_metadata(entry.path()).map_err(|_|"文件状态不可读取")?;
         if forbidden_link(&meta)||(!meta.is_dir()&&!meta.is_file()){return Err("UNSAFE_ENTRY: 拒绝链接/reparse/非普通文件，未发布部分目录".into());}
@@ -392,6 +395,14 @@ mod tests {
         let c=Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,sourceRef TEXT,enabled INTEGER,sourceKind TEXT); CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT); INSERT INTO knowledge_library VALUES('lib','unused',1,'managed-directory');").unwrap();
         migrate(&c).unwrap();c
+    }
+    #[test]
+    fn cr142_direct_card_parent_is_not_an_original_scan() {
+        let c = fixture();
+        for relative in [".cards", ".cards/nested", "notes/.cards"] {
+            let error = scan_directory(&c, "lib", "known-parent", relative, "unused", "request", &AtomicBool::new(false)).unwrap_err();
+            assert!(error.starts_with("DERIVED_NAMESPACE"), "{relative}: {error}");
+        }
     }
     #[test]
     fn directory_paging_is_complete_scoped_and_generation_checked(){

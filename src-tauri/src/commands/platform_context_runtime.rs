@@ -456,7 +456,34 @@ impl Prepared {
     }
 
     pub fn persist_terminal(&self, conn: &Connection, outcome: &StreamOutcome, transcript: &[ChatMsg], terminal_error: Option<&str>) -> Result<(),String> {
-        self.persist_with_lifecycle(conn, outcome, transcript, terminal_error.is_none(), terminal_error)
+        match self.persist_with_lifecycle(conn, outcome, transcript, terminal_error.is_none(), terminal_error) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                // The full transaction has rolled back before this independent
+                // record. Do not retry assistant/tool inserts or create a false
+                // session_context_turn: existing checkpoints must stay eligible
+                // for local-only receipt recovery on the next send.
+                if let Err(recovery) = self.persist_terminal_failure(conn, &error) {
+                    return Err(format!("{error}；失败记录亦未保存：{recovery}"));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn persist_terminal_failure(&self, conn: &Connection, error: &str) -> Result<(), String> {
+        let tx = conn.unchecked_transaction().map_err(|error| error.to_string())?;
+        crate::commands::platform_turn_lifecycle::interrupt_in_transaction(
+            &tx, &self.session.id, &self.user_id,
+            crate::commands::platform_turn_lifecycle::owner_epoch(), "terminal-persist-failed",
+        )?;
+        let safe = crate::commands::chat::sanitize_error_detail(error)
+            .unwrap_or_else(|| "本地保存出现错误，具体结果请核对已保留的操作记录。".into());
+        let safe = safe.chars().take(4000).collect::<String>();
+        persist_terminal_system_message(
+            &tx, &self.session.id, &self.user_id, "turnFailure", &format!("回复保存失败：{safe}"),
+        )?;
+        tx.commit().map_err(|error| error.to_string())
     }
 
     fn persist_with_lifecycle(&self, conn: &Connection, outcome: &StreamOutcome, transcript: &[ChatMsg], completed: bool, terminal_error: Option<&str>) -> Result<(),String> {

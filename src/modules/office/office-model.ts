@@ -420,12 +420,23 @@ export function importFile(projectId: string, parentId: string | null, rawName: 
   return { ok: true, id };
 }
 
+function sameOfficeContent(left: OfficeContent, right: OfficeContent, serializedRight?: string): boolean {
+  if (left === right) return true;
+  if (typeof left === "string" || typeof right === "string") return false;
+  if (left.length !== right.length) return false;
+  return JSON.stringify(left) === (serializedRight ?? JSON.stringify(right));
+}
+
 /** 接受建议或人工编辑只入草稿；不递增成果版本、不写磁盘。 */
 export function saveDraft(projectId: string, fileId: string, content: OfficeContent): boolean {
   const f = getOfficeFile(projectId, fileId);
   if (!f || f.readonly || /\.pdf$/i.test(f.name)) return false;
-  if (JSON.stringify(currentOfficeContent(f)) === JSON.stringify(content)) return true;
-  f.draft = f.versions > 0 && JSON.stringify(f.content) === JSON.stringify(content) ? null : cloneOfficeContent(content);
+  const current = currentOfficeContent(f);
+  if (current === content) return true;
+  const serialized = typeof content === "string" ? undefined : JSON.stringify(content);
+  if (sameOfficeContent(current, content, serialized)) return true;
+  const reverted = f.draft !== null && f.versions > 0 && sameOfficeContent(f.content, content, serialized);
+  f.draft = reverted ? null : serialized === undefined ? content : JSON.parse(serialized) as DocBlock[];
   f.editGeneration = (f.editGeneration ?? 0) + 1;
   officeNotify();
   return true;
@@ -447,7 +458,7 @@ export function saveOfficeFile(projectId: string, fileId: string): { ok: true; v
   const scenario = st(projectId).scenario;
   if (scenario === "save-failed" || scenario === "version-conflict") return { ok: false,
     message: scenario === "save-failed" ? "保存失败（合成故障）· 草稿保留；恢复正常状态后重试" : "版本冲突（合成故障）· 草稿保留；可创建副本或恢复正常状态后重试" };
-  if (f.versions > 0 && JSON.stringify(f.draft) === JSON.stringify(f.content)) {
+  if (f.versions > 0 && sameOfficeContent(f.draft, f.content)) {
     f.draft = null;
     officeNotify();
     return { ok: true, version: f.versions, unchanged: true };

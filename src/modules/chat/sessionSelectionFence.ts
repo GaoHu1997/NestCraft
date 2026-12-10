@@ -7,6 +7,7 @@ export class SessionSelectionFence {
   private selection = 0;
   private revision = 0;
   private confirmed = new Map<string, { revision: number; configuration: Configuration }>();
+  private confirmedTitles = new Map<string, { revision: number; title: string }>();
 
   begin(): number { return ++this.selection; }
   current(): number { return this.selection; }
@@ -19,8 +20,16 @@ export class SessionSelectionFence {
     const { runner, cliId, providerId, modelId, effort, permissionMode } = meta;
     this.confirmed.set(meta.id, { revision: ++this.revision, configuration: { runner, cliId, providerId, modelId, effort, permissionMode } });
   }
+  confirmTitle(sessionId: string, title: string): void {
+    this.confirmedTitles.set(sessionId, { revision: ++this.revision, title });
+  }
+  fromTitleRead(meta: SessionMeta, readRevision: number): SessionMeta {
+    const confirmed = this.confirmedTitles.get(meta.id);
+    return confirmed && confirmed.revision > readRevision && confirmed.title !== meta.title ? { ...meta, title: confirmed.title } : meta;
+  }
   fromRead(meta: SessionMeta, readRevision: number): SessionMeta {
+    const titled = this.fromTitleRead(meta, readRevision);
     const confirmed = this.confirmed.get(meta.id);
-    return confirmed && confirmed.revision > readRevision ? { ...meta, ...confirmed.configuration } : meta;
+    return confirmed && confirmed.revision > readRevision ? { ...titled, ...confirmed.configuration } : titled;
   }
 }

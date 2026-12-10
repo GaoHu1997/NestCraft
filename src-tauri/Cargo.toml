@@ -1,7 +1,7 @@
 [package]
 name = "agent-workbench"
 default-run = "agent-workbench"
-version = "0.0.10"
+version = "0.0.11"
 description = "个人 Agent 工作台"
 authors = ["Agent Workbench"]
 edition = "2021"
@@ -31,6 +31,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io
 notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 dirs = "5"
 walkdir = "2"
 # CR-093：AI 搜索工具——ripgrep 库 crate（内容/文件名检索，MIT/Unlicense）+ HTML→Markdown（Apache-2.0）
@@ -48,6 +49,10 @@ sha2 = "0.10"
 hmac = "0.12.1"
 tiny_http = "0.12.0"
 flate2 = "1"
+# CR-141: validate generated image pixels with just the three supported codecs.
+png = "=0.18.1"
+jpeg-decoder = { version = "=0.3.1", default-features = false }
+image-webp = "=0.2.5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 cfb = "0.14"
 # CR-117 deterministic canonical text: MIT, versions fixed for reproducible parsing.

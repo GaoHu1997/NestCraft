@@ -1,0 +1,4 @@
+/* UI-CR140-013-v1：继承完整通用页，工具条必须贴合滚动区顶部。
+   隐藏页不能决定当前页的内边距；不改滚动宽度、overflow或正文状态。 */
+.settings-dialog .set-scroll:has(> .c91) { padding-top: 0; }
+.settings-dialog .set-scroll > .c91 > .c91-bar { margin-top: 0; }

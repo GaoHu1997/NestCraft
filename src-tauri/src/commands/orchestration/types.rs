@@ -35,6 +35,12 @@ pub struct FlowEdge {
     pub to: String,
     #[serde(default)]
     pub condition: Option<String>,
+    /// 普通依赖必须无环；return 是判断失败后的受限返工边。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+impl FlowEdge {
+    pub fn is_return(&self) -> bool { self.kind.as_deref() == Some("return") }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +75,13 @@ impl FlowDefinition {
     }
     pub fn is_reverse(&self) -> bool {
         self.direction() == "reverse"
+    }
+    pub fn uses_project_source(&self) -> bool {
+        self.nodes.iter().any(|node| {
+            cfg_str(&node.config, "sourceScope", "") == "project-source"
+                || (node.kind == "system" && cfg_str(&node.config, "action", "") == "source_manifest")
+                || cfg_str(&node.config, "templateId", "").starts_with("reverse-default@")
+        })
     }
     /// CR-136 v3：整轮源码验收节点。模板字段缺失（v1/v2 或尚未升级的 v3 草稿）
     /// 时返回 None，共享调度保持原有行为。

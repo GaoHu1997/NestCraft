@@ -3,9 +3,9 @@ import { createPortal } from "react-dom";
 import type { ReactNode, RefObject } from "react";
 
 /** 一个可见聊天 scope 只有一个浮层；外点只关闭，不阻止原目标的点击。 */
-export type ChatOverlay = "history" | "agents" | "bg" | "runner" | "cli" | "perm" | "model" | "session" | "tokens" | "context" | "@" | "/" | "+";
-export type ChatConfigOverlay = "runner" | "cli" | "perm" | "model";
-const isConfig = (name: ChatOverlay): name is ChatConfigOverlay => name === "runner" || name === "cli" || name === "perm" || name === "model";
+export type ChatOverlay = "history" | "agents" | "bg" | "runner" | "cli" | "perm" | "model" | "workspace" | "branch" | "directory" | "session" | "tokens" | "context" | "@" | "/" | "+";
+export type ChatConfigOverlay = "runner" | "cli" | "perm" | "model" | "workspace" | "branch" | "directory" | "session" | "tokens" | "context";
+const isConfig = (name: ChatOverlay): name is ChatConfigOverlay => ["runner", "cli", "perm", "model", "workspace", "branch", "directory", "session", "tokens", "context"].includes(name);
 interface OverlayController {
   activeOverlay: ChatOverlay | null;
   scopeRef: RefObject<HTMLDivElement>;
@@ -17,6 +17,22 @@ interface OverlayController {
   close: (restoreFocus?: boolean) => void;
 }
 const Context = createContext<OverlayController | null>(null);
+
+/** 关闭但保留的审批DOM、隐藏会话及不可见祖先不占用实际模态层。 */
+function visibleModal(element: Element): boolean {
+  if (element instanceof HTMLDialogElement && (!element.open || !element.matches(":modal") && element.getAttribute("aria-modal") !== "true")) return false;
+  if (element.closest('dialog:not([open]), [hidden], [aria-hidden="true"], [inert]')) return false;
+  for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+    const style = getComputedStyle(ancestor);
+    if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0) return false;
+  }
+  if (!element.getClientRects().length) return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+}
+function hasVisibleModal(): boolean {
+  return [...document.querySelectorAll('dialog[open], [aria-modal="true"]')].some(visibleModal);
+}
 
 export function ChatOverlayProvider({ visible = true, children }: { visible?: boolean; children: ReactNode }) {
   const [activeOverlay, setActiveOverlay] = useState<ChatOverlay | null>(null);
@@ -44,22 +60,25 @@ export function ChatOverlayProvider({ visible = true, children }: { visible?: bo
   useEffect(() => {
     if (!visible || !activeOverlay) return;
     const outside = (event: PointerEvent) => {
-      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (hasVisibleModal()) return;
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
       // Confirm/系统弹窗由自身管理，不能被历史浮层的外点逻辑卸载。
-      if (target.closest('[aria-modal="true"], .modal-backdrop')) return;
+      const modalTarget = target.closest('[aria-modal="true"], .modal-backdrop');
+      if (modalTarget && visibleModal(modalTarget)) return;
       // portal 不在 scope DOM 内，必须核对自己的 owner，不能把其它会话弹层当作内部。
       if (event.composedPath().some(node => node instanceof HTMLElement && node.dataset.chatOverlayOwner === scopeId && node.dataset.chatOverlay === activeOverlay)) return;
       if (scopeRef.current?.contains(target)) {
         if (target.closest(`[data-chat-overlay="${activeOverlay}"]`)) return;
-        if (target.closest("[data-chat-overlay-trigger]")) return;
+        const trigger = target.closest<HTMLElement>("[data-chat-overlay-trigger]");
+        // 真正的浮层切换按钮由自身toggle处理；普通输入区仍是模型浮层外部。
+        if (trigger && trigger.dataset.chatOverlayTrigger !== "input") return;
       }
       close(false);
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (hasVisibleModal()) return;
       event.preventDefault();
       close(true);
     };
@@ -113,7 +132,8 @@ export function ChatConfigPopup({ name, className, label, children }: {
       const viewportRight = (viewport?.offsetLeft ?? 0) + (viewport?.width ?? window.innerWidth) - 8;
       // UI-CR125-v2：模型弹层portal在body中，cqw无法取得聊天栏宽度。
       // 仅模型横向限制在当前聊天scope与视口的交集内，避免窄栏弹层侵入主内容。
-      const modelScope = name === "model" ? scopeRef.current?.getBoundingClientRect() : null;
+      const workspacePopup = ["workspace", "branch", "directory", "session", "tokens", "context"].includes(name);
+      const modelScope = name === "model" || workspacePopup ? scopeRef.current?.getBoundingClientRect() : null;
       const leftBound = modelScope?.width ? Math.max(viewportLeft, modelScope.left + 8) : viewportLeft;
       const rightBound = modelScope?.width ? Math.min(viewportRight, modelScope.right - 8) : viewportRight;
       const bottomBound = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - 8;
@@ -127,13 +147,19 @@ export function ChatConfigPopup({ name, className, label, children }: {
       popup.style.maxWidth = `${Math.max(1, rightBound - leftBound)}px`;
       popup.style.maxHeight = `${Math.max(1, bottomBound - topBound)}px`;
       const size = popup.getBoundingClientRect();
-      const left = clamp(name === "model" ? rect.right - size.width : rect.left, leftBound, rightBound - size.width);
-      const above = Math.max(0, rect.top - 6 - topBound), below = Math.max(0, bottomBound - rect.bottom - 6);
+      const left = clamp(["model", "branch", "directory", "session", "tokens", "context"].includes(name) ? rect.right - size.width : rect.left, leftBound, rightBound - size.width);
+      const editor = name === "model" ? scopeRef.current?.querySelector("textarea.chat-ta")?.getBoundingClientRect() : null;
+      // 窄栏的模型弹层几乎占满横向输入区，向上定位时为原编辑器留出点击位置。
+      const coversEditor = editor && editor.height > 0
+        && left < editor.right && left + size.width > editor.left
+        && Math.max(left - editor.left, editor.right - left - size.width) < 36;
+      const upperAnchor = coversEditor ? Math.min(rect.top, editor.top) : rect.top;
+      const above = Math.max(0, upperAnchor - 6 - topBound), below = Math.max(0, bottomBound - rect.bottom - 6);
       const up = size.height <= above || (size.height > below && above >= below);
       popup.style.maxHeight = `${Math.max(1, up ? above : below)}px`;
       const finalSize = popup.getBoundingClientRect();
       popup.style.left = `${left}px`;
-      popup.style.top = `${clamp(up ? rect.top - 6 - finalSize.height : rect.bottom + 6, topBound, bottomBound - finalSize.height)}px`;
+      popup.style.top = `${clamp(up ? upperAnchor - 6 - finalSize.height : rect.bottom + 6, topBound, bottomBound - finalSize.height)}px`;
       popup.dataset.chatPlacement = up ? "top" : "bottom";
       popup.dataset.chatPositioned = "true";
       popup.style.visibility = "";

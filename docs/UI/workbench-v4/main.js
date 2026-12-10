@@ -738,6 +738,7 @@
     "probe-run": () => S().probeRun(),
     "probe-history": () => S().probeHistoryDialog(),
     "probe-hist-pick": el => S().probePickHistory(el.dataset.id),
+    "probe-hist-exit": () => S().probeExitHistory(),
     "probe-history-row": el => { const st = S().probeState(); st.histOpen = st.histOpen === el.dataset.id ? null : el.dataset.id; S().probeHistoryDialog(); },
     "key-alias": el => { store.keyEdit = { idx: Number(el.dataset.idx), mode: "alias" }; S().refreshSettings(); },
     "key-value": el => { store.keyEdit = { idx: Number(el.dataset.idx), mode: "value" }; S().refreshSettings(); },

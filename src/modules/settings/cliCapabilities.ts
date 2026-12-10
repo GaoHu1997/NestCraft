@@ -7,6 +7,9 @@ export type PermissionId = "default" | "plan" | "agent" | "auto" | "full";
 export interface CliPermissionOption { id: PermissionId; name: string; desc: string; enabled: boolean; risk?: boolean }
 
 export function permissionOptions(cliId: string | null | undefined): CliPermissionOption[] {
+  if (cliId === "mimo" || cliId === "dsh" || cliId === "kimi") return [
+    { id: "default", name: "逐次审批", desc: "需要授权的工具操作逐次确认。", enabled: true },
+  ];
   // Grok 的桌面集成提供三档，待授权操作通过会话审批。
   if (cliId === "grok") return [
     { id: "default", name: "默认模式", desc: "需要额外授权的操作在会话内确认。", enabled: true },

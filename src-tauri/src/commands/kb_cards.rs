@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use serde_json::{json, Value};
@@ -38,6 +39,8 @@ pub struct CardAnchor {
     pub end_byte: i64,
     pub source_hash: String,
     pub status: String,
+    #[serde(default)]
+    pub parse_generation: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,9 +153,21 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
             PRIMARY KEY(libraryId, cardId, entityKey)
         );
         CREATE INDEX IF NOT EXISTS idx_kb_card_entity_key ON kb_card_entity(libraryId, entityKey);
+        CREATE TABLE IF NOT EXISTS kb_entity_promotion (
+            libraryId TEXT NOT NULL, entityKey TEXT NOT NULL, cardId TEXT NOT NULL,
+            method TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+            createdAt INTEGER NOT NULL, PRIMARY KEY(libraryId,entityKey)
+        );
         "#,
     )
-    .map_err(|e| format!("CR-137 卡片表迁移失败：{e}"))
+    .map_err(|e| format!("CR-137 卡片表迁移失败：{e}"))?;
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS kb_card_auto_document (libraryId TEXT NOT NULL,noteId TEXT NOT NULL,fingerprint TEXT NOT NULL,ruleVersion TEXT NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',attemptedAt INTEGER NOT NULL,PRIMARY KEY(libraryId,noteId));
+        CREATE TABLE IF NOT EXISTS kb_card_file_projection(libraryId TEXT NOT NULL,cardId TEXT NOT NULL,fileHash TEXT NOT NULL,PRIMARY KEY(libraryId,cardId));").map_err(|e|e.to_string())?;
+    for (name, ddl) in [("parseGeneration", "TEXT NOT NULL DEFAULT ''"),("relocationCount", "INTEGER NOT NULL DEFAULT 0"),("relocatedAt", "INTEGER")] {
+        let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('kb_card_anchor') WHERE name=?1)",[name],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !exists {conn.execute_batch(&format!("ALTER TABLE kb_card_anchor ADD COLUMN {name} {ddl}")).map_err(|e|e.to_string())?;}
+    }
+    Ok(())
 }
 
 fn digest(parts: &[&str]) -> String {
@@ -193,40 +208,13 @@ fn ensure_access(conn: &Connection, library_id: &str, project_id: Option<&str>) 
     Ok(())
 }
 
-/// Resolve an exact quote inside a current chunk and return its position.
+/// Exact matching is unique across every current body chunk, including repeated
+/// occurrences inside one chunk. Rechecks separately prefer a still-valid original span.
 fn locate_anchor(conn: &Connection, library_id: &str, note_id: &str, quote: &str) -> Result<(String, i64, String, i64, i64, String), String> {
-    if quote.chars().count() < MIN_QUOTE_CHARS {
-        return Err("KB_CARD_ANCHOR_SHORT：引文过短，至少 8 个字符".into());
-    }
-    let mut stmt = conn
-        .prepare(
-            "SELECT c.relativeUri, c.ordinal, c.text, c.startByte, c.sourceHash
-             FROM kb_chunk c
-             JOIN knowledge_note_index n ON n.libraryId=c.libraryId AND n.noteId=c.noteId
-             WHERE c.libraryId=?1 AND c.noteId=?2 AND c.sourceHash=n.contentHash
-             ORDER BY c.ordinal",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![library_id, note_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-    for row in rows {
-        let (relative_uri, ordinal, text, chunk_start, source_hash) = row.map_err(|e| e.to_string())?;
-        if let Some(pos) = text.find(quote) {
-            let start = chunk_start + text[..pos].len() as i64;
-            let end = start + quote.len() as i64;
-            return Ok((relative_uri, ordinal, quote.to_string(), start, end, source_hash));
-        }
-    }
-    Err("KB_CARD_ANCHOR_NOT_FOUND：当前正文中找不到该引文".into())
+    let hits = anchor_hits(conn, library_id, note_id, quote)?;
+    if hits.len() != 1 {return Err(if hits.is_empty() {"KB_CARD_ANCHOR_NOT_FOUND：当前正文中找不到该引文"} else {"KB_CARD_ANCHOR_AMBIGUOUS：当前正文中引文有多个位置"}.into());}
+    let (chunk, start, end) = &hits[0];
+    Ok((chunk.relative_uri.clone(),chunk.ordinal,quote.into(),*start,*end,chunk.source_hash.clone()))
 }
 
 fn insert_anchor(conn: &Connection, library_id: &str, card_id: &str, note_id: &str, quote: &str) -> Result<CardAnchor, String> {
@@ -239,14 +227,15 @@ fn insert_anchor(conn: &Connection, library_id: &str, card_id: &str, note_id: &s
         quote,
         start_byte: start,
         end_byte: end,
-        source_hash,
+        source_hash: source_hash.clone(),
         status: "current".into(),
+        parse_generation: current_chunks(conn, library_id, Some(note_id))?.into_iter().find(|c| c.ordinal == ordinal && c.source_hash == source_hash).map(|c|c.parse_generation).unwrap_or_default(),
     };
     conn.execute(
-        "INSERT INTO kb_card_anchor (anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,role,status,verifiedAt,createdAt)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'primary','current',?11,?11)",
+        "INSERT INTO kb_card_anchor (anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,role,status,verifiedAt,createdAt,parseGeneration)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'primary','current',?11,?11,?12)",
         params![anchor.anchor_id, library_id, card_id, anchor.note_id, anchor.relative_uri, anchor.chunk_ordinal,
-            anchor.quote, anchor.start_byte, anchor.end_byte, anchor.source_hash, now_ms()],
+            anchor.quote, anchor.start_byte, anchor.end_byte, anchor.source_hash, now_ms(), anchor.parse_generation],
     )
     .map_err(|e| e.to_string())?;
     Ok(anchor)
@@ -286,8 +275,9 @@ fn render_card_file(card: &Card) -> String {
     if !card.subtype.is_empty() { text.push_str(&format!("subtype: {}\n", card.subtype)); }
     text.push_str(&format!("title: \"{}\"\n", yaml_escape(&card.title)));
     text.push_str(&format!("qualifier: \"{}\"\n", yaml_escape(&card.qualifier)));
-    text.push_str(&format!("status: {}\n", card.status));
+    text.push_str(&format!("status: {}\n", if card.status == "stale" { "active" } else { &card.status }));
     text.push_str(&format!("origin: {}\n", card.origin));
+    if card.origin == "rule" { text.push_str(&format!("ruleVersion: {}\n", AUTO_RULE_VERSION)); }
     if !card.entities.is_empty() {
         text.push_str("entities:\n");
         for entity in &card.entities { text.push_str(&format!("  - \"{}\"\n", yaml_escape(entity))); }
@@ -295,6 +285,8 @@ fn render_card_file(card: &Card) -> String {
     text.push_str("sources:\n");
     for anchor in &card.anchors {
         text.push_str(&format!("  - note: \"{}\"\n", yaml_escape(&anchor.relative_uri)));
+        text.push_str(&format!("    noteId: \"{}\"\n", yaml_escape(&anchor.note_id)));
+        text.push_str(&format!("    parseGeneration: \"{}\"\n", yaml_escape(&anchor.parse_generation)));
         text.push_str(&format!("    chunk: {}\n", anchor.chunk_ordinal));
         text.push_str(&format!("    startByte: {}\n", anchor.start_byte));
         text.push_str(&format!("    endByte: {}\n", anchor.end_byte));
@@ -323,17 +315,21 @@ fn parse_card_file(text: &str) -> Option<(BTreeMap<String, String>, Vec<BTreeMap
     let mut body_start = 0usize;
     let mut offset = 0usize;
     let mut closed = false;
-    for line in text.lines() {
-        offset += line.len() + 1;
-        if line.trim() == "---" && offset > 4 { body_start = offset; closed = true; break; }
-        if line.starts_with("  - ") {
+    let mut in_sources = false;
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        offset += raw.len();
+        if line.trim() == "---" && offset > raw.len() { body_start = offset; closed = true; break; }
+        if line == "sources:" { in_sources = true; continue; }
+        if !line.starts_with(' ') { in_sources = false; }
+        if line.starts_with("  - ") && in_sources {
             if let Some(map) = current.take() { sources.push(map); }
             let mut map = BTreeMap::new();
             if let Some((key, value)) = line.trim_start_matches("  - ").split_once(':') {
                 map.insert(key.trim().to_string(), yaml_unescape(value.trim().trim_matches('"')));
             }
             current = Some(map);
-        } else if line.starts_with("    ") {
+        } else if line.starts_with("    ") && in_sources {
             if let (Some(map), Some((key, value))) = (current.as_mut(), line.trim().split_once(':')) {
                 map.insert(key.trim().to_string(), yaml_unescape(value.trim().trim_matches('"')));
             }
@@ -347,43 +343,68 @@ fn parse_card_file(text: &str) -> Option<(BTreeMap<String, String>, Vec<BTreeMap
         }
     }
     if !closed { return None; }
+    if let Some(map) = current.take() { sources.push(map); }
     Some((scalars, sources, text[body_start..].trim_start_matches('\n').to_string()))
 }
 
 fn upsert_from_file(conn: &Connection, library_id: &str, card_id: &str, rel: &str, text: &str) -> Result<(), String> {
-    let Some((scalars, sources, body)) = parse_card_file(text) else { return Ok(()); };
+    let file_hash = digest(&[text]);
+    let unchanged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM kb_card_file_projection WHERE libraryId=?1 AND cardId=?2 AND fileHash=?3)",params![library_id,card_id,file_hash],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if unchanged {return Ok(());}
+    let Some((scalars, sources, body)) = parse_card_file(text) else { return Err("KB_CARD_FILE_INVALID：卡片文件头无效".into()); };
+    let body = body.trim_end_matches('\n').to_string();
     let title = scalars.get("title").cloned().unwrap_or_default();
-    if title.trim().is_empty() { return Ok(()); }
     let card_type = scalars.get("type").cloned().unwrap_or_else(|| "claim".into());
-    if !CARD_TYPES.contains(&card_type.as_str()) { return Ok(()); }
+    if title.trim().is_empty() || !CARD_TYPES.contains(&card_type.as_str()) {return Err("KB_CARD_FILE_INVALID：卡片标题或类型无效".into());}
     let qualifier = scalars.get("qualifier").cloned().unwrap_or_default();
     let status = scalars.get("status").cloned().unwrap_or_else(|| "active".into());
     let origin = scalars.get("origin").cloned().unwrap_or_else(|| "owner".into());
     let assertion = assertion_hash(&card_type, &title, &body, &qualifier);
-    let content = digest(&[&card_type, &title, &body, &qualifier, &status]);
     let now = now_ms();
-    conn.execute(
-        "INSERT INTO kb_card (libraryId,cardId,relativeUri,cardType,subtype,title,body,qualifier,origin,status,assertionHash,contentHash,revision,createdAt,updatedAt)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?13)
-         ON CONFLICT(libraryId,cardId) DO UPDATE SET relativeUri=excluded.relativeUri,cardType=excluded.cardType,subtype=excluded.subtype,
-           title=excluded.title,body=excluded.body,qualifier=excluded.qualifier,origin=excluded.origin,status=excluded.status,
-           assertionHash=excluded.assertionHash,contentHash=excluded.contentHash,updatedAt=excluded.updatedAt
-         WHERE kb_card.contentHash<>excluded.contentHash AND kb_card.status<>'retracted'",
-        params![library_id, card_id, rel, card_type, scalars.get("subtype").cloned().unwrap_or_default(), title, body, qualifier, origin, status, assertion, content, now],
-    ).map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM kb_card_anchor WHERE libraryId=?1 AND cardId=?2", params![library_id, card_id]).map_err(|e| e.to_string())?;
-    for source in sources {
-        let note_rel = source.get("note").cloned().unwrap_or_default();
-        let quote = source.get("quote").cloned().unwrap_or_default();
-        if note_rel.is_empty() || quote.is_empty() { continue; }
-        let note_id: Option<String> = conn.query_row(
-            "SELECT noteId FROM knowledge_note_index WHERE libraryId=?1 AND relativeUri=?2",
-            params![library_id, note_rel], |row| row.get(0)).optional().map_err(|e| e.to_string())?;
-        if let Some(note_id) = note_id {
-            let _ = insert_anchor(conn, library_id, card_id, &note_id, &quote);
+    // A producer publishes authority bytes before committing their projection.
+    // Reserve only this projection write, then re-read both sides under the writer
+    // reservation. Retry only admission SQLITE_BUSY; no transaction has effects yet.
+    let mut attempts = 0;
+    let tx = loop {
+        match rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate) {
+            Ok(tx) => break tx,
+            Err(rusqlite::Error::SqliteFailure(error, _)) if error.extended_code == 5 && attempts < 3 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(error) => return Err(error.to_string()),
         }
+    };
+    let authority = checked_card_path(&root_path(&tx, library_id)?, rel)?;
+    if fs::read(&authority).map_err(|_| "KB_CARD_FILE_CONFLICT：权威卡片不可读取")? != text.as_bytes() {
+        return Err("KB_CARD_FILE_CONFLICT：等待投影写入期间卡片已被外部编辑".into());
     }
-    Ok(())
+    let committed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM kb_card_file_projection WHERE libraryId=?1 AND cardId=?2 AND fileHash=?3)",params![library_id,card_id,file_hash],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if committed { return Ok(()); }
+    tx.execute("INSERT INTO kb_card (libraryId,cardId,relativeUri,cardType,subtype,title,body,qualifier,origin,status,assertionHash,contentHash,revision,createdAt,updatedAt)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?13)
+        ON CONFLICT(libraryId,cardId) DO UPDATE SET relativeUri=excluded.relativeUri,cardType=excluded.cardType,subtype=excluded.subtype,title=excluded.title,body=excluded.body,qualifier=excluded.qualifier,origin=excluded.origin,status=excluded.status,assertionHash=excluded.assertionHash,contentHash=excluded.contentHash,revision=kb_card.revision+1,updatedAt=excluded.updatedAt WHERE kb_card.status<>'retracted'",
+        params![library_id,card_id,rel,card_type,scalars.get("subtype").cloned().unwrap_or_default(),title,body,qualifier,origin,status,assertion,file_hash,now]).map_err(|e|e.to_string())?;
+    let docs = source_documents(&tx,library_id)?;
+    tx.execute("DELETE FROM kb_card_anchor WHERE libraryId=?1 AND cardId=?2",params![library_id,card_id]).map_err(|e|e.to_string())?;
+    for source in sources {
+        let note_rel=source.get("note").cloned().unwrap_or_default();
+        let quote=source.get("quote").cloned().unwrap_or_default();
+        if note_rel.is_empty() || quote.is_empty(){continue;}
+        let note_id=docs.iter().find(|d|d.relative_uri==note_rel).map(|d|d.note_id.clone()).or_else(||source.get("noteId").cloned()).unwrap_or_else(||format!("missing:{}",digest(&[&note_rel])));
+        let number=|key:&str|source.get(key).and_then(|v|v.parse::<i64>().ok()).unwrap_or(0);
+        tx.execute("INSERT INTO kb_card_anchor(anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,verifiedAt,createdAt,parseGeneration) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'unverified',?11,?11,?12)",
+            params![new_id("anchor"),library_id,card_id,note_id,note_rel,number("chunk"),quote,number("startByte"),number("endByte"),source.get("sourceHash").cloned().unwrap_or_default(),now,source.get("parseGeneration").cloned().unwrap_or_default()]).map_err(|e|e.to_string())?;
+    }
+    // Preserve entity labels in a projection rebuilt from authoritative files.
+    tx.execute("DELETE FROM kb_card_entity WHERE libraryId=?1 AND cardId=?2",params![library_id,card_id]).map_err(|e|e.to_string())?;
+    let mut entities=false;
+    for line in text.lines(){if line=="entities:"{entities=true;continue;}if entities && !line.starts_with(' '){break;}if entities{if let Some(value)=line.strip_prefix("  - "){let label=yaml_unescape(value.trim_matches('"'));tx.execute("INSERT OR IGNORE INTO kb_card_entity(libraryId,cardId,entityKey,entityLabel,status,createdAt) VALUES(?1,?2,?3,?4,'accepted',?5)",params![library_id,card_id,label.to_lowercase(),label,now]).map_err(|e|e.to_string())?;}}}
+    tx.execute("INSERT INTO kb_card_file_projection VALUES(?1,?2,?3) ON CONFLICT(libraryId,cardId) DO UPDATE SET fileHash=excluded.fileHash",params![library_id,card_id,file_hash]).map_err(|e|e.to_string())?;
+    if fs::read(&authority).map_err(|_| "KB_CARD_FILE_CONFLICT：权威卡片不可读取")? != text.as_bytes() {
+        return Err("KB_CARD_FILE_CONFLICT：提交投影前卡片已被外部编辑".into());
+    }
+    tx.commit().map_err(|e|e.to_string())
 }
 
 fn sync_files(conn: &Connection, library_id: &str) -> Result<(), String> {
@@ -431,15 +452,15 @@ fn hydrate(conn: &Connection, mut cards: Vec<Card>) -> Result<Vec<Card>, String>
     let Some(library_id) = cards.first().map(|card| card.library_id.clone()) else { return Ok(cards); };
     let mut anchors: BTreeMap<String, Vec<CardAnchor>> = BTreeMap::new();
     {
-        let mut stmt = conn.prepare("SELECT cardId,anchorId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status FROM kb_card_anchor WHERE libraryId=?1 ORDER BY chunkOrdinal").map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare("SELECT cardId,anchorId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,parseGeneration FROM kb_card_anchor WHERE libraryId=?1 ORDER BY chunkOrdinal").map_err(|e| e.to_string())?;
         let rows = stmt.query_map([&library_id], |row| Ok((
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?,
             row.get::<_, i64>(4)?, row.get::<_, String>(5)?, row.get::<_, i64>(6)?, row.get::<_, i64>(7)?,
-            row.get::<_, String>(8)?, row.get::<_, String>(9)?,
+            row.get::<_, String>(8)?, row.get::<_, String>(9)?, row.get::<_, String>(10)?,
         ))).map_err(|e| e.to_string())?;
         for row in rows {
-            let (card_id, anchor_id, note_id, relative_uri, chunk_ordinal, quote, start_byte, end_byte, source_hash, status) = row.map_err(|e| e.to_string())?;
-            anchors.entry(card_id).or_default().push(CardAnchor { anchor_id, note_id, relative_uri, chunk_ordinal, quote, start_byte, end_byte, source_hash, status });
+            let (card_id, anchor_id, note_id, relative_uri, chunk_ordinal, quote, start_byte, end_byte, source_hash, status, parse_generation) = row.map_err(|e| e.to_string())?;
+            anchors.entry(card_id).or_default().push(CardAnchor { anchor_id, note_id, relative_uri, chunk_ordinal, quote, start_byte, end_byte, source_hash, status, parse_generation });
         }
     }
     let mut entities: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -476,10 +497,8 @@ pub fn graph(conn: &Connection, library_id: &str, project_id: Option<&str>) -> R
     ensure_access(conn, library_id, project_id)?;
     let mut cards = list_cards(conn, library_id)?;
     let mut links = links(conn, library_id)?;
-    if project_id.is_some() {
-        cards.retain(|card| matches!(card.status.as_str(), "active" | "stale" | "superseded"));
-        links.retain(|link| link.status == "asserted");
-    }
+    cards.retain(|card| matches!(card.status.as_str(), "active" | "stale" | "superseded"));
+    links.retain(|link| link.status == "asserted");
     let visible: BTreeSet<&str> = cards.iter().map(|card| card.card_id.as_str()).collect();
     links.retain(|link| visible.contains(link.from_card_id.as_str()) && visible.contains(link.to_card_id.as_str()));
     let hubs = cards.iter().filter(|card| matches!(card.card_type.as_str(), "method" | "concept")).map(|card| card.card_id.clone()).collect();
@@ -687,6 +706,10 @@ struct ChunkRow {
     title: String,
     heading: String,
     text: String,
+    ordinal: i64,
+    start_byte: i64,
+    source_hash: String,
+    parse_generation: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -698,17 +721,13 @@ pub struct ExtractSummary {
 }
 
 fn current_chunks(conn: &Connection, library_id: &str, note_id: Option<&str>) -> Result<Vec<ChunkRow>, String> {
-    let sql = "SELECT c.noteId,c.relativeUri,c.title,c.heading,c.text
-               FROM kb_chunk c
-               JOIN knowledge_note_index n ON n.libraryId=c.libraryId AND n.noteId=c.noteId
-               WHERE c.libraryId=?1 AND c.sourceHash=n.contentHash AND c.kind='body'
-                 AND (?2 IS NULL OR c.noteId=?2)
-               ORDER BY c.noteId,c.ordinal";
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map(params![library_id, note_id], |row| Ok(ChunkRow {
-        note_id: row.get(0)?, relative_uri: row.get(1)?, title: row.get(2)?, heading: row.get(3)?, text: row.get(4)?,
-    })).map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    let docs=source_documents(conn,library_id)?;
+    let mut out=Vec::new();
+    for doc in docs.into_iter().filter(|d|note_id.map_or(true,|n|n==d.note_id)) {
+        out.extend(document_chunks(conn,library_id,&doc)?);
+        if out.len()>20000 {return Err("KB_CARD_SOURCE_LIMIT：本轮正文切片过多，请按文档整理".into());}
+    }
+    Ok(out)
 }
 
 fn first_sentence(text: &str) -> String {
@@ -728,6 +747,32 @@ fn clip_chars(text: &str, limit: usize) -> String {
 }
 
 struct Candidate { card_type: &'static str, subtype: &'static str, title: String, body: String, quote: String }
+
+fn canonical_first_atx_heading(text: &str) -> Option<&str> {
+    let mut fence: Option<(u8, usize)> = None;
+    for line in text.lines() {
+        let indent = line.bytes().take_while(|b| *b == b' ').count();
+        if indent > 3 { continue; }
+        let line = &line[indent..];
+        let marker = line.as_bytes().first().copied();
+        if let Some((kind, count)) = fence {
+            let close = line.bytes().take_while(|b| *b == kind).count();
+            if close >= count && line[close..].trim().is_empty() { fence = None; }
+            continue;
+        }
+        if matches!(marker, Some(b'`' | b'~')) {
+            let kind = marker.unwrap();
+            let count = line.bytes().take_while(|b| *b == kind).count();
+            if count >= 3 { fence = Some((kind, count)); continue; }
+        }
+        let count = line.bytes().take_while(|b| *b == b'#').count();
+        if (1..=6).contains(&count) && matches!(line.as_bytes().get(count), Some(b' ' | b'\t')) {
+            let title = line[count..].trim();
+            if !title.is_empty() { return Some(title); }
+        }
+    }
+    None
+}
 
 fn rule_candidates(chunk: &ChunkRow) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
@@ -787,12 +832,15 @@ fn rule_candidates(chunk: &ChunkRow) -> Vec<Candidate> {
         });
     }
 
+    // First canonical Markdown chunk carries its ATX heading in text; do not
+    // change existing five-type titles/assertion hashes when recovering it.
+    let case_heading = if heading.is_empty() { canonical_first_atx_heading(&chunk.text).unwrap_or("") } else { heading };
     // 案例/复盘段 → 案例
-    if has(&["案例", "复盘", "实践", "实验", "事故"], heading) {
+    if has(&["案例", "复盘", "实践", "实验", "事故"], case_heading) {
         let quote = first_sentence(&chunk.text);
         out.push(Candidate {
             card_type: "case", subtype: "case/review",
-            title: format!("案例：{}", topic),
+            title: format!("案例：{}", if heading.is_empty() { clip_chars(case_heading, 30) } else { topic.clone() }),
             body: clip_chars(&chunk.text, 800), quote,
         });
     }
@@ -826,10 +874,11 @@ fn insert_proposed(conn: &Connection, library_id: &str, chunk: &ChunkRow, candid
         params![library_id, card_id, format!("{CARD_DIR}/_proposed/{card_id}.card.md"), candidate.card_type, candidate.subtype, candidate.title, candidate.body, assertion, content, now],
     ).map_err(|e| e.to_string())?;
     let _ = insert_anchor(conn, library_id, &card_id, &chunk.note_id, &candidate.quote);
-    conn.execute("INSERT OR IGNORE INTO kb_card_entity (libraryId,cardId,entityKey,entityLabel,status,createdAt) VALUES (?1,?2,?3,?3,'accepted',?4)",
+    conn.execute("INSERT OR IGNORE INTO kb_card_entity (libraryId,cardId,entityKey,entityLabel,status,createdAt) VALUES (?1,?2,?3,?4,'accepted',?5)",
         params![library_id, card_id, chunk.title.to_lowercase(), chunk.title, now]).map_err(|e| e.to_string())?;
     Ok(true)
 }
+
 
 pub fn extract_rules(conn: &Connection, library_id: &str, note_id: Option<&str>) -> Result<ExtractSummary, String> {
     ensure_schema(conn)?;
@@ -849,7 +898,7 @@ pub fn extract_rules(conn: &Connection, library_id: &str, note_id: Option<&str>)
         }
     }
     // 同文档候选：结论与数据/案例成对生成「支持」建议，仍需人工确认。
-    for (note, items) in per_note {
+    for (_note, items) in per_note {
         let claims: Vec<&(String, String)> = items.iter().filter(|(kind, _)| kind == "claim").collect();
         let evidences: Vec<&(String, String)> = items.iter().filter(|(kind, _)| kind == "data" || kind == "case").collect();
         for claim in claims.iter().take(10) {
@@ -870,6 +919,8 @@ pub fn extract_rules(conn: &Connection, library_id: &str, note_id: Option<&str>)
     tx.commit().map_err(|e| e.to_string())?;
     Ok(summary)
 }
+
+// CR-142 automatic implementation follows below.
 
 // ---------- CR-137 P2：卡片检索与质量/面数据 ----------
 
@@ -900,7 +951,7 @@ pub fn search(conn: &Connection, library_id: &str, query: &str, project_id: Opti
     ensure_schema(conn)?;
     ensure_access(conn, library_id, project_id)?;
     let mut cards = list_cards(conn, library_id)?;
-    if project_id.is_some() { cards.retain(|card| matches!(card.status.as_str(), "active" | "stale" | "superseded")); }
+    cards.retain(|card| matches!(card.status.as_str(), "active" | "stale" | "superseded"));
     let needles: Vec<String> = query.split_whitespace().map(|part| part.to_lowercase()).filter(|part| !part.is_empty()).collect();
     let mut scored: Vec<(i32, Card)> = cards.into_iter().filter_map(|card| {
         let score = matches_query(&card, &needles);
@@ -942,9 +993,13 @@ pub struct CardQuality {
     pub duplicate_assertions: usize,
     pub anchor_current_rate: f64,
     pub hub_coverage: f64,
+    pub auto_failed: usize,
+    pub auto_failures: Vec<AutoRunFailure>,
 }
 
 pub fn quality(conn: &Connection, library_id: &str) -> Result<CardQuality, String> {
+    ensure_schema(conn)?;
+    ensure_access(conn, library_id, None)?;
     let cards = list_cards(conn, library_id)?;
     let links = links(conn, library_id)?;
     let total = cards.len();
@@ -972,7 +1027,11 @@ pub fn quality(conn: &Connection, library_id: &str) -> Result<CardQuality, Strin
     let duplicates = assertion_counts.values().filter(|count| **count > 1).count();
     let cross: Vec<&CardLink> = links.iter().filter(|link| link.scope == "bridge" && link.status == "asserted").collect();
     let with_hub = cross.iter().filter(|link| link.hub_card_id.is_some()).count();
+    let docs=source_documents(conn,library_id)?;
+    let mut auto_failures=Vec::new();
+    for doc in docs { let failure:Option<String>=conn.query_row("SELECT error FROM kb_card_auto_document WHERE libraryId=?1 AND noteId=?2 AND fingerprint=?3 AND state='failed'",params![library_id,doc.note_id,doc.fingerprint],|r|r.get(0)).optional().map_err(|e|e.to_string())?;if let Some(reason)=failure{auto_failures.push(AutoRunFailure{note_id:doc.note_id,relative_uri:doc.relative_uri,reason});}}
     Ok(CardQuality {
+        auto_failed: auto_failures.len(), auto_failures,
         total, active, proposed, stale, orphan, duplicate_assertions: duplicates,
         anchor_current_rate: if anchor_total == 0 { 1.0 } else { anchor_current as f64 / anchor_total as f64 },
         hub_coverage: if cross.is_empty() { 1.0 } else { with_hub as f64 / cross.len() as f64 },
@@ -1029,6 +1088,7 @@ pub fn kb_cards_extract(library_id: String, note_id: Option<String>) -> Result<E
     let conn = db::knowledge_connection()?;
     extract_rules(&conn, &library_id, note_id.as_deref())
 }
+
 
 #[tauri::command]
 pub fn kb_cards_search(library_id: String, query: String, project_id: Option<String>) -> Result<CardSearchResult, String> {
@@ -1306,7 +1366,8 @@ mod tests {
              CREATE TABLE kb_chunk(chunkKey INTEGER PRIMARY KEY,libraryId TEXT,noteId TEXT,relativeUri TEXT,parseGeneration TEXT,sourceHash TEXT,ordinal INTEGER,kind TEXT,startByte INTEGER,endByte INTEGER,text TEXT,title TEXT,heading TEXT,startLine INTEGER,endLine INTEGER);
              CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER,updatedAt INTEGER,actor TEXT,revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(projectId,libraryId));",
         ).unwrap();
-        conn.execute("INSERT INTO knowledge_library VALUES('lib','L','managed-directory','C:/tmp',0,1,0,NULL,NULL)", []).unwrap();
+        let root=std::env::temp_dir().join(new_id("cr142-cards"));std::fs::create_dir_all(&root).unwrap();
+        conn.execute("INSERT INTO knowledge_library VALUES('lib','L','managed-directory',?1,0,1,0,NULL,NULL)",[root.to_string_lossy().as_ref()]).unwrap();
         conn.execute("INSERT INTO knowledge_library VALUES('lib2','L2','managed-directory','C:/tmp2',0,1,0,NULL,NULL)", []).unwrap();
         conn.execute("INSERT INTO knowledge_note_index VALUES('lib','n1','A','a.md','h1',0)", []).unwrap();
         conn.execute("INSERT INTO knowledge_note_index VALUES('lib','n2','B','b.md','h2',0)", []).unwrap();
@@ -1403,4 +1464,408 @@ mod tests {
         let err = graph(&conn, "lib", Some("p1")).unwrap_err();
         assert!(err.contains("KB_ACCESS_DENIED"));
     }
+
+    #[test]
+    fn auto_run_extracts_once_and_skips_unchanged_documents() {
+        let conn = conn();
+        conn.execute("UPDATE kb_chunk SET text='知识卡片是指知识库中的原子知识单元，可以被独立引用。' WHERE chunkKey=1", []).unwrap();
+        let first = auto_run(&conn, "lib", 50).unwrap();
+        assert_eq!(first.documents_total, 2);
+        assert!(first.documents_done >= 1, "{first:?}");
+        assert!(first.created >= 1, "规则抽取应至少生成一张卡片");
+        let second = auto_run(&conn, "lib", 50).unwrap();
+        assert_eq!(second.documents_done, 0, "未变文档不应重复抽取");
+        assert!(second.documents_skipped >= 1, "{second:?}");
+    }
+
+    #[test]
+    fn auto_run_respects_limit_and_reports_remaining() {
+        let conn = conn();
+        let summary = auto_run(&conn, "lib", 1).unwrap();
+        assert_eq!(summary.documents_done + summary.documents_skipped, 1);
+        assert_eq!(summary.documents_remaining, 1);
+    }
+
+    #[test]
+    fn recheck_relocates_moved_quote_and_marks_lost_quote_stale() {
+        let conn = conn();
+        let card = create(&conn, "lib", input("claim", "主张卡", "n1", "可以独立检验的断言")).unwrap();
+        conn.execute("UPDATE kb_chunk SET text='这段较长的前置说明确实改变了原引文的字节位置。可以独立检验的断言。后续说明文字。' WHERE chunkKey=1", []).unwrap();
+        let moved = recheck(&conn, "lib").unwrap();
+        assert!(moved.relocated >= 1, "{moved:?}");
+        let start: i64 = conn.query_row("SELECT startByte FROM kb_card_anchor WHERE cardId=?1", [&card.card_id], |row| row.get(0)).unwrap();
+        assert!(start > 0, "锚点应被重定位到新的字节区间");
+        conn.execute("UPDATE kb_chunk SET text='完全改写后的文本，不再包含原来的句子。' WHERE chunkKey=1", []).unwrap();
+        let lost = recheck(&conn, "lib").unwrap();
+        assert!(lost.stale >= 1, "{lost:?}");
+        let status: String = conn.query_row("SELECT status FROM kb_card WHERE cardId=?1", [&card.card_id], |row| row.get(0)).unwrap();
+        assert_eq!(status, "stale");
+    }
 }
+// ---------- CR-142 / STORY-179: bounded automatic rule maintenance ----------
+const AUTO_RULE_VERSION: &str = "cards-rule-v3";
+const AUTO_DOCUMENT_LIMIT: usize = 50;
+
+#[derive(Debug, Clone)]
+struct SourceDocument {
+    note_id: String, relative_uri: String, title: String, source_hash: String,
+    parse_generation: String, snapshot: Option<i64>, fingerprint: String,
+}
+
+fn active_generation(conn: &Connection, library: &str) -> Result<Option<i64>, String> {
+    let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_snap_control')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !exists{return Ok(None);}
+    conn.query_row("SELECT activeGeneration FROM kb_snap_control WHERE libraryId=?1",[library],|r|r.get(0)).optional().map(|v|v.flatten()).map_err(|e|e.to_string())
+}
+
+fn source_documents(conn: &Connection, library: &str) -> Result<Vec<SourceDocument>, String> {
+    let generation=active_generation(conn,library)?;
+    let sql=if generation.is_some(){
+        "SELECT m.noteId,m.relativeUri,m.title,m.sourceHash,m.parseGeneration FROM kb_snap_member m WHERE m.libraryId=?1 AND m.generation=?2 ORDER BY m.relativeUri"
+    }else{
+        "SELECT n.noteId,n.relativeUri,n.title,n.contentHash,COALESCE((SELECT group_concat(DISTINCT c.parseGeneration) FROM kb_chunk c WHERE c.libraryId=n.libraryId AND c.noteId=n.noteId AND c.sourceHash=n.contentHash),'') FROM knowledge_note_index n WHERE n.libraryId=?1 AND n.contentHash IS NOT NULL AND n.contentHash<>'' AND ?2 IS NULL ORDER BY n.relativeUri"
+    };
+    let mut stmt=conn.prepare(sql).map_err(|e|e.to_string())?;
+    let rows=stmt.query_map(params![library,generation],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).map_err(|e|e.to_string())?;
+    let mut docs=Vec::new();
+    for row in rows {
+        let(note_id,relative_uri,title,source_hash,parse_generation)=row.map_err(|e|e.to_string())?;
+        let path=relative_uri.to_lowercase();
+        if path.split('/').any(|part|matches!(part,".cards"|"generated")) || ![".md",".markdown",".txt",".docx",".pptx",".xlsx",".pdf"].iter().any(|ext|path.ends_with(ext)){continue;}
+        let mut doc=SourceDocument{note_id,relative_uri,title,source_hash,parse_generation,snapshot:generation,fingerprint:String::new()};
+        let legacy=if generation.is_none(){
+            let mut q=conn.prepare("SELECT ordinal,kind,startByte,text FROM kb_chunk WHERE libraryId=?1 AND noteId=?2 AND sourceHash=?3 ORDER BY ordinal").map_err(|e|e.to_string())?;
+            let mut hasher=Sha256::new();
+            for row in q.query_map(params![library,doc.note_id,doc.source_hash],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?))).map_err(|e|e.to_string())? {let(a,b,c,d)=row.map_err(|e|e.to_string())?;for v in [a.to_string(),b,c.to_string(),d]{hasher.update((v.len()as u64).to_le_bytes());hasher.update(v.as_bytes());}}
+            format!("{:x}",hasher.finalize())
+        }else{String::new()};
+        doc.fingerprint=digest(&[AUTO_RULE_VERSION,&doc.source_hash,&doc.parse_generation,&doc.title,&doc.relative_uri,&legacy]);
+        docs.push(doc);
+    }
+    Ok(docs)
+}
+
+fn document_chunks(conn: &Connection, library: &str, doc: &SourceDocument) -> Result<Vec<ChunkRow>,String> {
+    let sql=if doc.snapshot.is_some(){
+        "SELECT ordinal,startByte,heading,text FROM kb_snap_chunk WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 AND kind='body' ORDER BY ordinal LIMIT 402"
+    }else{
+        "SELECT ordinal,startByte,heading,text FROM kb_chunk WHERE libraryId=?1 AND noteId=?2 AND sourceHash=?3 AND kind='body' ORDER BY ordinal LIMIT 402"
+    };
+    let key=if doc.snapshot.is_some(){&doc.parse_generation}else{&doc.source_hash};
+    let rows={let mut stmt=conn.prepare(sql).map_err(|e|e.to_string())?;let rows=stmt.query_map(params![library,doc.note_id,key],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).map_err(|e|e.to_string())?;rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
+    if rows.len()>400{return Err("KB_CARD_DOCUMENT_LIMIT：单篇超过400个切片，本篇未标完成".into());}
+    if rows.is_empty(){return Err("KB_CARD_SOURCE_PENDING：此文档暂无可用正文切片，本篇未标完成".into());}
+    let mut chunks=Vec::new();
+    for(ordinal,start_byte,heading,text)in rows {
+        let text=if let Some(generation)=doc.snapshot {
+            // The snapshot owns format parsing, canonical text and Tantivy stored fields.
+            // Never consume its possibly-empty SQL placeholder as document content.
+            let mut view=super::snapshot::read_chunk_conn(conn,library,&doc.note_id,Some(generation),ordinal as usize,Some(4096))?.ok_or("KB_CARD_SOURCE_PENDING")?;
+            let mut body=view.content.clone();
+            while view.truncated {
+                let cursor=view.next_cursor.as_deref().ok_or("KB_CARD_SOURCE_INCOMPLETE")?;
+                let next=super::snapshot::read_cursor_conn(conn,library,cursor,Some(4096))?;
+                if next.ordinal!=ordinal as usize || next.start_byte!=view.end_byte || body.len()>64*1024{return Err("KB_CARD_SOURCE_INCOMPLETE".into());}
+                body.push_str(&next.content);view=next;
+            }
+            if view.source_hash!=doc.source_hash || view.parse_generation!=doc.parse_generation{return Err("KB_CARD_SOURCE_CHANGED".into());}
+            body
+        }else{text};
+        chunks.push(ChunkRow{note_id:doc.note_id.clone(),relative_uri:doc.relative_uri.clone(),title:doc.title.clone(),heading,text,ordinal,start_byte,source_hash:doc.source_hash.clone(),parse_generation:doc.parse_generation.clone()});
+    }
+    Ok(chunks)
+}
+
+fn anchor_hits(conn:&Connection,library:&str,note:&str,quote:&str)->Result<Vec<(ChunkRow,i64,i64)>,String>{
+    if quote.chars().count()<MIN_QUOTE_CHARS{return Err("KB_CARD_ANCHOR_SHORT：引文至少8字".into());}
+    let mut hits=Vec::new();
+    for chunk in current_chunks(conn,library,Some(note))? {
+        // char_indices also detects overlapping repeated quotes.
+        for(pos,_)in chunk.text.char_indices(){if chunk.text[pos..].starts_with(quote){let start=chunk.start_byte+pos as i64;hits.push((chunk.clone(),start,start+quote.len()as i64));}}
+    }
+    Ok(hits)
+}
+
+fn checked_card_path(root:&Path,relative:&str)->Result<PathBuf,String>{
+    let rel=Path::new(relative);
+    if rel.is_absolute() || rel.components().any(|c|!matches!(c,std::path::Component::Normal(_))) || rel.components().next().and_then(|v|v.as_os_str().to_str())!=Some(CARD_DIR){return Err("KB_CARD_PATH：卡片路径越界".into());}
+    let mut path=root.to_path_buf();
+    for part in rel.components(){path.push(part);if let Ok(meta)=fs::symlink_metadata(&path){
+        #[cfg(windows)] {use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return Err("KB_CARD_PATH：不写入重解析路径".into());}}
+        if meta.file_type().is_symlink(){return Err("KB_CARD_PATH：不写入符号链接".into());}
+    }}
+    Ok(path)
+}
+
+/// Stage a complete file on the same filesystem, check byte CAS, then atomically
+/// replace. No direct-write fallback. New files use a no-clobber hard-link publish.
+fn atomic_card_file(path:&Path,expected:Option<&[u8]>,bytes:&[u8])->Result<(),String>{
+    let parent=path.parent().ok_or("KB_CARD_PATH")?;
+    fs::create_dir_all(parent).map_err(|e|format!("KB_CARD_FILE：{e}"))?;
+    let temp=parent.join(format!(".{}.pending",new_id("card-write")));
+    let result=(||{
+        let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&temp).map_err(|e|format!("KB_CARD_FILE：{e}"))?;
+        file.write_all(bytes).and_then(|_|file.sync_all()).map_err(|e|format!("KB_CARD_FILE：{e}"))?;drop(file);
+        match expected {Some(before)=>{if fs::read(path).map_err(|_|"KB_CARD_FILE_CONFLICT")?!=before{return Err("KB_CARD_FILE_CONFLICT：卡片已被外部编辑".into());}},None=>{if path.exists(){return Err("KB_CARD_FILE_CONFLICT：目标已存在".into());}}}
+        if expected.is_none(){fs::hard_link(&temp,path).map_err(|e|format!("KB_CARD_FILE：{e}"))?;}else{
+            #[cfg(windows)] {
+                use std::os::windows::ffi::OsStrExt;
+                #[link(name="kernel32")] extern "system"{fn ReplaceFileW(replaced:*const u16,replacement:*const u16,backup:*const u16,flags:u32,exclude:*mut std::ffi::c_void,reserved:*mut std::ffi::c_void)->i32;}
+                let target=path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();let from=temp.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+                if unsafe{ReplaceFileW(target.as_ptr(),from.as_ptr(),std::ptr::null(),0,std::ptr::null_mut(),std::ptr::null_mut())}==0{return Err(format!("KB_CARD_FILE：{}",std::io::Error::last_os_error()));}
+            }
+            #[cfg(not(windows))] fs::rename(&temp,path).map_err(|e|format!("KB_CARD_FILE：{e}"))?;
+        }
+        Ok(())
+    })();
+    let _=fs::remove_file(&temp);result
+}
+
+struct FileChange {path:PathBuf,before:Option<Vec<u8>>,after:Vec<u8>}
+struct FileBatch {changes:Vec<FileChange>,published:usize,committed:bool}
+impl FileBatch {
+    fn new()->Self{Self{changes:Vec::new(),published:0,committed:false}}
+    fn add(&mut self,path:PathBuf,before:Option<Vec<u8>>,after:Vec<u8>){self.changes.push(FileChange{path,before,after});}
+    fn publish(&mut self)->Result<(),String>{for change in &self.changes{atomic_card_file(&change.path,change.before.as_deref(),&change.after)?;self.published+=1;}Ok(())}
+}
+impl Drop for FileBatch {fn drop(&mut self){if self.committed{return;}for change in self.changes[..self.published].iter().rev(){if fs::read(&change.path).ok().as_deref()!=Some(change.after.as_slice()){continue;}if let Some(before)=&change.before{let _=atomic_card_file(&change.path,Some(&change.after),before);}else{let _=fs::remove_file(&change.path);}}}}
+
+/// Replace only the sources block. Author title/body/qualifiers/formatting survive.
+fn update_file_sources(text:&str,card:&Card)->Result<String,String>{
+    let (_,_,_)=parse_card_file(text).ok_or("KB_CARD_FILE_INVALID")?;
+    let rendered=render_card_file(card);
+    let sources=rendered.split_once("sources:\n").ok_or("KB_CARD_FILE_INVALID")?.1.split_once("---\n").ok_or("KB_CARD_FILE_INVALID")?.0;
+    let mut lines=text.split_inclusive('\n');let mut out=String::new();let mut front=true;let mut first=true;let mut replaced=false;let mut skip=false;
+    while let Some(line)=lines.next(){
+        if first {first=false;out.push_str(line);continue;}
+        if front && line.trim()=="---"{if !replaced{out.push_str("sources:\n");out.push_str(sources);}front=false;skip=false;}
+        if front && line.trim_end()=="sources:"{out.push_str("sources:\n");out.push_str(sources);replaced=true;skip=true;continue;}
+        if skip && (line.starts_with(' ')||line.trim().is_empty()){continue;}
+        skip=false;out.push_str(line);
+    }
+    Ok(out)
+}
+
+fn verify_document(conn:&Connection,library:&str,doc:&SourceDocument)->Result<(),String>{
+    let now=source_documents(conn,library)?.into_iter().find(|d|d.note_id==doc.note_id).ok_or("KB_CARD_SOURCE_CHANGED")?;
+    if now.fingerprint!=doc.fingerprint || now.snapshot!=doc.snapshot{return Err("KB_CARD_SOURCE_CHANGED".into());}
+    if doc.snapshot.is_some(){
+        // A source modified before the next index publication must not get an old card.
+        let expected=doc.source_hash.strip_prefix("sha256:").ok_or("KB_CARD_SOURCE_HASH")?;
+        let root=root_path(conn,library)?;
+        let relative=Path::new(&doc.relative_uri);
+        if relative.is_absolute()||relative.components().any(|c|!matches!(c,std::path::Component::Normal(_))){return Err("KB_CARD_SOURCE_PATH".into());}
+        let path=root.join(relative);let canonical=path.canonicalize().map_err(|_|"KB_CARD_SOURCE_MISSING")?;
+        if !canonical.starts_with(root.canonicalize().map_err(|_|"KB_CARD_SOURCE_PATH")?){return Err("KB_CARD_SOURCE_PATH".into());}
+        let mut file=fs::File::open(path).map_err(|_|"KB_CARD_SOURCE_MISSING")?;let mut hasher=Sha256::new();let mut buf=[0u8;64*1024];
+        loop{let n=file.read(&mut buf).map_err(|_|"KB_CARD_SOURCE_READ")?;if n==0{break;}hasher.update(&buf[..n]);}
+        if format!("{:x}",hasher.finalize())!=expected{return Err("KB_CARD_SOURCE_CHANGED：原件已修改，请等待索引更新".into());}
+    }
+    Ok(())
+}
+
+fn extract_document(conn:&Connection,library:&str,doc:&SourceDocument,project:Option<&str>,checkpoint:&impl Fn()->Result<(),String>)->Result<ExtractSummary,String>{
+    checkpoint()?;ensure_access(conn,library,project)?;
+    let root=root_path(conn,library)?.canonicalize().map_err(|_|"KB_CARD_ROOT_MISSING")?;
+    let chunks=document_chunks(conn,library,doc)?;
+    let mut summary=ExtractSummary{created:0,skipped:0,by_type:BTreeMap::new()};
+    let tx=rusqlite::Transaction::new_unchecked(conn,rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+    let mut files=FileBatch::new();let mut touched=BTreeSet::new();
+    for chunk in &chunks {
+        checkpoint()?;
+        for candidate in rule_candidates(chunk){
+            if summary.created>=200{return Err("KB_CARD_DOCUMENT_LIMIT：单篇超过200卡，本篇未标完成".into());}
+            let assertion=assertion_hash(candidate.card_type,&candidate.title,&candidate.body,"");
+            let existing:Option<(String,String,String)>=tx.query_row("SELECT cardId,origin,status FROM kb_card WHERE libraryId=?1 AND assertionHash=?2 ORDER BY CASE origin WHEN 'owner' THEN 0 ELSE 1 END,cardId LIMIT 1",params![library,assertion],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;
+            if let Some((_,origin,status))=&existing{if !matches!(origin.as_str(),"rule"|"owner")||!matches!(status.as_str(),"active"|"stale"){summary.skipped+=1;continue;}}
+            let card_id=existing.as_ref().map(|v|v.0.clone()).unwrap_or_else(||format!("c_{}",new_id("card")));
+            if existing.is_none(){
+                tx.execute("INSERT INTO kb_card(libraryId,cardId,relativeUri,cardType,subtype,title,body,qualifier,origin,status,assertionHash,contentHash,revision,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,?7,'','rule','active',?8,?9,0,?10,?10)",params![library,card_id,card_file_rel(&card_id),candidate.card_type,candidate.subtype,candidate.title,candidate.body,assertion,digest(&[candidate.card_type,&candidate.title,&candidate.body,"","active"]),now_ms()]).map_err(|e|e.to_string())?;
+                summary.created+=1;*summary.by_type.entry(candidate.card_type.into()).or_default()+=1;
+            }else{summary.skipped+=1;}
+            // Bind to the originating chunk's exact occurrence; do not swallow invalid quotes.
+            let positions=chunk.text.match_indices(&candidate.quote).map(|(p,_)|p).collect::<Vec<_>>();
+            if candidate.quote.chars().count()<MIN_QUOTE_CHARS||positions.len()!=1{return Err("KB_CARD_ANCHOR_AMBIGUOUS：规则引文无法唯一绑定来源切片".into());}
+            let start=chunk.start_byte+positions[0]as i64;
+            let end=start+candidate.quote.len()as i64;
+            tx.execute("INSERT OR IGNORE INTO kb_card_anchor(anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,verifiedAt,createdAt,parseGeneration) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'current',?11,?11,?12)",params![new_id("anchor"),library,card_id,chunk.note_id,chunk.relative_uri,chunk.ordinal,candidate.quote,start,end,chunk.source_hash,now_ms(),chunk.parse_generation]).map_err(|e|e.to_string())?;
+            if existing.as_ref().map_or(true,|v|v.1=="rule") {tx.execute("INSERT OR IGNORE INTO kb_card_entity(libraryId,cardId,entityKey,entityLabel,status,createdAt) VALUES(?1,?2,?3,?4,'accepted',?5)",params![library,card_id,chunk.title.to_lowercase(),chunk.title,now_ms()]).map_err(|e|e.to_string())?;}
+            touched.insert(card_id);
+        }
+    }
+    for id in touched {
+        let card=get_card(&tx,library,&id)?;
+        let path=checked_card_path(&root,&card.relative_uri)?;
+        let before=match fs::read(&path){Ok(bytes)=>Some(bytes),Err(e)if e.kind()==std::io::ErrorKind::NotFound=>None,Err(e)=>return Err(format!("KB_CARD_FILE：{e}"))};
+        let after=if let Some(bytes)=&before{let old=std::str::from_utf8(bytes).map_err(|_|"KB_CARD_FILE_INVALID")?;let(scalars,_,_)=parse_card_file(old).ok_or("KB_CARD_FILE_INVALID")?;if scalars.get("origin").map(String::as_str)!=Some(card.origin.as_str()){return Err("KB_CARD_FILE_CONFLICT：所有者已接管卡片".into());}
+            let projected:Option<String>=tx.query_row("SELECT fileHash FROM kb_card_file_projection WHERE libraryId=?1 AND cardId=?2",params![library,id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+            if projected.as_deref()!=Some(digest(&[old]).as_str()){return Err("KB_CARD_FILE_CONFLICT：权威文件已修改，请重新整理".into());}
+            update_file_sources(old,&card)?}else{render_card_file(&card)};
+        tx.execute("INSERT INTO kb_card_file_projection VALUES(?1,?2,?3) ON CONFLICT(libraryId,cardId) DO UPDATE SET fileHash=excluded.fileHash",params![library,id,digest(&[&after])]).map_err(|e|e.to_string())?;
+        files.add(path,before,after.into_bytes());
+    }
+    checkpoint()?;ensure_access(&tx,library,project)?;verify_document(&tx,library,doc)?;
+    if root_path(&tx,library)?.canonicalize().map_err(|_|"KB_CARD_ROOT_CHANGED")?!=root{return Err("KB_CARD_ROOT_CHANGED".into());}
+    files.publish()?;
+    checkpoint()?;ensure_access(&tx,library,project)?;
+    tx.execute("INSERT INTO kb_card_auto_document VALUES(?1,?2,?3,?4,'done','',?5) ON CONFLICT(libraryId,noteId) DO UPDATE SET fingerprint=excluded.fingerprint,ruleVersion=excluded.ruleVersion,state='done',error='',attemptedAt=excluded.attemptedAt",params![library,doc.note_id,doc.fingerprint,AUTO_RULE_VERSION,now_ms()]).map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e|e.to_string())?;files.committed=true;
+    Ok(summary)
+}
+
+pub fn extract_rules_active(conn:&Connection,library:&str,note:Option<&str>)->Result<ExtractSummary,String>{
+    ensure_schema(conn)?;ensure_access(conn,library,None)?;sync_files(conn,library)?;
+    let mut summary=ExtractSummary{created:0,skipped:0,by_type:BTreeMap::new()};
+    for doc in source_documents(conn,library)?.into_iter().filter(|d|note.map_or(true,|n|n==d.note_id)){
+        let value=extract_document(conn,library,&doc,None,&||Ok(()))?;summary.created+=value.created;summary.skipped+=value.skipped;for(k,v)in value.by_type{*summary.by_type.entry(k).or_default()+=v;}
+    }Ok(summary)
+}
+
+#[derive(Debug,Clone,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct AutoRunFailure{pub note_id:String,pub relative_uri:String,pub reason:String}
+#[derive(Debug,Clone,Serialize,Default)]
+#[serde(rename_all="camelCase")]
+pub struct AutoRunSummary{
+    pub documents_total:usize,pub documents_done:usize,pub documents_attempted:usize,pub documents_skipped:usize,pub documents_remaining:usize,
+    pub created:usize,pub skipped_duplicate:usize,pub failed:Vec<AutoRunFailure>,pub cancelled:bool,
+}
+
+pub fn auto_run(conn:&Connection,library:&str,limit:usize)->Result<AutoRunSummary,String>{
+    auto_run_scoped(conn,library,limit,None,&||Ok(()),&|_|true)
+}
+fn auto_run_scoped(conn:&Connection,library:&str,limit:usize,project:Option<&str>,checkpoint:&impl Fn()->Result<(),String>,progress:&impl Fn(&AutoRunSummary)->bool)->Result<AutoRunSummary,String>{
+    ensure_schema(conn)?;ensure_access(conn,library,project)?;sync_files(conn,library)?;
+    let docs=source_documents(conn,library)?;
+    let mut summary=AutoRunSummary{documents_total:docs.len(),..Default::default()};
+    let mut pending=Vec::new();
+    for doc in docs {
+        let prior:Option<(String,String,i64)>=conn.query_row("SELECT fingerprint,state,attemptedAt FROM kb_card_auto_document WHERE libraryId=?1 AND noteId=?2",params![library,doc.note_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;
+        if prior.as_ref().is_some_and(|(fingerprint,state,_)|fingerprint==&doc.fingerprint&&state=="done"){summary.documents_skipped+=1;}else{pending.push((prior.map(|p|p.2).unwrap_or(0),doc));}
+    }
+    pending.sort_by(|a,b|a.0.cmp(&b.0).then(a.1.relative_uri.cmp(&b.1.relative_uri)));
+    summary.documents_remaining=pending.len();
+    if !progress(&summary){summary.cancelled=true;return Ok(summary);}
+    for(_,doc)in pending.into_iter().take(limit.clamp(1,AUTO_DOCUMENT_LIMIT)){
+        match checkpoint(){Ok(())=>{},Err(e)if e=="KB_CARD_CANCELLED"=>{summary.cancelled=true;break;},Err(e)=>return Err(e)}
+        ensure_access(conn,library,project)?;
+        match extract_document(conn,library,&doc,project,checkpoint){
+            Ok(result)=>{summary.documents_done+=1;summary.created+=result.created;summary.skipped_duplicate+=result.skipped;}
+            Err(e)if e=="KB_CARD_CANCELLED"=>{summary.cancelled=true;break;}
+            Err(e)if e.contains("KB_ACCESS_DENIED")=>return Err(e),
+            Err(reason)=>{
+                conn.execute("INSERT INTO kb_card_auto_document VALUES(?1,?2,?3,?4,'failed',?5,?6) ON CONFLICT(libraryId,noteId) DO UPDATE SET fingerprint=excluded.fingerprint,ruleVersion=excluded.ruleVersion,state='failed',error=excluded.error,attemptedAt=excluded.attemptedAt",params![library,doc.note_id,doc.fingerprint,AUTO_RULE_VERSION,reason,now_ms()]).map_err(|e|e.to_string())?;
+                summary.failed.push(AutoRunFailure{note_id:doc.note_id,relative_uri:doc.relative_uri,reason});
+            }
+        }
+        summary.documents_attempted+=1;summary.documents_remaining=summary.documents_remaining.saturating_sub(1);
+        ensure_access(conn,library,project)?;
+        if !progress(&summary){summary.cancelled=true;break;}
+    }
+    ensure_access(conn,library,project)?;Ok(summary)
+}
+
+#[derive(Debug,Clone,Serialize,Default)]
+#[serde(rename_all="camelCase")]
+pub struct RecheckSummary{pub checked:usize,pub relocated:usize,pub stale:usize,pub failed:usize}
+pub fn recheck(conn:&Connection,library:&str)->Result<RecheckSummary,String>{recheck_scoped(conn,library,None)}
+fn recheck_scoped(conn:&Connection,library:&str,project:Option<&str>)->Result<RecheckSummary,String>{
+    ensure_schema(conn)?;ensure_access(conn,library,project)?;sync_files(conn,library)?;
+    let cards=list_cards(conn,library)?;let mut summary=RecheckSummary::default();
+    for mut card in cards.into_iter().filter(|c|matches!(c.status.as_str(),"active"|"stale")) {
+        let result=(||->Result<(usize,bool),String>{
+            let revision=card.revision;let original_status=card.status.clone();let root=root_path(conn,library)?.canonicalize().map_err(|_|"KB_CARD_ROOT_MISSING")?;
+            let path=checked_card_path(&root,&card.relative_uri)?;
+            let before=match fs::read(&path){Ok(bytes)=>Some(bytes),Err(e)if e.kind()==std::io::ErrorKind::NotFound=>None,Err(e)=>return Err(e.to_string())};
+            let tx=rusqlite::Transaction::new_unchecked(conn,rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+            let mut moved=0;let mut any_stale=false;
+            for anchor in &mut card.anchors {
+                summary.checked+=1;
+                let source=source_documents(&tx,library)?.into_iter().find(|d|d.note_id==anchor.note_id);
+                let hits=if let Some(source)=source {if verify_document(&tx,library,&source).is_ok(){anchor_hits(&tx,library,&anchor.note_id,&anchor.quote)?}else{Vec::new()}}else{Vec::new()};
+                let exact=hits.iter().find(|(c,start,end)|c.parse_generation==anchor.parse_generation && c.source_hash==anchor.source_hash && c.ordinal==anchor.chunk_ordinal && *start==anchor.start_byte && *end==anchor.end_byte);
+                let same=hits.iter().filter(|(c,_,_)|c.parse_generation==anchor.parse_generation).collect::<Vec<_>>();
+                let found=exact.or_else(||if same.len()==1{Some(same[0])}else if same.is_empty()&&hits.len()==1{hits.first()}else{None});
+                if let Some((chunk,start,end))=found {
+                    let changed=anchor.start_byte!=*start||anchor.end_byte!=*end||anchor.chunk_ordinal!=chunk.ordinal||anchor.source_hash!=chunk.source_hash||anchor.parse_generation!=chunk.parse_generation;
+                    anchor.relative_uri=chunk.relative_uri.clone();anchor.start_byte=*start;anchor.end_byte=*end;anchor.chunk_ordinal=chunk.ordinal;anchor.source_hash=chunk.source_hash.clone();anchor.parse_generation=chunk.parse_generation.clone();anchor.status="current".into();
+                    tx.execute("UPDATE kb_card_anchor SET relativeUri=?3,chunkOrdinal=?4,startByte=?5,endByte=?6,sourceHash=?7,parseGeneration=?8,status='current',verifiedAt=?9,relocationCount=relocationCount+?10,relocatedAt=CASE WHEN ?10=1 THEN ?9 ELSE relocatedAt END WHERE libraryId=?1 AND anchorId=?2",params![library,anchor.anchor_id,anchor.relative_uri,anchor.chunk_ordinal,anchor.start_byte,anchor.end_byte,anchor.source_hash,anchor.parse_generation,now_ms(),changed as i64]).map_err(|e|e.to_string())?;
+                    moved+=usize::from(changed);
+                }else{
+                    anchor.status="stale".into();any_stale=true;
+                    tx.execute("UPDATE kb_card_anchor SET status='stale',verifiedAt=?3 WHERE libraryId=?1 AND anchorId=?2",params![library,anchor.anchor_id,now_ms()]).map_err(|e|e.to_string())?;
+                }
+            }
+            card.status=if any_stale{"stale"}else{"active"}.into();
+            if card.status!=original_status || moved>0 {
+                let changed=tx.execute("UPDATE kb_card SET status=?3,revision=revision+1,updatedAt=?4 WHERE libraryId=?1 AND cardId=?2 AND revision=?5 AND status=?6",params![library,card.card_id,card.status,now_ms(),revision,original_status]).map_err(|e|e.to_string())?;
+                if changed!=1{return Err("KB_CARD_CONFLICT".into());}
+            }
+            let mut files=FileBatch::new();
+            if moved>0 {
+                // Legacy owner cards without a file remain readable; only real authority
+                // files are patched. New automatic cards always have authority files.
+                if let Some(bytes)=before {
+                    let old=std::str::from_utf8(&bytes).map_err(|_|"KB_CARD_FILE_INVALID")?;
+                    let projected:Option<String>=tx.query_row("SELECT fileHash FROM kb_card_file_projection WHERE libraryId=?1 AND cardId=?2",params![library,card.card_id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+                    if projected.as_deref()!=Some(digest(&[old]).as_str()){return Err("KB_CARD_FILE_CONFLICT".into());}
+                    let after=update_file_sources(old,&card)?;
+                    tx.execute("INSERT INTO kb_card_file_projection VALUES(?1,?2,?3) ON CONFLICT(libraryId,cardId) DO UPDATE SET fileHash=excluded.fileHash",params![library,card.card_id,digest(&[&after])]).map_err(|e|e.to_string())?;
+                    files.add(path,Some(bytes),after.into_bytes());
+                }
+            }
+            ensure_access(&tx,library,project)?;
+            files.publish()?;tx.commit().map_err(|e|e.to_string())?;files.committed=true;
+            Ok((moved,any_stale))
+        })();
+        match result{Ok((moved,stale))=>{summary.relocated+=moved;summary.stale+=usize::from(stale);},Err(e)if e.contains("KB_ACCESS_DENIED")=>return Err(e),Err(_)=>summary.failed+=1}
+    }
+    ensure_access(conn,library,project)?;Ok(summary)
+}
+
+struct AutoTask {run_id:String,project:Option<String>,cancel:Arc<AtomicBool>}
+static AUTO_TASKS:OnceLock<Mutex<BTreeMap<String,AutoTask>>>=OnceLock::new();
+fn auto_tasks()->&'static Mutex<BTreeMap<String,AutoTask>>{AUTO_TASKS.get_or_init(||Mutex::new(BTreeMap::new()))}
+struct AutoTaskGuard{library:String,run_id:String}
+impl Drop for AutoTaskGuard{fn drop(&mut self){if let Ok(mut tasks)=auto_tasks().lock(){if tasks.get(&self.library).is_some_and(|t|t.run_id==self.run_id){tasks.remove(&self.library);}}}}
+
+/// Run and cancel use the existing registered command. Cancellation is scoped to
+/// library+project+run, reauthorizes before touching the token, and never returns counts.
+#[tauri::command]
+pub async fn kb_cards_auto_run(library_id:String,limit:Option<u32>,run_id:Option<String>,action:Option<String>,project_id:Option<String>,channel:tauri::ipc::Channel<AutoRunSummary>)->Result<AutoRunSummary,String>{
+    if action.as_deref()==Some("cancel"){
+        let conn=db::knowledge_connection()?;ensure_access(&conn,&library_id,project_id.as_deref())?;
+        let tasks=auto_tasks().lock().map_err(|_|"KB_CARD_TASK_LOCK")?;
+        if let Some(task)=tasks.get(&library_id){if Some(task.run_id.as_str())!=run_id.as_deref()||task.project!=project_id{return Err("KB_CARD_TASK_SCOPE".into());}task.cancel.store(true,Ordering::Release);}
+        return Ok(AutoRunSummary::default());
+    }
+    if action.as_deref().is_some_and(|v|v!="run"){return Err("KB_CARD_TASK_ACTION".into());}
+    let run_id=run_id.unwrap_or_else(||new_id("cards-auto"));
+    if run_id.is_empty()||run_id.len()>160{return Err("KB_CARD_TASK_ID".into());}
+    let cancel=Arc::new(AtomicBool::new(false));
+    {let conn=db::knowledge_connection()?;ensure_access(&conn,&library_id,project_id.as_deref())?;let mut tasks=auto_tasks().lock().map_err(|_|"KB_CARD_TASK_LOCK")?;if tasks.contains_key(&library_id){return Err("KB_CARD_BUSY：本库已有整理任务".into());}tasks.insert(library_id.clone(),AutoTask{run_id:run_id.clone(),project:project_id.clone(),cancel:cancel.clone()});}
+    let guard=AutoTaskGuard{library:library_id.clone(),run_id};
+    tauri::async_runtime::spawn_blocking(move||{
+        let _guard=guard;
+        let conn=db::knowledge_connection()?;
+        auto_run_scoped(&conn,&library_id,limit.unwrap_or(50)as usize,project_id.as_deref(),&||if cancel.load(Ordering::Acquire){Err("KB_CARD_CANCELLED".into())}else{Ok(())},&|summary|channel.send(summary.clone()).is_ok())
+    }).await.map_err(|_|"KB_CARD_WORKER_FAILED".to_string())?
+}
+
+#[tauri::command]
+pub async fn kb_card_recheck(library_id:String,project_id:Option<String>)->Result<RecheckSummary,String>{
+    tauri::async_runtime::spawn_blocking(move||{let conn=db::knowledge_connection()?;recheck_scoped(&conn,&library_id,project_id.as_deref())}).await.map_err(|_|"KB_CARD_WORKER_FAILED".to_string())?
+}
+
+
+#[cfg(test)]
+#[path = "kb_cards_cr142_tests.rs"]
+mod cr142_tests;
+
+#[cfg(test)]
+#[path = "kb_cards_cr142_lock_tests.rs"]
+mod cr142_lock_tests;
+
+#[cfg(test)]
+#[path = "kb_cards_cr142_rule_tests.rs"]
+mod cr142_rule_tests;

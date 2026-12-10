@@ -100,6 +100,10 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
     let ctx = parse_stdio_args(args)
         .ok_or("未提供 --app-mcp-stdio")?
         .map_err(|e| e)?;
+    let requires_child_scope = args.iter().any(|arg| arg == "--require-child-scope");
+    if requires_child_scope && !super::image_artifacts::has_scope_environment() {
+        return Err("子智能体工具缺少宿主授权，MCP 未启动".into());
+    }
     let db_file = ctx.data_dir.join("db").join("workbench.db");
     use crate::commands::execution::worker::consumer_scope;
     let ticket = std::env::var_os(consumer_scope::TICKET_ENV);
@@ -112,11 +116,25 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
         consumer_scope::admit_stdio(&conn,&ctx,Some(ticket))?;
         db::attach_consumer_stdio(conn)?;
     } else {
+        if requires_child_scope {
+            let conn = rusqlite::Connection::open_with_flags(&db_file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|_| "子智能体工具无法打开宿主数据目录")?;
+            conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|error| error.to_string())?;
+            let inherited = super::image_artifacts::inherited_authority_on(&conn, &ctx)?;
+            if inherited.is_none_or(|(_, child, _)| child.is_none()) {
+                return Err("子智能体工具授权与当前代次不匹配，MCP 未启动".into());
+            }
+            crate::storage_layout::bind_stdio_root(&ctx.data_dir)?;
+        }
         db::init_client(&db_file)?;
         let guard=db::conn()?;
         if let Some(conn)=guard.as_ref() {let _=conn.busy_timeout(std::time::Duration::from_millis(5000));}
     }
     crate::commands::servers::deployment::release::initialize_stdio(crate::storage_layout::StartupMode::from_env(), scoped);
+
+    if !scoped && super::cli_ssh_approval::configured_in_stdio() {
+        return run_approval_aware_stdio(&ctx);
+    }
 
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
@@ -146,6 +164,202 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
             writeln!(out, "{resp}").map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string())?;
         }
+    }
+    Ok(())
+}
+
+type StdioCancel = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+#[derive(Default)]
+struct StdioRequests {
+    active: std::sync::Mutex<std::collections::HashMap<String, StdioCancel>>,
+    disconnected: std::sync::atomic::AtomicBool,
+}
+impl StdioRequests {
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, std::collections::HashMap<String, StdioCancel>>> {
+        self.active.lock()
+    }
+}
+
+struct StdioRequest {
+    message: Option<Value>,
+    key: Option<String>,
+    cancelled: StdioCancel,
+}
+
+const MAX_STDIO_APPROVAL_WAITS: usize = 4;
+
+struct PendingStdioGuard<'a>(&'a StdioRequests);
+impl Drop for PendingStdioGuard<'_> {
+    fn drop(&mut self) { disconnect_stdio_requests(self.0); }
+}
+
+fn read_approval_aware_stdio(
+    mut input: impl std::io::BufRead,
+    registry: &StdioRequests,
+    send: &std::sync::mpsc::SyncSender<Result<StdioRequest, String>>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Ok(());
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let message = serde_json::from_str::<Value>(trimmed).ok();
+        let method = message.as_ref().and_then(|value| value["method"].as_str());
+        if method == Some("notifications/cancelled") {
+            if let Some(id) = message.as_ref().and_then(|value| value.pointer("/params/requestId")) {
+                let active = registry.lock().map_err(|_| "MCP请求状态不可用")?;
+                if let Some(cancelled) = active.get(&id.to_string()) {
+                    cancelled.store(true, Ordering::Release);
+                }
+            }
+            continue;
+        }
+        if method.is_some_and(|method| method.starts_with("notifications/")) {
+            continue;
+        }
+        let key = message.as_ref()
+            .and_then(|value| value.get("id"))
+            .filter(|id| !id.is_null())
+            .map(Value::to_string);
+        let cancelled = StdioCancel::default();
+        if let Some(key) = key.as_ref() {
+            let mut active = registry.lock().map_err(|_| "MCP请求状态不可用")?;
+            if active.contains_key(key) {
+                return Err("MCP重复请求身份，已停止等待，未重放操作".into());
+            }
+            if active.len() >= 128 {
+                return Err("MCP待处理请求过多，已停止等待，未重放操作".into());
+            }
+            active.insert(key.clone(), cancelled.clone());
+        }
+        send.try_send(Ok(StdioRequest { message, key, cancelled }))
+            .map_err(|_| "MCP输入队列已满或输出已关闭")?;
+    }
+}
+
+/// Keep reading MCP cancellation and EOF while one SSH call waits on its host
+/// proposal. Only the current request's flag can cancel its original wait.
+fn run_approval_aware_stdio(ctx: &ToolContext) -> Result<(), String> {
+    use std::sync::Arc;
+    let active = Arc::new(StdioRequests::default());
+    let _cancel_on_exit = PendingStdioGuard(&active);
+    let registry = active.clone();
+    let (send, receive) = std::sync::mpsc::sync_channel(128);
+    std::thread::Builder::new().name("workbench-mcp-input".into()).spawn(move || {
+        let read = read_approval_aware_stdio(std::io::stdin().lock(), &registry, &send);
+        disconnect_stdio_requests(&registry);
+        if let Err(error) = read {
+            let _ = send.send(Err(error));
+        }
+    }).map_err(|e| format!("无法读取MCP输入：{e}"))?;
+    let (responses, output) = std::sync::mpsc::sync_channel(128);
+    let registry = active.clone();
+    let ctx = ctx.clone();
+    std::thread::Builder::new().name("workbench-mcp-dispatch".into()).spawn(move || {
+        let result = dispatch_approval_aware_stdio(receive, &registry, &responses, |message, cancelled| {
+            handle_message_value_with_state(&ctx, message, Some(cancelled), Some(&registry.disconnected))
+        });
+        if let Err(error) = result {
+            disconnect_stdio_requests(&registry);
+            let _ = responses.send(Err(error));
+        }
+    }).map_err(|e| format!("无法处理MCP请求：{e}"))?;
+
+    let stdout = std::io::stdout();
+    let mut writer = stdout.lock();
+    for response in output {
+        let response = response?;
+        if let Err(error) = writeln!(writer, "{response}").and_then(|()| writer.flush()) {
+            disconnect_stdio_requests(&active);
+            return Err(error.to_string());
+        }
+    }
+    Ok(())
+}
+
+fn cancel_pending_stdio_requests(registry: &StdioRequests) {
+    use std::sync::atomic::Ordering;
+    if let Ok(requests) = registry.lock() {
+        for cancelled in requests.values() {
+            cancelled.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn disconnect_stdio_requests(registry: &StdioRequests) {
+    registry.disconnected.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn dispatch_approval_aware_stdio(
+    input: std::sync::mpsc::Receiver<Result<StdioRequest, String>>,
+    registry: &StdioRequests,
+    responses: &std::sync::mpsc::SyncSender<Result<Value, String>>,
+    handle: impl Fn(&Value, &std::sync::atomic::AtomicBool) -> Option<Value> + Sync,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let waits = AtomicUsize::new(0);
+    let handle = &handle;
+    std::thread::scope(|threads| {
+        let _cancel_on_exit = PendingStdioGuard(registry);
+        for request in input {
+            let request = request?;
+            let waits = &waits;
+            let is_approval = request.key.is_some() && request.message.as_ref().is_some_and(|message| {
+                message["method"] == "tools/call" && message["params"]["name"].as_str()
+                    .is_some_and(|name| name == "ssh_exec" || is_cli_builtin_approval_tool(name))
+            });
+            if !is_approval {
+                finish_stdio_request(request, registry, responses, handle)?;
+                continue;
+            }
+            if waits.fetch_add(1, Ordering::AcqRel) >= MAX_STDIO_APPROVAL_WAITS {
+                waits.fetch_sub(1, Ordering::AcqRel);
+                finish_stdio_request(request, registry, responses, |message, _| {
+                    Some(json!({"jsonrpc":"2.0","id":message["id"],"result":tool_error("当前等待的工具调用过多，请先处理现有调用")}))
+                })?;
+                continue;
+            }
+            std::thread::Builder::new().name("workbench-mcp-approval".into()).spawn_scoped(threads, move || {
+                let result = finish_stdio_request(request, registry, responses, handle);
+                waits.fetch_sub(1, Ordering::AcqRel);
+                if let Err(error) = result {
+                    disconnect_stdio_requests(registry);
+                    let _ = responses.send(Err(error));
+                }
+            }).map_err(|error| {
+                disconnect_stdio_requests(registry);
+                format!("无法处理原工具调用：{error}")
+            })?;
+        }
+        Ok(())
+    })
+}
+
+fn finish_stdio_request(
+    request: StdioRequest,
+    registry: &StdioRequests,
+    responses: &std::sync::mpsc::SyncSender<Result<Value, String>>,
+    handle: impl FnOnce(&Value, &std::sync::atomic::AtomicBool) -> Option<Value>,
+) -> Result<(), String> {
+    let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match request.message.as_ref() {
+            Some(message) => handle(message, &request.cancelled),
+            None => Some(invalid_json_rpc()),
+        }
+    })).unwrap_or_else(|_| Some(json!({"jsonrpc":"2.0","id":request.message.as_ref().map(|message| &message["id"]),
+        "error":{"code":-32603,"message":"工具服务器内部错误"}})));
+    if let Some(response) = response {
+        responses.send(Ok(response)).map_err(|_| "MCP输出已关闭")?;
+    }
+    if let Some(key) = request.key.as_ref() {
+        registry.lock().map_err(|_| "MCP请求状态不可用")?.remove(key);
     }
     Ok(())
 }
@@ -199,15 +413,31 @@ fn handle_scoped_line(ctx:&ToolContext,line:&str)->Option<Value> {
 fn handle_line(ctx: &ToolContext, line: &str) -> Option<Value> {
     let msg: Value = match serde_json::from_str(line) {
         Ok(v) => v,
-        Err(_) => {
-            return Some(json!({"jsonrpc": "2.0", "id": null,
-                "error": {"code": -32700, "message": "请求不是合法 JSON"}}));
-        }
+        Err(_) => return Some(invalid_json_rpc()),
     };
     handle_message_value(ctx, &msg)
 }
 
+fn invalid_json_rpc() -> Value {
+    json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"请求不是合法 JSON"}})
+}
+
 fn handle_message_value(ctx: &ToolContext, msg: &Value) -> Option<Value> {
+    handle_message_value_with_cancel(ctx, msg, None)
+}
+
+fn handle_message_value_with_cancel(
+    ctx: &ToolContext, msg: &Value,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<Value> {
+    handle_message_value_with_state(ctx, msg, cancelled, None)
+}
+
+fn handle_message_value_with_state(
+    ctx: &ToolContext, msg: &Value,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     // JSON-RPC 通知（无 id）与 MCP notifications/* 一律不响应。
     let id = match msg.get("id") {
@@ -243,7 +473,7 @@ fn handle_message_value(ctx: &ToolContext, msg: &Value) -> Option<Value> {
         "tools/call" => {
             let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
             let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
-            Some(respond(call_tool(ctx, name, &args)))
+            Some(respond(call_tool_with_state(ctx, name, &args, cancelled, disconnected)))
         }
         other => Some(respond_err(-32601, &format!("未知方法：{other}"))),
     }
@@ -309,9 +539,9 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), String> {
 /// 13 个工作台业务工具 + 6 个原有内置工具（BUG-CR059-01）+ 1 个右栏请求工具（CR-054／STORY-073）
 /// + 1 个派发工具（CR-069／STORY-091：只建批次与任务，不执行、不推进状态）
 /// + 2 个服务器连接工具（CR-105：ssh_connect / ssh_disconnect）。
-const TOOL_COUNT: usize = 87;
+const TOOL_COUNT: usize = 89;
 #[cfg(test)]
-const LEGACY_TOOL_COUNT: usize = TOOL_COUNT - 14;
+const LEGACY_TOOL_COUNT: usize = TOOL_COUNT - 16;
 
 
 pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
@@ -508,7 +738,7 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
         ToolDef {
             name: "generate_image",
             registry_id: "workbench.generate_image",
-            description: "生成图片。按设置中生图模型的顺序尝试，第一个失败自动用下一个；返回落盘文件的真实路径。最终回复必须逐张嵌入真实路径图片，禁止虚构 URL。",
+            description: "使用平台配置生成并保存图片，返回实际文件属性。可用的受管引用可在本轮核验或导出。已保存但登记失败时保留文件，请勿重新生图。",
             schema: schema_obj(
                 json!({
                     "prompt": { "type": "string", "description": "完整画面描述：主体、构图、风格、光照与需要出现的文字" },
@@ -519,6 +749,25 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
                 }),
                 &["prompt"],
             ),
+            risk: "medium",
+        },
+        ToolDef {
+            name: "image_artifact_read",
+            registry_id: "workbench.image_artifact_read",
+            description: "查看本轮有权访问的生成图片，核验文件并返回实际属性及可用预览。",
+            schema: schema_obj(json!({
+                "artifactRef": {"type":"string","description":"平台生图回执中的受管图片引用"}
+            }), &["artifactRef"]),
+            risk: "low",
+        },
+        ToolDef {
+            name: "image_artifact_export",
+            registry_id: "workbench.image_artifact_export",
+            description: "将本轮有权访问的生成图片导出到当前项目，保留原件和已有文件。",
+            schema: schema_obj(json!({
+                "artifactRef": {"type":"string","description":"平台生图回执中的受管图片引用"},
+                "path": {"type":"string","description":"当前项目内相对文件名，使用 / 分隔且父目录已存在"}
+            }), &["artifactRef", "path"]),
             risk: "medium",
         },
         // CR-086：技能正文读取。CLI 通道（workbench MCP）与平台 runtime 共用同一实现。
@@ -631,7 +880,7 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
         ToolDef {
             name: "ssh_exec",
             registry_id: "ssh-exec",
-            description: "提交服务器命令审批。所有命令均返回needsApproval/requestId，必须由用户在服务器工作台批准后执行，风险分类不豁免审批。",
+            description: "提交服务器命令审批。受管会话在来源输入区等待决定及同一命令实际结果；旧通道返回needsApproval/requestId供原运维入口处理。风险分类不豁免人工审批。",
             schema: schema_obj(
                 json!({
                     "hostId": { "type": "string" },
@@ -995,6 +1244,8 @@ pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
     ("list_servers", "工作台·服务器清单"),
     ("save_server", "工作台·保存服务器"),
     ("generate_image", "工作台·生成图片"),
+    ("image_artifact_read", "工作台·查看生成图片"),
+    ("image_artifact_export", "工作台·导出生成图片"),
     ("read_skill", "工作台·读取技能"),
     // CR-059 / BUG-CR059-01：原有内置工具真实注入后的中文名（与注册表一致）。
     ("fs_read", "工作台·读文件"),
@@ -1048,7 +1299,7 @@ fn project_kind(conn: &rusqlite::Connection, project_id: Option<&str>) -> String
     project_id.and_then(|pid| conn.query_row("SELECT type FROM project WHERE id=?1", [pid], |r| r.get(0)).ok()).unwrap_or_default()
 }
 
-fn workbench_master_enabled(conn: &rusqlite::Connection) -> Result<bool, String> {
+pub(super) fn workbench_master_enabled(conn: &rusqlite::Connection) -> Result<bool, String> {
     use rusqlite::OptionalExtension;
     let value: Option<Option<String>> = conn.query_row(
         "SELECT value FROM setting_default WHERE scope='global' AND key='aiTools.enabled'",
@@ -1126,10 +1377,12 @@ fn list_tools(ctx: &ToolContext) -> Result<Vec<Value>, String> {
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut out = Vec::new();
     if !workbench_master_enabled(conn)? { return Ok(out); }
-    let visible = visible_names(conn, ctx)?;
+    let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
+    let visible = stdio_visible_names(conn, ctx, inherited.as_ref())?;
     for def in workbench_tools() {
         if def.name == "browser_batch" || !visible.contains(def.name) || !tool_enabled(conn, def.registry_id) ||
-            !business_cr111::catalog_allows(conn, ctx, def.name) {
+            !business_cr111::catalog_allows(conn, ctx, def.name) || !image_tool_visible(conn, ctx, &def)
+            || !inherited_tool_visible(inherited.as_ref(), def.name) {
             continue;
         }
         out.push(listed_tool(def));
@@ -1147,7 +1400,83 @@ fn list_tools(ctx: &ToolContext) -> Result<Vec<Value>, String> {
 
 }
 
+type InheritedAuthority = (super::platform_agent::ParentPermissionSnapshot, Option<String>, String);
+
+fn stdio_visible_names(
+    conn: &rusqlite::Connection,
+    ctx: &ToolContext,
+    inherited: Option<&InheritedAuthority>,
+) -> Result<std::collections::HashSet<&'static str>, String> {
+    if let Some((_, Some(_), session)) = inherited {
+        let catalog_context = ToolContext { session_id: Some(session.clone()), ..ctx.clone() };
+        return visible_names(conn, &catalog_context);
+    }
+    visible_names(conn, ctx)
+}
+
+fn inherited_tool_visible(inherited: Option<&InheritedAuthority>, name: &str) -> bool {
+    let Some((parent, Some(child), _)) = inherited else { return true; };
+    if name.starts_with("browser_") || matches!(name, "enable_tool_group" | "ssh_exec_status") {
+        return false;
+    }
+    !(is_write_tool(name)
+        && (matches!(parent.effective_permission.as_str(), "plan" | "readonly")
+            || matches!(child.as_str(), "plan" | "readonly")))
+}
+
+pub(crate) fn is_cli_builtin_approval_tool(name: &str) -> bool {
+    is_write_tool(name) && !is_proposal_only_tool(name) && !name.starts_with("browser_")
+        && workbench_tools().iter().any(|def| def.name == name)
+}
+
+pub(crate) fn validate_host_builtin_tool(
+    conn: &rusqlite::Connection,
+    parent_context: &ToolContext,
+    name: &str,
+    args: &Value,
+) -> Result<(), String> {
+    let def = workbench_tools().into_iter().find(|def| def.name == name)
+        .filter(|_| is_cli_builtin_approval_tool(name)).ok_or("原轮审批桥仅接受受支持的内置工具")?;
+    if !workbench_master_enabled(conn)? || !tool_enabled(conn, def.registry_id) {
+        return Err("该工作台工具已停用".into());
+    }
+    let child_context = ToolContext { session_id: None, ..parent_context.clone() };
+    if !visible_names(conn, parent_context)?.contains(name)
+        || !business_cr111::catalog_allows(conn, &child_context, name)
+        || !image_tool_visible(conn, parent_context, &def) {
+        return Err("该工具未获当前子任务的目录或业务授权".into());
+    }
+    validate_tool_arguments(name, args)
+}
+
+#[cfg(test)]
 fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
+    call_tool_with_cancel(ctx, name, args, None)
+}
+
+fn call_tool_with_cancel(
+    ctx: &ToolContext, name: &str, args: &Value,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Value {
+    call_tool_with_state(ctx, name, args, cancelled, None)
+}
+
+fn call_tool_with_state(
+    ctx: &ToolContext, name: &str, args: &Value,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Value {
+    if let Err(error) = require_stdio_call_state(cancelled, disconnected) {
+        return tool_error(&error);
+    }
+    call_tool_after_active_entry(ctx, name, args, cancelled, disconnected)
+}
+
+fn call_tool_after_active_entry(
+    ctx: &ToolContext, name: &str, args: &Value,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Value {
     if name == "browser_batch" { return tool_error("批量操作由工作台平台会话提供"); }
     if name=="set_kb_grant" {return tool_error("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作");}
     let def = workbench_tools().into_iter().find(|d| d.name == name);
@@ -1162,16 +1491,78 @@ fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
     if !enabled {
         return tool_error(&format!("工具 {name} 已在设置中停用"));
     }
-    let visible = db::conn().ok().and_then(|g| g.as_ref().and_then(|c| visible_names(c, ctx).ok())).is_some_and(|names| names.contains(name));
-    if !visible { return tool_error(&format!("工具组未加载或会话范围不允许使用工具：{name}")); }
+    let visible = (|| {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
+        let is_child = inherited.as_ref().is_some_and(|(_, child, _)| child.is_some());
+        Ok::<_, String>((
+            stdio_visible_names(conn, ctx, inherited.as_ref())?.contains(name)
+                && inherited_tool_visible(inherited.as_ref(), name)
+                && (!is_child || business_cr111::catalog_allows(conn, ctx, name)),
+            is_child,
+        ))
+    })();
+    let is_child = match visible {
+        Ok((true, is_child)) => is_child,
+        Ok((false, _)) => return tool_error(&format!("工具组未加载或会话范围不允许使用工具：{name}")),
+        Err(error) => return tool_error(&error),
+    };
+    let payload = if args.is_object() { args } else { &Value::Null };
     if let Err(error) = stdio_write_denial(ctx, name) {
+        if is_child && error.starts_with("PERMISSION_APPROVAL_REQUIRED")
+            && super::cli_ssh_approval::configured_in_stdio() && is_cli_builtin_approval_tool(name) {
+            if let Err(error) = validate_tool_arguments(name, payload) { return tool_error(&error); }
+            let active = std::sync::atomic::AtomicBool::new(false);
+            return match super::cli_ssh_approval::call_builtin_from_stdio(name, payload,
+                cancelled.unwrap_or(&active), disconnected.unwrap_or(&active)) {
+                Ok(value) => json!({"content":crate::browser::images::content_at(&ctx.data_dir,&value),"isError":false}),
+                Err(error) => tool_error(&error),
+            };
+        }
         return tool_error(&error);
     }
-    let payload = if args.is_object() { args } else { &Value::Null };
-    match run_tool_with(ctx, name, payload, ToolBoundary::Stdio) {
-
+    if let Err(error) = require_stdio_call_state(cancelled, disconnected) {
+        return tool_error(&error);
+    }
+    if name == "ssh_exec" && super::cli_ssh_approval::configured_in_stdio() {
+        if let Err(error) = validate_tool_arguments(name, payload) { return tool_error(&error); }
+        let active = std::sync::atomic::AtomicBool::new(false);
+        let result = match disconnected {
+            Some(disconnected) => super::cli_ssh_approval::call_from_stdio_with_disconnect(payload, cancelled.unwrap_or(&active), disconnected),
+            None => super::cli_ssh_approval::call_from_stdio(payload, cancelled.unwrap_or(&active)),
+        };
+        return match result {
+            Ok(value) => {
+                let succeeded = value["status"] == "succeeded" && value["executed"] == true;
+                json!({"content":[{"type":"text","text":value.to_string()}],"isError":!succeeded})
+            },
+            Err(error) => tool_error(&error),
+        };
+    }
+    if name == "image_artifact_read" {
+        if let Err(error) = validate_tool_arguments(name, payload) {
+            return tool_error(&error);
+        }
+        return match super::image_artifacts::mcp_content(ctx, payload) {
+            Ok(content) => json!({"content":content,"isError":false}),
+            Err(error) => tool_error(&error),
+        };
+    }
+    match run_tool_with_cancel(ctx, name, payload, ToolBoundary::Stdio, cancelled, disconnected) {
         Ok(v) => json!({ "content": crate::browser::images::content_at(&ctx.data_dir,&v), "isError": false }),
         Err(e) => tool_error(&e),
+    }
+}
+
+pub(crate) fn image_tool_visible(conn: &rusqlite::Connection, ctx: &ToolContext, tool: &ToolDef) -> bool {
+    match tool.name {
+        "generate_image" => super::image_artifacts::settings_enabled(conn, tool.registry_id),
+        "image_artifact_read" | "image_artifact_export" => {
+            ctx.project_id.is_some() && (ctx.session_id.is_some() || super::image_artifacts::has_scope_environment())
+                && super::image_artifacts::settings_enabled(conn, tool.registry_id)
+        }
+        _ => true,
     }
 }
 
@@ -1212,6 +1603,7 @@ fn proposal_stdio_allowed(runner: Option<&str>, stored_mode: Option<&str>) -> bo
 /// from the platform's own read/write policy. Unknown tools and external MCP
 /// names are writes by that policy.
 fn stdio_write_denial(ctx: &ToolContext, name: &str) -> Result<(), String> {
+    super::image_artifacts::authorize_stdio_tool(ctx, is_write_tool(name), is_proposal_only_tool(name))?;
     if !is_write_tool(name) {
         return Ok(());
     }
@@ -1233,7 +1625,10 @@ fn stdio_write_denial(ctx: &ToolContext, name: &str) -> Result<(), String> {
     // must reach their owner's pending/dedicated rejection; otherwise a limited
     // stdio session cannot even ask for the approval that the write gate wants.
     if is_proposal_only_tool(name) {
-        return if proposal_stdio_allowed(runner.as_deref(), stored_mode.as_deref()) {
+        let proposal_mode = stored_mode.as_deref().map(|mode| {
+            if runner.as_deref() == Some("platform") { mode.strip_prefix("platform:").unwrap_or(mode) } else { mode }
+        });
+        return if proposal_stdio_allowed(runner.as_deref(), proposal_mode) {
             Ok(())
         } else {
             Err(MODE_DENIED.into())
@@ -1277,18 +1672,25 @@ fn with_project(ctx: &ToolContext, args: &Value) -> Result<Value,String> {
 fn tool_discover(ctx: &ToolContext) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let all_enabled_visible = ctx.session_id.is_none() || business_cr111::is_ordinary_session(conn, ctx);
+    let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
+    let child_session = inherited.as_ref().and_then(|(_, mode, session)| mode.as_ref().map(|_| session.as_str()));
+    let catalog_context = ToolContext { session_id: child_session.map(str::to_owned).or_else(|| ctx.session_id.clone()), ..ctx.clone() };
+    let child_visible = if child_session.is_some() { Some(visible_names(conn, &catalog_context)?) } else { None };
+    let all_enabled_visible = catalog_context.session_id.is_none() || business_cr111::is_ordinary_session(conn, &catalog_context);
     let loaded = if all_enabled_visible {
         crate::commands::tool_groups::TOOL_GROUPS.iter().map(|group| group.id.to_owned()).collect()
     } else {
-        crate::commands::tool_groups::loaded_group_ids(conn, ctx.session_id.as_deref())?
+        crate::commands::tool_groups::loaded_group_ids(conn, catalog_context.session_id.as_deref())?
     };
     let kind = project_kind(conn, ctx.project_id.as_deref());
     let defaults = crate::commands::tool_groups::default_group_ids(&kind);
     let catalog = workbench_tools();
     let groups = crate::commands::tool_groups::TOOL_GROUPS.iter().map(|g| {
         json!({ "id": g.id, "label": g.label, "loaded": all_enabled_visible || defaults.contains(&g.id) || loaded.iter().any(|id| id == g.id),
-            "tools": g.tools.iter().filter(|n| catalog.iter().any(|d| d.name == **n && tool_enabled(conn,d.registry_id) && business_cr111::catalog_allows(conn,ctx,d.name))).copied().collect::<Vec<_>>() })
+            "tools": g.tools.iter().filter(|n| catalog.iter().any(|d| d.name == **n && tool_enabled(conn,d.registry_id)
+                && business_cr111::catalog_allows(conn,ctx,d.name) && image_tool_visible(conn, ctx, d)
+                && inherited_tool_visible(inherited.as_ref(), d.name)
+                && child_visible.as_ref().is_none_or(|names| names.contains(d.name)))).copied().collect::<Vec<_>>() })
     }).collect::<Vec<_>>();
     Ok(json!({ "groups": groups, "loadedGroups": loaded, "allEnabledVisible": all_enabled_visible, "authorizationChanged": false,
         "sessionId": ctx.session_id, "projectKind": if kind.is_empty(){Value::Null}else{json!(kind)} }))
@@ -1331,6 +1733,7 @@ enum ToolBoundary {
     Trusted,
     /// The stdio MCP JSON-RPC boundary, which has no approval channel.
     Stdio,
+    ApprovedCli,
 }
 
 pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
@@ -1343,6 +1746,53 @@ fn run_tool_with(
     args: &Value,
     boundary: ToolBoundary,
 ) -> Result<Value, String> {
+    run_tool_with_cancel(ctx, name, args, boundary, None, None)
+}
+
+fn require_stdio_call_active(cancelled: Option<&std::sync::atomic::AtomicBool>) -> Result<(), String> {
+    require_stdio_call_state(cancelled, None)
+}
+
+fn require_stdio_call_state(
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
+    if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err("MCP调用已结束或取消，工具未执行".into());
+    }
+    if disconnected.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err("MCP连接已关闭，工具未执行".into());
+    }
+    Ok(())
+}
+
+fn run_tool_with_cancel(
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
+    boundary: ToolBoundary,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value, String> {
+    run_tool_with_scope(ctx, name, args, boundary, cancelled, disconnected, None)
+}
+
+pub(crate) fn run_approved_cli_tool(
+    ctx: &ToolContext, name: &str, args: &Value, token: &str, claim: &dyn Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    run_tool_with_scope(ctx, name, args, ToolBoundary::ApprovedCli, None, None, Some((token, claim)))
+}
+
+fn run_tool_with_scope(
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
+    boundary: ToolBoundary,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+    approved_cli: Option<(&str, &dyn Fn() -> Result<(), String>)>,
+) -> Result<Value, String> {
+    require_stdio_call_state(cancelled, disconnected)?;
     let consumer = crate::commands::execution::worker::consumer_scope::is_managed_session(ctx);
     if consumer && !crate::commands::execution::worker::consumer_scope::allows_managed_tool(name) {
         return Err("EXECUTION_SCOPE_TOOL_DENIED".into());
@@ -1354,7 +1804,14 @@ fn run_tool_with(
     validate_tool_arguments(name, args)?;
     if let Some(session) = ctx.session_id.as_deref() {
         let guard = db::conn()?;
-        validate_context(guard.as_ref().ok_or("db not initialized")?,ctx,session)?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        validate_context(conn,ctx,session)?;
+        // These project services write via the primary checkout or freeze a later write there.
+        // They cannot transparently acquire a different repository index in a worktree chat.
+        if matches!(name, "write_requirement_doc" | "reverse_generate" | "reverse_document" | "server_prepare_download" | "image_artifact_export")
+            && super::chat_worktree::selected(conn, session)? {
+            return Err("此工具会写入项目原目录，不能从 Worktree 会话执行。".into());
+        }
     }
     // Re-check at the dispatch boundary, after the session-project binding has
     // been revalidated. `call_tool` also checks before argument parsing so a
@@ -1363,13 +1820,22 @@ fn run_tool_with(
     if boundary == ToolBoundary::Stdio {
         stdio_write_denial(ctx, name)?;
     }
+    require_stdio_call_state(cancelled, disconnected)?;
     if matches!(name, "reverse_source_snapshot" | "reverse_source_read" | "reverse_propose_assisted" | "reverse_revision_read" | "server_deployment_plan" | "server_deployment_status" | "server_prepare_software_deployment" | "server_request_deployment_approval" | "server_reconcile_deployment" | "server_cancel_deployment" | "artifact_publication_list" | "artifact_publication_detail" | "artifact_publication_read") {
+        if let Some((_, claim)) = approved_cli { claim()?; }
         return business_cr111::execute(ctx, name, args, boundary);
     }
     if name.starts_with("browser_") {
         return crate::browser::tool(ctx, name, args);
     }
     let trusted_args = trusted_project_args(ctx, name, args)?;
+    require_stdio_call_state(cancelled, disconnected)?;
+    let scope_token = if let Some((token, claim)) = approved_cli {
+        claim()?;
+        Some(token)
+    } else {
+        None
+    };
     let args = &trusted_args;
     match name {
         "discover_tools" => tool_discover(ctx),
@@ -1392,7 +1858,9 @@ fn run_tool_with(
         "knowledge_publish" => {let project=knowledge_project_id(ctx,args)?;crate::commands::knowledge::compile_host::project::submit(&project,args)},
         "list_servers" => tool_list_servers(),
         "save_server" => tool_save_server(ctx, args),
-        "generate_image" => tool_generate_image(ctx, args),
+        "generate_image" => tool_generate_image(ctx, args, boundary, scope_token),
+        "image_artifact_read" => super::image_artifacts::read(ctx, args),
+        "image_artifact_export" => super::image_artifacts::export_with_token(ctx, args, boundary != ToolBoundary::Stdio, scope_token),
         "read_skill" => tool_read_skill(args),
         // CR-059 / BUG-CR059-01：原有 6 项内置工具（复用 UI 命令同一套校验与授权路径）。
         "fs_read" => tool_fs_read(ctx, args),
@@ -1612,7 +2080,11 @@ fn tool_get_context(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })
                 .map_err(|_| format!("当前会话绑定的项目不存在或已删除：{pid}"))?;
-            json!({ "projectId": pid, "name": name, "kind": kind, "rootUri": root, "projectsTotal": total })
+            let mut context = json!({ "projectId": pid, "name": name, "kind": kind, "rootUri": root, "projectsTotal": total });
+            if let Some(binding) = super::chat_worktree::active(conn, pid, ctx.session_id.as_deref())? {
+                context["workingDirectory"] = json!(binding.display_cwd());
+            }
+            context
         }
         None => json!({
             "projectId": Value::Null,
@@ -1621,8 +2093,12 @@ fn tool_get_context(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         }),
     };
     if include_tools {
-        let visible = visible_names(conn, ctx)?;
-        let names: Vec<_> = workbench_tools().into_iter().filter(|tool| workbench_master_enabled(conn).unwrap_or(false) && visible.contains(tool.name) && tool_enabled(conn,tool.registry_id) && business_cr111::catalog_allows(conn,ctx,tool.name)).map(|tool| tool.name).collect();
+        let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
+        let visible = stdio_visible_names(conn, ctx, inherited.as_ref())?;
+        let names: Vec<_> = workbench_tools().into_iter().filter(|tool| workbench_master_enabled(conn).unwrap_or(false)
+            && visible.contains(tool.name) && tool_enabled(conn,tool.registry_id)
+            && business_cr111::catalog_allows(conn,ctx,tool.name) && image_tool_visible(conn, ctx, tool)
+            && inherited_tool_visible(inherited.as_ref(), tool.name)).map(|tool| tool.name).collect();
         result["workbenchTools"] = json!(names);
     }
     Ok(result)
@@ -2386,7 +2862,7 @@ fn tool_fs_read(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let policy = file_scope::AccessPolicy::load(conn, ctx, &project_id)?;
-    let file = policy.open(policy.project_root(), Path::new(&rel))?;
+    let file = policy.open(policy.working_root(), Path::new(&rel))?;
     let text = String::from_utf8(file.bytes(1024 * 1024)?).map_err(|_| "文件不是 UTF-8 文本")?;
     file.verify()?;
     policy.ensure_current(conn, ctx)?;
@@ -2513,6 +2989,64 @@ fn approval_session(ctx: &ToolContext) -> Result<&str, String> {
         .ok_or_else(|| "服务器操作审批要求可信会话绑定".into())
 }
 
+/// Only a host caller supplies the real turn/tool IDs here. This commits the
+/// frozen proposal and its source in one transaction; it never approves or
+/// dispatches a command. The host owns run liveness and waits on this receipt.
+pub(crate) fn submit_host_ssh_approval_on(
+    conn: &rusqlite::Connection,
+    ctx: &ToolContext,
+    args: &Value,
+    turn_id: &str,
+    tool_id: &str,
+) -> Result<Value, String> {
+    validate_tool_arguments("ssh_exec", args)?;
+    let session = approval_session(ctx)?;
+    validate_context(conn, ctx, session)?;
+    if !workbench_master_enabled(conn)? {
+        return Err("AI 工作台工具已在设置中停用".into());
+    }
+    if !tool_enabled(conn, "ssh-exec") {
+        return Err("工具 ssh_exec 已在设置中停用".into());
+    }
+    if !visible_names(conn, ctx)?.contains("ssh_exec")
+        || !business_cr111::catalog_allows(conn, ctx, "ssh_exec")
+    {
+        return Err("工具组未加载或会话范围不允许使用工具：ssh_exec".into());
+    }
+    let (feature, runner, mode): (Option<String>, Option<String>, Option<String>) = conn
+        .query_row("SELECT featureId,runner,permissionMode FROM session WHERE id=?1", [session],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(|_| "可信会话不存在或已删除".to_string())?;
+    if feature != ctx.execution_feature_id {
+        return Err("服务器审批 Feature 绑定已变化".into());
+    }
+    let normalized_mode = match (runner.as_deref(), mode.as_deref()) {
+        (Some("platform"), Some("platform:full")) => Some("full"),
+        (Some("platform"), Some("platform:limited")) => Some("limited"),
+        (_, mode) => mode,
+    };
+    if !proposal_stdio_allowed(runner.as_deref(), normalized_mode) {
+        return Err("PERMISSION_MODE_DENIED：当前会话权限档位不允许提交服务器操作".into());
+    }
+    let host_id = req_str(args, "hostId")?;
+    let command = req_str(args, "command")?;
+    let normalized = command.trim_start();
+    if normalized.starts_with("nestcraft-software") {
+        return Err("deployment_typed_approval_required".into());
+    }
+    if normalized.starts_with("nestcraft-managed:") {
+        return Err("请使用对应的受管操作准备工具提交审批".into());
+    }
+    let request_id = crate::commands::servers::approvals::create_chat_scoped(
+        conn, &host_id, &command, ctx.project_id.as_deref(), session,
+        turn_id, tool_id, crate::models::now_ms(),
+    )?;
+    Ok(json!({"needsApproval":true,"status":"pending","requestId":request_id,
+        "risk":crate::commands::servers::classify_command_risk(&command),
+        "command":command,"hostId":host_id,
+        "note":"命令尚未执行。等待来源会话对同一请求审批及实际执行回执；不得重放该操作。"}))
+}
+
 /// Every AI shell command is only a proposal. Classification is display metadata.
 fn tool_ssh_exec(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let session = approval_session(ctx)?;
@@ -2572,31 +3106,63 @@ fn tool_open_panel(args: &Value) -> Result<Value, String> {
 
 // ---------- 测试 ----------
 
-/// CR-059 G4：生图工具。总开关关闭时 run_generate 会拒绝；此处只做参数透传与结果整形。
-fn tool_generate_image(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+/// CR-141：付费请求前固定授权，生成后只登记服务实际保存的文件。
+fn tool_generate_image(ctx: &ToolContext, args: &Value, boundary: ToolBoundary, scope_token: Option<&str>) -> Result<Value, String> {
     let prompt = str_arg(args, "prompt").ok_or("缺少 prompt")?;
     let model = str_arg(args, "model");
     let size = str_arg(args, "size");
     let quality = str_arg(args, "quality");
-    let n = args.get("n").and_then(Value::as_u64).map(|v| v as u32);
+    let n = args.get("n").and_then(Value::as_u64).map(|value| value.clamp(1, 4) as u32);
+    let authorization = if super::image_artifacts::requires_scope(ctx) {
+        Some(super::image_artifacts::authorize_generate_with_token(ctx, boundary != ToolBoundary::Stdio, scope_token)?)
+    } else {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        if !super::image_artifacts::settings_enabled(conn, "workbench.generate_image") {
+            return Err("图片生成已在设置中停用或无法核验开关".into());
+        }
+        None
+    };
     let result = crate::commands::image_gen::run_generate(&ctx.data_dir, prompt, model, size, quality, n)?;
-    let images: Vec<Value> = result.images.iter().map(|p| json!({ "filePath": p, "mime": "image/png" })).collect();
+    let registration = authorization.as_ref().map(|scope| super::image_artifacts::register_generated(ctx, &result.artifacts, scope));
+    Ok(image_generation_receipt(result, registration))
+}
+
+fn image_generation_receipt(result: super::image_gen::ImageResult, registration: Option<Result<Vec<Value>, String>>) -> Value {
+    let retained = || result.artifacts.iter().map(|artifact| json!(artifact)).collect::<Vec<_>>();
+    let (images, status, registration_error) = match registration {
+        Some(Ok(images)) => (images, "registered", None),
+        Some(Err(error)) => (retained(), "registration_failed", Some(error)),
+        None => (retained(), "not_project_bound", None),
+    };
     let markdown: Vec<String> = result.images.iter()
         .enumerate()
-        .map(|(i, p)| format!("![生成的图片 {}]({})", i + 1, p)).collect();
-    let text = format!("已生成 {} 张图片（模型 {}）。请在最终回复中逐张嵌入以下真实路径，禁止虚构 URL：
-{}",
-        result.images.len(), result.model.clone().unwrap_or_default(), markdown.join("
-"));
-    Ok(json!({
+        .map(|(index, path)| format!("![生成的图片 {}](<{}>)", index + 1, markdown_image_path(path)))
+        .collect();
+    let count = images.len();
+    let summary = match status {
+        "registered" => format!("已保存 {count} 张图片。请以本轮 artifactRef 核验图片；需要交付到项目时调用 image_artifact_export。\n{}", markdown.join("\n")),
+        "registration_failed" => format!("已保存 {count} 张图片，受管引用登记失败。源文件已保留，项目导出尚不可用，请勿重新生图。\n{}", markdown.join("\n")),
+        _ => format!("已保存 {count} 张图片。请使用以下实际保存路径交付。\n{}", markdown.join("\n")),
+    };
+    json!({
         "images": images,
         "model": result.model,
         "prompt": result.prompt,
         "paramsUsed": result.params_used,
         "revisions": result.revisions,
         "attempts": result.attempts,
-        "summary": text,
-    }))
+        "artifactRegistration": status,
+        "registrationError": registration_error,
+        "generationCompleted": true,
+        "summary": summary,
+    })
+}
+
+fn markdown_image_path(path: &str) -> String {
+    super::image_artifacts::display_path(path).replace('\\', "/")
+        .replace('%', "%25").replace('<', "%3C").replace('>', "%3E")
+        .replace('\n', "%0A").replace('\r', "%0D")
 }
 
 /// CR-086：读取技能正文；无 name 时列出已启用技能，便于 AI 自发现。
@@ -2615,6 +3181,358 @@ fn tool_read_skill(args: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cr141_stdio_cancellation_follows_the_original_rpc_id() {
+        use std::sync::atomic::Ordering;
+        let inputs = [
+            json!({"jsonrpc":"2.0","id":12,"method":"tools/call"}),
+            json!({"jsonrpc":"2.0","id":"12","method":"tools/call"}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":12}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":201}}),
+        ];
+        let lines = inputs.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        let (send, receive) = std::sync::mpsc::sync_channel(4);
+        let registry = StdioRequests::default();
+        read_approval_aware_stdio(std::io::Cursor::new(lines), &registry, &send).unwrap();
+        let original = receive.try_recv().ok().unwrap().ok().unwrap();
+        let sibling = receive.try_recv().ok().unwrap().ok().unwrap();
+        assert_eq!(original.message.unwrap()["id"], 12);
+        assert!(original.cancelled.load(Ordering::Acquire));
+        assert_eq!(sibling.message.unwrap()["id"], "12");
+        assert!(!sibling.cancelled.load(Ordering::Acquire));
+        assert!(receive.try_recv().is_err());
+
+        let duplicate = inputs[0].to_string();
+        let error = read_approval_aware_stdio(std::io::Cursor::new(duplicate), &registry, &send).unwrap_err();
+        assert!(error.contains("重复请求身份"));
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn cr141_stdio_connection_close_keeps_explicit_rpc_cancel_separate() {
+        use std::sync::atomic::Ordering;
+        let registry = StdioRequests::default();
+        let (send, receive) = std::sync::mpsc::sync_channel(4);
+        let lines = [
+            json!({"jsonrpc":"2.0","id":21,"method":"tools/call"}),
+            json!({"jsonrpc":"2.0","id":22,"method":"tools/call"}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":21}}),
+        ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        read_approval_aware_stdio(std::io::Cursor::new(lines), &registry, &send).unwrap();
+        let cancelled = receive.try_recv().ok().unwrap().ok().unwrap();
+        let connection_closed = receive.try_recv().ok().unwrap().ok().unwrap();
+        disconnect_stdio_requests(&registry);
+        assert!(registry.disconnected.load(Ordering::Acquire));
+        assert!(cancelled.cancelled.load(Ordering::Acquire));
+        assert!(!connection_closed.cancelled.load(Ordering::Acquire));
+        assert_eq!(require_stdio_call_state(Some(&cancelled.cancelled), Some(&registry.disconnected)).unwrap_err(),
+            "MCP调用已结束或取消，工具未执行");
+        assert_eq!(require_stdio_call_state(Some(&connection_closed.cancelled), Some(&registry.disconnected)).unwrap_err(),
+            "MCP连接已关闭，工具未执行");
+    }
+
+    #[test]
+    fn cr141_cancelled_rpc_never_reaches_an_unknown_or_writing_tool() {
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let context = ToolContext { project_id: None, data_dir: PathBuf::new(),
+            execution_feature_id: None, session_id: None };
+        let result = call_tool_with_cancel(&context, "create_project", &json!({}), Some(&cancelled));
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], "MCP调用已结束或取消，工具未执行");
+        let result = call_tool_with_cancel(&context, "unknown_tool", &json!({}), Some(&cancelled));
+        assert_eq!(result["content"][0]["text"], "MCP调用已结束或取消，工具未执行");
+    }
+
+    #[test]
+    fn cr141_rpc_cancelled_while_waiting_for_database_never_starts_a_new_write() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+        let db = TestDb::new("cr141-cancel-db-wait");
+        let context = ctx(&db, None);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (entered, started) = std::sync::mpsc::channel();
+        let guard = crate::db::conn().unwrap();
+        let worker_cancel = cancelled.clone();
+        let worker = std::thread::spawn(move || {
+            require_stdio_call_active(Some(&worker_cancel)).unwrap();
+            entered.send(()).unwrap();
+            call_tool_after_active_entry(&context, "create_project", &json!({
+                "name":"cancelled-before-write", "kind":"code", "rootUri":"D:/synthetic/cancelled-project"
+            }), Some(&worker_cancel), None)
+        });
+        started.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        cancelled.store(true, Ordering::Release);
+        drop(guard);
+        let result = worker.join().unwrap();
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], "MCP调用已结束或取消，工具未执行");
+        let guard = crate::db::conn().unwrap();
+        let count: i64 = guard.as_ref().unwrap().query_row(
+            "SELECT count(*) FROM project WHERE name='cancelled-before-write'", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn cr141_stdio_two_approvals_wait_independently_and_keep_rpc_ids() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+        use std::time::Duration;
+        let registry = Arc::new(StdioRequests::default());
+        let (send, receive) = std::sync::mpsc::sync_channel(8);
+        let (responses, output) = std::sync::mpsc::sync_channel(8);
+        let (entered, started) = std::sync::mpsc::channel();
+        let release_second = Arc::new(AtomicBool::new(false));
+        let messages = [
+            json!({"jsonrpc":"2.0","id":"one","method":"tools/call","params":{"name":"ssh_exec","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":"two","method":"tools/call","params":{"name":"ssh_exec","arguments":{}}}),
+            json!({"jsonrpc":"2.0","id":"ping","method":"ping"}),
+        ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        read_approval_aware_stdio(std::io::Cursor::new(messages), &registry, &send).unwrap();
+        let active = registry.clone();
+        let released = release_second.clone();
+        let dispatch = std::thread::spawn(move || dispatch_approval_aware_stdio(receive, &active, &responses, |message, cancelled| {
+            let id = message["id"].as_str().unwrap();
+            if id != "ping" {
+                entered.send(id.to_owned()).unwrap();
+                while !cancelled.load(Ordering::Acquire) && !(id == "two" && released.load(Ordering::Acquire)) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            Some(json!({"jsonrpc":"2.0","id":id,"result":{"cancelled":cancelled.load(Ordering::Acquire)}}))
+        }));
+        let first_started = started.recv_timeout(Duration::from_secs(2));
+        let second_started = started.recv_timeout(Duration::from_secs(2));
+        let ping = output.recv_timeout(Duration::from_secs(2));
+        let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"one"}});
+        read_approval_aware_stdio(std::io::Cursor::new(cancel.to_string()), &registry, &send).unwrap();
+        let first = output.recv_timeout(Duration::from_secs(2));
+        let second_still_waiting = output.try_recv().is_err();
+        release_second.store(true, Ordering::Release);
+        let second = output.recv_timeout(Duration::from_secs(2));
+        cancel_pending_stdio_requests(&registry);
+        drop(send);
+        dispatch.join().unwrap().unwrap();
+
+        let mut ids = [first_started.unwrap(), second_started.unwrap()];
+        ids.sort();
+        assert_eq!(ids, ["one", "two"]);
+        assert_eq!(ping.unwrap().unwrap()["id"], "ping");
+        let first = first.unwrap().unwrap();
+        assert_eq!(first["id"], "one");
+        assert_eq!(first["result"]["cancelled"], true);
+        assert!(second_still_waiting);
+        let second = second.unwrap().unwrap();
+        assert_eq!(second["id"], "two");
+        assert_eq!(second["result"]["cancelled"], false);
+        assert!(registry.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cr141_host_ssh_submission_keeps_tool_gates_and_atomic_source_identity() {
+        let db = TestDb::new("cr141-host-ssh-gate");
+        let context = cr111_pair(&db, "cr141-host-ssh");
+        let session = context.session_id.as_deref().unwrap();
+        let args = json!({"hostId":"cr141-host","command":"echo synthetic"});
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        cr111_trusted_fixture_host(conn, "cr141-host");
+        crate::commands::servers::deployment::migrate(conn).unwrap();
+        let count = || conn.query_row("SELECT count(*) FROM tool_approval", [], |row| row.get::<_,i64>(0)).unwrap();
+
+        for (runner, mode) in [("platform", "platform:readonly"), ("platform", "platform:plan"),
+            ("cli", "readonly"), ("cli", "plan"), ("cli", "future-mode")] {
+            conn.execute("UPDATE session SET runner=?2,permissionMode=?3 WHERE id=?1",
+                rusqlite::params![session, runner, mode]).unwrap();
+            let error = submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap_err();
+            assert!(error.contains("PERMISSION_MODE_DENIED"), "{runner}/{mode}: {error}");
+            assert_eq!(count(), 0);
+        }
+        conn.execute("UPDATE session SET runner='platform',permissionMode='platform:limited' WHERE id=?1", [session]).unwrap();
+        for key in ["sessionId", "turnId", "toolId", "permission", "approved"] {
+            let mut forged = args.clone();
+            forged[key] = json!("forged");
+            assert!(submit_host_ssh_approval_on(conn, &context, &forged, "host-turn", "host-tool").is_err(), "{key}");
+        }
+        let mut mismatched = context.clone();
+        mismatched.execution_feature_id = Some("FEAT-forged".into());
+        assert!(submit_host_ssh_approval_on(conn, &mismatched, &args, "host-turn", "host-tool").is_err());
+        mismatched = context.clone();
+        mismatched.project_id = None;
+        assert!(submit_host_ssh_approval_on(conn, &mismatched, &args, "host-turn", "host-tool").is_err());
+        for command in ["nestcraft-software:plan:hash", "  nestcraft-managed:upload:hash"] {
+            assert!(submit_host_ssh_approval_on(conn, &context, &json!({"hostId":"cr141-host","command":command}), "host-turn", "host-tool").is_err());
+        }
+        conn.execute("INSERT INTO capability(id,kind,name,enabled,createdAt) VALUES('cr141-ssh-off','tool','ssh-exec',0,1)", []).unwrap();
+        assert!(submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap_err().contains("已在设置中停用"));
+        conn.execute("UPDATE capability SET enabled=1 WHERE id='cr141-ssh-off'", []).unwrap();
+        conn.execute("INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','0',1)", []).unwrap();
+        assert!(submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap_err().contains("AI 工作台工具已在设置中停用"));
+        conn.execute("UPDATE setting_default SET value='1' WHERE scope='global' AND key='aiTools.enabled'", []).unwrap();
+        assert_eq!(count(), 0);
+
+        let result = submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap();
+        assert_eq!(result["status"], "pending");
+        assert_eq!(result["needsApproval"], true);
+        let identity: (String,String,String,String,Option<i64>) = conn.query_row(
+            "SELECT sessionId,sourceTurnId,sourceToolCallId,status,dispatchedAt FROM tool_approval WHERE id=?1",
+            [result["requestId"].as_str().unwrap()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).unwrap();
+        assert_eq!(identity, (session.into(), "host-turn".into(), "host-tool".into(), "pending".into(), None));
+        assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn cr141_image_tool_schemas_accept_only_references_and_project_relative_target() {
+        for name in ["image_artifact_read", "image_artifact_export"] {
+            let def = workbench_tools().into_iter().find(|def| def.name == name).unwrap();
+            assert_eq!(def.schema["additionalProperties"], false);
+            for key in ["sessionId", "agentId", "turnId", "cwd", "sourcePath", "approved", "permission"] {
+                let mut args = json!({"artifactRef":"image-00000000000000000000000000000000"});
+                if name.ends_with("export") { args["path"] = json!("images/result.png"); }
+                args[key] = json!("forged");
+                assert!(validate_tool_arguments(name, &args).is_err(), "{name}/{key}");
+            }
+        }
+        assert!(validate_tool_arguments("image_artifact_read", &json!({"artifactRef":"image-00000000000000000000000000000000"})).is_ok());
+        assert!(validate_tool_arguments("image_artifact_export", &json!({"artifactRef":"image-00000000000000000000000000000000","path":"images/result.png"})).is_ok());
+        assert!(!is_write_tool("image_artifact_read"));
+        assert!(is_write_tool("image_artifact_export"));
+        for name in ["image_artifact_read", "image_artifact_export"] {
+            assert!(crate::commands::tool_groups::TOOL_GROUPS.iter().any(|group| group.id == "media" && group.tools.contains(&name)));
+            let id = format!("workbench.{name}");
+            assert!(crate::commands::capabilities::BUILTIN_TOOLS.iter().any(|entry| entry.0 == id));
+        }
+    }
+
+    #[test]
+    fn cr141_registration_failure_preserves_real_images_and_does_not_suggest_regeneration() {
+        let result = super::super::image_gen::ImageResult {
+            images: vec!["D:/data/image.webp".into()],
+            artifacts: vec![super::super::image_gen::ImageArtifact {file_path:"D:/data/image.webp".into(),mime:"image/webp".into(),byte_size:64,width:Some(1),height:Some(1),sha256:"actual-digest".into()}],
+            model: Some("configured/image-model".into()),
+            params_used: json!({"size":"1024x1024"}),
+            ..Default::default()
+        };
+        let failed = image_generation_receipt(result.clone(), Some(Err("IMAGE_ARTIFACT_SCOPE_DENIED".into())));
+        assert_eq!(failed["artifactRegistration"], "registration_failed");
+        assert_eq!(failed["generationCompleted"], true);
+        assert_eq!(failed["registrationError"], "IMAGE_ARTIFACT_SCOPE_DENIED");
+        assert_eq!(failed["images"][0]["filePath"], "D:/data/image.webp");
+        assert_eq!(failed["images"][0]["mime"], "image/webp");
+        assert_eq!(failed["images"][0]["width"], 1);
+        assert_eq!(failed["paramsUsed"]["size"], "1024x1024");
+        assert!(failed["summary"].as_str().unwrap().contains("请勿重新生图"));
+        assert!(failed["images"][0].get("artifactRef").is_none());
+        let mut image = failed["images"][0].clone();
+        image["artifactRef"] = json!("image-00000000000000000000000000000000");
+        let successful = image_generation_receipt(result.clone(), Some(Ok(vec![image])));
+        assert_eq!(successful["artifactRegistration"], "registered");
+        assert!(successful["registrationError"].is_null());
+        let legacy = image_generation_receipt(result, None);
+        assert_eq!(legacy["artifactRegistration"], "not_project_bound");
+        assert_eq!(legacy["images"][0]["mime"], "image/webp");
+        assert_eq!(markdown_image_path(r"\\?\D:\data\photo 1.png"), "D:/data/photo 1.png");
+        assert_eq!(markdown_image_path(r"\\?\UNC\host\share\photo.png"), "//host/share/photo.png");
+    }
+
+    #[test]
+    fn cr141_image_catalog_requires_project_binding_and_current_switches() {
+        let db = TestDb::new("cr141-image-catalog");
+        let ctx = ctx(&db, None);
+        assert!(!list_tools(&ctx).unwrap().iter().any(|tool| tool["name"] == "image_artifact_read"));
+        let project = db.dir.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let (_, created) = call(&ctx, "create_project", json!({"name":"scope","kind":"work","rootUri":project.to_string_lossy()}));
+        let project_id = created["projectId"].as_str().unwrap();
+        {
+            let guard = db::conn().unwrap();
+            guard.as_ref().unwrap().execute("INSERT INTO session(id,title,runner,projectId,permissionMode,createdAt,updatedAt) VALUES('scope-parent','fixture','cli',?1,'full',1,1)", [project_id]).unwrap();
+        }
+        let bound = ToolContext {project_id:Some(project_id.into()),session_id:Some("scope-parent".into()),..ctx.clone()};
+        assert!(list_tools(&bound).unwrap().iter().any(|tool| tool["name"] == "image_artifact_read"));
+        {
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
+            conn.execute("INSERT INTO capability(id,kind,name,enabled,createdAt) VALUES('image-disabled','tool','workbench.image_artifact_read',0,1)", []).unwrap();
+        }
+        assert!(!list_tools(&bound).unwrap().iter().any(|tool| tool["name"] == "image_artifact_read"));
+        assert!(list_tools(&bound).unwrap().iter().any(|tool| tool["name"] == "image_artifact_export"));
+        {
+            let guard = db::conn().unwrap();
+            guard.as_ref().unwrap().execute("INSERT OR REPLACE INTO image_gen_config(id,enabled,orderJson,defaultsJson,outputDir,updatedAt) VALUES('default',0,'[]','{}','generated-images',1)", []).unwrap();
+        }
+        assert!(!list_tools(&bound).unwrap().iter().any(|tool| tool["name"].as_str().is_some_and(|name| matches!(name,"generate_image"|"image_artifact_read"|"image_artifact_export"))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cr141_mcp_image_reference_reads_exports_and_rejects_stale_artifacts() {
+        use base64::Engine;
+
+        let db = TestDb::new("cr141-image-tool-call");
+        let unbound = ctx(&db, None);
+        let project_dir = db.dir.join("project");
+        let generated_dir = unbound.data_dir.join("generated-images");
+        std::fs::create_dir(&project_dir).unwrap();
+        std::fs::create_dir(&generated_dir).unwrap();
+        let (error, project) = call(&unbound, "create_project", json!({
+            "name":"产物夹具", "kind":"work", "rootUri":project_dir.to_string_lossy()
+        }));
+        assert!(!error, "{project}");
+        let project_id = project["projectId"].as_str().unwrap();
+        let session = "image-fixture-parent";
+        let turn = "image-fixture-turn";
+        {
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
+            conn.execute("INSERT INTO session(id,title,runner,projectId,permissionMode,createdAt,updatedAt)
+                          VALUES(?1,'合成图片测试','platform',?2,'platform:full',1,1)",
+                rusqlite::params![session, project_id]).unwrap();
+            conn.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES(?1,?2,'user','合成图片测试',1)",
+                rusqlite::params![turn, session]).unwrap();
+        }
+        let (mut running, _abort) = super::super::chat::reserve_turn(session).unwrap();
+        {
+            let guard = db::conn().unwrap();
+            super::super::platform_turn_lifecycle::accept(
+                guard.as_ref().unwrap(), session, turn, "fixture-scope",
+                super::super::platform_turn_lifecycle::owner_epoch(),
+            ).unwrap();
+        }
+        running.bind_platform_user(turn);
+        let bound = ToolContext {
+            project_id: Some(project_id.into()), session_id: Some(session.into()), ..unbound.clone()
+        };
+        let tools = catalog_rpc(&bound, "tools/list", json!({}));
+        assert!(tools["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "image_artifact_read"));
+
+        let source = generated_dir.join("a.png");
+        let original = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgLjgPAAHUAUv3HjZaAAAAAElFTkSuQmCC").unwrap();
+        std::fs::write(&source, &original).unwrap();
+        let artifact = super::super::image_gen::inspect_artifact(&source).unwrap();
+        let authorization = super::super::image_artifacts::authorize_generate(&bound, true).unwrap();
+        let registered = super::super::image_artifacts::register_generated(&bound, &[artifact], &authorization).unwrap();
+        let reference = &registered[0]["artifactRef"];
+        let rpc = |context: &ToolContext, name: &str, arguments: Value| {
+            catalog_rpc(context, "tools/call", json!({"name":name,"arguments":arguments}))["result"].clone()
+        };
+        let preview = rpc(&bound, "image_artifact_read", json!({"artifactRef":reference}));
+        assert_eq!(preview["isError"], false, "{preview}");
+        assert_eq!(preview["content"][1]["mimeType"], "image/png");
+        let pixels = preview["content"][1]["data"].as_str().unwrap();
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(pixels).unwrap(), original);
+        let path_guard = rpc(&bound, "fs_read", json!({"path":source.to_string_lossy()}));
+        assert_eq!(path_guard["isError"], true);
+        assert_eq!(rpc(&unbound, "image_artifact_read", json!({"artifactRef":reference}))["isError"], true);
+        assert_eq!(rpc(&bound, "image_artifact_read", json!({"artifactRef":reference,"path":source.to_string_lossy()}))["isError"], true);
+
+        let export = json!({"artifactRef":reference,"path":"exported.png"});
+        assert_eq!(rpc(&bound, "image_artifact_export", export.clone())["isError"], false);
+        assert_eq!(std::fs::read(project_dir.join("exported.png")).unwrap(), original);
+        assert_eq!(rpc(&bound, "image_artifact_export", export)["isError"], true);
+        drop(running);
+        assert_eq!(rpc(&bound, "image_artifact_read", json!({"artifactRef":reference}))["isError"], true);
+    }
+
     include!("ai_business_cr111_tests.rs");
     include!("ai_catalog_budget_cr111_tests.rs");
     /// 串行化使用全局 db::init 的测试（CONN 为进程级单例）。

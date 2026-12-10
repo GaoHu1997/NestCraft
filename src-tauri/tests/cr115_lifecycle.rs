@@ -1,4 +1,4 @@
-//! 隔离数据库与可复现 CLI 子进程，覆盖产品执行器，不替换为模拟状态机。
+// 隔离数据库与可复现 CLI 子进程，覆盖产品执行器；同一测试源可由独立target或库测试复用。
 use agent_workbench_lib::{
     commands::{ai_tools::ToolContext, subagent::*},
     db,
@@ -11,157 +11,8 @@ use std::{
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::watch;
-static DB_LOCK: Mutex<()> = Mutex::new(());
-fn fixture_exe() -> PathBuf {
-    static EXE: OnceLock<PathBuf> = OnceLock::new();
-    EXE.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("nc-cr115-cli-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("fixture.rs");
-        std::fs::write(&source, include_str!("fixtures/cr115_cli.rs")).unwrap();
-        let exe = dir.join(if cfg!(windows) {
-            "fixture.exe"
-        } else {
-            "fixture"
-        });
-        assert!(std::process::Command::new("rustc")
-            .arg("--edition=2021")
-            .arg(&source)
-            .arg("-o")
-            .arg(&exe)
-            .status()
-            .unwrap()
-            .success());
-        exe
-    })
-    .clone()
-}
-struct Fixture {
-    root: PathBuf,
-    ctx: ToolContext,
-    session: String,
-    events: Arc<Mutex<Vec<Value>>>,
-    channel: Channel<Value>,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-impl Fixture {
-    fn new() -> Self {
-        let guard = DB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("nc-cr115-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
-        db::init(&root.join("workbench.db")).unwrap();
-        {
-            let conn = db::conn().unwrap();
-            let conn = conn.as_ref().unwrap();
-            conn.execute("INSERT INTO project(id,name,type,rootUri,createdAt,updatedAt) VALUES('test','test','code',?1,1,1)",[root.to_string_lossy().as_ref()]).unwrap();
-            for cli in ["claude", "codex", "grok"] {
-                conn.execute("INSERT OR REPLACE INTO cli_sdk(id,package,enabled,installState,path,updatedAt) VALUES(?1,'fixture',1,'installed',?2,1)",rusqlite::params![cli,fixture_exe().to_string_lossy().as_ref()]).unwrap();
-            }
-        }
-        let session = format!("test-{}", uuid::Uuid::new_v4());
-        std::fs::create_dir(root.join("secrets")).unwrap();
-        std::fs::write(
-            root.join("secrets/secrets.json"),
-            r#"{"cr115-key":"CR115_TEST_SECRET_NEVER_RETURN"}"#,
-        )
-        .unwrap();
-        {
-            let conn = db::conn().unwrap();
-            let conn = conn.as_ref().unwrap();
-            conn.execute_batch("INSERT INTO provider(id,name,protocol,createdAt,updatedAt) VALUES('cr115-provider','fixture','openai',1,1);
-                INSERT INTO model(id,providerId,modelId,displayName,createdAt) VALUES('cr115-model','cr115-provider','cr115-model','fixture',1);
-                INSERT INTO provider_endpoint(id,providerId,protocol,baseUrl,createdAt) VALUES('cr115-openai','cr115-provider','openai','https://cr115.invalid/v1',1),('cr115-anthropic','cr115-provider','anthropic','https://cr115.invalid',1);
-                INSERT INTO provider_key(id,providerId,secretRef,protocol,createdAt) VALUES('cr115-openai-key','cr115-provider','cr115-key','Chat',1),('cr115-anthropic-key','cr115-provider','cr115-key','Anthropic',1);").unwrap();
-            conn.execute("INSERT INTO session(id,projectId,providerId,modelId,effort,runner,createdAt,updatedAt) VALUES(?1,'test','cr115-provider','cr115-model','medium','platform',1,1)",[&session]).unwrap();
-        }
-        let ctx = ToolContext {
-            project_id: Some("test".into()),
-            data_dir: root.clone(),
-            execution_feature_id: None,
-            session_id: Some(session.clone()),
-        };
-        let events: Arc<Mutex<Vec<Value>>> = Default::default();
-        let received = events.clone();
-        let channel = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(text) = body {
-                received
-                    .lock()
-                    .unwrap()
-                    .push(serde_json::from_str(&text).unwrap());
-            }
-            Ok(())
-        });
-        Self {
-            root,
-            ctx,
-            session,
-            events,
-            channel,
-            _guard: guard,
-        }
-    }
-    fn spawn(&self, cli: &str, task: &str, abort: &watch::Receiver<bool>) -> AgentSnapshot {
-        spawn_cli_subagent(
-            &self.ctx,
-            &self.session,
-            &json!({"cli":cli,"task":task}),
-            &self.channel,
-            abort,
-            None,
-        )
-        .unwrap()
-    }
-    async fn done(&self, abort: &watch::Receiver<bool>) -> Vec<AgentSnapshot> {
-        let rows = wait_subagents(&self.session, None, Some(Duration::from_secs(10)), abort).await;
-        assert!(
-            rows.iter().all(|r| r.status != "running"),
-            "{}",
-            serde_json::to_string(&rows).unwrap()
-        );
-        rows
-    }
-}
-fn assert_no_stderr(rows: &[AgentSnapshot], events: &[Value]) {
-    assert!(!serde_json::to_string(rows)
-        .unwrap()
-        .contains("PRIVATE_STDERR"));
-    assert!(!serde_json::to_string(events)
-        .unwrap()
-        .contains("PRIVATE_STDERR"));
-}
+include!("fixtures/cr115_lifecycle_support.rs");
 
-#[tokio::test]
-async fn bug037_approval_is_visible_in_parent_and_scoped_to_one_request() {
-    use agent_workbench_lib::commands::chat::chat_approve_tool;
-    let fixture = Fixture::new();
-    let (_stop, abort) = watch::channel(false);
-    for (decision, status) in [("allowOnce", "completed"), ("deny", "failed"), ("stop", "stopped")] {
-        fixture.events.lock().unwrap().clear();
-        let agent = fixture.spawn("grok", "status=approval\nlabel=approval", &abort);
-        let request = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(event) = fixture.events.lock().unwrap().iter().find(|event| event["type"] == "approvalRequest").cloned() {
-                    break event;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await.expect("父会话收到审批请求");
-        let id = request["requestId"].as_str().unwrap().to_owned();
-        assert!(request["agentTask"].is_string());
-        assert!(request["inputJson"].as_str().unwrap().contains("diagnostic"));
-        if decision == "stop" {
-            stop_subagent(&fixture.session, &agent.id).unwrap();
-        } else {
-            assert!(chat_approve_tool(fixture.session.clone(), id.clone(), "allowAlways".into()).is_err());
-            chat_approve_tool(fixture.session.clone(), id.clone(), decision.into()).unwrap();
-        }
-        let rows = fixture.done(&abort).await;
-        let row = rows.iter().find(|row| row.id == agent.id).unwrap();
-        assert_eq!(row.status, status, "{}", row.output);
-        if decision == "deny" { assert!(row.output.contains("已拒绝 Grok")); }
-        assert!(chat_approve_tool(fixture.session.clone(), id, "allowOnce".into()).is_err());
-    }
-}
 #[tokio::test]
 async fn cr115_parallel_cli_processes_and_native_resume() {
     let f = Fixture::new();
@@ -318,10 +169,21 @@ async fn cr122_task_identity_and_sequence_survive_queued_and_manual_resume() {
             .filter(|event| event["id"] == agent.id && event["generation"] == generation)
             .collect();
         assert!(!run.is_empty(), "每代都必须产生事件");
-        for (index, event) in run.iter().enumerate() {
+        let mut runtime_sequence=0u64;
+        for event in &run {
             assert_eq!(event["parentToolCallId"], "call-cr122");
             assert_eq!(event["taskName"], "检查执行代次");
-            assert_eq!(event["sequence"], index as u64 + 1);
+            if event["eventId"].as_str().unwrap().ends_with(":created") {
+                assert_eq!(generation,1,"新派发的创建事件只属于首代");
+                assert_eq!(event["sequence"],0);
+                assert_eq!(event["status"],"dispatching");
+                assert_eq!(event["requestedCli"],"codex");
+                assert_eq!(event["processStarted"],false);
+                assert!(event["actualCli"].is_null());
+            } else {
+                runtime_sequence+=1;
+                assert_eq!(event["sequence"],runtime_sequence);
+            }
             assert!(ids.insert(event["eventId"].as_str().unwrap().to_string()));
         }
         let use_event = run

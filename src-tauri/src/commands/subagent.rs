@@ -8,6 +8,8 @@
 //! 事件沿用 CR-062 的 `subagent` 通道：running → 过程 → done / failed / stopped。
 
 use crate::commands::ai_tools::ToolContext;
+use crate::commands::platform_agent::{ParentPermissionSnapshot, Permission};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -132,11 +134,13 @@ fn parse_params(args: &Value) -> Result<Params, String> {
     let permission = args
         .get("permission")
         .and_then(Value::as_str)
-        .unwrap_or("agent")
+        .unwrap_or("")
         .trim()
         .to_string();
-    crate::commands::chat::validate_permission(&cli, Some(permission.as_str()))
-        .map_err(|e| format!("permission 不受该 CLI 支持：{e}"))?;
+    if !permission.is_empty() {
+        crate::commands::chat::validate_permission(&cli, Some(permission.as_str()))
+            .map_err(|e| format!("permission 不受该 CLI 支持：{e}"))?;
+    }
     Ok(Params {
         cli,
         task,
@@ -144,6 +148,93 @@ fn parse_params(args: &Value) -> Result<Params, String> {
         model,
         permission,
     })
+}
+
+// 权限来自持久用户选择和可信父轮，而不是工具 schema 的模型默认值。
+fn saved_cli_permission(conn: &rusqlite::Connection, cli: &str) -> Result<String, String> {
+    let raw: Option<String> = conn.query_row(
+        "SELECT value FROM setting_default WHERE scope='global' AND key=?1",
+        [format!("cli.preferences.{cli}")], |row| row.get(0),
+    ).optional().map_err(|error| error.to_string())?;
+    let Some(raw) = raw else { return Ok("default".into()); };
+    let value: Value = serde_json::from_str(&raw).map_err(|_| "CLI 已保存权限无效，请重新保存设置")?;
+    let object = value.as_object().ok_or("CLI 已保存权限无效，请重新保存设置")?;
+    let Some(permission) = object.get("permission") else { return Ok("default".into()); };
+    let permission = permission.as_str().ok_or("CLI 已保存权限无效，请重新保存设置")?;
+    crate::commands::chat::validate_permission(cli, Some(permission))
+        .map_err(|_| "CLI 已保存权限不受支持，请重新保存设置")?;
+    Ok(permission.into())
+}
+
+/// 不把不同 CLI 的模式视为简单数字强弱。auto 和 agent 的原生审批含义不同，
+/// 模型不能用二者互换来改变用户保存的审批策略。
+fn permission_within(requested: &str, ceiling: &str) -> bool {
+    requested == ceiling || ceiling == "full" || requested == "plan"
+        || matches!((requested, ceiling), ("default", "auto" | "agent"))
+}
+
+fn parent_permission_ceiling(runner: &str, permission: Option<&str>, cli: &str) -> Result<&'static str, String> {
+    let mode = if runner == "platform" {
+        match Permission::try_parse(permission)? {
+            Permission::Readonly => "plan",
+            Permission::Limited => "auto",
+            Permission::Full => "full",
+        }
+    } else if runner == "cli" {
+        match permission.unwrap_or("default") {
+            "default" | "plan" => "plan",
+            "auto" => "auto",
+            "agent" => "agent",
+            "full" => "full",
+            _ => return Err("父轮权限档位未知，不能派发".into()),
+        }
+    } else {
+        return Err("父轮运行时无效，不能派发".into());
+    };
+    match (mode, cli) {
+        ("plan", "grok") => Err("Grok 尚无与父轮只读档等价的执行模式，未启动，也未改用其他 CLI".into()),
+        ("auto", "grok") => Ok("default"),
+        _ => Ok(mode),
+    }
+}
+
+fn capture_parent_permission(
+    session_id: &str, effective: Option<&str>,
+) -> Result<ParentPermissionSnapshot, String> {
+    let guard = crate::db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    ParentPermissionSnapshot::capture(conn, session_id, effective)
+}
+
+fn resolve_permission_inner(
+    conn: &rusqlite::Connection, session_id: &str, cli: &str, requested: Option<&str>,
+    parent: &ParentPermissionSnapshot,
+) -> Result<String, String> {
+    // 数据库只用于撤权一致性检查，执行上限始终取接纳该父轮时的有效快照。
+    parent.recheck(conn, session_id)?;
+    let ceiling = parent_permission_ceiling(&parent.runner, Some(&parent.effective_permission), cli)?;
+    let saved = saved_cli_permission(conn, cli)?;
+    if let Some(requested) = requested.filter(|value| !value.is_empty()) {
+        crate::commands::chat::validate_permission(cli, Some(requested))?;
+        if !permission_within(requested, ceiling) || !permission_within(requested, &saved) {
+            return Err("子代理请求权限超过父轮或该 CLI 已保存授权，未启动；请由用户修改权限设置".into());
+        }
+        return Ok(requested.into());
+    }
+    if permission_within(&saved, ceiling) { return Ok(saved); }
+    if permission_within(ceiling, &saved) { return Ok(ceiling.into()); }
+    // 两个审批策略不可比较时保留原生默认，不能选择较宽的一端。
+    if permission_within("default", ceiling) && permission_within("default", &saved) {
+        return Ok("default".into());
+    }
+    Err("CLI 已保存权限与父轮授权不兼容，未启动，请重新选择".into())
+}
+
+pub(crate) fn require_current_cli_permission(
+    conn: &rusqlite::Connection, session_id: &str, cli: &str, permission: &str,
+    parent: &ParentPermissionSnapshot,
+) -> Result<(), String> {
+    resolve_permission_inner(conn, session_id, cli, Some(permission), parent).map(|_| ())
 }
 
 /// 子代理只能使用本机已安装并启用的 CLI；缺失时明确报错，不静默换 CLI。
@@ -165,7 +256,7 @@ fn ensure_cli_installed(cli: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 子代理的工作目录固定为会话所属项目根：不接受模型指定 cwd，也不回落到应用目录。
+/// 子代理沿用父会话的本地项目目录或已绑定 Worktree；不接受模型指定 cwd。
 fn project_root(ctx: &ToolContext) -> Result<PathBuf, String> {
     let project_id = ctx
         .project_id
@@ -174,6 +265,9 @@ fn project_root(ctx: &ToolContext) -> Result<PathBuf, String> {
     let root: String = {
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
+        if let Some(binding) = super::chat_worktree::active(conn, project_id, ctx.session_id.as_deref())? {
+            return Ok(binding.cwd().to_path_buf());
+        }
         conn.query_row(
             "SELECT rootUri FROM project WHERE id=?1",
             [project_id],
@@ -209,7 +303,7 @@ fn platform_selections(
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let (provider, model, effort, project): (Option<String>, Option<String>, Option<String>, Option<String>) = conn.query_row(
-        "SELECT providerId, modelId, effort, projectId FROM session WHERE id=?1 AND (runner='platform' OR (?2=1 AND runner='cli' AND cliId='codex'))", rusqlite::params![session_id,codex_host_dispatch],
+        "SELECT providerId, modelId, effort, projectId FROM session WHERE id=?1 AND (runner='platform' OR (?2=1 AND runner='cli' AND cliId IN ('codex','claude','grok')))", rusqlite::params![session_id,codex_host_dispatch],
         |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).map_err(|_|"子代理所属平台会话不存在".to_string())?;
     if project != ctx.project_id {
@@ -275,12 +369,15 @@ fn platform_selections(
 fn prepare_model(
     ctx: &ToolContext,
     session_id: &str,
+    parent_turn_id: Option<&str>,
     agent_id: &str,
     generation: u64,
     cancel: &watch::Receiver<bool>,
     params: &Params,
     app: Option<&tauri::AppHandle>,
     codex_host_dispatch: bool,
+    parent: &ParentPermissionSnapshot,
+    channel: &Channel<Value>,
 ) -> Result<(ModelSelection, crate::commands::dispatch::DispatchConfig), String> {
     let root = project_root(ctx)?;
     let mut reasons = Vec::new();
@@ -325,6 +422,10 @@ fn prepare_model(
                 Some(app),
                 Some(&root),
                 codex_host_dispatch,
+                parent_turn_id.ok_or("子智能体能力注入缺少真实父轮身份")?,
+                &params.permission,
+                parent,
+                channel,
             ),
             None => crate::commands::dispatch::resolve_subagent_provider_config(
                 &params.cli,
@@ -350,6 +451,50 @@ fn prepare_model(
         params.cli,
         reasons.join("；")
     ))
+}
+
+/// 只返回平台已安装、启用、拥有合格模型配置及有效权限的受管执行器。
+/// 目录检查不读取秘密值、不生成 profile，也不启动进程；真正派发仍重验。
+pub(crate) fn available_cli_targets(
+    ctx: &ToolContext, session_id: &str, task: &str, parent_permission: Option<&str>,
+) -> Result<Vec<&'static str>, String> {
+    let parent = capture_parent_permission(session_id, parent_permission)?;
+    let mut available = Vec::new();
+    for cli in ["codex", "claude", "grok"] {
+        if ensure_cli_installed(cli).is_err() { continue; }
+        let permission_ok = {
+            let guard = crate::db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            resolve_permission_inner(conn, session_id, cli, None, &parent).is_ok()
+        };
+        if !permission_ok { continue; }
+        let params = Params { cli:cli.into(), task:task.into(), task_name:String::new(),
+            model:String::new(), permission:String::new() };
+        let selections = platform_selections(ctx, session_id, &params, true)?;
+        let ready = {
+            let guard = crate::db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            let providers = crate::commands::providers::load_providers_inner(conn)?;
+            selections.into_iter().any(|mut selection| {
+                if selection.inherit_parent_group {
+                    let Ok(model) = crate::commands::model_routing::inherit_selection_for_cli(
+                        conn, &selection.model, cli,
+                        Some(selection.effort.as_str()).filter(|effort| !effort.is_empty() && *effort != "off"),
+                    ) else { return false; };
+                    selection.model = model;
+                }
+                if selection.provider_id == crate::commands::model_routing::ROUTE_PROVIDER_ID {
+                    let Ok(protocol) = crate::commands::model_route::cli_protocol(cli) else { return false; };
+                    crate::commands::model_routing::validate_selection(conn, &selection.model, protocol,
+                        Some(selection.effort.as_str()).filter(|effort| !effort.is_empty() && *effort != "off")).is_ok()
+                } else {
+                    crate::commands::model_route::resolve_for_cli(&providers, &selection.provider_id, cli, &selection.model).is_ok()
+                }
+            })
+        };
+        if ready { available.push(cli); }
+    }
+    Ok(available)
 }
 
 #[cfg(windows)]
@@ -421,8 +566,11 @@ fn task_summary(name: &str, task: &str) -> String {
 #[derive(Clone)]
 struct RunIdentity {
     parent_session_id: String,
+    parent_turn_id: Option<String>,
+    parent_permission: Option<ParentPermissionSnapshot>,
     parent_tool_call_id: Option<String>,
     generation: u64,
+    host_dispatch: bool,
 }
 
 fn emit(
@@ -474,6 +622,10 @@ fn emit_payload(
         "eventId": format!("{}:{}:{}", run.agent_id, identity.generation, sequence),
         "status": status,
         "cli": run.cli,
+        "requestedCli": run.cli,
+        "sessionId": identity.parent_session_id,
+        "turnId": identity.parent_turn_id,
+        "permission": run.permission,
     });
     if !run.model.is_empty() {
         ev["model"] = json!(run.model);
@@ -502,12 +654,24 @@ struct Sink {
     claude_message_finalized: bool,
     message_aliases: HashMap<String, String>,
     message_sequence: u64,
+    grok_block_kind: Option<String>,
+    grok_block_sequence: u64,
     tool_inputs: HashMap<String, Value>,
     partial_tools: HashMap<u64, (String, String, String)>,
     completed_frame: bool,
 }
 
 impl Sink {
+    // Grok has deltas without native text IDs. Only contiguous events of one
+    // kind share a block; child-local IDs never define parent message order.
+    fn grok_message_id(&mut self, kind: &str) -> String {
+        if self.grok_block_kind.as_deref() != Some(kind) {
+            self.grok_block_sequence += 1;
+            self.grok_block_kind = Some(kind.into());
+        }
+        format!("grok-{kind}-{}", self.grok_block_sequence)
+    }
+
     fn message_id(&mut self, native: Option<&str>, new_message: bool) -> String {
         if let Some(id) = native.filter(|id| !id.is_empty()) {
             self.current_message = id.to_string();
@@ -716,18 +880,24 @@ fn parse_line_content(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
             "text" | "thought" => {
                 let text = v.get("data").and_then(Value::as_str).unwrap_or("");
                 let kind = if typ == "text" { "text" } else { "thinking" };
-                let id = format!("grok-{kind}");
-                events.extend(sink.text_event(id, kind, text, "delta"));
+                if !text.is_empty() {
+                    let id = sink.grok_message_id(kind);
+                    events.extend(sink.text_event(id, kind, text, "delta"));
+                }
             }
             "usage" => sink.usage = usage_tokens(v),
             "tool_call" => {
                 if let (Some(id), Some(name)) = (v["id"].as_str(), v["name"].as_str()) {
-                    events.extend(sink.tool_event(id, name, &json!({})));
+                    if let Some(event) = sink.tool_event(id, name, &json!({})) {
+                        sink.grok_block_kind = None;
+                        events.push(event);
+                    }
                 }
             }
             "tool_result" => {
                 if let Some(id) = v["id"].as_str() {
                     if sink.seen_results.insert(id.into()) {
+                        sink.grok_block_kind = None;
                         events.push(json!({"kind":"tool_result","toolCallId":id,
                             "content":clipped(v["data"].as_str().unwrap_or_default(),MAX_EVENT_CHARS),
                             "isError":v["isError"],"exitCode":v["exitCode"]}));
@@ -1050,8 +1220,11 @@ pub async fn run_agent(
             .session_id
             .clone()
             .unwrap_or_else(|| format!("isolated-{}", run.agent_id)),
+        parent_turn_id: ctx.session_id.as_deref().and_then(crate::commands::chat::browser_turn),
+        parent_permission: None,
         parent_tool_call_id: None,
         generation: 1,
+        host_dispatch: false,
     };
     run_agent_with_dispatch(ctx, run, &identity, &mut 0, channel, abort, None, None).await
 }
@@ -1068,6 +1241,15 @@ async fn run_agent_with_dispatch(
 ) -> Result<CliSubagentOutcome, String> {
     if *abort.borrow() {
         return Err("子代理已停止，未启动进程".into());
+    }
+    if app.is_some() && identity.parent_permission.is_none() {
+        return Err("子智能体能力注入缺少可信父轮权限快照，未启动".into());
+    }
+    if let Some(parent) = identity.parent_permission.as_ref() {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        // 首发与续接都保留冻结的子模式；父快照失效或最新 CLI 策略收窄即拒绝。
+        require_current_cli_permission(conn, &identity.parent_session_id, &run.cli, &run.permission, parent)?;
     }
     ensure_cli_installed(&run.cli)?;
     let root = project_root(ctx)?;
@@ -1092,7 +1274,11 @@ async fn run_agent_with_dispatch(
                 &ctx.data_dir,
                 Some(app),
                 Some(&root),
-                false,
+                identity.host_dispatch,
+                identity.parent_turn_id.as_deref().ok_or("子智能体能力注入缺少真实父轮身份")?,
+                &run.permission,
+                identity.parent_permission.as_ref().ok_or("子智能体能力注入缺少可信父轮权限快照")?,
+                channel,
             )?,
             None => crate::commands::dispatch::resolve_subagent_provider_config(
                 &run.cli,
@@ -1128,7 +1314,8 @@ async fn run_agent_with_dispatch(
         }
     };
 
-    emit(channel, run, identity, sequence, "running", json!({"processStarted":true}));
+    emit(channel, run, identity, sequence, "running", json!({"processStarted":true,"actualCli":run.cli}));
+    dispatch.activate_server_approval();
 
     // stderr 只收集不返回：可能包含路径、凭证或私有正文。
     let stderr_buf = Arc::new(Mutex::new(String::new()));
@@ -1151,11 +1338,18 @@ async fn run_agent_with_dispatch(
         });
     }
 
+    let prompt = platform_task_prompt(&run.prompt);
     let mut sink = Sink::default();
     let grok = run.cli == "grok";
     let mut aborted = *abort_rx.borrow();
     if !aborted && grok {
-        match super::grok::stream(&mut child, &mut abort_rx, &root, &run.prompt, &run.model, channel, Some(&run.task_summary), |value| {
+        let approval_context = super::grok::ApprovalContext {
+            session_id: identity.parent_session_id.clone(),
+            turn_id: identity.parent_turn_id.clone().unwrap_or_default(),
+            agent_id: Some(run.agent_id.clone()),
+            generation: Some(identity.generation),
+        };
+        match super::grok::stream(&mut child, &mut abort_rx, &root, &prompt, &run.model, channel, Some(&run.task_summary), &approval_context, |value| {
             for payload in parse_line(&value, &run.cli, &mut sink) {
                 emit(channel, run, identity, sequence, "running", payload);
             }
@@ -1166,8 +1360,14 @@ async fn run_agent_with_dispatch(
         }
     } else if !aborted {
         tokio::select! {
-            result = write_prompt(&mut child, &run.prompt) => {
-                result?;
+            result = write_prompt(&mut child, &prompt) => {
+                if let Err(error) = result {
+                    #[cfg(windows)]
+                    process_job.terminate();
+                    let _ = child.kill().await;
+                    dispatch.finish_server_approval().await;
+                    return Err(error);
+                }
             }
             _ = abort_rx.changed() => {
                 aborted = *abort_rx.borrow();
@@ -1181,8 +1381,14 @@ async fn run_agent_with_dispatch(
     }
 
     if !aborted && !grok {
-        let mut stdout =
-            tokio::io::BufReader::new(child.stdout.take().ok_or("子代理输出管道不可用")?);
+        let Some(stdout) = child.stdout.take() else {
+            #[cfg(windows)]
+            process_job.terminate();
+            let _ = child.kill().await;
+            dispatch.finish_server_approval().await;
+            return Err("子代理输出管道不可用".into());
+        };
+        let mut stdout = tokio::io::BufReader::new(stdout);
         use tokio::io::{AsyncBufReadExt, AsyncReadExt};
         let mut line = Vec::new();
         loop {
@@ -1269,6 +1475,7 @@ async fn run_agent_with_dispatch(
     if sink.failed.is_some() && status == "done" {
         status = "failed";
     }
+    dispatch.finish_server_approval().await;
 
     let duration_ms = started.elapsed().as_millis() as u64;
     let tokens = sink.usage.map(|(input, output, _)| input + output);
@@ -1378,10 +1585,13 @@ struct AgentEntry {
     cli: String,
     task: String,
     parent_tool_call_id: Option<String>,
+    parent_turn_id: Option<String>,
+    parent_permission: Option<ParentPermissionSnapshot>,
     model: String,
     provider_id: String,
     effort: String,
     permission: String,
+    host_dispatch: bool,
     status: AgentStatus,
     output: String,
     tokens: Option<i64>,
@@ -1389,7 +1599,7 @@ struct AgentEntry {
     /// CLI 原生会话引用，供 `send_message` 续接。
     resume_ref: Option<String>,
     /// 运行中收到的续接消息，当前执行结束后按顺序续接。
-    queue: std::collections::VecDeque<String>,
+    queue: std::collections::VecDeque<QueuedMessage>,
     /// 每次原生执行独立编号；确认一代结果不能误消费之后的续接。
     generation: u64,
     notifications: std::collections::VecDeque<AgentSnapshot>,
@@ -1404,12 +1614,31 @@ struct SessionState {
     agents: Mutex<HashMap<String, Arc<AgentSlot>>>,
 }
 
+struct QueuedMessage {
+    text: String,
+    parent_turn_id: Option<String>,
+    parent_permission: Option<ParentPermissionSnapshot>,
+}
+
+#[cfg(test)]
+impl From<String> for QueuedMessage {
+    fn from(text: String) -> Self { Self { text, parent_turn_id: None, parent_permission: None } }
+}
+
+#[cfg(test)]
+impl From<&str> for QueuedMessage {
+    fn from(text: &str) -> Self { text.to_string().into() }
+}
+
 fn take_queued_run(entry: &mut AgentEntry, current: &AgentRun) -> Option<AgentRun> {
     if entry.status == AgentStatus::Stopped || *entry.cancel.borrow() {
         entry.queue.clear();
         return None;
     }
     let message = entry.queue.pop_front()?;
+    // 一条续接消息的父轮身份与授权必须一起切换，不能借用上一条消息的权限。
+    entry.parent_turn_id = message.parent_turn_id;
+    entry.parent_permission = message.parent_permission;
     if entry.cli == "grok" || entry.resume_ref.is_none() {
         entry.generation += 1;
         entry.queue.clear();
@@ -1425,7 +1654,7 @@ fn take_queued_run(entry: &mut AgentEntry, current: &AgentRun) -> Option<AgentRu
     entry.tokens = None;
     entry.duration_ms = None;
     Some(AgentRun {
-        prompt: message,
+        prompt: message.text,
         resume_ref: entry.resume_ref.clone(),
         ..current.clone()
     })
@@ -1582,8 +1811,10 @@ fn start_agent_task(
                     let (tx, rx) = watch::channel(*parent_abort.borrow());
                     entry.cancel = tx.clone();
                     forward_session_abort(&parent_abort, tx);
-                    next_cancel = Some((rx, entry.generation));
+                    next_cancel = Some((rx, entry.generation, entry.parent_turn_id.clone(), entry.parent_permission.clone()));
                 } else if entry.generation != current_generation {
+                    identity.parent_turn_id = entry.parent_turn_id.clone();
+                    identity.parent_permission = entry.parent_permission.clone();
                     failed_notice = Some((
                         entry.status.as_str(),
                         entry.output.clone(),
@@ -1607,10 +1838,12 @@ fn start_agent_task(
                 );
             }
             match (next, next_cancel) {
-                (Some(run), Some((rx, generation))) => {
+                (Some(run), Some((rx, generation, parent_turn_id, parent_permission))) => {
                     current = run;
                     abort = rx;
                     identity.generation = generation;
+                    identity.parent_turn_id = parent_turn_id;
+                    identity.parent_permission = parent_permission;
                 }
                 _ => break,
             }
@@ -1649,7 +1882,18 @@ pub fn spawn_cli_subagent_for_tool(
     abort: &watch::Receiver<bool>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<AgentSnapshot, String> {
-    spawn_cli_subagent_for_tool_scoped(ctx,session_id,parent_tool_call_id,args,channel,abort,app,false)
+    let turn = crate::commands::chat::browser_turn(session_id);
+    let parent = capture_parent_permission(session_id, None)?;
+    spawn_cli_subagent_for_tool_scoped(ctx,session_id,turn.as_deref(),parent_tool_call_id,args,channel,abort,app,false,&parent)
+}
+
+/// 平台调用者提供宿主保留的父轮，不从任务参数或子 CLI 原生会话猜测。
+pub(crate) fn spawn_cli_subagent_for_turn(
+    ctx: &ToolContext, session_id: &str, parent_turn_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
+    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    parent: &ParentPermissionSnapshot,
+) -> Result<AgentSnapshot, String> {
+    spawn_cli_subagent_for_tool_scoped(ctx,session_id,Some(parent_turn_id),parent_tool_call_id,args,channel,abort,app,false,parent)
 }
 
 /// 仅本轮宿主桥接可调用；普通 MCP 不拥有此入口，也不能传入调用主体开关。
@@ -1657,17 +1901,44 @@ pub(crate) fn spawn_codex_host_subagent(
     ctx: &ToolContext, session_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
     channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
 ) -> Result<AgentSnapshot, String> {
-    spawn_cli_subagent_for_tool_scoped(ctx,session_id,parent_tool_call_id,args,channel,abort,app,true)
+    spawn_codex_host_subagent_with_permission(ctx,session_id,parent_tool_call_id,args,channel,abort,app,None)
+}
+
+pub(crate) fn spawn_codex_host_subagent_with_permission(
+    ctx: &ToolContext, session_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
+    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    parent_permission: Option<&str>,
+) -> Result<AgentSnapshot, String> {
+    let turn = crate::commands::chat::browser_turn(session_id);
+    let parent = capture_parent_permission(session_id, parent_permission)?;
+    spawn_cli_subagent_for_tool_scoped(ctx,session_id,turn.as_deref(),parent_tool_call_id,args,channel,abort,app,true,&parent)
+}
+
+pub(crate) fn spawn_host_subagent_for_turn(
+    ctx: &ToolContext, session_id: &str, parent_turn_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
+    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>, parent_permission: Option<&str>,
+) -> Result<AgentSnapshot, String> {
+    let parent = capture_parent_permission(session_id, parent_permission)?;
+    spawn_cli_subagent_for_tool_scoped(ctx,session_id,Some(parent_turn_id),parent_tool_call_id,args,channel,abort,app,true,&parent)
 }
 
 fn spawn_cli_subagent_for_tool_scoped(
-    ctx: &ToolContext, session_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
+    ctx: &ToolContext, session_id: &str, parent_turn_id: Option<&str>, parent_tool_call_id: Option<&str>, args: &Value,
     channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>, codex_host_dispatch: bool,
+    parent: &ParentPermissionSnapshot,
 ) -> Result<AgentSnapshot, String> {
     if *abort.borrow() {
         return Err("主会话已停止，不能派发子代理".into());
     }
-    let params = parse_params(args)?;
+    if parent_turn_id.is_some_and(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)) {
+        return Err("子智能体父轮身份无效，未启动".into());
+    }
+    let mut params = parse_params(args)?;
+    params.permission = {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        resolve_permission_inner(conn, session_id, &params.cli, Some(&params.permission), parent)?
+    };
     ensure_cli_installed(&params.cli)?;
     project_root(ctx)?;
     let agent_id = crate::models::new_id("agent");
@@ -1682,7 +1953,7 @@ fn spawn_cli_subagent_for_tool_scoped(
             ..
         },
         dispatch,
-    ) = prepare_model(ctx, session_id, &agent_id, 1, &cancel_rx, &params, app, codex_host_dispatch)?;
+    ) = prepare_model(ctx, session_id, parent_turn_id, &agent_id, 1, &cancel_rx, &params, app, codex_host_dispatch, parent, channel)?;
     if *abort.borrow() || *cancel_rx.borrow() {
         return Err("主会话已停止，不能派发子代理".into());
     }
@@ -1690,8 +1961,11 @@ fn spawn_cli_subagent_for_tool_scoped(
     let summary = params.task_name.clone();
     let identity = RunIdentity {
         parent_session_id: session_id.to_string(),
+        parent_turn_id: parent_turn_id.map(str::to_string),
+        parent_permission: Some(parent.clone()),
         parent_tool_call_id: parent_tool_call_id.map(str::to_string),
         generation: 1,
+        host_dispatch: codex_host_dispatch,
     };
     let run = AgentRun {
         agent_id: agent_id.clone(),
@@ -1709,11 +1983,14 @@ fn spawn_cli_subagent_for_tool_scoped(
         cli: params.cli.clone(),
         task: summary,
         parent_tool_call_id: identity.parent_tool_call_id.clone(),
+        parent_turn_id: identity.parent_turn_id.clone(),
+        parent_permission: identity.parent_permission.clone(),
         model,
         provider_id,
         effort,
         permission: params.permission.clone(),
         status: AgentStatus::Running,
+        host_dispatch: codex_host_dispatch,
         output: String::new(),
         tokens: None,
         duration_ms: None,
@@ -1727,6 +2004,16 @@ fn spawn_cli_subagent_for_tool_scoped(
         entry: Mutex::new(entry),
     });
     insert_running_slot(&session, slot.clone())?;
+    let _ = channel.send(json!({
+        "type":"subagent", "id":run.agent_id, "task":run.task_summary,
+        "taskName":run.task_summary, "fullTask":run.prompt, "status":"dispatching",
+        "cli":run.cli, "requestedCli":run.cli, "actualCli":null, "processStarted":false,
+        "sessionId":identity.parent_session_id, "parentToolCallId":identity.parent_tool_call_id,
+        "turnId":identity.parent_turn_id,
+        "generation":identity.generation, "sequence":0,
+        "eventId":format!("{}:{}:created",run.agent_id,identity.generation),
+        "permission":run.permission,
+    }));
     start_agent_task(
         background_context(ctx),
         channel.clone(),
@@ -1741,6 +2028,10 @@ fn spawn_cli_subagent_for_tool_scoped(
     Ok(snapshot_slot(&slot))
 }
 
+fn platform_task_prompt(task: &str) -> String {
+    format!("<nestcraft_subtask>这是平台受管 CLI 子任务。只使用本轮实际提供并已授权的工具，不递归创建子智能体。需要生成图片时优先发现并调用工作台的 generate_image（通常为 mcp__workbench__generate_image），使用平台已配置的生图模型；不要改用 CLI 原生 image_gen、外部生图技能或自行选择另一生图服务。工具未提供、被停用、初始化失败或权限拒绝时，报告真实缺项，不虚构图片或改用其它入口。平台产物按工具返回的受管引用核验／交付，不能绕过路径边界读取应用数据目录。最终返回任务结果、真实产物引用及实际失败原因。</nestcraft_subtask>\n\n{task}")
+}
+
 /// 给子代理续发一条消息（参考 ZCode `SendMessage` / codex `send_input` / DSH `send_message`）：
 /// 运行中排队到本次执行结束后续接；已结束则用 CLI 原生会话引用恢复。
 pub fn send_subagent_message(
@@ -1751,6 +2042,27 @@ pub fn send_subagent_message(
     channel: &Channel<Value>,
     abort: &watch::Receiver<bool>,
     app: Option<&tauri::AppHandle>,
+) -> Result<(AgentSnapshot, &'static str), String> {
+    let turn = crate::commands::chat::browser_turn(session_id);
+    let parent = capture_parent_permission(session_id, None)?;
+    send_subagent_message_scoped(ctx,session_id,turn.as_deref(),agent_id,message,channel,abort,app,&parent)
+}
+
+pub(crate) fn send_subagent_message_for_turn(
+    ctx: &ToolContext, session_id: &str, parent_turn_id: &str, agent_id: &str, message: &str,
+    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    parent: &ParentPermissionSnapshot,
+) -> Result<(AgentSnapshot, &'static str), String> {
+    if parent_turn_id.is_empty() || parent_turn_id.len() > 256 || parent_turn_id.chars().any(char::is_control) {
+        return Err("子智能体续接父轮身份无效".into());
+    }
+    send_subagent_message_scoped(ctx,session_id,Some(parent_turn_id),agent_id,message,channel,abort,app,parent)
+}
+
+fn send_subagent_message_scoped(
+    ctx: &ToolContext, session_id: &str, parent_turn_id: Option<&str>, agent_id: &str, message: &str,
+    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    parent: &ParentPermissionSnapshot,
 ) -> Result<(AgentSnapshot, &'static str), String> {
     if ctx.session_id.as_deref() != Some(session_id) {
         return Err("子代理会话身份与工具上下文不一致".into());
@@ -1765,6 +2077,21 @@ pub fn send_subagent_message(
         return Err("主会话已停止，不能续接子代理".into());
     }
     let session = session_state(session_id);
+    // 权限字段在创建后冻结。先复制校验输入，释放注册表／entry锁后才取DB锁。
+    let (cli, permission) = {
+        let agents = session.agents.lock().map_err(|_| "子代理注册表不可用".to_string())?;
+        let slot = agents.get(agent_id).ok_or_else(|| format!("未知的子代理：{agent_id}"))?;
+        let entry = slot.entry.lock().map_err(|_| "子代理状态不可用".to_string())?;
+        if entry.cli == "grok" {
+            return Err("grok 不支持续接（没有原生会话引用），请重新派发一个子代理".into());
+        }
+        (entry.cli.clone(), entry.permission.clone())
+    };
+    {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        require_current_cli_permission(conn, session_id, &cli, &permission, parent)?;
+    }
     let agents = session
         .agents
         .lock()
@@ -1793,7 +2120,11 @@ pub fn send_subagent_message(
         if *entry.cancel.borrow() {
             return Err("子代理正在停止，不能再排入续接消息".into());
         }
-        entry.queue.push_back(message.to_string());
+        entry.queue.push_back(QueuedMessage {
+            text: message.to_string(),
+            parent_turn_id: parent_turn_id.map(str::to_string),
+            parent_permission: Some(parent.clone()),
+        });
         return Ok((snapshot_entry(&entry), "queued"));
     }
     if running >= MAX_RUNNING_SUBAGENTS {
@@ -1820,14 +2151,19 @@ pub fn send_subagent_message(
     entry.cancel = cancel_tx.clone();
     entry.status = AgentStatus::Running;
     entry.generation += 1;
+    entry.parent_turn_id = parent_turn_id.map(str::to_string);
+    entry.parent_permission = Some(parent.clone());
     entry.output.clear();
     entry.tokens = None;
     entry.duration_ms = None;
     let snapshot = snapshot_entry(&entry);
     let identity = RunIdentity {
         parent_session_id: session_id.to_string(),
+        parent_turn_id: entry.parent_turn_id.clone(),
+        parent_permission: entry.parent_permission.clone(),
         parent_tool_call_id: entry.parent_tool_call_id.clone(),
         generation: entry.generation,
+        host_dispatch: entry.host_dispatch,
     };
     drop(entry);
     drop(agents);
@@ -1987,10 +2323,13 @@ pub(crate) fn seed_notification(session_id: &str, snapshot: AgentSnapshot) {
                 cli: snapshot.cli.clone(),
                 task: snapshot.task.clone(),
                 parent_tool_call_id: None,
+                parent_turn_id: None,
+                parent_permission: None,
                 model: String::new(),
                 provider_id: String::new(),
                 effort: String::new(),
                 permission: "agent".into(),
+                host_dispatch: false,
                 status: AgentStatus::Done,
                 output: snapshot.output.clone(),
                 tokens: snapshot.tokens,
@@ -2077,7 +2416,7 @@ mod tests {
     #[test]
     fn cr115_defaults_and_legacy_timeout_parameter() {
         let defaults = parse_params(&json!({"cli": "claude", "task": "x"})).unwrap();
-        assert_eq!(defaults.permission, "agent");
+        assert_eq!(defaults.permission, "", "省略权限留给宿主解析已保存偏好");
         for seconds in [0, 1, 99999] {
             let legacy = parse_params(&json!({"cli": "claude", "task": "x", "timeoutSec": seconds})).unwrap();
             assert_eq!(legacy.permission, defaults.permission);
@@ -2092,6 +2431,260 @@ mod tests {
         // grok 只有 default / agent / full；auto 必须被拒绝。
         assert!(parse_params(&json!({"cli": "grok", "task": "x", "permission": "auto"})).is_err());
         assert!(parse_params(&json!({"cli": "claude", "task": "x", "permission": "auto"})).is_ok());
+    }
+
+    fn permission_fixture(parent: &str) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,runner TEXT,permissionMode TEXT);
+            CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key));").unwrap();
+        conn.execute("INSERT INTO session VALUES('parent','platform',?1)", [parent]).unwrap();
+        conn
+    }
+
+    fn resolve_saved_permission(
+        conn: &rusqlite::Connection, session: &str, cli: &str,
+        requested: Option<&str>, effective: Option<&str>,
+    ) -> Result<String, String> {
+        let parent = ParentPermissionSnapshot::capture(conn, session, effective)?;
+        resolve_permission_inner(conn, session, cli, requested, &parent)
+    }
+
+    fn save_permission(conn: &rusqlite::Connection, cli: &str, permission: &str) {
+        conn.execute("INSERT OR REPLACE INTO setting_default VALUES('global',?1,?2)",
+            rusqlite::params![format!("cli.preferences.{cli}"),json!({"permission":permission}).to_string()]).unwrap();
+    }
+
+    #[test]
+    fn cr141_cli_saved_permission_is_inherited_without_model_defaults() {
+        let conn = permission_fixture("platform:full");
+        for cli in ["codex", "claude", "grok"] {
+            save_permission(&conn, cli, "full");
+            assert_eq!(resolve_saved_permission(&conn,"parent",cli,None,None).unwrap(), "full");
+            assert_eq!(resolve_saved_permission(&conn,"parent",cli,Some("agent"),None).unwrap(), "agent");
+        }
+        save_permission(&conn,"codex","auto");
+        assert_eq!(resolve_saved_permission(&conn,"parent","codex",None,None).unwrap(), "auto");
+        assert!(resolve_saved_permission(&conn,"parent","codex",Some("full"),None).is_err());
+        assert!(resolve_saved_permission(&conn,"parent","codex",Some("agent"),None).is_err(), "不能把自动审核换成免审核");
+        save_permission(&conn,"claude","agent");
+        assert!(resolve_saved_permission(&conn,"parent","claude",Some("auto"),None).is_err(), "原生策略不可假定等价");
+    }
+
+    #[test]
+    fn cr141_parent_ceiling_restricts_saved_cli_and_explicit_override() {
+        let conn = permission_fixture("platform:limited");
+        for cli in ["codex", "claude", "grok"] {
+            save_permission(&conn, cli, "full");
+            let expected = if cli == "grok" {"default"} else {"auto"};
+            assert_eq!(resolve_saved_permission(&conn,"parent",cli,None,None).unwrap(),expected);
+            assert!(resolve_saved_permission(&conn,"parent",cli,Some("full"),None).is_err());
+        }
+        conn.execute("UPDATE session SET permissionMode='platform:readonly'",[]).unwrap();
+        assert_eq!(resolve_saved_permission(&conn,"parent","codex",None,None).unwrap(),"plan");
+        assert_eq!(resolve_saved_permission(&conn,"parent","claude",None,None).unwrap(),"plan");
+        assert!(resolve_saved_permission(&conn,"parent","grok",None,None).is_err());
+    }
+
+    #[test]
+    fn cr141_host_permission_is_trusted_snapshot_and_invalid_settings_fail_closed() {
+        let conn = permission_fixture("platform:full");
+        conn.execute("UPDATE session SET runner='cli',permissionMode='plan'",[]).unwrap();
+        save_permission(&conn,"codex","full");
+        assert_eq!(resolve_saved_permission(&conn,"parent","codex",None,Some("auto")).unwrap(),"auto");
+        assert!(resolve_saved_permission(&conn,"parent","codex",Some("full"),Some("auto")).is_err());
+        conn.execute("UPDATE setting_default SET value='not-json'",[]).unwrap();
+        assert!(resolve_saved_permission(&conn,"parent","codex",None,Some("full")).is_err());
+        assert!(resolve_saved_permission(&conn,"missing","codex",None,None).is_err());
+    }
+
+    #[test]
+    fn cr144_explicit_platform_full_preserves_saved_cli_permissions() {
+        let conn = permission_fixture("platform:full");
+        let parent = ParentPermissionSnapshot::capture(&conn, "parent", None).unwrap();
+        for cli in ["codex", "claude", "grok"] {
+            assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), "default");
+            assert!(resolve_permission_inner(&conn, "parent", cli, Some("full"), &parent).is_err());
+            save_permission(&conn, cli, "full");
+            assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), "full");
+            for explicit in ["default", "agent", "full"] {
+                assert_eq!(resolve_permission_inner(&conn, "parent", cli, Some(explicit), &parent).unwrap(), explicit);
+            }
+            for saved in ["default", "agent"] {
+                save_permission(&conn, cli, saved);
+                assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), saved);
+                assert!(require_current_cli_permission(&conn, "parent", cli, "full", &parent).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn cr144_ambiguous_stored_full_keeps_the_limited_parent_ceiling() {
+        let conn = permission_fixture("full");
+        let parent = ParentPermissionSnapshot::capture(&conn, "parent", None).unwrap();
+        assert_eq!(parent.stored_permission.as_deref(), Some("full"));
+        assert_eq!(parent.effective_permission, "limited");
+        for (cli, expected) in [("codex", "auto"), ("claude", "auto"), ("grok", "default")] {
+            save_permission(&conn, cli, "full");
+            assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), expected);
+            assert!(require_current_cli_permission(&conn, "parent", cli, "full", &parent).is_err());
+        }
+    }
+
+    #[test]
+    fn cr144_platform_ceiling_uses_strict_shared_parser_and_fails_closed() {
+        for mode in [None, Some("limited"), Some("platform:limited"), Some("default"), Some("plan"), Some("agent"), Some("auto")] {
+            assert_eq!(parent_permission_ceiling("platform", mode, "codex").unwrap(), "auto");
+            assert_eq!(parent_permission_ceiling("platform", mode, "grok").unwrap(), "default");
+        }
+        for mode in ["readonly", "platform:readonly"] {
+            for cli in ["claude", "codex"] {
+                assert_eq!(parent_permission_ceiling("platform", Some(mode), cli).unwrap(), "plan");
+            }
+            assert!(parent_permission_ceiling("platform", Some(mode), "grok").is_err());
+        }
+        for mode in ["", "future", "platform:future", "FULL"] {
+            assert!(parent_permission_ceiling("platform", Some(mode), "codex").is_err());
+            let conn = permission_fixture(mode);
+            save_permission(&conn, "codex", "full");
+            assert!(resolve_saved_permission(&conn, "parent", "codex", None, None).is_err());
+        }
+        assert!(parent_permission_ceiling("unknown", Some("full"), "codex").is_err());
+    }
+
+    #[test]
+    fn cr144_effective_parent_snapshot_is_not_replaced_by_legacy_db_values() {
+        for stored in [None, Some("default"), Some("full"), Some("platform:limited")] {
+            let conn = permission_fixture("platform:full");
+            conn.execute("UPDATE session SET permissionMode=?1", [stored]).unwrap();
+            let parent = ParentPermissionSnapshot::capture(&conn, "parent", Some("full")).unwrap();
+            assert_eq!(parent.stored_permission.as_deref(), stored);
+            assert_eq!(parent.effective_permission, "full");
+            for cli in ["claude", "codex", "grok"] {
+                save_permission(&conn, cli, "full");
+                assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), "full");
+                require_current_cli_permission(&conn, "parent", cli, "full", &parent).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn cr144_revocation_invalidates_parent_snapshot_even_when_effective_was_full() {
+        for update in [
+            "UPDATE session SET permissionMode='platform:readonly'",
+            "UPDATE session SET runner='cli'",
+            "DELETE FROM session",
+        ] {
+            let conn = permission_fixture("platform:full");
+            save_permission(&conn, "codex", "full");
+            let parent = ParentPermissionSnapshot::capture(&conn, "parent", Some("full")).unwrap();
+            require_current_cli_permission(&conn, "parent", "codex", "full", &parent).unwrap();
+            conn.execute_batch(update).unwrap();
+            assert!(require_current_cli_permission(&conn, "parent", "codex", "full", &parent).is_err());
+            assert!(resolve_permission_inner(&conn, "parent", "codex", None, &parent).is_err());
+        }
+        let conn = permission_fixture("platform:full");
+        conn.execute("UPDATE session SET permissionMode=NULL", []).unwrap();
+        save_permission(&conn, "codex", "full");
+        let parent = ParentPermissionSnapshot::capture(&conn, "parent", Some("full")).unwrap();
+        conn.execute("UPDATE session SET permissionMode='platform:limited'", []).unwrap();
+        assert!(require_current_cli_permission(&conn, "parent", "codex", "full", &parent).is_err());
+    }
+
+    #[test]
+    fn cr144_resume_rechecks_saved_cli_policy_without_upgrading_frozen_mode() {
+        let conn = permission_fixture("platform:full");
+        let parent = ParentPermissionSnapshot::capture(&conn, "parent", None).unwrap();
+        for cli in ["codex", "claude", "grok"] {
+            save_permission(&conn, cli, "full");
+            let frozen = resolve_permission_inner(&conn, "parent", cli, Some("agent"), &parent).unwrap();
+            require_current_cli_permission(&conn, "parent", cli, &frozen, &parent).unwrap();
+            assert_eq!(frozen, "agent", "保存更宽策略不改变已冻结子模式");
+            save_permission(&conn, cli, "default");
+            assert!(require_current_cli_permission(&conn, "parent", cli, &frozen, &parent).is_err());
+            assert!(require_current_cli_permission(&conn, "parent", cli, "full", &parent).is_err());
+            save_permission(&conn, cli, "future");
+            assert!(require_current_cli_permission(&conn, "parent", cli, "default", &parent).is_err());
+        }
+        save_permission(&conn, "codex", "auto");
+        assert!(require_current_cli_permission(&conn, "parent", "codex", "agent", &parent).is_err());
+        save_permission(&conn, "claude", "agent");
+        assert!(require_current_cli_permission(&conn, "parent", "claude", "auto", &parent).is_err());
+    }
+
+    #[test]
+    fn cr144_queue_keeps_submitting_turn_snapshot_and_frozen_child_permission() {
+        let conn = permission_fixture("platform:full");
+        save_permission(&conn, "codex", "full");
+        let full = ParentPermissionSnapshot::capture(&conn, "parent", Some("full")).unwrap();
+        let limited = ParentPermissionSnapshot::capture(&conn, "parent", Some("limited")).unwrap();
+        let (slot, _cancel) = test_slot("cr144-queue");
+        let mut entry = slot.entry.lock().unwrap();
+        entry.parent_turn_id = Some("original".into());
+        entry.parent_permission = Some(full.clone());
+        entry.permission = "full".into();
+        entry.resume_ref = Some("native-thread".into());
+        entry.queue.push_back(QueuedMessage {
+            text: "limited continuation".into(), parent_turn_id: Some("limited-turn".into()),
+            parent_permission: Some(limited.clone()),
+        });
+        entry.queue.push_back(QueuedMessage {
+            text: "full continuation".into(), parent_turn_id: Some("full-turn".into()),
+            parent_permission: Some(full.clone()),
+        });
+        let current = AgentRun {
+            agent_id: entry.id.clone(), task_summary: entry.task.clone(), cli: entry.cli.clone(),
+            model: "model".into(), provider_id: "provider".into(), effort: String::new(),
+            permission: "full".into(), prompt: "original".into(), resume_ref: None,
+        };
+        let next = take_queued_run(&mut entry, &current).unwrap();
+        assert_eq!(entry.parent_turn_id.as_deref(), Some("limited-turn"));
+        assert_eq!(entry.parent_permission.as_ref(), Some(&limited));
+        assert_eq!(next.permission, "full", "续接不能静默改子模式，应在执行前拒绝越权");
+        assert_eq!(next.resume_ref.as_deref(), Some("native-thread"));
+        assert!(require_current_cli_permission(&conn, "parent", "codex", &next.permission, entry.parent_permission.as_ref().unwrap()).is_err());
+        let next = take_queued_run(&mut entry, &next).unwrap();
+        assert_eq!(entry.parent_turn_id.as_deref(), Some("full-turn"));
+        assert_eq!(entry.parent_permission.as_ref(), Some(&full));
+        require_current_cli_permission(&conn, "parent", "codex", &next.permission, entry.parent_permission.as_ref().unwrap()).unwrap();
+        save_permission(&conn, "codex", "auto");
+        assert!(require_current_cli_permission(&conn, "parent", "codex", &next.permission, entry.parent_permission.as_ref().unwrap()).is_err());
+        conn.execute("UPDATE session SET permissionMode='platform:readonly'", []).unwrap();
+        assert!(full.recheck(&conn, "parent").is_err());
+        assert_eq!(entry.permission, "full");
+    }
+
+    #[test]
+    fn cr144_grok_queued_resume_without_native_reference_is_rejected() {
+        let (slot, _cancel) = test_slot("cr144-grok");
+        let mut entry = slot.entry.lock().unwrap();
+        entry.cli = "grok".into();
+        let parent = ParentPermissionSnapshot::from_values("platform", None, Some("full")).unwrap();
+        entry.queue.push_back(QueuedMessage {
+            text: "continue".into(), parent_turn_id: Some("new-turn".into()),
+            parent_permission: Some(parent.clone()),
+        });
+        let current = AgentRun {
+            agent_id: entry.id.clone(), task_summary: entry.task.clone(), cli: "grok".into(),
+            model: String::new(), provider_id: String::new(), effort: String::new(),
+            permission: "full".into(), prompt: "original".into(), resume_ref: None,
+        };
+        assert!(take_queued_run(&mut entry, &current).is_none());
+        assert_eq!(entry.status, AgentStatus::Failed);
+        assert_eq!(entry.parent_turn_id.as_deref(), Some("new-turn"));
+        assert_eq!(entry.parent_permission.as_ref(), Some(&parent));
+        assert!(entry.output.contains("未启动新会话代替续接"));
+        assert_eq!(entry.notifications.len(), 1);
+    }
+
+    #[test]
+    fn cr141_platform_task_policy_preserves_task_and_requires_real_platform_tools() {
+        let task = "任务：生成图片\n不得覆盖已有文件";
+        let prompt = platform_task_prompt(task);
+        assert!(prompt.ends_with(task));
+        assert!(prompt.contains("mcp__workbench__generate_image"));
+        assert!(prompt.contains("不要改用 CLI 原生 image_gen"));
+        assert!(prompt.contains("不递归创建子智能体"));
+        assert!(prompt.contains("不能绕过路径边界"));
     }
 
     #[test]
@@ -2240,8 +2833,11 @@ mod tests {
         };
         let mut identity = RunIdentity {
             parent_session_id: "parent".into(),
+            parent_turn_id: Some("parent-turn".into()),
+            parent_permission: None,
             parent_tool_call_id: Some("call-a".into()),
             generation: 1,
+            host_dispatch: false,
         };
         let mut sequence = 0;
         emit(
@@ -2510,10 +3106,13 @@ mod tests {
             cli: "codex".into(),
             task: "测试派发边界".into(),
             parent_tool_call_id: None,
+            parent_turn_id: None,
+            parent_permission: None,
             model: String::new(),
             provider_id: String::new(),
             effort: String::new(),
             permission: "agent".into(),
+            host_dispatch: false,
             status: AgentStatus::Running,
             output: String::new(),
             tokens: None,
@@ -2653,3 +3252,15 @@ mod tests {
         assert_eq!(list_subagents(&session_id).len(), MAX_RUNNING_SUBAGENTS);
     }
 }
+
+/// 复用同一份真实 CLI 集成用例，避免 Windows 库测试清单导致正式bin重复资源。
+/// 不复制测试实现；隔离夹具与独立 integration target 完全同源。
+#[cfg(test)]
+mod cli_lifecycle_tests {
+    use crate as agent_workbench_lib;
+    include!("../../tests/cr115_lifecycle.rs");
+}
+
+#[cfg(test)]
+#[path = "subagent_bug052_tests.rs"]
+mod bug052_tests;

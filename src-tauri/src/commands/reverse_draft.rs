@@ -693,8 +693,10 @@ fn matching_brace(code: &[u8], open: usize) -> usize {
 }
 
 pub(super) fn mask_rust_test_items(code: &mut String) {
-    let test_cfg = Regex::new(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap();
-    let positions = test_cfg
+    use std::sync::LazyLock;
+    static TEST_CFG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]").unwrap());
+    let positions = TEST_CFG
         .find_iter(code)
         .map(|m| (m.start(), m.end()))
         .collect::<Vec<_>>();
@@ -728,11 +730,15 @@ pub(super) fn has_test_driver(text: &str, code: &str, lang: &str) -> bool {
     });
     static JS_METHOD_BODY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s*(?:\:[^\r\n;{}=]+)?\{").unwrap());
-    let pattern = match lang {
-        "rust" => r"(?m)#\s*\[\s*(?:(?:tokio|async_std)\s*::\s*)?test\b",
-        "python" => {
-            r"(?m)^\s*(?:def\s+test_|class\s+Test\w*\s*\(|import\s+(?:pytest|unittest)\b|from\s+(?:pytest|unittest)\b)"
-        }
+    static RUST_TEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)#\s*\[\s*(?:(?:tokio|async_std)\s*::\s*)?test\b").unwrap()
+    });
+    static PYTHON_TEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^\s*(?:def\s+test_|class\s+Test\w*\s*\(|import\s+(?:pytest|unittest)\b|from\s+(?:pytest|unittest)\b)").unwrap()
+    });
+    match lang {
+        "rust" => RUST_TEST.is_match(code),
+        "python" => PYTHON_TEST.is_match(code),
         "javascript-typescript" => {
             // The mask preserves byte offsets. An import in a comment or
             // template string is not a module binding.
@@ -771,17 +777,24 @@ pub(super) fn has_test_driver(text: &str, code: &str, lang: &str) -> bool {
             });
         }
         _ => return false,
-    };
-    Regex::new(pattern).unwrap().is_match(code)
+    }
 }
 
 pub(super) fn has_product_tokens(code: &str, lang: &str) -> bool {
-    let pattern = match lang {
-        "rust" => r"\b(?:fn|struct|enum|impl|trait)\s+[A-Za-z_]",
-        "python" => r"(?m)^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_]",
-        _ => r"\b(?:function|class|interface|type|const|let|export)\b",
+    use std::sync::LazyLock;
+    static RUST_TOKENS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(?:fn|struct|enum|impl|trait)\s+[A-Za-z_]").unwrap());
+    static PYTHON_TOKENS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_]").unwrap());
+    static JS_TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:function|class|interface|type|const|let|export)\b").unwrap()
+    });
+    let re = match lang {
+        "rust" => &*RUST_TOKENS,
+        "python" => &*PYTHON_TOKENS,
+        _ => &*JS_TOKENS,
     };
-    Regex::new(pattern).unwrap().is_match(code)
+    re.is_match(code)
 }
 
 fn line_at(code: &str, offset: usize) -> usize {
@@ -793,19 +806,42 @@ fn line_at(code: &str, offset: usize) -> usize {
 }
 
 fn extract_facts(snapshot: &FrozenSnapshot) -> (Vec<SourceFact>, bool) {
-    let rust = Regex::new(
-        r"(?m)\bpub(?:\s*\([^\n)]*\))?\s+(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)",
-    )
-    .unwrap();
-    let js = Regex::new(r"(?m)\bexport\s+(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)|\bexport\s+(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?\([^;\n]*\)\s*(?::[^=\n]+)?=>").unwrap();
-    let py = Regex::new(r"(?m)^(?:async\s+)?def\s+([A-Za-z][A-Za-z0-9_]*)\s*\(").unwrap();
+    use std::sync::LazyLock;
+    static RUST_FN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?m)\bpub(?:\s*\([^\n)]*\))?\s+(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)",
+        )
+        .unwrap()
+    });
+    static JS_FN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)\bexport\s+(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)|\bexport\s+(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?\([^;\n]*\)\s*(?::[^=\n]+)?=>").unwrap()
+    });
+    static PY_FN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^(?:async\s+)?def\s+([A-Za-z][A-Za-z0-9_]*)\s*\(").unwrap()
+    });
+    static SIGNAL_RULES: LazyLock<[(Regex, &'static str); 3]> = LazyLock::new(|| {
+        [
+            (
+                Regex::new(r"\b(?:if|match|switch|elif)\b").unwrap(),
+                "conditional_branch_present",
+            ),
+            (
+                Regex::new(r"\b(?:Err|raise|throw|except)\b").unwrap(),
+                "explicit_error_construct_present",
+            ),
+            (
+                Regex::new(r"\b(?:Result|Option|Promise)\b").unwrap(),
+                "fallible_or_optional_signature_present",
+            ),
+        ]
+    });
     let mut facts = Vec::new();
     let mut limited = false;
     for file in &snapshot.files {
         let re = match file.source.language.as_str() {
-            "rust" => &rust,
-            "python" => &py,
-            _ => &js,
+            "rust" => &*RUST_FN,
+            "python" => &*PY_FN,
+            _ => &*JS_FN,
         };
         for captures in re.captures_iter(&file.code) {
             if facts.len() >= MAX_FACTS {
@@ -853,22 +889,9 @@ fn extract_facts(snapshot: &FrozenSnapshot) -> (Vec<SourceFact>, bool) {
             }
             let body = &file.code[start..end];
             let mut signals = Vec::new();
-            for (regex, signal) in [
-                (
-                    r"\b(?:if|match|switch|elif)\b",
-                    "conditional_branch_present",
-                ),
-                (
-                    r"\b(?:Err|raise|throw|except)\b",
-                    "explicit_error_construct_present",
-                ),
-                (
-                    r"\b(?:Result|Option|Promise)\b",
-                    "fallible_or_optional_signature_present",
-                ),
-            ] {
-                if Regex::new(regex).unwrap().is_match(body) {
-                    signals.push(signal.into());
+            for (regex, signal) in SIGNAL_RULES.iter() {
+                if regex.is_match(body) {
+                    signals.push((*signal).into());
                 }
             }
             let mut sig_end = body.find(['{', '\n']).unwrap_or(body.len()).min(240);

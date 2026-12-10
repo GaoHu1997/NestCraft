@@ -6,6 +6,21 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 static OWNER_EPOCH: OnceLock<String> = OnceLock::new();
+pub(crate) const INPUT_HASH_VERSION: &str = "input-v2:";
+
+pub(crate) fn is_legacy_input_hash(value: &str) -> bool {
+    value.strip_prefix("sha256:")
+        .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+pub(crate) fn strip_host_observations(object: &mut serde_json::Map<String, Value>, stable: bool) {
+    object.remove("sessionStats");
+    if stable {
+        for field in ["turnId", "workDurationMs", "workDurationSource"] {
+            object.remove(field);
+        }
+    }
+}
 
 pub(crate) fn owner_epoch() -> &'static str {
     OWNER_EPOCH.get_or_init(|| crate::models::new_id("platform-owner-epoch"))
@@ -31,7 +46,7 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-fn user_input_hash(conn: &Connection, session_id: &str, turn_id: &str) -> Result<String, String> {
+fn input_source(conn: &Connection, session_id: &str, turn_id: &str, stable: bool) -> Result<Value, String> {
     let row: Option<(String, String, Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT role,content,refsJson,metaJson FROM message WHERE id=?1 AND sessionId=?2",
@@ -49,12 +64,35 @@ fn user_input_hash(conn: &Connection, session_id: &str, turn_id: &str) -> Result
         None => json!({}),
     };
     let object = meta.as_object_mut().ok_or("原消息元信息不是对象")?;
-    // Session statistics are an authoritative post-acceptance observation and are
-    // merged into user.metaJson by the existing stream path. They are not input.
-    object.remove("sessionStats");
-    let source = json!({"sessionId":session_id,"turnId":turn_id,"role":role,
-        "content":content,"refsJson":refs,"meta":meta});
-    Ok(crate::commands::platform_context::hash(&source.to_string()))
+    // These fields are observations written by the host after acceptance. Keep
+    // all other metadata (including attachments) in the immutable user input.
+    strip_host_observations(object, stable);
+    Ok(json!({"sessionId":session_id,"turnId":turn_id,"role":role,
+        "content":content,"refsJson":refs,"meta":meta}))
+}
+
+fn user_input_hash(conn: &Connection, session_id: &str, turn_id: &str) -> Result<String, String> {
+    let source = input_source(conn, session_id, turn_id, true)?;
+    Ok(format!("{INPUT_HASH_VERSION}{}", crate::commands::platform_context::hash(&source.to_string())))
+}
+
+fn input_matches(conn: &Connection, session_id: &str, turn_id: &str, stored: &str) -> Result<bool, String> {
+    let stable = user_input_hash(conn, session_id, turn_id)?;
+    if stored.starts_with(INPUT_HASH_VERSION) {
+        return Ok(stored == stable);
+    }
+    // The existing hash helper includes a sha256: algorithm prefix. A prior
+    // accepted row predates the input version prefix and normally host timing.
+    // A legacy row already containing timing is checked against its exact old
+    // projection as well. Unknown versions and non-digests fail closed.
+    if !is_legacy_input_hash(stored) {
+        return Ok(false);
+    }
+    if Some(stored) == stable.strip_prefix(INPUT_HASH_VERSION) {
+        return Ok(true);
+    }
+    let legacy = input_source(conn, session_id, turn_id, false)?;
+    Ok(stored == crate::commands::platform_context::hash(&legacy.to_string()))
 }
 
 pub(crate) fn accept(
@@ -81,7 +119,6 @@ pub(crate) fn complete(
     turn_id: &str,
     epoch: &str,
 ) -> Result<(), String> {
-    let expected = user_input_hash(conn, session_id, turn_id)?;
     let stored: Option<(String, String)> = conn
         .query_row(
             "SELECT state,inputHash FROM platform_turn_lifecycle WHERE sessionId=?1 AND turnId=?2 AND ownerEpoch=?3",
@@ -91,8 +128,8 @@ pub(crate) fn complete(
         .optional()
         .map_err(|error| error.to_string())?;
     match stored {
-        Some((state, input_hash)) if state == "accepted" && input_hash == expected => {}
-        Some((_, input_hash)) if input_hash != expected => return Err("平台轮次原输入已变化".into()),
+        Some((state, input_hash)) if state == "accepted" && input_matches(conn, session_id, turn_id, &input_hash)? => {}
+        Some((_, input_hash)) if !input_matches(conn, session_id, turn_id, &input_hash)? => return Err("平台轮次原输入已变化".into()),
         Some(_) => return Err("平台轮次状态不允许完成".into()),
         None => return Err("平台轮次接受记录不存在".into()),
     }
@@ -121,10 +158,9 @@ pub(crate) fn interrupt_in_transaction(
     reason: &str,
 ) -> Result<bool, String> {
     let safe_reason = match reason {
-        "run-aborted" => reason,
+        "run-aborted" | "terminal-persist-failed" => reason,
         _ => return Err("平台轮次中断原因无效".into()),
     };
-    let expected = user_input_hash(conn, session_id, turn_id)?;
     let stored: Option<(String, String)> = conn
         .query_row(
             "SELECT state,inputHash FROM platform_turn_lifecycle WHERE sessionId=?1 AND turnId=?2 AND ownerEpoch=?3",
@@ -134,8 +170,8 @@ pub(crate) fn interrupt_in_transaction(
         .optional()
         .map_err(|error| error.to_string())?;
     match stored {
-        Some((state, input_hash)) if state == "accepted" && input_hash == expected => {}
-        Some((_, input_hash)) if input_hash != expected => {
+        Some((state, input_hash)) if state == "accepted" && input_matches(conn, session_id, turn_id, &input_hash)? => {}
+        Some((_, input_hash)) if !input_matches(conn, session_id, turn_id, &input_hash)? => {
             return Err("平台轮次原输入已变化".into())
         }
         Some(_) => return Err("平台轮次状态不允许中断".into()),
@@ -213,7 +249,7 @@ pub(crate) fn reconcile_old_epoch(
     let tx = conn.unchecked_transaction().map_err(|error| error.to_string())?;
     let mut changed = 0;
     for (turn_id, expected_hash) in records {
-        if user_input_hash(&tx, session_id, &turn_id)? != expected_hash {
+        if !input_matches(&tx, session_id, &turn_id, &expected_hash)? {
             return Err("平台轮次原输入已变化；中断状态未作推断".into());
         }
         changed += tx
@@ -260,13 +296,13 @@ pub(crate) fn interrupted_for_session(
     records
         .into_iter()
         .map(|(turn_id, expected_hash, reason, created_at)| {
-            let actual_hash = user_input_hash(conn, session_id, &turn_id)?;
-            if actual_hash != expected_hash {
+            if !input_matches(conn, session_id, &turn_id, &expected_hash)? {
                 return Err("平台轮次原输入已变化；中断提示不可核验".into());
             }
             let content = match reason.as_str() {
                 "process-exit" => "应用在上一轮回复完成前退出。原问题已保留，未自动重新发送。可输入新的消息继续。",
                 "run-aborted" => "上一轮未能完成。原问题已保留，未自动重新发送。可输入新的消息继续。",
+                "terminal-persist-failed" => "上一轮回复保存失败。原问题与已记录的工具回执已保留，未自动重新执行。",
                 _ => return Err("平台轮次中断原因无法核验".into()),
             };
             Ok(InterruptedTurn { turn_id, created_at, content: content.into(), reason })
@@ -302,7 +338,7 @@ pub(crate) fn projection_message(
     record: &InterruptedTurn,
 ) -> Result<crate::models::ChatMessage, String> {
     let content = if has_unverified_operation(conn, session_id, &record.turn_id)? {
-        "上一轮有工具调用结果尚未核实。原问题和调用记录已保留，未自动重新执行；需先在原操作记录中对账。"
+        "上一轮有工具调用结果尚未核实。原问题和调用记录已保留，未自动重新执行；为避免重复操作，相关操作仍被阻止，核实前不能重试。"
     } else {
         &record.content
     };
@@ -403,6 +439,62 @@ mod tests {
     }
 
     #[test]
+    fn cr141_host_observations_do_not_change_frozen_input() {
+        for terminal in ["complete", "abort", "restart"] {
+            let conn = fixture();
+            user(&conn, "u1");
+            conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"attachments":[{"name":"input.png"}],"origin":"managed"}"#]).unwrap();
+            accept(&conn, "s", "u1", "scope", "epoch").unwrap();
+            let stored: String = conn.query_row("SELECT inputHash FROM platform_turn_lifecycle WHERE turnId='u1'", [], |row| row.get(0)).unwrap();
+            assert!(stored.starts_with(INPUT_HASH_VERSION));
+            conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"attachments":[{"name":"input.png"}],"origin":"managed","turnId":"u1","workDurationMs":1234,"workDurationSource":"host_monotonic","sessionStats":{"complete":true}}"#]).unwrap();
+            match terminal {
+                "complete" => complete(&conn, "s", "u1", "epoch").unwrap(),
+                "abort" => { interrupt_in_transaction(&conn, "s", "u1", "epoch", "terminal-persist-failed").unwrap(); },
+                _ => { reconcile_old_epoch(&conn, "s", "new-epoch").unwrap(); },
+            }
+            assert_eq!(conn.query_row("SELECT inputHash FROM platform_turn_lifecycle WHERE turnId='u1'", [], |row| row.get::<_, String>(0)).unwrap(), stored);
+        }
+    }
+
+    #[test]
+    fn cr141_body_refs_attachments_and_managed_origin_remain_frozen() {
+        for mutation in [
+            "UPDATE message SET content='changed' WHERE id='u1'",
+            "UPDATE message SET refsJson='[{\"objectId\":\"other\"}]' WHERE id='u1'",
+            "UPDATE message SET metaJson='{\"attachments\":[{\"name\":\"other.png\"}],\"origin\":\"managed\"}' WHERE id='u1'",
+            "UPDATE message SET metaJson='{\"attachments\":[{\"name\":\"input.png\"}],\"origin\":\"ordinary\"}' WHERE id='u1'",
+        ] {
+            let conn = fixture(); user(&conn, "u1");
+            conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"attachments":[{"name":"input.png"}],"origin":"managed"}"#]).unwrap();
+            accept(&conn, "s", "u1", "scope", "epoch").unwrap();
+            conn.execute_batch(mutation).unwrap();
+            assert!(complete(&conn, "s", "u1", "epoch").unwrap_err().contains("原输入已变化"));
+            assert!(interrupt_in_transaction(&conn, "s", "u1", "epoch", "terminal-persist-failed").is_err());
+        }
+    }
+
+    #[test]
+    fn cr141_legacy_hash_compatibility_is_bounded_and_unknown_versions_rejected() {
+        for already_timed in [false, true] {
+            let conn = fixture(); user(&conn, "u1");
+            if already_timed {
+                conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"turnId":"u1","workDurationMs":7,"workDurationSource":"host_monotonic"}"#]).unwrap();
+            }
+            let old = crate::commands::platform_context::hash(&input_source(&conn, "s", "u1", false).unwrap().to_string());
+            accept(&conn, "s", "u1", "scope", "epoch").unwrap();
+            conn.execute("UPDATE platform_turn_lifecycle SET inputHash=?1", [&old]).unwrap();
+            if !already_timed {
+                conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"turnId":"u1","workDurationMs":8,"workDurationSource":"host_monotonic"}"#]).unwrap();
+            }
+            complete(&conn, "s", "u1", "epoch").unwrap();
+        }
+        let conn = fixture(); user(&conn, "u1"); accept(&conn, "s", "u1", "scope", "epoch").unwrap();
+        conn.execute("UPDATE platform_turn_lifecycle SET inputHash='input-v999:unknown'", []).unwrap();
+        assert!(complete(&conn, "s", "u1", "epoch").unwrap_err().contains("原输入已变化"));
+    }
+
+    #[test]
     fn interrupted_projection_is_virtual_stable_and_cascades_with_message() {
         let conn=fixture();user(&conn,"u1");accept(&conn,"s","u1","scope","old").unwrap();
         reconcile_old_epoch(&conn,"s","new").unwrap();
@@ -452,7 +544,7 @@ mod tests {
 
         conn.execute("INSERT INTO platform_operation(sessionId,turnId,operationHash,tool,state,startedAt)
             VALUES('s','u1','operation','write','started',1)", []).unwrap();
-        let expected = "上一轮有工具调用结果尚未核实。原问题和调用记录已保留，未自动重新执行；需先在原操作记录中对账。";
+        let expected = "上一轮有工具调用结果尚未核实。原问题和调用记录已保留，未自动重新执行；为避免重复操作，相关操作仍被阻止，核实前不能重试。";
         assert_eq!(content(), expected);
         let pending = super::super::platform_agent::unknown_operations(&conn, "s").unwrap();
         assert!(pending.iter().any(|row| row["operationHash"] == "operation" && row["turnId"] == "u1" && row["state"] == "started"));

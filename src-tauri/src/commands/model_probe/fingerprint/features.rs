@@ -40,7 +40,6 @@ fn digit_runs(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
 
 /// Keeps the longest number run so prose around a JSON array is ignored.
 pub(crate) fn parse_numbers(text: &str) -> Vec<u32> {
-    let bytes = text.as_bytes();
     let mut best = Vec::new();
     let mut current = Vec::new();
     let mut previous_end = 0;

@@ -1,7 +1,7 @@
 import { CliLogo, Icon } from "@/components/icons";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SubagentRow } from "./sessionRuntime";
-import { findSubagent } from "./sessionRuntime";
+import { findSubagent, presentSubagentIdentity, requestedSubagentCli } from "./sessionRuntime";
 import { MessageList, mkMsg, type UiMessage } from "./MessageList";
 import { useReadingColumn } from "./reading-column";
 import "./chat.css";
@@ -31,16 +31,21 @@ export function subagentMessages(row: SubagentRow): UiMessage[] {
   for (const generation of generations) {
     const own = events.filter(ev => (ev.generation ?? 1) === generation);
     const task = own.find(ev => ev.kind === "status" && ev.fullTask)?.fullTask || (generation === (row.generation ?? 1) ? row.fullTask : undefined);
-    if (task) result.push(mkMsg({ id: `${row.id}:${generation}:task`, role: "user", content: task, createdAt: own[0]?.at ?? row.startedAt }));
+    const turnId = own.find(ev => ev.turnId)?.turnId ?? (generation === (row.generation ?? 1) ? row.turnId : null);
+    const active = row.status === "运行中" && generation === (row.generation ?? 1);
+    const statuses = own.filter(ev => ev.kind === "status");
+    const success = generation === (row.generation ?? 1) ? row.status === "成功" : statuses[statuses.length - 1]?.status === "成功";
+    const first = result.length;
+    if (task) result.push(mkMsg({ id: `${row.id}:${generation}:task`, role: "user", content: task, turnId, createdAt: own[0]?.at ?? row.startedAt }));
     const messages = new Map<string, UiMessage>();
     const hasText = own.some(ev => ev.kind === "text" && !!ev.text);
     for (const [index, ev] of own.entries()) {
       if (ev.kind === "status" || (ev.kind === "output" && hasText)) continue;
-      const key = `${row.id}:${generation}:${ev.messageId ?? ev.eventId ?? `legacy-${index}`}`;
+      const key = `${row.id}:${generation}:${ev.kind}:${ev.messageId ?? ev.eventId ?? `legacy-${index}`}`;
       if (ev.kind === "text" || ev.kind === "thinking" || ev.kind === "output") {
         let message = messages.get(key);
         if (!message) {
-          message = mkMsg({ id: key, role: "assistant", createdAt: ev.at });
+          message = mkMsg({ id: key, role: "assistant", turnId, streaming: active, isFinal: false, createdAt: ev.at });
           messages.set(key, message);
           result.push(message);
         }
@@ -50,16 +55,22 @@ export function subagentMessages(row: SubagentRow): UiMessage[] {
         // 没有原生ID时给单侧记录独立键，只让它显示“来源/结果未记录”。
         const toolId = ev.toolCallId ? `${row.id}:${generation}:tool:${ev.toolCallId}` : `${key}:${ev.kind}:unpaired`;
         result.push(mkMsg({
-          id: `${key}:${ev.kind}`, role: ev.kind === "tool" ? "tool_use" : "tool_result", toolId,
+          id: `${key}:${ev.kind}`, role: ev.kind === "tool" ? "tool_use" : "tool_result", toolId, turnId,
           toolName: ev.toolName ?? null, inputJson: ev.kind === "tool" ? ev.toolInput === undefined ? ev.text ?? null : typeof ev.toolInput === "string" ? ev.toolInput : JSON.stringify(ev.toolInput) : null,
           content: ev.kind === "result" ? ev.text ?? "" : "", isError: ev.isError ?? false, exitCode: ev.exitCode, createdAt: ev.at,
-          streaming: row.status === "运行中" && generation === (row.generation ?? 1),
+          streaming: active,
         }));
       }
     }
     if (generation === (row.generation ?? 1) && !hasText && !own.some(ev => ev.kind === "output") && row.output) {
-      result.push(mkMsg({ id: `${row.id}:${generation}:output`, role: row.status === "失败" ? "error" : "assistant", content: row.output, createdAt: row.endedAt }));
+      result.push(mkMsg({ id: `${row.id}:${generation}:output`, role: row.status === "失败" ? "error" : "assistant", content: row.output, turnId, streaming: active, isFinal: false, createdAt: row.endedAt }));
     }
+    // 子CLI成功终态只确认最后工具边界之后的正文；中间进展不提升为最终交付。
+    const ownMessages = result.slice(first);
+    const lastTool = ownMessages.reduce((last, message, index) => message.role === "tool_use" || message.role === "tool_result" ? index : last, -1);
+    const candidates = success ? ownMessages.slice(lastTool + 1).filter(message => message.role === "assistant" && !!message.content) : [];
+    const final = candidates[candidates.length - 1];
+    if (final) { final.isFinal = true; final.finalSource = "model"; }
   }
   return result;
 }
@@ -69,6 +80,8 @@ export function SubagentPanel(props: { parentId: string; agentId: string; onBack
   const backRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const readingColumn = useReadingColumn(panelRef);
+  const row: SubagentRow | null = findSubagent(props.parentId, props.agentId);
+  const status = row?.status;
 
   // 子智能体事件在 Panel 隐藏期间仍持续写入运行态；这里按固定节拍复读，不上报、不改状态。
   useEffect(() => {
@@ -94,9 +107,14 @@ export function SubagentPanel(props: { parentId: string; agentId: string; onBack
     return () => window.removeEventListener("keydown", onKey);
   }, [props.onBack, props.visible]);
 
-  const row: SubagentRow | null = findSubagent(props.parentId, props.agentId);
-  const messages = row ? subagentMessages(row) : [];
-  const tone = row ? TONE[row.status] ?? "gray" : "gray";
+  // 只有正文和运行状态改变时才重算，保留只读详情的阅读位置。
+  const generation = row?.generation;
+  const eventRevision = row?.eventRevision;
+  const output = row?.output;
+  const fullTask = row?.fullTask;
+  const messages = useMemo(() => row ? subagentMessages(row) : [], [row, status, generation, eventRevision, output, fullTask]);
+  const tone = status ? TONE[status] ?? "gray" : "gray";
+  const identity = row ? presentSubagentIdentity(row.startedCli, requestedSubagentCli(row)) : null;
 
   return (
     <div ref={panelRef} className="chat-panel chat-agent-panel" hidden={props.visible === false} aria-label="子智能体只读详情" data-agent-view={props.agentId} style={{ height: props.height ?? "100%", ...(props.width ? { width: props.width } : {}), ...readingColumn.style }}>
@@ -113,15 +131,15 @@ export function SubagentPanel(props: { parentId: string; agentId: string; onBack
         {row && (
           <span className={`chat-agent-state st-${tone}`} role="status">
             <span className={`chat-agent-dot dot-${tone}`} aria-hidden />
-            {row.status}
+            {row.stateLabel ?? row.status}
           </span>
         )}
       </div>
       {row ? (
         <>
           <div className="chat-agent-meta-bar">
-            <CliLogo id={row.cli ?? "unknown"} size={16} />
-            <span className="chat-agent-meta-cli">{row.cli ?? "CLI 未知"}</span>
+            {identity?.displayCli ? <span className="chat-agent-brand-mark" data-display-cli={identity.displayCli}><CliLogo id={identity.displayCli} size={16} /></span> : <Icon name="users" size={16} />}
+            <span className="chat-agent-meta-cli">{identity?.description ?? "CLI 未知"}</span>
             <span className="chat-agent-meta-sep" aria-hidden>·</span>
             <span>{row.model ?? "模型未知"}</span>
             <span className="chat-agent-meta-sep" aria-hidden>·</span>

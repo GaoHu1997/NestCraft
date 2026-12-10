@@ -1,7 +1,11 @@
 //! 五字段 cron；预览与调度共用。独立实现，不复制参考源码。
 use chrono::{
-    DateTime, Datelike, Duration, Local, LocalResult, NaiveDate, TimeZone, Timelike, Utc,
+    DateTime, Datelike, Duration, Local, LocalResult, NaiveDate, TimeZone, Timelike,
 };
+#[cfg(test)]
+use chrono::Utc;
+use chrono_tz::Tz;
+use serde_json::{json, Value};
 
 #[derive(Debug, Clone)]
 pub struct Cron {
@@ -161,13 +165,77 @@ fn parse_field(text: &str, low: u32, high: u32) -> Result<Vec<u32>, String> {
     }
     Ok(values)
 }
-pub fn preview(expression: &str, after: i64) -> Result<serde_json::Value, String> {
+fn timezone(timezone: &str) -> Result<Option<Tz>, String> {
+    if timezone.is_empty() {
+        return Ok(None);
+    }
+    timezone
+        .parse::<Tz>()
+        .map(Some)
+        .map_err(|_| format!("时区无效：{timezone}；请选择有效的IANA时区"))
+}
+
+pub fn validate_timezone(value: &str) -> Result<(), String> {
+    timezone(value).map(|_| ())
+}
+
+fn next_in_timezone(
+    cron: &Cron,
+    timezone_name: &str,
+    after: i64,
+    count: usize,
+) -> Result<Vec<i64>, String> {
+    match timezone(timezone_name)? {
+        Some(zone) => cron.next_in(&zone, after, count),
+        None => cron.next(after, count),
+    }
+}
+
+pub fn next_for_config(config: &Value, after: i64, count: usize) -> Result<Vec<i64>, String> {
+    let expression = config
+        .get("cron")
+        .and_then(Value::as_str)
+        .ok_or("定时配置缺少cron表达式")?;
+    let timezone_name = match config.get("timezone") {
+        None => "",
+        Some(Value::String(value)) => value,
+        Some(_) => return Err("时区须为IANA名称字符串".into()),
+    };
     let cron = Cron::parse(expression)?;
-    let times = cron.next(after, 5)?;
+    next_in_timezone(&cron, timezone_name, after, count)
+}
+
+/// 调度游标必须指向实际存在的计划时间，不能把空预览当成已启用的定时。
+pub fn next_required_for_config(config: &Value, after: i64) -> Result<i64, String> {
+    next_for_config(config, after, 1)?
+        .first()
+        .copied()
+        .ok_or_else(|| {
+            "SCHEDULE_NO_OCCURRENCE：定时规则没有可执行日期，请调整月份、日期或星期选择".into()
+        })
+}
+
+pub fn preview_in(expression: &str, timezone_name: &str, after: i64) -> Result<Value, String> {
+    let cron = Cron::parse(expression)?;
+    let times = next_in_timezone(&cron, timezone_name, after, 5)?;
+    let timezone_label = if timezone_name.is_empty() {
+        Local
+            .timestamp_millis_opt(after)
+            .single()
+            .ok_or("起点时间无效")?
+            .format("%Z %:z")
+            .to_string()
+    } else {
+        timezone_name.to_string()
+    };
     Ok(
-        serde_json::json!({"times":times,"timezone":Local::now().format("%Z %:z").to_string(),
+        json!({"times":times,"timezone":timezone_label,
         "note":if times.is_empty(){"未来32年没有有效日期（不存在的日期会跳过）"}else{"仅在应用运行期间触发"}}),
     )
+}
+
+pub fn preview(expression: &str, after: i64) -> Result<Value, String> {
+    preview_in(expression, "", after)
 }
 #[cfg(test)]
 mod tests {
@@ -236,5 +304,89 @@ mod tests {
             .unwrap();
         assert_eq!(out[0], t("2027-01-01T00:00:00Z"));
         assert_eq!(out.len(), 5);
+    }
+
+    #[test]
+    fn explicit_timezone_controls_preview_and_schedule() {
+        let after = t("2026-12-07T00:00:00Z");
+        let config = json!({"cron":"0 9 * * *","timezone":"Asia/Shanghai"});
+        let times = next_for_config(&config, after, 5).unwrap();
+        assert_eq!(times[0], t("2026-12-07T01:00:00Z"));
+        let preview = preview_in("0 9 * * *", "Asia/Shanghai", after).unwrap();
+        assert_eq!(preview["timezone"], "Asia/Shanghai");
+        assert_eq!(preview["times"], json!(times));
+        assert_eq!(
+            next_for_config(&json!({"cron":"0 9 * * *","timezone":"UTC"}), after, 1)
+                .unwrap(),
+            vec![t("2026-12-07T09:00:00Z")]
+        );
+    }
+
+    #[test]
+    fn invalid_timezone_does_not_fall_back_to_local() {
+        for zone in ["Mars/Base", "Asia/Shanghai ", "UTC+08:00"] {
+            assert!(validate_timezone(zone).is_err(), "{zone}");
+            assert!(preview_in("0 9 * * *", zone, 0).is_err(), "{zone}");
+        }
+        assert!(next_for_config(&json!({"cron":"0 9 * * *","timezone":8}), 0, 5)
+            .is_err());
+        assert!(validate_timezone("").is_ok());
+        assert_eq!(
+            next_for_config(&json!({"cron":"0 9 * * *"}), 0, 5).unwrap(),
+            Cron::parse("0 9 * * *").unwrap().next(0, 5).unwrap()
+        );
+    }
+
+    #[test]
+    fn iana_dst_gap_skips_nonexistent_wall_time() {
+        let times = next_for_config(
+            &json!({"cron":"30 2 * * *","timezone":"America/New_York"}),
+            t("2027-03-13T08:00:00Z"),
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            times,
+            vec![t("2027-03-15T06:30:00Z"), t("2027-03-16T06:30:00Z")]
+        );
+    }
+
+    #[test]
+    fn iana_dst_fold_keeps_both_utc_occurrences() {
+        let config = json!({"cron":"30 1 * * *","timezone":"America/New_York"});
+        assert_eq!(
+            next_for_config(&config, t("2027-11-07T04:00:00Z"), 3).unwrap(),
+            vec![
+                t("2027-11-07T05:30:00Z"),
+                t("2027-11-07T06:30:00Z"),
+                t("2027-11-08T06:30:00Z")
+            ]
+        );
+        assert_eq!(
+            next_for_config(&config, t("2027-11-07T05:30:00Z"), 1).unwrap(),
+            vec![t("2027-11-07T06:30:00Z")]
+        );
+    }
+
+    #[test]
+    fn schedule_requires_real_occurrence_but_skips_invalid_month_dates() {
+        let after = t("2027-02-01T00:00:00Z");
+        let impossible = json!({"cron":"0 9 31 2 *","timezone":"UTC"});
+        assert!(next_for_config(&impossible, after, 5).unwrap().is_empty());
+        assert!(next_required_for_config(&impossible, after)
+            .unwrap_err()
+            .starts_with("SCHEDULE_NO_OCCURRENCE"));
+
+        let every_month = json!({"cron":"0 9 31 * *","timezone":"UTC"});
+        assert_eq!(
+            next_required_for_config(&every_month, after).unwrap(),
+            t("2027-03-31T09:00:00Z")
+        );
+        // 日与周均指定时保留标准 OR 规则，二月31日不会屏蔽二月星期一。
+        let monday_in_february = json!({"cron":"0 9 31 2 1","timezone":"UTC"});
+        assert_eq!(
+            next_required_for_config(&monday_in_february, after).unwrap(),
+            t("2027-02-01T09:00:00Z")
+        );
     }
 }

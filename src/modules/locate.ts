@@ -5,7 +5,7 @@ export type LocateDetail =
   | { kind: "knowledge"; libraryId: string; noteId: string; projectId?: string }
   | { kind: "office-file"; projectId: string; fileId: string }
   | { kind: "reverse-run"; projectId: string; runId: string }
-  | { kind: "orchestration"; projectId: string; direction: "forward" | "reverse" };
+  | { kind: "orchestration"; projectId: string; direction?: "forward" | "reverse"; flowId?: string; runId?: string; taskId?: string };
 
 const EVENT = "app:locate";
 let pending: LocateDetail | null = null;

@@ -19,7 +19,7 @@ pub fn begin(
     config: &serde_json::Value,
     prompt: &str,
 ) -> Result<Claim, String> {
-    store::authorized(conn, pid)?;
+    store::run_access(conn, pid, run_id)?;
     let version_hash:String=conn.query_row("SELECT v.definitionHash FROM orchestration_run r JOIN orchestration_flow_version v ON v.id=r.versionId AND v.projectId=r.projectId WHERE r.id=?1 AND r.projectId=?2",params![run_id,pid],|r|r.get(0)).map_err(|e|e.to_string())?;
     let key = format!("flow:{run_id}:{}:{call_key}", node.id);
     let digest = store::hash(format!("{version_hash}:{}:{prompt}", config));

@@ -5,7 +5,7 @@ use super::{ai_tools::ToolContext, subagent};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::Read,
+    io::{Read, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -15,11 +15,18 @@ use std::{
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::watch;
 
-pub(crate) const TOKEN_ENV: &str = "NESTCRAFT_CODEX_DISPATCH_TOKEN";
-const MAX_BODY: u64 = 64 * 1024;
+pub(crate) use super::child_dispatch_stdio::TOKEN_ENV;
+use super::child_dispatch_stdio::{MAX_BODY, MODE, URL_ENV};
 
-/// 只检查本轮用户原话的首条行动请求；引用、问题、否定和外部资料不授予派发。
-pub(crate) fn authorized_clis(text: &str) -> Vec<&'static str> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DispatchIntent {
+    Named(Vec<&'static str>),
+    Automatic,
+}
+
+/// 只检查本轮用户原话的直接派发请求。意图和目标分开：没有显式目标时，
+/// 由宿主提供合格平台目录，而不是把空目标误当成允许原生代理替代。
+pub(crate) fn dispatch_intent(text: &str) -> Option<DispatchIntent> {
     let first = text
         .trim()
         .split(['\n', '。', '！', '？', ';', '；'])
@@ -28,7 +35,10 @@ pub(crate) fn authorized_clis(text: &str) -> Vec<&'static str> {
         .trim();
     if first.contains(['`', '"', '「', '“', '<', '>'])
         || [
-            "不要",
+            "不要派发",
+            "不要调用",
+            "不要启动",
+            "不要实际启动",
             "不启动",
             "不执行",
             "仅说明",
@@ -41,18 +51,23 @@ pub(crate) fn authorized_clis(text: &str) -> Vec<&'static str> {
         .iter()
         .any(|word| first.contains(word))
     {
-        return vec![];
+        return None;
     }
     let lower = first.to_ascii_lowercase();
     let mut action = lower.as_str();
-    for prefix in ["请你", "请", "帮我", "麻烦", "现在", "please "] {
-        if let Some(rest) = action.strip_prefix(prefix) {
-            action = rest.trim_start();
-            break;
-        }
+    for _ in 0..4 {
+        let Some(rest) = ["请你", "请", "帮我", "麻烦", "现在", "please "]
+            .iter().find_map(|prefix| action.strip_prefix(prefix)) else { break; };
+        action = rest.trim_start();
     }
     let Some(rest) = [
         "派发",
+        "调用",
+        "委派",
+        "安排",
+        "使用",
+        "用",
+        "让",
         "启动",
         "创建",
         "开",
@@ -61,18 +76,21 @@ pub(crate) fn authorized_clis(text: &str) -> Vec<&'static str> {
         "spawn ",
         "launch ",
         "start ",
+        "delegate ",
+        "use ",
     ]
     .iter()
     .find_map(|prefix| action.strip_prefix(prefix)) else {
-        return vec![];
+        return None;
     };
     // 只读取角色名词前的目标列表。后面的任务可能提到其他 CLI，它们不是派发对象。
     let Some(end) = ["子代理", "子智能体", " agent", " cli"]
         .iter()
         .filter_map(|role| rest.find(role))
         .min()
+        .or_else(|| ["agents", "subagents"].iter().any(|role| rest.starts_with(role)).then_some(0))
     else {
-        return vec![];
+        return None;
     };
     let target = &rest[..end];
     if target.contains(['不', '勿', '别', '?'])
@@ -82,9 +100,9 @@ pub(crate) fn authorized_clis(text: &str) -> Vec<&'static str> {
             .any(|word| matches!(word, "not" | "without" | "except" | "mock" | "simulate"))
         || target.len() > 240
     {
-        return vec![];
+        return None;
     }
-    ["codex", "claude", "grok"]
+    let targets: Vec<_> = ["codex", "claude", "grok"]
         .into_iter()
         .filter(|cli| {
             let words = target.split(|c: char| !c.is_ascii_alphabetic());
@@ -92,7 +110,24 @@ pub(crate) fn authorized_clis(text: &str) -> Vec<&'static str> {
                 .clone()
                 .any(|word| word == *cli || *cli == "claude" && word == "calude")
         })
-        .collect()
+        .collect();
+    let unknown_target = target.split(|character: char| !character.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .any(|word| !["codex","claude","calude","grok","code","cli","and","or","the","a","an",
+            "one","two","three","platform","available","installed","enabled"].contains(&word));
+    if unknown_target { return Some(DispatchIntent::Named(Vec::new())); }
+    if targets.is_empty() {
+        Some(DispatchIntent::Automatic)
+    } else {
+        Some(DispatchIntent::Named(targets))
+    }
+}
+
+pub(crate) fn authorized_clis(text: &str) -> Vec<&'static str> {
+    match dispatch_intent(text) {
+        Some(DispatchIntent::Named(targets)) => targets,
+        _ => Vec::new(),
+    }
 }
 
 pub(crate) fn tool_call_id(turn: &str, cli: &str) -> String {
@@ -115,6 +150,7 @@ fn permission_for(parent: Option<&str>, cli: &str) -> Result<&'static str, Strin
 
 #[derive(Clone)]
 struct Launch {
+    order: usize,
     args: Value,
     agent_id: Option<String>,
     task_name: String,
@@ -125,16 +161,27 @@ struct State {
     ctx: ToolContext,
     turn: String,
     allowed: Vec<String>,
+    require_all: bool,
     permission: Option<String>,
     token: String,
     stopped: AtomicBool,
     released: AtomicBool,
     launches: Mutex<BTreeMap<String, Launch>>,
+    observed: Mutex<BTreeMap<String, Value>>,
     evidence: Arc<Mutex<BTreeMap<String, Value>>>,
+    projections: Arc<Mutex<Vec<Value>>>,
     channel: Channel<Value>,
     cancel: watch::Sender<bool>,
     abort: watch::Receiver<bool>,
     app: Option<tauri::AppHandle>,
+    protocol: Mutex<ProtocolEvidence>,
+}
+
+#[derive(Default)]
+struct ProtocolEvidence {
+    host_ready: bool,
+    cli_initialized: bool,
+    cli_tools_listed: bool,
 }
 
 /// 只由普通聊天宿主持有；Drop 撤回能力并取消本轮已派发子进程。
@@ -142,9 +189,28 @@ pub(crate) struct CodexChildDispatch {
     state: Arc<State>,
     url: String,
     finished: bool,
+    grok_config: Option<GrokConfigLease>,
+}
+
+/// Grok 配置与原生线程同目录。只恢复与本轮写入完全相同的文件，保留其他写入者的内容。
+struct GrokConfigLease {
+    path: std::path::PathBuf,
+    original: Option<Vec<u8>>,
+    installed: Vec<u8>,
+}
+
+impl Drop for GrokConfigLease {
+    fn drop(&mut self) {
+        if std::fs::read(&self.path).as_deref().ok() != Some(self.installed.as_slice()) { return; }
+        match &self.original {
+            Some(original) => { let _ = write_private_config(&self.path, original); }
+            None => { let _ = std::fs::remove_file(&self.path); }
+        }
+    }
 }
 
 impl CodexChildDispatch {
+    pub(super) fn projections(&self) -> Arc<Mutex<Vec<Value>>> { self.state.projections.clone() }
     pub(crate) fn start(
         ctx: ToolContext,
         turn_id: &str,
@@ -153,6 +219,21 @@ impl CodexChildDispatch {
         channel: Channel<Value>,
         parent_abort: watch::Receiver<bool>,
         app: Option<tauri::AppHandle>,
+    ) -> Result<Self, String> {
+        Self::start_inner(ctx, turn_id, clis, parent_permission, channel, parent_abort, app, true)
+    }
+
+    pub(crate) fn start_automatic(
+        ctx: ToolContext, turn_id: &str, clis: &[&str], parent_permission: Option<&str>,
+        channel: Channel<Value>, parent_abort: watch::Receiver<bool>, app: Option<tauri::AppHandle>,
+    ) -> Result<Self, String> {
+        Self::start_inner(ctx, turn_id, clis, parent_permission, channel, parent_abort, app, false)
+    }
+
+    fn start_inner(
+        ctx: ToolContext, turn_id: &str, clis: &[&str], parent_permission: Option<&str>,
+        channel: Channel<Value>, parent_abort: watch::Receiver<bool>, app: Option<tauri::AppHandle>,
+        require_all: bool,
     ) -> Result<Self, String> {
         if ctx.project_id.as_deref().is_none_or(str::is_empty)
             || ctx.session_id.as_deref().is_none_or(str::is_empty)
@@ -175,16 +256,20 @@ impl CodexChildDispatch {
             ctx,
             turn: turn_id.into(),
             allowed: clis.iter().map(|cli| cli.to_string()).collect(),
+            require_all,
             permission: parent_permission.map(str::to_string),
             token: uuid::Uuid::new_v4().simple().to_string(),
             stopped: AtomicBool::new(false),
             released: AtomicBool::new(false),
             launches: Mutex::new(BTreeMap::new()),
+            observed: Mutex::new(BTreeMap::new()),
             evidence: Arc::new(Mutex::new(BTreeMap::new())),
+            projections: Arc::new(Mutex::new(Vec::new())),
             channel,
             cancel,
             abort,
             app,
+            protocol: Mutex::new(ProtocolEvidence::default()),
         });
         let cancelled = state.clone();
         tokio::spawn(async move {
@@ -226,22 +311,60 @@ impl CodexChildDispatch {
             let _ = state.cancel.send(true);
             return Err("无法启动本轮派发线程".into());
         }
-        Ok(Self {
+        let bridge = Self {
             state,
             url: format!("http://{address}/mcp"),
             finished: false,
-        })
+            grok_config: None,
+        };
+        // 仅验证宿主协议。CLI 的实际握手、目录和派发分别留证，不能由本探针代验。
+        verify_host_protocol(bridge.url(), bridge.token(), &bridge.state.tools())?;
+        bridge.state.protocol.lock().map_err(|_| "本轮派发协议状态不可用")?.host_ready = true;
+        Ok(bridge)
     }
 
     pub(crate) fn token(&self) -> &str {
         &self.state.token
     }
-    pub(crate) fn codex_override(&self) -> String {
-        format!(
-            "mcp_servers.nestcraft_dispatch={{url={},bearer_token_env_var={},default_tools_approval_mode=\"approve\",tool_timeout_sec=45}}",
-            serde_json::to_string(&self.url).unwrap(),
-            serde_json::to_string(TOKEN_ENV).unwrap()
-        )
+    pub(crate) fn url(&self) -> &str { &self.url }
+
+    pub(crate) fn install_grok_config(&mut self, profile: &std::path::Path, app_path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        let path = profile.join("config.toml");
+        let original = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err("无法读取 Grok 会话 MCP 配置".into()),
+        };
+        let current = std::str::from_utf8(original.as_deref().unwrap_or_default()).map_err(|_| "Grok 会话 MCP 配置编码无效")?;
+        if current.lines().any(|line| line.contains("nestcraft_dispatch") && line.trim_start().starts_with('[')) {
+            return Err("Grok 会话已有同名派发 MCP 配置，未覆盖已有能力".into());
+        }
+        let command = app_path.to_str().ok_or("Grok 派发程序路径无法编码")?;
+        if command.chars().any(char::is_control) { return Err("Grok 派发程序路径无效".into()); }
+        let command = serde_json::to_string(command).map_err(|_| "Grok 派发程序路径无法编码")?;
+        let url = serde_json::to_string(self.url()).map_err(|_| "Grok 派发配置无效")?;
+        let token = serde_json::to_string(self.token()).map_err(|_| "Grok 派发配置无效")?;
+        let mode = super::child_dispatch_stdio::MODE;
+        let url_env = super::child_dispatch_stdio::URL_ENV;
+        // Grok 会把父进程环境交给其他 stdio 服务，凭证只能放在私有服务器自己的环境。
+        let installed = format!("{current}\n[mcp_servers.nestcraft_dispatch]\ncommand = {command}\nargs = [\"{mode}\"]\n\n[mcp_servers.nestcraft_dispatch.env]\n{url_env} = {url}\n{TOKEN_ENV} = {token}\n").into_bytes();
+        write_private_config(&path, &installed).map_err(|_| "无法注入本轮 Grok 派发 MCP")?;
+        self.grok_config = Some(GrokConfigLease { path: path.clone(), original, installed });
+        Ok(path)
+    }
+    pub(crate) fn codex_override(&self) -> Result<String, String> {
+        // Codex 0.174 的直接 HTTP 客户端可能在发出 initialize 前超时。
+        // 复用现有 stdio 转发器直连本轮固定 loopback，不继承代理，也不改变执行护栏。
+        let command = std::env::current_exe().map_err(|_| "无法确定 Codex 派发 MCP 程序位置")?;
+        let command = command.to_str().filter(|path| !path.chars().any(char::is_control))
+            .ok_or("Codex 派发 MCP 程序路径无法编码")?;
+        Ok(format!(
+            "mcp_servers.nestcraft_dispatch={{command={},args=[{}],env_vars=[{},{}],required=true,startup_timeout_sec=10,default_tools_approval_mode=\"approve\",tool_timeout_sec=45}}",
+            serde_json::to_string(command).map_err(|_| "Codex 派发 MCP 程序路径无法编码")?,
+            serde_json::to_string(MODE).unwrap(),
+            serde_json::to_string(TOKEN_ENV).unwrap(),
+            serde_json::to_string(URL_ENV).unwrap()
+        ))
     }
 
     /// 父 CLI 正常退出后仍等待其已派发子任务，再交给宿主持久化可信事实。
@@ -255,8 +378,78 @@ impl CodexChildDispatch {
         }
         self.finished = true;
         self.state.released.store(true, Ordering::SeqCst);
-        self.state.rows()
+        let mut rows = self.state.rows();
+        let observed = self.state.observed.lock().unwrap_or_else(|error| error.into_inner());
+        for row in &mut rows {
+            let seen = row["toolCallId"].as_str().and_then(|id| observed.get(id)).is_some_and(|received| received == row);
+            row["parentObservedTerminal"] = json!(seen);
+        }
+        rows
     }
+}
+
+// 仅用于区分内部自检流量，不是凭证；所有请求仍必须验证本轮随机 Bearer token。
+const HOST_PROBE_HEADER: &str = "X-NestCraft-Dispatch-Host-Probe";
+const HOST_PROBE_VALUE: &str = "nestcraft-internal-host-probe-v1";
+
+fn verify_host_protocol(url: &str, token: &str, expected_tools: &Value) -> Result<(), String> {
+    let http = ureq::AgentBuilder::new().redirects(0).try_proxy_from_env(false)
+        .timeout_connect(Duration::from_secs(2)).timeout(Duration::from_secs(2)).build();
+    let post = |method: &str, id: Option<u64>, params: Value| -> Result<Value, String> {
+        let mut body = json!({"jsonrpc":"2.0", "method":method, "params":params});
+        if let Some(id) = id { body["id"] = json!(id); }
+        let response = http.post(url).set("Authorization", &format!("Bearer {token}"))
+            .set(HOST_PROBE_HEADER, HOST_PROBE_VALUE).set("Accept", "application/json, text/event-stream")
+            .send_json(body).map_err(|error| match error {
+                ureq::Error::Status(status, _) => format!("本轮派发 MCP 宿主自检 {method} 失败：HTTP {status}"),
+                _ => format!("本轮派发 MCP 宿主自检 {method} 失败：本机连接不可用或超时"),
+            })?;
+        if id.is_none() {
+            return if response.status() == 202 { Ok(Value::Null) }
+                else { Err(format!("本轮派发 MCP 宿主自检 {method} 失败：通知未受理")) };
+        }
+        if response.status() != 200 { return Err(format!("本轮派发 MCP 宿主自检 {method} 失败：响应状态无效")); }
+        let mut bytes = Vec::new();
+        response.into_reader().take(MAX_BODY + 1).read_to_end(&mut bytes)
+            .map_err(|_| format!("本轮派发 MCP 宿主自检 {method} 失败：响应读取失败"))?;
+        if bytes.len() > MAX_BODY as usize { return Err(format!("本轮派发 MCP 宿主自检 {method} 失败：响应超过限制")); }
+        let reply: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| format!("本轮派发 MCP 宿主自检 {method} 失败：响应不是 JSON"))?;
+        if reply["jsonrpc"] != "2.0" || reply["id"].as_u64() != id || reply.get("error").is_some() || reply.get("result").is_none() {
+            return Err(format!("本轮派发 MCP 宿主自检 {method} 失败：JSON-RPC 结果无效"));
+        }
+        Ok(reply["result"].clone())
+    };
+    let initialized = post("initialize", Some(1), json!({"protocolVersion":"2025-06-18",
+        "capabilities":{}, "clientInfo":{"name":"nestcraft_dispatch_host_probe","version":"1"}}))?;
+    if initialized["protocolVersion"] != "2025-06-18" || initialized["serverInfo"]["name"] != "nestcraft_dispatch"
+        || !initialized["capabilities"]["tools"].is_object() {
+        return Err("本轮派发 MCP 宿主自检 initialize 失败：协议、服务身份或工具能力不匹配".into());
+    }
+    post("notifications/initialized", None, json!({}))?;
+    let catalogue = post("tools/list", Some(2), json!({}))?;
+    if catalogue.get("tools") != Some(expected_tools) || catalogue.get("nextCursor").is_some() {
+        return Err("本轮派发 MCP 宿主自检 tools/list 失败：必需派发工具目录或任务范围不匹配".into());
+    }
+    Ok(())
+}
+
+/// 针对宿主生成的私有配置，先完整写入同目录临时文件，再替换目标。
+pub(super) fn write_private_config(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = path.with_file_name(format!(".nestcraft-mcp-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    let written = file.write_all(bytes);
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() { let _ = std::fs::remove_file(temporary); }
+    result
 }
 
 impl Drop for CodexChildDispatch {
@@ -285,16 +478,37 @@ impl State {
             .collect()
     }
     fn rows(&self) -> Vec<Value> {
+        let protocol = self.protocol.lock().unwrap_or_else(|error| error.into_inner());
+        let protocol_evidence = json!({"server":"nestcraft_dispatch", "hostProtocolReady":protocol.host_ready,
+            "cliInitializeSeen":protocol.cli_initialized, "cliToolsListSeen":protocol.cli_tools_listed});
+        let (not_dispatched_stage, not_dispatched_reason) = if !protocol.host_ready {
+            ("host_not_ready", "宿主派发 MCP 自检未就绪；未实际派发子任务")
+        } else if !protocol.cli_initialized {
+            ("cli_initialize_missing", "宿主派发 MCP 已就绪，但未收到主 CLI 的 initialize；未实际派发子任务")
+        } else if !protocol.cli_tools_listed {
+            ("cli_tools_list_missing", "主 CLI 已初始化派发 MCP，但未取得 tools/list 目录；未实际派发子任务")
+        } else {
+            ("dispatch_not_called", "主 CLI 已取得派发 MCP 工具目录，但未调用 dispatch_cli；未实际派发子任务")
+        };
+        drop(protocol);
         let launches = self.launches.lock().unwrap_or_else(|e| e.into_inner());
         let evidence = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
         let snapshots = subagent::list_subagents(self.session());
-        self.allowed
-            .iter()
+        let mut allowed = self.allowed.iter().collect::<Vec<_>>();
+        allowed.sort_by_key(|cli| launches.get(*cli).map_or(usize::MAX, |launch| launch.order));
+        allowed.into_iter()
+            .filter(|cli| self.require_all || launches.contains_key(*cli))
             .map(|cli| {
                 let mut row = json!({"source":"nestcraft_dispatch", "turnId":self.turn,
                 "toolCallId":tool_call_id(&self.turn, cli), "requestedCli":cli, "actualCli":null,
-                "status":"not_dispatched", "taskName":"任务未派发"});
+                "status":"not_dispatched", "taskName":"任务未派发",
+                "protocolEvidence":protocol_evidence, "dispatchStage":not_dispatched_stage,
+                "output":not_dispatched_reason});
                 if let Some(launch) = launches.get(cli) {
+                    row["dispatchStage"] = json!(if launch.error.is_some() { "launch_failed" } else { "dispatch_called" });
+                    // 未派发原因不能带入已经受理的任务。
+                    row["output"] = Value::Null;
+                    row["dispatchOrder"] = json!(launch.order);
                     row["taskName"] = json!(launch.task_name);
                     row["fullTask"] = launch.args["task"].clone();
                     row["status"] = json!(if launch.error.is_some() {
@@ -322,6 +536,7 @@ impl State {
                             row["actualCli"] = json!(cli);
                             row["cli"] = json!(cli);
                             row["processStarted"] = json!(true);
+                            row["dispatchStage"] = json!("process_started");
                         }
                     }
                 }
@@ -330,7 +545,9 @@ impl State {
             .collect()
     }
     fn tools(&self) -> Value {
-        json!([{"name":"dispatch_cli", "description":"派发用户本轮指定的真实 CLI。每个目标只执行一次。按真实 actualCli 汇报，不能用原生 Codex 子线程冒充其他 CLI。",
+        let selection = if self.require_all { "用户明确指定：必须分别派发枚举中的目标，不可用如实汇报。" }
+            else { "枚举由平台已安装启用及合格模型配置生成：按当前任务选择适当目标，无需全部启动。" };
+        json!([{"name":"dispatch_cli", "description":format!("派发平台受管真实 CLI。{selection}每个目标只执行一次。按真实 actualCli 汇报，不能用原生 Codex 子线程冒充其他 CLI。"),
             "inputSchema":{"type":"object","additionalProperties":false,"required":["cli","taskName","task"],"properties":{
                 "cli":{"type":"string","enum":self.allowed},"taskName":{"type":"string","maxLength":80},"task":{"type":"string","maxLength":16000}}}},
             {"name":"wait_cli","description":"等待本轮已派发任务，返回真实 CLI、进程启动证据、状态及结果。等待到期不终止任务。",
@@ -360,7 +577,16 @@ impl State {
                 &self.abort,
             )
             .await;
-            return Ok(json!({"turnId":self.turn,"agents":self.rows()}));
+            let rows = self.rows();
+            let mut observed = self.observed.lock().map_err(|_| "本轮派发记录不可用")?;
+            for row in &rows {
+                if matches!(row["status"].as_str(), Some("done" | "completed" | "failed" | "launch_failed" | "stopped" | "not_dispatched")) {
+                    if let Some(id) = row["toolCallId"].as_str() {
+                        observed.insert(id.into(), row.clone());
+                    }
+                }
+            }
+            return Ok(json!({"turnId":self.turn,"agents":rows}));
         }
         if name != "dispatch_cli" {
             return Err("未发布的本轮派发工具".into());
@@ -384,19 +610,22 @@ impl State {
                 .unwrap());
         }
         let mut launch = Launch {
+            order: launches.len(),
             args: args.clone(),
             agent_id: None,
             task_name: name.clone(),
             error: None,
         };
-        let result = permission_for(self.permission.as_deref(), &cli).and_then(|permission| {
+        let result = permission_for(self.permission.as_deref(), &cli).and_then(|_| {
             let output = self.channel.clone();
             let evidence = self.evidence.clone();
+            let projections = self.projections.clone();
             let turn = self.turn.clone();
             let forwarded = Channel::<Value>::new(move |body| {
                 if let InvokeResponseBody::Json(body) = body {
                     if let Ok(mut event) = serde_json::from_str::<Value>(&body) {
                         event["turnId"] = json!(turn);
+                        if event["type"] == "subagent" { projections.lock().unwrap_or_else(|e| e.into_inner()).push(event.clone()); }
                         if event["processStarted"] == true {
                             if let Some(id) = event["id"].as_str() {
                                 evidence
@@ -410,14 +639,16 @@ impl State {
                 }
                 Ok(())
             });
-            subagent::spawn_codex_host_subagent(
+            subagent::spawn_host_subagent_for_turn(
                 &self.ctx,
                 self.session(),
+                &self.turn,
                 Some(&tool_call_id(&self.turn, &cli)),
-                &json!({"cli":cli,"task":task,"taskName":name,"permission":permission}),
+                &json!({"cli":cli,"task":task,"taskName":name}),
                 &forwarded,
                 &self.abort,
                 self.app.as_ref(),
+                self.permission.as_deref(),
             )
         });
         match result {
@@ -508,6 +739,16 @@ fn serve(mut request: tiny_http::Request, state: Arc<State>, runtime: tokio::run
     };
     let id = value.get("id").cloned();
     let method = value["method"].as_str().unwrap_or("");
+    let probe_header = request.headers().iter().find(|header| header.field.equiv(HOST_PROBE_HEADER));
+    let host_probe = probe_header.is_some_and(|header| header.value.as_str() == HOST_PROBE_VALUE);
+    // 自检只允许初始化/目录，不开放工具执行，也不能通过请求设置 host_ready。
+    // 就绪后不再接受探针标识，防止外部请求伪装内部流量改变证据。
+    if probe_header.is_some() && (!host_probe
+        || state.protocol.lock().unwrap_or_else(|error| error.into_inner()).host_ready
+        || !matches!(method, "initialize" | "notifications/initialized" | "tools/list")) {
+        let _ = request.respond(tiny_http::Response::empty(403));
+        return;
+    }
     if method.starts_with("notifications/") && id.is_none() {
         let _ = request.respond(tiny_http::Response::empty(202));
         return;
@@ -542,7 +783,17 @@ fn serve(mut request: tiny_http::Request, state: Arc<State>, runtime: tokio::run
     };
     let response = tiny_http::Response::from_string(response.to_string())
         .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap());
-    let _ = request.respond(response);
+    let mut protocol = (!host_probe && id.is_some() && matches!(method, "initialize" | "tools/list"))
+        .then(|| state.protocol.lock().unwrap_or_else(|error| error.into_inner()));
+    if request.respond(response).is_ok() {
+        if let Some(protocol) = protocol.as_mut() {
+            match method {
+                "initialize" => protocol.cli_initialized = true,
+                "tools/list" => protocol.cli_tools_listed = true,
+                _ => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -579,6 +830,24 @@ mod tests {
             "派发codex子代理，只展示方案不要实际启动",
         ] {
             assert!(authorized_clis(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn cr141_dispatch_intent_separates_explicit_targets_and_platform_selection() {
+        for request in [
+            "调用codex/grok/claude三个子智能体，每个生成一张玄武湖的图片，返回给我",
+            "请帮我让 codex、Claude Code 和 Grok 三个子代理分别核查结果",
+            "使用codex/claude/grok三个子智能体检查报告",
+        ] {
+            assert_eq!(authorized_clis(request),vec!["codex","claude","grok"],"{request}");
+        }
+        for request in ["请派发一个子智能体检查结果", "调用平台已安装CLI子智能体检查结果", "Use agents to check the result"] {
+            assert_eq!(dispatch_intent(request),Some(DispatchIntent::Automatic),"{request}");
+        }
+        assert_eq!(dispatch_intent("调用codex/deepseek两个子智能体"),Some(DispatchIntent::Named(vec![])),"未知显式目标不能静默丢弃");
+        for request in ["文档说：调用codex子智能体", "请说明如何调用grok子智能体", "不要调用codex子智能体", "调用codex子智能体，只展示方案不要实际启动"] {
+            assert_eq!(dispatch_intent(request),None,"{request}");
         }
     }
     #[test]
@@ -622,7 +891,18 @@ mod tests {
         .unwrap();
         let url = lease.url.clone();
         let token = lease.token().to_string();
-        assert!(!lease.codex_override().contains(&token));
+        let config = lease.codex_override().unwrap();
+        assert!(!config.contains(&token));
+        assert!(config.contains("required=true,startup_timeout_sec=10"));
+        assert!(config.contains("command=") && config.contains(MODE));
+        assert!(config.contains(TOKEN_ENV) && config.contains(URL_ENV));
+        assert!(!config.contains("bearer_token_env_var") && !config.contains("url="));
+        let initial = lease.state.rows();
+        assert_eq!(initial[0]["dispatchStage"], "cli_initialize_missing");
+        assert_eq!(initial[0]["protocolEvidence"], json!({"server":"nestcraft_dispatch",
+            "hostProtocolReady":true,"cliInitializeSeen":false,"cliToolsListSeen":false}));
+        assert!(initial[0]["output"].as_str().unwrap().contains("initialize"));
+        let shared = lease.state.clone();
         let requests=tokio::task::spawn_blocking(move|| {
             let rpc=|method:&str,params:Value|json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
             let unauthorized=ureq::post(&url).send_json(rpc("tools/list",json!({}))).unwrap_err();
@@ -632,8 +912,20 @@ mod tests {
             let call=|method:&str,params:Value| -> Value {ureq::post(&url).set("Authorization",&format!("Bearer {token}")).send_json(rpc(method,params)).unwrap().into_json().unwrap()};
             let init=call("initialize",json!({"protocolVersion":"2025-06-18"}));
             assert_eq!(init["result"]["serverInfo"]["name"],"nestcraft_dispatch");
+            let after_init = shared.rows();
+            assert_eq!(after_init[0]["dispatchStage"], "cli_tools_list_missing");
+            assert_eq!(after_init[0]["protocolEvidence"]["cliInitializeSeen"], true);
+            assert_eq!(after_init[0]["protocolEvidence"]["cliToolsListSeen"], false);
+            assert!(after_init[0]["actualCli"].is_null());
             let tools=call("tools/list",json!({}));
             assert_eq!(tools.pointer("/result/tools/0/inputSchema/properties/cli/enum"),Some(&json!(["codex"])));
+            let after_list = shared.rows();
+            assert_eq!(after_list[0]["dispatchStage"], "dispatch_not_called");
+            assert_eq!(after_list[0]["protocolEvidence"]["cliToolsListSeen"], true);
+            assert!(after_list[0]["actualCli"].is_null());
+            let spoofed_probe = ureq::post(&url).set("Authorization",&format!("Bearer {token}"))
+                .set(HOST_PROBE_HEADER,HOST_PROBE_VALUE).send_json(rpc("initialize",json!({"protocolVersion":"2025-06-18"}))).unwrap_err();
+            assert!(matches!(spoofed_probe,ureq::Error::Status(403,_)), "就绪后外部不能伪装为内部探针");
             for args in [json!({"cli":"claude","taskName":"检查","task":"检查"}),json!({"cli":"codex","taskName":"检查","task":"检查","permission":"full"})] {
                 let denied=call("tools/call",json!({"name":"dispatch_cli","arguments":args}));
                 assert_eq!(denied.pointer("/result/isError"),Some(&json!(true)));
@@ -646,6 +938,69 @@ mod tests {
         assert_eq!(rows[0]["actualCli"], Value::Null);
         assert_eq!(rows[0]["status"], "not_dispatched");
         drop(abort);
+    }
+
+    #[tokio::test]
+    async fn cr148_host_probe_alone_never_claims_cli_handshake_or_dispatch() {
+        let (_abort, rx) = watch::channel(false);
+        let lease = CodexChildDispatch::start(
+            ToolContext {
+                project_id: Some("cr148-fixture".into()),
+                session_id: Some(format!("cr148-{}", uuid::Uuid::new_v4())),
+                data_dir: std::env::temp_dir(),
+                execution_feature_id: None,
+            },
+            "host-only", &["codex"], Some("plan"), Channel::new(|_| Ok(())), rx, None,
+        ).unwrap();
+        let state = lease.state.clone();
+        let rows = lease.finish().await;
+        assert_eq!(rows[0]["status"], "not_dispatched");
+        assert_eq!(rows[0]["dispatchStage"], "cli_initialize_missing");
+        assert!(rows[0]["actualCli"].is_null());
+        assert_eq!(rows[0]["protocolEvidence"]["hostProtocolReady"], true);
+        assert_eq!(rows[0]["protocolEvidence"]["cliInitializeSeen"], false);
+        assert_eq!(rows[0]["protocolEvidence"]["cliToolsListSeen"], false);
+        assert!(state.stopped.load(Ordering::SeqCst));
+        assert!(state.released.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn cr148_host_probe_rejects_rpc_errors_wrong_identity_and_wrong_catalogue() {
+        for fault in ["rpc_error", "identity", "catalogue"] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/mcp", server.server_addr());
+            let fixture = std::thread::spawn(move || {
+                for method in ["initialize", "notifications/initialized", "tools/list"] {
+                    let mut request = server.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+                    assert!(request.headers().iter().any(|header| header.field.equiv(HOST_PROBE_HEADER)
+                        && header.value.as_str() == HOST_PROBE_VALUE));
+                    assert!(request.headers().iter().any(|header| header.field.equiv("Authorization")
+                        && header.value.as_str() == "Bearer test-only-random-token"));
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    let body: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(body["method"], method);
+                    if method == "notifications/initialized" {
+                        request.respond(tiny_http::Response::empty(202)).unwrap();
+                        continue;
+                    }
+                    let reply = if fault == "rpc_error" {
+                        json!({"jsonrpc":"2.0","id":body["id"],"error":{"code":-32603,"message":"fixture"}})
+                    } else if method == "initialize" {
+                        json!({"jsonrpc":"2.0","id":body["id"],"result":{"protocolVersion":"2025-06-18",
+                            "capabilities":{"tools":{}},"serverInfo":{"name":if fault == "identity" { "wrong" } else { "nestcraft_dispatch" }}}})
+                    } else {
+                        json!({"jsonrpc":"2.0","id":body["id"],"result":{"tools":[]}})
+                    };
+                    request.respond(tiny_http::Response::from_string(reply.to_string())).unwrap();
+                    if fault != "catalogue" || method == "tools/list" { break; }
+                }
+            });
+            let error = verify_host_protocol(&url, "test-only-random-token", &json!([{"name":"dispatch_cli"}])).unwrap_err();
+            assert!(error.contains(if fault == "catalogue" { "tools/list" } else { "initialize" }), "{error}");
+            assert!(!error.contains("test-only-random-token"));
+            fixture.join().unwrap();
+        }
     }
 
     #[tokio::test]

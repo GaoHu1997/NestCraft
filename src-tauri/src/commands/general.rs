@@ -261,7 +261,7 @@ fn load_avatar(conn: &rusqlite::Connection, dir: &std::path::Path) -> Result<Opt
 }
 
 #[tauri::command]
-pub fn get_avatar_image(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+pub fn get_avatar_image(_app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     let dir = crate::storage_layout::category("avatar")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -302,7 +302,7 @@ fn save_avatar_inner(conn: &rusqlite::Connection, dir: &std::path::Path, data_ur
 }
 
 #[tauri::command]
-pub fn set_avatar_image(app: tauri::AppHandle, data_url: String, original_name: Option<String>) -> Result<serde_json::Value, String> {
+pub fn set_avatar_image(_app: tauri::AppHandle, data_url: String, original_name: Option<String>) -> Result<serde_json::Value, String> {
     let _ = original_name;
     let dir = crate::storage_layout::category("avatar")?;
     let guard = db::conn()?;
@@ -311,7 +311,7 @@ pub fn set_avatar_image(app: tauri::AppHandle, data_url: String, original_name: 
 
 /// 风格与新图片作为一次提交；data_url 缺省时保留已有图片。
 #[tauri::command]
-pub fn save_avatar(app: tauri::AppHandle, data_url: Option<String>, style: String) -> Result<serde_json::Value, String> {
+pub fn save_avatar(_app: tauri::AppHandle, data_url: Option<String>, style: String) -> Result<serde_json::Value, String> {
     let dir = crate::storage_layout::category("avatar")?;
     let guard = db::conn()?;
     save_avatar_inner(guard.as_ref().ok_or("db not initialized")?, &dir, data_url.as_deref(), Some(&style))
@@ -341,7 +341,7 @@ pub fn validate_avatar_payload(mime: &str, payload: &[u8]) -> Result<(), String>
 /// CR-051 r6：读取已应用头像的 data URL（「更换头像」弹窗重开时据此继续拖动/缩放调整）。
 /// 只读取本命令自己写入的 app_data/avatar/ 下文件；引用失效返回 null。
 #[tauri::command]
-pub fn avatar_image_data(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub fn avatar_image_data(_app: tauri::AppHandle) -> Result<Option<String>, String> {
     let dir = crate::storage_layout::category("avatar")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -365,7 +365,7 @@ fn base64_encode(data: &[u8]) -> String {
 
 /// CR-051 r6：清除自定义头像，回落品牌 Logo。
 #[tauri::command]
-pub fn clear_avatar_image(app: tauri::AppHandle) -> Result<(), String> {
+pub fn clear_avatar_image(_app: tauri::AppHandle) -> Result<(), String> {
     let dir = crate::storage_layout::category("avatar")?;
     let guard = db::conn()?;
     clear_avatar_inner(guard.as_ref().ok_or("db not initialized")?, &dir)

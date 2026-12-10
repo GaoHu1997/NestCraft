@@ -13,12 +13,19 @@ fn q(s: &str) -> String {
     )
 }
 
-fn grok_prompt(stdin: &mut impl BufRead) -> String {
+fn grok_prompt(stdin: &mut impl BufRead, model: &str) -> String {
     let mut line = String::new();
-    for (method, result) in [("initialize", r#"{"protocolVersion":1}"#), ("session/new", r#"{"sessionId":"fixture-grok"}"#)] {
+    let session = format!(r#"{{"sessionId":"fixture-grok","models":{{"availableModels":[{{"modelId":{}}}]}}}}"#, q(model));
+    for (id, method, result) in [
+        (1, "initialize", r#"{"protocolVersion":1}"#),
+        (2, "session/new", session.as_str()),
+        (3, "session/set_model", "{}"),
+    ] {
         line.clear();
         assert!(stdin.read_line(&mut line).unwrap() > 0 && line.contains(method));
-        let id = if method == "initialize" { 1 } else { 2 };
+        if method == "session/set_model" {
+            assert!(line.contains(&format!("\"modelId\":{}", q(model))));
+        }
         println!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#);
         std::io::stdout().flush().unwrap();
     }
@@ -98,7 +105,7 @@ fn main() {
     let mut stdin = std::io::stdin().lock();
     let prompt = if cli == "grok" {
         assert_eq!(args.last().map(String::as_str), Some("stdio"));
-        grok_prompt(&mut stdin)
+        grok_prompt(&mut stdin, model)
     } else {
         let mut prompt = String::new();
         stdin.read_to_string(&mut prompt).unwrap();
@@ -171,15 +178,15 @@ fn main() {
                 stdin.read_line(&mut decision).unwrap();
                 if !decision.contains("\"optionId\":\"one\"") {
                     assert!(decision.contains("\"optionId\":\"no\""));
-                    println!(r#"{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"cancelled"}}}}"#);
+                    println!(r#"{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"cancelled"}}}}"#);
                     return;
                 }
             }
             println!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"fixture-grok","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":{}}}}}}}}}"#, q(&text));
             if status == "error" {
-                println!(r#"{{"jsonrpc":"2.0","id":3,"error":{{"code":-32603,"message":"fixture failure"}}}}"#);
+                println!(r#"{{"jsonrpc":"2.0","id":4,"error":{{"code":-32603,"message":"fixture failure"}}}}"#);
             } else {
-                println!(r#"{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"end_turn"}}}}"#);
+                println!(r#"{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"end_turn"}}}}"#);
             }
         }
     }

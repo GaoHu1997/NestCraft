@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>会话工作区 · UI-CR146-v1.1</title>
+<link rel="stylesheet" href="../../tokens.css"><link rel="stylesheet" href="../../base.css">
+<link rel="stylesheet" href="./style.css"><script defer src="../../scrollbar.js"></script><script defer src="./app.js"></script>
+</head><body>
+<header class="review"><a href="../../../文档/UI-CR146-输入框与工作区信息重排.md">UI-CR146 · 工作区与用量</a><div>
+<select id="scene" aria-label="设计情景"><option value="local">本地 · 新会话</option><option value="draft">Worktree · 待创建</option><option value="creating">Worktree · 创建中</option><option value="ready">Worktree · 已创建</option><option value="missing">Worktree · 目录失效</option><option value="failed">Worktree · 创建失败</option><option value="used">本地 · 已有历史</option><option value="unavailable">Git 无提交</option><option value="unsupported">非编码会话</option></select>
+<select id="stats-fixture" aria-label="统计样例"><option value="full">统计 · 完整数据</option><option value="partial">统计 · 部分上报</option><option value="large">统计 · 长数值</option><option value="empty">统计 · 未上报</option></select><button id="layout" type="button">切换侧栏</button><button id="theme" type="button">切换深色</button>
+</div></header>
+<main class="chat" id="chat" data-layout="workbench">
+<header class="chat-heading"><div class="project">预约服务<span>/</span><strong>新会话</strong></div><button id="new" class="icon-button" type="button" title="新会话" aria-label="新会话"></button></header>
+<section class="messages" aria-label="会话内容"><div class="welcome"><img src="../../../brand-assets-v2/logo-sail.png" alt="栖造"><h1>从一个想法开始</h1><p>描述目标，一起把它变成结果。</p></div></section>
+<section class="composer-area" aria-label="会话输入区域">
+<div class="workspace-line" id="workspace-line" aria-label="工作区信息">
+<button id="placement" type="button" aria-haspopup="dialog" aria-expanded="false"></button>
+<div class="workspace-detail"><span id="state" role="status"></span><button id="repository" type="button" aria-haspopup="dialog" aria-expanded="false"></button></div>
+</div>
+<div class="composer">
+<textarea id="prompt" rows="3" aria-label="会话输入" placeholder="描述你想构建的内容…"></textarea>
+<div class="toolbar"><div class="runtime-controls"><button class="icon-button" type="button" aria-label="添加附件" id="add"></button><span class="divider"></span><button type="button" class="runtime" title="运行时：栖造"><img src="../../../brand-assets-v2/logo-sail.png" alt=""><span>栖造</span></button><button type="button" class="permission" title="受限权限" id="permission"></button></div><div class="send-controls"><button type="button" class="model" title="示例模型：GPT-6.1 · High"><span>GPT-6.1</span><span class="effort">High</span><span id="model-arrow"></span></button><button id="send" type="button" aria-label="发送"></button></div></div>
+</div>
+<div class="stats-line" id="stats-line" aria-label="会话与用量统计"></div>
+<div class="error" id="error" role="alert" hidden></div>
+</section>
+</main>
+<div class="popover" id="popover" role="dialog" aria-label="工作区" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+</body></html>

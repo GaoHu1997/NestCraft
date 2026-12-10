@@ -203,11 +203,22 @@ function SheetPane({ blocks, editing, onEdit }: { blocks: DocBlock[]; editing: b
   const columns = Math.max(3, table.head.length, ...table.rows.map(r => r.length));
   const raw = cellRaw(table, row, col);
   const update = (value: string) => {
-    const next = JSON.parse(JSON.stringify(blocks)) as DocBlock[], t = next[item.index] as TableBlock;
+    const updated = { ...table };
     const cell = `${columnName(col)}${row + 1}`;
-    if (t.formula) delete t.formula[cell];
-    if (row === 0) t.head[col] = value;
-    else t.rows[row - 1][col] = value;
+    if (table.formula?.[cell] !== undefined) {
+      updated.formula = { ...table.formula };
+      delete updated.formula[cell];
+    }
+    if (row === 0) {
+      updated.head = table.head.slice();
+      updated.head[col] = value;
+    } else {
+      updated.rows = table.rows.slice();
+      updated.rows[row - 1] = table.rows[row - 1].slice();
+      updated.rows[row - 1][col] = value;
+    }
+    const next = blocks.slice();
+    next[item.index] = updated;
     onEdit(next);
   };
   return <div className="office-sheet"><div className="office-formula"><span className="office-cell-name">{columnName(col)}{row + 1}</span><label htmlFor="office-formula-input">fx</label><input id="office-formula-input" className="input" value={raw} readOnly={!editing} onChange={event => update(event.target.value)} aria-label={`公式条：${columnName(col)}${row + 1}`} /></div>
@@ -226,8 +237,10 @@ function SlidesPane({ scopeId, blocks, editing, onEdit }: { scopeId: string; blo
   const index = Math.max(0, Math.min(cur, (slides?.pages.length ?? 0) - 1)), page = slides?.pages[index];
   if (!slides || !page) return <Empty title="暂无已接受页面" desc="接受候选页后在这里编辑" />;
   const update = (key: "title" | "bullets", value: string) => {
-    const next = JSON.parse(JSON.stringify(blocks)) as DocBlock[], block = next[blockIndex] as Extract<DocBlock, { t: "slides" }>;
-    if (key === "title") block.pages[index].title = value; else block.pages[index].bullets = value.split("\n");
+    const pages = slides.pages.slice();
+    pages[index] = key === "title" ? { ...page, title: value } : { ...page, bullets: value.split("\n") };
+    const next = blocks.slice();
+    next[blockIndex] = { ...slides, pages };
     onEdit(next);
   };
   return <div className="office-presentation pane-container" ref={layoutRef} style={{ gridTemplateColumns: `${thumbnails.overlay ? 0 : thumbnails.width}px minmax(0,1fr)` }}><nav {...thumbnails.paneProps} className={`${thumbnails.paneProps.className} office-thumbnails`} style={thumbnails.style} aria-label="幻灯片缩略图"><ResizeHandle pane={thumbnails} label="幻灯片缩略图" />{slides.pages.map((p, i) => <button key={i} className={`office-thumbnail ${i === index ? "selected" : ""}`} aria-label={`第${i + 1}页 ${p.title}`} aria-pressed={i === index} onClick={() => setCur(i)}><small>{i + 1}</small><b>{p.title}</b><span>{p.bullets.join("\n").slice(0, 48)}</span></button>)}</nav>

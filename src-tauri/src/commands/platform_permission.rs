@@ -28,20 +28,29 @@ impl Policy {
         if session.runner != "platform" {
             return Err("会话运行时已变更，请重新发送".into());
         }
+        let stored = super::policy::Permission::from_stored(session.permission_mode.as_deref())?;
+        if let Some(requested) = requested {
+            if !matches!(requested, "readonly" | "limited" | "full")
+                || super::policy::Permission::try_parse(Some(requested))? != stored {
+                return Err("平台会话权限已变更，请重新选择权限后发送".into());
+            }
+        }
         if session.session_role != "ordinary" {
             return Ok(Self::Legacy);
         }
-        let Some(stored) = super::super::chat::stored_platform_permission(session.permission_mode.as_deref())? else {
-            return Ok(Self::Legacy);
-        };
-        if requested.is_some_and(|value| value != stored) {
-            return Err("平台会话权限已变更，请重新选择权限后发送".into());
-        }
         match stored {
-            "readonly" => Ok(Self::Readonly),
-            "limited" => Ok(Self::Limited),
-            "full" => Ok(Self::Full),
-            _ => Err("平台会话权限无效，请重新选择".into()),
+            super::policy::Permission::Readonly => Ok(Self::Readonly),
+            super::policy::Permission::Limited => Ok(Self::Limited),
+            super::policy::Permission::Full => Ok(Self::Full),
+        }
+    }
+
+    pub(super) fn frozen_mode(self) -> Option<super::policy::Permission> {
+        match self {
+            Self::Legacy => None,
+            Self::Readonly => Some(super::policy::Permission::Readonly),
+            Self::Limited => Some(super::policy::Permission::Limited),
+            Self::Full => Some(super::policy::Permission::Full),
         }
     }
 
@@ -70,23 +79,36 @@ fn readonly_tool(name: &str) -> bool {
         | "knowledge_links" | "knowledge_entities" | "knowledge_graph" | "knowledge_cards"
         | "memory_search" | "memory_list" | "profile_get"
         | "context_status" | "search_context" | "read_context" | "list_subagents"
+        | "image_artifact_read"
     )
 }
 
 pub(super) const APPROVAL_PREFIX: &str = "platform-";
 const REVIEW_LIMIT: usize = 16 * 1024;
 const REVIEW_ERROR: &str = "无法完整、安全地展示工具参数，操作未执行";
-static PENDING: Mutex<BTreeMap<String, oneshot::Sender<bool>>> = Mutex::new(BTreeMap::new());
+struct PendingRequest {
+    session_id: String,
+    abort: watch::Receiver<bool>,
+    sender: oneshot::Sender<bool>,
+}
+static PENDING: Mutex<BTreeMap<String, PendingRequest>> = Mutex::new(BTreeMap::new());
 
-pub(super) fn answer(id: &str, decision: &str) -> Result<(), String> {
+pub(super) fn answer(session_id: &str, id: &str, decision: &str) -> Result<(), String> {
     let allow = match decision {
         "allowOnce" => true,
         "deny" => false,
         _ => return Err("无效的工具审批决定".into()),
     };
-    let answer = PENDING.lock().map_err(|_| "审批状态不可用")?
-        .remove(id).ok_or("该审批请求已结束")?;
-    answer.send(allow).map_err(|_| "该审批请求已结束".into())
+    let mut requests = PENDING.lock().map_err(|_| "审批状态不可用")?;
+    let request = requests.get(id).ok_or("该审批请求已结束")?;
+    if session_id.is_empty() || request.session_id != session_id {
+        return Err("该审批不属于当前会话".into());
+    }
+    let stopped = *request.abort.borrow();
+    let request = requests.remove(id).ok_or("该审批请求已结束")?;
+    drop(requests);
+    if stopped { return Err("会话已停止，该审批已失效".into()); }
+    request.sender.send(allow).map_err(|_| "该审批请求已结束".into())
 }
 
 // Normalize to the same complete object shown in the card and passed to the executor.
@@ -142,7 +164,11 @@ fn collect_review_text(value: &Value, decoded: &mut String) -> bool {
 
 struct Pending<'a> {
     id: String,
+    session_id: &'a str,
+    turn_id: &'a str,
+    tool_id: &'a str,
     channel: &'a Channel<Value>,
+    abort: watch::Receiver<bool>,
     status: &'static str,
 }
 
@@ -151,17 +177,24 @@ impl Drop for Pending<'_> {
         if let Ok(mut requests) = PENDING.lock() {
             requests.remove(&self.id);
         }
-        let _ = self.channel.send(json!({"type":"approvalSettled", "requestId":self.id, "status":self.status}));
+        let status = if *self.abort.borrow() && !matches!(self.status, "allowed" | "denied") {
+            "cancelled"
+        } else { self.status };
+        let _ = self.channel.send(json!({"type":"approvalSettled", "requestId":self.id,
+            "sessionId":self.session_id, "turnId":self.turn_id, "toolId":self.tool_id, "status":status}));
     }
 }
 
 pub(super) async fn approve(
     channel: &Channel<Value>,
     abort: &watch::Receiver<bool>,
+    session_id: &str,
+    turn_id: &str,
+    tool_id: &str,
     name: &str,
     input: &str,
 ) -> Result<(), &'static str> {
-    approve_with_timeout(channel, abort, name, input, Duration::from_secs(300)).await
+    approve_with_timeout(channel, abort, session_id, turn_id, tool_id, name, input, Duration::from_secs(300)).await
 }
 
 #[cfg(test)]
@@ -171,6 +204,9 @@ mod tests;
 async fn approve_with_timeout(
     channel: &Channel<Value>,
     abort: &watch::Receiver<bool>,
+    session_id: &str,
+    turn_id: &str,
+    tool_id: &str,
     name: &str,
     input: &str,
     timeout: Duration,
@@ -178,33 +214,54 @@ async fn approve_with_timeout(
     if *abort.borrow() {
         return Err("会话已停止，工具未执行");
     }
-    if name.is_empty() || name.len() > 256 || !safe_text(name) {
+    if [session_id, turn_id, tool_id, name].iter().any(|value|
+        value.is_empty() || value.len() > 256 || !safe_text(value)
+    ) {
         return Err(REVIEW_ERROR);
     }
+    let input = reviewable_input(input)?;
     let id = format!("{APPROVAL_PREFIX}{}", uuid::Uuid::new_v4());
     let (sender, receiver) = oneshot::channel();
-    PENDING.lock().map_err(|_| "审批状态不可用，工具未执行")?.insert(id.clone(), sender);
-    let mut pending = Pending { id, channel, status: "ended" };
+    PENDING.lock().map_err(|_| "审批状态不可用，工具未执行")?.insert(id.clone(), PendingRequest {
+        session_id: session_id.into(), abort: abort.clone(), sender,
+    });
+    let mut pending = Pending { id, session_id, turn_id, tool_id, channel, abort: abort.clone(), status: "unavailable" };
     channel.send(json!({
         "type":"approvalRequest", "requestId":pending.id, "toolName":name,
-        "inputJson":input, "risk":"工具操作", "toolTitle":name
-    })).map_err(|_| "无法显示工具审批，操作未执行")?;
+        "sessionId":session_id, "turnId":turn_id, "toolId":tool_id,
+        "inputJson":input, "risk":"工具操作", "toolTitle":name,
+        "expiresAt":crate::models::now_ms().saturating_add(timeout.as_millis().min(i64::MAX as u128) as i64)
+    })).map_err(|_| { pending.status = "channel_error"; "无法显示工具审批，操作未执行" })?;
 
     let mut cancelled = abort.clone();
     tokio::select! {
         biased;
-        _ = cancelled.wait_for(|stopped| *stopped) => Err("会话已停止，工具未执行"),
+        result = cancelled.wait_for(|stopped| *stopped) => {
+            if result.is_ok() {
+                pending.status = "cancelled";
+                Err("会话已停止，工具未执行")
+            } else {
+                Err("会话控制通道已失效，工具未执行")
+            }
+        },
         result = tokio::time::timeout(timeout, receiver) => match result {
             Ok(Ok(true)) if !*abort.borrow() => {
                 pending.status = "allowed";
                 Ok(())
             }
-            Ok(Ok(true)) => Err("会话已停止，工具未执行"),
+            Ok(Ok(true)) => {
+                pending.status = "cancelled";
+                Err("会话已停止，工具未执行")
+            },
             Ok(Ok(false)) => {
                 pending.status = "denied";
                 Err("用户已拒绝本次工具操作")
             }
-            _ => Err("工具审批已结束，操作未执行"),
+            Ok(Err(_)) => Err("工具审批通道已失效，操作未执行"),
+            Err(_) => {
+                pending.status = "expired";
+                Err("工具审批已过期，操作未执行")
+            },
         }
     }
 }

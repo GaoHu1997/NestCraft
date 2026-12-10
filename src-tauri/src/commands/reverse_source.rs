@@ -232,10 +232,13 @@ impl FrozenSourceReader for FrozenSourceSnapshot {
         super::reverse_semantic::validate(proposal, self).map(|_| ())
     }
     fn suggested_ranges(&self, file: &SourceFileSummary) -> Result<Vec<(u32, u32)>, AnalysisError> {
+        use std::sync::LazyLock;
+        static MATCHER: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"^\s*(?:#\[tauri::command\]|pub(?:\([^)]*\))?\s+(?:async\s+)?fn\s|export\s+(?:async\s+)?(?:function|const|class)\s|CREATE TABLE)").unwrap()
+        });
         let view = self.file_view(&file.file_id)?;
-        let matcher = regex::Regex::new(r"^\s*(?:#\[tauri::command\]|pub(?:\([^)]*\))?\s+(?:async\s+)?fn\s|export\s+(?:async\s+)?(?:function|const|class)\s|CREATE TABLE)").map_err(|_| error("ANALYSIS_UNKNOWN"))?;
         let mut ranges = vec![(1, 12.min(view.summary.line_count))];
-        let candidates: Vec<_> = view.content.lines().enumerate().filter(|(_, line)| matcher.is_match(line)).collect();
+        let candidates: Vec<_> = view.content.lines().enumerate().filter(|(_, line)| MATCHER.is_match(line)).collect();
         let stride = (candidates.len() / 3).max(1);
         for (index, _) in candidates.into_iter().step_by(stride).take(3) {
             let start = (index as u32 + 1).saturating_sub(2).max(1);
@@ -518,15 +521,20 @@ fn mask_range(bytes: &mut [u8], start: usize, end: usize) {
 /// Conservative sensitive/auxiliary literal screening; behavior literals remain data.
 /// It never claims complete secret detection or intent recovery.
 fn safe_view(text: &str, language: &str) -> (String, Vec<SourceRedaction>) {
+    use std::sync::LazyLock;
+    static SENSITIVE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:api[_-]?key|password|passwd|secret|private[_-]?key|access[_-]?token|refresh[_-]?token|authorization)\s*[:=]").unwrap()
+    });
+    static PAYLOAD: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_|AKIA[A-Z0-9]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._-]{8,}|AC-STORY-\d|EPIC-\d{3}|<\s*/?\s*(?:system|assistant|user)\b)").unwrap()
+    });
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let input = text.as_bytes();
     let mut output = input.to_vec();
     let mut redactions = Vec::new();
-    let sensitive = regex::Regex::new(r"(?i)(?:api[_-]?key|password|passwd|secret|private[_-]?key|access[_-]?token|refresh[_-]?token|authorization)\s*[:=]").unwrap();
-    let payload = regex::Regex::new(r"(?i)(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_|AKIA[A-Z0-9]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+[A-Za-z0-9._-]{8,}|AC-STORY-\d|EPIC-\d{3}|<\s*/?\s*(?:system|assistant|user)\b)").unwrap();
     let mut offset = 0;
     for (index, line) in text.split_inclusive('\n').enumerate() {
-        if sensitive.is_match(line) || payload.is_match(line) {
+        if SENSITIVE.is_match(line) || PAYLOAD.is_match(line) {
             mask_range(&mut output, offset, offset + line.len());
             let number = index as u32 + 1;
             redactions.push(SourceRedaction {
@@ -597,7 +605,7 @@ fn safe_view(text: &str, language: &str) -> (String, Vec<SourceRedaction>) {
         }
         let literal = &text[start..i];
         if literal.len() > 512
-            || payload.is_match(literal)
+            || PAYLOAD.is_match(literal)
             || literal.lines().any(|l| l.trim_start().starts_with("# "))
         {
             mask_range(&mut output, start, i);
