@@ -214,19 +214,20 @@ pub(super) fn require_write_scope(conn:&Connection,id:&str)->Result<(),String> {
     require_software_scope(conn,&project,&session,&host)
 }
 pub(super) fn require_software_scope(conn:&Connection,project:&str,session:&str,host:&str)->Result<(),String> {
-    let (p,h,mode,role,runner):(Option<String>,Option<String>,Option<String>,Option<String>,Option<String>)=conn.query_row(
-        "SELECT s.projectId,s.serverId,s.permissionMode,s.sessionRole,s.runner FROM session s JOIN project p ON p.id=s.projectId WHERE s.id=?1",
-        [session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|e|e.to_string())?
+    let (p,h,mode,role):(Option<String>,Option<String>,Option<String>,Option<String>)=conn.query_row(
+        "SELECT s.projectId,s.serverId,s.permissionMode,s.sessionRole FROM session s JOIN project p ON p.id=s.projectId WHERE s.id=?1",
+        [session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|e|e.to_string())?
         .ok_or("deployment_scope_denied")?;
     if project.is_empty()||session.is_empty()||host.is_empty()||p.as_deref()!=Some(project)
         ||h.as_deref().is_some_and(|h|h!=host)||role.as_deref()!=Some("ordinary") {
         return Err("deployment_scope_denied".into());
     }
     // CR-130：平台会话存储 platform:<mode>，与普通档位同源归一；readonly/未知仍 fail closed。
-    let normalized_mode=match (runner.as_deref(),mode.as_deref()) {
-        (Some("platform"),Some("platform:full"))=>Some("full"),
-        (Some("platform"),Some("platform:limited"))=>Some("limited"),
-        (_,mode)=>mode,
+    let normalized_mode=match mode.as_deref() {
+        Some("platform:full")=>Some("full"),
+        Some("platform:limited")=>Some("limited"),
+        Some("platform:readonly")=>Some("readonly"),
+        mode=>mode,
     };
     if !matches!(normalized_mode,Some("default"|"agent"|"auto"|"full"|"limited")) {
         return Err("deployment_permission_denied".into());
