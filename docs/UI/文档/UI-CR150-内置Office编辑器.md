@@ -1,7 +1,7 @@
 # UI-CR150-v3：知识库内置 Office 编辑器
 
 - 归属：FEAT-009／[STORY-182](../../Plan/Story/STORY-182-知识库内置Office打开与编辑.md)；需求 [CR-150](../../PRD/CR-150-知识库内置Office编辑器.md)；方案 [LLD-CR150](../../LLD/LLD-CR150-知识库内置Office实现方案.md)。
-- 状态：**可操作设计 v3 已确认（2026-12-10 用户要求移除三格式右侧详情栏、PPT 左侧改为真实缩略图并提升清晰度），软件已实现，真实窗口复验中；随 CR-150 待验收**。唯一公开入口固定为 [仿真原型UI.html](../仿真原型UI.html?design=knowledge-native-office)，内部可操作资源为 [native-office/index.html](../native-office/index.html)。
+- 状态：**可操作设计 v3 已确认（2026-12-10 用户要求移除三格式右侧详情栏、PPT 左侧改为真实缩略图并提升清晰度），软件已实现并完成真实窗口复验；随 CR-150 待验收**。唯一公开入口固定为 [仿真原型UI.html](../仿真原型UI.html?design=knowledge-native-office)，内部可操作资源为 [native-office/index.html](../native-office/index.html)。
 - 本轮视口：1440×900、1280×800、390×844；浅／深主题。
 - 基线：知识库现行 Reader 外壳、文件导航、统一读／编辑 tab、等待／取消／重试／下载原件及冲突保稿继续有效；PDF 页眉／分页器继承现行设计。不把 OnlyOffice 原生控件或参考应用 Electron 外壳当成本项目视觉基准。
 
@@ -37,7 +37,7 @@
 - 当前版本：`UI-CR150-v3`；可操作稿 SHA-256 `EB492B9295CC664F0031BD0C95CCFB041CE0D98E76D1F7022D58061049F3F871`。内部演示只作设计资源，所有 Office 文档和编辑均为合成内容，不读写真实文件。
 - 页面场景：`word`、`excel`、`ppt`；模式：`read`／`edit`；状态：`clean`、`dirty`、`saving`、`saved`、`conflict`、`error`；主题与视口参数可独立切换。
 - 本轮设计稿实际渲染证据：`docs/tmp/office-native-cr150/design-v3/word-light.png`、`excel-light.png`、`ppt-light.png`、`ppt-dark.png`、`ppt-narrow.png`；顶部“设计样例”控制条仅为设计调试工具，不属于产品界面。实现位置：`src/modules/knowledge/native/NativeOfficeDocument.tsx` 与 `native-office.css`。
-- 真实软件截图需按 v3 重新覆盖 Word／Excel／PPT 的 1440×900、1280×800、390×844 浅色、1440×900 深色及窄屏抽屉；v2 的 15 张截图只保留为历史证据，不能证明 v3 去右栏与真实缩略图已实现。
+- v3 真实软件截图已覆盖 Word／Excel／PPT 的 1440×900、1280×800、390×844 浅色、1440×900 深色及窄屏抽屉：PPT 在 `docs/tmp/office-native-cr150/ui-shots-v3-final2/`，Word 在 `docs/tmp/office-native-cr150/ui-shots-v3-word/`，Excel 在 `docs/tmp/office-native-cr150/ui-shots-v3-xlsx/`。v2 的 15 张截图只保留为历史证据。
 - UI-SCROLL-001 动态证据：Word 正文、Excel 网格、PPT 缩略图均在滚动时显示、停止 700 ms 后隐藏（900 ms 时采样确认），相邻容器不唤醒；Word 焦点／文字保持，Excel 选中单元格与公式栏保持，PPT 第 3 页选择保持。PPT 画布在默认视口按比例适配、无溢出，不适用滚动。证据在 `docs/tmp/office-native-cr150/edit/scroll-docx/`、`scroll-xlsx-final/`、`scroll-pptx/`。完整结果见 [REPORT-CR150](../../Test/REPORT-CR150-内置Office读写与性能验证.md)。
 - 真实软件须与本设计同条件对照；页面实现、滚动和工具交互验证不得以设计 HTML 截图替代。
 
