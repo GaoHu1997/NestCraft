@@ -140,12 +140,25 @@ export function PagedDocumentPreview({ openedAt, libraryId, info, visible, expor
       if (!alive || requestRef.current !== requestId) return;
       class RangeTransport extends PDFDataRangeTransport {
         stopped = false;
+        queue: Array<{ begin: number; end: number }> = [];
+        running = 0;
         constructor() { super(size, initial, true); }
         requestDataRange(begin: number, end: number) {
           // PDF.js resolves one requested range from one callback and marks the
           // range reader complete on that callback. Keep each IPC response
           // bounded, then return the assembled range exactly once.
-          void (async () => {
+          this.queue.push({ begin, end });
+          this.pump();
+        }
+        pump() {
+          while (!this.stopped && this.running < 8 && this.queue.length) {
+            const { begin, end } = this.queue.shift()!;
+            this.running += 1;
+            void this.readRange(begin, end);
+          }
+        }
+        async readRange(begin: number, end: number) {
+          try {
             const chunks: Uint8Array[] = []; let total = 0;
             for (let from = begin; from < end && alive && !this.stopped; from += RANGE_SIZE) {
               const bytes = await read(from, Math.min(RANGE_SIZE, end - from));
@@ -155,9 +168,14 @@ export function PagedDocumentPreview({ openedAt, libraryId, info, visible, expor
             const assembled = new Uint8Array(total); let offset = 0;
             for (const bytes of chunks) { assembled.set(bytes, offset); offset += bytes.length; }
             this.onDataRange(begin, assembled);
-          })().catch(fail);
+          } catch (error) {
+            fail(error);
+          } finally {
+            this.running -= 1;
+            this.pump();
+          }
         }
-        abort() { this.stopped = true; }
+        abort() { this.stopped = true; this.queue.length = 0; }
       }
       range = new RangeTransport();
       loading = getDocument({ range, rangeChunkSize: RANGE_SIZE, disableAutoFetch: true, disableStream: true,

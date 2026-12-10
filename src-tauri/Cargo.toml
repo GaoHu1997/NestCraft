@@ -67,6 +67,8 @@ tantivy = "=0.26.0"
 ort = { version = "=2.0.0-rc.15", features = ["ndarray", "load-dynamic"] }
 tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 ndarray = "0.17"
+# CR-150: built-in XLSX package metadata, windowed reads and minimal XML writes.
+knowledge_xlsx = { path = "src/commands/knowledge/native_office/xlsx" }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"

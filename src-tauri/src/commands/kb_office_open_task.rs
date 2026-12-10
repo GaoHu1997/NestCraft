@@ -127,16 +127,16 @@ pub(in super::super) fn copy_checked(reader: &mut impl Read, writer: &mut impl W
     }
 }
 
-pub(super) struct WorkDir { pub(super) path: PathBuf, retain: bool }
+pub(in super::super) struct WorkDir { pub(in super::super) path: PathBuf, retain: bool }
 impl WorkDir {
-    pub(super) fn new(parent: &Path) -> Result<Self, String> {
+    pub(in super::super) fn new(parent: &Path) -> Result<Self, String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let _pins = files::SnapshotPins::new(parent)?;
         let path = parent.join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&path).map_err(|e| e.to_string())?;
         Ok(Self { path, retain: false })
     }
-    pub(super) fn keep(&mut self) { self.retain = true; }
+    pub(in super::super) fn keep(&mut self) { self.retain = true; }
 }
 impl Drop for WorkDir {
     fn drop(&mut self) {

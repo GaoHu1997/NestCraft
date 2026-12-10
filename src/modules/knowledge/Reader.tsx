@@ -12,7 +12,7 @@ import { DocumentMenu } from './DocumentMenu';
 import { CsvPreview } from './CsvPreview';
 import { CsvEditor } from './CsvEditor';
 import { DocumentOpenWait } from './DocumentOpenWait';
-import { OnlyOfficeDocument, type OnlyOfficeHandle } from './OnlyOfficeDocument';
+import { OfficeDocument as OnlyOfficeDocument } from './OfficeDocument';
 import { LocalFilePreview } from './LocalFilePreview';
 import { MarkdownContent } from './MarkdownContent';
 import { ContinuousMarkdownDocument } from './ContinuousMarkdownDocument';
@@ -129,7 +129,7 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
   const [manageView, setManageView] = useState<'graph'|'grant'|'recycle'>('graph');
   const [pluginSlot, setPluginSlot] = useState<HTMLDivElement|null>(null);
   const openTool = (view: typeof manageView) => {setActivity('manage');setManageView(view);treePane.setVisible(true);setDocPanel(view==='recycle'?'recycle':'doc');if(view==='recycle')void loadRecycle();};
-  const officeHandle=useRef<OnlyOfficeHandle|null>(null);
+  const officeHandle=useRef<{close:()=>Promise<boolean>}|null>(null);
   const [fileEditingId,setFileEditingId]=useState<string|null>(null);
   const [officeRevision,setOfficeRevision]=useState(0);
   const [diagramEditingId, setDiagramEditingId] = useState<string | null>(null);
@@ -1124,6 +1124,7 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
 
   const csvFile=!!info&&/\.(csv|tsv)$/i.test(info.relativeUri)&&typeof data?.text==='string'&&info.editable&&canWriteDiagram;
   const officeView=!!info&&/\.(doc|dot|docx|rtf|xls|xlsx|ppt|pps|pot|pptx)$/i.test(info.relativeUri);
+  const nativeOffice=!!info&&/\.(docx|xlsx|pptx)$/i.test(info.relativeUri);
   const officeFile=officeView&&!!info&&canWriteDiagram;
   // Keep the current metadata mounted until its replacement arrives. Evicting it
   // here destroys the live iframe while its signed save callback is still running.
@@ -1135,7 +1136,7 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
   const editingMode = (officeFile && fileEditingId===current) || (!editReason && (draft?.mode === 'edit' || graphEditing || fileEditingId===current));
   const readMode = () => { if(officeFile){if(!editingMode)return;void officeHandle.current?.close().then(ok=>{if(ok)setFileEditingId(null);});return;} if(csvFile){setFileEditingId(null);return;} if (graphAvailable) setDiagramEditingId(null); else setMode('read'); };
   const editMode = () => { if (editReason) return;if(csvFile||officeFile){setFileEditingId(current);return;} if (graphAvailable) setDiagramEditingId(current); else setMode('edit'); };
-  const headerStatus = (noteLoading && !draft && !diagramDraft) ? '读取中' : (noteError && !draft && !diagramDraft) ? '读取失败' : draft?.conflict ? '保存冲突' : draft?.error ? '保存失败' : draft?.saving ? '正在自动保存…' : draft && !draft.noteId ? '待确认文件名' : draft?.recovered ? '已恢复草稿' : draft && dirty(draft) ? '自动保存待处理' : diagramDraft ? '有未保存的修改' : editReason ? '只读查看' : csvFile ? '表格' : officeFile ? 'ONLYOFFICE' : graphAvailable ? '已保存' : '已自动保存';
+  const headerStatus = (noteLoading && !draft && !diagramDraft) ? '读取中' : (noteError && !draft && !diagramDraft) ? '读取失败' : draft?.conflict ? '保存冲突' : draft?.error ? '保存失败' : draft?.saving ? '正在自动保存…' : draft && !draft.noteId ? '待确认文件名' : draft?.recovered ? '已恢复草稿' : draft && dirty(draft) ? '自动保存待处理' : diagramDraft ? '有未保存的修改' : editReason ? '只读查看' : csvFile ? '表格' : officeFile ? (nativeOffice ? '内置 OFFICE' : 'ONLYOFFICE') : graphAvailable ? '已保存' : '已自动保存';
   const contentId = `kb-file-panel-${libId}`;
   const activeDraftEditor = draft && <div key={draft.editorKey ?? draft.key} hidden={!editingMode}>
     {draft.kind === 'html' ? <ZyDocEditor body={draft.body} editing={editingMode} onChange={value => changeDraft(draft, value)} onFlush={() => { if (!draft.recovered) void saveDraft(draft); }} onComposition={value => composeDraft(draft, value)} onUploadImage={uploadEditorMedia} />

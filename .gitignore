@@ -28,6 +28,7 @@ target-cr115/
 /target/
 /target-cr095/
 /target-grok-check/
+src-tauri/src/commands/knowledge/native_office/xlsx/target/
 # Python 字节码缓存（scripts/*.py 的本地运行产物）
 __pycache__/
 *.pyc

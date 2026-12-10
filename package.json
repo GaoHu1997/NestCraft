@@ -29,6 +29,7 @@
     "@xterm/xterm": "^5.5.0",
     "codemirror": "^6.0.1",
     "dompurify": "^3.1.7",
+    "jszip": "3.10.2",
     "marked": "^15.0.0",
     "mdast-util-from-markdown": "2.1.0",
     "mdast-util-gfm": "3.1.0",
@@ -47,6 +48,7 @@
     "prosemirror-view": "1.44.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "saxes": "6.0.0",
     "simple-mind-map": "0.14.0-fix.3",
     "three": "^0.183.2",
     "utif": "3.1.0"

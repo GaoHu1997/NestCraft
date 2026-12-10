@@ -1,0 +1,12 @@
+{
+  "name": "knowledge-pptx-kernel-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test kernel.test.mjs" },
+  "engines": { "node": ">=24" },
+  "devDependencies": {
+    "@napi-rs/canvas": "0.1.81",
+    "jsdom": "26.1.0",
+    "jszip": "3.10.1"
+  }
+}

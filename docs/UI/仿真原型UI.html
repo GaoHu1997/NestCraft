@@ -68,6 +68,7 @@
     resources['chat-feedback-cr141'] = 'chat-feedback-cr141/index.html';
     resources['knowledge-cr142'] = 'knowledge-cr142/index.html';
     resources['knowledge-cr142-cards'] = 'knowledge-cards-cr142/index.html';
+    resources['knowledge-native-office'] = 'native-office/index.html';
     // CR-143：现行任务入口统一使用通用编排，旧资源保留作历史证据。
     for (const name of ['orchestration', 'task-navigation', 'orchestration-cr136', 'reverse-template-cr136', 'orchestration-cr143', 'task-workflow-cr133']) {
       resources[name] = 'orchestration-cr143/index.html';
@@ -111,6 +112,12 @@
     if (scene === 'knowledge-cr142' || scene === 'knowledge-cr142-cards') {
       const query = new URLSearchParams(location.search);
       for (const key of ['scene', 'sub', 'state', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'knowledge-native-office') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['format', 'mode', 'state', 'theme', 'view']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
