@@ -1262,6 +1262,7 @@ fn started_checkpoint_failure_returns_before_production_business_dispatch() {
     let (_sender, abort) = tokio::sync::watch::channel(false);
     let outcome = StreamOutcome::default();
     let input = started_input(&prepared, &messages, &call, &args, &outcome);
+    let approval = super::browser_approval_epoch("s");
     let (result, advance) = tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(run_journaled_tool(
@@ -1272,7 +1273,7 @@ fn started_checkpoint_failure_returns_before_production_business_dispatch() {
             &prepared.user_id,
             None,
             &abort,
-            None,
+            Some(approval),
             Some(&database),
             Some(input),
             None,

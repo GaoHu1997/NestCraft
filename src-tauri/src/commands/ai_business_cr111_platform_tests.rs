@@ -157,7 +157,7 @@ fn cr111_v4_platform_loop_journals_real_typed_deployment_receipts_without_replay
         };
         crate::db::conn().unwrap().as_ref().unwrap().execute(
             "INSERT INTO session(id,projectId,serverId,providerId,modelId,runner,permissionMode,createdAt,updatedAt)
-             VALUES(?1,?2,?3,?4,?5,'platform','full',1,1)", params![session,project,host,provider,model]).unwrap();
+             VALUES(?1,?2,?3,?4,?5,'platform','platform:full',1,1)", params![session,project,host,provider,model]).unwrap();
         // Typed deployment coverage explicitly loads the original full server group.
         {
             let g = crate::db::conn().unwrap();

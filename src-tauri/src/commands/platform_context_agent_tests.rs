@@ -1089,7 +1089,9 @@ fn bug017_all_project_kinds_send_full_catalog_in_both_protocols() {
             c.execute_batch("ALTER TABLE project ADD COLUMN type TEXT;
                 CREATE TABLE mcp_server(id TEXT,name TEXT,toolsJson TEXT,enabled INTEGER);
                 INSERT INTO mcp_server VALUES('mock','mock','[{\"name\":\"probe\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]',1);
-                INSERT INTO mcp_server VALUES('off','off','[{\"name\":\"hidden\"}]',0);").unwrap();
+                INSERT INTO mcp_server VALUES('off','off','[{\"name\":\"hidden\"}]',0);
+                CREATE TABLE image_gen_config(id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, orderJson TEXT NOT NULL DEFAULT '[]', defaultsJson TEXT NOT NULL DEFAULT '{}', outputDir TEXT NOT NULL DEFAULT 'generated-images', updatedAt INTEGER NOT NULL);
+                INSERT OR IGNORE INTO image_gen_config(id,enabled,orderJson,defaultsJson,outputDir,updatedAt) VALUES('default',1,'[]','{}','generated-images',1);").unwrap();
             if let Some(kind) = kind {
                 c.execute("INSERT INTO project(id,rootUri,type) VALUES('p',?1,?2)", params![std::env::temp_dir().to_string_lossy().as_ref(), kind]).unwrap();
                 c.execute("UPDATE session SET projectId='p' WHERE id='s'", []).unwrap();
@@ -1270,6 +1272,8 @@ fn bug017_disabled_catalog_and_prompt_restore_together() {
 fn bug017_image_disabled_after_request_is_rejected_in_both_protocols() {
     for protocol in ["openai", "anthropic"] {
         let (c, s) = fixture(0, 65536);
+        c.execute_batch("CREATE TABLE image_gen_config(id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1);
+            INSERT INTO image_gen_config(id,enabled) VALUES('default',1);").unwrap();
         let mut p = context_runtime::Prepared::load(&c, s, "q".into()).unwrap();
         let (_, abort) = tokio::sync::watch::channel(false);
         p.accept(&c, &payload(), &abort).unwrap();

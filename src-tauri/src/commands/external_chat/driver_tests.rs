@@ -1,6 +1,26 @@
 use super::*;
 use std::sync::{atomic::{AtomicU64, Ordering}, Mutex};
 
+/// 解析测试用 Node：优先显式环境变量，其次本地隔离探针，最后回退到 PATH 上的 node。
+/// CI runner 上没有本地探针目录，但 setup-node 已把 node 放进 PATH。
+fn test_node_executable() -> PathBuf {
+    if let Some(p) = std::env::var_os("CR139_TEST_NODE").map(PathBuf::from) {
+        return p;
+    }
+    let local = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../cr139-sdk-probes/node-v24.22.3-win-x64/node.exe");
+    if local.is_file() {
+        return local;
+    }
+    let exe = if cfg!(windows) { "node.exe" } else { "node" };
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect())
+        .unwrap_or_default();
+    dirs.into_iter()
+        .map(|dir| dir.join(exe))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| PathBuf::from(exe))
+}
+
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 struct Fixture(PathBuf);
 impl Fixture {
@@ -12,8 +32,7 @@ impl Fixture {
         Self(path)
     }
     fn spec(&self, case: &str) -> DriverSpec {
-        let local_node = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../cr139-sdk-probes/node-v24.22.3-win-x64/node.exe");
-        let program = std::env::var_os("CR139_TEST_NODE").map(PathBuf::from).unwrap_or(local_node);
+        let program = test_node_executable();
         assert!(program.is_absolute() && program.is_file(), "set CR139_TEST_NODE to an isolated Node executable");
         DriverSpec {
             executor_id: "dsh".into(), program, args: vec![self.0.join("fake.cjs").to_string_lossy().into_owned()],

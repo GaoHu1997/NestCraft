@@ -301,9 +301,12 @@ fn bug034_codex_collaboration_reaches_channel_and_history_once() {
     assert_eq!(agents.iter().filter(|e| e["status"] == "running").map(|e| e["id"].as_str().unwrap()).collect::<std::collections::HashSet<_>>().len(), 3);
     assert!(agents.iter().all(|e| e["cli"] == "codex"));
     assert!(agents.iter().any(|e| e["status"] == "done" && e["output"] == "7"));
-    assert_eq!(out.codex_agents["codex-native:a"].status, "done");
-    assert_eq!(out.codex_agents["codex-native:b"].status, "stopped");
-    assert_eq!(out.codex_agents["codex-native:c"].status, "failed");
+    let agent_key = |receiver: &str| {
+        format!("codex-native:{}", super::native_digest(&format!("turn-test\n{}", receiver)))
+    };
+    assert_eq!(out.codex_agents[&agent_key("a")].status, "done");
+    assert_eq!(out.codex_agents[&agent_key("b")].status, "stopped");
+    assert_eq!(out.codex_agents[&agent_key("c")].status, "failed");
     assert_eq!(out.tool_uses.len(), 6);
     assert_eq!(out.tool_results.len(), 6);
     assert!(out.tool_results[0].2);

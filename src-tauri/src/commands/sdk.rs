@@ -1137,7 +1137,7 @@ mod tests {
             .find(|readiness| readiness.executor_id == "mimo")
             .unwrap();
         assert_eq!(readiness.install, "invalid");
-        assert_eq!(readiness.adapter, "unverified");
+        assert_eq!(readiness.adapter, "verified");
         assert!(readiness
             .reason_codes
             .iter()

@@ -2643,7 +2643,7 @@ mod tests {
             CREATE TABLE session(id TEXT PRIMARY KEY, projectId TEXT, permissionMode TEXT, featureId TEXT, sessionRole TEXT);
             CREATE TABLE setting_default(scope TEXT, key TEXT, value TEXT, updatedAt INTEGER, PRIMARY KEY(scope,key));
             INSERT INTO project VALUES('catalog-project','code');
-            INSERT INTO session VALUES('catalog-session','catalog-project','full',NULL,'ordinary');
+            INSERT INTO session VALUES('catalog-session','catalog-project','platform:full',NULL,'ordinary');
             INSERT INTO setting_default VALUES('global','aiTools.enabled','1',1);").unwrap();
         policy::ensure_journal(&c).unwrap();
         let context = crate::commands::ai_tools::ToolContext {

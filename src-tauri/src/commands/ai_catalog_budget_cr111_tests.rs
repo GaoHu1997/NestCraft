@@ -1,6 +1,6 @@
 // Included by ai_tools::tests. This fixed merged contract is independent of
 // workbench_tools()/group projection: equal counts with substituted names fail.
-const CB_UNBOUND_TOOLS: [&str; 68] = [
+const CB_UNBOUND_TOOLS: [&str; 73] = [
     "get_context",
     "discover_tools",
     "enable_tool_group",
@@ -31,6 +31,7 @@ const CB_UNBOUND_TOOLS: [&str; 68] = [
     "knowledge_publish",
     "knowledge_delete",
     "knowledge_entities",
+    "knowledge_cards",
     "browser_tabs",
     "browser_navigate",
     "browser_snapshot",
@@ -64,6 +65,7 @@ const CB_UNBOUND_TOOLS: [&str; 68] = [
     "fs_glob",
     "web_search",
     "web_fetch",
+    "advanced_search", "multi_search", "platform_search", "video_search",
     "memory_search",
     "memory_save",
     "memory_list",
@@ -198,12 +200,12 @@ fn cr111_catalog_budget_real_mcp_discover_enable_persistence_gates_and_unbound_6
         .into_iter()
         .map(str::to_owned)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(historical.len(), 68);
+    assert_eq!(historical.len(), 73);
     assert_eq!(cb_rpc_names(&legacy), historical);
     let canonical = workbench_tools();
-    assert_eq!(canonical.len(), 81);
-    assert_eq!(crate::commands::capabilities::BUILTIN_TOOLS.len(), 81);
-    assert_eq!(TOOL_LABELS.len(), 81);
+    assert_eq!(canonical.len(), 89);
+    assert_eq!(crate::commands::capabilities::BUILTIN_TOOLS.len(), 89);
+    assert_eq!(TOOL_LABELS.len(), 89);
     let registered = canonical
         .iter()
         .map(|d| d.name)
@@ -212,8 +214,8 @@ fn cr111_catalog_budget_real_mcp_discover_enable_persistence_gates_and_unbound_6
         .iter()
         .map(|d| d.registry_id)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(registered.len(), 81);
-    assert_eq!(registries.len(), 81);
+    assert_eq!(registered.len(), 89);
+    assert_eq!(registries.len(), 89);
     assert_eq!(
         registries,
         crate::commands::capabilities::BUILTIN_TOOLS
@@ -345,8 +347,12 @@ fn cr111_catalog_budget_real_mcp_discover_enable_persistence_gates_and_unbound_6
     }
     assert_eq!(cb_authority(&context), authority);
     let all = cb_rpc_tools(&context);
-    assert_eq!(all.len(), 81);
-    for def in &canonical {
+    assert_eq!(all.len(), 88);
+    assert!(
+        !all.iter().any(|d| d["name"] == "browser_batch"),
+        "stdio tools/list must not publish browser_batch"
+    );
+    for def in canonical.iter().filter(|def| def.name != "browser_batch") {
         assert!(all.iter().any(|d| d["name"] == def.name
             && d["inputSchema"] == def.schema
             && d["description"] == def.description));
@@ -426,7 +432,7 @@ fn cr111_catalog_budget_real_mcp_discover_enable_persistence_gates_and_unbound_6
             [],
         )
         .unwrap();
-    assert_eq!(cb_rpc_names(&context).len(), 81);
+    assert_eq!(cb_rpc_names(&context).len(), 88);
     assert_eq!(cb_rpc_names(&legacy), historical);
-    println!("CB_MCP real handlers, exact unbound68/registered81, union/reopen/isolation, schema equality and switches exercised");
+    println!("CB_MCP real handlers, exact unbound73/registered89, union/reopen/isolation, schema equality and switches exercised");
 }

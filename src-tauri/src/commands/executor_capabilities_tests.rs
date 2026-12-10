@@ -307,7 +307,7 @@ fn cache_is_scoped_and_misses_after_instance_configuration_or_account_changes() 
     }
     db.execute("UPDATE setting_default SET value='{\"schemaVersion\":2}' WHERE scope='executor-capability'", []).unwrap();
     assert!(load_capability_hint(&db, &current.stamp).unwrap().is_none());
-    for id in ["mimo", "kimi", "dsh", "antigravity"] {
+    for id in ["mimo", "kimi", "dsh", "zcode"] {
         let projection = capability_projection(&db, id).unwrap();
         assert!(!projection.available_for_chat);
         assert!(projection.model_apis.is_empty());

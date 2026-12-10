@@ -390,7 +390,7 @@ pub fn skill_scan_sources(_app: tauri::AppHandle) -> Result<Vec<SkillScanGroup>,
 // ---------- Tool（内置只读注册表） ----------
 
 /// CR-059：pub(crate) 供 ai_tools 单测校验「注册表 ↔ 工具目录」两侧不漂移。
-pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 88] = [
+pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 89] = [
 
     ("browser.tabs", "会话浏览器标签页", "low", "read"),
     ("browser.navigate", "导航已授权网页", "low", "read"),
@@ -449,6 +449,7 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 88] = [
     ("knowledge.links", "查询笔记出链与反向链接（只读）", "low", "read"),
     ("knowledge.graph", "展开知识图谱邻域（只读）", "low", "read"),
     ("knowledge.entities", "查询知识实体图（有界只读）", "low", "read"),
+    ("knowledge.cards", "只读检索知识卡片、单卡与枢纽关系（需项目授权）", "low", "read"),
     ("knowledge.write", "按独立写权限与版本更新Markdown", "high", "write"),
     ("knowledge.publish", "按项目授权发布有来源的派生知识", "high", "write"),
     ("knowledge.delete", "按独立删权限移入回收站", "high", "write"),

@@ -16,6 +16,8 @@ fn cb_platform_fixture(
         CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,updatedAt INTEGER,PRIMARY KEY(scope,key));
         CREATE TABLE model(providerId TEXT,modelId TEXT,contextWindow INTEGER,maxTokens INTEGER);
         CREATE TABLE mcp_server(id TEXT,name TEXT,enabled INTEGER,toolsJson TEXT);
+        CREATE TABLE image_gen_config(id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, orderJson TEXT NOT NULL DEFAULT '[]', defaultsJson TEXT NOT NULL DEFAULT '{}', outputDir TEXT NOT NULL DEFAULT 'generated-images', updatedAt INTEGER NOT NULL);
+        INSERT OR IGNORE INTO image_gen_config(id,enabled,orderJson,defaultsJson,outputDir,updatedAt) VALUES('default',1,'[]','{}','generated-images',1);
         INSERT INTO capability VALUES('skill','skill','fixture-skill',1,'合成技能摘要，不读取正文',NULL);").unwrap();
     let project = (!kind.is_empty()).then_some("budget-project");
     if let Some(id) = project {
@@ -275,7 +277,7 @@ fn cr111_catalog_budget_real_prepared_full_catalog_fits_declared_128k_with_8192_
                     .collect::<std::collections::BTreeSet<_>>(),
                 expected
             );
-            for name in ["open_panel", "generate_image"] {
+            for name in ["open_panel", "generate_image", "image_artifact_read", "image_artifact_export"] {
                 assert!(defs.iter().any(|d| d.name == name), "{kind}/{protocol} missing {name}");
             }
             let input = ContextBudget::estimated_input(&body);

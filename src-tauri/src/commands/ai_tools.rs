@@ -2095,7 +2095,8 @@ fn tool_get_context(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if include_tools {
         let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
         let visible = stdio_visible_names(conn, ctx, inherited.as_ref())?;
-        let names: Vec<_> = workbench_tools().into_iter().filter(|tool| workbench_master_enabled(conn).unwrap_or(false)
+        let names: Vec<_> = workbench_tools().into_iter().filter(|tool| tool.name != "browser_batch"
+            && workbench_master_enabled(conn).unwrap_or(false)
             && visible.contains(tool.name) && tool_enabled(conn,tool.registry_id)
             && business_cr111::catalog_allows(conn,ctx,tool.name) && image_tool_visible(conn, ctx, tool)
             && inherited_tool_visible(inherited.as_ref(), tool.name)).map(|tool| tool.name).collect();
@@ -5036,10 +5037,16 @@ mod tests {
         {
             let guard = db::conn().unwrap();
             let conn = guard.as_ref().unwrap();
+            let stored_mode = match (runner, mode) {
+                ("platform", Some(mode @ ("readonly" | "limited" | "full"))) => {
+                    Some(format!("platform:{mode}"))
+                }
+                _ => mode.map(str::to_owned),
+            };
             conn.execute(
                 "INSERT INTO session(id,title,projectId,runner,permissionMode,createdAt,updatedAt)
                  VALUES(?1,'写门禁夹具',?2,?3,?4,0,0)",
-                rusqlite::params![id, project, runner, mode],
+                rusqlite::params![id, project, runner, stored_mode],
             ).unwrap();
         }
         ToolContext {
@@ -5071,11 +5078,11 @@ mod tests {
             ("gate-platform-full", "platform", Some("full"), GateExpect::Allow),
             ("gate-platform-limited", "platform", Some("limited"), GateExpect::Approval),
             ("gate-platform-readonly", "platform", Some("readonly"), GateExpect::Mode),
-            // platform_policy::Permission::parse maps plan/unknown/NULL to Limited;
-            // stdio has no approval channel, so these are denied as approval-required.
+            // `plan`/NULL map to Limited; an invalid stored platform mode fails closed
+            // as Readonly, so stdio denies it with PERMISSION_MODE_DENIED.
             ("gate-platform-plan", "platform", Some("plan"), GateExpect::Approval),
             ("gate-platform-null", "platform", None, GateExpect::Approval),
-            ("gate-platform-unknown", "platform", Some("future-mode"), GateExpect::Approval),
+            ("gate-platform-unknown", "platform", Some("future-mode"), GateExpect::Mode),
             ("gate-cli-full", "cli", Some("full"), GateExpect::Allow),
             ("gate-cli-default", "cli", Some("default"), GateExpect::Allow),
             ("gate-cli-agent", "cli", Some("agent"), GateExpect::Allow),
@@ -5390,7 +5397,7 @@ mod tests {
         );
         assert!(error);
         assert!(
-            denied.as_str().unwrap_or("").contains("工具组未加载或会话范围不允许"),
+            denied.as_str().unwrap_or("").contains("会话项目绑定已变化"),
             "{denied}",
         );
         assert!(!root.join("docs").exists());
@@ -5460,11 +5467,12 @@ mod tests {
                 }
             }
             // An ordinary write keeps the exact pre-existing split. `default`
-            // and NULL platform modes are Limited, so only `full` passes there.
+            // and NULL platform modes are Limited; invalid stored platform modes
+            // fail closed. Only canonical `platform:full` passes there.
             let write = stdio_write_denial(&context, "write_requirement_doc");
             let expected = match (runner, mode) {
                 ("platform", Some("full")) => "ok",
-                ("platform", Some("readonly")) => "mode",
+                ("platform", Some("readonly") | Some("future-mode")) => "mode",
                 ("platform", _) => "approval",
                 ("cli", Some("readonly") | Some("plan") | Some("future-mode")) => "mode",
                 ("cli", Some("limited")) => "approval",
