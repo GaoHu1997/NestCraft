@@ -351,6 +351,10 @@ fn cr111_catalog_budget_full_catalog_is_never_trimmed_and_32k_refuses_before_acc
             );
             assert_eq!(prepared.budget.window, 32768);
             for def in crate::commands::ai_tools::workbench_tools() {
+                // 无项目会话下 image_artifact_read/export 按设计不可见
+                if kind.is_empty() && matches!(def.name, "image_artifact_read" | "image_artifact_export") {
+                    continue;
+                }
                 assert!(defs
                     .iter()
                     .any(|d| d.name == def.name && d.schema == def.schema));

@@ -137,9 +137,11 @@ impl BoundDeployment {
                 return Err("deployment_scope_denied".into());
             }
         }
+        // CR-130：平台会话权限存为 platform:<mode>，与普通会话档位一并纳入白名单。
         if !matches!(
             permission.as_deref(),
             None | Some("default" | "agent" | "auto" | "full" | "limited" | "readonly" | "plan")
+                | Some("platform:full" | "platform:limited" | "platform:readonly")
         ) {
             return Err("permission_mode_unsupported".into());
         }

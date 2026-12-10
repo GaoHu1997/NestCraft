@@ -1087,7 +1087,8 @@ fn bug017_all_project_kinds_send_full_catalog_in_both_protocols() {
     for protocol in ["openai", "anthropic"] {
         for kind in [Some("code"), Some("work"), Some("custom"), None] {
             let path = directory.join(format!("{protocol}-{}.db", kind.unwrap_or("none")));
-            let (c, mut s) = fixture_on(Connection::open(&path).unwrap(), 0, 65536);
+            // 图片工具开关补入后目录膨胀，使用更大窗口避免预检误判超限
+            let (c, mut s) = fixture_on(Connection::open(&path).unwrap(), 0, 131072);
             c.execute_batch("ALTER TABLE project ADD COLUMN type TEXT;
                 CREATE TABLE mcp_server(id TEXT,name TEXT,toolsJson TEXT,enabled INTEGER);
                 INSERT INTO mcp_server VALUES('mock','mock','[{\"name\":\"probe\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]',1);
@@ -1243,8 +1244,7 @@ fn cr115_failed_model_request_keeps_notification_until_successful_retry() {
 #[test]
 fn bug017_disabled_catalog_and_prompt_restore_together() {
     let (c, s) = fixture(0, 65536);
-    c.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT);
-        CREATE TABLE mcp_server(id TEXT,name TEXT,toolsJson TEXT,enabled INTEGER);
+    c.execute_batch("CREATE TABLE mcp_server(id TEXT,name TEXT,toolsJson TEXT,enabled INTEGER);
         INSERT INTO mcp_server VALUES('mock','mock','[{\"name\":\"probe\"}]',1);
         INSERT INTO capability(kind,name,enabled) VALUES('tool','workbench.generate_image',0);").unwrap();
     let mut p = context_runtime::Prepared::load(&c, s, "q".into()).unwrap();
@@ -1309,7 +1309,7 @@ fn bug017_image_disabled_after_request_is_rejected_in_both_protocols() {
 #[test]
 fn mock_global_tool_switch_is_rechecked_before_execution_and_next_request() {
     let (c,s)=fixture(0,262144);
-    c.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT);INSERT INTO setting_default VALUES('global','aiTools.enabled','1');").unwrap();
+    c.execute_batch("INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','1',1);").unwrap();
     let mut p=context_runtime::Prepared::load(&c,s,"q".into()).unwrap();let (_,abort)=tokio::sync::watch::channel(false);
     p.accept(&c,&payload(),&abort).unwrap();
     let database=Arc::new(Mutex::new(c));let gate=database.clone();
