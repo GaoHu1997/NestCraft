@@ -250,6 +250,7 @@ fn cr111_catalog_budget_real_mcp_discover_enable_persistence_gates_and_unbound_6
         defaults,
         crate::commands::tool_groups::all_tool_names()
             .into_iter()
+            .filter(|name| *name != "browser_batch") // browser_batch 由平台会话提供，不在 stdio tools/list 发布
             .map(str::to_owned)
             .collect::<std::collections::BTreeSet<_>>()
     );

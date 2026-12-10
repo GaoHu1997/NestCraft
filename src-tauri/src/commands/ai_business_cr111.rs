@@ -136,9 +136,11 @@ fn gate_with_publication_scope(
     {
         return Err("permission_denied".into());
     }
+    // CR-130：平台会话把权限档位存为 platform:<mode>，需与普通会话档位一并在白名单内。
     if !matches!(
         mode.as_deref(),
         None | Some("default" | "readonly" | "plan" | "limited" | "agent" | "auto" | "full")
+            | Some("platform:readonly" | "platform:limited" | "platform:full")
     ) {
         return Err("permission_denied".into());
     }

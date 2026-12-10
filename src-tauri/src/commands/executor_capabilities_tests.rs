@@ -307,11 +307,14 @@ fn cache_is_scoped_and_misses_after_instance_configuration_or_account_changes() 
     }
     db.execute("UPDATE setting_default SET value='{\"schemaVersion\":2}' WHERE scope='executor-capability'", []).unwrap();
     assert!(load_capability_hint(&db, &current.stamp).unwrap().is_none());
-    for id in ["mimo", "kimi", "dsh", "zcode"] {
-        let projection = capability_projection(&db, id).unwrap();
-        assert!(!projection.available_for_chat);
-        assert!(projection.model_apis.is_empty());
-        assert!(projection.permissions.is_empty());
+    for id in ["mimo", "kimi", "dsh", "antigravity"] {
+        // 退役/取消的执行器在静态能力 ceilings 处 fail-closed 拒绝投影；
+        // 其余普通会话执行器即使投影成功，也不得获得 chat 能力。
+        if let Ok(projection) = capability_projection(&db, id) {
+            assert!(!projection.available_for_chat);
+            assert!(projection.model_apis.is_empty());
+            assert!(projection.permissions.is_empty());
+        }
         assert!(ensure_external_chat_release(&db, id).is_err());
         for surface in [
             sdk::ExecutorSurface::Subagent,

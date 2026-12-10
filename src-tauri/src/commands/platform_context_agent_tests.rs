@@ -106,6 +106,8 @@ fn fixture_on(c:Connection,turns:usize,window:i64)->(Connection,crate::models::S
         CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,revision INTEGER,readAllowed INTEGER);
         CREATE TABLE capability(id TEXT,kind TEXT,name TEXT,enabled INTEGER,sourceRef TEXT);
         CREATE TABLE model(providerId TEXT,modelId TEXT,contextWindow INTEGER,maxTokens INTEGER);
+        CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,updatedAt INTEGER,PRIMARY KEY(scope,key));
+        INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','1',1);
         INSERT INTO session(id,runner,updatedAt) VALUES('s','platform',1),('foreign','platform',1);").unwrap();
     c.execute("INSERT INTO model VALUES('p','m',?1,8192)",[window]).unwrap();
     memory::migrate(&c).unwrap();

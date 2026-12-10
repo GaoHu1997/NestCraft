@@ -267,6 +267,8 @@ fn cr111_catalog_budget_real_prepared_full_catalog_fits_declared_128k_with_8192_
             assert_eq!(prepared.budget.window, 131072);
             let expected: std::collections::BTreeSet<String> = crate::commands::ai_tools::workbench_tools()
                 .into_iter()
+                // 无项目会话下 image_artifact_read/export 按设计不可见（需 project+session 作用域）
+                .filter(|def| !kind.is_empty() || !matches!(def.name, "image_artifact_read" | "image_artifact_export"))
                 .map(|def| def.name.to_owned())
                 .chain(crate::commands::platform_context::CONTEXT_TOOLS.into_iter().map(str::to_owned))
                 .chain(cb_subagent_defs().into_iter().map(|def| def.name))
@@ -277,8 +279,13 @@ fn cr111_catalog_budget_real_prepared_full_catalog_fits_declared_128k_with_8192_
                     .collect::<std::collections::BTreeSet<_>>(),
                 expected
             );
-            for name in ["open_panel", "generate_image", "image_artifact_read", "image_artifact_export"] {
+            for name in ["open_panel", "generate_image"] {
                 assert!(defs.iter().any(|d| d.name == name), "{kind}/{protocol} missing {name}");
+            }
+            if !kind.is_empty() {
+                for name in ["image_artifact_read", "image_artifact_export"] {
+                    assert!(defs.iter().any(|d| d.name == name), "{kind}/{protocol} missing {name}");
+                }
             }
             let input = ContextBudget::estimated_input(&body);
             assert_eq!(input, body.to_string().as_bytes().len() + 256);
@@ -330,6 +337,8 @@ fn cr111_catalog_budget_full_catalog_is_never_trimmed_and_32k_refuses_before_acc
             // operations whose dispatch still performs its own authorization.
             let expected: std::collections::BTreeSet<_> = crate::commands::ai_tools::workbench_tools()
                 .into_iter()
+                // 无项目会话下 image_artifact_read/export 按设计不可见（需 project+session 作用域）
+                .filter(|def| !kind.is_empty() || !matches!(def.name, "image_artifact_read" | "image_artifact_export"))
                 .map(|def| def.name.to_owned())
                 .chain(crate::commands::platform_context::CONTEXT_TOOLS.into_iter().map(str::to_owned))
                 .chain(cb_subagent_defs().into_iter().map(|def| def.name))
