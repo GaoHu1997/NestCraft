@@ -49,6 +49,8 @@ pub mod edit;
 pub mod plugins;
 #[path = "kb_onlyoffice.rs"]
 pub mod onlyoffice;
+#[path = "kb_native_office.rs"]
+pub mod native_office;
 #[path = "kb_ai.rs"]
 pub mod ai;
 #[path = "memory_sync.rs"]

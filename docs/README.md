@@ -1,5 +1,9 @@
 # 项目文档导航
 
+2026-12-10，FEAT-009／CR-150 已实现、技术验证完成、待验收：知识库内置 Word／Excel／PPT 打开、编辑、保存与重开，PDF 继续现有独立阅读器；现代三格式不依赖外置 Office 服务。指定 66 页 PPT 内置首开 p50 `2.156 s`、OnlyOffice `20.749 s`（约 9.6 倍）；三格式编辑保存重开、Word／Excel／PDF 大文件、UI-SCROLL-001 与三视口截图通过；`.doc/.xls/.ppt` 等旧格式仍走 OnlyOffice 兼容路由，AC-12 剩余回归待后续。[需求与 AC](PRD/CR-150-知识库内置Office编辑器.md)／[STORY-182](Plan/Story/STORY-182-知识库内置Office打开与编辑.md)／[唯一可操作设计入口](UI/仿真原型UI.html?design=knowledge-native-office)／[LLD](LLD/LLD-CR150-知识库内置Office实现方案.md)／[验证报告](Test/REPORT-CR150-内置Office读写与性能验证.md)。
+
+- [RESEARCH-036｜知识库本地文档首屏实测](调研/RESEARCH-036-知识库本地文档首屏实测.md)：独立工作区的四格式只读打开对照与替代边界，不变更正式阅读路由。
+
 2026-12-10，RESEARCH-035 已在独立工作区完成首次 GenOffice 验证：DOCX 3359 项通过；PPTX 类型检查与选定核心样例通过，但全量 182 项受 Windows 缺少 `xmllint` 阻塞；XLSX gateway 539 项通过、1 项默认高迭代哈希超时；Docs／Slides 构建及 Rust XLSX sidecar 检查通过。未运行桌面 UI、未做 ONLYOFFICE 同样本速度比较，不得据此宣布更快或可替换。[验证记录](Test/REPORT-RESEARCH035-GenOffice独立工作区验证.md)
 
 2026-12-09，知识库内嵌 Office 代码复用调研已交付、方案待评审：主体代码可按许可移植，企业目录与第三方 MPL 部分单独处理；建议 PPTX 先验证，再评估 DOCX／XLSX。同样本速度与保存兼容性未测，正式软件未改。[源码依据与接入方案](调研/RESEARCH-035-内嵌Office引擎复用与性能可行性.md)／[调研追踪](Plan/Story/STORY-118-知识库编辑与绘图技术调研.md)。

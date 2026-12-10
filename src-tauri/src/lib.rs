@@ -26,6 +26,7 @@ pub fn run() {
                 commands::knowledge::snapshot::close_window(window.label());
                 commands::knowledge::preview::close_window(window.label());
                 commands::knowledge::onlyoffice::close_window(window.label());
+                commands::knowledge::native_office::close_window(window.label());
             }
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -76,7 +77,8 @@ pub fn run() {
             commands::execution_verification::initialize_host()
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             browser::initialize(app.handle().clone());
-            commands::knowledge::onlyoffice::prewarm();
+            // CR-150: modern DOCX/XLSX/PPTX no longer start the external document service on boot.
+            // Legacy binary formats start their controlled local path only when explicitly opened.
             let host_ready_ms = startup_started.elapsed().as_millis();
             // CR-092：首启幂等创建内置「个人记忆库」（sourceKind='personal-memory'）与 memory/{画像,记忆,日志}。
             if !smoke {
@@ -590,6 +592,18 @@ pub fn run() {
             commands::knowledge::onlyoffice::kb_onlyoffice_session,
             commands::knowledge::onlyoffice::kb_onlyoffice_close,
             commands::knowledge::onlyoffice::kb_onlyoffice_save,
+            commands::knowledge::native_office::kb_native_office_open,
+            commands::knowledge::native_office::kb_native_office_read,
+            commands::knowledge::native_office::kb_native_office_save_begin,
+            commands::knowledge::native_office::kb_native_office_save_write,
+            commands::knowledge::native_office::kb_native_office_save_abort,
+            commands::knowledge::native_office::kb_native_office_save_commit,
+            commands::knowledge::native_office::kb_native_office_close,
+            commands::knowledge::native_office::kb_native_office_xlsx_meta,
+            commands::knowledge::native_office::kb_native_office_xlsx_window,
+            commands::knowledge::native_office::kb_native_office_xlsx_edit,
+            commands::knowledge::native_office::kb_native_office_xlsx_discard_edits,
+            commands::knowledge::native_office::kb_native_office_xlsx_save,
             // CR-055 FEAT-008: owner metadata tasks; not AI mutation tools.
             commands::knowledge::performance::kb_list_children,
             commands::knowledge::performance::live_directory::kb_live_directory_page,
