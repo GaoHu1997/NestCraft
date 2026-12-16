@@ -1,3 +1,10 @@
+---
+id: STORY-074
+type: story
+title: "内置示例项目随包发布"
+parent: FEAT-001
+---
+
 # STORY-074：内置示例项目随包发布
 
 - 类型：用户故事（新能力）

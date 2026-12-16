@@ -1,3 +1,10 @@
+---
+id: STORY-177
+type: story
+title: "搜索设置测试与响应保持"
+parent: FEAT-027
+---
+
 # STORY-177：搜索设置测试与响应保持
 
 - 类型：缺陷修复与既有能力细化；所属 [FEAT-027](../Feature/FEAT-027-AI搜索工具.md)。

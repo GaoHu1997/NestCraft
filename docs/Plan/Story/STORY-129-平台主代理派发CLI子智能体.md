@@ -1,3 +1,10 @@
+---
+id: STORY-129
+type: story
+title: "平台主代理派发 CLI 子智能体"
+parent: FEAT-025
+---
+
 # STORY-129：平台主代理派发 CLI 子智能体
 
 ## CR-148：当前版本跨CLI派发复核（2026-12-09）

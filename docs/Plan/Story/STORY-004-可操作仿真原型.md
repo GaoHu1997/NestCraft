@@ -1,3 +1,10 @@
+---
+id: STORY-004
+type: story
+title: "可操作仿真原型"
+parent: FEAT-001
+---
+
 # STORY-004：可操作仿真原型
 
 - 类型：用户故事（设计交付）；所属 [FEAT-001 工作台框架与可操作评审](../Feature/FEAT-001-工作台框架与可操作评审.md) / [PRD-001](../../PRD/PRD-001-个人Agent界面需求.md) CR-002。

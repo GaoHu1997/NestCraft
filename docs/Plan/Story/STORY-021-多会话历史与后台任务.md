@@ -1,3 +1,10 @@
+---
+id: STORY-021
+type: story
+title: "多会话历史与后台任务"
+parent: FEAT-011
+---
+
 # STORY-021：多会话历史与后台任务
 
 - 类型：用户故事；所属 [FEAT-011 会话历史与后台任务](../Feature/FEAT-011-会话历史与后台任务.md) / [PRD-001 CR011](../../PRD/PRD-001-个人Agent界面需求.md#cr-011引用浮层多会话与子智能体用量)。

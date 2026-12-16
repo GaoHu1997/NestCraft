@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, PlanPrepare, ProjectFile, ReverseDefaultDraft, RunDetail, RunSummary, SaveFlowInput, SourceScope, ValidationIssue } from "./types";
+import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SourceScope, ValidationIssue } from "./types";
 
 export const capabilities = (projectId: string) => invoke<Capabilities>("orchestration_capabilities", { projectId });
-export const reverseDefault = (projectId: string) => invoke<ReverseDefaultDraft>("orchestration_reverse_default", { projectId });
+export const reverseDefault = (projectId: string, legacy = false) => invoke<ReverseDefaultDraft>("orchestration_reverse_default", { projectId, legacy });
 export const authorize = (projectId: string, enabled: boolean, reason: string) => invoke<Capabilities>("orchestration_authorize", { projectId, enabled, reason });
 export const flowList = (projectId: string, scope: "code" | "work") => invoke<FlowSummary[]>("orchestration_flow_list", { projectId, scope });
 export const flowGet = (projectId: string, flowId: string) => invoke<FlowDetail>("orchestration_flow_get", { projectId, flowId });
@@ -27,5 +27,17 @@ export const runCancel = (projectId: string, runId: string) => invoke<RunDetail>
 export const runRetry = (projectId: string, runId: string, nodeId: string, mode: "retry" | "resume" | "rerun") => invoke<RunDetail>("orchestration_run_retry", { projectId, runId, nodeId, mode });
 export const reviewDecide = (projectId: string, runId: string, nodeRunId: string, verdict: "pass" | "fail", reason: string) => invoke<RunDetail>("orchestration_review_decide", { projectId, runId, nodeRunId, verdict, reason });
 export const endDecide = (projectId: string, runId: string, nodeRunId: string, status: "succeeded" | "failed", reason: string) => invoke<RunDetail>("orchestration_end_decide", { projectId, runId, nodeRunId, status, reason });
+export const reverseFieldWritePrepare = (input: ReviewedFieldPlanInput) => invoke<ReviewedFieldPlanView>("reverse_field_write_prepare", { input });
+export const reverseFieldWriteApply = (projectId: string, planId: string, expectedPlanHash: string) => invoke<ReviewedFieldPlanView>("reverse_field_write_apply", { projectId, planId, expectedPlanHash });
+export const reverseFieldWriteReconcile = (projectId: string, planId: string, expectedPlanHash: string) => invoke<ReviewedFieldPlanView>("reverse_field_write_reconcile", { projectId, planId, expectedPlanHash });
+export const reverseReconcileCompare = (projectId: string, runId: string) => invoke<ReverseReconcileSnapshot>("orchestration_reverse_reconcile_compare", { projectId, runId });
+export const reverseReconcileSave = (projectId: string, runId: string, reviewHash: string, decisions: ReverseReconcileDecision[]) =>
+  invoke<ReverseReconcileSnapshot>("orchestration_reverse_reconcile_save", { projectId, runId, reviewHash, decisions });
+export const reverseReconcilePrepare = (projectId: string, runId: string, reviewHash: string, decisions: ReverseReconcileDecision[]) =>
+  invoke<ReverseReconcilePlan>("orchestration_reverse_reconcile_prepare", { projectId, runId, reviewHash, decisions });
+export const reverseReconcileApply = (projectId: string, planId: string, expectedPlanHash: string) =>
+  invoke<ReverseReconcileReceipt>("orchestration_reverse_reconcile_apply", { projectId, planId, expectedPlanHash });
+export const reverseReconcile = (projectId: string, planId: string, expectedPlanHash: string) =>
+  invoke<ReverseReconcileReceipt>("orchestration_reverse_reconcile_reconcile", { projectId, planId, expectedPlanHash });
 export const projectFiles = (projectId: string) => invoke<ProjectFile[]>("orchestration_files", { projectId });
 export const artifacts = (projectId: string) => invoke<Artifact[]>("orchestration_artifacts", { projectId });

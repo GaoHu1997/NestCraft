@@ -1,6 +1,7 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {SettingsSdk} from '../src/modules/settings/SettingsSdk';
+import {trackJob, recordInstant} from '../src/modules/settings/sdkTaskTracker';
 import {ToastProvider} from '../src/components/ui';
 import {installScrollbarReveal} from '../src/components/scrollbar';
 import '../src/theme/tokens.css';import '../src/theme/base.css';import '../src/theme/icons.css';
@@ -28,6 +29,12 @@ const capabilityOf=(id:string)=>({schemaVersion:1,executorId:id,controlProtocol:
 const jobs=new Map<string,any>();let jobSequence=0,mountGeneration=0;
 const trace:{cmd:string,args:any}[]=[];
 const harness:any={trace,settings:()=>Object.fromEntries(settings),fixture,states:()=>ids.map(stateOf),resetTrace:()=>trace.splice(0),jobs:()=>[...jobs.values()]};
+harness.beginJob=async(sdkId:string,kind:'install'|'uninstall')=>{
+ const id='controlled-job-'+(++jobSequence);
+ jobs.set(id,{id,sdkId,kind,phase:'queued',logs:Array.from({length:100},(_,index)=>`合成安装日志 ${index+1}`),updatedAt:Date.now(),error:null});
+ await trackJob(sdkId,id,kind,kind==='install'?versions[sdkId]:null);
+};
+harness.recordRefresh=()=>recordInstant('grok','refresh');
 (window as any).__cr139Sdk=harness;
 (window as any).__TAURI_INTERNALS__={invoke:async(cmd:string,args:any={})=>{
  trace.push({cmd,args:structuredClone(args)});

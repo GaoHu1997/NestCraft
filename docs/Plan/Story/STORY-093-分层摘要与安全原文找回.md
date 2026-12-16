@@ -1,3 +1,10 @@
+---
+id: STORY-093
+type: story
+title: "分层摘要与安全原文找回"
+parent: FEAT-025
+---
+
 # STORY-093：分层摘要与安全原文找回
 
 - 类型：用户故事；唯一父项 [FEAT-025](../Feature/FEAT-025-平台主代理运行时.md)；PRD：[CR-071](../../PRD/CR-071-平台会话分层上下文与安全找回.md)。

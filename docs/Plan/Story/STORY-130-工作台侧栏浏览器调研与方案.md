@@ -1,3 +1,10 @@
+---
+id: STORY-130
+type: story
+title: "工作台侧栏浏览器调研与方案"
+parent: FEAT-021
+---
+
 # STORY-130：工作台侧栏浏览器调研与方案
 
 - 类型：调研／方案。

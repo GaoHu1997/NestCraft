@@ -1,3 +1,10 @@
+---
+id: STORY-002
+type: story
+title: "项目工作区界面设计"
+parent: FEAT-003
+---
+
 # STORY-002：项目工作区界面设计
 
 - 类型：用户故事（设计交付）

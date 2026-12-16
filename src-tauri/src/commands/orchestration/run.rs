@@ -1019,25 +1019,20 @@ pub(super) fn reverse_candidates_page(
     limit: Option<usize>,
 ) -> Result<Value, String> {
     store::project(conn, project_id, Some("code"))?;
-    let total: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM orchestration_node_run WHERE projectId=?1 AND (?2 IS NULL OR runId=?2) AND nodeId='r07' AND artifactJson IS NOT NULL",
-            params![project_id, run_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    let limit_value = limit.map(|value| value.min(500) as i64).unwrap_or(i64::MAX);
+    // Filter validity before pagination: invalid/non-candidate rows must not
+    // inflate total or create empty pages while hasMore remains true.
+    let limit_value = limit.map(|value| value.min(500)).unwrap_or(usize::MAX);
     let mut query = conn
         .prepare(
-            "SELECT n.runId,n.id,n.attempt,n.status,n.outputText,n.artifactJson
+            "SELECT n.runId,n.id,n.attempt,n.status,n.outputText,n.artifactJson,n.nodeId
          FROM orchestration_node_run n WHERE n.projectId=?1 AND (?2 IS NULL OR n.runId=?2)
-         AND n.nodeId='r07' AND n.artifactJson IS NOT NULL
-         ORDER BY n.updatedAt DESC,n.id DESC LIMIT ?3 OFFSET ?4",
+         AND n.nodeId IN ('r07','extract') AND n.artifactJson IS NOT NULL
+         ORDER BY n.updatedAt DESC,n.id DESC",
         )
         .map_err(|error| error.to_string())?;
     let rows = query
         .query_map(
-            params![project_id, run_id, limit_value, offset as i64],
+            params![project_id, run_id],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -1046,30 +1041,27 @@ pub(super) fn reverse_candidates_page(
                     row.get::<_, String>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
                 ))
             },
         )
         .map_err(|error| error.to_string())?;
     let mut result = Vec::new();
     for row in rows {
-        let (run, node_run, attempt, status, body, artifact) =
+        let (run, node_run, attempt, status, body, artifact, node_id) =
             row.map_err(|error| error.to_string())?;
         let artifact: Value = serde_json::from_str(&artifact).map_err(|error| error.to_string())?;
-        if !artifact["originals"].is_array() {
-            continue;
-        }
-        let candidate = match body {
-            Some(body) => {
-                serde_json::from_str::<Value>(&body).map_err(|error| error.to_string())?
-            }
-            None => artifact["candidate"].clone(),
-        };
-        if candidate["kind"] != "requirements_candidate" {
-            continue;
-        }
+        let Some(candidate)=queried_candidate(&node_id,body.as_deref(),&artifact) else {continue};
         let hash = candidate_artifact_hash(&artifact);
         let mut item = json!({"runId":run,"nodeRunId":node_run,"attempt":attempt,"status":status,
             "validationError":artifact["validationError"],"requirements":candidate});
+        if node_id=="extract" {
+            item["candidateHash"]=json!(hash);
+            item["candidateHandoff"]=artifact["candidateHandoff"].clone();
+            if let Some(receipt)=body.as_deref().and_then(|text|serde_json::from_str::<Value>(text).ok()) {
+                item["registrationReceipt"]=receipt["receipt"].clone();
+            }
+        }
         if let Some(hash) = hash {
             let rounds = acceptance_rounds_for_run(conn, project_id, &run)?;
             let matching: Vec<&Value> = rounds
@@ -1087,19 +1079,34 @@ pub(super) fn reverse_candidates_page(
         }
         result.push(item);
     }
-    Ok(json!({
-        "items":result,
-        "offset":offset,
-        "limit":limit,
-        "total":total,
-        "hasMore":offset + result.len() < total as usize
-    }))
+    let total=result.len();
+    let items:Vec<_>=result.into_iter().skip(offset).take(limit_value).collect();
+    let has_more=offset.saturating_add(items.len())<total;
+    Ok(json!({"items":items,"offset":offset,"limit":limit,"total":total,"hasMore":has_more}))
+}
+
+fn queried_candidate(node_id:&str,body:Option<&str>,artifact:&Value)->Option<Value>{
+    if !matches!(node_id,"r07"|"extract"){return None;}
+    let output=body.and_then(|text|serde_json::from_str::<Value>(text).ok());
+    let candidate=if node_id=="extract" {
+        if artifact["port"]!="requirements_candidate:v1" && artifact["kind"]!="requirements_candidate" {return None;}
+        let value=if artifact["candidate"]["kind"]=="requirements_candidate" {artifact["candidate"].clone()}
+            else {output.as_ref()?.get("candidate")?.clone()};
+        let expected=artifact["candidateHandoff"]["hash"].as_str()?;
+        if expected!=store::hash(value.to_string()) {return None;}
+        value
+    }else{
+        if !artifact["originals"].is_array(){return None;}
+        output.unwrap_or_else(||artifact["candidate"].clone())
+    };
+    (candidate["kind"]=="requirements_candidate" && candidate["schemaVersion"]==1).then_some(candidate)
 }
 
 fn candidate_artifact_hash(artifact: &Value) -> Option<String> {
     artifact
-        .get("handoff")
+        .get("candidateHandoff")
         .and_then(|handoff| handoff["hash"].as_str())
+        .or_else(|| artifact.get("handoff").and_then(|handoff|handoff["hash"].as_str()))
         .or_else(|| artifact.get("candidateHash").and_then(Value::as_str))
         .map(str::to_string)
 }
@@ -2788,11 +2795,35 @@ pub fn review_input(inputs: &[NodeInput]) -> Result<(String, Value), String> {
     ))
 }
 
+/// 评审输入只交出运行记忆路径，正文由评审 CLI 自行读取。
+pub(super) fn review_input_paths(
+    root: &std::path::Path,
+    run_id: &str,
+    node: &NodeRun,
+    inputs: &[NodeInput],
+) -> Result<(String, Value), String> {
+    let mut references = Vec::with_capacity(inputs.len());
+    let mut consumed = Vec::with_capacity(inputs.len());
+    for (index, input) in inputs.iter().enumerate() {
+        let name = format!("input-{index:02}");
+        let path =
+            super::run_memory::write_review_input(root, run_id, node, &name, &input.text)?;
+        references.push(json!({"label":input.label,"path":path,"hash":store::hash(&input.text)}));
+        consumed.push(input.record.clone());
+    }
+    let text = format!(
+        "本节点评审材料已写入运行记忆，请按路径自行读取；不要要求宿主内联正文。\n{}",
+        serde_json::to_string_pretty(&references).map_err(|error| error.to_string())?
+    );
+    Ok((text, json!(consumed)))
+}
+
 pub(super) fn reverse_review_input(
     root: &std::path::Path,
     run_id: &str,
     detail: &RunDetail,
     snapshots: &Value,
+    node: &NodeRun,
 ) -> Result<(String, Value), String> {
     const LIMIT: usize = 512 * 1024;
     let bundle_node = detail
@@ -2887,17 +2918,13 @@ pub(super) fn reverse_review_input(
                 .map_err(|error| error.to_string())?,
             );
             frozen.push('\n');
-            if frozen.len() > LIMIT {
-                return Err(
-                    "review_rejected：冻结的完整候选与证据范围超过 512 KiB，需分区评审".into(),
-                );
-            }
         }
     }
-    if frozen.len() > LIMIT {
-        return Err("review_rejected：冻结整包超过 512 KiB".into());
-    }
     consumed.push(json!({"nodeId":"r10","nodeRunId":bundle_node.id,"attempt":bundle_node.attempt,"bundleHash":store::hash(body),"snapshotId":snapshot_id,"excerptCount":seen.len()}));
+    // Legacy no-tools review must retain its original inline contract. The new
+    // restricted mode uses a separate frozen manifest and never falls back here.
+    if frozen.len() > LIMIT { return Err("隔离评审的固定输入超出512KiB，请缩小评审范围".into()); }
+    let _ = node;
     Ok((frozen, json!(consumed)))
 }
 
@@ -2940,6 +2967,196 @@ pub(super) fn referenced_input_in(
         serde_json::to_string_pretty(&references).map_err(|error| error.to_string())?
     };
     Ok((text, json!(consumed)))
+}
+
+/// Only reverse v3 execution callers opt in. The DB text, seal and original
+/// handoff stay byte-exact; this envelope contains metadata, never input bodies.
+pub(super) fn referenced_readable_input_in(
+    root: &std::path::Path,
+    destination: &std::path::Path,
+    run_id: &str,
+    inputs: Vec<NodeInput>,
+) -> Result<(String, Value), String> {
+    let root = std::fs::canonicalize(root).map_err(|_| "json_read_view_root_invalid")?;
+    let destination = std::fs::canonicalize(destination).map_err(|_| "json_read_view_destination_invalid")?;
+    let mut references = Vec::with_capacity(inputs.len());
+    let mut consumed = Vec::with_capacity(inputs.len());
+    // Reuse only verified copies. Unlike project_handoff's new-file contract,
+    // repeated input references in a node may legitimately share a view hash.
+    let project = |handoff: &files::Handoff, text: &str| -> Result<(), String> {
+        files::verify_handoff(&root, run_id, handoff, text)?;
+        match std::fs::symlink_metadata(destination.join(&handoff.path)) {
+            Ok(_) => files::verify_handoff(&destination, run_id, handoff, text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+                files::project_handoff(&root, &destination, run_id, handoff, text),
+            Err(_) => Err("json_read_view_projection_invalid".into()),
+        }
+    };
+    for mut input in inputs {
+        if input.text.len() > 8 * 1024 * 1024 {
+            return Err("json_read_view_source_limit：原始输入超过8MiB，不截断正文".into());
+        }
+        if input.record.get("hash").is_some_and(|hash| hash.as_str() != Some(store::hash(&input.text).as_str())) {
+            return Err("json_read_view_source_hash_mismatch".into());
+        }
+        let handoff = match input.handoff {
+            Some(reference) => {
+                let handoff: files::Handoff = serde_json::from_value(reference)
+                    .map_err(|_| "config_missing：上游产物引用无效")?;
+                files::verify_handoff(&root, run_id, &handoff, &input.text)?;
+                handoff
+            }
+            None => files::handoff(&root, run_id, &input.text)?,
+        };
+        let view = super::run_memory::verified_json_read_view(&root, run_id, &handoff, &input.text)?;
+        project(&handoff, &input.text)?;
+        let original = json!({"path":handoff.path,"hash":handoff.hash,"bytes":input.text.len()});
+        if let Some((derived, text)) = view {
+            project(&derived, &text)?;
+            let metadata = json!({"path":derived.path,"hash":derived.hash,"bytes":text.len(),
+                "lineCount":text.lines().count(),"formatVersion":"json-readable-v1"});
+            references.push(json!({"label":input.label,"path":derived.path,"original":original,"derived":metadata}));
+            input.record["original"] = original;
+            input.record["derived"] = metadata;
+        } else {
+            references.push(json!({"label":input.label,"path":handoff.path}));
+        }
+        files::verify_handoff(&root, run_id, &handoff, &input.text)?;
+        input.record["handoff"] = json!(handoff);
+        consumed.push(input.record);
+    }
+    let text = if references.is_empty() { String::new() } else {
+        serde_json::to_string_pretty(&references).map_err(|error| error.to_string())?
+    };
+    Ok((text, json!(consumed)))
+}
+
+#[cfg(test)]
+mod json_read_view_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    struct Root(PathBuf);
+    impl Root {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("json-read-view-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            Self(std::fs::canonicalize(path).unwrap())
+        }
+    }
+    impl Drop for Root { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    fn input(root: &Path, text: &str) -> NodeInput {
+        NodeInput { label:"upstream".into(), text:text.into(),
+            record:json!({"nodeId":"scan","nodeRunId":"nr-scan","attempt":2,"hash":store::hash(text)}),
+            handoff:Some(json!(files::handoff(root, "readable-test", text).unwrap())) }
+    }
+    #[test]
+    fn json_read_view_large_complete_semantic_body_and_seal_preserved() {
+        let root = Root::new(); let destination = Root::new();
+        let value = json!({"entries":(0..3000).map(|n| json!({"id":n,"name":"完整中文🙂","values":[null,true,-12,18446744073709551615u64,0.125,1.5e30]})).collect::<Vec<_>>(),
+            "zz_tail":"TAIL_MARKER_NOT_INLINE"});
+        let compact = value.to_string(); assert!(compact.len() > 100_000);
+        assert_eq!(compact.lines().count(), 1);
+        let item = input(&root.0, &compact);
+        let source:files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
+        let (prompt, consumed) = referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item]).unwrap();
+        let refs:Value = serde_json::from_str(&prompt).unwrap();
+        let derived:files::Handoff = serde_json::from_value(refs[0]["derived"].clone()).unwrap();
+        let pretty = std::fs::read_to_string(destination.0.join(&derived.path)).unwrap();
+        assert!(pretty.contains("TAIL_MARKER_NOT_INLINE")); assert!(!prompt.contains("TAIL_MARKER_NOT_INLINE"));
+        assert_eq!(serde_json::from_str::<Value>(&pretty).unwrap(), value);
+        assert_eq!(refs[0]["derived"]["lineCount"], pretty.lines().count());
+        assert_eq!(refs[0]["derived"]["bytes"], pretty.len());
+        assert_eq!(refs[0]["original"]["bytes"], compact.len());
+        assert_eq!(refs[0]["derived"]["formatVersion"], "json-readable-v1");
+        assert_ne!(derived.hash, source.hash);
+        assert_eq!(std::fs::read(root.0.join(&source.path)).unwrap(), compact.as_bytes());
+        files::verify_handoff(&root.0, "readable-test", &source, &compact).unwrap();
+        assert_eq!(std::fs::read(destination.0.join(&source.path)).unwrap(), compact.as_bytes());
+        assert_eq!(consumed[0]["hash"], source.hash); assert_eq!(consumed[0]["attempt"], 2);
+        assert_eq!(consumed[0]["handoff"], json!(source)); assert_eq!(consumed[0]["derived"]["hash"], derived.hash);
+    }
+    #[test]
+    fn json_read_view_is_idempotent_and_rejects_changed_source_or_view() {
+        let root = Root::new(); let destination = Root::new(); let text = "{\"array\":[1,2,3]}";
+        let item = input(&root.0, text);
+        let source:files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
+        let make_input = || NodeInput {label:"upstream".into(),text:text.into(),record:json!({"hash":store::hash(text)}),handoff:Some(json!(source))};
+        let first = referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item]).unwrap();
+        let second = referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![make_input()]).unwrap();
+        assert_eq!(first.0, second.0);
+        let derived:files::Handoff = serde_json::from_value(first.1[0]["derived"].clone()).unwrap();
+        std::fs::write(root.0.join(&derived.path), "{}").unwrap();
+        assert!(referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![make_input()]).is_err());
+        std::fs::write(root.0.join(&source.path), "{\"array\":[1,2,4]}").unwrap();
+        assert!(super::super::run_memory::verified_json_read_view(&root.0,"readable-test",&source,text).is_err());
+    }
+    #[test]
+    fn json_read_view_rejects_changed_projection_and_preserves_source() {
+        let root = Root::new(); let destination = Root::new(); let text = "{\"nested\":[\"完整\",42]}";
+        let item = input(&root.0,text);
+        let source:files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
+        let (_, consumed) = referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).unwrap();
+        let projected = destination.0.join(consumed[0]["derived"]["path"].as_str().unwrap());
+        std::fs::write(&projected,"tampered view").unwrap();
+        let item = NodeInput {label:"upstream".into(),text:text.into(),record:json!({"hash":store::hash(text)}),handoff:Some(json!(source))};
+        assert!(referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).is_err());
+        assert_eq!(std::fs::read_to_string(&projected).unwrap(),"tampered view");
+        files::verify_handoff(&root.0,"readable-test",&source,text).unwrap();
+    }
+    #[test]
+    fn json_read_view_plain_text_keeps_original_path_and_legacy_stays_byte_exact() {
+        let root = Root::new(); let destination = Root::new();
+        for text in ["# Markdown\n正文\n", "{\"x\":[1,2]}"] {
+            let item = input(&root.0, text); let source = item.handoff.clone().unwrap();
+            let (legacy, consumed) = referenced_input_in(&root.0, None, "readable-test", vec![item]).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&legacy).unwrap()[0], json!({"label":"upstream","path":source["path"]}));
+            assert!(consumed[0].get("derived").is_none());
+            assert_eq!(std::fs::read_to_string(root.0.join(source["path"].as_str().unwrap())).unwrap(), text);
+            if text.starts_with('#') {
+                let item = NodeInput {label:"upstream".into(),text:text.into(),record:json!({"hash":store::hash(text)}),handoff:Some(source.clone())};
+                let (readable, consumed) = referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).unwrap();
+                assert_eq!(readable, legacy); assert!(consumed[0].get("derived").is_none());
+            }
+        }
+    }
+    #[test]
+    fn json_read_view_rejects_source_record_hash_and_outside_run_paths() {
+        let root = Root::new(); let destination = Root::new(); let text = "{\"ok\":true}";
+        let mut item = input(&root.0,text); item.record["hash"] = json!("changed");
+        assert!(referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).unwrap_err().contains("source_hash_mismatch"));
+        for path in ["../outside.json", ".nestcraft/orchestration-runs/other/input.json"] {
+            let source = files::Handoff { path:path.into(),hash:store::hash(text) };
+            assert!(super::super::run_memory::verified_json_read_view(&root.0,"readable-test",&source,text).is_err());
+        }
+    }
+    #[test]
+    fn json_read_view_budgets_fail_without_truncation_or_partial_view() {
+        let root = Root::new(); let destination = Root::new();
+        let text = format!("\"{}\"", "x".repeat(8 * 1024 * 1024));
+        let item = input(&root.0,&text); let source = item.handoff.clone().unwrap();
+        assert!(referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).unwrap_err().contains("source_limit"));
+        assert_eq!(std::fs::read_to_string(root.0.join(source["path"].as_str().unwrap())).unwrap(),text);
+        let nested = format!("{}{}{}", "[".repeat(100), vec!["0";100_000].join(","), "]".repeat(100));
+        let item = input(&root.0,&nested);
+        let source:files::Handoff = serde_json::from_value(item.handoff.unwrap()).unwrap();
+        let error = super::super::run_memory::verified_json_read_view(&root.0,"readable-test",&source,&nested).unwrap_err();
+        assert!(error.contains("json_read_view_limit"), "{error}");
+        files::verify_handoff(&root.0,"readable-test",&source,&nested).unwrap();
+        assert!(!std::fs::read_dir(root.0.join(".nestcraft/orchestration-runs/readable-test")).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().contains("json-readable")));
+    }
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn json_read_view_rejects_source_symlink() {
+        let root = Root::new(); let target = root.0.join("target.json"); std::fs::write(&target,"{}").unwrap();
+        let item = input(&root.0,"{}"); let source:files::Handoff = serde_json::from_value(item.handoff.unwrap()).unwrap();
+        let path = root.0.join(&source.path); std::fs::remove_file(&path).unwrap();
+        #[cfg(unix)] std::os::unix::fs::symlink(&target,&path).unwrap();
+        #[cfg(windows)] {
+            // File hardlinks are not symlinks; do not silently substitute them.
+            std::os::windows::fs::symlink_file(&target,&path).expect("symlink regression requires developer mode or symlink privilege");
+        }
+        assert!(super::super::run_memory::verified_json_read_view(&root.0,"readable-test",&source,"{}").unwrap_err().contains("permission_denied"));
+    }
 }
 
 #[cfg(test)]
@@ -4282,6 +4499,34 @@ pub(super) fn record_unrun_review_partition(
     Ok(id)
 }
 
+#[cfg(test)]
+mod restricted_candidate_tests {
+    use super::*;
+    #[test]
+    fn candidate_query_mixes_legacy_and_registered_extract_with_valid_page_totals() {
+        let conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE project(id TEXT,type TEXT,rootUri TEXT);INSERT INTO project VALUES('p','code','unused');
+            CREATE TABLE orchestration_node_run(id TEXT,projectId TEXT,runId TEXT,nodeId TEXT,attempt INTEGER,status TEXT,outputText TEXT,artifactJson TEXT,updatedAt INTEGER);
+            CREATE TABLE orchestration_acceptance_round(roundNo INTEGER,roundId TEXT,maxRounds INTEGER,snapshotId TEXT,candidateNodeRunId TEXT,candidateAttempt INTEGER,candidateHash TEXT,status TEXT,complete INTEGER,reportHash TEXT,reportJson TEXT,receiptJson TEXT,createdAt INTEGER,updatedAt INTEGER,projectId TEXT,runId TEXT);").unwrap();
+        let candidate=json!({"kind":"requirements_candidate","schemaVersion":1,"stories":[{"id":"s","behavior":"full body"}]});
+        let hash=store::hash(candidate.to_string());
+        let artifact=json!({"port":"requirements_candidate:v1","candidate":candidate,"candidateHandoff":{"hash":hash},"handoff":{"hash":"receipt-hash"}});
+        let receipt=json!({"resultAction":"register-requirements","candidate":candidate,"receipt":{"visible":true}});
+        let legacy=json!({"kind":"reverse_node_files","originals":[],"candidate":candidate,"handoff":{"hash":"legacy-hash"}});
+        for (id,run,node,body,value,time) in [
+            ("new","run","extract",Some(receipt.to_string()),artifact.clone(),5),
+            ("legacy","run","r07",None,legacy,4),
+            ("fake","run","extract",Some("{}".into()),json!({"candidate":candidate,"originals":[]}),9),
+            ("other","other-run","extract",Some(receipt.to_string()),artifact.clone(),10),
+        ] {conn.execute("INSERT INTO orchestration_node_run VALUES(?1,'p',?2,?3,1,'succeeded',?4,?5,?6)",params![id,run,node,body,value.to_string(),time]).unwrap();}
+        let page=reverse_candidates_page(&conn,"p",Some("run"),0,Some(1)).unwrap();
+        assert_eq!(page["total"],2);assert_eq!(page["hasMore"],true);assert_eq!(page["items"][0]["nodeRunId"],"new");assert_eq!(page["items"][0]["requirements"],candidate);
+        let page=reverse_candidates_page(&conn,"p",Some("run"),1,Some(1)).unwrap();assert_eq!(page["items"][0]["nodeRunId"],"legacy");assert_eq!(page["hasMore"],false);
+        let page=reverse_candidates_page(&conn,"p",Some("run"),2,Some(1)).unwrap();assert_eq!(page["total"],2);assert_eq!(page["items"],json!([]));assert_eq!(page["hasMore"],false);
+        assert_eq!(candidate_artifact_hash(&artifact),Some(hash));
+        let mut wrong=artifact.clone();wrong["candidateHandoff"]["hash"]=json!("wrong");assert!(queried_candidate("extract",Some(&receipt.to_string()),&wrong).is_none());
+    }
+}
 #[cfg(test)]
 #[path = "return_cr143_tests.rs"]
 mod return_cr143_tests;

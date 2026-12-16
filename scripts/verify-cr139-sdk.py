@@ -40,6 +40,9 @@ models = (ROOT / "src-tauri/src/models.rs").read_text(encoding="utf-8")
 begin = models.rfind("#[derive", 0, models.index("pub struct SdkState"))
 end = models.index("// ---------- 能力", begin)
 model_types = models[begin:end]
+driver_source = (ROOT / "src-tauri/src/commands/external_chat/driver.rs").read_text(encoding="utf-8")
+release_contract = re.search(r"pub\(crate\) fn supports_release\([^}]+\n\}", driver_source).group(0)
+hashes["src-tauri/src/commands/external_chat/driver.rs"] = hashlib.sha256(driver_source.encode()).hexdigest()
 (WORK / "src/lib.rs").write_text('''#![allow(dead_code)]
 pub mod models {
 use serde::{Serialize,Deserialize};
@@ -55,8 +58,9 @@ pub fn data_dir()->Result<std::path::PathBuf,String> {std::env::var_os("CR139_SD
 }
 #[path="''' + str(ROOT / "src-tauri/src/util.rs").replace("\\", "/") + '''"] pub mod util;
 pub mod sdk;
-// 同源SDK测试不签发运行合同；真实driver/平台MCP由包11独立验证。
-pub mod commands {pub mod external_chat {pub mod driver {pub fn supports_release(_id:&str,_version:&str)->bool {false}}}}
+pub mod commands {pub mod external_chat {pub mod driver {
+''' + release_contract + '''
+}}}
 ''', encoding="utf-8")
 (WORK / "source-hashes.json").write_text(json.dumps(hashes, indent=2), encoding="utf-8")
 cmd = ["cargo", "test", "--manifest-path", str(WORK / "Cargo.toml"), "--offline", "--", "--test-threads=1"]

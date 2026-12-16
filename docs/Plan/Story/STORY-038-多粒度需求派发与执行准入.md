@@ -1,6 +1,6 @@
 ---
 id: STORY-038
-type: Story
+type: story
 parent: FEAT-018
 status: 待验收
 ---

@@ -138,40 +138,61 @@ pub(super) fn entry(root:&Path,value:&Install)->Result<Entry,String>{
     }
 }
 
-fn node_supported(output:&[u8],min:(u64,u64,u64))->bool{
-    let Ok(text)=std::str::from_utf8(output) else{return false;};
-    let parts:Vec<_>=text.trim().trim_start_matches('v').split('.').collect();
-    if parts.len()!=3 || parts.iter().any(|p|p.is_empty()||!p.bytes().all(|b|b.is_ascii_digit())){return false;}
-    let values:Option<Vec<u64>>=parts.iter().map(|v|v.parse().ok()).collect();
-    values.is_some_and(|v|(v[0],v[1],v[2])>=min)
+pub(super) async fn node(root:&Path,id:&str,abort:&mut watch::Receiver<bool>)->Result<(PathBuf,PathBuf),JobError>{
+    let min = package(id)?.3;
+    node_for_requirement(root, &format!(">={}.{}.{}", min.0, min.1, min.2), abort).await
 }
 
-pub(super) async fn node(root:&Path,id:&str,abort:&mut watch::Receiver<bool>)->Result<(PathBuf,PathBuf),JobError>{
+async fn node_for_requirement(root:&Path,requirement:&str,abort:&mut watch::Receiver<bool>)->Result<(PathBuf,PathBuf),JobError>{
     // 已有应用私有 Node 可继续使用；本流程从不直接下载新的 PE 或修改系统运行时。
     let mut options=Vec::new();
     let resolved=PathBuf::from(crate::util::resolve_command("node"));
     if resolved.is_absolute()&&resolved.is_file(){options.push(resolved);}
     if let Ok(private)=super::native::managed_node_path(root){options.push(private);}
+    let mut current = Vec::new();
     for candidate in options {
         let node=candidate.canonicalize().map_err(|_|"nodeEntryInvalid".to_string())?;
         let Some(parent)=node.parent() else{continue;};
         let Ok(npm)=managed::checked_path(parent,Path::new("node_modules/npm/bin/npm-cli.js"),false) else{continue;};
-        if let Ok(version)=managed::run_node(&node,&["--version".into()],root,abort,Duration::from_secs(8),true).await{
-            if node_supported(&version,package(id)?.3){return Ok((node,npm));}
+        let semver = managed::checked_path(parent, Path::new("node_modules/npm/node_modules/semver/index.js"), false)?;
+        let script = "const semver=require(process.argv[1]);const range=process.argv[2];process.stdout.write(JSON.stringify({version:process.version,valid:semver.validRange(range)!==null,supported:semver.satisfies(process.versions.node,range)}));";
+        let args = vec!["-e".into(), script.into(), managed::node_argument_path(&semver)?.into_os_string(), requirement.into()];
+        let output = match managed::run_node(&node, &args, root, abort, Duration::from_secs(8), true).await {
+            Ok(output) => output,
+            Err(JobError::Cancelled) => return Err(JobError::Cancelled),
+            Err(_) => continue,
+        };
+        let probe: serde_json::Value = serde_json::from_slice(&output).map_err(|_| "nodeVersionProbeInvalid".to_string())?;
+        if probe["valid"] != true { return Err("npmNodeRequirementInvalid：所选版本的 Node 要求无法识别".to_string().into()); }
+        if probe["supported"] == true { return Ok((node,npm)); }
+        if let Some(version) = probe["version"].as_str().filter(|version| version.len() < 64 && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))) {
+            current.push(version.to_owned());
         }
     }
-    let min=package(id)?.3;
-    Err(format!("nodeVersionUnsupported：该官方 npm 包要求 Node ≥ {}.{}.{}，请更新 Node 后重试",min.0,min.1,min.2).into())
+    let current = if current.is_empty() { "未找到可用 Node/npm".into() } else { current.join("、") };
+    Err(format!("nodeVersionUnsupported：所选版本要求 Node {requirement}；当前 {current}，请更新 Node 后重试").into())
 }
 
-async fn official_integrity(id:&str,version:&str)->Result<String,JobError>{
+fn release_requirements(meta:&serde_json::Value,id:&str,version:&str)->Result<(String,String),String>{
+    let package_name = package(id)?.0;
+    if meta["name"]!=package_name || meta["version"]!=version {return Err("npmOfficialMetadataMismatch".into());}
+    let integrity = meta["dist"]["integrity"].as_str().filter(|value|value.starts_with("sha512-")&&value.len()<256).ok_or("npmOfficialIntegrityMissing")?.to_owned();
+    let min = package(id)?.3;
+    let requirement = match meta.get("engines").and_then(|value|value.get("node")) {
+        None => format!(">={}.{}.{}",min.0,min.1,min.2),
+        Some(value) => value.as_str().filter(|value| !value.is_empty() && value.len() <= 200 && value.bytes().all(|byte|byte.is_ascii_alphanumeric() || b" .-+*|~^<>=!".contains(&byte))).ok_or("npmNodeRequirementInvalid")?.to_owned(),
+    };
+    Ok((integrity,requirement))
+}
+
+async fn official_requirements(id:&str,version:&str)->Result<(String,String),JobError>{
     let package=package(id)?.0;
     let url=format!("https://registry.npmjs.org/{}/{}",package.replace('/',"%2F"),version);
     let version=version.to_owned();
+    let id=id.to_owned();
     tokio::task::spawn_blocking(move||{
         let meta=super::fetch_registry_json(&url)?;
-        if meta["name"]!=package || meta["version"]!=version {return Err("npmOfficialMetadataMismatch".to_string());}
-        meta["dist"]["integrity"].as_str().filter(|v|v.starts_with("sha512-")&&v.len()<256).map(str::to_owned).ok_or("npmOfficialIntegrityMissing".into())
+        release_requirements(&meta,&id,&version)
     }).await.map_err(|_|"npmOfficialMetadataInterrupted".to_string())?.map_err(JobError::Failed)
 }
 
@@ -179,8 +200,8 @@ pub(super) async fn install(root:&Path,id:&str,version:&str,registry:Option<&str
     if !valid_version(version){return Err("npmVersionInvalid：请选择确切 npm 版本".to_string().into());}
     let(pkg,script,_,_)=package(id)?;
     let root=root.canonicalize().map_err(|_|"managedRootInvalid".to_string())?;
-    let(node,npm)=node(&root,id,abort).await?;
-    let integrity=official_integrity(id,version).await?;
+    let(integrity,requirement)=official_requirements(id,version).await?;
+    let(node,npm)=node_for_requirement(&root,&requirement,abort).await?;
     let cache=managed::checked_path(&root,&Path::new("sdk-managed/npm-cache").join(id),true)?;
     let parent=managed::checked_path(&root,&Path::new("sdk-managed/npm").join(id).join("generations"),true)?;
     let value=Install{executor_id:id.into(),generation:uuid::Uuid::new_v4().simple().to_string(),version:version.into()};
@@ -190,7 +211,7 @@ pub(super) async fn install(root:&Path,id:&str,version:&str,registry:Option<&str
         fs::write(dir.join("package.json"),serde_json::to_vec(&serde_json::json!({"name":"nestcraft-managed-cli","version":"0.0.0","private":true,"dependencies":{pkg:version}})).map_err(|_|"npmGenerationWriteFailed".to_string())?).map_err(|_|"npmGenerationWriteFailed".to_string())?;
         for f in ["empty.npmrc","empty-global.npmrc"]{fs::write(dir.join(f),b"").map_err(|_|"npmGenerationWriteFailed".to_string())?;}
         let plain=managed::node_argument_path(&dir)?;
-        let mut args:Vec<OsString>=vec![managed::node_argument_path(&npm)?.into_os_string(),"install".into(),"--prefix".into(),plain.clone().into_os_string(),"--save-exact".into(),format!("{pkg}@{version}").into(),"--bin-links=false".into(),"--engine-strict".into(),"--package-lock=true".into(),format!("--registry={}",registry.unwrap_or("https://registry.npmjs.org")).into(),"--no-audit".into(),"--no-fund".into(),"--no-update-notifier".into(),"--loglevel=error".into(),"--cache".into(),managed::node_argument_path(&cache)?.into_os_string(),"--userconfig".into(),plain.join("empty.npmrc").into_os_string(),"--globalconfig".into(),plain.join("empty-global.npmrc").into_os_string()];
+        let mut args:Vec<OsString>=vec![managed::node_argument_path(&npm)?.into_os_string(),"install".into(),"--prefix".into(),plain.clone().into_os_string(),"--save-exact".into(),format!("{pkg}@{version}").into(),"--bin-links=false".into(),"--engine-strict".into(),"--package-lock=true".into(),format!("--registry={}",super::effective_registry(registry)).into(),"--no-audit".into(),"--no-fund".into(),"--no-update-notifier".into(),"--loglevel=error".into(),"--cache".into(),managed::node_argument_path(&cache)?.into_os_string(),"--userconfig".into(),plain.join("empty.npmrc").into_os_string(),"--globalconfig".into(),plain.join("empty-global.npmrc").into_os_string()];
         // DSH 无生命周期脚本。MiMo/Kimi 官方脚本负责包内发行资源，保留其合法安装过程。
         if id=="dsh"{args.push("--ignore-scripts".into());}
         log("正在通过 npm 安装官方包；旧安装保持可用，完成后单独核对真实入口");
@@ -268,6 +289,17 @@ pub(super) fn uninstall(root: &Path, value: &Install) -> Result<(), String> {
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn release_node_requirements_follow_selected_version(){
+        let mut meta=serde_json::json!({"name":"@moonshot-ai/kimi-code","version":"2.10.0","engines":{"node":">=24.15.0"},"dist":{"integrity":"sha512-fixture"}});
+        assert_eq!(release_requirements(&meta,"kimi","2.10.0").unwrap().1,">=24.15.0");
+        meta["engines"]["node"]=serde_json::json!("^24.22.3 || >=26.13.1");
+        assert_eq!(release_requirements(&meta,"kimi","2.10.0").unwrap().1,"^24.22.3 || >=26.13.1");
+        meta["engines"]["node"]=serde_json::json!("https://user:secret@example.invalid");
+        assert!(release_requirements(&meta,"kimi","2.10.0").is_err());
+        meta.as_object_mut().unwrap().remove("engines");
+        assert_eq!(release_requirements(&meta,"kimi","2.10.0").unwrap().1,">=22.19.0");
+        assert!(release_requirements(&meta,"kimi","2.9.1").is_err());
+    }
     #[test]fn official_package_identity_and_semver_are_closed(){
         assert!(package("zcode").is_err());assert!(package("antigravity").is_err());assert_eq!(package("kimi").unwrap().0,"@moonshot-ai/kimi-code");
         assert_eq!(tree_entry_limit("dsh"), 150_000);
@@ -275,9 +307,25 @@ pub(super) fn uninstall(root: &Path, value: &Install) -> Result<(), String> {
         for v in ["latest","../x","2.9.1;whoami","2.9","-1.0.0"]{assert!(!valid_version(v));}
         assert!(valid_version("2.9.1"));assert!(valid_version("0.2.2-rc.5"));
     }
-    #[test]fn runtime_and_version_checks_are_exact(){
-        assert!(node_supported(b"v22.19.0\n",(22,19,0)));assert!(!node_supported(b"v22.18.9",(22,19,0)));assert!(!node_supported(b"v26.0.0-rc.1",(22,19,0)));
+    #[test]fn entry_version_checks_are_exact(){
         assert!(verify_version(b"Kimi Code 2.9.1\n","2.9.1").is_ok());assert!(verify_version(b"v2.9.10","2.9.1").is_err());
+    }
+    #[tokio::test]
+    #[ignore="显式核对本机24.8与隔离私有24.22.3，不安装包或调用模型"]
+    async fn runtime_requirements_use_exact_npm_ranges(){
+        let root=std::env::var_os("CR139_LIVE_ROOT").map(PathBuf::from).expect("isolated root").canonicalize().unwrap();
+        let empty=root.join("runtime-preflight-empty");fs::create_dir_all(&empty).unwrap();
+        let(_sender,mut abort)=watch::channel(false);
+        let result=node_for_requirement(&empty,">=24.15.0",&mut abort).await;
+        assert!(matches!(result,Err(JobError::Failed(ref message)) if message.contains(">=24.15.0") && message.contains("v24.8.0")));
+        let result=node_for_requirement(&empty,"^24.22.3 || >=26.13.1",&mut abort).await;
+        assert!(matches!(result,Err(JobError::Failed(ref message)) if message.contains("^24.22.3 || >=26.13.1") && message.contains("v24.8.0")));
+        for range in [">=24.15.0","^24.22.3 || >=26.13.1"]{
+            let(node,_)=node_for_requirement(&root,range,&mut abort).await.unwrap();
+            assert!(node.starts_with(&root));
+        }
+        assert!(node_for_requirement(&empty,">=invalid",&mut abort).await.is_err());
+        fs::write(root.join("runtime-preflight.json"),serde_json::to_vec(&serde_json::json!({"node248Rejected":true,"private24223Accepted":true,"invalidRangeRejected":true,"usesActualNpmSemver":true})).unwrap()).unwrap();
     }
     #[tokio::test]
     #[ignore="显式下载官方 npm 包，在隔离根安装/版本/租约/卸载，不调用模型"]

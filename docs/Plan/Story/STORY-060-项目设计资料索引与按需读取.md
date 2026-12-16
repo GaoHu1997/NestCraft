@@ -1,3 +1,10 @@
+---
+id: STORY-060
+type: story
+title: "项目设计资料索引与按需读取"
+parent: FEAT-010
+---
+
 # STORY-060：项目设计资料索引与按需读取
 
 - 类型：用户故事。

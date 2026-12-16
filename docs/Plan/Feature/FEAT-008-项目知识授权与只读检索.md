@@ -1,3 +1,10 @@
+---
+id: FEAT-008
+type: feature
+title: "项目知识授权与只读检索"
+parent: EPIC-005
+---
+
 # FEAT-008：项目知识授权与只读检索
 
 > **CR-142原生整链依赖缺陷（2026-12-08），修复验证中。** 四格式自动卡片验收发现有效XLSX包根关系`/xl/worksheets/sheet1.xml`被既有canonical parser误拒，实际快照只有metadata、卡片无正文。复用[STORY-036-117-01/03/05](../Story/STORY-036-知识库正式实现.md#cr-117多格式canonical正文与统一快照索引p0-a)，独立FEAT-008上下文`cr142-parser008`仅修内部OOXML目标解析及必要parser版本/安全反例；不改授权、UI、其他Feature或真实库。用户原CR-142四格式编码授权覆盖此必要依赖，见[分域执行及真实红证据](../../LLD/WP-CR142-正式开发与集成.md#原生发现的两个必要缺陷与责任分包)。当前未放行五格式整体验收。

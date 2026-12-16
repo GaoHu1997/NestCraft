@@ -1,3 +1,10 @@
+---
+id: STORY-003
+type: story
+title: "服务器管理界面设计"
+parent: FEAT-016
+---
+
 # STORY-003：服务器管理界面设计
 
 - 类型：用户故事（设计交付）

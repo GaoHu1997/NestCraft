@@ -1,3 +1,10 @@
+---
+id: STORY-094
+type: story
+title: "平台会话完整历史与预算"
+parent: FEAT-025
+---
+
 # STORY-094：平台会话完整历史与预算
 
 - 类型：用户故事；唯一父项 [FEAT-025](../Feature/FEAT-025-平台主代理运行时.md)。

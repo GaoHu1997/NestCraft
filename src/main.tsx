@@ -41,6 +41,14 @@ async function mountApp() {
   // ① 进程带 TAURI_SMOKE=1；② 要么 URL 带 ?smoke=legacy，要么进程再带 SMOKE_AUTORUN=1。
   // 两者缺一不可；autorun 只是省掉手工在窗口里输入 URL，不降低授权要求。
   if (native && !preview) {
+    // Dedicated synthetic native-host suite; the backend enforces exact TAURI_SMOKE=1 + SMOKE_REVERSE_COVERAGE_SUITE=1.
+    // No URL switch, historical runner, browser injection or production data fallback.
+    const reverseCoverage = await invoke<boolean>("smoke_reverse_coverage_flag").catch(() => false);
+    if (reverseCoverage) {
+      const module = await import("./smoke/reverse-coverage-suite");
+      await module.runReverseCoverageSuite();
+      return;
+    }
     const search = new URLSearchParams(location.search);
     const requested = search.get("smoke") === "legacy";
     // 聚焦套件（执行账本 + 双向同步）：单独入口，同样要求 TAURI_SMOKE=1 且 SMOKE_EXEC_SUITE=1。

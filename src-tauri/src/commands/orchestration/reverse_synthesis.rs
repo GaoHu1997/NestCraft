@@ -1,0 +1,691 @@
+//! Deterministically turn verified capability facts into reviewable requirement rows.
+//! Generated acceptance criteria are deliberately left unverified and preserve source gaps.
+use super::reverse_coverage;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+const FACETS: &[&str] = &["interaction", "service", "integration"];
+
+fn id(prefix: &str, seed: &str) -> String {
+    let digest = Sha256::digest(seed.as_bytes());
+    format!("{prefix}_{digest:x}")
+}
+
+fn strings(value: &Value, field: &str) -> Result<Vec<String>, String> {
+    let rows = value
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("reverse_synthesis_invalid:{field}_array_required"))?;
+    rows.iter()
+        .map(|row| {
+            row.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("reverse_synthesis_invalid:{field}_text_required"))
+        })
+        .collect()
+}
+
+fn merge_rows(target: &mut Vec<Value>, incoming: &Value, field: &str) -> Result<(), String> {
+    let rows = incoming
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("reverse_synthesis_invalid:{field}_array_required"))?;
+    for row in rows {
+        if !target.contains(row) {
+            target.push(row.clone());
+        }
+    }
+    Ok(())
+}
+
+fn merge_evidence(target: &mut BTreeMap<String, Value>, source: &Value) -> Result<(), String> {
+    for row in source
+        .get("evidenceRefs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "reverse_synthesis_invalid:evidenceRefs_array_required".to_owned())?
+    {
+        let key = row
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| "reverse_synthesis_invalid:evidence_id_required".to_owned())?;
+        if target.get(key).is_some_and(|previous| previous != row) {
+            return Err(format!(
+                "reverse_synthesis_invalid:evidence_id_conflict:{key}"
+            ));
+        }
+        target.insert(key.to_owned(), row.clone());
+    }
+    Ok(())
+}
+
+fn evidence_ids(capability: &Value) -> Result<Vec<String>, String> {
+    let ids = strings(capability, "evidenceRefs")?;
+    if ids.is_empty() {
+        return Err("reverse_synthesis_invalid:capability_without_evidence".into());
+    }
+    Ok(ids)
+}
+
+/// Build a structurally valid candidate from already verified facets.
+pub(super) fn synthesize_candidate(
+    raw_inventory: &Value,
+    raw_shards: &[Value],
+    snapshots: &Value,
+) -> Result<Value, String> {
+    let inventory = reverse_coverage::normalize_inventory(raw_inventory, snapshots)?;
+    let mut shards = Vec::with_capacity(raw_shards.len());
+    let mut seen_facets = BTreeSet::new();
+    for shard in raw_shards {
+        let facet = shard
+            .get("facet")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "reverse_synthesis_invalid:facet_required".to_owned())?;
+        if !FACETS.contains(&facet) || !seen_facets.insert(facet.to_owned()) {
+            return Err(format!(
+                "reverse_synthesis_invalid:duplicate_or_unknown_facet:{facet}"
+            ));
+        }
+        let node_id = shard
+            .get("nodeId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "reverse_synthesis_invalid:node_id_required".to_owned())?;
+        shards.push(reverse_coverage::validate_shard(
+            node_id, facet, shard, &inventory, snapshots,
+        )?);
+    }
+    if seen_facets.len() != FACETS.len() {
+        return Err("reverse_synthesis_invalid:all_facets_required".into());
+    }
+
+    let mut capabilities = BTreeMap::<String, Value>::new();
+    let mut dispositions = BTreeMap::<String, Value>::new();
+    let mut evidence = BTreeMap::<String, Value>::new();
+    let mut unknowns = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut omissions = Vec::new();
+    let mut receipts = BTreeMap::<String, Value>::new();
+
+    merge_evidence(&mut evidence, &inventory)?;
+    merge_rows(&mut unknowns, &inventory, "unknowns")?;
+    merge_rows(&mut omissions, &inventory, "omissions")?;
+    for shard in &shards {
+        merge_evidence(&mut evidence, shard)?;
+        merge_rows(&mut unknowns, shard, "unknowns")?;
+        merge_rows(&mut conflicts, shard, "conflicts")?;
+        merge_rows(&mut omissions, shard, "omissions")?;
+        for row in shard
+            .get("issueReceipts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let key = row
+                .get("issueId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "reverse_synthesis_invalid:issue_id_required".to_owned())?;
+            if receipts.get(key).is_some_and(|previous| previous != row) {
+                return Err(format!(
+                    "reverse_synthesis_invalid:issue_receipt_conflict:{key}"
+                ));
+            }
+            receipts.insert(key.to_owned(), row.clone());
+        }
+        for capability in shard
+            .get("capabilities")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let key = capability
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "reverse_synthesis_invalid:capability_id_required".to_owned())?;
+            if capabilities
+                .insert(key.to_owned(), capability.clone())
+                .is_some()
+            {
+                return Err(format!(
+                    "reverse_synthesis_invalid:duplicate_capability:{key}"
+                ));
+            }
+        }
+        for disposition in shard
+            .get("dispositions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let key = disposition
+                .get("surfaceId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "reverse_synthesis_invalid:surface_id_required".to_owned())?;
+            if dispositions
+                .insert(key.to_owned(), disposition.clone())
+                .is_some()
+            {
+                return Err(format!(
+                    "reverse_synthesis_invalid:duplicate_surface_disposition:{key}"
+                ));
+            }
+        }
+    }
+    if capabilities.is_empty() {
+        return Err("reverse_synthesis_invalid:no_capabilities".into());
+    }
+
+    let mut epic_groups = BTreeMap::<(String, String), Vec<String>>::new();
+    for (capability_id, capability) in &capabilities {
+        let actor = capability["actor"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:actor_required".to_owned())?;
+        let outcome = capability["businessOutcome"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:business_outcome_required".to_owned())?;
+        epic_groups
+            .entry((actor.to_owned(), outcome.to_owned()))
+            .or_default()
+            .push(capability_id.clone());
+    }
+    let epic_ids = epic_groups
+        .keys()
+        .map(|(actor, outcome)| {
+            (
+                (actor.clone(), outcome.clone()),
+                id("E", &format!("{actor}\0{outcome}")),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+
+    let mut epics = Vec::with_capacity(epic_groups.len());
+    for ((actor, outcome), capability_ids) in &epic_groups {
+        let epic_id = &epic_ids[&(actor.clone(), outcome.clone())];
+        let mut references = BTreeSet::new();
+        for capability_id in capability_ids {
+            references.extend(evidence_ids(&capabilities[capability_id])?);
+        }
+        epics.push(json!({
+            "id": epic_id,
+            "title": outcome,
+            "actor": actor,
+            "outcome": outcome,
+            "evidenceRefs": references.into_iter().collect::<Vec<_>>(),
+        }));
+    }
+
+    let surfaces = inventory["surfaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|surface| {
+            surface["id"]
+                .as_str()
+                .map(|id| (id.to_owned(), surface.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut feature_groups = BTreeMap::<(String, String, String), Vec<String>>::new();
+    for (capability_id, capability) in &capabilities {
+        let actor = capability["actor"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:actor_required".to_owned())?;
+        let outcome = capability["businessOutcome"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:business_outcome_required".to_owned())?;
+        let goal = capability["goal"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:goal_required".to_owned())?;
+        let surface_ids = strings(capability, "surfaceIds")?;
+        if surface_ids.is_empty() || surface_ids.iter().any(|id| !surfaces.contains_key(id)) {
+            return Err(format!(
+                "reverse_synthesis_invalid:capability_surface_missing:{capability_id}"
+            ));
+        }
+        feature_groups
+            .entry((actor.to_owned(), outcome.to_owned(), goal.to_owned()))
+            .or_default()
+            .push(capability_id.clone());
+    }
+
+    let mut story_groups = BTreeMap::<(String, &str), Vec<&str>>::new();
+    let mut features = Vec::with_capacity(feature_groups.len());
+    for ((actor, outcome, goal), capability_ids) in &feature_groups {
+        let key = format!("{actor}\0{outcome}\0{goal}");
+        let feature_id = id("F", &key);
+        let parent_id = epic_ids[&(actor.clone(), outcome.clone())].clone();
+        let mut references = BTreeSet::new();
+        for capability_id in capability_ids {
+            let capability = &capabilities[capability_id];
+            references.extend(evidence_ids(capability)?);
+            let trigger = capability["trigger"]
+                .as_str()
+                .ok_or_else(|| "reverse_synthesis_invalid:trigger_required".to_owned())?;
+            story_groups
+                .entry((feature_id.clone(), trigger))
+                .or_default()
+                .push(capability_id);
+        }
+        features.push(json!({
+            "id": feature_id,
+            "parentId": parent_id,
+            "title": goal,
+            "value": outcome,
+            "capabilityIds": capability_ids,
+            "evidenceRefs": references.into_iter().collect::<Vec<_>>(),
+        }));
+    }
+
+    let mut stories = Vec::with_capacity(story_groups.len());
+    let mut acceptance_criteria = Vec::with_capacity(capabilities.len());
+    let mut capability_entities = BTreeMap::<String, (String, String, String)>::new();
+    for ((feature_id, trigger), capability_ids) in story_groups {
+        let first = &capabilities[capability_ids[0]];
+        let actor = first["actor"].as_str().unwrap_or_default();
+        let outcome = first["businessOutcome"].as_str().unwrap_or_default();
+        let goal = first["goal"].as_str().unwrap_or_default();
+        let parent_id = epic_ids[&(actor.to_owned(), outcome.to_owned())].clone();
+        let story_id = id("S", &format!("{feature_id}\0{trigger}"));
+        let mut branches = BTreeMap::<(&str, &str), (String, BTreeSet<String>)>::new();
+        let mut behaviors = BTreeSet::new();
+        let mut facts = BTreeMap::<&str, Vec<String>>::new();
+        let mut references = BTreeSet::new();
+        let mut surfaces = BTreeSet::new();
+        let mut observed = true;
+        for capability_id in capability_ids {
+            let capability = &capabilities[capability_id];
+            let behavior = capability["behavior"]
+                .as_str()
+                .ok_or_else(|| "reverse_synthesis_invalid:behavior_required".to_owned())?;
+            let source_ids = evidence_ids(capability)?;
+            references.extend(source_ids.iter().cloned());
+            behaviors.insert(behavior);
+            if let Some(criteria) = capability["acceptance"]
+                .as_array()
+                .filter(|rows| !rows.is_empty())
+            {
+                for row in criteria {
+                    let given = row["given"]
+                        .as_str()
+                        .filter(|text| !text.trim().is_empty())
+                        .ok_or("reverse_synthesis_invalid:missing_given")?;
+                    let result = row["then"]
+                        .as_str()
+                        .filter(|text| !text.trim().is_empty())
+                        .ok_or("reverse_synthesis_invalid:missing_then")?;
+                    branches
+                        .entry((given, result))
+                        .or_insert_with(|| {
+                            (format!("{story_id}\0{given}\0{result}"), BTreeSet::new())
+                        })
+                        .1
+                        .extend(source_ids.iter().cloned());
+                }
+            } else {
+                branches
+                    .entry((actor, behavior))
+                    .or_insert_with(|| (capability_id.to_owned(), BTreeSet::new()))
+                    .1
+                    .extend(source_ids);
+            }
+            surfaces.extend(strings(capability, "surfaceIds")?);
+            observed &= capability["claimType"] == "observed";
+            for field in [
+                "rules",
+                "states",
+                "errors",
+                "recovery",
+                "sideEffects",
+                "unknowns",
+            ] {
+                let merged = facts.entry(field).or_default();
+                for fact in strings(capability, field)? {
+                    if !merged.contains(&fact) {
+                        merged.push(fact);
+                    }
+                }
+            }
+            capability_entities.insert(
+                capability_id.to_owned(),
+                (parent_id.clone(), feature_id.clone(), story_id.clone()),
+            );
+        }
+        let behavior = behaviors.into_iter().collect::<Vec<_>>().join("\n");
+        let mut ac_ids = Vec::with_capacity(branches.len());
+        for ((given, result), (key, sources)) in branches {
+            let ac_id = id("AC", &key);
+            acceptance_criteria.push(json!({
+                "id": ac_id,
+                "storyId": story_id,
+                "given": given,
+                "when": trigger,
+                "then": result,
+                "validationStatus": "unverified",
+                "evidenceRefs": sources,
+            }));
+            ac_ids.push(ac_id);
+        }
+        stories.push(json!({
+            "id": story_id,
+            "parentId": feature_id,
+            "title": trigger,
+            "actor": actor,
+            "goal": goal,
+            "value": behavior,
+            "behavior": behavior,
+            "rules": facts["rules"],
+            "unknowns": facts["unknowns"],
+            "claimType": if observed { "observed" } else { "inferred" },
+            "confidence": if observed { "high" } else { "medium" },
+            "surfaceIds": surfaces,
+            "acceptanceCriteriaIds": ac_ids,
+            "evidenceRefs": references,
+            "states": facts["states"],
+            "errors": facts["errors"],
+            "recovery": facts["recovery"],
+            "sideEffects": facts["sideEffects"],
+        }));
+    }
+
+    let mut coverage = Vec::new();
+    for surface in inventory["surfaces"].as_array().into_iter().flatten() {
+        let surface_id = surface["id"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:inventory_surface_id_required".to_owned())?;
+        let disposition = dispositions
+            .get(surface_id)
+            .ok_or_else(|| format!("reverse_synthesis_invalid:missing_disposition:{surface_id}"))?;
+        let status = disposition["status"]
+            .as_str()
+            .ok_or_else(|| format!("reverse_synthesis_invalid:disposition_status:{surface_id}"))?;
+        if status == "covered" {
+            let capability_ids = strings(disposition, "capabilityIds")?;
+            let mut entities = BTreeSet::new();
+            let mut references = BTreeSet::new();
+            for capability_id in capability_ids {
+                let capability = capabilities.get(&capability_id).ok_or_else(|| {
+                    format!(
+                        "reverse_synthesis_invalid:unknown_disposition_capability:{capability_id}"
+                    )
+                })?;
+                if !strings(capability, "surfaceIds")?
+                    .iter()
+                    .any(|id| id == surface_id)
+                {
+                    return Err(format!("reverse_synthesis_invalid:capability_surface_mismatch:{capability_id}:{surface_id}"));
+                }
+                let (epic_id, feature_id, story_id) = &capability_entities[&capability_id];
+                entities.insert(epic_id.clone());
+                entities.insert(feature_id.clone());
+                entities.insert(story_id.clone());
+                references.extend(evidence_ids(capability)?);
+            }
+            coverage.push(json!({
+                "surfaceId": surface_id,
+                "status": "covered",
+                "entityIds": entities.into_iter().collect::<Vec<_>>(),
+                "evidenceRefs": references.into_iter().collect::<Vec<_>>(),
+            }));
+        } else {
+            coverage.push(json!({
+                "surfaceId": surface_id,
+                "status": status,
+                "reason": disposition["reason"],
+                "entityIds": [],
+                "evidenceRefs": [],
+            }));
+        }
+    }
+
+    let mut candidate = json!({
+        "kind": "requirements_candidate",
+        "schemaVersion": 1,
+        "epics": epics,
+        "features": features,
+        "stories": stories,
+        "acceptanceCriteria": acceptance_criteria,
+        "coverage": coverage,
+        "evidenceRefs": evidence.into_values().collect::<Vec<_>>(),
+        "unknowns": unknowns,
+        "conflicts": conflicts,
+        "omissions": omissions,
+        "issueReceipts": receipts.into_values().collect::<Vec<_>>(),
+    });
+    if candidate["unknowns"].as_array().is_none_or(Vec::is_empty) {
+        candidate["unknowns"] = json!(["结构化验收条件须经语义审核，不能仅凭源码结构视为已确认。"]);
+    }
+    reverse_coverage::validate_requirements(&candidate, &inventory, &shards, snapshots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (Value, Vec<Value>, Value) {
+        let path = "src/service.rs";
+        let snapshots = json!({
+            "__sourceScope": {
+                "snapshotId": "snapshot-1",
+                "manifestHash": "manifest-1",
+                "paths": [path],
+                "evidenceFiles": {path: {"hash": "sha256:source-1", "totalLines": 20}}
+            }
+        });
+        let inventory = json!({
+            "kind": "surface_inventory", "schemaVersion": 1,
+            "surfaces": [{"id":"SVC-1","title":"创建任务","description":"创建任务并返回编号","facet":"service","domainId":"svc","evidenceRefs":["V-SCAN"]}],
+            "evidenceRefs": [{"id":"V-SCAN","path":path,"startLine":2,"endLine":4}],
+            "checkedPaths": [{"path":path,"status":"checked","evidenceRefs":["V-SCAN"]}],
+            "unknowns": [], "omissions": []
+        });
+        let shards = vec![
+            json!({
+                "kind":"capability_shard","schemaVersion":1,"nodeId":"facts-interaction","facet":"interaction",
+                "surfaceIds":[],"capabilities":[],"dispositions":[],"evidenceRefs":[],"unknowns":[],"conflicts":[],"omissions":[],"notApplicable":{"reason":"该入口无交互界面证据"}
+            }),
+            json!({
+                "kind":"capability_shard","schemaVersion":1,"nodeId":"facts-service","facet":"service",
+                "surfaceIds":["SVC-1"],
+                "capabilities":[{"id":"CAP-1","actor":"项目用户","businessOutcome":"完成任务管理","goal":"创建任务","trigger":"提交合法任务","behavior":"返回新任务编号","rules":["校验必填字段"],"states":[],"errors":["无效字段时返回校验错误"],"recovery":[],"sideEffects":["写入任务记录"],"surfaceIds":["SVC-1"],"evidenceRefs":["V-SVC"],"claimType":"observed","unknowns":[]}],
+                "dispositions":[{"surfaceId":"SVC-1","status":"covered","capabilityIds":["CAP-1"]}],
+                "evidenceRefs":[{"id":"V-SVC","path":path,"startLine":5,"endLine":12}],"unknowns":[],"conflicts":[],"omissions":[],"notApplicable":null
+            }),
+            json!({
+                "kind":"capability_shard","schemaVersion":1,"nodeId":"facts-integration","facet":"integration",
+                "surfaceIds":[],"capabilities":[],"dispositions":[],"evidenceRefs":[],"unknowns":[],"conflicts":[],"omissions":[],"notApplicable":{"reason":"该入口未展示外部集成"}
+            }),
+        ];
+        (snapshots, shards, inventory)
+    }
+
+    #[test]
+    fn acceptance_branches_keep_conditions_results_and_identity_when_reordered() {
+        let (snapshots, mut shards, inventory) = fixture();
+        shards[1]["capabilities"][0]["acceptance"] = json!([
+            {"given":"必填字段完整","then":"返回新任务编号"},
+            {"given":"缺少任务标题","then":"提示标题必填"}
+        ]);
+        let result = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(result["acceptanceCriteria"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            result["stories"][0]["acceptanceCriteriaIds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        shards[1]["capabilities"][0]["acceptance"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        let reordered = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(
+            result["acceptanceCriteria"],
+            reordered["acceptanceCriteria"]
+        );
+    }
+
+    #[test]
+    fn candidate_keeps_evidence_behavior_parent_chain_and_unverified_ac() {
+        let (snapshots, shards, inventory) = fixture();
+        let candidate = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(candidate["validation"]["status"], "partial");
+        assert_eq!(candidate["epics"].as_array().unwrap().len(), 1);
+        assert_eq!(candidate["features"].as_array().unwrap().len(), 1);
+        assert_eq!(candidate["stories"].as_array().unwrap().len(), 1);
+        let story = &candidate["stories"][0];
+        assert_eq!(story["parentId"], candidate["features"][0]["id"]);
+        assert_eq!(
+            candidate["features"][0]["parentId"],
+            candidate["epics"][0]["id"]
+        );
+        assert_eq!(story["behavior"], "返回新任务编号");
+        assert_eq!(story["errors"][0], "无效字段时返回校验错误");
+        assert_eq!(
+            candidate["acceptanceCriteria"][0]["validationStatus"],
+            "unverified"
+        );
+        assert_eq!(candidate["coverage"][0]["status"], "covered");
+        assert_eq!(candidate["coverage"][0]["evidenceRefs"][0], "V-SVC");
+    }
+
+    fn add_interaction(shards: &mut [Value], inventory: &mut Value, behavior: &str) {
+        inventory["surfaces"].as_array_mut().unwrap().push(json!({
+            "id":"UI-1","title":"新建任务","description":"提交表单创建任务",
+            "facet":"interaction","domainId":"ui","evidenceRefs":["V-SCAN"]
+        }));
+        shards[0] = json!({
+            "kind":"capability_shard","schemaVersion":1,"nodeId":"facts-interaction","facet":"interaction",
+            "surfaceIds":["UI-1"],"capabilities":[{
+                "id":"CAP-UI","actor":"项目用户","businessOutcome":"完成任务管理","goal":"创建任务",
+                "trigger":"提交合法任务","behavior":behavior,"rules":["校验必填字段"],"states":["已提交"],
+                "errors":[],"recovery":["重试"],"sideEffects":[],"surfaceIds":["UI-1"],
+                "evidenceRefs":["V-UI"],"claimType":"inferred","unknowns":["刷新时机待核实"]
+            }],"dispositions":[{"surfaceId":"UI-1","status":"covered","capabilityIds":["CAP-UI"]}],
+            "evidenceRefs":[{"id":"V-UI","path":"src/service.rs","startLine":13,"endLine":18}],
+            "unknowns":[],"conflicts":[],"omissions":[],"notApplicable":null
+        });
+    }
+
+    #[test]
+    fn combines_shared_story_and_keeps_each_result_bound_to_its_evidence() {
+        let (snapshots, mut shards, mut inventory) = fixture();
+        let initial = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        add_interaction(&mut shards, &mut inventory, "展示任务详情");
+        let candidate = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(candidate["stories"].as_array().unwrap().len(), 1);
+        let story = &candidate["stories"][0];
+        assert_eq!(story["id"], initial["stories"][0]["id"]);
+        assert_eq!(story["surfaceIds"], json!(["SVC-1", "UI-1"]));
+        assert_eq!(story["evidenceRefs"], json!(["V-SVC", "V-UI"]));
+        assert_eq!(story["claimType"], "inferred");
+        assert_eq!(story["confidence"], "medium");
+        assert_eq!(story["rules"], json!(["校验必填字段"]));
+        assert_eq!(story["states"], json!(["已提交"]));
+        assert_eq!(story["errors"], json!(["无效字段时返回校验错误"]));
+        assert_eq!(story["recovery"], json!(["重试"]));
+        assert_eq!(story["sideEffects"], json!(["写入任务记录"]));
+        assert_eq!(story["unknowns"], json!(["刷新时机待核实"]));
+        let criteria = candidate["acceptanceCriteria"].as_array().unwrap();
+        assert_eq!(criteria.len(), 2);
+        assert!(criteria.contains(&initial["acceptanceCriteria"][0]));
+        assert!(criteria.iter().any(|criterion| {
+            criterion["then"] == "展示任务详情"
+                && criterion["evidenceRefs"] == json!(["V-UI"])
+                && criterion["storyId"] == story["id"]
+        }));
+        for coverage in candidate["coverage"].as_array().unwrap() {
+            assert!(coverage["entityIds"]
+                .as_array()
+                .unwrap()
+                .contains(&story["id"]));
+        }
+        shards.reverse();
+        let reordered = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        for field in [
+            "epics",
+            "features",
+            "stories",
+            "acceptanceCriteria",
+            "coverage",
+            "evidenceRefs",
+        ] {
+            assert_eq!(candidate[field], reordered[field]);
+        }
+        assert!(reordered["validation"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gap| gap["location"] == "/shards/2/capabilities/CAP-UI/unknowns/0"));
+    }
+
+    #[test]
+    fn identical_cross_facet_results_share_one_criterion_with_both_sources() {
+        let (snapshots, mut shards, mut inventory) = fixture();
+        add_interaction(&mut shards, &mut inventory, "返回新任务编号");
+        let candidate = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(candidate["stories"].as_array().unwrap().len(), 1);
+        assert_eq!(candidate["acceptanceCriteria"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            candidate["acceptanceCriteria"][0]["evidenceRefs"],
+            json!(["V-SVC", "V-UI"])
+        );
+        assert_eq!(candidate["stories"][0]["behavior"], "返回新任务编号");
+    }
+
+    #[test]
+    fn same_trigger_under_distinct_goals_does_not_merge() {
+        let (snapshots, mut shards, mut inventory) = fixture();
+        add_interaction(&mut shards, &mut inventory, "更新任务列表");
+        shards[0]["capabilities"][0]["goal"] = json!("查看任务列表");
+        let candidate = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(candidate["stories"].as_array().unwrap().len(), 2);
+        assert_ne!(
+            candidate["stories"][0]["parentId"],
+            candidate["stories"][1]["parentId"]
+        );
+        assert_ne!(candidate["stories"][0]["id"], candidate["stories"][1]["id"]);
+    }
+
+    #[test]
+    fn refuses_incomplete_facets_and_duplicate_source_evidence() {
+        let (snapshots, mut shards, inventory) = fixture();
+        shards.pop();
+        assert!(synthesize_candidate(&inventory, &shards, &snapshots)
+            .unwrap_err()
+            .contains("all_facets_required"));
+
+        let (snapshots, mut shards, inventory) = fixture();
+        shards[2]["facet"] = json!("service");
+        assert!(synthesize_candidate(&inventory, &shards, &snapshots)
+            .unwrap_err()
+            .contains("duplicate_or_unknown_facet"));
+    }
+
+    #[test]
+    fn groups_related_goals_under_business_outcome_with_stable_ids() {
+        let (snapshots, mut shards, inventory) = fixture();
+        let second_capability = json!({
+            "id":"CAP-2","actor":"项目用户","businessOutcome":"完成任务管理",
+            "goal":"查询任务","trigger":"按条件搜索","behavior":"返回匹配的任务",
+            "rules":[],"states":[],"errors":[],"recovery":[],"sideEffects":[],
+            "surfaceIds":["SVC-1"],"evidenceRefs":["V-SVC"],"claimType":"observed","unknowns":[]
+        });
+        shards[1]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_capability);
+        shards[1]["dispositions"][0]["capabilityIds"] = json!(["CAP-1", "CAP-2"]);
+        let candidate = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(candidate["epics"].as_array().unwrap().len(), 1);
+        assert_eq!(candidate["features"].as_array().unwrap().len(), 2);
+        assert_eq!(candidate["stories"].as_array().unwrap().len(), 2);
+        let epic_id = candidate["epics"][0]["id"].clone();
+        assert!(candidate["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|feature| feature["parentId"] == epic_id));
+        let repeated = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(candidate, repeated);
+    }
+}

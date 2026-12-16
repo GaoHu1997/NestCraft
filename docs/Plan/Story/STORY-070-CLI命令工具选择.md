@@ -1,3 +1,10 @@
+---
+id: STORY-070
+type: story
+title: "CLI 命令工具选择"
+parent: FEAT-015
+---
+
 # STORY-070：CLI 命令工具选择
 
 - 类型：用户故事；所属 [FEAT-015](../Feature/FEAT-015-CLISDK装卸与会话可用性.md)（唯一父项）／[PRD CR-053](../../PRD/CR-053-CLI命令工具可选.md)。

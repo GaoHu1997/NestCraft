@@ -1,3 +1,11 @@
+---
+id: STORY-037
+type: story
+title: "项目工作区与集成验证"
+parent: FEAT-001
+status: "开发完成"
+---
+
 # STORY-037：项目工作区与集成验证
 
 - 类型：用户故事（集成验证）

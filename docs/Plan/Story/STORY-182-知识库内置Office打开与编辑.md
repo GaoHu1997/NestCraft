@@ -1,3 +1,10 @@
+---
+id: STORY-182
+type: story
+title: "知识库内置 Office 打开与编辑"
+parent: FEAT-009
+---
+
 # STORY-182：知识库内置 Office 打开与编辑
 
 - 类型：Feature 用户故事；唯一父项 [FEAT-009](../Feature/FEAT-009-知识库目录与正文阅读.md)；需求：[CR-150](../../PRD/CR-150-知识库内置Office编辑器.md)。

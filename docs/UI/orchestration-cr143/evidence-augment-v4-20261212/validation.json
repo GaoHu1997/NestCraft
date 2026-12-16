@@ -1,0 +1,27 @@
+{
+  "version": "reverse-v4-augmentation-design",
+  "date": "2026-12-12",
+  "scope": "可视设计及局部编码准入，不是正式软件或模型结果",
+  "authorization": "本轮用户明确授权编码与增补/最终相似度，已批计划LLD10.7；旧仅设计及三槽失败为历史",
+  "appJsSha256": "812d8f8f2fdbaadec8dd98efc9881ebd5208cb914e7639be4f8011f982fcbc03",
+  "cssSha256": "d009e1c1e9321024e3458516110d8d894df211781b8a2a6d06092945d7798677",
+  "templateVersion": 4,
+  "nodeCount": 18,
+  "source": "合成T0/booking示例，无真实IPC、模型或私密数据",
+  "checks": [
+    {"name":"app.js语法","status":"passed","method":"design writer实际node --check；root最后复核命令另记"},
+    {"name":"最终app.js SHA及证据文件存在","status":"passed","method":"root读取实际文件重新SHA"},
+    {"name":"新建默认增补与仅源码模式1280浅色","status":"passed","evidence":"create-augment-default-1280-light.png","method":"官方browser截图及root Read视觉判读"},
+    {"name":"无效模式空占位/红色错误1280浅色","status":"passed","evidence":"mode-invalid-1280-light.png","method":"官方browser截图及root Read视觉判读"},
+    {"name":"增补mixed映射1280浅色","status":"passed","evidence":"augment-map-1280-light.png","method":"root Read视觉判读；合成2复用/1新增/0待审，不是实际run"},
+    {"name":"开始选择器结构","status":"partial","evidence":"start-mode-1280-light.png","method":"沿同布局实图；root官方browser已实际读取最终新说明，末尾文字不能借旧图签完整像素"},
+    {"name":"zero/ac/ambiguous/drift及scan全部状态视觉","status":"not_executed","note":"资源可操作，不视为逐态图审通过"},
+    {"name":"UI-SCROLL-001完整动态及编辑保持","status":"not_executed","note":"只有停止850ms图；实际滚动/连续/hover/嵌套/输入未齐"},
+    {"name":"正式软件同条件视觉与功能","status":"not_executed"},
+    {"name":"实际全仓与相似度","status":"not_executed"}
+  ],
+  "scroll": {"rule":"UI-SCROLL-001","version":"UI-CR049-v1","stopMs":700,"cssChanged":false,"fullDynamicPassed":false},
+  "failures": ["设计writer多次截图30秒超时后取得局部真实图", "root截图先发现旧请求仍完成，之后30秒超时；保留最终start内容读取，不伪造截图"],
+  "handoff": "design writer已确认停写，root接手UI说明/索引/验证清单；实际资源保持冻结",
+  "admission": "允许已核新建/开始模式选择与无效状态及固定prompt的局部实现；非全部UI/动态或用户验收通过"
+}

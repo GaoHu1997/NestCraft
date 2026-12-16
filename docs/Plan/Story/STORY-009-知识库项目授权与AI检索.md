@@ -1,3 +1,10 @@
+---
+id: STORY-009
+type: story
+title: "知识库项目授权与 AI 检索"
+parent: FEAT-008
+---
+
 # STORY-009：知识库项目授权与 AI 检索
 
 - 类型：用户故事；所属 [FEAT-008 项目知识授权与只读检索](../Feature/FEAT-008-项目知识授权与只读检索.md) / [PRD-001 CR-005](../../PRD/PRD-001-个人Agent界面需求.md#cr-005项目知识授权与统一-ai-工作台)。

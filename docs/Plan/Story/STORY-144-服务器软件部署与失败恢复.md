@@ -1,3 +1,10 @@
+---
+id: STORY-144
+type: story
+title: "服务器软件部署与失败恢复"
+parent: FEAT-016
+---
+
 # STORY-144：服务器软件部署与失败恢复
 
 - 类型：用户故事；唯一所属：[FEAT-016](../Feature/FEAT-016-主机列表与连接工作台.md)；PRD：[CR-125](../../PRD/CR-125-Agent能力补全与真实链路验收.md)。

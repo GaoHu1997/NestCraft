@@ -1,3 +1,11 @@
+---
+id: STORY-033
+type: story
+title: "Git管理正式实现"
+parent: FEAT-007
+status: "开发完成"
+---
+
 # STORY-033：Git管理正式实现
 
 - 类型：用户故事（正式实现）

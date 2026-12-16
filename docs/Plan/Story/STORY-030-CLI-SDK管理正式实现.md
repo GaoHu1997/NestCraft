@@ -1,3 +1,11 @@
+---
+id: STORY-030
+type: story
+title: "CLI-SDK管理正式实现"
+parent: FEAT-015
+status: "开发完成"
+---
+
 # STORY-030：CLI-SDK管理正式实现
 
 - 类型：用户故事（正式实现）

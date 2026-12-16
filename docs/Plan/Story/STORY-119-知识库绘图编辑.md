@@ -1,3 +1,10 @@
+---
+id: STORY-119
+type: story
+title: "知识库绘图编辑"
+parent: FEAT-009
+---
+
 # STORY-119：知识库绘图编辑
 
 - 类型：用户故事

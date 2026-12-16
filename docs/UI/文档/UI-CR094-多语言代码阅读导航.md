@@ -2,7 +2,7 @@
 
 ## 2026-12-10：UI-CR094-v3 语法高亮增量
 
-- 对应STORY-112 AC-09/10；已明确编码授权及本轮追加反馈。可操作稿经[唯一入口](../仿真原型UI.html?design=editor-syntax)，内部 `editor-reading-20261210/syntax.html`；YAML/YML、XML、Rust、SQL、CSS、未知格式，浅/深与390px窄屏、长正文滚动均可查看。
+- 对应STORY-112 AC-09/10；已明确编码授权及本轮追加反馈。可操作稿经[唯一入口](../仿真原型UI.html?design=editor-syntax)，内部 `editor-reading-20261210/syntax.html` SHA-256 `c1f84f4da0098ca69985ecbc5ee0b972055053883f95a006c04a87893f94502c`；YAML/YML、XML、Rust、SQL、CSS、未知格式，浅/深与390px窄屏、长正文滚动均可查看。
 - v3只扩展语法着色覆盖，不换主题或编辑器布局，继承v2/CR132；代码字体13px，行号与普通正文保持原主题，关键字/字符串/注释/数字/标签/属性使用现有CodeMirror主题。未知格式无伪高亮，Vue标签为部分支持，不新增运行/调试入口。
 - UI-SCROLL-001采用UI-CR049-v1及本轮工作包hash；静止隐藏、实际滚动显示、最后滚动700ms隐藏，不切换宽度，不重建正文。设计静态稿的色块不代表软件已验证，软件原生与全量视觉未验。
 - 按已选用的oneDarkHighlightStyle及tagName/attributeName继承规则，深色XML标签采用黄 `#e5c07b`、属性珊瑚红 `#e06c75`、字符串绿 `#98c379`；不另造覆盖全局主题。Properties解析器旧def/quote转换为property/string，确保配置键值在两主题可辨；软件重测前先登记设计。

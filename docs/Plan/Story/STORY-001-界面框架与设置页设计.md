@@ -1,3 +1,10 @@
+---
+id: STORY-001
+type: story
+title: "界面框架与设置页设计"
+parent: FEAT-001
+---
+
 # STORY-001：界面框架与设置页设计
 
 - 类型：用户故事（设计交付）

@@ -29,6 +29,9 @@ pub(crate) mod reverse_host;
 #[path = "reverse_query.rs"]
 pub(crate) mod reverse_query;
 
+#[path = "sync_reverse_fields.rs"]
+pub(crate) mod reverse_fields;
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
@@ -154,6 +157,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
     reverse::ensure_schema(conn)?;
     reverse_review::ensure_schema(conn).map_err(|e|e.to_string())?;
     reverse_analysis::ensure_schema(conn).map_err(|e|e.to_string())?;
+    reverse_fields::ensure_schema(conn)?;
     Ok(())
 }
 
@@ -768,6 +772,7 @@ pub fn write_target(conn: &Connection, input: &WriteTargetInput) -> Result<SyncB
             |r| r.get(0),
         )
         .map_err(|_| format!("项目 {} 不存在", input.project_id))?;
+    let _lease = reverse_fields::project_write_lease(std::path::Path::new(&root), &input.project_id)?;
     ensure_within(&root, &uri)?;
     let current = std::fs::read_to_string(&uri).map_err(|e| format!("读取目标失败：{e}"))?;
     let actual = content_fingerprint(&current);
@@ -989,6 +994,45 @@ pub fn sync_target_write(input: WriteTargetInput) -> Result<SyncBatchView, Strin
     with_conn(|conn| {
         reverse::ensure_generic_mutation_allowed(conn, &input.batch_id)?;
         write_target(conn, &input)
+    })
+}
+
+#[tauri::command]
+pub fn reverse_field_write_prepare(
+    input: reverse_fields::ReviewedFieldPlanInput,
+) -> Result<reverse_fields::ReviewedFieldPlanView, String> {
+    with_conn(|conn| reverse_fields::prepare_reviewed_fields(conn, &input))
+}
+
+#[tauri::command]
+pub fn reverse_field_write_apply(
+    project_id: String,
+    plan_id: String,
+    expected_plan_hash: String,
+) -> Result<reverse_fields::ReviewedFieldPlanView, String> {
+    with_conn(|conn| {
+        reverse_fields::apply_reviewed_fields(
+            conn,
+            &project_id,
+            &plan_id,
+            &expected_plan_hash,
+        )
+    })
+}
+
+#[tauri::command]
+pub fn reverse_field_write_reconcile(
+    project_id: String,
+    plan_id: String,
+    expected_plan_hash: String,
+) -> Result<reverse_fields::ReviewedFieldPlanView, String> {
+    with_conn(|conn| {
+        reverse_fields::reconcile_reviewed_fields(
+            conn,
+            &project_id,
+            &plan_id,
+            &expected_plan_hash,
+        )
     })
 }
 

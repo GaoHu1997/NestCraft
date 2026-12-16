@@ -1,3 +1,10 @@
+---
+id: STORY-091
+type: story
+title: "主代理派发与受管执行接入"
+parent: FEAT-025
+---
+
 # STORY-091：主代理派发与受管执行接入
 
 - 类型：用户故事

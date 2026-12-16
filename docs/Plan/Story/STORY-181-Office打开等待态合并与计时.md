@@ -1,3 +1,10 @@
+---
+id: STORY-181
+type: story
+title: "Office 打开等待态合并与计时"
+parent: FEAT-009
+---
+
 # STORY-181：Office 打开等待态合并与计时
 
 - 类型：用户故事（界面调整）；所属 [FEAT-009 知识库目录与正文阅读](../Feature/FEAT-009-知识库目录与正文阅读.md)／[CR-142](../../PRD/CR-142-知识库编辑器与Office打开四项修正.md)。

@@ -34,7 +34,7 @@ export interface SdkOperation {
 
 export interface SdkTrackerSnapshot {
   /** sdkId → 正在跟踪的任务（job 为后端最新快照，可能短暂为 null）。 */
-  tracking: Record<string, { jobId: string; job: SdkJob | null }>;
+  tracking: Record<string, { jobId: string; job: SdkJob | null; action: SdkAction }>;
   operations: SdkOperation[];
 }
 
@@ -47,7 +47,7 @@ const LOG_LIMIT = 400;
 const ACTION_LABEL: Record<SdkAction, string> = { install: "安装", uninstall: "卸载", refresh: "刷新" };
 export const actionLabel = (action: SdkAction) => ACTION_LABEL[action] ?? action;
 
-interface Tracked { jobId: string; opId: string; job: SdkJob | null; startedAt: number }
+interface Tracked { jobId: string; opId: string; job: SdkJob | null; startedAt: number; action: SdkAction }
 
 const tracked = new Map<string, Tracked>();
 let operations: SdkOperation[] = [];
@@ -87,7 +87,7 @@ function sanitizeOperation(raw: unknown): SdkOperation | null {
 
 function snapshot(): SdkTrackerSnapshot {
   const tracking: SdkTrackerSnapshot["tracking"] = {};
-  for (const [sdkId, entry] of tracked) tracking[sdkId] = { jobId: entry.jobId, job: entry.job };
+  for (const [sdkId, entry] of tracked) tracking[sdkId] = { jobId: entry.jobId, job: entry.job, action: entry.action };
   return { tracking, operations: operations.map(item => ({ ...item, logs: [...item.logs] })) };
 }
 
@@ -190,7 +190,7 @@ export function hydrate(): Promise<void> {
       // 上次关闭时仍在运行的任务：恢复跟踪，等后端终态。
       for (const operation of operations) {
         if (operation.status === "running" && operation.jobId && !tracked.has(operation.sdkId)) {
-          tracked.set(operation.sdkId, { jobId: operation.jobId, opId: operation.id, job: null, startedAt: operation.at });
+          tracked.set(operation.sdkId, { jobId: operation.jobId, opId: operation.id, job: null, startedAt: operation.at, action: operation.action });
         }
       }
       if (tracked.size) startPolling();
@@ -223,7 +223,7 @@ export async function trackJob(sdkId: string, jobId: string, action: "install" |
     throw new Error("该 SDK 已有正在跟踪的任务，请等待原任务结束");
   }
   const operation = createOperation(sdkId, action, target, jobId);
-  tracked.set(sdkId, { jobId, opId: operation.id, job: null, startedAt: Date.now() });
+  tracked.set(sdkId, { jobId, opId: operation.id, job: null, startedAt: Date.now(), action });
   startPolling();
   await persist();
   emit();

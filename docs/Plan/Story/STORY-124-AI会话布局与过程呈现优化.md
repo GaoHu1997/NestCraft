@@ -1,3 +1,10 @@
+---
+id: STORY-124
+type: story
+title: "AI 会话布局与过程呈现优化"
+parent: FEAT-010
+---
+
 # STORY-124：AI 会话布局与过程呈现优化
 
 - 类型：用户故事（界面优化）。

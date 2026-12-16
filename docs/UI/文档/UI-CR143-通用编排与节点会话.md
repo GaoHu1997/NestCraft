@@ -1,5 +1,67 @@
 # UI-CR143-v1：通用编排与节点会话
 
+<a id="cr151"></a>
+## UI-CR151-v1 多轮逆向与逐项差异确认
+
+2026-12-13 · [CR-151](../../PRD/CR-151-多轮逆向与逐项差异确认.md) · UI-CR151-v1 覆盖结果审核；UI-CR151-v2 增加 reverse@5 模板创建、源码范围、轮次进度及部分结果恢复。用户已授权本增量编码与效果验证；软件仍须按有效稿逐状态对照。适用 FEAT-031 的 [STORY-170 AC-45～47](../../Plan/Story/STORY-170-统一正逆向编排与AI草稿.md#cr151)、FEAT-005 的 [STORY-142 AC-30～32](../../Plan/Story/STORY-142-纯源码语义需求候选生成.md#cr151) 和 [STORY-143 AC-09～11](../../Plan/Story/STORY-143-逆向候选逐项审核与安全接纳.md#cr151)，局部写回依赖 FEAT-004 的 [STORY-018 AC-13～14](../../Plan/Story/STORY-018-设计模型与需求一致调整.md#cr151)。
+
+[打开 reverse@5 创建与恢复](../仿真原型UI.html?design=orchestration&scene=reverse-v5&fresh=1)；[打开逆向结果审核](../仿真原型UI.html?design=orchestration&scene=reverse-reconcile&fresh=1)。新模板只应用于新建流程；已保存的 v4 仍用原节点与登记路径，不静默升级。v5 在开始前显示项目、分支、源码清单与权限，运行后保留分轮状态、已核范围和剩余缺口；关闭不丢弃已封存候选。候选由审核入口接管，不在扫描流程内自动写需求。v1结果演示和v2创建演示均使用固定合成样例，不读取真实项目或持久化运行。
+
+### 使用方法
+
+1. 默认对照上次确认、本地和当前代码的取消时限，展开证据。选择保留本地，点继续补漏，再选新增改期故事。继续到第三轮，暂缓满额条件。预览中原父项显示复用，只有改期故事要新增。
+2. 确认演示后点同版本复查，满额条件仍待处理。只追加这一条，再模拟同事把时限改为 2 小时。对照区明确保留上次本地 12 小时和上次代码 6 小时。手工合并不预选，空白或与原文相同不可提交。
+3. 从零开始时预览显示新史诗、特性与故事。后续同父项的故事只增加该故事。切换场景会重置合成样例，关闭后重开同一场景保留当前草稿。切换场景不操作原工作台快照。
+
+| 场景 | 演示与预期行为 |
+| --- | --- |
+| SC-151-01 | 已有需求、首次比对。缺记录显示无记录。双方修改的字段可保留、采用、手工合并或暂缓。展开查看证据。 |
+| SC-151-02 | 从零开始。拟用编号与既有编号区分。预览树展示必要的新增父项及各项内容。 |
+| SC-151-03 | 第二、三轮补扫。保留选择，新增故事、缺验收条件、本地独有分开，未见实现的本地条目没有删除操作。 |
+| SC-151-04 | 没有变化、已处理、再次发生变化。可展开查看复用和已有决定。没有可应用的差异时禁用预览。 |
+| SC-151-05 | 提交前被修改。预览后模拟原件变化，整包阻断，重新比对且旧选择失效，保留手工草稿。 |
+| SC-151-06 | 归属不明确、仅可查看。多义匹配只展示核查方向，权限不足禁用写入。 |
+| SC-151-07 | 取证中断、预算耗尽、补漏到达上限。已取证的部分可审阅，未核范围保留。达到上限后可演示经重新核实的下一批，批内提前结束不自动再扫。 |
+| SC-151-08 | 正在扫描、没有源码。无结果时不提供应用操作，区分等待和缺少输入。 |
+| SC-151-09 | 宽屏双栏、窄屏上下布局，浅深色。差异列表、详情、代码片段、手工编辑和长预览分别按需滚动。 |
+| SC-151-10 | 仅有史诗。选择两个新故事并预览，复用该史诗，只补建一个共同特性。后续增补沿用已建的特性。 |
+| SC-151-11 | 史诗和特性差异。服务对象、预约范围分别对照。手工稿彼此独立，预览只包含已选的字段和需要展示的父项，不替换下级故事。 |
+| SC-151-12 | 仅本地修改。原先和代码都为 6 小时，本地改为 12 小时，保留人工稿。模拟代码改为 2 小时后再次展示三方值，等待决定。 |
+| SC-151-13 | 本地已删除。已确认删除的改期故事仅供核实，复查与确认其他差异均不重建。原编号不分配给其他故事。 |
+| SC-151-14 | 本地需求读取失败。给出检查路径和权限的提示，停止增补、禁用预览，不生成空树新增计划。 |
+
+### UI-CR151-v1.1 验收条件逐条对照
+
+此增量细化 SC-151-03／AC，沿用差异列表、字段详情、三方值、逐项选择、手工合并区及真实预览，不新增页面、导航或自动写入行为。字段路径使用 `acceptanceCriteria:<AC-ID>` 绑定候选条件；本地独有条件显示 `acceptanceCriteria:local:<AC-ID>`，仅供阅读，不提供覆盖或删除选择。条件编号和内容分别可见，避免将一组验收条件误当可整体替换字段。
+
+| 场景 | 展示与操作 | 预期预览 |
+| --- | --- | --- |
+| SC-151-20 | 同一 Story 的一条 AC 本地与代码冲突，另一条仅代码新增，第三条仅本地存在；每条独立显示 ID、差异状态与本地／代码值。 | 手工合并冲突 AC，并单独采用新增 AC，只写入这两条；原 Story 其他字段、本地独有 AC、人工说明及历史均保留。 |
+| SC-151-21 | 单条 AC 的手工合并草稿在重新比对后遇到新差异哈希。 | 旧选择失效但手工稿可找回；再次明确确认后只处理对应 AC。 |
+| SC-151-22 | 同版本再次审核已写入的逐条 AC，或源码只改变其中一条。 | 已处理 AC 不重复提示；只有变化 AC 重新进入待决定，不替换整个 AC 列表。 |
+
+采用既有 `UI-CR151-v1` 页面和 `UI-SCROLL-001` 规则，不改变布局与滚动容器。局部差异详情在 AC 数量增加时继续使用原详情区按需滚动；编辑单条 AC 时保留 textarea 的草稿、焦点与选区。正式软件验证须覆盖一条冲突、一条新增及一条本地独有 AC 同时存在的组合，再核对真实宿主预览中的局部更新正文。
+
+### UI-CR151-v2 模板创建与续扫
+
+| 场景 | 演示与预期行为 |
+| --- | --- |
+| SC-151-15 | 新建默认选 `reverse@5`。旧 `reverse@4` 显示为已保存的历史流程，不可从此入口把旧实例升级或重排。 |
+| SC-151-16 | 开始前展示项目、分支、源码清单 hash 与权限；用户可选择产品源码范围。需求文档、测试、历史候选和凭证不进入输入。无源码或无权限时阻断开始。 |
+| SC-151-17 | 展示最多三轮（含首次）的独立范围进度。每轮可提前结束；失败范围不丢分母，已完成且证据完整的范围可先交审核。 |
+| SC-151-18 | 关闭运行后续扫，先复核项目、分支、权限、源码与依赖。只复用当前版本核实通过的事实；变化入口与受影响依赖重新取证。 |
+| SC-151-19 | 预算耗尽、无进展或三轮用尽时显示停止原因和待核范围；不自动开启额外批次，不把未核范围标作完成。 |
+
+此版新增「新建模板」弹层、源码目录列表、范围进度列表、运行记录和停止状态说明。实际滚动区为源码范围、取证范围和运行记录；均按 `UI-SCROLL-001` 进行动态核验。完整候选入口返回 UI-CR151-v1 的审核弹窗。上面文件数、路径、哈希和行为均为固定设计夹具，不代表实际项目执行结果。
+
+### 版本与验证边界
+
+- UI-CR151-v1/v2 共用 `orchestration-cr143/index.html`，当前 SHA-256 `779612F55873370D905F466A388720A1F8F75913BB1F7F5148D0A27F5D09994E`。差异审核脚本 `reverse-reconcile.js` SHA `BB4375EC547C0A9370D098F137422E68A3CFEDFEF949A2C35914B761D37DB450`，样式沿用 v1 的 `reverse-reconcile.css` SHA `61BCBEC212E82314224AD44543AC80A74BC348B9C9649BF9D00EBE3005E9A626`。v2 新增 `reverse-v5.js` SHA `2FD28EA8630DEE6EA7B55A742A8AAE77FDAEDE521DE5DF1180BE06BEA7C4F107`、`reverse-v5.css` SHA `CCB834727BA2B080F5325395DC51ACDA988D735C61EC5A5BC4BE9680F23E1C44`。原 `app.js`、`styles.css` 和共享主题沿用 §10.5。
+- UI-SCROLL-001 采用 [UI-CR049-v1](UI-CR049-滚动条按需显示.md) SHA-256 `A7CFE6449D07A76B0C83C9F3C6DB280A3F42EB4AFE00DEB4D3882AF7EA3FBD7C` 和 [CR-049](../../PRD/CR-049-滚动条仅在滚动时显示.md)，复用 `workbench-v4/scrollbar.js`。只由滚动唤醒目标区域，连续滚动续时，停止 700 毫秒后隐藏。静止、悬停和聚焦保持隐藏，原生输入的草稿、光标、选区、宽度不变。
+- [设计核验和原图](../../Test/REPORT-CR151-多轮逆向设计核验.md) 记录 1280×720 与 390×844、100% 缩放浅深色合成样例。v2 于 2026-12-13 用现有 Node 24.8.0、Playwright 1.64.1、Chrome 158.0.8127.108 执行 `verify-reverse-v5-design.mjs`，73 项断言通过，10 张图，页面错误与外部请求均为 0；包含创建入口、部分结果接续、三轮上限、源码变化复核、读取失败阻断、审核入口及三处滚动区域的停止显隐。验证脚本 SHA `048DF64E88F47B52F5112D0353050E31A4DA865DE6542379C30D12CD1A83A21C`，原图在 `evidence-reverse-v5-20261213/`。新流程设计范围已补齐；这些结果仅核验离线合成原型，不证明正式软件、真实源码或逆向质量。软件须以同主题、视口、样例和操作成对核验，运行记录接入、真实跨进程重开、异常写入对账、超长预览及多种历史版本仍待软件对照。
+
+## 既有编排设计与历史记录
+
 - 日期：2026-12-07～08；状态：用户在设计交付后追加「授权编码」，当前UI-CR143-v1.3包含v1.1来源／阻断、v1.2存量运行策略，并补齐已授权节点恢复操作；其余布局继承v1。正式源已集入、最后原生及本次视觉验证通过，待用户验收。编码授权与对照义务见[工作包](../../LLD/WP-CR143-正式实现与集成.md)。
 - 关联：[CR-143](../../PRD/CR-143-通用任务编排与流程模板精简.md)、[方案](../../LLD/LLD-CR143-通用编排与需求入口方案.md)；FEAT-031／STORY-170、133，需求入口关联 FEAT-018／STORY-038。
 - 唯一入口：[仿真原型UI.html](../仿真原型UI.html?design=orchestration)。当前 `orchestration`、`task-navigation`、`orchestration-cr136`、`reverse-template-cr136`、`task-workflow-cr133` 场景统一进入 CR-143；旧资源只保留作历史证据。
@@ -83,6 +145,111 @@ UI-SCROLL-001采用 UI-CR049-v1／700ms，规范hash见方案。图、列表、�
 - 历史v1实际检查（2026-12-08）：子智能体执行JS语法、VM拓扑／抽屉生成／三种失败态及旧草稿保护检查，后续修正内部讨论与阶段轮次解耦并同步宿主JSON契约；主代理通过浏览器实际加载固定入口、读取16节点及两阶段连线，取得修订前1440×900截图。工具先出现guest未挂接和截图surface超时，显示面板后采集恢复；当前主模型声明不支持image input，截图内容被省略；只读视觉子智能体15分钟无进展后停止，没有视觉结论。用户仅展开面板，未确认设计或授权跳过图审。DOM／VM检查不代替图审；动态滚动、浅深窄屏和正式软件对照尚未执行／未通过，不能签整个模板已实现或视觉一致。v2拓扑及残留Test职责的Node VM检查由主代理反馈通过；浏览器实际展示、视觉判读与动态滚动仍待回填，不以v1证据代验。[实际结果、失败及恢复检查点](../../Test/REPORT-CR143-六步逆向模板调整.md)。
 
 - 2026-12-09 正式实现：新建逆向实例已切换 v2；15节点、四路资料并行，数据连线19条，界面按 `reworkTargets` 投影四条定向资料退回线（共享阶段预算）。两阶段各最多三次评审含首轮、耗尽携问题继续；`NodeInspector` 可选择定向资料并清理失效目标，`FlowCanvas` 显示阶段标签与耗尽提示。登记未接通时草稿可保存，运行／启用定时在启动前明确阻断。前端构建、模板结构及编辑检查12／12、隔离回补与登记阻断21／21通过；完整Rust编译、真实CLI、视觉与动态滚动未验证。视觉对照按用户本次例外后置，不能据此签视觉一致。
+
+## 10. UI-CR143-R4-v1：18节点整合逆向设计（2026-12-11）
+
+- 工作层级：可操作设计及设计验证；正式软件由责任代理另行实现。本轮用户已批准完整计划和正式实现／隔离验证，明确不新建会话、允许子代理；当前设计子包不调用真实模型、IPC或生产库，不修改`src/`、`src-tauri/`。采用[现行R4方案§9](../../LLD/LLD-CR136-默认逆向模板与项目适配.md#9-新旧模板整合提案-r4-draft2026-12-11设计稿未实现未实跑)，关联FEAT-005／STORY-019、142及依赖FEAT-031／STORY-170；需求AC与软件验收由主代理关联现行工作包，不把设计合成状态当软件结果。
+- 最终契约：宏观六阶段不变，18节点；`start.templateVersion=3`。`scan → evidence-interaction/service/integration（并行）→ extract → requirements-review → requirements-gate → documents-fork → PRD/LLD/DB/UI → documents-merge → documents-review → documents-gate → summary/end`。冻结先由宿主完成；三槽内按业务域分页，不是三个Epic。`extract`仅模型统一归并；`requirements-check`与`register-readback`是宿主强校验／登记回读子阶段，不伪造两个独立模型节点。三取证槽使用`reverseFacet`、`reverseContract`、`ArtifactSource`标识；不用历史`reverseRequiredFacet`。
+- 需求门禁`reworkTargets=[scan,evidence-interaction,evidence-service,evidence-integration,extract]`；资料门禁仅四资料责任节点。两阶段各全员通过、最多三轮含首轮、`maxReturns=2`。第三轮语义否决携问题继续，结果仍failed而非pass；材料不可读、未验分页、hash／revision失效和技术错误为incomplete技术阻断，不混入业务轮次。默认无human、不生成Test资料；模板自身测试保留。
+- 交接仅路径＋hash引用封套：artifactId／relativePath／sha256／byteLength／schemaVersion／snapshotId／producerAttempt／revision；消费方按页读正文。`artifact-readonly`是仅list/read本run白名单原件的受限工具，不是普通文件只读权限；不提供shell、写入、联网、任意MCP。旧no-tools／旧模板不自动迁移，用户旧草稿、提示词和运行快照保留。恢复绑定同snapshot及revision，依赖hash一致才复用，已做／待做／未知副作用分别登记。
+- 视觉继承：壳、230px左栏、440px配置抽屉、节点浮层、整页会话及四资料场景继承v1.3／v2；只补三槽节点与节点内分页／宿主／受限读取状态，不恢复历史常驻右栏，不改唯一公开入口。`scene`只定位合成状态，无真实业务副作用。
+
+| 场景 | 固定入口参数 `design=orchestration&fresh=1` 后追加 | 当前检查 |
+| --- | --- | --- |
+| SC-143-R4-01 | `scene=reverse`／`reverse-extract-config`／`reverse-review-config` | 18节点及宿主子阶段结构通过；1280浅色图与1440浅色归并抽屉已实际图审 |
+| SC-143-R4-02 | `scene=reverse-shards-progress`／`reverse-shards-partial`／`reverse-shards-failed` | 三状态VM通过；390浅色partial浮层实际图审 |
+| SC-143-R4-03 | `scene=reverse-material-unreadable&theme=dark` | incomplete状态VM通过；390深色浮层及读工具限制／0业务轮提示实际图审 |
+| SC-143-R4-04 | `scene=reverse-stale-revision&theme=dark`／`reverse-old-version` | 失效VM通过、1440深色失效图实际图审；旧草稿不迁移VM通过，旧版本全量视觉未验 |
+| SC-143-R4-05 | `scene=reverse-resume` | 同基线恢复VM通过；实际恢复软件与本场景完整图审未验 |
+| SC-143-R4-06 | `scene=reverse-both-round-3` | 两阶段continued且均未通过VM通过；1440浅色两阶段问题与汇总浮层实际图审 |
+
+### 10.1 版本、证据与准入边界
+
+- app.js SHA-256：`4a8132617967925c6d53d5f5a269a7200a270f82506b1ecd6ccc06e5abc5b42c`；styles.css：`d009e1c1e9321024e3458516110d8d894df211781b8a2a6d06092945d7798677`。资源版本`UI-CR143-v1.3+reverse-six-step-v3-r4`，旧v2指纹保留历史。
+- 2026-12-11实际执行：`node --check docs/UI/orchestration-cr143/app.js`通过；Node VM验证18节点、三并行槽依赖、start v3、两门禁三轮／2退回、四资料无Test无human、7种合成运行状态、旧草稿无写入迁移均通过。它们只是结构／状态证据，不替代视觉。
+- Windows／ZCode内置浏览器，浏览器100%缩放；1280×720浅色、1440×900浅深、390×844浅深已按上述有限范围实际查看。实际截图集中于[本次设计证据目录](../orchestration-cr143/evidence-r4-20261211/)：`wide-light-top.png`、`wide-light-extract.png`、`narrow-light-partial.png`、`narrow-dark-unreadable.png`、`wide-dark-stale.png`、`wide-light-third-round.png`；宽浅top为同布局早期图，宿主抽屉及第三轮图为最终资源检查，受影响状态修订已复看。未拿设计截图冒充软件证据。
+- UI-SCROLL-001采用UI-CR049-v1／700ms，规范SHA-256 `a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c`。适用画布、抽屉、分页浮层、原生textarea与既有会话／弹窗。390深色材料浮层实际滚动后滑块可见、等待850ms后隐藏，正文／布局保持，截图`narrow-dark-scroll-active.png`／`narrow-dark-scroll-stopped.png`。未使用hide-scrollbars或测试隐藏样式。连续滚动、hover不唤醒、全部嵌套隔离、textarea光标／选区、本轮各容器及软件侧同条件动态证据仍未完整执行，不能记UI-SCROLL-001整项通过。
+- 最终冻结补验：app.js最后一行选择规则由`tasks.find(isSixStep)`改为`tasks.find(isR4)`，只保护旧v2草稿、不改变拓扑或布局；采用指纹为上列`4a813261…`。已从固定入口实际重新导航并图审1440×900浅色，证据`final-entry-light.png`，三槽／extract／受限评审／18节点显示正常；其他状态继承同布局证据，不外推软件通过。最终VM首次因新增定位时测试桩缺`getBoundingClientRect`失败，补桩后18节点／7状态及旧草稿edit、reverse、old-version三个入口无写入保护复跑通过。
+- 工具限制真实保留：高层locator click多次超时，重新快照后用官方dom_cua点击成功；390首次截图30秒超时，重新导航后截图恢复。该失败不作为产品通过或视觉豁免。
+- **可供正式模板责任包采用本版18节点／文案／状态设计，已核场景的设计局部准入成立；不签全量视觉或滚动验收。** 软件模板结构实现可按已授权范围派发；若改变新增UI呈现或恢复交互，先核对本表缺项并补设计验证。正式软件成对对照、运行恢复、真实CLI、权限正负例、完整动态滚动及用户验收全部由后续责任包保留开放，不能据本设计声称已通过。
+
+### 10.2 v3 提示词合同明确化（2026-12-12，prompt-contract-v1）
+
+- 执行身份：`AI_Delelovelop / FEAT-031 / STORY-170`，沿用CR-143／R4既有AC；用户原话「你需要优化这个编排流程，提高相似度，尽量找到所有的 史诗/特性/用户故事。我授权各种尝试，也可以看github的方案」及「批准，但是不要开会话，允许开子代理」为优化与执行授权；主代理在该范围派发本提示词明确化小包，不把派发描述当用户原话。单writer按先设计后正式prompt执行。仅修改原型v3节点提示词、前端模板、后端`six_step_template`及相关prompt合同测试，不改runtime、coverage validators、拓扑、input paths、权限、DB、时间或输出预算；旧v2／legacy与运行原件保留。现有实现与分页合并足够，无新依赖或架构调研。
+- 义务 P1：surface/evidence/capability/E/F/S/AC/domain ID仅1～120 ASCII字母数字`_/-`，给出生产节点前缀样例，引用逐字复用、未知不猜修；真实refs与unknowns明确区分。P2：profile只首页声明其余省略，或所有页完全一致；业务域归`surfaces.domainId`，必需数组／kind／schemaVersion及一致pagination不省。已只读核对`merge_fact_pages`按声明页比较profile，未改验证器。
+- 义务 P3：从完整frozen source index逐字复制每路径一次，空白／测试支撑／无业务路径不得丢；无surface合法，非checked须显式reason，不伪造checked。P4：建议每页≤50 checkedPaths／≤12 surfaces、每次Write正文目标≤16KiB以适应既有8192输出预算；先校验完整页再继续，超限加页、不截尾或缩分母，最终核key／refs／filePaths／page总数。这是提示建议，不降验收或改预算。
+- 义务 P5：若宿主提供JSON完整只读派生视图，按其path/hash分页读全；输入仍是路径、原件hash及派生视图hash，原件绑定不变，视图不是摘要；不新增UI控件，不授权扩大MCP或文件范围。派生视图实现／接线由独立责任包验证，本包不宣称已经可用。
+- 先行设计版本：`app.js` SHA-256 `bc9ae68bde895c29ef717cc9398a3a2e1be33c284a1886de5af9989579fbed15`；`styles.css`仍为`d009e1c1e9321024e3458516110d8d894df211781b8a2a6d06092945d7798677`。仅提示文案及其输出说明改变，18节点结构、230px左栏／440px抽屉、布局、字体、width／overflow均继承10.1；不通过样式或重绘隐藏长文本。入口不变，旧草稿无迁移。
+- 实际设计检查：Windows／ZCode内置浏览器1440×900、100%／浅色，从唯一入口打开v3；实看scan提示首尾、完整路径与ASCII／派生视图段、extract共用分页／小页合同，长文可滚动到尾、未截断、原布局无结构变化。[本轮截图](../orchestration-cr143/evidence-prompt-20261212/)：`scan-start.png`、`scan-end.png`、`scan-contract.png`、`extract-contract.png`。`node --check docs/UI/orchestration-cr143/app.js`通过。设计已实际查看并登记，可供同文案正式prompt小包采用；不签整个软件视觉一致。
+- UI-SCROLL-001继承UI-CR049-v1／700ms／hash `a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c`，适用画布、抽屉与原生textarea；本包不改滚动实现、宽度、overflow、草稿或选区。长提示可达已有实图，但连续滚动／停止700ms／全部嵌套与输入保持、深色／窄屏及软件同条件对照仍未执行，不记动态滚动验收通过。
+- 工具失败真实保留：初次原8765预览连接拒绝后启动只读本地服务恢复；高层关闭／归并点击超时后读取当前状态，以坐标关闭和已登记`reverse-extract-config`入口恢复；一次截图30秒超时后重新定位并成功采集。DOM只用于定位，不代替上述实际图审。
+- 正式源实际验证（2026-12-12）：`node --check docs/UI/orchestration-cr143/app.js`、`node --check scripts/verify-cr143-flow-edit.mjs`、`node scripts/verify-cr143-flow-edit.mjs` **20/20通过**（含新增两项提示合同、前后端全spec／角色／24边一致、18节点与旧v2保护）；`npx tsc --noEmit`通过；`npm run build`通过（Vite 1427模块，49.95s）。Vite保留混合静态／动态导入及大chunk警告，不在本包改分包。指定文件`git diff --check`通过，仅LF/CRLF提示。第一次同步辅助命令因Windows绝对路径ESM import无file URL失败、未写文件，改file URL后仅五个后端prompt值同步成功；实际测试为最终源结果。
+- 正式源SHA-256：`templates.ts`=`68ff6c072f166df3aef191ee21243b9e1a0bc9885d202dea6916a0ece9bc590f`；`six_step_template`所在`reverse_default.rs`=`1648d1caaf35dc8ef7ccf213c2fda0d13a826f89abfeb170b3d9c5dcea9fa057`；合同测试=`de97e41fec5fc08aedc52707512be0b08dda1cd3510269c426324248687ad273`。本次构建`src-tauri/dist/index.html`=`0f517b2b0777d9f9a28e8752dfceab5969aa21586efa7539c1cb49ade21b59f9`，不是Tauri/发布候选指纹。
+- Rust／Tauri候选、三fixture、最后slot3、新相似度及软件视觉对照未执行，由主代理另行验证；本包没有cargo、发送模型、运行full或修改封存原件，不以此次提示小改宣称新相似度或用户验收。
+
+### 10.3 scan-batch-v1：有界扫描检查点（仅设计，2026-12-12）
+
+- 授权：用户在slot3失败分析后「授权你调整」。本轮仅需求／设计及设计验证，**未授权本增量正式编码、构建或第4次全仓**，不新建会话。仍关联FEAT-005／STORY-142 AC-24～26与FEAT-031／STORY-170 AC-38～40；旧3槽耗尽及真实失败保留。[方案§10.6](../../LLD/LLD-CR136-默认逆向模板与项目适配.md#106-scan-batch-v1工具契约与可恢复有界扫描2026-12-12仅需求设计)为拟议技术合同，不是软件现状。
+- 唯一公开入口仍[仿真原型UI.html](../仿真原型UI.html?design=orchestration&scene=reverse-scan-batches&fresh=1)，内部资源仍orchestration-cr143。新设计只改scan提示、输出说明及抽屉合成检查点区，保留18节点／壳／230px左栏／440px抽屉／既有四资料与评审，不迁移已有草稿或旧运行；`fresh=1`只用新合成实例。旧稿§10.2为此前软件采用基线，本§为**新设计待实现**，不能拿旧软件截图反向覆盖。
+- 原型样例为合成60路径／3批；无源码为0路径／0批。DEMO-S1、receipt路径和用量全为不可执行演示，不借末轮真实记录填数；不调用网络、IPC、真实CLI或文件工具。恢复按钮只切换合成状态，不替真实run操作；只有中断态可演示恢复，其他状态禁用。
+
+| 场景编号 | 检查点状态／覆盖 | 演示预期 |
+| --- | --- | --- |
+| SC-143-BATCH-01 | ready／running | 未启动0/3、进行1/3；不预记已读，不提前发布inventory |
+| SC-143-BATCH-02 | interrupted／resumed | 保留已核1/3，停止旧writer并重验后续未完成批；预算不重置 |
+| SC-143-BATCH-03 | stale／tools | 源／prompt／工具hash失效拒复用；工具缺失不扩权限、不生成待执行脚本 |
+| SC-143-BATCH-04 | budget／cancelled | 耗尽1800/1800秒停止，无重置；取消拒晚到回执，原件保留 |
+| SC-143-BATCH-05 | complete／empty | 3/3只代表合并合同；空0/0阻断，无E/F/S或相似度 |
+| SC-143-BATCH-06 | 长抽屉／原生textarea／画布，浅深宽窄 | 按UI-SCROLL-001实际滚动显示、停止700ms隐藏；输入与嵌套保持另验 |
+
+- 提示明确Read/Glob/Grep/Write/Edit，禁止Bash／Python／Node和生成待执行脚本；默认20路径或128KiB源码UTF8窗口先到结束，单文件400行或16KiB先到切窗、超长行同源切片。8KiB只是单次Write目标，不等同token预算，scan工作批新约束显式覆盖旧50路径／16KiB提示建议，其他producer保留。实际工具目录／权限验证为待实现，原型文案不是硬拦截。
+- 工作批检查点与最终inventory页分离：batch/window/attempt只在宿主封套，避免现行分页共享元数据冲突；最终宿主全量归并、重分页后仍≤100文件、原页／规范输出各≤8MiB。单批不冒称全量validator通过，原1800秒／120分钟／共用两次技术修正不重置。检查点持久化／跨进程恢复尚未实现，正式存储设计准入另验。
+- 新资源app.js SHA-256 **`570a81c12a93bd2f04b5d1552509f95ccffda9e06d3babd67f1882e235af76ef`**，version=`UI-CR143-v1.3+reverse-six-step-v3-r4+scan-batch-design-v1`；CSS未改，SHA-256仍`d009e1c1e9321024e3458516110d8d894df211781b8a2a6d06092945d7798677`。§10.1／10.2原hash、截图及历史软件结果保留。
+- 实际设计验证：`node --check docs/UI/orchestration-cr143/app.js`通过；ZCode浏览器实际加载唯一入口／新抽屉，10种状态逐项select及读取结果、恢复按钮仅interrupted启用已检查；点击恢复后resumed且原1/3、600/1800演示预算保持。初次新状态检查发现空态0/3与0预算不一致，已修为空0/0／ready-tools-empty为0/1800；最终reload确认新版本，最终浅宽1440×900与深窄390×844中断态实图可读、路径折行、footer保留，见[截图目录](../orchestration-cr143/evidence-scan-batch-20261212/)和`validation.json`。其余10状态仅功能／文本检查，不外推逐状态视觉通过。
+- UI-SCROLL-001采用UI-CR049-v1/hash `a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c`、700ms；本包未改CSS、滚动宽度、overflow或输入事件，长检查点区使用原drawer-body而非新滚动容器。**完整动态显隐／连续／嵌套／输入选区未执行**，静态图不能代验；完整浅深交叉矩阵与软件成对证据未取得。本版仅部分设计验证，未放行正式实现，不声称软件视觉一致。
+- 工具失败保留：初次8765服务未运行导致连接拒绝，启动仅loopback只读设计预览后恢复；第一次截图30秒超时，显示预览并后续重新采集成功；高层恢复按钮click超时，重新读取实际dom_cua后点击成功。未通过DOM代签视觉，也未改变权限或用外部浏览器绕过。
+
+### 10.4 reverse-v4：域级扫描与已有需求增补（正式编码设计基线，2026-12-12）
+
+- 用户最新明确“平台有的基础上增补遗漏缺失”“授权你编码等，我只要结果”，并批准正式实现及新独立有界试验计划；[LLD10.7](../../LLD/LLD-CR136-默认逆向模板与项目适配.md#107-域级扫描与已有需求增补正式实施2026-12-12)与[存储合同](../../DB/DB-CR032-逆向分片检查点.md#2026-12-12-统一编排域级扫描与增补冻结正式编码准入合同)记录真实新授权。原仅设计§10.3／旧3槽失败保留为历史，不用旧结论否定本次明确授权；不新建代理会话，不接生产数据。
+- 可视资源仍唯一公开入口[仿真原型UI.html](../仿真原型UI.html?design=orchestration&scene=reverse-augment&fresh=1)，内部app.js最终SHA-256 **`812d8f8f2fdbaadec8dd98efc9881ebd5208cb914e7639be4f8011f982fcbc03`**；CSS未改，仍`d009e1c1e9321024e3458516110d8d894df211781b8a2a6d06092945d7798677`。新templateRef=reverse／templateVersion=4、reverseMode／reverseAugmentationVersion=1，保18节点／原壳／230px左栏／440px抽屉／四资料／两阶段三轮，旧2/3及legacy实例不自动迁移。
+- 设计writer已停止写资源；主代理接手说明／索引／验证记录收尾，重新核最终hash并Read已保存create、invalid、mapping及start实图。版本734229…为早期开始选择局部准入，5677…为受控中间修改，不再签作最终资源；新默认开始区域沿同布局，当前最终文案已由主代理实际加载读取。没有用正式软件截图倒灌设计。
+
+| 场景编号 | 唯一入口design=orchestration&fresh=1后的参数 | 预期／实际设计检查 |
+| --- | --- | --- |
+| SC-143-V4-01 | scene=reverse-create／reverse-augment | 新建／开始默认“增补已有需求（默认）”，另选“仅源码逆向”；说明业务基线只匹配、原件保留，旧实例不迁移。1280浅色实图已保存，root Read图核布局、选择／说明及footer；最终开始文案root浏览器已实际读取，末尾新说明不以旧图代证全文像素 |
+| SC-143-V4-02 | scene=reverse-mode-invalid | 空占位“请选择有效逆向目标”；红色错误“当前逆向目标缺失或不受支持；请选择后再运行。”；不能展示假的默认增补。1280浅色实图已保存、root Read实际判读，允许同文案／区域正式选择器实现 |
+| SC-143-V4-03 | scene=reverse-augment-plan，augmentState=mixed/zero/ac/ambiguous/drift | 展示T0／受管引用及reuse/create/needs_review，已有E/F仅缺S只新增S、AC缺失仅待审建议、零新增合法、漂移阻断；不将建议计覆盖。mixed 1280浅色实际图审并root Read，其他状态已有可操作稿但本轮未逐态视觉验收 |
+| SC-143-V4-04 | scene=reverse-scan-batches | 128KiB为同一次域级调用中的读取窗口，约2MiB域目标／最多12域、14调用含共用2修正；原件seal／检查点／原deadline及工具边界。布局继承§10.3，新增域级文案与全部动态未完整实测 |
+| SC-143-V4-05 | scene=reverse-review-config／reverse-extract-config | 分页增补计划与strong candidate独立，candidateHash由宿主可信绑定；review读冻结T0、计划、登记回执及源码，缺材料incomplete。prompt资源已更新，软件与完整视觉未验 |
+
+- 所有样例均为合成，T0 revision7、2复用／1新增及booking/cancel.ts证据只说明演示，不是新full run结果。source-only不读取基线／不生成增补计划；new mode仅匹配业务已有树，不能将评分A或答案传给生成。待审不等成功、不自动确认或验收。
+- 新增固定提示采用域级调用处理多窗口，明确禁不存在的Bash和待执行脚本；完整路径分母及100最终文件／8MiB门保持。增补计划augmentation-plan-NNN.json约10条／8KiB小页，单文件兼容但不混用，宿主核页数／全量keys，模型不得猜规范化candidateHash。实际强制合同与存储实现由LLD／代码及测试证明，设计文案不是已实现的硬门。
+- 证据：[evidence-augment-v4-20261212](../orchestration-cr143/evidence-augment-v4-20261212/)中的create-augment-default-1280-light.png、mode-invalid-1280-light.png、augment-map-1280-light.png、start-mode-1280-light.png及两张停止850ms图；验证记录validation.json由主代理登记。`node --check app.js`通过；root独立核SHA及3张本版关键图，原型入口未新增并列入口。UI软件NodeInspector/types已初步实施，正式像素／动态对照未完成。
+- **局部设计准入**：开始／新建模式选择、无效模式错误及相关固定prompt，可按本版本在已授权FEAT-031包实施；mapping混合态为布局参考，其他异常／浅深宽窄及新统计展示尚未全部核查，不能据此放行整个UI或宣称一致。新需求文本／计划数据不在编排常驻质量面板展示，已有结果正文区可保真实JSON引用回读。
+- UI-SCROLL-001采用UI-CR049-v1/hash `a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c`、700ms，适用画布／抽屉／提示textarea／结果弹窗；CSS／width／overflow未改。只有停止850ms的局部图，实际滚动调用超时，连续／hover／嵌套／编辑保持及软件成对动态图未验；图中底部横条可见不能单凭静态判通过，也不据此断言一定常显。**整项保持未验证**，不以源码class／DOM／构建替代。
+- 浏览器失败保留：设计writer截屏多次30秒超时，后取得上述真实图；root官方工具读取create／最终start DOM成功，但root截图先遇到旧capture仍pending、随后30秒超时，因此最终start全文新说明仅内容读取与旧布局继承，未伪造新的root截图。未用其他浏览器后端或测试隐藏样式绕过。
+
+### 10.5 entry-map-delta-v1：末轮入口地图吞吐提示（2026-12-12，已授权范围细化）
+
+- 本次身份仍为`AI_Delelovelop / FEAT-031 / STORY-170`的scan提示设计小包。用户明确授权本任务内最后扫描吞吐prompt细化；只改`orchestration-cr143/app.js`中的scan提示／输出／策略、此节、索引本范围及新的证据目录。正式两模板由后端writer采用；本writer不改正式软件、共享LLD／Story，不发模型、不启动full或评分，不预报吞吐、C候选或相似度效果。此前design08013已由任务来源声明停止，本writer不覆盖其他用户修改。
+- 当前采用版本`UI-CR143-v4+entry-map-delta-v1`，app.js唯一最终SHA-256 **`87c7ba231a9fcc0816d944f6b2947863b8227817837334aafabe276c2983660c`**；root已在自身已授权设计验证范围实际执行`node --check docs/UI/orchestration-cr143/app.js`通过并回传hash，本资源保持停写，不反复微调；§10.4原hash保留为历史。唯一公开入口仍[仿真原型UI.html](../仿真原型UI.html?design=orchestration&scene=reverse&fresh=1)，点击“① 画像与入口账本”查看固定prompt；开始新配置`scanInventoryStrategy='entry-map-delta-v1'`，`scanBatchVersion:1`仍保留兼容标识，未选择新策略的旧实例仍严格要求完整checkedPaths，不自动迁移。
+- **本次唯一策略变化**：scan只建立项目画像与入口地图，不在此阶段完整复做capability／Story／AC；静态导航锚点只定位和排序、不是业务证据，按实际注册／符号源码窗口确认入口。128–256KiB正文阅读是首轮规划目标而非硬限，必要时继续；不硬裁surface、不删除低排名path，不以导航排序缩减分母。新域目标约1.25MiB、目录划分更细，但完整sourcePath账本和冻结源码全部保留。
+- 输出仍为`kind:"surface_inventory" / schemaVersion:1`、原surfaces／evidenceRefs／unknowns／omissions数组及profile共享元数据合同；提示要求每页保留issueReceipts数组，但旧validator的issueReceipts optional行为不变，不借提示加严兼容验证器。新增`pathUpdates:[{path,status,reason,evidenceRefs}]`，每页即使为空也保留数组；**新策略不写checkedPaths**。仅有实际核查依据才更新；未读完整file不得因一个窗口标checked。宿主先核完整分页、所有引用和页总数，再按完整域path展开未更新项：`status=unresolved`、显式`reason=入口扫描未核查此路径正文`、`evidenceRefs:[]`，绝不默认checked；pathUpdates及缺省字段统一为evidenceRefs，不新增evidence字段。冻结app中“宿主evidence:[]”仅为空证据语义的旧说明，不是可采用API，runtime以本节及root统一字段合同为准，不为纠正文档重改app或重算hash。该宿主设计由runtime/helper责任包实际实现及验证，不能把提示存在当门禁已生效。
+- 原门不变：原件raw hash不改；缺第9／11页继续拒；100最终文件／原文与规范输出各8MiB，12域／14调用含共用2次技术修正／并发2，scan1800秒／run120分钟全部保持。128KiB源码窗口、400行或16KiB分窗、Read／Glob／Grep／Write／Edit白名单及禁止脚本边界继承。后继三槽capability、extract自包含强候选、完整引用与覆盖、C候选、augmentation baseline／plan／review／默认增补模式均不降级；`partial+gaps`不是语义pass，不得借入口地图合同通过代签后继完整语义。
+- 保护范围：18节点／边／原壳、230px左栏／440px抽屉、start增补选择器、invalid模式错误、newmodel与现有用户改动、augmentation映射及其他producer提示不改；无新增统计面板、组件、CSS、宽度或overflow修改。新prompt仅复用旧textarea，scan专用分页提示将50 checkedPaths文案换为50 pathUpdates，其他节点仍用原共用合同。
+
+| 场景编号 | 参数／操作 | 本轮实际结果与边界 |
+| --- | --- | --- |
+| SC-143-ENTRY-01 | `scene=reverse&fresh=1`，1280×720浅色100% | 从唯一公开入口实际导航，graph实图已判读：原壳、scan到三取证槽、连线及18节点footer保持。未外推画布下半页逐点视觉 |
+| SC-143-ENTRY-02 | 点击scan，提示词首段 | 实际图审首段明确只入口地图、不完整推导capability／Story／AC；旧440px抽屉／footer保持，长提示原textarea可滚 |
+| SC-143-ENTRY-03 | 原textarea滚到输出合同 | 实际图审pathUpdates／原必需数组／新策略不写checkedPaths文案；完整prompt及output field已实际加载读取。全部合同全文像素未逐屏验收，DOM读取不代图审 |
+| SC-143-ENTRY-04 | startaugment／invalid／newmodel／其他异常 | 本包不修改相应实现与布局，沿§10.4／原有效设计；本轮不重新签这些状态视觉通过 |
+| SC-143-ENTRY-05 | 深／窄／动态滚动／嵌套／编辑保持／软件对照 | 未执行，保留后续责任包；不以静态图、DOM或nodecheck替代，也不为等待全量动态阻塞无UI变更的已授权pure后端工作 |
+
+- 真实证据：[evidence-entry-map-20261212](../orchestration-cr143/evidence-entry-map-20261212/)保存本轮validation.json；官方browser已输出并实际判读`graph-1280-light.png`、`scanprompt-start-1280-light.png`、`scanprompt-delta-1280-light.png`对应原始工具图片，复制由root执行，原始路径见validation.json。环境Windows／ZCode官方内置浏览器／1280×720／100%／浅色，仅合成样例，不读取生产数据。局部graph／提示设计准入成立，正式软件对照、真实C／分数及用户验收未执行。
+- UI-SCROLL-001仍采用UI-CR049-v1／700ms，规范hash `a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c`，scrollbar.js原hash `78c43b2fc7badcfb1ad7fd7dc5436879f9f14a357a7f39ca0b32aa511f233fc3`，styles.css沿`d009e1c1e9321024e3458516110d8d894df211781b8a2a6d06092945d7798677`。适用画布／抽屉／原生textarea，本包不改滚动、正文宽度、overflow、草稿／光标／选区；完整停止700ms／连续／嵌套／悬停及深窄新动态未验，整项不标通过。
+- 工具失败如实保留：高层关闭start与点击scan各一次3秒timeout，刷新快照后改官方实图坐标打开scan成功；三个截图均实际成功，无循环盲试。root已按自身授权实际执行nodecheck并核定上述唯一app／CSS hash；本writer只据真实回执登记，未执行Bash／脚本，未发生工具denial，不将root自身验证描述为绕过denial或代执行受阻命令。Git状态／diff无本次新增结果，不伪造通过。三图复制及独立Read核由root收尾；本writer保留已完成的局部实际图审，未外推完整布局／动态或软件验证。
 
 ## 8. 2026-12-08 软件对照结论
 

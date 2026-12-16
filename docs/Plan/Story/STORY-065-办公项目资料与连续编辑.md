@@ -1,3 +1,10 @@
+---
+id: STORY-065
+type: story
+title: "办公项目资料与连续编辑"
+parent: FEAT-006
+---
+
 # STORY-065：办公项目资料与连续编辑
 
 - 类型：用户故事／需求设计。

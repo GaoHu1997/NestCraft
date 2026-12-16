@@ -1,3 +1,10 @@
+---
+id: STORY-083
+type: story
+title: "修正 grok CLI 适配器"
+parent: FEAT-015
+---
+
 # STORY-083：修正 grok CLI 适配器
 - 类型：缺陷修复（BUG-002）
 - 所属 Feature / PRD：[FEAT-015](../Feature/FEAT-015-CLISDK装卸与会话可用性.md) / [CR-064](../../PRD/CR-064-修正grok-CLI适配器.md)

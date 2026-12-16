@@ -1,3 +1,10 @@
+---
+id: STORY-106
+type: story
+title: "记忆工具"
+parent: FEAT-026
+---
+
 # STORY-106：记忆工具
 
 - 类型：用户故事（AI 工具）

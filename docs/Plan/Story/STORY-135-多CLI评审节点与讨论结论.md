@@ -1,3 +1,10 @@
+---
+id: STORY-135
+type: story
+title: "多 CLI 评审节点与讨论结论"
+parent: FEAT-032
+---
+
 # STORY-135：多 CLI 评审节点与讨论结论
 
 - 类型：用户故事；唯一父项 [FEAT-032](../Feature/FEAT-032-多CLI评审节点与结论.md)；[CR-121](../../PRD/CR-121-任务编排与定时流程.md)。

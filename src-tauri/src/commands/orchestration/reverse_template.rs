@@ -75,7 +75,15 @@ pub(super) fn materialize_checked(
     let _budget = resources::admit(output.len().saturating_mul(3))?;
     match action.as_str() {
         Some("register-requirements") => {
-            let batch = parse_requirements(output)?;
+            let mut envelope: Value =
+                serde_json::from_str(output).map_err(|e| format!("reverse_result_invalid: {e}"))?;
+            let augmentation = envelope
+                .as_object_mut()
+                .and_then(|map| map.remove("augmentationPlan"));
+            let candidate_hash = envelope
+                .as_object_mut()
+                .and_then(|map| map.remove("candidateHash"));
+            let batch = parse_requirements(&envelope.to_string())?;
             // The lock ends before filesystem reads, guards or tool calls begin.
             let snapshots = with_conn(|conn| {
                 store::run_access(conn, pid, run_id)?;
@@ -98,7 +106,88 @@ pub(super) fn materialize_checked(
                 execution_feature_id: None,
                 session_id: None,
             };
-            let _writer = guard::lock_file(&format!("reverse-requirements:{pid}:{run_id}"))?;
+            let canonical_root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+            let _writer = guard::lock_file(&format!(
+                "reverse-requirements:{}",
+                canonical_root.display()
+            ))?;
+            if snapshots.get("__requirementsBaseline").is_some() {
+                let plan = augmentation
+                    .ok_or("reverse_augmentation_invalid: augment run requires mapping plan")?;
+                if candidate_hash.as_ref() != Some(&plan["candidateHash"]) {
+                    return Err("reverse_augmentation_invalid: candidate binding mismatch".into());
+                }
+                let _lease = super::reverse_augmentation::project_lease(root, run_id)?;
+                let original = super::reverse_augmentation::load_baseline(root, &snapshots)?;
+                let allowed = super::reverse_augmentation::run_created(root, run_id, &original)?;
+                // The model may map a separately sealed effective baseline, but it
+                // may never replace the original T0 authority or add unrelated files.
+                let baseline = if let Some(reference) = plan.get("effectiveBaselineRef") {
+                    if plan["originalBaselineHash"] != original["baselineHash"]
+                        || (reference["baselineHash"] != original["baselineHash"]
+                            && reference["effectiveRunId"] != run_id)
+                    {
+                        return Err("augmentation effective baseline/run mismatch".into());
+                    }
+                    let effective = super::reverse_augmentation::load_baseline(
+                        root,
+                        &json!({"__requirementsBaseline":reference}),
+                    )?;
+                    let effective_docs = effective["documents"]
+                        .as_array()
+                        .ok_or("effective documents missing")?;
+                    for doc in original["documents"]
+                        .as_array()
+                        .ok_or("original documents missing")?
+                    {
+                        if !effective_docs.iter().any(|item| {
+                            item["relativeUri"] == doc["relativeUri"]
+                                && item["documentHash"] == doc["documentHash"]
+                        }) {
+                            return Err("effective baseline altered original T0".into());
+                        }
+                    }
+                    for doc in effective_docs {
+                        if original["documents"].as_array().is_some_and(|docs| {
+                            docs.iter()
+                                .any(|item| item["relativeUri"] == doc["relativeUri"])
+                        }) {
+                            continue;
+                        }
+                        let path = doc["relativeUri"]
+                            .as_str()
+                            .ok_or("effective path missing")?;
+                        if allowed.get(path).map(String::as_str) != doc["documentHash"].as_str() {
+                            return Err(
+                                "effective baseline contains unverified own addition".into()
+                            );
+                        }
+                    }
+                    // Actual source drift is checked after explicit same-plan intent
+                    // reconciliation below, so a crash-after-write may be reconciled
+                    // rather than mistaken for an unrelated effective-baseline edit.
+                    effective
+                } else {
+                    original.clone()
+                };
+                let entries =
+                    super::reverse_augmentation::validate_plan(&envelope, &plan, &baseline)?;
+                return register_augmentation(
+                    run_id,
+                    root,
+                    &batch,
+                    &plan,
+                    &original,
+                    &entries,
+                    &mut |name, args| ai_tools::run_tool(&context, name, args),
+                    before_write,
+                );
+            }
+            if augmentation.is_some() || candidate_hash.is_some() {
+                return Err(
+                    "reverse_augmentation_invalid: plan provided without frozen baseline".into(),
+                );
+            }
             // Prepare each required directory under its own write guard, so the existing
             // tool need not create any directories inside its dispatch boundary.
             for (kind, directory) in [("epic", "Epic"), ("feature", "Feature"), ("story", "Story")]
@@ -468,6 +557,345 @@ fn register(
     result.map_err(|error| partial(error, &progress))
 }
 
+fn register_augmentation(
+    run_id: &str,
+    root: &Path,
+    batch: &Requirements,
+    plan: &Value,
+    baseline: &Value,
+    entries: &BTreeMap<String, Value>,
+    tool: &mut Tool<'_>,
+    before: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<String, String> {
+    use super::reverse_augmentation as augmentation;
+    if !token(run_id) {
+        return Err("reverse_augmentation_invalid: invalid run identity".into());
+    }
+    let plan_hash = store::hash(plan.to_string());
+    let journal = format!(
+        ".nestcraft/orchestration-runs/{run_id}/augmentation/{}",
+        augmentation::hash_segment(&plan_hash)?
+    );
+    augmentation::immutable(root, &format!("{journal}/plan.json"), &plan.to_string())?;
+    let mut progress = vec![];
+    let mut allowed = augmentation::run_created(root, run_id, baseline)?;
+    let result = (|| {
+        before()?;
+        let mut ids = BTreeMap::<String, String>::new();
+        for (key, entry) in entries {
+            if entry["action"] == "reuse" {
+                ids.insert(
+                    key.clone(),
+                    entry["existingEntityId"]
+                        .as_str()
+                        .ok_or("reuse id missing")?
+                        .to_owned(),
+                );
+            }
+        }
+        // Reconcile the entire prior created set before checking baseline drift.
+        let current = crate::commands::projects::collect_requirement_sources(root)?;
+        for kind in ["epic", "feature", "story"] {
+            for row in batch
+                .requirements
+                .iter()
+                .filter(|row| row.kind == kind && entries[&row.key]["action"] == "create")
+            {
+                let parent = row
+                    .parent_key
+                    .as_ref()
+                    .and_then(|key| ids.get(key).cloned());
+                if row.parent_key.is_some() && parent.is_none() {
+                    continue;
+                }
+                let local = entries[&row.key]
+                    .get("hostEntityHash")
+                    .cloned()
+                    .unwrap_or_else(|| json!(content_body(&row.content)));
+                let stable_key =
+                    store::hash(json!([row.kind, parent, row.title, local]).to_string());
+                let mut stable_row = row.clone();
+                stable_row.key = stable_key.clone();
+                let request_path = format!("{journal}/{}-requested.json", row.key);
+                let intent = guard::RootedPath::new(
+                    root.to_str().ok_or("non UTF8 root")?,
+                    &request_path,
+                    true,
+                )?;
+                if !intent.path.exists() {
+                    continue;
+                }
+                let desired = marked_body("augmentation-v1", &stable_row, parent.as_deref());
+                let request = json!({"runId":run_id,"planHash":plan_hash,"key":row.key,"identity":identity("augmentation-v1",&stable_key),"kind":kind,"parentEntityId":parent,"bodyHash":store::hash(&desired)});
+                augmentation::immutable(root, &request_path, &request.to_string())?;
+                for source in &current.sources {
+                    let doc = crate::commands::projects::read_requirement_source(
+                        root,
+                        &source.source_uri,
+                        source.document_hash.as_deref(),
+                    )?;
+                    if doc.content.contains(&format!(
+                        "{MARKER}{} ",
+                        identity("augmentation-v1", &stable_key)
+                    )) {
+                        let node = source
+                            .node
+                            .as_ref()
+                            .ok_or("augmentation recovery missing node")?;
+                        if node.kind != kind
+                            || node.parent_id != parent
+                            || node.title != row.title
+                            || body(&doc.content)? != desired
+                            || allowed
+                                .get(&source.relative_uri)
+                                .is_some_and(|hash| hash != &doc.document_hash)
+                        {
+                            return Err("augmentation recovery collision/changed original".into());
+                        }
+                        allowed.insert(source.relative_uri.clone(), doc.document_hash.clone());
+                        let complete_path = format!("{journal}/{}-complete.json", row.key);
+                        let complete = guard::RootedPath::new(
+                            root.to_str().ok_or("non UTF8 root")?,
+                            &complete_path,
+                            true,
+                        )?;
+                        if complete.path.exists() {
+                            let mut text = String::new();
+                            complete
+                                .read()?
+                                .take((LIMIT + 1) as u64)
+                                .read_to_string(&mut text)
+                                .map_err(|e| e.to_string())?;
+                            complete.verify()?;
+                            let previous: Value = serde_json::from_str(&text)
+                                .map_err(|_| "augmentation journal corrupt")?;
+                            if previous["documentHash"] != doc.document_hash
+                                || previous["entityId"] != node.entity_id
+                                || previous["planHash"] != plan_hash
+                            {
+                                return Err("augmentation_conflict: previously created file was manually edited".into());
+                            }
+                        } else if node.status.as_deref() != Some("待澄清") {
+                            return Err(
+                                "augmentation_conflict: unacknowledged creation metadata edited"
+                                    .into(),
+                            );
+                        }
+                        ids.insert(row.key.clone(), node.entity_id.clone());
+                    }
+                }
+            }
+        }
+        augmentation::verify_current(root, baseline, &allowed)?;
+        let mut receipts = vec![];
+        for kind in ["epic", "feature", "story"] {
+            for row in batch.requirements.iter().filter(|row| row.kind == kind) {
+                let entry = &entries[&row.key];
+                let action = entry["action"].as_str().ok_or("mapping action missing")?;
+                if action != "create" {
+                    receipts.push(json!({"key":row.key,"kind":kind,"entityId":entry["existingEntityId"],"mode":action,"reason":entry["reason"],"comparison":entry["comparison"],"expectedDocumentHash":entry["expectedDocumentHash"]}));
+                    continue;
+                }
+                let parent = row
+                    .parent_key
+                    .as_ref()
+                    .map(|key| {
+                        ids.get(key)
+                            .cloned()
+                            .ok_or("augmentation parent unresolved")
+                    })
+                    .transpose()?;
+                // Stable across runs, and based on the FULL body, type and actual parent.
+                // This is only exact host-owned duplicate detection, not semantic matching.
+                let local = entries[&row.key]
+                    .get("hostEntityHash")
+                    .cloned()
+                    .unwrap_or_else(|| json!(content_body(&row.content)));
+                let stable_key =
+                    store::hash(json!([row.kind, parent, row.title, local]).to_string());
+                let mut stable_row = row.clone();
+                stable_row.key = stable_key.clone();
+                let desired = marked_body("augmentation-v1", &stable_row, parent.as_deref());
+                let request_path = format!("{journal}/{}-requested.json", row.key);
+                let complete_path = format!("{journal}/{}-complete.json", row.key);
+                let request = json!({"runId":run_id,"planHash":plan_hash,"key":row.key,"identity":identity("augmentation-v1",&stable_key),"kind":kind,"parentEntityId":parent,"bodyHash":store::hash(&desired)});
+                let requested = guard::RootedPath::new(
+                    root.to_str().ok_or("non UTF8 root")?,
+                    &request_path,
+                    true,
+                )?
+                .path
+                .exists();
+                let current = crate::commands::projects::collect_requirement_sources(root)?;
+                let mut recovered = None;
+                for source in &current.sources {
+                    let doc = crate::commands::projects::read_requirement_source(
+                        root,
+                        &source.source_uri,
+                        source.document_hash.as_deref(),
+                    )?;
+                    let exact_identity = doc.content.contains(&format!(
+                        "{MARKER}{} ",
+                        identity("augmentation-v1", &stable_key)
+                    ));
+                    if !exact_identity
+                        && source.node.as_ref().is_some_and(|node| {
+                            node.kind == row.kind
+                                && node.parent_id == parent
+                                && node.title == row.title
+                        })
+                    {
+                        // Same title is NOT identity. Both exact legacy duplicates and
+                        // different-body homonyms require an explicit review mapping.
+                        return Err("augmentation_duplicate_or_ambiguous: same parent/type/title already exists; compare original business and AC, map reuse or needs_review".into());
+                    }
+                    if exact_identity {
+                        if !requested
+                            || baseline["documents"].as_array().is_some_and(|docs| {
+                                docs.iter()
+                                    .any(|doc| doc["relativeUri"] == source.relative_uri)
+                            })
+                        {
+                            return Err("augmentation_duplicate: exact existing host-owned business entity; map reuse/needs_review, do not create".into());
+                        }
+                        let node = source
+                            .node
+                            .as_ref()
+                            .ok_or("augmentation recovery source identity missing")?;
+                        if recovered.is_some()
+                            || node.kind != row.kind
+                            || node.parent_id != parent
+                            || node.title != row.title
+                            || body(&doc.content)? != desired
+                        {
+                            return Err(
+                                "augmentation_conflict: recovery identity/body/parent mismatch"
+                                    .into(),
+                            );
+                        }
+                        recovered = Some((node.entity_id.clone(), doc));
+                    }
+                }
+                if let Some((_, doc)) = &recovered {
+                    allowed.insert(doc.source.relative_uri.clone(), doc.document_hash.clone());
+                }
+                augmentation::verify_current(root, baseline, &allowed)?;
+                // Persist intent before calling a non-transactional write tool. A failed
+                // response is UNKNOWN, never an automatic retry. Explicit retries may
+                // reconcile a complete matching marker but may not blindly re-create.
+                if requested && recovered.is_none() {
+                    return Err("augmentation_unknown: prior write intent without provable completed file; reconcile explicitly".into());
+                }
+                augmentation::immutable(root, &request_path, &request.to_string())?;
+                let (id, doc, mode) = if let Some((id, doc)) = recovered {
+                    (
+                        id,
+                        serde_json::to_value(doc).map_err(|e| e.to_string())?,
+                        "reconciled",
+                    )
+                } else {
+                    mkdir(
+                        root,
+                        &PathBuf::from("docs/Plan").join(match kind {
+                            "epic" => "Epic",
+                            "feature" => "Feature",
+                            _ => "Story",
+                        }),
+                        before,
+                    )?;
+                    before()?;
+                    augmentation::verify_current(root, baseline, &allowed)?;
+                    let mut args =
+                        json!({"kind":kind,"title":row.title,"content":desired,"status":"待澄清"});
+                    if let Some(parent) = &parent {
+                        args["parentEntityId"] = json!(parent);
+                    }
+                    progress.push(
+                        json!({"key":row.key,"phase":"write-requested","planHash":plan_hash}),
+                    );
+                    let response = tool("write_requirement_doc", &args)?;
+                    let id = response["entityId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or("augmentation_unknown: tool returned no real ID")?
+                        .to_owned();
+                    let doc = tool("read_requirement_doc", &json!({"entityId":id}))?;
+                    (id, doc, "created")
+                };
+                before()?;
+                let content = doc["content"]
+                    .as_str()
+                    .ok_or("augmentation readback missing body")?;
+                if body(content)? != desired
+                    || doc["documentHash"] != crate::commands::projects::document_hash(content)
+                {
+                    return Err("augmentation_conflict: complete readback/hash mismatch".into());
+                }
+                let visible = tree(tool)?
+                    .into_iter()
+                    .find(|node| node["entityId"] == id)
+                    .ok_or("augmentation tree readback missing ID")?;
+                if visible["kind"] != row.kind
+                    || visible["title"] != row.title
+                    || visible["parentId"] != json!(parent)
+                {
+                    return Err("augmentation_conflict: tree identity/parent mismatch".into());
+                }
+                let source_uri = doc["sourceUri"]
+                    .as_str()
+                    .or_else(|| doc["source"]["sourceUri"].as_str())
+                    .ok_or("augmentation readback missing sourceUri")?;
+                let checked = std::fs::canonicalize(source_uri).map_err(|e| e.to_string())?;
+                let canonical = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+                let relative = checked
+                    .strip_prefix(canonical)
+                    .map_err(|_| "augmentation path escaped root")?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                allowed.insert(
+                    relative.clone(),
+                    doc["documentHash"]
+                        .as_str()
+                        .ok_or("augmentation documentHash missing")?
+                        .to_owned(),
+                );
+                let receipt = json!({"key":row.key,"entityId":id,"kind":kind,"parentEntityId":parent,"sourceUri":source_uri,"relativeUri":relative,"documentHash":doc["documentHash"],"mode":mode,"planHash":plan_hash});
+                let mut durable_receipt = receipt.clone();
+                durable_receipt["mode"] = json!("created");
+                augmentation::immutable(root, &complete_path, &durable_receipt.to_string())?;
+                ids.insert(row.key.clone(), id);
+                progress.push(receipt.clone());
+                receipts.push(receipt);
+                augmentation::verify_current(root, baseline, &allowed)?;
+            }
+        }
+        before()?;
+        augmentation::verify_current(root, baseline, &allowed)?;
+        let final_tree = tree(tool)?;
+        for receipt in &receipts {
+            if receipt["mode"] == "reuse"
+                && !final_tree.iter().any(|node| {
+                    node["entityId"] == receipt["entityId"] && node["kind"] == receipt["kind"]
+                })
+            {
+                return Err("augmentation final reuse not visible".into());
+            }
+        }
+        let created = receipts
+            .iter()
+            .filter(|r| matches!(r["mode"].as_str(), Some("created" | "reconciled")))
+            .count();
+        let reused = receipts.iter().filter(|r| r["mode"] == "reuse").count();
+        let suggestions = receipts
+            .iter()
+            .filter(|r| r["mode"] == "needs_review")
+            .count();
+        let visible = created + reused;
+        Ok(json!({"resultAction":"register-requirements","runId":run_id,"augmentation":{"schemaVersion":1,"planHash":plan_hash,"candidateHash":plan["candidateHash"],"baselineHash":baseline["baselineHash"],"plan":plan,"created":created,"reused":reused,"needsReview":suggestions,"semanticCoverage":"unverified"},"requirements":receipts,"coverage":batch.coverage,"receipt":{"visible":visible>0,"count":visible,"suggestionCount":suggestions,"allCandidatesVisible":suggestions==0,"processed":true,"readBack":true,"atomic":false}}).to_string())
+    })();
+    result.map_err(|error| partial(error, &progress))
+}
+
 fn safe_name(name: &str, extension: &str) -> bool {
     let stem = name
         .split('.')
@@ -679,6 +1107,554 @@ fn write_documents(
         Ok(json!({"resultAction":"write-design-documents","documentKind":kind,"runId":run,"documents":progress,"receipt":{"readBack":true,"atomic":false}}).to_string())
     })();
     result.map_err(|error| partial(error, &progress))
+}
+
+#[cfg(test)]
+mod augmentation_tests {
+    use super::super::reverse_augmentation as augmentation;
+    use super::*;
+    struct Disk {
+        root: PathBuf,
+        writes: usize,
+        crash: bool,
+    }
+    impl Disk {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("augmentation-disk-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(root.join("docs/Plan")).unwrap();
+            Self {
+                root,
+                writes: 0,
+                crash: false,
+            }
+        }
+        fn source(
+            &self,
+            id: &str,
+            kind: &str,
+            parent: Option<&str>,
+            title: &str,
+            content: &str,
+        ) -> String {
+            let dir = self.root.join("docs/Plan").join(match kind {
+                "epic" => "Epic",
+                "feature" => "Feature",
+                _ => "Story",
+            });
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("{id}.md"));
+            let parent = parent.map(|p| format!("parent: {p}\n")).unwrap_or_default();
+            std::fs::write(&path,format!("---\nid: {id}\ntype: {kind}\ntitle: {title}\n{parent}status: 待澄清\ncustom: preserve\n---\n\n{content}")).unwrap();
+            path.to_string_lossy().into_owned()
+        }
+        fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+            match name {
+                "get_requirements" => {
+                    let sources =
+                        crate::commands::projects::collect_requirement_sources(&self.root)?;
+                    Ok(
+                        json!({"requirements":sources.sources.into_iter().filter_map(|source|source.node).collect::<Vec<_>>()}),
+                    )
+                }
+                "read_requirement_doc" => {
+                    let sources =
+                        crate::commands::projects::collect_requirement_sources(&self.root)?;
+                    let source = sources
+                        .sources
+                        .iter()
+                        .find(|source| {
+                            source.node.as_ref().is_some_and(|node| {
+                                Some(node.entity_id.as_str()) == args["entityId"].as_str()
+                            }) || source.source_uri == args["sourceUri"].as_str().unwrap_or("")
+                        })
+                        .ok_or("missing source")?;
+                    let doc = crate::commands::projects::read_requirement_source(
+                        &self.root,
+                        &source.source_uri,
+                        source.document_hash.as_deref(),
+                    )?;
+                    Ok(
+                        json!({"sourceUri":doc.source.source_uri,"content":doc.content,"documentHash":doc.document_hash}),
+                    )
+                }
+                "write_requirement_doc" => {
+                    assert!(
+                        args.get("entityId").is_none(),
+                        "must NEVER update an existing entity"
+                    );
+                    assert_eq!(args["status"], "待澄清");
+                    let kind = args["kind"].as_str().unwrap();
+                    let id = format!(
+                        "{}-{:03}",
+                        match kind {
+                            "epic" => "EPIC",
+                            "feature" => "FEAT",
+                            _ => "STORY",
+                        },
+                        100 + self.writes
+                    );
+                    self.source(
+                        &id,
+                        kind,
+                        args["parentEntityId"].as_str(),
+                        args["title"].as_str().unwrap(),
+                        args["content"].as_str().unwrap(),
+                    );
+                    self.writes += 1;
+                    if self.crash {
+                        self.crash = false;
+                        Err("crash after durable create".into())
+                    } else {
+                        Ok(json!({"entityId":id}))
+                    }
+                }
+                _ => panic!("unexpected tool {name}"),
+            }
+        }
+    }
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+    fn setup(disk: &Disk, reuse: bool) -> (Requirements, Value, Value, BTreeMap<String, Value>) {
+        let raw = json!({"requirements":[{"key":"e","kind":"epic","title":"Business outcome","content":"Full outcome","evidenceIds":["ev"]},{"key":"f","kind":"feature","parentKey":"e","title":"Complete ability","content":"Full ability","evidenceIds":["ev"]},{"key":"s","kind":"story","parentKey":"f","title":"User behavior","content":"Full behavior and AC","evidenceIds":["ev"]}],"evidenceRefs":[{"id":"ev","path":"src/main.rs","startLine":1,"endLine":1}],"coverage":[]});
+        let baseline = augmentation::capture_with_tree(&disk.root, json!([])).unwrap();
+        let entries:Vec<_>=raw["requirements"].as_array().unwrap().iter().enumerate().map(|(i,row)|{let mut entry=json!({"key":row["key"],"action":if reuse{"reuse"}else{"create"},"coverage":if reuse{"full"}else{"absent"},"reason":"Compared complete business body and AC","evidenceIds":["ev"],"comparison":{"candidateBehavior":"full candidate behavior","existingBehavior":if reuse{"same full behavior"}else{"no matching business entity"},"missingAcceptanceCriteria":[]}});if reuse{let id=["EPIC-001","FEAT-001","STORY-001"][i];let source=baseline["sources"]["sources"].as_array().unwrap().iter().find(|source|source["node"]["entityId"]==id).unwrap();entry["existingEntityId"]=json!(id);entry["expectedDocumentHash"]=source["documentHash"].clone();}entry}).collect();
+        let hash = store::hash(raw.to_string());
+        let plan = json!({"kind":"augmentation_plan","schemaVersion":1,"mappingVersion":1,"baselineHash":baseline["baselineHash"],"candidateHash":hash,"hostBoundCandidateHash":hash,"entries":entries});
+        let entries = augmentation::validate_plan(&raw, &plan, &baseline).unwrap();
+        (
+            parse_requirements(&raw.to_string()).unwrap(),
+            plan,
+            baseline,
+            entries,
+        )
+    }
+    #[test]
+    fn augmentation_only_creates_preserves_originals_and_reconciles_cross_run_duplicates() {
+        let mut disk = Disk::new();
+        let original = disk.source(
+            "EPIC-001",
+            "epic",
+            None,
+            "Unrelated human outcome",
+            "Human authored body\n",
+        );
+        let bytes = std::fs::read(&original).unwrap();
+        let (batch, plan, baseline, entries) = setup(&disk, false);
+        let root = disk.root.clone();
+        let result = register_augmentation(
+            "run-1",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(disk.writes, 3);
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap()["augmentation"]["created"],
+            3
+        );
+        assert_eq!(std::fs::read(&original).unwrap(), bytes);
+        register_augmentation(
+            "run-1",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(disk.writes, 3);
+        let (batch, plan, baseline, entries) = setup(&disk, false);
+        assert!(register_augmentation(
+            "run-2",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(())
+        )
+        .unwrap_err()
+        .contains("augmentation_duplicate"));
+        assert_eq!(disk.writes, 3);
+    }
+    #[test]
+    fn augmentation_cross_plan_original_baseline_currently_blocks_own_new_story() {
+        let mut disk = Disk::new();
+        let (mut batch, plan, baseline, entries) = setup(&disk, false);
+        let root = disk.root.clone();
+        register_augmentation(
+            "run-rounds",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        let mut next = plan.clone();
+        next["candidateHash"] = json!(store::hash("round2 candidate with an added Story"));
+        next["hostBoundCandidateHash"] = next["candidateHash"].clone();
+        let mut added = batch.requirements[2].clone();
+        added.key = "s2".into();
+        added.title = "Another user behavior".into();
+        added.content = "Another full behavior and AC".into();
+        batch.requirements.push(added);
+        let mut entry = next["entries"][2].clone();
+        entry["key"] = json!("s2");
+        next["entries"].as_array_mut().unwrap().push(entry);
+        let entries: BTreeMap<_, _> = next["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry["key"].as_str().unwrap().to_owned(), entry.clone()))
+            .collect();
+        assert_ne!(store::hash(plan.to_string()), store::hash(next.to_string()));
+        let error = register_augmentation(
+            "run-rounds",
+            &root,
+            &batch,
+            &next,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap_err();
+        println!("stale cross-plan create mapping blocked: {error}");
+        assert!(error.contains("augmentation_duplicate"));
+        assert_eq!(disk.writes, 3);
+        // A new plan must read the trusted effective baseline and reuse the already
+        // created entities, then may create just the genuinely missing Story.
+        let effective = augmentation::capture_with_tree(&root, json!([])).unwrap();
+        next["originalBaselineHash"] = baseline["baselineHash"].clone();
+        next["baselineHash"] = effective["baselineHash"].clone();
+        for (index, key) in [(0, "e"), (1, "f"), (2, "s")] {
+            let source = effective["sources"]["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|source| source["node"]["title"] == batch.requirements[index].title)
+                .unwrap();
+            next["entries"][index]["key"] = json!(key);
+            next["entries"][index]["action"] = json!("reuse");
+            next["entries"][index]["coverage"] = json!("full");
+            next["entries"][index]["existingEntityId"] = source["node"]["entityId"].clone();
+            next["entries"][index]["expectedDocumentHash"] = source["documentHash"].clone();
+        }
+        let raw=serde_json::to_value(json!({"requirements":batch.requirements.iter().map(|row|json!({"key":row.key,"kind":row.kind,"parentKey":row.parent_key,"evidenceIds":row.evidence_ids})).collect::<Vec<_>>()})).unwrap();
+        let entries = augmentation::validate_plan(&raw, &next, &effective).unwrap();
+        let preserved: Vec<_> = effective["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|doc| {
+                (
+                    doc["relativeUri"].as_str().unwrap().to_owned(),
+                    doc["documentHash"].clone(),
+                )
+            })
+            .collect();
+        register_augmentation(
+            "run-rounds",
+            &root,
+            &batch,
+            &next,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(disk.writes, 4);
+        let allowed = augmentation::run_created(&root, "run-rounds", &baseline).unwrap();
+        assert_eq!(allowed.len(), 4);
+        augmentation::verify_current(&root, &baseline, &allowed).unwrap();
+        for (path, hash) in preserved {
+            assert_eq!(
+                crate::commands::projects::document_hash(
+                    &std::fs::read_to_string(root.join(path)).unwrap()
+                ),
+                hash.as_str().unwrap()
+            );
+        }
+        let third = next.clone();
+        register_augmentation(
+            "run-rounds",
+            &root,
+            &batch,
+            &third,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(disk.writes, 4);
+        let mut changed = batch.requirements[0].clone();
+        changed
+            .content
+            .push_str("\nrequirements_candidate:v1@changed-global-hash#/validation/gaps\n");
+        assert_ne!(
+            store::hash(
+                json!([
+                    changed.kind,
+                    Option::<String>::None,
+                    changed.title,
+                    content_body(&changed.content)
+                ])
+                .to_string()
+            ),
+            store::hash(
+                json!([
+                    batch.requirements[0].kind,
+                    Option::<String>::None,
+                    batch.requirements[0].title,
+                    content_body(&batch.requirements[0].content)
+                ])
+                .to_string()
+            )
+        );
+    }
+    #[test]
+    fn augmentation_crash_after_create_reconciles_without_duplicate_or_update() {
+        let mut disk = Disk::new();
+        let (batch, plan, baseline, entries) = setup(&disk, false);
+        let root = disk.root.clone();
+        disk.crash = true;
+        assert!(register_augmentation(
+            "run",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(())
+        )
+        .unwrap_err()
+        .contains("write-requested"));
+        assert_eq!(disk.writes, 1);
+        register_augmentation(
+            "run",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(disk.writes, 3);
+    }
+    #[test]
+    fn augmentation_all_existing_and_ac_suggestion_never_write_originals() {
+        let mut disk = Disk::new();
+        disk.source(
+            "EPIC-001",
+            "epic",
+            None,
+            "Business outcome",
+            "Human outcome\n",
+        );
+        disk.source(
+            "FEAT-001",
+            "feature",
+            Some("EPIC-001"),
+            "Complete ability",
+            "Human feature\n",
+        );
+        disk.source(
+            "STORY-001",
+            "story",
+            Some("FEAT-001"),
+            "User behavior",
+            "Human story with partial AC\n",
+        );
+        let (batch, mut plan, baseline, mut entries) = setup(&disk, true);
+        let root = disk.root.clone();
+        let all_reuse = register_augmentation(
+            "run-zero",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(disk.writes, 0);
+        let all_reuse: Value = serde_json::from_str(&all_reuse).unwrap();
+        assert_eq!(all_reuse["receipt"]["count"], 3);
+        assert_eq!(all_reuse["receipt"]["visible"], true);
+        assert_eq!(all_reuse["receipt"]["allCandidatesVisible"], true);
+        plan["entries"][2]["action"] = json!("needs_review");
+        plan["entries"][2]["coverage"] = json!("partial");
+        plan["entries"][2]["reviewKind"] = json!("ac_gap");
+        plan["entries"][2]["comparison"]["missingAcceptanceCriteria"] =
+            json!(["missing failure recovery"]);
+        entries.insert("s".into(), plan["entries"][2].clone());
+        let output = register_augmentation(
+            "run-ac",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(disk.writes, 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap()["augmentation"]["needsReview"],
+            1
+        );
+        let mixed: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(mixed["receipt"]["count"], 2);
+        assert_eq!(mixed["receipt"]["suggestionCount"], 1);
+        assert_eq!(mixed["receipt"]["allCandidatesVisible"], false);
+        for entry in plan["entries"].as_array_mut().unwrap() {
+            entry["action"] = json!("needs_review");
+            entry["coverage"] = json!("unknown");
+            entry["reviewKind"] = json!("ambiguous");
+            entry.as_object_mut().unwrap().remove("existingEntityId");
+            entry
+                .as_object_mut()
+                .unwrap()
+                .remove("expectedDocumentHash");
+        }
+        let pending: BTreeMap<_, _> = plan["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry["key"].as_str().unwrap().to_owned(), entry.clone()))
+            .collect();
+        let out = register_augmentation(
+            "run-pending",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &pending,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        let out: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(out["receipt"]["visible"], false);
+        assert_eq!(out["receipt"]["count"], 0);
+        assert_eq!(out["receipt"]["suggestionCount"], 3);
+        assert_eq!(out["receipt"]["processed"], true);
+        assert_eq!(disk.writes, 0);
+        augmentation::verify_current(&root, &baseline, &BTreeMap::new()).unwrap();
+    }
+    #[test]
+    fn augmentation_missing_story_reuses_epic_feature_without_editing_them() {
+        let mut disk = Disk::new();
+        let epic = disk.source("EPIC-001", "epic", None, "Business outcome", "Human epic\n");
+        let feature = disk.source(
+            "FEAT-001",
+            "feature",
+            Some("EPIC-001"),
+            "Complete ability",
+            "Human feature\n",
+        );
+        let originals = [
+            std::fs::read(&epic).unwrap(),
+            std::fs::read(&feature).unwrap(),
+        ];
+        let (batch, mut plan, baseline, _) = setup(&disk, false);
+        for (i, id) in [(0, "EPIC-001"), (1, "FEAT-001")] {
+            let source = baseline["sources"]["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|source| source["node"]["entityId"] == id)
+                .unwrap();
+            plan["entries"][i]["action"] = json!("reuse");
+            plan["entries"][i]["coverage"] = json!("full");
+            plan["entries"][i]["existingEntityId"] = json!(id);
+            plan["entries"][i]["expectedDocumentHash"] = source["documentHash"].clone();
+        }
+        let entries: BTreeMap<_, _> = plan["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry["key"].as_str().unwrap().to_owned(), entry.clone()))
+            .collect();
+        let root = disk.root.clone();
+        let out = register_augmentation(
+            "run-missing",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        let out: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(disk.writes, 1);
+        assert_eq!(out["augmentation"]["created"], 1);
+        assert_eq!(out["augmentation"]["reused"], 2);
+        assert_eq!(std::fs::read(&epic).unwrap(), originals[0]);
+        assert_eq!(std::fs::read(&feature).unwrap(), originals[1]);
+    }
+    #[test]
+    fn augmentation_cancellation_and_external_drift_stop_new_writes() {
+        let mut disk = Disk::new();
+        let (batch, plan, baseline, entries) = setup(&disk, false);
+        let root = disk.root.clone();
+        assert!(register_augmentation(
+            "run-cancel",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Err("cancelled".into())
+        )
+        .is_err());
+        assert_eq!(disk.writes, 0);
+        disk.source(
+            "EPIC-999",
+            "epic",
+            None,
+            "External concurrent edit",
+            "Manual\n",
+        );
+        assert!(register_augmentation(
+            "run-drift",
+            &root,
+            &batch,
+            &plan,
+            &baseline,
+            &entries,
+            &mut |n, a| disk.call(n, a),
+            &mut || Ok(())
+        )
+        .unwrap_err()
+        .contains("augmentation_baseline_changed"));
+        assert_eq!(disk.writes, 0);
+    }
 }
 
 #[cfg(test)]

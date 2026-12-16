@@ -1,3 +1,10 @@
+---
+id: FEAT-030
+type: feature
+title: "会话浏览器与网页验证"
+parent: EPIC-006
+---
+
 # FEAT-030：会话浏览器与网页验证
 
 - 类型：Feature；唯一所属 [EPIC-006](../Epic/EPIC-006-AI会话与任务协作.md)。

@@ -1,3 +1,10 @@
+---
+id: STORY-098
+type: story
+title: "会话框顶部运行栏（CLI／助理 · 分支 · worktree）"
+parent: FEAT-025
+---
+
 # STORY-098：会话框顶部运行栏（CLI／助理 · 分支 · worktree）
 
 - 类型：用户故事（界面调整）；唯一父项 [FEAT-025 平台主代理运行时](../Feature/FEAT-025-平台主代理运行时.md)；关联 [FEAT-010](../Feature/FEAT-010-AI上下文与能力引用.md) 输入区、[FEAT-019](../Feature/FEAT-019-依赖调度与受管执行.md) worktree 执行。

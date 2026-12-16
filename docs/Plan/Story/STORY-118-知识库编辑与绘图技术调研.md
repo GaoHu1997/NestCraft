@@ -1,3 +1,10 @@
+---
+id: STORY-118
+type: story
+title: "知识库编辑与绘图技术调研"
+parent: FEAT-009
+---
+
 # STORY-118：知识库编辑与绘图技术调研
 
 - 类型：调研／方案；唯一所属 [FEAT-009](../Feature/FEAT-009-知识库目录与正文阅读.md)。[FEAT-008](../Feature/FEAT-008-项目知识授权与只读检索.md)／[FEAT-006](../Feature/FEAT-006-办公资料解读与产物预览.md) 仅作依赖关联。

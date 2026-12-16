@@ -1,3 +1,10 @@
+---
+id: STORY-017
+type: story
+title: "需求实体手动维护与提交调整"
+parent: FEAT-003
+---
+
 # STORY-017：需求实体手动维护与提交调整
 
 ## CR-107：全源清单、场景与 AI 状态边界

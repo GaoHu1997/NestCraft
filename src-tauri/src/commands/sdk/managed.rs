@@ -562,7 +562,7 @@ pub(super) async fn run_tool(
     }
     command
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     command.stdout(if capture_limit != 0 {
         Stdio::piped()
@@ -574,9 +574,11 @@ pub(super) async fn run_tool(
     let mut child = command
         .spawn()
         .map_err(|_| JobError::Failed("managedSpawnFailed：无法启动受管命令".into()))?;
+    let mut error_reader = child.stderr.take().map(|stream| tokio::spawn(super::read_npm_stderr(stream)));
     let mut tree = match ProcessTree::attach(&child) {
         Ok(tree) => tree,
         Err(error) => {
+            if let Some(reader) = error_reader.take() { reader.abort(); }
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             return Err(JobError::Failed(error));
@@ -606,6 +608,7 @@ pub(super) async fn run_tool(
         })
     });
     if let Err(error) = tree.resume(&child) {
+        if let Some(reader) = error_reader.take() { reader.abort(); }
         drop(tree);
         let _ = child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -646,7 +649,16 @@ pub(super) async fn run_tool(
     } else {
         Ok(Vec::new())
     };
+    let stderr = if let Some(mut reader) = error_reader {
+        match tokio::time::timeout(Duration::from_secs(2), &mut reader).await {
+            Ok(Ok(bytes)) => bytes,
+            _ => { reader.abort(); Vec::new() }
+        }
+    } else { Vec::new() };
     cleanup.map_err(JobError::Failed)?;
+    if matches!(&outcome, Err(JobError::Failed(reason)) if reason.starts_with("managedCommandFailed")) {
+        if let Some(reason) = super::npm_error_summary(&stderr) { return Err(JobError::Failed(reason)); }
+    }
     outcome?;
     if *abort.borrow() {
         return Err(JobError::Cancelled);

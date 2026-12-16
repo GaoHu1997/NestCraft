@@ -1,3 +1,10 @@
+---
+id: STORY-057
+type: story
+title: "智能体配置到任务有效执行计划"
+parent: FEAT-018
+---
+
 # STORY-057：智能体配置到任务有效执行计划
 
 - 类型：用户故事；所属[FEAT-018](../Feature/FEAT-018-需求派发与项目任务追踪.md)。

@@ -1,3 +1,10 @@
+---
+id: STORY-105
+type: story
+title: "记忆抽取与合并服务"
+parent: FEAT-026
+---
+
 # STORY-105：记忆抽取与合并服务
 
 - 类型：用户故事（业务服务）

@@ -119,7 +119,7 @@ pub(crate) fn read_secret(app: &tauri::AppHandle, key_id: &str) -> Option<String
     read_secret_from(&crate::storage_layout::root().ok()?, key_id)
 }
 
-fn read_secret_from(data_dir: &std::path::Path, key_id: &str) -> Option<String> {
+pub(crate) fn read_secret_from(data_dir: &std::path::Path, key_id: &str) -> Option<String> {
     let path = data_dir.join("secrets").join("secrets.json");
     let text = std::fs::read_to_string(path).ok()?;
     let map: BTreeMap<String, String> = serde_json::from_str(&text).ok()?;

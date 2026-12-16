@@ -279,6 +279,7 @@ pub(super) fn read_node_results(
 }
 
 pub(super) const SOURCE_INDEX_FILE: &str = ".nestcraft-source-index.json";
+const SOURCE_INDEX_CONTENT_LIMIT: u64 = 128 * 1024;
 
 fn hash_file(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
@@ -311,15 +312,37 @@ pub(super) fn write_source_index(root: &Path, snapshots: &Value) -> Result<Strin
         .ok_or("config_missing：缺少宿主冻结源码索引")?;
     let mut paths: Vec<&String> = ledger.keys().collect();
     paths.sort();
+    let snapshot_size = paths.iter().try_fold(0u64, |total, path| {
+        let size = ledger[*path]["size"]
+            .as_u64()
+            .ok_or("config_missing：冻结源码大小缺失")?;
+        total
+            .checked_add(size)
+            .ok_or_else(|| String::from("config_missing：冻结源码快照大小溢出"))
+    })?;
+    let include_content = snapshot_size <= SOURCE_INDEX_CONTENT_LIMIT;
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         let proof = &ledger[path];
-        files.push(json!({
+        let mut row = json!({
             "path":path,
             "totalLines":proof["totalLines"],
             "hash":proof["hash"],
             "size":proof["size"]
-        }));
+        });
+        if include_content {
+            let bytes = super::scope::read_frozen_source(snapshot_id, path, proof)?;
+            let content = std::str::from_utf8(&bytes)
+                .map_err(|_| "config_missing：冻结源码正文不是有效 UTF-8")?;
+            let expected_lines = proof["totalLines"]
+                .as_u64()
+                .ok_or("config_missing：冻结源码行数缺失")?;
+            if content.lines().count() as u64 != expected_lines {
+                return Err(format!("SOURCE_SCOPE_CHANGED：冻结源码行数与承诺不符：{path}"));
+            }
+            row["content"] = json!(content);
+        }
+        files.push(row);
     }
     let index = json!({
         "kind":"frozen_source_index",
@@ -332,13 +355,96 @@ pub(super) fn write_source_index(root: &Path, snapshots: &Value) -> Result<Strin
     });
     let path = root.join(SOURCE_INDEX_FILE);
     let bytes = serde_json::to_vec_pretty(&index).map_err(|error| error.to_string())?;
-    std::fs::OpenOptions::new()
+    let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .and_then(|mut file| file.write_all(&bytes))
         .map_err(|_| "permission_denied：无法写入宿主源码索引")?;
+    output
+        .write_all(&bytes)
+        .and_then(|_| output.sync_all())
+        .map_err(|_| "permission_denied：无法写入宿主源码索引")?;
+    let mut permissions = output
+        .metadata()
+        .map_err(|_| "permission_denied：无法读取宿主源码索引属性")?
+        .permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions)
+        .map_err(|_| "permission_denied：无法保护宿主源码索引")?;
     Ok(SOURCE_INDEX_FILE.into())
+}
+
+pub(super) const SOURCE_NAVIGATION_FILE: &str = ".nestcraft-source-navigation.json";
+const NAVIGATION_LIMIT: usize = 1024 * 1024;
+const NAVIGATION_ANCHORS_PER_PATH: usize = 8;
+const NAVIGATION_QUOTE_BYTES: usize = 256;
+
+/// Static candidate locations only. Always read the immutable host snapshot,
+/// never the working tree, baseline requirements, docs or scoring material.
+pub(super) fn write_source_navigation(root: &Path, snapshots: &Value) -> Result<String, String> {
+    let scope=&snapshots["__sourceScope"];
+    let snapshot_id=scope["snapshotId"].as_str().ok_or("config_missing：缺少冻结源码代")?;
+    let ledger=scope["evidenceFiles"].as_object().or_else(||snapshots["__reverseSources"].as_object())
+        .filter(|rows|!rows.is_empty()).ok_or("config_missing：缺少冻结源码导航清单")?;
+    if scope["fileCount"].as_u64()!=Some(ledger.len() as u64){return Err("config_missing：源码导航清单数量不匹配".into());}
+    let mut paths=ledger.keys().collect::<Vec<_>>();paths.sort();
+    let mut rows=Vec::with_capacity(paths.len());
+    for path in &paths {
+        let source=Path::new(path.as_str());
+        if path.contains('\\') || source.components().any(|c|!matches!(c,Component::Normal(_)))
+            || path.split('/').any(|part|part.is_empty() || matches!(part.to_ascii_lowercase().as_str(),"docs"|".nestcraft"|".git"|"secrets"|".ssh"|"t0")
+                || part.to_ascii_lowercase().starts_with(".env")
+                || matches!(part.to_ascii_lowercase().as_str(),"secrets.json"|"credentials"|"credentials.json"|"id_rsa"|"id_ed25519"|".npmrc"|".pypirc"))
+            || matches!(source.extension().and_then(|e|e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),"pem"|"key"|"p12"|"pfx"|"jks"|"keystore"|"der"|"md"|"txt") {
+            return Err("permission_denied：导航只允许已冻结的非敏感源码路径".into());
+        }
+        let proof=&ledger[*path];
+        if proof["hash"].as_str().is_none() || proof["totalLines"].as_u64().is_none() || proof["size"].as_u64().is_none(){return Err("config_missing：源码导航proof不完整".into());}
+        rows.push(json!({"path":path,"hash":proof["hash"],"totalLines":proof["totalLines"],"size":proof["size"],"facets":proof["facets"],
+            "anchors":[],"truncated":false,"fullSourcePath":path}));
+    }
+    let mut index=json!({"kind":"frozen_source_navigation","schemaVersion":1,"snapshotId":snapshot_id,"manifestHash":scope["manifestHash"],
+        "generatedBy":"host","candidateOnly":true,"rule":"仅静态候选定位，不是业务证据；命中须回完整冻结源码确认，无命中不能排除path。truncated表示候选锚点或quote省略，不表示源码被截断。",
+        "maxAnchorsPerPath":NAVIGATION_ANCHORS_PER_PATH,"maxQuoteBytes":NAVIGATION_QUOTE_BYTES,"maxBytes":NAVIGATION_LIMIT,"files":rows});
+    let mut used=serde_json::to_vec_pretty(&index).map_err(|e|e.to_string())?.len();
+    if used>NAVIGATION_LIMIT{return Err("config_missing：完整导航路径元信息超过1MiB，不截断清单".into());}
+    let matcher=regex::Regex::new(r"\bpub(?:\([^)]*\))?\s+(?:async\s+)?fn\s+|\bexport\s+|tauri::command|\binvoke\s*(?:<[^>]*>)?\s*\(|\broute\s*\(|\b(?:path|route)\s*[:=]|\bonClick\b")
+        .map_err(|e|e.to_string())?;
+    for (i,path) in paths.iter().enumerate(){
+        let proof=&ledger[*path];
+        let bytes=super::scope::read_frozen_source(snapshot_id,path,proof)?;
+        // Lossy decoding would produce quotes that never existed in the source.
+        let text=std::str::from_utf8(&bytes).map_err(|_|"config_missing：源码导航要求UTF-8原文")?;
+        if text.lines().count() as u64!=proof["totalLines"].as_u64().unwrap(){return Err("SOURCE_SCOPE_CHANGED：源码导航行数与冻结proof不符".into());}
+        let row=&mut index["files"][i];let mut count=0;
+        for (line_number,line) in text.lines().enumerate(){
+            let Some(found)=matcher.find(line) else{continue};
+            if count>=NAVIGATION_ANCHORS_PER_PATH {row["truncated"]=json!(true);continue;}
+            // Start at the actual matched UTF-8 boundary, including on minified
+            // long lines; the exact bounded quote is independently hash-bound.
+            let quote=&line[found.start()..];let mut end=quote.len().min(NAVIGATION_QUOTE_BYTES);
+            while !quote.is_char_boundary(end){end-=1;}
+            let quote=&quote[..end];
+            let anchor=json!({"line":line_number+1,"startLine":line_number+1,"endLine":line_number+1,
+                "hash":proof["hash"],"quote":quote,"quoteHash":store::hash(quote),"quoteTruncated":found.start()+end<line.len()});
+            // Pretty anchor is nested six spaces deeper than its standalone
+            // form; this conservative reserve includes indentation and commas.
+            let extra=serde_json::to_vec_pretty(&anchor).map_err(|e|e.to_string())?.len()+256;
+            if used+extra>NAVIGATION_LIMIT {row["truncated"]=json!(true);continue;}
+            used+=extra;row["anchors"].as_array_mut().unwrap().push(anchor);count+=1;
+            if found.start()+end<line.len(){row["truncated"]=json!(true);}
+        }
+    }
+    // Final exact serialization is the authority, not an estimated byte count.
+    let body=serde_json::to_vec_pretty(&index).map_err(|e|e.to_string())?;
+    if body.len()>NAVIGATION_LIMIT{return Err("config_missing：源码导航超过1MiB，不输出不完整索引".into());}
+    let target=root.join(SOURCE_NAVIGATION_FILE);
+    let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(&target)
+        .map_err(|_|"permission_denied：无法新建冻结源码导航")?;
+    output.write_all(&body).and_then(|_|output.sync_all()).map_err(|_|"permission_denied：无法写入冻结源码导航")?;
+    let mut permissions=output.metadata().map_err(|e|e.to_string())?.permissions();permissions.set_readonly(true);
+    std::fs::set_permissions(target,permissions).map_err(|e|e.to_string())?;
+    Ok(SOURCE_NAVIGATION_FILE.into())
 }
 
 /// 修正循环开始前复核当前工作区源码仍与冻结代逐字节一致。CLI 不得通过改动
@@ -523,6 +629,125 @@ pub fn draft(root_path: &str, run_id: &str, node_id: &str, output: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn remove_source_index(root: &Path) {
+        let path = root.join(SOURCE_INDEX_FILE);
+        if path.exists() {
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_readonly(false);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_index_embeds_verified_frozen_contents_for_small_snapshot() {
+        let source = "fn main() { println!(\"冻结快照\"); }\n";
+        let (root, _frozen, snapshots) =
+            navigation_fixture(&[("src/main.rs", source.to_string())]);
+        std::fs::write(root.join("src/main.rs"), "工作区已变化").unwrap();
+        let destination = root.join("scratch");
+        std::fs::create_dir(&destination).unwrap();
+
+        assert_eq!(
+            write_source_index(&destination, &snapshots).unwrap(),
+            SOURCE_INDEX_FILE
+        );
+        let index: Value = serde_json::from_slice(
+            &std::fs::read(destination.join(SOURCE_INDEX_FILE)).unwrap(),
+        )
+        .unwrap();
+        let row = &index["files"][0];
+        assert_eq!(row["content"], source);
+        assert_eq!(row["size"], source.len() as u64);
+        assert_eq!(row["hash"], store::hash(source));
+        assert_eq!(row["totalLines"], source.lines().count() as u64);
+        assert!(std::fs::metadata(destination.join(SOURCE_INDEX_FILE))
+            .unwrap()
+            .permissions()
+            .readonly());
+        remove_source_index(&destination);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_index_keeps_metadata_only_when_snapshot_exceeds_content_limit() {
+        let exact_source = "x".repeat(SOURCE_INDEX_CONTENT_LIMIT as usize);
+        let (exact_root, _frozen, exact_snapshots) =
+            navigation_fixture(&[("src/exact.rs", exact_source.clone())]);
+        let exact_destination = exact_root.join("scratch");
+        std::fs::create_dir(&exact_destination).unwrap();
+
+        write_source_index(&exact_destination, &exact_snapshots).unwrap();
+        let exact_index: Value = serde_json::from_slice(
+            &std::fs::read(exact_destination.join(SOURCE_INDEX_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(exact_index["files"][0]["content"], exact_source);
+        remove_source_index(&exact_destination);
+        std::fs::remove_dir_all(exact_root).unwrap();
+
+        let source = "x".repeat(SOURCE_INDEX_CONTENT_LIMIT as usize + 1);
+        let (root, _frozen, snapshots) = navigation_fixture(&[("src/large.rs", source)]);
+        let destination = root.join("scratch");
+        std::fs::create_dir(&destination).unwrap();
+
+        write_source_index(&destination, &snapshots).unwrap();
+        let index: Value = serde_json::from_slice(
+            &std::fs::read(destination.join(SOURCE_INDEX_FILE)).unwrap(),
+        )
+        .unwrap();
+        let row = &index["files"][0];
+        assert_eq!(row.as_object().unwrap().len(), 4);
+        assert_eq!(row["size"], SOURCE_INDEX_CONTENT_LIMIT + 1);
+        assert!(row.get("content").is_none());
+        remove_source_index(&destination);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn navigation_fixture(contents:&[(&str,String)])->(PathBuf,super::super::scope::FrozenScope,Value){
+        let root=std::env::temp_dir().join(format!("scan-navigation-{}",uuid::Uuid::new_v4()));std::fs::create_dir_all(&root).unwrap();
+        for (path,body) in contents {let target=root.join(path);std::fs::create_dir_all(target.parent().unwrap()).unwrap();std::fs::write(target,body).unwrap();}
+        let inventory=super::super::scope::inventory(root.to_str().unwrap(),"reverse",true).unwrap();
+        let frozen=super::super::scope::freeze(root.to_str().unwrap(),&inventory).unwrap();
+        let mut scope=serde_json::to_value(inventory).unwrap();scope["snapshotId"]=json!(frozen.id);scope["evidenceFiles"]=frozen.evidence_files.clone();
+        let snapshots=json!({"__sourceScope":scope,"__reverseSources":frozen.evidence_files});(root,frozen,snapshots)
+    }
+    fn remove_navigation(root:&Path){let path=root.join(SOURCE_NAVIGATION_FILE);if path.exists(){let mut p=std::fs::metadata(&path).unwrap().permissions();p.set_readonly(false);std::fs::set_permissions(&path,p).unwrap();}std::fs::remove_dir_all(root).unwrap();}
+    #[test] fn navigation_reads_frozen_not_worktree_and_retains_all_proofs(){
+        let source="#[tauri::command]\npub async fn save() {}\nconst a = invoke('save');\nexport const Button = () => <button onClick={save}/>;\n";
+        let (root,_frozen,s)=navigation_fixture(&[("src/a.tsx",source.into()),("src/b.rs","const VALUE: u32 = 1;\n".into())]);
+        std::fs::write(root.join("src/a.tsx"),"WORKTREE ONLY SECRET").unwrap();
+        let dest=root.join("scratch");std::fs::create_dir(&dest).unwrap();assert_eq!(write_source_navigation(&dest,&s).unwrap(),SOURCE_NAVIGATION_FILE);
+        let body=std::fs::read(dest.join(SOURCE_NAVIGATION_FILE)).unwrap();assert!(body.len()<=NAVIGATION_LIMIT);let v:Value=serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["files"].as_array().unwrap().len(),2);assert_eq!(v["candidateOnly"],true);assert_eq!(v["snapshotId"],s["__sourceScope"]["snapshotId"]);
+        for row in v["files"].as_array().unwrap(){let path=row["path"].as_str().unwrap();let proof=&s["__reverseSources"][path];for field in ["hash","size","totalLines","facets"]{assert_eq!(row[field],proof[field]);}
+            for a in row["anchors"].as_array().unwrap(){let line=source.lines().nth(a["line"].as_u64().unwrap() as usize-1).unwrap();let quote=a["quote"].as_str().unwrap();assert!(line.contains(quote));assert_eq!(a["hash"],proof["hash"]);assert_eq!(a["quoteHash"],store::hash(quote));}
+        }
+        assert_eq!(v["files"][0]["anchors"].as_array().unwrap().len(),4);assert_eq!(v["files"][1]["anchors"],json!([]));assert_eq!(v["files"][1]["truncated"],false);
+        assert!(std::fs::metadata(dest.join(SOURCE_NAVIGATION_FILE)).unwrap().permissions().readonly());assert!(write_source_navigation(&dest,&s).is_err());remove_navigation(&dest);std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn navigation_bounds_utf8_quotes_and_marks_omitted_anchors(){
+        let text=format!("{}\n",format!("export const x = '{}';","界".repeat(300))).repeat(20);
+        let (root,_frozen,s)=navigation_fixture(&[("src/long.ts",text.clone())]);let dest=root.join("scratch");std::fs::create_dir(&dest).unwrap();write_source_navigation(&dest,&s).unwrap();
+        let v:Value=serde_json::from_slice(&std::fs::read(dest.join(SOURCE_NAVIGATION_FILE)).unwrap()).unwrap();let row=&v["files"][0];assert_eq!(row["truncated"],true);assert_eq!(row["anchors"].as_array().unwrap().len(),NAVIGATION_ANCHORS_PER_PATH);
+        for a in row["anchors"].as_array().unwrap(){let quote=a["quote"].as_str().unwrap();assert!(quote.len()<=NAVIGATION_QUOTE_BYTES);assert!(text.lines().nth(a["line"].as_u64().unwrap() as usize-1).unwrap().contains(quote));assert_eq!(a["quoteTruncated"],true);assert_eq!(a["quoteHash"],store::hash(quote));}
+        remove_navigation(&dest);std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn navigation_rejects_drift_sensitive_and_oversize_metadata_without_output(){
+        let (root,_frozen,s)=navigation_fixture(&[("src/a.rs","pub fn a() {}\n".into())]);let dest=root.join("scratch");std::fs::create_dir(&dest).unwrap();
+        let mut drift=s.clone();drift["__sourceScope"]["evidenceFiles"]["src/a.rs"]["hash"]=json!("sha256:wrong");assert!(write_source_navigation(&dest,&drift).unwrap_err().contains("SOURCE_SCOPE_CHANGED"));
+        let proof=s["__reverseSources"]["src/a.rs"].clone();for path in ["docs/spec.rs",".env","src/secrets.json","src/key.pem","../src/a.rs"]{let mut bad=s.clone();bad["__sourceScope"]["evidenceFiles"]=json!({path:proof});assert!(write_source_navigation(&dest,&bad).is_err());assert!(!dest.join(SOURCE_NAVIGATION_FILE).exists());}
+        let mut big=s.clone();big["__sourceScope"]["evidenceFiles"]["src/a.rs"]["facets"]=json!(["x".repeat(NAVIGATION_LIMIT)]);assert!(write_source_navigation(&dest,&big).unwrap_err().contains("不截断清单"));assert!(!dest.join(SOURCE_NAVIGATION_FILE).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn navigation_total_budget_keeps_complete_path_list(){
+        let text=format!("export const x = '{}';\n","界".repeat(100)).repeat(12);
+        let contents=(0..400).map(|i|(format!("src/f{i:03}.ts"),text.clone())).collect::<Vec<_>>();
+        let borrowed=contents.iter().map(|(p,t)|(p.as_str(),t.clone())).collect::<Vec<_>>();let (root,_frozen,s)=navigation_fixture(&borrowed);let dest=root.join("scratch");std::fs::create_dir(&dest).unwrap();write_source_navigation(&dest,&s).unwrap();
+        let body=std::fs::read(dest.join(SOURCE_NAVIGATION_FILE)).unwrap();assert!(body.len()<=NAVIGATION_LIMIT);let v:Value=serde_json::from_slice(&body).unwrap();assert_eq!(v["files"].as_array().unwrap().len(),400);assert!(v["files"].as_array().unwrap().iter().any(|r|r["anchors"].as_array().unwrap().len()<NAVIGATION_ANCHORS_PER_PATH));
+        for row in v["files"].as_array().unwrap(){assert!(s["__reverseSources"].get(row["path"].as_str().unwrap()).is_some());if row["anchors"].as_array().unwrap().len()<NAVIGATION_ANCHORS_PER_PATH{assert_eq!(row["truncated"],true);}}
+        remove_navigation(&dest);std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn frozen_input_and_new_drafts_never_overwrite() {
         let dir = std::env::temp_dir().join(format!("cr121-files-{}", uuid::Uuid::new_v4()));

@@ -1,4 +1,13 @@
+---
+id: FEAT-015
+type: feature
+title: "CLI SDK 装卸与会话可用性"
+parent: EPIC-007
+---
+
 # FEAT-015：CLI SDK 装卸与会话可用性
+
+2026-12-11，[STORY-174安装增量](../Story/STORY-174-新增执行器目录与实例就绪.md#2026-12-11-安装修复增量)与[STORY-077角标增量](../Story/STORY-077-CLI与SDK管理评审调整.md#2026-12-11-操作记录安装角标增量)源码修复、技术验证通过，待用户验收；三款指定发行版隔离安装通过，51项UI与27项SDK合同通过。未替换便携EXE，普通会话开放范围不变。[报告](../../Test/REPORT-CR139-SDK安装修复-20261211.md)。
 
 > 2026-12-09 CR-139-v3：继承用户「同意，授权编码」，本Feature责任Story按[现行分包计划](../../LLD/WP-CR139-v3-Kimi与Antigravity-CLI.md)推进。ZCode活跃执行退役、Antigravity取消，新增Kimi官方npm，MiMo／DSH统一npm；模型／工具全部取平台。设计52项通过，正式组件49项通过；真实安装／工具闭环仍验证中，未用户验收。[本轮报告](../../Test/REPORT-CR139-v3-npm与平台配置验证.md)。
 

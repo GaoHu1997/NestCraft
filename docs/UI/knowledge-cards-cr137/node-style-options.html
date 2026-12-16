@@ -1,0 +1,474 @@
+<div id="kb-node-options">
+  <div class="viz-carousel viz-dotted-background" aria-label="三维知识图谱节点设计" data-previous-label="上一款" data-next-label="下一款">
+    <section data-variant="微星" aria-label="微星：实心小圆点"></section>
+    <section data-variant="细环" aria-label="细环：空心刻度" hidden></section>
+    <section data-variant="微晶" aria-label="微晶：哑光切面" hidden></section>
+  </div>
+  <template>
+    <article class="kg-preview" aria-label="节点预览">
+      <div class="kg-frame">
+        <header class="kg-head">
+          <p><span>知识库</span><span aria-hidden="true">/</span><strong>知识卡片</strong></p>
+          <span class="kg-badge">合成样例</span>
+        </header>
+        <div class="kg-stage">
+          <div class="kg-legend" aria-label="卡片类型"></div>
+          <button class="kg-orbit" type="button" aria-label="三维图谱。拖动旋转，方向键选点，回车查看详情，加减键缩放">
+            <canvas aria-hidden="true"></canvas>
+          </button>
+          <p class="kg-guide">拖动旋转 · 点击节点</p>
+          <aside class="kg-detail" aria-label="样例节点详情" hidden>
+            <header>
+              <p class="kg-detail-type"></p>
+              <button type="button" aria-label="关闭节点详情">×</button>
+            </header>
+            <h3></h3>
+            <p class="kg-detail-source"></p>
+          </aside>
+          <span class="kg-reader" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+      <div class="kg-specimen" aria-label="三倍放大的节点样式">
+        <span class="kg-specimen-name"></span>
+        <div><canvas width="42" height="40" aria-hidden="true"></canvas><span>普通</span></div>
+        <div><canvas width="42" height="40" aria-hidden="true"></canvas><span>枢纽</span></div>
+        <div><canvas width="42" height="40" aria-hidden="true"></canvas><span>选中</span></div>
+      </div>
+    </article>
+  </template>
+</div>
+<style>
+  #kb-node-options {
+    --kg-paper: light-dark(#ffffff, #1e2126);
+    --kg-field: light-dark(#eef0f4, #23262c);
+    --kg-tint: light-dark(#eef3ff, #1e2a44);
+    --kg-ink: light-dark(#1f2329, #e8eaee);
+    --kg-secondary: light-dark(#525d6e, #b2bccb);
+    --kg-line: light-dark(#dce1e8, #353d4a);
+    --kg-edge: light-dark(#717f94, #a2abc1);
+    --kg-shadow: light-dark(#1f355323, #00000052);
+    --kg-claim: light-dark(#1f5ee6, #7ba4ff);
+    --kg-method: light-dark(#6f5bd6, #a99bff);
+    --kg-case: light-dark(#0f9f8f, #4fd1c5);
+    --kg-data: light-dark(#b76a00, #e0a04a);
+    --kg-concept: light-dark(#1a9d5a, #4ccb83);
+    --kg-question: light-dark(#d93b3b, #ff7b76);
+    color: var(--kg-ink);
+    font: 13px/1.5 "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  }
+  #kb-node-options [hidden] { display: none; }
+  #kb-node-options .kg-preview { container-type: inline-size; }
+  #kb-node-options .kg-frame { border: 1px solid var(--kg-line); border-radius: 14px; background: var(--kg-paper); }
+  #kb-node-options .kg-head {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+    min-height: 50px; padding: 8px 15px; border-bottom: 1px solid var(--kg-line); box-sizing: border-box;
+  }
+  #kb-node-options .kg-head p { display: flex; align-items: center; gap: 9px; margin: 0; color: var(--kg-secondary); }
+  #kb-node-options .kg-head strong { color: var(--kg-ink); font-weight: 600; }
+  #kb-node-options .kg-badge { color: var(--kg-secondary); font-size: 11px; letter-spacing: .05em; }
+  #kb-node-options .kg-stage {
+    position: relative; isolation: isolate; height: clamp(298px, 53cqi, 452px); border-radius: 0 0 13px 13px;
+    background: radial-gradient(ellipse at 45% 48%, var(--kg-tint), var(--kg-field) 76%);
+  }
+  #kb-node-options .kg-orbit, #kb-node-options .kg-orbit > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #kb-node-options .kg-orbit { display: block; border: 0; border-radius: inherit; padding: 0; background: transparent; cursor: grab; touch-action: none; }
+  #kb-node-options .kg-orbit:active { cursor: grabbing; }
+  #kb-node-options .kg-orbit:focus-visible { outline: 2px solid var(--kg-claim); outline-offset: -3px; }
+  #kb-node-options .kg-legend {
+    position: absolute; z-index: 1; inset: 12px 14px auto; display: flex; flex-wrap: wrap; gap: 4px 12px;
+    color: var(--kg-secondary); font-size: 11px; pointer-events: none;
+  }
+  #kb-node-options .kg-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  #kb-node-options .kg-legend i { width: 5px; height: 5px; border-radius: 50%; background: var(--kg-type); }
+  #kb-node-options .kg-guide { position: absolute; z-index: 1; inset: auto 14px 9px; margin: 0; color: var(--kg-secondary); font-size: 11px; pointer-events: none; }
+  #kb-node-options .kg-detail {
+    position: absolute; z-index: 2; inset: 44px 12px auto auto; width: min(248px, calc(100% - 24px)); box-sizing: border-box;
+    padding: 10px 12px 13px; border: 1px solid var(--kg-line); border-radius: 10px;
+    background: var(--kg-paper); box-shadow: 0 7px 24px var(--kg-shadow);
+  }
+  #kb-node-options .kg-detail header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #kb-node-options .kg-detail h3 { margin: 3px 0 5px; font-size: 14px; font-weight: 600; }
+  #kb-node-options .kg-detail p { margin: 0; color: var(--kg-secondary); font-size: 12px; overflow-wrap: anywhere; }
+  #kb-node-options .kg-detail button {
+    border: 1px solid transparent; border-radius: 5px; min-width: 30px; min-height: 29px;
+    background: transparent; color: var(--kg-ink); font: inherit; font-size: 18px; line-height: 1;
+  }
+  #kb-node-options .kg-detail button:hover { background: var(--kg-field); }
+  #kb-node-options .kg-reader { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
+  #kb-node-options .kg-specimen {
+    display: grid; grid-template-columns: minmax(76px, 1.12fr) repeat(3, minmax(0, 1fr));
+    align-items: center; justify-items: center; gap: 5px; min-height: 58px; padding: 4px 7px;
+    color: var(--kg-secondary); font-size: 11px;
+  }
+  #kb-node-options .kg-specimen > div { display: flex; align-items: center; gap: 2px; white-space: nowrap; }
+  #kb-node-options .kg-specimen canvas { width: 42px; height: 40px; }
+  #kb-node-options .kg-specimen-name { justify-self: start; margin-inline-start: 7px; color: var(--kg-ink); white-space: nowrap; }
+  @container (max-width: 480px) {
+    #kb-node-options .kg-legend { inset-inline: 11px; gap: 4px 8px; }
+    #kb-node-options .kg-detail { inset: auto 8px 8px; width: auto; }
+    #kb-node-options .kg-specimen > div { flex-direction: column; gap: 0; }
+    #kb-node-options .kg-specimen { min-height: 66px; }
+  }
+  @media (pointer: coarse) {
+    #kb-node-options .kg-detail button { min-width: 44px; min-height: 44px; }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('kb-node-options');
+  const template = root.querySelector('template');
+  const kinds = { claim: '主张', method: '方法', case: '案例', data: '数据', concept: '概念', question: '问题' };
+  const groups = [
+    ['知识整理', 'method', [-133, 25, 21], '知识整理.md', ['明确整理范围', '建立主题索引', '记录整理进度', '合并重复条目', '归纳领域术语', '待补的资料', '提取关键结论', '分批校对', '安装指南样例', '保留原件快照', '标签约定']],
+    ['来源追溯', 'concept', [-12, 83, -5], '引用规范.md', ['最小可引用片段', '引文去重规则', '附录引用样例', '定位命中率', '有效来源', '未标注的引用', '保留原文上下文', '锚点移动检测', '章节引用样例', '比对前后版本', '相邻出处']],
+    ['发布流程', 'method', [123, 24, -29], '发布手册.md', ['发布前核对', '灰度发布步骤', '回滚演练记录', '变更覆盖率', '发布门槛', '谁审批例外', '变更记录约定', '清点受影响项', '版本回顾样例', '阶段结果摘要', '已批准范围']],
+    ['质量验证', 'concept', [19, -70, 19], '质量手册.md', ['验收只记事实', '成对比对方法', '搜索验收样例', '异常结果统计', '验收证据', '失败如何复核', '边缘用例', '核对数据口径', '窄屏验收样例', '试跑结果', '退回原因']]
+  ];
+  const nodes = [];
+  const edges = [];
+  const typeKeys = Object.keys(kinds);
+  const hubs = groups.map(([name, type, origin, source, titles], groupIndex) => {
+    const hub = { id: nodes.length, name, type, source, position: origin, hub: true };
+    nodes.push(hub);
+    for (const [index, title] of titles.entries()) {
+      const angle = index * 2.399963 + groupIndex * .91;
+      const span = 18 + Math.sqrt((index + 1) / titles.length) * 47;
+      const position = [origin[0] + Math.cos(angle) * span * 1.06, origin[1] + Math.sin(angle) * span * .72,
+        origin[2] + Math.sin(angle * 1.42 + groupIndex) * (24 + index * 2)];
+      const id = nodes.length;
+      nodes.push({ id, name: title, type: typeKeys[index % typeKeys.length], source, position, hub: false });
+      edges.push({ from: id, to: index % 3 === 2 ? id - 2 : hub.id });
+      if (index > 3 && index % 4 === 0) edges.push({ from: id, to: id - 3 });
+    }
+    return hub.id;
+  });
+  edges.push({ from: hubs[0], to: hubs[1] }, { from: hubs[1], to: hubs[2] }, { from: hubs[2], to: hubs[3] },
+    { from: hubs[0], to: hubs[3] }, { from: hubs[1], to: hubs[3] }, { from: hubs[0] + 1, to: hubs[3] + 1, contradiction: true });
+
+  const choices = {
+    微星: { style: 'dot', normal: 4, hub: 7 },
+    细环: { style: 'ring', normal: 6, hub: 9 },
+    微晶: { style: 'gem', normal: 5.5, hub: 8 }
+  };
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+  const fullCircle = Math.PI * 2;
+  const theme = window.matchMedia('(prefers-color-scheme: dark)');
+  const coarse = window.matchMedia('(pointer: coarse)');
+
+  function circle(ctx, x, y, radius, fill) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, fullCircle);
+    if (fill) ctx.fill(); else ctx.stroke();
+  }
+
+  function facet(ctx, vertices) {
+    ctx.beginPath();
+    ctx.moveTo(...vertices[0]);
+    for (const vertex of vertices.slice(1)) ctx.lineTo(...vertex);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function mark(ctx, x, y, radius, style, isHub, state, color, surface, specimen = false) {
+    const line = specimen ? 1.65 : 1.05;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    if (style === 'ring') {
+      ctx.lineWidth = line;
+      circle(ctx, x, y, radius - line / 2, false);
+      if (isHub) circle(ctx, x, y, radius * .51, false);
+      if (state === 'selected') circle(ctx, x, y, radius * .23, true);
+    } else if (style === 'gem') {
+      const top = [x, y - radius];
+      const left = [x - radius * .91, y];
+      const right = [x + radius * .91, y];
+      const bottom = [x, y + radius];
+      facet(ctx, [top, right, bottom, left]);
+      ctx.globalAlpha = .35;
+      ctx.fillStyle = surface;
+      facet(ctx, [top, [x + radius * .13, y], bottom, left]);
+      ctx.globalAlpha = 1;
+    } else {
+      circle(ctx, x, y, radius, true);
+    }
+    if (state) {
+      ctx.lineWidth = state === 'selected' ? line : line * .85;
+      ctx.globalAlpha = state === 'selected' ? .97 : .58;
+      circle(ctx, x, y, radius + (specimen ? 4 : 3), false);
+    }
+    ctx.restore();
+  }
+
+  for (const frame of root.querySelectorAll('[data-variant]')) {
+    frame.append(template.content.cloneNode(true));
+    const name = frame.dataset.variant;
+    const state = { ...choices[name] };
+    const preview = frame.querySelector('.kg-preview');
+    preview.setAttribute('aria-label', `${name}节点`);
+    frame.querySelector('.kg-specimen-name').textContent = `${name} · 3×`;
+    const legend = frame.querySelector('.kg-legend');
+    for (const [type, label] of Object.entries(kinds)) {
+      const item = document.createElement('span');
+      const swatch = document.createElement('i');
+      swatch.setAttribute('aria-hidden', 'true');
+      swatch.style.setProperty('--kg-type', `var(--kg-${type})`);
+      item.append(swatch, label);
+      legend.append(item);
+    }
+    const orbit = frame.querySelector('.kg-orbit');
+    const canvas = orbit.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const specimens = [...frame.querySelectorAll('.kg-specimen canvas')];
+    const detail = frame.querySelector('.kg-detail');
+    const close = detail.querySelector('button');
+    const announce = frame.querySelector('.kg-reader');
+    const probe = document.createElement('span');
+    probe.hidden = true;
+    preview.append(probe);
+    const color = token => {
+      probe.style.color = `var(--kg-${token})`;
+      return getComputedStyle(probe).color;
+    };
+    let palette;
+    let points = [];
+    let labelAreas = [];
+    let yaw = .24, pitch = -.19, zoom = 1;
+    let selected = null, hovered = null, keyPoint = null;
+    let press = null;
+    const fontFamily = getComputedStyle(root).fontFamily;
+
+    function draw() {
+      const { width, height } = orbit.getBoundingClientRect();
+      if (!width || !height) return;
+      const density = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(width * density);
+      canvas.height = Math.round(height * density);
+      ctx.setTransform(density, 0, 0, density, 0, 0);
+      const scale = Math.min((width - 36) / 452, (height - 56) / 288) * zoom;
+      const cosYaw = Math.cos(yaw), sinYaw = Math.sin(yaw);
+      const cosPitch = Math.cos(pitch), sinPitch = Math.sin(pitch);
+      points = nodes.map(node => {
+        const [worldX, worldY, worldZ] = node.position;
+        const turnedX = worldX * cosYaw - worldZ * sinYaw;
+        const turnedZ = worldX * sinYaw + worldZ * cosYaw;
+        const depth = worldY * sinPitch + turnedZ * cosPitch;
+        const perspective = 430 / (430 + depth);
+        return { ...node, depth, x: width / 2 + turnedX * scale * perspective,
+          y: height * .51 - (worldY * cosPitch - turnedZ * sinPitch) * scale * perspective,
+          radius: (node.hub ? state.hub : state.normal) * clamp(perspective, .88, 1.12) / 2 };
+      });
+
+      for (const edge of edges) {
+        const from = points[edge.from], to = points[edge.to];
+        const length = Math.hypot(to.x - from.x, to.y - from.y);
+        if (length < 1) continue;
+        const directionX = (to.x - from.x) / length, directionY = (to.y - from.y) / length;
+        ctx.save();
+        ctx.strokeStyle = ctx.fillStyle = edge.contradiction ? palette.question : palette.edge;
+        ctx.lineWidth = edge.contradiction ? .95 : .75;
+        ctx.globalAlpha = edge.contradiction ? .56 : from.hub && to.hub ? .54 : .37;
+        if (edge.contradiction) ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+        if (length > 27) {
+          const arrow = fraction => {
+            const centerX = from.x + (to.x - from.x) * Math.abs(fraction);
+            const centerY = from.y + (to.y - from.y) * Math.abs(fraction);
+            const sign = Math.sign(fraction);
+            facet(ctx, [[centerX + directionX * 2.1 * sign, centerY + directionY * 2.1 * sign],
+              [centerX - directionX * 1.3 * sign + directionY * 1.65, centerY - directionY * 1.3 * sign - directionX * 1.65],
+              [centerX - directionX * 1.3 * sign - directionY * 1.65, centerY - directionY * 1.3 * sign + directionX * 1.65]]);
+          };
+          arrow(edge.contradiction ? .59 : .55);
+          if (edge.contradiction) arrow(-.41);
+        }
+        ctx.restore();
+      }
+
+      const active = selected ?? hovered ?? keyPoint;
+      for (const point of [...points].sort((first, second) => second.depth - first.depth)) {
+        const phase = point.id === selected ? 'selected' : point.id === hovered || point.id === keyPoint ? 'hover' : '';
+        mark(ctx, point.x, point.y, point.radius, state.style, point.hub, phase, palette[point.type], palette.paper);
+      }
+
+      const maxLabels = width < 450 ? (zoom > 1.3 ? 5 : 3) : (zoom > 1.3 ? 9 : 4);
+      const candidates = [...new Set([active, ...hubs, ...(zoom > 1.3 ? nodes.map(node => node.id) : [])])];
+      labelAreas = [];
+      ctx.textBaseline = 'middle';
+      for (const id of candidates) {
+        if (id === null || labelAreas.length >= maxLabels) continue;
+        const point = points[id];
+        ctx.font = `${id === active || point.hub ? '550' : '400'} 11px ${fontFamily}`;
+        const labelWidth = Math.ceil(ctx.measureText(point.name).width) + 8;
+        const reservedRadius = point.hub ? 5.25 : 3.6;
+        const offset = reservedRadius + (id === active ? 9 : 6);
+        const anchors = (point.hub || id === active ? [0, 8, 16, 26, 36] : [0, 8, 16]).flatMap(pad => {
+          const gap = offset + pad;
+          const side = point.x < width / 2 ? -1 : 1;
+          const sideX = point.x + side * gap - (side < 0 ? labelWidth : 0);
+          const innerX = point.x - side * gap - (side > 0 ? labelWidth : 0);
+          return [[sideX, point.y - 8], [innerX, point.y - 8], [point.x - labelWidth / 2, point.y + gap],
+            [point.x - labelWidth / 2, point.y - gap - 16], [sideX, point.y + gap * .7], [sideX, point.y - gap * .7 - 16]]
+            .map(([x, y]) => [x, y, pad]);
+        });
+        for (const [x, y, pad] of anchors) {
+          const label = { id, x, y, width: labelWidth, height: 16 };
+          if (x < 5 || x + label.width > width - 5 || y < 32 || y + label.height > height - 24) continue;
+          if (labelAreas.some(other => x < other.x + other.width + 3 && x + label.width + 3 > other.x && y < other.y + 18 && y + 18 > other.y)) continue;
+          if (points.some(other => {
+            const padding = other.hub ? 7.25 : 5.6;
+            return other.id !== id && other.x >= x - padding && other.x <= x + label.width + padding &&
+              other.y >= y - padding && other.y <= y + label.height + padding;
+          })) continue;
+          if (pad >= 16) {
+            ctx.save();
+            ctx.lineWidth = .75;
+            ctx.strokeStyle = palette.edge;
+            ctx.globalAlpha = .58;
+            ctx.setLineDash([1, 2]);
+            ctx.beginPath();
+            ctx.moveTo(point.x, point.y);
+            ctx.lineTo(clamp(point.x, x, x + label.width), clamp(point.y, y, y + label.height));
+            ctx.stroke();
+            ctx.restore();
+          }
+          ctx.fillStyle = palette.field;
+          ctx.globalAlpha = .88;
+          ctx.beginPath(); ctx.roundRect(x, y, labelWidth, label.height, 3); ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = id === active || point.hub ? palette.ink : palette.secondary;
+          ctx.fillText(point.name, x + 4, y + 8);
+          labelAreas.push(label);
+          break;
+        }
+      }
+    }
+
+    function render() {
+      palette = Object.fromEntries(['paper', 'field', 'ink', 'secondary', 'edge', ...typeKeys].map(token => [token, color(token)]));
+      specimens.forEach((sample, index) => {
+        const context = sample.getContext('2d');
+        sample.width = 42 * 4;
+        sample.height = 40 * 4;
+        context.setTransform(4, 0, 0, 4, 0, 0);
+        const hub = index === 1;
+        mark(context, 21, 20, (hub ? state.hub : state.normal) * 1.5, state.style, hub,
+          index === 2 ? 'selected' : '', palette.method, palette.paper, true);
+      });
+      draw();
+    }
+
+    function hit(event) {
+      const bounds = orbit.getBoundingClientRect();
+      const x = event.clientX - bounds.left, y = event.clientY - bounds.top;
+      const label = labelAreas.find(item => x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height);
+      if (label) return label.id;
+      const maxRadius = event.pointerType === 'touch' || coarse.matches ? 22 : 11;
+      let best = null, distance = maxRadius;
+      for (const point of points) {
+        if (point.x < 0 || point.x > bounds.width || point.y < 0 || point.y > bounds.height) continue;
+        const next = Math.hypot(point.x - x, point.y - y);
+        if (next < distance || (best && next === distance && point.depth < best.depth)) {
+          best = point;
+          distance = next;
+        }
+      }
+      return best?.id ?? null;
+    }
+
+    function select(id, keyboard = false) {
+      if (id === null) return;
+      const node = nodes[id];
+      selected = id;
+      hovered = null;
+      detail.querySelector('h3').textContent = node.name;
+      detail.querySelector('.kg-detail-type').textContent = kinds[node.type] + (node.hub ? ' · 枢纽' : ' · 知识卡片');
+      detail.querySelector('.kg-detail-source').textContent = `来源：${node.source} · 样例`;
+      detail.hidden = false;
+      announce.textContent = `已选中：${node.name}`;
+      if (keyboard) close.focus({ preventScroll: true });
+      draw();
+    }
+
+    function clearSelection() {
+      detail.hidden = true;
+      selected = hovered = keyPoint = null;
+      announce.textContent = '已关闭节点详情';
+      orbit.focus({ preventScroll: true });
+      draw();
+    }
+
+    orbit.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      press = { x: event.clientX, y: event.clientY, yaw, pitch, moved: false };
+      orbit.setPointerCapture(event.pointerId);
+    });
+    orbit.addEventListener('pointermove', event => {
+      if (press) {
+        const deltaX = event.clientX - press.x, deltaY = event.clientY - press.y;
+        if (!press.moved && Math.hypot(deltaX, deltaY) < 5) return;
+        press.moved = true;
+        hovered = keyPoint = null;
+        yaw = press.yaw + deltaX * .009;
+        pitch = clamp(press.pitch + deltaY * .008, -1.15, 1.15);
+        draw();
+        return;
+      }
+      if (event.pointerType === 'touch') return;
+      const next = hit(event);
+      if (next !== hovered) { hovered = next; draw(); }
+    });
+    orbit.addEventListener('pointerup', event => {
+      if (!press) return;
+      if (!press.moved) select(hit(event));
+      press = null;
+    });
+    orbit.addEventListener('pointercancel', () => { press = null; });
+    orbit.addEventListener('pointerleave', () => { if (hovered !== null) { hovered = null; draw(); } });
+    orbit.addEventListener('wheel', event => {
+      if (document.activeElement !== orbit) return;
+      event.preventDefault();
+      zoom = clamp(zoom * Math.exp(clamp(-event.deltaY * .0017, -.4, .4)), .75, 2);
+      draw();
+    }, { passive: false });
+    orbit.addEventListener('keydown', event => {
+      if (event.key === '=' || event.key === '+' || event.key === '-') {
+        event.preventDefault();
+        zoom = clamp(zoom * (event.key === '-' ? .88 : 1.14), .75, 2);
+        draw();
+        return;
+      }
+      const movement = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!movement) return;
+      event.preventDefault();
+      const inView = points.filter(point => point.x >= 0 && point.x <= orbit.clientWidth && point.y >= 0 && point.y <= orbit.clientHeight);
+      if (!inView.length) return;
+      inView.sort((first, second) => Number(second.hub) - Number(first.hub) || first.id - second.id);
+      const previous = inView.findIndex(point => point.id === keyPoint);
+      const nextIndex = previous < 0 ? 0 : (previous + movement + inView.length) % inView.length;
+      keyPoint = inView[nextIndex].id;
+      hovered = null;
+      announce.textContent = `${nodes[keyPoint].name}，${kinds[nodes[keyPoint].type]}`;
+      draw();
+    });
+    orbit.addEventListener('click', event => { if (event.detail === 0) select(keyPoint ?? hubs[0], true); });
+    close.addEventListener('click', clearSelection);
+    preview.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !detail.hidden) { event.preventDefault(); event.stopPropagation(); clearSelection(); }
+    });
+
+    render();
+    new ResizeObserver(draw).observe(orbit);
+    new MutationObserver(render).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    theme.addEventListener('change', render);
+    if (globalThis.Tweak) {
+      const tweak = new Tweak({ container: preview, onChange: render });
+      tweak.addSlider(state, 'normal', { label: '普通节点直径', min: 3, max: 6.5, step: .5, unit: 'px' });
+      tweak.addSlider(state, 'hub', { label: '枢纽直径', min: 7, max: 12, step: .5, unit: 'px' });
+    }
+  }
+})();
+</script>

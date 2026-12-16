@@ -1,6 +1,6 @@
 ---
 id: STORY-141
-type: Story
+type: story
 parent: FEAT-019
 status: 验证中
 ---

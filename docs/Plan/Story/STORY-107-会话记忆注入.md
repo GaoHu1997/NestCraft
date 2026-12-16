@@ -1,3 +1,10 @@
+---
+id: STORY-107
+type: story
+title: "会话记忆注入"
+parent: FEAT-026
+---
+
 # STORY-107：会话记忆注入
 
 - 类型：用户故事（上下文）

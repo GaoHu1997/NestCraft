@@ -3,6 +3,7 @@ import { useToast } from "@/components/ui";
 import { FlowCanvas, type FlowCanvasHandle, type FlowViewport } from "./FlowCanvas";
 import { NodeSession, useNodeMessages } from "./NodeSession";
 import { RunNodePopover, RunStatusBadge } from "./RunNodePopover";
+import { ReverseReviewHost } from "./ReverseReviewHost";
 import * as api from "./api";
 import type { FlowSummary, RunDetail, RunSummary } from "./types";
 import { dateTime, isActive, statusLabels, triggerLabels } from "./types";
@@ -35,13 +36,19 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
   const [error, setError] = useState(""), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
   const [detailError, setDetailError] = useState(""), [detailReload, setDetailReload] = useState(0);
   const [zoom, setZoom] = useState(100);
+  const [reverseReviewOpen, setReverseReviewOpen] = useState(false);
   const canvas = useRef<FlowCanvasHandle>(null), root = useRef<HTMLDivElement>(null);
+  const reverseReviewButton = useRef<HTMLButtonElement>(null), reverseReviewCloseButton = useRef<HTMLButtonElement>(null);
+  const reverseReviewDialog = useRef<HTMLDialogElement>(null);
   const request = useRef(0), detailRequest = useRef(0), busyRef = useRef(false);
   const operationEpoch = useRef(0);
   const sessionRef = useRef<SessionLocation | null>(null), pendingRestore = useRef<SessionLocation | null>(null);
   const callbacks = useRef({ onSessionChange, onRunChange });
   callbacks.current = { onSessionChange, onRunChange };
   const currentRun = run?.id === runId && run.projectId === projectId && (!flowId || run.flowId === flowId) ? run : null;
+  const reverseV5 = currentRun?.definition.direction === "reverse" && currentRun.definition.nodes.some(node =>
+    node.type === "start" && node.config.templateRef === "reverse" && node.config.templateVersion === 5 &&
+    (node.config.reverseMode === "source-only" || node.config.reverseMode === "augment-existing"));
   const snapshot = currentRun?.definition.nodes.find(node => node.id === selected) ?? null;
   const attempts = currentRun ? [...new Map([...currentRun.history, ...currentRun.nodes].filter(node => node.nodeId === selected).map(node => [node.id, node])).values()].sort((left, right) => right.attempt - left.attempt) : [];
   const selectedAttempt = attempts.find(node => node.id === attemptId) ?? attempts[0] ?? null;
@@ -57,8 +64,19 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
 
   useEffect(() => {
     setFlowId(initialFlowId ?? ""); setRunId(initialRunId); setRun(null);
-    setSelected(null); setAttemptId(null); setPopoverOpen(false); setSession(null); sessionRef.current = null;
+    setSelected(null); setAttemptId(null); setPopoverOpen(false); setSession(null); sessionRef.current = null; setReverseReviewOpen(false);
   }, [projectId, initialFlowId, initialRunId]);
+  useEffect(() => {
+    const dialog = reverseReviewDialog.current;
+    if (!dialog) return;
+    if (reverseReviewOpen && !dialog.open) dialog.showModal();
+    if (!reverseReviewOpen && dialog.open) dialog.close();
+  }, [reverseReviewOpen]);
+  useEffect(() => {
+    if (!reverseReviewOpen) return;
+    const frame = window.requestAnimationFrame(() => reverseReviewCloseButton.current?.focus({ preventScroll: true }));
+    return () => { window.cancelAnimationFrame(frame); };
+  }, [reverseReviewOpen]);
 
   const refresh = useCallback(async (quiet = false) => {
     const sequence = ++request.current;
@@ -158,7 +176,11 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
   };
   const selectRun = (id: string | null) => {
     operationEpoch.current++; busyRef.current = false; setBusy(false);
-    setRunId(id); setSelected(null); setAttemptId(null); setPopoverOpen(false); setSession(null); sessionRef.current = null; setZoom(100);
+    setRunId(id); setSelected(null); setAttemptId(null); setPopoverOpen(false); setSession(null); sessionRef.current = null; setZoom(100); setReverseReviewOpen(false);
+  };
+  const closeReverseReview = () => {
+    setReverseReviewOpen(false);
+    window.requestAnimationFrame(() => reverseReviewButton.current?.focus({ preventScroll: true }));
   };
   const openSession = () => {
     if (!currentRun || !selectedAttempt || !selected) return;
@@ -209,6 +231,7 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
             {runs.map((item, index) => <option value={item.id} key={item.id}>{initialFlowId ? `运行 ${runs.length - index}` : item.name} · {statusLabels[item.status] ?? item.status}</option>)}
           </select>
           <button type="button" className="orch-btn" aria-label="缩小画布" disabled={!currentRun} onClick={() => changeZoom("out")}>−</button><span className="cr143-zoom-label">{zoom}%</span><button type="button" className="orch-btn" aria-label="放大画布" disabled={!currentRun} onClick={() => changeZoom("in")}>＋</button><button type="button" className="orch-btn" disabled={!currentRun} onClick={() => changeZoom("fit")}>适应</button>
+          {reverseV5 && <button ref={reverseReviewButton} type="button" className="orch-btn cr151-review-open" aria-pressed={reverseReviewOpen} onClick={() => setReverseReviewOpen(true)}>逆向结果审核</button>}
         </div>
       </div>}
       {currentRun ? <div className="cr143-run-graph" aria-label="运行流程图"><FlowCanvas key={currentRun.id} ref={canvas} definition={currentRun.definition} selected={selected} onSelect={selectNode} onChange={() => undefined} runs={currentRun.nodes} readonly /></div> : !detailError && <div className="cr143-run-empty" role={loading || runId ? "status" : undefined}><h2>{runId ? "正在读取运行详情…" : loading ? "正在读取运行记录…" : "还没有运行记录"}</h2>{!loading && !runId && !error && <p>配置好流程后点击「运行」，或等待已启用的定时任务触发。</p>}</div>}
@@ -218,6 +241,10 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
         onReview={(verdict, reason) => selectedAttempt ? operate(() => api.reviewDecide(projectId, currentRun.id, selectedAttempt.id, verdict, reason)) : Promise.reject(new Error("节点尝试不存在。"))}
         onEndDecide={(status, reason) => selectedAttempt ? operate(() => api.endDecide(projectId, currentRun.id, selectedAttempt.id, status, reason)) : Promise.reject(new Error("节点尝试不存在。"))} />}
     </div>
+    {currentRun && reverseV5 && <dialog ref={reverseReviewDialog} className="cr151-review-dialog" aria-label="逆向候选审核" onCancel={event => { event.preventDefault(); closeReverseReview(); }}>
+      <header className="cr151-review-toolbar"><div><strong>逆向结果</strong><small>{currentRun.name} · reverse@5 · {currentRun.id}</small></div><RunStatusBadge status={currentRun.status} /><button ref={reverseReviewCloseButton} type="button" className="orch-btn cr151-review-close" aria-label="关闭逆向审核" onClick={closeReverseReview}>×</button></header>
+      <div className="cr151-review-host"><ReverseReviewHost key={`${projectId}:${currentRun.id}`} projectId={projectId} runId={currentRun.id} visible={reverseReviewOpen} readOnly={readOnly} /></div>
+    </dialog>}
     {session && (sessionVisible && selectedAttempt && currentRun ?
       <NodeSession projectId={projectId} taskName={currentRun.name} node={selectedAttempt} messages={messages.messages} error={messages.error} onRetry={messages.reload} onBack={closeSession} /> :
       <section className="cr143-session-page"><header className="cr143-session-head"><button type="button" className="orch-btn" onClick={closeSession}>← 返回编排</button></header><div className="cr143-run-empty" role="status">{detailError || (currentRun ? "该尝试的会话记录无法找到。" : "正在读取节点会话…")}</div></section>)}

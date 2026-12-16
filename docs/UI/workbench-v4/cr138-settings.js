@@ -166,7 +166,7 @@
       <div class="s85-field"><label for="c138-${id}-version">目标版本</label><div class="row"><select id="c138-${id}-version" class="select" ${attrs("version", id)}${busy ? " disabled" : ""}>${available.length ? available.map(v=>option(v, v + (id === "dsh" ? "（预发布）" : ""), version)).join("") : option("", "暂无兼容稳定版", "")}</select>${button(`${icon("refresh", "ico-14")}刷新`, "detect", id, "", busy)}</div></div>
       <div class="s85-sdk-actions">${button(esc(label), "install", id, "primary", disabled)}${installed && entry.managed ? button("卸载", "uninstall-ask", id, "danger", busy || entry.running) : ""}</div>
       ${note(nodeInsufficient ? "Node.js 版本不足，请更新 Node 后重试；已存在的合格应用运行时可复用。" : entry.running ? "此实例有会话正在运行，结束后可更新或卸载。" : installed && !entry.managed ? "此实例由外部安装，请通过原安装方式管理。" : entry.fixture === "source-unavailable" ? "官方发行源暂不可用，刷新后重试。" : "")}
-      ${id === "dsh" ? `<p class="s85-status">Node.js ${esc(entry.node)} · 要求 ≥ 24.9.0</p>` : ""}
+      ${["dsh", "kimi"].includes(id) ? `<p class="s85-status">Node.js ${esc(entry.node)} · 安装前按所选版本检查 Node 要求，版本不足时更新 Node 后重试。</p>` : ""}
       <p class="s85-status">通过 npm 安装 CLI，模型和工具使用平台配置。</p>`;
   }
 
@@ -527,6 +527,7 @@
   }
 
   window.CR139Settings = {
+    installingCount: () => Object.values(locks).filter(task => task.action === "install").length,
     version: "UI-CR139-v3", open, capabilities, getRuntime, useFixture,
     projections: id => id ? projection(id) : keys.map(projection),
     failNext: (id, action, message = "检测或安装失败，请重试。") => { failures[`${id}:${action}`] = message; },

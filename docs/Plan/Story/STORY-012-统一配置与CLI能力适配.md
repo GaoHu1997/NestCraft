@@ -1,3 +1,10 @@
+---
+id: STORY-012
+type: story
+title: "统一配置与 CLI 能力适配"
+parent: FEAT-014
+---
+
 # STORY-012：统一配置与 CLI 能力适配
 
 - 类型：用户故事；所属 [FEAT-014 供应商模型与能力适配](../Feature/FEAT-014-供应商模型与能力适配.md) / [PRD-001 CR-005](../../PRD/PRD-001-个人Agent界面需求.md#cr-005项目知识授权与统一-ai-工作台)。

@@ -1,3 +1,10 @@
+---
+id: STORY-079
+type: story
+title: "AI 内置工作台工具集"
+parent: FEAT-023
+---
+
 # STORY-079：AI 内置工作台工具集
 
 ## CR-148：普通CLI工具目录与初始化（2026-12-09）

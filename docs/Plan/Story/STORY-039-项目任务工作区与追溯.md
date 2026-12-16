@@ -1,6 +1,6 @@
 ---
 id: STORY-039
-type: Story
+type: story
 parent: FEAT-018
 status: 验证中
 ---

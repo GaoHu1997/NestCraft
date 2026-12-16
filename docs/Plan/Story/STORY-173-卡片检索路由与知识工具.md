@@ -1,3 +1,10 @@
+---
+id: STORY-173
+type: story
+title: "卡片检索路由与知识工具"
+parent: FEAT-045
+---
+
 # STORY-173：卡片检索路由与知识工具
 
 - 类型：用户故事；所属 [FEAT-045 知识卡片层](../Feature/FEAT-045-知识卡片层.md)／[CR-137](../../PRD/CR-137-知识卡片层与卡片盒语义网络.md)。

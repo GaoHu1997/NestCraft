@@ -414,9 +414,40 @@ fn npm_registry() -> Result<Option<String>, String> {
 }
 
 fn apply_registry(command: &mut Command, registry: Option<&str>) {
-    if let Some(registry) = registry {
-        command.arg("--registry").arg(registry);
+    command.arg("--registry").arg(effective_registry(registry));
+}
+
+fn effective_registry(registry: Option<&str>) -> &str {
+    registry.map(str::trim).filter(|value| !value.is_empty()).unwrap_or("https://registry.npmjs.org")
+}
+
+fn npm_error_summary(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    let code = text.lines().filter_map(|line| {
+        line.trim().strip_prefix("npm error code ").or_else(|| line.trim().strip_prefix("npm ERR! code "))
+    }).last()?.trim();
+    let detail = match code {
+        "ETARGET" | "E404" => "当前安装源没有所选包版本，请检查 registry 或刷新版本列表",
+        "EBADENGINE" => "当前 Node 或 npm 不满足所选包及依赖的版本要求，请更新运行时后重试",
+        "EACCES" | "EPERM" => "安装目录无写入权限或文件被占用，请结束相关 CLI 后重试",
+        "EINTEGRITY" => "下载内容完整性校验失败，请检查安装源并重试",
+        "ECONNRESET" | "ECONNREFUSED" | "ETIMEDOUT" | "ENOTFOUND" | "EAI_AGAIN" => "无法连接安装源，请检查网络或 registry 后重试",
+        "E401" | "E403" => "安装源拒绝访问，请检查该源的访问权限",
+        _ => return None,
+    };
+    Some(format!("npm {code}：{detail}"))
+}
+
+async fn read_npm_stderr(mut stream: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut tail = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while let Ok(count) = stream.read(&mut buffer).await {
+        if count == 0 { break; }
+        tail.extend_from_slice(&buffer[..count]);
+        if tail.len() > 16384 { tail.drain(..tail.len() - 16384); }
     }
+    tail
 }
 
 /// 安装/卸载任务启动；返回 jobId，进度用 sdk_job 轮询。
@@ -660,12 +691,12 @@ async fn run_legacy_job(
         .args([action, "-g", target])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     apply_registry(&mut command, registry);
     spawn_cmd(&mut command);
     let mut child = command.spawn().map_err(|_| "npm 启动失败".to_string())?;
-    // 任意 registry 或 npm 错误正文都可能携带凭证，日志只保留可信操作名和退出码。
+    let reader = child.stderr.take().map(|stream| tokio::spawn(read_npm_stderr(stream)));
     let status = tokio::select! {
         biased;
         _ = abort.changed() => Err(managed::JobError::Cancelled),
@@ -675,9 +706,19 @@ async fn run_legacy_job(
             Err(_) => Err(managed::JobError::Timeout),
         },
     };
+    if status.is_err() {
+        let _ = child.start_kill();
+        let _ = timeout(Duration::from_secs(3), child.wait()).await;
+    }
+    let stderr = if let Some(mut reader) = reader {
+        match timeout(Duration::from_secs(2), &mut reader).await {
+            Ok(Ok(bytes)) => bytes,
+            _ => { reader.abort(); Vec::new() }
+        }
+    } else { Vec::new() };
     match status {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("npm 退出码：{}", status.code().unwrap_or(-1)).into()),
+        Ok(status) => Err(npm_error_summary(&stderr).unwrap_or_else(|| format!("npm 退出码：{}", status.code().unwrap_or(-1))).into()),
         Err(error) => {
             let _ = child.start_kill();
             let _ = timeout(Duration::from_secs(3), child.wait()).await;
@@ -1233,6 +1274,47 @@ mod tests {
             .map(|s| s.to_string_lossy().to_string())
             .collect();
         assert_eq!(args, vec!["--registry", "https://registry.example.test"]);
+    }
+
+    #[test]
+    fn default_registry_is_explicit_for_install_and_versions() {
+        let mut command = Command::new("npm");
+        apply_registry(&mut command, None);
+        let args: Vec<_> = command.as_std().get_args().map(|value| value.to_str().unwrap()).collect();
+        assert_eq!(args, vec!["--registry", "https://registry.npmjs.org"]);
+        assert_eq!(effective_registry(Some("  ")), "https://registry.npmjs.org");
+        assert_eq!(effective_registry(Some(" https://registry.example.test ")), "https://registry.example.test");
+    }
+
+    #[tokio::test]
+    async fn npm_errors_are_bounded_and_do_not_echo_secrets() {
+        let input = b"npm error https://user:password@example.invalid/?token=secret\nnpm error code EBADENGINE\nnpm error npm_supersecret\n";
+        let summary = npm_error_summary(input).unwrap();
+        assert!(summary.contains("EBADENGINE"));
+        assert!(!summary.contains("secret") && !summary.contains("password") && !summary.contains("example.invalid"));
+        assert!(npm_error_summary(b"npm error code arbitrary-secret").is_none());
+        assert!(npm_error_summary(b"npm ERR! code ETARGET\n").unwrap().contains("安装源"));
+        let mut data = vec![b'x'; 100_000];
+        data.extend_from_slice(b"\nnpm error code ETARGET\n");
+        let captured = read_npm_stderr(data.as_slice()).await;
+        assert_eq!(captured.len(), 16384);
+        assert!(npm_error_summary(&captured).unwrap().contains("ETARGET"));
+    }
+
+    #[tokio::test]
+    #[ignore = "真实 Grok 安装；必须显式指定隔离 npm prefix，不调用模型"]
+    async fn isolated_legacy_grok_install() {
+        let root = std::path::PathBuf::from(std::env::var_os("CR139_LIVE_ROOT").expect("isolated root")).canonicalize().unwrap();
+        let prefix = std::path::PathBuf::from(std::env::var_os("NPM_CONFIG_PREFIX").expect("isolated npm prefix")).canonicalize().unwrap();
+        assert!(prefix.starts_with(&root) && prefix != root);
+        let (_sender, mut abort) = tokio::sync::watch::channel(false);
+        run_legacy_job("install", "@xai-official/grok@1.0.111", None, &mut abort).await.unwrap();
+        let output = Command::new(prefix.join("grok.cmd")).arg("--version").output().await.unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1.0.111"));
+        let result = run_legacy_job("install", "@xai-official/grok@0.0.0-sdk-repair-missing", None, &mut abort).await;
+        assert!(matches!(result, Err(managed::JobError::Failed(ref message)) if message.contains("ETARGET")));
+        run_legacy_job("uninstall", "@xai-official/grok", None, &mut abort).await.unwrap();
     }
 
     #[test]

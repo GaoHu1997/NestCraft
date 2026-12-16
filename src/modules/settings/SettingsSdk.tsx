@@ -460,7 +460,7 @@ export function SettingsSdk() {
       {versionError[id] && <p className="set-note" role="status">{versionError[id]}（上次有效版本已保留）</p>}
       {external && <p className="set-caption">此实例由外部安装，请通过原安装方式管理。</p>}
       {ready?.nodeReady === false && <p className="set-note" role="status">{ready.nodeReason || "Node 运行时未满足要求，请更新后重新检测。"}</p>}
-      {id === "dsh" && <p className="set-caption">要求 Node.js ≥ 24.9.0；版本不足时更新 Node 后重试。</p>}
+      {["dsh", "kimi"].includes(id) && <p className="set-caption">安装前按所选版本检查 Node 要求，版本不足时更新 Node 后重试。</p>}
       <p className="set-caption">安装后在 CLI 管理配置模型与权限。</p>
       <Field label="安装路径">
         <div className="set-sdk-path mono" tabIndex={0}>{ready?.instance?.path || detection?.state.path || "未检测到入口"}</div>
@@ -697,6 +697,8 @@ export function SettingsSdk() {
   });
 
   const operations = tracker.operations;
+  const installingCount = Object.values(tracker.tracking).filter(entry =>
+    entry.action === "install" && (!entry.job || ["queued", "running"].includes(entry.job.phase))).length;
   const selectedRecord = operations.find(item => item.id === recordSelected) ?? operations[0] ?? null;
 
   return <>
@@ -727,7 +729,8 @@ export function SettingsSdk() {
       <div className="cr085-sdk-records">
         <button type="button" className="btn sm cr085-sdk-records-toggle" aria-expanded={recordsOpen}
           onClick={() => setRecordsOpen(value => !value)}>
-          <SettingsIcon name="history" />操作记录 {operations.length ? `· ${operations.length}` : ""}
+          <SettingsIcon name="history" />操作记录
+          {installingCount > 0 && <span className="sdk-install-badge" role="status" aria-label={`${installingCount} 个安装任务进行中`}>{installingCount}</span>}
         </button>
         {recordsOpen && <div className="cr085-sdk-records-panel" role="region" aria-label="SDK 操作记录">
           <header>

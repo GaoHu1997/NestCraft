@@ -1,3 +1,10 @@
+---
+id: STORY-025
+type: story
+title: "SDK 装卸与已安装 CLI 过滤"
+parent: FEAT-015
+---
+
 # STORY-025：SDK 装卸与已安装 CLI 过滤
 
 - 类型：用户故事；所属 [FEAT-015 CLI SDK 装卸与会话可用性](../Feature/FEAT-015-CLISDK装卸与会话可用性.md) / [PRD-001 CR-012](../../PRD/PRD-001-个人Agent界面需求.md#cr-012设置中心弹框模型供应商与会话切换sdk-装卸)。

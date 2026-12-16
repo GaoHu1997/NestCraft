@@ -1,3 +1,10 @@
+---
+id: STORY-078
+type: story
+title: "能力管理评审调整（CR-059 F）"
+parent: FEAT-013
+---
+
 # STORY-078：能力管理评审调整（CR-059 F）
 
 - 类型：用户故事（需求／设计）＋缺陷调查

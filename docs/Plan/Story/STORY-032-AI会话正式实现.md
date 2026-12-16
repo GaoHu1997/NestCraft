@@ -1,3 +1,10 @@
+---
+id: STORY-032
+type: story
+title: "AI会话正式实现"
+parent: FEAT-011
+---
+
 # STORY-032：AI会话正式实现
 
 ## CR-148：发送及时移稿与真实工具失败（2026-12-09）

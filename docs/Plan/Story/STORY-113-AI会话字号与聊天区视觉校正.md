@@ -1,3 +1,10 @@
+---
+id: STORY-113
+type: story
+title: "AI 会话字号与聊天区视觉校正"
+parent: FEAT-010
+---
+
 # STORY-113：AI 会话字号与聊天区视觉校正
 
 - 类型：用户故事（界面校正）

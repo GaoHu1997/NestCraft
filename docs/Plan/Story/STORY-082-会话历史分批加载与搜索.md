@@ -1,3 +1,10 @@
+---
+id: STORY-082
+type: story
+title: "会话历史分批加载与全项目搜索"
+parent: FEAT-011
+---
+
 # STORY-082：会话历史分批加载与全项目搜索
 
 - 类型：用户故事

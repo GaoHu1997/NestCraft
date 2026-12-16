@@ -1,3 +1,10 @@
+---
+id: STORY-014
+type: story
+title: "服务器列表与知识库三栏阅读"
+parent: FEAT-009
+---
+
 # STORY-014：服务器列表与知识库三栏阅读
 
 ## BUG-045：Office 打开性能

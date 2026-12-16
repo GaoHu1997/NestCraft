@@ -34,7 +34,7 @@ interface Props {
 }
 
 const errorText = (error: unknown) => typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
-const templateOptions: Array<[FlowTemplate, string, string]> = [["forward", "正向", "从目标到结果"], ["reverse", "逆向", "从现状到理解"], ["blank", "空白", "自由搭建流程"]];
+const templateOptions: Array<[FlowTemplate, string, string]> = [["forward", "正向", "从目标到结果"], ["reverse", "逆向", "从源码生成待审需求；逐项增补，不覆盖本地修改"], ["blank", "空白", "自由搭建流程"]];
 
 export function OrchestrationPanel({ project, active = true, runFocus, entry, requirementAdapter, legacyItems = [], legacyDetail, legacyFocus, legacyFocusNonce }: Props) {
   const toast = useToast(), { setSettingsOpen } = useApp();

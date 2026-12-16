@@ -1,3 +1,10 @@
+---
+id: STORY-115
+type: story
+title: "AI 工具调用报错与侧栏窄容器适配"
+parent: FEAT-025
+---
+
 # STORY-115：AI 工具调用报错与侧栏窄容器适配
 
 - 类型：缺陷＋界面适配（增量）

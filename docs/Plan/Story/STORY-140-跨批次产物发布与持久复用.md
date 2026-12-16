@@ -1,6 +1,6 @@
 ---
 id: STORY-140
-type: Story
+type: story
 parent: FEAT-020
 status: 开发中
 ---

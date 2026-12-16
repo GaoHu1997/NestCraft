@@ -1,3 +1,10 @@
+---
+id: FEAT-014
+type: feature
+title: "供应商模型与能力适配"
+parent: EPIC-007
+---
+
 # FEAT-014：供应商模型与能力适配
 
 > 2026-12-09 CR-139-v3，STORY-175 验证中。MiMo 0.1.18 平台模型和工具往返、项目同名 MCP 隔离通过。DSH 0.2.2-rc.5 平台模型和已测项目配置隔离通过，工具清单与通用 MCP 审批未通过。用户尚未验收。[现行分包计划](../../LLD/WP-CR139-v3-Kimi与Antigravity-CLI.md)／[本轮报告](../../Test/REPORT-CR139-v3-npm与平台配置验证.md)。

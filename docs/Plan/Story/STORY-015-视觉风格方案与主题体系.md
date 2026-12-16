@@ -1,3 +1,10 @@
+---
+id: STORY-015
+type: story
+title: "视觉风格方案与主题体系"
+parent: FEAT-002
+---
+
 # STORY-015：视觉风格方案与主题体系
 
 - 类型：设计（UI 视觉风格）；所属 [FEAT-002 视觉风格评审与主题](../Feature/FEAT-002-视觉风格评审与主题.md) / [PRD-001 CR-008](../../PRD/PRD-001-个人Agent界面需求.md#cr-008视觉风格方案与主题体系)。

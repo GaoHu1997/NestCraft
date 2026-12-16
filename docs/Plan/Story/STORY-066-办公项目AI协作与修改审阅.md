@@ -1,3 +1,10 @@
+---
+id: STORY-066
+type: story
+title: "办公项目 AI 协作与修改审阅"
+parent: FEAT-006
+---
+
 # STORY-066：办公项目 AI 协作与修改审阅
 
 - 类型：用户故事／需求设计。

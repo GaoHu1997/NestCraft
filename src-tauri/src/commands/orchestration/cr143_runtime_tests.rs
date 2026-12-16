@@ -16,6 +16,14 @@ fn cancelled_completion_has_no_failure_class_while_faults_keep_their_class() {
         ("timeout：节点截止时间已到", "timeout"),
         ("permission_denied：权限不足", "permission_denied"),
         ("429 quota exceeded", "quota_or_model"),
+        (
+            "reverse_artifact_missing：CLI未写产物；exec_failed：未返回完成帧，请检查模型配置",
+            "exec_failed",
+        ),
+        (
+            "reverse_artifact_missing：quota_or_model：额度不足",
+            "quota_or_model",
+        ),
         ("config_missing：CLI 未安装", "config_missing"),
         ("review_rejected：评审未通过", "review_rejected"),
     ] {

@@ -1,3 +1,11 @@
+---
+id: STORY-035
+type: story
+title: "服务器管理正式实现"
+parent: FEAT-016
+status: "开发完成"
+---
+
 # STORY-035：服务器管理正式实现
 
 ## CR-107：可信主机与受管传输（实施中）

@@ -1,3 +1,10 @@
+---
+id: STORY-112
+type: story
+title: "继承gutter标记与语言标识"
+parent: FEAT-007
+---
+
 # STORY-112：继承gutter标记与语言标识
 
 ## 2026-12-10：语法高亮覆盖补齐

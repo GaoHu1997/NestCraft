@@ -1,3 +1,11 @@
+---
+id: STORY-029
+type: story
+title: "模型供应商配置正式实现"
+parent: FEAT-014
+status: "开发完成"
+---
+
 # STORY-029：模型供应商配置正式实现
 
 - 类型：用户故事（正式实现）

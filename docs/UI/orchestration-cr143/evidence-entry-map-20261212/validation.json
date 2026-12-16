@@ -1,0 +1,28 @@
+{
+  "designVersion": "UI-CR143-v4+entry-map-delta-v1",
+  "date": "2026-12-12",
+  "featureId": "FEAT-031",
+  "storyId": "STORY-170",
+  "workLevel": "已授权任务内scan提示设计细化；不改正式软件",
+  "appSha256": "87c7ba231a9fcc0816d944f6b2947863b8227817837334aafabe276c2983660c",
+  "cssSha256": "d009e1c1e9321024e3458516110d8d894df211781b8a2a6d06092945d7798677",
+  "hashStatus": "root实际核定并回传唯一最终hash，app保持停写",
+  "nodecheck": {"status":"通过","command":"node --check docs/UI/orchestration-cr143/app.js","executor":"root在自身已授权设计验证范围实际执行","basis":"2026-12-12 root真实结果回执；本writer未执行Bash/脚本，未有工具denial"},
+  "fieldContract": {"pathUpdatesEvidence":"evidenceRefs","defaultUnresolvedEvidence":{"evidenceRefs":[]},"issueReceiptsValidator":"旧optional行为不变，提示可要求数组","frozenPromptClarification":"app中宿主evidence:[]仅旧空证据语义说明，不是API；采用UI§10.5统一evidenceRefs字段，不修改app/hash"},
+  "environment": {"os":"Windows","browser":"ZCode官方内置浏览器","viewport":"1280x720","zoom":"100%","theme":"light","data":"合成预约服务，无模型请求"},
+  "strategy": "entry-map-delta-v1",
+  "checked": ["graph实图原壳/scan/三槽/18节点footer保持", "scanprompt首段实图仅入口地图，不完整推capability/Story/AC", "scanprompt增量合同实图pathUpdates及新策略不写checkedPaths", "完整prompt及output field实际加载读取，非全文像素验收"],
+  "screenshots": [
+    {"target":"graph-1280-light.png","source":"C:/Users/gaohu/.zcode/cli/artifacts/sess_subagent_agent_c370dc64-c4b1-479d-ba09-bc7595986fed/call_885de6af909a4ea39497d23c26c8d8c4-tool-result-41e8536a-54a2-4873-a040-1ebdbc3692ee.png","visualReview":"通过本图局部设计检查","copyStatus":"root已复制为本目录target文件，并以Read实际图像独立核对局部内容/布局"},
+    {"target":"scanprompt-start-1280-light.png","source":"C:/Users/gaohu/.zcode/cli/artifacts/sess_subagent_agent_c370dc64-c4b1-479d-ba09-bc7595986fed/call_17b4f00d904047e7912dc2e5bf29e005__rk16__FnvhwJihdJiMy5v3-tool-result-a9ebeded-c735-4f46-a515-51064933f70e.png","visualReview":"通过本图局部设计检查","copyStatus":"root已复制为本目录target文件，并以Read实际图像独立核对局部内容/布局"},
+    {"target":"scanprompt-delta-1280-light.png","source":"C:/Users/gaohu/.zcode/cli/artifacts/sess_subagent_agent_c370dc64-c4b1-479d-ba09-bc7595986fed/call_1789d8eafaf34212ad3ca948f2cbec01-tool-result-38e51329-3ff2-4a49-9608-b7431583a547.png","visualReview":"通过本图局部设计检查，不覆盖全部全文像素","copyStatus":"root已复制为本目录target文件，并以Read实际图像独立核对局部内容/布局"}
+  ],
+  "unchanged": ["18nodes/edges", "augmentation baseline/plan/review/default", "startaugment/invalid/newmodel", "CSS/width/overflow", "700ms", "8MiB/100files", "12domains/14calls/2repairs/concurrency2", "scan1800s/run120min", "rawhash", "缺第9/11页仍拒绝", "旧scanBatchVersion1严格完整checkedPaths"],
+  "scroll": {"obligation":"UI-SCROLL-001","version":"UI-CR049-v1","milliseconds":700,"specSha256":"a7cfe6449d07a76b0c83c9f3c6db280a3f42eb4afe00deb4d3882af7ea3fbd7c","scriptSha256":"78c43b2fc7badcfb1ad7fd7dc5436879f9f14a357a7f39ca0b32aa511f233fc3","status":"未完整验证","notExecuted":["停止700ms","连续滚动","嵌套隔离","静止hover/focus","编辑草稿/光标/选区","深窄新动态","软件成对对照"]},
+  "failures": ["高层关闭开始配置locator一次3秒timeout，刷新快照后改新场景导航", "高层scan节点locator一次3秒timeout，刷新快照后实图坐标点击成功"],
+  "screenshotTimeouts": 0,
+  "softwareVerified": false,
+  "modelRequests": 0,
+  "newScore": null,
+  "acceptance": "局部设计准入；非正式软件/语义质量/用户验收"
+}

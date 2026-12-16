@@ -104,30 +104,30 @@ fn initial_review(conn: &Connection, run_id: &str) {
 }
 
 #[test]
-fn reverse_registration_actions_save_as_draft_but_cannot_publish() {
+fn reverse_registration_actions_are_connected_and_unknown_action_still_blocks() {
     let conn = store::test_db();
     let mut definition = choose_graph(2);
     let cases = [
-        ("seed", "register-requirements", "需求登记"),
-        ("a", "write-design-documents", "资料登记"),
-        ("b", "unknown-action", "不支持"),
+        ("seed", "register-requirements"),
+        ("a", "write-design-documents"),
     ];
-    for (id, action, _) in cases {
+    for (id, action) in cases {
         definition.nodes.iter_mut().find(|node| node.id == id).unwrap().config["resultAction"] = json!(action);
     }
+    definition.nodes.iter_mut().find(|node| node.id == "b").unwrap().config["resultAction"] =
+        json!("unknown-action");
     let saved = flow::save(&conn, &SaveFlowInput {
-        project_id: "p".into(), scope: "code".into(), id: None, name: "登记未接通的逆向草稿".into(),
+        project_id: "p".into(), scope: "code".into(), id: None, name: "已接通登记的逆向草稿".into(),
         description: String::new(), revision: 0, definition,
     }).unwrap();
     assert!(saved.summary.published_version_id.is_none());
-    let issues = flow::validate(&saved.definition);
-    assert_eq!(issues.len(), cases.len(), "{issues:?}");
-    for (id, _, message) in cases {
-        assert!(issues.iter().any(|issue| issue.code == "RESULT_NOT_CONNECTED"
-            && issue.focus.as_deref() == Some(id) && issue.message.contains(message)));
+    for (_, action) in cases {
+        assert!(flow::result_action_blocker(&json!({"resultAction":action})).is_none());
     }
-    let error = flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision).err().expect("登记动作未接通，不得发布");
-    assert!(error.contains("RESULT_NOT_CONNECTED"), "{error}");
+    let issues = flow::validate(&saved.definition);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues.iter().any(|issue| issue.code == "RESULT_NOT_CONNECTED"
+        && issue.focus.as_deref() == Some("b") && issue.message.contains("不支持")));
     assert!(result_action_for_plain_output_is_unaffected());
 }
 

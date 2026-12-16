@@ -1,3 +1,10 @@
+---
+id: STORY-085
+type: story
+title: "Git 管理面板按参考图重构"
+parent: FEAT-007
+---
+
 # STORY-085：Git 管理面板按参考图重构
 
 - 类型：用户故事（界面重构 + 新能力）

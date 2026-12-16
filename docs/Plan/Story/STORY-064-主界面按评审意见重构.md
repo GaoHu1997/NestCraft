@@ -1,3 +1,10 @@
+---
+id: STORY-064
+type: story
+title: "主界面按评审意见重构"
+parent: FEAT-001
+---
+
 # STORY-064：主界面按评审意见重构
 
 ## CR-052：页签紧凑与溢出下拉

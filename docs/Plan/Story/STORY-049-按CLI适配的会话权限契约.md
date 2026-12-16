@@ -1,3 +1,10 @@
+---
+id: STORY-049
+type: story
+title: "按CLI适配的会话权限契约"
+parent: FEAT-014
+---
+
 # STORY-049：按CLI适配的会话权限契约
 
 - 类型：用户故事；所属 [FEAT-014](../Feature/FEAT-014-供应商模型与能力适配.md)。

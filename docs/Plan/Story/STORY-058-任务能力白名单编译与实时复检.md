@@ -1,3 +1,10 @@
+---
+id: STORY-058
+type: story
+title: "任务能力白名单编译与实时复检"
+parent: FEAT-019
+---
+
 # STORY-058：任务能力白名单编译与实时复检
 
 - 类型：用户故事；所属[FEAT-019](../Feature/FEAT-019-依赖调度与受管执行.md)。

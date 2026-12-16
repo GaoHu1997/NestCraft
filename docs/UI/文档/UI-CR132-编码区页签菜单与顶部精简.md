@@ -2,7 +2,7 @@
 
 - 版本：**UI-CR132-v1**；状态：**已获正式编码授权，软件已实现，验证中**。
 - 日期／负责人：2026-12-02／lead（主代理）。
-- 关联：[CR-132 需求](../../PRD/CR-132-编码区页签菜单与顶部精简.md)／[STORY-140](../../Plan/Story/STORY-140-编码区页签操作菜单与顶部精简.md)／[LLD-CR132](../../LLD/LLD-CR132-编码区页签菜单与顶部精简.md)。
+- 关联：[CR-132 需求](../../PRD/CR-132-编码区页签菜单与顶部精简.md)／[STORY-231](../../Plan/Story/STORY-231-编码区页签操作菜单与顶部精简.md)／[LLD-CR132](../../LLD/LLD-CR132-编码区页签菜单与顶部精简.md)。
 - 唯一公开入口：[仿真原型UI.html](../仿真原型UI.html?design=code-review-cr132)。内部资源：`code-review-cr132/index.html`、`style.css`、`prototype.js`；继承 `workbench-v4/tokens.css` 与 `scrollbar.js`。资源 SHA-256：`index.html` `6C71D0DC59FA9B69C897010825170AB744C3651B2A3DE946B9E59BD5B23C487B`、`style.css` `FBBD7B2E9E0E6CB879A3C0D93E5E1FADA47CDED715E84F972D38D4F57DB89998`、`prototype.js` `B0EFB54E1BE5B12032EF100BEFDBDAC0A487C42E39D1AA995E468BBFE7272A87`；文件大小与验证结果见 [设计验证](../../Test/REPORT-CR132-编码区页签菜单设计验证.md)。
 - 主题／视口：浅色／深色；1440×900、1280×820、390×844；100% 缩放、DPR1。字体继承 tokens；页签 12px／29px，行高 40px；菜单最小宽 196px、最大高 380px。
 - 数据：全部为**合成内存样例**（连接配置、README、包配置），不读取项目磁盘、不发网络请求、不调用真实模型。
@@ -25,7 +25,7 @@
 
 | 场景编号 | 可操作状态 | 对应 AC |
 | --- | --- | --- |
-| SC-132-01 正常单页签 | 打开 `connection.ts`，顶部仅页签行；无「已保存」、无「⋯」、无面包屑；正文上移 | AC-STORY-140-01 |
+| SC-132-01 正常单页签 | 打开 `connection.ts`，顶部仅页签行；无「已保存」、无「⋯」、无面包屑；正文上移 | AC-STORY-231-01 |
 | SC-132-02 多页签 | `connection.ts`／`README.md`／`database.ts`／`package.json` 依次排列；右键任一页签 | AC-01／03／04 |
 | SC-132-03 未保存页签 | `README.md` 有未保存草稿，页签显示脏点；保存成功/失败状态演示 | AC-02／05 |
 | SC-132-04 保存失败 | 页签下错误条显示原因与「重试」；无顶部状态文字 | AC-02 |

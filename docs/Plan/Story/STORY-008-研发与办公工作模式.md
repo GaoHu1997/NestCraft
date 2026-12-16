@@ -1,3 +1,10 @@
+---
+id: STORY-008
+type: story
+title: "研发与办公工作模式"
+parent: FEAT-006
+---
+
 # STORY-008：研发与办公工作模式
 
 - 归属：[FEAT-006 办公资料解读与产物预览](../Feature/FEAT-006-办公资料解读与产物预览.md) / [PRD-001 CR-004](../../PRD/PRD-001-个人Agent界面需求.md#cr-004code-研发work-办公现行模式)

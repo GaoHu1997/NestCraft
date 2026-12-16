@@ -1,3 +1,10 @@
+---
+id: STORY-013
+type: story
+title: "文件/Git 页签与 AI 分支上下文"
+parent: FEAT-007
+---
+
 # STORY-013：文件/Git 页签与 AI 分支上下文
 
 - 类型：用户故事；所属 [FEAT-007 文件草稿与分支上下文](../Feature/FEAT-007-文件草稿与分支上下文.md) / [PRD-001 CR-006](../../PRD/PRD-001-个人Agent界面需求.md#cr-006文件git-页签与-ai-当前分支)。

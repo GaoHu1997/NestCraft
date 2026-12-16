@@ -43,6 +43,7 @@ const REVERSE_EXCLUDED: &[&str] = &[
     "specs",
     "screenshots",
 ];
+const REVERSE_SENSITIVE_DIRS: &[&str] = &[".ssh", "secrets", "credentials", ".git-credentials"];
 const CODE_EXTENSIONS: &[&str] = &[
     "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "go", "py", "java", "kt",
     "kts", "swift", "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "sql", "sh", "ps1", "bat",
@@ -60,11 +61,18 @@ const SKIPPED_FILES: &[&str] = &[
     "bun.lockb",
     ".ds_store",
 ];
+const SCRIPT_VALIDATION_PREFIXES: &[&str] = &["verify", "diagnose", "probe", "shot", "sim"];
+const SCRIPT_VALIDATION_TOKENS: &[&str] = &[
+    "benchmark", "fixture", "fixtures", "harness", "regression", "test", "tests",
+];
 
 fn excluded_dir(name: &str, reverse: bool) -> bool {
     let lower = name.to_ascii_lowercase();
     COMMON_EXCLUDED.iter().any(|item| lower == *item || lower.starts_with(&format!("{item}-")))
         || (reverse && REVERSE_EXCLUDED.iter().any(|item| lower == *item))
+        || (reverse
+            && (REVERSE_SENSITIVE_DIRS.iter().any(|item| lower == *item)
+                || lower.starts_with(".env")))
 }
 
 fn sensitive(path: &Path, name_lower: &str) -> bool {
@@ -89,6 +97,61 @@ fn sensitive(path: &Path, name_lower: &str) -> bool {
     )
 }
 
+fn auditable_exclusion(path: &Path) -> Option<(&'static str, &'static str)> {
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let lower = name.to_ascii_lowercase();
+    if sensitive(path, &lower) {
+        return Some(("reverse-sensitive-file-v1", "敏感文件，仅登记路径，不读取内容"));
+    }
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if lower.ends_with(".min.js") || lower.ends_with(".map") {
+        return Some(("reverse-generated-asset-v1", "压缩或映射生成文件不单独作为产品行为证据"));
+    }
+    if extension.is_empty() || !CODE_EXTENSIONS.contains(&extension.as_str()) {
+        return None;
+    }
+    if lower.contains(".test.") || lower.contains(".spec.") || lower.starts_with("test_")
+        || lower.contains("_test.") || lower.contains("_tests.")
+    {
+        return Some(("reverse-test-file-name-v1", "测试源码不作为产品行为证据；测试断言可用于验证，但需回到实现源码"));
+    }
+    if lower.ends_with(".schema.json") {
+        return Some(("reverse-generated-schema-v1", "生成的序列化 schema 不单独视为用户可观察能力"));
+    }
+    if matches!(extension.as_str(), "md" | "txt") {
+        return None;
+    }
+    let normalized = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let stem = lower.rsplit_once('.')?.0;
+    if normalized.starts_with("src/smoke/") && stem.ends_with("-suite") {
+        return Some(("reverse-smoke-suite-v1", "冒烟测试套件不作为产品行为证据"));
+    }
+    if normalized.starts_with("scripts/") {
+        if normalized.split('/').any(|part| part.ends_with("-evidence")) {
+            return Some(("reverse-script-evidence-v1", "验证证据目录中的归档文件不参与产品取证"));
+        }
+        let mut tokens = stem.split(['-', '_', '.']);
+        let prefix = tokens.next().unwrap_or_default();
+        if SCRIPT_VALIDATION_PREFIXES.contains(&prefix)
+            || SCRIPT_VALIDATION_TOKENS.contains(&prefix)
+            || tokens.any(|token| SCRIPT_VALIDATION_TOKENS.contains(&token))
+        {
+            return Some(("reverse-script-validation-v1", "scripts 中命名明确的验证、夹具、取证或生成检查脚本不作为产品行为"));
+        }
+    }
+    if normalized.contains("/licenses/") && lower.contains("copyright") && extension == "html" {
+        return Some(("reverse-license-notice-v1", "第三方版权声明页面不作为产品行为证据"));
+    }
+    None
+}
+
 fn included(path: &Path, reverse: bool) -> bool {
     let name = path
         .file_name()
@@ -96,11 +159,6 @@ fn included(path: &Path, reverse: bool) -> bool {
         .unwrap_or("");
     let lower = name.to_ascii_lowercase();
     if SKIPPED_FILES.iter().any(|item| lower == *item) || sensitive(path, &lower) {
-        return false;
-    }
-    if reverse && (lower.contains(".test.") || lower.contains(".spec.") || lower.starts_with("test_")
-        || lower.contains("_test.") || lower.contains("_tests.") || lower.ends_with(".schema.json")
-        || name.eq_ignore_ascii_case("AGENTS.md")) {
         return false;
     }
     let extension = path
@@ -156,10 +214,16 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
     let mut excluded_dirs = COMMON_EXCLUDED
         .iter()
         .chain(REVERSE_EXCLUDED.iter().filter(|_| reverse))
+        .chain(REVERSE_SENSITIVE_DIRS.iter().filter(|_| reverse))
         .map(|value| value.to_string())
         .collect::<Vec<_>>();
+    if reverse {
+        excluded_dirs.push(".env*".into());
+    }
     excluded_dirs.sort();
     excluded_dirs.dedup();
+    let mut excluded_sources = Vec::new();
+    let mut sensitive_dirs = Vec::new();
     let mut total_bytes = 0u64;
     let mut truncated = false;
     for entry in walkdir::WalkDir::new(&root)
@@ -171,10 +235,20 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
                 return true;
             }
             let name = entry.file_name().to_string_lossy();
-            if entry.file_type().is_dir() {
-                return !excluded_dir(&name, reverse);
+            if !entry.file_type().is_dir() || !excluded_dir(&name, reverse) {
+                return true;
             }
-            true
+            let lower = name.to_ascii_lowercase();
+            if reverse && (REVERSE_SENSITIVE_DIRS.contains(&lower.as_str()) || lower.starts_with(".env")) {
+                if let Ok(relative) = entry.path().strip_prefix(&root) {
+                    sensitive_dirs.push(SourceExclusion {
+                        path: relative.to_string_lossy().replace('\\', "/"),
+                        rule: "reverse-sensitive-directory-v1".into(),
+                        reason: "敏感目录，仅登记路径，不遍历内容".into(),
+                    });
+                }
+            }
+            false
         })
     {
         let entry = match entry {
@@ -184,7 +258,22 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
                 continue;
             }
         };
-        if !entry.file_type().is_file() || !included(entry.path(), reverse) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative_path = entry.path().strip_prefix(&root).map_err(|_| "源码路径不在项目内")?;
+        let relative = relative_path.to_string_lossy().replace('\\', "/");
+        if reverse {
+            if let Some((rule, reason)) = auditable_exclusion(relative_path) {
+                excluded_sources.push(SourceExclusion {
+                    path: relative,
+                    rule: rule.into(),
+                    reason: reason.into(),
+                });
+                continue;
+            }
+        }
+        if !included(entry.path(), reverse) {
             continue;
         }
         let meta = match std::fs::symlink_metadata(entry.path()) {
@@ -198,10 +287,6 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
             truncated = true;
             break;
         }
-        let relative = match entry.path().strip_prefix(&root) {
-            Ok(value) => value.to_string_lossy().replace('\\', "/"),
-            Err(_) => continue,
-        };
         let content_hash = if hash_content {
             match sha256_file(entry.path()) {
                 Ok(value) => Some(value),
@@ -222,6 +307,8 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
         ));
     }
     rows.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    excluded_sources.extend(sensitive_dirs);
+    excluded_sources.sort_by(|left, right| left.path.cmp(&right.path));
     let manifest = serde_json::to_string(
         &rows
             .iter()
@@ -244,6 +331,7 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
         files,
         truncated,
         excluded_dirs,
+        excluded_sources,
         generated_at: crate::models::now_ms(),
         note: "仅盘点路径、大小与修改时间；复核哈希由服务端流式计算，不返回源码正文".into(),
     })
@@ -391,20 +479,68 @@ mod tests {
     fn reverse_scope_excludes_docs_tests_secrets_and_returns_hash_only() {
         let dir = std::env::temp_dir().join(format!("cr136-scope-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("src/smoke")).unwrap();
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(dir.join("secrets")).unwrap();
+        std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+        std::fs::create_dir_all(dir.join(".env.local")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.join("src/main.test.rs"), "#[test] fn test_main() {} ").unwrap();
+        std::fs::write(dir.join("scripts/product-tool.ts"), "export const run = true;").unwrap();
+        std::fs::write(dir.join("scripts/verify-harness.mjs"), "export const verify = true;").unwrap();
+        std::fs::write(dir.join("src/smoke/reverse-suite.rs"), "fn smoke() {} ").unwrap();
+        std::fs::write(dir.join("secrets/source.ts"), "export const secret = true;").unwrap();
+        std::fs::write(dir.join(".ssh/config.ts"), "export const secret = true;").unwrap();
+        std::fs::write(dir.join(".env.local/config.ts"), "export const secret = true;").unwrap();
         std::fs::write(dir.join("docs/spec.md"), "# 文档").unwrap();
         std::fs::write(dir.join("tests/a.rs"), "#[test] fn a() {}").unwrap();
         std::fs::write(dir.join(".env"), "TOKEN=x").unwrap();
         let scope = inventory(dir.to_str().unwrap(), "reverse", true).unwrap();
-        assert_eq!(scope.file_count, 1);
-        assert_eq!(scope.paths, vec!["src/main.rs"]);
+        assert_eq!(scope.file_count, 2);
+        assert_eq!(scope.paths, vec!["scripts/product-tool.ts", "src/main.rs"]);
+        assert!(scope.excluded_dirs.iter().any(|value| value == "secrets"));
+        assert!(scope.excluded_dirs.iter().any(|value| value == ".ssh"));
+        assert!(scope.excluded_dirs.iter().any(|value| value == ".env*"));
+        assert!(scope.excluded_sources.iter().any(|file| file.path == "scripts/verify-harness.mjs"
+            && file.rule == "reverse-script-validation-v1" && !file.reason.is_empty()));
+        assert!(scope.excluded_sources.iter().any(|file| file.path == "src/smoke/reverse-suite.rs"
+            && file.rule == "reverse-smoke-suite-v1"));
+        assert!(scope.excluded_sources.iter().any(|file| file.path == "src/main.test.rs"
+            && file.rule == "reverse-test-file-name-v1"));
+        assert!(scope.excluded_sources.iter().any(|file| file.path == ".env.local"
+            && file.rule == "reverse-sensitive-directory-v1"));
+        assert!(scope.excluded_sources.iter().any(|file| file.path == ".env"
+            && file.rule == "reverse-sensitive-file-v1"));
+        assert!(!serde_json::to_string(&scope).unwrap().contains("TOKEN="));
         assert!(scope.manifest_hash.starts_with("sha256:"));
         let confirmed = confirm_reverse(dir.to_str().unwrap(), &scope.manifest_hash).unwrap();
         assert_eq!(confirmed.manifest_hash, scope.manifest_hash);
         std::fs::write(dir.join("src/main.rs"), "fn main() { println!(\"x\"); }").unwrap();
         assert!(confirm_reverse(dir.to_str().unwrap(), &scope.manifest_hash).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn validation_rules_are_relative_and_do_not_remove_product_scripts_or_model_data() {
+        for path in [
+            "scripts/product-tool.ts", "scripts/render-invoice.ts", "scripts/credit-check.ts",
+            "scripts/cr151-product.sh", "src/smoke/runner.ts", "src/verify-document.ts",
+            "src-tauri/semantic/model/tokenizer.json", "src-tauri/managed-runner-release/runner.js",
+        ] {
+            assert!(auditable_exclusion(Path::new(path)).is_none(), "{path}");
+        }
+        for (path, rule) in [
+            ("scripts/cr055-editor-evidence/browser.js", "reverse-script-evidence-v1"),
+            ("scripts/VERIFY-app.mjs", "reverse-script-validation-v1"),
+            ("scripts/core-harness.tsx", "reverse-script-validation-v1"),
+            ("src/smoke/ui-suite.ts", "reverse-smoke-suite-v1"),
+            ("runner/licenses/Rust-COPYRIGHT-library.html", "reverse-license-notice-v1"),
+            ("src/order.test.ts", "reverse-test-file-name-v1"),
+            ("src/out.min.js", "reverse-generated-asset-v1"),
+        ] {
+            assert_eq!(auditable_exclusion(Path::new(path)).unwrap().0, rule, "{path}");
+        }
     }
 }

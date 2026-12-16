@@ -5,12 +5,11 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(super) fn result_action_blocker(config: &Value) -> Option<&'static str> {
-    let action = config.get("resultAction")?;
-    Some(match action.as_str() {
-        Some("register-requirements") => "逆向需求登记尚未接通，未登记的产物不能作为需求页结果。",
-        Some("write-design-documents") => "逆向资料登记尚未接通，未回读的产物不能作为已登记资料。",
-        _ => "不支持此结果登记动作。",
-    })
+    match config.get("resultAction").and_then(Value::as_str) {
+        // CR-136 默认逆向已接入宿主登记（需求与四类资料均由宿主写入并回读）。
+        None | Some("register-requirements" | "write-design-documents") => None,
+        Some(_) => Some("不支持此结果登记动作。"),
+    }
 }
 
 pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {

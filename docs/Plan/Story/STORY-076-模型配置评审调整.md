@@ -1,3 +1,10 @@
+---
+id: STORY-076
+type: story
+title: "模型配置评审调整（CR-059 A/B/C + r3/G）"
+parent: FEAT-014
+---
+
 # STORY-076：模型配置评审调整（CR-059 A/B/C + r3/G）
 
 ## CR-141：生图产物受管交付（2026-12-07）

@@ -1,3 +1,11 @@
+---
+id: STORY-027
+type: story
+title: "Tauri骨架与主题"
+parent: FEAT-001
+status: "开发完成"
+---
+
 # STORY-027：Tauri骨架与主题
 
 - 类型：用户故事（正式实现）

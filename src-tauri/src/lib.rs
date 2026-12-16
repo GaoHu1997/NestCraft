@@ -13,6 +13,14 @@ pub mod storage_layout;
 pub mod updater;
 pub mod util;
 pub mod browser;
+#[doc(hidden)]
+pub mod cr151_native_validation;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod cr151_model_relay;
+#[doc(hidden)]
+#[path = "db_ipc_goal_temp.rs"]
+pub mod ipc_goal_temp;
 
 use tauri::Manager;
 
@@ -197,6 +205,9 @@ pub fn run() {
                 let _ = commands::fs::document::save::gc_materials(Default::default());
             });
             if !smoke { storage_layout::spawn_deferred_migration(dir.clone(), deferred); }
+            if let Err(error) = cr151_native_validation::start(app.handle()) {
+                eprintln!("CR-151 native validation bridge disabled: {error}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -208,6 +219,11 @@ pub fn run() {
             commands::orchestration::orchestration_reverse_default,
             commands::orchestration::orchestration_reverse_candidates,
             commands::orchestration::orchestration_reverse_candidates_page,
+            commands::orchestration::orchestration_reverse_reconcile_compare,
+            commands::orchestration::orchestration_reverse_reconcile_save,
+            commands::orchestration::orchestration_reverse_reconcile_prepare,
+            commands::orchestration::orchestration_reverse_reconcile_apply,
+            commands::orchestration::orchestration_reverse_reconcile_reconcile,
             commands::orchestration::orchestration_reverse_acceptance,
             commands::orchestration::orchestration_authorize,
             commands::orchestration::orchestration_flow_list,
@@ -241,6 +257,11 @@ pub fn run() {
             commands::window::window_pending_close,
             // 冒烟测试支撑（TAURI_SMOKE=1）
             commands::smoke::smoke_should_run,
+            commands::smoke::smoke_reverse_coverage_flag,
+            commands::smoke::smoke_reverse_coverage_config,
+            commands::smoke::smoke_reverse_coverage_provider,
+            commands::smoke::smoke_reverse_coverage_claim,
+            commands::smoke::smoke_reverse_coverage_tree,
             commands::smoke::smoke_autorun_flag,
             commands::smoke::smoke_prepare_fixtures,
             commands::smoke::smoke_report_write,
@@ -744,6 +765,9 @@ pub fn run() {
             commands::sync::sync_target_stage,
             commands::sync::sync_target_apply,
             commands::sync::sync_target_write,
+            commands::sync::reverse_field_write_prepare,
+            commands::sync::reverse_field_write_apply,
+            commands::sync::reverse_field_write_reconcile,
             commands::sync::sync_reconcile_pending,
             commands::sync::sync_batch_list,
             commands::sync::sync_publish_baseline,

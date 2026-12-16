@@ -1,3 +1,10 @@
+---
+id: STORY-178
+type: story
+title: "Markdown 编辑器快捷输入"
+parent: FEAT-009
+---
+
 # STORY-178：Markdown 编辑器快捷输入
 
 - 类型：用户故事（编辑器能力补全）；所属 [FEAT-009 知识库目录与正文阅读](../Feature/FEAT-009-知识库目录与正文阅读.md)／[CR-142](../../PRD/CR-142-知识库编辑器与Office打开四项修正.md)。

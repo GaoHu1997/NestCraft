@@ -1,3 +1,11 @@
+---
+id: STORY-028
+type: story
+title: "SQLite数据层与迁移"
+parent: FEAT-013
+status: "开发完成"
+---
+
 # STORY-028：SQLite数据层与迁移
 
 - 类型：用户故事（正式实现）

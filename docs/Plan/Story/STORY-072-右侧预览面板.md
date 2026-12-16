@@ -1,3 +1,10 @@
+---
+id: STORY-072
+type: story
+title: "右侧预览面板"
+parent: FEAT-021
+---
+
 # STORY-072：右侧预览面板
 
 - 类型：用户故事

@@ -1,3 +1,10 @@
+---
+id: STORY-179
+type: story
+title: "知识卡片自动生成与自动维护"
+parent: FEAT-045
+---
+
 # STORY-179：知识卡片自动生成与自动维护
 
 - 类型：用户故事（需求变更，CR-137 增量）；所属 [FEAT-045 知识卡片层](../Feature/FEAT-045-知识卡片层.md)／[CR-142](../../PRD/CR-142-知识库编辑器与Office打开四项修正.md)。

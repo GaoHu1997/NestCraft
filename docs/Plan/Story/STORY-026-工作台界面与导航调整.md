@@ -1,3 +1,10 @@
+---
+id: STORY-026
+type: story
+title: "工作台界面与导航调整"
+parent: FEAT-001
+---
+
 # STORY-026：工作台界面与导航调整
 
 - 类型：用户故事（界面细化）

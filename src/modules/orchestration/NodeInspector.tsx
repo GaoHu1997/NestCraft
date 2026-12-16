@@ -10,7 +10,7 @@ import { readRequirementSource, RequirementSourceDetails } from "./requirement-s
 import { normalizePrompt, promptHash, type PromptCandidate } from "./prompt-normalize";
 import type { ReviewMember } from "./review-types";
 import type { FlowDefinition, FlowEdge, FlowNode, ProjectFile, ValidationIssue } from "./types";
-import { isParallelBranch, reworkTargetIds, systemActions, usesExecutionCli } from "./types";
+import { isParallelBranch, isReverseAugmentationStart, reverseAugmentationVersion, reverseModeFor, reworkTargetIds, systemActions, usesExecutionCli } from "./types";
 
 const cliLabels: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok" };
 
@@ -170,12 +170,19 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
   const permissions = permissionOptions(cli);
   const validPermission = permissions.some(item => item.id === permission && item.enabled);
   const requirementSource = node.type === "start" ? readRequirementSource(config.requirementSource) : null;
+  const supportsReverseAugmentation = isReverseAugmentationStart(node);
+  const reverseMode = supportsReverseAugmentation ? reverseModeFor(config) : undefined;
+  const invalidReverseMode = supportsReverseAugmentation && reverseMode === undefined;
 
   return <div className="orch-inspector-body"><fieldset className="orch-node-fields" disabled={disabled}>
     {!["start", "end"].includes(node.type) && <div className="orch-field"><label htmlFor="orch-node-title">节点名称</label><input id="orch-node-title" value={node.title} onChange={event => onChange({ ...node, title: event.target.value })} maxLength={100} />{!node.title.trim() && <span className="orch-error">请输入节点名称。</span>}</div>}
     {issues.filter(issue => issue.focus === node.id).map((issue, index) => <p className="orch-error" role="alert" key={`${issue.code}:${index}`}>{issue.message}</p>)}
     {resultNotConnected && <p className="orch-note" role="status">{resultNotConnected}可以编辑并保存草稿，暂不能运行或启用定时。</p>}
     {requirementSource && <RequirementSourceDetails source={requirementSource} />}
+    {supportsReverseAugmentation && <div className="orch-field"><label htmlFor="orch-reverse-mode">逆向目标</label><select id="orch-reverse-mode" value={reverseMode ?? ""} aria-invalid={invalidReverseMode} onChange={event => patch({ reverseMode: event.target.value, reverseAugmentationVersion })}>
+      <option value="">{invalidReverseMode ? "请选择有效逆向目标" : "请选择"}</option><option value="augment-existing">增补已有需求（默认）</option><option value="source-only">仅源码逆向</option>
+    </select>{invalidReverseMode ? <span className="orch-error" role="alert">当前逆向目标缺失或不受支持；请选择后再运行。</span> : <><span className="orch-hint">{reverseMode === "source-only" ? "仅冻结源码作为输入；不读平台需求基线、不生成增补计划。" : "启动时冻结已有史诗／特性／用户故事／AC及资料基线；优先复用，确认遗漏才新增。"}</span>
+      <p className="orch-note">保留用户原件与历史运行；更改仅影响新run。</p></>}</div>}
     {node.type === "start" && <CronEditor value={config} onChange={value => onChange({ ...node, config: value })} disabled={disabled} />}
     {node.type === "join" && <div className="orch-field"><label htmlFor="orch-join-mode">汇聚方式</label><select id="orch-join-mode" value={String(config.mode ?? "local")} onChange={event => patch({ mode: event.target.value })}><option value="local">等待全部上游完成</option><option value="model">模型汇总</option></select><span className="orch-hint">等待全部被激活的上游完成，再继续执行下游。</span></div>}
     {executionNode && <>
@@ -217,7 +224,7 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
       <div className="orch-field"><label htmlFor="orch-source">判断依据</label>{singleReview ? <input id="orch-source" readOnly value="上游评审结论" /> : <select id="orch-source" value={String(config.source ?? "")} onChange={event => patch({ source: event.target.value })}><option value="">请选择上游评审结论</option>{conditionSources.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select>}{returnTo && !conditionSources.some(item => item.id === config.source && item.type === "review") && <span className="orch-error">退回判断必须使用上游评审结论。</span>}</div>
       <div className="orch-field"><label htmlFor="orch-pass-to">{continueAfterLimit ? "通过或耗尽后继续" : "通过后"}</label><select id="orch-pass-to" value={passTo} aria-label="通过后前往" onChange={event => onDecisionPathsChange?.(node.id, event.target.value, returnTo)}><option value="" disabled>请选择后继节点</option>{definition.nodes.filter(item => item.id !== node.id && item.type !== "start" && !incoming.has(item.id)).map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select></div>
       <div className="orch-field"><label htmlFor="orch-return-to">{directedRework ? "无法定位责任时返回" : "不通过时返回"}</label><select id="orch-return-to" value={returnTo} onChange={event => onDecisionPathsChange?.(node.id, passTo, event.target.value)}><option value="" disabled>请选择退回节点</option>{definition.nodes.filter(item => incoming.has(item.id) && (!["start", "end", "branch", "review"].includes(item.type) || directedRework && isParallelBranch(item))).map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select></div>
-      {directedRework && <div className="orch-field"><label htmlFor="orch-rework-targets">定向补充的资料分类</label><select id="orch-rework-targets" multiple size={Math.min(5, Math.max(2, reworkOptions.length))} value={reworkTargetIds(node)} onChange={event => patch({ reworkTargets: Array.from(event.target.selectedOptions, option => option.value) })}>{reworkOptions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select><span className="orch-hint">仅补充问题指定的资料，其它分类保留原产物。</span></div>}
+      {directedRework && <div className="orch-field"><label htmlFor="orch-rework-targets">回补目标</label><select id="orch-rework-targets" multiple size={Math.min(5, Math.max(2, reworkOptions.length))} value={reworkTargetIds(node)} onChange={event => patch({ reworkTargets: Array.from(event.target.selectedOptions, option => option.value) })}>{reworkOptions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select><span className="orch-hint">仅回补问题指定的目标，其它目标保留原产物。</span></div>}
       <div className="orch-field"><label htmlFor="orch-max-returns">最多返工次数</label><input id="orch-max-returns" type="number" min={0} step={1} value={Number(config.maxReturns ?? 3)} onChange={event => patch({ maxReturns: Number(event.target.value) })} />{(!Number.isInteger(Number(config.maxReturns ?? 3)) || Number(config.maxReturns ?? 3) < 0) && <span className="orch-error">返工次数必须是非负整数。</span>}</div>
       <p className="orch-note">{continueAfterLimit ? `本阶段最多 ${Number(config.maxReturns ?? 3) + 1} 轮（含首轮），与内部讨论独立计数。耗尽仍不通过时保留问题并继续，不标为通过。` : "通过和退回路径在图上可见。耗尽返工次数后停止，不再自动重试。"}</p>
       {(config.expression !== 'verdict == "pass"' || !singleReview) && <details><summary>判断表达式</summary><div className="orch-field"><label htmlFor="orch-expression">比较条件</label><input id="orch-expression" value={String(config.expression ?? 'verdict == "pass"')} onChange={event => patch({ expression: event.target.value })} /></div></details>}

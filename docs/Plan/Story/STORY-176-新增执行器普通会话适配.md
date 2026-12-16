@@ -1,3 +1,10 @@
+---
+id: STORY-176
+type: story
+title: "新增执行器普通会话适配"
+parent: FEAT-011
+---
+
 # STORY-176：新增执行器普通会话适配
 
 > 2026-12-09 现行执行：继承用户「同意，授权编码」，按 [CR-139-v3 执行包](../../LLD/WP-CR139-v3-Kimi与Antigravity-CLI.md) 移除 ZCode、新增 Kimi，统一 npm 安装和平台模型／工具；Antigravity 已取消，无占位。UI-v3 设置与退役场景已准入，软件及真实 CLI 验证进行中，未获用户验收。下列旧方案／实际结果保留版本边界，现行增量优先。

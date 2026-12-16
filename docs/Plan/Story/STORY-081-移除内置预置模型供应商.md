@@ -1,3 +1,10 @@
+---
+id: STORY-081
+type: story
+title: "移除内置预置模型供应商"
+parent: FEAT-014
+---
+
 # STORY-081：移除内置预置模型供应商
 - 类型：维护任务（移除既有功能）
 - 所属 Feature / PRD：[FEAT-014](../Feature/FEAT-014-供应商模型与能力适配.md) / [CR-061](../../PRD/CR-061-移除内置预置模型供应商.md)

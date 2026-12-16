@@ -1,3 +1,10 @@
+---
+id: STORY-101
+type: story
+title: "编码区文件树操作"
+parent: FEAT-007
+---
+
 # STORY-101：编码区文件树操作
 
 ## CR-127：目录加载优化

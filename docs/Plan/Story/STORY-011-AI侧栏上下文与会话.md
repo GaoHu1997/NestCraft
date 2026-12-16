@@ -1,3 +1,10 @@
+---
+id: STORY-011
+type: story
+title: "AI 侧栏上下文与会话"
+parent: FEAT-010
+---
+
 # STORY-011：AI 侧栏上下文与会话
 
 ## CR-148：运行时与权限触发器（2026-12-09）

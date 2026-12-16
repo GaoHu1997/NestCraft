@@ -1,3 +1,10 @@
+---
+id: STORY-172
+type: story
+title: "卡片关系与枢纽桥接"
+parent: FEAT-045
+---
+
 # STORY-172：卡片关系与枢纽桥接
 
 - 类型：用户故事；所属 [FEAT-045 知识卡片层](../Feature/FEAT-045-知识卡片层.md)／[CR-137](../../PRD/CR-137-知识卡片层与卡片盒语义网络.md)。

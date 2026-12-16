@@ -1,3 +1,10 @@
+---
+id: STORY-100
+type: story
+title: "内置演示样例项目"
+parent: FEAT-001
+---
+
 # STORY-100：内置演示样例项目
 
 - 类型：功能（内置示例数据）

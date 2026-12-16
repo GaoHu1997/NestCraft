@@ -1,3 +1,11 @@
+---
+id: STORY-138
+type: story
+title: "知识库卡片布局与快捷进入"
+parent: FEAT-008
+status: "待验收"
+---
+
 # STORY-138：知识库卡片布局与快捷进入
 
 - 类型：用户故事；唯一父项 [FEAT-008](../Feature/FEAT-008-项目知识授权与只读检索.md)；需求来源 [CR-123](../../PRD/CR-123-知识库卡片与目录树精简.md)。

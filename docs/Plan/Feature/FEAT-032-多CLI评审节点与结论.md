@@ -1,6 +1,6 @@
 ---
 id: FEAT-032
-type: Feature
+type: feature
 parent: EPIC-010
 status: 待验收
 ---

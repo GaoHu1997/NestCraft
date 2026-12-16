@@ -1,3 +1,10 @@
+---
+id: STORY-020
+type: story
+title: "引用与能力检索浮层"
+parent: FEAT-010
+---
+
 # STORY-020：引用与能力检索浮层
 
 - 类型：用户故事；所属 [FEAT-010 AI 上下文与能力引用](../Feature/FEAT-010-AI上下文与能力引用.md) / [PRD-001 CR011](../../PRD/PRD-001-个人Agent界面需求.md#cr-011引用浮层多会话与子智能体用量)。

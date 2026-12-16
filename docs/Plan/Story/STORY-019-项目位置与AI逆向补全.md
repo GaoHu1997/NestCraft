@@ -1,3 +1,10 @@
+---
+id: STORY-019
+type: story
+title: "项目位置与 AI 逆向补全"
+parent: FEAT-005
+---
+
 # STORY-019：项目位置与 AI 逆向补全
 
 ## 默认逆向模板（2026-12-05）

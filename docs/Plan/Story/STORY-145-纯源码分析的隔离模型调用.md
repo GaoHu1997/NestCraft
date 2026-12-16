@@ -1,3 +1,10 @@
+---
+id: STORY-145
+type: story
+title: "纯源码分析的隔离模型调用"
+parent: FEAT-025
+---
+
 # STORY-145：纯源码分析的隔离模型调用
 
 - 类型：能力补全；唯一所属 [FEAT-025](../Feature/FEAT-025-平台主代理运行时.md)。协作项目 `NestCraft@D:/work/NestCraft`，非运行数据库 projectId。

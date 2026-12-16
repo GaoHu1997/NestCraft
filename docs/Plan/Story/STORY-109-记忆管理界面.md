@@ -1,3 +1,10 @@
+---
+id: STORY-109
+type: story
+title: "记忆管理界面"
+parent: FEAT-026
+---
+
 # STORY-109：记忆管理界面
 
 - 类型：用户故事（界面）

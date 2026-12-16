@@ -3,6 +3,15 @@ import type { ReviewSession } from "./review-types";
 export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "system" | "human" | "end";
 export type FlowDirection = "forward" | "reverse";
 export type FlowOrigin = "manual" | "ai";
+export type ReverseMode = "augment-existing" | "source-only";
+export const reverseAugmentationVersion = 1 as const;
+export function isReverseAugmentationStart(node: FlowNode | undefined): boolean {
+  return node?.type === "start" && node.config.templateRef === "reverse" && node.config.reverseAugmentationVersion === reverseAugmentationVersion;
+}
+export function reverseModeFor(config: Record<string, unknown>): ReverseMode | undefined {
+  if (config.reverseMode === "augment-existing" || config.reverseMode === "source-only") return config.reverseMode;
+  return undefined;
+}
 export interface FlowNode { id: string; type: NodeKind; title: string; x: number; y: number; config: Record<string, unknown> }
 export interface FlowEdge { id: string; from: string; to: string; condition?: string | null; kind?: "normal" | "return" }
 export interface FlowDefinition { schemaVersion: number; direction?: FlowDirection; origin?: FlowOrigin; nodes: FlowNode[]; edges: FlowEdge[] }
@@ -38,6 +47,7 @@ export interface Capabilities { authorized: boolean; root: string; scope: "code"
 export interface SourceFile { path: string; size: number; modifiedAt: number }
 export interface SourceScope {
   manifestHash: string; fileCount: number; totalBytes: number; paths: string[]; files: SourceFile[];
+  excludedSources?: { path: string; rule: string; reason: string }[];
   truncated: boolean; excludedDirs: string[]; generatedAt: number; note: string;
 }
 export interface PlanExecutor { nodeId: string; title: string; kind: NodeKind; cli: string; providerId: string; model: string; effort: string; permission: string }
@@ -87,6 +97,129 @@ export interface ReverseCandidateItem {
   acceptanceReport?: AcceptanceRound & { acceptanceRoundCount?: number };
 }
 export interface ReverseCandidatePage { items: ReverseCandidateItem[]; offset: number; limit: number; total: number; hasMore: boolean }
+export interface ReverseReconcileFields {
+  title: string;
+  content: string;
+  acceptanceCriteria: string[];
+}
+export type ReverseReconcileFieldPath = "title" | "content" | "acceptanceCriteria" | `acceptanceCriteria:${string}`;
+export interface ReverseReconcileField {
+  path: ReverseReconcileFieldPath;
+  baselineCode?: unknown;
+  baselineLocal?: unknown;
+  local: unknown;
+  code: unknown;
+  state: string;
+  differenceHash: string;
+  decision: string | null;
+  selectedValue?: unknown;
+}
+export interface ReverseReconcileItem {
+  candidateKey: string;
+  candidateAnchor: string;
+  mappingId: string | null;
+  identityId: string;
+  kind: "epic" | "feature" | "story";
+  parentKey: string | null;
+  parentEntityId: string | null;
+  localEntityId: string | null;
+  localSourceUri: string | null;
+  localDocumentHash: string | null;
+  matchState: string;
+  matchReason: string;
+  matchScore: number;
+  candidateDifferenceHash: string;
+  candidateDecision: string | null;
+  fields: ReverseReconcileField[];
+  evidenceIds: string[];
+  candidate: ReverseReconcileFields;
+  local: ReverseReconcileFields;
+  evidence: Array<{ id: string; path: string; startLine: number; endLine: number }>;
+}
+export interface ReverseReconcileSnapshot {
+  projectId: string;
+  runId: string;
+  candidateHash: string;
+  sourceManifestHash: string;
+  localManifestHash: string;
+  reviewHash: string;
+  items: ReverseReconcileItem[];
+  readOnly: boolean;
+  blockReasons: string[];
+}
+export interface ReverseReconcileDecision {
+  identityId: string;
+  path: ReverseReconcileFieldPath | "$candidate";
+  differenceHash: string;
+  choice: "keep_local" | "accept_code" | "manual_merge" | "defer" | "reject_candidate";
+  selectedValue?: unknown;
+}
+export interface ReverseReconcileTarget {
+  targetId: string;
+  identityId?: string;
+  entityId: string;
+  kind: "epic" | "feature" | "story";
+  path: string;
+  action: "create" | "update";
+  expectedHash?: string | null;
+  newHash: string;
+  content: string;
+  fields: ReverseReconcileFields;
+  codeFields: ReverseReconcileFields;
+  parentEntityId?: string | null;
+  candidateAnchor: string;
+}
+export interface ReverseReconcilePlan {
+  projectId: string;
+  runId: string;
+  planId: string;
+  planHash: string;
+  reviewHash: string;
+  candidateHash: string;
+  sourceManifestHash: string;
+  localManifestHash: string;
+  targets: ReverseReconcileTarget[];
+  state: "prepared" | string;
+}
+export interface ReverseReconcileReceipt {
+  projectId: string;
+  runId: string;
+  planId: string;
+  planHash: string;
+  reviewHash: string;
+  candidateHash: string;
+  state: string;
+  error: string | null;
+  targets: Array<{ targetId: string; entityId: string; kind: string; path: string; action: string; expectedHash: string | null; newHash: string; state: string }>;
+}
+export interface ReviewedFieldTargetInput {
+  targetId: string;
+  relativePath: string;
+  expectedDocumentHash: string;
+  proposedContent: string;
+}
+export interface ReviewedFieldPlanInput {
+  projectId: string;
+  planId: string;
+  planHash: string;
+  targets: ReviewedFieldTargetInput[];
+}
+export interface ReviewedFieldTargetView {
+  targetId: string;
+  relativePath: string;
+  baseHash: string;
+  newHash: string;
+  state: string;
+}
+export interface ReviewedFieldPlanView {
+  projectId: string;
+  planId: string;
+  planHash: string;
+  patchHash: string;
+  state: string;
+  revision: number;
+  targets: ReviewedFieldTargetView[];
+}
 export interface RunSummary {
   id: string; projectId: string; flowId: string; name: string; versionId: string; versionNo: number;
   trigger: string; status: string; plannedAt: number | null; startedAt: number | null; endedAt: number | null;
@@ -102,7 +235,7 @@ export const insertableKinds = ["exec", "review", "branch", "join", "system", "h
 export type InsertableKind = typeof insertableKinds[number];
 export const isParallelBranch = (node: FlowNode | undefined) => node?.type === "branch" && node.config.mode === "parallel";
 export const isSixStepReverse = (definition: FlowDefinition) => definition.direction === "reverse" && definition.nodes.some(node =>
-  node.type === "start" && node.config.templateRef === "reverse" && node.config.templateVersion === 2);
+  node.type === "start" && node.config.templateRef === "reverse" && (node.config.templateVersion === 2 || node.config.templateVersion === 3 || node.config.templateVersion === 4 || node.config.templateVersion === 5));
 export const reworkTargetIds = (node?: FlowNode) => Array.isArray(node?.config.reworkTargets)
   ? node.config.reworkTargets.filter((id): id is string => typeof id === "string") : [];
 export const usesExecutionCli = (node: FlowNode) => node.type === "exec" || (node.type === "join" && node.config.mode === "model");

@@ -1,3 +1,10 @@
+---
+id: STORY-031
+type: story
+title: "Skill-MCP-Tool能力管理正式实现"
+parent: FEAT-013
+---
+
 # STORY-031：Skill-MCP-Tool能力管理正式实现
 
 - 类型：用户故事（正式实现）

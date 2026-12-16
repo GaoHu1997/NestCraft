@@ -1,0 +1,24 @@
+{
+  "version": "scan-batch-design-v1",
+  "date": "2026-12-12",
+  "scope": "需求、可操作设计及设计验证；不是正式软件实现",
+  "authorization": "用户：授权你调整；按AGENTS仅需求/设计，不新增正式编码或第4次全仓授权",
+  "appJsSha256": "570a81c12a93bd2f04b5d1552509f95ccffda9e06d3babd67f1882e235af76ef",
+  "stylesSha256": "d009e1c1e9321024e3458516110d8d894df211781b8a2a6d06092945d7798677",
+  "source": "全合成60路径/3批；空态0路径/0批，不使用真实运行数据",
+  "checks": [
+    {"name":"node --check docs/UI/orchestration-cr143/app.js","status":"passed"},
+    {"name":"browser states ready/running/interrupted/resumed/stale/tools/budget/cancelled/complete/empty","status":"passed","method":"真实浏览器逐项select并读取region文本、resumeEnabled；最终版本复核10项"},
+    {"name":"resume enabled only interrupted","status":"passed"},
+    {"name":"resume action keeps 1/3 and synthetic 600/1800 budget","status":"passed","method":"高层click超时后实际dom_cua定位点击"},
+    {"name":"empty 0/0; ready/tools/empty 0/1800","status":"passed","note":"首轮发现显示不一致，修正后最终版本逐项复核"},
+    {"name":"wide light interrupted visual review 1440x900","status":"passed","evidence":"wide-light-interrupted.png","scope":"局部可读与布局，不代表全部状态或软件"},
+    {"name":"narrow dark interrupted visual review 390x844","status":"passed","evidence":"narrow-dark-interrupted.png","scope":"局部可读、路径折行、footer保留；长内容需要原抽屉滚动"},
+    {"name":"UI-SCROLL-001 full dynamic/continuous/nested/native input","status":"not_executed"},
+    {"name":"formal app comparison and functional recovery","status":"not_executed"},
+    {"name":"model requests/full repository experiment/build","status":"not_executed"}
+  ],
+  "failures": ["初次localhost:8765预览连接拒绝，启动loopback静态预览后恢复", "首次截图30秒超时，显示预览后成功采集", "高层恢复按钮click超时，刷新DOM证据后dom_cua成功"],
+  "scroll": {"rule":"UI-SCROLL-001","version":"UI-CR049-v1","stopMs":700,"cssChanged":false,"fullDynamicVerified":false},
+  "conclusion": "设计局部验证已完成；完整动态视觉与软件验证未执行，不放行正式开发；没有新相似度"
+}

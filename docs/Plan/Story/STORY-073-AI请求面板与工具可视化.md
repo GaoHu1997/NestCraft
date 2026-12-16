@@ -1,3 +1,10 @@
+---
+id: STORY-073
+type: story
+title: "AI 请求面板与工具结果呈现"
+parent: FEAT-021
+---
+
 # STORY-073：AI 请求面板与工具结果呈现
 
 - 类型：用户故事

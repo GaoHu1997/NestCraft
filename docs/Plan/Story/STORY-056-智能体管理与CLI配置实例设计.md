@@ -1,3 +1,10 @@
+---
+id: STORY-056
+type: story
+title: "智能体管理与CLI配置实例设计"
+parent: FEAT-015
+---
+
 # STORY-056：智能体管理与CLI配置实例设计
 
 - 类型：用户故事；所属[FEAT-015](../Feature/FEAT-015-CLISDK装卸与会话可用性.md)。

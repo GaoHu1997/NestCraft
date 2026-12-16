@@ -1,3 +1,10 @@
+---
+id: STORY-010
+type: story
+title: "需求树与详细文档预览"
+parent: FEAT-003
+---
+
 # STORY-010：需求树与详细文档预览
 
 - 类型：用户故事；所属 [FEAT-003 需求维护与交付验收](../Feature/FEAT-003-需求维护与交付验收.md) / [PRD-001 CR-005](../../PRD/PRD-001-个人Agent界面需求.md#cr-005项目知识授权与统一-ai-工作台)。

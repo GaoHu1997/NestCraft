@@ -147,6 +147,13 @@ pub struct SourceFile {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SourceExclusion {
+    pub path: String,
+    pub rule: String,
+    pub reason: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceScope {
     pub manifest_hash: String,
     pub file_count: usize,
@@ -155,6 +162,8 @@ pub struct SourceScope {
     pub files: Vec<SourceFile>,
     pub truncated: bool,
     pub excluded_dirs: Vec<String>,
+    #[serde(default)]
+    pub excluded_sources: Vec<SourceExclusion>,
     pub generated_at: i64,
     pub note: String,
 }

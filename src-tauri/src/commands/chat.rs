@@ -2534,6 +2534,7 @@ pub(crate) fn spawn_cli(
 pub(crate) enum CliLaunch<'a> {
     Session,
     IsolatedReview,
+    RestrictedArtifactReview,
     Orchestration { final_message: Option<&'a std::path::Path>, prompt_file: Option<&'a std::path::Path>, file_output: bool },
 }
 
@@ -2543,7 +2544,11 @@ pub(crate) fn spawn_cli_scoped(
     dispatch: Option<&crate::commands::dispatch::DispatchConfig>, permission_id: Option<&str>,
     resume_ref: Option<&str>, image_paths: &[std::path::PathBuf], launch: CliLaunch<'_>,
 ) -> Result<Child, String> {
-    let review_only = matches!(launch, CliLaunch::IsolatedReview);
+    let restricted_review = matches!(launch, CliLaunch::RestrictedArtifactReview);
+    let review_only = matches!(launch, CliLaunch::IsolatedReview | CliLaunch::RestrictedArtifactReview);
+    if restricted_review && (resume_ref.is_some() || !image_paths.is_empty() || dispatch.is_none()) {
+        return Err("REVIEW_RESTRICTED_LAUNCH_DENIED：禁止恢复、附加文件或缺少专用工具配置".into());
+    }
     if review_only && !matches!(cli_id,"claude"|"codex") {
         return Err("permission_denied：该 CLI 尚无已验证的无工具评审通道，请选 Claude 或 Codex；不可用项目只读模式冒充输入隔离".into());
     }
@@ -2621,7 +2626,9 @@ pub(crate) fn spawn_cli_scoped(
                     c.arg("--add-dir").arg(dir);
                 }
             }
-            if review_only {
+            if restricted_review {
+                c.args(["--bare", "--tools", "", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"]);
+            } else if review_only {
                 c.args(["--bare", "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands"]);
             } else if matches!(launch, CliLaunch::Orchestration { file_output: true, .. }) {
                 c.args(["--tools", "Read,Glob,Grep,Write,Edit", "--setting-sources", "", "--disable-slash-commands"]);
@@ -2703,6 +2710,14 @@ pub(crate) fn spawn_cli_scoped(
         cmd.arg("--").arg("-");
     }
 
+    // Review has a fresh profile and a minimal environment, never an inherited
+    // execution scope, MCP/plugin configuration, shell hook or resume identity.
+    if restricted_review {
+        cmd.env_clear();
+        for key in ["SystemRoot", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "COMSPEC"] {
+            if let Some(value) = std::env::var_os(key) {cmd.env(key,value);}
+        }
+    }
     // 注入供应商环境；先清理可能串号的原生配置
     if let Some(d) = dispatch {
         for prefix in d.strip_prefixes.iter() {

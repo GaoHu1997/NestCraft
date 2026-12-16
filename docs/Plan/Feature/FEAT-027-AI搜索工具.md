@@ -1,3 +1,10 @@
+---
+id: FEAT-027
+type: feature
+title: "AI 搜索工具"
+parent: EPIC-006
+---
+
 # FEAT-027：AI 搜索工具
 
 > 2026-12-03 新提案待评审。Codebase Memory 拟为项目对话、开发与纯源码逆向提供共用检索能力。现有本地搜索的验收状态见下文。[LLD-CR093-AI搜索工具.md](../../LLD/LLD-CR093-AI搜索工具.md#codebase-memory)

@@ -1,3 +1,10 @@
+---
+id: STORY-034
+type: story
+title: "编码区正式实现"
+parent: FEAT-007
+---
+
 # STORY-034：编码区正式实现
 
 ## CR-127：目录宽度调整

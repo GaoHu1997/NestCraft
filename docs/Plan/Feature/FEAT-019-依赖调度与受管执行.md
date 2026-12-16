@@ -1,6 +1,6 @@
 ---
 id: FEAT-019
-type: Feature
+type: feature
 parent: EPIC-002
 status: 验证中
 ---

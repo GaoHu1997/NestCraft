@@ -1,3 +1,10 @@
+---
+id: STORY-006
+type: story
+title: "文件与仿真 AI 变更闭环"
+parent: FEAT-007
+---
+
 # STORY-006：文件与仿真 AI 变更闭环
 
 - 类型 / 归属：[FEAT-007 文件草稿与分支上下文](../Feature/FEAT-007-文件草稿与分支上下文.md)下的用户故事；规格见 [PRD-001 CR-003](../../PRD/PRD-001-个人Agent界面需求.md#cr-003闭环需求规格待评审尚未实现)。

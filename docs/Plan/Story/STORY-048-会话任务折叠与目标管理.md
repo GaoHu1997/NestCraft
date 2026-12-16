@@ -1,3 +1,10 @@
+---
+id: STORY-048
+type: story
+title: "会话任务折叠与目标管理"
+parent: FEAT-011
+---
+
 # STORY-048：会话任务折叠与目标管理
 
 - 类型：用户故事；所属 [FEAT-011](../Feature/FEAT-011-会话历史与后台任务.md)。

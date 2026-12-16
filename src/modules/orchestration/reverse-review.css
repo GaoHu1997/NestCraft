@@ -1,0 +1,204 @@
+.reverse-review {
+  --rr-bg: var(--bg, #f5f6f8);
+  --rr-panel: var(--surface, #fff);
+  --rr-line: var(--line, #e4e7ec);
+  --rr-ink: var(--ink, #202630);
+  --rr-muted: var(--muted, #7a8492);
+  --rr-accent: var(--primary, #3972e8);
+  --rr-good: #157957;
+  --rr-warn: #97570d;
+  --rr-danger: #b94452;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--rr-ink);
+  background: var(--rr-bg);
+  font: 13px/1.6 var(--font, "Segoe UI", sans-serif);
+}
+
+.reverse-review,
+.reverse-review * { box-sizing: border-box; }
+.reverse-review button,
+.reverse-review input,
+.reverse-review textarea { font: inherit; }
+.reverse-review button { color: inherit; cursor: pointer; }
+.reverse-review button:disabled { cursor: not-allowed; opacity: .55; }
+.reverse-review :is(button, input, textarea, [tabindex]):focus-visible { outline: 2px solid var(--rr-accent); outline-offset: 2px; }
+.reverse-review h2,
+.reverse-review h3,
+.reverse-review h4,
+.reverse-review p { margin: 0; }
+
+.reverse-review-head,
+.reverse-review-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 22px;
+  flex: none;
+  background: var(--rr-panel);
+}
+
+.reverse-review-head { justify-content: space-between; border-bottom: 1px solid var(--rr-line); }
+.reverse-review-head h2 { font-size: 17px; font-weight: 650; letter-spacing: -.3px; }
+.reverse-review-head p { margin-top: 3px; color: var(--rr-muted); font-size: 12px; }
+.reverse-review-count { color: var(--rr-muted); font-size: 12px; white-space: nowrap; }
+
+.reverse-review-columns {
+  display: grid;
+  grid-template-columns: 272px minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.reverse-review-list,
+.reverse-review-detail,
+.reverse-review-preview {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.reverse-review-list { padding: 14px 11px; border-right: 1px solid var(--rr-line); }
+.reverse-review-list h3 { margin: 0 8px 9px; color: var(--rr-muted); font-size: 11px; font-weight: 550; }
+.reverse-review-list > button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 100%;
+  gap: 3px 6px;
+  margin: 3px 0;
+  padding: 9px 9px;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+}
+.reverse-review-list > button:hover { background: color-mix(in srgb, var(--rr-accent) 5%, var(--rr-panel)); }
+.reverse-review-list > button.active { border-color: color-mix(in srgb, var(--rr-accent) 35%, var(--rr-line)); background: color-mix(in srgb, var(--rr-accent) 8%, var(--rr-panel)); }
+.reverse-review-list > button strong { grid-column: 1 / -1; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.reverse-review-list > button small { color: var(--rr-muted); font-family: var(--mono, Consolas, monospace); font-size: 10px; overflow-wrap: anywhere; }
+
+.reverse-review-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--rr-accent) 9%, var(--rr-panel));
+  color: var(--rr-accent);
+  font-size: 10px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.reverse-review-badge.pending { background: color-mix(in srgb, #d69a34 12%, var(--rr-panel)); color: var(--rr-warn); }
+.reverse-review-badge.ambiguous { background: color-mix(in srgb, #d25762 12%, var(--rr-panel)); color: var(--rr-danger); }
+.reverse-review-badge.settled { background: color-mix(in srgb, #29a67d 11%, var(--rr-panel)); color: var(--rr-good); }
+
+.reverse-review-detail { padding: 20px 24px 28px; }
+.reverse-review-titleline { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.reverse-review-titleline small,
+.reverse-review-candidate > small,
+.reverse-review-versions small { color: var(--rr-muted); font-size: 11px; }
+.reverse-review-titleline h3 { margin-top: 4px; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.reverse-review-reason { margin-top: 8px !important; color: var(--rr-muted); font-size: 12px; overflow-wrap: anywhere; }
+.reverse-review-meta { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 6px 10px; margin: 14px 0; font-size: 11px; }
+.reverse-review-meta dt { color: var(--rr-muted); }
+.reverse-review-meta dd { margin: 0; overflow-wrap: anywhere; }
+.reverse-review-candidate,
+.reverse-review-field,
+.reverse-review-evidence { margin-top: 15px; padding: 12px 14px; border: 1px solid var(--rr-line); border-radius: 7px; background: var(--rr-panel); }
+.reverse-review-candidate p { margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reverse-review-candidate ul,
+.reverse-review-evidence ul { margin: 8px 0 0; padding-left: 20px; }
+.reverse-review-candidate li,
+.reverse-review-evidence li { margin: 4px 0; overflow-wrap: anywhere; }
+.reverse-review-field.changed { border-color: color-mix(in srgb, #d69a34 38%, var(--rr-line)); }
+.reverse-review-field h4,
+.reverse-review-evidence h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 9px; font-size: 12px; font-weight: 600; }
+.reverse-review-field h4 span { color: var(--rr-muted); font-size: 10px; font-weight: 400; }
+.reverse-review-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.reverse-review-versions > div { min-width: 0; padding: 9px; border: 1px solid var(--rr-line); border-radius: 5px; background: var(--rr-bg); }
+.reverse-review-versions pre,
+.reverse-review-preview-values pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.65 var(--font, "Segoe UI", sans-serif); }
+.reverse-review-decisions { min-width: 0; margin: 12px 0 0; padding: 10px 0 0; border: 0; border-top: 1px solid var(--rr-line); }
+.reverse-review-decisions legend { padding-right: 10px; font-size: 11px; font-weight: 600; }
+.reverse-review-options { display: flex; flex-wrap: wrap; gap: 9px 18px; }
+.reverse-review-options label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 11px; }
+.reverse-review-options input { margin: 0; accent-color: var(--rr-accent); }
+.reverse-review-decisions > small { display: block; margin-top: 9px; color: var(--rr-muted); font-size: 11px; }
+.reverse-review-blocked { margin: 0 0 9px !important; color: var(--rr-danger); font-size: 11px; }
+.reverse-review-merge { display: grid; gap: 5px; margin-top: 10px; font-size: 11px; }
+.reverse-review-merge textarea { width: 100%; min-height: 76px; resize: vertical; padding: 8px 10px; border: 1px solid var(--rr-line); border-radius: 5px; background: var(--rr-panel); color: var(--rr-ink); }
+.reverse-review-merge small { color: var(--rr-muted); }
+.reverse-review-merge button,
+.reverse-review-retry button { width: fit-content; padding: 5px 9px; border: 1px solid var(--rr-line); border-radius: 5px; background: var(--rr-panel); color: var(--rr-ink); font-size: 11px; }
+.reverse-review-retry { flex: none; padding: 0 22px 8px; }
+.reverse-review-equal { margin-top: 9px !important; color: var(--rr-muted); font-size: 11px; }
+.reverse-review-message,
+.reverse-review-readonly { flex: none; padding: 8px 22px; color: var(--rr-accent); background: color-mix(in srgb, var(--rr-accent) 7%, var(--rr-panel)); font-size: 11px; overflow-wrap: anywhere; }
+.reverse-review-message.error { color: var(--rr-danger); background: color-mix(in srgb, var(--rr-danger) 8%, var(--rr-panel)); }
+.reverse-review-foot { justify-content: space-between; border-top: 1px solid var(--rr-line); color: var(--rr-muted); font-size: 11px; }
+.reverse-review-foot > div { display: flex; gap: 8px; }
+.reverse-review-foot button,
+.reverse-review-empty button { min-height: 30px; padding: 5px 10px; border: 1px solid var(--rr-line); border-radius: 5px; background: var(--rr-panel); color: var(--rr-ink); font-size: 11px; }
+.reverse-review-foot button.primary { border-color: var(--rr-accent); background: var(--rr-accent); color: #fff; }
+.reverse-review-preview { flex: 1; padding: 17px 22px; }
+.reverse-review-preview-row { margin: 0 0 14px; padding: 0 0 14px; border-bottom: 1px solid var(--rr-line); }
+.reverse-review-preview-row > b { display: block; margin-bottom: 7px; font-size: 12px; overflow-wrap: anywhere; }
+.reverse-review-preview-row > p { color: var(--rr-muted); white-space: pre-wrap; }
+.reverse-review-preview-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.reverse-review-preview-values > div { min-width: 0; padding: 9px; border-radius: 5px; background: var(--rr-bg); }
+.reverse-review-preview-values small,
+.reverse-review-source { color: var(--rr-muted); font-size: 10px; }
+.reverse-review-source { display: block; margin-top: 7px; overflow-wrap: anywhere; }
+.reverse-review-plan-meta { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px 10px; margin: 0 0 18px; padding: 12px; border: 1px solid var(--rr-line); border-radius: 6px; background: var(--rr-panel); font: 10px/1.55 var(--mono, Consolas, monospace); }
+.reverse-review-plan-meta dt { color: var(--rr-muted); }
+.reverse-review-plan-meta dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.reverse-review-document { max-height: 360px; overflow: auto; margin: 9px 0 0; padding: 12px; border: 1px solid var(--rr-line); border-radius: 5px; background: var(--rr-panel); white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.65 var(--mono, Consolas, monospace); }
+.reverse-review-stale { margin-top: 8px !important; color: var(--rr-warn); font-size: 11px; }
+.reverse-review-evidence li { display: grid; gap: 2px; }
+.reverse-review-evidence li code { overflow-wrap: anywhere; font-size: 10px; }
+.reverse-review-evidence li small { color: var(--rr-muted); font-size: 10px; }
+.reverse-review-receipt { flex: none; padding: 9px 22px; border-bottom: 1px solid var(--rr-line); color: var(--rr-warn); background: color-mix(in srgb, #d69a34 8%, var(--rr-panel)); font-size: 11px; overflow-wrap: anywhere; }
+.reverse-review-receipt.success { color: var(--rr-good); background: color-mix(in srgb, #29a67d 8%, var(--rr-panel)); }
+.reverse-review-receipt.error { color: var(--rr-danger); background: color-mix(in srgb, #d25762 8%, var(--rr-panel)); }
+.reverse-review-receipt p { margin-top: 4px; }
+.reverse-review-receipt button { margin-top: 7px; padding: 4px 9px; border: 1px solid var(--rr-line); border-radius: 5px; background: var(--rr-panel); color: var(--rr-ink); }
+.reverse-review-empty { display: grid; flex: 1; min-height: 140px; align-content: center; justify-items: center; gap: 9px; padding: 26px; text-align: center; color: var(--rr-muted); }
+.reverse-review-empty strong { color: var(--rr-ink); font-size: 14px; }
+.reverse-review-empty p { max-width: 470px; }
+
+@media (max-width: 760px) {
+  .reverse-review-head,
+  .reverse-review-foot { align-items: flex-start; flex-wrap: wrap; padding: 10px 12px; gap: 7px; }
+  .reverse-review-head { flex-direction: column; }
+  .reverse-review-head h2 { font-size: 15px; }
+  .reverse-review-columns { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100px, 25%) minmax(180px, 1fr); }
+  .reverse-review-list { padding: 7px 8px; border-right: 0; border-bottom: 1px solid var(--rr-line); }
+  .reverse-review-list h3 { margin: 0 5px 4px; }
+  .reverse-review-list > button { grid-template-columns: minmax(0, 1fr) auto; padding: 6px; margin: 2px 0; }
+  .reverse-review-list > button strong { font-size: 11px; }
+  .reverse-review-list > button small { font-size: 9px; }
+  .reverse-review-detail { padding: 12px; }
+  .reverse-review-titleline h3 { font-size: 15px; }
+  .reverse-review-versions { grid-template-columns: minmax(0, 1fr); }
+  .reverse-review-options { gap: 8px 12px; }
+  .reverse-review-foot > span { flex: 1 1 100%; }
+  .reverse-review-foot > div { width: 100%; }
+  .reverse-review-foot button { flex: 1; white-space: normal; }
+  .reverse-review-preview { padding: 12px; }
+  .reverse-review-preview-values { grid-template-columns: minmax(0, 1fr); }
+  .reverse-review-plan-meta { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+  .reverse-review-plan-meta dd { margin-bottom: 6px; }
+  .reverse-review-receipt { padding: 8px 12px; }
+  .reverse-review-message,
+  .reverse-review-readonly { padding: 8px 12px; }
+  .reverse-review-retry { padding: 0 12px 8px; }
+}
+
+html[data-theme="dark"] .reverse-review { --rr-good: #72d8b6; --rr-warn: #f2b75d; --rr-danger: #f28590; }

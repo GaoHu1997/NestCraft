@@ -1,6 +1,6 @@
 ---
 id: STORY-055
-type: Story
+type: story
 parent: FEAT-020
 status: 设计中
 ---

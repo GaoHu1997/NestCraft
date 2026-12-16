@@ -1,3 +1,10 @@
+---
+id: STORY-108
+type: story
+title: "会话结束后台抽取任务"
+parent: FEAT-026
+---
+
 # STORY-108：会话结束后台抽取任务
 
 - 类型：用户故事（后台任务）

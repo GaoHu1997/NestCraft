@@ -1,3 +1,10 @@
+---
+id: STORY-171
+type: story
+title: "卡片抽取与证据锚点"
+parent: FEAT-045
+---
+
 # STORY-171：卡片抽取与证据锚点
 
 - 类型：用户故事；所属 [FEAT-045 知识卡片层](../Feature/FEAT-045-知识卡片层.md)／[CR-137](../../PRD/CR-137-知识卡片层与卡片盒语义网络.md)。

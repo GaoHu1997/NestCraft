@@ -210,11 +210,50 @@ fn draft_for_action_with_origin(
     Ok((store::project(conn, intent.project_id, None)?, draft))
 }
 
+/// Append only the reverse business baseline; never inventory or freeze source again.
+/// Callers have already resolved and authorized the project root outside the DB lock.
+pub(super) fn append_reverse_baseline(
+    root: &str,
+    definition: &FlowDefinition,
+    snapshots: &mut Value,
+    project_id: Option<&str>,
+) -> Result<(), String> {
+    match super::reverse_augmentation::mode(definition)? {
+        "augment-existing" => {
+            snapshots["__requirementsBaseline"] = if let Some(pid) = project_id {
+                super::reverse_augmentation::capture_baseline_for_project(std::path::Path::new(root), pid)?
+            } else {
+                super::reverse_augmentation::capture_baseline(std::path::Path::new(root))?
+            };
+            snapshots["__reverseMode"] = json!("augment-existing");
+        }
+        "source-only" => snapshots["__reverseMode"] = json!("source-only"),
+        _ => (),
+    }
+    Ok(())
+}
+
+/// Check T0 originals again immediately before persisting a manual run.
+/// No DB access here: the caller holds its existing transaction/project checks.
+pub(super) fn verify_reverse_baseline(root: &str, snapshots: &Value) -> Result<(), String> {
+    if snapshots["__reverseMode"] != "augment-existing" {
+        return Ok(());
+    }
+    let root = std::path::Path::new(root);
+    let baseline = super::reverse_augmentation::load_baseline(root, snapshots)?;
+    let sources = crate::commands::projects::collect_requirement_sources(root)?;
+    if !sources.complete || json!(sources.manifest_hash) != baseline["sources"]["manifestHash"] {
+        return Err("reverse_augmentation_invalid: baseline changed before run creation".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn capture_inputs(
     root: &str,
     definition: &FlowDefinition,
 ) -> Result<(Value, Option<SourceScope>, Option<scope::FrozenScope>), String> {
     let mut snapshots = files::snapshots(root, definition)?;
+    append_reverse_baseline(root, definition, &mut snapshots, None)?;
     if !definition.uses_project_source() {
         return Ok((snapshots, None, None));
     }
@@ -226,8 +265,12 @@ pub(crate) fn capture_inputs(
     snapshots["__sourceScope"] = json!({
         "manifestHash":source.manifest_hash, "fileCount":source.file_count,
         "totalBytes":source.total_bytes, "paths":source.paths, "excludedDirs":source.excluded_dirs,
+        "excludedSources":source.excluded_sources,
         "generatedAt":source.generated_at, "snapshotId":frozen.id,
     });
+    if runtime::uses_frozen_facts(definition) && snapshots["__reverseMode"] == "augment-existing" {
+        snapshots["__sourceScope"]["branchBinding"] = json!(super::reverse_scan_priority::branch_binding(std::path::Path::new(root)));
+    }
     snapshots["__reverseSources"] = frozen.evidence_files.clone();
     Ok((snapshots, Some(source), Some(frozen)))
 }

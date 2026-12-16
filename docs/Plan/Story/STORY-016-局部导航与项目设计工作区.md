@@ -1,3 +1,10 @@
+---
+id: STORY-016
+type: story
+title: "局部导航与项目设计工作区"
+parent: FEAT-004
+---
+
 # STORY-016：局部导航与项目设计工作区
 
 ## CR-027：四分类设计资料工作区

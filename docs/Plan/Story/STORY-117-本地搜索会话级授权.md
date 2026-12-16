@@ -1,3 +1,10 @@
+---
+id: STORY-117
+type: story
+title: "本地搜索会话级授权"
+parent: FEAT-027
+---
+
 # STORY-117：本地搜索会话级授权
 
 - 类型：用户故事（行为变更）

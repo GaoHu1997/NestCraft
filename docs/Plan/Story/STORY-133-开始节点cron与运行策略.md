@@ -1,3 +1,10 @@
+---
+id: STORY-133
+type: story
+title: "开始节点 cron 与运行策略"
+parent: FEAT-031
+---
+
 # STORY-133：开始节点 cron 与运行策略
 
 - 类型：用户故事；唯一父项 [FEAT-031](../Feature/FEAT-031-流程编排与定时触发.md)；[CR-121](../../PRD/CR-121-任务编排与定时流程.md)。

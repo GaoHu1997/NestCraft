@@ -1,3 +1,10 @@
+---
+id: STORY-121
+type: story
+title: "旧版Office分页查看"
+parent: FEAT-009
+---
+
 # STORY-121：旧版Office分页查看
 
 - 唯一归属：[FEAT-009](../Feature/FEAT-009-知识库目录与正文阅读.md)。主代理负责；P0；状态：待验收。用户价值：直接查看旧版 Office 原件。

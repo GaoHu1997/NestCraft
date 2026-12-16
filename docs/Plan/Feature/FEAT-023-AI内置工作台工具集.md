@@ -1,3 +1,10 @@
+---
+id: FEAT-023
+type: feature
+title: "AI 内置工作台工具集"
+parent: EPIC-006
+---
+
 # FEAT-023：AI 内置工作台工具集
 
 > CR-148：STORY-079可信内置MCP必需初始化／有界启动配置已修改；真实普通Codex首次整链暴露IMAGE_ARTIFACT_SCOPE_DENIED，尚未证明根因或修复。仅非测试Debug增加无敏感信息阶段码，release／单测及全部校验不变。最后活性RPC启动窗口修正保留全部租约／身份护栏及返回前撤销／到期复检，最终Debug候选bacbec58…已在真实普通Codex父会话中发现并调用workbench.get_context、回收三CLI结果；六组本地确定性上游测试通过，完整视觉／真实供应商仍未验。本增量验证中，不把手工MCP或单测数量代签整范围验收。[需求](../../PRD/CR-148-CLI工具派发与输入交互修复.md)／[实际验证](../../Test/REPORT-CR148-修复与隔离验证.md)。

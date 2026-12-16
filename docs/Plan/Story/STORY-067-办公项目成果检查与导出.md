@@ -1,3 +1,10 @@
+---
+id: STORY-067
+type: story
+title: "办公项目成果检查与导出"
+parent: FEAT-006
+---
+
 # STORY-067：办公项目成果检查与导出
 
 - 类型：用户故事／需求设计。

@@ -1,3 +1,10 @@
+---
+id: STORY-104
+type: story
+title: "记忆数据层与迁移"
+parent: FEAT-026
+---
+
 # STORY-104：记忆数据层与迁移
 
 - 类型：用户故事（基础设施）

@@ -23,3 +23,6 @@ html[data-theme="dark"] .node.success .node-state,html[data-theme="dark"] .badge
 /* reverse-six-step-v1：仅新增逆向阶段标识，继承原生滚动与700ms显隐。 */
 .reverse-stage{position:absolute;font-size:11px;font-weight:600;color:var(--primary);padding:1px 8px;background:var(--surface);border-radius:4px;pointer-events:none;white-space:nowrap}
 .reverse-review-result{border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:12px}.reverse-review-result p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+/* R4只补节点内分页状态，保持原壳及共享700ms滚动，不恢复历史右栏。 */
+.r4-evidence code{font-size:10px;overflow-wrap:anywhere}.r4-evidence p{margin:9px 0}.r4-evidence{min-width:0}.node.partial,.node.incomplete,.node.stale{border-color:#d69a34}.node.partial .node-state,.node.incomplete .node-state,.node.stale .node-state{color:var(--muted)}.badge.partial,.badge.incomplete,.badge.stale{color:var(--ink);background:color-mix(in srgb,#d69a34 13%,transparent)}
+@media(max-width:720px){.reverse-stage{font-size:10px}.canvas-top .canvas-tools{flex-wrap:wrap}.canvas-tools select{max-width:160px}.alert{padding:9px 12px}.canvas-bottom span{overflow-wrap:anywhere}.canvas-bottom span:last-child{white-space:nowrap}}
