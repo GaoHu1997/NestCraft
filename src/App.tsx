@@ -19,7 +19,6 @@ import { HostList, observeServerChanges } from "@/modules/servers/HostList";
 import { osLabel, osLogoSrc } from "@/modules/servers/hostVisual";
 import { OperationApprovals, reconcilePendingApprovals, type ApprovalReceipt } from "@/modules/servers/OperationApproval";
 import { requestDeploymentSelection } from "@/modules/servers/deploymentSelection";
-import { SettingsCenter } from "@/modules/settings";
 import { UpdateBadge } from "@/modules/update/UpdateBadge";
 import "@/modules/servers/servers.css";
 
@@ -29,6 +28,9 @@ const KnowledgeHome = lazy(() => import("@/modules/knowledge/KnowledgeHome").the
 const KnowledgeReader = lazy(() => import("@/modules/knowledge/Reader").then(module => ({ default: module.Reader })));
 const ServerWorkbench = lazy(() => import("@/modules/servers").then(module => ({ default: module.Workbench })));
 const ChatPanel = lazy(() => import("@/modules/chat/ChatPanel").then(module => ({ default: module.ChatPanel })));
+/* CR-163：设置中心默认关闭，其 10 个设置子页原本被打进首屏 App chunk（约 394KB 的主因之一）。
+   改为按需加载：未打开设置时不下载，也不解析这些模块。 */
+const SettingsCenter = lazy(() => import("@/modules/settings").then(module => ({ default: module.SettingsCenter })));
 
 const NAV_ITEMS = [
   // CR-078：主菜单「工作台」更名「概览」，路由键 workbench 保持不变；图标 grid → layout。
@@ -42,6 +44,18 @@ export default function App() {
   const { route, go, openObject, windows, activateWindow, closeWindow, settingsOpen, setSettingsOpen, theme, toggleTheme } = useApp();
   const chrome = useWindowChrome();
   const [settingsTab, setSettingsTab] = useState("general");
+  const [settingsPlugin, setSettingsPlugin] = useState<import("@/modules/settings/pluginStore").PluginKind | null>(null);
+  useEffect(() => {
+    const onOpenSettings = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: string; plugin?: "onlyoffice" | "model" }>).detail;
+      if (!detail?.tab) return;
+      setSettingsTab(detail.tab);
+      setSettingsPlugin(detail.plugin ?? null);
+      setSettingsOpen(true);
+    };
+    window.addEventListener("app:open-settings", onOpenSettings);
+    return () => window.removeEventListener("app:open-settings", onOpenSettings);
+  }, [setSettingsOpen]);
   const [projects, setProjects] = useState<api.Project[]>([]);
   const [libraries, setLibraries] = useState<api.KnowledgeLibrary[]>([]);
   const [hosts, setHosts] = useState<api.ServerHost[]>([]);
@@ -68,11 +82,18 @@ export default function App() {
   const navigation = usePaneWidth("home", "navigation", { default: 224, min: 176, max: 320, side: "left", containerRef: bodyRef, minCenter: 480, disabled: routeKey(route) !== "home" });
 
   const hostRefreshSequence = useRef(0);
+  const hostRefreshTimer = useRef<number | null>(null);
+  /* CR-163：挂载时 `refresh()` 与 `observeServerChanges` 的订阅对账会各发一次
+     `server_list`。150ms 去抖把同一批刷新合并成一次请求。 */
   const refreshHosts = useCallback(() => {
-    const sequence = ++hostRefreshSequence.current;
-    void api.serverList().then(list => {
-      if (sequence === hostRefreshSequence.current) setHosts(list);
-    }).catch(() => {});
+    if (hostRefreshTimer.current !== null) window.clearTimeout(hostRefreshTimer.current);
+    hostRefreshTimer.current = window.setTimeout(() => {
+      hostRefreshTimer.current = null;
+      const sequence = ++hostRefreshSequence.current;
+      void api.serverList().then(list => {
+        if (sequence === hostRefreshSequence.current) setHosts(list);
+      }).catch(() => {});
+    }, 150);
   }, []);
 
   useEffect(() => {
@@ -104,7 +125,11 @@ export default function App() {
   }, [refresh]);
 
   useEffect(() => {
-    void import("@/modules/office/office-seed").then(module => module.ensureOfficeDemoProjects()).then(refresh).catch(() => {});
+    /* CR-163：已播种时 `ensureOfficeDemoProjects()` 解析为 false，不再触发整屏 refresh。 */
+    void import("@/modules/office/office-seed")
+      .then(module => module.ensureOfficeDemoProjects())
+      .then(changed => { if (changed) refresh(); })
+      .catch(() => {});
   }, [refresh]);
 
   useEffect(() => onLocate(detail => {
@@ -132,12 +157,18 @@ export default function App() {
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
-  /* CR-059 二期：轮询待审批命令（3 秒）。失败静默——审批不是主流程，不打扰用户。 */
+  /* CR-059 二期：轮询待审批命令。失败静默——审批不是主流程，不打扰用户。
+     CR-163：原实现无条件每 3 秒查询一次 SQLite（后端还会顺带做过期清理写操作）。
+     现在窗口不可见时跳过，队列为空时降到 10 秒，恢复可见立刻补一次。 */
   useEffect(() => {
     let alive = true;
     let requested = 0;
     let applied = 0;
-    const poll = () => {
+    let timer: number | null = null;
+    const schedule = (delay: number) => { if (alive) timer = window.setTimeout(() => poll(), delay); };
+    function poll() {
+      timer = null;
+      if (document.visibilityState === "hidden") { schedule(5000); return; }
       const sequence = ++requested;
       const revision = approvalRevision.current;
       api.serverPendingApprovals()
@@ -149,12 +180,22 @@ export default function App() {
           if (list.some(item => !observedApprovals.current.has(item.id))) setApprovalQueueOpen(true);
           observedApprovals.current = new Set(list.map(item => item.id));
           setApprovals(previous => reconcilePendingApprovals(previous, list, approvalInFlight.current));
+          schedule(list.length ? 3000 : 10000);
         })
-        .catch(() => { if (alive) setApprovalLoadState("error"); });
+        .catch(() => { if (alive) { setApprovalLoadState("error"); schedule(10000); } });
+    }
+    const onVisible = () => {
+      if (!alive || document.visibilityState !== "visible") return;
+      if (timer !== null) { window.clearTimeout(timer); timer = null; }
+      poll();
     };
     poll();
-    const timer = window.setInterval(poll, 3000);
-    return () => { alive = false; window.clearInterval(timer); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [approvalReload]);
 
   const decideApproval = async (item: api.PendingApproval, decision: "approve" | "reject") => {
@@ -263,7 +304,7 @@ export default function App() {
           ))}
           {/* CR-070：侧栏「当前项目」「快捷入口」分区删除；仅保留工作空间导航与底部头像入口。 */}
           <span className="cr51-avatar-frame nc-side-avatar-frame">
-            <button className="nc-side-user" onClick={() => setSettingsOpen(true)} aria-label="设置与账户">
+            <button className="nc-side-user" onClick={() => { setSettingsPlugin(null); setSettingsOpen(true); }} aria-label="设置与账户">
               <UserAvatar size={30} photo={avatarPhoto} /><span className="grow"><b>{profile.name}</b><small>{profile.role}</small></span><Icon name="settings" size={15} />
             </button>
             <AvatarHoverEdit style={normalizeAvatarStyle(avatarStyle)} photo={avatarPhoto}
@@ -274,14 +315,14 @@ export default function App() {
         <main className="main nc-main">
           <div className="nc-window-content">
             {windows.map(window => <section key={window.key} className="nc-window-pane" hidden={routeKey(route) !== window.key}>
-              <WindowContent route={window.route} visible={routeKey(route) === window.key} />
+              <WindowContent route={window.route} visible={routeKey(route) === window.key} projects={projects} />
             </section>)}
           </div>
           {preview && <div className="nc-preview-note">合成仿真 · 隔离内存数据，不连接真实 CLI／SSH／供应商</div>}
         </main>
         {!detail && <div className="pane-controls"><PaneToggle pane={navigation} label="管理导航" /></div>}
       </div>
-      {settingsOpen && <SettingsCenter initialTab={settingsTab} onOpenTab={setSettingsTab} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <Suspense fallback={null}><SettingsCenter initialTab={settingsTab} initialPlugin={settingsPlugin} onOpenTab={setSettingsTab} onClose={() => { setSettingsPlugin(null); setSettingsOpen(false); }} /></Suspense>}
       {searchOpen && <Modal title="搜索项目、需求、文档" onClose={() => setSearchOpen(false)} width={620}>
         <input className="input" autoFocus placeholder="搜索项目名称" value={search} onChange={event => setSearch(event.target.value)} />
         <div className="nc-search-results">{projects.filter(project => project.name.toLowerCase().includes(search.toLowerCase())).map(project => <button key={project.id} className="nc-list-row" onClick={() => {
@@ -330,29 +371,31 @@ class DeferredContent extends Component<{ children: ReactNode }, { failed: boole
   }
 }
 
-function WindowContent({ route, visible }: { route: Route; visible: boolean }) {
-  if (route.page === "project") return <DeferredContent><ProjectWindow projectId={route.projectId} tab={route.tab} visible={visible} /></DeferredContent>;
+function WindowContent({ route, visible, projects }: { route: Route; visible: boolean; projects: api.Project[] }) {
+  /* CR-163：把顶层已加载的项目快照直接传给窗口，避免进入项目时再发一次 `list_projects`
+     才能挂载页签（原实现 App / ProjectWindow / ProjectWorkspace 各拉一次，形成串行瀑布流）。 */
+  if (route.page === "project") return <DeferredContent><ProjectWindow projectId={route.projectId} tab={route.tab} visible={visible} initialProject={projects.find(project => project.id === route.projectId) ?? null} /></DeferredContent>;
   if (route.page === "knowledge-lib") return <DeferredContent><KnowledgeReader libId={route.libId} noteId={route.noteId} visible={visible} /></DeferredContent>;
   if (route.page === "server") return <DeferredContent><ServerWorkbench hostId={route.hostId} visible={visible} /></DeferredContent>;
-  return <HomeWindow page={route.page} />;
+  return <HomeWindow page={route.page} projects={projects} />;
 }
 
 type HomePage = Extract<Route, { page: "workbench" | "projects" | "knowledge" | "servers" }>["page"];
 
-function HomeWindow({ page }: { page: HomePage }) {
+function HomeWindow({ page, projects }: { page: HomePage; projects: api.Project[] }) {
   const [visited, setVisited] = useState<HomePage[]>(["workbench"]);
   if (!visited.includes(page)) setVisited([...visited, page]);
   return <div className="nc-home-window">
     <section hidden={page !== "workbench"}><OverviewHome /></section>
-    {visited.includes("projects") && <section hidden={page !== "projects"}><DeferredContent><ProjectHome /></DeferredContent></section>}
+    {visited.includes("projects") && <section hidden={page !== "projects"}><DeferredContent><ProjectHome initialProjects={projects} /></DeferredContent></section>}
     {visited.includes("knowledge") && <section hidden={page !== "knowledge"}><DeferredContent><KnowledgeHome /></DeferredContent></section>}
     {visited.includes("servers") && <section hidden={page !== "servers"}><HostList /></section>}
   </div>;
 }
 
-function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Extract<Route, { page: "project" }>["tab"]; visible: boolean }) {
+function ProjectWindow({ projectId, tab, visible, initialProject }: { projectId: string; tab: Extract<Route, { page: "project" }>["tab"]; visible: boolean; initialProject: api.Project | null }) {
   const { aiVisible, aiWidth, setAiWidth, projectAiOverlay, featureTargets } = useApp();
-  const [project, setProject] = useState<api.Project | null>(null);
+  const [project, setProject] = useState<api.Project | null>(initialProject);
   const officeVersion = useOfficeVersion();
   const [chatController, setChatController] = useState<ChatController | null>(null);
   const [workbenchChatSlot, setWorkbenchChatSlot] = useState<HTMLDivElement | null>(null);
@@ -376,10 +419,11 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Ex
     maxAvailable: projectAiOverlay ? () => Math.min(window.innerWidth <= 720 ? 372 : 392, Math.max(0, window.innerWidth - 70)) : undefined,
     visible: preferences.visible, disabled: !visible });
   useEffect(() => {
+    if (initialProject) { setProject(initialProject); return; }
     let alive = true;
     api.listProjects().then(projects => { if (alive) setProject(projects.find(project => project.id === projectId) ?? null); }).catch(() => {});
     return () => { alive = false; };
-  }, [projectId]);
+  }, [projectId, initialProject]);
   useEffect(() => {
     if (!visible) return;
     setAiWidth(ai.preferred);
@@ -414,7 +458,7 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Ex
           restoreSidebarDraft.current = !showSidebar;
         }
       }}>
-      <div className="nc-project-content"><ProjectWorkspace projectId={projectId} tab={tab} visible={visible} chatController={chatController} chatSlotRef={setWorkbenchChatSlot} /></div>
+      <div className="nc-project-content"><ProjectWorkspace projectId={projectId} tab={tab} visible={visible} initialProject={project} chatController={chatController} chatSlotRef={setWorkbenchChatSlot} /></div>
       {project && <aside {...ai.paneProps} hidden={!showSidebar} className={`${ai.paneProps.className} nc-chat-host`} style={ai.style}>
         <ResizeHandle pane={ai} label="AI 侧栏" />
         <div ref={setSidebarChatSlot} className="project-chat-slot" data-project-chat-slot="sidebar" />
@@ -428,4 +472,3 @@ function ProjectWindow({ projectId, tab, visible }: { projectId: string; tab: Ex
     </div>
   );
 }
-

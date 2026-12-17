@@ -1,12 +1,12 @@
 //! CR-139 / STORY-175：外部 CLI 的受管模型与原生认证配置。
+use crate::commands::executor_capabilities::{self, ProviderSelection};
 use crate::commands::model_route::ModelApi;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::collections::BTreeMap;
-use crate::commands::executor_capabilities::{self, ProviderSelection};
 use tauri::Url;
 
 const STAGING: &str = "provider-config.pending";
@@ -38,36 +38,74 @@ pub(crate) struct PlatformToolsConfig {
 }
 
 impl PlatformToolsConfig {
-    pub(crate) fn activate(&self) { if let Some(bridge) = &self.bridge { bridge.activate(); } }
-    pub(crate) async fn finish(&self) { if let Some(bridge) = &self.bridge { bridge.finish().await; } }
+    pub(crate) fn activate(&self) {
+        if let Some(bridge) = &self.bridge {
+            bridge.activate();
+        }
+    }
+    pub(crate) async fn finish(&self) {
+        if let Some(bridge) = &self.bridge {
+            bridge.finish().await;
+        }
+    }
 }
 
 pub(crate) fn prepare_platform_tools(
-    app: &tauri::AppHandle, session_id: &str, project_id: Option<&str>, permission: Option<&str>,
-    channel: &tauri::ipc::Channel<serde_json::Value>, abort: tokio::sync::watch::Receiver<bool>,
+    app: &tauri::AppHandle,
+    session_id: &str,
+    project_id: Option<&str>,
+    permission: Option<&str>,
+    channel: &tauri::ipc::Channel<serde_json::Value>,
+    abort: tokio::sync::watch::Receiver<bool>,
 ) -> Result<PlatformToolsConfig, String> {
     let root = crate::storage_layout::root()?;
     let mut rows = super::enabled_mcp_servers()?;
     let mut bridge = None;
-    if let Some((dir, project, feature)) = super::built_in_workbench_config(app, project_id, None)? {
-        rows = super::merge_built_in_workbench(rows, &dir, project.as_deref(), feature.as_deref(), Some(session_id));
-        let turn = crate::commands::chat::browser_turn(session_id).ok_or("平台工具缺少活跃会话轮次")?;
-        let context = crate::commands::ai_tools::ToolContext { project_id: project_id.map(str::to_owned),
-            data_dir: root, execution_feature_id: None, session_id: Some(session_id.to_owned()) };
+    if let Some((dir, project, feature)) = super::built_in_workbench_config(app, project_id, None)?
+    {
+        rows = super::merge_built_in_workbench(
+            rows,
+            &dir,
+            project.as_deref(),
+            feature.as_deref(),
+            Some(session_id),
+        );
+        let turn =
+            crate::commands::chat::browser_turn(session_id).ok_or("平台工具缺少活跃会话轮次")?;
+        let context = crate::commands::ai_tools::ToolContext {
+            project_id: project_id.map(str::to_owned),
+            data_dir: root,
+            execution_feature_id: None,
+            session_id: Some(session_id.to_owned()),
+        };
         let authority = crate::commands::cli_ssh_approval::CliApprovalBridge::start(
-            context, &turn, permission, None, channel.clone(), abort,
+            context,
+            &turn,
+            permission,
+            None,
+            channel.clone(),
+            abort,
         )?;
-        if let Some(workbench) = rows.iter_mut().find(|row| row.builtin) { workbench.env.extend(authority.environment()); }
+        if let Some(workbench) = rows.iter_mut().find(|row| row.builtin) {
+            workbench.env.extend(authority.environment());
+        }
         bridge = Some(authority);
     }
-    let (mcp_servers, allowed_patterns, fingerprint) = platform_tool_projection(&rows, &|server|
-        crate::commands::capabilities::mcp_http_authorization(app, &server.id)
-    )?;
-    Ok(PlatformToolsConfig { mcp_servers, allowed_patterns, fingerprint, bridge })
+    let (mcp_servers, allowed_patterns, fingerprint) =
+        platform_tool_projection(&rows, &|server| {
+            crate::commands::capabilities::mcp_http_authorization(app, &server.id)
+        })?;
+    Ok(PlatformToolsConfig {
+        mcp_servers,
+        allowed_patterns,
+        fingerprint,
+        bridge,
+    })
 }
 
 fn platform_tool_projection(
-    rows: &[super::McpRow], token_of: &dyn Fn(&super::McpRow) -> Result<Option<String>, String>,
+    rows: &[super::McpRow],
+    token_of: &dyn Fn(&super::McpRow) -> Result<Option<String>, String>,
 ) -> Result<(Vec<serde_json::Value>, Vec<String>, String), String> {
     use sha2::{Digest, Sha256};
     let mut servers = Vec::new();
@@ -77,41 +115,76 @@ fn platform_tool_projection(
     for row in rows {
         // Kimi 折叠连续下划线并把完整工具名限制为 64 字符。拒绝会截断前缀、
         // 发生归一化碰撞或冒充无工具哨兵的名字。
-        if row.name.is_empty() || row.name.len() > 48 || row.name.contains("__")
+        if row.name.is_empty()
+            || row.name.len() > 48
+            || row.name.contains("__")
             || row.name.eq_ignore_ascii_case("nestcraft_disabled")
-            || !row.name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-            || !names.insert(row.name.to_ascii_lowercase()) { return Err("平台MCP名称无效或重复".into()); }
+            || !row
+                .name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            || !names.insert(row.name.to_ascii_lowercase())
+        {
+            return Err("平台MCP名称无效或重复".into());
+        }
         // 同一个平台服务器使用稳定的私有工具前缀，避免 MiMo 的 `<server>_`
         // 通配许可恰好命中 `read_image` 等内置工具。
         let alias = format!("nc-{}", row.name);
         let server = match row.transport.as_str() {
             "stdio" => {
-                let command = row.command.as_deref().filter(|value| !value.trim().is_empty()).ok_or("平台MCP缺少启动入口")?;
+                let command = row
+                    .command
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or("平台MCP缺少启动入口")?;
                 let resolved = crate::util::resolve_command(command);
-                if !Path::new(&resolved).is_absolute() { return Err("平台MCP入口无法解析为绝对路径".into()); }
+                if !Path::new(&resolved).is_absolute() {
+                    return Err("平台MCP入口无法解析为绝对路径".into());
+                }
                 let resolved = native_path(Path::new(&resolved)).map_err(|e| e.to_string())?;
                 json!({"name":alias,"command":resolved,"args":row.args,"env":row.env.iter().map(|(name,value)| json!({"name":name,"value":value})).collect::<Vec<_>>()})
             }
             "http" | "sse" => {
                 let url = row.url.as_deref().ok_or("平台MCP缺少URL")?;
-                validate_provider_target("platform-mcp", "tools", url).map_err(|_| "平台MCP URL无效")?;
+                validate_provider_target("platform-mcp", "tools", url)
+                    .map_err(|_| "平台MCP URL无效")?;
                 let token = super::http_mcp_token(row, token_of)?;
-                let headers = token.map(|token| vec![json!({"name":"Authorization","value":format!("Bearer {token}")})]).unwrap_or_default();
+                let headers = token
+                    .map(|token| {
+                        vec![json!({"name":"Authorization","value":format!("Bearer {token}")})]
+                    })
+                    .unwrap_or_default();
                 json!({"type":row.transport,"name":alias,"url":url,"headers":headers})
             }
             _ => return Err("平台MCP传输尚不受支持".into()),
         };
-        let stable_env = row.env.iter().filter(|(key, _)| {
-            use crate::commands::cli_ssh_approval::{TOKEN_ENV, URL_ENV};
-            !row.builtin || !matches!(key.as_str(), TOKEN_ENV | URL_ENV
-                | "NESTCRAFT_BROWSER_PORT" | "NESTCRAFT_BROWSER_TOKEN" | "NESTCRAFT_BROWSER_SESSION")
-        }).collect::<BTreeMap<_, _>>();
+        let stable_env = row
+            .env
+            .iter()
+            .filter(|(key, _)| {
+                use crate::commands::cli_ssh_approval::{TOKEN_ENV, URL_ENV};
+                !row.builtin
+                    || !matches!(
+                        key.as_str(),
+                        TOKEN_ENV
+                            | URL_ENV
+                            | "NESTCRAFT_BROWSER_PORT"
+                            | "NESTCRAFT_BROWSER_TOKEN"
+                            | "NESTCRAFT_BROWSER_SESSION"
+                    )
+            })
+            .collect::<BTreeMap<_, _>>();
         identities.push(json!({"id":row.id,"name":alias,"transport":row.transport,"command":server.get("command"),"args":row.args,"env":stable_env,"url":row.url,"authMode":row.auth_mode,"authStatus":row.auth_status}));
         patterns.push(format!("mcp__{alias}__*"));
         servers.push(server);
     }
-    if patterns.is_empty() { patterns.push(NO_PLATFORM_TOOLS.into()); }
-    let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&identities).map_err(|_| "平台工具指纹失败")?));
+    if patterns.is_empty() {
+        patterns.push(NO_PLATFORM_TOOLS.into());
+    }
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&identities).map_err(|_| "平台工具指纹失败")?)
+    );
     Ok((servers, patterns, fingerprint))
 }
 pub(crate) fn prepare_provider(
@@ -121,29 +194,95 @@ pub(crate) fn prepare_provider(
     permission: Option<&str>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<ExternalProviderConfig, String> {
-    prepare_provider_with_tools(selection, data_root, session_id, permission, app, &[NO_PLATFORM_TOOLS.into()])
+    prepare_provider_with_tools(
+        selection,
+        data_root,
+        session_id,
+        permission,
+        app,
+        &[NO_PLATFORM_TOOLS.into()],
+    )
 }
 
 pub(crate) fn prepare_provider_with_tools(
-    selection: &ProviderSelection, data_root: &Path, session_id: &str, permission: Option<&str>,
-    app: Option<&tauri::AppHandle>, allowed_patterns: &[String],
+    selection: &ProviderSelection,
+    data_root: &Path,
+    session_id: &str,
+    permission: Option<&str>,
+    app: Option<&tauri::AppHandle>,
+    allowed_patterns: &[String],
 ) -> Result<ExternalProviderConfig, String> {
-    let expected_mode = executor_capabilities::validate_configuration_permission(
-        &selection.executor_id, permission,
-    )?;
-    if !valid_field(session_id, 1024) { return Err("invalidSessionIdentity".into()); }
-    let (base, secret) = if let Some(candidate) = &selection.route_candidate {
-        let target = crate::commands::model_routing_gateway::endpoint_for_session(
-            app.cloned().ok_or("routeApplicationRequired")?, session_id,
+    prepare_provider_with_endpoint(selection, data_root, session_id, permission, app, allowed_patterns, None)
+}
+
+/// An orchestration attempt owns its route lease; it is never an ordinary chat session.
+/// The existing provider/configuration writer remains the only implementation.
+pub(crate) fn prepare_provider_with_tools_for_attempt(
+    selection: &ProviderSelection,
+    data_root: &Path,
+    attempt_id: &str,
+    permission: Option<&str>,
+    app: &tauri::AppHandle,
+    allowed_patterns: &[String],
+    cancel: &tokio::sync::watch::Receiver<bool>,
+) -> Result<(ExternalProviderConfig, Option<crate::commands::model_routing_gateway::SubagentRouteLease>), String> {
+    if *cancel.borrow() || cancel.has_changed().is_err() {
+        return Err("cancelled：编排执行已停止".into());
+    }
+    let (endpoint, lease) = if let Some(candidate) = &selection.route_candidate {
+        let (target, lease) = crate::commands::model_routing_gateway::endpoint_for_subagent(
+            app.clone(), attempt_id, attempt_id, 1, cancel,
         )?;
         target.register_model(candidate.clone());
         let base = target.cli_base_url(if selection.model_api == ModelApi::AnthropicMessages { "claude" } else { "grok" });
+        (Some((base, target.token)), Some(lease))
+    } else {
+        (None, None)
+    };
+    let config = prepare_provider_with_endpoint(selection, data_root, attempt_id, permission, Some(app), allowed_patterns, endpoint)?;
+    Ok((config, lease))
+}
+
+fn prepare_provider_with_endpoint(
+    selection: &ProviderSelection,
+    data_root: &Path,
+    session_id: &str,
+    permission: Option<&str>,
+    app: Option<&tauri::AppHandle>,
+    allowed_patterns: &[String],
+    endpoint: Option<(String, String)>,
+) -> Result<ExternalProviderConfig, String> {
+    let expected_mode = executor_capabilities::validate_configuration_permission(
+        &selection.executor_id,
+        permission,
+    )?;
+    if !valid_field(session_id, 1024) {
+        return Err("invalidSessionIdentity".into());
+    }
+    let (base, secret) = if let Some(endpoint) = endpoint {
+        endpoint
+    } else if let Some(candidate) = &selection.route_candidate {
+        let target = crate::commands::model_routing_gateway::endpoint_for_session(
+            app.cloned().ok_or("routeApplicationRequired")?,
+            session_id,
+        )?;
+        target.register_model(candidate.clone());
+        let base = target.cli_base_url(if selection.model_api == ModelApi::AnthropicMessages {
+            "claude"
+        } else {
+            "grok"
+        });
         (base, target.token)
     } else {
-        let secret = selection.secret_ref.as_deref()
+        let secret = selection
+            .secret_ref
+            .as_deref()
             .and_then(|reference| super::read_secret_from(data_root, reference))
             .ok_or("providerAuthenticationRequired：供应商密钥不可读取，请重新保存")?;
-        (selection.base_url.clone().ok_or("modelAddressMissing")?, secret)
+        (
+            selection.base_url.clone().ok_or("modelAddressMissing")?,
+            secret,
+        )
     };
     validate_credential(&secret).map_err(|error| error.to_string())?;
     // 复用严格 URL/标识校验，绝不将无效地址或密钥原值写进错误。
@@ -154,66 +293,148 @@ pub(crate) fn prepare_provider_with_tools(
     let native_profile = native_path(&profile).map_err(|error| error.to_string())?;
     let mut env = BTreeMap::new();
     env.insert(KEY_ENV.into(), secret.clone());
-    for name in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+    for name in [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ] {
         env.insert(name.into(), native_profile.clone());
     }
     let mut config = ExternalProviderConfig {
-        env, args: Vec::new(), expected_model: String::new(),
-        expected_effort: selection.selected_effort.clone(), expected_mode,
-        profile_dir: profile.clone(), configuration_fingerprint: selection.configuration_fingerprint.clone(),
-        strip_prefixes: vec!["MIMOCODE_".into(), "DSH_".into(), "KIMI_".into(), "DEEPSEEK_".into(), "NESTCRAFT_PROVIDER_".into()],
+        env,
+        args: Vec::new(),
+        expected_model: String::new(),
+        expected_effort: selection.selected_effort.clone(),
+        expected_mode,
+        profile_dir: profile.clone(),
+        configuration_fingerprint: selection.configuration_fingerprint.clone(),
+        strip_prefixes: vec![
+            "MIMOCODE_".into(),
+            "DSH_".into(),
+            "KIMI_".into(),
+            "DEEPSEEK_".into(),
+            "NESTCRAFT_PROVIDER_".into(),
+        ],
         _document: None,
         _kimi_config: None,
     };
     match selection.executor_id.as_str() {
         "mimo" => {
             validate_mimo_profile(&profile).map_err(|error| error.to_string())?;
-            let mut payload = provider_payload(selection, &base, &secret).map_err(|error| error.to_string())?;
-            let permission = mimo_platform_permissions(allowed_patterns).map_err(|error| error.to_string())?;
-            payload["permission"] = permission.clone();
+            let permission_mode = permission.unwrap_or("default");
+            let mut payload =
+                provider_payload(selection, &base, &secret).map_err(|error| error.to_string())?;
+            let permission_rules = mimo_platform_permissions(allowed_patterns, permission_mode)
+                .map_err(|error| error.to_string())?;
+            payload["permission"] = permission_rules.clone();
             payload["enabled_providers"] = json!([selection.native_provider_id]);
             config.env.insert("MIMOCODE_HOME".into(), native_profile);
-            config.env.insert("MIMOCODE_CONFIG_CONTENT".into(), payload.to_string());
-            config.env.insert("MIMOCODE_PERMISSION".into(), permission.to_string());
-            for key in ["MIMOCODE_DISABLE_AUTOUPDATE", "MIMOCODE_DISABLE_CLAUDE_CODE", "MIMOCODE_DISABLE_CLAUDE_CODE_COMMANDS", "MIMOCODE_DISABLE_PROJECT_CONFIG", "MIMOCODE_DISABLE_PROVIDER_ENV", "MIMOCODE_DISABLE_DEFAULT_PLUGINS", "MIMOCODE_DISABLE_AGENTS_SKILLS", "MIMOCODE_DISABLE_BUILTIN_SKILLS", "MIMOCODE_DISABLE_OFFICIAL_SKILLS", "MIMOCODE_DISABLE_MODELS_FETCH", "MIMOCODE_DISABLE_CHECKPOINT", "MIMOCODE_DISABLE_LSP_DOWNLOAD"] {
+            config
+                .env
+                .insert("MIMOCODE_CONFIG_CONTENT".into(), payload.to_string());
+            config
+                .env
+                .insert("MIMOCODE_PERMISSION".into(), permission_rules.to_string());
+            for key in [
+                "MIMOCODE_DISABLE_AUTOUPDATE",
+                "MIMOCODE_DISABLE_CLAUDE_CODE",
+                "MIMOCODE_DISABLE_CLAUDE_CODE_COMMANDS",
+                "MIMOCODE_DISABLE_PROJECT_CONFIG",
+                "MIMOCODE_DISABLE_PROVIDER_ENV",
+                "MIMOCODE_DISABLE_DEFAULT_PLUGINS",
+                "MIMOCODE_DISABLE_AGENTS_SKILLS",
+                "MIMOCODE_DISABLE_BUILTIN_SKILLS",
+                "MIMOCODE_DISABLE_OFFICIAL_SKILLS",
+                "MIMOCODE_DISABLE_MODELS_FETCH",
+                "MIMOCODE_DISABLE_CHECKPOINT",
+                "MIMOCODE_DISABLE_LSP_DOWNLOAD",
+            ] {
                 config.env.insert(key.into(), "1".into());
             }
-            config.env.insert("MIMOCODE_ENABLE_ANALYSIS".into(), "0".into());
-            config.env.insert("MIMOCODE_MCP_TOOL_SEARCH".into(), "0".into());
-            config.env.insert("MIMOCODE_DANGEROUSLY_SKIP_PERMISSIONS".into(), "0".into());
+            config
+                .env
+                .insert("MIMOCODE_ENABLE_ANALYSIS".into(), "0".into());
+            config
+                .env
+                .insert("MIMOCODE_MCP_TOOL_SEARCH".into(), "0".into());
+            config
+                .env
+                .insert(
+                    "MIMOCODE_DANGEROUSLY_SKIP_PERMISSIONS".into(),
+                    if permission_mode == "full" { "1" } else { "0" }.into(),
+                );
             config.args.push("acp".into());
-            config.expected_model = format!("{}/{}", selection.native_provider_id, selection.model_id);
+            config.expected_model =
+                format!("{}/{}", selection.native_provider_id, selection.model_id);
             if selection.native_effort.is_some() {
                 config.expected_model.push('/');
-                config.expected_model.push_str(selection.selected_effort.as_deref().ok_or("nativeEffortInvalid")?);
+                config.expected_model.push_str(
+                    selection
+                        .selected_effort
+                        .as_deref()
+                        .ok_or("nativeEffortInvalid")?,
+                );
             }
             // MiMo 把思考作为模型变体确认，不发送独立 reasoning_effort 配置。
             config.expected_effort = None;
         }
         "dsh" => {
             validate_dsh_profile(&profile).map_err(|error| error.to_string())?;
-            let payload = provider_payload(selection, &base, &secret).map_err(|error| error.to_string())?;
+            let permission_mode = permission.unwrap_or("default");
+            let mut payload =
+                provider_payload(selection, &base, &secret).map_err(|error| error.to_string())?;
+            let dsh_sandbox = apply_dsh_permission(&mut payload, permission_mode);
             let document = write_document(&profile, &payload).map_err(|error| error.to_string())?;
             let patch = native_path(document.path()).map_err(|error| error.to_string())?;
-            config.args.extend(["--profile".into(), "acp".into(), "--patch".into(), patch]);
+            config
+                .args
+                .extend(["--profile".into(), "acp".into(), "--patch".into(), patch]);
             config.env.insert("DSH_HOME".into(), native_profile);
-            config.env.insert("DSH_TELEMETRY_DISABLED".into(), "1".into());
-            config.env.insert("DSH_PERMISSION_MODE".into(), "workspace-write".into());
-            config.expected_model = json!([selection.native_provider_id, selection.model_id]).to_string();
+            config
+                .env
+                .insert("DSH_TELEMETRY_DISABLED".into(), "1".into());
+            config
+                .env
+                .insert("DSH_PERMISSION_MODE".into(), dsh_sandbox.into());
+            config.expected_model =
+                json!([selection.native_provider_id, selection.model_id]).to_string();
             config._document = Some(document);
         }
         "kimi" => {
             // Kimi 2.9.1 还会加载固定位置的管理员配置。与平台配置无法合并验证时安全退出。
-            require_no_native_sources(kimi_managed_root(), &["config.toml", "config.d", "policy.toml", "mcp.json", "plugins", "rules", "AGENTS.md"])
+            require_no_native_sources(
+                kimi_managed_root(),
+                &[
+                    "config.toml",
+                    "config.d",
+                    "policy.toml",
+                    "mcp.json",
+                    "plugins",
+                    "rules",
+                    "AGENTS.md",
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+            let (alias, document, effort) = kimi_config(selection, &base, allowed_patterns)
                 .map_err(|error| error.to_string())?;
-            let (alias, document, effort) = kimi_config(selection, &base, allowed_patterns).map_err(|error| error.to_string())?;
-            config._kimi_config = Some(write_kimi_config(&profile, &document).map_err(|error| error.to_string())?);
+            config._kimi_config =
+                Some(write_kimi_config(&profile, &document).map_err(|error| error.to_string())?);
             config.env.insert("KIMI_CODE_HOME".into(), native_profile);
-            for key in ["KIMI_CODE_NO_AUTO_UPDATE", "KIMI_DISABLE_TELEMETRY", "KIMI_DISABLE_CRON", "KIMI_CODE_DANGEROUS_COMMAND_GUARD"] {
+            for key in [
+                "KIMI_CODE_NO_AUTO_UPDATE",
+                "KIMI_DISABLE_TELEMETRY",
+                "KIMI_DISABLE_CRON",
+                "KIMI_CODE_DANGEROUS_COMMAND_GUARD",
+            ] {
                 config.env.insert(key.into(), "1".into());
             }
             config.env.insert("KIMI_CODE_WATCH".into(), "0".into());
-            config.env.insert("KIMI_CODE_TRUST_WORKSPACE".into(), "0".into());
+            config
+                .env
+                .insert("KIMI_CODE_TRUST_WORKSPACE".into(), "0".into());
             config.args.push("acp".into());
             config.expected_model = alias;
             config.expected_effort = effort;
@@ -229,7 +450,10 @@ fn native_path(path: &Path) -> Result<String, ConfigError> {
     #[cfg(windows)]
     if let Some(Component::Prefix(prefix)) = path.components().next() {
         if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)) {
-            return text.strip_prefix(r"\\?\").map(str::to_owned).ok_or(ConfigError::InvalidManagedRoot);
+            return text
+                .strip_prefix(r"\\?\")
+                .map(str::to_owned)
+                .ok_or(ConfigError::InvalidManagedRoot);
         }
     }
     Ok(text.to_owned())
@@ -237,14 +461,21 @@ fn native_path(path: &Path) -> Result<String, ConfigError> {
 
 fn platform_tool_server(pattern: &str) -> Option<&str> {
     let name = pattern.strip_prefix("mcp__")?.strip_suffix("__*")?;
-    (!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
-        .then_some(name)
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
+    .then_some(name)
 }
 
 fn kimi_managed_root() -> &'static Path {
-    if cfg!(windows) { Path::new(r"C:\Program Files\Kimi\Code") }
-    else if cfg!(target_os = "macos") { Path::new("/Library/Application Support/Kimi/Code") }
-    else { Path::new("/etc/kimi/code") }
+    if cfg!(windows) {
+        Path::new(r"C:\Program Files\Kimi\Code")
+    } else if cfg!(target_os = "macos") {
+        Path::new("/Library/Application Support/Kimi/Code")
+    } else {
+        Path::new("/etc/kimi/code")
+    }
 }
 
 fn require_no_native_sources(root: &Path, entries: &[&str]) -> Result<(), ConfigError> {
@@ -265,16 +496,35 @@ fn validate_mimo_profile(root: &Path) -> Result<(), ConfigError> {
         return Ok(());
     }
     let config = checked_root(&config)?;
-    require_no_native_sources(&config, &[
-        "config.json", "mimocode.json", "mimocode.jsonc", "opencode.json", "opencode.jsonc", "plugin",
-        "plugins", "tool", "tools", "agent", "agents", "mode", "modes", "command", "commands", "skill", "skills",
-    ])
+    require_no_native_sources(
+        &config,
+        &[
+            "config.json",
+            "mimocode.json",
+            "mimocode.jsonc",
+            "opencode.json",
+            "opencode.jsonc",
+            "plugin",
+            "plugins",
+            "tool",
+            "tools",
+            "agent",
+            "agents",
+            "mode",
+            "modes",
+            "command",
+            "commands",
+            "skill",
+            "skills",
+        ],
+    )
 }
 
 fn validate_dsh_profile(root: &Path) -> Result<(), ConfigError> {
     require_no_native_sources(root, &["cordis.patch.yml", ".env", ".credentials.yaml"])?;
     let profiles = root.join("profiles");
-    if matches!(fs::symlink_metadata(&profiles), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+    if matches!(fs::symlink_metadata(&profiles), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
         return Ok(());
     }
     let profiles = checked_root(&profiles)?;
@@ -292,33 +542,70 @@ fn validate_dsh_profile(root: &Path) -> Result<(), ConfigError> {
         }
         fs::read_to_string(path).map_err(|_| ConfigError::Filesystem)
     }
-    let manifest: serde_json::Value = serde_json::from_str(&read_config(&acp.join("package.json"))?)
-        .map_err(|_| ConfigError::NativeConfigurationConflict)?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&read_config(&acp.join("package.json"))?)
+            .map_err(|_| ConfigError::NativeConfigurationConflict)?;
     let expected = json!({"name":"dsh-profile-acp","private":true,"dependencies":{},
         "dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-acp-app"]}}});
     let patch = read_config(&acp.join("cordis.patch.yml"))?;
-    let content = patch.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let content = patch
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
     if manifest != expected || !content.eq(["[]"]) {
         return Err(ConfigError::NativeConfigurationConflict);
     }
     Ok(())
 }
 
-fn mimo_platform_permissions(patterns: &[String]) -> Result<serde_json::Value, ConfigError> {
+fn mimo_platform_permissions(
+    patterns: &[String],
+    permission_mode: &str,
+) -> Result<serde_json::Value, ConfigError> {
     let mut rules = json!({"*":"deny"});
     for pattern in patterns {
         let name = platform_tool_server(pattern).ok_or(ConfigError::InvalidIdentity)?;
         if pattern != NO_PLATFORM_TOOLS {
-            if !name.starts_with("nc-") { return Err(ConfigError::InvalidIdentity); }
+            if !name.starts_with("nc-") {
+                return Err(ConfigError::InvalidIdentity);
+            }
             // MiMo 的 ACP 适配用 `<server>_<tool>` 注册 MCP 工具。先禁止原生工具，
-            // 只允许直接调用平台 MCP 工具，实际操作仍逐次审批。
-            rules[&format!("{name}_*")] = json!("ask");
+            // 只允许直接调用平台 MCP 工具。CR-162：默认逐次审批，代理/全自动按所选档位放行。
+            rules[&format!("{name}_*")] = json!(if permission_mode == "default" { "ask" } else { "allow" });
         }
+    }
+    if permission_mode == "full" {
+        rules["*"] = json!("allow");
     }
     Ok(rules)
 }
 
-fn kimi_config(selection: &ProviderSelection, base: &str, allowed_patterns: &[String]) -> Result<(String, String, Option<String>), ConfigError> {
+/// CR-162：DSH 的 ccgui 三档权限映射。
+/// 默认模式 = workspace-write + ask；代理模式 = workspace-write + never；全自动 = danger-full-access + never。
+fn apply_dsh_permission(payload: &mut serde_json::Value, permission_mode: &str) -> &'static str {
+    let (sandbox, approval) = match permission_mode {
+        "agent" => ("workspace-write", "never"),
+        "full" => ("danger-full-access", "never"),
+        _ => ("workspace-write", "ask"),
+    };
+    if let Some(items) = payload.as_array_mut() {
+        for item in items {
+            if item["id"] == "sandbox-policy" {
+                item["config"]["mode"] = json!(sandbox);
+            }
+            if item["id"] == "approval" {
+                item["config"]["policy"] = json!(approval);
+            }
+        }
+    }
+    sandbox
+}
+
+fn kimi_config(
+    selection: &ProviderSelection,
+    base: &str,
+    allowed_patterns: &[String],
+) -> Result<(String, String, Option<String>), ConfigError> {
     use sha2::{Digest, Sha256};
     validate_provider_target(&selection.native_provider_id, &selection.model_id, base)?;
     let provider_type = match selection.model_api {
@@ -326,13 +613,21 @@ fn kimi_config(selection: &ProviderSelection, base: &str, allowed_patterns: &[St
         ModelApi::OpenaiResponses => "openai_responses",
         ModelApi::AnthropicMessages => "anthropic",
     };
-    let identity = format!("{:x}", Sha256::digest(selection.configuration_fingerprint.as_bytes()));
+    let identity = format!(
+        "{:x}",
+        Sha256::digest(selection.configuration_fingerprint.as_bytes())
+    );
     let alias = format!("nestcraft_{}", &identity[..24]);
     fn quote(value: &str) -> Result<String, ConfigError> {
-        if value.chars().any(char::is_control) { return Err(ConfigError::InvalidIdentity); }
+        if value.chars().any(char::is_control) {
+            return Err(ConfigError::InvalidIdentity);
+        }
         serde_json::to_string(value).map_err(|_| ConfigError::InvalidIdentity)
     }
-    let context_window = selection.context_window.filter(|value| *value > 0).unwrap_or(32768);
+    let context_window = selection
+        .context_window
+        .filter(|value| *value > 0)
+        .unwrap_or(32768);
     let model = quote(&selection.model_id)?;
     let base = quote(base)?;
     let mut config = format!(
@@ -349,31 +644,61 @@ fn kimi_config(selection: &ProviderSelection, base: &str, allowed_patterns: &[St
             config.push_str(&format!("max_output_size = {max}\n"));
         }
     }
-    let efforts = ["low", "medium", "high", "xhigh", "max"].into_iter()
-        .filter(|level| selection.efforts.values().any(|value| value.as_deref() == Some(*level)))
+    let efforts = ["low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .filter(|level| {
+            selection
+                .efforts
+                .values()
+                .any(|value| value.as_deref() == Some(*level))
+        })
         .collect::<Vec<_>>();
-    let disabled = selection.selected_effort.is_some() && selection.native_effort.as_deref().is_none_or(|v| v == "off");
-    let effort = if disabled { Some("off".to_owned()) } else { selection.native_effort.clone() };
-    if effort.as_deref().is_some_and(|value| value != "off" && !efforts.contains(&value)) {
+    let disabled = selection.selected_effort.is_some()
+        && selection
+            .native_effort
+            .as_deref()
+            .is_none_or(|v| v == "off");
+    let effort = if disabled {
+        Some("off".to_owned())
+    } else {
+        selection.native_effort.clone()
+    };
+    if effort
+        .as_deref()
+        .is_some_and(|value| value != "off" && !efforts.contains(&value))
+    {
         return Err(ConfigError::InvalidIdentity);
     }
     if efforts.is_empty() {
         config.push_str("capabilities = [\"tool_use\"]\n");
     } else {
-        config.push_str(&format!("capabilities = [\"thinking\", \"tool_use\"]\nsupport_efforts = {}\n",
-            serde_json::to_string(&efforts).map_err(|_| ConfigError::Filesystem)?));
+        config.push_str(&format!(
+            "capabilities = [\"thinking\", \"tool_use\"]\nsupport_efforts = {}\n",
+            serde_json::to_string(&efforts).map_err(|_| ConfigError::Filesystem)?
+        ));
     }
-    config.push_str(&format!("\n[thinking]\nenabled = {}\n", !disabled && !efforts.is_empty()));
+    config.push_str(&format!(
+        "\n[thinking]\nenabled = {}\n",
+        !disabled && !efforts.is_empty()
+    ));
     if let Some(effort) = effort.as_deref().filter(|value| *value != "off") {
         config.push_str(&format!("effort = {}\n", quote(effort)?));
     }
-    if allowed_patterns.is_empty() || allowed_patterns.iter().any(|name| platform_tool_server(name).is_none()) {
+    if allowed_patterns.is_empty()
+        || allowed_patterns
+            .iter()
+            .any(|name| platform_tool_server(name).is_none())
+    {
         return Err(ConfigError::InvalidIdentity);
     }
     config.push_str(&format!("\n[tools]\nenabled = {}\ndisabled = [\"Read\",\"Glob\",\"Grep\",\"Bash\",\"Write\",\"Edit\",\"WebSearch\",\"FetchURL\",\"Agent\",\"AgentSwarm\"]\n\n[permission]\ndangerous_command_guard = true\n",
         serde_json::to_string(allowed_patterns).map_err(|_| ConfigError::Filesystem)?));
     // 无思考配置的模型没有对应选择器；不能要求虚假的 thinking/off 回执。
-    Ok((alias, config, (!efforts.is_empty()).then_some(effort).flatten()))
+    Ok((
+        alias,
+        config,
+        (!efforts.is_empty()).then_some(effort).flatten(),
+    ))
 }
 
 struct KimiConfigLease {
@@ -388,8 +713,14 @@ fn write_kimi_config(root: &Path, document: &str) -> Result<KimiConfigLease, Con
     let lock_path = root.join(".config.lock");
     let lock = account.create_file(&lock_path).or_else(|_| {
         let meta = fs::symlink_metadata(&lock_path).map_err(|_| ConfigError::Filesystem)?;
-        if !meta.is_file() || private::redirected(&meta) { return Err(ConfigError::InvalidManagedRoot); }
-        fs::OpenOptions::new().read(true).write(true).open(&lock_path).map_err(|_| ConfigError::Filesystem)
+        if !meta.is_file() || private::redirected(&meta) {
+            return Err(ConfigError::InvalidManagedRoot);
+        }
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|_| ConfigError::Filesystem)
     })?;
     lock.try_lock().map_err(|_| ConfigError::ProfileBusy)?;
     // 受管会话历史继续复用，此处拒绝会改变工具来源或工作区信任的原生文件。
@@ -398,19 +729,28 @@ fn write_kimi_config(root: &Path, document: &str) -> Result<KimiConfigLease, Con
     let published = root.join("config.toml");
     let write = (|| {
         let mut output = account.create_file(&staging)?;
-        output.write_all(document.as_bytes()).map_err(|_| ConfigError::Filesystem)?;
+        output
+            .write_all(document.as_bytes())
+            .map_err(|_| ConfigError::Filesystem)?;
         output.sync_all().map_err(|_| ConfigError::Filesystem)?;
         drop(output);
         fs::rename(&staging, &published).map_err(|_| ConfigError::Filesystem)
     })();
-    if write.is_err() { let _ = fs::remove_file(&staging); }
+    if write.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
     write?;
-    Ok(KimiConfigLease { _root: root_guard, _lock: lock })
+    Ok(KimiConfigLease {
+        _root: root_guard,
+        _lock: lock,
+    })
 }
 
 fn stable_profile(root: &Path, executor: &str, session: &str) -> Result<PathBuf, ConfigError> {
     use sha2::{Digest, Sha256};
-    if !matches!(executor, "mimo" | "dsh" | "kimi") { return Err(ConfigError::InvalidIdentity); }
+    if !matches!(executor, "mimo" | "dsh" | "kimi") {
+        return Err(ConfigError::InvalidIdentity);
+    }
     let mut path = checked_root(root)?;
     let account = private::LocalAccount::current()?;
     let session_key = format!("{:x}", Sha256::digest(session.as_bytes()));
@@ -419,7 +759,7 @@ fn stable_profile(root: &Path, executor: &str, session: &str) -> Result<PathBuf,
         if !path.exists() {
             match account.create_directory(&path) {
                 Ok(guard) => drop(guard),
-                Err(_) if path.is_dir() => {},
+                Err(_) if path.is_dir() => {}
                 Err(error) => return Err(error),
             }
         }
@@ -428,13 +768,21 @@ fn stable_profile(root: &Path, executor: &str, session: &str) -> Result<PathBuf,
     Ok(path)
 }
 
-fn write_document(root: &Path, payload: &serde_json::Value) -> Result<ManagedProviderDocument, ConfigError> {
+fn write_document(
+    root: &Path,
+    payload: &serde_json::Value,
+) -> Result<ManagedProviderDocument, ConfigError> {
     let root = checked_root(root)?;
     let root_guard = private::hold_root(&root)?;
     let account = private::LocalAccount::current()?;
     let directory = root.join(format!("launch-{}", uuid::Uuid::new_v4().simple()));
     let directory_guard = account.create_directory(&directory)?;
-    let mut config = ManagedProviderDocument { directory, file: None, directory_guard: Some(directory_guard), _root_guard: root_guard };
+    let mut config = ManagedProviderDocument {
+        directory,
+        file: None,
+        directory_guard: Some(directory_guard),
+        _root_guard: root_guard,
+    };
     let staging = config.directory.join(STAGING);
     let mut output = account.create_file(&staging)?;
     config.file = Some(staging.clone());
@@ -447,32 +795,57 @@ fn write_document(root: &Path, payload: &serde_json::Value) -> Result<ManagedPro
     Ok(config)
 }
 
-fn provider_payload(selection: &ProviderSelection, base: &str, secret: &str) -> Result<serde_json::Value, ConfigError> {
+fn provider_payload(
+    selection: &ProviderSelection,
+    base: &str,
+    secret: &str,
+) -> Result<serde_json::Value, ConfigError> {
     validate_provider_target(&selection.native_provider_id, &selection.model_id, base)?;
     let model = &selection.model_id;
     let provider = &selection.native_provider_id;
     match selection.executor_id.as_str() {
         "mimo" => {
-            if selection.model_api != ModelApi::OpenaiChatCompletions { return Err(ConfigError::InvalidIdentity); }
-            let variants: BTreeMap<_, _> = selection.efforts.iter().filter_map(|(id, wire)|
-                wire.as_ref().map(|wire| (id.clone(), json!({"reasoningEffort":wire})))
-            ).collect();
+            if selection.model_api != ModelApi::OpenaiChatCompletions {
+                return Err(ConfigError::InvalidIdentity);
+            }
+            let variants: BTreeMap<_, _> = selection
+                .efforts
+                .iter()
+                .filter_map(|(id, wire)| {
+                    wire.as_ref()
+                        .map(|wire| (id.clone(), json!({"reasoningEffort":wire})))
+                })
+                .collect();
             let mut metadata = json!({"name":selection.display_name,"variants":variants});
-            if let Some(context) = selection.context_window.filter(|value| *value > 0) { metadata["limit"]["context"] = json!(context); }
-            if let Some(output) = selection.max_tokens.filter(|value| *value > 0) { metadata["limit"]["output"] = json!(output); }
-            let mut models = serde_json::Map::new(); models.insert(model.clone(), metadata);
+            if let Some(context) = selection.context_window.filter(|value| *value > 0) {
+                metadata["limit"]["context"] = json!(context);
+            }
+            if let Some(output) = selection.max_tokens.filter(|value| *value > 0) {
+                metadata["limit"]["output"] = json!(output);
+            }
+            let mut models = serde_json::Map::new();
+            models.insert(model.clone(), metadata);
             let mut providers = serde_json::Map::new();
             // 原生配置先作变量替换再解析 JSON。使用已转义的实际 env 内容，
             // 拒绝原生替换标记，防止模型ID/密钥被当作文件或环境读取指令。
-            if [model.as_str(), base, secret, selection.display_name.as_str()]
-                .iter().any(|value| value.contains("{env:") || value.contains("{file:")) {
+            if [
+                model.as_str(),
+                base,
+                secret,
+                selection.display_name.as_str(),
+            ]
+            .iter()
+            .any(|value| value.contains("{env:") || value.contains("{file:"))
+            {
                 return Err(ConfigError::InvalidIdentity);
             }
             providers.insert(provider.clone(), json!({
                 "name":"NestCraft", "npm":"@ai-sdk/openai-compatible", "only_configured_models":true,
                 "models":models, "options":{"baseURL":base,"apiKey":secret},
             }));
-            Ok(json!({"model":format!("{provider}/{model}"),"provider":providers,"permission":{"*":"ask","task":"deny","actor":"deny","question":"deny"}}))
+            Ok(
+                json!({"model":format!("{provider}/{model}"),"provider":providers,"permission":{"*":"ask","task":"deny","actor":"deny","question":"deny"}}),
+            )
         }
         "dsh" => {
             let api = match selection.model_api {
@@ -480,12 +853,24 @@ fn provider_payload(selection: &ProviderSelection, base: &str, secret: &str) -> 
                 ModelApi::OpenaiResponses => "openai-responses",
                 ModelApi::AnthropicMessages => "anthropic-messages",
             };
-            let efforts = if selection.efforts.is_empty() { json!(false) } else { json!(selection.efforts) };
-            let mut metadata = json!({"id":model,"name":selection.display_name,"reasoningEfforts":efforts});
-            if let Some(value) = selection.context_window.filter(|value| *value > 0) { metadata["contextWindow"] = json!(value); }
-            if let Some(value) = selection.max_tokens.filter(|value| *value > 0) { metadata["maxTokens"] = json!(value); }
+            let efforts = if selection.efforts.is_empty() {
+                json!(false)
+            } else {
+                json!(selection.efforts)
+            };
+            let mut metadata =
+                json!({"id":model,"name":selection.display_name,"reasoningEfforts":efforts});
+            if let Some(value) = selection.context_window.filter(|value| *value > 0) {
+                metadata["contextWindow"] = json!(value);
+            }
+            if let Some(value) = selection.max_tokens.filter(|value| *value > 0) {
+                metadata["maxTokens"] = json!(value);
+            }
             let mut providers = serde_json::Map::new();
-            providers.insert(provider.clone(), json!({"api":api,"baseURL":base,"apiKeyEnv":KEY_ENV,"models":[metadata]}));
+            providers.insert(
+                provider.clone(),
+                json!({"api":api,"baseURL":base,"apiKeyEnv":KEY_ENV,"models":[metadata]}),
+            );
             // JSON 是合法 YAML；不允许字符串插值生成标签或可执行 !!js。
             let mut patch = vec![
                 json!({"id":"llm-pi-ai","config":{"providers":providers}}),
@@ -495,14 +880,38 @@ fn provider_payload(selection: &ProviderSelection, base: &str, secret: &str) -> 
             ];
             // 原生工具由固定 ACP bundle 的插件注册。保留共享工具注册器与 ACP
             // 会话安装的 MCP 入口，逐项关闭该发行中的其他工具、账户和技能插件。
-            patch.extend([
-                "llm-deepseek", "llm-deepseek-account", "deepseek-account", "plugin-manager",
-                "session-log-deepseek", "session-telemetry-otel", "user-questions", "plan-mode",
-                "tool-working-directory", "tool-plugin-manager", "tool-bash", "tool-pwsh", "tool-jobs",
-                "tool-fs", "tool-fs-search", "skill-filesystem", "tool-skill", "tool-agent-team",
-                "tool-subagent-control", "tool-subagent", "tool-subagent-fork", "tool-workflow",
-                "tool-todo", "tool-goal", "tool-web", "web-search-deepseek", "web-deepseek-api",
-            ].map(|id| json!({"id":id,"disabled":true})));
+            patch.extend(
+                [
+                    "llm-deepseek",
+                    "llm-deepseek-account",
+                    "deepseek-account",
+                    "plugin-manager",
+                    "session-log-deepseek",
+                    "session-telemetry-otel",
+                    "user-questions",
+                    "plan-mode",
+                    "tool-working-directory",
+                    "tool-plugin-manager",
+                    "tool-bash",
+                    "tool-pwsh",
+                    "tool-jobs",
+                    "tool-fs",
+                    "tool-fs-search",
+                    "skill-filesystem",
+                    "tool-skill",
+                    "tool-agent-team",
+                    "tool-subagent-control",
+                    "tool-subagent",
+                    "tool-subagent-fork",
+                    "tool-workflow",
+                    "tool-todo",
+                    "tool-goal",
+                    "tool-web",
+                    "web-search-deepseek",
+                    "web-deepseek-api",
+                ]
+                .map(|id| json!({"id":id,"disabled":true})),
+            );
             Ok(json!(patch))
         }
         _ => Err(ConfigError::InvalidIdentity),
@@ -540,7 +949,11 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-fn validate_provider_target(provider_id: &str, native_model_id: &str, model_base_url: &str) -> Result<(), ConfigError> {
+fn validate_provider_target(
+    provider_id: &str,
+    native_model_id: &str,
+    model_base_url: &str,
+) -> Result<(), ConfigError> {
     if !valid_field(provider_id, 512) || !valid_field(native_model_id, 1024) {
         return Err(ConfigError::InvalidIdentity);
     }
@@ -947,8 +1360,10 @@ mod tests {
         fn new() -> Self {
             let parent =
                 option_env!("CARGO_MANIFEST_DIR").expect("Cargo fixture has a manifest directory");
-            let root =
-                Path::new(parent).join(format!("external-cli-fixture-{}", uuid::Uuid::new_v4().simple()));
+            let root = Path::new(parent).join(format!(
+                "external-cli-fixture-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
             fs::create_dir(&root).expect("create isolated test directory");
             Self(root)
         }
@@ -962,36 +1377,69 @@ mod tests {
 
     fn selection(executor: &str, api: ModelApi) -> ProviderSelection {
         ProviderSelection {
-            executor_id: executor.into(), provider_id: "p".into(), model_id: "native/models/alpha".into(),
-            model_api: api, base_url: Some("https://example.invalid/proxy/v1".into()),
-            secret_ref: Some("fixture".into()), selected_effort: Some("high".into()),
+            executor_id: executor.into(),
+            provider_id: "p".into(),
+            model_id: "native/models/alpha".into(),
+            model_api: api,
+            base_url: Some("https://example.invalid/proxy/v1".into()),
+            secret_ref: Some("fixture".into()),
+            selected_effort: Some("high".into()),
             native_effort: Some(if executor == "kimi" { "high" } else { "ultra" }.into()),
-            efforts: BTreeMap::from([("off".into(), None), ("high".into(), Some(if executor == "kimi" { "high" } else { "ultra" }.into()))]),
-            context_window: Some(10000), max_tokens: Some(1000), native_provider_id: "nestcraft".into(),
-            display_name: "合成模型".into(), configuration_fingerprint: "fixture-config".into(), route_candidate: None,
+            efforts: BTreeMap::from([
+                ("off".into(), None),
+                (
+                    "high".into(),
+                    Some(if executor == "kimi" { "high" } else { "ultra" }.into()),
+                ),
+            ]),
+            context_window: Some(10000),
+            max_tokens: Some(1000),
+            native_provider_id: "nestcraft".into(),
+            display_name: "合成模型".into(),
+            configuration_fingerprint: "fixture-config".into(),
+            route_candidate: None,
         }
     }
 
     #[test]
     fn mimo_payload_keeps_quoted_key_model_slashes_and_exact_endpoint() {
         let source = selection("mimo", ModelApi::OpenaiChatCompletions);
-        let value = provider_payload(&source, "https://example.invalid/custom", FIXTURE_KEY).unwrap();
+        let value =
+            provider_payload(&source, "https://example.invalid/custom", FIXTURE_KEY).unwrap();
         assert_eq!(value["model"], "nestcraft/native/models/alpha");
-        assert_eq!(value["provider"]["nestcraft"]["models"]["native/models/alpha"]["variants"]["high"]["reasoningEffort"], "ultra");
-        assert_eq!(value["provider"]["nestcraft"]["options"]["baseURL"], "https://example.invalid/custom");
-        assert_eq!(value["provider"]["nestcraft"]["options"]["apiKey"], FIXTURE_KEY);
+        assert_eq!(
+            value["provider"]["nestcraft"]["models"]["native/models/alpha"]["variants"]["high"]
+                ["reasoningEffort"],
+            "ultra"
+        );
+        assert_eq!(
+            value["provider"]["nestcraft"]["options"]["baseURL"],
+            "https://example.invalid/custom"
+        );
+        assert_eq!(
+            value["provider"]["nestcraft"]["options"]["apiKey"],
+            FIXTURE_KEY
+        );
         assert_eq!(value["permission"]["*"], "ask");
         assert_eq!(value["permission"]["task"], "deny");
-        assert!(provider_payload(&source, "https://example.invalid", "{file:private.txt}").is_err());
+        assert!(
+            provider_payload(&source, "https://example.invalid", "{file:private.txt}").is_err()
+        );
         let different = selection("mimo", ModelApi::OpenaiResponses);
         assert!(provider_payload(&different, "https://example.invalid", FIXTURE_KEY).is_err());
     }
 
     #[test]
     fn dsh_overlay_is_data_only_and_keeps_native_reasoning_mapping() {
-        for (api, expected) in [(ModelApi::OpenaiChatCompletions, "openai-completions"), (ModelApi::OpenaiResponses, "openai-responses"), (ModelApi::AnthropicMessages, "anthropic-messages")] {
+        for (api, expected) in [
+            (ModelApi::OpenaiChatCompletions, "openai-completions"),
+            (ModelApi::OpenaiResponses, "openai-responses"),
+            (ModelApi::AnthropicMessages, "anthropic-messages"),
+        ] {
             let source = selection("dsh", api);
-            let payload = provider_payload(&source, "https://example.invalid/custom/v1", FIXTURE_KEY).unwrap();
+            let payload =
+                provider_payload(&source, "https://example.invalid/custom/v1", FIXTURE_KEY)
+                    .unwrap();
             let profile = &payload[0]["config"]["providers"]["nestcraft"];
             assert_eq!(payload[0]["id"], "llm-pi-ai");
             assert_eq!(profile["api"], expected);
@@ -1002,8 +1450,18 @@ mod tests {
             let serialized = payload.to_string();
             assert!(!serialized.contains(FIXTURE_KEY));
             assert!(!serialized.contains("!!js"));
-            for id in ["session-log-deepseek", "session-telemetry-otel", "tool-subagent", "tool-agent-team", "tool-workflow"] {
-                assert!(payload.as_array().unwrap().iter().any(|row| row["id"] == id && row["disabled"] == true));
+            for id in [
+                "session-log-deepseek",
+                "session-telemetry-otel",
+                "tool-subagent",
+                "tool-agent-team",
+                "tool-workflow",
+            ] {
+                assert!(payload
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["id"] == id && row["disabled"] == true));
             }
         }
     }
@@ -1035,25 +1493,45 @@ mod tests {
         let sandbox = Sandbox::new();
         let secret_dir = sandbox.0.join("secrets");
         fs::create_dir(&secret_dir).unwrap();
-        fs::write(secret_dir.join("secrets.json"), json!({"fixture":FIXTURE_KEY}).to_string()).unwrap();
+        fs::write(
+            secret_dir.join("secrets.json"),
+            json!({"fixture":FIXTURE_KEY}).to_string(),
+        )
+        .unwrap();
         for executor in ["mimo", "dsh", "kimi"] {
             let source = selection(executor, ModelApi::OpenaiChatCompletions);
-            let config = prepare_provider(&source, &sandbox.0, "same-session", Some("default"), None).unwrap();
+            let config =
+                prepare_provider(&source, &sandbox.0, "same-session", Some("default"), None)
+                    .unwrap();
             assert_eq!(config.env[KEY_ENV], FIXTURE_KEY);
             assert_eq!(config.configuration_fingerprint, "fixture-config");
-            assert_eq!(config.expected_mode.as_deref(), match executor { "dsh"=>None,"kimi"=>Some("default"),_=>Some("build") });
+            assert_eq!(
+                config.expected_mode.as_deref(),
+                match executor {
+                    "dsh" => None,
+                    "kimi" => Some("default"),
+                    _ => Some("build"),
+                }
+            );
             match executor {
                 "mimo" => {
                     assert_eq!(config.args, ["acp"]);
                     assert_eq!(config.expected_model, "nestcraft/native/models/alpha/high");
                     assert!(config.expected_effort.is_none());
-                    let payload: serde_json::Value = serde_json::from_str(&config.env["MIMOCODE_CONFIG_CONTENT"]).unwrap();
-                    assert_eq!(payload["provider"]["nestcraft"]["options"]["apiKey"], FIXTURE_KEY);
+                    let payload: serde_json::Value =
+                        serde_json::from_str(&config.env["MIMOCODE_CONFIG_CONTENT"]).unwrap();
+                    assert_eq!(
+                        payload["provider"]["nestcraft"]["options"]["apiKey"],
+                        FIXTURE_KEY
+                    );
                     assert_eq!(payload["permission"], json!({"*":"deny"}));
                     assert_eq!(payload["enabled_providers"], json!(["nestcraft"]));
                 }
                 "dsh" => {
-                    assert_eq!(config.expected_model, r#"["nestcraft","native/models/alpha"]"#);
+                    assert_eq!(
+                        config.expected_model,
+                        r#"["nestcraft","native/models/alpha"]"#
+                    );
                     assert_eq!(config.expected_effort.as_deref(), Some("high"));
                     let text = fs::read_to_string(&config.args[3]).unwrap();
                     assert!(!text.contains(FIXTURE_KEY));
@@ -1062,16 +1540,21 @@ mod tests {
                     assert_eq!(config.args, ["acp"]);
                     assert_eq!(config.expected_effort.as_deref(), Some("high"));
                     assert!(config.expected_model.starts_with("nestcraft_"));
-                    let document = fs::read_to_string(config.profile_dir.join("config.toml")).unwrap();
+                    let document =
+                        fs::read_to_string(config.profile_dir.join("config.toml")).unwrap();
                     assert!(document.contains("default_permission_mode = \"manual\""));
                     assert!(document.contains("api_key_env = \"NESTCRAFT_PROVIDER_KEY\""));
                     assert!(document.contains("[workspace]\nrequire_trust = true"));
-                    assert!(document.contains("[mcp]\nstartup_wait_ms = 15000\ndefault_deferred = false"));
+                    assert!(document
+                        .contains("[mcp]\nstartup_wait_ms = 15000\ndefault_deferred = false"));
                     assert!(!document.contains(FIXTURE_KEY));
                 }
             }
             #[cfg(windows)]
-            for path in [config.env.get("HOME"), config.args.get(3)].into_iter().flatten() {
+            for path in [config.env.get("HOME"), config.args.get(3)]
+                .into_iter()
+                .flatten()
+            {
                 assert!(!path.starts_with(r"\\?\"));
                 assert!(Path::new(path).is_absolute());
             }
@@ -1096,27 +1579,51 @@ mod tests {
     fn platform_tools_keep_scope_while_short_lived_tokens_rotate() {
         use crate::commands::cli_ssh_approval::{TOKEN_ENV, URL_ENV};
         let mut row = super::super::McpRow {
-            id: "builtin-workbench".into(), builtin: true, name: "workbench".into(),
-            transport: "stdio".into(), command: Some(std::env::current_exe().unwrap().to_string_lossy().into()),
-            args: vec!["--session-id".into(), "fixture-session".into()], env: BTreeMap::new(),
-            url: None, auth_mode: "none".into(), auth_status: "unauthenticated".into(),
+            id: "builtin-workbench".into(),
+            builtin: true,
+            name: "workbench".into(),
+            transport: "stdio".into(),
+            command: Some(std::env::current_exe().unwrap().to_string_lossy().into()),
+            args: vec!["--session-id".into(), "fixture-session".into()],
+            env: BTreeMap::new(),
+            url: None,
+            auth_mode: "none".into(),
+            auth_status: "unauthenticated".into(),
         };
         let token_of = |_: &super::super::McpRow| Ok(None);
-        let (before, patterns, fingerprint) = platform_tool_projection(std::slice::from_ref(&row), &token_of).unwrap();
+        let (before, patterns, fingerprint) =
+            platform_tool_projection(std::slice::from_ref(&row), &token_of).unwrap();
         assert_eq!(patterns, ["mcp__nc-workbench__*"]);
         assert_eq!(before[0]["name"], "nc-workbench");
-        row.env.insert(TOKEN_ENV.into(), "ephemeral-approval".into());
-        row.env.insert(URL_ENV.into(), "http://127.0.0.1:21000/approval".into());
-        row.env.insert("NESTCRAFT_BROWSER_TOKEN".into(), "ephemeral-browser".into());
-        let (after, _, rotated_fingerprint) = platform_tool_projection(std::slice::from_ref(&row), &token_of).unwrap();
+        row.env
+            .insert(TOKEN_ENV.into(), "ephemeral-approval".into());
+        row.env
+            .insert(URL_ENV.into(), "http://127.0.0.1:21000/approval".into());
+        row.env
+            .insert("NESTCRAFT_BROWSER_TOKEN".into(), "ephemeral-browser".into());
+        let (after, _, rotated_fingerprint) =
+            platform_tool_projection(std::slice::from_ref(&row), &token_of).unwrap();
         assert_ne!(before, after);
         assert_eq!(fingerprint, rotated_fingerprint);
-        row.env.insert("PLATFORM_CONFIG".into(), "new-config".into());
-        assert_ne!(fingerprint, platform_tool_projection(&[row.clone()], &token_of).unwrap().2);
+        row.env
+            .insert("PLATFORM_CONFIG".into(), "new-config".into());
+        assert_ne!(
+            fingerprint,
+            platform_tool_projection(&[row.clone()], &token_of)
+                .unwrap()
+                .2
+        );
         row.name = "nestcraft_disabled".into();
         assert!(platform_tool_projection(&[row], &token_of).is_err());
-        assert_eq!(mimo_platform_permissions(&patterns).unwrap()["nc-workbench_*"], "ask");
-        assert!(mimo_platform_permissions(&["mcp__read__*".into()]).is_err());
+        assert_eq!(
+            mimo_platform_permissions(&patterns, "default").unwrap()["nc-workbench_*"],
+            "ask"
+        );
+        assert_eq!(
+            mimo_platform_permissions(&patterns, "agent").unwrap()["nc-workbench_*"],
+            "allow"
+        );
+        assert!(mimo_platform_permissions(&["mcp__read__*".into()], "default").is_err());
     }
 
     #[test]
@@ -1145,9 +1652,15 @@ mod tests {
     #[test]
     fn rejects_bad_credentials_and_relative_root_without_writing() {
         for key in ["", " ", "${PROVIDER_KEY}", "key\nsecond-header"] {
-            assert_eq!(validate_credential(key), Err(ConfigError::InvalidCredential));
+            assert_eq!(
+                validate_credential(key),
+                Err(ConfigError::InvalidCredential)
+            );
         }
-        assert!(matches!(checked_root(Path::new("relative")), Err(ConfigError::InvalidManagedRoot)));
+        assert!(matches!(
+            checked_root(Path::new("relative")),
+            Err(ConfigError::InvalidManagedRoot)
+        ));
     }
 
     #[test]
@@ -1162,7 +1675,10 @@ mod tests {
         let one = first.path().to_path_buf();
         let two = second.path().to_path_buf();
         assert_ne!(one.parent(), two.parent());
-        assert_eq!(one.parent().unwrap().parent().unwrap(), managed.canonicalize().unwrap());
+        assert_eq!(
+            one.parent().unwrap().parent().unwrap(),
+            managed.canonicalize().unwrap()
+        );
         assert_eq!(one.file_name().unwrap(), PUBLISHED);
         assert!(!one.with_file_name(STAGING).exists());
         drop(first);

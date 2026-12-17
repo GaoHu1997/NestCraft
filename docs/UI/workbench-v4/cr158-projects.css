@@ -1,0 +1,651 @@
+/* CR-158 / UI-CR158-v1：项目管理页面重设计与卡片宽高统一（仅设计资源）。
+   视觉令牌全部取自 tokens.css；滚动容器保持原生按需滚动，严格遵守 UI-SCROLL-001（不新增常显滚动条样式）。 */
+
+/* ---------- 页面容器：与概览/服务器管理一致的全宽流式边界，不让控制栏与网格脱节 ---------- */
+/* 固定纵向滚动槽占位，防止筛选前(溢出有滚动槽)与筛选后(不溢出无滚动槽)之间产生 10px 宽度跳动 */
+.content:has(.c158-projects-page) {
+  scrollbar-gutter: stable;
+}
+.page.c158-projects-page {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: 24px 28px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.page.c158-projects-page > * { flex-shrink: 0; }
+
+/* ---------- 页头：左标题副标题 + 右唯一主操作 ---------- */
+.c158-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0;
+}
+.c158-head .titles { min-width: 0; }
+.c158-head .page-title {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  line-height: 1.3;
+  color: var(--ink);
+}
+.c158-head .page-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.c158-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+.c158-head-actions .btn.primary {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(43, 108, 246, .18);
+}
+
+/* ---------- 一体化筛选与搜索工具栏 ---------- */
+.c158-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 36px;
+}
+.c158-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+.c158-seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition: background .12s var(--ease), color .12s var(--ease), box-shadow .12s var(--ease);
+}
+.c158-seg button:hover { color: var(--ink); }
+.c158-seg button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, .08);
+}
+.c158-seg-n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgba(134, 144, 156, .14);
+  color: var(--muted);
+}
+.c158-seg button[aria-selected="true"] .c158-seg-n {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.c158-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 320px;
+  max-width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  transition: border-color .12s var(--ease), box-shadow .12s var(--ease);
+}
+.c158-search:hover { border-color: var(--line-strong); }
+.c158-search:focus-within {
+  border-color: var(--primary);
+  box-shadow: var(--ring);
+  color: var(--primary);
+}
+.c158-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+}
+.c158-search input::placeholder { color: var(--muted); }
+.c158-search-clear {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.c158-search-clear:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.c158-summary {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.c158-run-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-line);
+  color: var(--primary-strong);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+.c158-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex: 0 0 auto;
+}
+
+/* ---------- 响应式等宽栅格：5 列(超宽) → 4 列(FHD) → 3 列(标准) → 2 列(中屏) → 1 列(窄屏) ---------- */
+/* 使用固定 repeat(N, minmax(0, 1fr)) 保证：
+   1. 同一视口所有卡片宽度 100% 一致；
+   2. 筛选仅剩 1～2 张卡时仍保持标准单列轨道宽度，绝不拉伸成通栏扁卡；
+   3. 2560px 超宽屏下排为 5 列（约 443px/张），不再出现单卡 750px 的扁条拉伸。 */
+.c158-projects-page .proj-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+@media (min-width: 2160px) {
+  .c158-projects-page .proj-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+@media (min-width: 1680px) and (max-width: 2159px) {
+  .c158-projects-page .proj-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 1180px) {
+  .c158-projects-page .proj-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .c158-projects-page .proj-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---------- 项目卡片：严格定高 196px + 内部四段式网格水平线对齐 ---------- */
+.c158-projects-page .proj-card {
+  position: relative;
+  box-sizing: border-box;
+  height: 196px;
+  min-height: 196px;
+  max-height: 196px;
+  min-width: 0;
+  padding: 15px 16px 12px;
+  display: grid;
+  /* 四段固定轨道：1.头部 40px  2.中段槽 42px  3.内嵌进度槽 28px  4.底栏 33px
+     15 + 40 + 8 + 42 + 8 + 28 + 8 + 33 + 12 + 2(上下边框) = 196px */
+  grid-template-rows: 40px 42px 28px 33px;
+  row-gap: 8px;
+  gap: 8px 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color .14s var(--ease), box-shadow .14s var(--ease), transform .14s var(--ease);
+}
+.c158-projects-page .proj-card:hover {
+  border-color: var(--primary-line);
+  box-shadow: 0 6px 18px rgba(17, 24, 39, .06), 0 1px 3px rgba(43, 108, 246, .08);
+}
+html[data-theme="dark"] .c158-projects-page .proj-card:hover {
+  border-color: var(--primary-line);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .34);
+}
+.c158-projects-page .proj-card:focus-visible {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--ring);
+}
+
+/* 第 1 段：卡片头部（40px） */
+.c158-projects-page .proj-card-h {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 40px;
+  min-width: 0;
+}
+.c158-projects-page .proj-card-h .proj-icon-tile {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+}
+.c158-projects-page .proj-card-t {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+.c158-projects-page .proj-card-t > b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c158-submeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.c158-kind {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+.c158-kind.code {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+.c158-kind.work {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.c158-dot {
+  color: var(--muted-2);
+  flex: 0 0 auto;
+}
+.c158-id {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.c158-edit-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  flex: 0 0 auto;
+  margin-right: -4px;
+  transition: background .12s var(--ease), color .12s var(--ease);
+}
+.c158-edit-btn:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+/* 第 2 段：中段内容槽（42px 固定槽，不破坏 CR-144 空描述零节点语义） */
+.c158-card-body {
+  height: 42px;
+  min-height: 42px;
+  max-height: 42px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+}
+.c158-projects-page .proj-card-desc {
+  margin: 0;
+  min-height: 0;
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* 当同时有描述和标签时，描述自动单行省略(18px) + 单行标签(20px) + 4px 间距 = 42px，零裁切 */
+.c158-card-body.has-both .proj-card-desc {
+  -webkit-line-clamp: 1;
+  line-height: 18px;
+  max-height: 18px;
+}
+.c158-projects-page .proj-card-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  height: 20px;
+  min-width: 0;
+  overflow: hidden;
+}
+.c158-projects-page .proj-card-tags .tag {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.c158-projects-page .proj-card-tags .tag.c158-tag-more {
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.c158-projects-page .proj-card-tags .tag.c158-tag-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* 第 3 段：内嵌式需求进度槽（28px） */
+.c158-progress {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  min-width: 0;
+}
+.c158-progress-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.c158-progress .bar {
+  flex: 1 1 auto;
+  min-width: 40px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.c158-progress .bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width .2s var(--ease);
+}
+.c158-progress.is-done .bar > i {
+  background: var(--success);
+}
+.c158-progress .num {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.c158-progress.is-zero .num {
+  color: var(--muted-2);
+  font-weight: 400;
+}
+
+/* 第 4 段：两端对齐底栏（33px = 1px border + 8px padding-top + 24px 行高） */
+.c158-projects-page .proj-card-f {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 33px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  min-width: 0;
+}
+.c158-foot-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.c158-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 52%;
+  color: var(--ink-2);
+}
+.c158-owner.is-unassigned {
+  color: var(--muted);
+}
+.c158-owner-av {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 9.5px;
+  font-weight: 650;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  border: 1px solid var(--primary-line);
+  flex: 0 0 auto;
+}
+.c158-owner.is-unassigned .c158-owner-av {
+  background: var(--surface-2);
+  color: var(--muted-2);
+  border: 1px dashed var(--line-strong);
+}
+.c158-owner.is-unassigned .c158-owner-av .ico {
+  width: 11px;
+  height: 11px;
+}
+.c158-owner-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c158-updated {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.c158-open-btn {
+  height: 24px;
+  min-width: 52px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  flex: 0 0 auto;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  transition: background .12s var(--ease), border-color .12s var(--ease), color .12s var(--ease);
+}
+.c158-projects-page .proj-card:hover .c158-open-btn {
+  border-color: var(--primary-line);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+.c158-projects-page .c158-open-btn:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+/* ---------- 同尺寸骨架卡、空状态与错误状态 ---------- */
+.c158-skel-card {
+  box-sizing: border-box;
+  height: 196px;
+  padding: 15px 16px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  grid-template-rows: 40px 42px 28px 33px;
+  row-gap: 8px;
+}
+.c158-skel-bar {
+  border-radius: 6px;
+  background: linear-gradient(100deg, var(--surface-3) 25%, var(--line-soft) 48%, var(--surface-3) 72%);
+  background-size: 220% 100%;
+  animation: c158-shimmer 1.3s ease-in-out infinite;
+}
+@keyframes c158-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+.c158-state-card {
+  padding: 48px 24px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+}
+.c158-state-ico {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: var(--surface-3);
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.c158-state-ico.err {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.c158-state-card b {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.c158-state-card p {
+  font-size: 12.5px;
+  color: var(--muted);
+  max-width: 380px;
+}
+.c158-state-card .c158-state-acts {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+
+/* ---------- 页脚与演示夹具切换条（仅设计评审可见，不占卡片高度） ---------- */
+.c158-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.c158-demo-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.c158-demo-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.c158-demo-chip:hover { border-color: var(--line-strong); color: var(--ink); }
+.c158-demo-chip.on {
+  background: var(--primary-soft);
+  border-color: var(--primary-line);
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+
+/* ---------- 窄屏适配（≤720px） ---------- */
+@media (max-width: 720px) {
+  .page.c158-projects-page { padding: 16px 14px 36px; gap: 12px; }
+  .c158-head { flex-wrap: wrap; gap: 10px; }
+  .c158-toolbar { gap: 8px; }
+  .c158-seg { width: 100%; justify-content: stretch; }
+  .c158-seg button { flex: 1 1 0; justify-content: center; padding: 0 6px; }
+  .c158-search { width: 100%; }
+  .c158-summary { margin-left: 0; width: 100%; justify-content: space-between; }
+}

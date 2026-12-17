@@ -75,35 +75,188 @@ fn cr142_ole_and_cached_external_chart_combine_without_lost_declarations() {
 
 use super::*;
 #[test]
-fn cr142_word_restore_inherited_and_existing_run_namespaces_are_not_duplicated(){
-    let w="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    for own in [false,true]{let d=Dir::new();let source=d.p("source.docx");let offline=d.p("offline.docx");let restored=d.p("restored.docx");let mut p=ole_host("docx");let b=p.0.iter_mut().find(|(n,_)|n=="word/document.xml").unwrap();let mut text=String::from_utf8(b.1.clone()).unwrap().replacen("xmlns:w=", "xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:w=",1).replace("<w:object>",r#"<w:object xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:96pt;height:48pt"/>"#);if own{text=text.replace("<w:r><w:object",&format!("<w:r xmlns:w=\"{w}\"><w:object"));}b.1=text.into_bytes();let original=p.bytes();std::fs::write(&source,&original).unwrap();let plan=chart_links::prepare(&source,&offline,"docx").unwrap();chart_links::restore(&plan,&offline,&restored,"docx").unwrap();let actual=unpack(&restored);check(&actual.bytes(),"docx").unwrap();assert!(actual.0.iter().any(|(_,b)|String::from_utf8_lossy(b).contains("width:96pt;height:48pt")));let name="word/embeddings/oleObject1.bin";assert_eq!(actual.0.iter().find(|(n,_)|n==name).unwrap().1,p.0.iter().find(|(n,_)|n==name).unwrap().1);assert_eq!(std::fs::read(source).unwrap(),original);}
+fn cr142_word_restore_inherited_and_existing_run_namespaces_are_not_duplicated() {
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    for own in [false, true] {
+        let d = Dir::new();
+        let source = d.p("source.docx");
+        let offline = d.p("offline.docx");
+        let restored = d.p("restored.docx");
+        let mut p = ole_host("docx");
+        let b =
+            p.0.iter_mut()
+                .find(|(n, _)| n == "word/document.xml")
+                .unwrap();
+        let mut text=String::from_utf8(b.1.clone()).unwrap().replacen("xmlns:w=", "xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:w=",1).replace("<w:object>",r#"<w:object xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:96pt;height:48pt"/>"#);
+        if own {
+            text = text.replace("<w:r><w:object", &format!("<w:r xmlns:w=\"{w}\"><w:object"));
+        }
+        b.1 = text.into_bytes();
+        let original = p.bytes();
+        std::fs::write(&source, &original).unwrap();
+        let plan = chart_links::prepare(&source, &offline, "docx").unwrap();
+        chart_links::restore(&plan, &offline, &restored, "docx").unwrap();
+        let actual = unpack(&restored);
+        check(&actual.bytes(), "docx").unwrap();
+        assert!(actual
+            .0
+            .iter()
+            .any(|(_, b)| String::from_utf8_lossy(b).contains("width:96pt;height:48pt")));
+        let name = "word/embeddings/oleObject1.bin";
+        assert_eq!(
+            actual.0.iter().find(|(n, _)| n == name).unwrap().1,
+            p.0.iter().find(|(n, _)| n == name).unwrap().1
+        );
+        assert_eq!(std::fs::read(source).unwrap(), original);
+    }
 }
 
 #[test]
 #[ignore = "requires isolated CR142_OLE_NATIVE runtime and synthetic fixtures; never a compile-time requirement"]
-fn cr142_small_word_ole_native_roundtrip_keeps_original_fragment(){
-    let root=std::path::PathBuf::from(std::env::var("CR142_OLE_NATIVE").expect("isolated runtime root"));let source=root.join("small-source.docx");let offline=root.join("small-offline.docx");let native=root.join("small-Editor.bin");let saved=root.join("small-kernel-saved.docx");let restored=root.join("small-restored.docx");let mut p=unpack(&root.join("host.docx"));let document=p.0.iter_mut().find(|(n,_)|n=="word/document.xml").unwrap();document.1=String::from_utf8(document.1.clone()).unwrap().replace("<w:object>",r#"<w:object xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:96pt;height:48pt"/>"#).into_bytes();let original=p.bytes();std::fs::write(&source,&original).unwrap();let plan=chart_links::prepare(&source,&offline,"docx").unwrap();
-    let convert=|input:&Path,output:&Path,format:u32,label:&str|{let temp=root.join(format!("small-temp-{}",uuid::Uuid::new_v4().simple()));std::fs::create_dir(&temp).unwrap();let params=root.join(format!("small-{label}.xml"));let esc=|p:&Path|p.to_str().unwrap().replace('&',"&amp;");std::fs::write(&params,format!("<TaskQueueDataConvert><m_sFileFrom>{}</m_sFileFrom><m_sFileTo>{}</m_sFileTo><m_nFormatTo>{format}</m_nFormatTo><m_sTempDir>{}</m_sTempDir><m_sAllFontsPath>{}</m_sAllFontsPath><m_bDontSaveAdditional>true</m_bDontSaveAdditional></TaskQueueDataConvert>",esc(input),esc(output),esc(&temp),esc(&root.join("converter/AllFonts.js")))).unwrap();let result=std::process::Command::new(root.join("converter/x2t.exe")).arg(params).current_dir(root.join("converter")).output().unwrap();eprintln!("small native {label} exit={} bytes={}",result.status,std::fs::metadata(output).map(|m|m.len()).unwrap_or(0));assert!(result.status.success());};
-    convert(&offline,&native,8193,"open");convert(&native,&saved,65,"save");chart_links::restore(&plan,&saved,&restored,"docx").unwrap();let actual=unpack(&restored);assert!(actual.0.iter().any(|(_,b)|String::from_utf8_lossy(b).contains("width:96pt;height:48pt")));let ole="word/embeddings/oleObject1.bin";assert_eq!(actual.0.iter().find(|(n,_)|n==ole).unwrap().1,p.0.iter().find(|(n,_)|n==ole).unwrap().1);let reopened=root.join("small-reopened.docx");chart_links::prepare(&restored,&reopened,"docx").unwrap();convert(&reopened,&root.join("small-Reopened.bin"),8193,"reopen");assert_eq!(std::fs::read(source).unwrap(),original);
+fn cr142_small_word_ole_native_roundtrip_keeps_original_fragment() {
+    let root =
+        std::path::PathBuf::from(std::env::var("CR142_OLE_NATIVE").expect("isolated runtime root"));
+    let source = root.join("small-source.docx");
+    let offline = root.join("small-offline.docx");
+    let native = root.join("small-Editor.bin");
+    let saved = root.join("small-kernel-saved.docx");
+    let restored = root.join("small-restored.docx");
+    let mut p = unpack(&root.join("host.docx"));
+    let document =
+        p.0.iter_mut()
+            .find(|(n, _)| n == "word/document.xml")
+            .unwrap();
+    document.1=String::from_utf8(document.1.clone()).unwrap().replace("<w:object>",r#"<w:object xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:96pt;height:48pt"/>"#).into_bytes();
+    let original = p.bytes();
+    std::fs::write(&source, &original).unwrap();
+    let plan = chart_links::prepare(&source, &offline, "docx").unwrap();
+    let convert = |input: &Path, output: &Path, format: u32, label: &str| {
+        let temp = root.join(format!("small-temp-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&temp).unwrap();
+        let params = root.join(format!("small-{label}.xml"));
+        let esc = |p: &Path| p.to_str().unwrap().replace('&', "&amp;");
+        std::fs::write(&params,format!("<TaskQueueDataConvert><m_sFileFrom>{}</m_sFileFrom><m_sFileTo>{}</m_sFileTo><m_nFormatTo>{format}</m_nFormatTo><m_sTempDir>{}</m_sTempDir><m_sAllFontsPath>{}</m_sAllFontsPath><m_bDontSaveAdditional>true</m_bDontSaveAdditional></TaskQueueDataConvert>",esc(input),esc(output),esc(&temp),esc(&root.join("converter/AllFonts.js")))).unwrap();
+        let result = std::process::Command::new(root.join("converter/x2t.exe"))
+            .arg(params)
+            .current_dir(root.join("converter"))
+            .output()
+            .unwrap();
+        eprintln!(
+            "small native {label} exit={} bytes={}",
+            result.status,
+            std::fs::metadata(output).map(|m| m.len()).unwrap_or(0)
+        );
+        assert!(result.status.success());
+    };
+    convert(&offline, &native, 8193, "open");
+    convert(&native, &saved, 65, "save");
+    chart_links::restore(&plan, &saved, &restored, "docx").unwrap();
+    let actual = unpack(&restored);
+    assert!(actual
+        .0
+        .iter()
+        .any(|(_, b)| String::from_utf8_lossy(b).contains("width:96pt;height:48pt")));
+    let ole = "word/embeddings/oleObject1.bin";
+    assert_eq!(
+        actual.0.iter().find(|(n, _)| n == ole).unwrap().1,
+        p.0.iter().find(|(n, _)| n == ole).unwrap().1
+    );
+    let reopened = root.join("small-reopened.docx");
+    chart_links::prepare(&restored, &reopened, "docx").unwrap();
+    convert(&reopened, &root.join("small-Reopened.bin"), 8193, "reopen");
+    assert_eq!(std::fs::read(source).unwrap(), original);
 }
 
 #[test]
-fn cr142_small_word_ole_remains_readable_without_changing_original_size(){
-    let d=Dir::new();let source=d.p("small.docx");let offline=d.p("offline.docx");let restored=d.p("restored.docx");let mut p=ole_host("docx");let part=p.0.iter_mut().find(|(n,_)|n=="word/document.xml").unwrap();part.1=String::from_utf8(part.1.clone()).unwrap().replace("<w:object>",r#"<w:object xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:96pt;height:48pt"/>"#).into_bytes();let original=p.bytes();std::fs::write(&source,&original).unwrap();check(&original,"docx").unwrap();let plan=chart_links::prepare(&source,&offline,"docx").unwrap();chart_links::restore(&plan,&offline,&restored,"docx").unwrap();let p=unpack(&restored);assert!(p.0.iter().any(|(_,b)|String::from_utf8_lossy(b).contains("width:96pt;height:48pt")));assert_eq!(std::fs::read(source).unwrap(),original);
+fn cr142_small_word_ole_remains_readable_without_changing_original_size() {
+    let d = Dir::new();
+    let source = d.p("small.docx");
+    let offline = d.p("offline.docx");
+    let restored = d.p("restored.docx");
+    let mut p = ole_host("docx");
+    let part =
+        p.0.iter_mut()
+            .find(|(n, _)| n == "word/document.xml")
+            .unwrap();
+    part.1=String::from_utf8(part.1.clone()).unwrap().replace("<w:object>",r#"<w:object xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:96pt;height:48pt"/>"#).into_bytes();
+    let original = p.bytes();
+    std::fs::write(&source, &original).unwrap();
+    check(&original, "docx").unwrap();
+    let plan = chart_links::prepare(&source, &offline, "docx").unwrap();
+    chart_links::restore(&plan, &offline, &restored, "docx").unwrap();
+    let p = unpack(&restored);
+    assert!(p
+        .0
+        .iter()
+        .any(|(_, b)| String::from_utf8_lossy(b).contains("width:96pt;height:48pt")));
+    assert_eq!(std::fs::read(source).unwrap(), original);
 }
 #[test]
-fn cr142_forged_bookmark_namespace_cannot_restore_original_object(){
-    let d=Dir::new();let source=d.p("source.docx");let offline=d.p("offline.docx");let draft=d.p("draft.docx");let restored=d.p("restored.docx");std::fs::write(&source,ole_host("docx").bytes()).unwrap();let plan=chart_links::prepare(&source,&offline,"docx").unwrap();let mut p=unpack(&offline);let part=p.0.iter_mut().find(|(n,_)|n=="word/document.xml").unwrap();part.1=String::from_utf8(part.1.clone()).unwrap().replace("<w:bookmarkStart ","<f:bookmarkStart xmlns:f=\"urn:forged\" ").replace("<w:bookmarkEnd ","<f:bookmarkEnd xmlns:f=\"urn:forged\" ").into_bytes();std::fs::write(&draft,p.bytes()).unwrap();assert!(chart_links::restore(&plan,&draft,&restored,"docx").is_err(),"foreign-namespace bookmark must not be a restore boundary");
+fn cr142_forged_bookmark_namespace_cannot_restore_original_object() {
+    let d = Dir::new();
+    let source = d.p("source.docx");
+    let offline = d.p("offline.docx");
+    let draft = d.p("draft.docx");
+    let restored = d.p("restored.docx");
+    std::fs::write(&source, ole_host("docx").bytes()).unwrap();
+    let plan = chart_links::prepare(&source, &offline, "docx").unwrap();
+    let mut p = unpack(&offline);
+    let part =
+        p.0.iter_mut()
+            .find(|(n, _)| n == "word/document.xml")
+            .unwrap();
+    part.1 = String::from_utf8(part.1.clone())
+        .unwrap()
+        .replace(
+            "<w:bookmarkStart ",
+            "<f:bookmarkStart xmlns:f=\"urn:forged\" ",
+        )
+        .replace("<w:bookmarkEnd ", "<f:bookmarkEnd xmlns:f=\"urn:forged\" ")
+        .into_bytes();
+    std::fs::write(&draft, p.bytes()).unwrap();
+    assert!(
+        chart_links::restore(&plan, &draft, &restored, "docx").is_err(),
+        "foreign-namespace bookmark must not be a restore boundary"
+    );
 }
 
 #[test]
-fn cr142_inert_object_flag_is_false_for_plain_and_cache_true_for_ole_and_nested(){
-    let d=Dir::new();let source=d.p("source.docx");let output=d.p("offline.docx");
-    std::fs::write(&source,Package::new("docx").bytes()).unwrap();assert!(!chart_links::prepare(&source,&output,"docx").unwrap().has_inert_objects());
-    std::fs::write(&source,ole_host("docx").bytes()).unwrap();assert!(chart_links::prepare(&source,&output,"docx").unwrap().has_inert_objects());
-    let mut nested=Package::new("docx");nested.put("word/embeddings/nested.docx",ole_host("docx").bytes());nested.declaration("word/embeddings/nested.docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document");std::fs::write(&source,nested.bytes()).unwrap();assert!(chart_links::prepare(&source,&output,"docx").unwrap().has_inert_objects());
-    std::fs::write(&source,cached_external_chart("https://example.invalid/inert.xlsx","oleObject","External",true).bytes()).unwrap();let plan=chart_links::prepare(&source,&output,"pptx").unwrap();assert!(!plan.is_empty());assert!(!plan.has_inert_objects());
+fn cr142_inert_object_flag_is_false_for_plain_and_cache_true_for_ole_and_nested() {
+    let d = Dir::new();
+    let source = d.p("source.docx");
+    let output = d.p("offline.docx");
+    std::fs::write(&source, Package::new("docx").bytes()).unwrap();
+    assert!(!chart_links::prepare(&source, &output, "docx")
+        .unwrap()
+        .has_inert_objects());
+    std::fs::write(&source, ole_host("docx").bytes()).unwrap();
+    assert!(chart_links::prepare(&source, &output, "docx")
+        .unwrap()
+        .has_inert_objects());
+    let mut nested = Package::new("docx");
+    nested.put("word/embeddings/nested.docx", ole_host("docx").bytes());
+    nested.declaration(
+        "word/embeddings/nested.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
+    std::fs::write(&source, nested.bytes()).unwrap();
+    assert!(chart_links::prepare(&source, &output, "docx")
+        .unwrap()
+        .has_inert_objects());
+    std::fs::write(
+        &source,
+        cached_external_chart(
+            "https://example.invalid/inert.xlsx",
+            "oleObject",
+            "External",
+            true,
+        )
+        .bytes(),
+    )
+    .unwrap();
+    let plan = chart_links::prepare(&source, &output, "pptx").unwrap();
+    assert!(!plan.is_empty());
+    assert!(!plan.has_inert_objects());
 }
 struct Dir(std::path::PathBuf);
 impl Dir {

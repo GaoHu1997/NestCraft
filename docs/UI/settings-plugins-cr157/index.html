@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>UI-CR157-v1 · 设置中心 · 插件统一管理（设计稿）</title>
+  <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="plugins.css">
+</head>
+<body>
+  <header class="review-bar">
+    <strong>UI-CR157-v1 · 设置 → 插件统一管理</strong>
+    <span class="review-pill">仅页面设计 · 未授权编码</span>
+    <label>
+      场景
+      <select id="scene-select" aria-label="切换设计场景">
+        <option value="default">默认：全部 Tab（1 已安装 / 1 未安装）</option>
+        <option value="installed-tab">已安装 Tab</option>
+        <option value="available-tab">未安装 Tab</option>
+        <option value="detail-installed">详情抽屉 · ONLYOFFICE 已运行</option>
+        <option value="detail-downloading">详情与卡片 · GitHub 加速下载中</option>
+        <option value="detail-error">详情与卡片 · 全部源失败与重试</option>
+        <option value="all-installed">空态 · 全部已安装（未安装 Tab 为空）</option>
+        <option value="empty-search">空态 · 搜索无匹配</option>
+        <option value="kb-handoff">联动 · 知识库移除插件栏 &amp; 跳转设置</option>
+        <option value="narrow">窄屏 390px 自适应</option>
+        <option value="dark">深色主题</option>
+      </select>
+    </label>
+    <button id="theme-toggle" type="button">切换浅/深色</button>
+    <button id="kb-preview-toggle" type="button">切换知识库联动视图</button>
+    <span class="review-hint">合成夹具 · 点击卡片查看详情，点击「立即安装」可体验加速下载演示</span>
+  </header>
+
+  <main class="stage" id="stage">
+    <!-- 1. 设置弹窗主视图 -->
+    <div class="set-modal" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="set-title">
+      <div class="set-shell">
+        <aside class="set-nav" aria-label="设置分类">
+          <div class="set-user">
+            <span class="set-avatar">栖</span>
+            <div>
+              <b>工作台用户</b>
+              <span>本机账户</span>
+            </div>
+          </div>
+          <nav class="set-nav-list">
+            <button class="set-nav-btn" type="button">
+              <span class="nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+              通用
+            </button>
+            <button class="set-nav-btn" type="button">
+              <span class="nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg></span>
+              模型管理
+            </button>
+            <button class="set-nav-btn" type="button">
+              <span class="nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
+              模型路由
+            </button>
+            <button class="set-nav-btn" type="button">
+              <span class="nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
+              模型检测
+            </button>
+            <button class="set-nav-btn" type="button">
+              <span class="nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
+              SDK 与 CLI
+            </button>
+            <button class="set-nav-btn" type="button">
+              <span class="nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg></span>
+              能力管理
+            </button>
+            <button class="set-nav-btn active" type="button" aria-current="page">
+              <span class="nav-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg></span>
+              插件
+              <span class="nav-badge" id="nav-plugin-badge" hidden>1</span>
+            </button>
+          </nav>
+        </aside>
+
+        <section class="set-body">
+          <header class="set-head">
+            <div>
+              <h2 id="set-title">插件</h2>
+            </div>
+            <div class="set-head-actions">
+              <button class="btn sm" id="refresh-all-btn" type="button">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                刷新状态
+              </button>
+            </div>
+          </header>
+          <button class="set-close" type="button" aria-label="关闭设置">×</button>
+
+          <div class="plug-workspace">
+            <div class="plug-toolbar">
+              <div class="plug-tabs" role="tablist" aria-label="插件筛选">
+                <button class="plug-tab" type="button" role="tab" data-tab="installed" aria-selected="false">
+                  已安装 <span class="plug-tab-count" id="count-installed">1</span>
+                </button>
+                <button class="plug-tab" type="button" role="tab" data-tab="available" aria-selected="false">
+                  未安装 <span class="plug-tab-count" id="count-available">1</span>
+                </button>
+                <button class="plug-tab" type="button" role="tab" data-tab="all" aria-selected="true">
+                  全部 <span class="plug-tab-count" id="count-all">2</span>
+                </button>
+              </div>
+              <div class="plug-search-wrap">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="plug-search" id="plug-search" type="search" placeholder="搜索插件名称或能力…" aria-label="搜索插件">
+              </div>
+            </div>
+
+            <div class="plug-scroll" id="plug-scroll">
+              <div class="plug-accel-strip">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                <span>插件统一安装在本机受管目录，<b>所有知识库共享</b>；含 GitHub 来源的插件自动启用与软件更新相同的加速镜像回退与 SHA-256 校验。</span>
+                <span class="accel-route-pill">同更新器加速</span>
+              </div>
+
+              <div class="plug-grid" id="plug-grid"></div>
+              <div class="plug-empty" id="plug-empty" hidden></div>
+            </div>
+
+            <!-- 右侧详情滑出抽屉 -->
+            <div class="plug-drawer-backdrop" id="drawer-backdrop" hidden></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- 2. 知识库联动对比视图：展示左侧活动栏移除「插件」后仅剩「目录 / 管理」，缺失态按钮直达设置插件页 -->
+    <div class="kb-handoff-shell" id="kb-handoff-shell" hidden aria-label="知识库移除插件入口联动示意">
+      <nav class="kb-rail" aria-label="知识库工作区（已移除插件栏）">
+        <button class="kb-rail-btn active" type="button" aria-selected="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          目录
+        </button>
+        <button class="kb-rail-btn" type="button" aria-selected="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33"/></svg>
+          管理
+        </button>
+        <span class="kb-rail-note">原插件栏已迁入设置</span>
+      </nav>
+      <aside class="kb-tree" aria-label="知识库目录">
+        <div class="kb-tree-head">产品资料库</div>
+        <div class="kb-tree-item">📄 架构概览.md</div>
+        <div class="kb-tree-item active">📘 Q4 季度汇报.pptx</div>
+        <div class="kb-tree-item">📗 预算明细.xlsx</div>
+      </aside>
+      <section class="kb-main">
+        <header class="kb-doc-head">
+          <b>Q4 季度汇报.pptx</b>
+          <span style="font-size:11.5px;color:var(--set-muted)">知识库不再单独提供插件页</span>
+        </header>
+        <div class="kb-missing-card">
+          <div class="plug-logo lg onlyoffice">
+            <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <path d="M16 4L28 10.2L16 16.4L4 10.2L16 4Z" fill="#FF6F3D"/>
+              <path d="M16 11.4L28 17.6L16 23.8L4 17.6L16 11.4Z" fill="#8CC63F" fill-opacity="0.95"/>
+              <path d="M16 18.2L28 24.4L16 30.6L4 24.4L16 18.2Z" fill="#26A9E0" fill-opacity="0.96"/>
+            </svg>
+          </div>
+          <h3>需要 ONLYOFFICE 插件以阅读或编辑此文档</h3>
+          <p>Office 文档引擎已统一迁移至「设置 → 插件」管理。一次安装后，全部知识库均可直接内嵌阅读与编辑，并支持 GitHub 加速下载。</p>
+          <div class="kb-missing-actions">
+            <button class="btn primary" id="kb-jump-settings" type="button">前往设置 → 插件</button>
+            <button class="btn" type="button" disabled>导出原文件</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="plugins.js"></script>
+</body>
+</html>

@@ -45,45 +45,93 @@ pub(crate) struct TurnStats {
 
 impl TurnStats {
     pub fn new(session_id: &str, turn_id: &str) -> Self {
-        Self { schema: STEP_SCHEMA.into(), rule: "dsh".into(), source: "platform".into(),
-            session_id: session_id.into(), turn_id: turn_id.into(), complete: false, closed_steps: vec![] }
+        Self {
+            schema: STEP_SCHEMA.into(),
+            rule: "dsh".into(),
+            source: "platform".into(),
+            session_id: session_id.into(),
+            turn_id: turn_id.into(),
+            complete: false,
+            closed_steps: vec![],
+        }
     }
     fn valid(&self, session_id: &str, turn_id: &str) -> bool {
-        self.schema == STEP_SCHEMA && self.rule == "dsh" && matches!(self.source.as_str(), "platform" | "cli")
-            && self.session_id == session_id && self.turn_id == turn_id
-            && self.closed_steps.iter().all(|step| step.event_type == "step/end"
-                && step.session_id == session_id && step.turn_id == turn_id && !step.step_id.trim().is_empty()
-                && matches!(step.outcome.as_str(), "completed" | "failed" | "cancelled" | "max_tokens"))
+        self.schema == STEP_SCHEMA
+            && self.rule == "dsh"
+            && matches!(self.source.as_str(), "platform" | "cli")
+            && self.session_id == session_id
+            && self.turn_id == turn_id
+            && self.closed_steps.iter().all(|step| {
+                step.event_type == "step/end"
+                    && step.session_id == session_id
+                    && step.turn_id == turn_id
+                    && !step.step_id.trim().is_empty()
+                    && matches!(
+                        step.outcome.as_str(),
+                        "completed" | "failed" | "cancelled" | "max_tokens"
+                    )
+            })
     }
 }
 
 /// 调用方已有事务时直接参与该事务；重复写入保留首次闭合，不改变其他meta或正文。
-pub(crate) fn save_turn(conn: &Connection, stats: &TurnStats, complete: bool) -> Result<(), String> {
-    if !stats.valid(&stats.session_id, &stats.turn_id) { return Err("步骤统计格式无效".into()); }
-    let raw: Option<String> = conn.query_row(
-        "SELECT metaJson FROM message WHERE id=?1 AND sessionId=?2 AND role='user'",
-        params![stats.turn_id, stats.session_id], |r| r.get(0)).map_err(|e| e.to_string())?;
+pub(crate) fn save_turn(
+    conn: &Connection,
+    stats: &TurnStats,
+    complete: bool,
+) -> Result<(), String> {
+    if !stats.valid(&stats.session_id, &stats.turn_id) {
+        return Err("步骤统计格式无效".into());
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT metaJson FROM message WHERE id=?1 AND sessionId=?2 AND role='user'",
+            params![stats.turn_id, stats.session_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     let mut meta = match raw {
         None => json!({}),
         Some(raw) => serde_json::from_str::<Value>(&raw).map_err(|_| "原消息元信息无效，未覆盖")?,
     };
     let object = meta.as_object_mut().ok_or("原消息元信息不是对象，未覆盖")?;
-    let old = object.get("sessionStats").cloned().and_then(|v| serde_json::from_value::<TurnStats>(v).ok())
+    let old = object
+        .get("sessionStats")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<TurnStats>(v).ok())
         .filter(|v| v.valid(&stats.session_id, &stats.turn_id));
     let mut merged = stats.clone();
     merged.complete = complete || old.as_ref().is_some_and(|v| v.complete);
     let mut steps = BTreeMap::new();
-    for step in old.iter().flat_map(|v| &v.closed_steps).chain(&stats.closed_steps) {
-        steps.entry(step.step_id.clone()).or_insert_with(|| step.clone());
+    for step in old
+        .iter()
+        .flat_map(|v| &v.closed_steps)
+        .chain(&stats.closed_steps)
+    {
+        steps
+            .entry(step.step_id.clone())
+            .or_insert_with(|| step.clone());
     }
     // stepId由平台顺序生成，保留生成顺序供最近步骤计时，不按字符串序排列。
     merged.closed_steps.clear();
-    for step in old.iter().flat_map(|v| &v.closed_steps).chain(&stats.closed_steps) {
-        if let Some(step) = steps.remove(&step.step_id) { merged.closed_steps.push(step); }
+    for step in old
+        .iter()
+        .flat_map(|v| &v.closed_steps)
+        .chain(&stats.closed_steps)
+    {
+        if let Some(step) = steps.remove(&step.step_id) {
+            merged.closed_steps.push(step);
+        }
     }
-    object.insert("sessionStats".into(), serde_json::to_value(merged).map_err(|e| e.to_string())?);
-    conn.execute("UPDATE message SET metaJson=?3 WHERE id=?1 AND sessionId=?2 AND role='user'",
-        params![stats.turn_id, stats.session_id, meta.to_string()]).map_err(|e| e.to_string())?;
+    object.insert(
+        "sessionStats".into(),
+        serde_json::to_value(merged).map_err(|e| e.to_string())?,
+    );
+    conn.execute(
+        "UPDATE message SET metaJson=?3 WHERE id=?1 AND sessionId=?2 AND role='user'",
+        params![stats.turn_id, stats.session_id, meta.to_string()],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -108,11 +156,22 @@ pub(crate) struct SessionStats {
 
 /// 整会话全部user元信息；不使用UI分页、assistant消息或压缩后的上下文投影。
 pub(crate) fn read_session(conn: &Connection, session_id: &str) -> Result<SessionStats, String> {
-    if conn.query_row("SELECT id FROM session WHERE id=?1", [session_id], |r| r.get::<_, String>(0))
-        .optional().map_err(|e| e.to_string())?.is_none() { return Err("会话不存在".into()); }
+    if conn
+        .query_row("SELECT id FROM session WHERE id=?1", [session_id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Err("会话不存在".into());
+    }
     let mut stmt = conn.prepare("SELECT id,metaJson FROM message WHERE sessionId=?1 AND role='user' ORDER BY createdAt,id")
         .map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([session_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))
+    let rows = stmt
+        .query_map([session_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
         .map_err(|e| e.to_string())?;
     let mut all = BTreeMap::new();
     let mut turns = std::collections::BTreeSet::new();
@@ -124,33 +183,69 @@ pub(crate) fn read_session(conn: &Connection, session_id: &str) -> Result<Sessio
     for row in rows {
         let (turn_id, raw) = row.map_err(|e| e.to_string())?;
         last = None;
-        let marker = raw.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        let marker = raw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v.get("sessionStats").cloned())
             .and_then(|v| serde_json::from_value::<TurnStats>(v).ok())
             .filter(|v| v.valid(session_id, &turn_id));
-        let Some(marker) = marker else { unobserved += 1; complete = false; continue; };
+        let Some(marker) = marker else {
+            unobserved += 1;
+            complete = false;
+            continue;
+        };
         observed += 1;
         cli_source |= marker.source == "cli";
         complete &= marker.complete;
         for step in marker.closed_steps {
             turns.insert(step.turn_id.clone());
             last = step.timing.clone();
-            all.entry((step.turn_id.clone(), step.step_id.clone())).or_insert(step);
+            all.entry((step.turn_id.clone(), step.step_id.clone()))
+                .or_insert(step);
         }
     }
     complete &= observed > 0;
     let model_ms = if complete && !all.is_empty() {
-        all.values().try_fold(0u64, |n, step| n.checked_add(step.timing.as_ref()?.model_ms))
-    } else { None };
+        all.values().try_fold(0u64, |n, step| {
+            n.checked_add(step.timing.as_ref()?.model_ms)
+        })
+    } else {
+        None
+    };
     let ttft_ms = last.as_ref().and_then(|t| t.ttft_ms);
     let tps = last.and_then(|t| match (t.output_tokens, t.decode_ms) {
-        (Some(output), Some(ms)) if output >= 0 && ms > 0 => Some((output as f64 * 10_000.0 / ms as f64).round() / 10.0),
+        (Some(output), Some(ms)) if output >= 0 && ms > 0 => {
+            Some((output as f64 * 10_000.0 / ms as f64).round() / 10.0)
+        }
         _ => None,
     });
-    Ok(SessionStats { schema: SNAPSHOT_SCHEMA, rule: "dsh", source: if observed == 0 {"unknown"} else if cli_source {"observed"} else {"platform"},
-        session_id: session_id.into(), scope: if observed == 0 {"unknown"} else if complete {"session"} else {"partial"},
-        complete, rounds: (observed > 0).then_some(turns.len()), accepted_rounds: observed + unobserved, steps: (observed > 0).then_some(all.len()),
-        observed_turns: observed, unobserved_turns: unobserved, model_ms, ttft_ms, tps })
+    Ok(SessionStats {
+        schema: SNAPSHOT_SCHEMA,
+        rule: "dsh",
+        source: if observed == 0 {
+            "unknown"
+        } else if cli_source {
+            "observed"
+        } else {
+            "platform"
+        },
+        session_id: session_id.into(),
+        scope: if observed == 0 {
+            "unknown"
+        } else if complete {
+            "session"
+        } else {
+            "partial"
+        },
+        complete,
+        rounds: (observed > 0).then_some(turns.len()),
+        accepted_rounds: observed + unobserved,
+        steps: (observed > 0).then_some(all.len()),
+        observed_turns: observed,
+        unobserved_turns: unobserved,
+        model_ms,
+        ttft_ms,
+        tps,
+    })
 }
 
 #[tauri::command]
@@ -176,7 +271,14 @@ mod tests {
         c
     }
     fn timing() -> ModelTiming {
-        ModelTiming { started_at: 0, finished_at: 10, model_ms: 10, ttft_ms: Some(2), decode_ms: Some(8), output_tokens: Some(5) }
+        ModelTiming {
+            started_at: 0,
+            finished_at: 10,
+            model_ms: 10,
+            ttft_ms: Some(2),
+            decode_ms: Some(8),
+            output_tokens: Some(5),
+        }
     }
 
     #[test]
@@ -198,8 +300,15 @@ mod tests {
         assert_eq!(read_session(&c, "s2").unwrap().accepted_rounds, 0);
     }
     fn step(turn: &str, id: &str, outcome: &str) -> ClosedStep {
-        ClosedStep { event_type: "step/end".into(), session_id: "s1".into(), turn_id: turn.into(), step_id: id.into(),
-            outcome: outcome.into(), timing: Some(timing()), usage: Some((10, 5, 0)) }
+        ClosedStep {
+            event_type: "step/end".into(),
+            session_id: "s1".into(),
+            turn_id: turn.into(),
+            step_id: id.into(),
+            outcome: outcome.into(),
+            timing: Some(timing()),
+            usage: Some((10, 5, 0)),
+        }
     }
 
     #[test]
@@ -255,19 +364,29 @@ mod tests {
         let c = conn();
         // t1 属于 s1；用 s2 身份更新必须失败，不串会话。
         let mut st = TurnStats::new("s2", "t1");
-        st.closed_steps.push(ClosedStep { session_id: "s2".into(), ..step("t1", "1", "completed") });
+        st.closed_steps.push(ClosedStep {
+            session_id: "s2".into(),
+            ..step("t1", "1", "completed")
+        });
         assert!(save_turn(&c, &st, true).is_err());
     }
 
     #[test]
     fn preserves_unrelated_meta_fields() {
         let c = conn();
-        c.execute("UPDATE message SET metaJson=?1 WHERE id='t1' AND sessionId='s1'",
-            params![r#"{"thinking":"keep","usage":{"inputTokens":1}}"#]).unwrap();
+        c.execute(
+            "UPDATE message SET metaJson=?1 WHERE id='t1' AND sessionId='s1'",
+            params![r#"{"thinking":"keep","usage":{"inputTokens":1}}"#],
+        )
+        .unwrap();
         let mut st = TurnStats::new("s1", "t1");
         st.closed_steps.push(step("t1", "1", "completed"));
         save_turn(&c, &st, false).unwrap();
-        let raw: String = c.query_row("SELECT metaJson FROM message WHERE id='t1'", [], |r| r.get(0)).unwrap();
+        let raw: String = c
+            .query_row("SELECT metaJson FROM message WHERE id='t1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         let v: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(v["thinking"], json!("keep"));
         assert_eq!(v["usage"]["inputTokens"], json!(1));
@@ -277,7 +396,8 @@ mod tests {
     #[test]
     fn cli_stats_accept_plain_user_message_without_metadata() {
         let c = conn();
-        c.execute("UPDATE message SET metaJson=NULL WHERE id='t1'", []).unwrap();
+        c.execute("UPDATE message SET metaJson=NULL WHERE id='t1'", [])
+            .unwrap();
         let mut marker = TurnStats::new("s1", "t1");
         marker.source = "cli".into();
         marker.closed_steps.push(step("t1", "1", "completed"));

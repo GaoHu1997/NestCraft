@@ -33,9 +33,6 @@ pub fn update_status(app: tauri::AppHandle) -> updater::UpdateStatus {
 }
 
 #[tauri::command]
-pub fn update_apply(
-    app: tauri::AppHandle,
-    expected_sha256: Option<String>,
-) -> Result<(), String> {
+pub fn update_apply(app: tauri::AppHandle, expected_sha256: Option<String>) -> Result<(), String> {
     updater::apply(&app, expected_sha256)
 }

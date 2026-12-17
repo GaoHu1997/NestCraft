@@ -240,7 +240,8 @@ mod tests {
         serde_json::from_value(json!({
             "id":"current", "projectId":"project", "flowId":"flow", "name":"reverse",
             "versionId":"current-version", "versionNo":2, "trigger":"manual", "status":"running",
-            "createdAt":200, "completed":1, "total":3, "nodes":[], "history":[], "events":[], "edges":{},
+            "createdAt":200, "completed":1, "total":3, "completionLevel":"complete",
+            "nodes":[], "history":[], "events":[], "edges":{},
             "definition":{"direction":"reverse","edges":[],"nodes":[{
                 "id":"start","type":"start","x":0,"y":0,"title":"开始",
                 "config":{"templateRef":"reverse","templateVersion":5,"reverseMode":mode,

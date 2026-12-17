@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ModelCandidate, SdkState } from "@/api";
 import { NodeInspector } from "./NodeInspector";
 import { branchRoutes, saveNodeDraft, setDecisionPaths, setDependencies, type BranchRoute, type NodeFactory } from "./flow-edit";
-import { isParallelBranch, nodeLabels, type FlowDefinition, type FlowEdge, type FlowNode } from "./types";
+import { isParallelBranch, nodeLabels, type FlowDefinition, type FlowEdge, type FlowNode, type OrchestrationExecutor } from "./types";
 import "./cr143-node.css";
 
 interface Props {
@@ -12,9 +12,11 @@ interface Props {
   node: FlowNode | null;
   edge: FlowEdge | null;
   disabled: boolean;
-  models: ModelCandidate[];
-  clis: SdkState[];
-  reviewClis: string[];
+  models?: ModelCandidate[];
+  clis?: SdkState[];
+  executors?: OrchestrationExecutor[];
+  capabilitiesLoading?: boolean;
+  reviewClis?: string[];
   createNode: NodeFactory;
   onChange: (definition: FlowDefinition) => void;
   onClose: () => void;
@@ -90,7 +92,7 @@ export function NodeConfigDrawer(props: Props) {
         onEdgeChange={next => updateDefinition(() => ({ ...props.definition, edges: props.definition.edges.map(item => item.id === next.id ? next : item) }))}
         onDependenciesChange={(nodeId, ids) => updateDefinition(() => setDependencies(props.definition, nodeId, ids))}
         onDecisionPathsChange={(nodeId, passTo, returnTo) => updateDefinition(() => setDecisionPaths(props.definition, nodeId, passTo, returnTo))}
-        disabled={props.disabled} models={props.models} clis={props.clis} reviewClis={props.reviewClis} issues={[]}
+        disabled={props.disabled} models={props.models} clis={props.clis} executors={props.executors} capabilitiesLoading={props.capabilitiesLoading} reviewClis={props.reviewClis} issues={[]}
         normalizeOnOpen={props.normalizeOnOpen} />
       {node && isParallelBranch(node) && <section className="orch-branch-editor">
         <h3>并行分支</h3>

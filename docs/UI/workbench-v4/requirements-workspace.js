@@ -5,7 +5,7 @@
   const Screens = window.Screens, actions = window.__actions;
   const projects = new Map();
   /* UI-CR066：Vision 与下方 Epic/Feature/Story 同名同级，统一用英文层级名。 */
-  const kindNames = { vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", model: "模型" };
+  const kindNames = { project: "项目", vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", model: "模型" };
   const identity = (project, kind, id) => JSON.stringify([project, kind, id]);
   const button = (act, label, extra = "", cls = "btn sm") => `<button class="${cls}" data-act="${act}" ${extra}>${label}</button>`;
 
@@ -37,13 +37,14 @@
   function inventory(p) {
     const list = D.requirements.filter(r => r.project === p.id);
     const realVision = list.find(r => r.kind === "vision") || (Array.isArray(D.visions) ? D.visions.find(v => v.project === p.id) : null) || (D.vision && D.vision.project === p.id ? D.vision : null);
-    const vision = realVision || state(p.id).vision || { id: "SCENARIO-VISION", kind: "vision", project: p.id, title: p.name + " · 情景愿景", summary: p.desc || "项目目标未提供", body: `# ${p.name} · 情景愿景\n\n> 情景愿景（合成）：D未提供真实愿景实体或源文件。以下只按D.projects中的项目目标展示，不冒充仓库愿景事实。\n\n## 项目目标\n\n${p.desc || "D中的项目目标未提供；待补充。"}\n\n## 阅读范围\n\n本项目已有需求、验收条件与其它字段全部来自同一D合成夹具。全文预览不会因搜索、折叠、选中或派发资格而过滤。\n\n## 来源边界\n\n无真实愿景文件读取接口；人员、状态、执行器、费用及运行记录均为仿真，不代表生产或正式软件实测。`, scenario: true };
-    if(!realVision)state(p.id).vision=vision;
+    const projectRoot = realVision ? null : { id: `PROJECT-${p.id}`, kind: "project", project: p.id, title: p.name, body: state(p.id).readmeMissing ? "" : D.projectReadmes?.[p.id] || "", displayRoot: true };
+    /* 无真实 Vision 时，项目名和 README 只形成展示根节点，不合成为需求实体或确认事实。 */
+    const root = realVision || projectRoot;
     /* UI-CR066 r2：数据库／领域设计模型作为项目级独立分支进入同一实体集合。 */
     const models = (Array.isArray(D.designModels) ? D.designModels : []).filter(m => m.project === p.id)
       .map(m => ({ id: m.id, kind: "model", project: p.id, title: m.title, summary: m.summary || "", relPath: m.relPath, status: "running" }));
-    const all = [vision, ...list.filter(r => r !== realVision), ...models];
-    return { vision, all, models };
+    const all = [root, ...list.filter(r => r !== realVision), ...models].filter(Boolean);
+    return { vision: root, all, models };
   }
   function key(p, node) { return identity(p.id, node.kind, node.id); }
   function current(p, s) {
@@ -95,16 +96,25 @@
     const k = key(p, node);
     if (!s.tabs.some(t => t.key === k)) s.tabs.push({ key: k, id: node.id, kind: node.kind, scroll: 0 });
     s.active = k;
-    if (s.mode !== "map") s.mode = "document";
-    store.selectedReq = node.scenario ? null : node.id; store.reqMenu = null;
+    if (s.mode !== "map" || node.displayRoot) s.mode = "document";
+    store.selectedReq = node.displayRoot || node.scenario ? null : node.id; store.reqMenu = null;
     UI.render();
   }
   function fieldValue(value) { return typeof value === "object" && value !== null ? JSON.stringify(value, null, 2) : value == null ? "未提供" : String(value); }
   /* UI-CR066 r2：预览按 Vision H2／Epic H3／Feature H4／Story H5 分级；模型单独成段。 */
-  const PREVIEW_HEADING = { vision: "h2", epic: "h3", feature: "h4", story: "h5", bug: "h5", model: "h3" };
+  const PREVIEW_HEADING = { project: "h2", vision: "h2", epic: "h3", feature: "h4", story: "h5", bug: "h5", model: "h3" };
   function documentHtml(node, depth = 0, preview = false) {
     if (!node) return `<div class="req-empty"><b>源未提供</b><p>无可读取实体，不生成虚构正文。</p></div>`;
-    const source = node.kind === "model" ? "设计夹具 · 数据库／领域设计模型" : node.scenario ? "情景愿景 · 按D项目目标合成" : "D同源合成实体 · 非真实文件读取";
+    const rawBody = node.body ?? node.content ?? node.markdown;
+    if (node.displayRoot) {
+      const heading = preview ? "h2" : "h1";
+      return `<section class="req-entity" data-entity-id="${esc(node.id)}" data-depth="${depth}"><${heading}>${esc(node.title)}</${heading}>${rawBody ? safeMarkdown(rawBody) : ""}</section>`;
+    }
+    if (!preview && ["epic", "feature", "story"].includes(node.kind)) {
+      const body = typeof rawBody === "string" && rawBody.trim() ? safeMarkdown(rawBody) : `<div class="req-empty"><b>正文未提供</b></div>`;
+      return `<section class="req-entity" data-entity-id="${esc(node.id)}" data-depth="${depth}">${body}</section>`;
+    }
+    const source = node.displayRoot ? "" : node.kind === "model" ? "设计夹具 · 数据库／领域设计模型" : node.scenario ? "情景愿景 · 按D项目目标合成" : "D同源合成实体 · 非真实文件读取";
     const body = node.body ?? node.content ?? node.markdown;
     const label = (D.statusMeta[node.status] || {}).label || node.status || "未提供";
     return `<section class="req-entity" data-entity-id="${esc(node.id)}" data-depth="${depth}">
@@ -116,15 +126,20 @@
       <h2>完整实体字段（合成）</h2><dl class="req-fields">${Object.entries(node).map(([name, value]) => `<dt>${esc(name)}</dt><dd>${["body", "content", "markdown"].includes(name) ? `<details class="req-source-field"><summary>源字段（合成）· ${String(value || "").length} 字符，展开查看</summary><pre>${esc(fieldValue(value))}</pre></details>` : `<pre>${esc(fieldValue(value))}</pre>`}</dd>`).join("")}</dl>
     </section>`;
   }
+  function displayParent(all, node) {
+    const projectRoot = all.find(item => item.displayRoot);
+    if (projectRoot && ["epic", "model"].includes(node.kind)) return projectRoot.id;
+    return node.parent || null;
+  }
   function ordered(all) {
     const rows = [], seen = new Set();
     function walk(n, depth, chain) {
       if (seen.has(n)) return;
       seen.add(n); rows.push({ node: n, depth });
-      all.filter(c => c.parent === n.id && !chain.has(c.id)).forEach(c => walk(c, depth + 1, new Set([...chain, c.id])));
+      all.filter(c => displayParent(all, c) === n.id && !chain.has(c.id)).forEach(c => walk(c, depth + 1, new Set([...chain, c.id])));
     }
-    all.filter(n => n.kind === "vision").forEach(n => walk(n, 0, new Set([n.id])));
-    all.filter(n => n.kind !== "vision" && !n.parent).forEach(n => walk(n, 1, new Set([n.id])));
+    all.filter(n => n.kind === "vision" || n.displayRoot).forEach(n => walk(n, 0, new Set([n.id])));
+    all.filter(n => n.kind !== "vision" && !n.displayRoot && !n.parent && !(all.some(root => root.displayRoot) && ["epic", "model"].includes(n.kind))).forEach(n => walk(n, 1, new Set([n.id])));
     all.forEach(n => walk(n, 1, new Set([n.id]))); // 孤立/循环节点仍全文展示，不静默漏掉。
     return rows;
   }
@@ -133,12 +148,13 @@
     const visible = rows.filter(({ node }) => !query || (node.id + " " + node.title + " " + (node.summary || "")).toLowerCase().includes(query));
     const hiddenParents = new Set();
     return visible.map(({ node: n, depth }) => {
-      if (!query && (hiddenParents.has(n.parent) || s.collapsed.has(n.parent))) { hiddenParents.add(n.id); return ""; }
-      const kids = all.filter(c => c.parent === n.id), on = s.active === key(p, n);
+      const parent = displayParent(all, n);
+      if (!query && (hiddenParents.has(parent) || s.collapsed.has(parent))) { hiddenParents.add(n.id); return ""; }
+      const kids = all.filter(c => displayParent(all, c) === n.id), on = s.active === key(p, n);
       return `<div class="req-tree-row ${on ? "on" : ""}" style="--req-depth:${query ? 0 : depth}" role="treeitem" aria-selected="${on}" ${kids.length ? `aria-expanded="${!s.collapsed.has(n.id)}"` : ""}>
         ${kids.length ? button("req-workspace-collapse", icon(s.collapsed.has(n.id) ? "chevronRight" : "chevronDown", "ico-14"), `data-id="${esc(n.id)}" aria-label="折叠或展开${esc(n.title)}"`, "req-tree-caret") : '<span class="req-tree-caret"></span>'}
-        <button class="req-tree-open" data-act="req-workspace-open" data-id="${esc(n.id)}" data-kind="${esc(n.kind)}" title="${esc(n.title)}"><span class="req-kind ${esc(n.kind)}">${esc(kindNames[n.kind] || n.kind)}</span><span class="ellipsis">${esc(n.title)}</span><small>${esc(n.id)}</small></button>
-        ${n.kind === "vision" ? "" : button("req-menu", icon("dots", "ico-14"), `data-id="${esc(n.id)}" aria-label="${esc(n.title)}更多操作"`, "req-row-more")}
+        <button class="req-tree-open" data-act="req-workspace-open" data-id="${esc(n.id)}" data-kind="${esc(n.kind)}" title="${esc(n.title)}"><span class="req-kind ${esc(n.kind)}">${esc(kindNames[n.kind] || n.kind)}</span><span class="ellipsis">${esc(n.title)}</span>${n.displayRoot ? "" : `<small>${esc(n.id)}</small>`}</button>
+        ${n.kind === "vision" || n.displayRoot ? "" : button("req-menu", icon("dots", "ico-14"), `data-id="${esc(n.id)}" aria-label="${esc(n.title)}更多操作"`, "req-row-more")}
       </div>`;
     }).join("") || '<p class="req-empty">没有匹配条目；全文预览仍包含全部实体。</p>';
   }
@@ -177,17 +193,7 @@
   /* UI-CR066 r2：预览目录按 Vision／Epic／Feature／Story 四级实体树组织，模型为项目级分支。 */
   function previewTocHtml(s, data) {
     const collapsed = s.tocCollapsed || (s.tocCollapsed = new Set());
-    const kids = new Map();
-    data.all.forEach(node => { if (node.parent) kids.set(node.parent, [...(kids.get(node.parent) ?? []), node]); });
-    const rows = [];
-    const walk = (node, depth) => {
-      rows.push({ node, depth });
-      (kids.get(node.id) ?? []).forEach(child => walk(child, depth + 1));
-    };
-    const vision = data.all.find(node => node.kind === "vision");
-    if (vision) walk(vision, 0);
-    data.all.filter(node => node.kind !== "vision" && !node.parent && node.id !== vision?.id).forEach(node => walk(node, 1));
-    data.all.filter(node => node.kind === "model").forEach(node => rows.push({ node, depth: 1 }));
+    const rows = ordered(data.all);
     /* 被折叠条目的下级整体隐藏；遇同级或更高级条目恢复。 */
     const visible = [];
     let hiddenDepth = -1;
@@ -220,7 +226,7 @@
     const s = state(p.id), { data, tab, node } = current(p, s);
     const liveId=JSON.stringify(['requirement',p.id,node.kind,node.id]);
     const raw=node.body??node.content??node.markdown;
-    const editableBody=typeof raw==='string'?LiveDoc.render(liveId,raw,{write:(text,expected)=>{const current=node.body??node.content??node.markdown;if(current!==expected)return {ok:false,conflict:true,error:'源版本已变，停止覆盖。'};if(node.body!=null)node.body=text;else if(node.content!=null)node.content=text;else node.markdown=text;node.designSynced=false;return {ok:true};},onChange:()=>{/* UI-CR066：目录随正文重算，交给统一渲染，避免绕过目录折叠逻辑直接改 innerHTML。 */ const root=document.querySelector('.req-workspace');if(root?.dataset.project!==p.id)return;}}):null;
+    const editableBody=!node.displayRoot&&typeof raw==='string'?LiveDoc.render(liveId,raw,{write:(text,expected)=>{const current=node.body??node.content??node.markdown;if(current!==expected)return {ok:false,conflict:true,error:'源版本已变，停止覆盖。'};if(node.body!=null)node.body=text;else if(node.content!=null)node.content=text;else node.markdown=text;node.designSynced=false;return {ok:true};},onChange:()=>{/* UI-CR066：目录随正文重算，交给统一渲染，避免绕过目录折叠逻辑直接改 innerHTML。 */ const root=document.querySelector('.req-workspace');if(root?.dataset.project!==p.id)return;}}):null;
     const previewContent = ordered(data.all).map(({ node, depth }) => documentHtml(node, depth, true)).join("")
       + (data.models && data.models.length ? `<section class="req-entity req-model-entity"><h2>数据库／领域设计模型</h2><p class="req-source">模型是项目级独立分支，与 Vision／Epic／Feature／Story 是关联关系，不是 Story 的第二父项。</p>${data.models.map(m => `<div class="req-model-item"><div class="req-entity-meta"><span>模型</span><span>${esc(m.id)}</span></div><h3>${esc(m.title)}</h3><p class="req-source">项目源文件：${esc(m.relPath)}</p></div>`).join("")}</section>` : "");
     const content = s.mode === "preview" ? previewContent : documentHtml(node);
@@ -245,12 +251,12 @@
       ${treePaneHtml}
       <div class="req-main" data-ui-part="req-main">
         <div class="req-topbar" data-ui-part="req-topbar">
-          <div class="req-tabs" role="tablist" aria-label="内部需求文档Tab">${s.tabs.map(t => { const r = data.all.find(n => key(p, n) === t.key); return `<div class="req-tab ${s.active === t.key ? "on" : ""}"><button role="tab" aria-selected="${s.active === t.key}" data-act="req-workspace-tab" data-key="${esc(t.key)}" title="${esc(r.title)}"><em class="req-tab-key">${esc(r.kind === "vision" ? "Vision" : r.id)}</em><span class="req-tab-title">${esc(r.title)}</span></button>${button("req-workspace-close", icon("x", "ico-14"), `data-key="${esc(t.key)}" aria-label="关闭${esc(r.title)}"`, "req-tab-close")}</div>`; }).join("")}</div>
-          <div class="req-toolbar">${isMap ? `<span class="caption">思维导图：Vision → Epic → Feature → Story</span>` : isPreview ? `<span class="caption">全项目需求全文</span>` : ""}<span class="spacer"></span>${restoreRest ? `<span class="req-pane-restore">${restoreRest}</span>` : ""}${node.kind === "vision" ? '<span class="caption">情景/源愿景阅读</span>' : button("req-edit", icon("edit", "ico-14") + "元信息", `data-id="${esc(node.id)}"`)}${node.kind !== "vision" ? button("req-dispatch", icon("play", "ico-14") + "派发预检", `data-id="${esc(node.id)}"`) : ""}</div>
+          <div class="req-tabs" role="tablist" aria-label="内部需求文档Tab">${s.tabs.map(t => { const r = data.all.find(n => key(p, n) === t.key); return `<div class="req-tab ${s.active === t.key ? "on" : ""}"><button role="tab" aria-selected="${s.active === t.key}" data-act="req-workspace-tab" data-key="${esc(t.key)}" title="${esc(r.title)}"><em class="req-tab-key">${esc(r.displayRoot ? "项目" : r.kind === "vision" ? "Vision" : r.id)}</em><span class="req-tab-title">${esc(r.title)}</span></button>${button("req-workspace-close", icon("x", "ico-14"), `data-key="${esc(t.key)}" aria-label="关闭${esc(r.title)}"`, "req-tab-close")}</div>`; }).join("")}</div>
+          <div class="req-toolbar">${isMap ? `<span class="caption">思维导图：${data.vision.displayRoot ? "项目" : "Vision"} → Epic → Feature → Story</span>` : isPreview ? `<span class="caption">全项目需求全文</span>` : ""}<span class="spacer"></span>${restoreRest ? `<span class="req-pane-restore">${restoreRest}</span>` : ""}${data.vision.displayRoot ? `<label class="caption">设计样例 <select id="req-root-scenario" aria-label="项目正文设计场景"><option value="readme" ${!s.readmeMissing ? "selected" : ""}>有 README</option><option value="missing" ${s.readmeMissing ? "selected" : ""}>无 README</option></select></label>` : ""}${node.kind === "vision" ? '<span class="caption">源愿景阅读</span>' : node.displayRoot ? "" : button("req-edit", icon("edit", "ico-14") + "元信息", `data-id="${esc(node.id)}"`)}${node.kind !== "vision" && !node.displayRoot ? button("req-dispatch", icon("play", "ico-14") + "派发预检", `data-id="${esc(node.id)}"`) : ""}</div>
         </div>
         <div class="req-body" data-ui-part="req-body">
           ${isMap ? mapHtml(p, s, data) : `<section class="req-document-pane" data-pane="requirements-main" data-min="320"><article class="req-reader doc-body" aria-label="${isPreview ? "全部需求全文" : "当前需求详情"}">${isPreview ? `<header class="req-preview-intro"><h1>全项目需求 · 全文预览</h1><p>${data.all.length} 个实体，含全部AC与字段；不按派发资格过滤。D为合成夹具，非真实源文件全文读取。</p></header>` : ""}${s.mode==="document"&&editableBody?editableBody:doc.body}</article></section>`}
-          ${isMap ? "" : `<aside class="req-toc-pane" data-pane="requirements-toc" data-default="240" data-min="160" data-max="360"><div class="req-toc-head"><b class="head-title">${isPreview ? "全文目录" : "本页目录"}</b><span>${isPreview ? data.all.length : doc.toc.length}</span>${tocToggleBtn}</div><div class="req-toc-list">${isPreview ? previewTocHtml(s, data) : tocHtml(s, doc)}</div></aside>`}
+          ${isMap ? "" : `<aside class="req-toc-pane" data-pane="requirements-toc" data-default="240" data-min="160" data-max="360"><div class="req-toc-head"><b class="head-title">${isPreview ? "全文目录" : "本页目录"}</b><span>${isPreview ? data.all.filter(item => !item.displayRoot).length : doc.toc.length}</span>${tocToggleBtn}</div><div class="req-toc-list">${isPreview ? previewTocHtml(s, data) : tocHtml(s, doc)}</div></aside>`}
         </div>
       </div>
     </div>`;
@@ -321,6 +327,9 @@
     return Screens.taskWorkspace(p, oldTasks(p));
   };
   document.addEventListener("input", e => { if (e.target.id === "req-workspace-search") { capture(); activeState().query = e.target.value; UI.render(); } });
+  document.addEventListener("change", e => {
+    if (e.target.id === "req-root-scenario") { activeState().readmeMissing = e.target.value === "missing"; UI.render(); }
+  });
   document.addEventListener("scroll", e => { if (e.target?.closest?.(".req-workspace")) capture(); }, true);
   document.addEventListener("toggle", e => { if (e.target?.matches?.(".req-source-field")) capture(); }, true);
   document.addEventListener("click", capture, true);

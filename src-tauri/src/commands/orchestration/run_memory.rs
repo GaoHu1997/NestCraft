@@ -1,15 +1,27 @@
 //! Run-scoped layered memory. Nodes and CLIs exchange only the memory index and
 //! artifact paths; bodies stay on disk and are read on demand.
-use std::{path::{Path, PathBuf}, sync::{Mutex, MutexGuard}};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+};
 
 // A process-wide lock serializes each complete index read/modify/replace and
 // artifact publication. This host is the only memory writer; CLIs get copies.
 static MEMORY_WRITER: Mutex<()> = Mutex::new(());
 fn writer() -> Result<MutexGuard<'static, ()>, String> {
-    MEMORY_WRITER.lock().map_err(|_| "memory_index_lock_poisoned".into())
+    MEMORY_WRITER
+        .lock()
+        .map_err(|_| "memory_index_lock_poisoned".into())
 }
-fn component(value: &str) -> Result<(),String> {
-    if value.is_empty() || value.len()>180 || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'|b'.')) || value=="." || value==".." {
+fn component(value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 180
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || value == "."
+        || value == ".."
+    {
         return Err("memory_path_invalid".into());
     }
     Ok(())
@@ -62,12 +74,9 @@ fn ensure_locked(root: &Path, run_id: &str) -> Result<PathBuf, String> {
     }
     let index = dir.join(INDEX);
     if !index.exists() {
-        write_atomic(
-            &index,
-            &json!({"runId":run_id,"layers":{}}).to_string(),
-        )?;
+        write_atomic(&index, &json!({"runId":run_id,"layers":{}}).to_string())?;
     }
-    std::fs::canonicalize(dir).map_err(|error|error.to_string())
+    std::fs::canonicalize(dir).map_err(|error| error.to_string())
 }
 
 pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
@@ -77,13 +86,19 @@ pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
     let result = (|| {
         use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&tmp).map_err(|e| e.to_string())?;
-        file.write_all(text.as_bytes()).map_err(|e|e.to_string())?;
-        file.sync_all().map_err(|e|e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
         std::fs::rename(&tmp, path).map_err(|error| error.to_string())
     })();
-    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
     result
 }
 
@@ -108,13 +123,15 @@ fn record(
     let layers = index["layers"]
         .as_object_mut()
         .ok_or("memory_index_invalid：layers 必须是对象")?;
-    let rows = layers
-        .entry(layer.to_string())
-        .or_insert_with(|| json!([]));
+    let rows = layers.entry(layer.to_string()).or_insert_with(|| json!([]));
     let rows = rows
         .as_array_mut()
         .ok_or("memory_index_invalid：层必须是数组")?;
-    rows.retain(|row| !(row["node"] == json!(node_id) && row["attempt"] == json!(attempt) && row["path"] == json!(relative)));
+    rows.retain(|row| {
+        !(row["node"] == json!(node_id)
+            && row["attempt"] == json!(attempt)
+            && row["path"] == json!(relative))
+    });
     rows.push(json!({
         "node":node_id,"attempt":attempt,"path":relative,"schema":schema,"hash":hash
     }));
@@ -203,12 +220,16 @@ pub(super) fn verified_json_read_view(
     impl Write for BoundedView {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             if bytes.len() > VIEW_LIMIT.saturating_sub(self.0.len()) {
-                return Err(std::io::Error::other("json_read_view_limit：完整视图超过16MiB"));
+                return Err(std::io::Error::other(
+                    "json_read_view_limit：完整视图超过16MiB",
+                ));
             }
             self.0.extend_from_slice(bytes);
             Ok(bytes.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
     let mut bytes = BoundedView(Vec::new());
     serde_json::to_writer_pretty(&mut bytes, &value).map_err(|error| error.to_string())?;
@@ -218,8 +239,13 @@ pub(super) fn verified_json_read_view(
         return Err("json_read_view_semantic_mismatch".into());
     }
     let hash = store::hash(&text);
-    let name = format!("{}-json-readable-v1.json", hash.trim_start_matches("sha256:"));
-    let parent = Path::new(&source.path).parent().ok_or("json_read_view_source_invalid")?;
+    let name = format!(
+        "{}-json-readable-v1.json",
+        hash.trim_start_matches("sha256:")
+    );
+    let parent = Path::new(&source.path)
+        .parent()
+        .ok_or("json_read_view_source_invalid")?;
     let directory = super::files::ensure_directory(&root, parent)?;
     let handoff = super::files::Handoff {
         path: parent.join(&name).to_string_lossy().replace('\\', "/"),
@@ -227,9 +253,16 @@ pub(super) fn verified_json_read_view(
     };
     // create_new plus checked verification makes retries idempotent, without
     // overwriting an existing view (including a planted file/link).
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(directory.join(&name)) {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory.join(&name))
+    {
         Ok(mut file) => {
-            if let Err(error) = file.write_all(text.as_bytes()).and_then(|_| file.sync_all()) {
+            if let Err(error) = file
+                .write_all(text.as_bytes())
+                .and_then(|_| file.sync_all())
+            {
                 drop(file);
                 let _ = std::fs::remove_file(directory.join(&name));
                 return Err(format!("json_read_view_write_failed：{error}"));
@@ -254,12 +287,19 @@ pub(super) fn index_text(root: &Path, run_id: &str) -> Result<String, String> {
 
 /// Project only the exact input records consumed by this node. This is a copy,
 /// not an OS read-only guarantee. Unrelated outputs and reviews stay private.
-pub(super) fn project_into(root: &Path, run_id: &str, destination: &Path, consumed: &Value) -> Result<(), String> {
+pub(super) fn project_into(
+    root: &Path,
+    run_id: &str,
+    destination: &Path,
+    consumed: &Value,
+) -> Result<(), String> {
     const READ_VIEW_LIMIT: u64 = 128 * 1024;
     let _writer = writer()?;
     let source = ensure_locked(root, run_id)?;
     let index = index_value(root, run_id)?;
-    let inputs = consumed.as_array().ok_or("memory_projection_inputs_invalid")?;
+    let inputs = consumed
+        .as_array()
+        .ok_or("memory_projection_inputs_invalid")?;
     let mut layers = serde_json::Map::new();
     let mut read_view = Vec::new();
     let mut read_view_body_bytes = 0u64;
@@ -267,22 +307,33 @@ pub(super) fn project_into(root: &Path, run_id: &str, destination: &Path, consum
     for (layer, rows) in index["layers"].as_object().ok_or("memory_index_invalid")? {
         let mut selected = Vec::new();
         for row in rows.as_array().ok_or("memory_index_invalid")? {
-            if !inputs.iter().any(|input| input["nodeId"] == row["node"] && input["attempt"] == row["attempt"] && input["hash"] == row["hash"]) {continue;}
+            if !inputs.iter().any(|input| {
+                input["nodeId"] == row["node"]
+                    && input["attempt"] == row["attempt"]
+                    && input["hash"] == row["hash"]
+            }) {
+                continue;
+            }
             let relative = row["path"].as_str().ok_or("memory_index_invalid")?;
             let path = super::files::checked_path(&source, relative)?;
             let is_node_output = row["schema"] == "node-output:v1";
             if is_node_output {
-                let size = std::fs::metadata(&path).map_err(|e|e.to_string())?.len();
-                if size > READ_VIEW_LIMIT || read_view_body_bytes.saturating_add(size) > READ_VIEW_LIMIT {
+                let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+                if size > READ_VIEW_LIMIT
+                    || read_view_body_bytes.saturating_add(size) > READ_VIEW_LIMIT
+                {
                     read_view_complete = false;
                 } else {
                     read_view_body_bytes += size;
                 }
             }
-            let bytes = std::fs::read(path).map_err(|e|e.to_string())?;
-            if row["hash"].as_str() != Some(store::hash(&bytes).as_str()) {return Err("memory_projection_hash_mismatch".into());}
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            if row["hash"].as_str() != Some(store::hash(&bytes).as_str()) {
+                return Err("memory_projection_hash_mismatch".into());
+            }
             if is_node_output && read_view_complete {
-                let body = String::from_utf8(bytes.clone()).map_err(|_| "memory_projection_utf8_invalid")?;
+                let body = String::from_utf8(bytes.clone())
+                    .map_err(|_| "memory_projection_utf8_invalid")?;
                 read_view.push(json!({
                     "nodeId":row["node"],
                     "attempt":row["attempt"],
@@ -292,18 +343,25 @@ pub(super) fn project_into(root: &Path, run_id: &str, destination: &Path, consum
                 }));
             }
             let target = destination.join("memory").join(relative);
-            if let Some(parent)=target.parent() {std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;}
-            std::fs::write(target,bytes).map_err(|e|e.to_string())?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(target, bytes).map_err(|e| e.to_string())?;
             let mut projected = row.clone();
             projected["path"] = json!(format!("memory/{relative}"));
             selected.push(projected);
         }
-        if !selected.is_empty() {layers.insert(layer.clone(),json!(selected));}
+        if !selected.is_empty() {
+            layers.insert(layer.clone(), json!(selected));
+        }
     }
-    write_atomic(&destination.join("memory").join(INDEX), &json!({"runId":run_id,"layers":layers}).to_string())?;
+    write_atomic(
+        &destination.join("memory").join(INDEX),
+        &json!({"runId":run_id,"layers":layers}).to_string(),
+    )?;
     if read_view_complete && !read_view.is_empty() {
         let view = json!({"schema":"memory-read-view:v1","runId":run_id,"artifacts":read_view});
-        let text = serde_json::to_string(&view).map_err(|e|e.to_string())?;
+        let text = serde_json::to_string(&view).map_err(|e| e.to_string())?;
         if text.len() as u64 <= READ_VIEW_LIMIT {
             write_atomic(&destination.join("memory").join("read-view.json"), &text)?;
         }
@@ -319,40 +377,82 @@ mod tests {
     }
     #[test]
     fn concurrent_index_updates_keep_every_input_and_are_reentrant() {
-        let root=std::env::temp_dir().join(format!("nc-memory-test-{}",uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("nc-memory-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         std::thread::scope(|scope| {
-            for i in 0..24 {let root=&root; scope.spawn(move || {
-                let n=node("requirements_review","review");
-                write_review_input(root,"run1",&n,&format!("input-{i}"),&format!("body-{i}")).unwrap();
-            });}
+            for i in 0..24 {
+                let root = &root;
+                scope.spawn(move || {
+                    let n = node("requirements_review", "review");
+                    write_review_input(
+                        root,
+                        "run1",
+                        &n,
+                        &format!("input-{i}"),
+                        &format!("body-{i}"),
+                    )
+                    .unwrap();
+                });
+            }
         });
-        let value:Value=serde_json::from_str(&std::fs::read_to_string(memory_dir(&root,"run1").join(INDEX)).unwrap()).unwrap();
-        assert_eq!(value["layers"]["20-review"].as_array().unwrap().len(),24);
-        assert_eq!(layer_for(&node("requirements_review","review")),"20-review");
-        write_review_input(&root,"run1",&node("requirements_review","review"),"input-0","body-0").unwrap();
-        let value=index_value(&root,"run1").unwrap(); assert_eq!(value["layers"]["20-review"].as_array().unwrap().len(),24);
+        let value: Value = serde_json::from_str(
+            &std::fs::read_to_string(memory_dir(&root, "run1").join(INDEX)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["layers"]["20-review"].as_array().unwrap().len(), 24);
+        assert_eq!(
+            layer_for(&node("requirements_review", "review")),
+            "20-review"
+        );
+        write_review_input(
+            &root,
+            "run1",
+            &node("requirements_review", "review"),
+            "input-0",
+            "body-0",
+        )
+        .unwrap();
+        let value = index_value(&root, "run1").unwrap();
+        assert_eq!(value["layers"]["20-review"].as_array().unwrap().len(), 24);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn projection_contains_only_selected_version() {
-        let root=std::env::temp_dir().join(format!("nc-memory-project-{}",uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap(); let target=root.join("scratch");
-        let old=node("scan","exec"); let mut current=node("scan","exec"); current.attempt=2;
-        let unrelated=node("secret","exec");
-        record_output(&root,"run1",&old,"old attempt").unwrap();
-        record_output(&root,"run1",&current,"selected").unwrap();
-        record_output(&root,"run1",&unrelated,"not-selected").unwrap();
-        project_into(&root,"run1",&target,&json!([{"nodeId":"scan","attempt":2,"hash":store::hash("selected")}])).unwrap();
+        let root = std::env::temp_dir().join(format!("nc-memory-project-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let target = root.join("scratch");
+        let old = node("scan", "exec");
+        let mut current = node("scan", "exec");
+        current.attempt = 2;
+        let unrelated = node("secret", "exec");
+        record_output(&root, "run1", &old, "old attempt").unwrap();
+        record_output(&root, "run1", &current, "selected").unwrap();
+        record_output(&root, "run1", &unrelated, "not-selected").unwrap();
+        project_into(
+            &root,
+            "run1",
+            &target,
+            &json!([{"nodeId":"scan","attempt":2,"hash":store::hash("selected")}]),
+        )
+        .unwrap();
         assert!(!target.join("memory/00-scan/scan-1.md").exists());
         assert!(target.join("memory/00-scan/scan-2.md").exists());
         assert!(!target.join("memory/90-handoffs/secret-1.md").exists());
-        let value:Value=serde_json::from_str(&std::fs::read_to_string(target.join("memory/index.json")).unwrap()).unwrap();
-        assert_eq!(value["layers"].as_object().unwrap().len(),1);
+        let value: Value = serde_json::from_str(
+            &std::fs::read_to_string(target.join("memory/index.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["layers"].as_object().unwrap().len(), 1);
         let indexed_path = value["layers"]["00-scan"][0]["path"].as_str().unwrap();
         assert_eq!(indexed_path, "memory/00-scan/scan-2.md");
-        assert_eq!(std::fs::read_to_string(target.join(indexed_path)).unwrap(), "selected");
-        let view: Value=serde_json::from_str(&std::fs::read_to_string(target.join("memory/read-view.json")).unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target.join(indexed_path)).unwrap(),
+            "selected"
+        );
+        let view: Value = serde_json::from_str(
+            &std::fs::read_to_string(target.join("memory/read-view.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(view["schema"], "memory-read-view:v1");
         assert_eq!(view["artifacts"].as_array().unwrap().len(), 1);
         assert_eq!(view["artifacts"][0]["nodeId"], "scan");
@@ -365,13 +465,25 @@ mod tests {
 
     #[test]
     fn projection_skips_read_view_when_complete_body_exceeds_limit() {
-        let root=std::env::temp_dir().join(format!("nc-memory-large-project-{}",uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap(); let target=root.join("scratch");
-        let body="x".repeat(128 * 1024 + 1); let upstream=node("scan","exec");
-        record_output(&root,"run1",&upstream,&body).unwrap();
-        project_into(&root,"run1",&target,&json!([{"nodeId":"scan","attempt":1,"hash":store::hash(&body)}])).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("nc-memory-large-project-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let target = root.join("scratch");
+        let body = "x".repeat(128 * 1024 + 1);
+        let upstream = node("scan", "exec");
+        record_output(&root, "run1", &upstream, &body).unwrap();
+        project_into(
+            &root,
+            "run1",
+            &target,
+            &json!([{"nodeId":"scan","attempt":1,"hash":store::hash(&body)}]),
+        )
+        .unwrap();
         assert!(!target.join("memory/read-view.json").exists());
-        assert_eq!(std::fs::read_to_string(target.join("memory/00-scan/scan-1.md")).unwrap(),body);
+        assert_eq!(
+            std::fs::read_to_string(target.join("memory/00-scan/scan-1.md")).unwrap(),
+            body
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

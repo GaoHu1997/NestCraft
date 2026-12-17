@@ -102,6 +102,10 @@ fn main() {
     if cli == "codex" && resume.is_some() && args.iter().any(|a| a == "--sandbox") {
         std::process::exit(9);
     }
+    if model == "cr115-early-exit" {
+        eprintln!("PRIVATE_STDERR {} invalid argument", secret);
+        std::process::exit(9);
+    }
     let mut stdin = std::io::stdin().lock();
     let prompt = if cli == "grok" {
         assert_eq!(args.last().map(String::as_str), Some("stdio"));
@@ -123,6 +127,11 @@ fn main() {
             .args(["--held-child", &field("childMarker")])
             .spawn()
             .unwrap();
+    }
+    if field("status") == "startup-exit" {
+        eprintln!("PRIVATE_STDERR {} {}", secret, "私有正文".repeat(6000));
+        eprintln!("error: unknown option --private-example");
+        std::process::exit(7);
     }
     eprintln!("CR115_PRIVATE_STDERR_MUST_NEVER_BE_FORWARDED");
     if cli == "claude" {

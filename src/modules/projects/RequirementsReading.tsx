@@ -8,10 +8,18 @@ import { closeReadingTab, orderReadingSources, splitReadingFrontMatter, type Rea
 import { RequirementMindmapPane } from "./RequirementMindmapPane";
 import { readDesignModels, type DesignModel } from "./requirementModels";
 
-interface ReadState { state: "loading" | "ready" | "error"; text?: string; html?: string; error?: string }
+interface ReadState {
+  state: "loading" | "ready" | "error";
+  text?: string;
+  html?: string;
+  error?: string;
+  /** CR-163：front-matter 拆分结果在读取时算一次，渲染时不再重复正则匹配。 */
+  body?: string;
+  metadata?: string | null;
+}
 type Mode = "document" | "preview" | "map";
 /** UI-CR066：Vision 与下方 Epic／Feature／Story 同名同级，统一使用英文层级名。 */
-const kindNames = { vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", bug: "Bug", file: "文件" };
+const kindNames = { project: "项目", vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", bug: "Bug", file: "文件", model: "模型" };
 /** UI-CR073：导图新增下级的一级子类型（与 requirementMindmap 的 MINDMAP_CHILD_KIND 一致）。 */
 const MINDMAP_CHILD: Record<string, "epic" | "feature" | "story"> = { vision: "epic", epic: "feature", feature: "story" };
 const mindmapChildKind = (kind: string): api.RequirementNode["kind"] => MINDMAP_CHILD[kind] ?? "story";
@@ -52,22 +60,31 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   useEffect(() => {
     let alive = true;
     if (loading) return;
+    /* CR-163：设计模型只出现在「全文预览」和「思维导图」。默认「文档」模式不再触发
+     * 目录树扫描 + 逐篇同步 fs_read_file（本仓 59 次串行主线程阻塞），只为拿首行标题。 */
+    if (mode !== "preview" && mode !== "map") return;
     setModelError(null);
     void readDesignModels(project.rootUri).then(list => { if (alive) setModels(list); })
       .catch(error => { if (alive) { setModels([]); setModelError(`设计模型读取失败：${String(error)}`); } });
     return () => { alive = false; };
-  }, [project.rootUri, revision, loading]);
+  }, [project.rootUri, revision, loading, mode]);
 
   const scrolls = useRef(new Map<string, number>());
   const generations = useRef(new Map<string, number>()), alive = useRef(true), rootSequence = useRef(0);
   const cache = useRef<Record<string, ReadState>>({}), revisionRef = useRef(revision);
   const [menu, setMenu] = useState<{ source: ReadingSource; left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null), menuTrigger = useRef<HTMLButtonElement | null>(null);
-  const rows = useMemo(() => orderReadingSources(sources), [sources]);
-  const byKey = useMemo(() => new Map(sources.map(source => [source.key, source])), [sources]);
   const vision = sources.find(source => source.kind === "vision") ?? null;
+  const displayRoot = useMemo<ReadingSource | null>(() => vision ? null : ({
+    key: JSON.stringify([project.id, project.rootUri, "project-display-root"]), sourceUri: "README.md", node: null,
+    title: project.name, kind: "project", entityId: null, error: null, warning: null, displayRoot: true,
+  }), [vision, project.id, project.rootUri, project.name]);
+  const root = vision ?? displayRoot;
+  const displaySources = useMemo(() => displayRoot ? [displayRoot, ...sources] : sources, [displayRoot, sources]);
+  const rows = useMemo(() => orderReadingSources(displaySources), [displaySources]);
+  const byKey = useMemo(() => new Map(displaySources.map(source => [source.key, source])), [displaySources]);
   const current = active ? byKey.get(active) ?? null : null;
-  const readerKey = mode === "preview" ? "preview" : active ?? "vision-missing";
+  const readerKey = mode === "preview" ? "preview" : active ?? "project-root-missing";
   const treePane = usePaneWidth(`project:${project.id}`, "requirements-tree", {
     default: 320, min: 200, max: 480, side: "left", containerRef: rootRef,
     reserve: 56, minCenter: 320, overlayInset: 56,
@@ -79,10 +96,23 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; rootSequence.current++; };
+    return () => {
+      alive.current = false;
+      rootSequence.current++;
+      if (flushTimer.current !== null) { window.clearTimeout(flushTimer.current); flushTimer.current = null; }
+    };
   }, []);
+  /* CR-163：全文预览会并发读取全部文档，原实现每篇两次 `setReads` 都触发整棵阅读区重渲染
+   * （324 篇 ≈ 648 次），并连带触发 useLayoutEffect 的全 DOM 标题扫描。这里微批合并到
+   * 50ms 窗口内的单次提交，渲染次数与批次数同阶（约 13 次）。 */
+  const flushTimer = useRef<number | null>(null);
   const publish = useCallback((key: string, value: ReadState) => {
-    cache.current = { ...cache.current, [key]: value }; setReads(cache.current);
+    cache.current = { ...cache.current, [key]: value };
+    if (flushTimer.current !== null) return;
+    flushTimer.current = window.setTimeout(() => {
+      flushTimer.current = null;
+      if (alive.current) setReads({ ...cache.current });
+    }, 50);
   }, []);
   const load = useCallback(async (source: ReadingSource, force = false) => {
     if (!force && cache.current[source.key]) return;
@@ -90,9 +120,17 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
     generations.current.set(source.key, seq); publish(source.key, { state: "loading" });
     const valid = () => alive.current && rootSequence.current === rootSeq && generations.current.get(source.key) === seq;
     try {
-      const text = await api.fsReadFile(project.rootUri, source.sourceUri);
-      const html = await renderMarkdown(splitReadingFrontMatter(text).body, { restrictResources: true });
-      if (valid()) publish(source.key, { state: "ready", text, html });
+      let text: string;
+      if (source.displayRoot) {
+        const rootFiles = await api.fsListDir(project.rootUri, "");
+        const readme = rootFiles.find(file => !file.isDir && file.name.toLowerCase() === "readme.md");
+        text = readme ? await api.fsReadFile(project.rootUri, readme.path) : "";
+      } else {
+        text = await api.fsReadFile(project.rootUri, source.sourceUri);
+      }
+      const split = source.displayRoot ? { metadata: null, body: text } : splitReadingFrontMatter(text);
+      const html = await renderMarkdown(split.body, { restrictResources: true });
+      if (valid()) publish(source.key, { state: "ready", text, html, body: split.body, metadata: split.metadata });
     } catch (error) { if (valid()) publish(source.key, { state: "error", error: String(error) }); }
   }, [project.rootUri, publish]);
   useEffect(() => {
@@ -102,29 +140,29 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
     // Source completeness is independent of query, folding, dispatch eligibility and current selection.
     if (mode === "preview") {
       let cancelled = false, next = 0;
-      const worker = async () => { while (!cancelled && next < sources.length) await load(sources[next++]); };
-      void Promise.all(Array.from({ length: Math.min(4, sources.length) }, worker));
+      const worker = async () => { while (!cancelled && next < displaySources.length) await load(displaySources[next++]); };
+      void Promise.all(Array.from({ length: Math.min(4, displaySources.length) }, worker));
       return () => { cancelled = true; };
     }
     if (current) void load(current);
-  }, [revision, mode, current, sources, load]);
+  }, [revision, mode, current, displaySources, load]);
 
   useEffect(() => {
     if (loading) return;
     const retained = tabs.filter(key => byKey.has(key));
-    const next = retained.length ? retained : vision ? [vision.key] : [];
+    const next = retained.length ? retained : root ? [root.key] : [];
     if (next.length !== tabs.length || next.some((key, i) => tabs[i] !== key)) setTabs(next);
     if (!active || !next.includes(active)) setActive(next[0] ?? null);
-  }, [loading, byKey, vision, tabs, active]);
-  const canCapture = () => mode === "preview" ? sources.every(source => reads[source.key]?.state === "ready" || reads[source.key]?.state === "error") : !current || reads[current.key]?.state === "ready" || reads[current.key]?.state === "error";
+  }, [loading, byKey, root, tabs, active]);
+  const canCapture = () => mode === "preview" ? displaySources.every(source => reads[source.key]?.state === "ready" || reads[source.key]?.state === "error") : !current || reads[current.key]?.state === "ready" || reads[current.key]?.state === "error";
   const capture = () => { if (readerRef.current && canCapture()) scrolls.current.set(readerKey, readerRef.current.scrollTop); };
   const switchMode = (next: Mode) => { capture(); setMode(next); };
   const open = useCallback((source: ReadingSource) => {
-    const readable = readerKey === "preview" ? sources.every(item => cache.current[item.key]?.state === "ready" || cache.current[item.key]?.state === "error") : cache.current[readerKey]?.state === "ready" || cache.current[readerKey]?.state === "error";
+    const readable = readerKey === "preview" ? displaySources.every(item => cache.current[item.key]?.state === "ready" || cache.current[item.key]?.state === "error") : cache.current[readerKey]?.state === "ready" || cache.current[readerKey]?.state === "error";
     if (readerRef.current && readable) scrolls.current.set(readerKey, readerRef.current.scrollTop);
     setTabs(previous => previous.includes(source.key) ? previous : [...previous, source.key]); setActive(source.key);
     setMode(previous => previous === "map" ? "map" : "document");
-  }, [readerKey]);
+  }, [readerKey, displaySources]);
   useEffect(() => {
     if (!focusEntityId || loading) return;
     const source = sources.find(source => source.entityId === focusEntityId);
@@ -135,6 +173,9 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
     const reader = readerRef.current;
     if (!reader) return;
     reader.scrollTop = scrolls.current.get(readerKey) ?? 0;
+    /* CR-163：预览模式的右侧目录来自 previewOutline（需求实体树），与正文标题无关。
+       原实现对每篇文档加载都全量 querySelectorAll 并做两次 JSON.stringify，在预览下全属无效开销。 */
+    if (mode === "preview") return;
     const headings = Array.from(reader.querySelectorAll<HTMLHeadingElement>("h1,h2,h3,h4,h5,h6"));
     const next = headings.map((heading, i) => {
       // IDs come from the rendered, sanitized DOM; namespacing prevents other kept-mounted pages matching.
@@ -151,9 +192,9 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
     return () => { window.removeEventListener("mousedown", outside); window.removeEventListener("keydown", escape); };
   }, [menu]);
   const toggle = (key: string, setter: typeof setCollapsed) => setter(previous => { const next = new Set(previous); next.has(key) ? next.delete(key) : next.add(key); return next; });
-  const close = (key: string) => { capture(); const next = closeReadingTab(tabs, active, key, vision?.key ?? null); setTabs(next.tabs); setActive(next.active); };
+  const close = (key: string) => { capture(); const next = closeReadingTab(tabs, active, key, root?.key ?? null); setTabs(next.tabs); setActive(next.active); };
   // CR-052 / UI-TAB-001：内部文档页签溢出统一走共享「更多」下拉，不出现横向滚动条。
-  const reqTabItems = tabs.map(key => { const source = byKey.get(key); return source ? { key, sub: source.kind === "vision" ? "Vision" : source.entityId ?? "文件", label: source.title, active: active === key } : { key, label: key, active: active === key }; });
+  const reqTabItems = tabs.map(key => { const source = byKey.get(key); return source ? { key, sub: source.displayRoot ? "项目" : source.kind === "vision" ? "Vision" : source.entityId ?? "文件", label: source.title, active: active === key } : { key, label: key, active: active === key }; });
   const reqTabSig = reqTabItems.map(item => `${item.key}:${item.label}:${item.active ? 1 : 0}`).join("|");
   const reqTabsOverflow = useTabOverflow({ tabSelector: ".req-tab", items: reqTabItems, deps: [reqTabSig] });
   const matching = query.trim().toLowerCase();
@@ -168,23 +209,26 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   const idFor = (source: ReadingSource) => `${scope}-${encodeURIComponent(source.key)}`;
   /* CR-029 分级：全文预览按实体层级排版（Vision H2 / Epic H3 / Feature H4 / Story H5），
      文档模式仍是当前文档标题 H1。预览的目录因此具备父子层级，可折叠子章节。 */
-  const PREVIEW_HEADING: Record<string, "h2" | "h3" | "h4" | "h5"> = { vision: "h2", epic: "h3", feature: "h4", story: "h5", bug: "h5", file: "h2" };
+  const PREVIEW_HEADING: Record<string, "h2" | "h3" | "h4" | "h5"> = { project: "h2", vision: "h2", epic: "h3", feature: "h4", story: "h5", bug: "h5", file: "h2", model: "h2" };
   const document = (source: ReadingSource) => {
     const read = reads[source.key], node = source.node;
     const Heading = mode === "preview" ? PREVIEW_HEADING[source.kind] ?? "h2" : "h1";
-    return <section key={source.key} className="req-entity" data-source-uri={source.sourceUri} data-entity-id={source.entityId ?? undefined}>
-      <div className="req-entity-meta"><span>{kindNames[source.kind]}</span>{source.entityId && <span>{source.entityId}</span>}<span>{node?.status ?? "未登记状态"}</span></div>
+    const bodyOnly = mode === "document" && ["epic", "feature", "story"].includes(source.kind);
+    const displayRootOnly = Boolean(source.displayRoot);
+    return <section key={source.key} className="req-entity" data-source-uri={displayRootOnly ? undefined : source.sourceUri} data-entity-id={source.entityId ?? undefined}>
+      {!bodyOnly && !displayRootOnly && <><div className="req-entity-meta"><span>{kindNames[source.kind]}</span>{source.entityId && <span>{source.entityId}</span>}<span>{node?.status ?? "未登记状态"}</span></div>
       {mode === "document" && node && node.kind !== "vision" ? <div className="requirement-flow-title">
         <Heading id={`${idFor(source)}-title`}>{source.title}</Heading>
         <button className="btn primary" disabled={dispatching || read?.state !== "ready"} onClick={() => onDispatch(node, read?.text)}>{dispatching ? "生成中…" : "派发"}</button>
       </div> : <Heading id={`${idFor(source)}-title`}>{source.title}</Heading>}
-      <p className="req-source">项目源文件：{source.sourceUri}</p>
+      <p className="req-source">项目源文件：{source.sourceUri}</p></>}
+      {displayRootOnly && <Heading id={`${idFor(source)}-title`}>{project.name}</Heading>}
       {source.warning && <p className="req-source-warning">{source.warning}</p>}
       {source.error && <div className="req-source-error" role="alert">源清单错误：{source.error}<button className="btn sm" onClick={onReload}>重新扫描源</button></div>}
-      {read?.state === "error" ? <div className="req-source-error" role="alert"><b>读取文档失败</b><p>{read.error}</p><button className="btn sm" onClick={() => void load(source, true)}>重试读取</button></div>
-        : read?.state === "ready" ? <><ReadingHtml html={read.html ?? ""} prefix={idFor(source)} baseLevel={mode === "preview" ? 2 : 1} />{!splitReadingFrontMatter(read.text ?? "").body.trim() && <p className="muted">此源文件没有 Markdown 正文；不生成虚构内容。</p>}
-          {splitReadingFrontMatter(read.text ?? "").metadata && <details className="req-source-field"><summary>源文件元数据</summary><pre>{splitReadingFrontMatter(read.text ?? "").metadata}</pre></details>}</>
-        : <p className="req-source" role="status">读取文档中…</p>}
+      {read?.state === "error" ? <div className="req-source-error" role="alert"><b>{displayRootOnly ? "README 读取失败" : "读取文档失败"}</b><p>{read.error}</p><button className="btn sm" onClick={() => void load(source, true)}>重试读取</button></div>
+        : read?.state === "ready" ? <><ReadingHtml html={read.html ?? ""} prefix={idFor(source)} baseLevel={mode === "preview" ? 2 : 1} />{!displayRootOnly && !(read.body ?? read.text ?? "").trim() && <p className="muted">此源文件没有 Markdown 正文；不生成虚构内容。</p>}
+          {!bodyOnly && !displayRootOnly && read.metadata && <details className="req-source-field"><summary>源文件元数据</summary><pre>{read.metadata}</pre></details>}</>
+        : !displayRootOnly ? <p className="req-source" role="status">读取文档中…</p> : null}
     </section>;
   };
   const menuAction = (action: (node: api.RequirementNode) => void) => { if (menu?.source.node) action(menu.source.node); setMenu(null); };
@@ -263,7 +307,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
     {showTree && !treePane.visible && <button className="btn sm" aria-label="显示需求树" title="显示需求树" onClick={() => treePane.setVisible(true)}><Icon name="panelLeft" size={14} />需求树</button>}
     {!isMap && !tocPane.visible && <button className="btn sm" aria-label="显示目录" title="显示目录" onClick={() => tocPane.setVisible(true)}><Icon name="panelRight" size={14} />目录</button>}
   </>;
-  const tabsBar = <div ref={reqTabsOverflow.barRef} className="req-tabs" role="tablist" aria-label="内部需求文档Tab">{tabs.map(key => { const source = byKey.get(key); if (!source) return null; return <div key={key} className={`req-tab ${active === key ? "on" : ""}`}><button role="tab" aria-selected={active === key} title={source.title} onClick={() => open(source)}><em className="req-tab-key">{source.kind === "vision" ? "Vision" : source.entityId ?? "文件"}</em><span className="req-tab-title">{source.title}</span></button><button className="req-tab-close" aria-label={`关闭${source.title}`} onClick={() => close(key)}><Icon name="x" size={14} /></button></div>; })}
+  const tabsBar = <div ref={reqTabsOverflow.barRef} className="req-tabs" role="tablist" aria-label="内部需求文档Tab">{tabs.map(key => { const source = byKey.get(key); if (!source) return null; return <div key={key} className={`req-tab ${active === key ? "on" : ""}`}><button role="tab" aria-selected={active === key} title={source.title} onClick={() => open(source)}><em className="req-tab-key">{source.displayRoot ? "项目" : source.kind === "vision" ? "Vision" : source.entityId ?? "文件"}</em><span className="req-tab-title">{source.title}</span></button><button className="req-tab-close" aria-label={`关闭${source.title}`} onClick={() => close(key)}><Icon name="x" size={14} /></button></div>; })}
     <button {...reqTabsOverflow.moreProps}><TabMoreIcon /></button>
   </div>;
   return <div ref={rootRef} className="req-workspace" data-ui-version="UI-CR073-r1" data-mode={mode}>
@@ -280,7 +324,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
       <label className="req-search"><Icon name="search" size={14} /><input className="input" aria-label="搜索需求" placeholder="搜索编号、标题" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <div className="req-tree-scroll" role="tree" aria-label="需求树">{visibleRows.map(({ source, depth }) => <div key={source.key} className={`req-tree-row ${active === source.key ? "on" : ""}`} style={{ "--req-depth": matching ? 0 : depth } as React.CSSProperties} role="treeitem" aria-selected={active === source.key} aria-expanded={children.has(source.key) ? !collapsed.has(source.key) : undefined}>
         {children.has(source.key) ? <button className="req-tree-caret" aria-label={`${collapsed.has(source.key) ? "展开" : "折叠"}${source.title}`} onClick={() => toggle(source.key, setCollapsed)}><Icon name={collapsed.has(source.key) ? "chevronRight" : "chevronDown"} size={14} /></button> : <span className="req-tree-caret" />}
-        <button className="req-tree-open" onClick={() => open(source)} title={`${source.entityId ?? "文件"} ${source.title}`}><span className={`req-kind ${source.kind}`}>{kindNames[source.kind]}</span><span className="ellipsis">{source.title}</span><small>{source.entityId ?? source.sourceUri}</small></button>
+        <button className="req-tree-open" onClick={() => open(source)} title={`${source.displayRoot ? "项目" : source.entityId ?? "文件"} ${source.title}`}><span className={`req-kind ${source.kind}`}>{kindNames[source.kind]}</span><span className="ellipsis">{source.title}</span>{!source.displayRoot && <small>{source.entityId ?? source.sourceUri}</small>}</button>
         {source.node && <button className="req-row-more" aria-label={`更多操作 ${source.entityId}`} aria-haspopup="menu" aria-expanded={menu?.source.key === source.key} onClick={event => { const r = event.currentTarget.getBoundingClientRect(); menuTrigger.current = event.currentTarget; setMenu(menu?.source.key === source.key ? null : { source, left: Math.max(8, Math.min(r.right - 184, window.innerWidth - 192)), top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - 196)) }); }}><Icon name="more" size={14} /></button>}
       </div>)}{loading && <Empty title="读取需求源…" />}{!loading && !visibleRows.length && <Empty title={matching ? "没有匹配的需求" : "暂无需求文档"} desc="搜索与折叠不会限制全文预览。" />}</div>
       <ResizeHandle pane={treePane} label="需求树" controls={`${scope}-tree`} />
@@ -290,22 +334,23 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
         {tabsBar}
         {reqTabsOverflow.dropdownOpen && <TabMoreDropdown anchorRef={reqTabsOverflow.moreRef} items={reqTabItems} onPick={key => { const source = byKey.get(key); if (source) open(source); }} onClose={reqTabsOverflow.closeDropdown} />}
         <div className="req-toolbar">
-          {isMap ? <span className="req-toolbar-caption">思维导图：Vision → Epic → Feature → Story</span> : isPreview ? <span className="req-toolbar-caption">全项目需求全文</span> : null}
+          {isMap ? <span className="req-toolbar-caption">思维导图：{root?.displayRoot ? "项目" : "Vision"} → Epic → Feature → Story</span> : isPreview ? <span className="req-toolbar-caption">全项目需求全文</span> : null}
           <span className="spacer" />
           {(showTree && !treePane.visible) || (!isMap && !tocPane.visible) ? <span className="req-pane-restore">{restoreRest}</span> : null}
           {current?.node && <button className="btn sm" onClick={() => onEdit(current.node!)}><Icon name="edit" size={14} />编辑</button>}
+          {mode === "document" && current?.node && ["epic", "feature", "story"].includes(current.kind) && <button className="btn primary" disabled={dispatching || reads[current.key]?.state !== "ready"} onClick={() => onDispatch(current.node!, reads[current.key]?.text)}>{dispatching ? "生成中…" : "派发"}</button>}
         </div>
       </div>
       {dispatchNotice}
       <div className="req-body">
         {isMap
-          ? <RequirementMindmapPane sources={sources} models={models} vision={vision} zoom={zoom} collapsed={mapCollapsed} selectedId={mapSelected}
+          ? <RequirementMindmapPane sources={sources} models={models} vision={root} zoom={zoom} collapsed={mapCollapsed} selectedId={mapSelected}
               onZoom={setZoom}
               onToggleFold={id => { if (id === "__all__") { setMapCollapsed(new Set()); return; } toggle(id, setMapCollapsed); }}
               onSelect={setMapSelected}
               onCloseDetail={() => setMapSelected(null)}
               onAddChild={source => { if (source.node) onPanelCreate ? onPanelCreate(source.node, mindmapChildKind(source.kind)) : onAddChild(source.node); }}
-              onOpenDoc={source => open(source)}
+              onOpenDoc={source => { open(source); setMode("document"); }}
               onOpenModel={model => onOpenModel?.(model)}
               onFit={ratio => { if (ratio === 1) { setZoom(1); setMapCollapsed(new Set()); } else { setZoom(ratio); } }}
               onEditNode={source => { if (source.node) onPanelEdit ? onPanelEdit(source.node) : onEdit(source.node); }}
@@ -317,7 +362,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
           : <section className="req-document-pane" aria-label={isPreview ? "全部需求全文" : "当前需求详情"}>
               {errors.length > 0 && <div className="req-source-error" role="alert">{errors.map(error => <p key={error}>{error}</p>)}<button className="btn sm" disabled={loading} onClick={onReload}>重试源清单</button></div>}
               <article ref={readerRef} className="req-reader kb-content" aria-label={isPreview ? "全部需求全文" : "当前需求详情"} onScroll={event => { if (canCapture()) scrolls.current.set(readerKey, event.currentTarget.scrollTop); }}>
-                {isPreview ? <><header className="req-preview-intro"><h1 id={`${scope}-preview`}>全项目需求 · 全文预览</h1><p>{sources.length} 个项目源文档，包含递归清单全部正文；不按搜索、折叠或派发资格过滤。{models.length > 0 && `另有 ${models.length} 个数据库／领域设计模型。`}{!complete && "源清单读取未完成，当前不能证明全文完整。"}</p>{warnings.map(warning => <p className="req-source-warning" key={warning}>{warning}</p>)}</header>{!vision && !loading && <div className="req-source-warning">项目没有可识别的真实愿景源；未合成愿景正文。</div>}{rows.map(row => document(row.source))}{models.length > 0 && <section className="req-entity req-model-entity" id={`${scope}-models`}>
+                {isPreview ? <><header className="req-preview-intro"><h1 id={`${scope}-preview`}>全项目需求 · 全文预览</h1><p>{displaySources.length} 个项目展示文档，包含递归清单全部正文；不按搜索、折叠或派发资格过滤。{models.length > 0 && `另有 ${models.length} 个数据库／领域设计模型。`}{!complete && "源清单读取未完成，当前不能证明全文完整。"}</p>{warnings.map(warning => <p className="req-source-warning" key={warning}>{warning}</p>)}</header>{rows.map(row => document(row.source))}{models.length > 0 && <section className="req-entity req-model-entity" id={`${scope}-models`}>
                   <h2 id={`${scope}-models-title`}>数据库／领域设计模型</h2>
                   <p className="req-source">模型是项目级独立分支，与 Vision／Epic／Feature／Story 是关联关系，不是 Story 的第二父项。</p>
                   {models.map(model => <div key={model.id} className="req-model-item">
@@ -327,7 +372,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
                     <button className="btn sm" onClick={() => onOpenModel?.(model)}><Icon name="database" size={14} />打开模型文档</button>
                   </div>)}
                 </section>}</>
-                  : current ? document(current) : <Empty title={loading ? "读取需求源…" : "愿景源未提供"} desc={loading ? undefined : "项目没有可识别的真实愿景文件。请选择已有文档；不会把项目名称或合成目标当作愿景事实。"} action={!loading ? <button className="btn sm" onClick={onReload}>刷新源清单</button> : undefined} />}
+                  : current ? document(current) : loading ? <Empty title="读取需求源…" /> : <h1>{project.name}</h1>}
               </article>
             </section>}
         {!isMap && <aside {...tocPane.paneProps} id={`${scope}-toc`} className={`req-toc-pane ${tocPane.paneProps.className}`}>

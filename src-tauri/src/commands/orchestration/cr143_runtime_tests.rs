@@ -161,7 +161,7 @@ fn review_effort_is_validated_against_the_selected_cli_before_execution() {
     let error = validate_executor(
         &conn,
         &[],
-        &json!({"cli":"claude","providerId":"unused","model":"unused","effort":"ultra"}),
+        &json!({"cli":"claude","providerId":"unused","model":"unused","effort":123}),
         true,
     )
     .unwrap_err();

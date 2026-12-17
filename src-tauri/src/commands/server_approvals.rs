@@ -12,22 +12,42 @@ pub(crate) use deployment::DeploymentDispatchTicket;
 #[path = "server_approval_wait.rs"]
 pub(crate) mod waiter;
 
-pub(crate) fn is_software_deployment(frozen:&FrozenRequest)->bool { deployment::is_software(frozen.operation.as_ref()) }
-pub(crate) fn issue_deployment_ticket(conn:&Connection,id:&str,epoch:&str,frozen:FrozenRequest,
-    connection:std::sync::Arc<crate::ssh::SshConnection>,now:i64)->Result<DeploymentDispatchTicket,String> {
-    deployment::issue(conn,id,epoch,frozen,connection,now)
+pub(crate) fn is_software_deployment(frozen: &FrozenRequest) -> bool {
+    deployment::is_software(frozen.operation.as_ref())
 }
-pub(crate) fn settle_deployment(conn:&Connection,id:&str,epoch:&str,receipt:&Value,now:i64)->Result<(),String> {
-    deployment::settle(conn,id,epoch,receipt,now)
+pub(crate) fn issue_deployment_ticket(
+    conn: &Connection,
+    id: &str,
+    epoch: &str,
+    frozen: FrozenRequest,
+    connection: std::sync::Arc<crate::ssh::SshConnection>,
+    now: i64,
+) -> Result<DeploymentDispatchTicket, String> {
+    deployment::issue(conn, id, epoch, frozen, connection, now)
 }
-pub(crate) fn deployment_unknown(conn:&Connection,id:&str,epoch:&str,now:i64)->Result<(),String> {
-    deployment::close_unknown(conn,id,epoch,now)
+pub(crate) fn settle_deployment(
+    conn: &Connection,
+    id: &str,
+    epoch: &str,
+    receipt: &Value,
+    now: i64,
+) -> Result<(), String> {
+    deployment::settle(conn, id, epoch, receipt, now)
+}
+pub(crate) fn deployment_unknown(
+    conn: &Connection,
+    id: &str,
+    epoch: &str,
+    now: i64,
+) -> Result<(), String> {
+    deployment::close_unknown(conn, id, epoch, now)
 }
 
 const APPROVAL_TTL_MS: i64 = 10 * 60 * 1000;
 const EXECUTION_DEADLINE_MS: i64 = 60 * 1000;
 // 来源字段与提案同事务写入，旧CLI和独立运维继续使用原面板。
-const CHAT_APPROVAL_ROUTE: &str = "(a.operationJson IS NULL AND (a.sourceTurnId IS NOT NULL OR a.sourceToolCallId IS NOT NULL))";
+const CHAT_APPROVAL_ROUTE: &str =
+    "(a.operationJson IS NULL AND (a.sourceTurnId IS NOT NULL OR a.sourceToolCallId IS NOT NULL))";
 
 #[derive(Debug, Clone)]
 pub(crate) struct FrozenRequest {
@@ -83,12 +103,16 @@ END;"#;
 fn migrate_deployment(conn: &Connection) -> Result<(), String> {
     deployment::migrate(conn)?;
     // Legacy fixtures or migrations may initialize approvals before the session column.
-    let has_feature: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='featureId')",
-        [], |row| row.get(0),
-    ).map_err(|e| e.to_string())?;
+    let has_feature: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='featureId')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     if has_feature {
-        conn.execute_batch(DEPLOYMENT_FEATURE_REVOKE_SQL).map_err(|e| e.to_string())?;
+        conn.execute_batch(DEPLOYMENT_FEATURE_REVOKE_SQL)
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -199,8 +223,9 @@ pub(crate) fn invalidate_tool_requests(
         "workbench.server_prepare_upload" => Some("upload"),
         "workbench.server_prepare_download" => Some("download"),
         "workbench.server_prepare_deploy" => Some("static-site-release"),
-        "workbench.server_prepare_software_deployment" | "workbench.server_request_deployment_approval"
-            | "workbench.server_operation_status" => Some("software-deployment"),
+        "workbench.server_prepare_software_deployment"
+        | "workbench.server_request_deployment_approval"
+        | "workbench.server_operation_status" => Some("software-deployment"),
         _ => return Ok(()),
     };
     conn.execute("UPDATE tool_approval SET status=CASE WHEN dispatchedAt IS NULL THEN 'invalidated' ELSE 'unknown' END,
@@ -281,15 +306,26 @@ fn managed_operation(
     command: &str,
     target: &Value,
 ) -> Result<Option<Value>, String> {
-    if let Some(body)=command.strip_prefix("nestcraft-software:") {
-        let (id,hash)=body.split_once(':').ok_or("软件部署标识无效")?;
-        if id.is_empty()||id.contains(':')||hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) {
+    if let Some(body) = command.strip_prefix("nestcraft-software:") {
+        let (id, hash) = body.split_once(':').ok_or("软件部署标识无效")?;
+        if id.is_empty()
+            || id.contains(':')
+            || hash.len() != 64
+            || !hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err("软件部署标识或SHA256无效".into());
         }
         // FEAT016 facade: local frozen bytes only; never SSH/probe.
-        return crate::commands::servers::deployment::approval_snapshot(conn,host_id,id,hash,target).map(Some);
+        return crate::commands::servers::deployment::approval_snapshot(
+            conn, host_id, id, hash, target,
+        )
+        .map(Some);
     }
-    if command.starts_with("nestcraft-software") {return Err("无效的内部部署标识".into());}
+    if command.starts_with("nestcraft-software") {
+        return Err("无效的内部部署标识".into());
+    }
     if !command.starts_with("nestcraft-managed:") {
         return Ok(None);
     }
@@ -443,7 +479,9 @@ fn require_software_claim_scope(conn: &Connection, request_id: &str) -> Result<(
 }
 
 fn tool_for_operation(operation: Option<&Value>) -> Result<&'static str, String> {
-    if deployment::is_software(operation) {return Ok("workbench.server_prepare_deploy");}
+    if deployment::is_software(operation) {
+        return Ok("workbench.server_prepare_deploy");
+    }
     match operation.map(|value| value["manifest"]["kind"].as_str()) {
         None => Ok("ssh-exec"),
         Some(Some("upload")) => Ok("workbench.server_prepare_upload"),
@@ -483,7 +521,7 @@ const DEPLOYMENT_EXPIRE_SQL:&str="UPDATE tool_approval SET status='expired',deci
 const DEPLOYMENT_PENDING_INSERT_SQL:&str="INSERT INTO tool_approval
  (id,hostId,command,risk,status,origin,createdAt,targetJson,targetHash,commandHash,decision,operationJson,projectId,sessionId)
  VALUES(?1,?2,?3,'high','pending',?4,?5,?6,?7,?8,NULL,?9,?10,?11) ON CONFLICT DO NOTHING";
-const DEPLOYMENT_PENDING_SELECT_SQL:&str="SELECT id FROM tool_approval WHERE status='pending'
+const DEPLOYMENT_PENDING_SELECT_SQL: &str = "SELECT id FROM tool_approval WHERE status='pending'
  AND projectId=?1 AND sessionId=?2 AND hostId=?3 AND json_valid(operationJson)
  AND json_extract(operationJson,'$.manifest.spec.kind')='software-deployment'
  AND json_extract(operationJson,'$.planId')=?4 AND json_extract(operationJson,'$.manifestHash')=?5
@@ -497,11 +535,14 @@ enum SoftwareOrigin<'a> {
 }
 
 fn require_ai_approval_enabled(conn: &Connection) -> Result<(), String> {
-    let value: Option<Option<String>> = conn.query_row(
-        "SELECT value FROM setting_default WHERE scope='global' AND key='aiTools.enabled'",
-        [],
-        |row| row.get(0),
-    ).optional().map_err(|_| "deployment_ai_gate_unavailable")?;
+    let value: Option<Option<String>> = conn
+        .query_row(
+            "SELECT value FROM setting_default WHERE scope='global' AND key='aiTools.enabled'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "deployment_ai_gate_unavailable")?;
     if !crate::commands::dispatch::ai_tools_enabled_from_setting(value.flatten()) {
         return Err("tool_disabled".into());
     }
@@ -536,12 +577,17 @@ fn insert_pending(
     if command.trim().is_empty() || command.len() > 64 * 1024 || command.contains('\0') {
         return Err("命令不能为空、含NUL或超过64KiB".into());
     }
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     let (project_id, session_id) = scope
         .map(|(project, session)| (project, Some(session)))
         .unwrap_or_default();
     if let Some((turn_id, tool_id)) = source {
-        if session_id.is_none() || software.is_some() || !waiter::valid_id(turn_id) || !waiter::valid_id(tool_id) {
+        if session_id.is_none()
+            || software.is_some()
+            || !waiter::valid_id(turn_id)
+            || !waiter::valid_id(tool_id)
+        {
             return Err("会话审批来源不完整".into());
         }
     }
@@ -568,9 +614,13 @@ fn insert_pending(
                 super::deployment::gui::check_lease_scope(&tx, lease, project, session, host_id)?
             }
         }
-        let feature: Option<String> = tx.query_row(
-            "SELECT featureId FROM session WHERE id=?1", [session], |row| row.get(0),
-        ).map_err(|_| "deployment_scope_denied")?;
+        let feature: Option<String> = tx
+            .query_row(
+                "SELECT featureId FROM session WHERE id=?1",
+                [session],
+                |row| row.get(0),
+            )
+            .map_err(|_| "deployment_scope_denied")?;
         if feature.is_some() {
             return Err("deployment_scope_denied".into());
         }
@@ -592,36 +642,94 @@ fn insert_pending(
         }
     }
     if deployment::is_software(operation.as_ref()) {
-        if project_id.is_none()||session_id.is_none() {return Err("部署审批需要可信项目及会话绑定".into());}
-        if operation.as_ref().and_then(|v|v["manifest"]["sessionId"].as_str())!=session_id
-            || operation.as_ref().and_then(|v|v["manifest"]["hostId"].as_str())!=Some(host_id) {
+        if project_id.is_none() || session_id.is_none() {
+            return Err("部署审批需要可信项目及会话绑定".into());
+        }
+        if operation
+            .as_ref()
+            .and_then(|v| v["manifest"]["sessionId"].as_str())
+            != session_id
+            || operation
+                .as_ref()
+                .and_then(|v| v["manifest"]["hostId"].as_str())
+                != Some(host_id)
+        {
             return Err("deployment_scope_denied".into());
         }
-        let op=operation.as_ref().ok_or("deployment_operation_missing")?;
+        let op = operation.as_ref().ok_or("deployment_operation_missing")?;
         let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM server_managed_plan WHERE id=?1 AND projectId=?2 AND hostId=?3 AND manifestHash=?4 AND status='prepared')",
             params![op["planId"].as_str(),project_id,host_id,op["manifestHash"].as_str()],|r|r.get(0)).map_err(|e|e.to_string())?;
-        if !valid {return Err("deployment_plan_scope_or_status_mismatch".into());}
+        if !valid {
+            return Err("deployment_plan_scope_or_status_mismatch".into());
+        }
     }
     let target_json = serde_json::to_string(&target).map_err(|e| e.to_string())?;
     let target_hash = canonical_hash(&target);
     let command_hash = sha256(command.as_bytes());
     let id = crate::models::new_id("appr");
     if deployment::is_software(operation.as_ref()) {
-        let op=operation.as_ref().ok_or("deployment_operation_missing")?;
-        let operation_json=op.to_string();
-        let plan=op["planId"].as_str().ok_or("deployment_plan_missing")?;
+        let op = operation.as_ref().ok_or("deployment_operation_missing")?;
+        let operation_json = op.to_string();
+        let plan = op["planId"].as_str().ok_or("deployment_plan_missing")?;
         // The same plan cannot obtain another request once a claimant exists or
         // any dispatch gate has been consumed, including unknown outcomes.
-        let consumed:bool=tx.query_row(DEPLOYMENT_CONSUMED_SQL,[plan],|r|r.get(0)).map_err(|e|e.to_string())?;
-        if consumed {return Err("deployment_already_claimed_or_dispatched".into());}
-        tx.execute(DEPLOYMENT_EXPIRE_SQL,params![now,now-APPROVAL_TTL_MS,project_id,session_id,host_id,plan]).map_err(|e|e.to_string())?;
-        tx.execute(DEPLOYMENT_PENDING_INSERT_SQL,params![id,host_id,command,origin,now,target_json,target_hash,command_hash,operation_json,project_id,session_id]).map_err(|e|e.to_string())?;
-        let original:String=tx.query_row(DEPLOYMENT_PENDING_SELECT_SQL,params![project_id,session_id,host_id,plan,op["manifestHash"].as_str(),target_hash,operation_json,command_hash],|r|r.get(0))
-            .map_err(|_|"deployment_pending_conflict".to_string())?;
-        tx.commit().map_err(|e|e.to_string())?;
+        let consumed: bool = tx
+            .query_row(DEPLOYMENT_CONSUMED_SQL, [plan], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if consumed {
+            return Err("deployment_already_claimed_or_dispatched".into());
+        }
+        tx.execute(
+            DEPLOYMENT_EXPIRE_SQL,
+            params![
+                now,
+                now - APPROVAL_TTL_MS,
+                project_id,
+                session_id,
+                host_id,
+                plan
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            DEPLOYMENT_PENDING_INSERT_SQL,
+            params![
+                id,
+                host_id,
+                command,
+                origin,
+                now,
+                target_json,
+                target_hash,
+                command_hash,
+                operation_json,
+                project_id,
+                session_id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let original: String = tx
+            .query_row(
+                DEPLOYMENT_PENDING_SELECT_SQL,
+                params![
+                    project_id,
+                    session_id,
+                    host_id,
+                    plan,
+                    op["manifestHash"].as_str(),
+                    target_hash,
+                    operation_json,
+                    command_hash
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|_| "deployment_pending_conflict".to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         return Ok(original);
     }
-    let (source_turn_id, source_tool_id) = source.map(|(turn, tool)| (Some(turn), Some(tool))).unwrap_or_default();
+    let (source_turn_id, source_tool_id) = source
+        .map(|(turn, tool)| (Some(turn), Some(tool)))
+        .unwrap_or_default();
     tx.execute(
         "INSERT INTO tool_approval (id,hostId,command,risk,status,origin,createdAt,targetJson,targetHash,commandHash,decision,operationJson,projectId,sessionId,sourceTurnId,sourceToolCallId)
          VALUES (?1,?2,?3,'high','pending',?4,?5,?6,?7,?8,NULL,?9,?10,?11,?12,?13)",
@@ -667,11 +775,19 @@ pub(crate) fn create_chat_scoped(
     now: i64,
 ) -> Result<String, String> {
     let normalized = command.trim_start();
-    if normalized.starts_with("nestcraft-software") || normalized.starts_with("nestcraft-managed:") {
+    if normalized.starts_with("nestcraft-software") || normalized.starts_with("nestcraft-managed:")
+    {
         return Err("会话命令审批不接受受管计划标识".into());
     }
     insert_pending(
-        conn, host_id, command, "builtin-tool", Some((project_id, session_id)), None, Some((turn_id, tool_id)), now,
+        conn,
+        host_id,
+        command,
+        "builtin-tool",
+        Some((project_id, session_id)),
+        None,
+        Some((turn_id, tool_id)),
+        now,
     )
 }
 
@@ -685,10 +801,23 @@ pub(crate) fn request_software_deployment_approval_scoped(
     manifest_hash: &str,
     ctx: &crate::commands::ai_tools::ToolContext,
 ) -> Result<String, String> {
-    let project = ctx.project_id.as_deref().ok_or("deployment_project_missing")?;
-    let session = ctx.session_id.as_deref().ok_or("deployment_session_missing")?;
-    request_software_approval(conn, host_id, plan_id, manifest_hash, (project, session),
-        SoftwareOrigin::Ai(ctx), crate::models::now_ms())
+    let project = ctx
+        .project_id
+        .as_deref()
+        .ok_or("deployment_project_missing")?;
+    let session = ctx
+        .session_id
+        .as_deref()
+        .ok_or("deployment_session_missing")?;
+    request_software_approval(
+        conn,
+        host_id,
+        plan_id,
+        manifest_hash,
+        (project, session),
+        SoftwareOrigin::Ai(ctx),
+        crate::models::now_ms(),
+    )
 }
 
 /// Only the FEAT016 GUI bridge calls this, with the lease and scope taken from
@@ -702,8 +831,15 @@ pub(crate) fn request_software_deployment_approval_gui(
     session_id: &str,
     lease: &super::deployment::gui::LeaseFence,
 ) -> Result<String, String> {
-    request_software_approval(conn, host_id, plan_id, manifest_hash, (project_id, session_id),
-        SoftwareOrigin::Gui(lease), crate::models::now_ms())
+    request_software_approval(
+        conn,
+        host_id,
+        plan_id,
+        manifest_hash,
+        (project_id, session_id),
+        SoftwareOrigin::Gui(lease),
+        crate::models::now_ms(),
+    )
 }
 
 fn request_software_approval(
@@ -715,15 +851,28 @@ fn request_software_approval(
     source: SoftwareOrigin<'_>,
     now: i64,
 ) -> Result<String, String> {
-    if [host_id, plan_id, project, session].iter().any(|s| s.trim().is_empty() || s.len()>128 || s.chars().any(char::is_control))
-        || plan_id.contains(':') || manifest_hash.len()!=64
-        || !manifest_hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    if [host_id, plan_id, project, session]
+        .iter()
+        .any(|s| s.trim().is_empty() || s.len() > 128 || s.chars().any(char::is_control))
+        || plan_id.contains(':')
+        || manifest_hash.len() != 64
+        || !manifest_hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
         return Err("deployment_request_identity_invalid".into());
     }
     let marker = format!("nestcraft-software:{plan_id}:{manifest_hash}");
-    insert_pending(conn, host_id, &marker, "builtin-tool", Some((Some(project), session)),
-        Some(source), None, now)
+    insert_pending(
+        conn,
+        host_id,
+        &marker,
+        "builtin-tool",
+        Some((Some(project), session)),
+        Some(source),
+        None,
+        now,
+    )
 }
 
 /// Read the original recorded decision without migrating, refreshing TTL,
@@ -746,7 +895,9 @@ pub(crate) fn read_software_approval_scoped(
         params![request_id, project_id, session_id], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional().map_err(|_| "deployment_approval_read_unavailable")?;
     Ok(match recorded {
-        Some((status, decision)) => json!({"requestId":request_id,"status":status,"decision":decision}),
+        Some((status, decision)) => {
+            json!({"requestId":request_id,"status":status,"decision":decision})
+        }
         None => json!({"requestId":request_id,"status":"missing"}),
     })
 }
@@ -774,7 +925,7 @@ pub fn reject(conn: &Connection, request_id: &str, now: i64) -> Result<bool, Str
 }
 
 fn expire_pending(conn: &Connection, now: i64) -> Result<(), String> {
-    deployment::recover_expired(conn,now)?;
+    deployment::recover_expired(conn, now)?;
     conn.execute(
         "UPDATE tool_approval SET status='expired', decision='expired', decidedAt=?1, completedAt=?1,
            note=?2 WHERE status='pending' AND createdAt<=?3",
@@ -820,13 +971,18 @@ pub fn pending(conn: &Connection) -> Result<Vec<Value>, String> {
             }))
         })
         .map_err(|e| e.to_string())?;
-    let mut values=rows.collect::<Result<Vec<_>, _>>().map_err(|e|e.to_string())?;
+    let mut values = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     for value in &mut values {
-        if deployment::is_software(value.get("operation").filter(|v|!v.is_null())) {
-            let id=value["id"].as_str().ok_or("审批id无效")?.to_string();
-            if let Some(view)=deployment::view(conn,&id)? {value["deployment"]=view;}
-            if let Some(target)=value["operation"]["manifest"]["target"].as_object_mut() {
-                target.remove("credentialRevision");target.remove("operationEpoch");
+        if deployment::is_software(value.get("operation").filter(|v| !v.is_null())) {
+            let id = value["id"].as_str().ok_or("审批id无效")?.to_string();
+            if let Some(view) = deployment::view(conn, &id)? {
+                value["deployment"] = view;
+            }
+            if let Some(target) = value["operation"]["manifest"]["target"].as_object_mut() {
+                target.remove("credentialRevision");
+                target.remove("operationEpoch");
             }
         }
     }
@@ -856,7 +1012,7 @@ pub fn claim_and_freeze(
             }
         };
         if deployment::is_software(frozen.operation.as_ref()) {
-            if let Err(error)=require_software_claim_scope(conn,request_id) {
+            if let Err(error) = require_software_claim_scope(conn, request_id) {
                 conn.execute("UPDATE tool_approval SET status='invalidated',completedAt=?2,note=?3 WHERE id=?1 AND status='pending'",
                     params![request_id,now,json!({"message":"部署授权已失效，原申请不能恢复","executed":false}).to_string()]).map_err(|e|e.to_string())?;
                 return Err(error);
@@ -924,9 +1080,21 @@ fn recheck_claim_conn(
     epoch: &str,
     target_hash: &str,
 ) -> Result<(), String> {
-    recheck_claim_conn_at(conn,request_id,epoch,target_hash,crate::models::now_ms())
+    recheck_claim_conn_at(
+        conn,
+        request_id,
+        epoch,
+        target_hash,
+        crate::models::now_ms(),
+    )
 }
-fn recheck_claim_conn_at(conn:&Connection,request_id:&str,epoch:&str,target_hash:&str,now:i64)->Result<(),String> {
+fn recheck_claim_conn_at(
+    conn: &Connection,
+    request_id: &str,
+    epoch: &str,
+    target_hash: &str,
+    now: i64,
+) -> Result<(), String> {
     let row: Option<(String, String, String, i64, String,Option<String>)> = conn.query_row(
         "SELECT hostId,status,origin,deadlineAt,targetHash,operationJson FROM tool_approval WHERE id=?1 AND executorEpoch=?2",
         params![request_id, epoch], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
@@ -944,7 +1112,9 @@ fn recheck_claim_conn_at(conn:&Connection,request_id:&str,epoch:&str,target_hash
         })
         .transpose()?;
     check_tool_enabled(conn, &origin, operation.as_ref())?;
-    if deployment::is_software(operation.as_ref()) {require_software_claim_scope(conn,request_id)?;}
+    if deployment::is_software(operation.as_ref()) {
+        require_software_claim_scope(conn, request_id)?;
+    }
     if canonical_hash(&freeze_target(conn, &host_id)?) != target_hash {
         return Err("主机目标、信任或凭据变化，未发出命令".into());
     }
@@ -990,10 +1160,29 @@ pub fn finish(
     state: &str,
     now: i64,
 ) -> Result<(), String> {
-    let operation:Option<String>=conn.query_row("SELECT operationJson FROM tool_approval WHERE id=?1",[request_id],|r|r.get(0)).map_err(|e|e.to_string())?;
-    if operation.as_ref().and_then(|s|serde_json::from_str::<Value>(s).ok()).as_ref().is_some_and(|v|deployment::is_software(Some(v))) {
-        let dispatched:Option<i64>=conn.query_row("SELECT dispatchedAt FROM tool_approval WHERE id=?1",[request_id],|r|r.get(0)).map_err(|e|e.to_string())?;
-        if state!="failed"||dispatched.is_some() {return Err("部署必须通过独立派发账本结算，不能按退出码结算".into());}
+    let operation: Option<String> = conn
+        .query_row(
+            "SELECT operationJson FROM tool_approval WHERE id=?1",
+            [request_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if operation
+        .as_ref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .as_ref()
+        .is_some_and(|v| deployment::is_software(Some(v)))
+    {
+        let dispatched: Option<i64> = conn
+            .query_row(
+                "SELECT dispatchedAt FROM tool_approval WHERE id=?1",
+                [request_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if state != "failed" || dispatched.is_some() {
+            return Err("部署必须通过独立派发账本结算，不能按退出码结算".into());
+        }
     }
     if !matches!(state, "succeeded" | "failed" | "unknown") {
         return Err("无效的审批执行终态".into());
@@ -1049,9 +1238,15 @@ pub fn status_view(conn: &Connection, request_id: &str) -> Result<Value, String>
         .flatten();
     let result =
         read_note(conn, request_id)?.and_then(|note| serde_json::from_str::<Value>(&note).ok());
-    let dispatched: Option<i64> = conn.query_row(
-        "SELECT dispatchedAt FROM tool_approval WHERE id=?1", [request_id], |row| row.get(0),
-    ).optional().map_err(|error| error.to_string())?.flatten();
+    let dispatched: Option<i64> = conn
+        .query_row(
+            "SELECT dispatchedAt FROM tool_approval WHERE id=?1",
+            [request_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .flatten();
     let executed = match status.as_str() {
         "unknown" | "approved" | "dispatched" => Value::Null,
         "executing" if dispatched.is_some() => Value::Null,

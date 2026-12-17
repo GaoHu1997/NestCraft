@@ -22,6 +22,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::new_with_version(5)
+    }
+
+    fn new_with_version(version: u64) -> Self {
         let root = std::env::temp_dir().join(format!(
             "cr151-reconcile-lifecycle-{}",
             uuid::Uuid::new_v4().simple()
@@ -29,7 +33,7 @@ impl Fixture {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join(SOURCE_PATH), SOURCE_V1).unwrap();
 
-        Self::build(root, store::test_db(), None)
+        Self::build(root, store::test_db(), None, version)
     }
 
     fn new_persistent() -> Self {
@@ -50,10 +54,10 @@ impl Fixture {
         .unwrap();
         crate::commands::execution::ensure_schema(&conn).unwrap();
         store::ensure_schema(&conn).unwrap();
-        Self::build(root, conn, Some(db_path))
+        Self::build(root, conn, Some(db_path), 5)
     }
 
-    fn build(root: PathBuf, conn: Connection, db_path: Option<PathBuf>) -> Self {
+    fn build(root: PathBuf, conn: Connection, db_path: Option<PathBuf>, version: u64) -> Self {
         let root_text = root.to_string_lossy().into_owned();
         conn.execute(
             "UPDATE project SET rootUri=?1 WHERE id=?2",
@@ -77,7 +81,7 @@ impl Fixture {
                     title: "开始".into(),
                     x: 0.0,
                     y: 0.0,
-                    config: json!({"trigger":"manual","templateRef":"reverse","templateVersion":5,"reverseMode":"source-only"}),
+                    config: json!({"trigger":"manual","templateRef":"reverse","templateVersion":version,"reverseMode":"source-only"}),
                 },
                 FlowNode {
                     id: "extract".into(),
@@ -235,6 +239,10 @@ impl Fixture {
             .collect()
     }
 
+    fn automatic_candidate(&mut self, candidate: &Value) -> String {
+        self.run_candidate(candidate)
+    }
+
     fn plan(&self, plan_id: &str) -> ReviewPlan {
         let text: String = self
             .conn
@@ -351,6 +359,147 @@ fn criterion_field<'a>(review: &'a Value, candidate_id: &str) -> &'a Value {
         .iter()
         .find(|field| field["path"] == path)
         .unwrap()
+}
+
+#[test]
+fn automatic_reverse_creates_parent_chain_and_replays_without_duplicate_writes() {
+    let mut fixture = Fixture::new_with_version(6);
+    let source_candidate = candidate("支持活动预约并保存报名");
+    let first_run = fixture.automatic_candidate(&source_candidate);
+    let receipt = automatic_reconcile(&fixture.conn, PID, &first_run).unwrap();
+    assert_eq!(receipt["state"], "succeeded");
+    assert_eq!(receipt["automatic"]["created"], 3);
+    assert_eq!(receipt["automatic"]["readBack"], true);
+    let nodes = engine::local_requirements(&fixture.root).unwrap();
+    assert_eq!(nodes.len(), 3);
+    let epic = nodes.iter().find(|node| node.kind == "epic").unwrap();
+    let feature = nodes.iter().find(|node| node.kind == "feature").unwrap();
+    let story = nodes.iter().find(|node| node.kind == "story").unwrap();
+    assert_eq!(feature.parent_id.as_deref(), Some(epic.entity_id.as_str()));
+    assert_eq!(story.parent_id.as_deref(), Some(feature.entity_id.as_str()));
+    assert_eq!(story.fields.acceptance_criteria.len(), 1);
+    let paths = nodes
+        .iter()
+        .map(|node| node.source_uri.clone())
+        .collect::<Vec<_>>();
+    let before = fixture.document_snapshot(&paths);
+    let same_run = automatic_reconcile(&fixture.conn, PID, &first_run).unwrap();
+    assert_eq!(same_run["state"], "succeeded");
+    assert_eq!(same_run["automatic"]["created"], 0);
+    assert_eq!(same_run["automatic"]["updated"], 0);
+    let second_run = fixture.automatic_candidate(&source_candidate);
+    let repeated = automatic_reconcile(&fixture.conn, PID, &second_run).unwrap();
+    assert_eq!(repeated["state"], "succeeded");
+    assert_eq!(repeated["automatic"]["created"], 0);
+    assert_eq!(repeated["automatic"]["updated"], 0);
+    assert_eq!(fixture.document_snapshot(&paths), before);
+    assert_eq!(engine::local_requirements(&fixture.root).unwrap().len(), 3);
+}
+
+#[test]
+fn automatic_reverse_preserves_local_conflict_and_adds_an_independent_story() {
+    let mut fixture = Fixture::new_with_version(6);
+    let initial = candidate("支持活动预约并保存报名");
+    let first_run = fixture.automatic_candidate(&initial);
+    automatic_reconcile(&fixture.conn, PID, &first_run).unwrap();
+    let story = engine::local_requirements(&fixture.root)
+        .unwrap()
+        .into_iter()
+        .find(|node| node.kind == "story")
+        .unwrap();
+    let story_path = fixture.root.join(&story.source_uri);
+    let original = std::fs::read_to_string(&story_path).unwrap();
+    let local = original.replace("支持活动预约并保存报名", "人工维护的报名限制");
+    assert_ne!(original, local);
+    std::fs::write(&story_path, &local).unwrap();
+    let mut changed = candidate("代码新增了人数限制");
+    changed["epics"].as_array_mut().unwrap().push(json!({
+        "id":"E2","title":"通知投递与模板配置","actor":"运营管理员","outcome":"维护消息投递","scope":"独立通知配置","evidenceRefs":["V1"]
+    }));
+    changed["features"].as_array_mut().unwrap().push(json!({
+        "id":"F2","parentId":"E2","title":"收件地址验证","value":"确认通知地址有效","capabilityIds":["C2"],"evidenceRefs":["V1"]
+    }));
+    changed["stories"].as_array_mut().unwrap().push(json!({
+        "id":"T2","parentId":"F2","title":"验证消息收件地址","actor":"运营管理员",
+        "goal":"验证消息收件地址","value":"避免通知投递失败","behavior":"验证收件地址后保存通知配置",
+        "rules":[],"unknowns":[],"surfaceIds":["S2"],"acceptanceCriteriaIds":["A2"],"evidenceRefs":["V1"]
+    }));
+    changed["acceptanceCriteria"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"A2","storyId":"T2","given":"收件地址有效","when":"保存通知配置",
+            "then":"系统保存通过验证的地址","validationStatus":"unverified","evidenceRefs":["V1"]
+        }));
+    let next_run = fixture.automatic_candidate(&changed);
+    let result = automatic_reconcile(&fixture.conn, PID, &next_run).unwrap();
+    assert_eq!(result["state"], "partial");
+    assert_eq!(result["automatic"]["created"], 3, "{result:#}");
+    assert_eq!(result["automatic"]["updated"], 0);
+    assert!(!result["automatic"]["needsReview"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(std::fs::read_to_string(story_path).unwrap(), local);
+    let nodes = engine::local_requirements(&fixture.root).unwrap();
+    assert_eq!(nodes.len(), 6);
+    assert!(nodes
+        .iter()
+        .any(|node| node.fields.title == "验证消息收件地址"));
+}
+
+#[test]
+fn automatic_reverse_isolates_path_collision_and_dependent_new_children() {
+    let mut fixture = Fixture::new_with_version(6);
+    let collision = fixture.root.join("docs/Plan/Epic/EPIC-001-活动预约.md");
+    std::fs::create_dir_all(&collision).unwrap();
+    let mut source_candidate = candidate("支持活动预约并保存报名");
+    source_candidate["epics"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"E2","title":"参与者信息维护","actor":"参与者","outcome":"保存联系方式",
+            "scope":"联系方式管理","evidenceRefs":["V1"]
+        }));
+    source_candidate["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"F2","parentId":"E2","title":"联系方式管理","value":"更新通知地址",
+            "capabilityIds":["C2"],"evidenceRefs":["V1"]
+        }));
+    source_candidate["stories"].as_array_mut().unwrap().push(json!({
+        "id":"T2","parentId":"F2","title":"更新联系方式","actor":"参与者",
+        "goal":"修改电话","value":"接收活动通知","behavior":"校验电话并保存联系方式",
+        "rules":[],"unknowns":[],"surfaceIds":["S2"],"acceptanceCriteriaIds":["A2"],"evidenceRefs":["V1"]
+    }));
+    source_candidate["acceptanceCriteria"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"A2","storyId":"T2","given":"电话有效","when":"保存联系方式",
+            "then":"系统保存电话","validationStatus":"unverified","evidenceRefs":["V1"]
+        }));
+    let run_id = fixture.automatic_candidate(&source_candidate);
+    let result = automatic_reconcile(&fixture.conn, PID, &run_id).unwrap();
+    assert_eq!(result["state"], "partial");
+    assert_eq!(result["automatic"]["created"], 3);
+    assert!(collision.is_dir());
+    let reasons = result["automatic"]["needsReview"].as_array().unwrap();
+    assert!(reasons.iter().any(|row| row["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("TARGET_PATH_COLLISION"))));
+    let nodes = engine::local_requirements(&fixture.root).unwrap();
+    assert_eq!(nodes.len(), 3);
+    assert!(nodes.iter().all(|node| !matches!(
+        node.fields.title.as_str(),
+        "活动预约" | "报名与改期" | "提交活动预约"
+    )));
+    let epic = nodes.iter().find(|node| node.kind == "epic").unwrap();
+    let feature = nodes.iter().find(|node| node.kind == "feature").unwrap();
+    let story = nodes.iter().find(|node| node.kind == "story").unwrap();
+    assert_eq!(feature.parent_id.as_deref(), Some(epic.entity_id.as_str()));
+    assert_eq!(story.parent_id.as_deref(), Some(feature.entity_id.as_str()));
 }
 
 #[test]

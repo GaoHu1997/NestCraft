@@ -6,7 +6,8 @@ export interface ReadingSource {
   sourceUri: string;
   node: RequirementNode | null;
   title: string;
-  kind: RequirementNode["kind"] | "file";
+  kind: RequirementNode["kind"] | "file" | "project";
+  displayRoot?: boolean;
   entityId: string | null;
   error: string | null;
   warning: string | null;
@@ -58,11 +59,11 @@ export function orderReadingSources(sources: ReadingSource[]): ReadingRow[] {
   const byId = new Map<string, ReadingSource[]>();
   sources.forEach(source => { if (source.entityId) byId.set(source.entityId, [...(byId.get(source.entityId) ?? []), source]); });
   const parents = new Map<string, string | null>();
-  const vision = sources.find(source => source.kind === "vision");
+  const root = sources.find(source => source.kind === "vision" || source.displayRoot);
   for (const source of sources) {
     const candidates = source.node?.parentId ? byId.get(source.node.parentId) ?? [] : [];
     const parent = candidates.length === 1 && candidates[0].key !== source.key ? candidates[0] : null;
-    parents.set(source.key, parent?.key ?? (vision && source.kind === "epic" && !source.node?.parentId ? vision.key : null));
+    parents.set(source.key, root?.displayRoot && source.kind === "epic" ? root.key : parent?.key ?? (root && source.kind === "epic" && !source.node?.parentId ? root.key : null));
   }
   const children = new Map<string, ReadingSource[]>();
   sources.forEach(source => {
@@ -75,7 +76,7 @@ export function orderReadingSources(sources: ReadingSource[]): ReadingRow[] {
     seen.add(source.key); rows.push({ source, depth, parentKey });
     children.get(source.key)?.forEach(child => walk(child, depth + 1, source.key));
   };
-  sources.filter(source => source.kind === "vision").forEach(source => walk(source, 0, null));
+  sources.filter(source => source.kind === "vision" || source.displayRoot).forEach(source => walk(source, 0, null));
   sources.filter(source => !parents.get(source.key)).forEach(source => walk(source, 0, null));
   sources.forEach(source => walk(source, 0, null));
   return rows;

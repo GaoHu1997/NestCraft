@@ -1,0 +1,66 @@
+.cr155-approval-card {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 24px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+.cr143-run-graph-view > .cr155-approval-card {
+  width: auto;
+  max-width: calc(100% - 48px);
+  margin: 18px 24px 6px;
+  flex: none;
+}
+.cr155-approval-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.cr155-approval-card .cr155-approval-card-head h2 { margin: 5px 0 0; font-size: 16px; line-height: 1.6; font-weight: 600; overflow-wrap: anywhere; }
+.cr155-approval-card-head code,
+.cr155-approval-target code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.cr155-approval-card-head h2 code { margin-left: 7px; color: var(--muted); font-weight: 400; }
+.cr155-approval-eyebrow,
+.cr155-approval-muted { color: var(--muted); font-size: 12px; }
+.cr155-approval-badge { flex: none; padding: 3px 8px; border-radius: 5px; background: var(--bg); color: var(--muted); font-size: 11px; white-space: nowrap; }
+.cr155-approval-card .cr155-approval-identity { margin: 12px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.cr155-approval-target { display: flex; gap: 12px; flex-wrap: wrap; margin: 14px 0; font-size: 12px; }
+.cr155-approval-target dt { color: var(--muted); }
+.cr155-approval-target dd { margin: 0; min-width: 0; }
+.cr155-approval-card .cr155-approval-status { margin: 12px 0; line-height: 1.7; overflow-wrap: anywhere; }
+.cr155-approval-params { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.cr155-approval-params summary { cursor: pointer; line-height: 1.6; color: var(--muted); }
+.cr155-approval-params summary:focus-visible,
+.cr155-approval-params pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cr155-approval-params pre { box-sizing: border-box; max-height: 260px; overflow: auto; overscroll-behavior: contain; margin: 10px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: 11px/1.7 var(--mono); }
+.cr155-approval-card .cr155-approval-muted { margin: 10px 0 0; }
+.cr155-approval-inline-error,
+.cr155-approval-query-error { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; }
+.cr155-approval-inline-error { margin: 10px 0 0; }
+.cr155-approval-card-foot { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
+.cr155-approval-card .cr155-approval-card-foot .orch-btn { padding: 6px 12px; min-height: 35px; line-height: 1.6; }
+.cr155-approval-spacer { flex: 1; }
+.cr155-approval-primary:disabled { cursor: not-allowed; }
+.cr155-approval-card[data-approval-state="approved"],
+.cr155-approval-card[data-approval-state="consumed"] { border-left-color: var(--success); }
+.cr155-approval-card[data-approval-state="rejected"],
+.cr155-approval-card[data-approval-state="expired"],
+.cr155-approval-card[data-approval-state="cancelled"],
+.cr155-approval-card[data-approval-state="stale"] { border-left-color: var(--muted); }
+.cr155-approval-card[data-approval-state="submitting"] { border-left-color: var(--accent); }
+.cr155-approval-query-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.cr155-approval-query-loading { margin: 0 0 18px; color: var(--muted); font-size: 12px; }
+@media (max-width: 720px) {
+  .cr155-approval-card { padding: 15px; margin-bottom: 18px; }
+  .cr143-run-graph-view > .cr155-approval-card {
+    max-width: calc(100% - 24px);
+    margin: 12px 12px 6px;
+  }
+  .cr155-approval-card-head { gap: 8px; }
+  .cr155-approval-card .cr155-approval-card-head h2 { font-size: 15px; }
+  .cr155-approval-card-head h2 code { display: block; margin: 4px 0 0; }
+  .cr155-approval-identity { line-height: 1.7; }
+  .cr155-approval-card-foot { flex-wrap: wrap; }
+  .cr155-approval-params pre { max-height: 240px; padding: 10px; }
+}

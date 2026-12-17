@@ -6,7 +6,7 @@ export interface FileType {
 }
 
 const types: ReadonlyArray<[string, string, string, string, string]> = [
-  ["java", "Java", "J", "#c46a16", "java"],
+  ["java", "Java", "J", "#c46a16", "java class"],
   ["typescript", "TypeScript", "TS", "#3178c6", "ts tsx mts cts"],
   ["javascript", "JavaScript", "JS", "#a57b00", "js jsx mjs cjs"],
   ["python", "Python", "Py", "#3776ab", "py pyi pyw"],

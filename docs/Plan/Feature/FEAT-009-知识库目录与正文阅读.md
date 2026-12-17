@@ -9,7 +9,7 @@ parent: EPIC-005
 
 > 2026-12-09，[STORY-118](../Story/STORY-118-知识库编辑与绘图技术调研.md)补充内嵌 Office 引擎复用调查：[RESEARCH-035](../../调研/RESEARCH-035-内嵌Office引擎复用与性能可行性.md)。主体代码可按许可复用，建议 PPTX 先试点；同样本速度、视觉及保存兼容性未测，方案待评审。本轮没有换内核或正式编码授权，现行软件与验收不变。
 
-> **2026-12-10 CR-150，已实现、技术验证完成、待验收。** 用户明确要求参考实现自行实现并内置，不依赖外部 Office 服务；Word、Excel、PPT 均包含打开、编辑、保存和重开。PDF 保持现有独立阅读路径，纳入大文件回归。新增 [STORY-182](../Story/STORY-182-知识库内置Office打开与编辑.md)；准入依 [UI-CR150](../../UI/文档/UI-CR150-内置Office编辑器.md) 和 [LLD-CR150](../../LLD/LLD-CR150-知识库内置Office实现方案.md)。指定 PPT 内置首开 p50 `2.156 s` vs OnlyOffice `20.749 s`；三格式编辑保存重开、Word／Excel／PDF 大文件通过；旧格式仍走 OnlyOffice 兼容路由，AC-12 剩余回归待后续。[验证报告](../../Test/REPORT-CR150-内置Office读写与性能验证.md)。首轮在隔离 worktree；不替换便携版或迁移真实数据。
+> **2026-12-16 CR-152 路由已恢复，前端构建通过，原生桌面功能／视觉验证待执行。** 用户确认知识库所有 Office 格式统一使用 OnlyOffice，并移除内置 Office 路由；PDF 继续现有独立阅读路径。CR-150 原实现与验证作为历史保留，见 [STORY-182](../Story/STORY-182-知识库内置Office打开与编辑.md)、[PRD](../../PRD/CR-150-知识库内置Office编辑器.md)、[UI-CR150](../../UI/文档/UI-CR150-内置Office编辑器.md)、[LLD](../../LLD/LLD-CR150-知识库内置Office实现方案.md) 与 [历史验证报告](../../Test/REPORT-CR150-内置Office读写与性能验证.md)。
 
 > **2026-12-07 CR-142（第1／3／4条），已授权编码，验证中。** Markdown即时输入和单步撤销、Word/PPT/Excel/PDF从点击至首屏的唯一等待计时、OLE离线静态占位与严格恢复分别由 FEAT-009 独立执行。子项 [STORY-178](../Story/STORY-178-Markdown编辑器快捷输入.md)／[STORY-180](../Story/STORY-180-Office含嵌入对象文档降级打开.md)／[STORY-181](../Story/STORY-181-Office打开等待态合并与计时.md)。[需求与授权](../../PRD/CR-142-知识库编辑器与Office打开四项修正.md)／[正式执行与集成](../../LLD/WP-CR142-正式开发与集成.md)／[当前设计](../../UI/文档/UI-CR142-知识库四项修正.md)。未发布、未替换便携版，技术结果和未验范围按各 Story 记录。
 

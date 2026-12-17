@@ -19,7 +19,7 @@
 .req-tree-open { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:3px 6px; min-width:0; flex:1; text-align:left; font-size:11.5px; }
 .req-tree-open small { grid-column:2; font:10px var(--mono); color:var(--muted); }
 .req-kind { font-size:9px; color:var(--teal); }
-.req-kind.epic, .req-kind.vision { color:var(--violet); }
+.req-kind.epic, .req-kind.vision, .req-kind.project { color:var(--violet); }
 .req-kind.feature { color:var(--primary); }
 .req-row-more { width:22px; flex:0 0 22px; display:grid; place-items:center; opacity:.5; }
 .req-row-more:hover { opacity:1; color:var(--primary); }
@@ -81,7 +81,7 @@
 .req-map-node { position:absolute; display:flex; align-items:center; border:1px solid var(--line); border-radius:7px; background:var(--surface); box-shadow:0 1px 2px #0000000a; overflow:hidden; }
 .req-map-node:hover { border-color:var(--primary); }
 .req-map-node.on { border-color:var(--primary); background:var(--primary-soft); box-shadow:0 0 0 2px var(--primary-soft); }
-.req-map-node.vision { border-color:var(--violet); }
+.req-map-node.vision, .req-map-node.project { border-color:var(--violet); }
 .req-map-node.broken { border-style:dashed; border-color:var(--danger); }
 .req-map-node-hit { flex:1; min-width:0; height:100%; padding:5px 8px 5px 10px; text-align:left; display:grid; align-content:center; gap:2px; }
 .req-map-node-hit small { font-size:9px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

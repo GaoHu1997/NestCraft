@@ -27,11 +27,23 @@ export function AuxPreview({ target, project }: { target: AuxTarget; project: ap
           return;
         }
         if (target.kind === "requirement") {
-          const sources = await apiNs.readRequirementSources(project.id);
           const id = target.key.replace(/^req:/, "");
-          const body = (sources as unknown as Record<string, string>)[id];
-          if (!body) throw new Error("该项目未提供此需求实体的正文");
-          if (alive) setState({ status: "ready", text: body });
+          /* CR-163：原实现把 `readRequirementSources()` 的返回整体强转成 `Record<string,string>`
+             再按实体编号取值，结构不匹配，必然报「未提供正文」，还白跑一次全盘源清单扫描。
+             改为在需求树里定位实体后直接读它自己的 Markdown 源文件。 */
+          const tree = await apiNs.readRequirements(project.id);
+          const find = (nodes: api.RequirementNode[]): api.RequirementNode | null => {
+            for (const node of nodes) {
+              if (node.entityId === id) return node;
+              const hit = find(node.children);
+              if (hit) return hit;
+            }
+            return null;
+          };
+          const node = find(tree);
+          if (!node) throw new Error("该项目未提供此需求实体的正文");
+          const text = await apiNs.fsReadFile(project.rootUri, node.sourceUri);
+          if (alive) setState({ status: "ready", text });
           return;
         }
         if (target.kind === "knowledge") {

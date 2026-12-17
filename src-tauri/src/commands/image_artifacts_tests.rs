@@ -293,9 +293,14 @@ fn cr141_reference_cannot_cross_session_generation_or_expiry() {
         ..f.ctx.clone()
     };
     assert!(read_on(&f.conn, &other, &json!({"artifactRef":id}), None, 11).is_err());
-    let expires_at: i64 = f.conn.query_row(
-        "SELECT expiresAt FROM generated_image_artifact WHERE artifactRef=?1", [&id], |row| row.get(0),
-    ).unwrap();
+    let expires_at: i64 = f
+        .conn
+        .query_row(
+            "SELECT expiresAt FROM generated_image_artifact WHERE artifactRef=?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert!(read_on(
         &f.conn,
         &f.ctx,
@@ -905,16 +910,32 @@ fn cr141_stdio_child_tool_gate_intersects_modes_and_rechecks_even_reads() {
         ("platform:full", "full", true, false, true),
         ("future-mode", "full", true, true, false),
         ("platform:full", "future-mode", true, true, false),
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let conn = scope_fixture();
-        conn.execute("UPDATE session SET permissionMode=?1 WHERE id='parent'", [parent_mode]).unwrap();
+        conn.execute(
+            "UPDATE session SET permissionMode=?1 WHERE id='parent'",
+            [parent_mode],
+        )
+        .unwrap();
         let token = format!("stdio-child-{index}");
-        issue_on(&conn, &token, "parent", "turn", "child", 1, "project", None, child_mode, 10).unwrap();
+        issue_on(
+            &conn, &token, "parent", "turn", "child", 1, "project", None, child_mode, 10,
+        )
+        .unwrap();
         let ctx = context(PathBuf::new(), None);
-        assert_eq!(authorize_stdio_tool_on(&conn, &ctx, &token, write, proposal, 11).is_ok(), allowed,
-            "{parent_mode}/{child_mode}/write={write}/proposal={proposal}");
+        assert_eq!(
+            authorize_stdio_tool_on(&conn, &ctx, &token, write, proposal, 11).is_ok(),
+            allowed,
+            "{parent_mode}/{child_mode}/write={write}/proposal={proposal}"
+        );
         assert!(authorize_stdio_tool_on(&conn, &ctx, &token, false, false, 10 + TTL_MS).is_err());
-        live_leases().lock().unwrap().remove(&hash(token.as_bytes()));
+        live_leases()
+            .lock()
+            .unwrap()
+            .remove(&hash(token.as_bytes()));
         assert!(authorize_stdio_tool_on(&conn, &ctx, &token, false, false, 11).is_err());
     }
 }
@@ -923,18 +944,42 @@ fn cr141_stdio_child_tool_gate_intersects_modes_and_rechecks_even_reads() {
 fn cr144_child_scope_uses_turn_mode_and_rechecks_raw_mode_and_current_cli_setting() {
     use super::super::platform_agent::ParentPermissionSnapshot;
     let conn = scope_fixture();
-    conn.execute("UPDATE session SET permissionMode=NULL WHERE id='parent'", []).unwrap();
+    conn.execute(
+        "UPDATE session SET permissionMode=NULL WHERE id='parent'",
+        [],
+    )
+    .unwrap();
     conn.execute("INSERT INTO setting_default VALUES('global','cli.preferences.codex','{\"permission\":\"full\"}')", []).unwrap();
     let parent = ParentPermissionSnapshot::capture(&conn, "parent", Some("full")).unwrap();
     let ctx = context(PathBuf::new(), None);
     let token = "cr144-frozen-full";
-    issue_with_authority_on(&conn, token, "parent", "turn", "child", 1, "project", None,
-        "full", 10, Some((&parent, Some("codex")))).unwrap();
+    issue_with_authority_on(
+        &conn,
+        token,
+        "parent",
+        "turn",
+        "child",
+        1,
+        "project",
+        None,
+        "full",
+        10,
+        Some((&parent, Some("codex"))),
+    )
+    .unwrap();
     assert!(authorize_stdio_tool_on(&conn, &ctx, token, true, false, 11).is_ok());
 
-    conn.execute("UPDATE session SET permissionMode='full' WHERE id='parent'", []).unwrap();
+    conn.execute(
+        "UPDATE session SET permissionMode='full' WHERE id='parent'",
+        [],
+    )
+    .unwrap();
     assert!(authorize_stdio_tool_on(&conn, &ctx, token, false, false, 11).is_err());
-    conn.execute("UPDATE session SET permissionMode=NULL WHERE id='parent'", []).unwrap();
+    conn.execute(
+        "UPDATE session SET permissionMode=NULL WHERE id='parent'",
+        [],
+    )
+    .unwrap();
     conn.execute("UPDATE setting_default SET value='{\"permission\":\"plan\"}' WHERE key='cli.preferences.codex'", []).unwrap();
     assert!(authorize_stdio_tool_on(&conn, &ctx, token, false, false, 11).is_err());
 }

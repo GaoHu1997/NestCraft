@@ -3,12 +3,12 @@
 //! 来源判定（DB-CR078 §4.2）：
 //!   - CLI 会话：session.runner='cli' 的 assistant 消息 metaJson.usage；
 //!   - 平台主代理 / 子智能体：runner='platform' 会话里 user 消息 metaJson.sessionStats.closedSteps[].usage。
+#[cfg(test)]
+use chrono::Datelike;
+use chrono::TimeZone;
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
-use chrono::TimeZone;
-#[cfg(test)]
-use chrono::Datelike;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,7 +126,9 @@ fn cli_usage_of(meta: Option<String>) -> Option<(i64, i64, i64)> {
     Some((
         u.get("inputTokens").and_then(Value::as_i64).unwrap_or(0),
         u.get("outputTokens").and_then(Value::as_i64).unwrap_or(0),
-        u.get("cacheReadTokens").and_then(Value::as_i64).unwrap_or(0),
+        u.get("cacheReadTokens")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
     ))
 }
 
@@ -226,13 +228,24 @@ pub(crate) fn stats(
             .map_err(|e| e.to_string())?;
         let mapped = stmt
             .query_map([from_ms, to_ms], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<String>>(4)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
             })
             .map_err(|e| e.to_string())?;
         for row in mapped {
             let (created, meta, model, provider, cli) = row.map_err(|e| e.to_string())?;
-            let Some((i, o, c)) = cli_usage_of(meta) else { continue };
-            let local = chrono::Local.timestamp_millis_opt(created).single().ok_or("时间戳无效")?;
+            let Some((i, o, c)) = cli_usage_of(meta) else {
+                continue;
+            };
+            let local = chrono::Local
+                .timestamp_millis_opt(created)
+                .single()
+                .ok_or("时间戳无效")?;
             rows.push(Row {
                 day: local.format("%Y-%m-%d").to_string(),
                 hour: local.format("%H").to_string().parse().unwrap_or(0),
@@ -257,13 +270,23 @@ pub(crate) fn stats(
             .map_err(|e| e.to_string())?;
         let mapped = stmt
             .query_map([from_ms, to_ms], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
             })
             .map_err(|e| e.to_string())?;
         for row in mapped {
             let (created, meta, model, provider) = row.map_err(|e| e.to_string())?;
-            let Some((i, o, c)) = platform_usage_of(meta) else { continue };
-            let local = chrono::Local.timestamp_millis_opt(created).single().ok_or("时间戳无效")?;
+            let Some((i, o, c)) = platform_usage_of(meta) else {
+                continue;
+            };
+            let local = chrono::Local
+                .timestamp_millis_opt(created)
+                .single()
+                .ok_or("时间戳无效")?;
             rows.push(Row {
                 day: local.format("%Y-%m-%d").to_string(),
                 hour: local.format("%H").to_string().parse().unwrap_or(0),
@@ -285,30 +308,80 @@ pub(crate) fn stats(
     let has_orchestration: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='orchestration_usage')", [], |r|r.get(0)).unwrap_or(false);
     if has_orchestration {
         let mut stmt = conn.prepare("SELECT createdAt,inputTokens,outputTokens,cacheTokens,modelId,providerId,cliId FROM orchestration_usage WHERE createdAt>=?1 AND createdAt<?2").map_err(|e|e.to_string())?;
-        let mapped = stmt.query_map([from_ms,to_ms],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?))).map_err(|e|e.to_string())?;
+        let mapped = stmt
+            .query_map([from_ms, to_ms], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
         for row in mapped {
-            let(created,input,output,cache,model,provider,cli)=row.map_err(|e|e.to_string())?;
-            let local=chrono::Local.timestamp_millis_opt(created).single().ok_or("时间戳无效")?;
-            let day=local.format("%Y-%m-%d").to_string();
-            let(Some(input),Some(output))=(input,output)else{if day>=from_day{orchestration_unknown.insert(cli);}continue;};
-            rows.push(Row{day,hour:local.format("%H").to_string().parse().unwrap_or(0),input,output,cache:cache.unwrap_or(0),model:Some(model),provider:Some(provider),cli:Some(cli),source:"orchestration"});
+            let (created, input, output, cache, model, provider, cli) =
+                row.map_err(|e| e.to_string())?;
+            let local = chrono::Local
+                .timestamp_millis_opt(created)
+                .single()
+                .ok_or("时间戳无效")?;
+            let day = local.format("%Y-%m-%d").to_string();
+            let (Some(input), Some(output)) = (input, output) else {
+                if day >= from_day {
+                    orchestration_unknown.insert(cli);
+                }
+                continue;
+            };
+            rows.push(Row {
+                day,
+                hour: local.format("%H").to_string().parse().unwrap_or(0),
+                input,
+                output,
+                cache: cache.unwrap_or(0),
+                model: Some(model),
+                provider: Some(provider),
+                cli: Some(cli),
+                source: "orchestration",
+            });
         }
     }
-    let mut totals = UsageTotals { input_tokens: 0, output_tokens: 0, cache_tokens: 0, requests: 0, cache_hit_rate: None };
+    let mut totals = UsageTotals {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_tokens: 0,
+        requests: 0,
+        cache_hit_rate: None,
+    };
     let mut days: std::collections::BTreeMap<String, UsageDay> = std::collections::BTreeMap::new();
     let mut hours: Vec<UsageHour> = (0..24)
-        .map(|hour| UsageHour { hour, input_tokens: 0, output_tokens: 0, cache_tokens: 0, requests: 0, models: Vec::new() })
+        .map(|hour| UsageHour {
+            hour,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_tokens: 0,
+            requests: 0,
+            models: Vec::new(),
+        })
         .collect();
     // 按显示名称聚合：同名模型跨来源合并成同一行 / 同一色块。
-    let mut models: std::collections::BTreeMap<String, UsageModel> = std::collections::BTreeMap::new();
+    let mut models: std::collections::BTreeMap<String, UsageModel> =
+        std::collections::BTreeMap::new();
     let mut hour_models: Vec<std::collections::BTreeMap<String, UsageHourModel>> =
         (0..24).map(|_| std::collections::BTreeMap::new()).collect();
-    let mut providers: std::collections::BTreeMap<String, UsageProvider> = std::collections::BTreeMap::new();
+    let mut providers: std::collections::BTreeMap<String, UsageProvider> =
+        std::collections::BTreeMap::new();
 
     for r in &rows {
         // 日粒度先累计：它服务固定长周期热力图，覆盖整个查询窗口。
         let day = days.entry(r.day.clone()).or_insert_with(|| UsageDay {
-            date: r.day.clone(), input_tokens: 0, output_tokens: 0, cache_tokens: 0, requests: 0,
+            date: r.day.clone(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_tokens: 0,
+            requests: 0,
         });
         day.input_tokens += r.input;
         day.output_tokens += r.output;
@@ -335,7 +408,11 @@ pub(crate) fn stats(
             provider_id: r.provider.clone(),
             cli_id: r.cli.clone(),
             source: r.source.to_string(),
-            input_tokens: 0, output_tokens: 0, cache_tokens: 0, requests: 0, cache_hit_rate: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_tokens: 0,
+            requests: 0,
+            cache_hit_rate: None,
         });
         m.input_tokens += r.input;
         m.output_tokens += r.output;
@@ -351,17 +428,29 @@ pub(crate) fn stats(
         if m.provider_id.is_none() && r.provider.is_some() {
             m.provider_id = r.provider.clone();
         }
-        let hm = hour_models[r.hour as usize].entry(model_name.clone()).or_insert_with(|| UsageHourModel {
-            name: model_name.clone(), input_tokens: 0, output_tokens: 0, cache_tokens: 0, requests: 0,
-        });
+        let hm = hour_models[r.hour as usize]
+            .entry(model_name.clone())
+            .or_insert_with(|| UsageHourModel {
+                name: model_name.clone(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_tokens: 0,
+                requests: 0,
+            });
         hm.input_tokens += r.input;
         hm.output_tokens += r.output;
         hm.cache_tokens += r.cache;
         hm.requests += 1;
-        let p = providers.entry(r.provider.clone().unwrap_or_else(|| "未记录供应商".into())).or_insert_with(|| UsageProvider {
-            name: r.provider.clone().unwrap_or_default(),
-            input_tokens: 0, output_tokens: 0, cache_tokens: 0, requests: 0, cache_hit_rate: None,
-        });
+        let p = providers
+            .entry(r.provider.clone().unwrap_or_else(|| "未记录供应商".into()))
+            .or_insert_with(|| UsageProvider {
+                name: r.provider.clone().unwrap_or_default(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_tokens: 0,
+                requests: 0,
+                cache_hit_rate: None,
+            });
         p.name = r.provider.clone().unwrap_or_else(|| "未记录供应商".into());
         p.input_tokens += r.input;
         p.output_tokens += r.output;
@@ -418,7 +507,12 @@ pub(crate) fn usage_stats(
         return Err("周期无效".into());
     }
     let guard = crate::db::conn()?;
-    stats(guard.as_ref().ok_or("db not initialized")?, &range, from.as_deref(), to.as_deref())
+    stats(
+        guard.as_ref().ok_or("db not initialized")?,
+        &range,
+        from.as_deref(),
+        to.as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -469,7 +563,8 @@ mod tests {
         let meta = serde_json::json!({"sessionStats":{"closedSteps":[
             {"stepId":"s-a","usage":[50,5,60]},
             {"stepId":"s-b","usage":[30,3,20]}
-        ]}}).to_string();
+        ]}})
+        .to_string();
         conn.execute(
             "INSERT INTO message (id,sessionId,role,content,metaJson,createdAt) VALUES ('m3','s2','user','u',?1,?2)",
             [&meta, &ms2.to_string()],
@@ -499,7 +594,9 @@ mod tests {
         let p1 = out.providers.iter().find(|p| p.name == "p1").unwrap();
         assert_eq!(p1.requests, 1);
         // from/to：近 1 月 = 29 天前 ~ 今天
-        let expect_from = (today - chrono::Duration::days(29)).format("%Y-%m-%d").to_string();
+        let expect_from = (today - chrono::Duration::days(29))
+            .format("%Y-%m-%d")
+            .to_string();
         assert_eq!(out.from, expect_from);
         assert_eq!(out.to, today.format("%Y-%m-%d").to_string());
     }
@@ -508,7 +605,10 @@ mod tests {
     fn custom_range_and_errors() {
         let conn = setup();
         // custom 倒置被拒
-        assert_eq!(stats(&conn, "custom", Some("2026-11-10"), Some("2026-11-01")).unwrap_err(), "结束不能早于开始");
+        assert_eq!(
+            stats(&conn, "custom", Some("2026-11-10"), Some("2026-11-01")).unwrap_err(),
+            "结束不能早于开始"
+        );
         // 非法周期被拒
         assert!(stats(&conn, "2w", None, None).is_err());
         // 空库：总计 0、命中率 None、hours 仍 24 桶
@@ -525,7 +625,9 @@ mod tests {
         let today = chrono::Local::now().date_naive();
         // 近 3 天 = 今天起含今天的 3 个自然日
         let out = stats(&conn, "3d", None, None).unwrap();
-        let expect_from = (today - chrono::Duration::days(2)).format("%Y-%m-%d").to_string();
+        let expect_from = (today - chrono::Duration::days(2))
+            .format("%Y-%m-%d")
+            .to_string();
         assert_eq!(out.from, expect_from);
         assert_eq!(out.to, today.format("%Y-%m-%d").to_string());
     }
@@ -552,8 +654,17 @@ mod tests {
             let out = stats(&conn, range, None, None).unwrap();
             assert_eq!(out.totals.input_tokens, 100, "{range} 周期外行不得进入汇总");
             assert_eq!(out.totals.requests, 1, "{range} 只算周期内记录");
-            assert_eq!(out.days.len(), 2, "{range} 日粒度须覆盖长周期窗口：{:?}", out.days);
-            assert_eq!(out.days[0].date, old.format("%Y-%m-%d").to_string(), "{range} 早期日期要在日粒度里");
+            assert_eq!(
+                out.days.len(),
+                2,
+                "{range} 日粒度须覆盖长周期窗口：{:?}",
+                out.days
+            );
+            assert_eq!(
+                out.days[0].date,
+                old.format("%Y-%m-%d").to_string(),
+                "{range} 早期日期要在日粒度里"
+            );
         }
     }
 

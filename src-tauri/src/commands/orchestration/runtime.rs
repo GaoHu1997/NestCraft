@@ -286,6 +286,9 @@ fn terminal_error(cancelled: bool, error: &str) -> (&'static str, Option<&'stati
 
 pub fn classify(error: &str) -> &'static str {
     let s = error.to_lowercase();
+    if let Some(class) = retryable_model_failure(error) {
+        return class;
+    }
     let segments = s.split(|character| matches!(character, ':' | '：' | ';' | '；'));
     for class in [
         "config_missing",
@@ -333,20 +336,13 @@ pub fn classify(error: &str) -> &'static str {
         "exec_failed"
     }
 }
+
+fn retryable_model_failure(error: &str) -> Option<&'static str> {
+    crate::commands::cli_retry::retryable_failure(error)
+        .map(crate::commands::cli_retry::FailureKind::class)
+}
 pub fn ensure_cli(conn: &rusqlite::Connection, cli: &str) -> Result<(), String> {
-    let ready = conn
-        .query_row(
-            "SELECT enabled=1 AND installState='installed' FROM cli_sdk WHERE id=?1",
-            [cli],
-            |r| r.get::<_, bool>(0),
-        )
-        .unwrap_or(false);
-    if !ready {
-        return Err(format!(
-            "config_missing：{cli} 未安装或已停用，请到设置→SDK与CLI配置"
-        ));
-    }
-    Ok(())
+    super::executors::ensure_available(conn, cli)
 }
 
 pub(super) fn supports_native_effort(cli: &str, effort: &str) -> bool {
@@ -367,51 +363,11 @@ pub(super) fn supports_native_effort(cli: &str, effort: &str) -> bool {
 
 fn validate_executor(
     conn: &rusqlite::Connection,
-    providers: &[crate::models::Provider],
+    _providers: &[crate::models::Provider],
     config: &Value,
-    review_only: bool,
+    _review_only: bool,
 ) -> Result<(), String> {
-    let cli = cfg_str(config, "cli", "");
-    ensure_cli(conn, cli)?;
-    if review_only && !matches!(cli, "claude" | "codex") {
-        return Err(format!(
-            "permission_denied：{cli} 尚无已验证的无工具评审通道，请选Claude或Codex成员"
-        ));
-    }
-    let provider = cfg_str(config, "providerId", "");
-    let model = cfg_str(config, "model", "");
-    let effort = cfg_str(config, "effort", "");
-    let invalid_effort = "config_missing：当前 CLI 或模型不支持所选思考等级，请重新选择";
-    if config
-        .get("effort")
-        .is_some_and(|value| !value.is_null() && !value.is_string())
-        || !supports_native_effort(cli, effort)
-    {
-        return Err(invalid_effort.into());
-    }
-    if provider == crate::commands::model_routing::ROUTE_PROVIDER_ID {
-        let protocol = crate::commands::model_route::cli_protocol(cli)?;
-        crate::commands::model_routing::validate_selection(
-            conn,
-            model,
-            protocol,
-            Some(effort).filter(|level| !level.is_empty()),
-        )
-        .map_err(|error| format!("config_missing：{error}"))?;
-    } else {
-        crate::commands::model_route::resolve_for_cli(providers, provider, cli, model)
-            .map_err(|error| format!("config_missing：{error}"))?;
-        if !effort.is_empty()
-            && !providers
-                .iter()
-                .find(|item| item.id == provider)
-                .and_then(|item| item.models.iter().find(|item| item.model_id == model))
-                .is_some_and(|item| item.efforts.contains_key(effort))
-        {
-            return Err(invalid_effort.into());
-        }
-    }
-    Ok(())
+    super::executors::validate_selection(conn, config)
 }
 
 #[cfg(test)]
@@ -479,12 +435,34 @@ fn exec_prompt_with_shard_instruction(
     node: &NodeRun,
     upstream: &[NodeRun],
     snapshots: &Value,
+    prompt: String,
+) -> Result<String, String> {
+    exec_prompt_with_shard_instruction_policy(
+        official_reverse,
+        false,
+        node,
+        upstream,
+        snapshots,
+        prompt,
+    )
+}
+
+fn exec_prompt_with_shard_instruction_policy(
+    official_reverse: bool,
+    reverse_v6: bool,
+    node: &NodeRun,
+    upstream: &[NodeRun],
+    snapshots: &Value,
     mut prompt: String,
 ) -> Result<String, String> {
     if cfg_str(&node.config, "reverseContract", "") == "capability" {
         let (inventory, _) = coverage_upstream_nodes(upstream)?;
         let facet = cfg_str(&node.config, "reverseFacet", "");
-        let ids = super::reverse_coverage::shard_surface_ids(facet, &inventory, snapshots)?;
+        let ids = if reverse_v6 {
+            super::reverse_coverage::shard_surface_ids_v6(facet, &inventory, snapshots)?
+        } else {
+            super::reverse_coverage::shard_surface_ids(facet, &inventory, snapshots)?
+        };
         prompt.push_str(&format!(
             "\n\n表面编号约束（宿主注入）\n当前facet：{facet}；允许的完整surfaceIds：{}。逐字复用这些ID，禁止缩写、重编号、新造或猜测surfaceId；合并全部页面后surfaceIds和dispositions必须精确覆盖此集合，能力只能引用此集合。{}",
             json!(ids),
@@ -756,7 +734,7 @@ where
                 last_files,
             };
         }
-        if tokio::time::Instant::now() >= deadline {
+        if attempt > 0 && tokio::time::Instant::now() >= deadline {
             let error = "timeout：节点执行截止时间已到，未继续产物修正".to_string();
             records.push(RepairAttemptRecord {
                 attempt,
@@ -1127,6 +1105,7 @@ async fn call_frozen_fact_groups(
     detail: &RunDetail,
     node: &NodeRun,
     task: &super::reverse_facts::FactTask,
+    snapshots: &Value,
     key_prefix: &str,
     repair: Option<(&str, &str)>,
     parallelism: usize,
@@ -1146,6 +1125,12 @@ async fn call_frozen_fact_groups(
         .saturating_sub(now_ms());
     let deadline =
         deadline.min(tokio::time::Instant::now() + Duration::from_millis(remaining.max(0) as u64));
+    let continue_after_group_failure = is_reverse_v6(&detail.definition);
+    let checkpoint_context = if continue_after_group_failure {
+        Some(fact_checkpoint_context(node, task, snapshots)?)
+    } else {
+        None
+    };
     let mut aggregate = UsageAccumulator::default();
     let mut claim = None;
     let mut responses = if let Some((previous, _)) = repair {
@@ -1154,17 +1139,43 @@ async fn call_frozen_fact_groups(
     } else {
         vec![String::new(); task.prompts().len()]
     };
-    let groups = if let Some((_, diagnostic)) = repair {
-        let failed = task.invalid_groups(&responses)?;
-        if failed.is_empty() {
+    let recovered = if let Some(context) = checkpoint_context.as_ref() {
+        with_conn(|conn| load_fact_group_checkpoints(conn, pid, rid, node, task, context))?
+    } else {
+        BTreeMap::new()
+    };
+    for (index, (response, usage)) in &recovered {
+        responses[*index] = response.clone();
+        aggregate.add(usage);
+    }
+    if let Some(context) = checkpoint_context.as_ref() {
+        for (index, response) in responses.iter().enumerate() {
+            if !response.is_empty()
+                && !recovered.contains_key(&index)
+                && task.validate_response(index, response).is_ok()
+            {
+                scan_authorize(detail, node, *abort.borrow())?;
+                with_conn(|conn| {
+                    persist_fact_group_checkpoint(
+                        conn,
+                        detail,
+                        node,
+                        task,
+                        context,
+                        index,
+                        response,
+                        &Usage::default(),
+                    )
+                })?;
+            }
+        }
+    }
+    let groups = task.invalid_groups(&responses)?;
+    if groups.is_empty() {
+        if let Some((_, diagnostic)) = repair {
             return Err(diagnostic.to_owned());
         }
-        failed
-    } else {
-        (0..responses.len())
-            .map(|index| (index, String::new()))
-            .collect()
-    };
+    }
     for (index, reason) in groups {
         scan_authorize(detail, node, *abort.borrow())?;
         let original = &task.prompts()[index];
@@ -1188,13 +1199,52 @@ async fn call_frozen_fact_groups(
             Some(deadline),
             abort.clone(),
         )
-        .await?;
-        if let Some(error) = call.failure {
-            return Err(error);
+        .await;
+        match call {
+            Ok(call) => {
+                aggregate.add(&call.usage);
+                claim = call.claim.or(claim);
+                if let Some(error) = call.failure {
+                    if error.starts_with("cancelled") || error.contains("SOURCE_SCOPE_CHANGED") {
+                        return Err(error);
+                    }
+                    scan_authorize(detail, node, *abort.borrow())?;
+                    if !continue_after_group_failure {
+                        return Err(error);
+                    }
+                    responses[index] = task.unresolved_response(index, &safe_error(&error))?;
+                } else {
+                    if let Some(context) = checkpoint_context.as_ref() {
+                        scan_authorize(detail, node, *abort.borrow())?;
+                        if task.validate_response(index, &call.text).is_ok() {
+                            with_conn(|conn| {
+                                persist_fact_group_checkpoint(
+                                    conn,
+                                    detail,
+                                    node,
+                                    task,
+                                    context,
+                                    index,
+                                    &call.text,
+                                    &call.usage,
+                                )
+                            })?;
+                        }
+                    }
+                    responses[index] = call.text;
+                }
+            }
+            Err(error) => {
+                if !continue_after_group_failure
+                    || error.starts_with("cancelled")
+                    || error.contains("SOURCE_SCOPE_CHANGED")
+                {
+                    return Err(error);
+                }
+                scan_authorize(detail, node, *abort.borrow())?;
+                responses[index] = task.unresolved_response(index, &safe_error(&error))?;
+            }
         }
-        aggregate.add(&call.usage);
-        claim = call.claim.or(claim);
-        responses[index] = call.text;
     }
     scan_authorize(detail, node, *abort.borrow())?;
     Ok(CallResult {
@@ -1204,6 +1254,188 @@ async fn call_frozen_fact_groups(
         claim,
         failure: None,
     })
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct FactCheckpointContext {
+    pub(super) snapshot_id: String,
+    pub(super) source_hash: String,
+    pub(super) task_hash: String,
+    pub(super) prompt_hashes: Vec<String>,
+}
+
+pub(super) fn fact_checkpoint_context(
+    node: &NodeRun,
+    task: &super::reverse_facts::FactTask,
+    snapshots: &Value,
+) -> Result<FactCheckpointContext, String> {
+    let snapshot_id = snapshots["__sourceScope"]["snapshotId"]
+        .as_str()
+        .filter(|snapshot| !snapshot.is_empty())
+        .ok_or("frozen_facts_blocked：成功组检查点缺少源码快照编号")?
+        .to_owned();
+    let source_hash = store::hash(
+        serde_json::to_vec(&json!({
+            "sourceScope":snapshots["__sourceScope"],
+            "reverseSources":snapshots["__reverseSources"]
+        }))
+        .map_err(|error| error.to_string())?,
+    );
+    let prompt_hashes = task
+        .prompts()
+        .iter()
+        .map(|prompt| store::hash(prompt))
+        .collect::<Vec<_>>();
+    let task_hash = store::hash(
+        serde_json::to_vec(&json!({
+            "nodeId":node.node_id,
+            "sourceSnapshotId":snapshot_id,
+            "sourceHash":source_hash,
+            "promptHashes":prompt_hashes
+        }))
+        .map_err(|error| error.to_string())?,
+    );
+    Ok(FactCheckpointContext {
+        snapshot_id,
+        source_hash,
+        task_hash,
+        prompt_hashes,
+    })
+}
+
+pub(super) fn load_fact_group_checkpoints(
+    conn: &Connection,
+    pid: &str,
+    rid: &str,
+    node: &NodeRun,
+    task: &super::reverse_facts::FactTask,
+    context: &FactCheckpointContext,
+) -> Result<BTreeMap<usize, (String, Usage)>, String> {
+    store::run_access(conn, pid, rid)?;
+    let mut query = conn
+        .prepare(
+            "SELECT n.id,n.attempt,e.payloadJson
+             FROM orchestration_event e
+             JOIN orchestration_node_run n ON n.id=e.nodeRunId AND n.projectId=e.projectId
+             WHERE e.projectId=?1 AND e.runId=?2 AND n.nodeId=?3
+               AND n.attempt<=?4 AND e.eventType='reverse_fact_group_checkpoint'
+             ORDER BY n.attempt,e.seq",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = query
+        .query_map(params![pid, rid, node.node_id, node.attempt], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?;
+    let mut recovered = BTreeMap::new();
+    for row in rows {
+        let (source_node_run_id, attempt, raw) = row.map_err(|error| error.to_string())?;
+        if attempt == node.attempt && source_node_run_id != node.id {
+            continue;
+        }
+        let Ok(checkpoint) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(index) = checkpoint["groupIndex"]
+            .as_u64()
+            .map(|index| index as usize)
+        else {
+            continue;
+        };
+        let Some(response) = checkpoint["response"].as_str() else {
+            continue;
+        };
+        let Ok(usage) = serde_json::from_value::<Usage>(checkpoint["usage"].clone()) else {
+            continue;
+        };
+        let checkpoint_hash = store::hash(
+            serde_json::to_vec(&json!({"response":response,"usage":usage}))
+                .map_err(|error| error.to_string())?,
+        );
+        if checkpoint["schemaVersion"] != 1
+            || checkpoint["runId"].as_str() != Some(rid)
+            || checkpoint["nodeId"].as_str() != Some(node.node_id.as_str())
+            || checkpoint["nodeRunId"].as_str() != Some(source_node_run_id.as_str())
+            || checkpoint["attempt"].as_i64() != Some(attempt)
+            || checkpoint["sourceSnapshotId"].as_str() != Some(context.snapshot_id.as_str())
+            || checkpoint["sourceHash"].as_str() != Some(context.source_hash.as_str())
+            || checkpoint["taskHash"].as_str() != Some(context.task_hash.as_str())
+            || checkpoint["promptHash"].as_str()
+                != context.prompt_hashes.get(index).map(String::as_str)
+            || checkpoint["checkpointHash"].as_str() != Some(checkpoint_hash.as_str())
+            || response.len() > 8 * 1024 * 1024
+            || task.validate_response(index, response).is_err()
+        {
+            continue;
+        }
+        recovered.insert(index, (response.to_owned(), usage));
+    }
+    Ok(recovered)
+}
+
+pub(super) fn persist_fact_group_checkpoint(
+    conn: &Connection,
+    detail: &RunDetail,
+    node: &NodeRun,
+    task: &super::reverse_facts::FactTask,
+    context: &FactCheckpointContext,
+    index: usize,
+    response: &str,
+    usage: &Usage,
+) -> Result<(), String> {
+    if response.len() > 8 * 1024 * 1024
+        || context.prompt_hashes.get(index).is_none()
+        || task.validate_response(index, response).is_err()
+    {
+        return Err("frozen_facts_checkpoint_invalid：拒绝持久化无效成功组".into());
+    }
+    let pid = &detail.summary.project_id;
+    let rid = &detail.summary.id;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    store::run_access(&tx, pid, rid)?;
+    store::authorized(&tx, pid)?;
+    let current = run::get(&tx, pid, rid)?;
+    if !matches!(current.summary.status.as_str(), "running" | "waiting_human")
+        || !current.nodes.iter().any(|current| {
+            current.id == node.id && current.attempt == node.attempt && current.status == "running"
+        })
+    {
+        return Err("cancelled：取证成功组所属的运行尝试已失效".into());
+    }
+    let checkpoint_hash = store::hash(
+        serde_json::to_vec(&json!({"response":response,"usage":usage}))
+            .map_err(|error| error.to_string())?,
+    );
+    store::event(
+        &tx,
+        pid,
+        None,
+        Some(rid),
+        Some(&node.id),
+        "reverse_fact_group_checkpoint",
+        json!({
+            "schemaVersion":1,
+            "runId":rid,
+            "nodeId":node.node_id,
+            "nodeRunId":node.id,
+            "attempt":node.attempt,
+            "sourceSnapshotId":context.snapshot_id,
+            "sourceHash":context.source_hash,
+            "taskHash":context.task_hash,
+            "groupIndex":index,
+            "promptHash":context.prompt_hashes[index],
+            "checkpointHash":checkpoint_hash,
+            "usage":usage,
+            "response":response
+        }),
+    )?;
+    tx.commit().map_err(|error| error.to_string())
 }
 
 fn write_reverse_v5_candidate(
@@ -1272,16 +1504,31 @@ fn prepare_file_output(
                                 .into(),
                         );
                     }
-                    super::reverse_coverage::validate_requirements(
-                        fixed, &inventory, &shards, snapshots,
-                    )?
+                    if is_reverse_v6(&detail.definition) {
+                        super::reverse_coverage::validate_requirements_v6(
+                            fixed, &inventory, &shards, snapshots,
+                        )?
+                    } else {
+                        super::reverse_coverage::validate_requirements(
+                            fixed, &inventory, &shards, snapshots,
+                        )?
+                    }
                 } else {
-                    super::reverse_coverage::collect_requirements(
-                        &candidate_files,
-                        &inventory,
-                        &shards,
-                        snapshots,
-                    )?
+                    if is_reverse_v6(&detail.definition) {
+                        super::reverse_coverage::collect_requirements_v6(
+                            &candidate_files,
+                            &inventory,
+                            &shards,
+                            snapshots,
+                        )?
+                    } else {
+                        super::reverse_coverage::collect_requirements(
+                            &candidate_files,
+                            &inventory,
+                            &shards,
+                            snapshots,
+                        )?
+                    }
                 }
             }
             _ => return Err("reverse_contract_unsupported：未知合同不能按普通输出放行".into()),
@@ -1802,8 +2049,19 @@ fn uses_scan_batches(definition: &FlowDefinition, node: &NodeRun) -> bool {
     let start = start_config(definition);
     node.node_id == "scan"
         && start["templateRef"] == "reverse"
-        && matches!(start["templateVersion"].as_u64(), Some(4 | 5))
+        && matches!(start["templateVersion"].as_u64(), Some(4 | 5 | 6))
         && start["scanBatchVersion"].as_u64() == Some(1)
+}
+
+fn node_timeout_limit(definition: &FlowDefinition, node: &NodeRun) -> u64 {
+    if !uses_scan_batches(definition, node) {
+        return 86400;
+    }
+    if is_reverse_v6(definition) {
+        7200
+    } else {
+        1800
+    }
 }
 
 fn is_reverse_v5(definition: &FlowDefinition) -> bool {
@@ -1813,15 +2071,37 @@ fn is_reverse_v5(definition: &FlowDefinition) -> bool {
         && start["templateVersion"].as_u64() == Some(5)
 }
 
+fn is_reverse_v6(definition: &FlowDefinition) -> bool {
+    let start = start_config(definition);
+    definition.is_reverse()
+        && start["templateRef"] == "reverse"
+        && start["templateVersion"].as_u64() == Some(6)
+}
+
 pub(super) fn uses_frozen_facts(definition: &FlowDefinition) -> bool {
-    is_reverse_v5(definition) && start_config(definition)["reverseTransport"] == "frozen-facts-v1"
+    (is_reverse_v5(definition) || is_reverse_v6(definition))
+        && start_config(definition)["reverseTransport"] == "frozen-facts-v1"
 }
 
 fn seals_requirements_candidate(definition: &FlowDefinition, node: &NodeRun) -> bool {
     is_reverse_v5(definition)
         && node.node_id == "extract"
         && cfg_str(&node.config, "reverseContract", "") == "requirements"
-        && cfg_str(&node.config, "candidateMode", "") == "review-before-acceptance"
+        && matches!(
+            cfg_str(&node.config, "candidateMode", ""),
+            "review-before-acceptance" | "auto-register"
+        )
+}
+
+fn auto_registers_requirements(definition: &FlowDefinition, node: &NodeRun) -> bool {
+    is_reverse_v6(definition)
+        && node.node_id == "extract"
+        && cfg_str(&node.config, "candidateMode", "") == "auto-register"
+        && cfg_str(&node.config, "resultAction", "") == "register-requirements"
+}
+
+fn generates_requirements_candidate(definition: &FlowDefinition, node: &NodeRun) -> bool {
+    seals_requirements_candidate(definition, node) || auto_registers_requirements(definition, node)
 }
 
 fn uses_entry_map_delta(definition: &FlowDefinition, node: &NodeRun) -> bool {
@@ -1834,7 +2114,7 @@ fn uses_json_read_view(definition: &FlowDefinition, kind: &str, has_execution_ro
     has_execution_root
         && kind != "review"
         && start["templateRef"] == "reverse"
-        && matches!(start["templateVersion"].as_u64(), Some(3 | 4 | 5))
+        && matches!(start["templateVersion"].as_u64(), Some(3 | 4 | 5 | 6))
 }
 
 fn execution_input_in(
@@ -1882,6 +2162,42 @@ fn scan_node_started(
     active
         .started_at
         .ok_or("scan_batch_blocked：原node开始时间未知，禁止重新赠送预算".into())
+}
+
+fn frozen_fact_node_started(
+    conn: &Connection,
+    pid: &str,
+    rid: &str,
+    node: &NodeRun,
+    aborted: bool,
+) -> Result<i64, String> {
+    store::run_access(conn, pid, rid)?;
+    store::authorized(conn, pid)?;
+    let current = run::get(conn, pid, rid)?;
+    if aborted || !matches!(current.summary.status.as_str(), "running" | "waiting_human") {
+        return Err("cancelled：逆向取证节点启动前运行已停止".into());
+    }
+    let active = current
+        .nodes
+        .iter()
+        .find(|active| active.id == node.id && active.attempt == node.attempt)
+        .ok_or("cancelled：逆向取证节点尝试已失效")?;
+    match (node.status.as_str(), active.status.as_str()) {
+        ("ready", "ready") => {
+            if !run::update_node(conn, pid, rid, &node.id, "running", None, None, None)? {
+                return Err("cancelled：逆向取证节点启动已失效".into());
+            }
+        }
+        ("running", "running") => {}
+        _ => return Err("cancelled：逆向取证节点尝试已失效".into()),
+    }
+    conn.query_row(
+        "SELECT startedAt FROM orchestration_node_run WHERE id=?1 AND projectId=?2 AND runId=?3 AND attempt=?4 AND status='running'",
+        params![node.id, pid, rid, node.attempt],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "frozen_facts_blocked：原node开始时间未知，禁止重新赠送预算".into())
 }
 
 fn scan_authorize(detail: &RunDetail, node: &NodeRun, aborted: bool) -> Result<(), String> {
@@ -1964,6 +2280,62 @@ fn stops_scan(error: &str) -> bool {
     ]
     .iter()
     .any(|kind| error.contains(kind))
+}
+
+fn stops_automatic_scan(error: &str) -> bool {
+    [
+        "cancelled",
+        "SOURCE_SCOPE_CHANGED",
+        "cursor_source_changed",
+        "deadline_exhausted",
+        "运行原始预算耗尽",
+        "运行总时长超限",
+        "项目编排执行已撤销",
+        "授权目录已变更",
+        "项目授权已撤销",
+    ]
+    .iter()
+    .any(|kind| error.contains(kind))
+}
+
+fn node_deadline_partial_scan(error: &str, now: i64, run_deadline: i64) -> bool {
+    error.contains("deadline_exhausted") && now < run_deadline
+}
+
+fn stops_partial_scan(error: &str, now: i64, run_deadline: i64) -> bool {
+    stops_automatic_scan(error) && !node_deadline_partial_scan(error, now, run_deadline)
+}
+
+fn reverse_v6_run_deadline_expired(
+    definition: &FlowDefinition,
+    now: i64,
+    run_deadline: i64,
+) -> bool {
+    is_reverse_v6(definition) && now >= run_deadline
+}
+
+fn stops_additional_scan_calls(error: &str) -> bool {
+    stops_automatic_scan(error)
+        || [
+            "permission_denied",
+            "quota_or_model",
+            "config_missing",
+            "local_validation_limit",
+        ]
+        .iter()
+        .any(|kind| error.contains(kind))
+}
+
+fn scan_round_limit(definition: &FlowDefinition) -> u8 {
+    if is_reverse_v5(definition) || is_reverse_v6(definition) {
+        3
+    } else {
+        1
+    }
+}
+
+fn scan_transport_retry_exhausted(definition: &FlowDefinition, error: &str) -> bool {
+    is_reverse_v6(definition) && retryable_model_failure(error).is_some()
 }
 
 fn unresolved_inventory(
@@ -2315,6 +2687,7 @@ async fn drive_scan_domains<F, Fut, A>(
     checkpoint: &mut super::reverse_scan_batches::Checkpoint,
     parallelism: usize,
     frozen_transport: bool,
+    isolate_failures: bool,
     prior_by_domain: &BTreeMap<String, Value>,
     abort: watch::Receiver<bool>,
     mut produce: F,
@@ -2379,19 +2752,38 @@ where
         }
     });
     let mut active = tokio::task::JoinSet::new();
+    let mut active_domains = HashMap::new();
     let mut failures = vec![];
     let mut last_claim = None;
     let limit = parallelism.clamp(1, 2);
     while !pending.is_empty() || !active.is_empty() {
         while active.len() < limit && !pending.is_empty() && !*local_abort.borrow() {
             let job = pending.pop_front().unwrap();
-            let launch = authorize(*abort.borrow())
-                .and_then(|_| checkpoint.reserve_call(job.repair, now_ms()));
-            if let Err(error) = launch {
+            if let Err(error) = authorize(*abort.borrow()) {
                 failures.push(error);
                 pending.clear();
                 let _ = stop.send(true);
                 break;
+            }
+            if let Err(error) = checkpoint.reserve_call(job.repair, now_ms()) {
+                let keep_active_until_deadline = isolate_failures
+                    && node_deadline_partial_scan(
+                        &error,
+                        now_ms(),
+                        checkpoint.state.run_deadline_at,
+                    );
+                let stop_all = !isolate_failures
+                    || stops_automatic_scan(&error)
+                    || checkpoint.state.request_count >= super::reverse_scan_batches::MAX_CALLS;
+                failures.push(format!("{error}；batchId={}", plan.batches[job.index].id));
+                if stop_all {
+                    pending.clear();
+                    if !keep_active_until_deadline {
+                        let _ = stop.send(true);
+                    }
+                    break;
+                }
+                continue;
             }
             let key = if job.repair {
                 format!(
@@ -2401,18 +2793,37 @@ where
             } else {
                 format!("scan-domain-{}-initial", plan.batches[job.index].id)
             };
-            active.spawn(produce(job, key, local_abort.clone()));
+            let index = job.index;
+            let call_key = key.clone();
+            let task = active.spawn(produce(job, key, local_abort.clone()));
+            active_domains.insert(task.id(), (index, call_key));
         }
-        let Some(joined) = active.join_next().await else {
+        let Some(joined) = active.join_next_with_id().await else {
             break;
         };
         let reply = match joined {
-            Ok(reply) => reply,
+            Ok((task_id, reply)) => {
+                active_domains.remove(&task_id);
+                reply
+            }
             Err(error) => {
-                failures.push(format!("scan_batch_blocked：域worker失败：{error}"));
-                pending.clear();
-                let _ = stop.send(true);
-                continue;
+                if !isolate_failures {
+                    active_domains.remove(&error.id());
+                    failures.push(format!("scan_batch_blocked：域worker失败：{error}"));
+                    pending.clear();
+                    let _ = stop.send(true);
+                    continue;
+                }
+                let (index, key) = active_domains
+                    .remove(&error.id())
+                    .ok_or("scan_batch_blocked：失败worker的域绑定缺失")?;
+                ScanDomainReply {
+                    index,
+                    key,
+                    call: Err("scan_batch_blocked：域worker失败".into()),
+                    pages: vec![],
+                    failure: None,
+                }
             }
         };
         let batch = &plan.batches[reply.index];
@@ -2423,7 +2834,7 @@ where
             .unwrap_or_default();
         aggregate.add(&usage);
         if let Ok(call) = &reply.call {
-            last_claim = call.claim.clone();
+            last_claim = call.claim.clone().or(last_claim);
         }
         let process_failure = reply
             .call
@@ -2483,10 +2894,21 @@ where
                     now_ms(),
                 ) {
                     failures.push(archive_error);
-                    pending.clear();
-                    let _ = stop.send(true);
+                    if !isolate_failures {
+                        pending.clear();
+                        let _ = stop.send(true);
+                    }
                 }
-                if frozen_transport && stops_scan(&error) {
+                let keep_active_until_deadline = isolate_failures
+                    && node_deadline_partial_scan(
+                        &error,
+                        now_ms(),
+                        checkpoint.state.run_deadline_at,
+                    );
+                if ((isolate_failures && stops_additional_scan_calls(&error))
+                    || (!isolate_failures && frozen_transport && stops_scan(&error)))
+                    && !keep_active_until_deadline
+                {
                     pending.clear();
                     let _ = stop.send(true);
                 }
@@ -2586,11 +3008,8 @@ async fn execute_scan_batches(
         now_ms(),
     )?;
     let sources = std::sync::Arc::new(sources);
-    let max_rounds = if is_reverse_v5(&detail.definition) {
-        3
-    } else {
-        1
-    };
+    let max_rounds = scan_round_limit(&detail.definition);
+    let isolate_failures = is_reverse_v6(&detail.definition);
     let mut collected = BTreeMap::<String, Value>::new();
     let mut last_failures = BTreeMap::<String, String>::new();
     let mut repeated_failures = BTreeSet::<String>::new();
@@ -2635,6 +3054,7 @@ async fn execute_scan_batches(
             &mut checkpoint,
             parallelism,
             uses_frozen_facts(&detail.definition),
+            isolate_failures,
             &prior_by_domain,
             abort.clone(),
             |job, key, local_abort| {
@@ -2663,6 +3083,17 @@ async fn execute_scan_batches(
         aggregate = round_usage;
         last_claim = claim.or(last_claim);
         rounds_completed = round;
+        if reverse_v6_run_deadline_expired(&detail.definition, now_ms(), run_deadline) {
+            return Err("timeout：运行总时长超限".into());
+        }
+        if isolate_failures {
+            if let Some(error) = failures
+                .iter()
+                .find(|error| stops_partial_scan(error, now_ms(), run_deadline))
+            {
+                return Err(error.clone());
+            }
+        }
         let successful_indices = values.keys().copied().collect::<BTreeSet<_>>();
         let mut continuable = BTreeSet::new();
         for (local_index, next) in values {
@@ -2685,9 +3116,10 @@ async fn execute_scan_batches(
                     repeated_failures.remove(&original.id);
                 }
                 Err(error) => {
-                    if last_failures
-                        .get(&original.id)
-                        .is_some_and(|old| old == &error)
+                    if scan_transport_retry_exhausted(&detail.definition, &error)
+                        || last_failures
+                            .get(&original.id)
+                            .is_some_and(|old| old == &error)
                     {
                         repeated_failures.insert(original.id.clone());
                     }
@@ -2711,16 +3143,18 @@ async fn execute_scan_batches(
                     failures
                         .iter()
                         .find(|error| {
-                            error.starts_with("scan_batch_blocked：域worker失败")
+                            error.contains(&format!("batchId={}", batch.id))
+                                || error.starts_with("scan_batch_blocked：域worker失败")
                                 || error.starts_with("cancelled")
                         })
                         .map(String::as_str)
                 })
                 .unwrap_or("续扫没有得到可校验的域结果")
                 .to_owned();
-            if last_failures
-                .get(&original.id)
-                .is_some_and(|old| old == &reason)
+            if scan_transport_retry_exhausted(&detail.definition, &reason)
+                || last_failures
+                    .get(&original.id)
+                    .is_some_and(|old| old == &reason)
             {
                 repeated_failures.insert(original.id.clone());
             }
@@ -2736,8 +3170,13 @@ async fn execute_scan_batches(
         }
         if round >= max_rounds
             || max_rounds == 1
-            || (uses_frozen_facts(&detail.definition)
+            || (!isolate_failures
+                && uses_frozen_facts(&detail.definition)
                 && failures.iter().any(|error| stops_scan(error)))
+            || (isolate_failures
+                && failures
+                    .iter()
+                    .any(|error| stops_additional_scan_calls(error)))
             || checkpoint.state.request_count >= super::reverse_scan_batches::MAX_CALLS
         {
             break;
@@ -2757,6 +3196,7 @@ async fn execute_scan_batches(
     projection["failures"] = scan_failure_receipts(&checkpoint.state.failures);
     if let Err(error) =
         require_sealed_scan_result(checkpoint.state.sealed.len(), &checkpoint.state.failures)
+            .or_else(|error| if isolate_failures { Ok(()) } else { Err(error) })
     {
         projection["inventoryStatus"] = json!("blocked");
         with_conn(|conn| {
@@ -2777,8 +3217,12 @@ async fn execute_scan_batches(
     for batch in &plan.batches {
         if !collected.contains_key(&batch.id) {
             let reason = format!(
-                "第{}轮后仍未取得可校验结果；保留为未核路径",
-                rounds_completed
+                "第{}轮后仍未取得可校验结果；保留为未核路径：{}",
+                rounds_completed,
+                last_failures
+                    .get(&batch.id)
+                    .map(String::as_str)
+                    .unwrap_or("未取得可校验的域结果")
             );
             collected.insert(
                 batch.id.clone(),
@@ -2818,8 +3262,11 @@ async fn execute_scan_batches(
             params![json!({"kind":"scan_batch_checkpoint","scanBatch":projection,"artifactStatus":if complete {"domains_sealed"}else{"partial"},"failures":last_failures}).to_string(),serde_json::to_string(&aggregate.total).map_err(|e|e.to_string())?,node.id,pid,node.attempt]).map_err(|e|e.to_string())?;
         Ok(())
     })?;
+    if reverse_v6_run_deadline_expired(&detail.definition, now_ms(), run_deadline) {
+        return Err("timeout：运行总时长超限".into());
+    }
     scan_authorize(detail, node, *abort.borrow())?;
-    if last_claim.is_none() {
+    if !isolate_failures && last_claim.is_none() {
         return Err("scan_batch_blocked：续扫未取得模型调用回执".into());
     }
     let output = merged.to_string();
@@ -2831,7 +3278,7 @@ async fn execute_scan_batches(
     Ok(CallResult {
         text: output,
         usage: aggregate.total,
-        claim: Some(last_claim.unwrap()),
+        claim: last_claim,
         failure: None,
     })
 }
@@ -2912,6 +3359,93 @@ fn scan_failure_receipts(failures: &[Value]) -> Value {
         .collect::<Vec<_>>())
 }
 
+fn seal_reverse_no_facts(
+    detail: &RunDetail,
+    node: &NodeRun,
+    summary: &Value,
+    abort: &watch::Receiver<bool>,
+) -> Result<(), String> {
+    if *abort.borrow() {
+        return Err("cancelled：无可登记事实结果被停止".into());
+    }
+    let pid = &detail.summary.project_id;
+    let rid = &detail.summary.id;
+    let output = summary.to_string();
+    let result_hash = store::hash(&output);
+    let artifact = json!({
+        "kind":"reverse_no_facts",
+        "resultAction":"register-requirements",
+        "runId":rid,
+        "attempt":node.attempt,
+        "snapshotId":summary["snapshotId"],
+        "manifestHash":summary["manifestHash"],
+        "noFacts":summary,
+        "noFactsHandoff":{"hash":result_hash},
+        "registrationState":"not_applicable",
+        "registrationAttempt":node.attempt,
+        "artifactStatus":"sealed"
+    });
+    with_conn(|conn| {
+        store::run_access(conn, pid, rid)?;
+        store::authorized(conn, pid)?;
+        if *abort.borrow() {
+            return Err("cancelled：无可登记事实结果被停止".into());
+        }
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|error| error.to_string())?;
+        let current = run::get(&tx, pid, rid)?;
+        if !matches!(current.summary.status.as_str(), "running" | "waiting_human")
+            || !current.nodes.iter().any(|current_node| {
+                current_node.id == node.id
+                    && current_node.attempt == node.attempt
+                    && current_node.status == "running"
+            })
+        {
+            return Err("cancelled：无可登记事实结果对应的运行尝试已失效".into());
+        }
+        let changed = tx
+            .execute(
+                "UPDATE orchestration_node_run SET artifactJson=?1,usageJson=?2
+             WHERE id=?3 AND projectId=?4 AND runId=?5 AND attempt=?6 AND status='running'",
+                params![
+                    artifact.to_string(),
+                    serde_json::to_string(&Usage::default()).map_err(|error| error.to_string())?,
+                    node.id,
+                    pid,
+                    rid,
+                    node.attempt
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed != 1 {
+            return Err("cancelled：无可登记事实结果封存时节点尝试已失效".into());
+        }
+        if !run::update_node(
+            &tx,
+            pid,
+            rid,
+            &node.id,
+            "succeeded",
+            Some("没有可安全登记的事实，保留未核范围并继续完成运行"),
+            None,
+            Some(&output),
+        )? {
+            return Err("cancelled：无可登记事实结果未放行下游".into());
+        }
+        store::event(
+            &tx,
+            pid,
+            Some(&detail.summary.flow_id),
+            Some(rid),
+            Some(&node.id),
+            "reverse_no_facts_sealed",
+            json!({"attempt":node.attempt,"resultHash":result_hash,"coverage":summary["coverage"]}),
+        )?;
+        tx.commit().map_err(|error| error.to_string())
+    })
+}
+
 async fn execute_node(
     app: &tauri::AppHandle,
     detail: &RunDetail,
@@ -2923,23 +3457,17 @@ async fn execute_node(
     }
     let pid = &detail.summary.project_id;
     let rid = &detail.summary.id;
-    let timeout_secs = cfg_u64(&node.config, "timeoutSec", 1800).clamp(
-        1,
-        if uses_scan_batches(&detail.definition, node) {
-            1800
-        } else {
-            86400
-        },
-    );
+    let timeout_secs = cfg_u64(&node.config, "timeoutSec", 1800)
+        .clamp(1, node_timeout_limit(&detail.definition, node));
     // Scan uses the original node start, not run start or the time of a later
     // domain call. Both monotonic and persisted deadlines inherit this value.
-    let node_started_at = if uses_scan_batches(&detail.definition, node) {
+    let mut node_started_at = if uses_scan_batches(&detail.definition, node) {
         with_conn(|conn| scan_node_started(conn, pid, rid, node, *abort.borrow()))?
     } else {
         now_ms()
     };
-    let deadline_at = node_started_at.saturating_add((timeout_secs * 1000) as i64);
-    let deadline = tokio::time::Instant::now()
+    let mut deadline_at = node_started_at.saturating_add((timeout_secs * 1000) as i64);
+    let mut deadline = tokio::time::Instant::now()
         + Duration::from_millis(deadline_at.saturating_sub(now_ms()).max(0) as u64);
     let official_reverse = reverse_default::is_default(&detail.definition);
     let acceptance_node = official_reverse
@@ -2974,7 +3502,7 @@ async fn execute_node(
     let frozen_stage = uses_frozen_facts(&detail.definition)
         && (uses_entry_map_delta(&detail.definition, node)
             || reverse_v5_fact_facet(node).is_some()
-            || seals_requirements_candidate(&detail.definition, node));
+            || generates_requirements_candidate(&detail.definition, node));
     let execution_root = if frozen_stage {
         let scratch = Scratch::new("reverse-frozen")?;
         files::ensure_directory(
@@ -3067,25 +3595,47 @@ async fn execute_node(
         reverse_v5_fact_facet(node)
             .map(|facet| {
                 let (inventory, _) = coverage_upstream(detail)?;
-                super::reverse_facts::prepare(&snapshots, &inventory, facet, &node.node_id)
+                if is_reverse_v6(&detail.definition) {
+                    super::reverse_facts::prepare_v6(&snapshots, &inventory, facet, &node.node_id)
+                } else {
+                    super::reverse_facts::prepare(&snapshots, &inventory, facet, &node.node_id)
+                }
             })
             .transpose()?
     } else {
         None
     };
-    let reverse_v5_candidate =
-        if frozen_stage && seals_requirements_candidate(&detail.definition, node) {
+    let mut reverse_no_facts = None;
+    let reverse_candidate =
+        if frozen_stage && generates_requirements_candidate(&detail.definition, node) {
             let (inventory, shards) = coverage_upstream(detail)?;
-            Some(super::reverse_synthesis::synthesize_candidate(
-                &inventory, &shards, &snapshots,
-            )?)
+            if is_reverse_v6(&detail.definition) {
+                match super::reverse_synthesis::synthesize_candidate_v6(
+                    &inventory, &shards, &snapshots,
+                )? {
+                    super::reverse_synthesis::CandidateSynthesis::Candidate(candidate) => {
+                        Some(candidate)
+                    }
+                    super::reverse_synthesis::CandidateSynthesis::NoFacts(summary) => {
+                        reverse_no_facts = Some(summary);
+                        None
+                    }
+                }
+            } else {
+                Some(super::reverse_synthesis::synthesize_candidate(
+                    &inventory, &shards, &snapshots,
+                )?)
+            }
         } else {
             None
         };
-    if reverse_v5_fact_task.is_some() || reverse_v5_candidate.is_some() {
+    if let Some(summary) = reverse_no_facts.as_ref() {
+        return seal_reverse_no_facts(detail, node, summary, &abort);
+    }
+    if reverse_v5_fact_task.is_some() || reverse_candidate.is_some() {
         input.clear();
     }
-    if let Some(candidate) = &reverse_v5_candidate {
+    if let Some(candidate) = &reverse_candidate {
         let workspace = execution_root
             .as_ref()
             .ok_or("reverse_v5_candidate_workspace_missing")?;
@@ -3099,7 +3649,7 @@ async fn execute_node(
     if let Some(scratch) = execution_root.as_ref().filter(|_| !frozen_stage) {
         super::run_memory::project_into(&project_root, rid, &scratch.0, &consumed)?;
     }
-    if !partition_review && reverse_v5_fact_task.is_none() && reverse_v5_candidate.is_none() {
+    if !partition_review && reverse_v5_fact_task.is_none() && reverse_candidate.is_none() {
         input = configured_node_input(node, &input)?;
         if node.kind != "review" {
             let index = if execution_root.is_some() && !frozen_stage {
@@ -3107,12 +3657,11 @@ async fn execute_node(
             } else {
                 ""
             };
-            if !index.is_empty() && reverse_v5_fact_task.is_none() && reverse_v5_candidate.is_none()
-            {
+            if !index.is_empty() && reverse_v5_fact_task.is_none() && reverse_candidate.is_none() {
                 input = format!("{input}\n\n运行记忆索引（相对本工作区）：{index}");
             }
         }
-    } else if reverse_v5_fact_task.is_some() || reverse_v5_candidate.is_some() {
+    } else if reverse_v5_fact_task.is_some() || reverse_candidate.is_some() {
         input.clear();
     }
     if node.kind == "review" && !partition_review {
@@ -3169,8 +3718,11 @@ async fn execute_node(
                         let node = node.clone();
                         let abort = abort.clone();
                         let root = root.clone();
+                        let member_permission = node.config["members"].as_array().and_then(|members|members.iter()
+                            .find(|member|member["id"].as_str() == Some(call.member_id.as_str())))
+                            .and_then(|member|member.get("permission")).cloned().unwrap_or(Value::Null);
                         tasks.spawn(async move{
-                            let config=json!({"cli":call.cli,"providerId":call.provider_id,"model":call.model,"effort":call.effort,"permission":"plan","timeoutSec":call.timeout_sec});
+                            let config=json!({"cli":call.cli,"providerId":call.provider_id,"model":call.model,"effort":call.effort,"permission":member_permission,"timeoutSec":call.timeout_sec});
                             let result=call_cli(&app,&pid,&rid,&node,&call.request_id,&config,&call.prompt,&root,true,pending_review,parallelism,None,abort).await;
                             let (text,usage,failure,reason,task_id,attempt_id)=match result{
                             Ok(value)=>{let failure=value.failure.as_ref().map(|s|classify(s).to_string());let task=value.claim.as_ref().map(|claim|claim.task.id.clone());let attempt=value.claim.as_ref().map(|claim|claim.attempt_id.clone());(value.text,value.usage,failure,value.failure,task,attempt)},
@@ -3270,23 +3822,21 @@ async fn execute_node(
         let mut prompt = if reverse_v5_fact_task.is_some() {
             prompt
         } else {
-            exec_prompt_with_shard_instruction(
+            exec_prompt_with_shard_instruction_policy(
                 official_reverse,
+                is_reverse_v6(&detail.definition),
                 node,
                 &detail.nodes,
                 &snapshots,
                 prompt,
             )?
         };
-        if source_index.is_some()
-            && reverse_v5_fact_task.is_none()
-            && reverse_v5_candidate.is_none()
-        {
+        if source_index.is_some() && reverse_v5_fact_task.is_none() && reverse_candidate.is_none() {
             prompt.push_str(&frozen_source_instruction(source_index.as_deref()));
         }
         if node.node_id == "extract"
             && detail.definition.is_reverse()
-            && reverse_v5_candidate.is_none()
+            && reverse_candidate.is_none()
             && start_config(&detail.definition)["reverseMode"] == "augment-existing"
             && start_config(&detail.definition)["reverseAugmentationVersion"] == 1
         {
@@ -3299,7 +3849,7 @@ async fn execute_node(
         let reverse_v5_model_task = reverse_v5_fact_task
             .as_ref()
             .is_some_and(|task| task.requires_model());
-        let result = if reverse_v5_candidate.is_some()
+        let result = if reverse_candidate.is_some()
             || reverse_v5_fact_task
                 .as_ref()
                 .is_some_and(|task| !task.requires_model())
@@ -3333,11 +3883,18 @@ async fn execute_node(
                 .as_ref()
                 .filter(|task| task.requires_model())
             {
+                node_started_at = with_conn(|conn| {
+                    frozen_fact_node_started(conn, pid, rid, node, *abort.borrow())
+                })?;
+                deadline_at = node_started_at.saturating_add((timeout_secs * 1000) as i64);
+                deadline = tokio::time::Instant::now()
+                    + Duration::from_millis(deadline_at.saturating_sub(now_ms()).max(0) as u64);
                 call_frozen_fact_groups(
                     app,
                     detail,
                     node,
                     fact_task,
+                    &snapshots,
                     "execute-facts",
                     None,
                     parallelism,
@@ -3390,7 +3947,7 @@ async fn execute_node(
                 }
                 if file_output {
                     if let Some(failure) = value.failure.as_deref() {
-                        if failure.starts_with("cancelled") || failure.starts_with("timeout") {
+                        if failure.starts_with("cancelled") {
                             return Err(failure.to_string());
                         }
                     }
@@ -3406,7 +3963,7 @@ async fn execute_node(
                     let process_failure = value.failure.clone();
                     let outcome = run_artifact_repair(
                         if uses_scan_batches(&detail.definition, node)
-                            || reverse_v5_candidate.is_some()
+                            || reverse_candidate.is_some()
                             || reverse_v5_fact_task
                                 .as_ref()
                                 .is_some_and(|task| !task.requires_model())
@@ -3432,7 +3989,7 @@ async fn execute_node(
                             } else {
                                 source_index.clone()
                             };
-                            let fixed_candidate = reverse_v5_candidate.clone();
+                            let fixed_candidate = reverse_candidate.clone();
                             let fixed_candidate_for_read = fixed_candidate.clone();
                             let initial_usage = initial_usage.clone();
                             let fact_task = reverse_v5_fact_task.as_ref();
@@ -3467,6 +4024,7 @@ async fn execute_node(
                                             detail,
                                             &call_node,
                                             fact_task,
+                                            &snapshots,
                                             &format!("repair-{attempt}-facts"),
                                             Some((&initial, reason)),
                                             parallelism,
@@ -3599,7 +4157,7 @@ async fn execute_node(
                                 &snapshots,
                                 detail,
                                 reverse_v5_fact_task.as_ref(),
-                                reverse_v5_candidate.as_ref(),
+                                reverse_candidate.as_ref(),
                             )
                         },
                         |files, error| artifact_diagnostics(files, &snapshots, error),
@@ -3726,17 +4284,24 @@ async fn execute_node(
                     None
                 };
                 let candidate_only = seals_requirements_candidate(&detail.definition, node);
+                let automatic_registration = auto_registers_requirements(&detail.definition, node);
                 let candidate_handoff = candidate
                     .as_ref()
-                    .map(|_| files::handoff(&project_root, rid, &output))
+                    .map(|candidate| files::handoff(&project_root, rid, &candidate.to_string()))
                     .transpose()?;
                 let mut augmentation_plan_handoff = None;
                 let registration_input = if let Some(candidate) = &candidate {
                     let (inventory, shards) = coverage_upstream(detail)?;
                     // Pure global validation precedes every possible registration side effect.
-                    let batch = super::reverse_coverage::registration_batch(
-                        candidate, &inventory, &shards, &snapshots,
-                    )?;
+                    let batch = if automatic_registration {
+                        super::reverse_coverage::registration_batch_v6(
+                            candidate, &inventory, &shards, &snapshots,
+                        )?
+                    } else {
+                        super::reverse_coverage::registration_batch(
+                            candidate, &inventory, &shards, &snapshots,
+                        )?
+                    };
                     if let Some(plan) = augmentation_plan.as_mut() {
                         let bound = super::reverse_augmentation::registration_input(
                             candidate, &batch, plan, &snapshots,
@@ -3753,19 +4318,24 @@ async fn execute_node(
                 } else {
                     output.clone()
                 };
-                let output = if candidate_only {
+                let output = if candidate_only || automatic_registration {
                     let candidate = candidate
                         .as_ref()
                         .ok_or("reverse_contract_candidate_missing")?;
                     let mut sealed = json!({
                         "kind":"requirements_candidate",
-                        "resultAction":"review-requirements-candidate",
+                        "resultAction":if automatic_registration { "register-requirements" } else { "review-requirements-candidate" },
                         "runId":rid,
                         "candidate":candidate,
                         "candidateHandoff":candidate_handoff,
-                        "candidateState":"awaiting_review",
+                        "candidateHash":store::hash(candidate.to_string()),
+                        "candidateState":if automatic_registration { "sealed" } else { "awaiting_review" },
                         "coverage":candidate["coverage"]
                     });
+                    if automatic_registration {
+                        sealed["registrationState"] = json!("pending");
+                        sealed["registrationAttempt"] = json!(node.attempt);
+                    }
                     if let Some(plan) = &augmentation_plan {
                         sealed["augmentationPlan"] = plan.clone();
                         sealed["augmentationPlanHandoff"] = json!(augmentation_plan_handoff);
@@ -3853,7 +4423,12 @@ async fn execute_node(
                 if let Some(candidate_handoff) = &candidate_handoff {
                     artifact["candidateHandoff"] = json!(candidate_handoff);
                     artifact["candidate"] = json!(candidate);
-                    if candidate_only {
+                    if automatic_registration {
+                        artifact["candidateState"] = json!("sealed");
+                        artifact["candidateAttempt"] = json!(node.attempt);
+                        artifact["registrationState"] = json!("pending");
+                        artifact["registrationAttempt"] = json!(node.attempt);
+                    } else if candidate_only {
                         artifact["candidateState"] = json!("awaiting_review");
                         artifact["candidateAttempt"] = json!(node.attempt);
                     } else {
@@ -3984,6 +4559,7 @@ async fn execute_node(
                     if !stopping
                         && !repair_exhausted
                         && !(frozen_stage && stops_scan(&error))
+                        && !is_reverse_v6(&detail.definition)
                         && node.attempt <= retries
                         && matches!(
                             classify(&error),
@@ -4082,6 +4658,167 @@ async fn call_cli(
     deadline: Option<tokio::time::Instant>,
     mut abort: watch::Receiver<bool>,
 ) -> Result<CallResult, String> {
+    let policy = with_conn(|conn| {
+        let detail = run::get(conn, pid, rid)?;
+        if !is_reverse_v6(&detail.definition) {
+            return Ok(None);
+        }
+        let started = detail
+            .summary
+            .started_at
+            .ok_or("model_retry_invalid：运行开始时间缺失")?;
+        let start = start_config(&detail.definition);
+        let run_deadline = started
+            .saturating_add((cfg_u64(&start, "maxRunMinutes", 120).clamp(1, 120) * 60_000) as i64);
+        Ok(Some((
+            run_deadline,
+            cfg_u64(&start, "modelRetryLimit", 2).min(4),
+        )))
+    })?;
+    let Some((run_deadline, retry_limit)) = policy else {
+        return call_cli_once(
+            app,
+            pid,
+            rid,
+            node,
+            key,
+            config,
+            prompt,
+            root,
+            review_only,
+            pending_review,
+            parallelism,
+            deadline,
+            abort,
+        )
+        .await;
+    };
+    let run_deadline_instant = tokio::time::Instant::now()
+        + Duration::from_millis(run_deadline.saturating_sub(now_ms()).max(0) as u64);
+    let effective_deadline = deadline
+        .map(|call_deadline| call_deadline.min(run_deadline_instant))
+        .unwrap_or(run_deadline_instant);
+    let deadline_at = run_deadline.min(
+        now_ms().saturating_add(
+            effective_deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .as_millis()
+                .min(i64::MAX as u128) as i64,
+        ),
+    );
+    let mut usage = UsageAccumulator::default();
+    for attempt in 0..=retry_limit {
+        let call_key = if attempt == 0 {
+            key.to_owned()
+        } else {
+            format!("{key}-model-retry-{attempt}")
+        };
+        let result = call_cli_once(
+            app,
+            pid,
+            rid,
+            node,
+            &call_key,
+            config,
+            prompt,
+            root,
+            review_only,
+            pending_review.clone(),
+            parallelism,
+            Some(effective_deadline),
+            abort.clone(),
+        )
+        .await;
+        if let Ok(call) = &result {
+            usage.add(&call.usage);
+        }
+        let error = match &result {
+            Ok(call) => call.failure.as_deref().map(str::to_owned),
+            Err(error) => Some(error.clone()),
+        };
+        let retry_at = error
+            .as_deref()
+            .filter(|error| retryable_model_failure(error).is_some())
+            .filter(|_| match &result {
+                Ok(call) => call.text.trim().is_empty(),
+                Err(_) => true,
+            })
+            .filter(|_| attempt < retry_limit && !*abort.borrow())
+            .and_then(|error| {
+                run::next_model_retry_at(attempt as i64 + 1, now_ms(), deadline_at, error)
+            });
+        let Some(retry_at) = retry_at else {
+            return result.map(|mut call| {
+                call.usage = usage.total;
+                call
+            });
+        };
+        let safe_reason = safe_error(error.as_deref().unwrap_or_default());
+        with_conn(|conn| {
+            store::event(
+                conn,
+                pid,
+                None,
+                Some(rid),
+                Some(&node.id),
+                "model_retry_scheduled",
+                json!({"callKey":key,"retryNo":attempt+1,"maxRetries":retry_limit,
+                    "retryAt":retry_at,"deadlineAt":deadline_at,"reason":safe_reason}),
+            )
+        })?;
+        loop {
+            if *abort.borrow() {
+                return Err("cancelled：模型退避等待已取消".into());
+            }
+            with_conn(|conn| {
+                store::run_access(conn, pid, rid)?;
+                store::authorized(conn, pid)?;
+                let current = run::get(conn, pid, rid)?;
+                if !matches!(current.summary.status.as_str(), "running" | "waiting_human")
+                    || !current.nodes.iter().any(|current| {
+                        current.id == node.id
+                            && current.attempt == node.attempt
+                            && current.status == "running"
+                    })
+                {
+                    return Err("cancelled：模型重试的运行或节点已失效".into());
+                }
+                if now_ms() >= deadline_at || run::run_budget_exhausted(conn, &current)? {
+                    return Err("timeout：模型重试已达到原始运行截止时间".into());
+                }
+                Ok(())
+            })?;
+            let remaining = retry_at.saturating_sub(now_ms());
+            if remaining <= 0 {
+                break;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(remaining.min(100).max(1) as u64)) => {},
+                changed = abort.changed() => {
+                    if changed.is_err() { return Err("cancelled：模型重试取消通道关闭".into()); }
+                }
+            }
+        }
+    }
+    Err("model_retry_invalid：重试状态无效".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_cli_once(
+    app: &tauri::AppHandle,
+    pid: &str,
+    rid: &str,
+    node: &NodeRun,
+    key: &str,
+    config: &Value,
+    prompt: &str,
+    root: &str,
+    review_only: bool,
+    pending_review: Option<PendingReviewBinding>,
+    parallelism: usize,
+    deadline: Option<tokio::time::Instant>,
+    mut abort: watch::Receiver<bool>,
+) -> Result<CallResult, String> {
     let _slot = slot(pid, rid, node, parallelism, deadline, &mut abort).await?;
     let (claim, output_budget) = with_conn(|conn| {
         store::run_access(conn, pid, rid)?;
@@ -4093,6 +4830,15 @@ async fn call_cli(
         ) || *abort.borrow()
         {
             return Err("cancelled：运行已停止".into());
+        }
+        let current = run::get(conn, pid, rid)?;
+        if is_reverse_v6(&current.definition) {
+            let calls: u64 = conn.query_row("SELECT COUNT(*) FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='execution_claimed'", params![pid,rid], |row| row.get(0)).map_err(|error| error.to_string())?;
+            let budget =
+                cfg_u64(&start_config(&current.definition), "maxModelCalls", 256).clamp(1, 4096);
+            if calls >= budget {
+                return Err("model_budget_exhausted：原运行模型请求预算已耗尽".into());
+            }
         }
         let claim = ledger::begin(conn, pid, rid, node, key, config, prompt)?;
         run::update_node(
@@ -4141,6 +4887,9 @@ async fn call_cli(
         Ok(gateway) => {
             let mut report = process(
                 app,
+                pid,
+                rid,
+                node,
                 config,
                 prompt,
                 root,
@@ -4361,8 +5110,8 @@ fn restrict_review(
     Ok(())
 }
 fn restricted_reviewer(cli: &str) -> Result<(), String> {
-    if cli != "claude" {
-        return Err("not_verified_tool_surface：受限评审当前仅验证Claude双工具；Codex实际暴露额外资源工具，不能自动替换或回退".into());
+    if !super::executors::known(cli) {
+        return Err(format!("config_missing：未知执行器 {cli}，原选择已保留"));
     }
     Ok(())
 }
@@ -4408,9 +5157,225 @@ fn configure_review_gateway(
     }
     Ok(())
 }
+
+fn acp_mcp_server(name: &str, url: &str, token: &str) -> Result<Value, String> {
+    use super::review_artifact_transport as transport;
+    let exe = std::env::current_exe().map_err(|_| "EXECUTION_STDIO_EXECUTABLE_UNAVAILABLE")?;
+    Ok(json!({"name":name,"command":exe,"args":[transport::STDIO_MODE],
+        "env":[{"name":transport::URL_ENV,"value":url},{"name":transport::TOKEN_ENV,"value":token},
+            {"name":transport::WAIT_ENV,"value":if name == "nc-execution" { "305" } else { "5" }}]}))
+}
+
+fn acp_scope_approval(params: &Value, allowed: &[String]) -> bool {
+    let title = params.pointer("/toolCall/title").and_then(Value::as_str).unwrap_or("");
+    let native_name = params.pointer("/toolCall/_meta/x.ai~1tool/name").and_then(Value::as_str).unwrap_or(title);
+    let Some(input) = params.pointer("/toolCall/rawInput").and_then(Value::as_object) else { return false; };
+    let effective = if let Some(wrapped) = input.get("tool_name") {
+        let Some(wrapped) = wrapped.as_str() else { return false; };
+        if input.keys().any(|key| !matches!(key.as_str(), "variant" | "tool_name" | "tool_input"))
+            || !input.get("tool_input").is_some_and(Value::is_object)
+            || (title != wrapped && native_name != wrapped && native_name != "use_tool") { return false; }
+        wrapped
+    } else { native_name };
+    allowed.iter().any(|name| effective == name || effective == name.trim_start_matches("mcp__")
+        || effective == name.trim_start_matches("mcp__").replace("__", "_") || effective == name.replace("__", "_"))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn process_acp(
+    app: &tauri::AppHandle,
+    pid: &str,
+    rid: &str,
+    node: &NodeRun,
+    config: &Value,
+    prompt: &str,
+    root: &str,
+    review_only: bool,
+    review_gateway: Option<&super::review_artifact_transport::ReviewGatewayGuard>,
+    call_id: &str,
+    deadline: tokio::time::Instant,
+    mut abort: watch::Receiver<bool>,
+) -> Result<ProcessReport, String> {
+    use crate::commands::external_chat::driver::{ApprovalSink, EventSink};
+    use std::sync::Arc;
+    use super::review_artifact_transport as transport;
+    let cli = cfg_str(config, "cli", "");
+    let scratch = if review_only { Some(Scratch::new("review-acp")?) } else { None };
+    let cwd = scratch.as_ref().map(|scratch| scratch.0.clone()).unwrap_or(files::root(root)?);
+    let readonly = review_only || config["readOnly"] == true || super::executors::permission(config) == Some("plan");
+    let requires_write_approval = !readonly && !matches!(super::executors::permission(config), Some("agent" | "full"));
+    let mut platform_names: Vec<String> = Vec::new();
+    let files_gateway = if review_only {
+        None
+    } else {
+        let project_id = pid.to_owned(); let run_id = rid.to_owned(); let node_id = node.id.clone(); let attempt = node.attempt;
+        let tool_cancel = abort.clone();
+        let check: transport::ScopeCheck = Arc::new(move || {
+            if *tool_cancel.borrow() || tool_cancel.has_changed().is_err() || tokio::time::Instant::now() >= deadline {
+                return Err("cancelled：节点工具尝试已取消或过期".into());
+            }
+            with_conn(|conn| {
+            store::run_access(conn, &project_id, &run_id)?;
+            store::authorized(conn, &project_id)?;
+            let active: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM orchestration_run r JOIN orchestration_node_run n ON n.runId=r.id AND n.projectId=r.projectId WHERE r.projectId=?1 AND r.id=?2 AND r.status IN ('running','waiting_human') AND n.id=?3 AND n.attempt=?4 AND n.status='running')",
+                params![project_id, run_id, node_id, attempt], |row|row.get(0)).map_err(|error|error.to_string())?;
+            if active { Ok(()) } else { Err("cancelled：节点文件工具所属尝试已失效".into()) }
+            })
+        });
+        let prefix = format!(".nestcraft/orchestration-runs/{rid}");
+        let files = Arc::new(super::execution_tools::ExecutionFiles::new_with_scope(&cwd,
+            readonly,
+            !cfg_str(config,"reverseContract","").is_empty() || !cfg_str(config,"reverseOutput","").is_empty(),
+            Some(&prefix), check.clone())?);
+        let authority = super::tool_approvals::Authority { project_id:pid.into(), run_id:rid.into(), node_run_id:node.id.clone(), node_attempt:node.attempt, execution_attempt_id:call_id.into() };
+        let approval_cancel = abort.clone();
+        // Read-only workbench tools reuse the ordinary platform catalogue without
+        // pretending to be a chat session. Writes stay on the approved file-tool
+        // surface and every non-read tool is rejected at call time.
+        let platform = super::platform_tools::NodePlatformTools::new(pid).ok();
+        platform_names = platform
+            .as_ref()
+            .and_then(|tools| tools.names().ok())
+            .unwrap_or_default();
+        let platform_for_dispatch = Arc::new(platform);
+        let dispatch: transport::ScopeDispatch = Arc::new(move |message, live| {
+            match message["method"].as_str().unwrap_or("") {
+                "initialize" => Ok(json!({"protocolVersion":message["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"nestcraft_node","version":"1"}})),
+                "ping" => Ok(json!({})),
+                "tools/list" => {
+                    let mut tools = files.catalog().as_array().cloned().unwrap_or_default();
+                    if let Some(platform) = platform_for_dispatch.as_ref() {
+                        if let Ok(Value::Array(items)) = platform.catalog() {
+                            for item in items {
+                                let name = item["name"].as_str().unwrap_or("");
+                                if !tools.iter().any(|existing| existing["name"].as_str() == Some(name)) {
+                                    tools.push(item);
+                                }
+                            }
+                        }
+                    }
+                    Ok(json!({"tools":tools}))
+                },
+                "tools/call" => {
+                    let name = message["params"]["name"].as_str().unwrap_or("");
+                    let arguments = &message["params"]["arguments"];
+                    if super::EXECUTION_FILE_TOOLS.contains(&name) {
+                        if requires_write_approval && matches!(name,"fs_write"|"fs_edit") {
+                            super::tool_approvals::await_decision_with_check(&authority, &message["id"].to_string(),name,arguments,deadline,approval_cancel.clone(),live)?;
+                        }
+                        files.call(name, arguments)
+                    } else if let Some(platform) = platform_for_dispatch.as_ref() {
+                        platform.call(name, arguments)
+                    } else {
+                        Err("EXECUTION_TOOL_DENIED：当前节点没有该工具".into())
+                    }
+                },
+                "resources/list" => Ok(json!({"resources":[]})),
+                "resources/templates/list" => Ok(json!({"resourceTemplates":[]})),
+                _ => Err("EXECUTION_METHOD_DENIED".into()),
+            }
+        });
+        Some(transport::start_scoped(abort.clone(), deadline, check, dispatch)?)
+    };
+    let (servers, patterns) = if let Some(gateway) = review_gateway {
+        (vec![acp_mcp_server("nc-review", gateway.url(), gateway.token())?], vec!["mcp__nc-review__*".to_owned()])
+    } else if let Some(gateway) = &files_gateway {
+        (vec![acp_mcp_server("nc-execution", gateway.url(), gateway.token())?], vec!["mcp__nc-execution__*".to_owned()])
+    } else { (vec![], vec![]) };
+    let allowed_tools: Vec<String> = if review_gateway.is_some() {
+        transport::TOOLS.iter().map(|tool| format!("mcp__nc-review__{tool}")).collect()
+    } else if !review_only {
+        let mut names: Vec<String> = super::EXECUTION_FILE_TOOLS.iter().map(|tool| format!("mcp__nc-execution__{tool}")).collect();
+        for name in &platform_names {
+            names.push(format!("mcp__nc-execution__{name}"));
+        }
+        names
+    } else { vec![] };
+    let api_tools: BTreeSet<String> = allowed_tools.iter().flat_map(|name| [
+        name.clone(), name.trim_start_matches("mcp__").replace("__", "_"), name.replace("__", "_"),
+        name.trim_start_matches("mcp__").to_owned(),
+    ]).chain((!allowed_tools.is_empty()).then_some(["search_tool".to_owned(), "use_tool".to_owned()]).into_iter().flatten()).collect();
+    let approval_cancel = abort.clone();
+    // The MCP host owns per-call approval for default/auto modes. ACP permission
+    // only admits this exact server call; it cannot approve a filesystem write.
+    let allow_file_write = !readonly;
+    let approvals: ApprovalSink = Arc::new(move |params| {
+        let allowed = allowed_tools.clone(); let cancel = approval_cancel.clone();
+        Box::pin(async move {
+            if *cancel.borrow() || cancel.has_changed().is_err() || tokio::time::Instant::now() >= deadline { return false; }
+            if !acp_scope_approval(&params, &allowed) { return false; }
+            let title = params.pointer("/toolCall/title").and_then(Value::as_str).unwrap_or("");
+            let name = params.pointer("/toolCall/rawInput/tool_name").and_then(Value::as_str).unwrap_or(title);
+            let writes = ["fs_write", "fs_edit"].iter().any(|tool|name.ends_with(&format!("__{tool}")) || name.ends_with(&format!("_{tool}")));
+            !writes || allow_file_write
+        })
+    });
+    let mut sink = Output::default();
+    let result: Result<(), String>;
+    if crate::commands::executor_capabilities::is_external_executor(cli) {
+        let shared = Arc::new(Mutex::new(Output::default()));
+        let output = shared.clone(); let executor = cli.to_owned();
+        let events: EventSink = Arc::new(move |event| {
+            output.lock().map_err(|_| "节点事件状态不可用".to_owned())?.ingest_acp(&executor, &event);
+            Ok(())
+        });
+        let executed = super::external_executor::execute(app, config, prompt, &cwd, call_id, servers, patterns, approvals, deadline, abort.clone(), events).await;
+        sink = std::mem::take(&mut *shared.lock().map_err(|_| "节点事件状态不可用")?);
+        result = match executed {
+            Ok(completed) => {
+                sink.projection.complete_acp(completed.completed, completed.cancelled);
+                sink.refresh(cli);
+                if completed.cancelled { Err("cancelled：节点已停止".into()) }
+                else if !completed.completed { Err("exec_failed：执行器没有完成当前轮次".into()) }
+                else { Ok(()) }
+            }
+            Err(error) => Err(error),
+        };
+    } else {
+        let data = crate::storage_layout::root()?;
+        let model = cfg_str(config,"model",""); let effort = cfg_str(config,"effort","");
+        let mut dispatch = crate::commands::dispatch::resolve_orchestration_provider_config(cli, call_id, &abort,
+            cfg_str(config,"providerId",""),model,effort,&data,app)?;
+        let profile = Scratch::new("grok-node")?;
+        crate::commands::dispatch::isolate_grok_for_task(&mut dispatch,&profile.0)?;
+        let (upstream, credential) = crate::commands::dispatch::grok_task_endpoint(&dispatch)?;
+        let api = crate::commands::dispatch::grok_task_api(&dispatch)?;
+        let policy = super::tool_policy_gateway::start(&upstream, &credential, api, api_tools, deadline, abort.clone())?;
+        crate::commands::dispatch::bind_grok_task_endpoint(&mut dispatch, policy.base_url(), policy.token())?;
+        crate::commands::dispatch::configure_grok_task_mcp(&mut dispatch, &servers)?;
+        let mut child = crate::commands::chat::spawn_cli_scoped(cli,model,effort,Some(cwd.to_string_lossy().as_ref()),Some(&dispatch),
+            Some("default"),None,&[],crate::commands::chat::CliLaunch::OrchestrationAcp)?;
+        #[cfg(windows)]
+        let job = ProcessJob::assign(&child)?;
+        let stderr = child.stderr.take().map(|mut stream| tokio::spawn(async move { let _=tokio::io::copy(&mut stream,&mut tokio::io::sink()).await; }));
+        let scope_name = if review_gateway.is_some() { "nc-review" } else { "nc-execution" };
+        let prompt = if servers.is_empty() { prompt.to_owned() } else {
+            format!("{prompt}\n\n宿主工具合同：仅使用本节点 {scope_name} MCP 的工具。先用 search_tool 查询 {scope_name}；connecting/partial 时等待其就绪并重查，取得精确 tool_name 后仅用 use_tool 的 {{tool_name,tool_input}} 对象调用。禁止 file/tool_input_file。材料评审使用 review_artifact_list/read 校验固定manifest和hash；执行文件路径相对当前节点目录，fs_read 用 offset/limit 分页，fs_write 写完整小页JSON。禁止本机终端、任意文件或其它服务器。")
+        };
+        let executed = match crate::commands::grok::stream_scoped(&mut child,&mut abort,&cwd,&prompt,model,&servers,approvals,deadline,|value| {
+            sink.ingest("grok",&value); Ok(())
+        }).await {
+            Ok(true) => Err("cancelled：节点已停止".into()),
+            Ok(false) => Ok(()),
+            Err(error) => Err(error),
+        };
+        result = executed.and_then(|()| policy.verify());
+        if result.is_err() {
+            #[cfg(windows)] job.terminate();
+            let _=child.kill().await; let _=child.wait().await;
+        }
+        if let Some(task)=stderr { task.abort(); }
+    }
+    let failure = result.err().or_else(||sink.failure.clone()).or_else(||(!sink.complete).then(|| "missing_completion_frame：执行器未返回有效完成帧".to_owned()));
+    Ok(ProcessReport { text: if failure.is_none() { sink.text } else { String::new() }, usage:sink.usage, failure, messages:sink.messages })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn process(
     app: &tauri::AppHandle,
+    pid: &str,
+    rid: &str,
+    node: &NodeRun,
     config: &Value,
     prompt: &str,
     root: &str,
@@ -4428,6 +5393,12 @@ async fn process(
         return Err("timeout：节点执行截止时间已到".into());
     }
     let cli = cfg_str(config, "cli", "");
+    let deadline = deadline.unwrap_or_else(|| tokio::time::Instant::now()
+        + Duration::from_secs(cfg_u64(config, "timeoutSec", 1800).clamp(1, 86400)));
+    if cli == "grok" || crate::commands::executor_capabilities::is_external_executor(cli) {
+        return process_acp(app, pid, rid, node, config, prompt, root, review_only,
+            review_gateway, call_id, deadline, abort).await;
+    }
     if review_gateway.is_some() {
         restricted_reviewer(cli)?;
     }
@@ -4549,7 +5520,7 @@ async fn process(
         effort,
         Some(cwd.to_string_lossy().as_ref()),
         Some(&dispatch),
-        Some(cfg_str(config, "permission", "plan")),
+        if review_only { Some("plan") } else { super::executors::permission(config) },
         None,
         &[],
         launch,
@@ -4581,10 +5552,6 @@ async fn process(
         })
     });
     // 产物修正必须沿用节点首次调用时的截止时间，不能每次重新取得完整 timeoutSec。
-    let deadline = deadline.unwrap_or_else(|| {
-        tokio::time::Instant::now()
-            + Duration::from_secs(cfg_u64(config, "timeoutSec", 1800).clamp(1, 86400))
-    });
     let mut sink = Output::default();
     let operation = async {
         if prompt_file.is_some() {
@@ -4758,9 +5725,9 @@ async fn read_final_message(path: &std::path::Path) -> Result<String, String> {
 }
 fn safe_error(raw: &str) -> String {
     let text = raw.to_ascii_lowercase();
+    let status = safe_http_status(raw);
+    let retry_after = safe_retry_after_ms(raw);
     let permission_or_auth_rejection = [
-        "401",
-        "403",
         "unauthorized",
         "forbidden",
         "permission_denied",
@@ -4775,17 +5742,53 @@ fn safe_error(raw: &str) -> String {
     .any(|signal| text.contains(signal));
     if text.contains("cr151_relay_request_limit") {
         "local_validation_limit：隔离模型代理达到本地调用上限".into()
-    } else if text.contains("429")
-        || text.contains("rate_limit")
-        || text.contains("quota")
-        || text.contains("insufficient_quota")
-        || text.contains("model_not_found")
-        || text.contains("model not found")
-        || text.contains("额度")
-    {
-        "quota_or_model：供应商额度或模型不可用，请检查模型与账户额度".into()
-    } else if permission_or_auth_rejection {
+    } else if matches!(status, Some(401 | 403)) || permission_or_auth_rejection {
         "permission_denied：供应商拒绝权限或认证，请检查授权与密钥".into()
+    } else if [
+        "insufficient_quota",
+        "quota_exceeded",
+        "quota exceeded",
+        "current quota",
+        "exceeded your current quota",
+        "quota exhausted",
+        "billing_hard_limit",
+        "billing limit",
+        "insufficient balance",
+        "insufficient_balance",
+        "model_not_found",
+        "model not found",
+        "invalid model",
+        "额度不足",
+        "余额不足",
+    ]
+    .iter()
+    .any(|signal| text.contains(signal))
+    {
+        "quota_or_model：供应商额度已耗尽或模型不存在，请检查模型与账户额度".into()
+    } else if status == Some(429)
+        || text.contains("rate_limit")
+        || text.contains("rate limit")
+        || text.contains("too many requests")
+    {
+        safe_transient_error("rate_limited", status.or(Some(429)), retry_after)
+    } else if status.is_some_and(|code| code == 408 || code == 425 || (500..600).contains(&code))
+        || text.contains("temporarily unavailable")
+        || text.contains("service unavailable")
+        || text.contains("connection reset")
+        || text.contains("connection refused")
+        || text.contains("connection aborted")
+        || text.contains("broken pipe")
+        || text.contains("econnreset")
+        || text.contains("eai_again")
+        || text.contains("network is unreachable")
+        || text.contains("host is unreachable")
+        || text.contains("temporary failure in name resolution")
+        || text.contains("socket hang up")
+        || text.contains("gateway timeout")
+    {
+        safe_transient_error("transient_transport", status, retry_after)
+    } else if text.contains("timeout") || text.contains("timed out") || text.contains("超时") {
+        safe_transient_error("timeout", status, retry_after)
     } else if text.contains("unknown field")
         || text.contains("unexpected argument")
         || text.contains("unrecognized")
@@ -4793,11 +5796,25 @@ fn safe_error(raw: &str) -> String {
         || text.contains("invalid model_catalog")
     {
         "config_missing：CLI不支持当前配置或隔离参数，请在设置更新CLI后重试".into()
-    } else if text.contains("timeout") || text.contains("timed out") {
-        "timeout：CLI或供应商请求超时".into()
     } else {
         "exec_failed：CLI未返回有效完成帧或执行失败，请查看模型配置并重试".into()
     }
+}
+
+fn safe_http_status(raw: &str) -> Option<u16> {
+    crate::commands::cli_retry::http_status(raw)
+}
+
+fn safe_retry_after_ms(raw: &str) -> Option<i64> {
+    crate::commands::cli_retry::retry_after_delay_ms(raw, now_ms())
+}
+
+fn safe_transient_error(class: &str, status: Option<u16>, retry_after_ms: Option<i64>) -> String {
+    let status = status.map_or_else(String::new, |code| format!(" HTTP {code}"));
+    let retry_after = retry_after_ms.map_or_else(String::new, |delay| {
+        format!("；retry-after-ms: {}", delay.max(0))
+    });
+    format!("{class}：模型服务暂时失败{status}{retry_after}")
 }
 
 fn append_cli_exit_code(error: String, exit_code: Option<i32>) -> String {
@@ -4833,6 +5850,7 @@ fn bound_message(text: &str) -> (String, bool) {
 
 #[derive(Default)]
 struct Output {
+    projection: crate::commands::chat::execution_projection::CliProjection,
     text: String,
     usage: Usage,
     complete: bool,
@@ -4863,6 +5881,35 @@ impl Output {
     }
 
     fn ingest(&mut self, cli: &str, v: &Value) {
+        self.projection.ingest(cli, v);
+        self.refresh(cli);
+    }
+    fn ingest_acp(&mut self, cli: &str, v: &Value) {
+        self.projection.ingest_acp(v);
+        self.refresh(cli);
+    }
+    fn refresh(&mut self, cli: &str) {
+        let state = self.projection.snapshot(cli);
+        self.text = state.text;
+        self.complete = state.complete;
+        self.failed = state.failed;
+        self.failure = state.failure.as_deref().map(safe_error);
+        self.used_tool = state.used_tool;
+        self.truncated_turn = state.truncated;
+        if let Some((input, output, cache)) = state.usage {
+            self.usage = Usage { input_tokens: u64::try_from(input).ok(), output_tokens: u64::try_from(output).ok(), cache_tokens: u64::try_from(cache).ok(), cost: state.cost };
+        } else {
+            self.usage.cost = state.cost;
+        }
+        self.messages.clear();
+        for (role, content, meta) in state.messages.into_iter().take(MAX_NODE_MESSAGES) {
+            self.push_message(&role, &content, meta);
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    fn ingest_legacy(&mut self, cli: &str, v: &Value) {
         let typ = v["type"].as_str().unwrap_or("");
         self.used_tool |= match cli {
             "codex" => {
@@ -5080,6 +6127,23 @@ fn usage(value: &Value) -> Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_acp_approval_accepts_only_declared_inline_mcp_arguments() {
+        let tools = vec!["mcp__nc-review__review_artifact_read".to_owned()];
+        let request = json!({"toolCall":{"title":"nc-review__review_artifact_read",
+            "rawInput":{"variant":"inline","tool_name":"nc-review__review_artifact_read","tool_input":{"artifactId":"a"}}}});
+        assert!(acp_scope_approval(&request,&tools));
+        let mut bad = request.clone();
+        bad["toolCall"]["rawInput"]["tool_name"] = json!("nc-review__read_secret");
+        assert!(!acp_scope_approval(&bad,&tools));
+        bad = request.clone(); bad["toolCall"]["rawInput"]["file"] = json!("outside.json");
+        assert!(!acp_scope_approval(&bad,&tools));
+        bad = request.clone(); bad["toolCall"]["rawInput"]["tool_input_file"] = json!("outside.json");
+        assert!(!acp_scope_approval(&bad,&tools));
+        assert!(!acp_scope_approval(&request,&[]));
+        assert!(!acp_scope_approval(&json!({"toolCall":{"title":"read_file","rawInput":{"path":"outside"}}}),&tools));
+    }
 
     #[test]
     fn json_read_view_runtime_is_v3_v4_v5_execution_only_and_reads_complete_projection() {
@@ -5465,6 +6529,194 @@ mod tests {
     }
 
     #[test]
+    fn reverse_v6_scan_uses_three_rounds_without_changing_legacy_limits() {
+        let definition = |version| {
+            serde_json::from_value::<FlowDefinition>(json!({
+                "direction":"reverse",
+                "nodes":[{"id":"start","type":"start","title":"start","x":0,"y":0,
+                    "config":{"templateRef":"reverse","templateVersion":version}}],
+                "edges":[]
+            }))
+            .unwrap()
+        };
+        assert_eq!(scan_round_limit(&definition(4)), 1);
+        assert_eq!(scan_round_limit(&definition(5)), 3);
+        assert_eq!(scan_round_limit(&definition(6)), 3);
+        assert!(stops_automatic_scan("permission_denied：项目授权已撤销"));
+        assert!(stops_automatic_scan("SOURCE_SCOPE_CHANGED：源码变化"));
+        assert!(stops_automatic_scan(
+            "scan_batch_blocked：deadline_exhausted"
+        ));
+        assert!(!stops_automatic_scan("quota_or_model：HTTP 429"));
+        assert!(!stops_automatic_scan(
+            "transient_transport：connection reset"
+        ));
+        assert!(!stops_automatic_scan(
+            "permission_denied：供应商拒绝权限或认证"
+        ));
+    }
+
+    #[test]
+    fn reverse_v6_scan_timeout_allows_partial_results_without_changing_legacy_limits() {
+        let definition = |version| {
+            serde_json::from_value::<FlowDefinition>(json!({
+                "direction":"reverse",
+                "nodes":[{"id":"start","type":"start","title":"start","x":0,"y":0,
+                    "config":{"templateRef":"reverse","templateVersion":version,"scanBatchVersion":1}}],
+                "edges":[]
+            }))
+            .unwrap()
+        };
+        let node = serde_json::from_value::<NodeRun>(json!({
+            "id":"scan-run","nodeId":"scan","title":"scan","type":"exec","status":"ready",
+            "attempt":1,"consumed":{},"usage":{},"config":{"timeoutSec":3600}
+        }))
+        .unwrap();
+        let run_deadline = 10_000;
+
+        assert_eq!(node_timeout_limit(&definition(5), &node), 1800);
+        assert_eq!(node_timeout_limit(&definition(6), &node), 7200);
+        assert!(node_deadline_partial_scan(
+            "scan_batch_blocked：deadline_exhausted",
+            9_000,
+            run_deadline
+        ));
+        assert!(!node_deadline_partial_scan(
+            "scan_batch_blocked：deadline_exhausted",
+            run_deadline,
+            run_deadline
+        ));
+        assert!(reverse_v6_run_deadline_expired(
+            &definition(6),
+            run_deadline,
+            run_deadline
+        ));
+        assert!(!reverse_v6_run_deadline_expired(
+            &definition(5),
+            run_deadline,
+            run_deadline
+        ));
+        assert!(!stops_partial_scan(
+            "scan_batch_blocked：deadline_exhausted",
+            9_000,
+            run_deadline
+        ));
+        assert!(stops_partial_scan(
+            "scan_batch_blocked：deadline_exhausted",
+            run_deadline,
+            run_deadline
+        ));
+        assert!(stops_partial_scan(
+            "cancelled：逆向运行已停止",
+            9_000,
+            run_deadline
+        ));
+        assert!(stops_partial_scan(
+            "SOURCE_SCOPE_CHANGED：源码变化",
+            9_000,
+            run_deadline
+        ));
+    }
+
+    #[tokio::test]
+    async fn reverse_v6_scan_isolates_a_failed_domain_and_preserves_unresolved_denominator() {
+        let root = Scratch::new("scan-v6-isolation").unwrap();
+        let snapshots = json!({"__sourceScope":{
+            "snapshotId":"v6-isolation","manifestHash":store::hash("manifest"),
+            "paths":["src/a.rs","src/b.rs"],"evidenceFiles":{
+                "src/a.rs":{"hash":store::hash("a"),"size":2097152,"totalLines":1},
+                "src/b.rs":{"hash":store::hash("b"),"size":2097152,"totalLines":1}
+            }
+        }});
+        let plan = super::super::reverse_scan_batches::plan(
+            "p",
+            "v6-isolation",
+            "scan",
+            1,
+            &snapshots,
+            "scan",
+        )
+        .unwrap();
+        assert_eq!(plan.batches.len(), 2);
+        let now = now_ms();
+        let mut checkpoint = super::super::reverse_scan_batches::Checkpoint::open(
+            &root.0,
+            plan.clone(),
+            now,
+            now + 60_000,
+            now + 120_000,
+            now,
+        )
+        .unwrap();
+        let (_stop, abort) = watch::channel(false);
+        let (values, _, _, failures) = drive_scan_domains(
+            &plan,
+            &snapshots,
+            &mut checkpoint,
+            2,
+            true,
+            true,
+            &BTreeMap::new(),
+            abort,
+            |job, key, _| {
+                let batch = plan.batches[job.index].clone();
+                let snapshots = snapshots.clone();
+                async move {
+                    if job.index == 0 {
+                        return ScanDomainReply {
+                            index: job.index,
+                            key,
+                            call: Err("transient_transport：connection reset".into()),
+                            pages: vec![],
+                            failure: None,
+                        };
+                    }
+                    let inventory =
+                        unresolved_inventory(&batch, &snapshots, "本域来源尚未完成核验", None)
+                            .unwrap();
+                    ScanDomainReply {
+                        index: job.index,
+                        key,
+                        call: Ok(CallResult {
+                            text: inventory.to_string(),
+                            usage: Usage::default(),
+                            claim: None,
+                            failure: None,
+                        }),
+                        pages: vec![("result.json".into(), inventory.to_string())],
+                        failure: None,
+                    }
+                }
+            },
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(checkpoint.state.sealed.len(), 1);
+        assert_eq!(checkpoint.state.failures.len(), 1);
+        assert!(values.contains_key(&1));
+        assert!(!values.contains_key(&0));
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("connection reset"));
+
+        let unresolved =
+            unresolved_inventory(&plan.batches[0], &snapshots, "三轮后仍无法连接模型", None)
+                .unwrap();
+        let merged = super::super::reverse_scan_batches::merge(
+            &[unresolved, values[&1].clone()],
+            &snapshots,
+        )
+        .unwrap();
+        let paths = merged["checkedPaths"].as_array().unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().any(|path| {
+            path["status"] == "unresolved" && path["reason"] == "三轮后仍无法连接模型"
+        }));
+        assert!(paths.iter().all(|path| path["status"] == "unresolved"));
+    }
+
+    #[test]
     fn zero_sealed_scan_error_reports_safe_batch_failure_kinds_and_exit_codes() {
         let failures = vec![
             json!({
@@ -5597,6 +6849,32 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn reverse_v6_does_not_retry_exhausted_transport_in_a_later_scan_round() {
+        let definition = |version| {
+            serde_json::from_value(
+                json!({"schemaVersion":1,"direction":"reverse","origin":"manual",
+                "nodes":[{"id":"start","type":"start","title":"start","x":0,"y":0,
+                    "config":{"templateRef":"reverse","templateVersion":version}}],"edges":[]}),
+            )
+            .unwrap()
+        };
+        let reverse_v6 = definition(6);
+        let reverse_v5 = definition(5);
+        assert!(scan_transport_retry_exhausted(
+            &reverse_v6,
+            "transient_transport：模型服务暂时失败 HTTP 503"
+        ));
+        assert!(!scan_transport_retry_exhausted(
+            &reverse_v6,
+            "frozen_facts_invalid：结构校验失败"
+        ));
+        assert!(!scan_transport_retry_exhausted(
+            &reverse_v5,
+            "transient_transport：模型服务暂时失败 HTTP 503"
+        ));
     }
 
     #[test]
@@ -5734,7 +7012,7 @@ mod tests {
         let peak = Arc::new(AtomicUsize::new(0));
         let directories = Arc::new(Mutex::new(Vec::new()));
         let (_stop, abort) = watch::channel(false);
-        let (values,total,_claim,failures)=drive_scan_domains(&plan,&snapshots,&mut checkpoint,2,false,&BTreeMap::new(),abort,
+        let (values,total,_claim,failures)=drive_scan_domains(&plan,&snapshots,&mut checkpoint,2,false,false,&BTreeMap::new(),abort,
             |job,key,_abort| {
                 let conn=conn.clone();let node=node.clone();let rid=rid.clone();let config=config.clone();
                 let active=active.clone();let peak=peak.clone();let directories=directories.clone();let batch=plan.batches[job.index].clone();
@@ -5876,6 +7154,7 @@ mod tests {
             &mut checkpoint,
             2,
             false,
+            false,
             &BTreeMap::new(),
             abort,
             |job, key, _| {
@@ -5959,6 +7238,56 @@ mod tests {
         assert!(scan_node_started(&conn, "p", &rid, &node, true).is_err());
     }
 
+    #[test]
+    fn frozen_fact_start_fences_attempts_and_preserves_the_original_deadline() {
+        let (conn, _root, rid, node, _pending, _config) = pending_review_fixture();
+        conn.execute(
+            "UPDATE orchestration_authorization SET enabled=0 WHERE projectId='p'",
+            [],
+        )
+        .unwrap();
+        assert!(frozen_fact_node_started(&conn, "p", &rid, &node, false)
+            .unwrap_err()
+            .contains("permission_denied"));
+        conn.execute(
+            "UPDATE orchestration_authorization SET enabled=1 WHERE projectId='p'",
+            [],
+        )
+        .unwrap();
+
+        let started_at = frozen_fact_node_started(&conn, "p", &rid, &node, false).unwrap();
+        assert_eq!(
+            run::get(&conn, "p", &rid)
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|active| active.id == node.id)
+                .unwrap()
+                .status,
+            "running"
+        );
+        assert!(frozen_fact_node_started(&conn, "p", &rid, &node, false).is_err());
+
+        let mut recovered = node.clone();
+        recovered.status = "running".into();
+        assert_eq!(
+            frozen_fact_node_started(&conn, "p", &rid, &recovered, false).unwrap(),
+            started_at
+        );
+
+        let mut stale = recovered;
+        stale.attempt -= 1;
+        assert!(frozen_fact_node_started(&conn, "p", &rid, &stale, false).is_err());
+        conn.execute(
+            "UPDATE orchestration_run SET status='stopping' WHERE projectId='p' AND id=?1",
+            [&rid],
+        )
+        .unwrap();
+        assert!(frozen_fact_node_started(&conn, "p", &rid, &node, false)
+            .unwrap_err()
+            .starts_with("cancelled"));
+    }
+
     #[tokio::test]
     async fn scan_driver_exhaustion_never_grants_per_domain_repairs() {
         let root = Scratch::new("scan-budget-test").unwrap();
@@ -5989,6 +7318,7 @@ mod tests {
             &snapshots,
             &mut checkpoint,
             2,
+            false,
             false,
             &BTreeMap::new(),
             abort,
@@ -6341,8 +7671,10 @@ mod tests {
         assert!(!repairable_artifact_error(
             "registration_incomplete：side effect unknown"
         ));
-        assert!(restricted_reviewer("codex").is_err());
-        assert!(restricted_reviewer("claude").is_ok());
+        for cli in ["codex", "claude", "grok", "kimi", "mimo"] {
+            assert!(restricted_reviewer(cli).is_ok());
+        }
+        assert!(restricted_reviewer("unknown").is_err());
     }
 
     #[tokio::test]
@@ -6510,6 +7842,82 @@ mod tests {
         ] {
             assert!(serialized.contains(reason), "缺少诊断 {reason}");
         }
+    }
+
+    #[tokio::test]
+    async fn expired_deadline_still_validates_existing_initial_artifact() {
+        let snapshot = repair_snapshot();
+        let good = serde_json::to_string(&repair_report()).unwrap();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let producer_attempts = attempts.clone();
+        let (_sender, receiver) = watch::channel(false);
+        let outcome = run_artifact_repair(
+            2,
+            receiver,
+            tokio::time::Instant::now() - Duration::from_millis(1),
+            move |attempt, _diagnostics, _originals, _previous_files| {
+                producer_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(attempt, 0, "截止后只消费已取得的初始产物");
+                let good = good.clone();
+                async move {
+                    Ok(RepairProduced {
+                        files: vec![("acceptance-001.json".into(), good)],
+                        originals: vec![json!({"name":"acceptance-001.json"})],
+                        usage: Usage::default(),
+                        process_failure: Some("timeout：原始模型调用超过节点截止时间".into()),
+                    })
+                }
+            },
+            |files| validate_acceptance_fixture(&files[0].1, &snapshot),
+            |files, error| artifact_diagnostics(files, &snapshot, error),
+        )
+        .await;
+
+        assert_eq!(outcome.terminal, RepairTerminal::Validated);
+        assert!(outcome.result.is_ok());
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(outcome.records.len(), 1);
+        assert!(outcome.records[0]
+            .process_failure
+            .as_deref()
+            .is_some_and(|failure| failure.starts_with("timeout")));
+    }
+
+    #[tokio::test]
+    async fn expired_deadline_never_retries_invalid_initial_artifact() {
+        let snapshot = repair_snapshot();
+        let bad = format!("{}\"", serde_json::to_string(&repair_report()).unwrap());
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let producer_attempts = attempts.clone();
+        let (_sender, receiver) = watch::channel(false);
+        let outcome = run_artifact_repair(
+            2,
+            receiver,
+            tokio::time::Instant::now() - Duration::from_millis(1),
+            move |attempt, _diagnostics, _originals, _previous_files| {
+                producer_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(attempt, 0, "截止后不得发起模型修正调用");
+                let bad = bad.clone();
+                async move {
+                    Ok(RepairProduced {
+                        files: vec![("acceptance-001.json".into(), bad)],
+                        originals: vec![json!({"name":"acceptance-001.json"})],
+                        usage: Usage::default(),
+                        process_failure: Some("timeout：原始模型调用超过节点截止时间".into()),
+                    })
+                }
+            },
+            |files| validate_acceptance_fixture(&files[0].1, &snapshot),
+            |files, error| artifact_diagnostics(files, &snapshot, error),
+        )
+        .await;
+
+        assert_eq!(outcome.terminal, RepairTerminal::Budget);
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(outcome
+            .result
+            .as_ref()
+            .is_err_and(|error| error.starts_with("timeout")));
     }
 
     #[tokio::test]
@@ -6975,7 +8383,36 @@ mod error_tests {
         );
         assert_eq!(
             classify(&safe_error("HTTP 429 CR151_RELAY_HTTP_429")),
+            "rate_limited"
+        );
+        assert_eq!(safe_http_status(r#"{"status":425}"#), Some(425));
+        assert_eq!(safe_http_status("501"), Some(501));
+        assert_eq!(
+            classify(&safe_error("HTTP 429 Retry-After: 4 secret-token")),
+            "rate_limited"
+        );
+        let transient = safe_error("HTTP 429 Retry-After: 4 secret-token");
+        assert!(transient.contains("retry-after-ms: 4000"));
+        assert!(!transient.contains("secret-token"));
+        assert_eq!(
+            classify(&safe_error("HTTP 429 You exceeded your current quota")),
             "quota_or_model"
+        );
+        assert!(
+            retryable_model_failure(&safe_error("HTTP 429 You exceeded your current quota"))
+                .is_none()
+        );
+        assert_eq!(
+            classify(&safe_error("HTTP 503 request id contains 401")),
+            "transient_transport"
+        );
+        assert_eq!(
+            safe_retry_after_ms("retry-after-ms: 8000 cli_exit_code=1"),
+            Some(8_000)
+        );
+        assert_eq!(
+            safe_retry_after_ms(r#"{"headers":{"retryAfter":"8"}}"#),
+            Some(8_000)
         );
         assert_eq!(classify("exec_failed：检查模型配置"), "exec_failed");
     }
@@ -7026,10 +8463,13 @@ async fn run_partition_session(
                     let node = node.clone();
                     let abort = abort.clone();
                     let root = root.to_string();
+                    let member_permission = config["members"].as_array().and_then(|members|members.iter()
+                        .find(|member|member["id"].as_str() == Some(call.member_id.as_str())))
+                        .and_then(|member|member.get("permission")).cloned().unwrap_or(Value::Null);
                     tasks.spawn(async move {
                         let call_config = json!({
                             "cli":call.cli,"providerId":call.provider_id,"model":call.model,
-                            "effort":call.effort,"permission":"plan","timeoutSec":call.timeout_sec
+                            "effort":call.effort,"permission":member_permission,"timeoutSec":call.timeout_sec
                         });
                         let result = call_cli(
                             &app,

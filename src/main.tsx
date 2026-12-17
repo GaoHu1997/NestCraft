@@ -43,7 +43,17 @@ async function mountApp() {
   if (native && !preview) {
     // Dedicated synthetic native-host suite; the backend enforces exact TAURI_SMOKE=1 + SMOKE_REVERSE_COVERAGE_SUITE=1.
     // No URL switch, historical runner, browser injection or production data fallback.
-    const reverseCoverage = await invoke<boolean>("smoke_reverse_coverage_flag").catch(() => false);
+    /* CR-163：正常桌面启动逐条串行 await 7 个开关查询（每个都是一次 IPC 往返）。
+       改为一次并发取回，正常启动只等一个往返；任一 suite 命中时仍按原顺序短路。 */
+    const [reverseCoverage, execSuite, pinSuite, grokSuite, dualSuite, tokenSuite, autorun] = await Promise.all([
+      invoke<boolean>("smoke_reverse_coverage_flag").catch(() => false),
+      invoke<boolean>("smoke_exec_suite_flag").catch(() => false),
+      invoke<boolean>("smoke_pin_suite_flag").catch(() => false),
+      invoke<boolean>("smoke_grok_suite_flag").catch(() => false),
+      invoke<boolean>("smoke_dual_suite_flag").catch(() => false),
+      invoke<boolean>("smoke_token_suite_flag").catch(() => false),
+      invoke<boolean>("smoke_autorun_flag").catch(() => false),
+    ]);
     if (reverseCoverage) {
       const module = await import("./smoke/reverse-coverage-suite");
       await module.runReverseCoverageSuite();
@@ -52,21 +62,18 @@ async function mountApp() {
     const search = new URLSearchParams(location.search);
     const requested = search.get("smoke") === "legacy";
     // 聚焦套件（执行账本 + 双向同步）：单独入口，同样要求 TAURI_SMOKE=1 且 SMOKE_EXEC_SUITE=1。
-    const execSuite = await invoke<boolean>("smoke_exec_suite_flag").catch(() => false);
     if (execSuite && (await invoke<boolean>("smoke_should_run").catch(() => false))) {
       const module = await import("./smoke/execution-runner");
       await module.runExecutionSmoke();
       return;
     }
     // 死锁回归（CR-065 pin / fork）：TAURI_SMOKE=1 且 SMOKE_PIN_SUITE=1。
-    const pinSuite = await invoke<boolean>("smoke_pin_suite_flag").catch(() => false);
     if (pinSuite && (await invoke<boolean>("smoke_should_run").catch(() => false))) {
       const module = await import("./smoke/pin-suite");
       await module.runPinSuite();
       return;
     }
     // grok 真实链路（产品代码 dispatch 注入）：TAURI_SMOKE=1 且 SMOKE_GROK_SUITE=1。
-    const grokSuite = await invoke<boolean>("smoke_grok_suite_flag").catch(() => false);
     if (grokSuite && (await invoke<boolean>("smoke_should_run").catch(() => false))) {
       const module = await import("./smoke/grok-suite");
       await module.runGrokSuite();
@@ -74,20 +81,17 @@ async function mountApp() {
     }
     // 双协议单供应商专项（claude/codex/grok × 同供应商 openai+anthropic 端点）：
     // TAURI_SMOKE=1 且 SMOKE_DUAL_SUITE=1（需 TIERFLOW_SMOKE_KEY）。
-    const dualSuite = await invoke<boolean>("smoke_dual_suite_flag").catch(() => false);
     if (dualSuite && (await invoke<boolean>("smoke_should_run").catch(() => false))) {
       const module = await import("./smoke/dual-protocol-suite");
       await module.runDualProtocolSuite();
       return;
     }
     // 子 CLI token 消耗统计专项：TAURI_SMOKE=1 且 SMOKE_TOKEN_SUITE=1（需 TIERFLOW_SMOKE_KEY）。
-    const tokenSuite = await invoke<boolean>("smoke_token_suite_flag").catch(() => false);
     if (tokenSuite && (await invoke<boolean>("smoke_should_run").catch(() => false))) {
       const module = await import("./smoke/token-suite");
       await module.runTokenSuite();
       return;
     }
-    const autorun = await invoke<boolean>("smoke_autorun_flag").catch(() => false);
     if (requested || autorun) {
       const run = await invoke<boolean>("smoke_should_run");
       if (run) {

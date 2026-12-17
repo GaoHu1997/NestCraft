@@ -1,11 +1,17 @@
 # UI-CR150-v3：知识库内置 Office 编辑器
 
 - 归属：FEAT-009／[STORY-182](../../Plan/Story/STORY-182-知识库内置Office打开与编辑.md)；需求 [CR-150](../../PRD/CR-150-知识库内置Office编辑器.md)；方案 [LLD-CR150](../../LLD/LLD-CR150-知识库内置Office实现方案.md)。
-- 状态：**可操作设计 v3 已确认（2026-12-10 用户要求移除三格式右侧详情栏、PPT 左侧改为真实缩略图并提升清晰度），软件已实现并完成真实窗口复验；随 CR-150 待验收**。唯一公开入口固定为 [仿真原型UI.html](../仿真原型UI.html?design=knowledge-native-office)，内部可操作资源为 [native-office/index.html](../native-office/index.html)。
+- 状态：**UI-CR150-v3 为 CR-150 内置引擎的历史设计，已由 CR-152 取代为当前 Office 路由基线；不再用于后续 Office 路由开发。** 历史可操作稿仍可追溯：[仿真原型UI.html](../仿真原型UI.html?design=knowledge-native-office)，内部资源为 [native-office/index.html](../native-office/index.html)。
 - 本轮视口：1440×900、1280×800、390×844；浅／深主题。
-- 基线：知识库现行 Reader 外壳、文件导航、统一读／编辑 tab、等待／取消／重试／下载原件及冲突保稿继续有效；PDF 页眉／分页器继承现行设计。不把 OnlyOffice 原生控件或参考应用 Electron 外壳当成本项目视觉基准。
+- CR-150 历史基线：知识库 Reader 外壳、文件导航、统一读／编辑 tab、等待／取消／重试／下载原件及冲突保稿；PDF 页眉／分页器继承当时设计。CR-152 当前 OnlyOffice 设计以本文件“当前设计基线”及其链接的 UI-CR048-v15.1／UI-CR112 为准。
 
-## 1. 范围与状态覆盖
+## CR-152 当前设计基线（2026-12-16）
+
+当前知识库 Office 路由改用 OnlyOffice；本稿 v3 的内置 Word／Excel／PPT 编辑页面仅保留为 CR-150 历史，不作为当前页面设计。复用 [UI-CR048-v15.1 OnlyOffice 原生导航](UI-CR048-文档自动保存与预览内编辑.md#v151-onlyoffice-原生导航2026-11-29) 的唯一原型入口与宿主／内核边界，并继承 [UI-CR112](../../PRD/CR-112-知识库阅读与Office组件整合.md) 的加载、缺失、失败、冲突、格式限制、滚动和 PDF 状态。
+
+场景覆盖采用既有 OnlyOffice 的阅读／编辑模式、原生导航、插件缺失／就绪／停止／加载／失败、保存／冲突／恢复副本、旧格式转换提示，以及窄屏和浅深主题；所有 Office 扩展名的页头状态统一显示「ONLYOFFICE」，不得出现「内置 OFFICE」标记。PDF 继续既有 PDF.js 连续阅读。当前无需新增可视资源；OnlyOffice 路由源码已按本基线恢复，但实际软件的成对视觉证据尚未生成，原生界面验证待执行。
+
+## 1. 范围与状态覆盖（CR-150 历史）
 
 | 场景 | 设计基线 | 必须覆盖状态 |
 | --- | --- | --- |

@@ -1428,9 +1428,7 @@ pub(crate) fn query_evidence_only_request(
     ).optional().map_err(|e| e.to_string())?
         .ok_or("EVIDENCE_REQUEST_SCOPE_MISMATCH")?;
     let run = if let Some(run_id) = row.0 {
-        if row.3.as_deref() != Some(plan_hash)
-            || row.4.as_deref() != Some(authorization_id)
-        {
+        if row.3.as_deref() != Some(plan_hash) || row.4.as_deref() != Some(authorization_id) {
             return fail("EVIDENCE_REQUEST_IDENTITY_CONFLICT");
         }
         Some(RunView {
@@ -1864,8 +1862,21 @@ mod tests {
             .1;
         }
     }
-    fn request_lookup(f: &Fixture, p: &PreparedPlan, auth: &str, request: &str) -> Result<RequestProjection, String> {
-        query_evidence_only_request(&f.c, &TrustedEvidenceReader::test(false), "p", &f.r.task_id, &p.plan_hash, auth, request)
+    fn request_lookup(
+        f: &Fixture,
+        p: &PreparedPlan,
+        auth: &str,
+        request: &str,
+    ) -> Result<RequestProjection, String> {
+        query_evidence_only_request(
+            &f.c,
+            &TrustedEvidenceReader::test(false),
+            "p",
+            &f.r.task_id,
+            &p.plan_hash,
+            auth,
+            request,
+        )
     }
     #[test]
     fn request_recovery_exact_key_is_read_only_and_non_main_metadata() {
@@ -1884,11 +1895,15 @@ mod tests {
         assert_eq!(run.state, "started");
         assert_eq!(run.revision, original.revision);
         assert_eq!(f.c.total_changes(), before);
-        let serialized = serde_json::to_value(request_lookup(&f, &p, &auth, "request-1").unwrap()).unwrap();
+        let serialized =
+            serde_json::to_value(request_lookup(&f, &p, &auth, "request-1").unwrap()).unwrap();
         assert_eq!(serialized.as_object().unwrap().len(), 6);
         assert!(serialized.get("payloadUri").is_none());
         assert!(serialized.get("sources").is_none());
-        assert!(f.c.execute("UPDATE execution_evidence_only_run SET state='passed'", []).is_err());
+        assert!(f
+            .c
+            .execute("UPDATE execution_evidence_only_run SET state='passed'", [])
+            .is_err());
     }
     #[test]
     fn request_recovery_missing_key_is_null_without_launch_or_store_write() {
@@ -1897,10 +1912,21 @@ mod tests {
         let before = f.c.total_changes();
         let paths = fs::read_dir(&f.base).unwrap().count();
         f.c.execute_batch("PRAGMA query_only=ON").unwrap();
-        assert!(request_lookup(&f, &p, &auth, "never-started").unwrap().run.is_none());
+        assert!(request_lookup(&f, &p, &auth, "never-started")
+            .unwrap()
+            .run
+            .is_none());
         assert_eq!(f.c.total_changes(), before);
         assert_eq!(fs::read_dir(&f.base).unwrap().count(), paths);
-        assert_eq!(f.c.query_row("SELECT COUNT(*) FROM execution_evidence_only_run", [], |r|r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(
+            f.c.query_row(
+                "SELECT COUNT(*) FROM execution_evidence_only_run",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
     }
     #[test]
     fn request_recovery_rejects_scope_and_existing_identity_conflict() {
@@ -1908,33 +1934,91 @@ mod tests {
         let (p, auth, _) = started(&f);
         let reader = TrustedEvidenceReader::test(false);
         for (project, task, plan_hash, original_auth) in [
-            ("foreign", f.r.task_id.as_str(), p.plan_hash.as_str(), auth.as_str()),
+            (
+                "foreign",
+                f.r.task_id.as_str(),
+                p.plan_hash.as_str(),
+                auth.as_str(),
+            ),
             ("p", "foreign-task", p.plan_hash.as_str(), auth.as_str()),
             ("p", f.r.task_id.as_str(), "foreign-plan", auth.as_str()),
-            ("p", f.r.task_id.as_str(), p.plan_hash.as_str(), "foreign-auth"),
+            (
+                "p",
+                f.r.task_id.as_str(),
+                p.plan_hash.as_str(),
+                "foreign-auth",
+            ),
         ] {
-            assert_eq!(query_evidence_only_request(&f.c,&reader,project,task,plan_hash,original_auth,"request-1").unwrap_err(), "EVIDENCE_REQUEST_SCOPE_MISMATCH");
+            assert_eq!(
+                query_evidence_only_request(
+                    &f.c,
+                    &reader,
+                    project,
+                    task,
+                    plan_hash,
+                    original_auth,
+                    "request-1"
+                )
+                .unwrap_err(),
+                "EVIDENCE_REQUEST_SCOPE_MISMATCH"
+            );
         }
         let mut second_request = f.r.clone();
         second_request.expires_at += 60_000;
         let second_plan = prepare_evidence_only_plan(&f.c, &second_request).unwrap();
-        let second_auth = confirm_evidence_only_plan(&f.c, &f.store, &f.actor, &second_request, &second_plan.plan_hash, &second_plan.evidence_binding_hash, second_plan.immutable_plan.task_guard.fence, "second independent scope").unwrap();
-        assert_eq!(request_lookup(&f, &second_plan, &second_auth, "request-1").unwrap_err(), "EVIDENCE_REQUEST_IDENTITY_CONFLICT");
+        let second_auth = confirm_evidence_only_plan(
+            &f.c,
+            &f.store,
+            &f.actor,
+            &second_request,
+            &second_plan.plan_hash,
+            &second_plan.evidence_binding_hash,
+            second_plan.immutable_plan.task_guard.fence,
+            "second independent scope",
+        )
+        .unwrap();
+        assert_eq!(
+            request_lookup(&f, &second_plan, &second_auth, "request-1").unwrap_err(),
+            "EVIDENCE_REQUEST_IDENTITY_CONFLICT"
+        );
         f.c.execute("INSERT INTO execution_evidence_only_authorization SELECT 'other-auth',projectId,planHash,actorRef,decisionRef,exactScopeHash,createdAt,expiresAt,revokedAt FROM execution_evidence_only_authorization WHERE id=?1",[&auth]).unwrap();
-        assert_eq!(request_lookup(&f, &p, "other-auth", "request-1").unwrap_err(), "EVIDENCE_REQUEST_IDENTITY_CONFLICT");
-        assert_eq!(f.c.query_row("SELECT COUNT(*) FROM execution_evidence_only_run", [], |r|r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            request_lookup(&f, &p, "other-auth", "request-1").unwrap_err(),
+            "EVIDENCE_REQUEST_IDENTITY_CONFLICT"
+        );
+        assert_eq!(
+            f.c.query_row(
+                "SELECT COUNT(*) FROM execution_evidence_only_run",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
     }
     #[test]
     fn request_recovery_stale_sources_and_missing_payload_keep_original_receipt() {
         let f = fixture();
         let (p, auth, run) = started(&f);
         fs::write(f.root.join("docs/LLD/fixture.md"), "source drift").unwrap();
-        f.c.execute("UPDATE execution_task SET fencingToken=fencingToken+1", []).unwrap();
-        let uri: String = f.c.query_row("SELECT payloadUri FROM execution_evidence_only_plan WHERE planHash=?1", [&p.plan_hash], |r| r.get(0)).unwrap();
+        f.c.execute("UPDATE execution_task SET fencingToken=fencingToken+1", [])
+            .unwrap();
+        let uri: String =
+            f.c.query_row(
+                "SELECT payloadUri FROM execution_evidence_only_plan WHERE planHash=?1",
+                [&p.plan_hash],
+                |r| r.get(0),
+            )
+            .unwrap();
         fs::remove_file(f.base.join(uri)).unwrap();
-        assert!(query_evidence_only_plan(&f.c, &f.store, &f.actor, "p", &p.plan_hash, false).is_err());
+        assert!(
+            query_evidence_only_plan(&f.c, &f.store, &f.actor, "p", &p.plan_hash, false).is_err()
+        );
         let before = f.c.total_changes();
-        let result = request_lookup(&f, &p, &auth, "request-1").unwrap().run.unwrap();
+        let result = request_lookup(&f, &p, &auth, "request-1")
+            .unwrap()
+            .run
+            .unwrap();
         assert_eq!(result.run_id, run.run_id);
         assert_eq!(result.state, "started");
         assert_eq!(f.c.total_changes(), before);
@@ -1945,16 +2029,48 @@ mod tests {
             let f = fixture();
             let (p, auth, run) = started(&f);
             if invalidate == "expire" {
-                f.c.execute("UPDATE execution_evidence_only_authorization SET expiresAt=1 WHERE id=?1", [&auth]).unwrap();
+                f.c.execute(
+                    "UPDATE execution_evidence_only_authorization SET expiresAt=1 WHERE id=?1",
+                    [&auth],
+                )
+                .unwrap();
             } else {
-                revoke_evidence_only_authorization(&f.c,&f.actor,"p",&auth,&p.plan_hash,"withdraw independent scope").unwrap();
+                revoke_evidence_only_authorization(
+                    &f.c,
+                    &f.actor,
+                    "p",
+                    &auth,
+                    &p.plan_hash,
+                    "withdraw independent scope",
+                )
+                .unwrap();
             }
             let before = f.c.total_changes();
-            let result = request_lookup(&f, &p, &auth, "request-1").unwrap().run.unwrap();
+            let result = request_lookup(&f, &p, &auth, "request-1")
+                .unwrap()
+                .run
+                .unwrap();
             assert_eq!(result.run_id, run.run_id);
-            assert_eq!(result.state, if invalidate == "revoke" { "cancelled" } else { "started" });
+            assert_eq!(
+                result.state,
+                if invalidate == "revoke" {
+                    "cancelled"
+                } else {
+                    "started"
+                }
+            );
             assert_eq!(f.c.total_changes(), before);
-            assert!(read_frozen_evidence_source(&f.c,&f.store,&f.actor,"p",&p.plan_hash,&auth,&p.immutable_plan.sources[0].relative_uri,&p.immutable_plan.sources[0].byte_hash).is_err());
+            assert!(read_frozen_evidence_source(
+                &f.c,
+                &f.store,
+                &f.actor,
+                "p",
+                &p.plan_hash,
+                &auth,
+                &p.immutable_plan.sources[0].relative_uri,
+                &p.immutable_plan.sources[0].byte_hash
+            )
+            .is_err());
         }
     }
     #[test]
@@ -1964,24 +2080,60 @@ mod tests {
         recover_interrupted_evidence(&f.c).unwrap();
         let before = f.c.total_changes();
         for _ in 0..2 {
-            let result = request_lookup(&f, &p, &auth, "request-1").unwrap().run.unwrap();
+            let result = request_lookup(&f, &p, &auth, "request-1")
+                .unwrap()
+                .run
+                .unwrap();
             assert_eq!(result.run_id, run.run_id);
             assert_eq!(result.state, "unknown");
             assert_eq!(result.revision, run.revision + 1);
         }
         assert_eq!(f.c.total_changes(), before);
-        assert!(start_evidence_only_run(&f.c,&f.store,&f.actor,"p",&p.plan_hash,&auth,"new-key",&p.evidence_binding_hash).is_err());
+        assert!(start_evidence_only_run(
+            &f.c,
+            &f.store,
+            &f.actor,
+            "p",
+            &p.plan_hash,
+            &auth,
+            "new-key",
+            &p.evidence_binding_hash
+        )
+        .is_err());
     }
     #[test]
     fn request_recovery_old_schema_and_invalid_keys_fail_closed() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA query_only=ON").unwrap();
-        assert_eq!(query_evidence_only_request(&c,&TrustedEvidenceReader::test(false),"p","t","plan","a","r").unwrap_err(), "EVIDENCE_ONLY_SCHEMA_UNAVAILABLE");
-        assert_eq!(c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table'",[],|r|r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(
+            query_evidence_only_request(
+                &c,
+                &TrustedEvidenceReader::test(false),
+                "p",
+                "t",
+                "plan",
+                "a",
+                "r"
+            )
+            .unwrap_err(),
+            "EVIDENCE_ONLY_SCHEMA_UNAVAILABLE"
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
         let f = fixture();
         let (p, auth) = confirmed(&f);
         for key in ["", "../alias", "foreign:key"] {
-            assert_eq!(request_lookup(&f,&p,&auth,key).unwrap_err(), "EVIDENCE_REQUEST_IDENTITY_INVALID");
+            assert_eq!(
+                request_lookup(&f, &p, &auth, key).unwrap_err(),
+                "EVIDENCE_REQUEST_IDENTITY_INVALID"
+            );
         }
     }
     #[test]

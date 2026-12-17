@@ -84,6 +84,7 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
   const [pending, setPending] = useState(true);
   const [error, setError] = useState<{ kind: 'error' | 'denied'; message: string } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [queue, setQueue] = useState<KnowledgeCard[]>([]);
   const [members, setMembers] = useState<{ hub: KnowledgeCard; items: KnowledgeCard[] } | null>(null);
@@ -263,11 +264,11 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
         const point = positions.get(card.cardId);
         if (point) points.set(card.cardId, project(point));
       }
+      // UI-CR137-v3 微星：普通卡直径 4px、枢纽 7px；景深只在 88%～112% 内变化，不随相机缩放膨胀。
       const nodeRadius = (card: KnowledgeCard) => {
         const point = points.get(card.cardId);
-        const degree = graph?.links.filter(link => link.fromCardId === card.cardId || link.toCardId === card.cardId).length ?? 0;
-        const base = hubIds.has(card.cardId) ? 12 : 6.2 + Math.min(3.2, degree);
-        return Math.max(3, base * (point?.scale ?? 1));
+        const base = hubIds.has(card.cardId) ? 3.5 : 2;
+        return base * Math.max(0.88, Math.min(1.12, view.dist / Math.max(60, point?.depth ?? view.dist)));
       };
       // edges
       for (const link of graph?.links ?? []) {
@@ -294,17 +295,9 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
         const token = TYPE_META[card.cardType]?.color ?? 'var(--primary)';
         const color = getComputedStyle(container).getPropertyValue(token.slice(4, -1)).trim() || '#1f5ee6';
         const radius = nodeRadius(card);
-        const isHub = hubIds.has(card.cardId);
-        if (isHub) {
-          const halo = ctx.createRadialGradient(point.x, point.y, radius * 0.55, point.x, point.y, radius * 2.3);
-          halo.addColorStop(0, `${color}80`); halo.addColorStop(0.5, `${color}28`); halo.addColorStop(1, `${color}00`);
-          ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(point.x, point.y, radius * 2.3, 0, Math.PI * 2); ctx.fill();
-        }
-        const gradient = ctx.createRadialGradient(point.x - radius * 0.34, point.y - radius * 0.4, radius * 0.12, point.x, point.y, radius);
-        gradient.addColorStop(0, '#ffffff'); gradient.addColorStop(0.45, color); gradient.addColorStop(1, '#00000055');
-        ctx.fillStyle = gradient; ctx.beginPath(); ctx.arc(point.x, point.y, radius, 0, Math.PI * 2); ctx.fill();
-        if (cardId === selected) { ctx.strokeStyle = '#1f2329'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(point.x, point.y, radius + 3, 0, Math.PI * 2); ctx.stroke(); }
-        if (isHub) { ctx.strokeStyle = `${color}b3`; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(point.x, point.y, radius * 1.5, 0, Math.PI * 2); ctx.stroke(); }
+        ctx.fillStyle = color; ctx.beginPath(); ctx.arc(point.x, point.y, radius, 0, Math.PI * 2); ctx.fill();
+        const ring = cardId === selected ? 1.05 : cardId === hovered ? 0.85 : 0;
+        if (ring) { ctx.strokeStyle = color; ctx.lineWidth = ring; ctx.beginPath(); ctx.arc(point.x, point.y, radius + 3, 0, Math.PI * 2); ctx.stroke(); }
       }
       // labels
       const orderedLabels = [...points.entries()]
@@ -332,25 +325,18 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
     const themeObserver = new MutationObserver(draw);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
     return () => { observer.disconnect(); themeObserver.disconnect(); };
-  }, [active, positions, graph, selected, view, hubIds, entityFilter]);
+  }, [active, positions, graph, selected, hovered, view, hubIds, entityFilter]);
 
   useEffect(() => {
     const element = canvas.current;
     if (!element) return;
-    const down = (event: PointerEvent) => { dragRef.current = { x: event.clientX, y: event.clientY, yaw: viewRef.current.yaw, pitch: viewRef.current.pitch }; element.setPointerCapture(event.pointerId); };
-    const move = (event: PointerEvent) => {
-      const dragging = dragRef.current;
-      if (!dragging) return;
-      setView(current => ({ ...current, yaw: dragging.yaw + (event.clientX - dragging.x) * 0.0075, pitch: Math.max(-1.2, Math.min(1.2, dragging.pitch + (event.clientY - dragging.y) * 0.006)) }));
-    };
-    const up = () => { dragRef.current = null; };
-    const wheel = (event: WheelEvent) => { event.preventDefault(); setView(current => ({ ...current, dist: Math.max(240, Math.min(1100, current.dist + event.deltaY * 0.55)) })); };
-    const click = (event: MouseEvent) => {
+    const pick = (event: PointerEvent) => {
       const box = element.getBoundingClientRect();
       const x = event.clientX - box.left, y = event.clientY - box.top;
       const current = viewRef.current;
       const cosY = Math.cos(current.yaw), sinY = Math.sin(current.yaw), cosP = Math.cos(current.pitch), sinP = Math.sin(current.pitch);
       let best: string | null = null, bestDistance = Infinity;
+      const reach = event.pointerType === 'touch' ? 22 : 11;
       for (const card of active) {
         const point = positions.get(card.cardId);
         if (!point) continue;
@@ -362,21 +348,45 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
         const factor = (Math.min(box.width, box.height) * 1.16) / Math.max(60, depth);
         const sx = box.width / 2 + px * factor, sy = box.height / 2 - py * factor;
         const distance = Math.hypot(sx - x, sy - y);
-        if (distance < 26 && distance < bestDistance) { best = card.cardId; bestDistance = distance; }
+        if (distance < reach && distance < bestDistance) { best = card.cardId; bestDistance = distance; }
       }
-      setSelected(best);
+      return best;
     };
+    const down = (event: PointerEvent) => { dragRef.current = { x: event.clientX, y: event.clientY, yaw: viewRef.current.yaw, pitch: viewRef.current.pitch }; element.setPointerCapture(event.pointerId); setHovered(null); element.style.cursor = 'grabbing'; };
+    const move = (event: PointerEvent) => {
+      const dragging = dragRef.current;
+      if (dragging) {
+        setView(current => ({ ...current, yaw: dragging.yaw + (event.clientX - dragging.x) * 0.0075, pitch: Math.max(-1.2, Math.min(1.2, dragging.pitch + (event.clientY - dragging.y) * 0.006)) }));
+        return;
+      }
+      const hit = pick(event);
+      setHovered(current => current === hit ? current : hit);
+      element.style.cursor = hit ? 'pointer' : 'grab';
+    };
+    const up = (event: PointerEvent) => {
+      const dragging = dragRef.current;
+      dragRef.current = null;
+      element.style.cursor = 'grab';
+      if (!dragging) return;
+      if (Math.hypot(event.clientX - dragging.x, event.clientY - dragging.y) > 3) return;
+      setSelected(pick(event));
+    };
+    const cancel = () => { dragRef.current = null; setHovered(null); element.style.cursor = 'grab'; };
+    const leave = () => { if (!dragRef.current) { setHovered(null); element.style.cursor = 'grab'; } };
+    const wheel = (event: WheelEvent) => { event.preventDefault(); setView(current => ({ ...current, dist: Math.max(240, Math.min(1100, current.dist + event.deltaY * 0.55)) })); };
     element.addEventListener('pointerdown', down);
     element.addEventListener('pointermove', move);
     element.addEventListener('pointerup', up);
+    element.addEventListener('pointercancel', cancel);
+    element.addEventListener('pointerleave', leave);
     element.addEventListener('wheel', wheel, { passive: false });
-    element.addEventListener('click', click);
     return () => {
       element.removeEventListener('pointerdown', down);
       element.removeEventListener('pointermove', move);
       element.removeEventListener('pointerup', up);
+      element.removeEventListener('pointercancel', cancel);
+      element.removeEventListener('pointerleave', leave);
       element.removeEventListener('wheel', wheel);
-      element.removeEventListener('click', click);
     };
   }, [active, positions]);
 

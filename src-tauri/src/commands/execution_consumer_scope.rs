@@ -213,16 +213,21 @@ impl Lease {
         command: &mut std::process::Command,
     ) -> Result<LaunchLocators, String> {
         if command.get_envs().any(|(key, _)| {
-            key.to_str().is_some_and(|key| key.eq_ignore_ascii_case(TICKET_ENV))
+            key.to_str()
+                .is_some_and(|key| key.eq_ignore_ascii_case(TICKET_ENV))
         }) {
             return Err(DENIED.into());
         }
         let mut map = held().lock().map_err(|_| DENIED)?;
         let record = map.get_mut(&self.key).ok_or(DENIED)?;
         let id = &record.identity;
-        if record.stdio_configured || id.child.is_some() || id.receipt != self.receipt
-            || id.session != self.key.1 || id.data_root != self.key.0
-            || id.issuer.pid != std::process::id() || process_identity(id.issuer.pid)? != id.issuer
+        if record.stdio_configured
+            || id.child.is_some()
+            || id.receipt != self.receipt
+            || id.session != self.key.1
+            || id.data_root != self.key.0
+            || id.issuer.pid != std::process::id()
+            || process_identity(id.issuer.pid)? != id.issuer
             || authenticator(&self.ticket, &record.text) != record.authenticator
         {
             return Err(DENIED.into());
@@ -236,13 +241,24 @@ impl Lease {
             params![id.session, id.receipt, record.text, record.authenticator,
                 id.run.project_id, id.feature, id.feature_hash], |r| r.get(0)
         ).map_err(|_| DENIED)?;
-        if !prepared || execution::authority::project_root(conn, &id.run.project_id)? != id.project_root {
+        if !prepared
+            || execution::authority::project_root(conn, &id.run.project_id)? != id.project_root
+        {
             return Err(DENIED.into());
         }
-        super::recheck_consumer_run(conn, &id.receipt, &id.feature, &id.run, &id.store_root, true)?;
+        super::recheck_consumer_run(
+            conn,
+            &id.receipt,
+            &id.feature,
+            &id.run,
+            &id.store_root,
+            true,
+        )?;
         let locators = LaunchLocators {
-            data_root: id.data_root.clone(), project: id.run.project_id.clone(),
-            feature: id.feature.clone(), session: id.session.clone(),
+            data_root: id.data_root.clone(),
+            project: id.run.project_id.clone(),
+            feature: id.feature.clone(),
+            session: id.session.clone(),
         };
         record.stdio_configured = true;
         command.env(TICKET_ENV, &self.ticket);
@@ -412,7 +428,7 @@ pub(super) fn install(
         receipt: receipt.into(),
     };
     #[cfg(test)]
-    super::consumer_scope_tests::audit_prepared_if_requested(conn,&lease,&ctx);
+    super::consumer_scope_tests::audit_prepared_if_requested(conn, &lease, &ctx);
     Ok(lease)
 }
 
@@ -433,7 +449,11 @@ pub(crate) fn admit_stdio(
         params![session,IDENTITY_LIMIT],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|DENIED)?;
     let expected = authenticator(ticket, &text);
     if auth.len() != expected.len()
-        || auth.bytes().zip(expected.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) != 0
+        || auth
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0, |diff, (a, b)| diff | (a ^ b))
+            != 0
     {
         return Err(DENIED.into());
     }

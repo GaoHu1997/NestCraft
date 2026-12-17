@@ -88,7 +88,11 @@ fn is_link(metadata: &fs::Metadata) -> bool {
 }
 
 /// 逐组件检查，拒绝符号链接和 Windows junction/reparse point。
-pub(super) fn checked_path(root: &Path, relative: &Path, create_dirs: bool) -> Result<PathBuf, String> {
+pub(super) fn checked_path(
+    root: &Path,
+    relative: &Path,
+    create_dirs: bool,
+) -> Result<PathBuf, String> {
     let root = root.canonicalize().map_err(io_error)?;
     if !root.is_dir() {
         return Err("managedRootInvalid：数据根不是目录".into());
@@ -205,7 +209,9 @@ fn validate_package(directory: &Path, version: &str) -> Result<(), String> {
     for section in ["dependencies", "optionalDependencies"] {
         if let Some(dependencies) = manifest[section].as_object() {
             for (name, dependency_version) in dependencies {
-                if name.starts_with("@deepseek-ai/dsh") && dependency_version.as_str() != Some(version) {
+                if name.starts_with("@deepseek-ai/dsh")
+                    && dependency_version.as_str() != Some(version)
+                {
                     return Err("managedDependencyMismatch：DSH 依赖未固定为同版".into());
                 }
             }
@@ -509,7 +515,15 @@ pub(super) async fn run_node(
     duration: Duration,
     capture: bool,
 ) -> Result<Vec<u8>, JobError> {
-    run_tool(node, args, directory, abort, duration, if capture { 512 } else { 0 }).await
+    run_tool(
+        node,
+        args,
+        directory,
+        abort,
+        duration,
+        if capture { 512 } else { 0 },
+    )
+    .await
 }
 
 /// 外部安装器分析也使用同一监督进程树；`capture_limit` 为严格输出上限。
@@ -574,11 +588,16 @@ pub(super) async fn run_tool(
     let mut child = command
         .spawn()
         .map_err(|_| JobError::Failed("managedSpawnFailed：无法启动受管命令".into()))?;
-    let mut error_reader = child.stderr.take().map(|stream| tokio::spawn(super::read_npm_stderr(stream)));
+    let mut error_reader = child
+        .stderr
+        .take()
+        .map(|stream| tokio::spawn(super::read_npm_stderr(stream)));
     let mut tree = match ProcessTree::attach(&child) {
         Ok(tree) => tree,
         Err(error) => {
-            if let Some(reader) = error_reader.take() { reader.abort(); }
+            if let Some(reader) = error_reader.take() {
+                reader.abort();
+            }
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             return Err(JobError::Failed(error));
@@ -608,7 +627,9 @@ pub(super) async fn run_tool(
         })
     });
     if let Err(error) = tree.resume(&child) {
-        if let Some(reader) = error_reader.take() { reader.abort(); }
+        if let Some(reader) = error_reader.take() {
+            reader.abort();
+        }
         drop(tree);
         let _ = child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -652,12 +673,20 @@ pub(super) async fn run_tool(
     let stderr = if let Some(mut reader) = error_reader {
         match tokio::time::timeout(Duration::from_secs(2), &mut reader).await {
             Ok(Ok(bytes)) => bytes,
-            _ => { reader.abort(); Vec::new() }
+            _ => {
+                reader.abort();
+                Vec::new()
+            }
         }
-    } else { Vec::new() };
+    } else {
+        Vec::new()
+    };
     cleanup.map_err(JobError::Failed)?;
-    if matches!(&outcome, Err(JobError::Failed(reason)) if reason.starts_with("managedCommandFailed")) {
-        if let Some(reason) = super::npm_error_summary(&stderr) { return Err(JobError::Failed(reason)); }
+    if matches!(&outcome, Err(JobError::Failed(reason)) if reason.starts_with("managedCommandFailed"))
+    {
+        if let Some(reason) = super::npm_error_summary(&stderr) {
+            return Err(JobError::Failed(reason));
+        }
     }
     outcome?;
     if *abort.borrow() {
@@ -679,9 +708,20 @@ pub(super) async fn install(
     dsh_integrity(target)?;
     let existing = node_and_npm().ok();
     let existing_usable = if let Some((node, _)) = &existing {
-        run_node(node, &["--version".into()], &root, abort, Duration::from_secs(5), true)
-            .await.ok().is_some_and(|version| node_version_supported(&version))
-    } else { false };
+        run_node(
+            node,
+            &["--version".into()],
+            &root,
+            abort,
+            Duration::from_secs(5),
+            true,
+        )
+        .await
+        .ok()
+        .is_some_and(|version| node_version_supported(&version))
+    } else {
+        false
+    };
     let (node, npm) = if existing_usable {
         existing.ok_or("nodeMissing".to_string())?
     } else {
@@ -691,12 +731,26 @@ pub(super) async fn install(
     #[cfg(windows)]
     let _node_pin = {
         use std::os::windows::fs::OpenOptionsExt;
-        fs::OpenOptions::new().read(true).share_mode(1).open(&node).map_err(io_error)?
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&node)
+            .map_err(io_error)?
     };
     log("正在核验 Node 运行时；本次不会创建执行器会话");
-    let version = run_node(&node, &["--version".into()], &root, abort, Duration::from_secs(5), true).await?;
+    let version = run_node(
+        &node,
+        &["--version".into()],
+        &root,
+        abort,
+        Duration::from_secs(5),
+        true,
+    )
+    .await?;
     if !node_version_supported(&version) {
-        return Err(JobError::Failed(format!("nodeVersionUnsupported：DSH 要求 Node ≥ {DSH_NODE_MIN} 的稳定运行时")));
+        return Err(JobError::Failed(format!(
+            "nodeVersionUnsupported：DSH 要求 Node ≥ {DSH_NODE_MIN} 的稳定运行时"
+        )));
     }
     let value = Install {
         generation: uuid::Uuid::new_v4().simple().to_string(),
@@ -866,8 +920,19 @@ fn remove_generation(root: &Path, generation: &str, directory: &Path) -> Result<
     remove_owned_directory(root, &parent, generation, directory)
 }
 
-pub(super) fn remove_owned_directory(root: &Path, parent: &Path, generation: &str, directory: &Path) -> Result<(), String> {
-    remove_owned_directory_with_limit(root, parent, generation, directory, DEFAULT_TREE_ENTRY_LIMIT)
+pub(super) fn remove_owned_directory(
+    root: &Path,
+    parent: &Path,
+    generation: &str,
+    directory: &Path,
+) -> Result<(), String> {
+    remove_owned_directory_with_limit(
+        root,
+        parent,
+        generation,
+        directory,
+        DEFAULT_TREE_ENTRY_LIMIT,
+    )
 }
 
 pub(super) fn remove_owned_directory_with_limit(
@@ -878,7 +943,9 @@ pub(super) fn remove_owned_directory_with_limit(
     entry_limit: usize,
 ) -> Result<(), String> {
     let root = root.canonicalize().map_err(io_error)?;
-    let relative = parent.strip_prefix(&root).map_err(|_| "managedPathEscaped")?;
+    let relative = parent
+        .strip_prefix(&root)
+        .map_err(|_| "managedPathEscaped")?;
     if relative.as_os_str().is_empty() || checked_path(&root, relative, false)? != parent {
         return Err("managedPathEscaped：受管清理父目录越界".into());
     }
@@ -1237,7 +1304,10 @@ mod tests {
         let fixture = Fixture::new();
         let (_sender, mut abort) = watch::channel(true);
         assert!(matches!(
-            install(&fixture.0, DSH_VERSION, &mut abort, |_| panic!("no task log expected")).await,
+            install(&fixture.0, DSH_VERSION, &mut abort, |_| panic!(
+                "no task log expected"
+            ))
+            .await,
             Err(JobError::Cancelled)
         ));
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);

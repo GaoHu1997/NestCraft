@@ -44,14 +44,20 @@ pub(crate) enum WeatherResult {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build()
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build()
 }
 
 fn setting_get(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>, String> {
-    conn.query_row("SELECT value FROM setting_default WHERE scope='global' AND key=?1", [key], |r| r.get::<_, Option<String>>(0))
-        .optional()
-        .map_err(|e| e.to_string())
-        .and_then(|row| Ok(row.flatten()))
+    conn.query_row(
+        "SELECT value FROM setting_default WHERE scope='global' AND key=?1",
+        [key],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+    .and_then(|row| Ok(row.flatten()))
 }
 
 fn setting_set(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {
@@ -98,8 +104,14 @@ fn locate(agent: &ureq::Agent) -> Result<(String, f64, f64), String> {
         .ok_or("定位结果缺少城市")?
         .trim()
         .to_string();
-    let lat = resp.get("latitude").and_then(Value::as_f64).ok_or("定位结果缺少纬度")?;
-    let lon = resp.get("longitude").and_then(Value::as_f64).ok_or("定位结果缺少经度")?;
+    let lat = resp
+        .get("latitude")
+        .and_then(Value::as_f64)
+        .ok_or("定位结果缺少纬度")?;
+    let lon = resp
+        .get("longitude")
+        .and_then(Value::as_f64)
+        .ok_or("定位结果缺少经度")?;
     Ok((city, lat, lon))
 }
 
@@ -118,7 +130,11 @@ fn describe_wmo(code: i64) -> (&'static str, &'static str) {
     }
 }
 
-fn fetch_open_meteo(agent: &ureq::Agent, lat: f64, lon: f64) -> Result<(f64, f64, f64, i64), String> {
+fn fetch_open_meteo(
+    agent: &ureq::Agent,
+    lat: f64,
+    lon: f64,
+) -> Result<(f64, f64, f64, i64), String> {
     let url = format!(
         "{}?latitude={}&longitude={}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1",
         OPEN_METEO_URL, lat, lon
@@ -131,14 +147,20 @@ fn fetch_open_meteo(agent: &ureq::Agent, lat: f64, lon: f64) -> Result<(f64, f64
         .map_err(|_| "天气响应无效".to_string())?;
     let err = resp.get("error").and_then(Value::as_bool).unwrap_or(false);
     if err {
-        let reason = resp.get("reason").and_then(Value::as_str).unwrap_or("未知原因");
+        let reason = resp
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("未知原因");
         return Err(format!("天气服务拒绝：{}", reason));
     }
     let temp = resp
         .pointer("/current/temperature_2m")
         .and_then(Value::as_f64)
         .ok_or("天气响应缺少当前温度")?;
-    let code = resp.pointer("/current/weather_code").and_then(Value::as_i64).unwrap_or(3);
+    let code = resp
+        .pointer("/current/weather_code")
+        .and_then(Value::as_i64)
+        .unwrap_or(3);
     let high = resp
         .pointer("/daily/temperature_2m_max/0")
         .and_then(Value::as_f64)
@@ -166,10 +188,12 @@ pub(crate) fn current(conn: &rusqlite::Connection) -> Result<WeatherResult, Stri
     let (city, lat, lon) = match locate(&agent) {
         Ok(v) => v,
         Err(loc_err) => {
-            return Ok(match cached_weather(conn, Some("定位失败 · 上次位置".into())) {
-                Some(w) => WeatherResult::Ok { weather: w },
-                None => WeatherResult::Unavailable { reason: loc_err },
-            })
+            return Ok(
+                match cached_weather(conn, Some("定位失败 · 上次位置".into())) {
+                    Some(w) => WeatherResult::Ok { weather: w },
+                    None => WeatherResult::Unavailable { reason: loc_err },
+                },
+            )
         }
     };
     match fetch_open_meteo(&agent, lat, lon) {
@@ -188,7 +212,11 @@ pub(crate) fn current(conn: &rusqlite::Connection) -> Result<WeatherResult, Stri
                 cached: false,
                 degraded: None,
             };
-            setting_set(conn, CACHE_KEY, &serde_json::to_string(&weather).map_err(|e| e.to_string())?)?;
+            setting_set(
+                conn,
+                CACHE_KEY,
+                &serde_json::to_string(&weather).map_err(|e| e.to_string())?,
+            )?;
             Ok(WeatherResult::Ok { weather })
         }
         Err(fetch_err) => Ok(match cached_weather(conn, Some("更新失败".into())) {
@@ -223,7 +251,11 @@ pub(crate) fn weather_refresh() -> Result<WeatherResult, String> {
 #[tauri::command]
 pub(crate) fn weather_set_enabled(enabled: bool) -> Result<(), String> {
     let guard = crate::db::conn()?;
-    setting_set(guard.as_ref().ok_or("db not initialized")?, ENABLE_KEY, if enabled { "true" } else { "false" })
+    setting_set(
+        guard.as_ref().ok_or("db not initialized")?,
+        ENABLE_KEY,
+        if enabled { "true" } else { "false" },
+    )
 }
 
 #[cfg(test)]
@@ -265,9 +297,17 @@ mod tests {
     fn cache_roundtrip_and_degraded_note() {
         let conn = setup();
         let w = WeatherNow {
-            city: "武汉".into(), temp: 8.0, low: 5.0, high: 12.0, text: "晴".into(),
-            code: "sunny".into(), updated_at: chrono::Utc::now().timestamp_millis(),
-            lat: 30.5, lon: 114.3, cached: false, degraded: None,
+            city: "武汉".into(),
+            temp: 8.0,
+            low: 5.0,
+            high: 12.0,
+            text: "晴".into(),
+            code: "sunny".into(),
+            updated_at: chrono::Utc::now().timestamp_millis(),
+            lat: 30.5,
+            lon: 114.3,
+            cached: false,
+            degraded: None,
         };
         setting_set(&conn, CACHE_KEY, &serde_json::to_string(&w).unwrap()).unwrap();
         let got = cached_weather(&conn, Some("更新失败".into())).unwrap();

@@ -10,7 +10,9 @@ use tokio::process::Command;
 
 async fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new(crate::util::resolve_command("git"));
-    cmd.current_dir(repo).args(args).env("GIT_OPTIONAL_LOCKS", "0");
+    cmd.current_dir(repo)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0");
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     let out = cmd
@@ -37,7 +39,9 @@ async fn git_with_env(
     envs: &[(String, String)],
 ) -> Result<String, String> {
     let mut cmd = Command::new(crate::util::resolve_command("git"));
-    cmd.current_dir(repo).args(args).env("GIT_OPTIONAL_LOCKS", "0");
+    cmd.current_dir(repo)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0");
     for (key, value) in envs {
         cmd.env(key, value);
     }
@@ -73,12 +77,77 @@ fn find_repo(start: &str) -> Result<std::path::PathBuf, String> {
     }
 }
 
+/// `--branch` + `-z` 会把 `## main...origin/main [ahead 1, behind 2]` 作为首个 NUL 分隔片段
+/// 输出在变更列表之前。这里把它拆出来，并容忍旧版本用换行结束 header 的写法。
+fn split_branch_header(raw: &str) -> (Option<&str>, &str) {
+    let Some(rest) = raw.strip_prefix("## ") else {
+        return (None, raw);
+    };
+    /* 正常情况下 header 由 NUL 结束（`-z`）；个别版本用换行结束。取两者中更早的那个，
+       避免「换行结束的 header + NUL 结束的条目」被整体当成 header。 */
+    let nul = rest.find('\0');
+    let newline = rest.find('\n');
+    match (nul, newline) {
+        (Some(n), Some(l)) if l < n => (Some(&rest[..l]), &rest[l + 1..]),
+        (Some(n), _) => (Some(&rest[..n]), &rest[n + 1..]),
+        (None, Some(l)) => (Some(&rest[..l]), &rest[l + 1..]),
+        (None, None) => (Some(rest.trim_end_matches('\0')), ""),
+    }
+}
+
+fn unquote_branch(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        return trimmed[1..trimmed.len() - 1].to_string();
+    }
+    trimmed.to_string()
+}
+
+/// 解析 `##` header：返回 (branch, upstream, ahead, behind)。
+/// `HEAD (no branch)` 表示 detached；`[gone]` 表示上游已被删除，按无上游处理。
+fn parse_branch_header(header: &str) -> (Option<String>, Option<String>, Option<i64>, Option<i64>) {
+    let header = header.trim();
+    if let Some(rest) = header.strip_prefix("No commits yet on ") {
+        return (Some(unquote_branch(rest)), None, None, None);
+    }
+    if header == "HEAD (no branch)" {
+        return (None, None, None, None);
+    }
+    let (name_part, track_part) = match header.find(" [") {
+        Some(index) => (&header[..index], Some(header[index + 2..].trim_end_matches(']'))),
+        None => (header, None),
+    };
+    let (branch, upstream) = match name_part.split_once("...") {
+        Some((name, upstream)) => (unquote_branch(name), Some(unquote_branch(upstream))),
+        None => (unquote_branch(name_part), None),
+    };
+    let gone = track_part.is_some_and(|part| part.trim() == "gone");
+    let mut ahead = None;
+    let mut behind = None;
+    if let Some(track) = track_part.filter(|_| !gone) {
+        for part in track.split(',') {
+            let part = part.trim();
+            if let Some(rest) = part.strip_prefix("ahead ") {
+                ahead = rest.trim().parse().ok();
+            } else if let Some(rest) = part.strip_prefix("behind ") {
+                behind = rest.trim().parse().ok();
+            }
+        }
+    }
+    (Some(branch), upstream.filter(|_| !gone), ahead, behind)
+}
+
 /// 仓库总览：分支、HEAD、上游、变更列表（porcelain v1 -z 解析）。
+///
+/// CR-163：原实现为拿这些字段串行派生 5 个 `git.exe`（rev-parse ×3、status、rev-list），
+/// 打开/切换项目时与需求扫描、会话初始化争抢磁盘 I/O。现在合并为 2 个：
+/// 一次 `rev-parse --abbrev-ref HEAD HEAD` 取分支与提交，一次
+/// `status --porcelain=v1 --branch -z` 同时取变更、上游与 ahead/behind。
 #[tauri::command]
 pub async fn git_status(repo_path: String) -> Result<GitStatus, String> {
     let repo = find_repo(&repo_path)?;
-    let state_branch = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
-    if state_branch.is_err() {
+    let rev = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD", "HEAD"]).await;
+    let Ok(rev_out) = rev else {
         return Ok(GitStatus {
             repo_root: repo.to_string_lossy().to_string(),
             state: "error".into(),
@@ -89,41 +158,46 @@ pub async fn git_status(repo_path: String) -> Result<GitStatus, String> {
             behind: None,
             changes: vec![],
         });
-    }
-    let branch_out = state_branch.unwrap().trim().to_string();
-    let head = git(&repo, &["rev-parse", "HEAD"]).await.ok().map(|s| s.trim().to_string());
+    };
+    let mut rev_lines = rev_out.lines();
+    let branch_out = rev_lines.next().unwrap_or("").trim().to_string();
+    let head = rev_lines
+        .next()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty());
     let detached = branch_out == "HEAD";
     let status_raw = git(
         &repo,
-        &["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z"],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain=v1",
+            "--branch",
+            "-z",
+        ],
     )
     .await?;
-    let changes = parse_porcelain(&status_raw);
-    // 上游与 ahead/behind
-    let mut upstream = None;
-    let mut ahead = None;
-    let mut behind = None;
-    if !detached {
-        if let Ok(u) = git(&repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).await {
-            upstream = Some(u.trim().to_string());
-            if let Ok(ab) = git(
-                &repo,
-                &["rev-list", "--left-right", "--count", &format!("{}...HEAD", upstream.as_ref().unwrap())],
-            )
-            .await
-            {
-                let parts: Vec<&str> = ab.trim().split('\t').collect();
-                if parts.len() == 2 {
-                    behind = parts[0].parse().ok();
-                    ahead = parts[1].parse().ok();
-                }
-            }
-        }
-    }
+    let (header, entries) = split_branch_header(&status_raw);
+    let changes = parse_porcelain(entries);
+    let (branch_from_header, upstream, ahead, behind) = match header {
+        Some(header) if !detached => parse_branch_header(header),
+        _ => (None, None, None, None),
+    };
+    // header 缺失（异常输出）时保留 rev-parse 得到的分支，不丢基本信息。
+    let branch = if detached {
+        None
+    } else {
+        Some(branch_from_header.unwrap_or(branch_out))
+    };
     Ok(GitStatus {
         repo_root: repo.to_string_lossy().to_string(),
-        state: if detached { "detached".into() } else { "ready".into() },
-        branch: if detached { None } else { Some(branch_out) },
+        state: if detached {
+            "detached".into()
+        } else {
+            "ready".into()
+        },
+        branch,
         head_oid: head,
         upstream,
         ahead,
@@ -156,13 +230,7 @@ fn parse_porcelain(raw: &str) -> Vec<GitChange> {
                 x
             }
         });
-        let unstaged = (!untracked && y != ' ').then(|| {
-            if x == 'U' || y == 'U' {
-                'U'
-            } else {
-                y
-            }
-        });
+        let unstaged = (!untracked && y != ' ').then(|| if x == 'U' || y == 'U' { 'U' } else { y });
         changes.push(GitChange {
             path: path.to_string(),
             old_path,
@@ -211,10 +279,25 @@ pub async fn git_commit(repo_path: String, message: String) -> Result<String, St
 }
 
 #[tauri::command]
-pub async fn git_diff_file(repo_path: String, path: String, staged: bool) -> Result<String, String> {
+pub async fn git_diff_file(
+    repo_path: String,
+    path: String,
+    staged: bool,
+) -> Result<String, String> {
     let repo = find_repo(&repo_path)?;
     if staged {
-        git(&repo, &["-c", "core.quotepath=false", "diff", "--cached", "--", &path]).await
+        git(
+            &repo,
+            &[
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--cached",
+                "--",
+                &path,
+            ],
+        )
+        .await
     } else {
         git(&repo, &["-c", "core.quotepath=false", "diff", "--", &path]).await
     }
@@ -224,12 +307,20 @@ pub async fn git_diff_file(repo_path: String, path: String, staged: bool) -> Res
 #[tauri::command]
 pub async fn git_branches(repo_path: String) -> Result<Vec<BranchEntry>, String> {
     let repo = find_repo(&repo_path)?;
-    let current = git(&repo, &["branch", "--show-current"]).await?.trim().to_string();
+    let current = git(&repo, &["branch", "--show-current"])
+        .await?
+        .trim()
+        .to_string();
     let mut out = Vec::new();
     let local = git(
         &repo,
-        &["-c", "core.quotepath=false", "for-each-ref", "refs/heads",
-          "--format=%(refname:short)\t%(upstream:track)"],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "for-each-ref",
+            "refs/heads",
+            "--format=%(refname:short)\t%(upstream:track)",
+        ],
     )
     .await?;
     for line in local.lines() {
@@ -247,10 +338,19 @@ pub async fn git_branches(repo_path: String) -> Result<Vec<BranchEntry>, String>
     }
     let remote = git(
         &repo,
-        &["-c", "core.quotepath=false", "for-each-ref", "refs/remotes", "--format=%(refname:short)"],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "for-each-ref",
+            "refs/remotes",
+            "--format=%(refname:short)",
+        ],
     )
     .await?;
-    for name in remote.lines().filter(|l| !l.is_empty() && !l.ends_with("/HEAD")) {
+    for name in remote
+        .lines()
+        .filter(|l| !l.is_empty() && !l.ends_with("/HEAD"))
+    {
         out.push(BranchEntry {
             ahead: None,
             behind: None,
@@ -278,7 +378,11 @@ fn parse_track(track: &str) -> (Option<i64>, Option<i64>) {
 
 /// 切换分支；create=true 时新建。
 #[tauri::command]
-pub async fn git_switch_branch(repo_path: String, name: String, create: bool) -> Result<(), String> {
+pub async fn git_switch_branch(
+    repo_path: String,
+    name: String,
+    create: bool,
+) -> Result<(), String> {
     let repo = find_repo(&repo_path)?;
     if create {
         git(&repo, &["switch", "-c", &name]).await.map(|_| ())
@@ -316,7 +420,9 @@ pub async fn git_log(
         format!("--pretty=format:{}", fmt),
     ];
     // 指定分支：按该引用查询（单分支视图）。未指定时按 all 决定是否追全部引用。
-    let branch_filter = branch.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let branch_filter = branch
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     if let Some(name) = branch_filter.clone() {
         // 拒绝可能被 git 解释为选项的输入。
         if name.starts_with('-') || name.chars().any(|c| c.is_whitespace()) {
@@ -326,9 +432,13 @@ pub async fn git_log(
     } else if all.unwrap_or(false) {
         args.push("--all".into());
     }
-    if let Some(a) = author.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(a) = author
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         // 转义正则元字符，再作为子串进行不区分大小写匹配。
-        let escaped = a.replace('\\', "\\\\")
+        let escaped = a
+            .replace('\\', "\\\\")
             .replace('.', "\\.")
             .replace('*', "\\*")
             .replace('+', "\\+")
@@ -345,8 +455,19 @@ pub async fn git_log(
         args.push(format!("--author={}", escaped));
         args.push("--regexp-ignore-case".into());
     }
-    if let Some(s) = since.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        if s.chars().all(|c| c.is_ascii_digit() || c == '-' || c == ':' || c == 'T' || c == 'Z' || c == '+' || c == '.') {
+    if let Some(s) = since
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        if s.chars().all(|c| {
+            c.is_ascii_digit()
+                || c == '-'
+                || c == ':'
+                || c == 'T'
+                || c == 'Z'
+                || c == '+'
+                || c == '.'
+        }) {
             args.push(format!("--since={}", s));
         }
     }
@@ -388,16 +509,35 @@ fn parse_log(raw: &str) -> Vec<CommitEntry> {
 
 /// 某提交的文件清单（name-status + numstat 并行对齐）。
 #[tauri::command]
-pub async fn git_commit_files(repo_path: String, hash: String) -> Result<Vec<CommitFileEntry>, String> {
+pub async fn git_commit_files(
+    repo_path: String,
+    hash: String,
+) -> Result<Vec<CommitFileEntry>, String> {
     let repo = find_repo(&repo_path)?;
     let ns = git(
         &repo,
-        &["-c", "core.quotepath=false", "show", "--name-status", "-M", "--format=", &hash],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "show",
+            "--name-status",
+            "-M",
+            "--format=",
+            &hash,
+        ],
     )
     .await?;
     let num = git(
         &repo,
-        &["-c", "core.quotepath=false", "show", "--numstat", "-M", "--format=", &hash],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "show",
+            "--numstat",
+            "-M",
+            "--format=",
+            &hash,
+        ],
     )
     .await?;
     let mut out = Vec::new();
@@ -446,9 +586,10 @@ async fn network_prefix(
     repo: &Path,
     with_accel: bool,
 ) -> (Vec<String>, Vec<(String, String)>) {
-    let cfg = crate::commands::gitconfig::git_accel_get().unwrap_or(
-        crate::models::AccelConfig { enabled: false, url: String::new() },
-    );
+    let cfg = crate::commands::gitconfig::git_accel_get().unwrap_or(crate::models::AccelConfig {
+        enabled: false,
+        url: String::new(),
+    });
     let prefix = if with_accel {
         crate::commands::gitconfig::accel_args(cfg.enabled, &cfg.url)
     } else {
@@ -461,11 +602,15 @@ async fn network_prefix(
         .lines()
         .filter(|l| l.contains("(fetch)"))
         .filter_map(|l| l.split('\t').nth(1))
-        .filter_map(|rest| crate::commands::gitconfig::host_of_remote_url(rest.trim_end_matches("(fetch)").trim()))
+        .filter_map(|rest| {
+            crate::commands::gitconfig::host_of_remote_url(rest.trim_end_matches("(fetch)").trim())
+        })
         .collect();
     let mut counted: Vec<(String, String)> = Vec::new();
     for host in hosts.iter() {
-        let Some((user, token)) = crate::commands::gitconfig::load_credential(app, host) else { continue };
+        let Some((user, token)) = crate::commands::gitconfig::load_credential(app, host) else {
+            continue;
+        };
         let path = match managed_store_path(app) {
             Ok(p) => p,
             Err(_) => continue,
@@ -474,7 +619,10 @@ async fn network_prefix(
             continue;
         }
         // 每个主机两条配置：helper 指向受管 store，username 供 git 组装 Basic 认证头。
-        counted.push((format!("credential.https://{}.helper", host), format!("store --file={}", path.to_string_lossy())));
+        counted.push((
+            format!("credential.https://{}.helper", host),
+            format!("store --file={}", path.to_string_lossy()),
+        ));
         counted.push((format!("credential.https://{}.username", host), user));
     }
     if !counted.is_empty() {
@@ -501,7 +649,12 @@ fn ensure_store_entry(
     user: &str,
     token: &str,
 ) -> Result<(), String> {
-    let line = format!("https://{}:{}@{}\n", encode_userinfo(user), encode_userinfo(token), host);
+    let line = format!(
+        "https://{}:{}@{}\n",
+        encode_userinfo(user),
+        encode_userinfo(token),
+        host
+    );
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     if existing.lines().any(|l| l == line.trim_end()) {
         return Ok(());
@@ -513,7 +666,10 @@ fn ensure_store_entry(
         .map(|l| format!("{l}\n"))
         .collect();
     let next = format!("{kept}{line}");
-    let tmp = path.with_file_name(format!("git-credentials-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = path.with_file_name(format!(
+        "git-credentials-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
     let result = (|| {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -522,9 +678,13 @@ fn ensure_store_entry(
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&tmp).map_err(|_| "无法写入凭据文件".to_string())?;
-        file.write_all(next.as_bytes()).map_err(|_| "无法写入凭据文件".to_string())?;
-        file.sync_all().map_err(|_| "无法保存凭据文件".to_string())?;
+        let mut file = options
+            .open(&tmp)
+            .map_err(|_| "无法写入凭据文件".to_string())?;
+        file.write_all(next.as_bytes())
+            .map_err(|_| "无法写入凭据文件".to_string())?;
+        file.sync_all()
+            .map_err(|_| "无法保存凭据文件".to_string())?;
         drop(file);
         std::fs::rename(&tmp, path).map_err(|_| "无法替换凭据文件".to_string())
     })();
@@ -553,7 +713,11 @@ pub async fn git_fetch(app: tauri::AppHandle, repo_path: String) -> Result<(), S
     let repo = find_repo(&repo_path)?;
     let (prefix, envs) = network_prefix(&app, &repo, true).await;
     let mut args: Vec<String> = prefix;
-    args.extend(["fetch".to_string(), "--all".to_string(), "--prune".to_string()]);
+    args.extend([
+        "fetch".to_string(),
+        "--all".to_string(),
+        "--prune".to_string(),
+    ]);
     let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     git_with_env(&repo, &refs, &envs).await.map(|_| ())
 }
@@ -564,11 +728,19 @@ pub async fn git_pull_ff_only(app: tauri::AppHandle, repo_path: String) -> Resul
     // 更新 = fetch + ff-only 合并：两个动作都允许走加速读取。
     let (prefix, envs) = network_prefix(&app, &repo, true).await;
     let mut fetch_args: Vec<String> = prefix.clone();
-    fetch_args.extend(["fetch".to_string(), "--all".to_string(), "--prune".to_string()]);
+    fetch_args.extend([
+        "fetch".to_string(),
+        "--all".to_string(),
+        "--prune".to_string(),
+    ]);
     let fetch_refs: Vec<&str> = fetch_args.iter().map(|s| s.as_str()).collect();
     git_with_env(&repo, &fetch_refs, &envs).await?;
     let mut merge_args: Vec<String> = prefix;
-    merge_args.extend(["merge".to_string(), "--ff-only".to_string(), "@{u}".to_string()]);
+    merge_args.extend([
+        "merge".to_string(),
+        "--ff-only".to_string(),
+        "@{u}".to_string(),
+    ]);
     let merge_refs: Vec<&str> = merge_args.iter().map(|s| s.as_str()).collect();
     git_with_env(&repo, &merge_refs, &envs).await.map(|_| ())
 }
@@ -590,4 +762,61 @@ pub async fn git_branch_state(repo_path: String) -> Result<GitStatus, String> {
 #[allow(dead_code)]
 fn _unused(repo: &Path) {
     let _ = git_checked(repo, &["version"]);
+}
+
+#[cfg(test)]
+mod cr163_tests {
+    use super::{parse_branch_header, parse_porcelain, split_branch_header};
+
+    #[test]
+    fn branch_header_with_upstream_is_split_from_entries() {
+        let raw = "## main...origin/main [ahead 2, behind 3]\0 M src/a.rs\0?? notes.md\0";
+        let (header, entries) = split_branch_header(raw);
+        assert_eq!(header, Some("main...origin/main [ahead 2, behind 3]"));
+        let changes = parse_porcelain(entries);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].path, "src/a.rs");
+        assert!(changes[1].untracked);
+    }
+
+    #[test]
+    fn branch_header_tolerates_newline_terminator() {
+        let raw = "## main\n?? notes.md\0";
+        let (header, entries) = split_branch_header(raw);
+        assert_eq!(header, Some("main"));
+        assert_eq!(parse_porcelain(entries).len(), 1);
+    }
+
+    #[test]
+    fn parse_header_covers_diverged_no_upstream_and_detached() {
+        assert_eq!(
+            parse_branch_header("main...origin/main [ahead 2, behind 3]"),
+            (Some("main".into()), Some("origin/main".into()), Some(2), Some(3))
+        );
+        assert_eq!(
+            parse_branch_header("feature/x"),
+            (Some("feature/x".into()), None, None, None)
+        );
+        assert_eq!(
+            parse_branch_header("HEAD (no branch)"),
+            (None, None, None, None)
+        );
+        // 上游被删除（[gone]）按无上游处理，避免 UI 显示一个已不存在的分支。
+        assert_eq!(
+            parse_branch_header("main...origin/main [gone]"),
+            (Some("main".into()), None, None, None)
+        );
+        assert_eq!(
+            parse_branch_header("No commits yet on main"),
+            (Some("main".into()), None, None, None)
+        );
+    }
+
+    #[test]
+    fn status_without_branch_header_keeps_entries() {
+        let raw = " M src/a.rs\0";
+        let (header, entries) = split_branch_header(raw);
+        assert_eq!(header, None);
+        assert_eq!(parse_porcelain(entries).len(), 1);
+    }
 }

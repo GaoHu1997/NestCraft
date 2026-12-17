@@ -83,7 +83,9 @@ pub(super) fn capture_baseline_for_project(root: &Path, pid: &str) -> Result<Val
         store::authorized(conn, pid)?;
         let bound = store::project(conn, pid, None)?;
         if std::fs::canonicalize(&bound).map_err(|e| e.to_string())? != root {
-            return Err(format!("{ERROR}: baseline root not bound to requested project"));
+            return Err(format!(
+                "{ERROR}: baseline root not bound to requested project"
+            ));
         }
         Ok(bound)
     })?;
@@ -95,7 +97,9 @@ pub(super) fn capture_baseline_for_project(root: &Path, pid: &str) -> Result<Val
         if store::project(conn, pid, None)? != bound
             || std::fs::canonicalize(&bound).map_err(|e| e.to_string())? != root
         {
-            return Err(format!("{ERROR}: baseline project root changed during capture"));
+            return Err(format!(
+                "{ERROR}: baseline project root changed during capture"
+            ));
         }
         Ok(())
     })?;

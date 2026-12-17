@@ -21,7 +21,7 @@
 
 ## 3. 本次范围
 
-1. 新增平台工具 `subagent`（仅平台主代理可见、可调用），参数包括 `cli`（必填，`claude`/`codex`/`grok`）、`task`（必填，自包含任务说明）、`model`（可选）、`permission`（可选，默认 `agent`）。历史参数 `timeoutSec` 仅保留解析兼容。细则见 [BUG-035](BUG-035-会话CLI固定时长中断.md)。
+1. 新增平台工具 `subagent`（仅平台主代理可见、可调用），参数包括 `cli`（必填，`claude`/`codex`/`grok`）、`task`（必填，自包含任务说明）、`model`（可选）、`permission`（可选，省略时继承目标 CLI 已保存策略并受父轮上限约束；显式 `default` 不是继承）。历史参数 `timeoutSec` 仅保留解析兼容。细则见 [BUG-035](BUG-035-会话CLI固定时长中断.md)。
 2. **异步派发**：`subagent` 立即返回 `{status:"async_launched", agentId}`，子代理在后台运行，父轮不被阻塞。
 3. 配套四个工具（照 codex／ZCode／DSH 的同一套控制面）：`wait_subagent`（等待完成，默认 30s、上限 600s）、`list_subagents`（查看状态）、`stop_subagent`（停止）、`send_message`（运行中排队、结束后按 CLI 原生会话引用续接）。
 4. 子代理以会话所属项目根为工作目录；CLI 必须已在 SDK 管理中安装并启用，否则明确报错，不静默换 CLI。
@@ -70,10 +70,14 @@
 
 | 项 | 取值 | 依据 |
 | --- | --- | --- |
-| 默认权限档 | `agent`（codex workspace-write；claude acceptEdits） | 子代理需要能改项目内文件，但不默认全盘放开；`full` 保留给显式选择并沿用既有风险提示 |
+| 默认权限档 | 省略 permission，由宿主继承目标 CLI 已保存策略及可信父轮上限 | CR-144／AC-CR144-025-01 已替代原固定 agent 默认；显式 default 保持限制含义，模型不得自行填入默认或在拒绝后提权 |
 | 并发 | 异步派发，最多 10 个同时运行 | 参考 ZCode `ToolScheduler` 默认并发 10、codex `max_concurrent_threads_per_session`（≥1 可配置）、DSH 无固定上限；原「最多 4」无依据已删除。[调研](../调研/RESEARCH-016-子智能体异步派发参考调研.md) |
 | 等待 | `wait_subagent` 默认 30s、上限 600s，超时不停止 | 同 ZCode `TaskOutput` 的默认与上限 |
 | 工作目录 | 会话所属项目根 | 与 CLI 会话一致；无项目绑定则拒绝 |
+
+## BUG-STORY129-01：2026-12-16 失败可诊断与权限继承
+
+用户针对便携会话 `user-55ec2687ff674719810d919d87adab96` 明确选择修复软件。范围仅 FEAT-025／STORY-129：补失败时的本地安全技术记录，并消除模型把显式 default 误当继承的参数指导；不改变显式权限、不自动重放，不升级／降级 CLI、不部署。原始失败原因仍未知，诊断补丁不能冒称已修复 CLI 自身。新增验收见 [Story BUG-STORY129-01](../Plan/Story/STORY-129-平台主代理派发CLI子智能体.md#bug-story129-01claude-子代理失败诊断与默认权限2026-12-16)，方案与安全边界见 [LLD](../LLD/LLD-CR115-平台主代理派发CLI子智能体.md#bug-story129-01claude-启动失败诊断与权限继承2026-12-16)。无界面／数据库变更；stderr 原文仍不返回或落盘。
 
 ## 8. 变更记录
 

@@ -85,22 +85,45 @@ pub(crate) fn structure_issues(value: &Value) -> Vec<Value> {
             issues.push(json!({"field":"nodes","expected":format!("at least one {kind}")}));
         }
     }
-    let claims: BTreeSet<_> = value["claims"].as_array().into_iter().flatten()
-        .filter_map(|claim| claim["id"].as_str()).collect();
+    let claims: BTreeSet<_> = value["claims"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|claim| claim["id"].as_str())
+        .collect();
     let mut ids = BTreeSet::new();
     for (index, node) in nodes.iter().enumerate() {
         let path = format!("nodes[{index}]");
         if let Some(id) = node["localId"].as_str() {
-            if !ids.insert(id) { issues.push(json!({"field":format!("{path}.localId"),"expected":"globally unique localId"})); }
+            if !ids.insert(id) {
+                issues.push(
+                    json!({"field":format!("{path}.localId"),"expected":"globally unique localId"}),
+                );
+            }
         }
         let kind = node["kind"].as_str().unwrap_or("");
-        let parent = nodes.iter().find(|parent| parent["localId"] == node["parentLocalId"]);
-        let expected = match kind { "Epic" => None, "Feature" => Some("Epic"), "Story" => Some("Feature"), _ => Some("invalid") };
-        if expected.map_or(!node["parentLocalId"].is_null(), |kind| parent.map(|parent| parent["kind"].as_str()) != Some(Some(kind))) {
+        let parent = nodes
+            .iter()
+            .find(|parent| parent["localId"] == node["parentLocalId"]);
+        let expected = match kind {
+            "Epic" => None,
+            "Feature" => Some("Epic"),
+            "Story" => Some("Feature"),
+            _ => Some("invalid"),
+        };
+        if expected.map_or(!node["parentLocalId"].is_null(), |kind| {
+            parent.map(|parent| parent["kind"].as_str()) != Some(Some(kind))
+        }) {
             issues.push(json!({"field":format!("{path}.parentLocalId"),"expected":expected.unwrap_or("null")}));
         }
-        if node["provenance"] != "inferred" { issues.push(json!({"field":format!("{path}.provenance"),"expected":"inferred"})); }
-        if kind == "Feature" && !nodes.iter().any(|child| child["kind"] == "Story" && child["parentLocalId"] == node["localId"]) {
+        if node["provenance"] != "inferred" {
+            issues.push(json!({"field":format!("{path}.provenance"),"expected":"inferred"}));
+        }
+        if kind == "Feature"
+            && !nodes
+                .iter()
+                .any(|child| child["kind"] == "Story" && child["parentLocalId"] == node["localId"])
+        {
             issues.push(json!({"field":path,"expected":"Feature must have a child Story; move its scenarios into that Story"}));
         }
         let scenarios = node["scenarios"].as_array();
@@ -111,13 +134,23 @@ pub(crate) fn structure_issues(value: &Value) -> Vec<Value> {
             issues.push(json!({"field":format!("{path}.scenarios"),"expected":"[]; scenarios belong to child Story nodes only"}));
         }
         let mut check_refs = |field: String, references: &Value| {
-            if references.as_array().is_none_or(|values| values.is_empty() || values.iter().any(|id| !id.as_str().is_some_and(|id| claims.contains(id)))) {
-                issues.push(json!({"field":field,"expected":"nonempty references to existing claim ids"}));
+            if references.as_array().is_none_or(|values| {
+                values.is_empty()
+                    || values
+                        .iter()
+                        .any(|id| !id.as_str().is_some_and(|id| claims.contains(id)))
+            }) {
+                issues.push(
+                    json!({"field":field,"expected":"nonempty references to existing claim ids"}),
+                );
             }
         };
         check_refs(format!("{path}.claimIds"), &node["claimIds"]);
         for (scenario_index, scenario) in scenarios.into_iter().flatten().enumerate() {
-            check_refs(format!("{path}.scenarios[{scenario_index}].claimIds"), &scenario["claimIds"]);
+            check_refs(
+                format!("{path}.scenarios[{scenario_index}].claimIds"),
+                &scenario["claimIds"],
+            );
         }
     }
     issues.truncate(32);

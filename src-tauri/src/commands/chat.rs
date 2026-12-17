@@ -8,32 +8,32 @@
 //!
 //! 运行快照语义（CR-012）：会话开始时锁定 cli/model/effort；运行中禁止原地切换。
 
+use super::platform_turn_lifecycle as lifecycle;
 use crate::db;
 use crate::models::*;
 use regex::Regex;
-use super::platform_turn_lifecycle as lifecycle;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
-#[path = "chat_stats.rs"]
-pub(crate) mod stats;
+#[path = "chat_approval_history.rs"]
+mod approval_history;
 #[path = "chat_codex_dispatch.rs"]
 mod codex_dispatch;
-#[path = "chat_work_timing.rs"]
-mod work_timing;
 #[path = "chat_cr130.rs"]
 mod defaults;
+#[path = "external_chat/bridge.rs"]
+mod external_bridge;
+#[path = "chat_stats.rs"]
+pub(crate) mod stats;
 #[path = "chat_title.rs"]
 mod task_title;
 #[path = "chat_title_sidecar.rs"]
 mod title_sidecar;
-#[path = "chat_approval_history.rs"]
-mod approval_history;
-#[path = "external_chat/bridge.rs"]
-mod external_bridge;
+#[path = "chat_work_timing.rs"]
+mod work_timing;
 pub(crate) use defaults::stored_platform_permission;
 
 /// 每个注册项带独立 turn ID；旧任务的清理不得移除新代次。
@@ -45,11 +45,27 @@ struct RunningEntry {
 }
 static RUNNING: Mutex<BTreeMap<String, RunningEntry>> = Mutex::new(BTreeMap::new());
 /// CR-119：浏览器收栏守卫只读当前轮次，不改变会话执行状态。
-pub(crate) fn browser_turn(session:&str)->Option<String>{RUNNING.lock().ok().and_then(|r|r.get(session).map(|e|e.turn_id.clone()))}
-pub(crate) fn browser_cancelled(session:&str)->bool{RUNNING.lock().map(|r|r.get(session).is_some_and(|entry|*entry.abort.borrow())).unwrap_or(true)}
+pub(crate) fn browser_turn(session: &str) -> Option<String> {
+    RUNNING
+        .lock()
+        .ok()
+        .and_then(|r| r.get(session).map(|e| e.turn_id.clone()))
+}
+pub(crate) fn browser_cancelled(session: &str) -> bool {
+    RUNNING
+        .lock()
+        .map(|r| r.get(session).is_some_and(|entry| *entry.abort.borrow()))
+        .unwrap_or(true)
+}
 
 fn approval_turn(session: &str) -> Option<String> {
-    RUNNING.lock().ok()?.get(session).map(|entry| entry.approval_turn_id.as_ref().unwrap_or(&entry.turn_id).clone())
+    RUNNING.lock().ok()?.get(session).map(|entry| {
+        entry
+            .approval_turn_id
+            .as_ref()
+            .unwrap_or(&entry.turn_id)
+            .clone()
+    })
 }
 
 /// 产物scope只接宿主正在持有的同一轮取消信号；不存在或轮次不符时失败关闭。
@@ -57,7 +73,9 @@ pub(crate) fn image_scope_cancel(session: &str, turn: &str) -> Option<watch::Rec
     let running = RUNNING.lock().ok()?;
     let entry = running.get(session)?;
     let current = entry.approval_turn_id.as_deref().unwrap_or(&entry.turn_id);
-    if current != turn { return None; }
+    if current != turn {
+        return None;
+    }
     Some(entry.abort.subscribe())
 }
 
@@ -66,7 +84,9 @@ pub(crate) fn image_scope_cancel(session: &str, turn: &str) -> Option<watch::Rec
 pub(crate) fn test_turn_cancel_sender(session: &str, turn: &str) -> Option<watch::Sender<bool>> {
     let running = RUNNING.lock().ok()?;
     let entry = running.get(session)?;
-    if entry.approval_turn_id.as_deref().unwrap_or(&entry.turn_id) != turn { return None; }
+    if entry.approval_turn_id.as_deref().unwrap_or(&entry.turn_id) != turn {
+        return None;
+    }
     Some(entry.abort.clone())
 }
 
@@ -76,13 +96,22 @@ fn release_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, 
     }
 }
 
-pub(crate) struct RunningTurn { session_id: String, turn_id: String, platform_user_id: Option<String> }
+pub(crate) struct RunningTurn {
+    session_id: String,
+    turn_id: String,
+    platform_user_id: Option<String>,
+}
 impl RunningTurn {
-    fn turn_id(&self) -> &str { &self.turn_id }
+    fn turn_id(&self) -> &str {
+        &self.turn_id
+    }
     pub(crate) fn bind_platform_user(&mut self, user_id: &str) {
         self.platform_user_id = Some(user_id.to_owned());
         if let Ok(mut running) = RUNNING.lock() {
-            if let Some(entry) = running.get_mut(&self.session_id).filter(|entry| entry.turn_id == self.turn_id) {
+            if let Some(entry) = running
+                .get_mut(&self.session_id)
+                .filter(|entry| entry.turn_id == self.turn_id)
+            {
                 entry.approval_turn_id = Some(user_id.to_owned());
             }
         }
@@ -94,7 +123,10 @@ impl RunningTurn {
         }
     }
 
-    fn close_then_release(&self, close: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+    fn close_then_release(
+        &self,
+        close: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<bool, String> {
         let result = close();
         self.release();
         result
@@ -108,7 +140,12 @@ impl Drop for RunningTurn {
                     // Keep the DB -> RUNNING order and the DB guard through release.
                     // If this write fails, admission rejects the durable accepted row.
                     let _ = self.close_then_release(|| {
-                        lifecycle::interrupt_aborted(conn, &self.session_id, user_id, lifecycle::owner_epoch())
+                        lifecycle::interrupt_aborted(
+                            conn,
+                            &self.session_id,
+                            user_id,
+                            lifecycle::owner_epoch(),
+                        )
                     });
                     return;
                 }
@@ -118,35 +155,64 @@ impl Drop for RunningTurn {
     }
 }
 
-fn insert_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, entry: RunningEntry) -> Result<(), String> {
-    if running.contains_key(session_id) { return Err("会话已有进行中的发送，请等待或停止".into()); }
+fn insert_turn(
+    running: &mut BTreeMap<String, RunningEntry>,
+    session_id: &str,
+    entry: RunningEntry,
+) -> Result<(), String> {
+    if running.contains_key(session_id) {
+        return Err("会话已有进行中的发送，请等待或停止".into());
+    }
     running.insert(session_id.to_string(), entry);
     Ok(())
 }
 
-pub(crate) fn reserve_turn(session_id: &str) -> Result<(RunningTurn, watch::Receiver<bool>), String> {
+pub(crate) fn reserve_turn(
+    session_id: &str,
+) -> Result<(RunningTurn, watch::Receiver<bool>), String> {
     // 锁顺序统一 DB -> RUNNING，与修改/删除会话及项目更换根目录互斥。
     let guard = db::conn()?;
     reserve_turn_on(guard.as_ref().ok_or("db not initialized")?, session_id)
 }
 
-fn reserve_turn_on(conn: &rusqlite::Connection, session_id: &str) -> Result<(RunningTurn, watch::Receiver<bool>), String> {
-    let mut running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+fn reserve_turn_on(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+) -> Result<(RunningTurn, watch::Receiver<bool>), String> {
+    let mut running = RUNNING
+        .lock()
+        .map_err(|_| "会话运行状态不可用".to_string())?;
     if running.contains_key(session_id) {
         return Err("会话已有进行中的发送，请等待或停止".into());
     }
     lifecycle::require_settled_current_epoch(conn, session_id)?;
     let turn_id = new_id("turn");
     let (abort, receiver) = watch::channel(false);
-    insert_turn(&mut running, session_id, RunningEntry { turn_id: turn_id.clone(), approval_turn_id: None, abort })?;
-    Ok((RunningTurn { session_id: session_id.to_string(), turn_id, platform_user_id:None }, receiver))
+    insert_turn(
+        &mut running,
+        session_id,
+        RunningEntry {
+            turn_id: turn_id.clone(),
+            approval_turn_id: None,
+            abort,
+        },
+    )?;
+    Ok((
+        RunningTurn {
+            session_id: session_id.to_string(),
+            turn_id,
+            platform_user_id: None,
+        },
+        receiver,
+    ))
 }
 
 #[tauri::command]
 pub fn chat_status(id: String) -> bool {
-    if db::conn().and_then(|guard| {
-        require_user_session(guard.as_ref().ok_or("db not initialized")?, &id)
-    }).is_err() {
+    if db::conn()
+        .and_then(|guard| require_user_session(guard.as_ref().ok_or("db not initialized")?, &id))
+        .is_err()
+    {
         return false;
     }
     is_running(&id)
@@ -154,21 +220,37 @@ pub fn chat_status(id: String) -> bool {
 
 /// BUG-004：绑定派生用的运行态。锁失败时按「运行中」保守处理，宁可不显示阻塞也不误锁输入。
 pub(crate) fn is_running(session_id: &str) -> bool {
-    RUNNING.lock().map(|r| r.contains_key(session_id)).unwrap_or(true)
+    RUNNING
+        .lock()
+        .map(|r| r.contains_key(session_id))
+        .unwrap_or(true)
 }
 
-pub(crate) fn project_is_running(conn: &rusqlite::Connection, project_id: &str) -> Result<bool, String> {
-    let mut statement = conn.prepare("SELECT id FROM session WHERE projectId=?1").map_err(|e| e.to_string())?;
-    let rows = statement.query_map([project_id], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-    let ids = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
-    let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+pub(crate) fn project_is_running(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+) -> Result<bool, String> {
+    let mut statement = conn
+        .prepare("SELECT id FROM session WHERE projectId=?1")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([project_id], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let ids = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let running = RUNNING
+        .lock()
+        .map_err(|_| "会话运行状态不可用".to_string())?;
     Ok(ids.iter().any(|id| running.contains_key(id)))
 }
 
 struct DispatchHolder(Option<crate::commands::dispatch::DispatchConfig>);
 impl Drop for DispatchHolder {
     fn drop(&mut self) {
-        if let Some(config) = &self.0 { crate::commands::dispatch::cleanup(config); }
+        if let Some(config) = &self.0 {
+            crate::commands::dispatch::cleanup(config);
+        }
     }
 }
 
@@ -187,24 +269,45 @@ pub(crate) struct FeatureBinding {
 }
 
 /// CR-047：执行会话必须绑定本项目中可解析的唯一Feature；普通会话保持无Feature。
-pub(crate) fn resolve_execution_feature(conn: &rusqlite::Connection, project_id: Option<&str>, feature_id: Option<&str>) -> Result<FeatureBinding, String> {
+pub(crate) fn resolve_execution_feature(
+    conn: &rusqlite::Connection,
+    project_id: Option<&str>,
+    feature_id: Option<&str>,
+) -> Result<FeatureBinding, String> {
     let feature_id = feature_id.map(str::trim).filter(|value| !value.is_empty());
-    let Some(feature_id) = feature_id else { return Ok(FeatureBinding::default()); };
+    let Some(feature_id) = feature_id else {
+        return Ok(FeatureBinding::default());
+    };
     let project_id = project_id.ok_or("执行会话必须指定所属项目")?;
     let (kind, parent, title, hash): (String, Option<String>, String, String) = conn.query_row(
         "SELECT type, parentId, title, contentHash FROM requirement_index WHERE projectId=?1 AND entityId=?2",
         rusqlite::params![project_id, feature_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     ).map_err(|_| format!("执行特性 {feature_id} 不存在或不属于该项目"))?;
-    if kind != "feature" { return Err(format!("{feature_id} 不是特性（Feature），不能创建执行会话")); }
-    let parent = parent.ok_or_else(|| format!("特性 {feature_id} 缺少所属Epic；源关系不完整，不能创建执行会话"))?;
-    let parent_kind: String = conn.query_row(
-        "SELECT type FROM requirement_index WHERE projectId=?1 AND entityId=?2",
-        rusqlite::params![project_id, parent],
-        |row| row.get(0),
-    ).map_err(|_| format!("特性 {feature_id} 的父项 {parent} 不在本项目源索引中"))?;
-    if parent_kind != "epic" { return Err(format!("特性 {feature_id} 的父项 {parent} 不是Epic；源关系异常，不能创建执行会话")); }
-    Ok(FeatureBinding { feature_id: Some(feature_id.to_string()), feature_title: Some(title), feature_source_hash: Some(hash) })
+    if kind != "feature" {
+        return Err(format!(
+            "{feature_id} 不是特性（Feature），不能创建执行会话"
+        ));
+    }
+    let parent = parent
+        .ok_or_else(|| format!("特性 {feature_id} 缺少所属Epic；源关系不完整，不能创建执行会话"))?;
+    let parent_kind: String = conn
+        .query_row(
+            "SELECT type FROM requirement_index WHERE projectId=?1 AND entityId=?2",
+            rusqlite::params![project_id, parent],
+            |row| row.get(0),
+        )
+        .map_err(|_| format!("特性 {feature_id} 的父项 {parent} 不在本项目源索引中"))?;
+    if parent_kind != "epic" {
+        return Err(format!(
+            "特性 {feature_id} 的父项 {parent} 不是Epic；源关系异常，不能创建执行会话"
+        ));
+    }
+    Ok(FeatureBinding {
+        feature_id: Some(feature_id.to_string()),
+        feature_title: Some(title),
+        feature_source_hash: Some(hash),
+    })
 }
 
 fn session_row(row: &rusqlite::Row) -> rusqlite::Result<SessionMeta> {
@@ -215,8 +318,14 @@ fn session_row(row: &rusqlite::Row) -> rusqlite::Result<SessionMeta> {
 }
 
 // 调用方持有 RUNNING guard 时传入已核验的状态，防止重复获取同一把锁。
-fn session_row_with_running(row: &rusqlite::Row, id: String, running: bool) -> rusqlite::Result<SessionMeta> {
-    let session_role = row.get::<_, Option<String>>(16)?.unwrap_or_else(|| "ordinary".into());
+fn session_row_with_running(
+    row: &rusqlite::Row,
+    id: String,
+    running: bool,
+) -> rusqlite::Result<SessionMeta> {
+    let session_role = row
+        .get::<_, Option<String>>(16)?
+        .unwrap_or_else(|| "ordinary".into());
     // CR-037：绑定派生视图只含状态/原因/脱敏指纹/期望修订，原引用永不出后端。
     let thread_ref: Option<String> = row.get(17)?;
     let binding_revision: i64 = row.get(18)?;
@@ -226,7 +335,9 @@ fn session_row_with_running(row: &rusqlite::Row, id: String, running: bool) -> r
     let message_count: i64 = row.get(12)?;
     // BUG-003：绑定派生必须按运行通道分流；runner 列与 SessionMeta.runner 同源（下标 23）。
     let cli_id: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
-    let runner: String = row.get::<_, Option<String>>(23)?.unwrap_or_else(|| "cli".into());
+    let runner: String = row
+        .get::<_, Option<String>>(23)?
+        .unwrap_or_else(|| "cli".into());
     let binding = crate::commands::chat_binding::derive_view(
         &session_role,
         &runner,
@@ -299,11 +410,18 @@ fn user_session_predicate(conn: &rusqlite::Connection) -> Result<&'static str, S
 
 pub(crate) fn require_user_session(conn: &rusqlite::Connection, id: &str) -> Result<(), String> {
     let predicate = user_session_predicate(conn)?;
-    let visible: bool = conn.query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM session s WHERE s.id=?1 AND {predicate})"),
-        [id], |row| row.get(0),
-    ).map_err(|error| error.to_string())?;
-    if visible { Ok(()) } else { Err("会话不存在".into()) }
+    let visible: bool = conn
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM session s WHERE s.id=?1 AND {predicate})"),
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if visible {
+        Ok(())
+    } else {
+        Err("会话不存在".into())
+    }
 }
 
 #[tauri::command]
@@ -314,13 +432,22 @@ pub fn chat_sessions(project_id: Option<String>) -> Result<Vec<SessionMeta>, Str
     let sql = format!(
         "SELECT {} FROM session s WHERE {predicate} {} ORDER BY s.updatedAt DESC",
         SESSION_COLUMNS,
-        match &project_id { Some(_) => "AND s.projectId = ?1", None => "" }
+        match &project_id {
+            Some(_) => "AND s.projectId = ?1",
+            None => "",
+        }
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = if let Some(pid) = &project_id {
-        stmt.query_map([pid], session_row).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect()
+        stmt.query_map([pid], session_row)
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect()
     } else {
-        stmt.query_map([], session_row).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect()
+        stmt.query_map([], session_row)
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect()
     };
     Ok(rows)
 }
@@ -388,12 +515,17 @@ pub(crate) fn sessions_page_query(
 ) -> Result<SessionPage, String> {
     use rusqlite::types::Value;
 
-    let limit = limit.unwrap_or(SESSION_PAGE_DEFAULT).clamp(1, SESSION_PAGE_MAX);
+    let limit = limit
+        .unwrap_or(SESSION_PAGE_DEFAULT)
+        .clamp(1, SESSION_PAGE_MAX);
     // 纯空白等价于无关键词（命令层已 trim，这里再防御一次，便于单测直接调用）。
     let keyword = keyword.map(str::trim).filter(|k| !k.is_empty());
 
     let (scope_sql, scope_params): (&str, Vec<Value>) = match (project_id, server_id) {
-        (Some(p), Some(s)) => ("s.projectId = ? AND s.serverId = ?", vec![Value::Text(p.into()), Value::Text(s.into())]),
+        (Some(p), Some(s)) => (
+            "s.projectId = ? AND s.serverId = ?",
+            vec![Value::Text(p.into()), Value::Text(s.into())],
+        ),
         (Some(p), None) => ("s.projectId = ?", vec![Value::Text(p.into())]),
         (None, Some(s)) => ("s.serverId = ?", vec![Value::Text(s.into())]),
         (None, None) => ("s.projectId IS NULL AND s.serverId IS NULL", vec![]),
@@ -409,11 +541,18 @@ pub(crate) fn sessions_page_query(
     // 单连接 + Mutex 串行：两条查询之间没有并发写插入，total 与 items 同源。
     let total: i64 = {
         let sql = format!("SELECT COUNT(*) FROM session s WHERE {where_sql}");
-        conn.query_row(&sql, rusqlite::params_from_iter(where_params.iter()), |row| row.get(0))
-            .map_err(|e| e.to_string())?
+        conn.query_row(
+            &sql,
+            rusqlite::params_from_iter(where_params.iter()),
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?
     };
 
-    let mut list_sql = format!("SELECT {} FROM session s WHERE {where_sql}", SESSION_COLUMNS);
+    let mut list_sql = format!(
+        "SELECT {} FROM session s WHERE {where_sql}",
+        SESSION_COLUMNS
+    );
     let mut list_params = where_params;
     if let Some((pinned_at, updated_at, id)) = &cursor {
         list_sql.push_str(" AND (s.pinnedAt < ? OR (s.pinnedAt = ? AND s.updatedAt < ?) OR (s.pinnedAt = ? AND s.updatedAt = ? AND s.id < ?))");
@@ -447,7 +586,12 @@ pub(crate) fn sessions_page_query(
         None
     };
 
-    Ok(SessionPage { items, total, has_more, next_cursor })
+    Ok(SessionPage {
+        items,
+        total,
+        has_more,
+        next_cursor,
+    })
 }
 
 #[tauri::command]
@@ -462,19 +606,25 @@ pub fn chat_session_create(
     runner: Option<String>,
     ordinary_defaults: Option<bool>,
     permission_id: Option<String>,
-
 ) -> Result<SessionMeta, String> {
     let id = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        create_or_reuse_session(conn, SessionCreateOptions {
-            project_id: project_id.as_deref(), server_id: server_id.as_deref(),
-            cli_id: cli_id.as_deref(), provider_id: provider_id.as_deref(),
-            model_id: model_id.as_deref(), effort: effort.as_deref(),
-            feature_id: feature_id.as_deref(), runner: runner.as_deref(),
-            permission_id: permission_id.as_deref(),
-            ordinary_defaults: ordinary_defaults == Some(true),
-        })?
+        create_or_reuse_session(
+            conn,
+            SessionCreateOptions {
+                project_id: project_id.as_deref(),
+                server_id: server_id.as_deref(),
+                cli_id: cli_id.as_deref(),
+                provider_id: provider_id.as_deref(),
+                model_id: model_id.as_deref(),
+                effort: effort.as_deref(),
+                feature_id: feature_id.as_deref(),
+                runner: runner.as_deref(),
+                permission_id: permission_id.as_deref(),
+                ordinary_defaults: ordinary_defaults == Some(true),
+            },
+        )?
     };
     chat_session_get(id)
 }
@@ -493,8 +643,22 @@ struct SessionCreateOptions<'a> {
     ordinary_defaults: bool,
 }
 
-fn create_or_reuse_session(conn: &rusqlite::Connection, options: SessionCreateOptions<'_>) -> Result<String, String> {
-    let SessionCreateOptions { project_id, server_id, cli_id, provider_id, model_id, effort, feature_id, runner, permission_id, ordinary_defaults } = options;
+fn create_or_reuse_session(
+    conn: &rusqlite::Connection,
+    options: SessionCreateOptions<'_>,
+) -> Result<String, String> {
+    let SessionCreateOptions {
+        project_id,
+        server_id,
+        cli_id,
+        provider_id,
+        model_id,
+        effort,
+        feature_id,
+        runner,
+        permission_id,
+        ordinary_defaults,
+    } = options;
     super::external_chat::policy::require_active(cli_id)?;
     let binding = resolve_execution_feature(conn, project_id, feature_id)?;
     // CR-124：跨入口、分页与进程的原子草稿复用。已有草稿保留运行通道和权限。
@@ -507,13 +671,20 @@ fn create_or_reuse_session(conn: &rusqlite::Connection, options: SessionCreateOp
                 return Ok(existing);
             }
         }
-
     }
-    let role = if binding.feature_id.is_some() { "executor" } else { "ordinary" };
-    let title = binding.feature_id.as_ref().map(|id| match &binding.feature_title {
-        Some(name) => format!("执行 {id} · {name}"),
-        None => format!("执行 {id}"),
-    }).unwrap_or_else(|| "新会话".into());
+    let role = if binding.feature_id.is_some() {
+        "executor"
+    } else {
+        "ordinary"
+    };
+    let title = binding
+        .feature_id
+        .as_ref()
+        .map(|id| match &binding.feature_title {
+            Some(name) => format!("执行 {id} · {name}"),
+            None => format!("执行 {id}"),
+        })
+        .unwrap_or_else(|| "新会话".into());
     // CR-069：未传通道的既有调用继续默认为 CLI。
     let use_defaults = role == "ordinary" && ordinary_defaults;
     let runner = match runner {
@@ -523,20 +694,40 @@ fn create_or_reuse_session(conn: &rusqlite::Connection, options: SessionCreateOp
         Some("platform") => "platform",
         Some(other) => return Err(format!("未知会话运行通道：{other}")),
     };
-    let cli_id = if use_defaults && runner == "platform" { None } else { cli_id };
+    let cli_id = if use_defaults && runner == "platform" {
+        None
+    } else {
+        cli_id
+    };
     let default_choice = if use_defaults {
         let choice = match (provider_id, model_id) {
-            (Some(provider), Some(model)) => Some(defaults::ModelChoice { provider_id: provider.into(), model_id: model.into(), effort: effort.map(str::to_string) }),
+            (Some(provider), Some(model)) => Some(defaults::ModelChoice {
+                provider_id: provider.into(),
+                model_id: model.into(),
+                effort: effort.map(str::to_string),
+            }),
             _ => defaults::last_model(&tx)?,
         };
         defaults::initialize_model(&defaults::candidates(&tx)?, runner, cli_id, choice)
-    } else { None };
+    } else {
+        None
+    };
     let (provider_id, model_id, effort) = if use_defaults {
-        (default_choice.as_ref().map(|c| c.provider_id.as_str()), default_choice.as_ref().map(|c| c.model_id.as_str()), default_choice.as_ref().and_then(|c| c.effort.as_deref()))
-    } else { (provider_id, model_id, effort) };
+        (
+            default_choice.as_ref().map(|c| c.provider_id.as_str()),
+            default_choice.as_ref().map(|c| c.model_id.as_str()),
+            default_choice.as_ref().and_then(|c| c.effort.as_deref()),
+        )
+    } else {
+        (provider_id, model_id, effort)
+    };
     let permission_mode = if use_defaults {
         Some(defaults::default_permission(&tx, runner, cli_id)?)
-    } else { permission_id.map(|mode| session_permission_snapshot(runner, mode).map(str::to_string)).transpose()? };
+    } else {
+        permission_id
+            .map(|mode| session_permission_snapshot(runner, mode).map(str::to_string))
+            .transpose()?
+    };
     let id = new_id("user");
     let now = now_ms();
     tx.execute(
@@ -545,25 +736,36 @@ fn create_or_reuse_session(conn: &rusqlite::Connection, options: SessionCreateOp
         rusqlite::params![id, project_id, server_id, title, cli_id, provider_id, model_id, effort, now, binding.feature_id, binding.feature_title, binding.feature_source_hash, role, runner, permission_mode],
     )
     .map_err(|e| e.to_string())?;
-    if role == "ordinary" { task_title::initialize(&tx, &id, now)?; }
+    if role == "ordinary" {
+        task_title::initialize(&tx, &id, now)?;
+    }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(id)
 }
 
-fn reusable_project_draft(conn: &rusqlite::Connection, project: &str) -> Result<Option<String>, String> {
+fn reusable_project_draft(
+    conn: &rusqlite::Connection,
+    project: &str,
+) -> Result<Option<String>, String> {
     let predicate = user_session_predicate(conn)?;
-    let mut stmt = conn.prepare(&format!(
-        "SELECT s.id FROM session s WHERE s.projectId=?1 AND s.serverId IS NULL AND {predicate}
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT s.id FROM session s WHERE s.projectId=?1 AND s.serverId IS NULL AND {predicate}
          AND s.sessionRole='ordinary' AND s.featureId IS NULL AND s.nativeThreadRef IS NULL
          AND s.nativeConfirmedTurnId IS NULL
          AND NOT EXISTS(SELECT 1 FROM message m WHERE m.sessionId=s.id)
          AND NOT EXISTS(SELECT 1 FROM execution_session_turn t WHERE t.sessionId=s.id)
          ORDER BY (length(s.draft)>0) DESC,s.updatedAt DESC,s.id DESC"
-    )).map_err(|e| e.to_string())?;
-    let ids = stmt.query_map([project], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        ))
+        .map_err(|e| e.to_string())?;
+    let ids = stmt
+        .query_map([project], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
     for id in ids {
         let id = id.map_err(|e| e.to_string())?;
-        if !is_running(&id) && !super::chat_worktree::selected(conn, &id)? { return Ok(Some(id)); }
+        if !is_running(&id) && !super::chat_worktree::selected(conn, &id)? {
+            return Ok(Some(id));
+        }
     }
     Ok(None)
 }
@@ -591,7 +793,10 @@ pub(super) fn load_session(conn: &rusqlite::Connection, id: &str) -> Result<Sess
     .map_err(|e| e.to_string())
 }
 
-fn session_permission_snapshot<'a>(runner: &str, permission_id: &'a str) -> Result<&'a str, String> {
+fn session_permission_snapshot<'a>(
+    runner: &str,
+    permission_id: &'a str,
+) -> Result<&'a str, String> {
     let next = permission_id.trim();
     if runner == "platform" {
         return defaults::platform_snapshot(next);
@@ -605,27 +810,48 @@ fn session_permission_snapshot<'a>(runner: &str, permission_id: &'a str) -> Resu
 
 /// CR-104：把对应运行通道的会话权限档位持久化到 session，拒绝未知值。
 #[tauri::command]
-pub fn chat_session_set_permission(id: String, permission_id: String) -> Result<SessionMeta, String> {
+pub fn chat_session_set_permission(
+    id: String,
+    permission_id: String,
+) -> Result<SessionMeta, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     require_user_session(conn, &id)?;
-    let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
-    if running.contains_key(&id) { return Err("会话运行中或有待审操作，禁止修改执行配置".into()); }
+    let running = RUNNING
+        .lock()
+        .map_err(|_| "会话运行状态不可用".to_string())?;
+    if running.contains_key(&id) {
+        return Err("会话运行中或有待审操作，禁止修改执行配置".into());
+    }
     let sql = format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS);
-    let current = conn.query_row(&sql, [&id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
+    let current = conn
+        .query_row(&sql, [&id], |row| {
+            session_row_with_running(row, row.get(0)?, false)
+        })
+        .map_err(|e| e.to_string())?;
     let next = permission_id.trim();
     let stored = if current.runner == "platform" {
-        if current.session_role != "ordinary" { return Err("执行会话权限由执行计划决定".into()); }
+        if current.session_role != "ordinary" {
+            return Err("执行会话权限由执行计划决定".into());
+        }
         defaults::platform_snapshot(next)?
     } else {
-        validate_permission(current.cli_id.as_deref().ok_or("会话未选择 CLI")?, Some(next))?;
+        validate_permission(
+            current.cli_id.as_deref().ok_or("会话未选择 CLI")?,
+            Some(next),
+        )?;
         next
     };
     crate::commands::platform_agent::invalidate_approvals(&id);
-    conn.execute("UPDATE session SET permissionMode=?2 WHERE id=?1", rusqlite::params![id, stored])
-        .map_err(|e| e.to_string())?;
-    conn.query_row(&sql, [&id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())
-
+    conn.execute(
+        "UPDATE session SET permissionMode=?2 WHERE id=?1",
+        rusqlite::params![id, stored],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.query_row(&sql, [&id], |row| {
+        session_row_with_running(row, row.get(0)?, false)
+    })
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -646,24 +872,51 @@ pub fn chat_session_update(
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     require_user_session(conn, &id)?;
-    let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+    let running = RUNNING
+        .lock()
+        .map_err(|_| "会话运行状态不可用".to_string())?;
     if ordinary_configuration == Some(true) {
-        if running.contains_key(&id) { return Err("会话运行中或有待审操作，禁止修改执行配置".into()); }
+        if running.contains_key(&id) {
+            return Err("会话运行中或有待审操作，禁止修改执行配置".into());
+        }
         return configure_ordinary_session_with_expected(
-            conn, &id, runner, cli_id, provider_id, model_id, effort,
-            expected_provider_id.as_deref(), expected_model_id.as_deref(),
-        ).map(Some);
+            conn,
+            &id,
+            runner,
+            cli_id,
+            provider_id,
+            model_id,
+            effort,
+            expected_provider_id.as_deref(),
+            expected_model_id.as_deref(),
+        )
+        .map(Some);
     }
-    if cli_id.is_some() || provider_id.is_some() || model_id.is_some() || effort.is_some() || runner.is_some() {
+    if cli_id.is_some()
+        || provider_id.is_some()
+        || model_id.is_some()
+        || effort.is_some()
+        || runner.is_some()
+    {
         use rusqlite::OptionalExtension;
-        let current_cli: Option<String> = conn.query_row(
-            "SELECT cliId FROM session WHERE id=?1 AND COALESCE(runner,'cli')='cli'", [&id], |row| row.get(0),
-        ).optional().map_err(|e| e.to_string())?.flatten();
+        let current_cli: Option<String> = conn
+            .query_row(
+                "SELECT cliId FROM session WHERE id=?1 AND COALESCE(runner,'cli')='cli'",
+                [&id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
         super::external_chat::policy::require_active(current_cli.as_deref())?;
     }
     // 运行中禁止修改执行配置（运行快照锁定）
     if running.contains_key(&id)
-        && (cli_id.is_some() || provider_id.is_some() || model_id.is_some() || effort.is_some() || runner.is_some())
+        && (cli_id.is_some()
+            || provider_id.is_some()
+            || model_id.is_some()
+            || effort.is_some()
+            || runner.is_some())
     {
         return Err("会话运行中或有待审操作，禁止修改执行配置".into());
     }
@@ -709,46 +962,90 @@ pub fn chat_session_update(
         }
     }
     if expected_provider_id.is_some() || expected_model_id.is_some() {
-        let current: Option<defaults::ModelChoice> = conn.query_row(
-            "SELECT providerId,modelId,effort FROM session WHERE id=?1", [&id],
-            |row| {
-                let provider_id: Option<String> = row.get(0)?;
-                let model_id: Option<String> = row.get(1)?;
-                let effort: Option<String> = row.get(2)?;
-                Ok(provider_id.zip(model_id).map(|(provider_id, model_id)| defaults::ModelChoice {
-                    provider_id, model_id, effort,
-                }))
-            },
-        ).map_err(|e| e.to_string())?;
-        defaults::verify_expected_model(current.as_ref(), expected_provider_id.as_deref(), expected_model_id.as_deref())?;
+        let current: Option<defaults::ModelChoice> = conn
+            .query_row(
+                "SELECT providerId,modelId,effort FROM session WHERE id=?1",
+                [&id],
+                |row| {
+                    let provider_id: Option<String> = row.get(0)?;
+                    let model_id: Option<String> = row.get(1)?;
+                    let effort: Option<String> = row.get(2)?;
+                    Ok(provider_id.zip(model_id).map(|(provider_id, model_id)| {
+                        defaults::ModelChoice {
+                            provider_id,
+                            model_id,
+                            effort,
+                        }
+                    }))
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        defaults::verify_expected_model(
+            current.as_ref(),
+            expected_provider_id.as_deref(),
+            expected_model_id.as_deref(),
+        )?;
     }
     // 旧调用／执行会话不写普通模型记忆，但模型切换也不能把上一个模型的档位留给目标。
     let effort = if effort.is_none() && (provider_id.is_some() || model_id.is_some()) {
         let sql = format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS);
-        let current = conn.query_row(&sql, [&id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
+        let current = conn
+            .query_row(&sql, [&id], |row| {
+                session_row_with_running(row, row.get(0)?, false)
+            })
+            .map_err(|e| e.to_string())?;
         let choice = defaults::ModelChoice {
-            provider_id: provider_id.clone().or_else(|| current.provider_id.clone()).ok_or("请先选择可用模型")?,
-            model_id: model_id.clone().or_else(|| current.model_id.clone()).ok_or("请先选择可用模型")?,
+            provider_id: provider_id
+                .clone()
+                .or_else(|| current.provider_id.clone())
+                .ok_or("请先选择可用模型")?,
+            model_id: model_id
+                .clone()
+                .or_else(|| current.model_id.clone())
+                .ok_or("请先选择可用模型")?,
             effort: None,
         };
         let rows = defaults::candidates(conn)?;
-        let model = defaults::match_model(&rows, runner.as_deref().unwrap_or(&current.runner), cli_id.as_deref().or(current.cli_id.as_deref()), &choice)
-            .ok_or("会话模型已失效，请重新选择可用模型")?;
+        let model = defaults::match_model(
+            &rows,
+            runner.as_deref().unwrap_or(&current.runner),
+            cli_id.as_deref().or(current.cli_id.as_deref()),
+            &choice,
+        )
+        .ok_or("会话模型已失效，请重新选择可用模型")?;
         defaults::require_usable_efforts(model)?;
-        let previous = current.provider_id.zip(current.model_id).map(|(provider_id, model_id)| defaults::ModelChoice { provider_id, model_id, effort: current.effort });
-        let keep = previous.filter(|previous| defaults::same_model(previous, &choice)).and_then(|previous| previous.effort);
+        let previous = current
+            .provider_id
+            .zip(current.model_id)
+            .map(|(provider_id, model_id)| defaults::ModelChoice {
+                provider_id,
+                model_id,
+                effort: current.effort,
+            });
+        let keep = previous
+            .filter(|previous| defaults::same_model(previous, &choice))
+            .and_then(|previous| previous.effort);
         Some(defaults::normalize_effort(model, keep).unwrap_or_default())
-    } else { effort };
+    } else {
+        effort
+    };
     // COALESCE：None 表示保持原值；draft 传空串即清空
     // CR-047：featureId/featureTitle/featureSourceHash/sessionRole 不在更新白名单内，绑定不可改。
     let rename_tx = if title.is_some() {
-        Some(rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?)
-    } else { None };
+        Some(
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     let writer: &rusqlite::Connection = rename_tx.as_deref().unwrap_or(conn);
-    if title.is_some() { task_title::mark_manual(writer, &id)?; }
-    writer.execute(
-        "UPDATE session SET
+    if title.is_some() {
+        task_title::mark_manual(writer, &id)?;
+    }
+    writer
+        .execute(
+            "UPDATE session SET
             updatedAt = ?2,
             title = COALESCE(?3, title),
             draft = COALESCE(?4, draft),
@@ -759,23 +1056,41 @@ pub fn chat_session_update(
             unread = COALESCE(?9, unread),
             runner = COALESCE(?10, runner)
          WHERE id = ?1",
-        rusqlite::params![id, now_ms(), title, draft, cli_id, provider_id, model_id, effort, unread, runner],
-    )
-    .map_err(|e| e.to_string())?;
-    if let Some(tx) = rename_tx { tx.commit().map_err(|e| e.to_string())?; }
+            rusqlite::params![
+                id,
+                now_ms(),
+                title,
+                draft,
+                cli_id,
+                provider_id,
+                model_id,
+                effort,
+                unread,
+                runner
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if let Some(tx) = rename_tx {
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     Ok(None)
 }
 
 /// CR-141：本地摘要和条件写入独立于主轮答复结算，失败不回滚任务结果。
 #[tauri::command]
-pub fn chat_session_generate_title(app: tauri::AppHandle, id: String) -> Result<SessionMeta, String> {
+pub fn chat_session_generate_title(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<SessionMeta, String> {
     let generated = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         require_user_session(conn, &id)?;
         task_title::generate(conn, &id, now_ms(), task_title::Source::Retry)?.is_some()
     };
-    if generated { title_sidecar::start(app, id.clone()); }
+    if generated {
+        title_sidecar::start(app, id.clone());
+    }
     chat_session_get(id)
 }
 
@@ -791,7 +1106,9 @@ pub(crate) fn start_title_backfill(app: tauri::AppHandle) {
                     let conn = guard.as_ref().ok_or("会话数据库不可用")?;
                     task_title::backfill_candidates(conn, &after, 20)?
                 };
-                if ids.is_empty() { return Ok(()); }
+                if ids.is_empty() {
+                    return Ok(());
+                }
                 let mut changed = Vec::new();
                 for id in ids {
                     let result = {
@@ -801,37 +1118,66 @@ pub(crate) fn start_title_backfill(app: tauri::AppHandle) {
                     };
                     match result {
                         Ok(Some(_)) => changed.push(id.clone()),
-                        Ok(None) => {},
+                        Ok(None) => {}
                         Err(error) => eprintln!("[BUG-047] 历史标题补齐暂未写入：{error}"),
                     }
                     after = id;
                 }
-                if !changed.is_empty() { let _ = app.emit("chat-history-titles-saved", changed); }
+                if !changed.is_empty() {
+                    let _ = app.emit("chat-history-titles-saved", changed);
+                }
                 std::thread::yield_now();
             }
         };
-        if let Err(error) = run() { eprintln!("[BUG-047] 历史标题补齐中断：{error}"); }
+        if let Err(error) = run() {
+            eprintln!("[BUG-047] 历史标题补齐中断：{error}");
+        }
     });
 }
 
 /// CR-130：配置和全局模型偏好在同一事务提交，回执读取同一快照。
 #[cfg(test)]
 fn configure_ordinary_session(
-    conn: &rusqlite::Connection, id: &str, runner: Option<String>, cli_id: Option<String>,
-    provider_id: Option<String>, model_id: Option<String>, effort: Option<String>,
+    conn: &rusqlite::Connection,
+    id: &str,
+    runner: Option<String>,
+    cli_id: Option<String>,
+    provider_id: Option<String>,
+    model_id: Option<String>,
+    effort: Option<String>,
 ) -> Result<SessionMeta, String> {
-    configure_ordinary_session_with_expected(conn, id, runner, cli_id, provider_id, model_id, effort, None, None)
+    configure_ordinary_session_with_expected(
+        conn,
+        id,
+        runner,
+        cli_id,
+        provider_id,
+        model_id,
+        effort,
+        None,
+        None,
+    )
 }
 
 fn configure_ordinary_session_with_expected(
-    conn: &rusqlite::Connection, id: &str, runner: Option<String>, cli_id: Option<String>,
-    provider_id: Option<String>, model_id: Option<String>, effort: Option<String>,
-    expected_provider_id: Option<&str>, expected_model_id: Option<&str>,
+    conn: &rusqlite::Connection,
+    id: &str,
+    runner: Option<String>,
+    cli_id: Option<String>,
+    provider_id: Option<String>,
+    model_id: Option<String>,
+    effort: Option<String>,
+    expected_provider_id: Option<&str>,
+    expected_model_id: Option<&str>,
 ) -> Result<SessionMeta, String> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let sql = format!("SELECT {} FROM session s WHERE s.id=?1", SESSION_COLUMNS);
-    let current = tx.query_row(&sql, [id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
+    let current = tx
+        .query_row(&sql, [id], |row| {
+            session_row_with_running(row, row.get(0)?, false)
+        })
+        .map_err(|e| e.to_string())?;
     if current.session_role != "ordinary" || current.feature_id.is_some() {
         return Err("该会话不使用普通会话默认设置".into());
     }
@@ -846,7 +1192,8 @@ fn configure_ordinary_session_with_expected(
         _ => return Err("未知会话运行通道".into()),
     };
     super::external_chat::policy::require_active(target_cli)?;
-    let switching = current_runner != target_runner || target_runner == "cli" && target_cli != current.cli_id.as_deref();
+    let switching = current_runner != target_runner
+        || target_runner == "cli" && target_cli != current.cli_id.as_deref();
     if switching {
         let bound: bool = tx.query_row("SELECT nativeThreadRef IS NOT NULL OR nativeConfirmedTurnId IS NOT NULL FROM session WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
         if current.message_count > 0 || bound {
@@ -860,28 +1207,53 @@ fn configure_ordinary_session_with_expected(
         }
     }
     let explicit_model = provider_id.is_some() || model_id.is_some() || effort.is_some();
-    let current_model = current.provider_id.clone().zip(current.model_id.clone())
-        .map(|(provider_id, model_id)| defaults::ModelChoice { provider_id, model_id, effort: current.effort.clone() });
-    defaults::verify_expected_model(current_model.as_ref(), expected_provider_id, expected_model_id)?;
+    let current_model = current
+        .provider_id
+        .clone()
+        .zip(current.model_id.clone())
+        .map(|(provider_id, model_id)| defaults::ModelChoice {
+            provider_id,
+            model_id,
+            effort: current.effort.clone(),
+        });
+    defaults::verify_expected_model(
+        current_model.as_ref(),
+        expected_provider_id,
+        expected_model_id,
+    )?;
     let choice = if explicit_model {
         let has_explicit_effort = effort.is_some();
         let mut choice = defaults::ModelChoice {
-            provider_id: provider_id.or_else(|| current.provider_id.clone()).ok_or("请先选择可用模型")?,
-            model_id: model_id.or_else(|| current.model_id.clone()).ok_or("请先选择可用模型")?,
+            provider_id: provider_id
+                .or_else(|| current.provider_id.clone())
+                .ok_or("请先选择可用模型")?,
+            model_id: model_id
+                .or_else(|| current.model_id.clone())
+                .ok_or("请先选择可用模型")?,
             effort: effort.filter(|s| !s.is_empty()),
         };
         let models = defaults::candidates(&tx)?;
-        let model = defaults::match_model(&models, target_runner, target_cli, &choice).ok_or("会话模型已失效，请重新选择可用模型")?;
+        let model = defaults::match_model(&models, target_runner, target_cli, &choice)
+            .ok_or("会话模型已失效，请重新选择可用模型")?;
         defaults::require_usable_efforts(model)?;
-        if choice.effort.as_deref().is_some_and(|value| !defaults::supports_effort(model, value)) {
+        if choice
+            .effort
+            .as_deref()
+            .is_some_and(|value| !defaults::supports_effort(model, value))
+        {
             return Err("思考档位已失效，请重新选择".into());
         }
         // 切模型只提交身份：同模型保持当前有效档位，切回其它模型恢复各自记忆。
         // 显式选择档位才覆盖该模型的记忆；读取历史和仅变更权限不会进入这里。
         let selected_effort = if has_explicit_effort {
             choice.effort.clone()
-        } else if current_model.as_ref().is_some_and(|current| defaults::same_model(current, &choice)) {
-            current_model.as_ref().and_then(|current| current.effort.clone())
+        } else if current_model
+            .as_ref()
+            .is_some_and(|current| defaults::same_model(current, &choice))
+        {
+            current_model
+                .as_ref()
+                .and_then(|current| current.effort.clone())
         } else {
             defaults::remembered_model(&tx, &choice)?.and_then(|remembered| remembered.effort)
         };
@@ -889,15 +1261,33 @@ fn configure_ordinary_session_with_expected(
         defaults::remember_selection(&tx, &choice, has_explicit_effort)?;
         Some(choice)
     } else if switching {
-        defaults::initialize_model(&defaults::candidates(&tx)?, target_runner, target_cli, current_model)
-    } else { current_model };
-    let permission = if switching { Some(defaults::default_permission(&tx, target_runner, target_cli)?) }
-        else { current.permission_mode.clone() };
+        defaults::initialize_model(
+            &defaults::candidates(&tx)?,
+            target_runner,
+            target_cli,
+            current_model,
+        )
+    } else {
+        current_model
+    };
+    let permission = if switching {
+        Some(defaults::default_permission(
+            &tx,
+            target_runner,
+            target_cli,
+        )?)
+    } else {
+        current.permission_mode.clone()
+    };
     tx.execute("UPDATE session SET updatedAt=?2, runner=?3, cliId=?4, providerId=?5, modelId=?6, effort=?7, permissionMode=?8 WHERE id=?1",
         rusqlite::params![id, now_ms(), target_runner, target_cli, choice.as_ref().map(|m| &m.provider_id),
             choice.as_ref().map(|m| &m.model_id), choice.as_ref().and_then(|m| m.effort.as_deref()), permission])
         .map_err(|e| e.to_string())?;
-    let updated = tx.query_row(&sql, [id], |row| session_row_with_running(row, row.get(0)?, false)).map_err(|e| e.to_string())?;
+    let updated = tx
+        .query_row(&sql, [id], |row| {
+            session_row_with_running(row, row.get(0)?, false)
+        })
+        .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(updated)
 }
@@ -907,7 +1297,9 @@ pub fn chat_session_delete(id: String) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     require_user_session(conn, &id)?;
-    let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+    let running = RUNNING
+        .lock()
+        .map_err(|_| "会话运行状态不可用".to_string())?;
     if running.contains_key(&id) {
         return Err("会话运行中，先停止再删除".into());
     }
@@ -916,8 +1308,13 @@ pub fn chat_session_delete(id: String) -> Result<(), String> {
     super::external_chat::ledger::forget_session(&tx, &id)?;
     task_title::mark_manual(&tx, &id)?;
     approval_history::forget(&tx, &id)?;
-    tx.execute("DELETE FROM setting_default WHERE scope=?1 AND key='chat.title.source.v1'", [format!("session:{id}")]).map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM session WHERE id=?1", [&id]).map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM setting_default WHERE scope=?1 AND key='chat.title.source.v1'",
+        [format!("session:{id}")],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM session WHERE id=?1", [&id])
+        .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -934,7 +1331,10 @@ pub fn chat_session_pin(id: String, pinned: bool) -> Result<SessionMeta, String>
         require_user_session(conn, &id)?;
         let value = if pinned { now_ms() } else { 0 };
         let changed = conn
-            .execute("UPDATE session SET pinnedAt=?1 WHERE id=?2", rusqlite::params![value, &id])
+            .execute(
+                "UPDATE session SET pinnedAt=?1 WHERE id=?2",
+                rusqlite::params![value, &id],
+            )
             .map_err(|e| e.to_string())?;
         if changed == 0 {
             return Err("会话不存在".into());
@@ -951,7 +1351,9 @@ pub fn chat_session_fork(id: String) -> Result<SessionMeta, String> {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         {
-            let running = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?;
+            let running = RUNNING
+                .lock()
+                .map_err(|_| "会话运行状态不可用".to_string())?;
             if running.contains_key(&id) {
                 return Err("会话正在运行，结束或停止后再分叉".into());
             }
@@ -989,7 +1391,9 @@ fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String>
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let interruptions: BTreeMap<_, _> = lifecycle::interrupted_for_session(&tx, id)?
-        .into_iter().map(|record| (record.turn_id.clone(), record)).collect();
+        .into_iter()
+        .map(|record| (record.turn_id.clone(), record))
+        .collect();
     tx.execute(
         "INSERT INTO session (id, projectId, serverId, title, cliId, providerId, modelId, effort, draft, unread, createdAt, updatedAt, featureId, featureTitle, featureSourceHash, sessionRole, nativeBindingRevision, runner, permissionMode)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'',NULL,?9,?9,?10,?11,?12,'ordinary',0,?13,?14)",
@@ -1001,8 +1405,26 @@ fn fork_session(conn: &rusqlite::Connection, id: &str) -> Result<String, String>
         let mut stmt = tx
             .prepare("SELECT id, role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
             .map_err(|e| e.to_string())?;
-        let rows: Vec<(String, String, String, Option<String>, Option<String>, Option<String>, i64)> = stmt
-            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)))
+        let rows: Vec<(
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+        )> = stmt
+            .query_map([id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
             .map_err(|e| e.to_string())?
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?;
@@ -1030,7 +1452,11 @@ pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
     let conn = guard.as_ref().ok_or("db not initialized")?;
     require_user_session(conn, &session_id)?;
     let mut messages = load_messages(conn, &session_id)?;
-    messages.extend(approval_history::messages(conn, &session_id, approval_turn(&session_id).as_deref())?);
+    messages.extend(approval_history::messages(
+        conn,
+        &session_id,
+        approval_turn(&session_id).as_deref(),
+    )?);
     messages.sort_by_key(|message| message.created_at);
     let legacy_timing = work_timing::legacy_timing_input(conn, &session_id, &messages);
     drop(guard);
@@ -1040,10 +1466,15 @@ pub fn chat_messages(session_id: String) -> Result<Vec<ChatMessage>, String> {
     Ok(messages)
 }
 
-pub(super) fn load_messages(conn: &rusqlite::Connection, session_id: &str) -> Result<Vec<ChatMessage>, String> {
+pub(super) fn load_messages(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+) -> Result<Vec<ChatMessage>, String> {
     lifecycle::reconcile_old_epoch(conn, session_id, lifecycle::owner_epoch())?;
     let interrupted: BTreeMap<_, _> = lifecycle::interrupted_for_session(conn, session_id)?
-        .into_iter().map(|record|(record.turn_id.clone(),record)).collect();
+        .into_iter()
+        .map(|record| (record.turn_id.clone(), record))
+        .collect();
     let mut stmt = conn
         .prepare("SELECT id, sessionId, role, content, metaJson, refsJson, gitContextJson, createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt, rowid")
         .map_err(|e| e.to_string())?;
@@ -1061,12 +1492,16 @@ pub(super) fn load_messages(conn: &rusqlite::Connection, session_id: &str) -> Re
             })
         })
         .map_err(|e| e.to_string())?;
-    let rows=rows.filter_map(|r|r.ok()).collect::<Vec<_>>();
-    let mut messages=Vec::with_capacity(rows.len()+interrupted.len());
+    let rows = rows.filter_map(|r| r.ok()).collect::<Vec<_>>();
+    let mut messages = Vec::with_capacity(rows.len() + interrupted.len());
     for message in rows {
-        let turn=if message.role=="user" {interrupted.get(&message.id)} else {None};
+        let turn = if message.role == "user" {
+            interrupted.get(&message.id)
+        } else {
+            None
+        };
         messages.push(message.clone());
-        if let Some(record)=turn {
+        if let Some(record) = turn {
             messages.push(lifecycle::projection_message(conn, session_id, record)?);
         }
     }
@@ -1080,7 +1515,11 @@ pub fn chat_abort(session_id: String) -> Result<(), String> {
         require_user_session(guard.as_ref().ok_or("db not initialized")?, &session_id)?;
     }
     crate::commands::model_routing_gateway::cancel_session(&session_id);
-    if let Some(entry) = RUNNING.lock().map_err(|_| "会话运行状态不可用".to_string())?.get(&session_id) {
+    if let Some(entry) = RUNNING
+        .lock()
+        .map_err(|_| "会话运行状态不可用".to_string())?
+        .get(&session_id)
+    {
         let _ = entry.abort.send(true);
     }
     crate::commands::platform_agent::invalidate_approvals(&session_id);
@@ -1089,18 +1528,31 @@ pub fn chat_abort(session_id: String) -> Result<(), String> {
 
 /// 一次性工具审批。请求只在当前运行实例存活时有效。
 #[tauri::command]
-pub fn chat_approve_tool(session_id: String, request_id: String, decision: String, turn_id: Option<String>, tool_id: Option<String>) -> Result<(), String> {
+pub fn chat_approve_tool(
+    session_id: String,
+    request_id: String,
+    decision: String,
+    turn_id: Option<String>,
+    tool_id: Option<String>,
+) -> Result<(), String> {
     {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         require_user_session(conn, &session_id)?;
         let active_turn = approval_turn(&session_id).ok_or("该审批原轮已结束")?;
         match (turn_id.as_deref(), tool_id.as_deref()) {
-            (Some(turn), Some(tool)) if turn == active_turn => approval_history::require_pending(conn, &session_id, turn, tool, &request_id)?,
+            (Some(turn), Some(tool)) if turn == active_turn => {
+                approval_history::require_pending(conn, &session_id, turn, tool, &request_id)?
+            }
             (Some(_), _) | (_, Some(_)) => return Err("该审批不属于当前轮次或原工具调用".into()),
             (None, None) => {
                 // 兼容原三字段IPC调用。即使调用方未传轮次，也必须匹配宿主当前轮的留存请求。
-                approval_history::require_pending_request(conn, &session_id, &active_turn, &request_id)?;
+                approval_history::require_pending_request(
+                    conn,
+                    &session_id,
+                    &active_turn,
+                    &request_id,
+                )?;
             }
         }
     }
@@ -1115,24 +1567,46 @@ pub fn chat_approve_tool(session_id: String, request_id: String, decision: Strin
         super::platform_agent::answer_platform_approval(&session_id, &request_id, &decision)
     } else if request_id.starts_with("external-approval-") {
         external_bridge::answer(&session_id, &request_id, &decision)
-    } else { super::grok::answer(&session_id, &request_id, &decision) }
-
+    } else {
+        super::grok::answer(&session_id, &request_id, &decision)
+    }
 }
 
 /// Trusted UI query/reconciliation. Never part of the AI tool registry.
 #[tauri::command]
-pub fn chat_platform_operations(session_id:String)->Result<Vec<serde_json::Value>,String>{
-    if chat_session_get(session_id.clone())?.runner!="platform"{return Err("仅平台助理会话支持操作对账".into());}
-    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-    crate::commands::platform_agent::unknown_operations(conn,&session_id)
+pub fn chat_platform_operations(session_id: String) -> Result<Vec<serde_json::Value>, String> {
+    if chat_session_get(session_id.clone())?.runner != "platform" {
+        return Err("仅平台助理会话支持操作对账".into());
+    }
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    crate::commands::platform_agent::unknown_operations(conn, &session_id)
 }
 #[tauri::command]
-pub fn chat_platform_operation_reconcile(session_id:String,turn_id:String,operation_hash:String,evidence:String,confirmed:bool)->Result<(),String>{
-    if chat_session_get(session_id.clone())?.runner!="platform"{return Err("仅平台助理会话支持操作对账".into());}
-    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
-    let running=RUNNING.lock().map_err(|_|"会话运行状态不可用")?;
-    if running.contains_key(&session_id){return Err("会话仍在执行，请先停止并等待本轮结束".into());}
-    crate::commands::platform_agent::reconcile_operation(conn,&session_id,&turn_id,&operation_hash,&evidence,confirmed)
+pub fn chat_platform_operation_reconcile(
+    session_id: String,
+    turn_id: String,
+    operation_hash: String,
+    evidence: String,
+    confirmed: bool,
+) -> Result<(), String> {
+    if chat_session_get(session_id.clone())?.runner != "platform" {
+        return Err("仅平台助理会话支持操作对账".into());
+    }
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    let running = RUNNING.lock().map_err(|_| "会话运行状态不可用")?;
+    if running.contains_key(&session_id) {
+        return Err("会话仍在执行，请先停止并等待本轮结束".into());
+    }
+    crate::commands::platform_agent::reconcile_operation(
+        conn,
+        &session_id,
+        &turn_id,
+        &operation_hash,
+        &evidence,
+        confirmed,
+    )
 }
 
 // ---------- 发送 ----------
@@ -1150,11 +1624,20 @@ pub async fn chat_send(
     let title_app = app.clone();
     let channel = tauri::ipc::Channel::<serde_json::Value>::new(move |body| {
         let mut event = match body {
-            tauri::ipc::InvokeResponseBody::Json(raw) => serde_json::from_str::<serde_json::Value>(&raw)
-                .map_err(|error| tauri::Error::Io(std::io::Error::other(error.to_string())))?,
-            _ => return Err(tauri::Error::Io(std::io::Error::other("会话通知必须为JSON"))),
+            tauri::ipc::InvokeResponseBody::Json(raw) => {
+                serde_json::from_str::<serde_json::Value>(&raw)
+                    .map_err(|error| tauri::Error::Io(std::io::Error::other(error.to_string())))?
+            }
+            _ => {
+                return Err(tauri::Error::Io(std::io::Error::other(
+                    "会话通知必须为JSON",
+                )))
+            }
         };
-        if matches!(event["type"].as_str(), Some("approvalRequest" | "approvalSettled")) {
+        if matches!(
+            event["type"].as_str(),
+            Some("approvalRequest" | "approvalSettled")
+        ) {
             let saved = (|| {
                 let turn = approval_turn(&event_session).ok_or("审批原轮已结束")?;
                 let guard = db::conn()?;
@@ -1164,7 +1647,9 @@ pub async fn chat_send(
             if let Err(error) = saved {
                 eprintln!("[CR-141] 审批历史保存失败：{error}");
                 if event["type"] == "approvalRequest" {
-                    return Err(tauri::Error::Io(std::io::Error::other("审批请求未能可靠留存，操作未执行")));
+                    return Err(tauri::Error::Io(std::io::Error::other(
+                        "审批请求未能可靠留存，操作未执行",
+                    )));
                 }
             }
         }
@@ -1173,7 +1658,12 @@ pub async fn chat_send(
                 let generated = (|| {
                     let guard = db::conn()?;
                     let conn = guard.as_ref().ok_or("会话数据库不可用")?;
-                    task_title::generate(conn, &event_session, now_ms(), task_title::Source::Accepted(id))
+                    task_title::generate(
+                        conn,
+                        &event_session,
+                        now_ms(),
+                        task_title::Source::Accepted(id),
+                    )
                 })();
                 match generated {
                     Ok(title) => event["generatedTitle"] = serde_json::json!(title),
@@ -1183,7 +1673,9 @@ pub async fn chat_send(
         }
         let accepted = event["type"] == "turnAccepted" && event["generatedTitle"].is_string();
         let sent = channel.send(event);
-        if accepted { title_sidecar::start(title_app.clone(), event_session.clone()); }
+        if accepted {
+            title_sidecar::start(title_app.clone(), event_session.clone());
+        }
         sent
     });
     // CR-069：平台通道分流。必须在任何 CLI 校验之前判定；runner=cli 走下方既有实现，一行不改。
@@ -1193,7 +1685,11 @@ pub async fn chat_send(
         let conn = guard.as_ref().ok_or("db not initialized")?;
         require_user_session(conn, &payload.session_id)?;
         let runner: Option<String> = conn
-            .query_row("SELECT runner FROM session WHERE id=?1", [&payload.session_id], |r| r.get(0))
+            .query_row(
+                "SELECT runner FROM session WHERE id=?1",
+                [&payload.session_id],
+                |r| r.get(0),
+            )
             .map_err(|_| "会话不存在".to_string())?;
         runner.as_deref().unwrap_or("cli") == "platform"
     };
@@ -1201,42 +1697,75 @@ pub async fn chat_send(
         if payload.attachments.iter().any(|a| a.image_base64.is_some()) {
             return Err("平台模型通道暂不支持发送图片".into());
         }
-        return crate::commands::platform_agent::send_platform(app, payload, channel, worktree_expected).await;
+        return crate::commands::platform_agent::send_platform(
+            app,
+            payload,
+            channel,
+            worktree_expected,
+        )
+        .await;
     }
     let session_id = payload.session_id.clone();
     let external_session = chat_session_get(session_id.clone())?;
     super::external_chat::policy::require_active(external_session.cli_id.as_deref())?;
-    if external_session.cli_id.as_deref().is_some_and(super::executor_capabilities::is_external_executor) {
-        return external_bridge::send(app, payload, channel, external_session, worktree_expected).await;
+    if external_session
+        .cli_id
+        .as_deref()
+        .is_some_and(super::executor_capabilities::is_external_executor)
+    {
+        return external_bridge::send(app, payload, channel, external_session, worktree_expected)
+            .await;
     }
     let (running_turn, abort_rx) = reserve_turn(&session_id)?;
     // 会话与执行配置
     let session = chat_session_get(session_id.clone())?;
-    if session.runner == "platform" { return Err("运行时已变更，请重新发送，草稿已保留".into()); }
+    if session.runner == "platform" {
+        return Err("运行时已变更，请重新发送，草稿已保留".into());
+    }
     let cli_id = session.cli_id.clone().ok_or("会话未选择 CLI")?;
     let ordinary = session.session_role == "ordinary";
     if super::executor_capabilities::is_external_executor(&cli_id) {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        super::external_chat::ensure_send_allowed(conn, &session_id, &session.session_role, &cli_id)?;
+        super::external_chat::ensure_send_allowed(
+            conn,
+            &session_id,
+            &session.session_role,
+            &cli_id,
+        )?;
     }
     let permission_id = if ordinary {
         match (&session.permission_mode, &payload.permission_id) {
-            (Some(saved), Some(requested)) if saved != requested => return Err("会话权限已变更，请重新检查权限，草稿已保留".into()),
+            (Some(saved), Some(requested)) if saved != requested => {
+                return Err("会话权限已变更，请重新检查权限，草稿已保留".into())
+            }
             (Some(saved), _) => Some(saved.clone()),
             (None, requested) => requested.clone(), // 保留未配置旧会话的 IPC 兼容行为
         }
-    } else { payload.permission_id.clone() };
+    } else {
+        payload.permission_id.clone()
+    };
     validate_permission(&cli_id, permission_id.as_deref())?;
     if ordinary {
-        if let Some((provider_id, model_id)) = session.provider_id.as_ref().zip(session.model_id.as_ref()) {
+        if let Some((provider_id, model_id)) =
+            session.provider_id.as_ref().zip(session.model_id.as_ref())
+        {
             let guard = db::conn()?;
             let conn = guard.as_ref().ok_or("db not initialized")?;
             let models = defaults::candidates(conn)?;
-            let choice = defaults::ModelChoice { provider_id: provider_id.clone(), model_id: model_id.clone(), effort: session.effort.clone() };
-            let model = defaults::match_model(&models, "cli", Some(&cli_id), &choice).ok_or("会话模型已失效，请重新选择可用模型，草稿已保留")?;
+            let choice = defaults::ModelChoice {
+                provider_id: provider_id.clone(),
+                model_id: model_id.clone(),
+                effort: session.effort.clone(),
+            };
+            let model = defaults::match_model(&models, "cli", Some(&cli_id), &choice)
+                .ok_or("会话模型已失效，请重新选择可用模型，草稿已保留")?;
             defaults::require_usable_efforts(model)?;
-            if choice.effort.as_deref().is_some_and(|value| !value.is_empty() && !defaults::supports_effort(model, value)) {
+            if choice
+                .effort
+                .as_deref()
+                .is_some_and(|value| !value.is_empty() && !defaults::supports_effort(model, value))
+            {
                 return Err("思考档位已失效，请重新选择，草稿已保留".into());
             }
         }
@@ -1263,10 +1792,16 @@ pub async fn chat_send(
         Some(pid) => {
             let guard = db::conn()?;
             let conn = guard.as_ref().ok_or("db not initialized")?;
-            let root: String = conn.query_row("SELECT rootUri FROM project WHERE id=?1", [pid], |r| r.get(0))
+            let root: String = conn
+                .query_row("SELECT rootUri FROM project WHERE id=?1", [pid], |r| {
+                    r.get(0)
+                })
                 .map_err(|_| "会话所属项目不存在".to_string())?;
-            let canonical = std::fs::canonicalize(&root).map_err(|_| "项目根目录不可访问".to_string())?;
-            if !canonical.is_dir() { return Err("项目根不是目录".into()); }
+            let canonical =
+                std::fs::canonicalize(&root).map_err(|_| "项目根目录不可访问".to_string())?;
+            if !canonical.is_dir() {
+                return Err("项目根不是目录".into());
+            }
             Some(canonical.to_string_lossy().to_string())
         }
         None => None,
@@ -1276,12 +1811,15 @@ pub async fn chat_send(
     if let Some(feature_id) = session.feature_id.as_deref() {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        let current = resolve_execution_feature(conn, session.project_id.as_deref(), Some(feature_id))?;
+        let current =
+            resolve_execution_feature(conn, session.project_id.as_deref(), Some(feature_id))?;
         if current.feature_id.as_deref() != Some(feature_id) {
             return Err("执行会话的Feature绑定不一致，拒绝发送".into());
         }
         if current.feature_source_hash != session.feature_source_hash {
-            return Err(format!("特性 {feature_id} 的源已变化；请重新预检后再创建或绑定执行会话，未按旧范围发送"));
+            return Err(format!(
+                "特性 {feature_id} 的源已变化；请重新预检后再创建或绑定执行会话，未按旧范围发送"
+            ));
         }
     }
 
@@ -1297,24 +1835,49 @@ pub async fn chat_send(
         .ok()
     };
     if installed.as_deref() != Some("installed") {
-        return Err(format!("CLI「{}」未安装或未启用，请先在设置 → SDK 管理中安装", cli_id));
+        return Err(format!(
+            "CLI「{}」未安装或未启用，请先在设置 → SDK 管理中安装",
+            cli_id
+        ));
     }
 
     let workspace = super::chat_worktree::prepare(&app, &session, worktree_expected).await?;
-    if *abort_rx.borrow() { return Err("发送已停止".into()); }
-    let project_root = workspace.as_ref().map(|binding| binding.cwd().to_string_lossy().into_owned()).or(local_root);
+    if *abort_rx.borrow() {
+        return Err("发送已停止".into());
+    }
+    let project_root = workspace
+        .as_ref()
+        .map(|binding| binding.cwd().to_string_lossy().into_owned())
+        .or(local_root);
     // 知识和文件引用必须由后端复核归属/授权，技能读取真实正文。
-    let prompt = build_prompt(&app, &payload, session.project_id.as_deref(), workspace.as_ref())?;
+    let prompt = build_prompt(
+        &app,
+        &payload,
+        session.project_id.as_deref(),
+        workspace.as_ref(),
+    )?;
 
     // 所有启动校验均在持久化用户消息之前完成，失败保留前端草稿。
     // CR-065：grok 的 MCP 配置需要落到会话工作目录（.grok/config.toml），因此传入 project_root。
     let mut dispatch = DispatchHolder(crate::commands::dispatch::resolve(
-        &app, &cli_id, &session_id, session.provider_id.as_deref(), &model_id, &effort,
+        &app,
+        &cli_id,
+        &session_id,
+        session.provider_id.as_deref(),
+        &model_id,
+        &effort,
         session.project_id.as_deref(),
         project_root.as_deref().map(std::path::Path::new),
-        &channel, permission_id.as_deref(),
+        &channel,
+        permission_id.as_deref(),
     )?);
-    if dispatch.0.is_none() && session.provider_id.as_deref().map(|p| !p.is_empty()).unwrap_or(false) {
+    if dispatch.0.is_none()
+        && session
+            .provider_id
+            .as_deref()
+            .map(|p| !p.is_empty())
+            .unwrap_or(false)
+    {
         return Err("会话绑定的供应商无法解析，请检查设置中的供应商/密钥/端点".into());
     }
     if let Some(config) = dispatch.0.as_mut() {
@@ -1322,7 +1885,11 @@ pub async fn chat_send(
         config.add_dirs.clear();
     }
     let prompt = if cli_id == "codex" {
-        let sources = dispatch.0.as_ref().map(|cfg| cfg.codex_mcp_sources.as_slice()).unwrap_or_default();
+        let sources = dispatch
+            .0
+            .as_ref()
+            .map(|cfg| cfg.codex_mcp_sources.as_slice())
+            .unwrap_or_default();
         codex_dispatch::codex_user_prompt(&payload.content, &prompt, sources)?
     } else {
         prompt
@@ -1336,7 +1903,9 @@ pub async fn chat_send(
         let conn = guard.as_ref().ok_or("db not initialized")?;
         tx_debug(conn, "binding-resolve");
         let cli_version: Option<String> = conn
-            .query_row("SELECT version FROM cli_sdk WHERE id=?1", [&cli_id], |r| r.get(0))
+            .query_row("SELECT version FROM cli_sdk WHERE id=?1", [&cli_id], |r| {
+                r.get(0)
+            })
             .ok()
             .flatten();
         let scope = match (&session.project_id, &session.server_id) {
@@ -1344,14 +1913,36 @@ pub async fn chat_send(
             (None, Some(s)) => format!("server:{s}"),
             _ => "global".into(),
         };
-        let provider_fp = match dispatch.0.as_ref().filter(|d| !d.display.provider_id.is_empty()) {
-            Some(d) => crate::commands::chat_binding::provider_fingerprint(&d.display.protocol, &d.display.base_url_host, &d.display.provider_id),
+        let provider_fp = match dispatch
+            .0
+            .as_ref()
+            .filter(|d| !d.display.provider_id.is_empty())
+        {
+            Some(d) => crate::commands::chat_binding::provider_fingerprint(
+                &d.display.protocol,
+                &d.display.base_url_host,
+                &d.display.provider_id,
+            ),
             None => "external".into(),
         };
-        let compat_key = crate::commands::chat_binding::compatibility_key(&cli_id, cli_version.as_deref().unwrap_or("unknown"), "headless", &provider_fp, &scope);
-        let current_grant_rev = crate::commands::chat_binding::grant_revision_snapshot(conn, session.project_id.as_deref())?;
+        let compat_key = crate::commands::chat_binding::compatibility_key(
+            &cli_id,
+            cli_version.as_deref().unwrap_or("unknown"),
+            "headless",
+            &provider_fp,
+            &scope,
+        );
+        let current_grant_rev = crate::commands::chat_binding::grant_revision_snapshot(
+            conn,
+            session.project_id.as_deref(),
+        )?;
         if let Ok(root) = crate::storage_layout::root() {
-            crate::commands::chat_recovery::recover_codex_binding(conn, &session_id, &root, Some(&compat_key))?;
+            crate::commands::chat_recovery::recover_codex_binding(
+                conn,
+                &session_id,
+                &root,
+                Some(&compat_key),
+            )?;
         }
         let snapshot = crate::commands::chat_binding::load_binding(conn, &session_id)?;
         // BUG-004：最新轮若为 CREATE_FAILED（首轮确定未建立上下文），允许直接重试 create。
@@ -1364,12 +1955,29 @@ pub async fn chat_send(
             .ok()
             .flatten();
         let create_failed = latest_reason.as_deref() == Some("CREATE_FAILED");
-        let decision = crate::commands::chat_binding::resolve_binding(&snapshot, &cli_id, &compat_key, current_grant_rev, session.message_count > 0, create_failed);
+        let decision = crate::commands::chat_binding::resolve_binding(
+            &snapshot,
+            &cli_id,
+            &compat_key,
+            current_grant_rev,
+            session.message_count > 0,
+            create_failed,
+        );
         match decision {
-            crate::commands::chat_binding::BindingDecision::Send { mode, requested } => Ok((requested, mode, compat_key)),
+            crate::commands::chat_binding::BindingDecision::Send { mode, requested } => {
+                Ok((requested, mode, compat_key))
+            }
             crate::commands::chat_binding::BindingDecision::FreshPending { reason } => {
                 if session.session_role == "ordinary" {
-                    record_refused_row(conn, &session_id, &turn_id, "resume", snapshot.binding_revision, current_grant_rev, reason)?;
+                    record_refused_row(
+                        conn,
+                        &session_id,
+                        &turn_id,
+                        "resume",
+                        snapshot.binding_revision,
+                        current_grant_rev,
+                        reason,
+                    )?;
                 }
                 Err(format!(
                     "BINDING_FRESH_REQUIRED|{}|{}|{}",
@@ -1380,7 +1988,15 @@ pub async fn chat_send(
             }
             crate::commands::chat_binding::BindingDecision::Blocked { reason } => {
                 if session.session_role == "ordinary" {
-                    record_refused_row(conn, &session_id, &turn_id, "resume", snapshot.binding_revision, current_grant_rev, reason)?;
+                    record_refused_row(
+                        conn,
+                        &session_id,
+                        &turn_id,
+                        "resume",
+                        snapshot.binding_revision,
+                        current_grant_rev,
+                        reason,
+                    )?;
                 }
                 Err(format!(
                     "BINDING_BLOCKED|{}|{}|{}",
@@ -1391,16 +2007,38 @@ pub async fn chat_send(
             }
         }?
     };
-    if *abort_rx.borrow() { return Err("发送已停止".into()); }
+    if *abort_rx.borrow() {
+        return Err("发送已停止".into());
+    }
     let bridge = codex_dispatch::prepare(
-        &cli_id, &payload.content, &session, &turn_id, permission_id.as_deref(),
-        &mut dispatch.0, &channel, &abort_rx, &app,
+        &cli_id,
+        &payload.content,
+        &session,
+        &turn_id,
+        permission_id.as_deref(),
+        &mut dispatch.0,
+        &channel,
+        &abort_rx,
+        &app,
     )?;
-    let prompt = if bridge.is_some() { codex_dispatch::dispatch_prompt(&prompt) } else { prompt };
+    let prompt = if bridge.is_some() {
+        codex_dispatch::dispatch_prompt(&prompt)
+    } else {
+        prompt
+    };
     let images = CliImages::prepare(&cli_id, &payload.attachments)?;
     let work_started = std::time::Instant::now();
     let work_started_at = now_ms();
-    let child = spawn_cli(&cli_id, &model_id, &effort, project_root.as_deref(), dispatch.0.as_ref(), permission_id.as_deref(), requested_resume.as_deref(), &images.paths)?;
+    let child = spawn_cli(
+        &cli_id,
+        &model_id,
+        &effort,
+        project_root.as_deref(),
+        dispatch.0.as_ref(),
+        permission_id.as_deref(),
+        requested_resume.as_deref(),
+        &images.paths,
+    )?;
 
     // 持久化用户消息
     let msg_id = new_id("msg");
@@ -1426,7 +2064,10 @@ pub async fn chat_send(
                 "UPDATE session SET updatedAt=?2, permissionMode=?3 WHERE id=?1",
                 rusqlite::params![session_id, now_ms(), pid.trim()],
             ),
-            _ => conn.execute("UPDATE session SET updatedAt=?2 WHERE id=?1", rusqlite::params![session_id, now_ms()]),
+            _ => conn.execute(
+                "UPDATE session SET updatedAt=?2 WHERE id=?1",
+                rusqlite::params![session_id, now_ms()],
+            ),
         }
         .map_err(|e| e.to_string())?;
     }
@@ -1445,30 +2086,73 @@ pub async fn chat_send(
         crate::commands::chat_binding::grant_revision_snapshot(conn, session.project_id.as_deref())?
     };
     let _ = channel.send(serde_json::json!({"type":"turnAccepted","userMessageId":msg_id}));
-    let _ = channel.send(serde_json::json!({"type":"turnStarted","turnId":turn_id,"startedAt":work_started_at}));
-    if let Some(config) = &dispatch.0 { config.activate_server_approval(); }
+    let _ = channel.send(
+        serde_json::json!({"type":"turnStarted","turnId":turn_id,"startedAt":work_started_at}),
+    );
+    if let Some(config) = &dispatch.0 {
+        config.activate_server_approval();
+    }
     tokio::spawn(async move {
         // RAII 在成功、错误、任务取消或 panic 时都只清理本代次。
         let _running_turn = running_turn;
+        let mut abort_rx = abort_rx;
         let mut dispatch_holder = dispatch;
         let images = images;
-        let max_attempts: i64 = 2;
+        let max_attempts = crate::commands::cli_retry::DEFAULT_MAX_RETRIES;
         let mut attempt: i64 = 0;
         let mut current_child = child;
         let dispatch_projections = bridge.as_ref().map(|bridge| bridge.projections());
         let mut result = loop {
             let run = if cli_id2 == "grok" {
-                run_grok_stream(current_child, abort_rx.clone(), project_root.as_deref(), &prompt, &model_id, &session_id2, &turn_id, &channel, dispatch_projections.clone()).await
+                run_grok_stream(
+                    current_child,
+                    abort_rx.clone(),
+                    project_root.as_deref(),
+                    &prompt,
+                    &model_id,
+                    &session_id2,
+                    &turn_id,
+                    &channel,
+                    dispatch_projections.clone(),
+                )
+                .await
             } else {
-                run_cli_stream(current_child, abort_rx.clone(), &cli_id2, &prompt, &session_id2, &turn_id, &channel, dispatch_projections.clone(), requested_resume.as_deref()).await
+                run_cli_stream(
+                    current_child,
+                    abort_rx.clone(),
+                    &cli_id2,
+                    &prompt,
+                    &session_id2,
+                    &turn_id,
+                    &channel,
+                    dispatch_projections.clone(),
+                    requested_resume.as_deref(),
+                )
+                .await
             };
             match run {
-                Err(fail) if bridge.is_none() && attempt < max_attempts && retry_reason(&fail).is_some() && !*abort_rx.borrow() => {
-                    if !dispatch_holder.0.as_ref().is_none_or(|config| config.retire_server_approval_for_retry()) {
+                Err(fail)
+                    if bridge.is_none()
+                        && attempt < max_attempts
+                        && retry_reason(&fail).is_some()
+                        && !*abort_rx.borrow() =>
+                {
+                    let error = format!("{}\n{}", fail.message, fail.stderr);
+                    let retry_no = attempt + 1;
+                    let now = chrono::Utc::now().timestamp_millis();
+                    let Some(delay_ms) =
+                        crate::commands::cli_retry::retry_delay_ms(retry_no, now, &error)
+                    else {
+                        break Err(fail);
+                    };
+                    if !dispatch_holder
+                        .0
+                        .as_ref()
+                        .is_none_or(|config| config.retire_server_approval_for_retry())
+                    {
                         break Err(fail);
                     }
-                    attempt += 1;
-                    let delay_ms = 750_i64 * (1_i64 << (attempt - 1));
+                    attempt = retry_no;
                     let reason = retry_reason(&fail).unwrap_or("供应商暂时不可用");
                     let _ = channel.send(serde_json::json!({
                         "type": "retrying",
@@ -1478,36 +2162,67 @@ pub async fn chat_send(
                         "reason": reason,
                         "detail": fail.message
                     }));
-                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
-                    if *abort_rx.borrow() {
+                    if !wait_retry_or_cancel(
+                        std::time::Duration::from_millis(delay_ms as u64),
+                        &mut abort_rx,
+                    )
+                    .await
+                    {
                         break Err(fail);
                     }
                     // 撤销旧 profile 中的临时接入，再用原轮身份签发新凭据。
                     drop(dispatch_holder.0.take());
                     let next_config = crate::commands::dispatch::resolve(
-                        &app,&cli_id2,&session_id2,session.provider_id.as_deref(),&model_id,&effort,
-                        session.project_id.as_deref(),project_root.as_deref().map(std::path::Path::new),
-                        &channel,permission_id.as_deref(),
+                        &app,
+                        &cli_id2,
+                        &session_id2,
+                        session.provider_id.as_deref(),
+                        &model_id,
+                        &effort,
+                        session.project_id.as_deref(),
+                        project_root.as_deref().map(std::path::Path::new),
+                        &channel,
+                        permission_id.as_deref(),
                     );
                     match next_config {
                         Ok(config) => dispatch_holder.0 = config,
-                        Err(message) => break Err(StreamFailure::new(message,false)),
+                        Err(message) => break Err(StreamFailure::new(message, false)),
                     }
                     if let Some(config) = &mut dispatch_holder.0 {
                         config.add_dirs.clear();
                         config.activate_server_approval();
-                    } else if session.provider_id.as_deref().is_some_and(|id| !id.is_empty()) {
-                        break Err(StreamFailure::new("会话绑定的供应商无法重新解析，未重试",false));
+                    } else if session
+                        .provider_id
+                        .as_deref()
+                        .is_some_and(|id| !id.is_empty())
+                    {
+                        break Err(StreamFailure::new(
+                            "会话绑定的供应商无法重新解析，未重试",
+                            false,
+                        ));
                     }
-                    match spawn_cli(&cli_id2, &model_id, &effort, project_root.as_deref(), dispatch_holder.0.as_ref(), permission_id.as_deref(), requested_resume.as_deref(), &images.paths) {
-                        Ok(next) => { current_child = next; }
+                    match spawn_cli(
+                        &cli_id2,
+                        &model_id,
+                        &effort,
+                        project_root.as_deref(),
+                        dispatch_holder.0.as_ref(),
+                        permission_id.as_deref(),
+                        requested_resume.as_deref(),
+                        &images.paths,
+                    ) {
+                        Ok(next) => {
+                            current_child = next;
+                        }
                         Err(message) => break Err(StreamFailure::new(message, false)),
                     }
                 }
                 other => break other,
             }
         };
-        if let Some(config) = &dispatch_holder.0 { config.finish_server_approval().await; }
+        if let Some(config) = &dispatch_holder.0 {
+            config.finish_server_approval().await;
+        }
         let dispatch_rows = match bridge {
             Some(bridge) => bridge.finish().await,
             None => Vec::new(),
@@ -1525,16 +2240,30 @@ pub async fn chat_send(
         completed_outcome.drain_subagents();
         completed_outcome.confirm_final();
         codex_dispatch::record_results(completed_outcome, &turn_id, dispatch_rows, &channel);
-        let final_message = completed_outcome.final_message.map(|(index, source)| (completed_outcome.message_id(index), source));
+        let final_message = completed_outcome
+            .final_message
+            .map(|(index, source)| (completed_outcome.message_id(index), source));
         completed_outcome.set_work_timing(&msg_id, &turn_id, work_duration_ms);
         if !completed_outcome.cli_closed_steps.is_empty() {
             let mut marker = stats::TurnStats::new(&session_id2, &msg_id);
             marker.source = "cli".into();
-            marker.complete = !completed_outcome.is_error && !completed_outcome.aborted && completed_outcome.claude_generation.is_none();
-            marker.closed_steps = completed_outcome.cli_closed_steps.iter().enumerate().map(|(index, timing)| stats::ClosedStep {
-                event_type: "step/end".into(), session_id: session_id2.clone(), turn_id: msg_id.clone(), step_id: index.to_string(),
-                outcome: "completed".into(), timing: Some(timing.clone()), usage: None,
-            }).collect();
+            marker.complete = !completed_outcome.is_error
+                && !completed_outcome.aborted
+                && completed_outcome.claude_generation.is_none();
+            marker.closed_steps = completed_outcome
+                .cli_closed_steps
+                .iter()
+                .enumerate()
+                .map(|(index, timing)| stats::ClosedStep {
+                    event_type: "step/end".into(),
+                    session_id: session_id2.clone(),
+                    turn_id: msg_id.clone(),
+                    step_id: index.to_string(),
+                    outcome: "completed".into(),
+                    timing: Some(timing.clone()),
+                    usage: None,
+                })
+                .collect();
             completed_outcome.session_stats = Some(marker);
         }
         drop(dispatch_holder);
@@ -1542,22 +2271,68 @@ pub async fn chat_send(
         let settle = match &result {
             Ok(out) => {
                 if !out.aborted {
-                    match persist_and_settle(&session_id2, out, &turn_id, turn_mode, requested_resume.as_deref(), binding_revision, grant_revision, Some(compat_key.clone()), ordinary, cli_id2.as_str()) {
+                    match persist_and_settle(
+                        &session_id2,
+                        out,
+                        &turn_id,
+                        turn_mode,
+                        requested_resume.as_deref(),
+                        binding_revision,
+                        grant_revision,
+                        Some(compat_key.clone()),
+                        ordinary,
+                        cli_id2.as_str(),
+                    ) {
                         Ok(done) => Some(done),
-                        Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
+                        Err(e) => {
+                            let mut error = error_payload(&turn_id, &e, false);
+                            error["workDurationMs"] = serde_json::json!(work_duration_ms);
+                            let _ = channel.send(error);
+                            None
+                        }
                     }
                 } else {
-                    match archive_turn(&session_id2, out, &turn_id, requested_resume.as_deref(), binding_revision, grant_revision, &compat_key, ordinary, &cli_id2) {
+                    match archive_turn(
+                        &session_id2,
+                        out,
+                        &turn_id,
+                        requested_resume.as_deref(),
+                        binding_revision,
+                        grant_revision,
+                        &compat_key,
+                        ordinary,
+                        &cli_id2,
+                    ) {
                         Ok(done) => Some(done),
-                        Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
+                        Err(e) => {
+                            let mut error = error_payload(&turn_id, &e, false);
+                            error["workDurationMs"] = serde_json::json!(work_duration_ms);
+                            let _ = channel.send(error);
+                            None
+                        }
                     }
                 }
             }
             Err(fail) => {
-                match failure_turn(&session_id2, fail, &turn_id, requested_resume.as_deref(), binding_revision, grant_revision, &compat_key, ordinary, cli_id2.as_str()) {
+                match failure_turn(
+                    &session_id2,
+                    fail,
+                    &turn_id,
+                    requested_resume.as_deref(),
+                    binding_revision,
+                    grant_revision,
+                    &compat_key,
+                    ordinary,
+                    cli_id2.as_str(),
+                ) {
                     Ok(Some(done)) => Some(done),
                     Ok(None) => None,
-                    Err(e) => { let mut error = error_payload(&turn_id, &e, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); None }
+                    Err(e) => {
+                        let mut error = error_payload(&turn_id, &e, false);
+                        error["workDurationMs"] = serde_json::json!(work_duration_ms);
+                        let _ = channel.send(error);
+                        None
+                    }
                 }
             }
         };
@@ -1565,20 +2340,33 @@ pub async fn chat_send(
         // 未读状态（B 方案）：按本轮结果写 session.unread——正常成功→success、失败(is_error)→failed；
         // 用户停止(aborted)与持久化失败(settle=None)不改写，避免把「你正在看/主动停止」的轮次标成未读。
         let unread: Option<&str> = match (&result, &settle) {
-            (Ok(out), Some(_)) if !out.aborted => Some(if out.is_error { "failed" } else { "success" }),
+            (Ok(out), Some(_)) if !out.aborted => {
+                Some(if out.is_error { "failed" } else { "success" })
+            }
             (Err(_), _) => Some("failed"),
             _ => None,
         };
-        if let Some(u) = unread { set_session_unread(&session_id2, u); }
+        if let Some(u) = unread {
+            set_session_unread(&session_id2, u);
+        }
         match (&result, settle) {
             (_, Some(mut done)) => {
                 done["workDurationMs"] = serde_json::json!(work_duration_ms);
-                done["finalMessageId"] = final_message.as_ref().map(|(id, _)| serde_json::json!(id)).unwrap_or(serde_json::Value::Null);
-                if let Some((_, source)) = &final_message { done["finalSource"] = serde_json::json!(source); }
+                done["finalMessageId"] = final_message
+                    .as_ref()
+                    .map(|(id, _)| serde_json::json!(id))
+                    .unwrap_or(serde_json::Value::Null);
+                if let Some((_, source)) = &final_message {
+                    done["finalSource"] = serde_json::json!(source);
+                }
                 let _ = channel.send(done);
             }
             (Ok(_), None) => {}
-            (Err(fail), None) => { let mut error = error_payload(&turn_id, &fail.message, false); error["workDurationMs"] = serde_json::json!(work_duration_ms); let _ = channel.send(error); }
+            (Err(fail), None) => {
+                let mut error = error_payload(&turn_id, &fail.message, false);
+                error["workDurationMs"] = serde_json::json!(work_duration_ms);
+                let _ = channel.send(error);
+            }
         }
     });
     Ok(())
@@ -1587,13 +2375,20 @@ pub async fn chat_send(
 /// 诊断：共享连接的事务状态（仅在 debug 输出；用于定位「事务内再开事务」）。
 fn tx_debug(conn: &rusqlite::Connection, tag: &str) {
     #[cfg(debug_assertions)]
-    eprintln!("[chat] tx-state tag={} autocommit={}", tag, conn.is_autocommit());
+    eprintln!(
+        "[chat] tx-state tag={} autocommit={}",
+        tag,
+        conn.is_autocommit()
+    );
     let _ = conn;
     let _ = tag;
 }
 
 /// done 事件载荷：只含轮次身份、判定结果与脱敏指纹；原引用永不发给前端。
-fn done_payload(turn_id: &str, result: &crate::commands::chat_binding::SettleResult) -> serde_json::Value {
+fn done_payload(
+    turn_id: &str,
+    result: &crate::commands::chat_binding::SettleResult,
+) -> serde_json::Value {
     serde_json::json!({
         "type": "done",
         "turnId": turn_id,
@@ -1651,16 +2446,36 @@ fn archive_turn(
     insert_assistant_messages(&tx, session_id, out)
         .map_err(|error| log_turn_persistence_failure("消息写入", error))?;
     if ordinary {
-        let mode = if requested_resume.is_some() { "resume" } else { "create" };
-        record_refused_row_tx(&tx, session_id, turn_id, mode, binding_revision, grant_revision, "STOPPED")?;
+        let mode = if requested_resume.is_some() {
+            "resume"
+        } else {
+            "create"
+        };
+        record_refused_row_tx(
+            &tx,
+            session_id,
+            turn_id,
+            mode,
+            binding_revision,
+            grant_revision,
+            "STOPPED",
+        )?;
         if crate::commands::chat_binding::cli_supported(cli_id) {
             crate::commands::chat_binding::retain_stopped_binding(
-                &tx, session_id, turn_id, requested_resume, out.emitted_ref.as_deref(), out.is_error,
-                binding_revision, grant_revision, compat_key,
+                &tx,
+                session_id,
+                turn_id,
+                requested_resume,
+                out.emitted_ref.as_deref(),
+                out.is_error,
+                binding_revision,
+                grant_revision,
+                compat_key,
             )?;
         }
     }
-    tx.commit().map_err(|error| log_turn_persistence_failure("提交", error))?;
+    tx.commit()
+        .map_err(|error| log_turn_persistence_failure("提交", error))?;
     Ok(serde_json::json!({
         "type": "done",
         "turnId": turn_id,
@@ -1681,7 +2496,16 @@ fn record_refused_row_tx(
     grant_revision: i64,
     reason: &str,
 ) -> Result<(), String> {
-    record_turn_row_tx(tx, session_id, turn_id, mode, "archived", expected_binding_revision, grant_revision, reason)
+    record_turn_row_tx(
+        tx,
+        session_id,
+        turn_id,
+        mode,
+        "archived",
+        expected_binding_revision,
+        grant_revision,
+        reason,
+    )
 }
 
 /// 轮次行写入（无 session 更新）：outcome 由调用方给定（archived / blocked）。
@@ -1762,21 +2586,30 @@ fn persist_and_settle(
             "refFingerprint": serde_json::Value::Null,
         })
     };
-    tx.commit().map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
+    tx.commit()
+        .map_err(|_| "回复保存失败，流式内容保留但未持久化".to_string())?;
     // CR-092 / FEAT-026：CLI 会话每轮落库后后台抽取个人记忆（与平台 persist 一致；失败仅记日志、不阻塞对话，可经 memory.extract.enabled 关闭）。
     let memory_session_id = session_id.to_string();
-    std::thread::spawn(move || match crate::commands::memory::run_extraction_for_session(&memory_session_id) {
-        Ok(report) => eprintln!(
-            "[CR-092] CLI 记忆抽取完成 session={} added={} updated={} superseded={}",
-            memory_session_id, report.added, report.updated, report.superseded
-        ),
-        Err(error) => eprintln!("[CR-092] CLI 记忆抽取跳过 session={memory_session_id}: {error}"),
+    std::thread::spawn(move || {
+        match crate::commands::memory::run_extraction_for_session(&memory_session_id) {
+            Ok(report) => eprintln!(
+                "[CR-092] CLI 记忆抽取完成 session={} added={} updated={} superseded={}",
+                memory_session_id, report.added, report.updated, report.superseded
+            ),
+            Err(error) => {
+                eprintln!("[CR-092] CLI 记忆抽取跳过 session={memory_session_id}: {error}")
+            }
+        }
     });
     Ok(payload)
 }
 
 fn log_turn_persistence_failure(phase: &str, error: rusqlite::Error) -> String {
-    eprintln!("[chat] 轮次结算阶段 {phase} 失败，SQLite 状态 {:?}，错误类别 {:?}", error.sqlite_error(), std::mem::discriminant(&error));
+    eprintln!(
+        "[chat] 轮次结算阶段 {phase} 失败，SQLite 状态 {:?}，错误类别 {:?}",
+        error.sqlite_error(),
+        std::mem::discriminant(&error)
+    );
     "回复保存失败，流式内容保留但未持久化".to_string()
 }
 
@@ -1793,13 +2626,34 @@ fn failure_turn(
     cli_id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
     let last_confirmed = first_confirmed_settled_at(session_id)?;
-    let detail_source = fail.detail.as_deref().filter(|value| !value.trim().is_empty()).unwrap_or(&fail.stderr);
+    let detail_source = fail
+        .detail
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&fail.stderr);
     let error_detail = sanitize_error_detail(detail_source);
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
-    persist_failure_with_conn(conn, session_id, fail, turn_id, requested_resume, binding_revision,
-        grant_revision, compat_key, ordinary, cli_id, last_confirmed, error_detail.as_deref())?;
-    Ok(Some(error_payload_with_detail(turn_id, &fail.message, true, error_detail.as_deref())))
+    persist_failure_with_conn(
+        conn,
+        session_id,
+        fail,
+        turn_id,
+        requested_resume,
+        binding_revision,
+        grant_revision,
+        compat_key,
+        ordinary,
+        cli_id,
+        last_confirmed,
+        error_detail.as_deref(),
+    )?;
+    Ok(Some(error_payload_with_detail(
+        turn_id,
+        &fail.message,
+        true,
+        error_detail.as_deref(),
+    )))
 }
 
 fn error_payload(turn_id: &str, message: &str, persisted: bool) -> serde_json::Value {
@@ -1826,9 +2680,18 @@ fn error_payload_with_detail(
 }
 
 fn persist_failure_with_conn(
-    conn: &rusqlite::Connection, session_id: &str, fail: &StreamFailure, turn_id: &str,
-    requested: Option<&str>, binding_revision: i64, grant_revision: i64, compat_key: &str,
-    ordinary: bool, cli_id: &str, last_confirmed: Option<i64>, error_detail: Option<&str>,
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    fail: &StreamFailure,
+    turn_id: &str,
+    requested: Option<&str>,
+    binding_revision: i64,
+    grant_revision: i64,
+    compat_key: &str,
+    ordinary: bool,
+    cli_id: &str,
+    last_confirmed: Option<i64>,
+    error_detail: Option<&str>,
 ) -> Result<(), String> {
     let error = |_| "回复保存失败，流式内容保留但未持久化".to_string();
     let tx = conn.unchecked_transaction().map_err(error)?;
@@ -1844,23 +2707,63 @@ fn persist_failure_with_conn(
             meta.to_string(),now_ms()],
     ).map_err(error)?;
     if ordinary {
-        let verdict = crate::commands::chat_binding::judge_turn(requested, fail.partial.emitted_ref.as_deref(), true, false, &fail.stderr, last_confirmed);
+        let verdict = crate::commands::chat_binding::judge_turn(
+            requested,
+            fail.partial.emitted_ref.as_deref(),
+            true,
+            false,
+            &fail.stderr,
+            last_confirmed,
+        );
         let (outcome, reason) = match verdict {
             crate::commands::chat_binding::Verdict::Blocked { reason } => ("blocked", reason),
             _ if fail.timed_out => ("archived", "TIMEOUT"),
-            _ if requested.is_none() && !fail.partial.has_progress() => ("archived", "CREATE_FAILED"),
+            _ if requested.is_none() && !fail.partial.has_progress() => {
+                ("archived", "CREATE_FAILED")
+            }
             _ => ("archived", "STREAM_FAILED"),
         };
-        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM execution_session_turn WHERE id=?1)",[turn_id],|r|r.get(0)).map_err(error)?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM execution_session_turn WHERE id=?1)",
+                [turn_id],
+                |r| r.get(0),
+            )
+            .map_err(error)?;
         if !exists {
-            record_turn_row_tx(&tx,session_id,turn_id,if requested.is_some(){"resume"}else{"create"},outcome,binding_revision,grant_revision,reason)?;
+            record_turn_row_tx(
+                &tx,
+                session_id,
+                turn_id,
+                if requested.is_some() {
+                    "resume"
+                } else {
+                    "create"
+                },
+                outcome,
+                binding_revision,
+                grant_revision,
+                reason,
+            )?;
             if outcome == "archived" && crate::commands::chat_binding::cli_supported(cli_id) {
-                crate::commands::chat_binding::retain_failed_binding(&tx,session_id,turn_id,requested,
-                    fail.partial.emitted_ref.as_deref(),binding_revision,grant_revision,compat_key)?;
+                crate::commands::chat_binding::retain_failed_binding(
+                    &tx,
+                    session_id,
+                    turn_id,
+                    requested,
+                    fail.partial.emitted_ref.as_deref(),
+                    binding_revision,
+                    grant_revision,
+                    compat_key,
+                )?;
             }
         }
     }
-    tx.execute("UPDATE session SET updatedAt=?2 WHERE id=?1",rusqlite::params![session_id,now_ms()]).map_err(error)?;
+    tx.execute(
+        "UPDATE session SET updatedAt=?2 WHERE id=?1",
+        rusqlite::params![session_id, now_ms()],
+    )
+    .map_err(error)?;
     tx.commit().map_err(error)
 }
 
@@ -1881,18 +2784,51 @@ fn first_confirmed_settled_at(session_id: &str) -> Result<Option<i64>, String> {
 }
 
 /// 只开放当前适配器能生成明确原生参数的模式；未知或危险模式必须拒绝。
+pub(crate) fn execution_models(
+    conn: &rusqlite::Connection,
+    cli: &str,
+) -> Result<Vec<crate::models::ModelCandidate>, String> {
+    if super::executor_capabilities::is_external_executor(cli) {
+        return super::executor_capabilities::configuration_models(conn, cli);
+    }
+    Ok(defaults::candidates(conn)?.into_iter()
+        .filter(|model| defaults::allowed_model(model, "cli", Some(cli))).collect())
+}
+
+pub(crate) fn execution_default_permission(conn: &rusqlite::Connection, cli: &str) -> Result<String, String> {
+    defaults::default_permission(conn, "cli", Some(cli))
+}
+
+pub(crate) fn validate_execution_effort(model: &crate::models::ModelCandidate, effort: Option<&str>) -> Result<(), String> {
+    defaults::require_usable_efforts(model)?;
+    if effort.filter(|value| !value.is_empty()).is_some_and(|value| !defaults::supports_effort(model, value)) {
+        return Err("思考档位已失效，请重新选择，原配置已保留".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_permission(cli_id: &str, permission_id: Option<&str>) -> Result<(), String> {
     super::external_chat::policy::require_active(Some(cli_id))?;
     if super::executor_capabilities::is_external_executor(cli_id) {
-        return super::executor_capabilities::validate_configuration_permission(cli_id, permission_id).map(|_| ());
+        return super::executor_capabilities::validate_configuration_permission(
+            cli_id,
+            permission_id,
+        )
+        .map(|_| ());
     }
-    if !matches!(cli_id, "claude" | "codex" | "grok") { return Err("未知 CLI".into()); }
+    if !matches!(cli_id, "claude" | "codex" | "grok") {
+        return Err("未知 CLI".into());
+    }
     // CR-099：与设置界面按 CLI 的定义保持一致，避免「界面能选、发送被拒」。
     // 每档都必须能映射到该 CLI 真实存在的启动参数，映射见 spawn_cli。
     match permission_id {
         // 未指定＝沿用 CLI 原生默认。
         None => Ok(()),
-        Some("default" | "plan" | "agent" | "auto" | "full") if matches!(cli_id, "claude" | "codex") => Ok(()),
+        Some("default" | "plan" | "agent" | "auto" | "full")
+            if matches!(cli_id, "claude" | "codex") =>
+        {
+            Ok(())
+        }
         // Grok 无头通道不提供原生 plan / 自动审核，只放行这三档。
         Some("default" | "agent" | "full") if cli_id == "grok" => Ok(()),
         Some(_) => Err("该 CLI 不支持所选权限模式，发送已拒绝".into()),
@@ -1921,8 +2857,19 @@ fn codex_permission_args(permission_id: Option<&str>, resuming: bool) -> Vec<Str
 
 /// 13 类任务类型（与 UI-CR059 词表一致；派发侧只做匹配，不新增分类）。
 const TASK_TYPES: [&str; 13] = [
-    "仓库探索", "代码定位", "资料检索", "方案核验", "影响分析", "功能开发", "缺陷修复",
-    "测试验证", "代码审查", "数据处理", "模块重构", "方案设计", "文档整理",
+    "仓库探索",
+    "代码定位",
+    "资料检索",
+    "方案核验",
+    "影响分析",
+    "功能开发",
+    "缺陷修复",
+    "测试验证",
+    "代码审查",
+    "数据处理",
+    "模块重构",
+    "方案设计",
+    "文档整理",
 ];
 
 /// 路由表的单个模型槽：模型＋思考档位＋适用任务类型。
@@ -1962,8 +2909,12 @@ fn route_table_for_cli(conn: &rusqlite::Connection, cli_id: &str) -> RouteTable 
         )
         .ok()
         .flatten();
-    let Some(raw) = raw else { return RouteTable::default(); };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else { return RouteTable::default(); };
+    let Some(raw) = raw else {
+        return RouteTable::default();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return RouteTable::default();
+    };
     // 只取 route 子对象；解不出就当作未配置，绝不让派发因偏好损坏而失败。
     let route = value.get("route").cloned().unwrap_or(value);
     serde_json::from_value::<RouteTable>(route).unwrap_or_default()
@@ -1971,23 +2922,39 @@ fn route_table_for_cli(conn: &rusqlite::Connection, cli_id: &str) -> RouteTable 
 
 /// CR-115：复用现有任务分类和匹配；保留兜底为独立备选，供派发方校验模型资格。
 pub(crate) fn subagent_cli_models(
-    conn: &rusqlite::Connection, cli_id: &str, task: &str, session_effort: &str,
+    conn: &rusqlite::Connection,
+    cli_id: &str,
+    task: &str,
+    session_effort: &str,
 ) -> (Option<(String, String)>, Option<(String, String)>) {
     let table = route_table_for_cli(conn, cli_id);
     let task_types = detect_task_types(task);
     let effort_or_session = |effort: &str| {
-        if effort.trim().is_empty() { session_effort.to_string() } else { effort.to_string() }
+        if effort.trim().is_empty() {
+            session_effort.to_string()
+        } else {
+            effort.to_string()
+        }
     };
-    let slot = matching_route_slot(&table, &task_types)
-        .map(|slot| (slot.model.trim().to_string(), effort_or_session(&slot.effort)));
-    let fallback = (!table.fallback.model.trim().is_empty()).then(||
-        (table.fallback.model.trim().to_string(), effort_or_session(&table.fallback.effort)));
+    let slot = matching_route_slot(&table, &task_types).map(|slot| {
+        (
+            slot.model.trim().to_string(),
+            effort_or_session(&slot.effort),
+        )
+    });
+    let fallback = (!table.fallback.model.trim().is_empty()).then(|| {
+        (
+            table.fallback.model.trim().to_string(),
+            effort_or_session(&table.fallback.effort),
+        )
+    });
     (slot, fallback)
 }
 
 fn matching_route_slot<'a>(table: &'a RouteTable, task_types: &[String]) -> Option<&'a RouteSlot> {
-    table.slots.iter().find(|slot| !slot.model.trim().is_empty()
-        && slot.types.iter().any(|kind| task_types.contains(kind)))
+    table.slots.iter().find(|slot| {
+        !slot.model.trim().is_empty() && slot.types.iter().any(|kind| task_types.contains(kind))
+    })
 }
 
 /// 按任务类型解析要使用的模型与思考档位。
@@ -2001,26 +2968,55 @@ fn resolve_route(
     session_effort: &str,
 ) -> (String, String, String) {
     if let Some(slot) = matching_route_slot(table, task_types) {
-        let effort = if slot.effort.trim().is_empty() { session_effort.to_string() } else { slot.effort.clone() };
-        return (slot.model.clone(), effort, format!("按任务类型 {} 命中模型槽", task_types.join("/")));
+        let effort = if slot.effort.trim().is_empty() {
+            session_effort.to_string()
+        } else {
+            slot.effort.clone()
+        };
+        return (
+            slot.model.clone(),
+            effort,
+            format!("按任务类型 {} 命中模型槽", task_types.join("/")),
+        );
     }
     if !table.fallback.model.trim().is_empty() {
-        let effort = if table.fallback.effort.trim().is_empty() { session_effort.to_string() } else { table.fallback.effort.clone() };
-        return (table.fallback.model.clone(), effort, "未命中模型槽，使用兜底模型".to_string());
+        let effort = if table.fallback.effort.trim().is_empty() {
+            session_effort.to_string()
+        } else {
+            table.fallback.effort.clone()
+        };
+        return (
+            table.fallback.model.clone(),
+            effort,
+            "未命中模型槽，使用兜底模型".to_string(),
+        );
     }
-    (session_model.to_string(), session_effort.to_string(), "未配置路由，沿用会话选择".to_string())
+    (
+        session_model.to_string(),
+        session_effort.to_string(),
+        "未配置路由，沿用会话选择".to_string(),
+    )
 }
 
 /// 从用户消息里识别任务类型（只做关键词匹配，不做模型推断；识别不到返回空）。
 fn detect_task_types(content: &str) -> Vec<String> {
     const KEYWORDS: [(&str, &[&str]); 13] = [
-        ("仓库探索", &["探索", "仓库结构", "目录结构", "先看一下项目"]),
+        (
+            "仓库探索",
+            &["探索", "仓库结构", "目录结构", "先看一下项目"],
+        ),
         ("代码定位", &["定位", "在哪个文件", "哪一行", "找到实现"]),
         ("资料检索", &["检索", "查一下", "搜索资料", "文档在哪"]),
         ("方案核验", &["核验", "方案是否", "确认方案", "是否符合"]),
         ("影响分析", &["影响分析", "影响范围", "会影响到", "破坏性"]),
-        ("功能开发", &["实现", "开发", "新增功能", "加一个", "做一个"]),
-        ("缺陷修复", &["修复", "bug", "缺陷", "报错", "崩溃", "不工作"]),
+        (
+            "功能开发",
+            &["实现", "开发", "新增功能", "加一个", "做一个"],
+        ),
+        (
+            "缺陷修复",
+            &["修复", "bug", "缺陷", "报错", "崩溃", "不工作"],
+        ),
         ("测试验证", &["测试", "验证", "跑一下", "用例", "回归"]),
         ("代码审查", &["审查", "review", "代码质量", "评审代码"]),
         ("数据处理", &["数据", "清洗", "统计", "转换格式"]),
@@ -2031,7 +3027,10 @@ fn detect_task_types(content: &str) -> Vec<String> {
     let lower = content.to_lowercase();
     let mut hits = Vec::new();
     for (name, words) in KEYWORDS {
-        if words.iter().any(|word| lower.contains(&word.to_lowercase())) {
+        if words
+            .iter()
+            .any(|word| lower.contains(&word.to_lowercase()))
+        {
             hits.push(name.to_string());
         }
     }
@@ -2044,44 +3043,99 @@ const MAX_REF_TEXT: usize = 64 * 1024;
 const MAX_PROMPT_TEXT: usize = 512 * 1024;
 
 fn xml_attribute(value: &str) -> String {
-    value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
-fn validate_office_ref(project_id: Option<&str>, kind: Option<&str>, id: &str, content: Option<&str>) -> Result<(), String> {
+fn validate_office_ref(
+    project_id: Option<&str>,
+    kind: Option<&str>,
+    id: &str,
+    content: Option<&str>,
+) -> Result<(), String> {
     let pid = project_id.ok_or("办公引用缺少项目身份")?;
-    if kind != Some("work") { return Err("办公引用只能属于办公项目".into()); }
+    if kind != Some("work") {
+        return Err("办公引用只能属于办公项目".into());
+    }
     let prefix = format!("office:OFF-{}-", pid);
-    let suffix = id.strip_prefix(&prefix).filter(|s| !s.is_empty()).ok_or("办公引用不属于当前项目")?;
-    if !suffix.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+    let suffix = id
+        .strip_prefix(&prefix)
+        .filter(|s| !s.is_empty())
+        .ok_or("办公引用不属于当前项目")?;
+    if !suffix
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
         return Err("办公引用 ID 无效".into());
     }
-    if content.map(|s| s.len() > MAX_REF_TEXT).unwrap_or(false) { return Err("办公引用正文过长".into()); }
+    if content.map(|s| s.len() > MAX_REF_TEXT).unwrap_or(false) {
+        return Err("办公引用正文过长".into());
+    }
     Ok(())
 }
 
-pub(crate) fn checked_file_ref(conn: &rusqlite::Connection, project_id: &str, root: &std::path::Path, target: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn checked_file_ref(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    root: &std::path::Path,
+    target: &str,
+) -> Result<std::path::PathBuf, String> {
     checked_file_ref_in(conn, project_id, root, std::path::Path::new(target), None)
 }
 
-fn checked_file_ref_in(conn: &rusqlite::Connection, project_id: &str, root: &std::path::Path, path: &std::path::Path, workspace: Option<&super::chat_worktree::Binding>) -> Result<std::path::PathBuf, String> {
-    let absolute = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
+fn checked_file_ref_in(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    root: &std::path::Path,
+    path: &std::path::Path,
+    workspace: Option<&super::chat_worktree::Binding>,
+) -> Result<std::path::PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
     let canonical = std::fs::canonicalize(absolute).map_err(|_| "引用文件不可访问".to_string())?;
     let root = std::fs::canonicalize(root).map_err(|_| "项目根目录不可访问".to_string())?;
     if !canonical.starts_with(&root) || !canonical.is_file() {
         return Err("文件引用不在当前项目根目录内".into());
     }
     // 库目录即使与项目根重叠，亦不能借 file kind 穿过独立知识授权。
-    let source_equivalent = workspace.and_then(|binding| canonical.strip_prefix(&root).ok().map(|rel| binding.source().join(rel)));
-    let mut statement = conn.prepare(
-        "SELECT l.sourceRef, l.enabled, COALESCE(g.readAllowed,0) FROM knowledge_library l
+    let source_equivalent = workspace.and_then(|binding| {
+        canonical
+            .strip_prefix(&root)
+            .ok()
+            .map(|rel| binding.source().join(rel))
+    });
+    let mut statement = conn
+        .prepare(
+            "SELECT l.sourceRef, l.enabled, COALESCE(g.readAllowed,0) FROM knowledge_library l
          LEFT JOIN project_library_grant g ON g.libraryId=l.id AND g.projectId=?1",
-    ).map_err(|e| e.to_string())?;
-    let rows = statement.query_map([project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
         .map_err(|e| e.to_string())?;
     for row in rows {
         let (source, enabled, allowed) = row.map_err(|e| e.to_string())?;
-        if let Ok(library_root) = super::ai_tools::file_scope::lexical_absolute(std::path::Path::new(&source)) {
-            if (canonical.starts_with(&library_root) || source_equivalent.as_ref().is_some_and(|path| path.starts_with(&library_root))) && (enabled == 0 || allowed == 0) {
+        if let Ok(library_root) =
+            super::ai_tools::file_scope::lexical_absolute(std::path::Path::new(&source))
+        {
+            if (canonical.starts_with(&library_root)
+                || source_equivalent
+                    .as_ref()
+                    .is_some_and(|path| path.starts_with(&library_root)))
+                && (enabled == 0 || allowed == 0)
+            {
                 return Err("文件位于未授权或停用的知识库，引用已拒绝".into());
             }
         }
@@ -2098,16 +3152,30 @@ fn check_prompt_size(parts: &[String]) -> Result<(), String> {
 
 /// 组装提示词；office 正文仅接受有当前 work 项目身份的内存快照。
 /// 这是受管注入边界，不代表 CLI 原生工具拥有 OS 隔离。
-pub(crate) fn build_prompt(app: &tauri::AppHandle, payload: &SendPayload, project_id: Option<&str>, workspace: Option<&super::chat_worktree::Binding>) -> Result<String, String> {
-    if payload.refs.len() > 32 || payload.attachments.len() > 32 || payload.content.len() > MAX_PROMPT_TEXT {
+pub(crate) fn build_prompt(
+    app: &tauri::AppHandle,
+    payload: &SendPayload,
+    project_id: Option<&str>,
+    workspace: Option<&super::chat_worktree::Binding>,
+) -> Result<String, String> {
+    if payload.refs.len() > 32
+        || payload.attachments.len() > 32
+        || payload.content.len() > MAX_PROMPT_TEXT
+    {
         return Err("本轮消息或引用过多".into());
     }
     let project: Option<(String, String)> = match project_id {
         Some(pid) => {
             let guard = db::conn()?;
             let conn = guard.as_ref().ok_or("db not initialized")?;
-            Some(conn.query_row("SELECT type, rootUri FROM project WHERE id=?1", [pid], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(|_| "引用所属项目不存在".to_string())?)
+            Some(
+                conn.query_row(
+                    "SELECT type, rootUri FROM project WHERE id=?1",
+                    [pid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|_| "引用所属项目不存在".to_string())?,
+            )
         }
         None => None,
     };
@@ -2116,13 +3184,24 @@ pub(crate) fn build_prompt(app: &tauri::AppHandle, payload: &SendPayload, projec
         parts.push(format!("<worktree cwd=\"{}\">本轮项目文件的工作目录是此独立 Git 工作树；请在该目录内使用项目文件。</worktree>", xml_attribute(&binding.display_cwd())));
     }
     // CR-030-D1：知识引用改有界片段注入；同一轮同 (noteId,ordinal) 去重。
-    let mut seen_knowledge: std::collections::HashSet<(String, usize)> = std::collections::HashSet::new();
+    let mut seen_knowledge: std::collections::HashSet<(String, usize)> =
+        std::collections::HashSet::new();
     for r in &payload.refs {
-        if r.object_id.len() > 4096 || r.display.len() > 4096 || r.content.as_ref().map(|s| s.len() > MAX_REF_TEXT).unwrap_or(false) {
+        if r.object_id.len() > 4096
+            || r.display.len() > 4096
+            || r.content
+                .as_ref()
+                .map(|s| s.len() > MAX_REF_TEXT)
+                .unwrap_or(false)
+        {
             return Err("引用标识或正文过长".into());
         }
-        if r.kind != "file" && r.content.is_some() { return Err("该引用类型不接受任意正文快照".into()); }
-        if r.kind != "knowledge" && r.library_id.is_some() { return Err("知识引用必须使用授权网关".into()); }
+        if r.kind != "file" && r.content.is_some() {
+            return Err("该引用类型不接受任意正文快照".into());
+        }
+        if r.kind != "knowledge" && r.library_id.is_some() {
+            return Err("知识引用必须使用授权网关".into());
+        }
         match r.kind.as_str() {
             "knowledge" => {
                 let lib = r.library_id.as_deref().ok_or("知识引用缺少 libraryId")?;
@@ -2130,14 +3209,26 @@ pub(crate) fn build_prompt(app: &tauri::AppHandle, payload: &SendPayload, projec
                 {
                     let guard = db::conn()?;
                     let conn = guard.as_ref().ok_or("db not initialized")?;
-                    let enabled: i64 = conn.query_row("SELECT enabled FROM knowledge_library WHERE id=?1", [lib], |row| row.get(0))
+                    let enabled: i64 = conn
+                        .query_row(
+                            "SELECT enabled FROM knowledge_library WHERE id=?1",
+                            [lib],
+                            |row| row.get(0),
+                        )
                         .map_err(|_| "知识库不存在".to_string())?;
-                    if enabled == 0 { return Err("知识库已停用".into()); }
+                    if enabled == 0 {
+                        return Err("知识库已停用".into());
+                    }
                 }
                 // 有界读取：返回首块（≤4096 bytes）+ 完整出处；不再整篇注入。
-                let view = crate::commands::knowledge::gateway_read_chunk(project_id, lib, &r.object_id)?;
-                if !seen_knowledge.insert((r.object_id.clone(), view.ordinal)) { continue; }
-                if view.content.len() > MAX_REF_TEXT { return Err("知识引用过长，请使用较小资料".into()); }
+                let view =
+                    crate::commands::knowledge::gateway_read_chunk(project_id, lib, &r.object_id)?;
+                if !seen_knowledge.insert((r.object_id.clone(), view.ordinal)) {
+                    continue;
+                }
+                if view.content.len() > MAX_REF_TEXT {
+                    return Err("知识引用过长，请使用较小资料".into());
+                }
                 parts.push(format!(
                     "<knowledge library=\"{}\" note=\"{}\" revision=\"{}\" range=\"{}-{}\">\n{}\n</knowledge>",
                     xml_attribute(lib),
@@ -2150,44 +3241,89 @@ pub(crate) fn build_prompt(app: &tauri::AppHandle, payload: &SendPayload, projec
             }
             "skill" => {
                 let name = r.object_id.strip_prefix("skill:").unwrap_or(&r.object_id);
-                if name.is_empty() || name.len() > 128 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+                if name.is_empty()
+                    || name.len() > 128
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                {
                     return Err("技能引用名称无效".into());
                 }
                 {
                     let guard = db::conn()?;
                     let conn = guard.as_ref().ok_or("db not initialized")?;
                     use rusqlite::OptionalExtension;
-                    let enabled: Option<i64> = conn.query_row("SELECT enabled FROM capability WHERE kind='skill' AND name=?1", [name], |row| row.get(0))
-                        .optional().map_err(|e| e.to_string())?;
+                    let enabled: Option<i64> = conn
+                        .query_row(
+                            "SELECT enabled FROM capability WHERE kind='skill' AND name=?1",
+                            [name],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| e.to_string())?;
                     // 与 skill_list 的受管目录默认启用语义一致，显式停用永不注入。
-                    if enabled == Some(0) { return Err("技能已停用，引用已拒绝".into()); }
+                    if enabled == Some(0) {
+                        return Err("技能已停用，引用已拒绝".into());
+                    }
                 }
                 let root = crate::storage_layout::category("skills")?;
-                let source = std::fs::canonicalize(root.join(name).join("SKILL.md")).map_err(|_| "技能正文不存在".to_string())?;
-                let root = std::fs::canonicalize(root).map_err(|_| "技能目录不可访问".to_string())?;
-                if !source.starts_with(&root) || std::fs::metadata(&source).map_err(|e| e.to_string())?.len() > MAX_REF_TEXT as u64 {
+                let source = std::fs::canonicalize(root.join(name).join("SKILL.md"))
+                    .map_err(|_| "技能正文不存在".to_string())?;
+                let root =
+                    std::fs::canonicalize(root).map_err(|_| "技能目录不可访问".to_string())?;
+                if !source.starts_with(&root)
+                    || std::fs::metadata(&source).map_err(|e| e.to_string())?.len()
+                        > MAX_REF_TEXT as u64
+                {
                     return Err("技能正文越界或过长".into());
                 }
-                let body = crate::commands::capabilities::skill_read(app.clone(), name.to_string())?;
-                if body.len() > MAX_REF_TEXT { return Err("技能正文过长".into()); }
-                parts.push(format!("<skill name=\"{}\">\n{}\n</skill>", xml_attribute(name), body));
+                let body =
+                    crate::commands::capabilities::skill_read(app.clone(), name.to_string())?;
+                if body.len() > MAX_REF_TEXT {
+                    return Err("技能正文过长".into());
+                }
+                parts.push(format!(
+                    "<skill name=\"{}\">\n{}\n</skill>",
+                    xml_attribute(name),
+                    body
+                ));
             }
             "file" if r.object_id.starts_with("office:") => {
-                validate_office_ref(project_id, project.as_ref().map(|p| p.0.as_str()), &r.object_id, r.content.as_deref())?;
+                validate_office_ref(
+                    project_id,
+                    project.as_ref().map(|p| p.0.as_str()),
+                    &r.object_id,
+                    r.content.as_deref(),
+                )?;
                 let body = r.content.as_deref().ok_or("办公引用缺少本轮内容快照")?;
-                parts.push(format!("<office-source path=\"{}\" source=\"memory-snapshot\">\n{}\n</office-source>", xml_attribute(&r.display), body));
+                parts.push(format!(
+                    "<office-source path=\"{}\" source=\"memory-snapshot\">\n{}\n</office-source>",
+                    xml_attribute(&r.display),
+                    body
+                ));
             }
             "file" => {
-                if r.content.is_some() { return Err("磁盘文件引用不接受任意正文，请使用当前项目中的真实文件".into()); }
+                if r.content.is_some() {
+                    return Err("磁盘文件引用不接受任意正文，请使用当前项目中的真实文件".into());
+                }
                 let pid = project_id.ok_or("文件引用缺少项目身份")?;
                 let root = &project.as_ref().ok_or("文件引用所属项目不存在")?.1;
                 let guard = db::conn()?;
                 let conn = guard.as_ref().ok_or("db not initialized")?;
                 let path = match workspace {
-                    Some(binding) => checked_file_ref_in(conn, pid, binding.cwd(), &binding.reference_path(&r.object_id)?, workspace)?,
+                    Some(binding) => checked_file_ref_in(
+                        conn,
+                        pid,
+                        binding.cwd(),
+                        &binding.reference_path(&r.object_id)?,
+                        workspace,
+                    )?,
                     None => checked_file_ref(conn, pid, std::path::Path::new(root), &r.object_id)?,
                 };
-                parts.push(format!("<file-ref path=\"{}\" />", xml_attribute(&path.to_string_lossy())));
+                parts.push(format!(
+                    "<file-ref path=\"{}\" />",
+                    xml_attribute(&path.to_string_lossy())
+                ));
             }
             "requirement" => {
                 let pid = project_id.ok_or("需求引用缺少项目身份")?;
@@ -2197,19 +3333,36 @@ pub(crate) fn build_prompt(app: &tauri::AppHandle, payload: &SendPayload, projec
                 let source: String = conn.query_row("SELECT sourceUri FROM requirement_index WHERE projectId=?1 AND entityId=?2", [pid, &r.object_id], |row| row.get(0))
                     .map_err(|_| "需求引用不属于当前项目".to_string())?;
                 checked_file_ref(conn, pid, std::path::Path::new(root), &source)?;
-                parts.push(format!("<requirement id=\"{}\">{}</requirement>", xml_attribute(&r.object_id), xml_attribute(&r.display)));
+                parts.push(format!(
+                    "<requirement id=\"{}\">{}</requirement>",
+                    xml_attribute(&r.object_id),
+                    xml_attribute(&r.display)
+                ));
             }
-            "command" => parts.push(format!("<command name=\"{}\" />", xml_attribute(&r.object_id))),
+            "command" => parts.push(format!(
+                "<command name=\"{}\" />",
+                xml_attribute(&r.object_id)
+            )),
             _ => return Err("不支持的上下文引用类型".into()),
         }
         check_prompt_size(&parts)?;
     }
     for att in &payload.attachments {
-        if att.name.len() > 4096 { return Err("附件名称过长".into()); }
-        if att.image_base64.is_some() { continue; }
-        parts.push(format!("<attachment name=\"{}\" size=\"{}\" />", xml_attribute(&att.name), att.byte_size.unwrap_or(0)));
+        if att.name.len() > 4096 {
+            return Err("附件名称过长".into());
+        }
+        if att.image_base64.is_some() {
+            continue;
+        }
+        parts.push(format!(
+            "<attachment name=\"{}\" size=\"{}\" />",
+            xml_attribute(&att.name),
+            att.byte_size.unwrap_or(0)
+        ));
     }
-    if payload.content.trim().is_empty() && payload.attachments.iter().any(|a| a.image_base64.is_some()) {
+    if payload.content.trim().is_empty()
+        && payload.attachments.iter().any(|a| a.image_base64.is_some())
+    {
         parts.push("请查看随消息发送的图片。".into());
     } else {
         parts.push(payload.content.clone());
@@ -2261,7 +3414,7 @@ pub(crate) struct StreamOutcome {
     protocol_completed: bool,
     pub assistant_text: String,
     pub thinking_text: String,
-    pub tool_uses: Vec<(String, String, String)>,  // id, name, input
+    pub tool_uses: Vec<(String, String, String)>, // id, name, input
     pub tool_results: Vec<(String, String, bool)>, // id, content, is_error
     pub usage: Option<(i64, i64, i64)>,
     /// FEAT-012：仅平台真实生成边界；CLI缺协议时不生成该字段。
@@ -2283,17 +3436,31 @@ pub(crate) struct StreamOutcome {
 }
 
 impl StreamOutcome {
-    fn turn_id(&self) -> &str { self.persistence_key.as_ref().map_or("unbound", |(turn, _)| turn.as_str()) }
-    fn message_id(&self, index: usize) -> String { format!("msg-{}-{index}", self.turn_id()) }
+    fn turn_id(&self) -> &str {
+        self.persistence_key
+            .as_ref()
+            .map_or("unbound", |(turn, _)| turn.as_str())
+    }
+    fn message_id(&self, index: usize) -> String {
+        format!("msg-{}-{index}", self.turn_id())
+    }
     fn decorate_event(&self, mut event: serde_json::Value) -> serde_json::Value {
-        if event.get("turnId").is_none() { event["turnId"] = serde_json::json!(self.turn_id()); }
+        if event.get("turnId").is_none() {
+            event["turnId"] = serde_json::json!(self.turn_id());
+        }
         let index = match event["type"].as_str() {
-            Some("delta" | "thinking" | "hostSummary" | "planUpdate") => self.segments.len().checked_sub(1),
+            Some("delta" | "thinking" | "hostSummary" | "planUpdate") => {
+                self.segments.len().checked_sub(1)
+            }
             Some("toolUse" | "toolUpdate" | "toolResult") => {
                 let id = event["toolId"].as_str();
                 self.segments.iter().rposition(|segment| match segment {
-                    TurnSegment::ToolUse(i) if event["type"] != "toolResult" => Some(self.tool_uses[*i].0.as_str()) == id,
-                    TurnSegment::ToolResult(i, _) if event["type"] == "toolResult" => Some(self.tool_results[*i].0.as_str()) == id,
+                    TurnSegment::ToolUse(i) if event["type"] != "toolResult" => {
+                        Some(self.tool_uses[*i].0.as_str()) == id
+                    }
+                    TurnSegment::ToolResult(i, _) if event["type"] == "toolResult" => {
+                        Some(self.tool_results[*i].0.as_str()) == id
+                    }
                     _ => false,
                 })
             }
@@ -2310,42 +3477,100 @@ impl StreamOutcome {
         let agent = event["id"].as_str().unwrap_or("unknown").to_owned();
         let generation = event["generation"].as_u64().unwrap_or(1);
         let id = format!("subagent-{agent}-{generation}");
-        let index = self.segments.iter().position(|segment| matches!(segment, TurnSegment::Subagent(key) if key == &id))
-            .unwrap_or_else(|| { let at = self.segments.len(); self.segments.push(TurnSegment::Subagent(id.clone())); at });
-        if event.get("turnId").is_none() { event["turnId"] = serde_json::json!(self.turn_id()); }
+        let index = self
+            .segments
+            .iter()
+            .position(|segment| matches!(segment, TurnSegment::Subagent(key) if key == &id))
+            .unwrap_or_else(|| {
+                let at = self.segments.len();
+                self.segments.push(TurnSegment::Subagent(id.clone()));
+                at
+            });
+        if event.get("turnId").is_none() {
+            event["turnId"] = serde_json::json!(self.turn_id());
+        }
         event["generation"] = serde_json::json!(generation);
-        event["messageSequence"] = self.subagent_cards.get(&id).and_then(|card|card.get("messageSequence")).cloned().unwrap_or(serde_json::json!(index));
-        let turn = event["turnId"].as_str().unwrap_or(self.turn_id()).to_owned();
-        let card = self.subagent_cards.entry(id).or_insert_with(|| serde_json::json!({
-            "kind":"nativeSubagent", "producerId":agent, "generation":generation, "turnId":turn,
-            "messageSequence":index, "events":[]
-        }));
-        for (source, target) in [("taskName","producerTask"),("task","producerTask"),("status","status"),
-            ("output","output"),("fullTask","fullTask"),("parentToolCallId","parentToolCallId"),
-            ("originTurnId","originTurnId"),("originToolCallId","originToolCallId"),("actualCli","actualCli"),
-            ("requestedCli","requestedCli"),("processStarted","processStarted"),("cli","cli"),("durationMs","durationMs"),("tokens","tokens")] {
+        event["messageSequence"] = self
+            .subagent_cards
+            .get(&id)
+            .and_then(|card| card.get("messageSequence"))
+            .cloned()
+            .unwrap_or(serde_json::json!(index));
+        let turn = event["turnId"]
+            .as_str()
+            .unwrap_or(self.turn_id())
+            .to_owned();
+        let card = self.subagent_cards.entry(id).or_insert_with(|| {
+            serde_json::json!({
+                "kind":"nativeSubagent", "producerId":agent, "generation":generation, "turnId":turn,
+                "messageSequence":index, "events":[]
+            })
+        });
+        for (source, target) in [
+            ("taskName", "producerTask"),
+            ("task", "producerTask"),
+            ("status", "status"),
+            ("output", "output"),
+            ("fullTask", "fullTask"),
+            ("parentToolCallId", "parentToolCallId"),
+            ("originTurnId", "originTurnId"),
+            ("originToolCallId", "originToolCallId"),
+            ("actualCli", "actualCli"),
+            ("requestedCli", "requestedCli"),
+            ("processStarted", "processStarted"),
+            ("cli", "cli"),
+            ("durationMs", "durationMs"),
+            ("tokens", "tokens"),
+        ] {
             if let Some(value) = event.get(source).filter(|value| !value.is_null()) {
-                if source != "task" || card.get("producerTask").is_none_or(|task| task.as_str().is_none_or(str::is_empty)) { card[target] = value.clone(); }
+                if source != "task"
+                    || card
+                        .get("producerTask")
+                        .is_none_or(|task| task.as_str().is_none_or(str::is_empty))
+                {
+                    card[target] = value.clone();
+                }
             }
         }
         if event["kind"].is_string() || event["eventId"].is_string() {
             let events = card["events"].as_array_mut().unwrap();
-            let duplicate = event["eventId"].as_str().is_some_and(|id| events.iter().any(|old| old["eventId"] == id));
-            if !duplicate { events.push(event.clone()); }
+            let duplicate = event["eventId"]
+                .as_str()
+                .is_some_and(|id| events.iter().any(|old| old["eventId"] == id));
+            if !duplicate {
+                events.push(event.clone());
+            }
         }
         event
     }
     fn drain_subagents(&mut self) {
-        let events = self.pending_subagents.as_ref().map(|queue| std::mem::take(&mut *queue.lock().unwrap_or_else(|error| error.into_inner()))).unwrap_or_default();
-        for event in events { self.project_subagent(event); }
+        let events = self
+            .pending_subagents
+            .as_ref()
+            .map(|queue| {
+                std::mem::take(&mut *queue.lock().unwrap_or_else(|error| error.into_inner()))
+            })
+            .unwrap_or_default();
+        for event in events {
+            self.project_subagent(event);
+        }
     }
     fn confirm_final(&mut self) {
         self.final_message = None;
-        if self.aborted || self.is_error || self.terminal_error.is_some() || !self.protocol_completed { return; }
+        if self.aborted
+            || self.is_error
+            || self.terminal_error.is_some()
+            || !self.protocol_completed
+        {
+            return;
+        }
         // 只接受最后一次工具边界之后的正文。子卡回执不会重新定义主模型生成顺序。
         for (index, segment) in self.segments.iter().enumerate().rev() {
             match segment {
-                TurnSegment::Text(text) if !text.trim().is_empty() => { self.final_message = Some((index, "model")); break; }
+                TurnSegment::Text(text) if !text.trim().is_empty() => {
+                    self.final_message = Some((index, "model"));
+                    break;
+                }
                 TurnSegment::ToolUse(_) | TurnSegment::ToolResult(..) => break,
                 _ => {}
             }
@@ -2355,12 +3580,18 @@ impl StreamOutcome {
         self.work_timing = Some((user_id.to_string(), turn_id.to_string(), elapsed_ms));
     }
     fn has_progress(&self) -> bool {
-        self.emitted_ref.is_some() || !self.segments.is_empty() || !self.assistant_text.is_empty()
-            || !self.thinking_text.is_empty() || !self.tool_uses.is_empty() || !self.tool_results.is_empty()
+        self.emitted_ref.is_some()
+            || !self.segments.is_empty()
+            || !self.assistant_text.is_empty()
+            || !self.thinking_text.is_empty()
+            || !self.tool_uses.is_empty()
+            || !self.tool_results.is_empty()
     }
 
     pub(crate) fn push_text(&mut self, text: &str) {
-        if text.is_empty() { return; }
+        if text.is_empty() {
+            return;
+        }
         self.mark_content();
         self.assistant_text.push_str(text);
         match self.segments.last_mut() {
@@ -2372,11 +3603,15 @@ impl StreamOutcome {
     pub(crate) fn push_host_summary(&mut self, text: &str) {
         let index = self.segments.len();
         self.segments.push(TurnSegment::HostSummary(text.into()));
-        if self.final_message.is_none() { self.final_message = Some((index, "host")); }
+        if self.final_message.is_none() {
+            self.final_message = Some((index, "host"));
+        }
     }
 
     pub(crate) fn push_thinking(&mut self, text: &str) {
-        if text.is_empty() { return; }
+        if text.is_empty() {
+            return;
+        }
         self.mark_thinking();
         self.thinking_text.push_str(text);
         match self.segments.last_mut() {
@@ -2386,8 +3621,10 @@ impl StreamOutcome {
     }
 
     pub(crate) fn push_tool_use(&mut self, id: String, name: String, input: String) {
-        self.segments.push(TurnSegment::ToolUse(self.tool_uses.len()));
-        self.tool_uses.push((id.clone(), name.clone(), input.clone()));
+        self.segments
+            .push(TurnSegment::ToolUse(self.tool_uses.len()));
+        self.tool_uses
+            .push((id.clone(), name.clone(), input.clone()));
         if matches!(name.as_str(), "Task" | "Agent") {
             let args = serde_json::from_str::<serde_json::Value>(&input).unwrap_or_default();
             self.project_subagent(serde_json::json!({"type":"subagent","id":format!("claude-native:{}:{id}",self.turn_id()),
@@ -2396,11 +3633,22 @@ impl StreamOutcome {
         }
     }
 
-    pub(crate) fn push_tool_result(&mut self, id: String, content: String, is_error: bool, exit_code: Option<i64>) {
-        self.segments.push(TurnSegment::ToolResult(self.tool_results.len(), exit_code));
-        self.tool_results.push((id.clone(), content.clone(), is_error));
+    pub(crate) fn push_tool_result(
+        &mut self,
+        id: String,
+        content: String,
+        is_error: bool,
+        exit_code: Option<i64>,
+    ) {
+        self.segments
+            .push(TurnSegment::ToolResult(self.tool_results.len(), exit_code));
+        self.tool_results
+            .push((id.clone(), content.clone(), is_error));
         let agent = format!("claude-native:{}:{id}", self.turn_id());
-        if self.subagent_cards.contains_key(&format!("subagent-{agent}-1")) {
+        if self
+            .subagent_cards
+            .contains_key(&format!("subagent-{agent}-1"))
+        {
             self.project_subagent(serde_json::json!({"type":"subagent","id":agent,"generation":1,"parentToolCallId":id,
                 "cli":"claude","requestedCli":"claude","actualCli":"claude","status":if is_error {"failed"}else{"done"},"output":content}));
         }
@@ -2472,8 +3720,46 @@ struct StreamFailure {
 
 impl StreamFailure {
     fn new(message: impl Into<String>, timed_out: bool) -> Self {
-        Self { message: message.into(), stderr: String::new(), detail: None, timed_out, partial: Box::default() }
+        Self {
+            message: message.into(),
+            stderr: String::new(),
+            detail: None,
+            timed_out,
+            partial: Box::default(),
+        }
     }
+}
+
+fn retry_reason(fail: &StreamFailure) -> Option<&'static str> {
+    if fail.partial.has_progress() {
+        return None;
+    }
+    crate::commands::cli_retry::retryable_failure(&format!("{}\n{}", fail.message, fail.stderr))
+        .map(crate::commands::cli_retry::FailureKind::reason)
+}
+
+async fn wait_retry_or_cancel(
+    delay: std::time::Duration,
+    abort_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    let mut remaining = delay;
+    while !remaining.is_zero() {
+        if *abort_rx.borrow() {
+            return false;
+        }
+        let slice = remaining.min(std::time::Duration::from_millis(100));
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            _ = tokio::time::sleep(slice) => {},
+            changed = abort_rx.changed() => {
+                if changed.is_err() || *abort_rx.borrow() {
+                    return false;
+                }
+            }
+        }
+        remaining = remaining.saturating_sub(started.elapsed());
+    }
+    !*abort_rx.borrow()
 }
 
 struct CliImages {
@@ -2485,23 +3771,51 @@ impl CliImages {
     fn prepare(cli: &str, attachments: &[crate::models::AttachmentMeta]) -> Result<Self, String> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         const MAX_BYTES: usize = 10 * 1024 * 1024;
-        let mut images = Self { directory: None, paths: vec![] };
-        let entries: Vec<_> = attachments.iter().filter_map(|a| a.image_base64.as_deref().map(|data| (a, data))).collect();
-        if entries.is_empty() { return Ok(images); }
-        if cli != "codex" { return Err("当前 CLI 通道暂不支持发送图片".into()); }
-        if entries.len() > 8 { return Err("每条消息最多发送 8 张图片".into()); }
-        let dir = std::env::temp_dir().join(format!("ai-delelovelop-chat-{}", uuid::Uuid::new_v4()));
+        let mut images = Self {
+            directory: None,
+            paths: vec![],
+        };
+        let entries: Vec<_> = attachments
+            .iter()
+            .filter_map(|a| a.image_base64.as_deref().map(|data| (a, data)))
+            .collect();
+        if entries.is_empty() {
+            return Ok(images);
+        }
+        if cli != "codex" {
+            return Err("当前 CLI 通道暂不支持发送图片".into());
+        }
+        if entries.len() > 8 {
+            return Err("每条消息最多发送 8 张图片".into());
+        }
+        let dir =
+            std::env::temp_dir().join(format!("ai-delelovelop-chat-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).map_err(|_| "无法创建图片临时目录".to_string())?;
         images.directory = Some(dir.clone());
         for (index, (attachment, data)) in entries.into_iter().enumerate() {
-            if data.len() > MAX_BYTES.div_ceil(3) * 4 { return Err("单张图片不能超过 10 MiB".into()); }
-            let bytes = STANDARD.decode(data).map_err(|_| "图片编码无效".to_string())?;
-            if bytes.len() > MAX_BYTES { return Err("单张图片不能超过 10 MiB".into()); }
-            if attachment.byte_size.is_some_and(|size| size != bytes.len() as i64) { return Err("图片长度不匹配".into()); }
+            if data.len() > MAX_BYTES.div_ceil(3) * 4 {
+                return Err("单张图片不能超过 10 MiB".into());
+            }
+            let bytes = STANDARD
+                .decode(data)
+                .map_err(|_| "图片编码无效".to_string())?;
+            if bytes.len() > MAX_BYTES {
+                return Err("单张图片不能超过 10 MiB".into());
+            }
+            if attachment
+                .byte_size
+                .is_some_and(|size| size != bytes.len() as i64)
+            {
+                return Err("图片长度不匹配".into());
+            }
             let ext = match attachment.mime.as_deref() {
                 Some("image/png") if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "png",
                 Some("image/jpeg") if bytes.starts_with(&[0xff, 0xd8, 0xff]) => "jpg",
-                Some("image/webp") if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => "webp",
+                Some("image/webp")
+                    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") =>
+                {
+                    "webp"
+                }
                 _ => return Err("请选择有效的 PNG、JPEG 或 WebP 图片".into()),
             };
             let path = dir.join(format!("{index}.{ext}"));
@@ -2514,7 +3828,9 @@ impl CliImages {
 
 impl Drop for CliImages {
     fn drop(&mut self) {
-        if let Some(dir) = &self.directory { let _ = std::fs::remove_dir_all(dir); }
+        if let Some(dir) = &self.directory {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -2528,29 +3844,54 @@ pub(crate) fn spawn_cli(
     resume_ref: Option<&str>,
     image_paths: &[std::path::PathBuf],
 ) -> Result<Child, String> {
-    spawn_cli_scoped(cli_id, model_id, effort, cwd, dispatch, permission_id, resume_ref, image_paths, CliLaunch::Session)
+    spawn_cli_scoped(
+        cli_id,
+        model_id,
+        effort,
+        cwd,
+        dispatch,
+        permission_id,
+        resume_ref,
+        image_paths,
+        CliLaunch::Session,
+    )
 }
+
+#[path = "chat_execution_projection.rs"]
+pub(crate) mod execution_projection;
 
 pub(crate) enum CliLaunch<'a> {
     Session,
     IsolatedReview,
     RestrictedArtifactReview,
-    Orchestration { final_message: Option<&'a std::path::Path>, prompt_file: Option<&'a std::path::Path>, file_output: bool },
+    OrchestrationAcp,
+    Orchestration {
+        final_message: Option<&'a std::path::Path>,
+        prompt_file: Option<&'a std::path::Path>,
+        file_output: bool,
+    },
 }
 
 /// 编排评审使用关闭工具的通道；普通会话保持原有参数与权限语义。
 pub(crate) fn spawn_cli_scoped(
-    cli_id: &str, model_id: &str, effort: &str, cwd: Option<&str>,
-    dispatch: Option<&crate::commands::dispatch::DispatchConfig>, permission_id: Option<&str>,
-    resume_ref: Option<&str>, image_paths: &[std::path::PathBuf], launch: CliLaunch<'_>,
+    cli_id: &str,
+    model_id: &str,
+    effort: &str,
+    cwd: Option<&str>,
+    dispatch: Option<&crate::commands::dispatch::DispatchConfig>,
+    permission_id: Option<&str>,
+    resume_ref: Option<&str>,
+    image_paths: &[std::path::PathBuf],
+    launch: CliLaunch<'_>,
 ) -> Result<Child, String> {
     let restricted_review = matches!(launch, CliLaunch::RestrictedArtifactReview);
-    let review_only = matches!(launch, CliLaunch::IsolatedReview | CliLaunch::RestrictedArtifactReview);
-    if restricted_review && (resume_ref.is_some() || !image_paths.is_empty() || dispatch.is_none()) {
+    let review_only = matches!(
+        launch,
+        CliLaunch::IsolatedReview | CliLaunch::RestrictedArtifactReview
+    );
+    if restricted_review && (resume_ref.is_some() || !image_paths.is_empty() || dispatch.is_none())
+    {
         return Err("REVIEW_RESTRICTED_LAUNCH_DENIED：禁止恢复、附加文件或缺少专用工具配置".into());
-    }
-    if review_only && !matches!(cli_id,"claude"|"codex") {
-        return Err("permission_denied：该 CLI 尚无已验证的无工具评审通道，请选 Claude 或 Codex；不可用项目只读模式冒充输入隔离".into());
     }
     validate_permission(cli_id, permission_id)?;
     // CR-053：命令工具设置读取 + 启动前复检；所选路径失效时阻止启动并提示改选「自动」，不静默回落。
@@ -2574,7 +3915,9 @@ pub(crate) fn spawn_cli_scoped(
         "[chat] spawn cli={} bin={} resume={}",
         cli_id,
         cli_bin,
-        resume_ref.map(crate::commands::chat_binding::fingerprint_ref).unwrap_or_else(|| "none".into())
+        resume_ref
+            .map(crate::commands::chat_binding::fingerprint_ref)
+            .unwrap_or_else(|| "none".into())
     );
 
     let mut cmd = match cli_id {
@@ -2603,9 +3946,6 @@ pub(crate) fn spawn_cli_scoped(
             if !model_id.is_empty() {
                 c.arg("--model").arg(model_id);
             }
-            if matches!(launch, CliLaunch::Orchestration { .. }) && !effort.is_empty() {
-                c.arg("--effort").arg(effort);
-            }
             if let Some(d) = dispatch {
                 // 供应商必须经 --settings 注入（env 会被 CLI 忽略）
                 if let Some(sf) = &d.settings_file {
@@ -2627,11 +3967,41 @@ pub(crate) fn spawn_cli_scoped(
                 }
             }
             if restricted_review {
-                c.args(["--bare", "--tools", "", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"]);
+                c.args([
+                    "--bare",
+                    "--tools",
+                    "",
+                    "--setting-sources",
+                    "",
+                    "--disable-slash-commands",
+                    "--no-session-persistence",
+                ]);
             } else if review_only {
-                c.args(["--bare", "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands"]);
-            } else if matches!(launch, CliLaunch::Orchestration { file_output: true, .. }) {
-                c.args(["--tools", "Read,Glob,Grep,Write,Edit", "--setting-sources", "", "--disable-slash-commands"]);
+                c.args([
+                    "--bare",
+                    "--tools",
+                    "",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    "{\"mcpServers\":{}}",
+                    "--setting-sources",
+                    "",
+                    "--disable-slash-commands",
+                ]);
+            } else if matches!(
+                launch,
+                CliLaunch::Orchestration {
+                    file_output: true,
+                    ..
+                }
+            ) {
+                c.args([
+                    "--tools",
+                    "Read,Glob,Grep,Write,Edit",
+                    "--setting-sources",
+                    "",
+                    "--disable-slash-commands",
+                ]);
             }
             c
         }
@@ -2644,8 +4014,14 @@ pub(crate) fn spawn_cli_scoped(
                 c.arg("exec");
             }
             c.arg("--json").arg("--skip-git-repo-check");
-            if review_only { c.args(["--ignore-rules", "--ephemeral", "--strict-config"]); }
-            if let CliLaunch::Orchestration { final_message: Some(path), .. } = launch {
+            if review_only {
+                c.args(["--ignore-rules", "--ephemeral", "--strict-config"]);
+            }
+            if let CliLaunch::Orchestration {
+                final_message: Some(path),
+                ..
+            } = launch
+            {
                 c.arg("--output-last-message").arg(path);
             }
             if !model_id.is_empty() {
@@ -2659,10 +4035,15 @@ pub(crate) fn spawn_cli_scoped(
                     c.arg("-c").arg(ov);
                 }
             } else if !effort.is_empty() && effort != "off" {
-                c.arg("-c").arg(format!("model_reasoning_effort=\"{}\"", effort));
+                c.arg("-c")
+                    .arg(format!("model_reasoning_effort=\"{}\"", effort));
             }
             if !matches!(launch, CliLaunch::Orchestration { .. }) {
-                c.arg("-c").arg(if review_only {"project_doc_max_bytes=0"}else{"project_doc_max_bytes=65536"});
+                c.arg("-c").arg(if review_only {
+                    "project_doc_max_bytes=0"
+                } else {
+                    "project_doc_max_bytes=65536"
+                });
             }
             // 权限覆盖置于供应商覆盖之后，禁止旧 override 抢占显式模式。
             // CR-099：五档与界面一致。auto 交给原生审批通道裁决（on-request），
@@ -2673,8 +4054,19 @@ pub(crate) fn spawn_cli_scoped(
         "grok" => {
             let binary = super::grok::launch_binary(&cli_bin)?;
             let mut c = Command::new(binary);
-            let headless = if let CliLaunch::Orchestration { prompt_file: Some(path), .. } = launch {
-                c.arg("--prompt-file").arg(path).args(["--output-format", "plain"]);
+            if review_only || matches!(launch, CliLaunch::OrchestrationAcp) {
+                // Only host-scoped MCP tools are available to this node. Native
+                // filesystem/terminal/web tools are disabled by the CLI itself.
+                c.args(["--tools", ""]);
+            }
+            let headless = if let CliLaunch::Orchestration {
+                prompt_file: Some(path),
+                ..
+            } = launch
+            {
+                c.arg("--prompt-file")
+                    .arg(path)
+                    .args(["--output-format", "plain"]);
                 c.arg("--permission-mode").arg(match permission_id {
                     Some("agent") => "acceptEdits",
                     _ => "default",
@@ -2695,7 +4087,9 @@ pub(crate) fn spawn_cli_scoped(
             if permission_id == Some("full") {
                 c.arg("--always-approve");
             }
-            if !headless { c.arg("stdio"); }
+            if !headless {
+                c.arg("stdio");
+            }
             c
         }
         other => return Err(format!("未知 CLI：{}", other)),
@@ -2705,17 +4099,29 @@ pub(crate) fn spawn_cli_scoped(
         cmd.current_dir(dir);
     }
     if cli_id == "codex" {
-        for path in image_paths { cmd.arg("--image").arg(path); }
+        for path in image_paths {
+            cmd.arg("--image").arg(path);
+        }
         // End the variadic --image option before the positional stdin marker.
         cmd.arg("--").arg("-");
     }
 
     // Review has a fresh profile and a minimal environment, never an inherited
     // execution scope, MCP/plugin configuration, shell hook or resume identity.
-    if restricted_review {
+    if restricted_review || matches!(launch, CliLaunch::OrchestrationAcp) {
         cmd.env_clear();
-        for key in ["SystemRoot", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "COMSPEC"] {
-            if let Some(value) = std::env::var_os(key) {cmd.env(key,value);}
+        for key in [
+            "SystemRoot",
+            "WINDIR",
+            "PATH",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "COMSPEC",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
         }
     }
     // 注入供应商环境；先清理可能串号的原生配置
@@ -2743,7 +4149,8 @@ pub(crate) fn spawn_cli_scoped(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     spawn_cmd(&mut cmd);
-    cmd.spawn().map_err(|e| format!("CLI 启动失败（{}）：{}", cli_id, e))
+    cmd.spawn()
+        .map_err(|e| format!("CLI 启动失败（{}）：{}", cli_id, e))
 }
 
 async fn write_stdin(child: &mut Child, prompt: &str) -> Result<(), String> {
@@ -2751,24 +4158,15 @@ async fn write_stdin(child: &mut Child, prompt: &str) -> Result<(), String> {
     // take 出写端，写完直接 drop 关闭管道：tokio 的 shutdown() 在 Windows 上
     // 不会关闭句柄，子进程将一直等待 EOF（已用独立 example 复现并验证 drop 方案）。
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(prompt.as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin
+            .write_all(prompt.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         stdin.write_all(b"\n").await.map_err(|e| e.to_string())?;
         stdin.flush().await.map_err(|e| e.to_string())?;
         drop(stdin);
     }
     Ok(())
-}
-
-fn retry_reason(fail: &StreamFailure) -> Option<&'static str> {
-    if fail.partial.has_progress() { return None; }
-    let text = format!("{}\n{}", fail.message, fail.stderr).to_ascii_lowercase();
-    if text.contains("429") || text.contains("rate limit") || text.contains("too many requests") || text.contains("resource exhausted") {
-        return Some("供应商限流 429");
-    }
-    if text.contains("502") || text.contains("503") || text.contains("504") || text.contains("temporarily unavailable") || text.contains("service unavailable") {
-        return Some("供应商暂时不可用");
-    }
-    None
 }
 
 /// CR-102：识别内核自动重连通知（如 codex `Reconnecting… 1/5 (unexpected status 502 …)`）。
@@ -2781,7 +4179,13 @@ fn split_reconnect(message: &str) -> Option<(i64, i64, String)> {
     let (attempt, max) = {
         let mut parts = rest.splitn(2, '/');
         let a: i64 = parts.next()?.trim().parse().ok()?;
-        let m: i64 = parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()?;
+        let m: i64 = parts
+            .next()?
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .ok()?;
         (a, m)
     };
     if !(1..=99).contains(&attempt) || !(1..=99).contains(&max) || attempt > max {
@@ -2812,68 +4216,133 @@ async fn run_cli_stream(
 ) -> Result<StreamOutcome, StreamFailure> {
     let mut out = StreamOutcome::default();
     out.pending_subagents = projections;
-    if cli_id == "codex" { restore_native_agents(session_id, resume, &mut out).map_err(|message| StreamFailure::new(message, false))?; }
-    run_cli_stream_seeded(child, abort_rx, cli_id, prompt, turn_id, channel,
-        |out| checkpoint_output(session_id, out), out).await
+    if cli_id == "codex" {
+        restore_native_agents(session_id, resume, &mut out)
+            .map_err(|message| StreamFailure::new(message, false))?;
+    }
+    run_cli_stream_seeded(
+        child,
+        abort_rx,
+        cli_id,
+        prompt,
+        turn_id,
+        channel,
+        |out| checkpoint_output(session_id, out),
+        out,
+    )
+    .await
 }
 
 async fn run_grok_stream(
-    mut child: Child, mut abort: watch::Receiver<bool>, cwd: Option<&str>, prompt: &str,
-    model_id: &str, session_id: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
+    mut child: Child,
+    mut abort: watch::Receiver<bool>,
+    cwd: Option<&str>,
+    prompt: &str,
+    model_id: &str,
+    session_id: &str,
+    turn_id: &str,
+    channel: &tauri::ipc::Channel<serde_json::Value>,
     projections: Option<Arc<Mutex<Vec<serde_json::Value>>>>,
 ) -> Result<StreamOutcome, StreamFailure> {
     let mut out = StreamOutcome::default();
     out.pending_subagents = projections;
     out.persistence_key = Some((turn_id.to_owned(), now_ms()));
-    let cwd = cwd.map(std::path::PathBuf::from).or_else(|| std::env::current_dir().ok())
+    let cwd = cwd
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
         .ok_or_else(|| StreamFailure::new("Grok 工作目录不可用", false))?;
     #[cfg(windows)]
     let _job = super::subagent::AgentProcessJob::assign(&child)
         .map_err(|_| StreamFailure::new("无法托管 Grok 进程树", false))?;
-    let stderr = child.stderr.take().map(|mut stderr| tokio::spawn(async move {
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-    }));
+    let stderr = child.stderr.take().map(|mut stderr| {
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        })
+    });
     let mut last_checkpoint = std::time::Instant::now();
     let approval_context = super::grok::ApprovalContext {
-        session_id: session_id.to_owned(), turn_id: turn_id.to_owned(),
-        agent_id: None, generation: None,
+        session_id: session_id.to_owned(),
+        turn_id: turn_id.to_owned(),
+        agent_id: None,
+        generation: None,
     };
-    let result = super::grok::stream(&mut child, &mut abort, &cwd, prompt, model_id, channel, None, &approval_context, |value| {
-        parse_cli_line(&value, "grok", &mut out, channel);
-        if out.has_progress() && last_checkpoint.elapsed().as_secs() >= 1 {
-            checkpoint_output(session_id, &out)?;
-            last_checkpoint = std::time::Instant::now();
-        }
-        Ok(())
-    }).await;
-    if let Some(stderr) = stderr { stderr.abort(); }
+    let result = super::grok::stream(
+        &mut child,
+        &mut abort,
+        &cwd,
+        prompt,
+        model_id,
+        channel,
+        None,
+        &approval_context,
+        |value| {
+            parse_cli_line(&value, "grok", &mut out, channel);
+            if out.has_progress() && last_checkpoint.elapsed().as_secs() >= 1 {
+                checkpoint_output(session_id, &out)?;
+                last_checkpoint = std::time::Instant::now();
+            }
+            Ok(())
+        },
+    )
+    .await;
+    if let Some(stderr) = stderr {
+        stderr.abort();
+    }
     let failure = match result {
-        Ok(true) => { out.aborted = true; out.push_text("\n\n[已停止]"); return Ok(out); }
+        Ok(true) => {
+            out.aborted = true;
+            out.push_text("\n\n[已停止]");
+            return Ok(out);
+        }
         Ok(false) if out.terminal_error.is_none() => return Ok(out),
         Ok(false) => out.terminal_error.clone().unwrap_or_default(),
         Err(failure) => failure,
     };
-    Err(StreamFailure { detail: out.terminal_error_detail.clone(), partial: Box::new(out), ..StreamFailure::new(failure, false) })
+    Err(StreamFailure {
+        detail: out.terminal_error_detail.clone(),
+        partial: Box::new(out),
+        ..StreamFailure::new(failure, false)
+    })
 }
 
 async fn run_cli_stream_inner(
-    child: Child, abort_rx: watch::Receiver<bool>, cli_id: &str,
-    prompt: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
+    child: Child,
+    abort_rx: watch::Receiver<bool>,
+    cli_id: &str,
+    prompt: &str,
+    turn_id: &str,
+    channel: &tauri::ipc::Channel<serde_json::Value>,
     save_checkpoint: impl FnMut(&StreamOutcome) -> Result<(), String>,
 ) -> Result<StreamOutcome, StreamFailure> {
-    run_cli_stream_seeded(child, abort_rx, cli_id, prompt, turn_id, channel, save_checkpoint, StreamOutcome::default()).await
+    run_cli_stream_seeded(
+        child,
+        abort_rx,
+        cli_id,
+        prompt,
+        turn_id,
+        channel,
+        save_checkpoint,
+        StreamOutcome::default(),
+    )
+    .await
 }
 
 async fn run_cli_stream_seeded(
-    mut child: Child, mut abort_rx: watch::Receiver<bool>, cli_id: &str,
-    prompt: &str, turn_id: &str, channel: &tauri::ipc::Channel<serde_json::Value>,
+    mut child: Child,
+    mut abort_rx: watch::Receiver<bool>,
+    cli_id: &str,
+    prompt: &str,
+    turn_id: &str,
+    channel: &tauri::ipc::Channel<serde_json::Value>,
     mut save_checkpoint: impl FnMut(&StreamOutcome) -> Result<(), String>,
     mut out: StreamOutcome,
 ) -> Result<StreamOutcome, StreamFailure> {
     out.persistence_key = Some((turn_id.to_string(), now_ms()));
     if *abort_rx.borrow() {
         let _ = child.kill().await;
-        out.push_text("[已停止]"); out.aborted = true; return Ok(out);
+        out.push_text("[已停止]");
+        out.aborted = true;
+        return Ok(out);
     }
     // 进程寿命由真实退出或取消信号决定。界面的长时观察不会终止进程。
     tokio::select! {
@@ -2890,7 +4359,10 @@ async fn run_cli_stream_seeded(
     }
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill().await;
-        return Err(StreamFailure { partial: Box::new(out), ..StreamFailure::new("CLI 输出管道不可用", false) });
+        return Err(StreamFailure {
+            partial: Box::new(out),
+            ..StreamFailure::new("CLI 输出管道不可用", false)
+        });
     };
     let stdout = tokio::io::BufReader::new(stdout);
     let stderr_shared = Arc::new(Mutex::new(String::new()));
@@ -2904,7 +4376,9 @@ async fn run_cli_stream_seeded(
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let mut sink = sink.lock().unwrap();
-                        if sink.len() < 16000 { sink.push_str(&String::from_utf8_lossy(&buf[..n])); }
+                        if sink.len() < 16000 {
+                            sink.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        }
                     }
                 }
             }
@@ -2918,7 +4392,11 @@ async fn run_cli_stream_seeded(
     let mut checkpoint = tokio::time::interval(std::time::Duration::from_secs(1));
     checkpoint.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        if *abort_rx.borrow() { out.aborted = true; let _ = child.kill().await; break; }
+        if *abort_rx.borrow() {
+            out.aborted = true;
+            let _ = child.kill().await;
+            break;
+        }
         tokio::select! {
             _ = abort_rx.changed() => {
                 out.aborted = true; let _ = child.kill().await; break;
@@ -2945,9 +4423,14 @@ async fn run_cli_stream_seeded(
             }
         }
     }
-    if out.aborted { out.push_text("\n\n[已停止]"); return Ok(out); }
+    if out.aborted {
+        out.push_text("\n\n[已停止]");
+        return Ok(out);
+    }
     if let Some(mut fail) = failure {
-        fail.partial = Box::new(out); fail.stderr = stderr_shared.lock().unwrap().clone(); return Err(fail);
+        fail.partial = Box::new(out);
+        fail.stderr = stderr_shared.lock().unwrap().clone();
+        return Err(fail);
     }
     let status = tokio::select! {
         status = child.wait() => status,
@@ -2964,7 +4447,13 @@ async fn run_cli_stream_seeded(
                 Err(_) => "CLI 等待退出失败".into(),
             });
             let detail = out.terminal_error_detail.clone();
-            Err(StreamFailure { message, stderr: stderr_shared.lock().unwrap().clone(), detail, timed_out: false, partial: Box::new(out) })
+            Err(StreamFailure {
+                message,
+                stderr: stderr_shared.lock().unwrap().clone(),
+                detail,
+                timed_out: false,
+                partial: Box::new(out),
+            })
         }
     }
 }
@@ -2997,7 +4486,9 @@ pub(crate) fn sanitize_error_detail(raw: &str) -> Option<String> {
         sanitized = regex.replace_all(&sanitized, *replacement).into_owned();
     }
     let trimmed = sanitized.trim();
-    if trimmed.is_empty() { return None; }
+    if trimmed.is_empty() {
+        return None;
+    }
     let mut chars = trimmed.chars();
     let mut preview = String::new();
     for _ in 0..MAX_CHARS {
@@ -3025,40 +4516,88 @@ fn cli_failure_message(raw: &str) -> String {
 
 /// CR-062：子智能体任务名摘要（首行、最多 60 字），不把整段正文当标题。
 fn agent_task_summary(text: &str) -> String {
-    text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().chars().take(60).collect()
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(60)
+        .collect()
 }
 
 /// CR-062：子代理工具调用的可读摘要，只取常见字段，避免把完整输入（可能含凭证）送进界面。
 fn agent_tool_brief(name: &str, input: &serde_json::Value) -> String {
-    let field = ["command", "file_path", "path", "query", "pattern", "description"]
-        .iter()
-        .find_map(|key| input.get(*key).and_then(|value| value.as_str()))
-        .unwrap_or("")
-        .chars()
-        .take(160)
-        .collect::<String>();
-    if field.is_empty() { name.to_string() } else { format!("{name} · {field}") }
+    let field = [
+        "command",
+        "file_path",
+        "path",
+        "query",
+        "pattern",
+        "description",
+    ]
+    .iter()
+    .find_map(|key| input.get(*key).and_then(|value| value.as_str()))
+    .unwrap_or("")
+    .chars()
+    .take(160)
+    .collect::<String>();
+    if field.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} · {field}")
+    }
 }
 
-fn project_claude_native(v: &serde_json::Value, out: &mut StreamOutcome, channel: &tauri::ipc::Channel<serde_json::Value>) -> bool {
+fn project_claude_native(
+    v: &serde_json::Value,
+    out: &mut StreamOutcome,
+    channel: &tauri::ipc::Channel<serde_json::Value>,
+) -> bool {
     use serde_json::json;
-    let Some(parent) = v["parent_tool_use_id"].as_str().filter(|id| !id.is_empty()) else { return false; };
+    let Some(parent) = v["parent_tool_use_id"].as_str().filter(|id| !id.is_empty()) else {
+        return false;
+    };
     let typ = v["type"].as_str().unwrap_or("");
     // 完整assistant/user帧是同块快照；部分帧不与其重复累加。
-    if !matches!(typ, "assistant" | "user") { return true; }
+    if !matches!(typ, "assistant" | "user") {
+        return true;
+    }
     let agent = format!("claude-native:{}:{parent}", out.turn_id());
     let message = &v["message"];
-    let raw = message["id"].as_str().or_else(|| v["uuid"].as_str()).map(str::to_owned)
+    let raw = message["id"]
+        .as_str()
+        .or_else(|| v["uuid"].as_str())
+        .map(str::to_owned)
         .unwrap_or_else(|| native_digest(&message.to_string()));
-    for (index, block) in message["content"].as_array().into_iter().flatten().enumerate() {
-        let kind = match block["type"].as_str() { Some("text")=>"text",Some("thinking")=>"thinking",Some("tool_use")=>"tool_use",Some("tool_result")=>"tool_result",_=>continue };
-        let content = if kind == "text" { block["text"].as_str().unwrap_or("").to_owned() }
-            else if kind == "thinking" { block["thinking"].as_str().unwrap_or("").to_owned() }
-            else if kind == "tool_use" { agent_tool_brief(block["name"].as_str().unwrap_or(""), &block["input"]) }
-            else { extract_content_text(block.get("content")) };
+    for (index, block) in message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let kind = match block["type"].as_str() {
+            Some("text") => "text",
+            Some("thinking") => "thinking",
+            Some("tool_use") => "tool_use",
+            Some("tool_result") => "tool_result",
+            _ => continue,
+        };
+        let content = if kind == "text" {
+            block["text"].as_str().unwrap_or("").to_owned()
+        } else if kind == "thinking" {
+            block["thinking"].as_str().unwrap_or("").to_owned()
+        } else if kind == "tool_use" {
+            agent_tool_brief(block["name"].as_str().unwrap_or(""), &block["input"])
+        } else {
+            extract_content_text(block.get("content"))
+        };
         let key = format!("{agent}:{raw}:{index}");
         let card_key = format!("subagent-{agent}-1");
-        let sequence = out.subagent_cards.get(&card_key).and_then(|card| card["events"].as_array()).map_or(1, |events| events.len() + 1);
+        let sequence = out
+            .subagent_cards
+            .get(&card_key)
+            .and_then(|card| card["events"].as_array())
+            .map_or(1, |events| events.len() + 1);
         let event = json!({"type":"subagent","id":agent,"turnId":out.turn_id(),"parentToolCallId":parent,"generation":1,
             "task":"","cli":"claude","actualCli":"claude","requestedCli":"claude","status":"running","kind":kind,
             "content":content,"messageId":key,"eventId":key,"sequence":sequence,"textMode":"snapshot",
@@ -3070,38 +4609,103 @@ fn project_claude_native(v: &serde_json::Value, out: &mut StreamOutcome, channel
     true
 }
 
-fn restore_native_agents(session: &str, resume: Option<&str>, out: &mut StreamOutcome) -> Result<(), String> {
+fn restore_native_agents(
+    session: &str,
+    resume: Option<&str>,
+    out: &mut StreamOutcome,
+) -> Result<(), String> {
     out.native_session = Some(session.to_owned());
-    let Some(resume) = resume else { return Ok(()); };
+    let Some(resume) = resume else {
+        return Ok(());
+    };
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("会话数据库未初始化")?;
     let binding = crate::commands::chat_binding::load_binding(conn, session)?;
-    restore_native_agents_with_conn(conn, session, Some(resume), binding.thread_ref.as_deref(), out)
+    restore_native_agents_with_conn(
+        conn,
+        session,
+        Some(resume),
+        binding.thread_ref.as_deref(),
+        out,
+    )
 }
 
 /// 已通过续接准入的绑定再核验；隔离回归只传内存SQLite，不访问真实会话。
-fn restore_native_agents_with_conn(conn: &rusqlite::Connection, session: &str, resume: Option<&str>, bound_ref: Option<&str>, out: &mut StreamOutcome) -> Result<(), String> {
+fn restore_native_agents_with_conn(
+    conn: &rusqlite::Connection,
+    session: &str,
+    resume: Option<&str>,
+    bound_ref: Option<&str>,
+    out: &mut StreamOutcome,
+) -> Result<(), String> {
     out.native_session = Some(session.to_owned());
-    let Some(resume) = resume else { return Ok(()); };
-    if bound_ref != Some(resume) { return Err("原生续接绑定已变化，未恢复子线程".into()); }
+    let Some(resume) = resume else {
+        return Ok(());
+    };
+    if bound_ref != Some(resume) {
+        return Err("原生续接绑定已变化，未恢复子线程".into());
+    }
     let scope = native_digest(&format!("{session}\n{resume}"));
     out.native_scope = Some(scope.clone());
     let mut query = conn.prepare("SELECT metaJson FROM message WHERE sessionId=?1 AND role='system' AND json_extract(metaJson,'$.kind')='nativeSubagent' ORDER BY createdAt,rowid").map_err(|error|error.to_string())?;
-    let rows = query.query_map([session], |row|row.get::<_,String>(0)).map_err(|error|error.to_string())?;
+    let rows = query
+        .query_map([session], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
     for row in rows {
-        let row = row.map_err(|error|error.to_string())?;
-        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&row) else { continue; };
-        if meta["nativeScope"] != scope { continue; }
-        let Some(id) = meta["producerId"].as_str().filter(|id|id.starts_with("codex-native:")) else {continue;};
-        let Some(generation) = meta["generation"].as_u64().filter(|generation|*generation>0) else {continue;};
-        let Some(turn) = meta["turnId"].as_str() else {continue;};
-        let Some(call) = meta["parentToolCallId"].as_str() else {continue;};
-        if out.codex_agents.get(id).is_some_and(|agent| agent.generation > generation) { continue; }
-        let status = match meta["status"].as_str() {Some("done")=>"done",Some("failed")=>"failed",Some("stopped")=>"stopped",Some("running")=>"running",_=>"pending"};
-        out.subagent_cards.insert(format!("subagent-{id}-{generation}"),meta.clone());
-        out.codex_agents.insert(id.to_owned(), CodexAgentProgress { spawn_id:call.into(),task:meta["fullTask"].as_str().unwrap_or("").into(),status,
-            output:meta["output"].as_str().map(str::to_owned),generation,turn_id:turn.into(),
-            origin_turn:meta["originTurnId"].as_str().unwrap_or(turn).into(),origin_call:meta["originToolCallId"].as_str().unwrap_or(call).into() });
+        let row = row.map_err(|error| error.to_string())?;
+        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&row) else {
+            continue;
+        };
+        if meta["nativeScope"] != scope {
+            continue;
+        }
+        let Some(id) = meta["producerId"]
+            .as_str()
+            .filter(|id| id.starts_with("codex-native:"))
+        else {
+            continue;
+        };
+        let Some(generation) = meta["generation"]
+            .as_u64()
+            .filter(|generation| *generation > 0)
+        else {
+            continue;
+        };
+        let Some(turn) = meta["turnId"].as_str() else {
+            continue;
+        };
+        let Some(call) = meta["parentToolCallId"].as_str() else {
+            continue;
+        };
+        if out
+            .codex_agents
+            .get(id)
+            .is_some_and(|agent| agent.generation > generation)
+        {
+            continue;
+        }
+        let status = match meta["status"].as_str() {
+            Some("done") => "done",
+            Some("failed") => "failed",
+            Some("stopped") => "stopped",
+            Some("running") => "running",
+            _ => "pending",
+        };
+        out.subagent_cards
+            .insert(format!("subagent-{id}-{generation}"), meta.clone());
+        out.codex_agents.insert(
+            id.to_owned(),
+            CodexAgentProgress {
+                spawn_id: call.into(),
+                task: meta["fullTask"].as_str().unwrap_or("").into(),
+                status,
+                output: meta["output"].as_str().map(str::to_owned),
+                generation,
+                turn_id: turn.into(),
+                origin_turn: meta["originTurnId"].as_str().unwrap_or(turn).into(),
+                origin_call: meta["originToolCallId"].as_str().unwrap_or(call).into(),
+            },
+        );
     }
     Ok(())
 }
@@ -3119,10 +4723,13 @@ fn parse_cli_line(
     channel: &tauri::ipc::Channel<serde_json::Value>,
 ) {
     out.drain_subagents();
-    if cli_id == "claude" && project_claude_native(v, out, channel) { return; }
-    let send = |c: &tauri::ipc::Channel<serde_json::Value>, out: &StreamOutcome, ev: serde_json::Value| {
-        let _ = c.send(out.decorate_event(ev));
-    };
+    if cli_id == "claude" && project_claude_native(v, out, channel) {
+        return;
+    }
+    let send =
+        |c: &tauri::ipc::Channel<serde_json::Value>, out: &StreamOutcome, ev: serde_json::Value| {
+            let _ = c.send(out.decorate_event(ev));
+        };
     let typ = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
     // CR-064/BUG-002：grok `--output-format streaming-json` 的帧把增量放在 `data`，
     // 形如 {"type":"text","data":"OK"} / {"type":"thought","data":"…"} /
@@ -3134,7 +4741,11 @@ fn parse_cli_line(
                 if let Some(text) = v.get("data").and_then(|d| d.as_str()) {
                     if !text.is_empty() {
                         out.push_text(text);
-                        send(channel, out, serde_json::json!({ "type": "delta", "delta": text }));
+                        send(
+                            channel,
+                            out,
+                            serde_json::json!({ "type": "delta", "delta": text }),
+                        );
                     }
                 }
                 return;
@@ -3143,7 +4754,11 @@ fn parse_cli_line(
                 if let Some(text) = v.get("data").and_then(|d| d.as_str()) {
                     if !text.is_empty() {
                         out.push_thinking(text);
-                        send(channel, out, serde_json::json!({ "type": "thinking", "delta": text }));
+                        send(
+                            channel,
+                            out,
+                            serde_json::json!({ "type": "thinking", "delta": text }),
+                        );
                     }
                 }
                 return;
@@ -3152,9 +4767,13 @@ fn parse_cli_line(
                 if let Some(u) = v.get("usage") {
                     let (i, o, c) = extract_usage(u);
                     out.usage = Some((i, o, c));
-                    send(channel, out, serde_json::json!({
-                        "type": "usage", "inputTokens": i, "outputTokens": o, "cacheReadTokens": c
-                    }));
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({
+                            "type": "usage", "inputTokens": i, "outputTokens": o, "cacheReadTokens": c
+                        }),
+                    );
                 }
                 return;
             }
@@ -3172,8 +4791,14 @@ fn parse_cli_line(
             }
             "tool_call" => {
                 if let (Some(id), Some(name)) = (v["id"].as_str(), v["name"].as_str()) {
-                    out.push_tool_use(id.into(), name.into(), "{}".into());
-                    send(channel, out, serde_json::json!({"type":"toolUse","toolId":id,"name":name,"inputJson":"{}"}));
+                    let input = v.get("rawInput").cloned().unwrap_or_else(|| serde_json::json!({}));
+                    let input_json = input.to_string();
+                    out.push_tool_use(id.into(), name.into(), input_json.clone());
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({"type":"toolUse","toolId":id,"name":name,"inputJson":input_json}),
+                    );
                 }
                 return;
             }
@@ -3183,7 +4808,11 @@ fn parse_cli_line(
                     let failed = v["isError"].as_bool().unwrap_or(false);
                     let code = v["exitCode"].as_i64();
                     out.push_tool_result(id.into(), text.into(), failed, code);
-                    send(channel, out, serde_json::json!({"type":"toolResult","toolId":id,"content":text,"isError":failed,"exitCode":code}));
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({"type":"toolResult","toolId":id,"content":text,"isError":failed,"exitCode":code}),
+                    );
                 }
                 return;
             }
@@ -3212,7 +4841,10 @@ fn parse_cli_line(
         (_, "stream_event") => {
             let ev = v.get("event").cloned().unwrap_or(serde_json::Value::Null);
             let et = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if v.get("parent_tool_use_id").and_then(|id| id.as_str()).is_some_and(|id| !id.is_empty()) {
+            if v.get("parent_tool_use_id")
+                .and_then(|id| id.as_str())
+                .is_some_and(|id| !id.is_empty())
+            {
                 return;
             }
             if et == "message_start" {
@@ -3220,22 +4852,39 @@ fn parse_cli_line(
                 out.claude_tool = None;
             }
             if cli_id == "claude" {
-                if let Some(event) = claude_generation_events(et, &ev, out) { send(channel, out, event); }
+                if let Some(event) = claude_generation_events(et, &ev, out) {
+                    send(channel, out, event);
+                }
             }
             let index = ev["index"].as_u64().unwrap_or(0);
             if et == "content_block_start" && ev["content_block"]["type"] == "tool_use" {
                 let block = &ev["content_block"];
                 if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
                     out.claude_tool = Some(ClaudeToolBlock {
-                        index, id: id.into(), name: name.into(), input: block["input"].clone(), partial_json: String::new(),
+                        index,
+                        id: id.into(),
+                        name: name.into(),
+                        input: block["input"].clone(),
+                        partial_json: String::new(),
                     });
                 }
             }
-            if et == "content_block_stop" && out.claude_tool.as_ref().is_some_and(|tool| tool.index == index) {
+            if et == "content_block_stop"
+                && out
+                    .claude_tool
+                    .as_ref()
+                    .is_some_and(|tool| tool.index == index)
+            {
                 let tool = out.claude_tool.take().unwrap();
-                let input = serde_json::from_str::<serde_json::Value>(&tool.partial_json).unwrap_or(tool.input).to_string();
+                let input = serde_json::from_str::<serde_json::Value>(&tool.partial_json)
+                    .unwrap_or(tool.input)
+                    .to_string();
                 out.push_tool_use(tool.id.clone(), tool.name.clone(), input.clone());
-                send(channel, out, serde_json::json!({ "type": "toolUse", "toolId": tool.id, "name": tool.name, "inputJson": input }));
+                send(
+                    channel,
+                    out,
+                    serde_json::json!({ "type": "toolUse", "toolId": tool.id, "name": tool.name, "inputJson": input }),
+                );
                 out.claude_streamed.insert(index);
             }
             if et == "content_block_delta" {
@@ -3243,17 +4892,31 @@ fn parse_cli_line(
                 let dt = delta.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 if dt == "text_delta" {
                     let text = delta.get("text").and_then(|t| t.as_str()).unwrap_or("");
-                    if !text.is_empty() { out.claude_streamed.insert(index); }
+                    if !text.is_empty() {
+                        out.claude_streamed.insert(index);
+                    }
                     out.push_text(text);
-                    send(channel, out, serde_json::json!({ "type": "delta", "delta": text }));
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({ "type": "delta", "delta": text }),
+                    );
                 } else if dt == "thinking_delta" {
                     let text = delta.get("thinking").and_then(|t| t.as_str()).unwrap_or("");
-                    if !text.is_empty() { out.claude_streamed.insert(index); }
+                    if !text.is_empty() {
+                        out.claude_streamed.insert(index);
+                    }
                     out.push_thinking(text);
-                    send(channel, out, serde_json::json!({ "type": "thinking", "delta": text }));
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({ "type": "thinking", "delta": text }),
+                    );
                 } else if dt == "input_json_delta" {
-                    if let Some(tool) = out.claude_tool.as_mut().filter(|tool| tool.index == index) {
-                        tool.partial_json.push_str(delta["partial_json"].as_str().unwrap_or(""));
+                    if let Some(tool) = out.claude_tool.as_mut().filter(|tool| tool.index == index)
+                    {
+                        tool.partial_json
+                            .push_str(delta["partial_json"].as_str().unwrap_or(""));
                     }
                 }
             }
@@ -3273,21 +4936,34 @@ fn parse_cli_line(
                             match b.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                                 "text" => {
                                     let text = b.get("text").and_then(|t| t.as_str()).unwrap_or("");
-                                    if text.trim().is_empty() { continue; }
-                                    if task.is_empty() { task = agent_task_summary(text); }
-                                    send(channel, out, serde_json::json!({
-                                        "type": "subagent", "id": pid, "task": task, "status": "running",
-                                        "cli": cli_id, "content": text, "kind": "text"
-                                    }));
+                                    if text.trim().is_empty() {
+                                        continue;
+                                    }
+                                    if task.is_empty() {
+                                        task = agent_task_summary(text);
+                                    }
+                                    send(
+                                        channel,
+                                        out,
+                                        serde_json::json!({
+                                            "type": "subagent", "id": pid, "task": task, "status": "running",
+                                            "cli": cli_id, "content": text, "kind": "text"
+                                        }),
+                                    );
                                 }
                                 "tool_use" => {
                                     let name = b.get("name").and_then(|t| t.as_str()).unwrap_or("");
-                                    let input = b.get("input").cloned().unwrap_or(serde_json::json!({}));
-                                    send(channel, out, serde_json::json!({
-                                        "type": "subagent", "id": pid, "task": task, "status": "running",
-                                        "cli": cli_id, "kind": "tool_use", "toolName": name,
-                                        "content": agent_tool_brief(name, &input)
-                                    }));
+                                    let input =
+                                        b.get("input").cloned().unwrap_or(serde_json::json!({}));
+                                    send(
+                                        channel,
+                                        out,
+                                        serde_json::json!({
+                                            "type": "subagent", "id": pid, "task": task, "status": "running",
+                                            "cli": cli_id, "kind": "tool_use", "toolName": name,
+                                            "content": agent_tool_brief(name, &input)
+                                        }),
+                                    );
                                 }
                                 _ => {}
                             }
@@ -3298,28 +4974,52 @@ fn parse_cli_line(
             }
             if let Some(blocks) = msg.get("content").and_then(|c| c.as_array()) {
                 for (index, b) in blocks.iter().enumerate() {
-                    if out.claude_streamed.contains(&(index as u64)) { continue; }
+                    if out.claude_streamed.contains(&(index as u64)) {
+                        continue;
+                    }
                     let bt = b.get("type").and_then(|t| t.as_str()).unwrap_or("");
                     match bt {
                         "text" => {
                             let text = b.get("text").and_then(|t| t.as_str()).unwrap_or("");
                             if !text.is_empty() {
                                 out.push_text(text);
-                                send(channel, out, serde_json::json!({ "type": "delta", "delta": text }));
+                                send(
+                                    channel,
+                                    out,
+                                    serde_json::json!({ "type": "delta", "delta": text }),
+                                );
                             }
                         }
                         "thinking" => {
-                            if let Some(text) = b["thinking"].as_str().filter(|text| !text.is_empty()) {
+                            if let Some(text) =
+                                b["thinking"].as_str().filter(|text| !text.is_empty())
+                            {
                                 out.push_thinking(text);
-                                send(channel, out, serde_json::json!({ "type": "thinking", "delta": text }));
+                                send(
+                                    channel,
+                                    out,
+                                    serde_json::json!({ "type": "thinking", "delta": text }),
+                                );
                             }
                         }
                         "tool_use" => {
-                            let tid = b.get("id").and_then(|t| t.as_str()).unwrap_or("").to_string();
-                            let name = b.get("name").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                            let tid = b
+                                .get("id")
+                                .and_then(|t| t.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let name = b
+                                .get("name")
+                                .and_then(|t| t.as_str())
+                                .unwrap_or("")
+                                .to_string();
                             let input = b.get("input").cloned().unwrap_or(serde_json::json!({}));
                             out.push_tool_use(tid.clone(), name.clone(), input.to_string());
-                            send(channel, out, serde_json::json!({ "type": "toolUse", "toolId": tid, "name": name, "inputJson": input.to_string() }));
+                            send(
+                                channel,
+                                out,
+                                serde_json::json!({ "type": "toolUse", "toolId": tid, "name": name, "inputJson": input.to_string() }),
+                            );
                         }
                         _ => {}
                     }
@@ -3330,7 +5030,11 @@ fn parse_cli_line(
             if let Some(u) = msg.get("usage") {
                 out.usage = Some(extract_usage(u));
                 if let Some((i, o, c)) = out.usage {
-                    send(channel, out, serde_json::json!({ "type": "usage", "inputTokens": i, "outputTokens": o, "cacheReadTokens": c }));
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({ "type": "usage", "inputTokens": i, "outputTokens": o, "cacheReadTokens": c }),
+                    );
                 }
             }
         }
@@ -3341,12 +5045,20 @@ fn parse_cli_line(
                     if let Some(blocks) = v.pointer("/message/content").and_then(|c| c.as_array()) {
                         for b in blocks {
                             if b.get("type").and_then(|t| t.as_str()) == Some("tool_result") {
-                                let is_err = b.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false);
-                                let content: String = extract_content_text(b.get("content")).chars().take(4000).collect();
-                                send(channel, out, serde_json::json!({
-                                    "type": "subagent", "id": pid, "task": "", "status": "running",
-                                    "cli": cli_id, "kind": "tool_result", "content": content, "isError": is_err
-                                }));
+                                let is_err =
+                                    b.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false);
+                                let content: String = extract_content_text(b.get("content"))
+                                    .chars()
+                                    .take(4000)
+                                    .collect();
+                                send(
+                                    channel,
+                                    out,
+                                    serde_json::json!({
+                                        "type": "subagent", "id": pid, "task": "", "status": "running",
+                                        "cli": cli_id, "kind": "tool_result", "content": content, "isError": is_err
+                                    }),
+                                );
                             }
                         }
                     }
@@ -3356,7 +5068,11 @@ fn parse_cli_line(
             if let Some(blocks) = v.pointer("/message/content").and_then(|c| c.as_array()) {
                 for b in blocks {
                     if b.get("type").and_then(|t| t.as_str()) == Some("tool_result") {
-                        let tid = b.get("tool_use_id").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                        let tid = b
+                            .get("tool_use_id")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         let is_err = b.get("is_error").and_then(|t| t.as_bool()).unwrap_or(false);
                         let content = match b.get("content") {
                             Some(serde_json::Value::String(text)) => text.clone(),
@@ -3364,7 +5080,11 @@ fn parse_cli_line(
                             None => String::new(),
                         };
                         out.push_tool_result(tid.clone(), content.clone(), is_err, None);
-                        send(channel, out, serde_json::json!({ "type": "toolResult", "toolId": tid, "content": content, "isError": is_err }));
+                        send(
+                            channel,
+                            out,
+                            serde_json::json!({ "type": "toolResult", "toolId": tid, "content": content, "isError": is_err }),
+                        );
                     }
                 }
             }
@@ -3384,7 +5104,11 @@ fn parse_cli_line(
             if !out.is_error && out.assistant_text.is_empty() {
                 if let Some(r) = v.get("result").and_then(|r| r.as_str()) {
                     out.push_text(r);
-                    send(channel, out, serde_json::json!({ "type": "delta", "delta": r }));
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({ "type": "delta", "delta": r }),
+                    );
                 }
             }
             if let Some(sid) = v.get("session_id").and_then(|s| s.as_str()) {
@@ -3393,14 +5117,20 @@ fn parse_cli_line(
         }
         // ---------- codex exec --json ----------
         ("codex", "item.started" | "item.updated" | "item.completed") => {
-            let Some(item) = v.get("item") else { return; };
+            let Some(item) = v.get("item") else {
+                return;
+            };
             let it = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match it {
                 "agent_message" if typ == "item.completed" => {
                     let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
                     if !text.is_empty() {
                         out.push_text(text);
-                        send(channel, out, serde_json::json!({ "type": "delta", "delta": text }));
+                        send(
+                            channel,
+                            out,
+                            serde_json::json!({ "type": "delta", "delta": text }),
+                        );
                     }
                 }
                 "reasoning" if typ == "item.completed" => {
@@ -3411,17 +5141,30 @@ fn parse_cli_line(
                         .unwrap_or("");
                     if !text.is_empty() {
                         out.push_thinking(text);
-                        send(channel, out, serde_json::json!({ "type": "thinking", "delta": text }));
+                        send(
+                            channel,
+                            out,
+                            serde_json::json!({ "type": "thinking", "delta": text }),
+                        );
                     }
                 }
                 "todo_list" => {
                     if let Some(items) = codex_plan_items(item) {
-                        let duplicate = out.segments.iter().rev().find_map(|segment| match segment {
-                            TurnSegment::PlanUpdate(previous) => Some(previous == &items),
-                            _ => None,
-                        }).unwrap_or(false);
+                        let duplicate = out
+                            .segments
+                            .iter()
+                            .rev()
+                            .find_map(|segment| match segment {
+                                TurnSegment::PlanUpdate(previous) => Some(previous == &items),
+                                _ => None,
+                            })
+                            .unwrap_or(false);
                         if !duplicate {
-                            send(channel, out, serde_json::json!({ "type": "planUpdate", "items": items }));
+                            send(
+                                channel,
+                                out,
+                                serde_json::json!({ "type": "planUpdate", "items": items }),
+                            );
                             out.segments.push(TurnSegment::PlanUpdate(items));
                         }
                     }
@@ -3432,17 +5175,24 @@ fn parse_cli_line(
                     }
                 }
                 "mcp_tool_call" => {
-                    for event in codex_mcp_events(typ, item, out) { send(channel, out, event); }
+                    for event in codex_mcp_events(typ, item, out) {
+                        send(channel, out, event);
+                    }
                 }
                 "collab_tool_call" => {
-                    for event in codex_collab_events(typ, item, out) { send(channel, out, event); }
+                    for event in codex_collab_events(typ, item, out) {
+                        send(channel, out, event);
+                    }
                 }
                 _ => {}
             }
         }
         ("codex", "turn.failed") => {
             out.is_error = true;
-            let message = v.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("CLI 本次执行失败");
+            let message = v
+                .pointer("/error/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CLI 本次执行失败");
             out.terminal_error = Some(cli_failure_message(message));
             out.terminal_error_detail = Some(message.to_string());
         }
@@ -3451,26 +5201,39 @@ fn parse_cli_line(
             if let Some(u) = v.get("usage") {
                 out.usage = Some(extract_usage(u));
                 if let Some((i, o, c)) = out.usage {
-                    send(channel, out, serde_json::json!({ "type": "usage", "inputTokens": i, "outputTokens": o, "cacheReadTokens": c }));
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({ "type": "usage", "inputTokens": i, "outputTokens": o, "cacheReadTokens": c }),
+                    );
                 }
             }
         }
         (_, "thread.started") => {
             if let Some(tid) = v.get("thread_id").and_then(|t| t.as_str()) {
                 out.emitted_ref = Some(tid.to_string());
-                if let Some(session) = &out.native_session { out.native_scope = Some(native_digest(&format!("{session}\n{tid}"))); }
+                if let Some(session) = &out.native_session {
+                    out.native_scope = Some(native_digest(&format!("{session}\n{tid}")));
+                }
             }
         }
         (_, "error") => {
-            let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("未知错误");
+            let msg = v
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("未知错误");
             // CR-102：内核自动重连通知（如 codex `Reconnecting… n/m (…)`）是进行中的重试，
             // 分流为 retrying 事件交给界面一行摘要呈现；终态错误仍走 error 卡。内核放弃时会
             // 另发终态 error，届时由既有链路终止本轮。
             if let Some((attempt, max, reason)) = split_reconnect(msg) {
-                send(channel, out, serde_json::json!({
-                    "type": "retrying", "attempt": attempt, "maxAttempts": max,
-                    "delayMs": serde_json::Value::Null, "reason": reason, "detail": msg
-                }));
+                send(
+                    channel,
+                    out,
+                    serde_json::json!({
+                        "type": "retrying", "attempt": attempt, "maxAttempts": max,
+                        "delayMs": serde_json::Value::Null, "reason": reason, "detail": msg
+                    }),
+                );
                 return;
             }
             out.is_error = true;
@@ -3479,10 +5242,18 @@ fn parse_cli_line(
         }
         // ---------- 通用回退 ----------
         _ => {
-            if let Some(text) = v.get("text").or_else(|| v.get("content")).and_then(|t| t.as_str()) {
+            if let Some(text) = v
+                .get("text")
+                .or_else(|| v.get("content"))
+                .and_then(|t| t.as_str())
+            {
                 if !text.is_empty() && typ != "user" {
                     out.push_text(text);
-                    send(channel, out, serde_json::json!({ "type": "delta", "delta": text }));
+                    send(
+                        channel,
+                        out,
+                        serde_json::json!({ "type": "delta", "delta": text }),
+                    );
                 }
             }
         }
@@ -3500,12 +5271,26 @@ struct CodexAgentProgress {
     origin_call: String,
 }
 
-fn claude_generation_events(stage: &str, event: &serde_json::Value, out: &mut StreamOutcome) -> Option<serde_json::Value> {
+fn claude_generation_events(
+    stage: &str,
+    event: &serde_json::Value,
+    out: &mut StreamOutcome,
+) -> Option<serde_json::Value> {
     use serde_json::json;
     match stage {
         "message_start" => {
-            let id = event.pointer("/message/id").and_then(|v| v.as_str()).filter(|id| !id.is_empty())?;
-            if out.claude_finished_generations.contains(id) || out.claude_generation.as_ref().is_some_and(|(current, _)| current == id) { return None; }
+            let id = event
+                .pointer("/message/id")
+                .and_then(|v| v.as_str())
+                .filter(|id| !id.is_empty())?;
+            if out.claude_finished_generations.contains(id)
+                || out
+                    .claude_generation
+                    .as_ref()
+                    .is_some_and(|(current, _)| current == id)
+            {
+                return None;
+            }
             out.claude_generation = Some((id.to_string(), std::time::Instant::now()));
             Some(json!({"type":"generationStep","id":id,"phase":"start"}))
         }
@@ -3514,16 +5299,29 @@ fn claude_generation_events(stage: &str, event: &serde_json::Value, out: &mut St
             out.claude_finished_generations.insert(id.clone());
             let model_ms = started.elapsed().as_millis() as u64;
             let finished_at = now_ms();
-            out.cli_closed_steps.push(stats::ModelTiming { started_at: finished_at.saturating_sub(model_ms as i64), finished_at, model_ms, ttft_ms: None, decode_ms: None, output_tokens: None });
+            out.cli_closed_steps.push(stats::ModelTiming {
+                started_at: finished_at.saturating_sub(model_ms as i64),
+                finished_at,
+                model_ms,
+                ttft_ms: None,
+                decode_ms: None,
+                output_tokens: None,
+            });
             Some(json!({"type":"generationStep","id":id,"phase":"end","modelMs":model_ms}))
         }
         _ => None,
     }
 }
 
-fn codex_collab_events(stage: &str, item: &serde_json::Value, out: &mut StreamOutcome) -> Vec<serde_json::Value> {
+fn codex_collab_events(
+    stage: &str,
+    item: &serde_json::Value,
+    out: &mut StreamOutcome,
+) -> Vec<serde_json::Value> {
     use serde_json::json;
-    let Some(raw_id) = item["id"].as_str().filter(|id| !id.is_empty()) else { return vec![]; };
+    let Some(raw_id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
+        return vec![];
+    };
     let (action, name) = match item["tool"].as_str() {
         Some("spawn_agent") => ("spawn_agent", "codex_spawn_agent"),
         Some("wait") => ("wait", "codex_wait_agent"),
@@ -3534,16 +5332,38 @@ fn codex_collab_events(stage: &str, item: &serde_json::Value, out: &mut StreamOu
     // exec JSON 的 item_0 等标识会在下一个进程重用。先按工作台轮次限定身份。
     let turn_id = out.turn_id().to_owned();
     let id = format!("codex-collab:{turn_id}:{raw_id}");
-    if out.tool_results.iter().any(|(tool, _, _)| tool == &id) { return vec![]; }
+    if out.tool_results.iter().any(|(tool, _, _)| tool == &id) {
+        return vec![];
+    }
     let task = item["prompt"].as_str().unwrap_or("");
-    let receivers = item["receiver_thread_ids"].as_array().into_iter().flatten()
-        .filter_map(|id| id.as_str().filter(|id| !id.is_empty())).collect::<Vec<_>>();
+    let receivers = item["receiver_thread_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().filter(|id| !id.is_empty()))
+        .collect::<Vec<_>>();
     let mut events = vec![];
-    let receiver_keys = receivers.iter().map(|receiver| format!("codex-native:{}", native_digest(&format!("{}\n{receiver}", out.native_scope.as_deref().unwrap_or(out.turn_id()))))).collect::<Vec<_>>();
+    let receiver_keys = receivers
+        .iter()
+        .map(|receiver| {
+            format!(
+                "codex-native:{}",
+                native_digest(&format!(
+                    "{}\n{receiver}",
+                    out.native_scope.as_deref().unwrap_or(out.turn_id())
+                ))
+            )
+        })
+        .collect::<Vec<_>>();
     if action == "wait" {
         for key in &receiver_keys {
-            let generation = out.codex_agents.get(key).map_or(0, |agent| agent.generation);
-            out.codex_wait_generations.entry((id.clone(), key.clone())).or_insert(generation);
+            let generation = out
+                .codex_agents
+                .get(key)
+                .map_or(0, |agent| agent.generation);
+            out.codex_wait_generations
+                .entry((id.clone(), key.clone()))
+                .or_insert(generation);
         }
     }
     if !out.tool_uses.iter().any(|(tool, _, _)| tool == &id) {
@@ -3552,26 +5372,56 @@ fn codex_collab_events(stage: &str, item: &serde_json::Value, out: &mut StreamOu
         out.push_tool_use(id.clone(), name.into(), input.clone());
         events.push(json!({"type":"toolUse","toolId":id,"name":name,"inputJson":input}));
     }
-    if stage != "item.completed" { return events; }
+    if stage != "item.completed" {
+        return events;
+    }
 
     let status = item["status"].as_str().unwrap_or("unknown");
     let spawned = action == "spawn_agent" && status == "completed";
-    let agent_id = receiver_keys.first().filter(|key| spawned || out.codex_agents.contains_key(*key));
-    let generation = agent_id.and_then(|key| if spawned { Some(1) }
-        else if action == "wait" { out.codex_wait_generations.get(&(id.clone(), key.clone())).copied() }
-        else { out.codex_agents.get(key).map(|agent| agent.generation + u64::from(action == "send_input" && status == "completed")) });
-    let states = receivers.iter().zip(&receiver_keys).map(|(receiver, key)| (key.clone(), item["agents_states"][*receiver].clone())).collect::<serde_json::Map<_, _>>();
+    let agent_id = receiver_keys
+        .first()
+        .filter(|key| spawned || out.codex_agents.contains_key(*key));
+    let generation = agent_id.and_then(|key| {
+        if spawned {
+            Some(1)
+        } else if action == "wait" {
+            out.codex_wait_generations
+                .get(&(id.clone(), key.clone()))
+                .copied()
+        } else {
+            out.codex_agents.get(key).map(|agent| {
+                agent.generation + u64::from(action == "send_input" && status == "completed")
+            })
+        }
+    });
+    let states = receivers
+        .iter()
+        .zip(&receiver_keys)
+        .map(|(receiver, key)| (key.clone(), item["agents_states"][*receiver].clone()))
+        .collect::<serde_json::Map<_, _>>();
     let content = json!({"source":"codex_collab","tool":action,"cli":"codex","status":status,
         "agentId":agent_id,"generation":generation,"receiverIds":receiver_keys,"agentsStates":states,
         "error":item.get("error")}).to_string();
     let failed = status == "failed";
     out.push_tool_result(id.clone(), content.clone(), failed, None);
     events.push(json!({"type":"toolResult","toolId":id,"content":content,"isError":failed}));
-    if failed { return events; }
+    if failed {
+        return events;
+    }
 
     for (receiver, agent_key) in receivers.into_iter().zip(receiver_keys) {
-        if action == "wait" && out.codex_wait_generations.get(&(id.clone(), agent_key.clone())).copied()
-            != out.codex_agents.get(&agent_key).map(|agent| agent.generation) { continue; }
+        if action == "wait"
+            && out
+                .codex_wait_generations
+                .get(&(id.clone(), agent_key.clone()))
+                .copied()
+                != out
+                    .codex_agents
+                    .get(&agent_key)
+                    .map(|agent| agent.generation)
+        {
+            continue;
+        }
         let state = &item["agents_states"][receiver];
         let next = match state["status"].as_str() {
             Some("pending_init" | "running") => "running",
@@ -3583,17 +5433,31 @@ fn codex_collab_events(stage: &str, item: &serde_json::Value, out: &mut StreamOu
         };
         let output = state["message"].as_str().filter(|text| !text.is_empty());
         if spawned && !out.codex_agents.contains_key(&agent_key) {
-            out.codex_agents.insert(agent_key.clone(), CodexAgentProgress {
-                spawn_id: id.clone(), task: task.into(), status: "pending", output: None,
-                generation:1, turn_id:turn_id.clone(),origin_turn:turn_id.clone(),origin_call:id.clone(),
-            });
+            out.codex_agents.insert(
+                agent_key.clone(),
+                CodexAgentProgress {
+                    spawn_id: id.clone(),
+                    task: task.into(),
+                    status: "pending",
+                    output: None,
+                    generation: 1,
+                    turn_id: turn_id.clone(),
+                    origin_turn: turn_id.clone(),
+                    origin_call: id.clone(),
+                },
+            );
         }
-        let Some(agent) = out.codex_agents.get_mut(&agent_key) else { continue; };
+        let Some(agent) = out.codex_agents.get_mut(&agent_key) else {
+            continue;
+        };
         // 关闭只处理已知状态。关闭已成功的代理时，保留它的成功及回报。
         if next == "pending" && agent.status != "pending" {
             continue;
         }
-        if matches!(agent.status, "done" | "failed" | "stopped") && agent.status != next && action != "send_input" {
+        if matches!(agent.status, "done" | "failed" | "stopped")
+            && agent.status != next
+            && action != "send_input"
+        {
             continue;
         }
         if action == "send_input" {
@@ -3601,52 +5465,93 @@ fn codex_collab_events(stage: &str, item: &serde_json::Value, out: &mut StreamOu
             agent.output = None;
             agent.spawn_id = id.clone();
             agent.turn_id = turn_id.clone();
-            if !task.is_empty() { agent.task = task.into(); }
+            if !task.is_empty() {
+                agent.task = task.into();
+            }
         }
         agent.status = next;
-        if let Some(output) = output { agent.output = Some(output.into()); }
+        if let Some(output) = output {
+            agent.output = Some(output.into());
+        }
         let event = json!({"type":"subagent","id":agent_key,"cli":"codex","actualCli":"codex","requestedCli":"codex","status":next,
             "turnId":agent.turn_id,"generation":agent.generation,"originTurnId":agent.origin_turn,"originToolCallId":agent.origin_call,
             "task":agent.task,"taskName":agent_task_summary(&agent.task),"fullTask":agent.task,"parentToolCallId":agent.spawn_id,
             "eventId":format!("{id}:{agent_key}"),"output":agent.output});
         let event = out.project_subagent(event);
-        let card_id = format!("subagent-{}-{}",event["id"].as_str().unwrap(),event["generation"].as_u64().unwrap());
-        if let Some(scope) = &out.native_scope { out.subagent_cards.get_mut(&card_id).unwrap()["nativeScope"] = json!(scope); }
+        let card_id = format!(
+            "subagent-{}-{}",
+            event["id"].as_str().unwrap(),
+            event["generation"].as_u64().unwrap()
+        );
+        if let Some(scope) = &out.native_scope {
+            out.subagent_cards.get_mut(&card_id).unwrap()["nativeScope"] = json!(scope);
+        }
         events.push(event);
     }
     events
 }
 
-fn codex_mcp_events(stage: &str, item: &serde_json::Value, out: &mut StreamOutcome) -> Vec<serde_json::Value> {
+fn codex_mcp_events(
+    stage: &str,
+    item: &serde_json::Value,
+    out: &mut StreamOutcome,
+) -> Vec<serde_json::Value> {
     use serde_json::json;
     if item["server"] == "nestcraft_dispatch" && item["tool"] == "dispatch_cli" {
         // The host records the final receipt with the same ID as its live child events.
         return Vec::new();
     }
-    let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else { return vec![] };
-    if out.tool_results.iter().any(|(tool, _, _)| tool == id) { return vec![] }
+    let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
+        return vec![];
+    };
+    if out.tool_results.iter().any(|(tool, _, _)| tool == id) {
+        return vec![];
+    }
     let mut events = vec![];
     if !out.tool_uses.iter().any(|(tool, _, _)| tool == id) {
         let server = item["server"].as_str().unwrap_or("unknown");
         let tool = item["tool"].as_str().unwrap_or("unknown");
         let name = format!("mcp__{server}__{tool}");
-        let input = item.get("arguments").unwrap_or(&serde_json::Value::Null).to_string();
+        let input = item
+            .get("arguments")
+            .unwrap_or(&serde_json::Value::Null)
+            .to_string();
         out.push_tool_use(id.into(), name.clone(), input.clone());
         events.push(json!({"type":"toolUse","toolId":id,"name":name,"inputJson":input}));
     }
     if stage == "item.completed" {
         let result = &item["result"];
         let error = &item["error"];
-        let is_error = item["status"] == "failed" || result["isError"] == true || result["is_error"] == true || !error.is_null();
+        let is_error = item["status"] == "failed"
+            || result["isError"] == true
+            || result["is_error"] == true
+            || !error.is_null();
         let content = if !error.is_null() {
-            error["message"].as_str().map(str::to_owned).unwrap_or_else(|| error.to_string())
+            error["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| error.to_string())
         } else if let Some(content) = result["content"].as_array() {
-            let mut parts = content.iter().map(|block| block["text"].as_str().map(str::to_owned).unwrap_or_else(|| block.to_string())).collect::<Vec<_>>();
-            if let Some(structured) = result.get("structuredContent").or_else(|| result.get("structured_content")).filter(|v| !v.is_null()) {
+            let mut parts = content
+                .iter()
+                .map(|block| {
+                    block["text"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| block.to_string())
+                })
+                .collect::<Vec<_>>();
+            if let Some(structured) = result
+                .get("structuredContent")
+                .or_else(|| result.get("structured_content"))
+                .filter(|v| !v.is_null())
+            {
                 parts.push(structured.to_string());
             }
             parts.join("\n")
-        } else { result.to_string() };
+        } else {
+            result.to_string()
+        };
         out.push_tool_result(id.into(), content.clone(), is_error, None);
         events.push(json!({"type":"toolResult","toolId":id,"content":content,"isError":is_error}));
     }
@@ -3655,24 +5560,37 @@ fn codex_mcp_events(stage: &str, item: &serde_json::Value, out: &mut StreamOutco
 
 fn codex_plan_items(item: &serde_json::Value) -> Option<Vec<serde_json::Value>> {
     let entries = item["items"].as_array()?;
-    entries.iter().map(|entry| {
-        let text = entry["text"].as_str()?.trim();
-        if text.is_empty() { return None; }
-        let status = match entry["status"].as_str() {
-            Some(status @ ("pending" | "in_progress" | "completed")) => status,
-            Some(_) => return None,
-            None if entry["completed"].as_bool()? => "completed",
-            None => "pending",
-        };
-        Some(serde_json::json!({ "text": text, "status": status }))
-    }).collect()
+    entries
+        .iter()
+        .map(|entry| {
+            let text = entry["text"].as_str()?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let status = match entry["status"].as_str() {
+                Some(status @ ("pending" | "in_progress" | "completed")) => status,
+                Some(_) => return None,
+                None if entry["completed"].as_bool()? => "completed",
+                None => "pending",
+            };
+            Some(serde_json::json!({ "text": text, "status": status }))
+        })
+        .collect()
 }
 
 /// `aggregated_output` is cumulative. Updates replace the command snapshot in place.
-fn codex_command_events(stage: &str, item: &serde_json::Value, out: &mut StreamOutcome) -> Vec<serde_json::Value> {
+fn codex_command_events(
+    stage: &str,
+    item: &serde_json::Value,
+    out: &mut StreamOutcome,
+) -> Vec<serde_json::Value> {
     use serde_json::json;
-    let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else { return vec![]; };
-    if out.tool_results.iter().any(|(tool_id, _, _)| tool_id == id) { return vec![]; }
+    let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
+        return vec![];
+    };
+    if out.tool_results.iter().any(|(tool_id, _, _)| tool_id == id) {
+        return vec![];
+    }
     let mut events = vec![];
     if !out.tool_uses.iter().any(|(tool_id, _, _)| tool_id == id) {
         let input = json!({"command": item["command"].as_str().unwrap_or("")}).to_string();
@@ -3685,10 +5603,15 @@ fn codex_command_events(stage: &str, item: &serde_json::Value, out: &mut StreamO
     if stage == "item.completed" {
         let content = out.command_output.remove(id).unwrap_or_default();
         let exit_code = item["exit_code"].as_i64();
-        let is_error = exit_code.is_some_and(|code| code != 0) || item["status"].as_str() == Some("failed");
+        let is_error =
+            exit_code.is_some_and(|code| code != 0) || item["status"].as_str() == Some("failed");
         out.push_tool_result(id.into(), content.clone(), is_error, exit_code);
         events.push(json!({"type":"toolResult","toolId":id,"content":content,"isError":is_error,"exitCode":exit_code}));
-    } else if let Some(content) = out.command_output.get(id).filter(|text| !text.is_empty() || stage == "item.updated") {
+    } else if let Some(content) = out
+        .command_output
+        .get(id)
+        .filter(|text| !text.is_empty() || stage == "item.updated")
+    {
         events.push(json!({"type":"toolUpdate","toolId":id,"content":content}));
     }
     events
@@ -3732,7 +5655,11 @@ fn extract_content_text(c: Option<&serde_json::Value>) -> String {
 }
 
 /// 更新会话未读列（可独立测试的纯 SQL 部分）。
-fn apply_session_unread(conn: &rusqlite::Connection, session_id: &str, unread: &str) -> Result<(), rusqlite::Error> {
+fn apply_session_unread(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    unread: &str,
+) -> Result<(), rusqlite::Error> {
     conn.execute(
         "UPDATE session SET unread=?2 WHERE id=?1",
         rusqlite::params![session_id, unread],
@@ -3751,8 +5678,16 @@ fn set_session_unread(session_id: &str, unread: &str) {
 }
 
 /// 消息落库（无事务）：由 persist_assistant_with_conn 或结算事务复用，禁止嵌套开事务。
-pub(crate) fn insert_assistant_messages(conn: &rusqlite::Connection, session_id: &str, out: &StreamOutcome) -> Result<(), rusqlite::Error> {
-    if let Some(marker) = out.session_stats.as_ref().filter(|marker| marker.source == "cli") {
+pub(crate) fn insert_assistant_messages(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    out: &StreamOutcome,
+) -> Result<(), rusqlite::Error> {
+    if let Some(marker) = out
+        .session_stats
+        .as_ref()
+        .filter(|marker| marker.source == "cli")
+    {
         stats::save_turn(conn, marker, marker.complete).map_err(|e| {
             eprintln!("[chat] CLI 步骤统计无法保存：{e}");
             rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e)))
@@ -3761,14 +5696,27 @@ pub(crate) fn insert_assistant_messages(conn: &rusqlite::Connection, session_id:
     if let Some((user_id, turn_id, elapsed_ms)) = &out.work_timing {
         work_timing::persist_duration(conn, session_id, user_id, turn_id, *elapsed_ms)?;
     }
-    let now = out.persistence_key.as_ref().map(|(_, at)| *at).unwrap_or_else(now_ms);
+    let now = out
+        .persistence_key
+        .as_ref()
+        .map(|(_, at)| *at)
+        .unwrap_or_else(now_ms);
     if !out.segments.is_empty() {
-        let last_text = out.segments.iter().rposition(|s| matches!(s, TurnSegment::Text(_)))
-            .or_else(|| out.segments.iter().rposition(|s| matches!(s, TurnSegment::Thinking(_))));
+        let last_text = out
+            .segments
+            .iter()
+            .rposition(|s| matches!(s, TurnSegment::Text(_)))
+            .or_else(|| {
+                out.segments
+                    .iter()
+                    .rposition(|s| matches!(s, TurnSegment::Thinking(_)))
+            });
         let mut first_thinking = true;
         for (index, segment) in out.segments.iter().enumerate() {
             let (role, content, meta) = match segment {
-                TurnSegment::Text(text) | TurnSegment::Thinking(text) | TurnSegment::HostSummary(text) => {
+                TurnSegment::Text(text)
+                | TurnSegment::Thinking(text)
+                | TurnSegment::HostSummary(text) => {
                     let thinking = matches!(segment, TurnSegment::Thinking(_));
                     let mut meta = serde_json::json!({});
                     if matches!(segment, TurnSegment::HostSummary(_)) {
@@ -3791,34 +5739,70 @@ pub(crate) fn insert_assistant_messages(conn: &rusqlite::Connection, session_id:
                 }
                 TurnSegment::ToolUse(index) => {
                     let (id, name, input) = &out.tool_uses[*index];
-                    ("tool_use", name.as_str(), serde_json::json!({"toolId":id,"input":input,"toolOutput":out.command_output.get(id)}))
+                    (
+                        "tool_use",
+                        name.as_str(),
+                        serde_json::json!({"toolId":id,"input":input,"toolOutput":out.command_output.get(id)}),
+                    )
                 }
                 TurnSegment::ToolResult(index, exit_code) => {
                     let (id, content, is_error) = &out.tool_results[*index];
-                    ("tool_result", content.as_str(), serde_json::json!({"toolId":id,"isError":is_error,"exitCode":exit_code}))
+                    (
+                        "tool_result",
+                        content.as_str(),
+                        serde_json::json!({"toolId":id,"isError":is_error,"exitCode":exit_code}),
+                    )
                 }
-                TurnSegment::PlanUpdate(items) => ("system", "", serde_json::json!({ "kind": "planUpdate", "items": items })),
-                TurnSegment::Subagent(id) => ("system", "", out.subagent_cards.get(id).cloned().unwrap_or_default()),
+                TurnSegment::PlanUpdate(items) => (
+                    "system",
+                    "",
+                    serde_json::json!({ "kind": "planUpdate", "items": items }),
+                ),
+                TurnSegment::Subagent(id) => (
+                    "system",
+                    "",
+                    out.subagent_cards.get(id).cloned().unwrap_or_default(),
+                ),
             };
             let mut meta = meta;
             // 新CLI合同才写显式final；平台default路径继续保留旧历史兼容语义。
             if out.persistence_key.is_some() {
-                if !matches!(segment, TurnSegment::Subagent(_)) { meta["messageSequence"] = serde_json::json!(index); }
-                meta["isFinal"] = serde_json::json!(out.final_message.is_some_and(|(at, _)| at == index));
-                if let Some((_, source)) = out.final_message.filter(|(at, _)| *at == index) { meta["finalSource"] = serde_json::json!(source); }
+                if !matches!(segment, TurnSegment::Subagent(_)) {
+                    meta["messageSequence"] = serde_json::json!(index);
+                }
+                meta["isFinal"] =
+                    serde_json::json!(out.final_message.is_some_and(|(at, _)| at == index));
+                if let Some((_, source)) = out.final_message.filter(|(at, _)| *at == index) {
+                    meta["finalSource"] = serde_json::json!(source);
+                }
             }
             let id = if let Some((turn, _)) = &out.persistence_key {
-                if !matches!(segment, TurnSegment::Subagent(_)) { meta["turnId"] = serde_json::json!(turn); }
-                match segment { TurnSegment::Subagent(id) => id.clone(), _ => format!("msg-{turn}-{index}") }
-            } else { new_id("msg") };
+                if !matches!(segment, TurnSegment::Subagent(_)) {
+                    meta["turnId"] = serde_json::json!(turn);
+                }
+                match segment {
+                    TurnSegment::Subagent(id) => id.clone(),
+                    _ => format!("msg-{turn}-{index}"),
+                }
+            } else {
+                new_id("msg")
+            };
             let sql = if out.persistence_key.is_some() {
                 "INSERT INTO message (id,sessionId,role,content,metaJson,createdAt) VALUES (?1,?2,?3,?4,?5,?6)
                  ON CONFLICT(id) DO UPDATE SET content=excluded.content,metaJson=excluded.metaJson
                  WHERE message.sessionId=excluded.sessionId AND message.role=excluded.role"
-            } else { "INSERT INTO message (id,sessionId,role,content,metaJson,createdAt) VALUES (?1,?2,?3,?4,?5,?6)" };
-            conn.execute(sql, rusqlite::params![id, session_id, role, content, meta.to_string(), now])?;
+            } else {
+                "INSERT INTO message (id,sessionId,role,content,metaJson,createdAt) VALUES (?1,?2,?3,?4,?5,?6)"
+            };
+            conn.execute(
+                sql,
+                rusqlite::params![id, session_id, role, content, meta.to_string(), now],
+            )?;
         }
-        conn.execute("UPDATE session SET updatedAt=?2 WHERE id=?1", rusqlite::params![session_id,now_ms()])?;
+        conn.execute(
+            "UPDATE session SET updatedAt=?2 WHERE id=?1",
+            rusqlite::params![session_id, now_ms()],
+        )?;
         return Ok(());
     }
     if !out.assistant_text.trim().is_empty() || !out.thinking_text.trim().is_empty() {
@@ -3847,19 +5831,24 @@ pub(crate) fn insert_assistant_messages(conn: &rusqlite::Connection, session_id:
             rusqlite::params![new_id("msg"),session_id,content,serde_json::json!({"toolId":tid,"isError":is_error}).to_string(),now],
         )?;
     }
-    conn.execute("UPDATE session SET updatedAt=?2 WHERE id=?1", rusqlite::params![session_id,now])?;
+    conn.execute(
+        "UPDATE session SET updatedAt=?2 WHERE id=?1",
+        rusqlite::params![session_id, now],
+    )?;
     Ok(())
 }
 
 /// 独立事务版消息落库（现仅测试与回退路径使用；流式结算走 insert_assistant_messages）。
 #[cfg_attr(not(test), allow(dead_code))]
-fn persist_assistant_with_conn(conn: &rusqlite::Connection, session_id: &str, out: &StreamOutcome) -> Result<(), String> {
-    let transaction = conn
-        .unchecked_transaction()
-        .map_err(|e| {
-            eprintln!("[chat] 回复保存失败（开事务）：{e}");
-            format!("回复保存失败，流式内容保留但未持久化（{e}）")
-        })?;
+fn persist_assistant_with_conn(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    out: &StreamOutcome,
+) -> Result<(), String> {
+    let transaction = conn.unchecked_transaction().map_err(|e| {
+        eprintln!("[chat] 回复保存失败（开事务）：{e}");
+        format!("回复保存失败，流式内容保留但未持久化（{e}）")
+    })?;
     insert_assistant_messages(&transaction, session_id, out).map_err(|e| {
         eprintln!("[chat] 回复保存失败：{e}");
         format!("回复保存失败，流式内容保留但未持久化（{e}）")
@@ -3962,6 +5951,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_retry_uses_shared_policy_only_before_any_progress() {
+        let mut fail = StreamFailure::new("HTTP 429 rate limit", false);
+        assert_eq!(retry_reason(&fail), Some("供应商限流 429"));
+
+        fail.partial.push_text("partial answer");
+        assert_eq!(retry_reason(&fail), None);
+
+        let permanent = StreamFailure::new("HTTP 429 exceeded your current quota", false);
+        assert_eq!(retry_reason(&permanent), None);
+    }
+
+    #[tokio::test]
+    async fn model_retry_wait_returns_immediately_when_cancelled() {
+        let (cancel, mut abort) = watch::channel(false);
+        let waiting = tokio::spawn(async move {
+            wait_retry_or_cancel(std::time::Duration::from_secs(30), &mut abort).await
+        });
+        tokio::task::yield_now().await;
+        cancel.send(true).unwrap();
+        assert!(!tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap());
+    }
+
+    #[test]
     fn bug033_error_event_carries_turn_identity_and_persistence() {
         let event = error_payload("turn-fixture", "模型服务拒绝了本次请求", true);
         assert_eq!(event["type"], "error");
@@ -3977,7 +5992,8 @@ mod tests {
             "HTTP 403 permission_error\nAuthorization: Bearer sk-live-secret123456\n\
              api_key=\"sk-abc123456789\"\nrequest id: req_fixture_7f3a\n\
              url: https://user:pass@example.test/v1/chat/completions?api_key=sk-query123456",
-        ).unwrap();
+        )
+        .unwrap();
         assert!(detail.contains("HTTP 403"));
         assert!(detail.contains("req_fixture_7f3a"));
         assert!(detail.contains("[已隐藏]"));
@@ -3993,8 +6009,14 @@ mod tests {
 
     #[test]
     fn cr127_cli_failure_copy_does_not_point_to_removed_retry_button() {
-        assert_eq!(cli_failure_message("invalid_request"), "模型服务拒绝了本次请求，请检查模型配置后重新发送。");
-        assert_eq!(cli_failure_message("429 rate limit"), "模型服务暂时限流，请稍后重新发送。");
+        assert_eq!(
+            cli_failure_message("invalid_request"),
+            "模型服务拒绝了本次请求，请检查模型配置后重新发送。"
+        );
+        assert_eq!(
+            cli_failure_message("429 rate limit"),
+            "模型服务暂时限流，请稍后重新发送。"
+        );
     }
 
     // CR-102：内核重连通知识别与摘要。
@@ -4004,11 +6026,15 @@ mod tests {
         assert_eq!((a, m), (1, 5));
         assert_eq!(r, "上游暂时不可用（502）");
 
-        let (a, m, r) = split_reconnect("reconnecting… 2/5 (error sending request: request timed out)").unwrap();
+        let (a, m, r) =
+            split_reconnect("reconnecting… 2/5 (error sending request: request timed out)")
+                .unwrap();
         assert_eq!((a, m), (2, 5));
         assert_eq!(r, "请求超时");
 
-        let (a, m, r) = split_reconnect("Reconnecting 3/5 (connection closed before message completed)").unwrap();
+        let (a, m, r) =
+            split_reconnect("Reconnecting 3/5 (connection closed before message completed)")
+                .unwrap();
         assert_eq!((a, m), (3, 5));
         assert_eq!(r, "连接中断");
 
@@ -4024,13 +6050,30 @@ mod tests {
         conn.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,updatedAt INTEGER); INSERT INTO session VALUES('s',1); CREATE TABLE message(id TEXT,sessionId TEXT,role TEXT,content TEXT,metaJson TEXT,createdAt INTEGER); CREATE TRIGGER reject_tool BEFORE INSERT ON message WHEN NEW.role='tool_result' BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
         let mut out = StreamOutcome::default();
         out.assistant_text = "reply".into();
-        out.tool_results.push(("t".into(),"result".into(),false));
-        assert!(persist_assistant_with_conn(&conn,"s",&out).is_err());
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM message",[],|row|row.get::<_,i64>(0)).unwrap(),0);
-        assert_eq!(conn.query_row("SELECT updatedAt FROM session WHERE id='s'",[],|row|row.get::<_,i64>(0)).unwrap(),1);
+        out.tool_results.push(("t".into(), "result".into(), false));
+        assert!(persist_assistant_with_conn(&conn, "s", &out).is_err());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM message", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("SELECT updatedAt FROM session WHERE id='s'", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            1
+        );
         conn.execute_batch("DROP TRIGGER reject_tool;").unwrap();
-        persist_assistant_with_conn(&conn,"s",&out).unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM message",[],|row|row.get::<_,i64>(0)).unwrap(),2);
+        persist_assistant_with_conn(&conn, "s", &out).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM message", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
     }
 
     fn cr076_history(out: &StreamOutcome) -> Vec<(String, String, serde_json::Value)> {
@@ -4039,11 +6082,20 @@ mod tests {
             INSERT INTO session VALUES('s',1);
             CREATE TABLE message(id TEXT,sessionId TEXT,role TEXT,content TEXT,metaJson TEXT,createdAt INTEGER);").unwrap();
         persist_assistant_with_conn(&conn, "s", out).unwrap();
-        let mut stmt = conn.prepare("SELECT role, content, metaJson FROM message ORDER BY createdAt, rowid").unwrap();
+        let mut stmt = conn
+            .prepare("SELECT role, content, metaJson FROM message ORDER BY createdAt, rowid")
+            .unwrap();
         stmt.query_map([], |row| {
             let meta: String = row.get(2)?;
-            Ok((row.get(0)?, row.get(1)?, serde_json::from_str(&meta).unwrap()))
-        }).unwrap().collect::<Result<_, _>>().unwrap()
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                serde_json::from_str(&meta).unwrap(),
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
     }
 
     #[test]
@@ -4063,17 +6115,37 @@ mod tests {
             json!({"type":"item.completed","item":{"type":"todo_list","items":[]}}),
             json!({"type":"item.started","item":{"type":"command_execution","id":"command-2","command":"echo partial","aggregated_output":"partial"}}),
         ];
-        for frame in frames { parse_cli_line(&frame, "codex", &mut out, &channel); }
+        for frame in frames {
+            parse_cli_line(&frame, "codex", &mut out, &channel);
+        }
         out.aborted = true;
         let rows = cr076_history(&out);
-        assert_eq!(rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["tool_use", "assistant", "system", "tool_result", "system", "system", "tool_use"]);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(rows[0].2["input"].as_str().unwrap()).unwrap()["command"], "echo example");
+        assert_eq!(
+            rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            [
+                "tool_use",
+                "assistant",
+                "system",
+                "tool_result",
+                "system",
+                "system",
+                "tool_use"
+            ]
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(rows[0].2["input"].as_str().unwrap())
+                .unwrap()["command"],
+            "echo example"
+        );
         assert_eq!(rows[2].2["items"][0]["status"], "pending");
         assert_eq!(rows[2].2["items"][1]["status"], "in_progress");
         assert_eq!(rows[3].1, "first\nsecond");
         assert_eq!(rows[3].2["exitCode"], 3);
         assert_eq!(rows[3].2["isError"], true);
-        assert_eq!(rows[4].2["items"], json!([{"text":"check","status":"completed"}]));
+        assert_eq!(
+            rows[4].2["items"],
+            json!([{"text":"check","status":"completed"}])
+        );
         assert_eq!(rows[5].2["items"], json!([]));
         assert_eq!(rows[6].2["toolOutput"], "partial");
     }
@@ -4083,13 +6155,19 @@ mod tests {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY, unread TEXT); INSERT INTO session(id,unread) VALUES('s1',NULL);").unwrap();
         apply_session_unread(&c, "s1", "success").unwrap();
-        let v: Option<String> = c.query_row("SELECT unread FROM session WHERE id='s1'", [], |r| r.get(0)).unwrap();
+        let v: Option<String> = c
+            .query_row("SELECT unread FROM session WHERE id='s1'", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v.as_deref(), Some("success"));
         apply_session_unread(&c, "s1", "failed").unwrap();
-        let v2: Option<String> = c.query_row("SELECT unread FROM session WHERE id='s1'", [], |r| r.get(0)).unwrap();
+        let v2: Option<String> = c
+            .query_row("SELECT unread FROM session WHERE id='s1'", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v2.as_deref(), Some("failed"));
         apply_session_unread(&c, "s1", "").unwrap();
-        let v3: Option<String> = c.query_row("SELECT unread FROM session WHERE id='s1'", [], |r| r.get(0)).unwrap();
+        let v3: Option<String> = c
+            .query_row("SELECT unread FROM session WHERE id='s1'", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v3.as_deref(), Some(""));
         // 不存在的会话：UPDATE 影响 0 行不报错（幂等安全）
         apply_session_unread(&c, "missing", "success").unwrap();
@@ -4111,9 +6189,20 @@ mod tests {
             json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-1","content":[{"type":"text","text":"example"}]}]}}),
             json!({"type":"assistant","message":{"content":[{"type":"text","text":"same"}]}}),
         ];
-        for frame in frames { parse_cli_line(&frame, "claude", &mut out, &channel); }
+        for frame in frames {
+            parse_cli_line(&frame, "claude", &mut out, &channel);
+        }
         let rows = cr076_history(&out);
-        assert_eq!(rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["assistant", "tool_use", "assistant", "tool_result", "assistant"]);
+        assert_eq!(
+            rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            [
+                "assistant",
+                "tool_use",
+                "assistant",
+                "tool_result",
+                "assistant"
+            ]
+        );
         assert_eq!(rows[0].1, "same");
         assert_eq!(rows[1].2["input"], "{\"path\":\"demo.txt\"}");
         assert_eq!(rows[2].2["thinking"], "check");
@@ -4127,19 +6216,46 @@ mod tests {
         // Real installed Claude 2.1.331 process, synthetic loopback API, actual Read only.
         // Sanitization preserves both complete assistant frames BEFORE their block stops.
         // This sample cannot establish TaskCreate/TaskUpdate/TodoWrite or UI acceptance.
-        let frames: Vec<serde_json::Value> = include_str!("../../tests/fixtures/cr076-claude-2.1.331-local.jsonl")
-            .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(frames[0]["provenance"]["kind"], "sanitized_local_api_fixture");
+        let frames: Vec<serde_json::Value> =
+            include_str!("../../tests/fixtures/cr076-claude-2.1.331-local.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        assert_eq!(
+            frames[0]["provenance"]["kind"],
+            "sanitized_local_api_fixture"
+        );
         assert_eq!(frames[0]["provenance"]["cli_version"], "2.1.331");
-        assert_eq!(frames[1..].iter().map(|frame| {
-            if frame["type"] == "stream_event" { frame["event"]["type"].as_str().unwrap() }
-            else { frame["type"].as_str().unwrap() }
-        }).collect::<Vec<_>>(), [
-            "message_start", "content_block_start", "content_block_delta", "assistant",
-            "content_block_stop", "message_delta", "message_stop", "user",
-            "message_start", "content_block_start", "content_block_delta", "assistant",
-            "content_block_stop", "message_delta", "message_stop", "result",
-        ]);
+        assert_eq!(
+            frames[1..]
+                .iter()
+                .map(|frame| {
+                    if frame["type"] == "stream_event" {
+                        frame["event"]["type"].as_str().unwrap()
+                    } else {
+                        frame["type"].as_str().unwrap()
+                    }
+                })
+                .collect::<Vec<_>>(),
+            [
+                "message_start",
+                "content_block_start",
+                "content_block_delta",
+                "assistant",
+                "content_block_stop",
+                "message_delta",
+                "message_stop",
+                "user",
+                "message_start",
+                "content_block_start",
+                "content_block_delta",
+                "assistant",
+                "content_block_stop",
+                "message_delta",
+                "message_stop",
+                "result",
+            ]
+        );
         assert_eq!(frames[2]["event"]["content_block"]["type"], "tool_use");
         assert_eq!(frames[3]["event"]["delta"]["type"], "input_json_delta");
         assert_eq!(frames[4]["message"]["content"][0]["type"], "tool_use");
@@ -4149,29 +6265,56 @@ mod tests {
 
         let mut out = StreamOutcome::default();
         let channel = tauri::ipc::Channel::new(|_| Ok(()));
-        for frame in &frames { parse_cli_line(frame, "claude", &mut out, &channel); }
+        for frame in &frames {
+            parse_cli_line(frame, "claude", &mut out, &channel);
+        }
         assert_eq!(out.tool_uses.len(), 1);
         assert_eq!(out.tool_results.len(), 1);
         assert_eq!(out.assistant_text, "LOCAL_CLAUDE_FIXTURE_OK");
         assert!(out.thinking_text.is_empty());
         assert!(!out.is_error && !out.aborted);
-        assert!(!out.segments.iter().any(|segment| matches!(segment, TurnSegment::PlanUpdate(_))));
+        assert!(!out
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, TurnSegment::PlanUpdate(_))));
 
         // The existing helper invokes production persistence against SQLite :memory:.
         let rows = cr076_history(&out);
-        assert_eq!(rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["tool_use", "tool_result", "assistant"]);
+        assert_eq!(
+            rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            ["tool_use", "tool_result", "assistant"]
+        );
         assert_eq!(rows[0].1, "Read");
         assert_eq!(rows[0].2["toolId"], "fixture-read");
-        let input: serde_json::Value = serde_json::from_str(rows[0].2["input"].as_str().unwrap()).unwrap();
+        let input: serde_json::Value =
+            serde_json::from_str(rows[0].2["input"].as_str().unwrap()).unwrap();
         assert_eq!(input, json!({"file_path":"D:/demo/cr076/input.txt"}));
-        assert_eq!(input["file_path"].as_str().unwrap().replace('\\', "/"), "D:/demo/cr076/input.txt");
+        assert_eq!(
+            input["file_path"].as_str().unwrap().replace('\\', "/"),
+            "D:/demo/cr076/input.txt"
+        );
         assert_eq!(rows[1].2["toolId"], "fixture-read");
         assert_eq!(rows[1].1, "1\tLOCAL_READ_FIXTURE_ONLY\n2\t");
         assert_eq!(rows[1].2["isError"], false);
-        assert_eq!(rows.iter().filter(|row| row.0 == "tool_use" && row.2["toolId"] == "fixture-read").count(), 1);
-        assert_eq!(rows.iter().filter(|row| row.0 == "tool_result" && row.2["toolId"] == "fixture-read").count(), 1);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.0 == "tool_use" && row.2["toolId"] == "fixture-read")
+                .count(),
+            1
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.0 == "tool_result" && row.2["toolId"] == "fixture-read")
+                .count(),
+            1
+        );
         assert_eq!(rows[2].1, "LOCAL_CLAUDE_FIXTURE_OK");
-        assert_eq!(rows.iter().filter(|row| row.0 == "assistant" && row.1 == "LOCAL_CLAUDE_FIXTURE_OK").count(), 1);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.0 == "assistant" && row.1 == "LOCAL_CLAUDE_FIXTURE_OK")
+                .count(),
+            1
+        );
         assert!(rows.iter().all(|row| row.2["kind"] != "planUpdate"));
     }
 
@@ -4203,7 +6346,11 @@ mod tests {
 
     fn entry(id: &str) -> RunningEntry {
         let (abort, _) = watch::channel(false);
-        RunningEntry { turn_id: id.into(), approval_turn_id: None, abort }
+        RunningEntry {
+            turn_id: id.into(),
+            approval_turn_id: None,
+            abort,
+        }
     }
 
     /// CR-047：执行会话只接受本项目、父项为Epic的Feature；普通会话不绑定。
@@ -4224,7 +6371,10 @@ mod tests {
     #[test]
     fn execution_feature_accepts_only_project_feature_with_epic_parent() {
         let conn = feature_fixture();
-        assert!(resolve_execution_feature(&conn, None, None).unwrap().feature_id.is_none());
+        assert!(resolve_execution_feature(&conn, None, None)
+            .unwrap()
+            .feature_id
+            .is_none());
         let ok = resolve_execution_feature(&conn, Some("p1"), Some("FEAT-011")).unwrap();
         assert_eq!(ok.feature_id.as_deref(), Some("FEAT-011"));
         assert_eq!(ok.feature_title.as_deref(), Some("预约主流程"));
@@ -4232,12 +6382,31 @@ mod tests {
     }
 
     #[test]
-    fn execution_feature_rejects_non_feature_missing_project_and_broken_parent() {        let conn = feature_fixture();
-        assert!(resolve_execution_feature(&conn, Some("p1"), Some("STORY-0101")).unwrap_err().contains("不是特性"));
-        assert!(resolve_execution_feature(&conn, Some("p1"), Some("EPIC-01")).unwrap_err().contains("不是特性"));
-        assert!(resolve_execution_feature(&conn, None, Some("FEAT-011")).unwrap_err().contains("必须指定所属项目"));
-        assert!(resolve_execution_feature(&conn, Some("p2"), Some("FEAT-011")).unwrap_err().contains("不属于该项目"));
-        assert!(resolve_execution_feature(&conn, Some("p1"), Some("FEAT-ORPHAN")).unwrap_err().contains("缺少所属Epic"));
+    fn execution_feature_rejects_non_feature_missing_project_and_broken_parent() {
+        let conn = feature_fixture();
+        assert!(
+            resolve_execution_feature(&conn, Some("p1"), Some("STORY-0101"))
+                .unwrap_err()
+                .contains("不是特性")
+        );
+        assert!(
+            resolve_execution_feature(&conn, Some("p1"), Some("EPIC-01"))
+                .unwrap_err()
+                .contains("不是特性")
+        );
+        assert!(resolve_execution_feature(&conn, None, Some("FEAT-011"))
+            .unwrap_err()
+            .contains("必须指定所属项目"));
+        assert!(
+            resolve_execution_feature(&conn, Some("p2"), Some("FEAT-011"))
+                .unwrap_err()
+                .contains("不属于该项目")
+        );
+        assert!(
+            resolve_execution_feature(&conn, Some("p1"), Some("FEAT-ORPHAN"))
+                .unwrap_err()
+                .contains("缺少所属Epic")
+        );
     }
 
     #[test]
@@ -4257,7 +6426,11 @@ mod tests {
         let sid = new_id("unit-session");
         RUNNING.lock().unwrap().insert(sid.clone(), entry("turn"));
         let result: Result<(), String> = (|| {
-            let _turn = RunningTurn { session_id: sid.clone(), turn_id: "turn".into(), platform_user_id: None };
+            let _turn = RunningTurn {
+                session_id: sid.clone(),
+                turn_id: "turn".into(),
+                platform_user_id: None,
+            };
             Err("spawn failed".into())
         })();
         assert!(result.is_err());
@@ -4274,15 +6447,33 @@ mod tests {
         let (turn, _) = reserve_test_active(&sid);
         turn.close_then_release(|| {
             // This is the old cleanup window: another sender still sees busy.
-            assert!(reserve_turn_on(&c, &sid).err().unwrap().contains("进行中的发送"));
+            assert!(reserve_turn_on(&c, &sid)
+                .err()
+                .unwrap()
+                .contains("进行中的发送"));
             let closed = lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())?;
             assert!(is_running(&sid));
-            assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "interrupted");
+            assert_eq!(
+                c.query_row(
+                    "SELECT state FROM platform_turn_lifecycle WHERE turnId='u'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "interrupted"
+            );
             Ok(closed)
-        }).unwrap();
+        })
+        .unwrap();
         assert!(!is_running(&sid));
-        let stamp = super::super::platform_context::ScopeStamp { session_id: sid.clone(), project_id: None, value: "scope".into() };
-        assert!(super::super::platform_context::load_history(&c, &stamp).unwrap().is_empty());
+        let stamp = super::super::platform_context::ScopeStamp {
+            session_id: sid.clone(),
+            project_id: None,
+            value: "scope".into(),
+        };
+        assert!(super::super::platform_context::load_history(&c, &stamp)
+            .unwrap()
+            .is_empty());
         let (next, _) = reserve_turn_on(&c, &sid).unwrap();
         assert!(is_running(&sid));
         drop(next);
@@ -4292,8 +6483,24 @@ mod tests {
     fn reserve_test_active(session_id: &str) -> (RunningTurn, watch::Receiver<bool>) {
         let turn_id = new_id("unit-active-turn");
         let (abort, receiver) = watch::channel(false);
-        insert_turn(&mut RUNNING.lock().unwrap(), session_id, RunningEntry { turn_id: turn_id.clone(), approval_turn_id: None, abort }).unwrap();
-        (RunningTurn { session_id: session_id.into(), turn_id, platform_user_id: None }, receiver)
+        insert_turn(
+            &mut RUNNING.lock().unwrap(),
+            session_id,
+            RunningEntry {
+                turn_id: turn_id.clone(),
+                approval_turn_id: None,
+                abort,
+            },
+        )
+        .unwrap();
+        (
+            RunningTurn {
+                session_id: session_id.into(),
+                turn_id,
+                platform_user_id: None,
+            },
+            receiver,
+        )
     }
 
     #[test]
@@ -4305,13 +6512,34 @@ mod tests {
         lifecycle::accept(&c, &sid, "u", "scope", lifecycle::owner_epoch()).unwrap();
         c.execute_batch("CREATE TRIGGER fail_close BEFORE UPDATE OF state ON platform_turn_lifecycle BEGIN SELECT RAISE(ABORT,'injected-close-failure'); END;").unwrap();
         let (turn, _) = reserve_test_active(&sid);
-        let error = turn.close_then_release(|| lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())).unwrap_err();
+        let error = turn
+            .close_then_release(|| {
+                lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())
+            })
+            .unwrap_err();
         assert!(error.contains("injected-close-failure"));
         assert!(!is_running(&sid));
-        assert!(reserve_turn_on(&c, &sid).err().unwrap().contains("未能记录结束状态"));
-        assert!(fork_session(&c, &sid).unwrap_err().contains("未能记录结束状态"));
-        assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "accepted");
-        assert_eq!(c.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert!(reserve_turn_on(&c, &sid)
+            .err()
+            .unwrap()
+            .contains("未能记录结束状态"));
+        assert!(fork_session(&c, &sid)
+            .unwrap_err()
+            .contains("未能记录结束状态"));
+        assert_eq!(
+            c.query_row(
+                "SELECT state FROM platform_turn_lifecycle WHERE turnId='u'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "accepted"
+        );
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
         c.execute_batch("DROP TRIGGER fail_close").unwrap();
         lifecycle::reconcile_old_epoch(&c, &sid, "next-host").unwrap();
         assert!(reserve_turn_on(&c, &sid).is_ok());
@@ -4327,13 +6555,30 @@ mod tests {
         lifecycle::accept(&c, &sid, "u", "scope", lifecycle::owner_epoch()).unwrap();
         lifecycle::complete(&c, &sid, "u", lifecycle::owner_epoch()).unwrap();
         let (turn, _) = reserve_turn_on(&c, &sid).unwrap();
-        assert!(!turn.close_then_release(|| lifecycle::interrupt_aborted(&c, &sid, "u", lifecycle::owner_epoch())).unwrap());
-        assert_eq!(c.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u'", [], |r| r.get::<_, String>(0)).unwrap(), "completed");
+        assert!(!turn
+            .close_then_release(|| lifecycle::interrupt_aborted(
+                &c,
+                &sid,
+                "u",
+                lifecycle::owner_epoch()
+            ))
+            .unwrap());
+        assert_eq!(
+            c.query_row(
+                "SELECT state FROM platform_turn_lifecycle WHERE turnId='u'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "completed"
+        );
         drop(turn);
         let (cli, _) = reserve_turn_on(&c, &sid).unwrap();
         drop(cli);
         assert!(!is_running(&sid));
-        assert!(lifecycle::interrupted_for_session(&c, &sid).unwrap().is_empty());
+        assert!(lifecycle::interrupted_for_session(&c, &sid)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -4342,21 +6587,35 @@ mod tests {
         assert!(validate_permission("grok", None).is_ok());
         // Claude / Codex：五档全放行。
         for mode in ["default", "plan", "agent", "auto", "full"] {
-            assert!(validate_permission("claude", Some(mode)).is_ok(), "claude 应放行 {mode}");
-            assert!(validate_permission("codex", Some(mode)).is_ok(), "codex 应放行 {mode}");
+            assert!(
+                validate_permission("claude", Some(mode)).is_ok(),
+                "claude 应放行 {mode}"
+            );
+            assert!(
+                validate_permission("codex", Some(mode)).is_ok(),
+                "codex 应放行 {mode}"
+            );
         }
         // Grok：只放行 default / agent / full，没有原生计划与自动审核。
         for mode in ["default", "agent", "full"] {
-            assert!(validate_permission("grok", Some(mode)).is_ok(), "grok 应放行 {mode}");
+            assert!(
+                validate_permission("grok", Some(mode)).is_ok(),
+                "grok 应放行 {mode}"
+            );
         }
         for mode in ["plan", "auto"] {
-            assert!(validate_permission("grok", Some(mode)).is_err(), "grok 不应放行 {mode}");
+            assert!(
+                validate_permission("grok", Some(mode)).is_err(),
+                "grok 不应放行 {mode}"
+            );
         }
         // 未定义档位与未知 CLI 仍然拒绝（不因放开而放水）。
         assert!(validate_permission("claude", Some("bypassPermissions")).is_err());
         assert!(validate_permission("claude", Some("")).is_err());
         assert!(validate_permission("unknown", None).is_err());
-        let payload: SendPayload = serde_json::from_str(r#"{"sessionId":"s","content":"x","refs":[],"attachments":[]}"#).unwrap();
+        let payload: SendPayload =
+            serde_json::from_str(r#"{"sessionId":"s","content":"x","refs":[],"attachments":[]}"#)
+                .unwrap();
         assert!(payload.permission_id.is_none());
     }
 
@@ -4373,22 +6632,39 @@ mod tests {
             let fresh = codex_permission_args(Some(mode), false);
             let resume = codex_permission_args(Some(mode), true);
             assert_eq!(resume.iter().filter(|arg| *arg == "--sandbox").count(), 0);
-            assert_eq!(fresh.iter().filter(|arg| *arg == "--sandbox").count(), usize::from(mode != "default"));
+            assert_eq!(
+                fresh.iter().filter(|arg| *arg == "--sandbox").count(),
+                usize::from(mode != "default")
+            );
             if !sandbox.is_empty() {
-                assert!(resume.iter().any(|arg| arg == sandbox), "续接需保留 {mode} 沙箱");
-                assert!(!fresh.iter().any(|arg| arg == sandbox), "新建执行应使用 --sandbox {mode}");
+                assert!(
+                    resume.iter().any(|arg| arg == sandbox),
+                    "续接需保留 {mode} 沙箱"
+                );
+                assert!(
+                    !fresh.iter().any(|arg| arg == sandbox),
+                    "新建执行应使用 --sandbox {mode}"
+                );
             }
         }
     }
 
     #[test]
     fn office_snapshot_requires_matching_work_project_and_bounded_content() {
-        assert!(validate_office_ref(Some("p1"), Some("work"), "office:OFF-p1-1", Some("text")).is_ok());
+        assert!(
+            validate_office_ref(Some("p1"), Some("work"), "office:OFF-p1-1", Some("text")).is_ok()
+        );
         assert!(validate_office_ref(None, Some("work"), "office:OFF-p1-1", None).is_err());
         assert!(validate_office_ref(Some("p2"), Some("work"), "office:OFF-p1-1", None).is_err());
         assert!(validate_office_ref(Some("p1"), Some("code"), "office:OFF-p1-1", None).is_err());
         assert!(validate_office_ref(Some("p1"), Some("work"), "office:OFF-p1-../x", None).is_err());
-        assert!(validate_office_ref(Some("p1"), Some("work"), "office:OFF-p1-1", Some(&"x".repeat(MAX_REF_TEXT + 1))).is_err());
+        assert!(validate_office_ref(
+            Some("p1"),
+            Some("work"),
+            "office:OFF-p1-1",
+            Some(&"x".repeat(MAX_REF_TEXT + 1))
+        )
+        .is_err());
     }
 
     #[test]
@@ -4401,15 +6677,24 @@ mod tests {
         std::fs::write(knowledge.join("private.md"), "private").unwrap();
         std::fs::write(base.join("outside.txt"), "outside").unwrap();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE knowledge_library(id TEXT,sourceRef TEXT,enabled INTEGER);
-            CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER);").unwrap();
-        conn.execute("INSERT INTO knowledge_library VALUES('k',?1,1)", [knowledge.to_string_lossy().as_ref()]).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE knowledge_library(id TEXT,sourceRef TEXT,enabled INTEGER);
+            CREATE TABLE project_library_grant(projectId TEXT,libraryId TEXT,readAllowed INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO knowledge_library VALUES('k',?1,1)",
+            [knowledge.to_string_lossy().as_ref()],
+        )
+        .unwrap();
         assert!(checked_file_ref(&conn, "p", &root, "source.txt").is_ok());
         assert!(checked_file_ref(&conn, "p", &root, "../outside.txt").is_err());
         assert!(checked_file_ref(&conn, "p", &root, "knowledge/private.md").is_err());
-        conn.execute("INSERT INTO project_library_grant VALUES('p','k',1)", []).unwrap();
+        conn.execute("INSERT INTO project_library_grant VALUES('p','k',1)", [])
+            .unwrap();
         assert!(checked_file_ref(&conn, "p", &root, "knowledge/private.md").is_ok());
-        conn.execute("UPDATE knowledge_library SET enabled=0", []).unwrap();
+        conn.execute("UPDATE knowledge_library SET enabled=0", [])
+            .unwrap();
         assert!(checked_file_ref(&conn, "p", &root, "knowledge/private.md").is_err());
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -4446,7 +6731,14 @@ mod tests {
         c
     }
 
-    fn seed(c: &rusqlite::Connection, id: &str, project: Option<&str>, server: Option<&str>, title: &str, updated: i64) {
+    fn seed(
+        c: &rusqlite::Connection,
+        id: &str,
+        project: Option<&str>,
+        server: Option<&str>,
+        title: &str,
+        updated: i64,
+    ) {
         c.execute(
             "INSERT INTO session (id, projectId, serverId, title, createdAt, updatedAt) VALUES (?1,?2,?3,?4,?5,?5)",
             rusqlite::params![id, project, server, title, updated],
@@ -4466,9 +6758,30 @@ mod tests {
     fn cr133_only_trusted_task_sessions_are_excluded_from_user_history() {
         let conn = page_conn();
         seed(&conn, "sess-old", Some("p1"), None, "普通聊天", 1);
-        seed(&conn, "sess-manual-feature", Some("p1"), None, "手动特性会话", 2);
-        seed(&conn, "consumer-session-unclaimed", Some("p1"), None, "未认领旧聊天", 3);
-        seed(&conn, "consumer-session-bound", Some("p1"), None, "内部执行", 4);
+        seed(
+            &conn,
+            "sess-manual-feature",
+            Some("p1"),
+            None,
+            "手动特性会话",
+            2,
+        );
+        seed(
+            &conn,
+            "consumer-session-unclaimed",
+            Some("p1"),
+            None,
+            "未认领旧聊天",
+            3,
+        );
+        seed(
+            &conn,
+            "consumer-session-bound",
+            Some("p1"),
+            None,
+            "内部执行",
+            4,
+        );
         seed(&conn, "agent-new", Some("p1"), None, "内部执行", 5);
         conn.execute_batch("UPDATE session SET sessionRole='executor',featureId='FEAT-001' WHERE id='sess-manual-feature';
             UPDATE session SET pinnedAt=99 WHERE id='consumer-session-bound';
@@ -4476,26 +6789,42 @@ mod tests {
             CREATE TABLE execution_consumer_session_v1(sessionId TEXT PRIMARY KEY,receiptId TEXT,identityJson TEXT,authenticator TEXT);
             INSERT INTO execution_worker_receipt VALUES('receipt','p1','task','attempt',7,'plan','failed');
             INSERT INTO execution_worker_receipt VALUES('mismatched','p2','task','attempt',7,'plan','succeeded');").unwrap();
-        let identity = |id: &str, receipt: &str, project: &str| serde_json::json!({
+        let identity = |id: &str, receipt: &str, project: &str| {
+            serde_json::json!({
             "session": id,"receipt": receipt,
             "run": {"projectId": project,"taskId": "task","attemptId": "attempt","taskFence": 7,"planHash": "plan"}
-        }).to_string();
+        }).to_string()
+        };
         for (id, receipt, project) in [
             ("consumer-session-bound", "receipt", "p1"),
             ("consumer-session-unclaimed", "mismatched", "p2"),
         ] {
-            conn.execute("INSERT INTO execution_consumer_session_v1 VALUES(?1,?2,?3,'fixture')",
-                rusqlite::params![id, receipt, identity(id, receipt, project)]).unwrap();
+            conn.execute(
+                "INSERT INTO execution_consumer_session_v1 VALUES(?1,?2,?3,'fixture')",
+                rusqlite::params![id, receipt, identity(id, receipt, project)],
+            )
+            .unwrap();
         }
 
         let page = sessions_page_query(&conn, Some("p1"), None, None, None, Some(1)).unwrap();
         assert_eq!(page.total, 3);
         let cursor = page.next_cursor.unwrap();
         assert_eq!(cursor.id, "consumer-session-unclaimed");
-        let rest = sessions_page_query(&conn, Some("p1"), None, None,
-            Some((cursor.pinned_at, cursor.updated_at, cursor.id)), Some(10)).unwrap();
-        assert_eq!(page_ids(&rest), expect_ids(&["sess-manual-feature", "sess-old"]));
-        let search = sessions_page_query(&conn, Some("p1"), None, Some("内部执行"), None, None).unwrap();
+        let rest = sessions_page_query(
+            &conn,
+            Some("p1"),
+            None,
+            None,
+            Some((cursor.pinned_at, cursor.updated_at, cursor.id)),
+            Some(10),
+        )
+        .unwrap();
+        assert_eq!(
+            page_ids(&rest),
+            expect_ids(&["sess-manual-feature", "sess-old"])
+        );
+        let search =
+            sessions_page_query(&conn, Some("p1"), None, Some("内部执行"), None, None).unwrap();
         assert_eq!(search.total, 0);
         assert!(search.items.is_empty());
         for task in ["consumer-session-bound", "agent-new"] {
@@ -4504,14 +6833,23 @@ mod tests {
         }
         assert!(require_user_session(&conn, "sess-manual-feature").is_ok());
         assert!(require_user_session(&conn, "consumer-session-unclaimed").is_ok());
-        assert!(fork_session(&conn, "sess-old").unwrap().starts_with("user-"));
+        assert!(fork_session(&conn, "sess-old")
+            .unwrap()
+            .starts_with("user-"));
     }
 
     #[test]
     fn cr063_first_page_has_20_and_cursor_pages_have_no_dup_or_gap() {
         let c = page_conn();
         for i in 0..25 {
-            seed(&c, &format!("s{i:02}"), Some("p1"), None, &format!("会话 {i:02}"), 1000 + i as i64);
+            seed(
+                &c,
+                &format!("s{i:02}"),
+                Some("p1"),
+                None,
+                &format!("会话 {i:02}"),
+                1000 + i as i64,
+            );
         }
         let first = sessions_page_query(&c, Some("p1"), None, None, None, None).unwrap();
         assert_eq!(first.items.len(), 20);
@@ -4569,20 +6907,61 @@ mod tests {
         seed(&c, "c", Some("p1"), None, "a_b 测试", 12);
         seed(&c, "d", Some("p1"), None, "路径 a\\b", 13);
 
-        assert_eq!(sessions_page_query(&c, Some("p1"), None, Some("退出码"), None, None).unwrap().items.len(), 1);
-        assert_eq!(sessions_page_query(&c, Some("p1"), None, Some("%"), None, None).unwrap().items.len(), 1);
-        assert_eq!(sessions_page_query(&c, Some("p1"), None, Some("_"), None, None).unwrap().items.len(), 1);
-        assert_eq!(sessions_page_query(&c, Some("p1"), None, Some("\\"), None, None).unwrap().items.len(), 1);
-        assert_eq!(sessions_page_query(&c, Some("p1"), None, Some("不存在的关键词"), None, None).unwrap().total, 0);
+        assert_eq!(
+            sessions_page_query(&c, Some("p1"), None, Some("退出码"), None, None)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        assert_eq!(
+            sessions_page_query(&c, Some("p1"), None, Some("%"), None, None)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        assert_eq!(
+            sessions_page_query(&c, Some("p1"), None, Some("_"), None, None)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        assert_eq!(
+            sessions_page_query(&c, Some("p1"), None, Some("\\"), None, None)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        assert_eq!(
+            sessions_page_query(&c, Some("p1"), None, Some("不存在的关键词"), None, None)
+                .unwrap()
+                .total,
+            0
+        );
         // 纯空白等价于无关键词
-        assert_eq!(sessions_page_query(&c, Some("p1"), None, Some("   "), None, None).unwrap().total, 4);
+        assert_eq!(
+            sessions_page_query(&c, Some("p1"), None, Some("   "), None, None)
+                .unwrap()
+                .total,
+            4
+        );
     }
 
     #[test]
     fn cr063_limit_is_clamped_and_search_pages_carry_keyword() {
         let c = page_conn();
         for i in 0..22 {
-            seed(&c, &format!("k{i:02}"), Some("p1"), None, &format!("任务 {i:02}"), 100 + i as i64);
+            seed(
+                &c,
+                &format!("k{i:02}"),
+                Some("p1"),
+                None,
+                &format!("任务 {i:02}"),
+                100 + i as i64,
+            );
         }
         seed(&c, "x", Some("p1"), None, "别的", 200);
 
@@ -4619,17 +6998,26 @@ mod tests {
     fn cr065_pin_orders_before_recent() {
         let c = page_conn();
         for i in 0..5 {
-            seed(&c, &format!("n{i}"), Some("p1"), None, &format!("普通 {i}"), 100 + i as i64);
+            seed(
+                &c,
+                &format!("n{i}"),
+                Some("p1"),
+                None,
+                &format!("普通 {i}"),
+                100 + i as i64,
+            );
         }
         seed(&c, "old", Some("p1"), None, "置顶旧会话", 1);
-        c.execute("UPDATE session SET pinnedAt=1000 WHERE id='old'", []).unwrap();
+        c.execute("UPDATE session SET pinnedAt=1000 WHERE id='old'", [])
+            .unwrap();
         let page = sessions_page_query(&c, Some("p1"), None, None, None, None).unwrap();
         assert_eq!(page.items[0].id, "old");
         assert_eq!(page.items[0].pinned_at, 1000);
         assert_eq!(page.total, 6);
 
         // 置顶两条：最近置顶的在前，随后是不久前更新但未置顶的
-        c.execute("UPDATE session SET pinnedAt=2000 WHERE id='n0'", []).unwrap();
+        c.execute("UPDATE session SET pinnedAt=2000 WHERE id='n0'", [])
+            .unwrap();
         let page2 = sessions_page_query(&c, Some("p1"), None, None, None, None).unwrap();
         assert_eq!(page2.items[0].id, "n0");
         assert_eq!(page2.items[1].id, "old");
@@ -4659,16 +7047,32 @@ mod tests {
         assert_eq!(role, "ordinary");
         assert_eq!(native, None);
         assert_eq!(rev, 0);
-        let copied_mode:(String,String)=c.query_row("SELECT runner,permissionMode FROM session WHERE id=?1",[&new_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(copied_mode,("platform".into(),"readonly".into()));
+        let copied_mode: (String, String) = c
+            .query_row(
+                "SELECT runner,permissionMode FROM session WHERE id=?1",
+                [&new_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(copied_mode, ("platform".into(), "readonly".into()));
 
         let copied: Vec<String> = {
-            let mut stmt = c.prepare("SELECT content FROM message WHERE sessionId=?1 ORDER BY createdAt").unwrap();
-            stmt.query_map([&new_id], |r| r.get(0)).unwrap().filter_map(|r| r.ok()).collect()
+            let mut stmt = c
+                .prepare("SELECT content FROM message WHERE sessionId=?1 ORDER BY createdAt")
+                .unwrap();
+            stmt.query_map([&new_id], |r| r.get(0))
+                .unwrap()
+                .filter_map(|r| r.ok())
+                .collect()
         };
         assert_eq!(copied, vec!["hi".to_string(), "hello".to_string()]);
         assert_eq!(
-            c.query_row("SELECT COUNT(*) FROM message WHERE sessionId='src'", [], |r| r.get::<_, i64>(0)).unwrap(),
+            c.query_row(
+                "SELECT COUNT(*) FROM message WHERE sessionId='src'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
             2
         );
     }
@@ -4696,22 +7100,57 @@ mod tests {
             UPDATE message SET metaJson='{\"toolId\":\"original-call\",\"isError\":true}' WHERE id='result';
             INSERT INTO platform_operation(sessionId,turnId,operationHash,tool,state,startedAt) VALUES('src','interrupted-user','hash','list_projects','unknown',3);
             INSERT INTO platform_turn_checkpoint VALUES('src','interrupted-user','original-scope','user-hash','tool transcript','original receipt','checkpoint-hash',3,3);").unwrap();
-        lifecycle::accept(&c, "src", "completed-user", "original-scope", lifecycle::owner_epoch()).unwrap();
+        lifecycle::accept(
+            &c,
+            "src",
+            "completed-user",
+            "original-scope",
+            lifecycle::owner_epoch(),
+        )
+        .unwrap();
         lifecycle::complete(&c, "src", "completed-user", lifecycle::owner_epoch()).unwrap();
         lifecycle::accept(&c, "src", "interrupted-user", "original-scope", "old-host").unwrap();
-        let stamp = super::super::platform_context::ScopeStamp { session_id: "src".into(), project_id: None, value: "original-scope".into() };
-        super::super::platform_context::save_transcript(&c, &stamp, "interrupted-user", &[
-            super::super::platform_agent::ChatMsg::User("interrupted request SECRET".into()),
-            super::super::platform_agent::ChatMsg::Assistant { text: "partial answer SECRET".into(), tool_calls: vec![super::super::platform_agent::ToolCall { id: "original-call".into(), name: "list_projects".into(), arguments: "{}".into() }], raw_blocks: vec![] },
-            super::super::platform_agent::ChatMsg::Tool { call_id: "original-call".into(), content: "unknown SECRET".into(), is_error: true },
-        ]).unwrap();
+        let stamp = super::super::platform_context::ScopeStamp {
+            session_id: "src".into(),
+            project_id: None,
+            value: "original-scope".into(),
+        };
+        super::super::platform_context::save_transcript(
+            &c,
+            &stamp,
+            "interrupted-user",
+            &[
+                super::super::platform_agent::ChatMsg::User("interrupted request SECRET".into()),
+                super::super::platform_agent::ChatMsg::Assistant {
+                    text: "partial answer SECRET".into(),
+                    tool_calls: vec![super::super::platform_agent::ToolCall {
+                        id: "original-call".into(),
+                        name: "list_projects".into(),
+                        arguments: "{}".into(),
+                    }],
+                    raw_blocks: vec![],
+                },
+                super::super::platform_agent::ChatMsg::Tool {
+                    call_id: "original-call".into(),
+                    content: "unknown SECRET".into(),
+                    is_error: true,
+                },
+            ],
+        )
+        .unwrap();
         c
     }
 
     #[test]
     fn cr111_fork_rebinds_interruption_without_replay_or_authority() {
         let c = cr111_fork_fixture();
-        let original: (String, String) = c.query_row("SELECT transcriptJson,sourceHash FROM session_context_turn WHERE sessionId='src'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let original: (String, String) = c
+            .query_row(
+                "SELECT transcriptJson,sourceHash FROM session_context_turn WHERE sessionId='src'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
         let fork = fork_session(&c, "src").unwrap();
         let records = lifecycle::interrupted_for_session(&c, &fork).unwrap();
         assert_eq!(records.len(), 1);
@@ -4729,62 +7168,179 @@ mod tests {
         let fork_messages: Vec<(String, String, Option<String>, Option<String>, Option<String>, i64)> = c.prepare("SELECT role,content,metaJson,refsJson,gitContextJson,createdAt FROM message WHERE sessionId=?1 ORDER BY createdAt,rowid").unwrap()
             .query_map([&fork], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap().collect::<Result<_,_>>().unwrap();
         assert_eq!(original_messages, fork_messages);
-        for table in ["session_context_turn", "session_context_block", "session_context_scope_transition", "platform_operation", "platform_turn_checkpoint"] {
-            assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table} WHERE sessionId=?1"), [&fork], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
+        for table in [
+            "session_context_turn",
+            "session_context_block",
+            "session_context_scope_transition",
+            "platform_operation",
+            "platform_turn_checkpoint",
+        ] {
+            assert_eq!(
+                c.query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE sessionId=?1"),
+                    [&fork],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                0,
+                "{table}"
+            );
         }
-        let stamp = super::super::platform_context::ScopeStamp { session_id: fork.clone(), project_id: None, value: "new-scope".into() };
+        let stamp = super::super::platform_context::ScopeStamp {
+            session_id: fork.clone(),
+            project_id: None,
+            value: "new-scope".into(),
+        };
         let history = super::super::platform_context::load_history(&c, &stamp).unwrap();
         assert_eq!(history.len(), 2); // Legacy and completed remain usable.
-        assert!(!serde_json::to_string(&history.iter().flat_map(|t| t.projected.clone()).collect::<Vec<_>>()).unwrap().contains("SECRET"));
-        assert_eq!(super::super::platform_context::search_context(&history, &[], "SECRET").unwrap()["hits"], serde_json::json!([]));
-        assert!(super::super::platform_context::read_context(&history, &[], forked_user, 0, 128).is_err());
-        assert!(lifecycle::projection_message(&c, &fork, &records[0]).unwrap().content.contains("未自动重新发送"));
+        assert!(!serde_json::to_string(
+            &history
+                .iter()
+                .flat_map(|t| t.projected.clone())
+                .collect::<Vec<_>>()
+        )
+        .unwrap()
+        .contains("SECRET"));
+        assert_eq!(
+            super::super::platform_context::search_context(&history, &[], "SECRET").unwrap()
+                ["hits"],
+            serde_json::json!([])
+        );
+        assert!(
+            super::super::platform_context::read_context(&history, &[], forked_user, 0, 128)
+                .is_err()
+        );
+        assert!(lifecycle::projection_message(&c, &fork, &records[0])
+            .unwrap()
+            .content
+            .contains("未自动重新发送"));
         assert!(reserve_turn_on(&c, &fork).is_ok());
-        assert_eq!(lifecycle::reconcile_old_epoch(&c, &fork, "another-host").unwrap(), 0);
+        assert_eq!(
+            lifecycle::reconcile_old_epoch(&c, &fork, "another-host").unwrap(),
+            0
+        );
         let fork2 = fork_session(&c, &fork).unwrap();
-        assert_eq!(lifecycle::interrupted_for_session(&c, &fork2).unwrap().len(), 1);
-        assert_eq!(original, c.query_row("SELECT transcriptJson,sourceHash FROM session_context_turn WHERE sessionId='src'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap());
-        c.execute("DELETE FROM message WHERE sessionId=?1 AND id=?2", rusqlite::params![fork, forked_user]).unwrap();
-        assert!(lifecycle::interrupted_for_session(&c, &fork).unwrap().is_empty());
-        assert_eq!(lifecycle::interrupted_for_session(&c, "src").unwrap().len(), 1);
+        assert_eq!(
+            lifecycle::interrupted_for_session(&c, &fork2)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            original,
+            c.query_row(
+                "SELECT transcriptJson,sourceHash FROM session_context_turn WHERE sessionId='src'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?))
+            )
+            .unwrap()
+        );
+        c.execute(
+            "DELETE FROM message WHERE sessionId=?1 AND id=?2",
+            rusqlite::params![fork, forked_user],
+        )
+        .unwrap();
+        assert!(lifecycle::interrupted_for_session(&c, &fork)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            lifecycle::interrupted_for_session(&c, "src").unwrap().len(),
+            1
+        );
     }
 
     #[test]
     fn cr111_fork_interruption_copy_failure_rolls_back_all_new_rows() {
         let c = cr111_fork_fixture();
         c.execute_batch("CREATE TRIGGER fail_fork BEFORE INSERT ON platform_turn_lifecycle WHEN NEW.sessionId<>'src' BEGIN SELECT RAISE(ABORT,'injected-fork-failure'); END;").unwrap();
-        assert!(fork_session(&c, "src").unwrap_err().contains("injected-fork-failure"));
-        assert_eq!(c.query_row("SELECT count(*) FROM session WHERE id<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
-        assert_eq!(c.query_row("SELECT count(*) FROM message WHERE sessionId<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
-        assert_eq!(lifecycle::interrupted_for_session(&c, "src").unwrap().len(), 1);
+        assert!(fork_session(&c, "src")
+            .unwrap_err()
+            .contains("injected-fork-failure"));
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM session WHERE id<>'src'", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM message WHERE sessionId<>'src'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            lifecycle::interrupted_for_session(&c, "src").unwrap().len(),
+            1
+        );
     }
 
     #[test]
     fn cr111_fork_rejects_changed_input_instead_of_copying_unverified_fact() {
         let c = cr111_fork_fixture();
         c.execute("UPDATE platform_turn_lifecycle SET ownerEpoch='old-host' WHERE sessionId='src' AND turnId='interrupted-user'", []).unwrap();
-        c.execute("UPDATE message SET refsJson='[]' WHERE id='interrupted-user'", []).unwrap();
-        assert!(fork_session(&c, "src").unwrap_err().contains("原输入已变化"));
-        assert_eq!(c.query_row("SELECT count(*) FROM session WHERE id<>'src'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        c.execute(
+            "UPDATE message SET refsJson='[]' WHERE id='interrupted-user'",
+            [],
+        )
+        .unwrap();
+        assert!(fork_session(&c, "src")
+            .unwrap_err()
+            .contains("原输入已变化"));
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM session WHERE id<>'src'", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
     fn cr059_route_table_matches_task_type_then_fallback_then_session() {
         let table = RouteTable {
             slots: vec![
-                RouteSlot { model: "p/m-code".into(), effort: "high".into(), types: vec!["功能开发".into()] },
-                RouteSlot { model: "p/m-doc".into(), effort: "".into(), types: vec!["文档整理".into()] },
+                RouteSlot {
+                    model: "p/m-code".into(),
+                    effort: "high".into(),
+                    types: vec!["功能开发".into()],
+                },
+                RouteSlot {
+                    model: "p/m-doc".into(),
+                    effort: "".into(),
+                    types: vec!["文档整理".into()],
+                },
                 // 空模型槽必须跳过，不能命中。
-                RouteSlot { model: "  ".into(), effort: "max".into(), types: vec!["功能开发".into()] },
+                RouteSlot {
+                    model: "  ".into(),
+                    effort: "max".into(),
+                    types: vec!["功能开发".into()],
+                },
             ],
-            fallback: RouteFallback { model: "p/m-fallback".into(), effort: "medium".into() },
+            fallback: RouteFallback {
+                model: "p/m-fallback".into(),
+                effort: "medium".into(),
+            },
         };
         // 命中第一个含该类型的非空槽；槽位档位为空时沿用会话档位。
-        assert_eq!(resolve_route(&table, &["功能开发".into()], "s/m", "low").0, "p/m-code");
-        assert_eq!(resolve_route(&table, &["功能开发".into()], "s/m", "low").1, "high");
-        assert_eq!(resolve_route(&table, &["文档整理".into()], "s/m", "low").1, "low");
+        assert_eq!(
+            resolve_route(&table, &["功能开发".into()], "s/m", "low").0,
+            "p/m-code"
+        );
+        assert_eq!(
+            resolve_route(&table, &["功能开发".into()], "s/m", "low").1,
+            "high"
+        );
+        assert_eq!(
+            resolve_route(&table, &["文档整理".into()], "s/m", "low").1,
+            "low"
+        );
         // 未命中任务类型 → 兜底。
-        assert_eq!(resolve_route(&table, &["测试验证".into()], "s/m", "low").0, "p/m-fallback");
+        assert_eq!(
+            resolve_route(&table, &["测试验证".into()], "s/m", "low").0,
+            "p/m-fallback"
+        );
         // 无任务类型识别 → 兜底（不猜）。
         assert_eq!(resolve_route(&table, &[], "s/m", "low").0, "p/m-fallback");
         // 兜底也未配置 → 沿用会话选择。
@@ -4797,8 +7353,14 @@ mod tests {
     #[test]
     fn cr059_detect_task_types_matches_keywords_without_guessing() {
         let hits = detect_task_types("帮我修一下这个 bug，报错崩溃了");
-        assert!(hits.contains(&"缺陷修复".to_string()), "应识别缺陷修复：{hits:?}");
-        assert!(detect_task_types("今天天气怎么样").is_empty(), "无关消息不应命中任何任务类型");
+        assert!(
+            hits.contains(&"缺陷修复".to_string()),
+            "应识别缺陷修复：{hits:?}"
+        );
+        assert!(
+            detect_task_types("今天天气怎么样").is_empty(),
+            "无关消息不应命中任何任务类型"
+        );
         // 最多 3 个，避免一条消息把所有槽位都点亮。
         assert!(detect_task_types("重构 测试 审查 文档 方案设计 定位").len() <= 3);
     }
@@ -4819,7 +7381,8 @@ mod tests {
         }"#;
         let value: serde_json::Value = serde_json::from_str(raw).expect("前端 JSON 应可解析");
         let route = value.get("route").cloned().unwrap_or(value);
-        let table: RouteTable = serde_json::from_value(route).expect("前端 route 应能反序列化为 RouteTable");
+        let table: RouteTable =
+            serde_json::from_value(route).expect("前端 route 应能反序列化为 RouteTable");
         assert_eq!(table.slots.len(), 2, "变长槽位应原样保留");
         assert_eq!(table.slots[0].model, "PRV-MAGPIE/gpt-6-astra-ar");
         assert_eq!(table.slots[0].effort, "high");
@@ -4828,9 +7391,15 @@ mod tests {
         assert_eq!(table.fallback.effort, "medium");
         assert!(table.fallback.model.trim().is_empty());
         // 命中任务类型 → 第一个非空槽；空模型槽必须跳过。
-        assert_eq!(resolve_route(&table, &["仓库探索".into()], "s/m", "low").0, "PRV-MAGPIE/gpt-6-astra-ar");
+        assert_eq!(
+            resolve_route(&table, &["仓库探索".into()], "s/m", "low").0,
+            "PRV-MAGPIE/gpt-6-astra-ar"
+        );
         // 未命中 → 兜底未配模型 → 沿用会话选择。
-        assert_eq!(resolve_route(&table, &["测试验证".into()], "s/m", "low").0, "s/m");
+        assert_eq!(
+            resolve_route(&table, &["测试验证".into()], "s/m", "low").0,
+            "s/m"
+        );
     }
 
     #[test]

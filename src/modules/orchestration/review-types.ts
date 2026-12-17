@@ -1,7 +1,7 @@
 /** CR-121 / FEAT-032：与 review.rs 的 camelCase 线格式一致。 */
 export type ReviewRule = "all_pass" | "majority" | "chair" | "human";
 export interface ReviewMember {
-  id: string; cli: string; providerId: string; model: string; role: string; effort?: string;
+  id: string; cli: string; providerId: string; model: string; role: string; effort?: string; permission?: string;
 }
 export interface ReviewConfig {
   members: ReviewMember[]; rounds: number; rule: ReviewRule; chairId?: string | null;

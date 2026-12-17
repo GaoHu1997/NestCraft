@@ -5,22 +5,27 @@
 //! - commands: 各模块的 tauri command
 //! - ssh: russh 会话管理（服务器模块）
 
+pub mod browser;
 pub mod commands;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod cr151_model_relay;
+/* CR-163：同一验证桥只在 debug 构建编入；生产包不包含它。 */
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod cr151_native_validation;
 pub mod db;
+/* CR-163：临时 IPC 验证模块里硬编码了开发机路径（`D:\devlop\NestCraft_portable\data`），
+   且原本无条件编进 Release 二进制。改为只在 debug 构建可用，避免发布产物带后门与冗余代码。 */
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+#[path = "db_ipc_goal_temp.rs"]
+pub mod ipc_goal_temp;
 pub mod models;
 pub mod ssh;
 pub mod storage_layout;
 pub mod updater;
 pub mod util;
-pub mod browser;
-#[doc(hidden)]
-pub mod cr151_native_validation;
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub mod cr151_model_relay;
-#[doc(hidden)]
-#[path = "db_ipc_goal_temp.rs"]
-pub mod ipc_goal_temp;
 
 use tauri::Manager;
 
@@ -205,6 +210,9 @@ pub fn run() {
                 let _ = commands::fs::document::save::gc_materials(Default::default());
             });
             if !smoke { storage_layout::spawn_deferred_migration(dir.clone(), deferred); }
+            /* CR-163：CR-151 原生验证桥只在 debug 构建启动；`start()` 内部原本也判断
+               `debug_assertions`，这里提前到编译期，Release 不再编入该模块。 */
+            #[cfg(debug_assertions)]
             if let Err(error) = cr151_native_validation::start(app.handle()) {
                 eprintln!("CR-151 native validation bridge disabled: {error}");
             }
@@ -216,6 +224,8 @@ pub fn run() {
             // 通用
             commands::general::ping,
             commands::orchestration::orchestration_capabilities,
+            commands::orchestration::orchestration_tool_approvals,
+            commands::orchestration::orchestration_tool_approval_decide,
             commands::orchestration::orchestration_reverse_default,
             commands::orchestration::orchestration_reverse_candidates,
             commands::orchestration::orchestration_reverse_candidates_page,
@@ -390,6 +400,7 @@ pub fn run() {
             commands::model_routing::model_routing_list,
             commands::model_routing::model_routing_save,
             commands::model_routing::model_routing_delete,
+            commands::model_routing::model_routing_simulate,
             commands::model_routing_gateway::model_routing_speeds,
             commands::providers::fingerprint_check,
             commands::providers::provider_discover_models,
@@ -803,6 +814,18 @@ pub fn run() {
             commands::updater::update_download,
             commands::updater::update_status,
             commands::updater::update_apply,
+            // CR-160：编码区多语言静态只读 LSP 导航、只读包内文档与受管语言分析插件
+            commands::lsp::lsp_plugins_state,
+            commands::lsp::lsp_plugin_state,
+            commands::lsp::lsp_plugin_install,
+            commands::lsp::lsp_plugin_remove,
+            commands::lsp::lsp_plugin_reveal,
+            commands::lsp::lsp_status,
+            commands::lsp::lsp_sync_document,
+            commands::lsp::lsp_navigate,
+            commands::lsp::lsp_hover,
+            commands::lsp::lsp_read_readonly_doc,
+            commands::lsp::lsp_shutdown_root,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

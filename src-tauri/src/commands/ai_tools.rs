@@ -17,8 +17,8 @@
 //! - 日志只走 stderr，严禁污染 stdout（会破坏协议流）；
 //! - 知识受管写入/回收使用单独业务授权；供应商密钥与用户批准入口不暴露给模型。
 
-use crate::db;
 use crate::commands::platform_agent::{is_write_tool, Permission as PlatformPermission};
+use crate::db;
 use crate::models::RequirementNode;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -49,9 +49,14 @@ pub struct ToolContext {
 impl ToolContext {
     /// Host-authenticated consumer only; callers must never fall back to
     /// ordinary publication reads after a missing/rejected executor scope.
-    pub(crate) fn execution_scope(&self, conn:&rusqlite::Connection)
-        -> Result<Option<crate::commands::execution_artifact_publications::consumer_read::ExecutionScope>,String> {
-        crate::commands::execution::worker::consumer_scope::scope_for(conn,self)
+    pub(crate) fn execution_scope(
+        &self,
+        conn: &rusqlite::Connection,
+    ) -> Result<
+        Option<crate::commands::execution_artifact_publications::consumer_read::ExecutionScope>,
+        String,
+    > {
+        crate::commands::execution::worker::consumer_scope::scope_for(conn, self)
     }
 }
 
@@ -92,7 +97,12 @@ fn parse_stdio_args_inner(args: &[String]) -> Result<ToolContext, String> {
         i += 1;
     }
     let data_dir = data_dir.ok_or("缺少 --app-data-dir 参数，无法定位应用数据目录")?;
-    Ok(ToolContext { project_id, data_dir, execution_feature_id, session_id })
+    Ok(ToolContext {
+        project_id,
+        data_dir,
+        execution_feature_id,
+        session_id,
+    })
 }
 
 /// stdio 主循环：初始化数据库后逐行处理 JSON-RPC，直到 stdin 关闭。
@@ -109,17 +119,28 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
     let ticket = std::env::var_os(consumer_scope::TICKET_ENV);
     let scoped = ticket.is_some() || consumer_scope::is_managed_session(&ctx);
     if scoped {
-        let ticket=ticket.as_deref().and_then(std::ffi::OsStr::to_str).ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
-        let conn=rusqlite::Connection::open_with_flags(&db_file,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_|"EXECUTION_SCOPE_NOT_AUTHORIZED")?;
-        conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e|e.to_string())?;
-        consumer_scope::admit_stdio(&conn,&ctx,Some(ticket))?;
+        let ticket = ticket
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
+        let conn = rusqlite::Connection::open_with_flags(
+            &db_file,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|_| "EXECUTION_SCOPE_NOT_AUTHORIZED")?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))
+            .map_err(|e| e.to_string())?;
+        consumer_scope::admit_stdio(&conn, &ctx, Some(ticket))?;
         db::attach_consumer_stdio(conn)?;
     } else {
         if requires_child_scope {
-            let conn = rusqlite::Connection::open_with_flags(&db_file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|_| "子智能体工具无法打开宿主数据目录")?;
-            conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|error| error.to_string())?;
+            let conn = rusqlite::Connection::open_with_flags(
+                &db_file,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(|_| "子智能体工具无法打开宿主数据目录")?;
+            conn.busy_timeout(std::time::Duration::from_millis(5000))
+                .map_err(|error| error.to_string())?;
             let inherited = super::image_artifacts::inherited_authority_on(&conn, &ctx)?;
             if inherited.is_none_or(|(_, child, _)| child.is_none()) {
                 return Err("子智能体工具授权与当前代次不匹配，MCP 未启动".into());
@@ -127,10 +148,15 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
             crate::storage_layout::bind_stdio_root(&ctx.data_dir)?;
         }
         db::init_client(&db_file)?;
-        let guard=db::conn()?;
-        if let Some(conn)=guard.as_ref() {let _=conn.busy_timeout(std::time::Duration::from_millis(5000));}
+        let guard = db::conn()?;
+        if let Some(conn) = guard.as_ref() {
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+        }
     }
-    crate::commands::servers::deployment::release::initialize_stdio(crate::storage_layout::StartupMode::from_env(), scoped);
+    crate::commands::servers::deployment::release::initialize_stdio(
+        crate::storage_layout::StartupMode::from_env(),
+        scoped,
+    );
 
     if !scoped && super::cli_ssh_approval::configured_in_stdio() {
         return run_approval_aware_stdio(&ctx);
@@ -153,8 +179,11 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
         }
         // 单请求 panic 不结束进程：转为 JSON-RPC internal error。
         let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if scoped {handle_scoped_line(&ctx,trimmed)} else {handle_line(&ctx,trimmed)}
-
+            if scoped {
+                handle_scoped_line(&ctx, trimmed)
+            } else {
+                handle_line(&ctx, trimmed)
+            }
         }))
         .unwrap_or_else(|_| {
             Some(json!({"jsonrpc": "2.0", "id": null,
@@ -176,7 +205,11 @@ struct StdioRequests {
     disconnected: std::sync::atomic::AtomicBool,
 }
 impl StdioRequests {
-    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, std::collections::HashMap<String, StdioCancel>>> {
+    fn lock(
+        &self,
+    ) -> std::sync::LockResult<
+        std::sync::MutexGuard<'_, std::collections::HashMap<String, StdioCancel>>,
+    > {
         self.active.lock()
     }
 }
@@ -191,7 +224,9 @@ const MAX_STDIO_APPROVAL_WAITS: usize = 4;
 
 struct PendingStdioGuard<'a>(&'a StdioRequests);
 impl Drop for PendingStdioGuard<'_> {
-    fn drop(&mut self) { disconnect_stdio_requests(self.0); }
+    fn drop(&mut self) {
+        disconnect_stdio_requests(self.0);
+    }
 }
 
 fn read_approval_aware_stdio(
@@ -213,7 +248,10 @@ fn read_approval_aware_stdio(
         let message = serde_json::from_str::<Value>(trimmed).ok();
         let method = message.as_ref().and_then(|value| value["method"].as_str());
         if method == Some("notifications/cancelled") {
-            if let Some(id) = message.as_ref().and_then(|value| value.pointer("/params/requestId")) {
+            if let Some(id) = message
+                .as_ref()
+                .and_then(|value| value.pointer("/params/requestId"))
+            {
                 let active = registry.lock().map_err(|_| "MCP请求状态不可用")?;
                 if let Some(cancelled) = active.get(&id.to_string()) {
                     cancelled.store(true, Ordering::Release);
@@ -224,7 +262,8 @@ fn read_approval_aware_stdio(
         if method.is_some_and(|method| method.starts_with("notifications/")) {
             continue;
         }
-        let key = message.as_ref()
+        let key = message
+            .as_ref()
             .and_then(|value| value.get("id"))
             .filter(|id| !id.is_null())
             .map(Value::to_string);
@@ -239,8 +278,12 @@ fn read_approval_aware_stdio(
             }
             active.insert(key.clone(), cancelled.clone());
         }
-        send.try_send(Ok(StdioRequest { message, key, cancelled }))
-            .map_err(|_| "MCP输入队列已满或输出已关闭")?;
+        send.try_send(Ok(StdioRequest {
+            message,
+            key,
+            cancelled,
+        }))
+        .map_err(|_| "MCP输入队列已满或输出已关闭")?;
     }
 }
 
@@ -252,25 +295,41 @@ fn run_approval_aware_stdio(ctx: &ToolContext) -> Result<(), String> {
     let _cancel_on_exit = PendingStdioGuard(&active);
     let registry = active.clone();
     let (send, receive) = std::sync::mpsc::sync_channel(128);
-    std::thread::Builder::new().name("workbench-mcp-input".into()).spawn(move || {
-        let read = read_approval_aware_stdio(std::io::stdin().lock(), &registry, &send);
-        disconnect_stdio_requests(&registry);
-        if let Err(error) = read {
-            let _ = send.send(Err(error));
-        }
-    }).map_err(|e| format!("无法读取MCP输入：{e}"))?;
+    std::thread::Builder::new()
+        .name("workbench-mcp-input".into())
+        .spawn(move || {
+            let read = read_approval_aware_stdio(std::io::stdin().lock(), &registry, &send);
+            disconnect_stdio_requests(&registry);
+            if let Err(error) = read {
+                let _ = send.send(Err(error));
+            }
+        })
+        .map_err(|e| format!("无法读取MCP输入：{e}"))?;
     let (responses, output) = std::sync::mpsc::sync_channel(128);
     let registry = active.clone();
     let ctx = ctx.clone();
-    std::thread::Builder::new().name("workbench-mcp-dispatch".into()).spawn(move || {
-        let result = dispatch_approval_aware_stdio(receive, &registry, &responses, |message, cancelled| {
-            handle_message_value_with_state(&ctx, message, Some(cancelled), Some(&registry.disconnected))
-        });
-        if let Err(error) = result {
-            disconnect_stdio_requests(&registry);
-            let _ = responses.send(Err(error));
-        }
-    }).map_err(|e| format!("无法处理MCP请求：{e}"))?;
+    std::thread::Builder::new()
+        .name("workbench-mcp-dispatch".into())
+        .spawn(move || {
+            let result = dispatch_approval_aware_stdio(
+                receive,
+                &registry,
+                &responses,
+                |message, cancelled| {
+                    handle_message_value_with_state(
+                        &ctx,
+                        message,
+                        Some(cancelled),
+                        Some(&registry.disconnected),
+                    )
+                },
+            );
+            if let Err(error) = result {
+                disconnect_stdio_requests(&registry);
+                let _ = responses.send(Err(error));
+            }
+        })
+        .map_err(|e| format!("无法处理MCP请求：{e}"))?;
 
     let stdout = std::io::stdout();
     let mut writer = stdout.lock();
@@ -294,7 +353,9 @@ fn cancel_pending_stdio_requests(registry: &StdioRequests) {
 }
 
 fn disconnect_stdio_requests(registry: &StdioRequests) {
-    registry.disconnected.store(true, std::sync::atomic::Ordering::Release);
+    registry
+        .disconnected
+        .store(true, std::sync::atomic::Ordering::Release);
 }
 
 fn dispatch_approval_aware_stdio(
@@ -311,10 +372,13 @@ fn dispatch_approval_aware_stdio(
         for request in input {
             let request = request?;
             let waits = &waits;
-            let is_approval = request.key.is_some() && request.message.as_ref().is_some_and(|message| {
-                message["method"] == "tools/call" && message["params"]["name"].as_str()
-                    .is_some_and(|name| name == "ssh_exec" || is_cli_builtin_approval_tool(name))
-            });
+            let is_approval = request.key.is_some()
+                && request.message.as_ref().is_some_and(|message| {
+                    message["method"] == "tools/call"
+                        && message["params"]["name"].as_str().is_some_and(|name| {
+                            name == "ssh_exec" || is_cli_builtin_approval_tool(name)
+                        })
+                });
             if !is_approval {
                 finish_stdio_request(request, registry, responses, handle)?;
                 continue;
@@ -322,21 +386,26 @@ fn dispatch_approval_aware_stdio(
             if waits.fetch_add(1, Ordering::AcqRel) >= MAX_STDIO_APPROVAL_WAITS {
                 waits.fetch_sub(1, Ordering::AcqRel);
                 finish_stdio_request(request, registry, responses, |message, _| {
-                    Some(json!({"jsonrpc":"2.0","id":message["id"],"result":tool_error("当前等待的工具调用过多，请先处理现有调用")}))
+                    Some(
+                        json!({"jsonrpc":"2.0","id":message["id"],"result":tool_error("当前等待的工具调用过多，请先处理现有调用")}),
+                    )
                 })?;
                 continue;
             }
-            std::thread::Builder::new().name("workbench-mcp-approval".into()).spawn_scoped(threads, move || {
-                let result = finish_stdio_request(request, registry, responses, handle);
-                waits.fetch_sub(1, Ordering::AcqRel);
-                if let Err(error) = result {
+            std::thread::Builder::new()
+                .name("workbench-mcp-approval".into())
+                .spawn_scoped(threads, move || {
+                    let result = finish_stdio_request(request, registry, responses, handle);
+                    waits.fetch_sub(1, Ordering::AcqRel);
+                    if let Err(error) = result {
+                        disconnect_stdio_requests(registry);
+                        let _ = responses.send(Err(error));
+                    }
+                })
+                .map_err(|error| {
                     disconnect_stdio_requests(registry);
-                    let _ = responses.send(Err(error));
-                }
-            }).map_err(|error| {
-                disconnect_stdio_requests(registry);
-                format!("无法处理原工具调用：{error}")
-            })?;
+                    format!("无法处理原工具调用：{error}")
+                })?;
         }
         Ok(())
     })
@@ -353,13 +422,21 @@ fn finish_stdio_request(
             Some(message) => handle(message, &request.cancelled),
             None => Some(invalid_json_rpc()),
         }
-    })).unwrap_or_else(|_| Some(json!({"jsonrpc":"2.0","id":request.message.as_ref().map(|message| &message["id"]),
-        "error":{"code":-32603,"message":"工具服务器内部错误"}})));
+    }))
+    .unwrap_or_else(|_| {
+        Some(
+            json!({"jsonrpc":"2.0","id":request.message.as_ref().map(|message| &message["id"]),
+        "error":{"code":-32603,"message":"工具服务器内部错误"}}),
+        )
+    });
     if let Some(response) = response {
         responses.send(Ok(response)).map_err(|_| "MCP输出已关闭")?;
     }
     if let Some(key) = request.key.as_ref() {
-        registry.lock().map_err(|_| "MCP请求状态不可用")?.remove(key);
+        registry
+            .lock()
+            .map_err(|_| "MCP请求状态不可用")?
+            .remove(key);
     }
     Ok(())
 }
@@ -375,38 +452,65 @@ fn stdio_ssh_runtime() -> Result<tokio::runtime::Runtime, String> {
 
 /// Managed stdio is read-only at both the SQLite and dispatch boundary.
 /// The three existing tool definitions and handlers remain owned by FEAT-023.
-fn handle_scoped_line(ctx:&ToolContext,line:&str)->Option<Value> {
-    let Ok(msg)=serde_json::from_str::<Value>(line) else {return handle_line(ctx,line);};
+fn handle_scoped_line(ctx: &ToolContext, line: &str) -> Option<Value> {
+    let Ok(msg) = serde_json::from_str::<Value>(line) else {
+        return handle_line(ctx, line);
+    };
     use crate::commands::execution::worker::consumer_scope::allows_managed_tool as allowed;
-    let method=msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     if method == "tools/list" {
         let id = msg.get("id").filter(|value| !value.is_null())?;
         return Some(handle_scoped_tools_list(ctx, id));
     }
-    if method=="tools/call" {
-        let id=msg.get("id").filter(|v|!v.is_null())?;
-        let authorized=(||->Result<(),String>{let guard=db::conn()?;let conn=guard.as_ref().ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
-            ctx.execution_scope(conn)?.map(|_|()).ok_or_else(||"EXECUTION_SCOPE_NOT_AUTHORIZED".into())})();
-        if let Err(error)=authorized {return Some(json!({"jsonrpc":"2.0","id":id,"result":tool_error(&error)}));}
-        if !allowed(msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("")) {
-            return Some(json!({"jsonrpc":"2.0","id":id,"result":tool_error("EXECUTION_SCOPE_TOOL_DENIED")}));
+    if method == "tools/call" {
+        let id = msg.get("id").filter(|v| !v.is_null())?;
+        let authorized = (|| -> Result<(), String> {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
+            ctx.execution_scope(conn)?
+                .map(|_| ())
+                .ok_or_else(|| "EXECUTION_SCOPE_NOT_AUTHORIZED".into())
+        })();
+        if let Err(error) = authorized {
+            return Some(json!({"jsonrpc":"2.0","id":id,"result":tool_error(&error)}));
+        }
+        if !allowed(
+            msg.pointer("/params/name")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        ) {
+            return Some(
+                json!({"jsonrpc":"2.0","id":id,"result":tool_error("EXECUTION_SCOPE_TOOL_DENIED")}),
+            );
         }
     }
-    let mut response=handle_message_value(ctx,&msg)?;
-    if method=="tools/call" {
-        let final_scope=(||->Result<(),String>{
-            let guard=db::conn()?;let conn=guard.as_ref().ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
-            if response.pointer("/result/isError")==Some(&Value::Bool(false)) {
-                business_cr111::recheck_managed_publication(conn,ctx,msg.pointer("/params/name").and_then(Value::as_str).unwrap_or(""))
+    let mut response = handle_message_value(ctx, &msg)?;
+    if method == "tools/call" {
+        let final_scope = (|| -> Result<(), String> {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
+            if response.pointer("/result/isError") == Some(&Value::Bool(false)) {
+                business_cr111::recheck_managed_publication(
+                    conn,
+                    ctx,
+                    msg.pointer("/params/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                )
             } else {
-                ctx.execution_scope(conn)?.map(|_|()).ok_or_else(||"EXECUTION_SCOPE_NOT_AUTHORIZED".into())
+                ctx.execution_scope(conn)?
+                    .map(|_| ())
+                    .ok_or_else(|| "EXECUTION_SCOPE_NOT_AUTHORIZED".into())
             }
         })();
-        if let Err(error)=final_scope {return Some(json!({"jsonrpc":"2.0","id":msg["id"],"result":tool_error(&error)}));}
+        if let Err(error) = final_scope {
+            return Some(json!({"jsonrpc":"2.0","id":msg["id"],"result":tool_error(&error)}));
+        }
     }
-    if method=="initialize" {response["result"]["instructions"]=json!("受管执行会话：只读当前冻结的发布产物。");}
+    if method == "initialize" {
+        response["result"]["instructions"] = json!("受管执行会话：只读当前冻结的发布产物。");
+    }
     Some(response)
-
 }
 
 /// 处理一行请求：通知不响应；其余返回 JSON-RPC 响应。
@@ -427,14 +531,16 @@ fn handle_message_value(ctx: &ToolContext, msg: &Value) -> Option<Value> {
 }
 
 fn handle_message_value_with_cancel(
-    ctx: &ToolContext, msg: &Value,
+    ctx: &ToolContext,
+    msg: &Value,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Option<Value> {
     handle_message_value_with_state(ctx, msg, cancelled, None)
 }
 
 fn handle_message_value_with_state(
-    ctx: &ToolContext, msg: &Value,
+    ctx: &ToolContext,
+    msg: &Value,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
     disconnected: Option<&std::sync::atomic::AtomicBool>,
 ) -> Option<Value> {
@@ -448,9 +554,7 @@ fn handle_message_value_with_state(
         return None;
     }
     let respond = |result: Value| json!({"jsonrpc": "2.0", "id": id, "result": result});
-    let respond_err = |code: i64, message: &str| {
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-    };
+    let respond_err = |code: i64, message: &str| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
     match method {
         "initialize" => {
             let requested = msg
@@ -471,9 +575,21 @@ fn handle_message_value_with_state(
             Err(e) => Some(respond_err(-32603, &e)),
         },
         "tools/call" => {
-            let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
-            let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
-            Some(respond(call_tool_with_state(ctx, name, &args, cancelled, disconnected)))
+            let name = msg
+                .pointer("/params/name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let args = msg
+                .pointer("/params/arguments")
+                .cloned()
+                .unwrap_or(json!({}));
+            Some(respond(call_tool_with_state(
+                ctx,
+                name,
+                &args,
+                cancelled,
+                disconnected,
+            )))
         }
         other => Some(respond_err(-32601, &format!("未知方法：{other}"))),
     }
@@ -493,7 +609,8 @@ pub(crate) struct ToolDef {
 }
 
 fn schema_obj(props: Value, required: &[&str]) -> Value {
-    let mut schema = json!({ "type": "object", "properties": props, "additionalProperties": false });
+    let mut schema =
+        json!({ "type": "object", "properties": props, "additionalProperties": false });
     if !required.is_empty() {
         schema["required"] = json!(required);
     }
@@ -503,7 +620,13 @@ fn schema_obj(props: Value, required: &[&str]) -> Value {
 fn managed_schema(kind: &str) -> Value {
     let mut props = json!({"hostId":{"type":"string"},"localRelative":{"type":"string"},
         "remoteRoot":{"type":"string"},"expectedSha256":{"type":"string"},"operationId":{"type":"string"}});
-    let mut required = vec!["hostId", "localRelative", "remoteRoot", "expectedSha256", "operationId"];
+    let mut required = vec![
+        "hostId",
+        "localRelative",
+        "remoteRoot",
+        "expectedSha256",
+        "operationId",
+    ];
     if kind == "deploy" {
         props["releaseId"] = json!({"type":"string"});
         props["healthUrl"] = json!({"type":"string"});
@@ -516,22 +639,55 @@ fn managed_schema(kind: &str) -> Value {
 }
 
 fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), String> {
-    let def = workbench_tools().into_iter().find(|d| d.name == name).ok_or_else(|| format!("未知工具：{name}"))?;
+    let def = workbench_tools()
+        .into_iter()
+        .find(|d| d.name == name)
+        .ok_or_else(|| format!("未知工具：{name}"))?;
     let obj = args.as_object().ok_or("工具参数必须是对象")?;
-    let properties = def.schema["properties"].as_object().ok_or("工具schema缺少properties")?;
+    let properties = def.schema["properties"]
+        .as_object()
+        .ok_or("工具schema缺少properties")?;
     for key in obj.keys() {
-        if !properties.contains_key(key) { return Err(format!("工具 {name} 不接受参数：{key}")); }
+        if !properties.contains_key(key) {
+            return Err(format!("工具 {name} 不接受参数：{key}"));
+        }
     }
-    for key in def.schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        if !obj.contains_key(key) { return Err(format!("缺少必填参数：{key}")); }
+    for key in def.schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !obj.contains_key(key) {
+            return Err(format!("缺少必填参数：{key}"));
+        }
     }
     for (key, value) in obj {
         let spec = &properties[key];
-        let actual = match value { Value::Null=>"null",Value::Bool(_)=>"boolean",Value::Number(n) if n.is_i64()||n.is_u64()=>"integer",Value::Number(_)=>"number",Value::String(_)=>"string",Value::Array(_)=>"array",Value::Object(_)=>"object" };
-        let accepts = |kind:&str| kind == actual || kind == "number" && actual == "integer";
-        let valid = match &spec["type"] { Value::String(kind)=>accepts(kind),Value::Array(kinds)=>kinds.iter().filter_map(Value::as_str).any(accepts),_=>true };
-        if !valid { return Err(format!("参数 {key} 类型无效")); }
-        if spec["enum"].as_array().is_some_and(|values| !values.contains(value)) { return Err(format!("参数 {key} 不在允许值内")); }
+        let actual = match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        };
+        let accepts = |kind: &str| kind == actual || kind == "number" && actual == "integer";
+        let valid = match &spec["type"] {
+            Value::String(kind) => accepts(kind),
+            Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).any(accepts),
+            _ => true,
+        };
+        if !valid {
+            return Err(format!("参数 {key} 类型无效"));
+        }
+        if spec["enum"]
+            .as_array()
+            .is_some_and(|values| !values.contains(value))
+        {
+            return Err(format!("参数 {key} 不在允许值内"));
+        }
     }
     Ok(())
 }
@@ -542,7 +698,6 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), String> {
 const TOOL_COUNT: usize = 89;
 #[cfg(test)]
 const LEGACY_TOOL_COUNT: usize = TOOL_COUNT - 16;
-
 
 pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
     [
@@ -1195,10 +1350,14 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
 
 /// 侧栏步骤中文名（UI-CR059 映射表；前端同名表对齐）。
 pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
-    ("browser_tabs", "浏览器·标签页"), ("browser_navigate", "浏览器·导航"),
-    ("browser_snapshot", "浏览器·页面观察"), ("browser_act", "浏览器·操作页面"),
-    ("browser_wait", "浏览器·等待页面"), ("browser_screenshot", "浏览器·截图"),
-    ("browser_diagnostics", "浏览器·页面诊断"), ("browser_batch", "浏览器·批量操作"),
+    ("browser_tabs", "浏览器·标签页"),
+    ("browser_navigate", "浏览器·导航"),
+    ("browser_snapshot", "浏览器·页面观察"),
+    ("browser_act", "浏览器·操作页面"),
+    ("browser_wait", "浏览器·等待页面"),
+    ("browser_screenshot", "浏览器·截图"),
+    ("browser_diagnostics", "浏览器·页面诊断"),
+    ("browser_batch", "浏览器·批量操作"),
     ("reverse_source_snapshot", "工作台·获取安全源码快照"),
     ("reverse_source_read", "工作台·分页读取安全源码"),
     ("reverse_propose_assisted", "工作台·提交辅助逆向候选"),
@@ -1206,7 +1365,10 @@ pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
     ("server_deployment_plan", "工作台·读取软件部署计划"),
     ("server_deployment_status", "工作台·查询软件部署任务"),
     ("server_prepare_software_deployment", "工作台·准备软件部署"),
-    ("server_request_deployment_approval", "工作台·申请软件部署审批"),
+    (
+        "server_request_deployment_approval",
+        "工作台·申请软件部署审批",
+    ),
     ("server_reconcile_deployment", "工作台·对账原部署任务"),
     ("server_cancel_deployment", "工作台·请求取消部署任务"),
     ("artifact_publication_list", "工作台·列出已发布产物"),
@@ -1286,35 +1448,51 @@ pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
 
 pub(crate) fn tool_enabled(conn: &rusqlite::Connection, registry_id: &str) -> bool {
     use rusqlite::OptionalExtension;
-    let enabled = conn.query_row(
-        "SELECT enabled FROM capability WHERE kind='tool' AND name=?1",
-        [registry_id],
-        |r| r.get::<_, i64>(0),
-    ).optional();
+    let enabled = conn
+        .query_row(
+            "SELECT enabled FROM capability WHERE kind='tool' AND name=?1",
+            [registry_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional();
     // Only an absent override inherits the builtin default; faults never enable.
     matches!(enabled, Ok(None) | Ok(Some(1)))
 }
 
 fn project_kind(conn: &rusqlite::Connection, project_id: Option<&str>) -> String {
-    project_id.and_then(|pid| conn.query_row("SELECT type FROM project WHERE id=?1", [pid], |r| r.get(0)).ok()).unwrap_or_default()
+    project_id
+        .and_then(|pid| {
+            conn.query_row("SELECT type FROM project WHERE id=?1", [pid], |r| r.get(0))
+                .ok()
+        })
+        .unwrap_or_default()
 }
 
 pub(super) fn workbench_master_enabled(conn: &rusqlite::Connection) -> Result<bool, String> {
     use rusqlite::OptionalExtension;
-    let value: Option<Option<String>> = conn.query_row(
-        "SELECT value FROM setting_default WHERE scope='global' AND key='aiTools.enabled'",
-        [], |r| r.get(0),
-    ).optional().map_err(|e| e.to_string())?;
+    let value: Option<Option<String>> = conn
+        .query_row(
+            "SELECT value FROM setting_default WHERE scope='global' AND key='aiTools.enabled'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
     Ok(value.flatten().as_deref() != Some("0"))
 }
 
-fn visible_names(conn: &rusqlite::Connection, ctx: &ToolContext) -> Result<std::collections::HashSet<&'static str>, String> {
+fn visible_names(
+    conn: &rusqlite::Connection,
+    ctx: &ToolContext,
+) -> Result<std::collections::HashSet<&'static str>, String> {
     if let Some(names) = business_cr111::managed_publication_names(conn, ctx)? {
         return Ok(names);
     }
-    if ctx.session_id.is_none() { return Ok(workbench_tools().into_iter().map(|d| d.name).collect()); }
+    if ctx.session_id.is_none() {
+        return Ok(workbench_tools().into_iter().map(|d| d.name).collect());
+    }
     let session_id = ctx.session_id.as_deref().ok_or("缺少会话")?;
-    validate_context(conn,ctx,session_id)?;
+    validate_context(conn, ctx, session_id)?;
     if business_cr111::is_ordinary_session(conn, ctx) {
         return Ok(crate::commands::tool_groups::all_tool_names());
     }
@@ -1339,20 +1517,28 @@ fn handle_scoped_tools_list(ctx: &ToolContext, id: &Value) -> Value {
     let result = (|| -> Result<_, String> {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
-        let scope = ctx.execution_scope(conn)?.ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
+        let scope = ctx
+            .execution_scope(conn)?
+            .ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
         let candidates = (|| -> Result<Vec<ToolDef>, String> {
             if !workbench_master_enabled(conn)? {
                 return Ok(Vec::new());
             }
             let names = business_cr111::managed_publication_group_names()?;
-            Ok(workbench_tools().into_iter().filter(|def| {
-                names.contains(def.name) && tool_enabled(conn, def.registry_id)
-                    && business_cr111::scoped_catalog_allows(conn, ctx, def.name, &scope)
-            }).collect())
+            Ok(workbench_tools()
+                .into_iter()
+                .filter(|def| {
+                    names.contains(def.name)
+                        && tool_enabled(conn, def.registry_id)
+                        && business_cr111::scoped_catalog_allows(conn, ctx, def.name, &scope)
+                })
+                .collect())
         })();
 
         // Verify the live lease again even if the catalog is empty or failed.
-        let current_scope = ctx.execution_scope(conn)?.ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
+        let current_scope = ctx
+            .execution_scope(conn)?
+            .ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
         Ok(candidates.and_then(|mut defs| {
             if !workbench_master_enabled(conn)? {
                 return Ok(Vec::new());
@@ -1367,7 +1553,9 @@ fn handle_scoped_tools_list(ctx: &ToolContext, id: &Value) -> Value {
 
     match result {
         Ok(Ok(tools)) => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}}),
-        Ok(Err(error)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": error}}),
+        Ok(Err(error)) => {
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": error}})
+        }
         Err(error) => json!({"jsonrpc": "2.0", "id": id, "result": tool_error(&error)}),
     }
 }
@@ -1376,31 +1564,47 @@ fn list_tools(ctx: &ToolContext) -> Result<Vec<Value>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut out = Vec::new();
-    if !workbench_master_enabled(conn)? { return Ok(out); }
+    if !workbench_master_enabled(conn)? {
+        return Ok(out);
+    }
     let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
     let visible = stdio_visible_names(conn, ctx, inherited.as_ref())?;
     for def in workbench_tools() {
-        if def.name == "browser_batch" || !visible.contains(def.name) || !tool_enabled(conn, def.registry_id) ||
-            !business_cr111::catalog_allows(conn, ctx, def.name) || !image_tool_visible(conn, ctx, &def)
-            || !inherited_tool_visible(inherited.as_ref(), def.name) {
+        if def.name == "browser_batch"
+            || !visible.contains(def.name)
+            || !tool_enabled(conn, def.registry_id)
+            || !business_cr111::catalog_allows(conn, ctx, def.name)
+            || !image_tool_visible(conn, ctx, &def)
+            || !inherited_tool_visible(inherited.as_ref(), def.name)
+        {
             continue;
         }
         out.push(listed_tool(def));
     }
     if let Some(names) = business_cr111::managed_publication_names(conn, ctx)? {
-        if !workbench_master_enabled(conn)? { return Ok(Vec::new()); }
-        out.retain(|item| item["name"].as_str().is_some_and(|name| {
-            names.contains(name) && workbench_tools().iter().any(|def| def.name == name
-                && tool_enabled(conn, def.registry_id)
-                && business_cr111::catalog_allows(conn, ctx, name))
-        }));
+        if !workbench_master_enabled(conn)? {
+            return Ok(Vec::new());
+        }
+        out.retain(|item| {
+            item["name"].as_str().is_some_and(|name| {
+                names.contains(name)
+                    && workbench_tools().iter().any(|def| {
+                        def.name == name
+                            && tool_enabled(conn, def.registry_id)
+                            && business_cr111::catalog_allows(conn, ctx, name)
+                    })
+            })
+        });
         business_cr111::managed_publication_names(conn, ctx)?;
     }
     Ok(out)
-
 }
 
-type InheritedAuthority = (super::platform_agent::ParentPermissionSnapshot, Option<String>, String);
+type InheritedAuthority = (
+    super::platform_agent::ParentPermissionSnapshot,
+    Option<String>,
+    String,
+);
 
 fn stdio_visible_names(
     conn: &rusqlite::Connection,
@@ -1408,14 +1612,19 @@ fn stdio_visible_names(
     inherited: Option<&InheritedAuthority>,
 ) -> Result<std::collections::HashSet<&'static str>, String> {
     if let Some((_, Some(_), session)) = inherited {
-        let catalog_context = ToolContext { session_id: Some(session.clone()), ..ctx.clone() };
+        let catalog_context = ToolContext {
+            session_id: Some(session.clone()),
+            ..ctx.clone()
+        };
         return visible_names(conn, &catalog_context);
     }
     visible_names(conn, ctx)
 }
 
 fn inherited_tool_visible(inherited: Option<&InheritedAuthority>, name: &str) -> bool {
-    let Some((parent, Some(child), _)) = inherited else { return true; };
+    let Some((parent, Some(child), _)) = inherited else {
+        return true;
+    };
     if name.starts_with("browser_") || matches!(name, "enable_tool_group" | "ssh_exec_status") {
         return false;
     }
@@ -1425,7 +1634,9 @@ fn inherited_tool_visible(inherited: Option<&InheritedAuthority>, name: &str) ->
 }
 
 pub(crate) fn is_cli_builtin_approval_tool(name: &str) -> bool {
-    is_write_tool(name) && !is_proposal_only_tool(name) && !name.starts_with("browser_")
+    is_write_tool(name)
+        && !is_proposal_only_tool(name)
+        && !name.starts_with("browser_")
         && workbench_tools().iter().any(|def| def.name == name)
 }
 
@@ -1435,15 +1646,22 @@ pub(crate) fn validate_host_builtin_tool(
     name: &str,
     args: &Value,
 ) -> Result<(), String> {
-    let def = workbench_tools().into_iter().find(|def| def.name == name)
-        .filter(|_| is_cli_builtin_approval_tool(name)).ok_or("原轮审批桥仅接受受支持的内置工具")?;
+    let def = workbench_tools()
+        .into_iter()
+        .find(|def| def.name == name)
+        .filter(|_| is_cli_builtin_approval_tool(name))
+        .ok_or("原轮审批桥仅接受受支持的内置工具")?;
     if !workbench_master_enabled(conn)? || !tool_enabled(conn, def.registry_id) {
         return Err("该工作台工具已停用".into());
     }
-    let child_context = ToolContext { session_id: None, ..parent_context.clone() };
+    let child_context = ToolContext {
+        session_id: None,
+        ..parent_context.clone()
+    };
     if !visible_names(conn, parent_context)?.contains(name)
         || !business_cr111::catalog_allows(conn, &child_context, name)
-        || !image_tool_visible(conn, parent_context, &def) {
+        || !image_tool_visible(conn, parent_context, &def)
+    {
         return Err("该工具未获当前子任务的目录或业务授权".into());
     }
     validate_tool_arguments(name, args)
@@ -1455,14 +1673,18 @@ fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Value {
 }
 
 fn call_tool_with_cancel(
-    ctx: &ToolContext, name: &str, args: &Value,
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Value {
     call_tool_with_state(ctx, name, args, cancelled, None)
 }
 
 fn call_tool_with_state(
-    ctx: &ToolContext, name: &str, args: &Value,
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
     disconnected: Option<&std::sync::atomic::AtomicBool>,
 ) -> Value {
@@ -1473,21 +1695,33 @@ fn call_tool_with_state(
 }
 
 fn call_tool_after_active_entry(
-    ctx: &ToolContext, name: &str, args: &Value,
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
     disconnected: Option<&std::sync::atomic::AtomicBool>,
 ) -> Value {
-    if name == "browser_batch" { return tool_error("批量操作由工作台平台会话提供"); }
-    if name=="set_kb_grant" {return tool_error("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作");}
+    if name == "browser_batch" {
+        return tool_error("批量操作由工作台平台会话提供");
+    }
+    if name == "set_kb_grant" {
+        return tool_error("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作");
+    }
     let def = workbench_tools().into_iter().find(|d| d.name == name);
     let Some(def) = def else {
         return tool_error(&format!("未知工具：{name}"));
     };
-    let master = db::conn().ok().and_then(|g| g.as_ref().and_then(|c| workbench_master_enabled(c).ok())).unwrap_or(false);
-    if !master { return tool_error("AI 工作台工具已在设置中停用"); }
-    let enabled = db::conn().ok().and_then(|g| {
-        g.as_ref().map(|conn| tool_enabled(conn, def.registry_id))
-    }).unwrap_or(false);
+    let master = db::conn()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|c| workbench_master_enabled(c).ok()))
+        .unwrap_or(false);
+    if !master {
+        return tool_error("AI 工作台工具已在设置中停用");
+    }
+    let enabled = db::conn()
+        .ok()
+        .and_then(|g| g.as_ref().map(|conn| tool_enabled(conn, def.registry_id)))
+        .unwrap_or(false);
     if !enabled {
         return tool_error(&format!("工具 {name} 已在设置中停用"));
     }
@@ -1495,7 +1729,9 @@ fn call_tool_after_active_entry(
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
-        let is_child = inherited.as_ref().is_some_and(|(_, child, _)| child.is_some());
+        let is_child = inherited
+            .as_ref()
+            .is_some_and(|(_, child, _)| child.is_some());
         Ok::<_, String>((
             stdio_visible_names(conn, ctx, inherited.as_ref())?.contains(name)
                 && inherited_tool_visible(inherited.as_ref(), name)
@@ -1505,18 +1741,31 @@ fn call_tool_after_active_entry(
     })();
     let is_child = match visible {
         Ok((true, is_child)) => is_child,
-        Ok((false, _)) => return tool_error(&format!("工具组未加载或会话范围不允许使用工具：{name}")),
+        Ok((false, _)) => {
+            return tool_error(&format!("工具组未加载或会话范围不允许使用工具：{name}"))
+        }
         Err(error) => return tool_error(&error),
     };
     let payload = if args.is_object() { args } else { &Value::Null };
     if let Err(error) = stdio_write_denial(ctx, name) {
-        if is_child && error.starts_with("PERMISSION_APPROVAL_REQUIRED")
-            && super::cli_ssh_approval::configured_in_stdio() && is_cli_builtin_approval_tool(name) {
-            if let Err(error) = validate_tool_arguments(name, payload) { return tool_error(&error); }
+        if is_child
+            && error.starts_with("PERMISSION_APPROVAL_REQUIRED")
+            && super::cli_ssh_approval::configured_in_stdio()
+            && is_cli_builtin_approval_tool(name)
+        {
+            if let Err(error) = validate_tool_arguments(name, payload) {
+                return tool_error(&error);
+            }
             let active = std::sync::atomic::AtomicBool::new(false);
-            return match super::cli_ssh_approval::call_builtin_from_stdio(name, payload,
-                cancelled.unwrap_or(&active), disconnected.unwrap_or(&active)) {
-                Ok(value) => json!({"content":crate::browser::images::content_at(&ctx.data_dir,&value),"isError":false}),
+            return match super::cli_ssh_approval::call_builtin_from_stdio(
+                name,
+                payload,
+                cancelled.unwrap_or(&active),
+                disconnected.unwrap_or(&active),
+            ) {
+                Ok(value) => {
+                    json!({"content":crate::browser::images::content_at(&ctx.data_dir,&value),"isError":false})
+                }
                 Err(error) => tool_error(&error),
             };
         }
@@ -1526,17 +1775,23 @@ fn call_tool_after_active_entry(
         return tool_error(&error);
     }
     if name == "ssh_exec" && super::cli_ssh_approval::configured_in_stdio() {
-        if let Err(error) = validate_tool_arguments(name, payload) { return tool_error(&error); }
+        if let Err(error) = validate_tool_arguments(name, payload) {
+            return tool_error(&error);
+        }
         let active = std::sync::atomic::AtomicBool::new(false);
         let result = match disconnected {
-            Some(disconnected) => super::cli_ssh_approval::call_from_stdio_with_disconnect(payload, cancelled.unwrap_or(&active), disconnected),
+            Some(disconnected) => super::cli_ssh_approval::call_from_stdio_with_disconnect(
+                payload,
+                cancelled.unwrap_or(&active),
+                disconnected,
+            ),
             None => super::cli_ssh_approval::call_from_stdio(payload, cancelled.unwrap_or(&active)),
         };
         return match result {
             Ok(value) => {
                 let succeeded = value["status"] == "succeeded" && value["executed"] == true;
                 json!({"content":[{"type":"text","text":value.to_string()}],"isError":!succeeded})
-            },
+            }
             Err(error) => tool_error(&error),
         };
     }
@@ -1549,17 +1804,31 @@ fn call_tool_after_active_entry(
             Err(error) => tool_error(&error),
         };
     }
-    match run_tool_with_cancel(ctx, name, payload, ToolBoundary::Stdio, cancelled, disconnected) {
-        Ok(v) => json!({ "content": crate::browser::images::content_at(&ctx.data_dir,&v), "isError": false }),
+    match run_tool_with_cancel(
+        ctx,
+        name,
+        payload,
+        ToolBoundary::Stdio,
+        cancelled,
+        disconnected,
+    ) {
+        Ok(v) => {
+            json!({ "content": crate::browser::images::content_at(&ctx.data_dir,&v), "isError": false })
+        }
         Err(e) => tool_error(&e),
     }
 }
 
-pub(crate) fn image_tool_visible(conn: &rusqlite::Connection, ctx: &ToolContext, tool: &ToolDef) -> bool {
+pub(crate) fn image_tool_visible(
+    conn: &rusqlite::Connection,
+    ctx: &ToolContext,
+    tool: &ToolDef,
+) -> bool {
     match tool.name {
         "generate_image" => super::image_artifacts::settings_enabled(conn, tool.registry_id),
         "image_artifact_read" | "image_artifact_export" => {
-            ctx.project_id.is_some() && (ctx.session_id.is_some() || super::image_artifacts::has_scope_environment())
+            ctx.project_id.is_some()
+                && (ctx.session_id.is_some() || super::image_artifacts::has_scope_environment())
                 && super::image_artifacts::settings_enabled(conn, tool.registry_id)
         }
         _ => true,
@@ -1603,7 +1872,11 @@ fn proposal_stdio_allowed(runner: Option<&str>, stored_mode: Option<&str>) -> bo
 /// from the platform's own read/write policy. Unknown tools and external MCP
 /// names are writes by that policy.
 fn stdio_write_denial(ctx: &ToolContext, name: &str) -> Result<(), String> {
-    super::image_artifacts::authorize_stdio_tool(ctx, is_write_tool(name), is_proposal_only_tool(name))?;
+    super::image_artifacts::authorize_stdio_tool(
+        ctx,
+        is_write_tool(name),
+        is_proposal_only_tool(name),
+    )?;
     if !is_write_tool(name) {
         return Ok(());
     }
@@ -1626,7 +1899,11 @@ fn stdio_write_denial(ctx: &ToolContext, name: &str) -> Result<(), String> {
     // stdio session cannot even ask for the approval that the write gate wants.
     if is_proposal_only_tool(name) {
         let proposal_mode = stored_mode.as_deref().map(|mode| {
-            if runner.as_deref() == Some("platform") { mode.strip_prefix("platform:").unwrap_or(mode) } else { mode }
+            if runner.as_deref() == Some("platform") {
+                mode.strip_prefix("platform:").unwrap_or(mode)
+            } else {
+                mode
+            }
         });
         return if proposal_stdio_allowed(runner.as_deref(), proposal_mode) {
             Ok(())
@@ -1636,8 +1913,7 @@ fn stdio_write_denial(ctx: &ToolContext, name: &str) -> Result<(), String> {
     }
     const APPROVAL_REQUIRED: &str =
         "PERMISSION_APPROVAL_REQUIRED：受限会话的写操作需要宿主一次性批准；stdio MCP 无审批通道，已拒绝";
-    const MODE_DENIED: &str =
-        "PERMISSION_MODE_DENIED：当前会话权限档位不允许写操作";
+    const MODE_DENIED: &str = "PERMISSION_MODE_DENIED：当前会话权限档位不允许写操作";
     match runner.as_deref() {
         Some("platform") => {
             // Reuse the platform policy's own parse: readonly denies, full
@@ -1649,7 +1925,11 @@ fn stdio_write_denial(ctx: &ToolContext, name: &str) -> Result<(), String> {
                 PlatformPermission::Readonly => Err(MODE_DENIED.into()),
             }
         }
-        Some("cli") => match stored_mode.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some("cli") => match stored_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
             None | Some("default") | Some("agent") | Some("auto") | Some("full") => Ok(()),
             Some("limited") => Err(APPROVAL_REQUIRED.into()),
             Some("readonly") | Some("plan") => Err(MODE_DENIED.into()),
@@ -1662,10 +1942,14 @@ fn stdio_write_denial(ctx: &ToolContext, name: &str) -> Result<(), String> {
 }
 
 /// CR-089：把会话绑定的 projectId 注入工具参数，确保新知识工具走项目授权校验。
-fn with_project(ctx: &ToolContext, args: &Value) -> Result<Value,String> {
-    let project=knowledge_project_id(ctx,args)?;
-    let mut cloned=if args.is_object(){args.clone()}else{json!({})};
-    cloned["projectId"]=json!(project);
+fn with_project(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let project = knowledge_project_id(ctx, args)?;
+    let mut cloned = if args.is_object() {
+        args.clone()
+    } else {
+        json!({})
+    };
+    cloned["projectId"] = json!(project);
     Ok(cloned)
 }
 
@@ -1673,12 +1957,27 @@ fn tool_discover(ctx: &ToolContext) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
-    let child_session = inherited.as_ref().and_then(|(_, mode, session)| mode.as_ref().map(|_| session.as_str()));
-    let catalog_context = ToolContext { session_id: child_session.map(str::to_owned).or_else(|| ctx.session_id.clone()), ..ctx.clone() };
-    let child_visible = if child_session.is_some() { Some(visible_names(conn, &catalog_context)?) } else { None };
-    let all_enabled_visible = catalog_context.session_id.is_none() || business_cr111::is_ordinary_session(conn, &catalog_context);
+    let child_session = inherited
+        .as_ref()
+        .and_then(|(_, mode, session)| mode.as_ref().map(|_| session.as_str()));
+    let catalog_context = ToolContext {
+        session_id: child_session
+            .map(str::to_owned)
+            .or_else(|| ctx.session_id.clone()),
+        ..ctx.clone()
+    };
+    let child_visible = if child_session.is_some() {
+        Some(visible_names(conn, &catalog_context)?)
+    } else {
+        None
+    };
+    let all_enabled_visible = catalog_context.session_id.is_none()
+        || business_cr111::is_ordinary_session(conn, &catalog_context);
     let loaded = if all_enabled_visible {
-        crate::commands::tool_groups::TOOL_GROUPS.iter().map(|group| group.id.to_owned()).collect()
+        crate::commands::tool_groups::TOOL_GROUPS
+            .iter()
+            .map(|group| group.id.to_owned())
+            .collect()
     } else {
         crate::commands::tool_groups::loaded_group_ids(conn, catalog_context.session_id.as_deref())?
     };
@@ -1692,12 +1991,17 @@ fn tool_discover(ctx: &ToolContext) -> Result<Value, String> {
                 && inherited_tool_visible(inherited.as_ref(), d.name)
                 && child_visible.as_ref().is_none_or(|names| names.contains(d.name)))).copied().collect::<Vec<_>>() })
     }).collect::<Vec<_>>();
-    Ok(json!({ "groups": groups, "loadedGroups": loaded, "allEnabledVisible": all_enabled_visible, "authorizationChanged": false,
-        "sessionId": ctx.session_id, "projectKind": if kind.is_empty(){Value::Null}else{json!(kind)} }))
+    Ok(
+        json!({ "groups": groups, "loadedGroups": loaded, "allEnabledVisible": all_enabled_visible, "authorizationChanged": false,
+        "sessionId": ctx.session_id, "projectKind": if kind.is_empty(){Value::Null}else{json!(kind)} }),
+    )
 }
 
 fn tool_enable_group(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let session = ctx.session_id.as_deref().filter(|id| !id.trim().is_empty())
+    let session = ctx
+        .session_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
         .ok_or("当前执行通道未提供可信会话标识，不能持久加载工具组")?;
     let group = req_str(args, "groupId")?;
     let guard = db::conn()?;
@@ -1709,21 +2013,46 @@ fn tool_enable_group(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     } else {
         "兼容接口：本次登记仅为该会话保留工具组目录；执行会话仍按工具组边界裁剪，业务权限未变化"
     };
-    Ok(json!({ "loadedGroups": loaded, "loaded": group, "allEnabledVisible": all_enabled_visible, "authorizationChanged": false,
-        "note": note }))
+    Ok(
+        json!({ "loadedGroups": loaded, "loaded": group, "allEnabledVisible": all_enabled_visible, "authorizationChanged": false,
+        "note": note }),
+    )
 }
 
 fn trusted_project_args(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
-    let scoped = matches!(name,
-        "requirement_sources" | "requirement_manifest" | "reverse_generate" | "reverse_list" | "reverse_read" | "reverse_document" |
-        "execution_task_list" | "execution_event_list" | "execution_status" | "execution_start" | "execution_stop" |
-        "server_prepare_upload" | "server_prepare_download" | "server_prepare_deploy" | "server_operation_status" |
-        "get_requirements" | "read_requirement_doc" | "write_requirement_doc" | "dispatch_work" |
-        "fs_read" | "fs_grep" | "fs_glob");
-    if !scoped { return Ok(args.clone()); }
+    let scoped = matches!(
+        name,
+        "requirement_sources"
+            | "requirement_manifest"
+            | "reverse_generate"
+            | "reverse_list"
+            | "reverse_read"
+            | "reverse_document"
+            | "execution_task_list"
+            | "execution_event_list"
+            | "execution_status"
+            | "execution_start"
+            | "execution_stop"
+            | "server_prepare_upload"
+            | "server_prepare_download"
+            | "server_prepare_deploy"
+            | "server_operation_status"
+            | "get_requirements"
+            | "read_requirement_doc"
+            | "write_requirement_doc"
+            | "dispatch_work"
+            | "fs_read"
+            | "fs_grep"
+            | "fs_glob"
+    );
+    if !scoped {
+        return Ok(args.clone());
+    }
     let project = resolve_project_id(ctx, args)?;
     let mut out = args.clone();
-    if let Some(obj) = out.as_object_mut() { obj.insert("projectId".into(), json!(project)); }
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("projectId".into(), json!(project));
+    }
     Ok(out)
 }
 
@@ -1740,6 +2069,31 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
     run_tool_with(ctx, name, args, ToolBoundary::Trusted)
 }
 
+/// CR-155: read-only platform catalog for orchestration nodes that run without a
+/// chat session. The ordinary session catalog requires a live session identity;
+/// orchestration nodes intentionally have none, so this narrower projection only
+/// exposes tools the platform policy classifies as non-writing.
+pub(crate) fn readonly_platform_catalog(ctx: &ToolContext) -> Result<Vec<Value>, String> {
+    Ok(list_tools(ctx)?
+        .into_iter()
+        .filter(|tool| tool["name"].as_str().is_some_and(|name| !is_write_tool(name)))
+        .collect())
+}
+
+/// Reject every write and unknown tool at call time even when a model guesses a
+/// name that was never advertised. Node writes go through the approved file tool
+/// surface instead of the unbound legacy stdio trust boundary.
+pub(crate) fn readonly_platform_call(
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    if is_write_tool(name) {
+        return Err("NODE_PLATFORM_WRITE_DENIED：普通执行节点只接入只读平台工具".into());
+    }
+    Ok(call_tool_with_state(ctx, name, args, None, None))
+}
+
 fn run_tool_with(
     ctx: &ToolContext,
     name: &str,
@@ -1749,7 +2103,9 @@ fn run_tool_with(
     run_tool_with_cancel(ctx, name, args, boundary, None, None)
 }
 
-fn require_stdio_call_active(cancelled: Option<&std::sync::atomic::AtomicBool>) -> Result<(), String> {
+fn require_stdio_call_active(
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
     require_stdio_call_state(cancelled, None)
 }
 
@@ -1778,9 +2134,21 @@ fn run_tool_with_cancel(
 }
 
 pub(crate) fn run_approved_cli_tool(
-    ctx: &ToolContext, name: &str, args: &Value, token: &str, claim: &dyn Fn() -> Result<(), String>,
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
+    token: &str,
+    claim: &dyn Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
-    run_tool_with_scope(ctx, name, args, ToolBoundary::ApprovedCli, None, None, Some((token, claim)))
+    run_tool_with_scope(
+        ctx,
+        name,
+        args,
+        ToolBoundary::ApprovedCli,
+        None,
+        None,
+        Some((token, claim)),
+    )
 }
 
 fn run_tool_with_scope(
@@ -1797,7 +2165,9 @@ fn run_tool_with_scope(
     if consumer && !crate::commands::execution::worker::consumer_scope::allows_managed_tool(name) {
         return Err("EXECUTION_SCOPE_TOOL_DENIED".into());
     }
-    if name == "set_kb_grant" { return Err("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作".into()); }
+    if name == "set_kb_grant" {
+        return Err("KNOWLEDGE_DENIED: AI不能修改知识授权，请由用户在知识库AI授权页操作".into());
+    }
     if name.starts_with("knowledge_") || name == "list_kbs" {
         knowledge_project_id(ctx, args)?;
     }
@@ -1805,11 +2175,18 @@ fn run_tool_with_scope(
     if let Some(session) = ctx.session_id.as_deref() {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        validate_context(conn,ctx,session)?;
+        validate_context(conn, ctx, session)?;
         // These project services write via the primary checkout or freeze a later write there.
         // They cannot transparently acquire a different repository index in a worktree chat.
-        if matches!(name, "write_requirement_doc" | "reverse_generate" | "reverse_document" | "server_prepare_download" | "image_artifact_export")
-            && super::chat_worktree::selected(conn, session)? {
+        if matches!(
+            name,
+            "write_requirement_doc"
+                | "reverse_generate"
+                | "reverse_document"
+                | "server_prepare_download"
+                | "image_artifact_export"
+        ) && super::chat_worktree::selected(conn, session)?
+        {
             return Err("此工具会写入项目原目录，不能从 Worktree 会话执行。".into());
         }
     }
@@ -1821,8 +2198,25 @@ fn run_tool_with_scope(
         stdio_write_denial(ctx, name)?;
     }
     require_stdio_call_state(cancelled, disconnected)?;
-    if matches!(name, "reverse_source_snapshot" | "reverse_source_read" | "reverse_propose_assisted" | "reverse_revision_read" | "server_deployment_plan" | "server_deployment_status" | "server_prepare_software_deployment" | "server_request_deployment_approval" | "server_reconcile_deployment" | "server_cancel_deployment" | "artifact_publication_list" | "artifact_publication_detail" | "artifact_publication_read") {
-        if let Some((_, claim)) = approved_cli { claim()?; }
+    if matches!(
+        name,
+        "reverse_source_snapshot"
+            | "reverse_source_read"
+            | "reverse_propose_assisted"
+            | "reverse_revision_read"
+            | "server_deployment_plan"
+            | "server_deployment_status"
+            | "server_prepare_software_deployment"
+            | "server_request_deployment_approval"
+            | "server_reconcile_deployment"
+            | "server_cancel_deployment"
+            | "artifact_publication_list"
+            | "artifact_publication_detail"
+            | "artifact_publication_read"
+    ) {
+        if let Some((_, claim)) = approved_cli {
+            claim()?;
+        }
         return business_cr111::execute(ctx, name, args, boundary);
     }
     if name.starts_with("browser_") {
@@ -1842,25 +2236,49 @@ fn run_tool_with_scope(
         "enable_tool_group" => tool_enable_group(ctx, args),
         "get_context" => tool_get_context(ctx, args),
 
-        "list_projects" => crate::commands::projects::list_projects()
-            .map(|p| json!({ "projects": p })),
+        "list_projects" => {
+            crate::commands::projects::list_projects().map(|p| json!({ "projects": p }))
+        }
         "create_project" => tool_create_project(args),
         "update_project" => tool_update_project(ctx, args),
-        "requirement_sources" | "requirement_manifest" | "reverse_generate" | "reverse_list" | "reverse_read" | "reverse_document" => tool_project_service(ctx, name, args),
-        "execution_task_list" | "execution_event_list" | "execution_status" | "execution_start" | "execution_stop" => tool_execution(ctx, name, args),
-        "server_prepare_upload" | "server_prepare_download" | "server_prepare_deploy" | "server_operation_status" => tool_managed_server(ctx, name, args),
+        "requirement_sources"
+        | "requirement_manifest"
+        | "reverse_generate"
+        | "reverse_list"
+        | "reverse_read"
+        | "reverse_document" => tool_project_service(ctx, name, args),
+        "execution_task_list"
+        | "execution_event_list"
+        | "execution_status"
+        | "execution_start"
+        | "execution_stop" => tool_execution(ctx, name, args),
+        "server_prepare_upload"
+        | "server_prepare_download"
+        | "server_prepare_deploy"
+        | "server_operation_status" => tool_managed_server(ctx, name, args),
         "get_requirements" => tool_get_requirements(ctx, args),
         "read_requirement_doc" => tool_read_requirement_doc(ctx, args),
         "write_requirement_doc" => tool_write_requirement_doc(ctx, args),
         "list_kbs" => tool_list_kbs(ctx, args),
         "create_kb" => tool_create_kb(ctx, args),
-        "knowledge_write" | "knowledge_delete" => {let project=knowledge_project_id(ctx,args)?;crate::commands::knowledge::permissions::run(&project,name,args)},
-        "knowledge_publish" => {let project=knowledge_project_id(ctx,args)?;crate::commands::knowledge::compile_host::project::submit(&project,args)},
+        "knowledge_write" | "knowledge_delete" => {
+            let project = knowledge_project_id(ctx, args)?;
+            crate::commands::knowledge::permissions::run(&project, name, args)
+        }
+        "knowledge_publish" => {
+            let project = knowledge_project_id(ctx, args)?;
+            crate::commands::knowledge::compile_host::project::submit(&project, args)
+        }
         "list_servers" => tool_list_servers(),
         "save_server" => tool_save_server(ctx, args),
         "generate_image" => tool_generate_image(ctx, args, boundary, scope_token),
         "image_artifact_read" => super::image_artifacts::read(ctx, args),
-        "image_artifact_export" => super::image_artifacts::export_with_token(ctx, args, boundary != ToolBoundary::Stdio, scope_token),
+        "image_artifact_export" => super::image_artifacts::export_with_token(
+            ctx,
+            args,
+            boundary != ToolBoundary::Stdio,
+            scope_token,
+        ),
         "read_skill" => tool_read_skill(args),
         // CR-059 / BUG-CR059-01：原有 6 项内置工具（复用 UI 命令同一套校验与授权路径）。
         "fs_read" => tool_fs_read(ctx, args),
@@ -1868,7 +2286,7 @@ fn run_tool_with_scope(
         "knowledge_search" => tool_knowledge_search(ctx, args),
         "knowledge_read" => tool_knowledge_read(ctx, args),
         "knowledge_read_many" => tool_knowledge_read_many(ctx, args),
-        "knowledge_entities" => tool_knowledge_entities(ctx,args),
+        "knowledge_entities" => tool_knowledge_entities(ctx, args),
         "knowledge_cards" => tool_knowledge_cards(ctx, args),
         "knowledge_create" => tool_knowledge_mutate(ctx, "create", args),
         "knowledge_update" => tool_knowledge_mutate(ctx, "update", args),
@@ -1876,16 +2294,23 @@ fn run_tool_with_scope(
         "knowledge_restore" => tool_knowledge_mutate(ctx, "restore", args),
         "knowledge_operation_status" => tool_knowledge_operation_status(ctx, args),
         "ssh_exec" => tool_ssh_exec(ctx, args),
-        "ssh_connect" => crate::commands::servers::connect_ai_command_blocking(&ctx.data_dir, req_str(args, "hostId")?.trim()),
-        "ssh_disconnect" => crate::commands::servers::disconnect_ai_command_blocking(req_str(args, "hostId")?.trim()),
+        "ssh_connect" => crate::commands::servers::connect_ai_command_blocking(
+            &ctx.data_dir,
+            req_str(args, "hostId")?.trim(),
+        ),
+        "ssh_disconnect" => crate::commands::servers::disconnect_ai_command_blocking(
+            req_str(args, "hostId")?.trim(),
+        ),
         "ssh_exec_status" => tool_ssh_exec_status(ctx, args),
 
         "open_panel" => tool_open_panel(args),
         "knowledge_links" => {
             let project = knowledge_project_id(ctx, args)?;
             crate::commands::knowledge::ai_gateway(&project, "knowledge.links", args)
-        },
-        "knowledge_graph" => crate::commands::knowledge::tools::kb_tool_graph(Some(with_project(ctx, args)?)),
+        }
+        "knowledge_graph" => {
+            crate::commands::knowledge::tools::kb_tool_graph(Some(with_project(ctx, args)?))
+        }
         "dispatch_work" => tool_dispatch_work(ctx, args),
         "fs_grep" => crate::commands::search_tools::tool_fs_grep(ctx, args),
         "fs_glob" => crate::commands::search_tools::tool_fs_glob(ctx, args),
@@ -1905,10 +2330,21 @@ fn run_tool_with_scope(
     }
 }
 
-fn validate_context(conn: &rusqlite::Connection, ctx: &ToolContext, session: &str) -> Result<(), String> {
-    let bound: Option<String> = conn.query_row("SELECT projectId FROM session WHERE id=?1",[session],|r|r.get(0))
-        .map_err(|_|"可信会话不存在或已删除")?;
-    if bound.as_deref() != ctx.project_id.as_deref() { return Err("会话项目绑定已变化，请重新建立工具上下文".into()); }
+fn validate_context(
+    conn: &rusqlite::Connection,
+    ctx: &ToolContext,
+    session: &str,
+) -> Result<(), String> {
+    let bound: Option<String> = conn
+        .query_row(
+            "SELECT projectId FROM session WHERE id=?1",
+            [session],
+            |r| r.get(0),
+        )
+        .map_err(|_| "可信会话不存在或已删除")?;
+    if bound.as_deref() != ctx.project_id.as_deref() {
+        return Err("会话项目绑定已变化，请重新建立工具上下文".into());
+    }
     Ok(())
 }
 
@@ -1917,19 +2353,31 @@ fn validate_context(conn: &rusqlite::Connection, ctx: &ToolContext, session: &st
 /// 不创建执行计划（M0 派发≠完成；真实 worker 执行属后续增量）。
 fn tool_dispatch_work(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let project_id = resolve_requirement_project_id(ctx, args)?;
-    let story_ids = args.get("storyIds")
+    let story_ids = args
+        .get("storyIds")
         .and_then(|v| v.as_array())
         .ok_or("storyIds 必须是字符串数组")?
         .iter()
-        .map(|value| value.as_str().map(str::trim).filter(|id| !id.is_empty())
-            .map(str::to_owned).ok_or("storyIds 每项必须是非空字符串"))
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .ok_or("storyIds 每项必须是非空字符串")
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    if story_ids.is_empty() { return Err("至少需要一个 Story".into()); }
+    if story_ids.is_empty() {
+        return Err("至少需要一个 Story".into());
+    }
 
     let baseline_hash = req_str(args, "baselineHash")?;
     let idempotency_key = req_str(args, "idempotencyKey")?;
     let request_digest = req_str(args, "requestDigest")?;
-    let mut feature_id = args.get("featureId").map(|_| req_str(args, "featureId")).transpose()?;
+    let mut feature_id = args
+        .get("featureId")
+        .map(|_| req_str(args, "featureId"))
+        .transpose()?;
 
     // 执行会话边界：派发特性必须与执行会话绑定的 Feature 一致（CR-047）。
     if let Some(bound) = ctx.execution_feature_id.as_deref() {
@@ -1951,7 +2399,10 @@ fn tool_dispatch_work(ctx: &ToolContext, args: &Value) -> Result<Value, String> 
         if node.kind != "story" && node.kind != "bug" {
             return Err(format!("{id} 的类型是 {}，不是 story/bug", node.kind));
         }
-        let parent_id = node.parent_id.as_deref().ok_or_else(|| format!("{id} 缺少 Feature 父项"))?;
+        let parent_id = node
+            .parent_id
+            .as_deref()
+            .ok_or_else(|| format!("{id} 缺少 Feature 父项"))?;
         let parent = unique_requirement_node(&nodes, parent_id)?;
         if parent.kind != "feature" {
             return Err(format!("{id} 的父项 {parent_id} 不是 Feature，拒绝派发"));
@@ -1968,23 +2419,44 @@ fn tool_dispatch_work(ctx: &ToolContext, args: &Value) -> Result<Value, String> 
     }
 
     // 依赖边：三条字段缺一即拒绝，不静默丢弃。
-    let dependencies = args.get("dependencies").and_then(|v| v.as_array())
-        .map(|a| a.iter().map(|d| -> Result<crate::commands::execution::DependencyInput, String> {
-            Ok(crate::commands::execution::DependencyInput {
-                successor_story_id: d.get("successorStoryId").and_then(|v| v.as_str())
-                    .ok_or("依赖缺少 successorStoryId")?.to_string(),
-                predecessor_story_id: d.get("predecessorStoryId").and_then(|v| v.as_str())
-                    .ok_or("依赖缺少 predecessorStoryId")?.to_string(),
-                required_artifact_key: d.get("requiredArtifactKey").and_then(|v| v.as_str())
-                    .ok_or("依赖缺少 requiredArtifactKey")?.to_string(),
-            })
-        }).collect::<Result<Vec<_>, _>>())
+    let dependencies = args
+        .get("dependencies")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(
+                    |d| -> Result<crate::commands::execution::DependencyInput, String> {
+                        Ok(crate::commands::execution::DependencyInput {
+                            successor_story_id: d
+                                .get("successorStoryId")
+                                .and_then(|v| v.as_str())
+                                .ok_or("依赖缺少 successorStoryId")?
+                                .to_string(),
+                            predecessor_story_id: d
+                                .get("predecessorStoryId")
+                                .and_then(|v| v.as_str())
+                                .ok_or("依赖缺少 predecessorStoryId")?
+                                .to_string(),
+                            required_artifact_key: d
+                                .get("requiredArtifactKey")
+                                .and_then(|v| v.as_str())
+                                .ok_or("依赖缺少 requiredArtifactKey")?
+                                .to_string(),
+                        })
+                    },
+                )
+                .collect::<Result<Vec<_>, _>>()
+        })
         .transpose()?
         .unwrap_or_default();
 
     let input = crate::commands::execution::CreateBatchInput {
         project_id: project_id.clone(),
-        scope_kind: if story_ids.len() == 1 { "story".into() } else { "feature".into() },
+        scope_kind: if story_ids.len() == 1 {
+            "story".into()
+        } else {
+            "feature".into()
+        },
         story_ids,
         feature_id,
         baseline_hash,
@@ -2030,20 +2502,32 @@ fn opt_opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<Option<&'a str>>
 }
 
 fn resolve_project_id(ctx: &ToolContext, args: &Value) -> Result<String, String> {
-    let bound = ctx.project_id.as_deref().filter(|v| !v.trim().is_empty())
-        .ok_or_else(|| "此工具要求会话绑定项目；模型参数不能建立或切换可信项目上下文".to_string())?;
+    let bound = ctx
+        .project_id
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| {
+            "此工具要求会话绑定项目；模型参数不能建立或切换可信项目上下文".to_string()
+        })?;
     if let Some(pid) = str_arg(args, "projectId").filter(|v| !v.trim().is_empty()) {
-        if pid.trim() != bound { return Err(format!("项目参数与会话绑定项目不一致：只能操作 {bound}")); }
+        if pid.trim() != bound {
+            return Err(format!("项目参数与会话绑定项目不一致：只能操作 {bound}"));
+        }
     }
     Ok(bound.to_owned())
 }
 
 fn resolve_requirement_project_id(ctx: &ToolContext, args: &Value) -> Result<String, String> {
     if ctx.execution_feature_id.is_some() {
-        let bound = ctx.project_id.as_deref().filter(|id| !id.trim().is_empty())
+        let bound = ctx
+            .project_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
             .ok_or("CR-047 执行范围限制：执行会话缺少项目绑定")?;
         if args.get("projectId").is_some() && req_str(args, "projectId")? != bound {
-            return Err(format!("CR-047 执行范围限制：项目必须与会话绑定 {bound} 一致"));
+            return Err(format!(
+                "CR-047 执行范围限制：项目必须与会话绑定 {bound} 一致"
+            ));
         }
         return Ok(bound.to_owned());
     }
@@ -2052,7 +2536,11 @@ fn resolve_requirement_project_id(ctx: &ToolContext, args: &Value) -> Result<Str
 
 fn project_root_uri(conn: &rusqlite::Connection, project_id: &str) -> Result<PathBuf, String> {
     let uri: String = conn
-        .query_row("SELECT rootUri FROM project WHERE id=?1", [project_id], |r| r.get(0))
+        .query_row(
+            "SELECT rootUri FROM project WHERE id=?1",
+            [project_id],
+            |r| r.get(0),
+        )
         .map_err(|_| format!("项目不存在：{project_id}"))?;
     let root = PathBuf::from(&uri);
     if !root.is_dir() {
@@ -2076,12 +2564,16 @@ fn tool_get_context(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let mut result = match &ctx.project_id {
         Some(pid) => {
             let (name, kind, root): (String, String, String) = conn
-                .query_row("SELECT name, type, rootUri FROM project WHERE id=?1", [pid], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })
+                .query_row(
+                    "SELECT name, type, rootUri FROM project WHERE id=?1",
+                    [pid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
                 .map_err(|_| format!("当前会话绑定的项目不存在或已删除：{pid}"))?;
             let mut context = json!({ "projectId": pid, "name": name, "kind": kind, "rootUri": root, "projectsTotal": total });
-            if let Some(binding) = super::chat_worktree::active(conn, pid, ctx.session_id.as_deref())? {
+            if let Some(binding) =
+                super::chat_worktree::active(conn, pid, ctx.session_id.as_deref())?
+            {
                 context["workingDirectory"] = json!(binding.display_cwd());
             }
             context
@@ -2095,11 +2587,19 @@ fn tool_get_context(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if include_tools {
         let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
         let visible = stdio_visible_names(conn, ctx, inherited.as_ref())?;
-        let names: Vec<_> = workbench_tools().into_iter().filter(|tool| tool.name != "browser_batch"
-            && workbench_master_enabled(conn).unwrap_or(false)
-            && visible.contains(tool.name) && tool_enabled(conn,tool.registry_id)
-            && business_cr111::catalog_allows(conn,ctx,tool.name) && image_tool_visible(conn, ctx, tool)
-            && inherited_tool_visible(inherited.as_ref(), tool.name)).map(|tool| tool.name).collect();
+        let names: Vec<_> = workbench_tools()
+            .into_iter()
+            .filter(|tool| {
+                tool.name != "browser_batch"
+                    && workbench_master_enabled(conn).unwrap_or(false)
+                    && visible.contains(tool.name)
+                    && tool_enabled(conn, tool.registry_id)
+                    && business_cr111::catalog_allows(conn, ctx, tool.name)
+                    && image_tool_visible(conn, ctx, tool)
+                    && inherited_tool_visible(inherited.as_ref(), tool.name)
+            })
+            .map(|tool| tool.name)
+            .collect();
         result["workbenchTools"] = json!(names);
     }
     Ok(result)
@@ -2109,21 +2609,32 @@ fn tool_create_project(args: &Value) -> Result<Value, String> {
     let name = req_str(args, "name")?;
     let kind = req_str(args, "kind")?;
     let root_uri = req_str(args, "rootUri")?;
-    let project = crate::commands::projects::create_project(name, kind, root_uri, None, None, None)?;
-    Ok(json!({ "projectId": project.id, "name": project.name, "kind": project.kind, "rootUri": project.root_uri }))
+    let project =
+        crate::commands::projects::create_project(name, kind, root_uri, None, None, None)?;
+    Ok(
+        json!({ "projectId": project.id, "name": project.name, "kind": project.kind, "rootUri": project.root_uri }),
+    )
 }
 
 fn tool_update_project(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let id = req_str(args, "projectId")?;
-    if ctx.project_id.as_deref() != Some(id.as_str()) { return Err("只能更新当前会话绑定的项目".into()); }
+    if ctx.project_id.as_deref() != Some(id.as_str()) {
+        return Err("只能更新当前会话绑定的项目".into());
+    }
     let name = req_str(args, "name")?;
     let root_uri = str_arg(args, "rootUri").map(|v| v.to_string());
     let icon = opt_opt_str(args, "icon")?;
     let icon_color = opt_opt_str(args, "iconColor")?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let project =
-        crate::commands::projects::update_project_inner(conn, &id, &name, root_uri.as_deref(), icon, icon_color)?;
+    let project = crate::commands::projects::update_project_inner(
+        conn,
+        &id,
+        &name,
+        root_uri.as_deref(),
+        icon,
+        icon_color,
+    )?;
     Ok(json!({ "projectId": project.id, "name": project.name, "rootUri": project.root_uri }))
 }
 
@@ -2136,9 +2647,14 @@ fn flatten_requirements<'a>(nodes: &'a [RequirementNode], out: &mut Vec<&'a Requ
     }
 }
 
-fn unique_requirement_node<'a>(nodes: &[&'a RequirementNode], id: &str) -> Result<&'a RequirementNode, String> {
+fn unique_requirement_node<'a>(
+    nodes: &[&'a RequirementNode],
+    id: &str,
+) -> Result<&'a RequirementNode, String> {
     let mut matches = nodes.iter().copied().filter(|node| node.entity_id == id);
-    let node = matches.next().ok_or_else(|| format!("需求编号不存在：{id}"))?;
+    let node = matches
+        .next()
+        .ok_or_else(|| format!("需求编号不存在：{id}"))?;
     if matches.next().is_some() {
         return Err(format!("需求编号不唯一：{id}"));
     }
@@ -2153,17 +2669,37 @@ fn tool_project_service(ctx: &ToolContext, name: &str, args: &Value) -> Result<V
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let result = match name {
-        "reverse_generate" => serde_json::to_value(crate::commands::sync::reverse::generate_draft(conn, &project)?),
-        "reverse_list" => serde_json::to_value(crate::commands::sync::reverse::list_drafts(conn, &project)?),
-        "reverse_read" => serde_json::to_value(crate::commands::sync::reverse::read_draft(conn, &project, &req_str(args,"draftId")?)?),
-        "reverse_document" => serde_json::to_value(crate::commands::sync::reverse::read_document(conn, &project, &req_str(args,"draftId")?, &req_str(args,"targetId")?)?),
+        "reverse_generate" => serde_json::to_value(crate::commands::sync::reverse::generate_draft(
+            conn, &project,
+        )?),
+        "reverse_list" => {
+            serde_json::to_value(crate::commands::sync::reverse::list_drafts(conn, &project)?)
+        }
+        "reverse_read" => serde_json::to_value(crate::commands::sync::reverse::read_draft(
+            conn,
+            &project,
+            &req_str(args, "draftId")?,
+        )?),
+        "reverse_document" => serde_json::to_value(crate::commands::sync::reverse::read_document(
+            conn,
+            &project,
+            &req_str(args, "draftId")?,
+            &req_str(args, "targetId")?,
+        )?),
         _ => return Err("未知项目service".into()),
     };
     result.map_err(|e| e.to_string())
 }
 
-fn task_within_feature(ctx: &ToolContext, task: &crate::commands::execution::TaskView) -> Result<(), String> {
-    if ctx.execution_feature_id.as_deref().is_some_and(|feature| task.feature_id.as_deref() != Some(feature)) {
+fn task_within_feature(
+    ctx: &ToolContext,
+    task: &crate::commands::execution::TaskView,
+) -> Result<(), String> {
+    if ctx
+        .execution_feature_id
+        .as_deref()
+        .is_some_and(|feature| task.feature_id.as_deref() != Some(feature))
+    {
         return Err("CR-047 执行范围限制：只能操作当前Feature的任务".into());
     }
     Ok(())
@@ -2172,52 +2708,118 @@ fn task_within_feature(ctx: &ToolContext, task: &crate::commands::execution::Tas
 fn tool_execution(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
     let project = resolve_project_id(ctx, args)?;
     if name == "execution_task_list" {
-        let tasks = crate::commands::execution::execution_task_list(project, str_arg(args,"batchId").map(str::to_owned))?;
-        let tasks = tasks.into_iter().filter(|task| task_within_feature(ctx,task).is_ok()).collect::<Vec<_>>();
+        let tasks = crate::commands::execution::execution_task_list(
+            project,
+            str_arg(args, "batchId").map(str::to_owned),
+        )?;
+        let tasks = tasks
+            .into_iter()
+            .filter(|task| task_within_feature(ctx, task).is_ok())
+            .collect::<Vec<_>>();
         return Ok(json!({"tasks":tasks}));
     }
-    let task_id = str_arg(args,"taskId");
+    let task_id = str_arg(args, "taskId");
     // A Feature execution cannot use the project-wide event endpoint to inspect another Feature.
-    if ctx.execution_feature_id.is_some() && task_id.is_none() { return Err("执行会话查询事件必须指定本Feature taskId".into()); }
+    if ctx.execution_feature_id.is_some() && task_id.is_none() {
+        return Err("执行会话查询事件必须指定本Feature taskId".into());
+    }
     if let Some(task_id) = task_id {
         let tasks = crate::commands::execution::execution_task_list(project.clone(), None)?;
-        let task = tasks.iter().find(|task|task.id == task_id).ok_or("任务不存在或不属于当前项目")?;
+        let task = tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .ok_or("任务不存在或不属于当前项目")?;
         task_within_feature(ctx, task)?;
     }
     match name {
-        "execution_event_list" => Ok(json!({"events":crate::commands::execution::execution_event_list(project,task_id.map(str::to_owned),args.get("limit").and_then(Value::as_i64))?})),
-        "execution_status" => crate::commands::execution::worker::task_runtime_status(&project,&req_str(args,"taskId")?),
-        "execution_start" => crate::commands::execution::worker::start_authorized_task(&project,&req_str(args,"taskId")?,&req_str(args,"requestId")?),
-        "execution_stop" => crate::commands::execution::worker::stop_authorized_task(&project,&req_str(args,"taskId")?),
+        "execution_event_list" => Ok(
+            json!({"events":crate::commands::execution::execution_event_list(project,task_id.map(str::to_owned),args.get("limit").and_then(Value::as_i64))?}),
+        ),
+        "execution_status" => crate::commands::execution::worker::task_runtime_status(
+            &project,
+            &req_str(args, "taskId")?,
+        ),
+        "execution_start" => crate::commands::execution::worker::start_authorized_task(
+            &project,
+            &req_str(args, "taskId")?,
+            &req_str(args, "requestId")?,
+        ),
+        "execution_stop" => crate::commands::execution::worker::stop_authorized_task(
+            &project,
+            &req_str(args, "taskId")?,
+        ),
         _ => Err("未知执行工具".into()),
     }
 }
 
 fn tool_managed_server(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
     let project = resolve_project_id(ctx, args)?;
-    if name == "server_operation_status" { return crate::commands::servers::managed::read_plan(&project,&req_str(args,"planId")?); }
+    if name == "server_operation_status" {
+        return crate::commands::servers::managed::read_plan(&project, &req_str(args, "planId")?);
+    }
     let session = approval_session(ctx)?;
     let root = {
         let guard = db::conn()?;
-        project_root_uri(guard.as_ref().ok_or("db not initialized")?,&project)?
+        project_root_uri(guard.as_ref().ok_or("db not initialized")?, &project)?
     };
-    let host = req_str(args,"hostId")?;
-    let local = req_str(args,"localRelative")?;
-    let remote_root = req_str(args,"remoteRoot")?;
-    let hash = req_str(args,"expectedSha256")?;
-    let operation = req_str(args,"operationId")?;
+    let host = req_str(args, "hostId")?;
+    let local = req_str(args, "localRelative")?;
+    let remote_root = req_str(args, "remoteRoot")?;
+    let hash = req_str(args, "expectedSha256")?;
+    let operation = req_str(args, "operationId")?;
     let mut plan = match name {
-        "server_prepare_upload" => crate::commands::servers::managed::prepare_upload(&ctx.data_dir,&project,&root,&host,&local,&remote_root,&req_str(args,"remoteRelative")?,&hash,&operation)?,
-        "server_prepare_download" => crate::commands::servers::managed::prepare_download(&ctx.data_dir,&project,&root,&host,&remote_root,&req_str(args,"remoteRelative")?,&local,&hash,&operation)?,
-        "server_prepare_deploy" => crate::commands::servers::managed::prepare_deploy(&ctx.data_dir,&project,&root,&host,&local,&remote_root,&req_str(args,"releaseId")?,&hash,&req_str(args,"healthUrl")?,&operation)?,
+        "server_prepare_upload" => crate::commands::servers::managed::prepare_upload(
+            &ctx.data_dir,
+            &project,
+            &root,
+            &host,
+            &local,
+            &remote_root,
+            &req_str(args, "remoteRelative")?,
+            &hash,
+            &operation,
+        )?,
+        "server_prepare_download" => crate::commands::servers::managed::prepare_download(
+            &ctx.data_dir,
+            &project,
+            &root,
+            &host,
+            &remote_root,
+            &req_str(args, "remoteRelative")?,
+            &local,
+            &hash,
+            &operation,
+        )?,
+        "server_prepare_deploy" => crate::commands::servers::managed::prepare_deploy(
+            &ctx.data_dir,
+            &project,
+            &root,
+            &host,
+            &local,
+            &remote_root,
+            &req_str(args, "releaseId")?,
+            &hash,
+            &req_str(args, "healthUrl")?,
+            &operation,
+        )?,
         _ => return Err("未知受管操作工具".into()),
     };
-    if plan["status"] != "prepared" { return Ok(plan); }
-    let marker = plan["approvalMarker"].as_str().ok_or("受管计划缺少审批标识")?;
-    let request = crate::commands::servers::submit_tool_approval_scoped(&host, marker, Some(&project), session)?;
+    if plan["status"] != "prepared" {
+        return Ok(plan);
+    }
+    let marker = plan["approvalMarker"]
+        .as_str()
+        .ok_or("受管计划缺少审批标识")?;
+    let request = crate::commands::servers::submit_tool_approval_scoped(
+        &host,
+        marker,
+        Some(&project),
+        session,
+    )?;
     plan["approvalRequestId"] = json!(request);
     plan["needsApproval"] = json!(true);
-    plan["note"] = json!("计划已冻结并提交审批，尚未执行；请在服务器工作台查看目标与制品范围并决定");
+    plan["note"] =
+        json!("计划已冻结并提交审批，尚未执行；请在服务器工作台查看目标与制品范围并决定");
     Ok(plan)
 }
 
@@ -2228,7 +2830,9 @@ fn tool_get_requirements(ctx: &ToolContext, args: &Value) -> Result<Value, Strin
     let tree = crate::commands::projects::read_requirements(project_id.clone())?;
     let mut nodes = Vec::new();
     flatten_requirements(&tree, &mut nodes);
-    for node in nodes { read.content(Path::new(&node.source_uri))?; }
+    for node in nodes {
+        read.content(Path::new(&node.source_uri))?;
+    }
     read.verify(ctx)?;
     Ok(json!({ "projectId": project_id, "requirements": tree }))
 }
@@ -2237,7 +2841,10 @@ fn tool_get_requirements(ctx: &ToolContext, args: &Value) -> Result<Value, Strin
 /// Hold the same pinned files and permission snapshot until the response is verified.
 struct RequirementReadGuard {
     policy: file_scope::AccessPolicy,
-    files: std::collections::BTreeMap<PathBuf, (file_scope::CheckedFile, file_scope::PathProof, String)>,
+    files: std::collections::BTreeMap<
+        PathBuf,
+        (file_scope::CheckedFile, file_scope::PathProof, String),
+    >,
     plan_inventory: Option<Vec<PathBuf>>,
     captured_bytes: usize,
 }
@@ -2246,7 +2853,12 @@ impl RequirementReadGuard {
     fn load(ctx: &ToolContext, project: &str) -> Result<Self, String> {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        Ok(Self { policy: file_scope::AccessPolicy::load(conn, ctx, project)?, files: Default::default(), plan_inventory: None, captured_bytes: 0 })
+        Ok(Self {
+            policy: file_scope::AccessPolicy::load(conn, ctx, project)?,
+            files: Default::default(),
+            plan_inventory: None,
+            captured_bytes: 0,
+        })
     }
 
     fn capture(&mut self, path: &Path) -> Result<PathBuf, String> {
@@ -2267,17 +2879,37 @@ impl RequirementReadGuard {
 
     fn plan_files(&self) -> Result<Vec<PathBuf>, String> {
         let plan = self.policy.project_root().join("docs/Plan");
-        if !plan.exists() { return Ok(vec![]); }
+        if !plan.exists() {
+            return Ok(vec![]);
+        }
         let mut files = Vec::new();
-        for entry in walkdir::WalkDir::new(&plan).max_depth(12).follow_links(false) {
+        for entry in walkdir::WalkDir::new(&plan)
+            .max_depth(12)
+            .follow_links(false)
+        {
             let entry = entry.map_err(|_| "REQUIREMENT_SOURCE_UNAVAILABLE: 无法核验需求源全集")?;
             if !self.policy.visible_entry(entry.path()) {
-                return Err("REQUIREMENT_SOURCE_DENIED: 需求源位于未授权知识库、应用私密目录或不安全路径".into());
+                return Err(
+                    "REQUIREMENT_SOURCE_DENIED: 需求源位于未授权知识库、应用私密目录或不安全路径"
+                        .into(),
+                );
             }
-            if entry.file_type().is_file() && entry.path().extension().and_then(|v| v.to_str())
-                .is_some_and(|v| v.eq_ignore_ascii_case("md") || v.eq_ignore_ascii_case("markdown")) {
-                files.push(std::fs::canonicalize(entry.path()).map_err(|_| "REQUIREMENT_SOURCE_UNAVAILABLE")?);
-                if files.len() > 5000 { return Err("REQUIREMENT_SOURCE_LIMIT: 无法核验超过5000文件的需求全集".into()); }
+            if entry.file_type().is_file()
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| {
+                        v.eq_ignore_ascii_case("md") || v.eq_ignore_ascii_case("markdown")
+                    })
+            {
+                files.push(
+                    std::fs::canonicalize(entry.path())
+                        .map_err(|_| "REQUIREMENT_SOURCE_UNAVAILABLE")?,
+                );
+                if files.len() > 5000 {
+                    return Err("REQUIREMENT_SOURCE_LIMIT: 无法核验超过5000文件的需求全集".into());
+                }
             }
         }
         files.sort();
@@ -2286,14 +2918,19 @@ impl RequirementReadGuard {
 
     fn capture_plan(&mut self) -> Result<(), String> {
         let files = self.plan_files()?;
-        for path in &files { self.capture(path)?; }
+        for path in &files {
+            self.capture(path)?;
+        }
         self.plan_inventory = Some(files);
         Ok(())
     }
 
     fn content(&self, path: &Path) -> Result<&str, String> {
         let canonical = std::fs::canonicalize(path).map_err(|_| "FILE_SOURCE_CHANGED")?;
-        self.files.get(&canonical).map(|(_, _, content)| content.as_str()).ok_or_else(|| "FILE_SOURCE_CHANGED: 投影包含未核验原件".into())
+        self.files
+            .get(&canonical)
+            .map(|(_, _, content)| content.as_str())
+            .ok_or_else(|| "FILE_SOURCE_CHANGED: 投影包含未核验原件".into())
     }
 
     fn check_source_hash(&self, path: &Path, expected: &str) -> Result<(), String> {
@@ -2307,20 +2944,33 @@ impl RequirementReadGuard {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         self.policy.ensure_current(conn, ctx)?;
-        for (file, proof, _) in self.files.values() { file.verify()?; proof.verify(&self.policy)?; }
+        for (file, proof, _) in self.files.values() {
+            file.verify()?;
+            proof.verify(&self.policy)?;
+        }
         if let Some(expected) = &self.plan_inventory {
-            if &self.plan_files()? != expected { return Err("FILE_SOURCE_CHANGED: 需求源全集已变化".into()); }
+            if &self.plan_files()? != expected {
+                return Err("FILE_SOURCE_CHANGED: 需求源全集已变化".into());
+            }
         }
         self.policy.ensure_current(conn, ctx)
     }
 }
 
-fn tool_requirement_projection(ctx: &ToolContext, project: &str, name: &str, args: &Value) -> Result<Value, String> {
+fn tool_requirement_projection(
+    ctx: &ToolContext,
+    project: &str,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
     let mut read = RequirementReadGuard::load(ctx, project)?;
     read.capture_plan()?;
-    let sources = crate::commands::projects::collect_requirement_sources(read.policy.project_root())?;
+    let sources =
+        crate::commands::projects::collect_requirement_sources(read.policy.project_root())?;
     for source in &sources.sources {
-        if let Some(hash) = &source.document_hash { read.check_source_hash(Path::new(&source.source_uri), hash)?; }
+        if let Some(hash) = &source.document_hash {
+            read.check_source_hash(Path::new(&source.source_uri), hash)?;
+        }
     }
     let result = if name == "requirement_sources" {
         serde_json::to_value(sources).map_err(|e| e.to_string())?
@@ -2329,20 +2979,41 @@ fn tool_requirement_projection(ctx: &ToolContext, project: &str, name: &str, arg
         // Design references can themselves be a protected library or private data.
         // Pin them before the authority compiler reads or emits their excerpts/hash.
         for source in &sources.sources {
-            if !source.node.as_ref().is_some_and(|n| n.parent_id.as_deref() == Some(feature.as_str()) && matches!(n.kind.as_str(), "story" | "bug")) { continue; }
+            if !source.node.as_ref().is_some_and(|n| {
+                n.parent_id.as_deref() == Some(feature.as_str())
+                    && matches!(n.kind.as_str(), "story" | "bug")
+            }) {
+                continue;
+            }
             for scenario in &source.scenarios {
-                for design in [&scenario.design.ui, &scenario.design.lld, &scenario.design.db] {
+                for design in [
+                    &scenario.design.ui,
+                    &scenario.design.lld,
+                    &scenario.design.db,
+                ] {
                     for reference in &design.refs {
-                        let path = read.policy.project_root().join(reference.split('#').next().unwrap_or(""));
-                        if path.is_file() { read.capture(&path)?; }
+                        let path = read
+                            .policy
+                            .project_root()
+                            .join(reference.split('#').next().unwrap_or(""));
+                        if path.is_file() {
+                            read.capture(&path)?;
+                        }
                     }
                 }
             }
         }
         let rules = read.policy.project_root().join("AGENTS.md");
-        if rules.is_file() { read.capture(&rules)?; }
-        let manifest = crate::commands::projects::compile_feature_manifest(read.policy.project_root(), &feature)?;
-        for source in &manifest.frozen_sources { read.check_source_hash(Path::new(&source.source_uri), &source.source_hash)?; }
+        if rules.is_file() {
+            read.capture(&rules)?;
+        }
+        let manifest = crate::commands::projects::compile_feature_manifest(
+            read.policy.project_root(),
+            &feature,
+        )?;
+        for source in &manifest.frozen_sources {
+            read.check_source_hash(Path::new(&source.source_uri), &source.source_hash)?;
+        }
         serde_json::to_value(manifest).map_err(|e| e.to_string())?
     };
     read.verify(ctx)?;
@@ -2364,8 +3035,14 @@ fn tool_read_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, S
         }
         let source_uri = req_str(args, "sourceUri")?;
         let checked = read.capture(Path::new(&source_uri))?;
-        let result = crate::commands::projects::read_requirement_source(&root, &source_uri, Some(&expected_hash))?;
-        if result.content != read.content(&checked)? { return Err("FILE_SOURCE_CHANGED".into()); }
+        let result = crate::commands::projects::read_requirement_source(
+            &root,
+            &source_uri,
+            Some(&expected_hash),
+        )?;
+        if result.content != read.content(&checked)? {
+            return Err("FILE_SOURCE_CHANGED".into());
+        }
         read.verify(ctx)?;
         return Ok(json!({
             "sourceUri": result.source.source_uri,
@@ -2374,7 +3051,8 @@ fn tool_read_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, S
         }));
     }
     let docs = checked_requirement_directory(&root, "docs", false)?;
-    let source = if let Some(entity_id) = str_arg(args, "entityId").filter(|v| !v.trim().is_empty()) {
+    let source = if let Some(entity_id) = str_arg(args, "entityId").filter(|v| !v.trim().is_empty())
+    {
         let plan = checked_requirement_directory(&docs, "Plan", false)?;
         read.capture_plan()?;
         let tree = crate::commands::projects::read_requirements(project_id)?;
@@ -2456,7 +3134,9 @@ fn kind_layout(kind: &str) -> Result<(&'static str, &'static str), String> {
 fn allocate_entity_id(plan_dir: &Path, subdir: &str, prefix: &str) -> Result<String, String> {
     let mut max = 0i64;
     for dir in [plan_dir.join(subdir), plan_dir.to_path_buf()] {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for ent in rd.flatten() {
             let path = ent.path();
             if path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -2501,7 +3181,10 @@ fn compose_doc(
     if let Some(p) = parent.filter(|v| !v.trim().is_empty()) {
         fm.push_str(&format!("parent: {}\n", p.trim()));
     }
-    fm.push_str(&format!("title: {}\n", title.replace(['\r', '\n'], " ").trim()));
+    fm.push_str(&format!(
+        "title: {}\n",
+        title.replace(['\r', '\n'], " ").trim()
+    ));
     if let Some(status) = status {
         fm.push_str(&format!("status: {status}\n"));
     }
@@ -2519,7 +3202,10 @@ fn compose_doc(
 
 /// 剥离旧 front matter，返回正文（用于更新模式保留原正文）。
 fn strip_front_matter(text: &str) -> String {
-    if let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) {
+    if let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    {
         if let Some(pos) = rest.find("\n---") {
             let after = &rest[pos + 4..];
             return after.strip_prefix('\n').unwrap_or(after).to_string();
@@ -2535,8 +3221,10 @@ fn entity_within_feature(
 ) -> Result<bool, String> {
     let feature = unique_requirement_node(nodes, feature_id)?;
     let node = unique_requirement_node(nodes, entity_id)?;
-    Ok(feature.kind == "feature" && (node.entity_id == feature_id
-        || (matches!(node.kind.as_str(), "story" | "bug") && node.parent_id.as_deref() == Some(feature_id))))
+    Ok(feature.kind == "feature"
+        && (node.entity_id == feature_id
+            || (matches!(node.kind.as_str(), "story" | "bug")
+                && node.parent_id.as_deref() == Some(feature_id))))
 }
 
 fn validate_requirement_parent(
@@ -2566,7 +3254,10 @@ fn validate_requirement_parent(
     let parent = unique_requirement_node(nodes, parent_id)
         .map_err(|reason| format!("父项不存在或不唯一：{parent_id}（{reason}）"))?;
     if parent.kind != parent_kind {
-        return Err(format!("{kind} 的父项必须为 {parent_kind}，{parent_id} 的类型为 {}", parent.kind));
+        return Err(format!(
+            "{kind} 的父项必须为 {parent_kind}，{parent_id} 的类型为 {}",
+            parent.kind
+        ));
     }
     checked_requirement_file(plan, Path::new(&parent.source_uri))?;
     let mut current = parent.parent_id.as_deref();
@@ -2590,7 +3281,11 @@ fn requirement_project_root(project_id: &str) -> Result<PathBuf, String> {
     std::fs::canonicalize(root).map_err(|error| format!("项目目录不可访问：{error}"))
 }
 
-fn checked_requirement_directory(parent: &Path, name: &str, create: bool) -> Result<PathBuf, String> {
+fn checked_requirement_directory(
+    parent: &Path,
+    name: &str,
+    create: bool,
+) -> Result<PathBuf, String> {
     use std::io::ErrorKind;
     let path = parent.join(name);
     let metadata = match std::fs::symlink_metadata(&path) {
@@ -2598,18 +3293,23 @@ fn checked_requirement_directory(parent: &Path, name: &str, create: bool) -> Res
         Err(error) if error.kind() == ErrorKind::NotFound && !create => return Ok(path),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             match std::fs::create_dir(&path) {
-                Ok(()) => {},
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {},
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(format!("创建需求目录失败：{error}")),
             }
-            std::fs::symlink_metadata(&path).map_err(|error| format!("需求目录不可访问：{error}"))?
+            std::fs::symlink_metadata(&path)
+                .map_err(|error| format!("需求目录不可访问：{error}"))?
         }
         Err(error) => return Err(format!("需求目录不可访问：{error}")),
     };
     if !metadata.is_dir() || crate::commands::fs::guard::reparse(&metadata) {
-        return Err(format!("需求目录必须是本地目录，不得使用链接：{}", path.display()));
+        return Err(format!(
+            "需求目录必须是本地目录，不得使用链接：{}",
+            path.display()
+        ));
     }
-    let canonical = std::fs::canonicalize(&path).map_err(|error| format!("需求目录不可访问：{error}"))?;
+    let canonical =
+        std::fs::canonicalize(&path).map_err(|error| format!("需求目录不可访问：{error}"))?;
     if !canonical.starts_with(parent) || canonical == parent {
         return Err("需求文档目录越界".into());
     }
@@ -2617,21 +3317,33 @@ fn checked_requirement_directory(parent: &Path, name: &str, create: bool) -> Res
 }
 
 fn checked_requirement_file(directory: &Path, source: &Path) -> Result<PathBuf, String> {
-    let metadata = std::fs::symlink_metadata(source).map_err(|error| format!("需求文档不可访问：{error}"))?;
+    let metadata =
+        std::fs::symlink_metadata(source).map_err(|error| format!("需求文档不可访问：{error}"))?;
     if !metadata.is_file() || crate::commands::fs::guard::reparse(&metadata) {
         return Err("需求文档必须是普通文件，不得使用链接".into());
     }
-    let checked = std::fs::canonicalize(source).map_err(|error| format!("需求文档不可访问：{error}"))?;
+    let checked =
+        std::fs::canonicalize(source).map_err(|error| format!("需求文档不可访问：{error}"))?;
     if !checked.starts_with(directory) {
         return Err("sourceUri 必须位于项目需求文档目录内".into());
     }
     Ok(checked)
 }
 
-fn write_requirement_file(path: &Path, content: &str, expected_hash: Option<&str>) -> Result<(), String> {
+fn write_requirement_file(
+    path: &Path,
+    content: &str,
+    expected_hash: Option<&str>,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("需求文档无有效目录")?;
-    let staging = parent.join(format!(".nestcraft-requirement-{}.tmp", uuid::Uuid::new_v4()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&staging)
+    let staging = parent.join(format!(
+        ".nestcraft-requirement-{}.tmp",
+        uuid::Uuid::new_v4()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
         .map_err(|error| format!("创建需求暂存文件失败：{error}"))?;
     let staged = file.write_all(content.as_bytes());
     drop(file);
@@ -2659,10 +3371,15 @@ fn write_requirement_file(path: &Path, content: &str, expected_hash: Option<&str
 }
 
 fn requirement_metadata_arg<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
-    args.get(key).map(|value| {
-        value.as_str().filter(|text| !text.contains(['\r', '\n'])).map(str::trim)
-            .ok_or_else(|| format!("{key} 必须是单行文本"))
-    }).transpose()
+    args.get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|text| !text.contains(['\r', '\n']))
+                .map(str::trim)
+                .ok_or_else(|| format!("{key} 必须是单行文本"))
+        })
+        .transpose()
 }
 
 fn tool_write_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
@@ -2679,7 +3396,10 @@ fn tool_write_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, 
 
     let status = requirement_metadata_arg(args, "status")?;
     let owner = requirement_metadata_arg(args, "owner")?;
-    let parent_arg = args.get("parentEntityId").map(|_| req_str(args, "parentEntityId")).transpose()?;
+    let parent_arg = args
+        .get("parentEntityId")
+        .map(|_| req_str(args, "parentEntityId"))
+        .transpose()?;
 
     if let Some(entity_id) = str_arg(args, "entityId").filter(|v| !v.trim().is_empty()) {
         let entity_id = entity_id.trim().to_string();
@@ -2690,20 +3410,33 @@ fn tool_write_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, 
                     "CR-047 执行范围限制：{entity_id} 不属于执行特性 {feature_id}，拒绝写入"
                 ));
             }
-            if let Some(parent) = parent_arg.as_deref().filter(|parent| Some(*parent) != node.parent_id.as_deref()) {
+            if let Some(parent) = parent_arg
+                .as_deref()
+                .filter(|parent| Some(*parent) != node.parent_id.as_deref())
+            {
                 if !entity_within_feature(&nodes, parent, feature_id)? {
                     return Err(format!("CR-047 执行范围限制：新父项 {parent} 不属于执行特性 {feature_id}，拒绝修改父项"));
                 }
             }
         }
         if node.kind != kind {
-            return Err(format!("需求类型不可修改：{entity_id} 的类型为 {}", node.kind));
+            return Err(format!(
+                "需求类型不可修改：{entity_id} 的类型为 {}",
+                node.kind
+            ));
         }
         if parent_arg.is_some() {
-            validate_requirement_parent(&nodes, &kind, parent_arg.as_deref(), Some(&entity_id), &plan_dir)?;
+            validate_requirement_parent(
+                &nodes,
+                &kind,
+                parent_arg.as_deref(),
+                Some(&entity_id),
+                &plan_dir,
+            )?;
         }
         let source = checked_requirement_file(&plan_dir, Path::new(&node.source_uri))?;
-        let old = std::fs::read_to_string(&source).map_err(|error| format!("读取需求文档失败：{error}"))?;
+        let old = std::fs::read_to_string(&source)
+            .map_err(|error| format!("读取需求文档失败：{error}"))?;
         // CR-032／双向同步最小安全底线：更新既有文档必须带读取时拿到的 documentHash，
         // 否则拒绝，避免用过期建议覆盖并发人工修改。
         let expected = str_arg(args, "expectedDocumentHash")
@@ -2721,9 +3454,16 @@ fn tool_write_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, 
         let content = compose_doc(
             &entity_id,
             &kind,
-            parent_arg.as_deref().or(fm.get("parent").map(|s| s.as_str())),
+            parent_arg
+                .as_deref()
+                .or(fm.get("parent").map(|s| s.as_str())),
             &title,
-            crate::commands::projects::validate_ai_requirement_status(fm.get("status").map(String::as_str), status, false)?.as_deref(),
+            crate::commands::projects::validate_ai_requirement_status(
+                fm.get("status").map(String::as_str),
+                status,
+                false,
+            )?
+            .as_deref(),
             owner.or(fm.get("owner").map(String::as_str)),
             body,
         );
@@ -2739,7 +3479,9 @@ fn tool_write_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, 
 
     if let Some(feature_id) = ctx.execution_feature_id.as_deref() {
         let parent = parent_arg.as_deref().ok_or_else(|| {
-            format!("CR-047 执行范围限制：执行会话不能新建无父项需求；父项必须位于 {feature_id} 子树内")
+            format!(
+                "CR-047 执行范围限制：执行会话不能新建无父项需求；父项必须位于 {feature_id} 子树内"
+            )
         })?;
         if !entity_within_feature(&nodes, parent, feature_id)? {
             return Err(format!(
@@ -2747,12 +3489,27 @@ fn tool_write_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, 
             ));
         }
     }
-    let initial_status = crate::commands::projects::validate_ai_requirement_status(None, status, true)?;
+    let initial_status =
+        crate::commands::projects::validate_ai_requirement_status(None, status, true)?;
     let target_dir = checked_requirement_directory(&plan_dir, subdir, false)?;
     let entity_id = allocate_entity_id(&plan_dir, subdir, prefix)?;
-    validate_requirement_parent(&nodes, &kind, parent_arg.as_deref(), Some(&entity_id), &plan_dir)?;
+    validate_requirement_parent(
+        &nodes,
+        &kind,
+        parent_arg.as_deref(),
+        Some(&entity_id),
+        &plan_dir,
+    )?;
     let body = str_arg(args, "content").unwrap_or("");
-    let content = compose_doc(&entity_id, &kind, parent_arg.as_deref(), &title, initial_status.as_deref(), owner, body);
+    let content = compose_doc(
+        &entity_id,
+        &kind,
+        parent_arg.as_deref(),
+        &title,
+        initial_status.as_deref(),
+        owner,
+        body,
+    );
     crate::commands::projects::validate_ai_requirement_edit(None, &content)?;
     let docs = checked_requirement_directory(&root, "docs", true)?;
     let plan_dir = checked_requirement_directory(&docs, "Plan", true)?;
@@ -2775,12 +3532,33 @@ fn tool_write_requirement_doc(ctx: &ToolContext, args: &Value) -> Result<Value, 
 // ---------- 知识库域 ----------
 
 fn tool_list_kbs(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project=knowledge_project_id(ctx,args)?;
-    let guard=db::conn()?;let conn=guard.as_ref().ok_or("db not initialized")?;
+    let project = knowledge_project_id(ctx, args)?;
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut stmt=conn.prepare("SELECT l.id,l.name,g.readAllowed,g.writeAllowed,g.deleteAllowed FROM knowledge_library l JOIN project_library_grant g ON g.libraryId=l.id WHERE g.projectId=?1 AND l.enabled=1 AND (g.readAllowed=1 OR g.writeAllowed=1 OR g.deleteAllowed=1) ORDER BY l.name").map_err(|e|e.to_string())?;
-    let rows=stmt.query_map([&project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,r.get::<_,bool>(4)?))).map_err(|e|e.to_string())?;
-    let mut libraries=vec![];let mut grants=serde_json::Map::new();let mut permissions=serde_json::Map::new();
-    for row in rows{let(id,name,read,write,delete)=row.map_err(|e|e.to_string())?;libraries.push(json!({"id":id,"name":name}));grants.insert(id.clone(),json!(read));permissions.insert(id,json!({"readAllowed":read,"writeAllowed":write,"deleteAllowed":delete}));}
+    let rows = stmt
+        .query_map([&project], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut libraries = vec![];
+    let mut grants = serde_json::Map::new();
+    let mut permissions = serde_json::Map::new();
+    for row in rows {
+        let (id, name, read, write, delete) = row.map_err(|e| e.to_string())?;
+        libraries.push(json!({"id":id,"name":name}));
+        grants.insert(id.clone(), json!(read));
+        permissions.insert(
+            id,
+            json!({"readAllowed":read,"writeAllowed":write,"deleteAllowed":delete}),
+        );
+    }
     Ok(json!({"libraries":libraries,"grants":grants,"permissions":permissions,"projectId":project}))
 }
 
@@ -2790,16 +3568,25 @@ fn tool_create_kb(_ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         let conn = guard.as_ref().ok_or("db not initialized")?;
         crate::commands::general::knowledge_root(conn)?
     };
-    create_kb_at(&base,args)
+    create_kb_at(&base, args)
 }
 
-fn create_kb_at(base:&Path,args:&Value)->Result<Value,String> {
+fn create_kb_at(base: &Path, args: &Value) -> Result<Value, String> {
     let name = req_str(args, "name")?;
     let clean = sanitize_filename(&name);
     let mut dir = base.join(&clean);
     let mut n = 2;
     // create-only：空目录也不能复用，否则可借创建工具为既有库自授权。
-    loop {match std::fs::create_dir(&dir){Ok(())=>break,Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>{dir=base.join(format!("{clean}-{n}"));n+=1;},Err(e)=>return Err(format!("创建知识库目录失败：{e}"))}}
+    loop {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                dir = base.join(format!("{clean}-{n}"));
+                n += 1;
+            }
+            Err(e) => return Err(format!("创建知识库目录失败：{e}")),
+        }
+    }
 
     let kb_id = crate::commands::knowledge::kb_save_inner(&name, &dir.to_string_lossy())?;
     // A newly created library starts ungranted. Access is an owner decision.
@@ -2823,17 +3610,22 @@ fn tool_list_servers() -> Result<Value, String> {
             "id":r.get::<_,String>(0)?, "name":r.get::<_,String>(1)?, "host":r.get::<_,String>(2)?,
             "port":r.get::<_,i64>(3)?, "username":r.get::<_,String>(4)?, "authType":r.get::<_,String>(5)?, "groupTag":r.get::<_,Option<String>>(6)?
         }))).map_err(|e|e.to_string())?;
-        rows.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
     };
     for server in &mut servers {
-        server["connected"] = json!(crate::commands::servers::is_host_connected(server["id"].as_str().ok_or("主机ID缺失")?));
+        server["connected"] = json!(crate::commands::servers::is_host_connected(
+            server["id"].as_str().ok_or("主机ID缺失")?
+        ));
     }
     Ok(json!({"servers":servers}))
 }
 
 fn tool_save_server(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let draft = crate::commands::servers::HostDraft {
-        id: str_arg(args, "serverId").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+        id: str_arg(args, "serverId")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty()),
         name: req_str(args, "name")?,
         host: req_str(args, "host")?,
         port: args
@@ -2874,29 +3666,35 @@ fn tool_fs_read(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }))
 }
 
-fn knowledge_project_id(ctx:&ToolContext,args:&Value)->Result<String,String>{
-    if let Some(bound)=ctx.project_id.as_deref(){
-        if args.get("projectId").and_then(Value::as_str).is_some_and(|p|p.trim()!=bound){return Err("KNOWLEDGE_DENIED: 参数项目与会话绑定不一致".into());}
+fn knowledge_project_id(ctx: &ToolContext, args: &Value) -> Result<String, String> {
+    if let Some(bound) = ctx.project_id.as_deref() {
+        if args
+            .get("projectId")
+            .and_then(Value::as_str)
+            .is_some_and(|p| p.trim() != bound)
+        {
+            return Err("KNOWLEDGE_DENIED: 参数项目与会话绑定不一致".into());
+        }
         return Ok(bound.to_string());
     }
     Err("KNOWLEDGE_DENIED: 知识工具需要宿主绑定项目".into())
 }
 /// CR-117: all knowledge tools share the verified gateway and bounded responses.
 fn tool_knowledge_list(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project=knowledge_project_id(ctx,args)?;
-    crate::commands::knowledge::ai_gateway(&project,"knowledge.list",args)
+    let project = knowledge_project_id(ctx, args)?;
+    crate::commands::knowledge::ai_gateway(&project, "knowledge.list", args)
 }
 fn tool_knowledge_search(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project=knowledge_project_id(ctx,args)?;
-    crate::commands::knowledge::ai_gateway(&project,"knowledge.search",args)
+    let project = knowledge_project_id(ctx, args)?;
+    crate::commands::knowledge::ai_gateway(&project, "knowledge.search", args)
 }
 fn tool_knowledge_read(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project=knowledge_project_id(ctx,args)?;
-    crate::commands::knowledge::ai_gateway(&project,"knowledge.read",args)
+    let project = knowledge_project_id(ctx, args)?;
+    crate::commands::knowledge::ai_gateway(&project, "knowledge.read", args)
 }
 fn tool_knowledge_read_many(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
-    let project=knowledge_project_id(ctx,args)?;
-    crate::commands::knowledge::ai_gateway(&project,"knowledge.read_many",args)
+    let project = knowledge_project_id(ctx, args)?;
+    crate::commands::knowledge::ai_gateway(&project, "knowledge.read_many", args)
 }
 /// CR-137：知识卡片只读工具（search / card / hub）。项目侧只返回已确认卡片与断言边。
 fn tool_knowledge_cards(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
@@ -2937,7 +3735,11 @@ fn tool_knowledge_cards(ctx: &ToolContext, args: &Value) -> Result<Value, String
         "card" => {
             let card_id = req_str(args, "cardId")?;
             let graph = cards::graph(&conn, &library, Some(&project))?;
-            let card = graph.cards.iter().find(|card| card.card_id == card_id).ok_or("KNOWLEDGE_CARD_NOT_FOUND：卡片不存在或未确认")?;
+            let card = graph
+                .cards
+                .iter()
+                .find(|card| card.card_id == card_id)
+                .ok_or("KNOWLEDGE_CARD_NOT_FOUND：卡片不存在或未确认")?;
             let links: Vec<Value> = graph.links.iter()
                 .filter(|link| link.from_card_id == card_id || link.to_card_id == card_id)
                 .take(20)
@@ -2948,12 +3750,20 @@ fn tool_knowledge_cards(ctx: &ToolContext, args: &Value) -> Result<Value, String
         "hub" => {
             let hub_id = req_str(args, "hubId")?;
             let graph = cards::graph(&conn, &library, Some(&project))?;
-            let hub = graph.cards.iter().find(|card| card.card_id == hub_id).ok_or("KNOWLEDGE_CARD_NOT_FOUND：枢纽不存在或未确认")?;
+            let hub = graph
+                .cards
+                .iter()
+                .find(|card| card.card_id == hub_id)
+                .ok_or("KNOWLEDGE_CARD_NOT_FOUND：枢纽不存在或未确认")?;
             if !matches!(hub.card_type.as_str(), "method" | "concept") {
                 return Err("KNOWLEDGE_CARD_NOT_HUB：该卡片不是枢纽卡".into());
             }
-            let members: Vec<Value> = graph.cards.iter()
-                .filter(|card| card.hub_ids.iter().any(|id| id == &hub_id) && card.card_id != hub_id)
+            let members: Vec<Value> = graph
+                .cards
+                .iter()
+                .filter(|card| {
+                    card.hub_ids.iter().any(|id| id == &hub_id) && card.card_id != hub_id
+                })
                 .take(20)
                 .map(&card_json)
                 .collect();
@@ -2963,30 +3773,53 @@ fn tool_knowledge_cards(ctx: &ToolContext, args: &Value) -> Result<Value, String
     }
 }
 
-fn tool_knowledge_entities(ctx:&ToolContext,args:&Value)->Result<Value,String>{
-    let project=knowledge_project_id(ctx,args)?;
-    let library=args.get("libraryId").or_else(||args.get("libId")).and_then(Value::as_str).ok_or("缺少libraryId")?;
-    if library.trim().is_empty(){return Err("缺少libraryId".into());}
-    let mut selectors=args.as_object().cloned().ok_or("实体图参数须为对象")?;
-    for key in ["libraryId","libId","projectId"]{selectors.remove(key);}
-    let query:crate::commands::knowledge::entities::EntityQueryAi=serde_json::from_value(Value::Object(selectors)).map_err(|e|format!("实体图查询参数无效: {e}"))?;
-    let result=crate::commands::knowledge::entities::knowledge_graph_ai_query(&project,library,&query)?;
-    let value=serde_json::to_value(result).map_err(|e|e.to_string())?;
-    if serde_json::to_vec(&value).map_err(|e|e.to_string())?.len()>16*1024{return Err("实体图响应超过16KiB预算".into());}
+fn tool_knowledge_entities(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let project = knowledge_project_id(ctx, args)?;
+    let library = args
+        .get("libraryId")
+        .or_else(|| args.get("libId"))
+        .and_then(Value::as_str)
+        .ok_or("缺少libraryId")?;
+    if library.trim().is_empty() {
+        return Err("缺少libraryId".into());
+    }
+    let mut selectors = args.as_object().cloned().ok_or("实体图参数须为对象")?;
+    for key in ["libraryId", "libId", "projectId"] {
+        selectors.remove(key);
+    }
+    let query: crate::commands::knowledge::entities::EntityQueryAi =
+        serde_json::from_value(Value::Object(selectors))
+            .map_err(|e| format!("实体图查询参数无效: {e}"))?;
+    let result =
+        crate::commands::knowledge::entities::knowledge_graph_ai_query(&project, library, &query)?;
+    let value = serde_json::to_value(result).map_err(|e| e.to_string())?;
+    if serde_json::to_vec(&value).map_err(|e| e.to_string())?.len() > 16 * 1024 {
+        return Err("实体图响应超过16KiB预算".into());
+    }
     Ok(value)
 }
-fn tool_knowledge_mutate(ctx: &ToolContext, operation: &str, args: &Value) -> Result<Value, String> {
+fn tool_knowledge_mutate(
+    ctx: &ToolContext,
+    operation: &str,
+    args: &Value,
+) -> Result<Value, String> {
     let project = knowledge_project_id(ctx, args)?;
     crate::commands::knowledge::ai::mutate(&project, operation, args)
 }
 
 fn tool_knowledge_operation_status(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let project = knowledge_project_id(ctx, args)?;
-    crate::commands::knowledge::ai::operation_status(&project, &req_str(args, "libraryId")?, &req_str(args, "requestId")?)
+    crate::commands::knowledge::ai::operation_status(
+        &project,
+        &req_str(args, "libraryId")?,
+        &req_str(args, "requestId")?,
+    )
 }
 
 fn approval_session(ctx: &ToolContext) -> Result<&str, String> {
-    ctx.session_id.as_deref().filter(|id| !id.trim().is_empty())
+    ctx.session_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| "服务器操作审批要求可信会话绑定".into())
 }
 
@@ -3015,8 +3848,11 @@ pub(crate) fn submit_host_ssh_approval_on(
         return Err("工具组未加载或会话范围不允许使用工具：ssh_exec".into());
     }
     let (feature, runner, mode): (Option<String>, Option<String>, Option<String>) = conn
-        .query_row("SELECT featureId,runner,permissionMode FROM session WHERE id=?1", [session],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .query_row(
+            "SELECT featureId,runner,permissionMode FROM session WHERE id=?1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
         .map_err(|_| "可信会话不存在或已删除".to_string())?;
     if feature != ctx.execution_feature_id {
         return Err("服务器审批 Feature 绑定已变化".into());
@@ -3039,13 +3875,21 @@ pub(crate) fn submit_host_ssh_approval_on(
         return Err("请使用对应的受管操作准备工具提交审批".into());
     }
     let request_id = crate::commands::servers::approvals::create_chat_scoped(
-        conn, &host_id, &command, ctx.project_id.as_deref(), session,
-        turn_id, tool_id, crate::models::now_ms(),
+        conn,
+        &host_id,
+        &command,
+        ctx.project_id.as_deref(),
+        session,
+        turn_id,
+        tool_id,
+        crate::models::now_ms(),
     )?;
-    Ok(json!({"needsApproval":true,"status":"pending","requestId":request_id,
+    Ok(
+        json!({"needsApproval":true,"status":"pending","requestId":request_id,
         "risk":crate::commands::servers::classify_command_risk(&command),
         "command":command,"hostId":host_id,
-        "note":"命令尚未执行。等待来源会话对同一请求审批及实际执行回执；不得重放该操作。"}))
+        "note":"命令尚未执行。等待来源会话对同一请求审批及实际执行回执；不得重放该操作。"}),
+    )
 }
 
 /// Every AI shell command is only a proposal. Classification is display metadata.
@@ -3062,7 +3906,10 @@ fn tool_ssh_exec(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }
     let risk = crate::commands::servers::classify_command_risk(&command);
     let request_id = crate::commands::servers::submit_tool_approval_scoped(
-        &host_id, &command, ctx.project_id.as_deref(), session,
+        &host_id,
+        &command,
+        ctx.project_id.as_deref(),
+        session,
     )?;
     Ok(json!({
 
@@ -3083,7 +3930,10 @@ fn tool_ssh_exec_status(ctx: &ToolContext, args: &Value) -> Result<Value, String
     let request_id = req_str(args, "requestId")?;
     let guard = db::conn()?;
     crate::commands::servers::approvals::status_view_scoped(
-        guard.as_ref().ok_or("db not initialized")?, &request_id, ctx.project_id.as_deref(), session,
+        guard.as_ref().ok_or("db not initialized")?,
+        &request_id,
+        ctx.project_id.as_deref(),
+        session,
     )
 }
 
@@ -3091,11 +3941,19 @@ fn tool_ssh_exec_status(ctx: &ToolContext, args: &Value) -> Result<Value, String
 /// `panelRequest.ts` 执行；本工具不写文件、不联网、不扩授权。
 fn tool_open_panel(args: &Value) -> Result<Value, String> {
     let kind = req_str(args, "kind")?;
-    if !matches!(kind.as_str(), "file" | "requirement" | "knowledge" | "office-file") {
-        return Err(format!("不支持的面板类型：{kind}（可选 file/requirement/knowledge/office-file）"));
+    if !matches!(
+        kind.as_str(),
+        "file" | "requirement" | "knowledge" | "office-file"
+    ) {
+        return Err(format!(
+            "不支持的面板类型：{kind}（可选 file/requirement/knowledge/office-file）"
+        ));
     }
     let key = req_str(args, "key")?;
-    let title = str_arg(args, "title").map(str::trim).filter(|v| !v.is_empty()).unwrap_or(&key);
+    let title = str_arg(args, "title")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&key);
     Ok(json!({
         "requested": true,
         "kind": kind,
@@ -3108,14 +3966,26 @@ fn tool_open_panel(args: &Value) -> Result<Value, String> {
 // ---------- 测试 ----------
 
 /// CR-141：付费请求前固定授权，生成后只登记服务实际保存的文件。
-fn tool_generate_image(ctx: &ToolContext, args: &Value, boundary: ToolBoundary, scope_token: Option<&str>) -> Result<Value, String> {
+fn tool_generate_image(
+    ctx: &ToolContext,
+    args: &Value,
+    boundary: ToolBoundary,
+    scope_token: Option<&str>,
+) -> Result<Value, String> {
     let prompt = str_arg(args, "prompt").ok_or("缺少 prompt")?;
     let model = str_arg(args, "model");
     let size = str_arg(args, "size");
     let quality = str_arg(args, "quality");
-    let n = args.get("n").and_then(Value::as_u64).map(|value| value.clamp(1, 4) as u32);
+    let n = args
+        .get("n")
+        .and_then(Value::as_u64)
+        .map(|value| value.clamp(1, 4) as u32);
     let authorization = if super::image_artifacts::requires_scope(ctx) {
-        Some(super::image_artifacts::authorize_generate_with_token(ctx, boundary != ToolBoundary::Stdio, scope_token)?)
+        Some(super::image_artifacts::authorize_generate_with_token(
+            ctx,
+            boundary != ToolBoundary::Stdio,
+            scope_token,
+        )?)
     } else {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -3124,21 +3994,41 @@ fn tool_generate_image(ctx: &ToolContext, args: &Value, boundary: ToolBoundary, 
         }
         None
     };
-    let result = crate::commands::image_gen::run_generate(&ctx.data_dir, prompt, model, size, quality, n)?;
-    let registration = authorization.as_ref().map(|scope| super::image_artifacts::register_generated(ctx, &result.artifacts, scope));
+    let result =
+        crate::commands::image_gen::run_generate(&ctx.data_dir, prompt, model, size, quality, n)?;
+    let registration = authorization
+        .as_ref()
+        .map(|scope| super::image_artifacts::register_generated(ctx, &result.artifacts, scope));
     Ok(image_generation_receipt(result, registration))
 }
 
-fn image_generation_receipt(result: super::image_gen::ImageResult, registration: Option<Result<Vec<Value>, String>>) -> Value {
-    let retained = || result.artifacts.iter().map(|artifact| json!(artifact)).collect::<Vec<_>>();
+fn image_generation_receipt(
+    result: super::image_gen::ImageResult,
+    registration: Option<Result<Vec<Value>, String>>,
+) -> Value {
+    let retained = || {
+        result
+            .artifacts
+            .iter()
+            .map(|artifact| json!(artifact))
+            .collect::<Vec<_>>()
+    };
     let (images, status, registration_error) = match registration {
         Some(Ok(images)) => (images, "registered", None),
         Some(Err(error)) => (retained(), "registration_failed", Some(error)),
         None => (retained(), "not_project_bound", None),
     };
-    let markdown: Vec<String> = result.images.iter()
+    let markdown: Vec<String> = result
+        .images
+        .iter()
         .enumerate()
-        .map(|(index, path)| format!("![生成的图片 {}](<{}>)", index + 1, markdown_image_path(path)))
+        .map(|(index, path)| {
+            format!(
+                "![生成的图片 {}](<{}>)",
+                index + 1,
+                markdown_image_path(path)
+            )
+        })
         .collect();
     let count = images.len();
     let summary = match status {
@@ -3161,9 +4051,13 @@ fn image_generation_receipt(result: super::image_gen::ImageResult, registration:
 }
 
 fn markdown_image_path(path: &str) -> String {
-    super::image_artifacts::display_path(path).replace('\\', "/")
-        .replace('%', "%25").replace('<', "%3C").replace('>', "%3E")
-        .replace('\n', "%0A").replace('\r', "%0D")
+    super::image_artifacts::display_path(path)
+        .replace('\\', "/")
+        .replace('%', "%25")
+        .replace('<', "%3C")
+        .replace('>', "%3E")
+        .replace('\n', "%0A")
+        .replace('\r', "%0D")
 }
 
 /// CR-086：读取技能正文；无 name 时列出已启用技能，便于 AI 自发现。
@@ -3192,7 +4086,11 @@ mod tests {
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":12}}),
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":201}}),
         ];
-        let lines = inputs.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        let lines = inputs
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
         let (send, receive) = std::sync::mpsc::sync_channel(4);
         let registry = StdioRequests::default();
         read_approval_aware_stdio(std::io::Cursor::new(lines), &registry, &send).unwrap();
@@ -3205,7 +4103,8 @@ mod tests {
         assert!(receive.try_recv().is_err());
 
         let duplicate = inputs[0].to_string();
-        let error = read_approval_aware_stdio(std::io::Cursor::new(duplicate), &registry, &send).unwrap_err();
+        let error = read_approval_aware_stdio(std::io::Cursor::new(duplicate), &registry, &send)
+            .unwrap_err();
         assert!(error.contains("重复请求身份"));
         assert!(receive.try_recv().is_err());
     }
@@ -3219,7 +4118,11 @@ mod tests {
             json!({"jsonrpc":"2.0","id":21,"method":"tools/call"}),
             json!({"jsonrpc":"2.0","id":22,"method":"tools/call"}),
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":21}}),
-        ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
         read_approval_aware_stdio(std::io::Cursor::new(lines), &registry, &send).unwrap();
         let cancelled = receive.try_recv().ok().unwrap().ok().unwrap();
         let connection_closed = receive.try_recv().ok().unwrap().ok().unwrap();
@@ -3227,27 +4130,50 @@ mod tests {
         assert!(registry.disconnected.load(Ordering::Acquire));
         assert!(cancelled.cancelled.load(Ordering::Acquire));
         assert!(!connection_closed.cancelled.load(Ordering::Acquire));
-        assert_eq!(require_stdio_call_state(Some(&cancelled.cancelled), Some(&registry.disconnected)).unwrap_err(),
-            "MCP调用已结束或取消，工具未执行");
-        assert_eq!(require_stdio_call_state(Some(&connection_closed.cancelled), Some(&registry.disconnected)).unwrap_err(),
-            "MCP连接已关闭，工具未执行");
+        assert_eq!(
+            require_stdio_call_state(Some(&cancelled.cancelled), Some(&registry.disconnected))
+                .unwrap_err(),
+            "MCP调用已结束或取消，工具未执行"
+        );
+        assert_eq!(
+            require_stdio_call_state(
+                Some(&connection_closed.cancelled),
+                Some(&registry.disconnected)
+            )
+            .unwrap_err(),
+            "MCP连接已关闭，工具未执行"
+        );
     }
 
     #[test]
     fn cr141_cancelled_rpc_never_reaches_an_unknown_or_writing_tool() {
         let cancelled = std::sync::atomic::AtomicBool::new(true);
-        let context = ToolContext { project_id: None, data_dir: PathBuf::new(),
-            execution_feature_id: None, session_id: None };
-        let result = call_tool_with_cancel(&context, "create_project", &json!({}), Some(&cancelled));
+        let context = ToolContext {
+            project_id: None,
+            data_dir: PathBuf::new(),
+            execution_feature_id: None,
+            session_id: None,
+        };
+        let result =
+            call_tool_with_cancel(&context, "create_project", &json!({}), Some(&cancelled));
         assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], "MCP调用已结束或取消，工具未执行");
+        assert_eq!(
+            result["content"][0]["text"],
+            "MCP调用已结束或取消，工具未执行"
+        );
         let result = call_tool_with_cancel(&context, "unknown_tool", &json!({}), Some(&cancelled));
-        assert_eq!(result["content"][0]["text"], "MCP调用已结束或取消，工具未执行");
+        assert_eq!(
+            result["content"][0]["text"],
+            "MCP调用已结束或取消，工具未执行"
+        );
     }
 
     #[test]
     fn cr141_rpc_cancelled_while_waiting_for_database_never_starts_a_new_write() {
-        use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
         let db = TestDb::new("cr141-cancel-db-wait");
         let context = ctx(&db, None);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -3257,25 +4183,46 @@ mod tests {
         let worker = std::thread::spawn(move || {
             require_stdio_call_active(Some(&worker_cancel)).unwrap();
             entered.send(()).unwrap();
-            call_tool_after_active_entry(&context, "create_project", &json!({
-                "name":"cancelled-before-write", "kind":"code", "rootUri":"D:/synthetic/cancelled-project"
-            }), Some(&worker_cancel), None)
+            call_tool_after_active_entry(
+                &context,
+                "create_project",
+                &json!({
+                    "name":"cancelled-before-write", "kind":"code", "rootUri":"D:/synthetic/cancelled-project"
+                }),
+                Some(&worker_cancel),
+                None,
+            )
         });
-        started.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        started
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
         cancelled.store(true, Ordering::Release);
         drop(guard);
         let result = worker.join().unwrap();
         assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], "MCP调用已结束或取消，工具未执行");
+        assert_eq!(
+            result["content"][0]["text"],
+            "MCP调用已结束或取消，工具未执行"
+        );
         let guard = crate::db::conn().unwrap();
-        let count: i64 = guard.as_ref().unwrap().query_row(
-            "SELECT count(*) FROM project WHERE name='cancelled-before-write'", [], |row| row.get(0)).unwrap();
+        let count: i64 = guard
+            .as_ref()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM project WHERE name='cancelled-before-write'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 0);
     }
 
     #[test]
     fn cr141_stdio_two_approvals_wait_independently_and_keep_rpc_ids() {
-        use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
         use std::time::Duration;
         let registry = Arc::new(StdioRequests::default());
         let (send, receive) = std::sync::mpsc::sync_channel(8);
@@ -3290,21 +4237,28 @@ mod tests {
         read_approval_aware_stdio(std::io::Cursor::new(messages), &registry, &send).unwrap();
         let active = registry.clone();
         let released = release_second.clone();
-        let dispatch = std::thread::spawn(move || dispatch_approval_aware_stdio(receive, &active, &responses, |message, cancelled| {
-            let id = message["id"].as_str().unwrap();
-            if id != "ping" {
-                entered.send(id.to_owned()).unwrap();
-                while !cancelled.load(Ordering::Acquire) && !(id == "two" && released.load(Ordering::Acquire)) {
-                    std::thread::sleep(Duration::from_millis(2));
+        let dispatch = std::thread::spawn(move || {
+            dispatch_approval_aware_stdio(receive, &active, &responses, |message, cancelled| {
+                let id = message["id"].as_str().unwrap();
+                if id != "ping" {
+                    entered.send(id.to_owned()).unwrap();
+                    while !cancelled.load(Ordering::Acquire)
+                        && !(id == "two" && released.load(Ordering::Acquire))
+                    {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
                 }
-            }
-            Some(json!({"jsonrpc":"2.0","id":id,"result":{"cancelled":cancelled.load(Ordering::Acquire)}}))
-        }));
+                Some(
+                    json!({"jsonrpc":"2.0","id":id,"result":{"cancelled":cancelled.load(Ordering::Acquire)}}),
+                )
+            })
+        });
         let first_started = started.recv_timeout(Duration::from_secs(2));
         let second_started = started.recv_timeout(Duration::from_secs(2));
         let ping = output.recv_timeout(Duration::from_secs(2));
         let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"one"}});
-        read_approval_aware_stdio(std::io::Cursor::new(cancel.to_string()), &registry, &send).unwrap();
+        read_approval_aware_stdio(std::io::Cursor::new(cancel.to_string()), &registry, &send)
+            .unwrap();
         let first = output.recv_timeout(Duration::from_secs(2));
         let second_still_waiting = output.try_recv().is_err();
         release_second.store(true, Ordering::Release);
@@ -3337,69 +4291,161 @@ mod tests {
         let conn = guard.as_ref().unwrap();
         cr111_trusted_fixture_host(conn, "cr141-host");
         crate::commands::servers::deployment::migrate(conn).unwrap();
-        let count = || conn.query_row("SELECT count(*) FROM tool_approval", [], |row| row.get::<_,i64>(0)).unwrap();
+        let count = || {
+            conn.query_row("SELECT count(*) FROM tool_approval", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
 
-        for (runner, mode) in [("platform", "platform:readonly"), ("platform", "platform:plan"),
-            ("cli", "readonly"), ("cli", "plan"), ("cli", "future-mode")] {
-            conn.execute("UPDATE session SET runner=?2,permissionMode=?3 WHERE id=?1",
-                rusqlite::params![session, runner, mode]).unwrap();
-            let error = submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap_err();
-            assert!(error.contains("PERMISSION_MODE_DENIED"), "{runner}/{mode}: {error}");
+        for (runner, mode) in [
+            ("platform", "platform:readonly"),
+            ("platform", "platform:plan"),
+            ("cli", "readonly"),
+            ("cli", "plan"),
+            ("cli", "future-mode"),
+        ] {
+            conn.execute(
+                "UPDATE session SET runner=?2,permissionMode=?3 WHERE id=?1",
+                rusqlite::params![session, runner, mode],
+            )
+            .unwrap();
+            let error =
+                submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool")
+                    .unwrap_err();
+            assert!(
+                error.contains("PERMISSION_MODE_DENIED"),
+                "{runner}/{mode}: {error}"
+            );
             assert_eq!(count(), 0);
         }
-        conn.execute("UPDATE session SET runner='platform',permissionMode='platform:limited' WHERE id=?1", [session]).unwrap();
+        conn.execute(
+            "UPDATE session SET runner='platform',permissionMode='platform:limited' WHERE id=?1",
+            [session],
+        )
+        .unwrap();
         for key in ["sessionId", "turnId", "toolId", "permission", "approved"] {
             let mut forged = args.clone();
             forged[key] = json!("forged");
-            assert!(submit_host_ssh_approval_on(conn, &context, &forged, "host-turn", "host-tool").is_err(), "{key}");
+            assert!(
+                submit_host_ssh_approval_on(conn, &context, &forged, "host-turn", "host-tool")
+                    .is_err(),
+                "{key}"
+            );
         }
         let mut mismatched = context.clone();
         mismatched.execution_feature_id = Some("FEAT-forged".into());
-        assert!(submit_host_ssh_approval_on(conn, &mismatched, &args, "host-turn", "host-tool").is_err());
+        assert!(
+            submit_host_ssh_approval_on(conn, &mismatched, &args, "host-turn", "host-tool")
+                .is_err()
+        );
         mismatched = context.clone();
         mismatched.project_id = None;
-        assert!(submit_host_ssh_approval_on(conn, &mismatched, &args, "host-turn", "host-tool").is_err());
-        for command in ["nestcraft-software:plan:hash", "  nestcraft-managed:upload:hash"] {
-            assert!(submit_host_ssh_approval_on(conn, &context, &json!({"hostId":"cr141-host","command":command}), "host-turn", "host-tool").is_err());
+        assert!(
+            submit_host_ssh_approval_on(conn, &mismatched, &args, "host-turn", "host-tool")
+                .is_err()
+        );
+        for command in [
+            "nestcraft-software:plan:hash",
+            "  nestcraft-managed:upload:hash",
+        ] {
+            assert!(submit_host_ssh_approval_on(
+                conn,
+                &context,
+                &json!({"hostId":"cr141-host","command":command}),
+                "host-turn",
+                "host-tool"
+            )
+            .is_err());
         }
         conn.execute("INSERT INTO capability(id,kind,name,enabled,createdAt) VALUES('cr141-ssh-off','tool','ssh-exec',0,1)", []).unwrap();
-        assert!(submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap_err().contains("已在设置中停用"));
-        conn.execute("UPDATE capability SET enabled=1 WHERE id='cr141-ssh-off'", []).unwrap();
+        assert!(
+            submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool")
+                .unwrap_err()
+                .contains("已在设置中停用")
+        );
+        conn.execute(
+            "UPDATE capability SET enabled=1 WHERE id='cr141-ssh-off'",
+            [],
+        )
+        .unwrap();
         conn.execute("INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','0',1)", []).unwrap();
-        assert!(submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap_err().contains("AI 工作台工具已在设置中停用"));
-        conn.execute("UPDATE setting_default SET value='1' WHERE scope='global' AND key='aiTools.enabled'", []).unwrap();
+        assert!(
+            submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool")
+                .unwrap_err()
+                .contains("AI 工作台工具已在设置中停用")
+        );
+        conn.execute(
+            "UPDATE setting_default SET value='1' WHERE scope='global' AND key='aiTools.enabled'",
+            [],
+        )
+        .unwrap();
         assert_eq!(count(), 0);
 
-        let result = submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap();
+        let result =
+            submit_host_ssh_approval_on(conn, &context, &args, "host-turn", "host-tool").unwrap();
         assert_eq!(result["status"], "pending");
         assert_eq!(result["needsApproval"], true);
         let identity: (String,String,String,String,Option<i64>) = conn.query_row(
             "SELECT sessionId,sourceTurnId,sourceToolCallId,status,dispatchedAt FROM tool_approval WHERE id=?1",
             [result["requestId"].as_str().unwrap()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).unwrap();
-        assert_eq!(identity, (session.into(), "host-turn".into(), "host-tool".into(), "pending".into(), None));
+        assert_eq!(
+            identity,
+            (
+                session.into(),
+                "host-turn".into(),
+                "host-tool".into(),
+                "pending".into(),
+                None
+            )
+        );
         assert_eq!(count(), 1);
     }
 
     #[test]
     fn cr141_image_tool_schemas_accept_only_references_and_project_relative_target() {
         for name in ["image_artifact_read", "image_artifact_export"] {
-            let def = workbench_tools().into_iter().find(|def| def.name == name).unwrap();
+            let def = workbench_tools()
+                .into_iter()
+                .find(|def| def.name == name)
+                .unwrap();
             assert_eq!(def.schema["additionalProperties"], false);
-            for key in ["sessionId", "agentId", "turnId", "cwd", "sourcePath", "approved", "permission"] {
+            for key in [
+                "sessionId",
+                "agentId",
+                "turnId",
+                "cwd",
+                "sourcePath",
+                "approved",
+                "permission",
+            ] {
                 let mut args = json!({"artifactRef":"image-00000000000000000000000000000000"});
-                if name.ends_with("export") { args["path"] = json!("images/result.png"); }
+                if name.ends_with("export") {
+                    args["path"] = json!("images/result.png");
+                }
                 args[key] = json!("forged");
-                assert!(validate_tool_arguments(name, &args).is_err(), "{name}/{key}");
+                assert!(
+                    validate_tool_arguments(name, &args).is_err(),
+                    "{name}/{key}"
+                );
             }
         }
-        assert!(validate_tool_arguments("image_artifact_read", &json!({"artifactRef":"image-00000000000000000000000000000000"})).is_ok());
+        assert!(validate_tool_arguments(
+            "image_artifact_read",
+            &json!({"artifactRef":"image-00000000000000000000000000000000"})
+        )
+        .is_ok());
         assert!(validate_tool_arguments("image_artifact_export", &json!({"artifactRef":"image-00000000000000000000000000000000","path":"images/result.png"})).is_ok());
         assert!(!is_write_tool("image_artifact_read"));
         assert!(is_write_tool("image_artifact_export"));
         for name in ["image_artifact_read", "image_artifact_export"] {
-            assert!(crate::commands::tool_groups::TOOL_GROUPS.iter().any(|group| group.id == "media" && group.tools.contains(&name)));
+            assert!(crate::commands::tool_groups::TOOL_GROUPS
+                .iter()
+                .any(|group| group.id == "media" && group.tools.contains(&name)));
             let id = format!("workbench.{name}");
-            assert!(crate::commands::capabilities::BUILTIN_TOOLS.iter().any(|entry| entry.0 == id));
+            assert!(crate::commands::capabilities::BUILTIN_TOOLS
+                .iter()
+                .any(|entry| entry.0 == id));
         }
     }
 
@@ -3407,12 +4453,22 @@ mod tests {
     fn cr141_registration_failure_preserves_real_images_and_does_not_suggest_regeneration() {
         let result = super::super::image_gen::ImageResult {
             images: vec!["D:/data/image.webp".into()],
-            artifacts: vec![super::super::image_gen::ImageArtifact {file_path:"D:/data/image.webp".into(),mime:"image/webp".into(),byte_size:64,width:Some(1),height:Some(1),sha256:"actual-digest".into()}],
+            artifacts: vec![super::super::image_gen::ImageArtifact {
+                file_path: "D:/data/image.webp".into(),
+                mime: "image/webp".into(),
+                byte_size: 64,
+                width: Some(1),
+                height: Some(1),
+                sha256: "actual-digest".into(),
+            }],
             model: Some("configured/image-model".into()),
             params_used: json!({"size":"1024x1024"}),
             ..Default::default()
         };
-        let failed = image_generation_receipt(result.clone(), Some(Err("IMAGE_ARTIFACT_SCOPE_DENIED".into())));
+        let failed = image_generation_receipt(
+            result.clone(),
+            Some(Err("IMAGE_ARTIFACT_SCOPE_DENIED".into())),
+        );
         assert_eq!(failed["artifactRegistration"], "registration_failed");
         assert_eq!(failed["generationCompleted"], true);
         assert_eq!(failed["registrationError"], "IMAGE_ARTIFACT_SCOPE_DENIED");
@@ -3430,37 +4486,69 @@ mod tests {
         let legacy = image_generation_receipt(result, None);
         assert_eq!(legacy["artifactRegistration"], "not_project_bound");
         assert_eq!(legacy["images"][0]["mime"], "image/webp");
-        assert_eq!(markdown_image_path(r"\\?\D:\data\photo 1.png"), "D:/data/photo 1.png");
-        assert_eq!(markdown_image_path(r"\\?\UNC\host\share\photo.png"), "//host/share/photo.png");
+        assert_eq!(
+            markdown_image_path(r"\\?\D:\data\photo 1.png"),
+            "D:/data/photo 1.png"
+        );
+        assert_eq!(
+            markdown_image_path(r"\\?\UNC\host\share\photo.png"),
+            "//host/share/photo.png"
+        );
     }
 
     #[test]
     fn cr141_image_catalog_requires_project_binding_and_current_switches() {
         let db = TestDb::new("cr141-image-catalog");
         let ctx = ctx(&db, None);
-        assert!(!list_tools(&ctx).unwrap().iter().any(|tool| tool["name"] == "image_artifact_read"));
+        assert!(!list_tools(&ctx)
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "image_artifact_read"));
         let project = db.dir.join("project");
         std::fs::create_dir(&project).unwrap();
-        let (_, created) = call(&ctx, "create_project", json!({"name":"scope","kind":"work","rootUri":project.to_string_lossy()}));
+        let (_, created) = call(
+            &ctx,
+            "create_project",
+            json!({"name":"scope","kind":"work","rootUri":project.to_string_lossy()}),
+        );
         let project_id = created["projectId"].as_str().unwrap();
         {
             let guard = db::conn().unwrap();
             guard.as_ref().unwrap().execute("INSERT INTO session(id,title,runner,projectId,permissionMode,createdAt,updatedAt) VALUES('scope-parent','fixture','cli',?1,'full',1,1)", [project_id]).unwrap();
         }
-        let bound = ToolContext {project_id:Some(project_id.into()),session_id:Some("scope-parent".into()),..ctx.clone()};
-        assert!(list_tools(&bound).unwrap().iter().any(|tool| tool["name"] == "image_artifact_read"));
+        let bound = ToolContext {
+            project_id: Some(project_id.into()),
+            session_id: Some("scope-parent".into()),
+            ..ctx.clone()
+        };
+        assert!(list_tools(&bound)
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "image_artifact_read"));
         {
             let guard = db::conn().unwrap();
             let conn = guard.as_ref().unwrap();
             conn.execute("INSERT INTO capability(id,kind,name,enabled,createdAt) VALUES('image-disabled','tool','workbench.image_artifact_read',0,1)", []).unwrap();
         }
-        assert!(!list_tools(&bound).unwrap().iter().any(|tool| tool["name"] == "image_artifact_read"));
-        assert!(list_tools(&bound).unwrap().iter().any(|tool| tool["name"] == "image_artifact_export"));
+        assert!(!list_tools(&bound)
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "image_artifact_read"));
+        assert!(list_tools(&bound)
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "image_artifact_export"));
         {
             let guard = db::conn().unwrap();
             guard.as_ref().unwrap().execute("INSERT OR REPLACE INTO image_gen_config(id,enabled,orderJson,defaultsJson,outputDir,updatedAt) VALUES('default',0,'[]','{}','generated-images',1)", []).unwrap();
         }
-        assert!(!list_tools(&bound).unwrap().iter().any(|tool| tool["name"].as_str().is_some_and(|name| matches!(name,"generate_image"|"image_artifact_read"|"image_artifact_export"))));
+        assert!(!list_tools(&bound)
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"].as_str().is_some_and(|name| matches!(
+                name,
+                "generate_image" | "image_artifact_read" | "image_artifact_export"
+            ))));
     }
 
     #[cfg(windows)]
@@ -3474,9 +4562,13 @@ mod tests {
         let generated_dir = unbound.data_dir.join("generated-images");
         std::fs::create_dir(&project_dir).unwrap();
         std::fs::create_dir(&generated_dir).unwrap();
-        let (error, project) = call(&unbound, "create_project", json!({
-            "name":"产物夹具", "kind":"work", "rootUri":project_dir.to_string_lossy()
-        }));
+        let (error, project) = call(
+            &unbound,
+            "create_project",
+            json!({
+                "name":"产物夹具", "kind":"work", "rootUri":project_dir.to_string_lossy()
+            }),
+        );
         assert!(!error, "{project}");
         let project_id = project["projectId"].as_str().unwrap();
         let session = "image-fixture-parent";
@@ -3484,9 +4576,12 @@ mod tests {
         {
             let guard = db::conn().unwrap();
             let conn = guard.as_ref().unwrap();
-            conn.execute("INSERT INTO session(id,title,runner,projectId,permissionMode,createdAt,updatedAt)
+            conn.execute(
+                "INSERT INTO session(id,title,runner,projectId,permissionMode,createdAt,updatedAt)
                           VALUES(?1,'合成图片测试','platform',?2,'platform:full',1,1)",
-                rusqlite::params![session, project_id]).unwrap();
+                rusqlite::params![session, project_id],
+            )
+            .unwrap();
             conn.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES(?1,?2,'user','合成图片测试',1)",
                 rusqlite::params![turn, session]).unwrap();
         }
@@ -3494,44 +4589,101 @@ mod tests {
         {
             let guard = db::conn().unwrap();
             super::super::platform_turn_lifecycle::accept(
-                guard.as_ref().unwrap(), session, turn, "fixture-scope",
+                guard.as_ref().unwrap(),
+                session,
+                turn,
+                "fixture-scope",
                 super::super::platform_turn_lifecycle::owner_epoch(),
-            ).unwrap();
+            )
+            .unwrap();
         }
         running.bind_platform_user(turn);
         let bound = ToolContext {
-            project_id: Some(project_id.into()), session_id: Some(session.into()), ..unbound.clone()
+            project_id: Some(project_id.into()),
+            session_id: Some(session.into()),
+            ..unbound.clone()
         };
         let tools = catalog_rpc(&bound, "tools/list", json!({}));
-        assert!(tools["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "image_artifact_read"));
+        assert!(tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "image_artifact_read"));
 
         let source = generated_dir.join("a.png");
         let original = base64::engine::general_purpose::STANDARD
             .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgLjgPAAHUAUv3HjZaAAAAAElFTkSuQmCC").unwrap();
         std::fs::write(&source, &original).unwrap();
         let artifact = super::super::image_gen::inspect_artifact(&source).unwrap();
-        let authorization = super::super::image_artifacts::authorize_generate(&bound, true).unwrap();
-        let registered = super::super::image_artifacts::register_generated(&bound, &[artifact], &authorization).unwrap();
+        let authorization =
+            super::super::image_artifacts::authorize_generate(&bound, true).unwrap();
+        let registered =
+            super::super::image_artifacts::register_generated(&bound, &[artifact], &authorization)
+                .unwrap();
         let reference = &registered[0]["artifactRef"];
         let rpc = |context: &ToolContext, name: &str, arguments: Value| {
-            catalog_rpc(context, "tools/call", json!({"name":name,"arguments":arguments}))["result"].clone()
+            catalog_rpc(
+                context,
+                "tools/call",
+                json!({"name":name,"arguments":arguments}),
+            )["result"]
+                .clone()
         };
-        let preview = rpc(&bound, "image_artifact_read", json!({"artifactRef":reference}));
+        let preview = rpc(
+            &bound,
+            "image_artifact_read",
+            json!({"artifactRef":reference}),
+        );
         assert_eq!(preview["isError"], false, "{preview}");
         assert_eq!(preview["content"][1]["mimeType"], "image/png");
         let pixels = preview["content"][1]["data"].as_str().unwrap();
-        assert_eq!(base64::engine::general_purpose::STANDARD.decode(pixels).unwrap(), original);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(pixels)
+                .unwrap(),
+            original
+        );
         let path_guard = rpc(&bound, "fs_read", json!({"path":source.to_string_lossy()}));
         assert_eq!(path_guard["isError"], true);
-        assert_eq!(rpc(&unbound, "image_artifact_read", json!({"artifactRef":reference}))["isError"], true);
-        assert_eq!(rpc(&bound, "image_artifact_read", json!({"artifactRef":reference,"path":source.to_string_lossy()}))["isError"], true);
+        assert_eq!(
+            rpc(
+                &unbound,
+                "image_artifact_read",
+                json!({"artifactRef":reference})
+            )["isError"],
+            true
+        );
+        assert_eq!(
+            rpc(
+                &bound,
+                "image_artifact_read",
+                json!({"artifactRef":reference,"path":source.to_string_lossy()})
+            )["isError"],
+            true
+        );
 
         let export = json!({"artifactRef":reference,"path":"exported.png"});
-        assert_eq!(rpc(&bound, "image_artifact_export", export.clone())["isError"], false);
-        assert_eq!(std::fs::read(project_dir.join("exported.png")).unwrap(), original);
-        assert_eq!(rpc(&bound, "image_artifact_export", export)["isError"], true);
+        assert_eq!(
+            rpc(&bound, "image_artifact_export", export.clone())["isError"],
+            false
+        );
+        assert_eq!(
+            std::fs::read(project_dir.join("exported.png")).unwrap(),
+            original
+        );
+        assert_eq!(
+            rpc(&bound, "image_artifact_export", export)["isError"],
+            true
+        );
         drop(running);
-        assert_eq!(rpc(&bound, "image_artifact_read", json!({"artifactRef":reference}))["isError"], true);
+        assert_eq!(
+            rpc(
+                &bound,
+                "image_artifact_read",
+                json!({"artifactRef":reference})
+            )["isError"],
+            true
+        );
     }
 
     include!("ai_business_cr111_tests.rs");
@@ -3561,7 +4713,11 @@ mod tests {
             // Putting every project under ctx.data_dir would correctly forbid AI reads.
             std::fs::create_dir_all(dir.join("ai-data")).unwrap();
             db::init(&dir.join("workbench.db")).unwrap();
-            let _ = db::conn().unwrap().as_ref().unwrap().busy_timeout(std::time::Duration::from_millis(5000));
+            let _ = db::conn()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .busy_timeout(std::time::Duration::from_millis(5000));
             Self { dir, _guard: guard }
         }
     }
@@ -3590,13 +4746,21 @@ mod tests {
         let runtime = RUNTIME.get_or_init(|| stdio_ssh_runtime().unwrap());
         let resp = call_tool(ctx, name, &args);
         let is_err = resp.get("isError").and_then(Value::as_bool).unwrap_or(true);
-        let text = resp.pointer("/content/0/text").and_then(Value::as_str).unwrap_or("").to_string();
+        let text = resp
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(json!(text));
         (is_err, parsed)
     }
 
     fn catalog_rpc(ctx: &ToolContext, method: &str, params: Value) -> Value {
-        handle_line(ctx, &json!({"jsonrpc":"2.0","id":481,"method":method,"params":params}).to_string()).unwrap()
+        handle_line(
+            ctx,
+            &json!({"jsonrpc":"2.0","id":481,"method":method,"params":params}).to_string(),
+        )
+        .unwrap()
     }
 
     // CATALOG-FAILOPEN-01: all fault data belongs to disposable test databases.
@@ -3604,21 +4768,34 @@ mod tests {
     fn catalog_failclosed_lookup_preserves_absence_and_binary_overrides() {
         use rusqlite::types::Value as SqlValue;
         let c = rusqlite::Connection::open_in_memory().unwrap();
-        c.execute_batch("CREATE TABLE capability(kind TEXT, name TEXT, enabled INTEGER);").unwrap();
+        c.execute_batch("CREATE TABLE capability(kind TEXT, name TEXT, enabled INTEGER);")
+            .unwrap();
         let id = "workbench.get_context";
-        assert!(tool_enabled(&c, id), "absent override retains the builtin default");
+        assert!(
+            tool_enabled(&c, id),
+            "absent override retains the builtin default"
+        );
         for (value, expected) in [
-            (SqlValue::Integer(1), true), (SqlValue::Integer(0), false),
-            (SqlValue::Integer(2), false), (SqlValue::Integer(-1), false),
-            (SqlValue::Integer(i64::MAX), false), (SqlValue::Integer(i64::MIN), false),
+            (SqlValue::Integer(1), true),
+            (SqlValue::Integer(0), false),
+            (SqlValue::Integer(2), false),
+            (SqlValue::Integer(-1), false),
+            (SqlValue::Integer(i64::MAX), false),
+            (SqlValue::Integer(i64::MIN), false),
             (SqlValue::Text("invalid-test-value".into()), false),
-            (SqlValue::Real(0.5), false), (SqlValue::Blob(vec![1]), false),
+            (SqlValue::Real(0.5), false),
+            (SqlValue::Blob(vec![1]), false),
             (SqlValue::Null, false),
             // INTEGER affinity stores these producer-compatible values as 1 / 0.
-            (SqlValue::Text("1".into()), true), (SqlValue::Text("0".into()), false),
+            (SqlValue::Text("1".into()), true),
+            (SqlValue::Text("0".into()), false),
         ] {
             c.execute("DELETE FROM capability", []).unwrap();
-            c.execute("INSERT INTO capability VALUES ('tool',?1,?2)", rusqlite::params![id,value]).unwrap();
+            c.execute(
+                "INSERT INTO capability VALUES ('tool',?1,?2)",
+                rusqlite::params![id, value],
+            )
+            .unwrap();
             assert_eq!(tool_enabled(&c, id), expected);
         }
         // A different capability kind is not an override for this builtin tool.
@@ -3640,7 +4817,14 @@ mod tests {
         let local = list_tools(ctx).unwrap();
         assert_eq!(local.iter().any(|v| v["name"] == "get_context"), expected);
         let rpc_list = catalog_rpc(ctx, "tools/list", json!({}));
-        assert_eq!(rpc_list["result"]["tools"].as_array().unwrap().iter().any(|v| v["name"] == "get_context"), expected);
+        assert_eq!(
+            rpc_list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["name"] == "get_context"),
+            expected
+        );
         let (error, result) = call(ctx, "get_context", json!({}));
         assert_eq!(error, !expected);
         if expected {
@@ -3648,13 +4832,26 @@ mod tests {
         } else {
             assert_eq!(result, json!("工具 get_context 已在设置中停用"));
         }
-        let rpc_call = catalog_rpc(ctx, "tools/call", json!({"name":"get_context","arguments":{}}));
+        let rpc_call = catalog_rpc(
+            ctx,
+            "tools/call",
+            json!({"name":"get_context","arguments":{}}),
+        );
         assert_eq!(rpc_call["result"]["isError"], !expected);
-        let rpc_text = rpc_call.pointer("/result/content/0/text").and_then(Value::as_str).unwrap();
-        if expected { assert!(serde_json::from_str::<Value>(rpc_text).unwrap()["projectsTotal"].is_number()); }
-        else { assert_eq!(rpc_text, "工具 get_context 已在设置中停用"); }
-        let setting = crate::commands::capabilities::tool_list().unwrap().into_iter()
-            .find(|v| v.name == "workbench.get_context").unwrap();
+        let rpc_text = rpc_call
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap();
+        if expected {
+            assert!(serde_json::from_str::<Value>(rpc_text).unwrap()["projectsTotal"].is_number());
+        } else {
+            assert_eq!(rpc_text, "工具 get_context 已在设置中停用");
+        }
+        let setting = crate::commands::capabilities::tool_list()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.name == "workbench.get_context")
+            .unwrap();
         assert_eq!(setting.enabled, expected);
     }
 
@@ -3663,23 +4860,54 @@ mod tests {
         use rusqlite::types::Value as SqlValue;
         let db = TestDb::new("catalog-failclosed-legacy");
         let context = ctx(&db, None);
-        db::conn().unwrap().as_ref().unwrap().execute("DELETE FROM capability WHERE kind='tool' AND name='workbench.get_context'", []).unwrap();
+        db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute(
+                "DELETE FROM capability WHERE kind='tool' AND name='workbench.get_context'",
+                [],
+            )
+            .unwrap();
         catalog_assert_legacy_gate(&context, true);
-        assert_eq!(list_tools(&context).unwrap().len(), LEGACY_TOOL_COUNT, "unbound registry is preserved");
+        assert_eq!(
+            list_tools(&context).unwrap().len(),
+            LEGACY_TOOL_COUNT,
+            "unbound registry is preserved"
+        );
         for (value, enabled) in [
-            (SqlValue::Integer(1), true), (SqlValue::Integer(0), false),
-            (SqlValue::Integer(2), false), (SqlValue::Integer(-1), false),
+            (SqlValue::Integer(1), true),
+            (SqlValue::Integer(0), false),
+            (SqlValue::Integer(2), false),
+            (SqlValue::Integer(-1), false),
             (SqlValue::Text("invalid-test-value".into()), false),
-            (SqlValue::Real(0.5), false), (SqlValue::Blob(vec![1]), false),
+            (SqlValue::Real(0.5), false),
+            (SqlValue::Blob(vec![1]), false),
         ] {
             {
-                let g = db::conn().unwrap(); let c = g.as_ref().unwrap();
-                c.execute("DELETE FROM capability WHERE kind='tool' AND name='workbench.get_context'", []).unwrap();
+                let g = db::conn().unwrap();
+                let c = g.as_ref().unwrap();
+                c.execute(
+                    "DELETE FROM capability WHERE kind='tool' AND name='workbench.get_context'",
+                    [],
+                )
+                .unwrap();
                 c.execute("INSERT INTO capability(id,kind,name,enabled,createdAt) VALUES('catalog-fault','tool','workbench.get_context',?1,1)", [value]).unwrap();
             }
             catalog_assert_legacy_gate(&context, enabled);
             let discovery = tool_discover(&context).unwrap();
-            assert_eq!(discovery["groups"].as_array().unwrap().iter().any(|g| g["tools"].as_array().unwrap().iter().any(|n| n == "get_context")), enabled);
+            assert_eq!(
+                discovery["groups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|g| g["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|n| n == "get_context")),
+                enabled
+            );
         }
         for sql in [
             "DROP TABLE capability;",
@@ -3700,7 +4928,12 @@ mod tests {
             assert_eq!(unknown.pointer("/result/content/0/text").and_then(Value::as_str), Some("未知工具：catalog_unknown"));
             db::conn().unwrap().as_ref().unwrap().execute_batch("ROLLBACK TO catalog_fault; RELEASE catalog_fault;").unwrap();
         }
-        db::conn().unwrap().as_ref().unwrap().execute("DELETE FROM capability WHERE id='catalog-fault'", []).unwrap();
+        db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute("DELETE FROM capability WHERE id='catalog-fault'", [])
+            .unwrap();
         catalog_assert_legacy_gate(&context, true);
     }
 
@@ -3712,7 +4945,13 @@ mod tests {
         let data = root.join("data");
         let library = root.join("knowledge");
         let extra = db.dir.join("extra");
-        for dir in [&data.join("db"), &data.join("secrets"), &library, &extra, &root.join("data-other")] {
+        for dir in [
+            &data.join("db"),
+            &data.join("secrets"),
+            &library,
+            &extra,
+            &root.join("data-other"),
+        ] {
             std::fs::create_dir_all(dir).unwrap();
         }
         db::init(&data.join("db/workbench.db")).unwrap();
@@ -3722,9 +4961,18 @@ mod tests {
             (library.join("private.txt"), "ScopeCanaryKnowledge"),
             (data.join("secrets/private.txt"), "ScopeCanaryPrivateData"),
             (extra.join("extra.txt"), "ScopeCanaryExtra"),
-        ] { std::fs::write(path, body).unwrap(); }
-        let owner = ToolContext { data_dir: data.clone(), ..ctx(&db, None) };
-        let (error, created) = call(&owner, "create_project", json!({"name":"文件范围合成项目","kind":"code","rootUri":root.to_string_lossy()}));
+        ] {
+            std::fs::write(path, body).unwrap();
+        }
+        let owner = ToolContext {
+            data_dir: data.clone(),
+            ..ctx(&db, None)
+        };
+        let (error, created) = call(
+            &owner,
+            "create_project",
+            json!({"name":"文件范围合成项目","kind":"code","rootUri":root.to_string_lossy()}),
+        );
         assert!(!error, "{created}");
         let project = created["projectId"].as_str().unwrap().to_owned();
         {
@@ -3738,69 +4986,158 @@ mod tests {
             conn.execute("INSERT INTO kb_project_write_grant(projectId,libraryId,writeAllowed,recycleAllowed,updatedAt) VALUES(?1,'private-k',1,0,0)",
                 [&project]).unwrap();
         }
-        let bound = ToolContext { project_id: Some(project.clone()), data_dir: data.clone(),
-            execution_feature_id: None, session_id: Some("file-scope-session".into()) };
+        let bound = ToolContext {
+            project_id: Some(project.clone()),
+            data_dir: data.clone(),
+            execution_feature_id: None,
+            session_id: Some("file-scope-session".into()),
+        };
         let mcp = |name: &str, args: Value| -> (bool, Value) {
             let reply = handle_message_value(&bound, &json!({"jsonrpc":"2.0","id":1,"method":"tools/call", "params":{"name":name,"arguments":args}})).unwrap();
             assert_eq!(reply["jsonrpc"], "2.0");
             let result = &reply["result"];
             let text = result["content"][0]["text"].as_str().unwrap();
-            (result["isError"].as_bool().unwrap(), serde_json::from_str(text).unwrap_or(json!(text)))
+            (
+                result["isError"].as_bool().unwrap(),
+                serde_json::from_str(text).unwrap_or(json!(text)),
+            )
         };
-        assert!(mcp("knowledge_read", json!({"libId":"private-k","noteId":"missing"})).0);
+        assert!(
+            mcp(
+                "knowledge_read",
+                json!({"libId":"private-k","noteId":"missing"})
+            )
+            .0
+        );
         for path in ["knowledge/private.txt", "data/secrets/private.txt"] {
             assert!(mcp("fs_read", json!({"path":path})).0, "{path}");
         }
-        assert_eq!(mcp("fs_read", json!({"path":"source.txt"})).1["content"], "ScopeCanaryPublic");
+        assert_eq!(
+            mcp("fs_read", json!({"path":"source.txt"})).1["content"],
+            "ScopeCanaryPublic"
+        );
         let (error, grep) = mcp("fs_grep", json!({"pattern":"ScopeCanary"}));
         assert!(!error, "{grep}");
         assert_eq!(grep["count"], 2);
         assert!(!grep.to_string().contains("ScopeCanaryKnowledge"));
         assert!(!grep.to_string().contains("ScopeCanaryPrivateData"));
-        assert_eq!(mcp("fs_glob", json!({"pattern":"private.txt"})).1["count"], 0);
-        assert!(mcp("fs_grep", json!({"pattern":"ScopeCanary","path":"knowledge"})).0);
+        assert_eq!(
+            mcp("fs_glob", json!({"pattern":"private.txt"})).1["count"],
+            0
+        );
+        assert!(
+            mcp(
+                "fs_grep",
+                json!({"pattern":"ScopeCanary","path":"knowledge"})
+            )
+            .0
+        );
         for name in ["fs_read", "fs_grep", "fs_glob"] {
-            let args = if name == "fs_read" { json!({"path":"source.txt","projectId":"other"}) }
-                else { json!({"pattern":"*","projectId":"other"}) };
+            let args = if name == "fs_read" {
+                json!({"path":"source.txt","projectId":"other"})
+            } else {
+                json!({"pattern":"*","projectId":"other"})
+            };
             assert!(mcp(name, args).0, "project switching: {name}");
         }
         {
-            let guard = db::conn().unwrap(); let conn = guard.as_ref().unwrap();
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
             conn.execute("INSERT INTO project_library_grant(projectId,libraryId,readAllowed,updatedAt) VALUES(?1,'private-k',1,0)", [&project]).unwrap();
         }
-        assert_eq!(mcp("fs_read", json!({"path":"knowledge/private.txt"})).1["content"], "ScopeCanaryKnowledge");
-        assert_eq!(mcp("fs_grep", json!({"pattern":"ScopeCanaryKnowledge"})).1["count"], 1);
-        assert_eq!(mcp("fs_glob", json!({"pattern":"private.txt"})).1["count"], 1);
+        assert_eq!(
+            mcp("fs_read", json!({"path":"knowledge/private.txt"})).1["content"],
+            "ScopeCanaryKnowledge"
+        );
+        assert_eq!(
+            mcp("fs_grep", json!({"pattern":"ScopeCanaryKnowledge"})).1["count"],
+            1
+        );
+        assert_eq!(
+            mcp("fs_glob", json!({"pattern":"private.txt"})).1["count"],
+            1
+        );
         assert!(mcp("fs_read", json!({"path":"data/secrets/private.txt"})).0);
         {
-            let guard = db::conn().unwrap(); let conn = guard.as_ref().unwrap();
-            conn.execute("UPDATE project_library_grant SET readAllowed=0 WHERE libraryId='private-k'", []).unwrap();
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
+            conn.execute(
+                "UPDATE project_library_grant SET readAllowed=0 WHERE libraryId='private-k'",
+                [],
+            )
+            .unwrap();
         }
         assert!(mcp("fs_read", json!({"path":"knowledge/private.txt"})).0);
-        assert_eq!(mcp("fs_glob", json!({"pattern":"private.txt"})).1["count"], 0);
+        assert_eq!(
+            mcp("fs_glob", json!({"pattern":"private.txt"})).1["count"],
+            0
+        );
         {
-            let guard = db::conn().unwrap(); let conn = guard.as_ref().unwrap();
-            conn.execute("UPDATE project_library_grant SET readAllowed=1 WHERE libraryId='private-k'", []).unwrap();
-            conn.execute("UPDATE knowledge_library SET enabled=0 WHERE id='private-k'", []).unwrap();
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
+            conn.execute(
+                "UPDATE project_library_grant SET readAllowed=1 WHERE libraryId='private-k'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE knowledge_library SET enabled=0 WHERE id='private-k'",
+                [],
+            )
+            .unwrap();
         }
         assert!(mcp("fs_read", json!({"path":"knowledge/private.txt"})).0);
-        assert_eq!(mcp("fs_grep", json!({"pattern":"ScopeCanaryKnowledge"})).1["count"], 0);
+        assert_eq!(
+            mcp("fs_grep", json!({"pattern":"ScopeCanaryKnowledge"})).1["count"],
+            0
+        );
         {
-            let guard = db::conn().unwrap(); let conn = guard.as_ref().unwrap();
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
             conn.execute("INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('session:file-scope-session','search.extraDirs',?1,0)",
                 [json!([extra.to_string_lossy()]).to_string()]).unwrap();
         }
-        let (_, outside) = mcp("fs_grep", json!({"pattern":"ScopeCanaryExtra","path":extra.to_string_lossy()}));
+        let (_, outside) = mcp(
+            "fs_grep",
+            json!({"pattern":"ScopeCanaryExtra","path":extra.to_string_lossy()}),
+        );
         assert_eq!(outside["count"], 1, "{outside}");
-        let other = ToolContext { session_id: None, ..ctx(&db, Some(&project)) };
-        let other = ToolContext { data_dir: data, ..other };
-        assert!(run_tool(&other, "fs_grep", &json!({"pattern":"ScopeCanaryExtra","path":extra.to_string_lossy()})).is_err());
+        let other = ToolContext {
+            session_id: None,
+            ..ctx(&db, Some(&project))
+        };
+        let other = ToolContext {
+            data_dir: data,
+            ..other
+        };
+        assert!(run_tool(
+            &other,
+            "fs_grep",
+            &json!({"pattern":"ScopeCanaryExtra","path":extra.to_string_lossy()})
+        )
+        .is_err());
         {
-            let guard = db::conn().unwrap(); let conn = guard.as_ref().unwrap();
-            conn.execute("UPDATE session SET permissionMode='plan' WHERE id='file-scope-session'", []).unwrap();
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
+            conn.execute(
+                "UPDATE session SET permissionMode='plan' WHERE id='file-scope-session'",
+                [],
+            )
+            .unwrap();
         }
-        assert!(mcp("fs_grep", json!({"pattern":"ScopeCanaryExtra","path":extra.to_string_lossy()})).0);
-        assert!(run_tool(&owner, "fs_glob", &json!({"pattern":"*","projectId":project})).is_err());
+        assert!(
+            mcp(
+                "fs_grep",
+                json!({"pattern":"ScopeCanaryExtra","path":extra.to_string_lossy()})
+            )
+            .0
+        );
+        assert!(run_tool(
+            &owner,
+            "fs_glob",
+            &json!({"pattern":"*","projectId":project})
+        )
+        .is_err());
     }
 
     #[test]
@@ -3809,65 +5146,136 @@ mod tests {
         let root = db.dir.join("exec-root");
         std::fs::create_dir_all(&root).unwrap();
         let c = ctx(&db, None);
-        let (_, created) = call(&c, "create_project", json!({"name": "范围项目", "kind": "code", "rootUri": root.to_string_lossy()}));
-        let pid = created.get("projectId").unwrap().as_str().unwrap().to_string();
+        let (_, created) = call(
+            &c,
+            "create_project",
+            json!({"name": "范围项目", "kind": "code", "rootUri": root.to_string_lossy()}),
+        );
+        let pid = created
+            .get("projectId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
         let cp = ctx(&db, Some(&pid));
 
-        let (err, epic) = call(&cp, "write_requirement_doc", json!({"kind": "epic", "title": "目标"}));
+        let (err, epic) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({"kind": "epic", "title": "目标"}),
+        );
         assert!(!err, "{epic}");
-        let (err, feat) = call(&cp, "write_requirement_doc", json!({"kind": "feature", "title": "特性", "parentEntityId": "EPIC-001"}));
+        let (err, feat) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({"kind": "feature", "title": "特性", "parentEntityId": "EPIC-001"}),
+        );
         assert!(!err, "{feat}");
-        let (err, other_feat) = call(&cp, "write_requirement_doc", json!({"kind": "feature", "title": "另一个特性", "parentEntityId": "EPIC-001"}));
+        let (err, other_feat) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({"kind": "feature", "title": "另一个特性", "parentEntityId": "EPIC-001"}),
+        );
         assert!(!err, "{other_feat}");
-        let (err, story) = call(&cp, "write_requirement_doc", json!({"kind": "story", "title": "故事", "parentEntityId": "FEAT-001"}));
+        let (err, story) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({"kind": "story", "title": "故事", "parentEntityId": "FEAT-001"}),
+        );
         assert!(!err, "{story}");
         assert_eq!(story.get("entityId").unwrap(), "STORY-001");
 
         // 执行会话绑定 FEAT-001：只能写它自己的子树。
         let ep = ctx_exec(&db, Some(&pid), Some("FEAT-001"));
-        let (_, before) = call(&ep, "read_requirement_doc", json!({"entityId": "STORY-001"}));
-        let hash = before.get("documentHash").unwrap().as_str().unwrap().to_string();
-        let (err, _) = call(&ep, "write_requirement_doc", json!({
-            "kind": "story", "entityId": "STORY-001", "title": "故事（范围内）", "content": "范围内更新",
-            "expectedDocumentHash": hash
-        }));
+        let (_, before) = call(
+            &ep,
+            "read_requirement_doc",
+            json!({"entityId": "STORY-001"}),
+        );
+        let hash = before
+            .get("documentHash")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (err, _) = call(
+            &ep,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "entityId": "STORY-001", "title": "故事（范围内）", "content": "范围内更新",
+                "expectedDocumentHash": hash
+            }),
+        );
         assert!(!err, "同 Feature 子树更新应允许");
 
-        let (_, current) = call(&ep, "read_requirement_doc", json!({"entityId": "STORY-001"}));
-        let (err, rejected) = call(&ep, "write_requirement_doc", json!({
-            "kind": "story", "entityId": "STORY-001", "title": "不应改挂", "parentEntityId": "FEAT-002",
-            "expectedDocumentHash": current["documentHash"]
-        }));
+        let (_, current) = call(
+            &ep,
+            "read_requirement_doc",
+            json!({"entityId": "STORY-001"}),
+        );
+        let (err, rejected) = call(
+            &ep,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "entityId": "STORY-001", "title": "不应改挂", "parentEntityId": "FEAT-002",
+                "expectedDocumentHash": current["documentHash"]
+            }),
+        );
         assert!(err, "{rejected}");
         assert!(rejected.as_str().unwrap().contains("新父项 FEAT-002"));
-        let (_, after) = call(&ep, "read_requirement_doc", json!({"entityId": "STORY-001"}));
+        let (_, after) = call(
+            &ep,
+            "read_requirement_doc",
+            json!({"entityId": "STORY-001"}),
+        );
         assert_eq!(after["documentHash"], current["documentHash"]);
 
         // 跨 Feature（写 Epic）必须拒绝。
         let (_, epic_doc) = call(&ep, "read_requirement_doc", json!({"entityId": "EPIC-001"}));
-        let epic_hash = epic_doc.get("documentHash").unwrap().as_str().unwrap().to_string();
-        let (err, msg) = call(&ep, "write_requirement_doc", json!({
-            "kind": "epic", "entityId": "EPIC-001", "title": "越界", "content": "不应写入",
-            "expectedDocumentHash": epic_hash
-        }));
+        let epic_hash = epic_doc
+            .get("documentHash")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (err, msg) = call(
+            &ep,
+            "write_requirement_doc",
+            json!({
+                "kind": "epic", "entityId": "EPIC-001", "title": "越界", "content": "不应写入",
+                "expectedDocumentHash": epic_hash
+            }),
+        );
         assert!(err);
         assert!(msg.as_str().unwrap().contains("CR-047 执行范围限制"));
 
         // 无父项新建必须拒绝。
-        let (err, msg) = call(&ep, "write_requirement_doc", json!({"kind": "epic", "title": "越界新 Epic"}));
+        let (err, msg) = call(
+            &ep,
+            "write_requirement_doc",
+            json!({"kind": "epic", "title": "越界新 Epic"}),
+        );
         assert!(err);
         assert!(msg.as_str().unwrap().contains("CR-047 执行范围限制"));
 
         // 跨 Feature 父项新建必须拒绝。
-        let (err, _) = call(&ep, "write_requirement_doc", json!({
-            "kind": "story", "title": "越界故事", "parentEntityId": "EPIC-001"
-        }));
+        let (err, _) = call(
+            &ep,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "title": "越界故事", "parentEntityId": "EPIC-001"
+            }),
+        );
         assert!(err);
 
         // 本 Feature 子树内新建允许。
-        let (err, allowed) = call(&ep, "write_requirement_doc", json!({
-            "kind": "story", "title": "范围内新故事", "parentEntityId": "FEAT-001"
-        }));
+        let (err, allowed) = call(
+            &ep,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "title": "范围内新故事", "parentEntityId": "FEAT-001"
+            }),
+        );
         assert!(!err, "同 Feature 子树新建应允许：{allowed}");
     }
 
@@ -3890,7 +5298,10 @@ mod tests {
             "requestDigest": "d1",
         });
         let err = tool_dispatch_work(&ctx, &mismatched).unwrap_err();
-        assert!(err.contains("FEAT-999") && err.contains("FEAT-011"), "实际错误：{err}");
+        assert!(
+            err.contains("FEAT-999") && err.contains("FEAT-011"),
+            "实际错误：{err}"
+        );
 
         let missing = json!({
             "projectId": "p1",
@@ -3929,9 +5340,13 @@ mod tests {
         let make_project = |name: &str| {
             let root = db.dir.join(name);
             std::fs::create_dir(&root).unwrap();
-            let (err, created) = call(&global, "create_project", json!({
-                "name": name, "kind": "code", "rootUri": root.to_string_lossy()
-            }));
+            let (err, created) = call(
+                &global,
+                "create_project",
+                json!({
+                    "name": name, "kind": "code", "rootUri": root.to_string_lossy()
+                }),
+            );
             assert!(!err, "{created}");
             let id = created["projectId"].as_str().unwrap().to_owned();
             let local = ctx(&db, Some(&id));
@@ -3952,16 +5367,34 @@ mod tests {
         let executing = ctx_exec(&db, Some(&first), Some("FEAT-001"));
         let local = ctx(&db, Some(&first));
         let other = ctx(&db, Some(&second));
-        let (_, original) = call(&other, "read_requirement_doc", json!({"entityId": "STORY-001"}));
+        let (_, original) = call(
+            &other,
+            "read_requirement_doc",
+            json!({"entityId": "STORY-001"}),
+        );
         let write = json!({
             "projectId": second, "kind": "story", "entityId": "STORY-001", "title": "不能跨项目写入",
             "expectedDocumentHash": original["documentHash"]
         });
         let (err, message) = call(&executing, "write_requirement_doc", write.clone());
-        assert!(err && message.as_str().unwrap().contains("会话绑定"), "{message}");
-        let (err, message) = call(&ctx_exec(&db, None, Some("FEAT-001")), "write_requirement_doc", write);
-        assert!(err && message.as_str().unwrap().contains("会话绑定项目"), "{message}");
-        let (_, after) = call(&other, "read_requirement_doc", json!({"entityId": "STORY-001"}));
+        assert!(
+            err && message.as_str().unwrap().contains("会话绑定"),
+            "{message}"
+        );
+        let (err, message) = call(
+            &ctx_exec(&db, None, Some("FEAT-001")),
+            "write_requirement_doc",
+            write,
+        );
+        assert!(
+            err && message.as_str().unwrap().contains("会话绑定项目"),
+            "{message}"
+        );
+        let (_, after) = call(
+            &other,
+            "read_requirement_doc",
+            json!({"entityId": "STORY-001"}),
+        );
         assert_eq!(after["documentHash"], original["documentHash"]);
 
         let dispatch = |project: &str, feature: Value, story_ids: Value| {
@@ -3974,25 +5407,58 @@ mod tests {
             }
             args
         };
-        let (err, message) = call(&executing, "dispatch_work", dispatch(&second, json!("FEAT-001"), json!(["STORY-001"])));
-        assert!(err && message.as_str().unwrap().contains("会话绑定"), "{message}");
-        let (err, message) = call(&executing, "dispatch_work", dispatch(&first, json!("FEAT-001"), json!(["STORY-002"])));
-        assert!(err && message.as_str().unwrap().contains("实际属于 FEAT-002"), "{message}");
-        let (err, message) = call(&local, "dispatch_work", dispatch(&first, Value::Null, json!(["STORY-001", "STORY-002"])));
-        assert!(err && message.as_str().unwrap().contains("实际属于 FEAT-002"), "{message}");
+        let (err, message) = call(
+            &executing,
+            "dispatch_work",
+            dispatch(&second, json!("FEAT-001"), json!(["STORY-001"])),
+        );
+        assert!(
+            err && message.as_str().unwrap().contains("会话绑定"),
+            "{message}"
+        );
+        let (err, message) = call(
+            &executing,
+            "dispatch_work",
+            dispatch(&first, json!("FEAT-001"), json!(["STORY-002"])),
+        );
+        assert!(
+            err && message.as_str().unwrap().contains("实际属于 FEAT-002"),
+            "{message}"
+        );
+        let (err, message) = call(
+            &local,
+            "dispatch_work",
+            dispatch(&first, Value::Null, json!(["STORY-001", "STORY-002"])),
+        );
+        assert!(
+            err && message.as_str().unwrap().contains("实际属于 FEAT-002"),
+            "{message}"
+        );
         {
             let guard = db::conn().unwrap();
             let conn = guard.as_ref().unwrap();
-            let count: i64 = conn.query_row("SELECT COUNT(*) FROM execution_task", [], |row| row.get(0)).unwrap();
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM execution_task", [], |row| row.get(0))
+                .unwrap();
             assert_eq!(count, 0);
         }
-        let (err, queued) = call(&local, "dispatch_work", dispatch(&first, Value::Null, json!(["STORY-001"])));
+        let (err, queued) = call(
+            &local,
+            "dispatch_work",
+            dispatch(&first, Value::Null, json!(["STORY-001"])),
+        );
         assert!(!err, "{queued}");
         assert_eq!(queued["taskStatuses"][0][1], "queued");
         let guard = db::conn().unwrap();
-        let actual_feature: String = guard.as_ref().unwrap().query_row(
-            "SELECT featureId FROM execution_task WHERE id=?1", [queued["taskIds"][0].as_str().unwrap()], |row| row.get(0)
-        ).unwrap();
+        let actual_feature: String = guard
+            .as_ref()
+            .unwrap()
+            .query_row(
+                "SELECT featureId FROM execution_task WHERE id=?1",
+                [queued["taskIds"][0].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(actual_feature, "FEAT-001");
     }
 
@@ -4017,37 +5483,73 @@ mod tests {
             assert!(catalog.contains(tool), "映射表含未知工具 {tool}");
             assert!(!label.is_empty(), "显示名不应为空：{tool}");
         }
-        assert_eq!(catalog.iter().collect::<std::collections::HashSet<_>>().len(),TOOL_COUNT);
-        assert_eq!(registered.len(),TOOL_COUNT);
+        assert_eq!(
+            catalog
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            TOOL_COUNT
+        );
+        assert_eq!(registered.len(), TOOL_COUNT);
         for group in crate::commands::tool_groups::TOOL_GROUPS {
-            for name in group.tools { assert!(catalog.contains(name),"工具组{}含缺失schema {}",group.id,name); }
+            for name in group.tools {
+                assert!(
+                    catalog.contains(name),
+                    "工具组{}含缺失schema {}",
+                    group.id,
+                    name
+                );
+            }
         }
     }
 
     #[test]
     fn cr107_rejects_credential_extra_parameters_and_forged_or_stale_binding() {
         assert!(validate_tool_arguments("save_server",&json!({"name":"x","host":"192.0.2.1","port":22,"username":"fixture","authType":"none","secret":"fake"})).unwrap_err().contains("secret"));
-        assert!(validate_tool_arguments("create_kb",&json!({"name":"x","grantProjectIds":["other"]})).is_err());
-        assert!(validate_tool_arguments("execution_start",&json!({"taskId":"t","requestId":"r","approved":true})).is_err());
-        let c=rusqlite::Connection::open_in_memory().unwrap();
+        assert!(validate_tool_arguments(
+            "create_kb",
+            &json!({"name":"x","grantProjectIds":["other"]})
+        )
+        .is_err());
+        assert!(validate_tool_arguments(
+            "execution_start",
+            &json!({"taskId":"t","requestId":"r","approved":true})
+        )
+        .is_err());
+        let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,projectId TEXT);INSERT INTO session VALUES('s','p');").unwrap();
-        let ctx=ToolContext {project_id:Some("p".into()),session_id:Some("s".into()),execution_feature_id:None,data_dir:std::env::temp_dir()};
-        validate_context(&c,&ctx,"s").unwrap();
-        assert!(resolve_project_id(&ctx,&json!({"projectId":"other"})).is_err());
-        c.execute("UPDATE session SET projectId='other'",[]).unwrap();
-        assert!(validate_context(&c,&ctx,"s").is_err());
-        assert!(validate_context(&c,&ctx,"missing").is_err());
+        let ctx = ToolContext {
+            project_id: Some("p".into()),
+            session_id: Some("s".into()),
+            execution_feature_id: None,
+            data_dir: std::env::temp_dir(),
+        };
+        validate_context(&c, &ctx, "s").unwrap();
+        assert!(resolve_project_id(&ctx, &json!({"projectId":"other"})).is_err());
+        c.execute("UPDATE session SET projectId='other'", [])
+            .unwrap();
+        assert!(validate_context(&c, &ctx, "s").is_err());
+        assert!(validate_context(&c, &ctx, "missing").is_err());
     }
 
     #[test]
     fn cr107_new_query_and_worker_tools_require_bound_project_before_io() {
-        let ctx=ToolContext {project_id:None,session_id:None,execution_feature_id:None,data_dir:std::env::temp_dir()};
-        for (tool,args) in [
-            ("requirement_sources",json!({})),("requirement_manifest",json!({"featureId":"FEAT-001"})),
-            ("reverse_document",json!({"draftId":"d","targetId":"t"})),("execution_task_list",json!({})),
-            ("execution_start",json!({"taskId":"t","requestId":"r"})),("server_operation_status",json!({"planId":"p"}))] {
-            let error=run_tool(&ctx,tool,&args).unwrap_err();
-            assert!(error.contains("绑定项目"),"{tool}: {error}");
+        let ctx = ToolContext {
+            project_id: None,
+            session_id: None,
+            execution_feature_id: None,
+            data_dir: std::env::temp_dir(),
+        };
+        for (tool, args) in [
+            ("requirement_sources", json!({})),
+            ("requirement_manifest", json!({"featureId":"FEAT-001"})),
+            ("reverse_document", json!({"draftId":"d","targetId":"t"})),
+            ("execution_task_list", json!({})),
+            ("execution_start", json!({"taskId":"t","requestId":"r"})),
+            ("server_operation_status", json!({"planId":"p"})),
+        ] {
+            let error = run_tool(&ctx, tool, &args).unwrap_err();
+            assert!(error.contains("绑定项目"), "{tool}: {error}");
         }
     }
 
@@ -4056,40 +5558,71 @@ mod tests {
         // CR-059 二期：高风险命令不执行，但必须登记为真实可批准的跨进程待审批请求：
         // requestId 非空且能在 tool_approval 表查到 pending（主应用轮询后弹出审批卡片）。
         let db = TestDb::new("ssh-approval");
-        let c = ToolContext { session_id: Some("server-session".into()), ..ctx(&db, None) };
-        db::conn().unwrap().as_ref().unwrap().execute(
-            "INSERT INTO session(id,createdAt,updatedAt) VALUES('server-session',1,1)", [],
-        ).unwrap();
-        let (err,saved)=call(&ctx(&db, None),"save_server",json!({"name":"fixture","host":"192.0.2.1","port":22,"username":"fixture","authType":"none"}));
-        assert!(!err,"{saved}");
-        let host=saved["serverId"].as_str().unwrap();
+        let c = ToolContext {
+            session_id: Some("server-session".into()),
+            ..ctx(&db, None)
+        };
+        db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute(
+                "INSERT INTO session(id,createdAt,updatedAt) VALUES('server-session',1,1)",
+                [],
+            )
+            .unwrap();
+        let (err, saved) = call(
+            &ctx(&db, None),
+            "save_server",
+            json!({"name":"fixture","host":"192.0.2.1","port":22,"username":"fixture","authType":"none"}),
+        );
+        assert!(!err, "{saved}");
+        let host = saved["serverId"].as_str().unwrap();
         {
-            let guard=db::conn().unwrap();let conn=guard.as_ref().unwrap();
-            let target=crate::ssh::trust::HostKeyTarget::new("192.0.2.1",22,"fixture").unwrap();
-            let fingerprint=format!("SHA256:{}","A".repeat(43));
-            let now=crate::models::now_ms();
-            let probe=crate::ssh::trust::record_probe(conn,&target,&fingerprint,now).unwrap();
-            crate::ssh::trust::confirm(conn,&probe.challenge_id,&fingerprint,now).unwrap();
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
+            let target = crate::ssh::trust::HostKeyTarget::new("192.0.2.1", 22, "fixture").unwrap();
+            let fingerprint = format!("SHA256:{}", "A".repeat(43));
+            let now = crate::models::now_ms();
+            let probe = crate::ssh::trust::record_probe(conn, &target, &fingerprint, now).unwrap();
+            crate::ssh::trust::confirm(conn, &probe.challenge_id, &fingerprint, now).unwrap();
         }
         let args = json!({ "hostId": host, "command": "rm -rf /tmp/x" });
         let out = tool_ssh_exec(&c, &args).unwrap();
 
         assert_eq!(out.get("needsApproval").unwrap(), &Value::Bool(true));
-        let request_id = out.get("requestId").and_then(Value::as_str).expect("必须返回可批准的 requestId");
+        let request_id = out
+            .get("requestId")
+            .and_then(Value::as_str)
+            .expect("必须返回可批准的 requestId");
         assert!(!request_id.is_empty());
         // 不能被执行：主机未连接，若真执行会报连接错误；这里必须仍是 pending。
-        assert_eq!(crate::commands::servers::tool_approval_status(request_id).unwrap(), "pending");
-        let normal=tool_ssh_exec(&c, &json!({"hostId":host,"command":"touch /tmp/fixture"})).unwrap();
-        assert_eq!(normal["status"],"pending");
-        assert_eq!(normal["needsApproval"],true);
-        assert!(normal.get("exitCode").is_none(),"未执行不能虚构exitCode");
+        assert_eq!(
+            crate::commands::servers::tool_approval_status(request_id).unwrap(),
+            "pending"
+        );
+        let normal =
+            tool_ssh_exec(&c, &json!({"hostId":host,"command":"touch /tmp/fixture"})).unwrap();
+        assert_eq!(normal["status"], "pending");
+        assert_eq!(normal["needsApproval"], true);
+        assert!(normal.get("exitCode").is_none(), "未执行不能虚构exitCode");
         let guard = db::conn().unwrap();
-        let (command, risk): (String, String) = guard.as_ref().unwrap()
-            .query_row("SELECT command, risk FROM tool_approval WHERE id=?1", [request_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        let (command, risk): (String, String) = guard
+            .as_ref()
+            .unwrap()
+            .query_row(
+                "SELECT command, risk FROM tool_approval WHERE id=?1",
+                [request_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(command, "rm -rf /tmp/x");
         assert_eq!(risk, "high");
-        assert!(out.get("note").and_then(Value::as_str).unwrap_or("").contains("尚未执行"));
+        assert!(out
+            .get("note")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .contains("尚未执行"));
     }
 
     /// CR-054 / STORY-073：open_panel 只做请求与参数校验，拒绝非法类型。
@@ -4100,7 +5633,10 @@ mod tests {
         assert_eq!(ok.get("kind").unwrap(), &Value::String("file".into()));
         assert_eq!(ok.get("key").unwrap(), &Value::String("src/main.ts".into()));
         // 缺省标题回落到 key。
-        assert_eq!(ok.get("title").unwrap(), &Value::String("src/main.ts".into()));
+        assert_eq!(
+            ok.get("title").unwrap(),
+            &Value::String("src/main.ts".into())
+        );
         // 非法类型必须报错，不能静默当成功。
         assert!(tool_open_panel(&json!({ "kind": "shell", "key": "x" })).is_err());
         // 缺 key 必须报错。
@@ -4111,28 +5647,70 @@ mod tests {
     #[test]
     fn ssh_exec_status_reports_missing_request() {
         let db = TestDb::new("approval-status");
-        db::conn().unwrap().as_ref().unwrap().execute(
-            "INSERT INTO session(id,createdAt,updatedAt) VALUES('query-session',1,1)", [],
-        ).unwrap();
-        let scoped = ToolContext { session_id: Some("query-session".into()), ..ctx(&db, None) };
-        let out = tool_ssh_exec_status(&scoped, &json!({ "requestId": "no-such-request" })).unwrap();
+        db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute(
+                "INSERT INTO session(id,createdAt,updatedAt) VALUES('query-session',1,1)",
+                [],
+            )
+            .unwrap();
+        let scoped = ToolContext {
+            session_id: Some("query-session".into()),
+            ..ctx(&db, None)
+        };
+        let out =
+            tool_ssh_exec_status(&scoped, &json!({ "requestId": "no-such-request" })).unwrap();
         assert_eq!(out.get("status").unwrap(), &Value::String("missing".into()));
     }
 
     #[test]
     fn knowledge_tools_reject_project_override_before_db_access() {
-        let mut ctx=ToolContext{project_id:Some("p1".into()),data_dir:PathBuf::new(),execution_feature_id:None,session_id:None};
-        for tool in ["knowledge_list","knowledge_search","knowledge_read","knowledge_read_many","knowledge_entities","knowledge_write","knowledge_publish","knowledge_delete","knowledge_links","knowledge_graph","list_kbs"] {
-            let error=run_tool(&ctx,tool,&json!({"projectId":"p2"})).unwrap_err();
-            assert!(error.starts_with("KNOWLEDGE_DENIED"),"{tool}: {error}");
+        let mut ctx = ToolContext {
+            project_id: Some("p1".into()),
+            data_dir: PathBuf::new(),
+            execution_feature_id: None,
+            session_id: None,
+        };
+        for tool in [
+            "knowledge_list",
+            "knowledge_search",
+            "knowledge_read",
+            "knowledge_read_many",
+            "knowledge_entities",
+            "knowledge_write",
+            "knowledge_publish",
+            "knowledge_delete",
+            "knowledge_links",
+            "knowledge_graph",
+            "list_kbs",
+        ] {
+            let error = run_tool(&ctx, tool, &json!({"projectId":"p2"})).unwrap_err();
+            assert!(error.starts_with("KNOWLEDGE_DENIED"), "{tool}: {error}");
         }
-        ctx.project_id=None;
-        for tool in ["knowledge_search","knowledge_links","knowledge_graph","list_kbs"]{assert!(run_tool(&ctx,tool,&json!({"projectId":"p1","query":"needle"})).unwrap_err().starts_with("KNOWLEDGE_DENIED"));}
+        ctx.project_id = None;
+        for tool in [
+            "knowledge_search",
+            "knowledge_links",
+            "knowledge_graph",
+            "list_kbs",
+        ] {
+            assert!(
+                run_tool(&ctx, tool, &json!({"projectId":"p1","query":"needle"}))
+                    .unwrap_err()
+                    .starts_with("KNOWLEDGE_DENIED")
+            );
+        }
     }
 
     #[test]
     fn cr107_knowledge_read_resolves_verified_source_identity() {
-        let schema = &workbench_tools().into_iter().find(|tool| tool.name == "knowledge_read").unwrap().schema;
+        let schema = &workbench_tools()
+            .into_iter()
+            .find(|tool| tool.name == "knowledge_read")
+            .unwrap()
+            .schema;
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["additionalProperties"], false);
         for field in ["libId", "libraryId", "noteId", "hitRef", "cursor", "length"] {
@@ -4143,56 +5721,131 @@ mod tests {
         let global = ctx(&db, None);
         let root = db.dir.join("fixture-project");
         std::fs::create_dir_all(&root).unwrap();
-        let (error, created) = call(&global, "create_project", json!({
-            "name":"知识引用夹具", "kind":"work", "rootUri":root.to_string_lossy()
-        }));
+        let (error, created) = call(
+            &global,
+            "create_project",
+            json!({
+                "name":"知识引用夹具", "kind":"work", "rootUri":root.to_string_lossy()
+            }),
+        );
         assert!(!error, "{created}");
         let project = created["projectId"].as_str().unwrap().to_owned();
         let scoped = ctx(&db, Some(&project));
-        let published = list_tools(&scoped).unwrap().into_iter()
-            .find(|tool| tool["name"] == "knowledge_read").expect("knowledge_read is exposed");
-        assert_eq!(published["inputSchema"], *schema, "tools/list must publish the validated identity schema");
+        let published = list_tools(&scoped)
+            .unwrap()
+            .into_iter()
+            .find(|tool| tool["name"] == "knowledge_read")
+            .expect("knowledge_read is exposed");
+        assert_eq!(
+            published["inputSchema"], *schema,
+            "tools/list must publish the validated identity schema"
+        );
         let library_root = db.dir.join("libraries");
         std::fs::create_dir(&library_root).unwrap();
         let library = create_kb_at(&library_root, &json!({"name":"引用测试"})).unwrap();
         let library_id = library["libraryId"].as_str().unwrap().to_owned();
-        crate::commands::knowledge::kb_grant_permissions_set(project.clone(), library_id.clone(), true, false, false).unwrap();
+        crate::commands::knowledge::kb_grant_permissions_set(
+            project.clone(),
+            library_id.clone(),
+            true,
+            false,
+            false,
+        )
+        .unwrap();
         let note_content = "# Verified\nopaque needle source";
         let note = crate::commands::knowledge::kb_create_markdown(
-            library_id.clone(), String::new(), "verified.md".into(), "# Verified\nopaque needle source".into(),
-        ).unwrap();
+            library_id.clone(),
+            String::new(),
+            "verified.md".into(),
+            "# Verified\nopaque needle source".into(),
+        )
+        .unwrap();
 
-        let (error, search) = call(&scoped, "knowledge_search", json!({"query":"opaque needle"}));
+        let (error, search) = call(
+            &scoped,
+            "knowledge_search",
+            json!({"query":"opaque needle"}),
+        );
         assert!(!error, "{search}");
-        let hit = search["hits"].as_array().unwrap().iter()
-            .find(|hit| hit["noteId"] == note.note_id).expect("indexed source should be searchable");
+        let hit = search["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hit| hit["noteId"] == note.note_id)
+            .expect("indexed source should be searchable");
         assert_eq!(hit["sourceVerified"], true);
-        let hit_ref = hit["hitRef"].as_str().expect("verified hit reference").to_owned();
+        let hit_ref = hit["hitRef"]
+            .as_str()
+            .expect("verified hit reference")
+            .to_owned();
 
-        let (error, by_hit) = call(&scoped, "knowledge_read", json!({ "libId":library_id, "hitRef":hit_ref.clone() }));
+        let (error, by_hit) = call(
+            &scoped,
+            "knowledge_read",
+            json!({ "libId":library_id, "hitRef":hit_ref.clone() }),
+        );
         assert!(!error, "verified hitRef should be readable: {by_hit}");
-        assert!(by_hit["content"].as_str().unwrap().contains("opaque needle source"));
+        assert!(by_hit["content"]
+            .as_str()
+            .unwrap()
+            .contains("opaque needle source"));
         assert_eq!(by_hit["sourceVerified"], true);
         assert_eq!(by_hit["hash"], note.hash.unwrap());
 
-        let (error, by_note) = call(&scoped, "knowledge_read", json!({ "libId":library_id, "noteId":note.note_id }));
-        assert!(!error, "legacy noteId reading should remain compatible: {by_note}");
+        let (error, by_note) = call(
+            &scoped,
+            "knowledge_read",
+            json!({ "libId":library_id, "noteId":note.note_id }),
+        );
+        assert!(
+            !error,
+            "legacy noteId reading should remain compatible: {by_note}"
+        );
         assert_eq!(by_note["sourceVerified"], true);
 
-        let (error, conflict) = call(&scoped, "knowledge_read", json!({
-            "libId":library_id, "hitRef":hit_ref, "projectId":"unbound-other-project"
-        }));
-        assert!(error && conflict.as_str().unwrap().contains("不一致"), "{conflict}");
+        let (error, conflict) = call(
+            &scoped,
+            "knowledge_read",
+            json!({
+                "libId":library_id, "hitRef":hit_ref, "projectId":"unbound-other-project"
+            }),
+        );
+        assert!(
+            error && conflict.as_str().unwrap().contains("不一致"),
+            "{conflict}"
+        );
 
-        let source_path = Path::new(library["sourceRef"].as_str().unwrap()).join(&note.relative_uri);
+        let source_path =
+            Path::new(library["sourceRef"].as_str().unwrap()).join(&note.relative_uri);
         std::fs::write(&source_path, "source changed outside the gateway").unwrap();
-        let (error, changed) = call(&scoped, "knowledge_read", json!({ "libId":library_id, "hitRef":hit_ref }));
-        assert!(error && changed.as_str().unwrap().contains("SOURCE_CHANGED"), "{changed}");
+        let (error, changed) = call(
+            &scoped,
+            "knowledge_read",
+            json!({ "libId":library_id, "hitRef":hit_ref }),
+        );
+        assert!(
+            error && changed.as_str().unwrap().contains("SOURCE_CHANGED"),
+            "{changed}"
+        );
 
         std::fs::write(&source_path, note_content).unwrap();
-        crate::commands::knowledge::kb_grant_permissions_set(project.clone(), library_id.clone(), false, false, false).unwrap();
-        let (error, revoked) = call(&scoped, "knowledge_read", json!({ "libId":library_id, "noteId":note.note_id }));
-        assert!(error && revoked.as_str().unwrap().contains("授权"), "{revoked}");
+        crate::commands::knowledge::kb_grant_permissions_set(
+            project.clone(),
+            library_id.clone(),
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        let (error, revoked) = call(
+            &scoped,
+            "knowledge_read",
+            json!({ "libId":library_id, "noteId":note.note_id }),
+        );
+        assert!(
+            error && revoked.as_str().unwrap().contains("授权"),
+            "{revoked}"
+        );
     }
 
     #[test]
@@ -4204,7 +5857,9 @@ mod tests {
             "D:/data".into(),
             "--project-id".into(),
             "proj-1".into(),
-        ]).unwrap().unwrap();
+        ])
+        .unwrap()
+        .unwrap();
         assert_eq!(ok.data_dir, PathBuf::from("D:/data"));
         assert_eq!(ok.project_id.as_deref(), Some("proj-1"));
         let missing = parse_stdio_args(&["--app-mcp-stdio".into()]).unwrap();
@@ -4217,21 +5872,39 @@ mod tests {
         let c = ctx(&db, None);
         let runtime = stdio_ssh_runtime().unwrap();
         // initialize 回显版本
-        let init = handle_message_value(&c, &json!({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": { "protocolVersion": "2025-06-18" }
-        })).unwrap();
-        assert_eq!(init.pointer("/result/protocolVersion").unwrap(), "2025-06-18");
-        assert_eq!(init.pointer("/result/serverInfo/name").unwrap(), "workbench");
+        let init = handle_message_value(
+            &c,
+            &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" }
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            init.pointer("/result/protocolVersion").unwrap(),
+            "2025-06-18"
+        );
+        assert_eq!(
+            init.pointer("/result/serverInfo/name").unwrap(),
+            "workbench"
+        );
         // 通知不响应
-        assert!(handle_message_value(&c, &json!({
-            "jsonrpc": "2.0", "method": "notifications/initialized"
-        })).is_none());
+        assert!(handle_message_value(
+            &c,
+            &json!({
+                "jsonrpc": "2.0", "method": "notifications/initialized"
+            })
+        )
+        .is_none());
         // 无会话上下文只暴露 58 条历史工具；13 条 CR-111 路由需要可信会话。
-        let list = handle_message_value(&c, &json!({
+        let list = handle_message_value(
+            &c,
+            &json!({
 
-            "jsonrpc": "2.0", "id": 2, "method": "tools/list"
-        })).unwrap();
+                "jsonrpc": "2.0", "id": 2, "method": "tools/list"
+            }),
+        )
+        .unwrap();
         let tools = list.pointer("/result/tools").unwrap().as_array().unwrap();
         assert_eq!(tools.len(), LEGACY_TOOL_COUNT);
         assert!(tools.iter().all(|t| t.get("inputSchema").is_some()));
@@ -4245,10 +5918,14 @@ mod tests {
         };
         check_inventory(tools);
         // ping
-        let ping = handle_message_value(&c, &json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })).unwrap();
+        let ping =
+            handle_message_value(&c, &json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }))
+                .unwrap();
         assert!(ping.get("result").is_some());
         // 未知方法
-        let unknown = handle_message_value(&c, &json!({ "jsonrpc": "2.0", "id": 4, "method": "bogus" })).unwrap();
+        let unknown =
+            handle_message_value(&c, &json!({ "jsonrpc": "2.0", "id": 4, "method": "bogus" }))
+                .unwrap();
         assert!(unknown.get("error").is_some());
         // 非法 JSON 行
         let bad = handle_line(&c, "not-json");
@@ -4260,7 +5937,11 @@ mod tests {
                 .execute("INSERT OR REPLACE INTO capability (id, kind, name, risk, enabled, builtin, createdAt) VALUES ('cap-t','tool','workbench.create_project','medium',0,1,1)", [])
                 .unwrap();
         }
-        let list2 = handle_message_value(&c, &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" })).unwrap();
+        let list2 = handle_message_value(
+            &c,
+            &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" }),
+        )
+        .unwrap();
         let tools2 = list2.pointer("/result/tools").unwrap().as_array().unwrap();
         assert_eq!(tools2.len(), LEGACY_TOOL_COUNT - 1);
         check_inventory(tools2);
@@ -4275,18 +5956,39 @@ mod tests {
         let c = ctx(&db, None);
         let root = db.dir.join("proj-root");
         std::fs::create_dir_all(&root).unwrap();
-        let (err, _) = call(&c, "create_project", json!({"name": "x", "kind": "web", "rootUri": root.to_string_lossy()}));
+        let (err, _) = call(
+            &c,
+            "create_project",
+            json!({"name": "x", "kind": "web", "rootUri": root.to_string_lossy()}),
+        );
         assert!(err, "非法 kind 必须拒绝");
-        let (err, _) = call(&c, "create_project", json!({"name": " ", "kind": "code", "rootUri": root.to_string_lossy()}));
+        let (err, _) = call(
+            &c,
+            "create_project",
+            json!({"name": " ", "kind": "code", "rootUri": root.to_string_lossy()}),
+        );
         assert!(err, "空名称必须拒绝");
-        let (err, created) = call(&c, "create_project", json!({"name": "演示项目", "kind": "code", "rootUri": root.to_string_lossy()}));
+        let (err, created) = call(
+            &c,
+            "create_project",
+            json!({"name": "演示项目", "kind": "code", "rootUri": root.to_string_lossy()}),
+        );
         assert!(!err, "创建项目失败：{created}");
-        let pid = created.get("projectId").unwrap().as_str().unwrap().to_string();
+        let pid = created
+            .get("projectId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
         let (err, listed) = call(&c, "list_projects", json!({}));
         assert!(!err);
         assert_eq!(listed.pointer("/projects/0/id").unwrap(), pid.as_str());
         // 重名拒绝
-        let (err, _) = call(&c, "create_project", json!({"name": "演示项目", "kind": "code", "rootUri": root.to_string_lossy()}));
+        let (err, _) = call(
+            &c,
+            "create_project",
+            json!({"name": "演示项目", "kind": "code", "rootUri": root.to_string_lossy()}),
+        );
         assert!(err);
         // 上下文
         let c2 = ctx(&db, Some(&pid));
@@ -4294,12 +5996,24 @@ mod tests {
         assert!(!err);
         assert_eq!(context.get("name").unwrap(), "演示项目");
         // 更新：改名 + 图标设置/清空
-        let (err, _) = call(&c, "update_project", json!({"projectId": pid, "name": "不应更新"}));
-        assert!(err,"未绑定项目不可通过模型参数操作项目");
-        let (err, updated) = call(&c2, "update_project", json!({"projectId": pid, "name": "改名后", "icon": "rocket"}));
+        let (err, _) = call(
+            &c,
+            "update_project",
+            json!({"projectId": pid, "name": "不应更新"}),
+        );
+        assert!(err, "未绑定项目不可通过模型参数操作项目");
+        let (err, updated) = call(
+            &c2,
+            "update_project",
+            json!({"projectId": pid, "name": "改名后", "icon": "rocket"}),
+        );
         assert!(!err, "更新项目失败：{updated}");
         assert_eq!(updated.get("name").unwrap(), "改名后");
-        let (err, _) = call(&c2, "update_project", json!({"projectId": pid, "name": "改名后", "icon": Value::Null}));
+        let (err, _) = call(
+            &c2,
+            "update_project",
+            json!({"projectId": pid, "name": "改名后", "icon": Value::Null}),
+        );
         assert!(!err);
         // 上下文（未绑定）提示不伪造项目
         let (err, hint) = call(&c, "get_context", json!({}));
@@ -4313,137 +6027,271 @@ mod tests {
         let c = ctx(&db, None);
         let root = db.dir.join("req-root");
         std::fs::create_dir_all(&root).unwrap();
-        let (_, created) = call(&c, "create_project", json!({"name": "需求项目", "kind": "code", "rootUri": root.to_string_lossy()}));
-        let pid = created.get("projectId").unwrap().as_str().unwrap().to_string();
+        let (_, created) = call(
+            &c,
+            "create_project",
+            json!({"name": "需求项目", "kind": "code", "rootUri": root.to_string_lossy()}),
+        );
+        let pid = created
+            .get("projectId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
         let cp = ctx(&db, Some(&pid));
 
         // 父项不存在 → 拒绝
-        let (err, msg) = call(&cp, "write_requirement_doc", json!({"kind": "story", "title": "孤儿故事", "parentEntityId": "FEAT-999"}));
+        let (err, msg) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({"kind": "story", "title": "孤儿故事", "parentEntityId": "FEAT-999"}),
+        );
         assert!(err);
         assert!(msg.as_str().unwrap().contains("父项不存在"));
 
         // 创建 Epic（无父项）→ EPIC-001
-        let (err, epic) = call(&cp, "write_requirement_doc", json!({
-            "kind": "epic", "title": "业务目标", "content": "## 目标\n完成闭环。", "status": "待澄清"
-        }));
+        let (err, epic) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "epic", "title": "业务目标", "content": "## 目标\n完成闭环。", "status": "待澄清"
+            }),
+        );
         assert!(!err, "创建 epic 失败：{epic}");
         assert_eq!(epic.get("entityId").unwrap(), "EPIC-001");
         let epic_uri = epic.get("sourceUri").unwrap().as_str().unwrap().to_string();
-        assert!(epic_uri.replace('\\', "/").contains("/docs/Plan/Epic/EPIC-001-业务目标.md"));
+        assert!(epic_uri
+            .replace('\\', "/")
+            .contains("/docs/Plan/Epic/EPIC-001-业务目标.md"));
         let raw = std::fs::read_to_string(&epic_uri).unwrap();
         assert!(raw.starts_with("---\nid: EPIC-001\ntype: epic\ntitle: 业务目标\nstatus: 待澄清"));
         assert!(!raw.contains("parent:"));
         assert!(raw.contains("## 目标"));
 
-        let (err, wrong_parent) = call(&cp, "write_requirement_doc", json!({
-            "kind": "story", "title": "不能跳过特性", "parentEntityId": "EPIC-001"
-        }));
-        assert!(err && wrong_parent.as_str().unwrap().contains("父项必须为 feature"), "{wrong_parent}");
-        let (err, missing_parent) = call(&cp, "write_requirement_doc", json!({"kind": "feature", "title": "必须挂史诗"}));
-        assert!(err && missing_parent.as_str().unwrap().contains("必须指定 epic 父项"), "{missing_parent}");
-        let (err, feature) = call(&cp, "write_requirement_doc", json!({
-            "kind": "feature", "title": "工作流", "parentEntityId": "EPIC-001"
-        }));
+        let (err, wrong_parent) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "title": "不能跳过特性", "parentEntityId": "EPIC-001"
+            }),
+        );
+        assert!(
+            err && wrong_parent
+                .as_str()
+                .unwrap()
+                .contains("父项必须为 feature"),
+            "{wrong_parent}"
+        );
+        let (err, missing_parent) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({"kind": "feature", "title": "必须挂史诗"}),
+        );
+        assert!(
+            err && missing_parent
+                .as_str()
+                .unwrap()
+                .contains("必须指定 epic 父项"),
+            "{missing_parent}"
+        );
+        let (err, feature) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "feature", "title": "工作流", "parentEntityId": "EPIC-001"
+            }),
+        );
         assert!(!err, "创建 feature 失败：{feature}");
         assert_eq!(feature["entityId"], "FEAT-001");
 
-        let (err, story) = call(&cp, "write_requirement_doc", json!({
-            "kind": "story", "title": "首个故事", "parentEntityId": "FEAT-001", "content": "作为用户，我希望…"
-        }));
+        let (err, story) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "title": "首个故事", "parentEntityId": "FEAT-001", "content": "作为用户，我希望…"
+            }),
+        );
         assert!(!err, "创建 story 失败：{story}");
         assert_eq!(story.get("entityId").unwrap(), "STORY-001");
-        let story_uri = story.get("sourceUri").unwrap().as_str().unwrap().to_string();
+        let story_uri = story
+            .get("sourceUri")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(story_uri.replace('\\', "/").contains("/docs/Plan/Story/"));
         let raw = std::fs::read_to_string(&story_uri).unwrap();
         assert!(raw.contains("parent: FEAT-001"));
 
         // 编号递增
-        let (err, epic2) = call(&cp, "write_requirement_doc", json!({"kind": "epic", "title": "第二个 Epic"}));
+        let (err, epic2) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({"kind": "epic", "title": "第二个 Epic"}),
+        );
         assert!(!err);
         assert_eq!(epic2.get("entityId").unwrap(), "EPIC-002");
 
         // 更新模式：改标题但保留状态，不新建文件（必须先读 documentHash 再提交）
-        let (_, before) = call(&cp, "read_requirement_doc", json!({"entityId": "STORY-001"}));
-        let before_hash = before.get("documentHash").unwrap().as_str().unwrap().to_string();
-        let (err, updated) = call(&cp, "write_requirement_doc", json!({
-            "kind": "story", "entityId": "STORY-001", "title": "首个故事（改名）", "content": "更新后的正文",
-            "expectedDocumentHash": before_hash
-        }));
+        let (_, before) = call(
+            &cp,
+            "read_requirement_doc",
+            json!({"entityId": "STORY-001"}),
+        );
+        let before_hash = before
+            .get("documentHash")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (err, updated) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "entityId": "STORY-001", "title": "首个故事（改名）", "content": "更新后的正文",
+                "expectedDocumentHash": before_hash
+            }),
+        );
         assert!(!err, "更新 story 失败：{updated}");
         assert_eq!(updated.get("mode").unwrap(), "updated");
-        assert_eq!(Path::new(updated.get("sourceUri").unwrap().as_str().unwrap()), Path::new(&story_uri));
+        assert_eq!(
+            Path::new(updated.get("sourceUri").unwrap().as_str().unwrap()),
+            Path::new(&story_uri)
+        );
         let raw = std::fs::read_to_string(&story_uri).unwrap();
         assert!(raw.contains("id: STORY-001"));
         assert!(raw.contains("parent: FEAT-001"));
         assert!(raw.contains("status: 待确认"));
         assert!(raw.contains("更新后的正文"));
 
-        let (err, self_parent) = call(&cp, "write_requirement_doc", json!({
-            "kind": "story", "entityId": "STORY-001", "title": "不能将自己设为父项", "parentEntityId": "STORY-001",
-            "expectedDocumentHash": updated["documentHash"]
-        }));
-        assert!(err && self_parent.as_str().unwrap().contains("自己的父项"), "{self_parent}");
-        let (err, updated_again) = call(&cp, "write_requirement_doc", json!({
-            "kind": "story", "entityId": "STORY-001", "title": "只改正文", "content": "再次更新后的正文",
-            "expectedDocumentHash": updated["documentHash"]
-        }));
+        let (err, self_parent) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "entityId": "STORY-001", "title": "不能将自己设为父项", "parentEntityId": "STORY-001",
+                "expectedDocumentHash": updated["documentHash"]
+            }),
+        );
+        assert!(
+            err && self_parent.as_str().unwrap().contains("自己的父项"),
+            "{self_parent}"
+        );
+        let (err, updated_again) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "entityId": "STORY-001", "title": "只改正文", "content": "再次更新后的正文",
+                "expectedDocumentHash": updated["documentHash"]
+            }),
+        );
         assert!(!err, "{updated_again}");
-        assert!(std::fs::read_to_string(&story_uri).unwrap().contains("status: 待确认"));
+        assert!(std::fs::read_to_string(&story_uri)
+            .unwrap()
+            .contains("status: 待确认"));
 
         // CR-032：更新缺失 documentHash → 拒绝，磁盘不写入
-        let (err, msg) = call(&cp, "write_requirement_doc", json!({
-            "kind": "story", "entityId": "STORY-001", "title": "无 hash 更新", "content": "不应写入"
-        }));
+        let (err, msg) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "entityId": "STORY-001", "title": "无 hash 更新", "content": "不应写入"
+            }),
+        );
         assert!(err);
         assert!(msg.as_str().unwrap().contains("DOCUMENT_HASH_REQUIRED"));
 
         // 过期 hash → DOCUMENT_CHANGED，保留原正文
-        let (err, msg) = call(&cp, "write_requirement_doc", json!({
-            "kind": "story", "entityId": "STORY-001", "title": "过期更新", "content": "不应写入",
-            "expectedDocumentHash": "sha256:deadbeef"
-        }));
+        let (err, msg) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "entityId": "STORY-001", "title": "过期更新", "content": "不应写入",
+                "expectedDocumentHash": "sha256:deadbeef"
+            }),
+        );
         assert!(err);
         assert!(msg.as_str().unwrap().contains("DOCUMENT_CHANGED"));
-        assert!(std::fs::read_to_string(&story_uri).unwrap().contains("更新后的正文"));
+        assert!(std::fs::read_to_string(&story_uri)
+            .unwrap()
+            .contains("更新后的正文"));
 
         // 读回：entityId 与 sourceUri 两条路径
-        let (err, doc) = call(&cp, "read_requirement_doc", json!({"entityId": "STORY-001"}));
+        let (err, doc) = call(
+            &cp,
+            "read_requirement_doc",
+            json!({"entityId": "STORY-001"}),
+        );
         assert!(!err);
-        assert!(doc.get("content").unwrap().as_str().unwrap().contains("更新后的正文"));
+        assert!(doc
+            .get("content")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("更新后的正文"));
         let (err, doc2) = call(&cp, "read_requirement_doc", json!({"sourceUri": story_uri}));
         assert!(!err);
         assert!(doc2.get("content").is_some());
         // 越界读取拒绝
         let outside = db.dir.join("outside.md");
         std::fs::write(&outside, "secret").unwrap();
-        let (err, _) = call(&cp, "read_requirement_doc", json!({"sourceUri": outside.to_string_lossy()}));
+        let (err, _) = call(
+            &cp,
+            "read_requirement_doc",
+            json!({"sourceUri": outside.to_string_lossy()}),
+        );
         assert!(err, "项目外文档必须拒绝");
         let source = root.join("local-source.md");
         std::fs::write(&source, "项目内非需求文档").unwrap();
-        let (err, _) = call(&cp, "read_requirement_doc", json!({"sourceUri": source.to_string_lossy()}));
+        let (err, _) = call(
+            &cp,
+            "read_requirement_doc",
+            json!({"sourceUri": source.to_string_lossy()}),
+        );
         assert!(err, "docs 之外的文件不能经需求工具读取");
 
         let legacy = root.join("docs/Plan/Story/STORY-099-旧文档.md");
         std::fs::write(&legacy, "---\nid: STORY-099\ntype: story\nparent: EPIC-001\ntitle: 旧文档\nstatus: 已完成\n---\n\n旧文档正文\n").unwrap();
-        let (err, old) = call(&cp, "read_requirement_doc", json!({"entityId": "STORY-099"}));
+        let (err, old) = call(
+            &cp,
+            "read_requirement_doc",
+            json!({"entityId": "STORY-099"}),
+        );
         assert!(!err, "{old}");
-        let (err, applied) = call(&cp, "write_requirement_doc", json!({
-            "kind": "story", "entityId": "STORY-099", "title": "旧文档", "content": "保留旧父项的正文更新",
-            "expectedDocumentHash": old["documentHash"]
-        }));
+        let (err, applied) = call(
+            &cp,
+            "write_requirement_doc",
+            json!({
+                "kind": "story", "entityId": "STORY-099", "title": "旧文档", "content": "保留旧父项的正文更新",
+                "expectedDocumentHash": old["documentHash"]
+            }),
+        );
         assert!(!err, "{applied}");
         let legacy_text = std::fs::read_to_string(&legacy).unwrap();
-        assert!(legacy_text.contains("parent: EPIC-001\n") && legacy_text.contains("status: 已完成\n"));
+        assert!(
+            legacy_text.contains("parent: EPIC-001\n") && legacy_text.contains("status: 已完成\n")
+        );
 
         // 需求树读回
         let (err, tree) = call(&cp, "get_requirements", json!({}));
         assert!(!err);
         let arr = tree.pointer("/requirements").unwrap().as_array().unwrap();
-        let epic_node = arr.iter().find(|n| n.get("entityId").unwrap() == "EPIC-001").unwrap();
-        assert_eq!(epic_node.pointer("/children/0/children/0/entityId").unwrap(), "STORY-001");
+        let epic_node = arr
+            .iter()
+            .find(|n| n.get("entityId").unwrap() == "EPIC-001")
+            .unwrap();
+        assert_eq!(
+            epic_node
+                .pointer("/children/0/children/0/entityId")
+                .unwrap(),
+            "STORY-001"
+        );
 
         // 未绑定项目且未传 projectId → 明确报错
-        let (err, _) = call(&c, "write_requirement_doc", json!({"kind": "epic", "title": "x"}));
+        let (err, _) = call(
+            &c,
+            "write_requirement_doc",
+            json!({"kind": "epic", "title": "x"}),
+        );
         assert!(err);
     }
 
@@ -4452,56 +6300,107 @@ mod tests {
         let db = TestDb::new("requirement-read-version");
         let root = db.dir.join("requirements");
         std::fs::create_dir(&root).unwrap();
-        let (error, project) = call(&ctx(&db, None), "create_project", json!({
-            "name": "需求原件夹具", "kind": "code", "rootUri": root.to_string_lossy(),
-        }));
+        let (error, project) = call(
+            &ctx(&db, None),
+            "create_project",
+            json!({
+                "name": "需求原件夹具", "kind": "code", "rootUri": root.to_string_lossy(),
+            }),
+        );
         assert!(!error, "{project}");
         let project_id = project["projectId"].as_str().unwrap();
         db::conn().unwrap().as_ref().unwrap().execute(
             "INSERT INTO session(id,projectId,createdAt,updatedAt) VALUES('source-reader',?1,1,1)",
             [project_id],
         ).unwrap();
-        crate::commands::tool_groups::enable_group(db::conn().unwrap().as_ref().unwrap(), "source-reader", "project").unwrap();
-        let context = ToolContext { session_id: Some("source-reader".into()), ..ctx(&db, Some(project_id)) };
+        crate::commands::tool_groups::enable_group(
+            db::conn().unwrap().as_ref().unwrap(),
+            "source-reader",
+            "project",
+        )
+        .unwrap();
+        let context = ToolContext {
+            session_id: Some("source-reader".into()),
+            ..ctx(&db, Some(project_id))
+        };
         let plan = root.join("docs/Plan/Story");
         std::fs::create_dir_all(&plan).unwrap();
         let source = plan.join("STORY-001-Fixture.md");
-        let original = "---\nid: STORY-001\ntype: story\nparent: FEAT-001\ntitle: 需求原件\n---\n\n初版正文\n";
+        let original =
+            "---\nid: STORY-001\ntype: story\nparent: FEAT-001\ntitle: 需求原件\n---\n\n初版正文\n";
         std::fs::write(&source, original).unwrap();
         let listed_source = || {
             let (error, listing) = call(&context, "requirement_sources", json!({}));
             assert!(!error, "{listing}");
-            listing["sources"].as_array().unwrap().iter()
+            listing["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
                 .find(|item| item["relativeUri"] == "docs/Plan/Story/STORY-001-Fixture.md")
-                .unwrap_or_else(|| panic!("未列出原件：{listing}")).clone()
+                .unwrap_or_else(|| panic!("未列出原件：{listing}"))
+                .clone()
         };
         let listed = listed_source();
         let make_args = |item: &Value| json!({"sourceUri":item["sourceUri"],"expectedDocumentHash":item["documentHash"]});
         let original_args = make_args(&listed);
         let (error, first) = call(&context, "read_requirement_doc", original_args.clone());
-        assert!(!error && first["content"] == original && first["documentHash"] == listed["documentHash"], "{first}");
+        assert!(
+            !error
+                && first["content"] == original
+                && first["documentHash"] == listed["documentHash"],
+            "{first}"
+        );
 
         let revised = original.replace("初版正文", "修订正文");
         std::fs::write(&source, &revised).unwrap();
         let (error, stale) = call(&context, "read_requirement_doc", original_args.clone());
-        assert!(error && stale.as_str().unwrap().contains("DOCUMENT_CHANGED"), "{stale}");
+        assert!(
+            error && stale.as_str().unwrap().contains("DOCUMENT_CHANGED"),
+            "{stale}"
+        );
         let new_listing = listed_source();
         let (error, current) = call(&context, "read_requirement_doc", make_args(&new_listing));
-        assert!(!error && current["content"].as_str() == Some(revised.as_str()) && current["documentHash"] == new_listing["documentHash"], "{current}");
+        assert!(
+            !error
+                && current["content"].as_str() == Some(revised.as_str())
+                && current["documentHash"] == new_listing["documentHash"],
+            "{current}"
+        );
 
         assert!(call(&context, "read_requirement_doc", json!({
             "entityId":"STORY-001", "expectedDocumentHash":new_listing["documentHash"], "sourceUri":new_listing["sourceUri"],
         })).0);
-        assert!(call(&context, "read_requirement_doc", json!({"expectedDocumentHash":new_listing["documentHash"]})).0);
+        assert!(
+            call(
+                &context,
+                "read_requirement_doc",
+                json!({"expectedDocumentHash":new_listing["documentHash"]})
+            )
+            .0
+        );
         let design = root.join("docs/design.md");
         std::fs::write(&design, "兼容的设计预览正文").unwrap();
         let design_uri = design.to_string_lossy();
-        let (error, preview) = call(&context, "read_requirement_doc", json!({"sourceUri":design_uri}));
-        assert!(!error && preview["content"] == "兼容的设计预览正文", "{preview}");
-        let (error, rejected) = call(&context, "read_requirement_doc", json!({
-            "sourceUri":design_uri, "expectedDocumentHash":preview["documentHash"],
-        }));
-        assert!(error && rejected.as_str().unwrap().contains("docs/Plan"), "{rejected}");
+        let (error, preview) = call(
+            &context,
+            "read_requirement_doc",
+            json!({"sourceUri":design_uri}),
+        );
+        assert!(
+            !error && preview["content"] == "兼容的设计预览正文",
+            "{preview}"
+        );
+        let (error, rejected) = call(
+            &context,
+            "read_requirement_doc",
+            json!({
+                "sourceUri":design_uri, "expectedDocumentHash":preview["documentHash"],
+            }),
+        );
+        assert!(
+            error && rejected.as_str().unwrap().contains("docs/Plan"),
+            "{rejected}"
+        );
     }
 
     #[cfg(windows)]
@@ -4534,22 +6433,42 @@ mod tests {
             let secret = library.join("STORY-002.md");
             let secret_text = "---\nid: STORY-002\ntype: story\nparent: FEAT-001\ntitle: ScopeSecretRequirement\n---\n\nAC-STORY-002-01：ScopeSecretRequirement\n";
             std::fs::write(&secret, secret_text).unwrap();
-            let (error, project) = call(&ctx(&db, None), "create_project", json!({
-                "name":"需求权限合成夹具", "kind":"code", "rootUri":root.to_string_lossy(),
-            }));
+            let (error, project) = call(
+                &ctx(&db, None),
+                "create_project",
+                json!({
+                    "name":"需求权限合成夹具", "kind":"code", "rootUri":root.to_string_lossy(),
+                }),
+            );
             assert!(!error, "{project}");
             let project_id = project["projectId"].as_str().unwrap();
             db::conn().unwrap().as_ref().unwrap().execute(
                 "INSERT INTO session(id,projectId,permissionMode,createdAt,updatedAt) VALUES('guard-reader',?1,'default',0,0)",
                 [project_id],
             ).unwrap();
-            crate::commands::tool_groups::enable_group(db::conn().unwrap().as_ref().unwrap(), "guard-reader", "project").unwrap();
-            let context = ToolContext { session_id: Some("guard-reader".into()), ..ctx(&db, Some(project_id)) };
-            Self { db, context, root, library, secret, secret_hash: crate::commands::projects::document_hash(secret_text) }
+            crate::commands::tool_groups::enable_group(
+                db::conn().unwrap().as_ref().unwrap(),
+                "guard-reader",
+                "project",
+            )
+            .unwrap();
+            let context = ToolContext {
+                session_id: Some("guard-reader".into()),
+                ..ctx(&db, Some(project_id))
+            };
+            Self {
+                db,
+                context,
+                root,
+                library,
+                secret,
+                secret_hash: crate::commands::projects::document_hash(secret_text),
+            }
         }
 
         fn register(&self) {
-            let guard = db::conn().unwrap(); let conn = guard.as_ref().unwrap();
+            let guard = db::conn().unwrap();
+            let conn = guard.as_ref().unwrap();
             conn.execute("INSERT INTO knowledge_library(id,name,sourceRef,enabled,createdAt) VALUES('guard-k','合成受限库',?1,1,0)",
                 [self.library.to_string_lossy().as_ref()]).unwrap();
             crate::commands::knowledge::ai::migrate(conn).unwrap();
@@ -4558,18 +6477,31 @@ mod tests {
         }
 
         fn mcp(&self, tool: &str, args: Value) -> (bool, Value) {
-            let reply = handle_message_value(&self.context, &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":tool,"arguments":args}})).unwrap();
+            let reply = handle_message_value(
+                &self.context,
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":tool,"arguments":args}}),
+            )
+            .unwrap();
             let result = &reply["result"];
             let text = result["content"][0]["text"].as_str().unwrap();
-            (result["isError"].as_bool().unwrap(), serde_json::from_str(text).unwrap_or(json!(text)))
+            (
+                result["isError"].as_bool().unwrap(),
+                serde_json::from_str(text).unwrap_or(json!(text)),
+            )
         }
 
         fn protected_calls(&self) -> Vec<(&'static str, Value)> {
             vec![
                 ("read_requirement_doc", json!({"entityId":"STORY-002"})),
-                ("read_requirement_doc", json!({"sourceUri":self.secret.to_string_lossy()})),
-                ("read_requirement_doc", json!({"sourceUri":self.secret.to_string_lossy(),"expectedDocumentHash":self.secret_hash})),
+                (
+                    "read_requirement_doc",
+                    json!({"sourceUri":self.secret.to_string_lossy()}),
+                ),
+                (
+                    "read_requirement_doc",
+                    json!({"sourceUri":self.secret.to_string_lossy(),"expectedDocumentHash":self.secret_hash}),
+                ),
                 ("get_requirements", json!({})),
                 ("requirement_sources", json!({})),
                 ("requirement_manifest", json!({"featureId":"FEAT-001"})),
@@ -4580,7 +6512,10 @@ mod tests {
             for (tool, args) in self.protected_calls() {
                 let (error, value) = self.mcp(tool, args);
                 assert!(error, "{tool}: {value}");
-                assert!(!value.to_string().contains("ScopeSecretRequirement"), "{tool}: {value}");
+                assert!(
+                    !value.to_string().contains("ScopeSecretRequirement"),
+                    "{tool}: {value}"
+                );
             }
         }
 
@@ -4588,7 +6523,10 @@ mod tests {
             for (tool, args) in self.protected_calls() {
                 let (error, value) = self.mcp(tool, args);
                 assert!(!error, "{tool}: {value}");
-                assert!(value.to_string().contains("ScopeSecretRequirement"), "{tool}: {value}");
+                assert!(
+                    value.to_string().contains("ScopeSecretRequirement"),
+                    "{tool}: {value}"
+                );
             }
         }
     }
@@ -4604,17 +6542,32 @@ mod tests {
         assert_ne!(plain, canonical_text);
         let public = f.root.join("docs/LLD/public.md");
         let neighbor = f.root.join("docs/Plan/Story-other/preview.md");
-        for (path, content) in [(&public, "ScopePublicDesignRootForm"), (&neighbor, "ScopeNearPrefixRootForm")] {
+        for (path, content) in [
+            (&public, "ScopePublicDesignRootForm"),
+            (&neighbor, "ScopeNearPrefixRootForm"),
+        ] {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, content).unwrap();
         }
         let project = f.context.project_id.as_deref().unwrap();
         for registered_root in [&plain, &canonical_text] {
-            db::conn().unwrap().as_ref().unwrap().execute(
-                "UPDATE project SET rootUri=?1 WHERE id=?2", rusqlite::params![registered_root, project],
-            ).unwrap();
-            for (path, body) in [(&public, "ScopePublicDesignRootForm"), (&neighbor, "ScopeNearPrefixRootForm")] {
-                let (error, value) = f.mcp("read_requirement_doc", json!({"sourceUri":path.to_string_lossy()}));
+            db::conn()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .execute(
+                    "UPDATE project SET rootUri=?1 WHERE id=?2",
+                    rusqlite::params![registered_root, project],
+                )
+                .unwrap();
+            for (path, body) in [
+                (&public, "ScopePublicDesignRootForm"),
+                (&neighbor, "ScopeNearPrefixRootForm"),
+            ] {
+                let (error, value) = f.mcp(
+                    "read_requirement_doc",
+                    json!({"sourceUri":path.to_string_lossy()}),
+                );
                 assert!(!error, "registered root {registered_root}: {value}");
                 assert_eq!(value["content"], body);
             }
@@ -4627,10 +6580,34 @@ mod tests {
                 [project],
             ).unwrap();
             f.assert_allowed(); // entity/source/hash plus full tree/source/manifest.
-            db::conn().unwrap().as_ref().unwrap().execute("UPDATE knowledge_library SET enabled=0 WHERE id='guard-k'", []).unwrap();
+            db::conn()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .execute(
+                    "UPDATE knowledge_library SET enabled=0 WHERE id='guard-k'",
+                    [],
+                )
+                .unwrap();
             f.assert_denied();
-            db::conn().unwrap().as_ref().unwrap().execute("UPDATE knowledge_library SET enabled=1 WHERE id='guard-k'", []).unwrap();
-            db::conn().unwrap().as_ref().unwrap().execute("UPDATE project_library_grant SET readAllowed=0 WHERE libraryId='guard-k'", []).unwrap();
+            db::conn()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .execute(
+                    "UPDATE knowledge_library SET enabled=1 WHERE id='guard-k'",
+                    [],
+                )
+                .unwrap();
+            db::conn()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .execute(
+                    "UPDATE project_library_grant SET readAllowed=0 WHERE libraryId='guard-k'",
+                    [],
+                )
+                .unwrap();
             f.assert_denied();
         }
     }
@@ -4646,21 +6623,66 @@ mod tests {
             "INSERT INTO project_library_grant(projectId,libraryId,readAllowed,updatedAt) VALUES(?1,'guard-k',1,0)", [project],
         ).unwrap();
         f.assert_allowed();
-        db::conn().unwrap().as_ref().unwrap().execute("UPDATE knowledge_library SET enabled=0 WHERE id='guard-k'", []).unwrap();
+        db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute(
+                "UPDATE knowledge_library SET enabled=0 WHERE id='guard-k'",
+                [],
+            )
+            .unwrap();
         f.assert_denied();
-        db::conn().unwrap().as_ref().unwrap().execute("UPDATE knowledge_library SET enabled=1 WHERE id='guard-k'", []).unwrap();
+        db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute(
+                "UPDATE knowledge_library SET enabled=1 WHERE id='guard-k'",
+                [],
+            )
+            .unwrap();
         f.assert_allowed();
-        db::conn().unwrap().as_ref().unwrap().execute("UPDATE project_library_grant SET readAllowed=0 WHERE libraryId='guard-k'", []).unwrap();
+        db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute(
+                "UPDATE project_library_grant SET readAllowed=0 WHERE libraryId='guard-k'",
+                [],
+            )
+            .unwrap();
         f.assert_denied();
         // Direct public previews stay available; collection tools fail closed on
         // the entire protected inventory rather than claiming a partial tree.
         let public = f.root.join("docs/Plan/STORY-001.md");
-        assert!(f.mcp("read_requirement_doc", json!({"sourceUri":public.to_string_lossy()})).1["content"].as_str().unwrap().contains("ScopePublicRequirement"));
+        assert!(f
+            .mcp(
+                "read_requirement_doc",
+                json!({"sourceUri":public.to_string_lossy()})
+            )
+            .1["content"]
+            .as_str()
+            .unwrap()
+            .contains("ScopePublicRequirement"));
         let near = f.root.join("docs/Plan/Story-other/preview.md");
         std::fs::create_dir_all(near.parent().unwrap()).unwrap();
         std::fs::write(&near, "ScopeNearPrefixRequirement").unwrap();
-        assert_eq!(f.mcp("read_requirement_doc", json!({"sourceUri":near.to_string_lossy()})).1["content"], "ScopeNearPrefixRequirement");
-        assert!(f.mcp("read_requirement_doc", json!({"sourceUri":public.to_string_lossy(),"projectId":"forged"})).0);
+        assert_eq!(
+            f.mcp(
+                "read_requirement_doc",
+                json!({"sourceUri":near.to_string_lossy()})
+            )
+            .1["content"],
+            "ScopeNearPrefixRequirement"
+        );
+        assert!(
+            f.mcp(
+                "read_requirement_doc",
+                json!({"sourceUri":public.to_string_lossy(),"projectId":"forged"})
+            )
+            .0
+        );
     }
 
     #[cfg(windows)]
@@ -4678,7 +6700,14 @@ mod tests {
         f.assert_denied();
         let other = f.root.join("docs/design.md");
         std::fs::write(&other, "合法无hash设计预览").unwrap();
-        assert_eq!(f.mcp("read_requirement_doc", json!({"sourceUri":other.to_string_lossy()})).1["content"], "合法无hash设计预览");
+        assert_eq!(
+            f.mcp(
+                "read_requirement_doc",
+                json!({"sourceUri":other.to_string_lossy()})
+            )
+            .1["content"],
+            "合法无hash设计预览"
+        );
     }
 
     #[cfg(windows)]
@@ -4698,19 +6727,29 @@ mod tests {
         ).unwrap();
         assert!(!f.mcp("requirement_sources", json!({})).0);
         let (error, value) = f.mcp("requirement_manifest", json!({"featureId":"FEAT-001"}));
-        assert!(error && !value.to_string().contains("ScopePrivateDesignOriginal"), "{value}");
+        assert!(
+            error && !value.to_string().contains("ScopePrivateDesignOriginal"),
+            "{value}"
+        );
         db::conn().unwrap().as_ref().unwrap().execute(
             "INSERT INTO project_library_grant(projectId,libraryId,readAllowed,updatedAt) VALUES(?1,'design-k',1,0)",
             [f.context.project_id.as_deref().unwrap()],
         ).unwrap();
         let (error, manifest) = f.mcp("requirement_manifest", json!({"featureId":"FEAT-001"}));
         assert!(!error, "{manifest}");
-        assert!(manifest["frozenSources"].as_array().unwrap().iter().any(|source| source["relativeUri"] == "docs/PrivateDesign/design.md"));
+        assert!(manifest["frozenSources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|source| source["relativeUri"] == "docs/PrivateDesign/design.md"));
         // The project-wide rule must also be a safe original, not a hardlink
         // into an otherwise hidden application directory.
         std::fs::remove_file(f.root.join("AGENTS.md")).unwrap();
         std::fs::hard_link(design_dir.join("design.md"), f.root.join("AGENTS.md")).unwrap();
-        assert!(f.mcp("requirement_manifest", json!({"featureId":"FEAT-001"})).0);
+        assert!(
+            f.mcp("requirement_manifest", json!({"featureId":"FEAT-001"}))
+                .0
+        );
     }
 
     #[cfg(windows)]
@@ -4722,22 +6761,51 @@ mod tests {
             "INSERT INTO project_library_grant(projectId,libraryId,readAllowed,updatedAt) VALUES(?1,'guard-k',1,0)",
             [f.context.project_id.as_deref().unwrap()],
         ).unwrap();
-        let mut read = RequirementReadGuard::load(&f.context, f.context.project_id.as_deref().unwrap()).unwrap();
+        let mut read =
+            RequirementReadGuard::load(&f.context, f.context.project_id.as_deref().unwrap())
+                .unwrap();
         read.capture_plan().unwrap();
-        assert!(read.content(&f.secret).unwrap().contains("ScopeSecretRequirement"));
+        assert!(read
+            .content(&f.secret)
+            .unwrap()
+            .contains("ScopeSecretRequirement"));
         let independent = rusqlite::Connection::open(f.db.dir.join("workbench.db")).unwrap();
-        independent.execute("UPDATE project_library_grant SET readAllowed=0 WHERE libraryId='guard-k'", []).unwrap();
-        assert!(read.verify(&f.context).unwrap_err().contains("FILE_SCOPE_CHANGED"));
+        independent
+            .execute(
+                "UPDATE project_library_grant SET readAllowed=0 WHERE libraryId='guard-k'",
+                [],
+            )
+            .unwrap();
+        assert!(read
+            .verify(&f.context)
+            .unwrap_err()
+            .contains("FILE_SCOPE_CHANGED"));
         drop(read);
-        independent.execute("UPDATE project_library_grant SET readAllowed=1 WHERE libraryId='guard-k'", []).unwrap();
-        let mut read = RequirementReadGuard::load(&f.context, f.context.project_id.as_deref().unwrap()).unwrap();
+        independent
+            .execute(
+                "UPDATE project_library_grant SET readAllowed=1 WHERE libraryId='guard-k'",
+                [],
+            )
+            .unwrap();
+        let mut read =
+            RequirementReadGuard::load(&f.context, f.context.project_id.as_deref().unwrap())
+                .unwrap();
         read.capture_plan().unwrap();
         std::fs::write(f.root.join("docs/Plan/late.md"), "新增需求原件").unwrap();
-        assert!(read.verify(&f.context).unwrap_err().contains("FILE_SOURCE_CHANGED"));
+        assert!(read
+            .verify(&f.context)
+            .unwrap_err()
+            .contains("FILE_SOURCE_CHANGED"));
         drop(read);
         std::fs::hard_link(&f.secret, f.root.join("docs/alias.md")).unwrap();
-        let (error, value) = f.mcp("read_requirement_doc", json!({"sourceUri":f.root.join("docs/alias.md").to_string_lossy()}));
-        assert!(error && value.as_str().unwrap().contains("HARDLINK"), "{value}");
+        let (error, value) = f.mcp(
+            "read_requirement_doc",
+            json!({"sourceUri":f.root.join("docs/alias.md").to_string_lossy()}),
+        );
+        assert!(
+            error && value.as_str().unwrap().contains("HARDLINK"),
+            "{value}"
+        );
     }
 
     #[cfg(windows)]
@@ -4746,18 +6814,35 @@ mod tests {
         let f = RequirementScopeFixture::new("requirement-guard-budget");
         let oversized = f.root.join("docs/large.md");
         std::fs::write(&oversized, vec![b'a'; 1024 * 1024 + 1]).unwrap();
-        let (error, value) = f.mcp("read_requirement_doc", json!({"sourceUri":oversized.to_string_lossy()}));
-        assert!(error && value.as_str().unwrap().contains("FILE_TOO_LARGE"), "{value}");
+        let (error, value) = f.mcp(
+            "read_requirement_doc",
+            json!({"sourceUri":oversized.to_string_lossy()}),
+        );
+        assert!(
+            error && value.as_str().unwrap().contains("FILE_TOO_LARGE"),
+            "{value}"
+        );
         let budget_dir = f.root.join("docs/Plan/Budget");
         std::fs::create_dir(&budget_dir).unwrap();
         let bytes = vec![b'a'; 1024 * 1024];
         for index in 0..33 {
             std::fs::write(budget_dir.join(format!("budget-{index}.md")), &bytes).unwrap();
         }
-        for tool in ["get_requirements", "requirement_sources", "requirement_manifest"] {
-            let args = if tool == "requirement_manifest" { json!({"featureId":"FEAT-001"}) } else { json!({}) };
+        for tool in [
+            "get_requirements",
+            "requirement_sources",
+            "requirement_manifest",
+        ] {
+            let args = if tool == "requirement_manifest" {
+                json!({"featureId":"FEAT-001"})
+            } else {
+                json!({})
+            };
             let (error, value) = f.mcp(tool, args);
-            assert!(error && value.as_str().unwrap().contains("REQUIREMENT_SOURCE_LIMIT"), "{tool}: {value}");
+            assert!(
+                error && value.as_str().unwrap().contains("REQUIREMENT_SOURCE_LIMIT"),
+                "{tool}: {value}"
+            );
             assert!(!value.to_string().contains("ScopeSecretRequirement"));
         }
     }
@@ -4767,12 +6852,26 @@ mod tests {
     fn cr107_knowledge_links_tool_uses_trusted_project_gateway() {
         let f = RequirementScopeFixture::new("knowledge-links-gateway");
         f.register();
-        assert!(call(&ctx(&f.db, None), "knowledge_links", json!({"noteId":"missing"})).0);
+        assert!(
+            call(
+                &ctx(&f.db, None),
+                "knowledge_links",
+                json!({"noteId":"missing"})
+            )
+            .0
+        );
         let (error, value) = f.mcp("knowledge_links", json!({"noteId":"missing"}));
         assert!(error, "{value}");
         assert!(!value.to_string().contains("ScopeSecretRequirement"));
         let guard = db::conn().unwrap();
-        guard.as_ref().unwrap().execute("UPDATE session SET projectId='different' WHERE id='guard-reader'", []).unwrap();
+        guard
+            .as_ref()
+            .unwrap()
+            .execute(
+                "UPDATE session SET projectId='different' WHERE id='guard-reader'",
+                [],
+            )
+            .unwrap();
         drop(guard);
         assert!(f.mcp("knowledge_links", json!({"noteId":"missing"})).0);
     }
@@ -4782,19 +6881,36 @@ mod tests {
         let db = TestDb::new("requirement-approval");
         let root = db.dir.join("requirements");
         std::fs::create_dir(&root).unwrap();
-        let (error, project) = call(&ctx(&db, None), "create_project", json!({
-            "name":"可信验证夹具", "kind":"code", "rootUri":root.to_string_lossy()
-        }));
+        let (error, project) = call(
+            &ctx(&db, None),
+            "create_project",
+            json!({
+                "name":"可信验证夹具", "kind":"code", "rootUri":root.to_string_lossy()
+            }),
+        );
         assert!(!error, "{project}");
         let context = ctx(&db, project["projectId"].as_str());
-        let (error, rejection) = call(&context, "write_requirement_doc", json!({
-            "kind":"epic", "title":"伪造完成", "status":"已完成"
-        }));
-        assert!(error && rejection.as_str().unwrap().contains("REQUIREMENT_STATUS_FORBIDDEN"), "{rejection}");
+        let (error, rejection) = call(
+            &context,
+            "write_requirement_doc",
+            json!({
+                "kind":"epic", "title":"伪造完成", "status":"已完成"
+            }),
+        );
+        assert!(
+            error
+                && rejection
+                    .as_str()
+                    .unwrap()
+                    .contains("REQUIREMENT_STATUS_FORBIDDEN"),
+            "{rejection}"
+        );
         assert!(!root.join("docs").exists());
 
-        for args in [json!({"kind":"epic","title":"目标"}),
-            json!({"kind":"feature","title":"特性","parentEntityId":"EPIC-001"})] {
+        for args in [
+            json!({"kind":"epic","title":"目标"}),
+            json!({"kind":"feature","title":"特性","parentEntityId":"EPIC-001"}),
+        ] {
             let (error, result) = call(&context, "write_requirement_doc", args);
             assert!(!error, "{result}");
         }
@@ -4806,13 +6922,24 @@ mod tests {
             "verification":{"method":"实际服务测试","status":"not-run","evidenceRefs":[]},
             "provenance":"explicit"
         });
-        let body = |value: &Value| format!("AC-STORY-001-01：仅可信验收可以确认\n\n```requirement-scenarios\n[{value}]\n```\n");
+        let body = |value: &Value| {
+            format!(
+                "AC-STORY-001-01：仅可信验收可以确认\n\n```requirement-scenarios\n[{value}]\n```\n"
+            )
+        };
         let mut forged = scenario.clone();
         forged["verification"]["status"] = json!("passed");
         forged["verification"]["evidenceRefs"] = json!(["fake-evidence.md"]);
         let mut input = json!({"kind":"story", "title":"测试故事", "parentEntityId":"FEAT-001", "content":body(&forged)});
         let (error, rejection) = call(&context, "write_requirement_doc", input.clone());
-        assert!(error && rejection.as_str().unwrap().contains("REQUIREMENT_VERIFICATION_FORBIDDEN"), "{rejection}");
+        assert!(
+            error
+                && rejection
+                    .as_str()
+                    .unwrap()
+                    .contains("REQUIREMENT_VERIFICATION_FORBIDDEN"),
+            "{rejection}"
+        );
         assert!(!root.join("docs/Plan/Story").exists());
 
         input["content"] = json!(body(&scenario));
@@ -4823,16 +6950,23 @@ mod tests {
         let original = std::fs::read(path).unwrap();
         for rejected in [json!({"status":"已确认"}), json!({"content":body(&forged)})] {
             let mut update = json!({"kind":"story", "entityId":"STORY-001", "title":"测试故事", "expectedDocumentHash":created["documentHash"]});
-            update.as_object_mut().unwrap().extend(rejected.as_object().unwrap().clone());
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(rejected.as_object().unwrap().clone());
             let (error, rejection) = call(&context, "write_requirement_doc", update);
-            assert!(error && rejection.as_str().unwrap().contains("FORBIDDEN"), "{rejection}");
+            assert!(
+                error && rejection.as_str().unwrap().contains("FORBIDDEN"),
+                "{rejection}"
+            );
             assert_eq!(std::fs::read(path).unwrap(), original);
         }
     }
 
     #[test]
     fn cr106_requirement_writer_preserves_existing_file_on_no_replace_conflict() {
-        let root = std::env::temp_dir().join(format!("ai-requirement-write-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("ai-requirement-write-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("STORY-001.md");
         std::fs::write(&path, "原文").unwrap();
@@ -4850,80 +6984,174 @@ mod tests {
         let c = ctx(&db, None);
         let root = db.dir.join("kb-root");
         std::fs::create_dir_all(&root).unwrap();
-        let (_, created) = call(&c, "create_project", json!({"name": "KB项目", "kind": "work", "rootUri": root.to_string_lossy()}));
-        let pid = created.get("projectId").unwrap().as_str().unwrap().to_string();
+        let (_, created) = call(
+            &c,
+            "create_project",
+            json!({"name": "KB项目", "kind": "work", "rootUri": root.to_string_lossy()}),
+        );
+        let pid = created
+            .get("projectId")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
         let cp = ctx(&db, Some(&pid));
 
         // Same production helper, with an isolated owner-configured root.
         let library_root = db.dir.join("libraries");
         std::fs::create_dir(&library_root).unwrap();
-        let kb = create_kb_at(&library_root,&json!({"name":"产品资料库"})).unwrap();
+        let kb = create_kb_at(&library_root, &json!({"name":"产品资料库"})).unwrap();
         let kb_id = kb.get("libraryId").unwrap().as_str().unwrap().to_string();
         let source = kb.get("sourceRef").unwrap().as_str().unwrap().to_string();
         assert!(Path::new(&source).is_dir(), "受管目录应已创建");
-        assert_eq!(kb.get("grantedProjects").unwrap().as_array().unwrap().len(), 0);
-        let (err, _) = call(&cp,"set_kb_grant",json!({"projectId":pid,"libraryId":kb_id,"readAllowed":true}));
-        assert!(err,"AI不得增加授权");
-        crate::commands::knowledge::kb_grant_permissions_set(pid.clone(),kb_id.clone(),true,true,true).unwrap();
+        assert_eq!(
+            kb.get("grantedProjects").unwrap().as_array().unwrap().len(),
+            0
+        );
+        let (err, _) = call(
+            &cp,
+            "set_kb_grant",
+            json!({"projectId":pid,"libraryId":kb_id,"readAllowed":true}),
+        );
+        assert!(err, "AI不得增加授权");
+        crate::commands::knowledge::kb_grant_permissions_set(
+            pid.clone(),
+            kb_id.clone(),
+            true,
+            true,
+            true,
+        )
+        .unwrap();
 
         // 授权清单
         let (err, libs) = call(&cp, "list_kbs", json!({}));
         assert!(!err);
         assert_eq!(libs.pointer("/libraries/0/id").unwrap(), kb_id.as_str());
-        assert_eq!(libs.pointer("/grants").unwrap().get(&kb_id).unwrap(), &json!(true));
+        assert_eq!(
+            libs.pointer("/grants").unwrap().get(&kb_id).unwrap(),
+            &json!(true)
+        );
 
         // BUG-021：AI不能自改权限；仅所有者UI契约可撤权。
-        let (err, _) = call(&cp, "set_kb_grant", json!({"projectId": pid, "libraryId": kb_id, "readAllowed": false}));
+        let (err, _) = call(
+            &cp,
+            "set_kb_grant",
+            json!({"projectId": pid, "libraryId": kb_id, "readAllowed": false}),
+        );
         assert!(err);
-        crate::commands::knowledge::kb_grant_set(pid.clone(),kb_id.clone(),false,Some(false),Some(false)).unwrap();
+        crate::commands::knowledge::kb_grant_set(
+            pid.clone(),
+            kb_id.clone(),
+            false,
+            Some(false),
+            Some(false),
+        )
+        .unwrap();
         let (err, libs2) = call(&cp, "list_kbs", json!({}));
         assert!(!err);
         assert!(libs2.pointer("/grants").unwrap().get(&kb_id).is_none());
-        assert!(libs2.pointer("/libraries").unwrap().as_array().unwrap().is_empty());
+        assert!(libs2
+            .pointer("/libraries")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty());
         let gateway = crate::commands::knowledge::gateway_list(Some(&pid)).unwrap();
-        assert_eq!(gateway.pointer("/libraries").unwrap().as_array().unwrap().len(), 0, "撤权后网关不得返回该库");
+        assert_eq!(
+            gateway
+                .pointer("/libraries")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0,
+            "撤权后网关不得返回该库"
+        );
         // AI自授权必须被拒绝，只有所有者可重新授权。
-        let (err, _) = call(&cp, "set_kb_grant", json!({"projectId": pid, "libraryId": kb_id, "readAllowed": true}));
+        let (err, _) = call(
+            &cp,
+            "set_kb_grant",
+            json!({"projectId": pid, "libraryId": kb_id, "readAllowed": true}),
+        );
         assert!(err);
-        assert!(run_tool(&cp,"set_kb_grant",&json!({"projectId":pid,"libraryId":kb_id,"readAllowed":true})).unwrap_err().starts_with("KNOWLEDGE_DENIED"));
-        crate::commands::knowledge::kb_grant_set(pid.clone(),kb_id.clone(),true,None,None).unwrap();
+        assert!(run_tool(
+            &cp,
+            "set_kb_grant",
+            &json!({"projectId":pid,"libraryId":kb_id,"readAllowed":true})
+        )
+        .unwrap_err()
+        .starts_with("KNOWLEDGE_DENIED"));
+        crate::commands::knowledge::kb_grant_set(pid.clone(), kb_id.clone(), true, None, None)
+            .unwrap();
         let gateway2 = crate::commands::knowledge::gateway_list(Some(&pid)).unwrap();
-        assert_eq!(gateway2.pointer("/libraries").unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(
+            gateway2
+                .pointer("/libraries")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn server_tools_roundtrip() {
         let db = TestDb::new("server");
         let c = ctx(&db, None);
-        let (err, _) = call(&c, "save_server", json!({
-            "name": "夹具主机", "host": "192.0.2.8", "port": 22, "username": "fixture",
-            "authType": "password", "secret": "s3cret-明文", "groupTag": "生产"
-        }));
-        assert!(err,"AI不得经工具传递凭据");
-        let (err, saved) = call(&c,"save_server",json!({"name":"夹具主机","host":"192.0.2.8","port":22,"username":"fixture","authType":"none"}));
-        assert!(!err,"非秘密主机配置应可保存");
+        let (err, _) = call(
+            &c,
+            "save_server",
+            json!({
+                "name": "夹具主机", "host": "192.0.2.8", "port": 22, "username": "fixture",
+                "authType": "password", "secret": "s3cret-明文", "groupTag": "生产"
+            }),
+        );
+        assert!(err, "AI不得经工具传递凭据");
+        let (err, saved) = call(
+            &c,
+            "save_server",
+            json!({"name":"夹具主机","host":"192.0.2.8","port":22,"username":"fixture","authType":"none"}),
+        );
+        assert!(!err, "非秘密主机配置应可保存");
         assert_eq!(saved["note"], "主机配置已保存。可调用 ssh_connect 建立连接；远程命令通过 ssh_exec 提交，并在服务器工作台按既有审批流程批准后执行；可用 ssh_exec_status 查询结果。");
         let (err, listed) = call(&c, "list_servers", json!({}));
         assert!(!err);
         let row = listed.pointer("/servers/0").unwrap();
         assert_eq!(row.get("host").unwrap(), "192.0.2.8");
         assert!(row.get("secret").is_none(), "清单不得含密钥");
-        assert!(serde_json::to_string(row).unwrap().contains("s3cret") == false, "返回值不得含密钥明文");
+        assert!(
+            serde_json::to_string(row).unwrap().contains("s3cret") == false,
+            "返回值不得含密钥明文"
+        );
         // 密钥只进受管文件（统一数据根的 secrets 分类）
-        let secrets = std::fs::read_to_string(db.dir.join("secrets").join("server-secrets.json")).unwrap_or_default();
+        let secrets = std::fs::read_to_string(db.dir.join("secrets").join("server-secrets.json"))
+            .unwrap_or_default();
         assert!(!secrets.contains("s3cret-明文"));
         // 校验与 UI 同源
-        let (err, _) = call(&c, "save_server", json!({
-            "name": "坏端口", "host": "h", "port": 99999, "username": "u", "authType": "password", "secret": "x"
-        }));
+        let (err, _) = call(
+            &c,
+            "save_server",
+            json!({
+                "name": "坏端口", "host": "h", "port": 99999, "username": "u", "authType": "password", "secret": "x"
+            }),
+        );
         assert!(err, "端口越界必须拒绝");
-        let (err, _) = call(&c, "save_server", json!({
-            "name": "缺密码", "host": "h", "port": 22, "username": "u", "authType": "password"
-        }));
+        let (err, _) = call(
+            &c,
+            "save_server",
+            json!({
+                "name": "缺密码", "host": "h", "port": 22, "username": "u", "authType": "password"
+            }),
+        );
         assert!(err, "password 认证缺 secret 必须拒绝");
-        let (err, _) = call(&c, "save_server", json!({
-            "name": "坏类型", "host": "h", "port": 22, "username": "u", "authType": "agent-forward"
-        }));
+        let (err, _) = call(
+            &c,
+            "save_server",
+            json!({
+                "name": "坏类型", "host": "h", "port": 22, "username": "u", "authType": "agent-forward"
+            }),
+        );
         assert!(err, "认证类型白名单必须拒绝");
     }
 
@@ -4935,9 +7163,13 @@ mod tests {
         let root = db.dir.join("fixture-project");
         std::fs::create_dir(&root).unwrap();
         let global = ctx(&db, None);
-        let (err, created) = call(&global, "create_project", json!({
-            "name":"审批夹具", "kind":"code", "rootUri":root.to_string_lossy(),
-        }));
+        let (err, created) = call(
+            &global,
+            "create_project",
+            json!({
+                "name":"审批夹具", "kind":"code", "rootUri":root.to_string_lossy(),
+            }),
+        );
         assert!(!err, "{created}");
         let project = created["projectId"].as_str().unwrap();
         {
@@ -4961,19 +7193,36 @@ mod tests {
         };
         // Both approval observers need the full server fixture explicitly loaded.
         for session in ["s-origin", "s-other"] {
-            crate::commands::tool_groups::enable_group(db::conn().unwrap().as_ref().unwrap(), session, "server").unwrap();
+            crate::commands::tool_groups::enable_group(
+                db::conn().unwrap().as_ref().unwrap(),
+                session,
+                "server",
+            )
+            .unwrap();
         }
         let owner = scoped("s-origin");
         let sibling = scoped("s-other");
         let shell = json!({"hostId":"fixture-host", "command":"echo fixture"});
         let (err, no_session) = call(&ctx(&db, Some(project)), "ssh_exec", shell.clone());
-        assert!(err && no_session.as_str().unwrap().contains("可信会话"), "{no_session}");
+        assert!(
+            err && no_session.as_str().unwrap().contains("可信会话"),
+            "{no_session}"
+        );
         let (err, shell_request) = call(&owner, "ssh_exec", shell.clone());
-        assert!(!err && shell_request["status"] == "pending", "{shell_request}");
+        assert!(
+            !err && shell_request["status"] == "pending",
+            "{shell_request}"
+        );
         let shell_id = shell_request["requestId"].as_str().unwrap();
         let query = json!({"requestId":shell_id});
-        assert_eq!(call(&owner, "ssh_exec_status", query.clone()).1["status"], "pending");
-        assert_eq!(call(&sibling, "ssh_exec_status", query.clone()).1["status"], "missing");
+        assert_eq!(
+            call(&owner, "ssh_exec_status", query.clone()).1["status"],
+            "pending"
+        );
+        assert_eq!(
+            call(&sibling, "ssh_exec_status", query.clone()).1["status"],
+            "missing"
+        );
         assert!(call(&ctx(&db, Some(project)), "ssh_exec_status", query.clone()).0);
         {
             let guard = db::conn().unwrap();
@@ -4981,30 +7230,77 @@ mod tests {
             let now = crate::models::now_ms();
             approvals::claim_and_freeze(conn, shell_id, now, "fixture-executor").unwrap();
             // Record a synthetic failed execution fact; the fixture never sends an SSH command.
-            approvals::finish(conn, shell_id, "fixture-executor", json!({"exitCode":7}), "failed", now + 1).unwrap();
+            approvals::finish(
+                conn,
+                shell_id,
+                "fixture-executor",
+                json!({"exitCode":7}),
+                "failed",
+                now + 1,
+            )
+            .unwrap();
         }
         let (err, terminal) = call(&owner, "ssh_exec_status", query.clone());
-        assert!(!err && terminal["status"] == "failed" && terminal["result"]["result"]["exitCode"] == 7, "{terminal}");
-        assert_eq!(call(&sibling, "ssh_exec_status", query).1["status"], "missing");
+        assert!(
+            !err && terminal["status"] == "failed" && terminal["result"]["result"]["exitCode"] == 7,
+            "{terminal}"
+        );
+        assert_eq!(
+            call(&sibling, "ssh_exec_status", query).1["status"],
+            "missing"
+        );
 
-        let (err, plan) = call(&owner, "server_prepare_download", json!({
-            "hostId":"fixture-host", "localRelative":"artifact.txt", "remoteRoot":"/fixture",
-            "remoteRelative":"artifact.txt", "expectedSha256":"a".repeat(64), "operationId":"fixture-download",
-        }));
-        assert!(!err && plan["status"] == "prepared" && plan["needsApproval"] == true, "{plan}");
+        let (err, plan) = call(
+            &owner,
+            "server_prepare_download",
+            json!({
+                "hostId":"fixture-host", "localRelative":"artifact.txt", "remoteRoot":"/fixture",
+                "remoteRelative":"artifact.txt", "expectedSha256":"a".repeat(64), "operationId":"fixture-download",
+            }),
+        );
+        assert!(
+            !err && plan["status"] == "prepared" && plan["needsApproval"] == true,
+            "{plan}"
+        );
         let managed_id = plan["approvalRequestId"].as_str().unwrap();
         let managed_query = json!({"requestId":managed_id});
-        assert_eq!(call(&owner, "ssh_exec_status", managed_query.clone()).1["status"], "pending");
-        assert_eq!(call(&sibling, "ssh_exec_status", managed_query.clone()).1["status"], "missing");
-        assert!(call(&owner, "ssh_exec", json!({"hostId":"fixture-host", "command":plan["approvalMarker"]})).0);
+        assert_eq!(
+            call(&owner, "ssh_exec_status", managed_query.clone()).1["status"],
+            "pending"
+        );
+        assert_eq!(
+            call(&sibling, "ssh_exec_status", managed_query.clone()).1["status"],
+            "missing"
+        );
+        assert!(
+            call(
+                &owner,
+                "ssh_exec",
+                json!({"hostId":"fixture-host", "command":plan["approvalMarker"]})
+            )
+            .0
+        );
         let (err, pending_shell) = call(&owner, "ssh_exec", shell);
         assert!(!err, "{pending_shell}");
         tool_set_enabled("workbench.server_prepare_download".into(), false).unwrap();
         tool_set_enabled("workbench.server_prepare_download".into(), true).unwrap();
-        assert_eq!(call(&owner, "ssh_exec_status", managed_query).1["status"], "invalidated");
-        assert_eq!(call(&owner, "ssh_exec_status", json!({"requestId":pending_shell["requestId"]})).1["status"], "pending");
-        assert!(!root.join("artifact.txt").exists(), "prepared is not downloaded");
-
+        assert_eq!(
+            call(&owner, "ssh_exec_status", managed_query).1["status"],
+            "invalidated"
+        );
+        assert_eq!(
+            call(
+                &owner,
+                "ssh_exec_status",
+                json!({"requestId":pending_shell["requestId"]})
+            )
+            .1["status"],
+            "pending"
+        );
+        assert!(
+            !root.join("artifact.txt").exists(),
+            "prepared is not downloaded"
+        );
     }
 
     #[test]
@@ -5020,10 +7316,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ai-tools-alloc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Epic")).unwrap();
-        std::fs::write(dir.join("Epic/EPIC-999-旧.md"), "---\nid: EPIC-999\ntype: epic\n---\n").unwrap();
-        assert_eq!(allocate_entity_id(&dir, "Epic", "EPIC").unwrap(), "EPIC-1000");
+        std::fs::write(
+            dir.join("Epic/EPIC-999-旧.md"),
+            "---\nid: EPIC-999\ntype: epic\n---\n",
+        )
+        .unwrap();
+        assert_eq!(
+            allocate_entity_id(&dir, "Epic", "EPIC").unwrap(),
+            "EPIC-1000"
+        );
         std::fs::write(dir.join("Epic/EPIC-007-x.md"), "").unwrap();
-        assert_eq!(allocate_entity_id(&dir, "Epic", "EPIC").unwrap(), "EPIC-1000");
+        assert_eq!(
+            allocate_entity_id(&dir, "Epic", "EPIC").unwrap(),
+            "EPIC-1000"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5047,7 +7353,8 @@ mod tests {
                 "INSERT INTO session(id,title,projectId,runner,permissionMode,createdAt,updatedAt)
                  VALUES(?1,'写门禁夹具',?2,?3,?4,0,0)",
                 rusqlite::params![id, project, runner, stored_mode],
-            ).unwrap();
+            )
+            .unwrap();
         }
         ToolContext {
             project_id: project.map(str::to_string),
@@ -5059,8 +7366,14 @@ mod tests {
 
     fn project_named(db: &TestDb, name: &str) -> i64 {
         let guard = db::conn().unwrap();
-        guard.as_ref().unwrap()
-            .query_row("SELECT COUNT(*) FROM project WHERE name=?1", [name], |row| row.get(0))
+        guard
+            .as_ref()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM project WHERE name=?1",
+                [name],
+                |row| row.get(0),
+            )
             .unwrap()
     }
 
@@ -5075,23 +7388,68 @@ mod tests {
     fn cr111_stdio_write_gate_denies_real_project_writes_by_mode() {
         let db = TestDb::new("cr111-v9-gate-modes");
         let cases: &[(&str, &str, Option<&str>, GateExpect)] = &[
-            ("gate-platform-full", "platform", Some("full"), GateExpect::Allow),
-            ("gate-platform-limited", "platform", Some("limited"), GateExpect::Approval),
-            ("gate-platform-readonly", "platform", Some("readonly"), GateExpect::Mode),
+            (
+                "gate-platform-full",
+                "platform",
+                Some("full"),
+                GateExpect::Allow,
+            ),
+            (
+                "gate-platform-limited",
+                "platform",
+                Some("limited"),
+                GateExpect::Approval,
+            ),
+            (
+                "gate-platform-readonly",
+                "platform",
+                Some("readonly"),
+                GateExpect::Mode,
+            ),
             // `plan`/NULL map to Limited; an invalid stored platform mode fails closed
             // as Readonly, so stdio denies it with PERMISSION_MODE_DENIED.
-            ("gate-platform-plan", "platform", Some("plan"), GateExpect::Approval),
+            (
+                "gate-platform-plan",
+                "platform",
+                Some("plan"),
+                GateExpect::Approval,
+            ),
             ("gate-platform-null", "platform", None, GateExpect::Approval),
-            ("gate-platform-unknown", "platform", Some("future-mode"), GateExpect::Mode),
+            (
+                "gate-platform-unknown",
+                "platform",
+                Some("future-mode"),
+                GateExpect::Mode,
+            ),
             ("gate-cli-full", "cli", Some("full"), GateExpect::Allow),
-            ("gate-cli-default", "cli", Some("default"), GateExpect::Allow),
+            (
+                "gate-cli-default",
+                "cli",
+                Some("default"),
+                GateExpect::Allow,
+            ),
             ("gate-cli-agent", "cli", Some("agent"), GateExpect::Allow),
             ("gate-cli-auto", "cli", Some("auto"), GateExpect::Allow),
             ("gate-cli-null", "cli", None, GateExpect::Allow),
-            ("gate-cli-limited", "cli", Some("limited"), GateExpect::Approval),
-            ("gate-cli-readonly", "cli", Some("readonly"), GateExpect::Mode),
+            (
+                "gate-cli-limited",
+                "cli",
+                Some("limited"),
+                GateExpect::Approval,
+            ),
+            (
+                "gate-cli-readonly",
+                "cli",
+                Some("readonly"),
+                GateExpect::Mode,
+            ),
             ("gate-cli-plan", "cli", Some("plan"), GateExpect::Mode),
-            ("gate-cli-unknown", "cli", Some("future-mode"), GateExpect::Mode),
+            (
+                "gate-cli-unknown",
+                "cli",
+                Some("future-mode"),
+                GateExpect::Mode,
+            ),
         ];
         for (id, runner, mode, expected) in cases {
             let context = gate_session(&db, id, None, runner, *mode);
@@ -5099,11 +7457,16 @@ mod tests {
                 db::conn().unwrap().as_ref().unwrap(),
                 id,
                 "project",
-            ).unwrap();
+            )
+            .unwrap();
             let name = format!("项目-{id}");
             let root = db.dir.join("gate-roots").join(id);
             std::fs::create_dir_all(&root).unwrap();
-            assert_eq!(project_named(&db, &name), 0, "{id}: fixture must start empty");
+            assert_eq!(
+                project_named(&db, &name),
+                0,
+                "{id}: fixture must start empty"
+            );
             let (error, result) = call(
                 &context,
                 "create_project",
@@ -5123,7 +7486,10 @@ mod tests {
                     assert!(error, "{id} unexpectedly wrote: {result}");
                     assert_eq!(count, 0, "{id} wrote despite denial");
                     assert!(
-                        result.as_str().unwrap_or("").contains("PERMISSION_APPROVAL_REQUIRED"),
+                        result
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("PERMISSION_APPROVAL_REQUIRED"),
                         "{id}: {result}",
                     );
                 }
@@ -5131,7 +7497,10 @@ mod tests {
                     assert!(error, "{id} unexpectedly wrote: {result}");
                     assert_eq!(count, 0, "{id} wrote despite denial");
                     assert!(
-                        result.as_str().unwrap_or("").contains("PERMISSION_MODE_DENIED"),
+                        result
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("PERMISSION_MODE_DENIED"),
                         "{id}: {result}",
                     );
                 }
@@ -5155,13 +7524,17 @@ mod tests {
         );
         assert!(!error, "{created}");
         let project = created["projectId"].as_str().unwrap().to_string();
-        for (session, mode) in [("gate-docs-limited", "limited"), ("gate-docs-readonly", "readonly")] {
+        for (session, mode) in [
+            ("gate-docs-limited", "limited"),
+            ("gate-docs-readonly", "readonly"),
+        ] {
             let context = gate_session(&db, session, Some(&project), "platform", Some(mode));
             crate::commands::tool_groups::enable_group(
                 db::conn().unwrap().as_ref().unwrap(),
                 session,
                 "project",
-            ).unwrap();
+            )
+            .unwrap();
             let (error, denied) = call(
                 &context,
                 "write_requirement_doc",
@@ -5175,21 +7548,34 @@ mod tests {
                 assert!(text.contains("PERMISSION_MODE_DENIED"), "{text}");
             }
         }
-        assert!(!root.join("docs").exists(), "denied writes must not create docs");
+        assert!(
+            !root.join("docs").exists(),
+            "denied writes must not create docs"
+        );
 
-        let full = gate_session(&db, "gate-docs-full", Some(&project), "platform", Some("full"));
+        let full = gate_session(
+            &db,
+            "gate-docs-full",
+            Some(&project),
+            "platform",
+            Some("full"),
+        );
         crate::commands::tool_groups::enable_group(
             db::conn().unwrap().as_ref().unwrap(),
             "gate-docs-full",
             "project",
-        ).unwrap();
+        )
+        .unwrap();
         let (error, epic) = call(
             &full,
             "write_requirement_doc",
             json!({"kind":"epic","title":"可写入"}),
         );
         assert!(!error, "{epic}");
-        assert!(root.join("docs/Plan/Epic").exists(), "full must retain existing authorization");
+        assert!(
+            root.join("docs/Plan/Epic").exists(),
+            "full must retain existing authorization"
+        );
     }
 
     #[test]
@@ -5208,19 +7594,27 @@ mod tests {
         );
         assert!(!error, "{created}");
         let project = created["projectId"].as_str().unwrap().to_string();
-        let limited = gate_session(&db, "gate-trusted-limited", Some(&project), "platform", Some("limited"));
+        let limited = gate_session(
+            &db,
+            "gate-trusted-limited",
+            Some(&project),
+            "platform",
+            Some("limited"),
+        );
         crate::commands::tool_groups::enable_group(
             db::conn().unwrap().as_ref().unwrap(),
             "gate-trusted-limited",
             "project",
-        ).unwrap();
+        )
+        .unwrap();
         // The platform agent calls run_tool only after its trusted approval and
         // journal checks. That in-process path must not be blocked by this gate.
         let direct = run_tool(
             &limited,
             "write_requirement_doc",
             &json!({"kind":"epic","title":"批准后写入"}),
-        ).unwrap();
+        )
+        .unwrap();
         assert!(direct["entityId"].is_string(), "{direct}");
         assert!(root.join("docs/Plan/Epic").exists());
 
@@ -5251,8 +7645,12 @@ mod tests {
             &managed,
             "write_requirement_doc",
             &json!({"kind":"epic","title":"受管写入"}),
-        ).unwrap_err();
-        assert!(scope_error.contains("EXECUTION_SCOPE_TOOL_DENIED"), "{scope_error}");
+        )
+        .unwrap_err();
+        assert!(
+            scope_error.contains("EXECUTION_SCOPE_TOOL_DENIED"),
+            "{scope_error}"
+        );
         let (error, denied) = call(
             &managed,
             "create_project",
@@ -5270,35 +7668,56 @@ mod tests {
     fn cr111_stdio_write_gate_preserves_catalog_grouping_disabled_and_unbound() {
         let db = TestDb::new("cr111-v9-gate-priority");
         assert!(is_write_tool("write_requirement_doc"));
-        assert!(is_write_tool("mcp__external__read"), "unknown external tools fail closed");
+        assert!(
+            is_write_tool("mcp__external__read"),
+            "unknown external tools fail closed"
+        );
         assert!(!is_write_tool("reverse_document"));
         assert!(!is_write_tool("artifact_publication_list"));
 
-        let limited = gate_session(&db, "gate-priority-limited", None, "platform", Some("limited"));
+        let limited = gate_session(
+            &db,
+            "gate-priority-limited",
+            None,
+            "platform",
+            Some("limited"),
+        );
         crate::commands::tool_groups::enable_group(
             db::conn().unwrap().as_ref().unwrap(),
             "gate-priority-limited",
             "project",
-        ).unwrap();
+        )
+        .unwrap();
         crate::commands::capabilities::tool_set_enabled(
             "workbench.write_requirement_doc".into(),
             false,
-        ).unwrap();
+        )
+        .unwrap();
         let (error, denied) = call(
             &limited,
             "write_requirement_doc",
             json!({"kind":"epic","title":"停用"}),
         );
         assert!(error);
-        assert!(denied.as_str().unwrap_or("").contains("已在设置中停用"), "{denied}");
+        assert!(
+            denied.as_str().unwrap_or("").contains("已在设置中停用"),
+            "{denied}"
+        );
         crate::commands::capabilities::tool_set_enabled(
             "workbench.write_requirement_doc".into(),
             true,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Group registration no longer hides an enabled tool. The limited
         // session still cannot perform a real stdio write without host approval.
-        let ungrouped = gate_session(&db, "gate-priority-ungrouped", None, "platform", Some("limited"));
+        let ungrouped = gate_session(
+            &db,
+            "gate-priority-ungrouped",
+            None,
+            "platform",
+            Some("limited"),
+        );
         let (error, denied) = call(
             &ungrouped,
             "write_requirement_doc",
@@ -5306,18 +7725,28 @@ mod tests {
         );
         assert!(error);
         assert!(
-            denied.as_str().unwrap_or("").contains("PERMISSION_APPROVAL_REQUIRED"),
+            denied
+                .as_str()
+                .unwrap_or("")
+                .contains("PERMISSION_APPROVAL_REQUIRED"),
             "{denied}"
         );
 
-        let readonly = gate_session(&db, "gate-priority-readonly", None, "platform", Some("readonly"));
+        let readonly = gate_session(
+            &db,
+            "gate-priority-readonly",
+            None,
+            "platform",
+            Some("readonly"),
+        );
         let full = gate_session(&db, "gate-priority-full", None, "platform", Some("full"));
         for session in ["gate-priority-readonly", "gate-priority-full"] {
             crate::commands::tool_groups::enable_group(
                 db::conn().unwrap().as_ref().unwrap(),
                 session,
                 "project",
-            ).unwrap();
+            )
+            .unwrap();
         }
         let readonly_tools = list_tools(&readonly).unwrap();
         let full_tools = list_tools(&full).unwrap();
@@ -5327,7 +7756,9 @@ mod tests {
             "tools/list must not hide tools by permission",
         );
         assert!(
-            readonly_tools.iter().any(|tool| tool["name"] == "write_requirement_doc"),
+            readonly_tools
+                .iter()
+                .any(|tool| tool["name"] == "write_requirement_doc"),
             "the existing catalog still lists the write tool; only execution is denied",
         );
 
@@ -5377,18 +7808,29 @@ mod tests {
         );
         assert!(!error, "{other}");
         let other_project = other["projectId"].as_str().unwrap().to_string();
-        let context = gate_session(&db, "gate-binding", Some(&project), "platform", Some("limited"));
+        let context = gate_session(
+            &db,
+            "gate-binding",
+            Some(&project),
+            "platform",
+            Some("limited"),
+        );
         crate::commands::tool_groups::enable_group(
             db::conn().unwrap().as_ref().unwrap(),
             "gate-binding",
             "project",
-        ).unwrap();
+        )
+        .unwrap();
         {
             let guard = db::conn().unwrap();
-            guard.as_ref().unwrap().execute(
-                "UPDATE session SET projectId=?1 WHERE id='gate-binding'",
-                [&other_project],
-            ).unwrap();
+            guard
+                .as_ref()
+                .unwrap()
+                .execute(
+                    "UPDATE session SET projectId=?1 WHERE id='gate-binding'",
+                    [&other_project],
+                )
+                .unwrap();
         }
         let (error, denied) = call(
             &context,
@@ -5406,7 +7848,8 @@ mod tests {
             "write_requirement_doc",
             &json!({"kind":"epic","title":"绑定变化"}),
             ToolBoundary::Stdio,
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(error.contains("会话项目绑定已变化"), "{error}");
     }
 
@@ -5414,7 +7857,10 @@ mod tests {
     fn cr111_stdio_proposal_gate_matrix_keeps_writes_conservative() {
         let db = TestDb::new("cr111-v10-proposal-matrix");
         for name in ["ssh_exec", "server_request_deployment_approval"] {
-            assert!(is_write_tool(name), "{name} must stay a write for the platform path");
+            assert!(
+                is_write_tool(name),
+                "{name} must stay a write for the platform path"
+            );
             assert!(is_proposal_only_tool(name), "{name} must be proposal-only");
         }
         for name in [
@@ -5427,7 +7873,10 @@ mod tests {
             "get_context",
             "artifact_publication_list",
         ] {
-            assert!(!is_proposal_only_tool(name), "{name} must not become a proposal");
+            assert!(
+                !is_proposal_only_tool(name),
+                "{name} must not become a proposal"
+            );
         }
         // The union of both runners may file; unknown runner fails closed even
         // when the stored mode looks writable.
@@ -5438,12 +7887,32 @@ mod tests {
 
         let cases: &[(&str, &str, Option<&str>, bool)] = &[
             ("proposal-platform-full", "platform", Some("full"), true),
-            ("proposal-platform-limited", "platform", Some("limited"), true),
-            ("proposal-platform-default", "platform", Some("default"), true),
+            (
+                "proposal-platform-limited",
+                "platform",
+                Some("limited"),
+                true,
+            ),
+            (
+                "proposal-platform-default",
+                "platform",
+                Some("default"),
+                true,
+            ),
             ("proposal-platform-null", "platform", None, true),
-            ("proposal-platform-readonly", "platform", Some("readonly"), false),
+            (
+                "proposal-platform-readonly",
+                "platform",
+                Some("readonly"),
+                false,
+            ),
             ("proposal-platform-plan", "platform", Some("plan"), false),
-            ("proposal-platform-unknown", "platform", Some("future-mode"), false),
+            (
+                "proposal-platform-unknown",
+                "platform",
+                Some("future-mode"),
+                false,
+            ),
             ("proposal-cli-full", "cli", Some("full"), true),
             ("proposal-cli-default", "cli", Some("default"), true),
             ("proposal-cli-agent", "cli", Some("agent"), true),
@@ -5511,14 +7980,19 @@ mod tests {
             c.execute(
                 "UPDATE session SET serverId='v10-host' WHERE id=?1",
                 [context.session_id.as_deref().unwrap()],
-            ).unwrap();
+            )
+            .unwrap();
             // Create the real approval/deployment tables so the assertions below
             // read persisted facts rather than a missing schema.
             crate::commands::servers::deployment::migrate(c).unwrap();
         }
         let count = |sql: &str| {
-            db::conn().unwrap().as_ref().unwrap()
-                .query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap()
+            db::conn()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .unwrap()
         };
         let shell = json!({"hostId":"v10-host","command":"echo fixture"});
         let marker = json!({
@@ -5532,7 +8006,10 @@ mod tests {
             let (error, denied) = call(&context, "ssh_exec", shell.clone());
             assert!(error, "{mode} filed a proposal: {denied}");
             assert!(
-                denied.as_str().unwrap_or("").contains("PERMISSION_MODE_DENIED"),
+                denied
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("PERMISSION_MODE_DENIED"),
                 "{mode}: {denied}",
             );
         }
@@ -5542,10 +8019,18 @@ mod tests {
         cr111_mode(&context, "limited");
         let (error, pending) = call(&context, "ssh_exec", shell.clone());
         assert!(!error && pending["status"] == "pending", "{pending}");
-        assert!(pending["requestId"].as_str().is_some_and(|id| !id.is_empty()), "{pending}");
+        assert!(
+            pending["requestId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            "{pending}"
+        );
         assert_eq!(count("SELECT count(*) FROM tool_approval"), 1);
         assert_eq!(count("SELECT count(*) FROM server_deployment_job"), 0);
-        assert_eq!(count("SELECT count(*) FROM tool_approval WHERE dispatchedAt IS NOT NULL"), 0);
+        assert_eq!(
+            count("SELECT count(*) FROM tool_approval WHERE dispatchedAt IS NOT NULL"),
+            0
+        );
 
         // The legacy typed marker gets its dedicated rejection, not a second
         // approval, in both limited and full modes.
@@ -5558,13 +8043,20 @@ mod tests {
                 Some("deployment_typed_approval_required"),
                 "{mode}: {rejected}",
             );
-            assert_eq!(count("SELECT count(*) FROM tool_approval"), 1, "{mode} wrote an approval");
+            assert_eq!(
+                count("SELECT count(*) FROM tool_approval"),
+                1,
+                "{mode} wrote an approval"
+            );
         }
 
         // full keeps the ordinary shell proposal flow.
         cr111_mode(&context, "full");
         let (error, full_pending) = call(&context, "ssh_exec", shell.clone());
-        assert!(!error && full_pending["status"] == "pending", "{full_pending}");
+        assert!(
+            !error && full_pending["status"] == "pending",
+            "{full_pending}"
+        );
         assert_eq!(count("SELECT count(*) FROM tool_approval"), 2);
 
         // A Feature-tagged stdio context still reaches the legacy dedicated
@@ -5576,7 +8068,11 @@ mod tests {
         };
         let (error, rejected) = call(&feature, "ssh_exec", marker.clone());
         assert!(error, "{rejected}");
-        assert_eq!(rejected.as_str(), Some("deployment_typed_approval_required"), "{rejected}");
+        assert_eq!(
+            rejected.as_str(),
+            Some("deployment_typed_approval_required"),
+            "{rejected}"
+        );
         assert_eq!(count("SELECT count(*) FROM tool_approval"), 2);
 
         // A real write still needs the trusted approval this channel lacks.
@@ -5585,23 +8081,51 @@ mod tests {
             "write_requirement_doc",
             json!({"kind":"epic","title":"仍然拒绝"}),
         );
-        assert!(error && denied.as_str().unwrap_or("").contains("PERMISSION_APPROVAL_REQUIRED"), "{denied}");
-        let (error, denied) = call(&context, "create_project", json!({
-            "name":"仍然拒绝", "kind":"code", "rootUri": db.dir.join("still-denied").to_string_lossy(),
-        }));
-        assert!(error && denied.as_str().unwrap_or("").contains("PERMISSION_APPROVAL_REQUIRED"), "{denied}");
+        assert!(
+            error
+                && denied
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("PERMISSION_APPROVAL_REQUIRED"),
+            "{denied}"
+        );
+        let (error, denied) = call(
+            &context,
+            "create_project",
+            json!({
+                "name":"仍然拒绝", "kind":"code", "rootUri": db.dir.join("still-denied").to_string_lossy(),
+            }),
+        );
+        assert!(
+            error
+                && denied
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("PERMISSION_APPROVAL_REQUIRED"),
+            "{denied}"
+        );
         assert_eq!(project_named(&db, "仍然拒绝"), 0);
 
         // Per-tool switch and master switch stay ahead of the proposal.
         tool_set_enabled("ssh-exec".into(), false).unwrap();
         let (error, disabled) = call(&context, "ssh_exec", shell.clone());
-        assert!(error && disabled.as_str().unwrap_or("").contains("已在设置中停用"), "{disabled}");
+        assert!(
+            error && disabled.as_str().unwrap_or("").contains("已在设置中停用"),
+            "{disabled}"
+        );
         tool_set_enabled("ssh-exec".into(), true).unwrap();
         db::conn().unwrap().as_ref().unwrap().execute(
             "INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','0',1)", [],
         ).unwrap();
         let (error, master) = call(&context, "ssh_exec", shell.clone());
-        assert!(error && master.as_str().unwrap_or("").contains("AI 工作台工具已在设置中停用"), "{master}");
+        assert!(
+            error
+                && master
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("AI 工作台工具已在设置中停用"),
+            "{master}"
+        );
         db::conn().unwrap().as_ref().unwrap().execute(
             "INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','1',1)", [],
         ).unwrap();
@@ -5609,7 +8133,10 @@ mod tests {
         // Unbound stdio cannot file: the owner still needs the trusted session.
         let unbound = ctx(&db, Some(&project));
         let (error, no_session) = call(&unbound, "ssh_exec", shell);
-        assert!(error && no_session.as_str().unwrap_or("").contains("可信会话"), "{no_session}");
+        assert!(
+            error && no_session.as_str().unwrap_or("").contains("可信会话"),
+            "{no_session}"
+        );
     }
 
     #[test]
@@ -5630,7 +8157,8 @@ mod tests {
             c.execute(
                 "UPDATE session SET serverId='v10-typed-host' WHERE id=?1",
                 [context.session_id.as_deref().unwrap()],
-            ).unwrap();
+            )
+            .unwrap();
         }
         let mut spec: Value =
             serde_json::from_str(include_str!("testdata/server-deployment-spec.json")).unwrap();
@@ -5647,40 +8175,62 @@ mod tests {
             "manifestHash": plan["manifestHash"],
         });
         let count = |sql: &str| {
-            db::conn().unwrap().as_ref().unwrap()
-                .query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap()
+            db::conn()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .unwrap()
         };
         assert_eq!(count("SELECT count(*) FROM tool_approval"), 0);
 
         cr111_mode(&context, "limited");
         let request = cr111_ok(&context, "server_request_deployment_approval", args.clone());
         assert_eq!(request["state"], "pending");
-        let id = request["requestId"].as_str().expect("requestId").to_string();
+        let id = request["requestId"]
+            .as_str()
+            .expect("requestId")
+            .to_string();
         assert_eq!(count("SELECT count(*) FROM tool_approval"), 1);
-        let state: (String, Option<String>, Option<i64>) = db::conn().unwrap().as_ref().unwrap()
+        let state: (String, Option<String>, Option<i64>) = db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
             .query_row(
                 "SELECT status,decision,dispatchedAt FROM tool_approval WHERE id=?1",
                 [&id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).unwrap();
+            )
+            .unwrap();
         assert_eq!(state, ("pending".into(), None, None));
         assert_eq!(count("SELECT count(*) FROM server_deployment_job"), 0);
-        assert_eq!(count("SELECT count(*) FROM server_deployment_approval_dispatch"), 0);
-        let plan_status: String = db::conn().unwrap().as_ref().unwrap()
+        assert_eq!(
+            count("SELECT count(*) FROM server_deployment_approval_dispatch"),
+            0
+        );
+        let plan_status: String = db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
             .query_row(
                 "SELECT status FROM server_managed_plan WHERE id=?1",
                 [plan["planId"].as_str().unwrap()],
                 |row| row.get(0),
-            ).unwrap();
+            )
+            .unwrap();
         assert_eq!(plan_status, "prepared");
 
         // readonly/plan stop at the mode boundary instead of the old approval
         // demand; the pending row is not duplicated.
         for mode in ["readonly", "plan"] {
             cr111_mode(&context, mode);
-            let (error, denied) = cr111_raw(&context, "server_request_deployment_approval", args.clone());
+            let (error, denied) =
+                cr111_raw(&context, "server_request_deployment_approval", args.clone());
             assert!(error, "{mode} filed: {denied}");
-            assert!(!denied.contains("PERMISSION_APPROVAL_REQUIRED"), "{mode}: {denied}");
+            assert!(
+                !denied.contains("PERMISSION_APPROVAL_REQUIRED"),
+                "{mode}: {denied}"
+            );
         }
         assert_eq!(count("SELECT count(*) FROM tool_approval"), 1);
 
@@ -5704,9 +8254,11 @@ mod tests {
         db::conn().unwrap().as_ref().unwrap().execute(
             "INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','0',1)", [],
         ).unwrap();
-        let (error, master) =
-            cr111_raw(&context, "server_request_deployment_approval", args);
-        assert!(error && master.contains("AI 工作台工具已在设置中停用"), "{master}");
+        let (error, master) = cr111_raw(&context, "server_request_deployment_approval", args);
+        assert!(
+            error && master.contains("AI 工作台工具已在设置中停用"),
+            "{master}"
+        );
         db::conn().unwrap().as_ref().unwrap().execute(
             "INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','aiTools.enabled','1',1)", [],
         ).unwrap();
@@ -5723,7 +8275,9 @@ mod tests {
         // The product recycle store is rooted beside the test executable. Keep
         // the managed library on the same volume so the native guarded rename
         // exercises the real atomic move instead of the cross-volume fallback.
-        let root = crate::storage_layout::root().unwrap().join(format!("restore-contract-library-{}", std::process::id()));
+        let root = crate::storage_layout::root()
+            .unwrap()
+            .join(format!("restore-contract-library-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         {
@@ -5733,34 +8287,62 @@ mod tests {
                 "INSERT INTO knowledge_library(id,name,sourceKind,sourceRef,revision,enabled,createdAt) VALUES(?1,'合成恢复契约库','managed-directory',?2,0,1,1)",
                 rusqlite::params![library, root.to_str().unwrap()],
             ).unwrap();
-            crate::commands::knowledge::ai::set_grant_conn(c, project, library, true, true, true).unwrap();
+            crate::commands::knowledge::ai::set_grant_conn(c, project, library, true, true, true)
+                .unwrap();
         }
         let listing = cr111_rpc(&context, "tools/list", json!({}));
         let tools = listing["tools"].as_array().unwrap();
-        let restore = tools.iter().find(|tool| tool["name"] == "knowledge_restore").unwrap();
-        assert_eq!(restore["description"], "需所有者同时授予知识库写权限和回收权限；从回收站恢复文档，不做永久删除。");
+        let restore = tools
+            .iter()
+            .find(|tool| tool["name"] == "knowledge_restore")
+            .unwrap();
+        assert_eq!(
+            restore["description"],
+            "需所有者同时授予知识库写权限和回收权限；从回收站恢复文档，不做永久删除。"
+        );
         assert_eq!(restore["inputSchema"]["additionalProperties"], false);
-        assert_eq!(restore["inputSchema"]["required"], json!(["libraryId", "recycleId", "requestId"]));
-        assert!(!tools.iter().any(|tool| tool["name"].as_str().is_some_and(|name| name.contains("purge"))));
+        assert_eq!(
+            restore["inputSchema"]["required"],
+            json!(["libraryId", "recycleId", "requestId"])
+        );
+        assert!(!tools.iter().any(|tool| tool["name"]
+            .as_str()
+            .is_some_and(|name| name.contains("purge"))));
         let content = "# 合成恢复权限正文\nRestoreContractV53";
-        let created = cr111_ok(&context, "knowledge_create", json!({
-            "libraryId":library, "name":"restore.md", "content":content, "requestId":"restore-create",
-        }));
+        let created = cr111_ok(
+            &context,
+            "knowledge_create",
+            json!({
+                "libraryId":library, "name":"restore.md", "content":content, "requestId":"restore-create",
+            }),
+        );
         assert_eq!(created["fileStatus"], "saved");
-        let recycled = cr111_ok(&context, "knowledge_recycle", json!({
-            "libraryId":library, "noteId":created["noteId"], "expectedHash":created["hash"], "requestId":"restore-recycle",
-        }));
+        let recycled = cr111_ok(
+            &context,
+            "knowledge_recycle",
+            json!({
+                "libraryId":library, "noteId":created["noteId"], "expectedHash":created["hash"], "requestId":"restore-recycle",
+            }),
+        );
         assert_eq!(recycled["fileStatus"], "recycled");
         assert!(!root.join("restore.md").exists());
         let grant = |read: bool, write: bool, recycle: bool| {
             let g = db::conn().unwrap();
             crate::commands::knowledge::ai::set_grant_conn(
-                g.as_ref().unwrap(), project, library, read, write, recycle,
-            ).unwrap();
+                g.as_ref().unwrap(),
+                project,
+                library,
+                read,
+                write,
+                recycle,
+            )
+            .unwrap();
         };
-        let args = |request: &str| json!({
-            "libraryId":library, "recycleId":recycled["recycleId"], "requestId":request,
-        });
+        let args = |request: &str| {
+            json!({
+                "libraryId":library, "recycleId":recycled["recycleId"], "requestId":request,
+            })
+        };
         for (write, recycle, request) in [
             (false, false, "restore-no-write-no-recycle"),
             (true, false, "restore-write-only"),
@@ -5768,13 +8350,22 @@ mod tests {
         ] {
             grant(true, write, recycle);
             let (error, denied) = cr111_raw(&context, "knowledge_restore", args(request));
-            assert!(error && denied.contains("KNOWLEDGE_DENIED"), "{request}: {denied}");
-            assert!(!root.join("restore.md").exists(), "{request} created an original without both grants");
+            assert!(
+                error && denied.contains("KNOWLEDGE_DENIED"),
+                "{request}: {denied}"
+            );
+            assert!(
+                !root.join("restore.md").exists(),
+                "{request} created an original without both grants"
+            );
             let claimed: i64 = db::conn().unwrap().as_ref().unwrap().query_row(
                 "SELECT count(*) FROM kb_ai_operation WHERE projectId=?1 AND libraryId=?2 AND requestId=?3",
                 rusqlite::params![project, library, request], |row| row.get(0),
             ).unwrap();
-            assert_eq!(claimed, 0, "{request} must be denied before operation claim");
+            assert_eq!(
+                claimed, 0,
+                "{request} must be denied before operation claim"
+            );
             assert!(!denied.contains("RestoreContractV53"));
         }
         grant(true, true, true);
@@ -5783,22 +8374,43 @@ mod tests {
         assert!(!root.join("restore.md").exists());
         let restored = cr111_ok(&context, "knowledge_restore", args("restore-both"));
         assert_eq!(restored["fileStatus"], "saved");
-        assert_eq!(std::fs::read_to_string(root.join("restore.md")).unwrap(), content);
-        assert_eq!(cr111_ok(&context, "knowledge_restore", args("restore-both")), restored);
+        assert_eq!(
+            std::fs::read_to_string(root.join("restore.md")).unwrap(),
+            content
+        );
+        assert_eq!(
+            cr111_ok(&context, "knowledge_restore", args("restore-both")),
+            restored
+        );
         grant(false, false, false);
         for tool in ["knowledge_restore", "knowledge_operation_status"] {
-            let payload = if tool == "knowledge_restore" { args("restore-both") }
-                else { json!({"libraryId":library, "requestId":"restore-both"}) };
+            let payload = if tool == "knowledge_restore" {
+                args("restore-both")
+            } else {
+                json!({"libraryId":library, "requestId":"restore-both"})
+            };
             let (error, denied) = cr111_raw(&context, tool, payload);
-            assert!(error && denied.contains("KNOWLEDGE_DENIED"), "{tool}: {denied}");
+            assert!(
+                error && denied.contains("KNOWLEDGE_DENIED"),
+                "{tool}: {denied}"
+            );
             assert!(!denied.contains("RestoreContractV53"));
         }
         grant(true, true, true);
-        db::conn().unwrap().as_ref().unwrap().execute(
-            "UPDATE knowledge_library SET enabled=0 WHERE id=?1", [library],
-        ).unwrap();
+        db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute(
+                "UPDATE knowledge_library SET enabled=0 WHERE id=?1",
+                [library],
+            )
+            .unwrap();
         let (error, denied) = cr111_raw(&context, "knowledge_restore", args("restore-both"));
         assert!(error && denied.contains("KNOWLEDGE_DENIED"), "{denied}");
-        assert_eq!(std::fs::read_to_string(root.join("restore.md")).unwrap(), content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("restore.md")).unwrap(),
+            content
+        );
     }
 }

@@ -417,7 +417,10 @@ fn issue_scope(
     project_id: &str,
     feature_id: Option<&str>,
     child_permission: &str,
-    authority: Option<(&super::platform_agent::ParentPermissionSnapshot, Option<&str>)>,
+    authority: Option<(
+        &super::platform_agent::ParentPermissionSnapshot,
+        Option<&str>,
+    )>,
 ) -> Result<ChildScopeLease, String> {
     if [parent_session, turn_id, project_id]
         .iter()
@@ -471,7 +474,19 @@ fn issue_on(
     child_permission: &str,
     now: i64,
 ) -> Result<(), String> {
-    issue_with_authority_on(conn, token, session, turn, agent, generation, project, feature, child_permission, now, None)
+    issue_with_authority_on(
+        conn,
+        token,
+        session,
+        turn,
+        agent,
+        generation,
+        project,
+        feature,
+        child_permission,
+        now,
+        None,
+    )
 }
 
 fn issue_with_authority_on(
@@ -485,7 +500,10 @@ fn issue_with_authority_on(
     feature: Option<&str>,
     child_permission: &str,
     now: i64,
-    authority: Option<(&super::platform_agent::ParentPermissionSnapshot, Option<&str>)>,
+    authority: Option<(
+        &super::platform_agent::ParentPermissionSnapshot,
+        Option<&str>,
+    )>,
 ) -> Result<(), String> {
     let current: (Option<String>, Option<String>, Option<String>) = conn
         .query_row(
@@ -501,10 +519,17 @@ fn issue_with_authority_on(
         Some((parent, cli)) => {
             parent.recheck(conn, session)?;
             if let Some(cli) = cli {
-                super::subagent::require_current_cli_permission(conn, session, cli, child_permission, parent)?;
+                super::subagent::require_current_cli_permission(
+                    conn,
+                    session,
+                    cli,
+                    child_permission,
+                    parent,
+                )?;
             }
             json!({"version":1,"runner":parent.runner,"stored":parent.stored_permission,
-                "effective":parent.effective_permission,"cli":cli}).to_string()
+                "effective":parent.effective_permission,"cli":cli})
+            .to_string()
         }
         None => current.2.unwrap_or_default(),
     };
@@ -607,9 +632,7 @@ fn scope_for(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|_| scope_denied("scope_sql_session"))?;
-    if current.0.as_deref() != Some(scope.project.as_str())
-        || current.1 != scope.feature
-    {
+    if current.0.as_deref() != Some(scope.project.as_str()) || current.1 != scope.feature {
         return Err(scope_denied("scope_session_mismatch"));
     }
     let (parent, cli) = scope_authority(conn, &scope).map_err(|error| {
@@ -621,8 +644,17 @@ fn scope_for(
     })?;
     parent.recheck(conn, &scope.session)?;
     if let Some(cli) = cli.as_deref() {
-        let permission = scope.child_permission.as_deref().ok_or_else(|| scope_denied("scope_child_permission_missing"))?;
-        super::subagent::require_current_cli_permission(conn, &scope.session, cli, permission, &parent)?;
+        let permission = scope
+            .child_permission
+            .as_deref()
+            .ok_or_else(|| scope_denied("scope_child_permission_missing"))?;
+        super::subagent::require_current_cli_permission(
+            conn,
+            &scope.session,
+            cli,
+            permission,
+            &parent,
+        )?;
     }
     // Platform parents have a durable accepted turn. Native CLI parents use the
     // host lease lifetime; they cannot be inferred from a latest-message query.
@@ -1016,7 +1048,13 @@ fn ensure_write_allowed(conn: &Connection, scope: &Scope, trusted: bool) -> Resu
 fn scope_authority(
     conn: &Connection,
     scope: &Scope,
-) -> Result<(super::platform_agent::ParentPermissionSnapshot, Option<String>), String> {
+) -> Result<
+    (
+        super::platform_agent::ParentPermissionSnapshot,
+        Option<String>,
+    ),
+    String,
+> {
     use super::platform_agent::ParentPermissionSnapshot;
     if scope.permission.starts_with('{') {
         let value: Value = serde_json::from_str(&scope.permission).map_err(|_| DENIED)?;
@@ -1032,7 +1070,9 @@ fn scope_authority(
         let effective = value["effective"].as_str().ok_or(DENIED)?;
         let cli = match &value["cli"] {
             Value::Null => None,
-            Value::String(value) if matches!(value.as_str(), "codex" | "claude" | "grok") => Some(value.clone()),
+            Value::String(value) if matches!(value.as_str(), "codex" | "claude" | "grok") => {
+                Some(value.clone())
+            }
             _ => return Err(DENIED.into()),
         };
         let authority = ParentPermissionSnapshot::from_values(runner, stored, Some(effective))?;
@@ -1052,17 +1092,35 @@ pub(super) fn authorize_stdio_tool(
     write: bool,
     proposal_only: bool,
 ) -> Result<(), String> {
-    let Some(token) = environment_token() else { return Ok(()); };
+    let Some(token) = environment_token() else {
+        return Ok(());
+    };
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    authorize_stdio_tool_on(conn, ctx, &token, write, proposal_only, crate::models::now_ms())
+    authorize_stdio_tool_on(
+        conn,
+        ctx,
+        &token,
+        write,
+        proposal_only,
+        crate::models::now_ms(),
+    )
 }
 
 pub(super) fn inherited_authority_on(
     conn: &Connection,
     ctx: &ToolContext,
-) -> Result<Option<(super::platform_agent::ParentPermissionSnapshot, Option<String>, String)>, String> {
-    let Some(token) = environment_token() else { return Ok(None); };
+) -> Result<
+    Option<(
+        super::platform_agent::ParentPermissionSnapshot,
+        Option<String>,
+        String,
+    )>,
+    String,
+> {
+    let Some(token) = environment_token() else {
+        return Ok(None);
+    };
     let scope = scope_for(conn, ctx, Some(&token), crate::models::now_ms())?;
     let (parent, _) = scope_authority(conn, &scope)?;
     Ok(Some((parent, scope.child_permission, scope.session)))
@@ -1078,10 +1136,13 @@ pub(crate) fn authorize_host_tool_on(
 ) -> Result<(), String> {
     let scope = scope_for(conn, ctx, Some(token), crate::models::now_ms())?;
     let (current, _) = scope_authority(conn, &scope)?;
-    if &current != parent || child.is_some_and(|(agent, generation, permission)| {
-        scope.agent.as_deref() != Some(agent) || scope.generation != Some(generation)
-            || scope.child_permission.as_deref() != Some(permission)
-    }) {
+    if &current != parent
+        || child.is_some_and(|(agent, generation, permission)| {
+            scope.agent.as_deref() != Some(agent)
+                || scope.generation != Some(generation)
+                || scope.child_permission.as_deref() != Some(permission)
+        })
+    {
         return Err(DENIED.into());
     }
     if write {
@@ -1135,7 +1196,10 @@ pub(crate) fn export(ctx: &ToolContext, args: &Value, trusted: bool) -> Result<V
 }
 
 pub(super) fn export_with_token(
-    ctx: &ToolContext, args: &Value, trusted: bool, scope_token: Option<&str>,
+    ctx: &ToolContext,
+    args: &Value,
+    trusted: bool,
+    scope_token: Option<&str>,
 ) -> Result<Value, String> {
     let token = scope_token.map(str::to_owned).or_else(environment_token);
     let guard = crate::db::conn()?;
@@ -1394,18 +1458,34 @@ mod live_host_regression_tests {
         .unwrap();
         assert!(recheck_scope_lease(&conn, "target-hash", 100).is_ok());
         // A successful live response does not change this final SQL predicate.
-        assert_eq!(recheck_scope_lease(&conn, "target-hash", 101), Err(DENIED.into()));
-        assert_eq!(recheck_scope_lease(&conn, "target-hash", 102), Err(DENIED.into()));
+        assert_eq!(
+            recheck_scope_lease(&conn, "target-hash", 101),
+            Err(DENIED.into())
+        );
+        assert_eq!(
+            recheck_scope_lease(&conn, "target-hash", 102),
+            Err(DENIED.into())
+        );
         conn.execute(
             "UPDATE generated_image_scope SET revokedAt=100 WHERE tokenHash='target-hash'",
             [],
         )
         .unwrap();
-        assert_eq!(recheck_scope_lease(&conn, "target-hash", 100), Err(DENIED.into()));
+        assert_eq!(
+            recheck_scope_lease(&conn, "target-hash", 100),
+            Err(DENIED.into())
+        );
         assert!(recheck_scope_lease(&conn, "other-hash", 100).is_ok());
-        assert_eq!(recheck_scope_lease(&conn, "missing-hash", 100), Err(DENIED.into()));
-        conn.execute_batch("DROP TABLE generated_image_scope").unwrap();
-        assert_eq!(recheck_scope_lease(&conn, "target-hash", 100), Err(DENIED.into()));
+        assert_eq!(
+            recheck_scope_lease(&conn, "missing-hash", 100),
+            Err(DENIED.into())
+        );
+        conn.execute_batch("DROP TABLE generated_image_scope")
+            .unwrap();
+        assert_eq!(
+            recheck_scope_lease(&conn, "target-hash", 100),
+            Err(DENIED.into())
+        );
     }
 
     #[test]

@@ -48,7 +48,11 @@ pub struct ShellSetting {
 
 impl ShellSetting {
     fn auto() -> Self {
-        Self { mode: "auto".into(), path: None, saved_at: None }
+        Self {
+            mode: "auto".into(),
+            path: None,
+            saved_at: None,
+        }
     }
 }
 
@@ -96,7 +100,10 @@ async fn probe_version(exe: &Path, args: &[&str]) -> Result<String, String> {
         .map_err(|_| "探测超时（3 秒）".to_string())?
         .map_err(|e| format!("探测进程启动失败：{}", e))?;
     if !out.status.success() {
-        return Err(format!("探测进程退出码 {}", out.status.code().unwrap_or(-1)));
+        return Err(format!(
+            "探测进程退出码 {}",
+            out.status.code().unwrap_or(-1)
+        ));
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if text.is_empty() {
@@ -107,7 +114,11 @@ async fn probe_version(exe: &Path, args: &[&str]) -> Result<String, String> {
 
 /// 路径任意组件是否为 WindowsApps（Store 应用执行别名目录，Git Bash 存根须排除）。
 pub fn is_windows_apps_dir(path: &Path) -> bool {
-    path.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("WindowsApps"))
+    path.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("WindowsApps")
+    })
 }
 
 /// 按候选目录查找 `bash.exe`，跳过 WindowsApps 下的 WSL 存根。
@@ -125,11 +136,16 @@ fn find_bash_in_dirs(dirs: &[PathBuf]) -> Option<PathBuf> {
 }
 
 fn path_dirs() -> Vec<PathBuf> {
-    std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default()
+    std::env::var_os("PATH")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default()
 }
 
 /// 在固定位置与 PATH 兜底之间选第一个存在的候选；返回（路径，来源）。
-fn pick_shell_path(fixed: &[PathBuf], fallback: Option<PathBuf>) -> Option<(PathBuf, &'static str)> {
+fn pick_shell_path(
+    fixed: &[PathBuf],
+    fallback: Option<PathBuf>,
+) -> Option<(PathBuf, &'static str)> {
     if let Some(p) = fixed.iter().find(|p| p.is_file()) {
         return Some((p.clone(), "fixed"));
     }
@@ -138,19 +154,30 @@ fn pick_shell_path(fixed: &[PathBuf], fallback: Option<PathBuf>) -> Option<(Path
 
 /// 探测单个候选类型（LLD §3 表格：固定位置优先，PATH 兜底排除 WindowsApps）。
 async fn probe_candidate(kind: &str) -> ShellCandidate {
-    let (label, found, version_args): (&str, Option<(PathBuf, &'static str)>, &[&str]) = match kind {
+    let (label, found, version_args): (&str, Option<(PathBuf, &'static str)>, &[&str]) = match kind
+    {
         "pwsh" => (
             "PowerShell 7",
             pick_shell_path(
                 &PWSH_FIXED.iter().map(PathBuf::from).collect::<Vec<_>>(),
                 find_bash_like("pwsh.exe"),
             ),
-            &["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"],
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$PSVersionTable.PSVersion.ToString()",
+            ],
         ),
         "windows-powershell" => (
             "Windows PowerShell 5.1",
             pick_shell_path(&windows_powershell_fixed(), None), // LLD：不查 PATH
-            &["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"],
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$PSVersionTable.PSVersion.ToString()",
+            ],
         ),
         "git-bash" => (
             "Git Bash",
@@ -238,11 +265,17 @@ pub async fn cli_shell_candidates(cli_id: String) -> Result<Vec<ShellCandidate>,
 
 /// 解析设置：缺省/JSON 解析失败/枚举非法/auto 与 path 不配对 → 一律按 auto，不报错不改写。
 pub fn parse_shell_setting(raw: Option<&str>) -> ShellSetting {
-    let Some(raw) = raw else { return ShellSetting::auto() };
+    let Some(raw) = raw else {
+        return ShellSetting::auto();
+    };
     let parsed: Result<ShellSetting, _> = serde_json::from_str(raw);
     match parsed {
         Ok(s) => {
-            let has_path = s.path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false);
+            let has_path = s
+                .path
+                .as_deref()
+                .map(|p| !p.trim().is_empty())
+                .unwrap_or(false);
             if !SHELL_MODES.contains(&s.mode.as_str()) || (s.mode == "auto") == has_path {
                 ShellSetting::auto()
             } else {
@@ -257,7 +290,10 @@ fn shell_key(cli_id: &str) -> String {
     format!("{}{}", SHELL_KEY_PREFIX, cli_id)
 }
 
-fn read_shell_setting_raw(conn: &rusqlite::Connection, cli_id: &str) -> Result<Option<String>, String> {
+fn read_shell_setting_raw(
+    conn: &rusqlite::Connection,
+    cli_id: &str,
+) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT value FROM setting_default WHERE scope='global' AND key=?1",
         [shell_key(cli_id)],
@@ -291,7 +327,11 @@ pub fn validate_shell_path(mode: &str, path: &Path) -> Result<(), String> {
 }
 
 /// 保存前服务端复核（LLD §4）；前端校验只用于即时反馈，此处为准。
-pub fn validate_shell_selection(cli_id: &str, mode: &str, path: Option<&str>) -> Result<ShellSetting, String> {
+pub fn validate_shell_selection(
+    cli_id: &str,
+    mode: &str,
+    path: Option<&str>,
+) -> Result<ShellSetting, String> {
     if !SHELL_CLIS.contains(&cli_id) {
         return Err(format!("未知 CLI：{}", cli_id));
     }
@@ -306,7 +346,11 @@ pub fn validate_shell_selection(cli_id: &str, mode: &str, path: Option<&str>) ->
         if trimmed.is_some() {
             return Err("自动模式不接受路径".into());
         }
-        return Ok(ShellSetting { mode: "auto".into(), path: None, saved_at: Some(now_ms()) });
+        return Ok(ShellSetting {
+            mode: "auto".into(),
+            path: None,
+            saved_at: Some(now_ms()),
+        });
     }
     let path = trimmed.ok_or("指定命令工具时必须提供路径")?;
     let p = Path::new(path);
@@ -317,7 +361,11 @@ pub fn validate_shell_selection(cli_id: &str, mode: &str, path: Option<&str>) ->
         return Err(format!("命令工具路径不存在：{}", path));
     }
     validate_shell_path(mode, p)?;
-    Ok(ShellSetting { mode: mode.into(), path: Some(path.to_string()), saved_at: Some(now_ms()) })
+    Ok(ShellSetting {
+        mode: mode.into(),
+        path: Some(path.to_string()),
+        saved_at: Some(now_ms()),
+    })
 }
 
 fn write_shell_setting(cli_id: &str, setting: &ShellSetting) -> Result<(), String> {
@@ -335,7 +383,11 @@ fn write_shell_setting(cli_id: &str, setting: &ShellSetting) -> Result<(), Strin
 
 /// 保存：服务端复核后写入 `cli.shell.<cliId>`；失败不自动改回 auto。
 #[tauri::command]
-pub fn cli_shell_save(cli_id: String, mode: String, path: Option<String>) -> Result<ShellSetting, String> {
+pub fn cli_shell_save(
+    cli_id: String,
+    mode: String,
+    path: Option<String>,
+) -> Result<ShellSetting, String> {
     let setting = validate_shell_selection(&cli_id, &mode, path.as_deref())?;
     write_shell_setting(&cli_id, &setting)?;
     Ok(setting)
@@ -352,7 +404,11 @@ pub fn cli_shell_get(cli_id: String) -> Result<ShellSettingView, String> {
     let raw = read_shell_setting_raw(conn, &cli_id)?;
     let setting = parse_shell_setting(raw.as_deref());
     let missing = setting.mode != "auto"
-        && setting.path.as_deref().map(|p| !Path::new(p).is_file()).unwrap_or(false);
+        && setting
+            .path
+            .as_deref()
+            .map(|p| !Path::new(p).is_file())
+            .unwrap_or(false);
     Ok(ShellSettingView { setting, missing })
 }
 
@@ -369,8 +425,12 @@ pub fn check_shell_ready(mode: &str, path: Option<&str>) -> Result<(), String> {
             path
         ));
     }
-    validate_shell_path(mode, p)
-        .map_err(|e| format!("所选命令工具不可用：{}（{}）。请重新检测或改选「自动」", path, e))
+    validate_shell_path(mode, p).map_err(|e| {
+        format!(
+            "所选命令工具不可用：{}（{}）。请重新检测或改选「自动」",
+            path, e
+        )
+    })
 }
 
 /// 新会话启动前：读取 Shell 设置并复检；auto 返回 None；失效返回 Err 阻止启动（不静默回落）。
@@ -446,7 +506,9 @@ mod tests {
             ShellSetting::auto()
         );
         // 合法值保留
-        let ok = parse_shell_setting(Some(r#"{"mode":"git-bash","path":"C:\\Git\\bin\\bash.exe","savedAt":1}"#));
+        let ok = parse_shell_setting(Some(
+            r#"{"mode":"git-bash","path":"C:\\Git\\bin\\bash.exe","savedAt":1}"#,
+        ));
         assert_eq!(ok.mode, "git-bash");
         assert_eq!(ok.path.as_deref(), Some(r"C:\Git\bin\bash.exe"));
         assert_eq!(ok.saved_at, Some(1));
@@ -463,9 +525,11 @@ mod tests {
     #[test]
     fn save_grok_only_accepts_auto() {
         assert!(validate_shell_selection("grok", "auto", None).is_ok());
-        assert!(validate_shell_selection("grok", "pwsh", Some("C:\\x\\pwsh.exe"))
-            .unwrap_err()
-            .contains("仅支持展示"));
+        assert!(
+            validate_shell_selection("grok", "pwsh", Some("C:\\x\\pwsh.exe"))
+                .unwrap_err()
+                .contains("仅支持展示")
+        );
     }
 
     #[test]
@@ -478,7 +542,9 @@ mod tests {
     #[test]
     fn save_rejects_relative_and_missing_paths() {
         assert!(validate_shell_selection("claude", "pwsh", Some("relative\\pwsh.exe")).is_err());
-        assert!(validate_shell_selection("claude", "pwsh", Some("C:\\不存在目录\\pwsh.exe")).is_err());
+        assert!(
+            validate_shell_selection("claude", "pwsh", Some("C:\\不存在目录\\pwsh.exe")).is_err()
+        );
     }
 
     #[test]
@@ -491,7 +557,12 @@ mod tests {
         std::fs::write(&mixed, "x").unwrap();
         let ok = validate_shell_selection("claude", "pwsh", Some(mixed.to_str().unwrap())).unwrap();
         assert_eq!(ok.mode, "pwsh");
-        assert!(ok.path.as_deref().unwrap_or("").to_ascii_lowercase().ends_with("pwsh.exe"));
+        assert!(ok
+            .path
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .ends_with("pwsh.exe"));
         // 类型与文件名不匹配（pwsh 模式给 powershell.exe）
         let wp = dir.join("powershell.exe");
         std::fs::write(&wp, "x").unwrap();
@@ -517,12 +588,20 @@ mod tests {
         let dir = temp_dir("valid");
         let exe = dir.join("bash.exe");
         std::fs::write(&exe, "x").unwrap();
-        let ok = validate_shell_selection("codex", "git-bash", Some(exe.to_str().unwrap())).unwrap();
+        let ok =
+            validate_shell_selection("codex", "git-bash", Some(exe.to_str().unwrap())).unwrap();
         assert_eq!(ok.mode, "git-bash");
         assert!(ok.saved_at.is_some());
         // auto 保存：path 必须为空
         let auto = validate_shell_selection("codex", "auto", None).unwrap();
-        assert_eq!(auto, ShellSetting { mode: "auto".into(), path: None, saved_at: auto.saved_at });
+        assert_eq!(
+            auto,
+            ShellSetting {
+                mode: "auto".into(),
+                path: None,
+                saved_at: auto.saved_at
+            }
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -540,7 +619,8 @@ mod tests {
         assert_eq!(picked, fixed);
         assert_eq!(source, "fixed");
         // 固定位置缺失 → PATH 兜底
-        let (picked, source) = pick_shell_path(&[dir.join("missing.exe")], Some(fallback.clone())).unwrap();
+        let (picked, source) =
+            pick_shell_path(&[dir.join("missing.exe")], Some(fallback.clone())).unwrap();
         assert_eq!(picked, fallback);
         assert_eq!(source, "path");
         // 都没有 → None
@@ -559,7 +639,8 @@ mod tests {
         std::fs::create_dir_all(&stub_dir).unwrap();
         std::fs::write(&stub, "x").unwrap();
         // 存根在前：应被跳过，命中真实 bash
-        let picked = find_bash_in_dirs(&[stub_dir.clone(), real.parent().unwrap().to_path_buf()]).unwrap();
+        let picked =
+            find_bash_in_dirs(&[stub_dir.clone(), real.parent().unwrap().to_path_buf()]).unwrap();
         assert_eq!(picked, real);
         // 只有存根：None
         assert!(find_bash_in_dirs(&[stub_dir]).is_none());
@@ -576,10 +657,22 @@ mod tests {
             return;
         }
         let started = std::time::Instant::now();
-        let result = probe_version(&exe, &["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"]).await;
+        let result = probe_version(
+            &exe,
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ],
+        )
+        .await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("探测超时"));
-        assert!(started.elapsed() < Duration::from_secs(10), "应在超时上限内返回");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "应在超时上限内返回"
+        );
     }
 
     // ---------- 注入映射（LLD §5 表格逐行；构造 Command 断言 env，不 spawn） ----------
@@ -592,28 +685,59 @@ mod tests {
     }
 
     fn setting(mode: &str, path: Option<&str>) -> ShellSetting {
-        ShellSetting { mode: mode.into(), path: path.map(|p| p.into()), saved_at: Some(1) }
+        ShellSetting {
+            mode: mode.into(),
+            path: path.map(|p| p.into()),
+            saved_at: Some(1),
+        }
     }
 
     #[test]
     fn claude_pwsh_enables_powershell_tool_without_path() {
         let mut cmd = Command::new("claude");
-        inject_shell_env("claude", Some(&setting("pwsh", Some("C:\\PS7\\pwsh.exe"))), &mut cmd);
-        assert_eq!(env_of(&cmd, "CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(), Some("1"));
+        inject_shell_env(
+            "claude",
+            Some(&setting("pwsh", Some("C:\\PS7\\pwsh.exe"))),
+            &mut cmd,
+        );
+        assert_eq!(
+            env_of(&cmd, "CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(),
+            Some("1")
+        );
         assert_eq!(env_of(&cmd, "CLAUDE_CODE_GIT_BASH_PATH"), None);
         // windows-powershell 同开关
         let mut cmd = Command::new("claude");
-        inject_shell_env("claude", Some(&setting("windows-powershell", Some("C:\\PS\\powershell.exe"))), &mut cmd);
-        assert_eq!(env_of(&cmd, "CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(), Some("1"));
+        inject_shell_env(
+            "claude",
+            Some(&setting(
+                "windows-powershell",
+                Some("C:\\PS\\powershell.exe"),
+            )),
+            &mut cmd,
+        );
+        assert_eq!(
+            env_of(&cmd, "CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(),
+            Some("1")
+        );
         assert_eq!(env_of(&cmd, "CLAUDE_CODE_GIT_BASH_PATH"), None);
     }
 
     #[test]
     fn claude_git_bash_sets_path_and_disables_powershell_tool() {
         let mut cmd = Command::new("claude");
-        inject_shell_env("claude", Some(&setting("git-bash", Some("C:\\Git\\bin\\bash.exe"))), &mut cmd);
-        assert_eq!(env_of(&cmd, "CLAUDE_CODE_GIT_BASH_PATH").as_deref(), Some("C:\\Git\\bin\\bash.exe"));
-        assert_eq!(env_of(&cmd, "CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(), Some("0"));
+        inject_shell_env(
+            "claude",
+            Some(&setting("git-bash", Some("C:\\Git\\bin\\bash.exe"))),
+            &mut cmd,
+        );
+        assert_eq!(
+            env_of(&cmd, "CLAUDE_CODE_GIT_BASH_PATH").as_deref(),
+            Some("C:\\Git\\bin\\bash.exe")
+        );
+        assert_eq!(
+            env_of(&cmd, "CLAUDE_CODE_USE_POWERSHELL_TOOL").as_deref(),
+            Some("0")
+        );
     }
 
     #[test]
@@ -633,7 +757,11 @@ mod tests {
     fn codex_injects_nothing_until_verified_and_grok_never_injects() {
         for mode in ["pwsh", "windows-powershell", "git-bash"] {
             let mut cmd = Command::new("codex");
-            inject_shell_env("codex", Some(&setting(mode, Some("C:\\x\\bash.exe"))), &mut cmd);
+            inject_shell_env(
+                "codex",
+                Some(&setting(mode, Some("C:\\x\\bash.exe"))),
+                &mut cmd,
+            );
             assert_eq!(env_of(&cmd, "PWSH"), None);
             assert_eq!(env_of(&cmd, "POWERSHELL"), None);
             assert_eq!(env_of(&cmd, "SHELL"), None);
@@ -641,7 +769,11 @@ mod tests {
             assert_eq!(env_of(&cmd, "CLAUDE_CODE_GIT_BASH_PATH"), None);
         }
         let mut cmd = Command::new("grok");
-        inject_shell_env("grok", Some(&setting("git-bash", Some("C:\\x\\bash.exe"))), &mut cmd);
+        inject_shell_env(
+            "grok",
+            Some(&setting("git-bash", Some("C:\\x\\bash.exe"))),
+            &mut cmd,
+        );
         assert_eq!(env_of(&cmd, "CLAUDE_CODE_GIT_BASH_PATH"), None);
     }
 
@@ -655,7 +787,11 @@ mod tests {
         assert!(check_shell_ready("pwsh", Some(exe.to_str().unwrap())).is_ok());
         let missing = dir.join("gone").join("pwsh.exe");
         let err = check_shell_ready("pwsh", Some(missing.to_str().unwrap())).unwrap_err();
-        assert!(err.contains("已不存在") && err.contains("自动"), "实际错误：{}", err);
+        assert!(
+            err.contains("已不存在") && err.contains("自动"),
+            "实际错误：{}",
+            err
+        );
         assert!(check_shell_ready("pwsh", None).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -200,9 +200,12 @@ pub(super) fn replay_confirmed_plan(
     let Some((id, intent_json, budget_json, target_json, input_digest)) = row else {
         return Ok(None);
     };
-    let intent: AnalysisIntent = serde_json::from_str(&intent_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
-    let budget: AnalysisBudget = serde_json::from_str(&budget_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
-    let original_target: RunTargetIdentity = serde_json::from_str(&target_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+    let intent: AnalysisIntent =
+        serde_json::from_str(&intent_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+    let budget: AnalysisBudget =
+        serde_json::from_str(&budget_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
+    let original_target: RunTargetIdentity =
+        serde_json::from_str(&target_json).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
     if intent.project_id != project
         || intent.request_id != request_id
         || intent.target_config_hash != config_hash
@@ -602,24 +605,41 @@ pub(super) struct PersistentSink {
     run: AnalysisRunFence,
     snapshot: Arc<FrozenSourceSnapshot>,
 }
-pub(super) fn append_stage(conn: &Connection, run: &AnalysisRunFence, snapshot: &FrozenSourceSnapshot, stage: u32, proposal: &SemanticProposal) -> Result<(), AnalysisError> {
+pub(super) fn append_stage(
+    conn: &Connection,
+    run: &AnalysisRunFence,
+    snapshot: &FrozenSourceSnapshot,
+    stage: u32,
+    proposal: &SemanticProposal,
+) -> Result<(), AnalysisError> {
     check_fence(conn, run)?;
-    if stage == 0 || stage > 32 || proposal.schema_version != 1
+    if stage == 0
+        || stage > 32
+        || proposal.schema_version != 1
         || proposal.snapshot_id != snapshot.identity().snapshot_id
         || proposal.manifest_hash != snapshot.identity().manifest_hash
-        || !super::reverse_semantic::structure_issues(&serde_json::to_value(proposal).map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT"))?).is_empty()
+        || !super::reverse_semantic::structure_issues(
+            &serde_json::to_value(proposal).map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT"))?,
+        )
+        .is_empty()
     {
         return Err(error("ANALYSIS_OUTPUT_CONTRACT"));
     }
     let content = serde_json::to_string(proposal).map_err(|_| error("ANALYSIS_OUTPUT_CONTRACT"))?;
-    if content.len() > MAX_PROPOSAL_BYTES { return Err(error("ANALYSIS_BUDGET_EXCEEDED")); }
+    if content.len() > MAX_PROPOSAL_BYTES {
+        return Err(error("ANALYSIS_BUDGET_EXCEEDED"));
+    }
     let hash = bytes_hash(content.as_bytes());
     let existing: Option<(String, String)> = conn.query_row(
         "SELECT proposalJson,proposalHash FROM reverse_analysis_stage WHERE projectId=?1 AND runId=?2 AND stage=?3",
         params![run.project_id,run.run_id,stage], |row| Ok((row.get(0)?,row.get(1)?)),
     ).optional().map_err(|_| error("ANALYSIS_UNKNOWN"))?;
     if let Some((previous, previous_hash)) = existing {
-        return if previous == content && previous_hash == hash { Ok(()) } else { Err(error("ANALYSIS_STAGE_CONFLICT")) };
+        return if previous == content && previous_hash == hash {
+            Ok(())
+        } else {
+            Err(error("ANALYSIS_STAGE_CONFLICT"))
+        };
     }
     conn.execute("INSERT INTO reverse_analysis_stage(projectId,runId,stage,proposalJson,proposalHash,createdAt) VALUES(?1,?2,?3,?4,?5,?6)", params![run.project_id,run.run_id,stage,content,hash,crate::models::now_ms()]).map_err(|_| error("ANALYSIS_UNKNOWN"))?;
     Ok(())
@@ -641,8 +661,15 @@ impl PersistentSink {
     }
 }
 impl AnalysisEventSink for PersistentSink {
-    fn append_stage(&self, run: &AnalysisRunFence, stage: u32, proposal: &SemanticProposal) -> Result<(), AnalysisError> {
-        self.database(run, |conn| append_stage(conn, run, &self.snapshot, stage, proposal))
+    fn append_stage(
+        &self,
+        run: &AnalysisRunFence,
+        stage: u32,
+        proposal: &SemanticProposal,
+    ) -> Result<(), AnalysisError> {
+        self.database(run, |conn| {
+            append_stage(conn, run, &self.snapshot, stage, proposal)
+        })
     }
     fn emit(&self, run: &AnalysisRunFence, event: &AnalysisEvent) -> Result<(), AnalysisError> {
         self.database(run, |conn| emit(conn, run, event))

@@ -54,16 +54,19 @@ window.DEMO = (function () {
     {
       id: "EPIC-01", kind: "epic", parent: "VISION-01", title: "可预约的社区活动", project: "PRJ-1042", status: "running",
       summary: "参与者选择活动时段完成预约，满额拒绝、取消回补，运营可查看占用。",
+      body: "# 可预约的社区活动\n\n参与者选择活动时段完成预约，满额拒绝、取消后回补名额，运营可查看时段占用。",
       owner: "林澈", updated: "今天 14:20", estimate: "5 周", progress: 62
     },
     {
       id: "FEAT-011", kind: "feature", parent: "EPIC-01", title: "预约主流程", project: "PRJ-1042", status: "running",
       summary: "从选择时段到确认预约的完整链路，含容量与幂等约束。",
+      body: "# 预约主流程\n\n从选择活动时段到确认预约形成完整链路。\n\n## 业务规则\n\n容量校验与幂等约束必须同时成立。",
       owner: "林澈", updated: "今天 14:20", estimate: "8 人日", progress: 75
     },
     {
       id: "STORY-0101", kind: "story", parent: "FEAT-011", title: "冻结预约接口约定", project: "PRJ-1042", status: "completed",
       summary: "确定请求、响应、幂等键与错误码，作为前后端共同基线。",
+      body: "# 冻结预约接口约定\n\n确定预约请求、响应、幂等键与错误码，作为前后端共同基线。\n\n## 验收标准\n\n- 重复提交同一幂等键只生成一个预约。\n- 容量为 0 时明确拒绝，且不扣减名额。",
       owner: "林澈", cli: "claude", model: "tierflow-pro", updated: "11-18 17:02", estimate: "1 人日",
       acs: [
         { id: "AC-01", text: "重复提交同一 idempotencyKey 只生成一个 bookingId。", state: "passed" },
@@ -1272,7 +1275,7 @@ describe("容量", () => {
   };
 
   return {
-    user, projects, statusMeta, requirements, tasks, design, files, office, git, knowledge, servers, terminal,
+    user, projects, statusMeta, requirements, tasks, design, files, projectReadmes: { "PRJ-1031": "# 运维控制台\n\n本项目用于管理多主机连接、巡检任务与受限命令执行。\n\n## 目标\n\n让运维人员能够安全地连接主机、执行只读巡检，并对高风险操作进行逐次审批。\n" }, office, git, knowledge, servers, terminal,
     settings: { providers, sdks, agents, skills, mcp, tools }, session,
     /* UI-CR066 r2：数据库／领域设计模型（对应项目 docs/DB 下的设计文档）。
        合成夹具，只用于演示模型作为项目级独立分支在导图与预览中的位置。 */

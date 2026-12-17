@@ -2,29 +2,37 @@
  *  `chat.rs::spawn_cli`），白名单在 `chat.rs::validate_permission` 同批放开，
  *  界面不再出现「未核验」灰项——不可用的档位直接不出现。
  *  BUG-035：AI 对话框权限弹窗与「设置 → SDK 与 CLI」共用本文件，档位、名称与说明
- *  （UI-CR099-v2）只维护这一份，切换 CLI 后按目标 CLI 重新取列表。 */
+ *  只维护这一份，切换 CLI 后按目标 CLI 重新取列表。
+ *
+ *  CR-162（2026-12-17 用户明确「权限参考 ccgui 的权限选项，每个 cli 都不同，ccgui 是
+ *  验证过了的」）：按 ccgui 的 provider 门控恢复逐 CLI 选项——Claude 五档、Codex 五档
+ *  （Codex 专属文案）、Grok / Kimi / DSH / MiMo 三档（默认模式 / 代理模式 / 全自动）。 */
 export type PermissionId = "default" | "plan" | "agent" | "auto" | "full";
 export interface CliPermissionOption { id: PermissionId; name: string; desc: string; enabled: boolean; risk?: boolean }
 
+const HEADLESS_THREE: CliPermissionOption[] = [
+  { id: "default", name: "默认模式", desc: "需要手动确认每个操作，适合谨慎使用", enabled: true },
+  { id: "agent", name: "代理模式", desc: "自动接受文件创建/编辑，减少确认步骤", enabled: true },
+  { id: "full", name: "全自动", desc: "完全自动化，绕过所有权限检查【谨慎使用】", enabled: true, risk: true },
+];
+
 export function permissionOptions(cliId: string | null | undefined): CliPermissionOption[] {
-  if (cliId === "mimo" || cliId === "dsh" || cliId === "kimi") return [
-    { id: "default", name: "逐次审批", desc: "需要授权的工具操作逐次确认。", enabled: true },
+  if (cliId === "grok" || cliId === "kimi" || cliId === "dsh" || cliId === "mimo") return HEADLESS_THREE.map(option => ({ ...option }));
+  if (cliId === "claude") return [
+    { id: "default", name: "默认模式", desc: "需要手动确认每个操作，适合谨慎使用", enabled: true },
+    { id: "plan", name: "规划模式", desc: "仅使用只读工具，生成计划供用户审批后执行", enabled: true },
+    { id: "agent", name: "代理模式", desc: "自动接受文件创建/编辑，减少确认步骤", enabled: true },
+    { id: "auto", name: "自动审批", desc: "使用提供商原生审查器处理审批，同时保留安全边界", enabled: true },
+    { id: "full", name: "全自动", desc: "完全自动化，绕过所有权限检查【谨慎使用】", enabled: true, risk: true },
   ];
-  // Grok 的桌面集成提供三档，待授权操作通过会话审批。
-  if (cliId === "grok") return [
-    { id: "default", name: "默认模式", desc: "需要额外授权的操作在会话内确认。", enabled: true },
-    { id: "agent", name: "代理模式", desc: "按已有授权执行，其他操作需确认。", enabled: true },
-    { id: "full", name: "完全访问", desc: "全部允许；仅在已核验隔离环境使用。", enabled: true, risk: true },
+  if (cliId === "codex") return [
+    { id: "default", name: "建议模式", desc: "最安全的选择，每一步都需要你亲自批准。", enabled: true },
+    { id: "plan", name: "规划模式", desc: "先生成原生计划再实施；沙箱范围和审批策略保持独立", enabled: true },
+    { id: "agent", name: "自动编辑", desc: "平衡模式，保持正常编辑流程，同时在需要时进行审批。", enabled: true },
+    { id: "auto", name: "替我审批", desc: "保持 workspace-write 沙箱；审查器无法批准的请求仍会升级处理。", enabled: true },
+    { id: "full", name: "全自动", desc: "完全免审批，写文件和执行命令立即生效，仅受沙箱限制。", enabled: true, risk: true },
   ];
-  const known = cliId === "claude" || cliId === "codex";
-  if (!known) return [];
-  return [
-    { id: "default", name: "默认模式", desc: cliId === "claude" ? "逐次确认每次操作，保留原生审批边界。" : "请求原生审批，工作区可写。", enabled: true },
-    { id: "plan", name: "规划模式", desc: cliId === "claude" ? "只读分析并给出计划，不落盘修改。" : "只读执行边界，不落盘修改。", enabled: true },
-    { id: "agent", name: "代理模式", desc: cliId === "claude" ? "自动接受文件编辑，其他操作仍需审批。" : "保留工作区沙箱，不逐次请求审批。", enabled: true },
-    { id: "auto", name: "自动审核", desc: cliId === "claude" ? "由原生审核通道判定审批请求，保留安全边界。" : "由原生审查通道逐项判定；旧版本无此能力。", enabled: true },
-    { id: "full", name: "完全访问", desc: cliId === "claude" ? "跳过全部权限检查；仅在已核验隔离环境使用。" : "跳过沙箱与审批；仅在已核验隔离环境使用。", enabled: true, risk: true },
-  ];
+  return [];
 }
 export function permissionSupported(cliId?: string | null): boolean { return permissionOptions(cliId).some(p => p.enabled); }
 /** 当前 CLI 可下发的档位；失效档位取不到中文名时用它查同 id 的显示名。 */

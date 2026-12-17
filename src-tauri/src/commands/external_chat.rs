@@ -1,7 +1,7 @@
 //! CR-139 普通会话。真实发行合同核验前，发送入口只消费发布门禁和账本拦截。
 
-pub(crate) mod ledger;
 pub(crate) mod driver;
+pub(crate) mod ledger;
 pub(crate) mod policy;
 
 // 待发行版确认后接入拥有原生进程的会话驱动。定向测试使用同一份源码。

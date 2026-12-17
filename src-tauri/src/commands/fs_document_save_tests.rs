@@ -69,8 +69,12 @@ fn fixture_in(root: &Path, name: &str, old: &[u8]) -> Fixture {
         let file = guard::exclusive(&pins.path, false).unwrap();
         guard::identity(&file).unwrap()
     };
-    let temp = pins.path.with_file_name(format!(".nestcraft-editor-{id}.tmp"));
-    let backup = pins.path.with_file_name(format!(".nestcraft-editor-{id}.backup"));
+    let temp = pins
+        .path
+        .with_file_name(format!(".nestcraft-editor-{id}.tmp"));
+    let backup = pins
+        .path
+        .with_file_name(format!(".nestcraft-editor-{id}.backup"));
     Fixture {
         id,
         root: pins.root.clone(),
@@ -208,7 +212,10 @@ fn terminal_entry(dir: &Path, f: &Fixture, phase: &str, leftover_temp: bool) -> 
 }
 
 fn journal_rows(path: &Path) -> usize {
-    String::from_utf8(fs::read(path).unwrap()).unwrap().lines().count()
+    String::from_utf8(fs::read(path).unwrap())
+        .unwrap()
+        .lines()
+        .count()
 }
 
 fn last_record(path: &Path, id: &str) -> Record {
@@ -283,14 +290,27 @@ fn journal_replay_of_intent_reports_explainable_cancelled_not_silent_success() {
     let _ = recovery_root();
     let outcome = reconcile_fixture(&f).expect("intent 重放必须产生可解释结果");
 
-    assert_eq!(outcome.phase, "cancelled", "target 仍是旧文件，恢复应判为 cancelled");
+    assert_eq!(
+        outcome.phase, "cancelled",
+        "target 仍是旧文件，恢复应判为 cancelled"
+    );
     assert!(!outcome.needs_recovery);
     assert!(outcome.committed_revision.is_none());
-    assert_eq!(fs::read(&f.target).unwrap(), "旧内容 baseline".as_bytes(), "恢复不得改写旧 target");
-    assert!(!f.temp.exists() && !f.backup.exists(), "intent 阶段没有材料，恢复不得凭空生成");
+    assert_eq!(
+        fs::read(&f.target).unwrap(),
+        "旧内容 baseline".as_bytes(),
+        "恢复不得改写旧 target"
+    );
+    assert!(
+        !f.temp.exists() && !f.backup.exists(),
+        "intent 阶段没有材料，恢复不得凭空生成"
+    );
 
     let after = fs::read(&path).unwrap();
-    assert!(after.len() > before.len(), "恢复结论必须追加写回 journal，不能只在内存成功");
+    assert!(
+        after.len() > before.len(),
+        "恢复结论必须追加写回 journal，不能只在内存成功"
+    );
     assert_eq!(journal_rows(&path), 2);
     assert_eq!(last_record(&path, &f.id).phase, "cancelled");
 }
@@ -327,12 +347,23 @@ fn backup_recovery_restores_old_target_without_claiming_commit_or_deleting_temp(
 
     let outcome = reconcile_fixture(&f).expect("old→backup 中断应可恢复");
 
-    assert_eq!(outcome.phase, "cancelled", "备份恢复只能回到旧内容，不能伪装成 committed");
+    assert_eq!(
+        outcome.phase, "cancelled",
+        "备份恢复只能回到旧内容，不能伪装成 committed"
+    );
     assert!(!outcome.needs_recovery);
     assert!(outcome.committed_revision.is_none());
-    assert_eq!(fs::read(&f.target).unwrap(), b"old baseline", "备份必须原样恢复为 target");
+    assert_eq!(
+        fs::read(&f.target).unwrap(),
+        b"old baseline",
+        "备份必须原样恢复为 target"
+    );
     assert!(!f.backup.exists(), "恢复后 backup 已归还 target");
-    assert_eq!(fs::read(&f.temp).unwrap(), b"new payload", "恢复路径不得误删未提交的 temp 材料");
+    assert_eq!(
+        fs::read(&f.temp).unwrap(),
+        b"new payload",
+        "恢复路径不得误删未提交的 temp 材料"
+    );
     assert_eq!(journal_rows(&path), 2);
     assert_eq!(last_record(&path, &f.id).phase, "cancelled");
 }
@@ -401,14 +432,23 @@ fn repeated_begin_returns_existing_state_and_never_rewrites_journal() {
 
     let before = {
         let save = op.state.lock().unwrap();
-        save.journal.as_ref().map(|j| (j.seq, j.file.metadata().unwrap().len()))
+        save.journal
+            .as_ref()
+            .map(|j| (j.seq, j.file.metadata().unwrap().len()))
     };
 
     let root_s = f.root.to_string_lossy().to_string();
     let target_s = f.target.to_string_lossy().to_string();
     let same = duplicate_begin(
-        &op, OWNER, &root_s, &target_s, &f.id, &f.expected_hash,
-        digest(new).as_str(), new.len() as u64, "utf-8",
+        &op,
+        OWNER,
+        &root_s,
+        &target_s,
+        &f.id,
+        &f.expected_hash,
+        digest(new).as_str(),
+        new.len() as u64,
+        "utf-8",
     )
     .expect("相同参数重复 begin 必须返回既有状态");
     assert_eq!(same.phase, "sealed");
@@ -418,44 +458,119 @@ fn repeated_begin_returns_existing_state_and_never_rewrites_journal() {
 
     // 幂等：再调用一次仍然是同一状态。
     duplicate_begin(
-        &op, OWNER, &root_s, &target_s, &f.id, &f.expected_hash,
-        digest(new).as_str(), new.len() as u64, "utf-8",
+        &op,
+        OWNER,
+        &root_s,
+        &target_s,
+        &f.id,
+        &f.expected_hash,
+        digest(new).as_str(),
+        new.len() as u64,
+        "utf-8",
     )
     .unwrap();
 
     // 不同 revision / hash / total / encoding：拒绝，且指向 REQUEST_ID_REUSED。
     let other = uuid::Uuid::new_v4().to_string();
     assert_eq!(
-        duplicate_begin(&op, OWNER, &root_s, &target_s, &other, &f.expected_hash, digest(new).as_str(), new.len() as u64, "utf-8").unwrap_err(),
+        duplicate_begin(
+            &op,
+            OWNER,
+            &root_s,
+            &target_s,
+            &other,
+            &f.expected_hash,
+            digest(new).as_str(),
+            new.len() as u64,
+            "utf-8"
+        )
+        .unwrap_err(),
         "REQUEST_ID_REUSED"
     );
     assert_eq!(
-        duplicate_begin(&op, OWNER, &root_s, &target_s, &f.id, &digest(b"other"), digest(new).as_str(), new.len() as u64, "utf-8").unwrap_err(),
+        duplicate_begin(
+            &op,
+            OWNER,
+            &root_s,
+            &target_s,
+            &f.id,
+            &digest(b"other"),
+            digest(new).as_str(),
+            new.len() as u64,
+            "utf-8"
+        )
+        .unwrap_err(),
         "REQUEST_ID_REUSED"
     );
     assert_eq!(
-        duplicate_begin(&op, OWNER, &root_s, &target_s, &f.id, &f.expected_hash, digest(new).as_str(), new.len() as u64 + 1, "utf-8").unwrap_err(),
+        duplicate_begin(
+            &op,
+            OWNER,
+            &root_s,
+            &target_s,
+            &f.id,
+            &f.expected_hash,
+            digest(new).as_str(),
+            new.len() as u64 + 1,
+            "utf-8"
+        )
+        .unwrap_err(),
         "REQUEST_ID_REUSED"
     );
     assert_eq!(
-        duplicate_begin(&op, OWNER, &root_s, &target_s, &f.id, &f.expected_hash, digest(new).as_str(), new.len() as u64, "utf-16le").unwrap_err(),
+        duplicate_begin(
+            &op,
+            OWNER,
+            &root_s,
+            &target_s,
+            &f.id,
+            &f.expected_hash,
+            digest(new).as_str(),
+            new.len() as u64,
+            "utf-16le"
+        )
+        .unwrap_err(),
         "REQUEST_ID_REUSED"
     );
     // 不同 owner 与不同 target：拒绝。
     assert_eq!(
-        duplicate_begin(&op, "other-owner", &root_s, &target_s, &f.id, &f.expected_hash, digest(new).as_str(), new.len() as u64, "utf-8").unwrap_err(),
+        duplicate_begin(
+            &op,
+            "other-owner",
+            &root_s,
+            &target_s,
+            &f.id,
+            &f.expected_hash,
+            digest(new).as_str(),
+            new.len() as u64,
+            "utf-8"
+        )
+        .unwrap_err(),
         "SAVE_SCOPE"
     );
     let other_target = f.root.join("另一个 目标.txt");
     fs::write(&other_target, b"other").unwrap();
     assert_eq!(
-        duplicate_begin(&op, OWNER, &root_s, &other_target.to_string_lossy(), &f.id, &f.expected_hash, digest(new).as_str(), new.len() as u64, "utf-8").unwrap_err(),
+        duplicate_begin(
+            &op,
+            OWNER,
+            &root_s,
+            &other_target.to_string_lossy(),
+            &f.id,
+            &f.expected_hash,
+            digest(new).as_str(),
+            new.len() as u64,
+            "utf-8"
+        )
+        .unwrap_err(),
         "REQUEST_ID_REUSED"
     );
 
     let after = {
         let save = op.state.lock().unwrap();
-        save.journal.as_ref().map(|j| (j.seq, j.file.metadata().unwrap().len()))
+        save.journal
+            .as_ref()
+            .map(|j| (j.seq, j.file.metadata().unwrap().len()))
     };
     assert_eq!(before, after, "重复 begin 不得追加或重写已持久 journal");
 
@@ -487,7 +602,11 @@ fn terminal_outcomes_are_read_only_even_after_target_is_deleted() {
 
         assert_eq!(outcome.phase, phase);
         assert!(!outcome.needs_recovery);
-        assert_eq!(fs::read(&path).unwrap(), before, "终态 reconcile 不得追加或改写 journal");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "终态 reconcile 不得追加或改写 journal"
+        );
         assert!(!f.target.exists(), "终态 reconcile 不得重建/恢复 target");
         assert!(!f.backup.exists());
     }
@@ -563,10 +682,17 @@ fn material_gc_reclaims_backup_and_journal_after_commit() {
     fs::rename(&original, &moved).unwrap();
 
     // 前提：成功热路径不清理，材料确实还在——否则下面证明的就不是“回收”。
-    assert!(f.backup.exists(), "提交后 backup 必须仍在（清理不在热路径）");
+    assert!(
+        f.backup.exists(),
+        "提交后 backup 必须仍在（清理不在热路径）"
+    );
     assert_eq!(fs::read(&f.backup).unwrap(), b"old baseline");
     assert!(!f.temp.exists(), "提交后 temp 已 rename 成 target");
-    assert_eq!(last_record(&moved, &f.id).phase, "committed", "journal 必须已落 committed");
+    assert_eq!(
+        last_record(&moved, &f.id).phase,
+        "committed",
+        "journal 必须已落 committed"
+    );
 
     let report = gc_directory(&dir, GcPolicy::reclaim_all_terminal()).expect("回收不得失败");
     assert_eq!(report.scanned, 1);
@@ -576,7 +702,11 @@ fn material_gc_reclaims_backup_and_journal_after_commit() {
 
     assert!(!f.backup.exists(), "终态且超出保留策略的 backup 必须回收");
     assert!(!moved.exists(), "终态且超出保留策略的 journal 必须回收");
-    assert_eq!(fs::read(&f.target).unwrap(), new, "回收不得改动 target 内容");
+    assert_eq!(
+        fs::read(&f.target).unwrap(),
+        new,
+        "回收不得改动 target 内容"
+    );
     assert_eq!(
         file_names(&f.root),
         vec!["文档 名称.txt".to_string()],
@@ -599,7 +729,11 @@ fn material_gc_reclaims_leftover_temp_of_cancelled_save() {
     assert!(!f.temp.exists(), "终态残留的 temp 必须回收");
     assert!(!f.backup.exists(), "终态残留的 backup 必须回收");
     assert!(!path.exists(), "journal 必须回收");
-    assert_eq!(fs::read(&f.target).unwrap(), b"old baseline", "回收不得改动 target");
+    assert_eq!(
+        fs::read(&f.target).unwrap(),
+        b"old baseline",
+        "回收不得改动 target"
+    );
 }
 
 /// b) 非终态（intent/staging/sealed/committing/replaced/durability）一个都不回收。
@@ -627,7 +761,10 @@ fn material_gc_never_reclaims_non_terminal_journals() {
         // 即便用最激进的策略（保留 0 条 / 0 时长），非终态也不在回收范围。
         let report = gc_directory(&dir, GcPolicy::reclaim_all_terminal()).unwrap();
 
-        assert!(report.reclaimed.is_empty(), "{phase} 是非终态，不得回收任何条目");
+        assert!(
+            report.reclaimed.is_empty(),
+            "{phase} 是非终态，不得回收任何条目"
+        );
         assert_eq!(report.retained, 1);
         assert_eq!(
             report.skipped.first().map(|skip| skip.reason.as_str()),
@@ -703,7 +840,11 @@ fn material_gc_keeps_newest_entries_and_reclaims_oldest() {
     for (f, path) in [&entries[0], &entries[1]] {
         assert!(!path.exists(), "最旧条目的 journal 必须回收");
         assert!(!f.backup.exists(), "最旧条目的 backup 必须回收");
-        assert_eq!(fs::read(&f.target).unwrap(), b"old baseline", "target 内容不得变化");
+        assert_eq!(
+            fs::read(&f.target).unwrap(),
+            b"old baseline",
+            "target 内容不得变化"
+        );
     }
     for (f, path) in [&entries[2], &entries[3]] {
         assert!(path.exists(), "最新两条必须在保留条数内");
@@ -728,7 +869,11 @@ fn material_gc_is_idempotent_and_repeatable() {
     assert!(second.reclaimed.is_empty());
     assert_eq!(second.removed_files, 0);
     assert!(!path.exists(), "文件不得因重复调用而报错或被错误重建");
-    assert_eq!(fs::read(&f.target).unwrap(), b"old baseline", "target 本体从未被动过");
+    assert_eq!(
+        fs::read(&f.target).unwrap(),
+        b"old baseline",
+        "target 本体从未被动过"
+    );
 
     // 目录不存在：不是错误，返回空报告。
     let missing = f.root.join("不存在的 recovery 目录");
@@ -763,7 +908,11 @@ fn material_gc_only_reclaims_materials_of_the_selected_id() {
     };
     let report = gc_directory(&dir, policy).unwrap();
 
-    assert_eq!(report.reclaimed, vec![older.id.clone()], "只允许回收更旧的那个 id");
+    assert_eq!(
+        report.reclaimed,
+        vec![older.id.clone()],
+        "只允许回收更旧的那个 id"
+    );
     assert_eq!(report.scanned, 2, "只认名字可解析为 uuid 的 journal");
     assert!(!older_path.exists() && !older.backup.exists() && !older.temp.exists());
 
@@ -772,7 +921,11 @@ fn material_gc_only_reclaims_materials_of_the_selected_id() {
     assert!(newer.temp.exists(), "同目录下其它 id 的 temp 不得删除");
     assert!(foreign.exists(), "非本协议文件不得删除");
 
-    assert_eq!(fs::read(&older.target).unwrap(), b"old baseline", "target 本体不得删除或改写");
+    assert_eq!(
+        fs::read(&older.target).unwrap(),
+        b"old baseline",
+        "target 本体不得删除或改写"
+    );
     assert_eq!(fs::read(&newer.target).unwrap(), b"old baseline");
     let _ = fs::remove_file(&foreign);
 }
@@ -789,7 +942,10 @@ fn gc_directory_retains_fresh_terminal_material_under_default_policy() {
 
     assert_eq!(report.scanned, 1);
     assert_eq!(report.retained, 1);
-    assert!(report.reclaimed.is_empty(), "默认策略：刚终态的材料必须保留");
+    assert!(
+        report.reclaimed.is_empty(),
+        "默认策略：刚终态的材料必须保留"
+    );
     assert_eq!(
         report.skipped.first().map(|skip| skip.reason.as_str()),
         Some("RETAINED_BY_POLICY"),
@@ -822,9 +978,13 @@ fn windows_commit_and_recovery_handle_unicode_spaces_and_long_paths() {
     let commit_fixture = long_path_fixture("旧 baseline 长路径".as_bytes());
     let root_s = commit_fixture.root.to_string_lossy().to_string();
     let target_s = commit_fixture.target.to_string_lossy().to_string();
-    let pins = guard::RootedPath::new(&root_s, &target_s, false).expect("长路径应可解析（begin 路径）");
+    let pins =
+        guard::RootedPath::new(&root_s, &target_s, false).expect("长路径应可解析（begin 路径）");
     assert_eq!(pins.path, commit_fixture.target, r"\\?\ 长路径必须保持稳定");
-    assert!(target_s.contains("中文") && target_s.contains(' '), "必须覆盖非 ASCII 与空格");
+    assert!(
+        target_s.contains("中文") && target_s.contains(' '),
+        "必须覆盖非 ASCII 与空格"
+    );
 
     let new = "新内容 payload avec espaces".as_bytes();
     let op = live_operation(&commit_fixture, "sealed", new, "cr055-long-path-commit");
@@ -836,8 +996,15 @@ fn windows_commit_and_recovery_handle_unicode_spaces_and_long_paths() {
         op.phase.store(3, Ordering::Release);
     }
     drop(op);
-    assert_eq!(fs::read(&commit_fixture.target).unwrap(), new, "长路径 target 内容必须正确");
-    assert_eq!(fs::read(&commit_fixture.backup).unwrap(), "旧 baseline 长路径".as_bytes());
+    assert_eq!(
+        fs::read(&commit_fixture.target).unwrap(),
+        new,
+        "长路径 target 内容必须正确"
+    );
+    assert_eq!(
+        fs::read(&commit_fixture.backup).unwrap(),
+        "旧 baseline 长路径".as_bytes()
+    );
     assert!(!commit_fixture.temp.exists());
     let journal = log_path(&commit_fixture.id).unwrap();
     assert_eq!(last_record(&journal, &commit_fixture.id).phase, "committed");
@@ -847,12 +1014,23 @@ fn windows_commit_and_recovery_handle_unicode_spaces_and_long_paths() {
     let recovery_fixture = long_path_fixture("旧 recovery 长路径".as_bytes());
     fs::rename(&recovery_fixture.target, &recovery_fixture.backup).unwrap();
     let temp_id = stage_temp(&recovery_fixture, b"new recovery");
-    let record = record_for(&recovery_fixture, "committing", Some(temp_id), b"new recovery");
+    let record = record_for(
+        &recovery_fixture,
+        "committing",
+        Some(temp_id),
+        b"new recovery",
+    );
     let recovery_journal = write_journal(&recovery_fixture, &[record]);
     let outcome = reconcile_fixture(&recovery_fixture).expect("长路径恢复应成功");
     assert_eq!(outcome.phase, "cancelled");
-    assert_eq!(fs::read(&recovery_fixture.target).unwrap(), "旧 recovery 长路径".as_bytes());
-    assert_eq!(last_record(&recovery_journal, &recovery_fixture.id).phase, "cancelled");
+    assert_eq!(
+        fs::read(&recovery_fixture.target).unwrap(),
+        "旧 recovery 长路径".as_bytes()
+    );
+    assert_eq!(
+        last_record(&recovery_journal, &recovery_fixture.id).phase,
+        "cancelled"
+    );
     let _ = fs::remove_file(&recovery_journal);
 }
 
@@ -886,9 +1064,16 @@ fn destroyed_cancels_save_and_drops_file_and_lock_handles() {
         fs::read(&path).is_ok(),
         "Destroyed 后 journal 句柄必须已释放"
     );
-    assert!(!saves().lock().unwrap().contains_key(&id), "destroy_instance 必须移除注册表项");
+    assert!(
+        !saves().lock().unwrap().contains_key(&id),
+        "destroy_instance 必须移除注册表项"
+    );
 
-    assert_eq!(last_record(&path, &id).phase, "cancelled", "Destroyed 必须把 cancelled 持久化");
+    assert_eq!(
+        last_record(&path, &id).phase,
+        "cancelled",
+        "Destroyed 必须把 cancelled 持久化"
+    );
     drop(op);
     let _ = fs::remove_file(&path);
 }
@@ -901,8 +1086,14 @@ fn destroyed_releases_save_registry_and_journal_handle() {
     saves().lock().unwrap().insert(id.clone(), op.clone());
     destroy_instance(&op.instance);
 
-    assert!(!saves().lock().unwrap().contains_key(&id), "Destroyed 后注册表未释放");
-    assert!(fs::read(log_path(&id).unwrap()).is_ok(), "Destroyed 后 journal 句柄未释放");
+    assert!(
+        !saves().lock().unwrap().contains_key(&id),
+        "Destroyed 后注册表未释放"
+    );
+    assert!(
+        fs::read(log_path(&id).unwrap()).is_ok(),
+        "Destroyed 后 journal 句柄未释放"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -911,8 +1102,11 @@ fn destroyed_releases_save_registry_and_journal_handle() {
 
 #[test]
 fn encoded_bytes_and_uuid_validation() {
-    assert_eq!(encode("utf-16le", "😀\r\n").unwrap(), vec![0x3d,0xd8,0,0xde,13,0,10,0]);
-    assert_eq!(encode("utf-16be", "😀").unwrap(), vec![0xd8,0x3d,0xde,0]);
+    assert_eq!(
+        encode("utf-16le", "😀\r\n").unwrap(),
+        vec![0x3d, 0xd8, 0, 0xde, 13, 0, 10, 0]
+    );
+    assert_eq!(encode("utf-16be", "😀").unwrap(), vec![0xd8, 0x3d, 0xde, 0]);
     assert!(validate_id("../injected").is_err());
     assert!(encode("utf-8", &"x".repeat(BLOCK + 1)).is_err());
     validate_hash(&digest(b"text")).unwrap();
@@ -920,15 +1114,56 @@ fn encoded_bytes_and_uuid_validation() {
 #[test]
 fn journal_chain_rejects_truncation_and_mutation() {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir(&dir).unwrap(); let path = dir.join("journal");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("journal");
     let id = uuid::Uuid::new_v4().to_string();
-    let record = Record { version:1, request_id:id.clone(), submitted_revision:id.clone(), owner:"scope".into(), process:"process".into(), root:dir.clone(), root_id:"r".into(), parent_id:"p".into(), source_id:"s".into(), temp_id:Some("t".into()), target:dir.join("target"), temp:dir.join("temp"), backup:dir.join("backup"), expected_hash:digest(b"old"), submitted_hash:digest(b"new"), encoding:"utf-8".into(), total:3, written:3, next_seq:1, phase:"sealed".into(), error:None };
-    let mut journal = Journal { file:OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap(), seq:0, previous:String::new() };
-    journal.append(&record).unwrap(); journal.append(&record).unwrap(); drop(journal);
-    let mut file = File::open(&path).unwrap(); assert_eq!(read_journal(&mut file,&id).unwrap().1,2); drop(file);
-    let mut bytes = fs::read(&path).unwrap(); bytes.pop(); fs::write(&path,&bytes).unwrap();
-    assert!(read_journal(&mut File::open(&path).unwrap(),&id).is_err());
-    bytes.push(b'\n'); let position = bytes.windows(6).position(|v|v==b"sealed").unwrap(); bytes[position]=b'x'; fs::write(&path,&bytes).unwrap();
-    assert!(read_journal(&mut File::open(&path).unwrap(),&id).is_err());
+    let record = Record {
+        version: 1,
+        request_id: id.clone(),
+        submitted_revision: id.clone(),
+        owner: "scope".into(),
+        process: "process".into(),
+        root: dir.clone(),
+        root_id: "r".into(),
+        parent_id: "p".into(),
+        source_id: "s".into(),
+        temp_id: Some("t".into()),
+        target: dir.join("target"),
+        temp: dir.join("temp"),
+        backup: dir.join("backup"),
+        expected_hash: digest(b"old"),
+        submitted_hash: digest(b"new"),
+        encoding: "utf-8".into(),
+        total: 3,
+        written: 3,
+        next_seq: 1,
+        phase: "sealed".into(),
+        error: None,
+    };
+    let mut journal = Journal {
+        file: OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap(),
+        seq: 0,
+        previous: String::new(),
+    };
+    journal.append(&record).unwrap();
+    journal.append(&record).unwrap();
+    drop(journal);
+    let mut file = File::open(&path).unwrap();
+    assert_eq!(read_journal(&mut file, &id).unwrap().1, 2);
+    drop(file);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.pop();
+    fs::write(&path, &bytes).unwrap();
+    assert!(read_journal(&mut File::open(&path).unwrap(), &id).is_err());
+    bytes.push(b'\n');
+    let position = bytes.windows(6).position(|v| v == b"sealed").unwrap();
+    bytes[position] = b'x';
+    fs::write(&path, &bytes).unwrap();
+    assert!(read_journal(&mut File::open(&path).unwrap(), &id).is_err());
     fs::remove_dir_all(dir).unwrap();
 }

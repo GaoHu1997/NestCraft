@@ -326,7 +326,9 @@ pub fn accelerated_urls(original: &str) -> Vec<String> {
 fn is_github_url(url: &str) -> bool {
     tauri::Url::parse(url.trim()).ok().is_some_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https")
-            && parsed.host_str().is_some_and(|host| GITHUB_HOSTS.contains(&host))
+            && parsed
+                .host_str()
+                .is_some_and(|host| GITHUB_HOSTS.contains(&host))
     })
 }
 
@@ -542,7 +544,10 @@ fn summarize_errors(errors: &[String]) -> String {
         .cloned()
         .collect::<Vec<_>>()
         .join("；");
-    format!("{head}；…另有 {} 个源失败", errors.len() - MANIFEST_ERROR_KEEP)
+    format!(
+        "{head}；…另有 {} 个源失败",
+        errors.len() - MANIFEST_ERROR_KEEP
+    )
 }
 
 fn no_update(message: impl Into<String>) -> UpdateCheckResult {
@@ -609,8 +614,7 @@ pub fn check(app: &tauri::AppHandle) -> Result<UpdateCheckResult, String> {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file =
-        std::fs::File::open(path).map_err(|e| format!("读取更新包失败: {e}"))?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("读取更新包失败: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; CHUNK_SIZE];
     loop {
@@ -654,8 +658,7 @@ impl SpeedMeter {
 
 /// 单源是否应放弃：返回放弃原因。纯函数，便于单测。
 fn source_timeout(total_hint: u64) -> Duration {
-    let estimated = total_hint
-        .saturating_add(DOWNLOAD_BYTES_PER_SECOND_BUDGET - 1)
+    let estimated = total_hint.saturating_add(DOWNLOAD_BYTES_PER_SECOND_BUDGET - 1)
         / DOWNLOAD_BYTES_PER_SECOND_BUDGET;
     Duration::from_secs(
         DOWNLOAD_SOURCE_TIMEOUT_SECS
@@ -669,7 +672,8 @@ fn source_give_up(done: u64, elapsed: Duration, total_hint: u64) -> Option<Strin
     if elapsed >= timeout {
         return Some(format!(
             "该下载源超过 {} 秒仍未完成（已接收 {} 字节），改用下一个源",
-            timeout.as_secs(), done
+            timeout.as_secs(),
+            done
         ));
     }
     if done < DOWNLOAD_STARTUP_MIN_BYTES
@@ -702,7 +706,14 @@ pub fn accelerated_fetch(
     progress: &mut dyn FnMut(&str, u64, u64, u64),
 ) -> Result<AcceleratedFetch, String> {
     let urls = accelerated_download_urls(urls);
-    accelerated_fetch_with_agent(&http_agent(), &urls, target, expected_sha256, total_hint, progress)
+    accelerated_fetch_with_agent(
+        &http_agent(),
+        &urls,
+        target,
+        expected_sha256,
+        total_hint,
+        progress,
+    )
 }
 
 fn accelerated_fetch_with_agent(
@@ -735,7 +746,11 @@ fn accelerated_fetch_with_agent(
                     }
                 }
                 std::fs::rename(&part, target).map_err(|e| format!("保存下载文件失败: {e}"))?;
-                return Ok(AcceleratedFetch { url: url.clone(), path: target.to_path_buf(), bytes });
+                return Ok(AcceleratedFetch {
+                    url: url.clone(),
+                    path: target.to_path_buf(),
+                    bytes,
+                });
             }
             Err(error) => {
                 let _ = std::fs::remove_file(&part);
@@ -753,7 +768,10 @@ fn download_generic(
     total_hint: u64,
     progress: &mut dyn FnMut(&str, u64, u64, u64),
 ) -> Result<u64, String> {
-    let response = agent.get(url).call().map_err(|e| format!("下载请求失败: {e}"))?;
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("下载请求失败: {e}"))?;
     let mut reader = response.into_reader();
     let mut file = std::fs::File::create(part).map_err(|e| format!("创建下载文件失败: {e}"))?;
     let mut done: u64 = 0;
@@ -765,9 +783,14 @@ fn download_generic(
         if let Some(reason) = source_give_up(done, started.elapsed(), total_hint) {
             return Err(reason);
         }
-        let count = reader.read(&mut buffer).map_err(|e| format!("读取失败: {e}"))?;
-        if count == 0 { break; }
-        file.write_all(&buffer[..count]).map_err(|e| format!("写入失败: {e}"))?;
+        let count = reader
+            .read(&mut buffer)
+            .map_err(|e| format!("读取失败: {e}"))?;
+        if count == 0 {
+            break;
+        }
+        file.write_all(&buffer[..count])
+            .map_err(|e| format!("写入失败: {e}"))?;
         done += count as u64;
         let speed = meter.sample(count as u64);
         if last_emit.elapsed() >= Duration::from_millis(120) {
@@ -1178,7 +1201,10 @@ pub fn cleanup(app: &tauri::AppHandle) {
         return;
     };
     if let Some(dir) = exe.parent() {
-        if let Some(name) = exe.file_name().map(|value| value.to_string_lossy().to_string()) {
+        if let Some(name) = exe
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+        {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let candidate = entry.file_name().to_string_lossy().to_string();
                 if is_old_backup(&candidate, &name) {
@@ -1281,15 +1307,13 @@ mod tests {
         let manifest: UpdateManifest = serde_json::from_str(text).expect("manifest");
         assert_eq!(manifest.version, "0.2.0");
         assert_eq!(manifest.installer.as_ref().map(|a| a.size), Some(1));
-        assert_eq!(
-            manifest.portable.as_ref().map(|a| a.mirrors.len()),
-            Some(1)
-        );
+        assert_eq!(manifest.portable.as_ref().map(|a| a.mirrors.len()), Some(1));
     }
 
     #[test]
     fn detect_kind_prefers_portable_marker() {
-        let root = std::env::temp_dir().join(format!("nestcraft-update-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("nestcraft-update-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("temp dir");
         let exe = root.join("NestCraft.exe");
@@ -1303,7 +1327,8 @@ mod tests {
 
     #[test]
     fn portable_staging_dir_is_next_to_exe_so_placement_stays_on_one_volume() {
-        let root = std::env::temp_dir().join(format!("nestcraft-staging-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("nestcraft-staging-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("temp dir");
         let exe = root.join("NestCraft.exe");
@@ -1318,7 +1343,8 @@ mod tests {
 
     #[test]
     fn replace_executable_swaps_new_build_and_leaves_cleanable_backup() {
-        let root = std::env::temp_dir().join(format!("nestcraft-replace-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("nestcraft-replace-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(".update")).expect("staging dir");
         let exe = root.join("NestCraft.exe");
@@ -1326,10 +1352,16 @@ mod tests {
         std::fs::write(&exe, b"old-build").expect("old exe");
         std::fs::write(&staged, b"new-build").expect("staged");
         replace_executable(&exe, &staged).expect("同卷落位应成功");
-        assert_eq!(std::fs::read(&exe).expect("read exe"), b"new-build".to_vec());
+        assert_eq!(
+            std::fs::read(&exe).expect("read exe"),
+            b"new-build".to_vec()
+        );
         assert!(!staged.exists(), "暂存包应已改名走掉");
         let backup = root.join("NestCraft.exe.old");
-        assert_eq!(std::fs::read(&backup).expect("backup"), b"old-build".to_vec());
+        assert_eq!(
+            std::fs::read(&backup).expect("backup"),
+            b"old-build".to_vec()
+        );
         assert!(is_old_backup("NestCraft.exe.old", "NestCraft.exe"));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1338,7 +1370,8 @@ mod tests {
     fn portable_update_flow_places_new_build_and_cleanup_removes_old_copy() {
         // 模拟「程序在非系统盘」：暂存目录跟着程序走，落位是同卷改名，清理能删掉旧备份。
         let root = std::env::temp_dir().join(format!("nestcraft-flow-test-{}", std::process::id()));
-        let app_data = std::env::temp_dir().join(format!("nestcraft-flow-appdata-{}", std::process::id()));
+        let app_data =
+            std::env::temp_dir().join(format!("nestcraft-flow-appdata-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&app_data);
         std::fs::create_dir_all(&root).expect("temp dir");
@@ -1385,7 +1418,8 @@ mod tests {
 
     #[test]
     fn sha256_file_matches_known_digest() {
-        let path = std::env::temp_dir().join(format!("nestcraft-sha-test-{}.bin", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("nestcraft-sha-test-{}.bin", std::process::id()));
         std::fs::write(&path, b"abc").expect("write");
         let digest = sha256_file(&path).expect("digest");
         assert_eq!(
@@ -1427,7 +1461,11 @@ mod tests {
         let github = "https://github.com/ONLYOFFICE/DocumentServer/releases/download/v10.0.0/onlyoffice-documentserver.exe";
         let mirror = format!("{}{github}", GITHUB_ACCELERATORS[0]);
         let urls = accelerated_download_urls(&[
-            official.into(), github.into(), mirror.clone(), github.into(), " ".into(),
+            official.into(),
+            github.into(),
+            mirror.clone(),
+            github.into(),
+            " ".into(),
         ]);
         assert_eq!(urls[0], official);
         assert_eq!(urls[1], github);
@@ -1441,10 +1479,19 @@ mod tests {
             "https://example.com/?next=https://github.com/owner/repo/file",
             "https://hf-mirror.com/Xenova/model/file",
         ] {
-            assert_eq!(accelerated_download_urls(&[url.into()]), vec![url.to_string()]);
+            assert_eq!(
+                accelerated_download_urls(&[url.into()]),
+                vec![url.to_string()]
+            );
         }
-        let asset = UpdateAsset { url: github.into(), ..Default::default() };
-        assert_eq!(asset_urls(&asset), accelerated_download_urls(&[github.into()]));
+        let asset = UpdateAsset {
+            url: github.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            asset_urls(&asset),
+            accelerated_download_urls(&[github.into()])
+        );
     }
 
     #[test]
@@ -1455,14 +1502,19 @@ mod tests {
         let origin = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
             for _ in 0..5 {
-                let request = server.recv_timeout(Duration::from_secs(10)).unwrap().expect("request");
+                let request = server
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                    .expect("request");
                 let (status, body) = match request.url() {
                     "/forbidden" => (403, b"forbidden".as_slice()),
                     "/corrupt" => (200, b"<html>mirror error</html>".as_slice()),
                     "/valid" => (200, b"trusted plugin payload".as_slice()),
                     other => panic!("unexpected request {other}"),
                 };
-                request.respond(tiny_http::Response::from_data(body).with_status_code(status)).unwrap();
+                request
+                    .respond(tiny_http::Response::from_data(body).with_status_code(status))
+                    .unwrap();
             }
         });
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1472,14 +1524,39 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("plugin.exe");
         let expected = format!("{:x}", Sha256::digest(b"trusted plugin payload"));
-        let urls = vec![unavailable, format!("{origin}/forbidden"), format!("{origin}/corrupt"), format!("{origin}/valid")];
-        let agent = ureq::AgentBuilder::new().try_proxy_from_env(false)
-            .timeout_connect(Duration::from_secs(1)).timeout_read(Duration::from_secs(2)).build();
-        let fetched = accelerated_fetch_with_agent(&agent, &urls, &target, &expected, 22, &mut |_, _, _, _| {}).unwrap();
+        let urls = vec![
+            unavailable,
+            format!("{origin}/forbidden"),
+            format!("{origin}/corrupt"),
+            format!("{origin}/valid"),
+        ];
+        let agent = ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .timeout_connect(Duration::from_secs(1))
+            .timeout_read(Duration::from_secs(2))
+            .build();
+        let fetched = accelerated_fetch_with_agent(
+            &agent,
+            &urls,
+            &target,
+            &expected,
+            22,
+            &mut |_, _, _, _| {},
+        )
+        .unwrap();
         assert_eq!(fetched.url, format!("{origin}/valid"));
         assert_eq!(std::fs::read(&target).unwrap(), b"trusted plugin payload");
         assert!(!target.with_extension("part").exists());
-        let failed = accelerated_fetch_with_agent(&agent, &urls[1..3], &target, &expected, 22, &mut |_, _, _, _| {}).err().unwrap();
+        let failed = accelerated_fetch_with_agent(
+            &agent,
+            &urls[1..3],
+            &target,
+            &expected,
+            22,
+            &mut |_, _, _, _| {},
+        )
+        .err()
+        .unwrap();
         assert!(failed.contains("403") && failed.contains("SHA-256"));
         assert!(!target.with_extension("part").exists());
         assert_eq!(std::fs::read(&target).unwrap(), b"trusted plugin payload");
@@ -1502,13 +1579,13 @@ mod tests {
         let urls = asset_urls(&asset);
         // 直连 + 各加速器，镜像只留一条且排在最后，空白项被过滤。
         assert_eq!(urls.len(), GITHUB_ACCELERATORS.len() + 2);
-        assert_eq!(urls.last().map(String::as_str), Some("https://mirror.example.com/app.exe"));
+        assert_eq!(
+            urls.last().map(String::as_str),
+            Some("https://mirror.example.com/app.exe")
+        );
         assert!(!urls.iter().any(|value| value.trim().is_empty()));
         // 主地址与镜像重复时不会出现第二次直连。
-        assert_eq!(
-            urls.iter().filter(|value| *value == &asset.url).count(),
-            1
-        );
+        assert_eq!(urls.iter().filter(|value| *value == &asset.url).count(), 1);
     }
 
     #[test]
@@ -1523,14 +1600,20 @@ mod tests {
         // 大文件已经下了很久：总时限兜底，即使速度不慢也放弃。
         let overtime = source_give_up(8 * 1024 * 1024, Duration::from_secs(700), 0);
         assert!(overtime.is_some_and(|reason| reason.contains("超过")));
-        assert_eq!(source_timeout(22), Duration::from_secs(DOWNLOAD_SOURCE_TIMEOUT_SECS));
+        assert_eq!(
+            source_timeout(22),
+            Duration::from_secs(DOWNLOAD_SOURCE_TIMEOUT_SECS)
+        );
         let package_timeout = source_timeout(916_210_008);
         assert!(package_timeout.as_secs() > DOWNLOAD_SOURCE_TIMEOUT_SECS);
         assert!(package_timeout.as_secs() < DOWNLOAD_MAX_SOURCE_TIMEOUT_SECS);
         assert!(source_give_up(606_833_375, Duration::from_secs(700), 916_210_008).is_none());
         assert!(source_give_up(100, Duration::from_secs(31), 916_210_008).is_some());
         assert!(source_give_up(916_210_008, package_timeout, 916_210_008).is_some());
-        assert_eq!(source_timeout(u64::MAX).as_secs(), DOWNLOAD_MAX_SOURCE_TIMEOUT_SECS);
+        assert_eq!(
+            source_timeout(u64::MAX).as_secs(),
+            DOWNLOAD_MAX_SOURCE_TIMEOUT_SECS
+        );
     }
 
     #[test]

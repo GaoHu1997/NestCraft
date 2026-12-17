@@ -40,7 +40,9 @@ pub struct FlowEdge {
     pub kind: Option<String>,
 }
 impl FlowEdge {
-    pub fn is_return(&self) -> bool { self.kind.as_deref() == Some("return") }
+    pub fn is_return(&self) -> bool {
+        self.kind.as_deref() == Some("return")
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +81,8 @@ impl FlowDefinition {
     pub fn uses_project_source(&self) -> bool {
         self.nodes.iter().any(|node| {
             cfg_str(&node.config, "sourceScope", "") == "project-source"
-                || (node.kind == "system" && cfg_str(&node.config, "action", "") == "source_manifest")
+                || (node.kind == "system"
+                    && cfg_str(&node.config, "action", "") == "source_manifest")
                 || cfg_str(&node.config, "templateId", "").starts_with("reverse-default@")
         })
     }
@@ -283,6 +286,7 @@ pub struct RunSummary {
     pub version_no: i64,
     pub trigger: String,
     pub status: String,
+    pub completion_level: String,
     pub planned_at: Option<i64>,
     pub started_at: Option<i64>,
     pub ended_at: Option<i64>,

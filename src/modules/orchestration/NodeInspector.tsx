@@ -1,18 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ModelCandidate, SdkState } from "@/api";
-import { permissionOptions } from "@/modules/settings/cliCapabilities";
 import { CronEditor } from "./CronEditor";
 import { ReviewInspector } from "./ReviewInspector";
 import { projectFiles } from "./api";
-import { executionEfforts } from "./effort";
+import { executorLabel, findExecutor, findExecutorModel, modelIdentity, parseModelIdentity, selectionState } from "./executors";
 import { reworkTargetOptions, upstreamNodes } from "./flow-edit";
 import { readRequirementSource, RequirementSourceDetails } from "./requirement-source";
 import { normalizePrompt, promptHash, type PromptCandidate } from "./prompt-normalize";
 import type { ReviewMember } from "./review-types";
 import type { FlowDefinition, FlowEdge, FlowNode, ProjectFile, ValidationIssue } from "./types";
 import { isParallelBranch, isReverseAugmentationStart, reverseAugmentationVersion, reverseModeFor, reworkTargetIds, systemActions, usesExecutionCli } from "./types";
-
-const cliLabels: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok" };
 
 export function InputFiles({ projectId, value, onChange, disabled }: { projectId: string; value: unknown; onChange: (paths: string[]) => void; disabled: boolean }) {
   const [files, setFiles] = useState<ProjectFile[]>([]);
@@ -126,10 +123,10 @@ interface Props {
   onChange: (node: FlowNode) => void; onEdgeChange: (edge: FlowEdge) => void;
   onDependenciesChange?: (nodeId: string, upstreamIds: string[]) => void;
   onDecisionPathsChange?: (nodeId: string, passTo: string, returnTo: string) => void;
-  disabled: boolean; models: ModelCandidate[]; clis: SdkState[]; reviewClis: string[]; issues: ValidationIssue[]; normalizeOnOpen?: boolean;
+  disabled: boolean; models?: ModelCandidate[]; clis?: SdkState[]; executors?: import("./types").OrchestrationExecutor[]; capabilitiesLoading?: boolean; reviewClis?: string[]; issues: ValidationIssue[]; normalizeOnOpen?: boolean;
 }
 
-export function NodeInspector({ projectId, node, edge, definition, onChange, onEdgeChange, onDependenciesChange, onDecisionPathsChange, disabled, models, clis, reviewClis, issues, normalizeOnOpen = false }: Props) {
+export function NodeInspector({ projectId, node, edge, definition, onChange, onEdgeChange, onDependenciesChange, onDecisionPathsChange, disabled, models = [], clis = [], executors = [], capabilitiesLoading = false, reviewClis = [], issues, normalizeOnOpen = false }: Props) {
   if (edge) return <div className="orch-inspector-body">
     <p className="orch-sub">{definition.nodes.find(item => item.id === edge.from)?.title} → {definition.nodes.find(item => item.id === edge.to)?.title}</p>
     <p className="orch-note">{edge.kind === "return" ? "评审不通过时沿此线退回，目标和次数在判断节点配置。" : edge.condition === "true" ? "判断通过时继续到后继节点。" : edge.condition === "false" ? "判断不通过时进入此路径。" : "上游完成后激活此连线，等待全部前置结果。"}</p>
@@ -142,15 +139,13 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
   const primary = node.type === "review" ? members[0] : undefined;
   const executor = primary ?? config;
   const cli = String(executor.cli ?? "");
-  const supportedClis = Object.keys(cliLabels);
-  const installed = clis.some(item => item.id === cli && item.enabled && item.installState === "installed");
-  const candidates = models.filter(model => model.protocol === (cli === "claude" ? "anthropic" : "openai"));
-  const modelLabels = candidates.map(model => model.displayName || model.modelId);
+  const selection = selectionState(executors, { cli, providerId: String(executor.providerId ?? ""), model: String(executor.model ?? ""), effort: String(executor.effort ?? ""), permission: String(executor.permission ?? config.permission ?? "") });
+  const candidates = selection.modelOptions;
   const modelKey = JSON.stringify([executor.providerId ?? "", executor.model ?? ""]);
-  const selectedModel = candidates.find(model => model.providerId === executor.providerId && model.modelId === executor.model);
+  const selectedModel = selection.model;
   const effort = String(executor.effort ?? "");
-  const effortOptions = executionEfforts(cli, selectedModel);
-  const staleEffort = !!effort && !effortOptions.includes(effort);
+  const effortOptions = selection.effortOptions;
+  const staleEffort = selection.staleEffort;
   const patchExecutor = (changes: Record<string, unknown>) => {
     if (primary) patch({ ...changes, members: members.map((member, index) => index === 0 ? { ...member, ...changes } : member) });
     else patch(changes);
@@ -166,15 +161,22 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
   const reworkOptions = directedRework ? reworkTargetOptions(definition, node, returnTo) : [];
   const resultNotConnected = config.resultAction === "register-requirements" ? "逆向需求登记尚未接通。"
     : config.resultAction === "write-design-documents" ? "逆向资料登记尚未接通。" : "";
-  const permission = String(config.permission ?? "plan");
-  const permissions = permissionOptions(cli);
-  const validPermission = permissions.some(item => item.id === permission && item.enabled);
+  const permission = String(executor.permission ?? config.permission ?? "");
+  const permissions = selection.permissionOptions;
   const requirementSource = node.type === "start" ? readRequirementSource(config.requirementSource) : null;
   const supportsReverseAugmentation = isReverseAugmentationStart(node);
   const reverseMode = supportsReverseAugmentation ? reverseModeFor(config) : undefined;
   const invalidReverseMode = supportsReverseAugmentation && reverseMode === undefined;
+  const availableExecutorList = executors.filter(item => item.available && item.models.length > 0);
+  const hasAnyCandidate = availableExecutorList.length > 0 || (!executors.length && clis.some(item => item.enabled && item.installState === "installed"));
+  const selectorDisabled = disabled || capabilitiesLoading || !hasAnyCandidate;
 
   return <div className="orch-inspector-body"><fieldset className="orch-node-fields" disabled={disabled}>
+    {executionNode && (capabilitiesLoading
+      ? <p className="cr155-inline-loading" role="status">正在读取 AI 会话中的执行器和模型配置…</p>
+      : !hasAnyCandidate
+        ? <p className="cr155-inline-empty" role="status">暂无可发送组合；请重新读取普通会话能力。</p>
+        : <p className="cr155-inline-note">沿用 AI 会话中的执行器和模型配置。</p>)}
     {!["start", "end"].includes(node.type) && <div className="orch-field"><label htmlFor="orch-node-title">节点名称</label><input id="orch-node-title" value={node.title} onChange={event => onChange({ ...node, title: event.target.value })} maxLength={100} />{!node.title.trim() && <span className="orch-error">请输入节点名称。</span>}</div>}
     {issues.filter(issue => issue.focus === node.id).map((issue, index) => <p className="orch-error" role="alert" key={`${issue.code}:${index}`}>{issue.message}</p>)}
     {resultNotConnected && <p className="orch-note" role="status">{resultNotConnected}可以编辑并保存草稿，暂不能运行或启用定时。</p>}
@@ -187,20 +189,22 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
     {node.type === "join" && <div className="orch-field"><label htmlFor="orch-join-mode">汇聚方式</label><select id="orch-join-mode" value={String(config.mode ?? "local")} onChange={event => patch({ mode: event.target.value })}><option value="local">等待全部上游完成</option><option value="model">模型汇总</option></select><span className="orch-hint">等待全部被激活的上游完成，再继续执行下游。</span></div>}
     {executionNode && <>
       <div className="orch-fields-row orch-executor-fields">
-        <div className="orch-field"><label htmlFor="orch-cli">CLI</label><select id="orch-cli" value={cli} onChange={event => patchExecutor({ cli: event.target.value })}>
-          {!supportedClis.includes(cli) && <option value={cli} disabled>{cli ? `${cli}（当前不可用）` : "请选择 CLI"}</option>}
-          {supportedClis.map(id => { const sdk = clis.find(item => item.id === id); const unavailable = !sdk?.enabled || sdk.installState !== "installed"; const isolated = node.type !== "review" || reviewClis.includes(id); return <option key={id} value={id} disabled={unavailable || !isolated}>{cliLabels[id]}{unavailable ? "（未安装或未启用）" : !isolated ? "（评审未接入）" : ""}</option>; })}
-        </select>{!installed && <span className="orch-error">CLI 未安装或未启用，请到设置修复。</span>}{node.type === "review" && !reviewClis.includes(cli) && <span className="orch-error">此 CLI 的评审隔离未接入。</span>}</div>
-        <div className="orch-field"><label htmlFor="orch-model">模型</label><select id="orch-model" value={modelKey} onChange={event => { const [providerId, model] = JSON.parse(event.target.value) as [string, string]; patchExecutor({ providerId, model }); }}>
+        <div className="orch-field"><label htmlFor="orch-cli">CLI</label><select id="orch-cli" disabled={selectorDisabled} value={cli} onChange={event => patchExecutor({ cli: event.target.value })}>
+          {cli && !selection.available && (executors.length > 0 || !clis.some(item => item.id === cli)) && <option value={cli} disabled>{executorLabel(selection.executor, cli)}（当前不可用）</option>}
+          {!cli && <option value="" disabled>请选择 CLI</option>}
+          {availableExecutorList.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}
+          {!executors.length && clis.map(item => <option key={item.id} value={item.id} disabled={!item.enabled || item.installState !== "installed"}>{item.id}</option>)}
+        </select>{(selection.reason || selection.staleCli) && <span className="orch-error" role="alert">{selection.reason || "当前 CLI 不可用，原选择已保留，请选择可用 CLI。"}</span>}</div>
+        <div className="orch-field"><label htmlFor="orch-model">模型</label><select id="orch-model" disabled={selectorDisabled} value={modelKey} onChange={event => { const [providerId, model] = JSON.parse(event.target.value) as [string, string]; patchExecutor({ providerId, model }); }}>
           {!selectedModel && <option value={modelKey} disabled>{executor.model ? `${String(executor.model)}（不可用）` : "请选择模型"}</option>}
-          {candidates.map((model, index) => { const label = modelLabels[index]; const duplicate = modelLabels.indexOf(label) !== modelLabels.lastIndexOf(label); return <option key={`${model.providerId}:${model.modelRowId}`} value={JSON.stringify([model.providerId, model.modelId])}>{duplicate ? `${model.providerName} / ${label}` : label}</option>; })}
-        </select>{!selectedModel && <span className="orch-error">请选择适用的已配置模型，原选择已保留。</span>}</div>
+          {candidates.map(model => <option key={`${model.providerId}:${model.modelRowId}`} value={JSON.stringify([model.providerId, model.modelId])}>{model.providerName} / {model.displayName || model.modelId}</option>)}
+        </select>{selection.staleModel && <span className="orch-error">当前模型不可用，原选择已保留，请选择可用模型。</span>}</div>
       </div>
-      <div className="orch-field"><label htmlFor="orch-effort">思考等级</label><select id="orch-effort" value={effort} aria-invalid={staleEffort} onChange={event => patchExecutor({ effort: event.target.value })}>
+      <div className="orch-field"><label htmlFor="orch-effort">思考等级</label><select id="orch-effort" disabled={selectorDisabled} value={effort} aria-invalid={staleEffort} onChange={event => patchExecutor({ effort: event.target.value })}>
         {staleEffort && <option value={effort} disabled>{effort}（不支持）</option>}
         <option value="">默认</option>{effortOptions.map(level => <option key={level} value={level}>{level}</option>)}
       </select>{staleEffort && <span className="orch-error">当前 CLI 或模型不支持所选等级，请重新选择。</span>}</div>
-      {node.type === "review" && <details className="orch-node-reviewers"><summary>参与评审的 CLI（{members.length}）</summary><ReviewInspector value={config} onChange={value => onChange({ ...node, config: value })} disabled={disabled} models={models} clis={clis} reviewClis={reviewClis} compact /></details>}
+      {node.type === "review" && <details className="orch-node-reviewers"><summary>参与评审的 CLI（{members.length}）</summary><ReviewInspector value={config} onChange={value => onChange({ ...node, config: value })} disabled={selectorDisabled} models={models} clis={clis} executors={executors} reviewClis={reviewClis} compact /></details>}
       <PromptEditor node={node} disabled={disabled} normalizeOnOpen={normalizeOnOpen} onChange={prompt => patch({ prompt })} />
       <h3 className="orch-node-section-title">资料与结果</h3>
       <div className="orch-field"><label htmlFor="orch-node-input">输入资料</label><textarea id="orch-node-input" rows={2} value={String(config.input ?? "")} onChange={event => patch({ input: event.target.value })} /></div>
@@ -208,10 +212,10 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
       <div className="orch-field"><label htmlFor="orch-node-output">输出结果</label><input id="orch-node-output" aria-description="输出文件或结果名称" value={String(config.outputLabel ?? "")} onChange={event => patch({ outputLabel: event.target.value })} /></div>
       <details className="orch-execution-advanced"><summary>执行范围与重试</summary>
         <InputFiles projectId={projectId} value={config.inputFiles} onChange={paths => patch({ inputFiles: paths })} disabled={disabled} />
-        {usesExecutionCli(node) && <><div className="orch-field"><label htmlFor="orch-permission">文件权限</label><select id="orch-permission" value={permission} aria-invalid={!validPermission} onChange={event => patch({ permission: event.target.value })}>
+        {usesExecutionCli(node) && <><div className="orch-field"><label htmlFor="orch-permission">文件权限</label><select id="orch-permission" disabled={selectorDisabled} value={permission} aria-invalid={selection.stalePermission} onChange={event => patchExecutor({ permission: event.target.value })}>
           {!permissions.some(item => item.id === permission) && <option value={permission} disabled>{permission}（不支持）</option>}
-          {permissions.map(option => <option key={option.id} value={option.id} disabled={!option.enabled}>{option.name}</option>)}
-        </select>{!validPermission && <span className="orch-error">此 CLI 不支持当前权限，请选择可用范围。</span>}</div>
+          {permissions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+        </select>{selection.stalePermission && <span className="orch-error">当前执行器不支持所选权限，请选择可用范围。</span>}</div>
           <div className="orch-fields-row"><div className="orch-field"><label htmlFor="orch-timeout">超时（分钟）</label><input id="orch-timeout" type="number" min={1 / 60} max={1440} step="any" value={Number(config.timeoutSec ?? 1800) / 60} onChange={event => patch({ timeoutSec: Math.round(Number(event.target.value) * 60) })} /></div><div className="orch-field"><label htmlFor="orch-retries">失败重试次数</label><input id="orch-retries" type="number" min={0} max={3} value={Number(config.retries ?? 0)} onChange={event => patch({ retries: Number(event.target.value) })} /></div></div>
           <label className="orch-check"><input type="checkbox" checked={config.outputDraft === true} onChange={event => patch({ outputDraft: event.target.checked })} />输出存为新 Markdown 草稿</label>
           <p className="orch-hint">使用独立文件，不覆盖输入；未接纳的结果保持草稿状态。</p>

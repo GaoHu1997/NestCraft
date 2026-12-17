@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { getSetting } from "@/api";
 import { UserAvatar } from "@/components/icon-tiles";
 import { useAvatarPhoto } from "@/components/avatar";
@@ -12,10 +13,17 @@ import { SettingsSkill } from "./SettingsSkill";
 import { SettingsMcp } from "./SettingsMcp";
 import { SettingsTool } from "./SettingsTool";
 import { SettingsSearch } from "./SettingsSearch";
+import { SettingsPlugins } from "./SettingsPlugins";
 import { SettingsConfirm, SettingsIcon } from "./SettingsDialog";
+import { AbilityChromeContext, type AbilityChromeApi, type AbilityKind } from "./abilityChrome";
+import {
+  activePluginTaskCount, ensurePluginListeners, getPluginsSnapshot, refreshAllPlugins, subscribePlugins,
+  type PluginKind,
+} from "./pluginStore";
 import "./settings.css";
 import "./cr085-abilities.css";
 import "./cr118-routing.css";
+import "./cr164-abilities.css";
 
 const TABS = [
   { id: "general", label: "通用", icon: "settings", sub: "用户信息、代码样式与服务器默认值。" },
@@ -25,12 +33,14 @@ const TABS = [
   { id: "sdk", label: "SDK 与 CLI", icon: "terminal", sub: "CLI 管理与 SDK 管理。" },
   // CR-099：Skill / MCP / Tools / 搜索 合并为「能力管理」内的四个页签。
   { id: "abilities", label: "能力管理", icon: "layers", sub: "Skill、MCP、Tools 与搜索。" },
+  // CR-157：应用级受管插件统一在设置中管理，知识库不再单独提供插件页。
+  { id: "plugins", label: "插件", icon: "puzzle", sub: "本机受管插件、下载进度与安装位置。" },
 ];
 const ABILITY_TABS = [
-  { id: "skill", label: "Skill" },
-  { id: "mcp", label: "MCP" },
-  { id: "tool", label: "Tools" },
-  { id: "search", label: "搜索" },
+  { id: "skill", label: "Skill", icon: "sparkles" },
+  { id: "mcp", label: "MCP", icon: "link" },
+  { id: "tool", label: "Tools", icon: "wrench" },
+  { id: "search", label: "搜索", icon: "globe" },
 ] as const;
 type AbilityTab = typeof ABILITY_TABS[number]["id"];
 const ABILITY_IDS = ABILITY_TABS.map(t => t.id) as readonly string[];
@@ -48,10 +58,24 @@ const abilityFromTab = (tab: string): AbilityTab => {
   return (ABILITY_IDS.includes(next) ? next : "skill") as AbilityTab;
 };
 
-export function SettingsCenter(props: { initialTab: string; onOpenTab: (tab: string) => void; onClose: () => void }) {
+export function SettingsCenter(props: { initialTab: string; initialPlugin?: PluginKind | null; onOpenTab: (tab: string) => void; onClose: () => void }) {
   const [tab, setTab] = useState(normalizeTab(props.initialTab));
   // CR-099：能力管理内的当前子页（Skill／MCP／Tools／搜索）。
   const [abilityTab, setAbilityTab] = useState<AbilityTab>(abilityFromTab(props.initialTab));
+  // CR-164：能力工作台统一壳——四页签实时计数、页头上下文操作与工具栏右侧筛选区。
+  const [abilityCounts, setAbilityCounts] = useState<Record<AbilityKind, string>>({ skill: "…", mcp: "…", tool: "…", search: "…" });
+  const [abilityActions, setAbilityActions] = useState<Partial<Record<AbilityKind, ReactNode>>>({});
+  const [abilityTools, setAbilityTools] = useState<Partial<Record<AbilityKind, ReactNode>>>({});
+  const [abilityFoot, setAbilityFoot] = useState<Partial<Record<AbilityKind, ReactNode>>>({});
+  const abilityChrome = useMemo<AbilityChromeApi>(() => ({
+    setCount: (kind, text) => setAbilityCounts(prev => (prev[kind] === text ? prev : { ...prev, [kind]: text })),
+    setActions: (kind, node) => setAbilityActions(prev => (prev[kind] === node ? prev : { ...prev, [kind]: node })),
+    setTools: (kind, node) => setAbilityTools(prev => (prev[kind] === node ? prev : { ...prev, [kind]: node })),
+    setFoot: (kind, node) => setAbilityFoot(prev => (prev[kind] === node ? prev : { ...prev, [kind]: node })),
+  }), []);
+  // CR-157：从知识库缺失态或其他入口打开指定插件详情。
+  const [pluginTarget, setPluginTarget] = useState<PluginKind | null>(props.initialPlugin ?? null);
+  const [pluginTasks, setPluginTasks] = useState(0);
   // CR-091：通用页有未保存改动时，关闭设置前先确认。
   const [generalDirty, setGeneralDirty] = useState({ dirty: false, count: 0 });
   const [confirmClose, setConfirmClose] = useState(false);
@@ -64,6 +88,14 @@ export function SettingsCenter(props: { initialTab: string; onOpenTab: (tab: str
     return () => window.removeEventListener("settings:general-dirty", onDirty);
   }, []);
   const requestClose = () => {
+    // CR-157：详情抽屉打开时，Escape / 关闭只收起抽屉，避免连设置弹窗一起关闭。
+    if (dialogRef.current?.querySelector(".plug-drawer-backdrop .plug-drawer")) {
+      window.dispatchEvent(new CustomEvent("settings-plugins:close-drawer"));
+      return;
+    }
+    // CR-164：能力管理的内嵌抽屉打开时，Escape / 关闭只收起抽屉。
+    const capDrawerClose = dialogRef.current?.querySelector<HTMLElement>(".cap-drawer-close-proxy");
+    if (capDrawerClose) { capDrawerClose.click(); return; }
     if (tab === "general" && generalDirty.dirty) setConfirmClose(true);
     else props.onClose();
   };
@@ -74,7 +106,15 @@ export function SettingsCenter(props: { initialTab: string; onOpenTab: (tab: str
   const layoutRef = useRef<HTMLDivElement>(null);
   // CR-068 S01：左分类导航常驻（不再提供右下角收展按钮），会话内残留的折叠状态不再生效。
   const navigation = usePaneWidth("settings", "navigation", { default: 224, min: 176, max: 320, side: "left", containerRef: layoutRef, minCenter: 320, visible: true });
-  useEffect(() => { setTab(normalizeTab(props.initialTab)); setAbilityTab(abilityFromTab(props.initialTab)); }, [props.initialTab]);
+  useEffect(() => { setTab(normalizeTab(props.initialTab)); setAbilityTab(abilityFromTab(props.initialTab)); setPluginTarget(props.initialPlugin ?? null); }, [props.initialTab, props.initialPlugin]);
+  useEffect(() => {
+    let alive = true;
+    const sync = () => { if (alive) setPluginTasks(activePluginTaskCount()); };
+    sync();
+    const unsubscribe = subscribePlugins(sync);
+    void ensurePluginListeners().then(() => refreshAllPlugins()).then(sync).catch(() => {});
+    return () => { alive = false; unsubscribe(); };
+  }, []);
   useEffect(() => {
     const dialog = dialogRef.current;
     // CR-068 S02：关闭后焦点回到打开前的入口（X／Escape／遮罩三条路径共用）。
@@ -98,13 +138,15 @@ export function SettingsCenter(props: { initialTab: string; onOpenTab: (tab: str
     return () => { alive = false; window.removeEventListener("app:settings-changed", changed); };
   }, []);
   const selected = TABS.find(t => t.id === tab)!;
-  const open = (id: string) => { setTab(id); props.onOpenTab(id); };
+  const open = (id: string) => { setTab(id); if (id !== "plugins") setPluginTarget(null); props.onOpenTab(id); };
   useEffect(() => {
     const listener = (e: Event) => {
-      const next = (e as CustomEvent<{ tab?: string }>).detail?.tab;
+      const detail = (e as CustomEvent<{ tab?: string; plugin?: PluginKind }>).detail;
+      const next = detail?.tab;
       if (!next) return;
       setTab(normalizeTab(next));
       setAbilityTab(abilityFromTab(next));
+      setPluginTarget(detail?.plugin ?? null);
       props.onOpenTab(normalizeTab(next));
     };
     window.addEventListener('settings:open-tab', listener);
@@ -115,39 +157,55 @@ export function SettingsCenter(props: { initialTab: string; onOpenTab: (tab: str
     const rect = e.currentTarget.getBoundingClientRect();
     if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) requestClose();
   }}>
+    <AbilityChromeContext.Provider value={abilityChrome}>
     <div className="set-shell pane-container" ref={layoutRef}>
       <nav {...navigation.paneProps} className={`${navigation.paneProps.className} set-nav`} style={navigation.style} aria-label="设置分类">
         <div className="set-user"><UserAvatar size={34} photo={settingsPhoto} /><div><b>{profile.name || "未设置名称"}</b><span>{profile.email || "未设置邮箱"}</span></div></div>
-        <div className="set-nav-list">{TABS.map(t => <button key={t.id} className={`set-nav-btn ${tab === t.id ? "active" : ""}`} aria-current={tab === t.id ? "page" : undefined} onClick={() => open(t.id)}><SettingsIcon name={t.icon} />{t.label}</button>)}</div>
+        <div className="set-nav-list">{TABS.map(t => <button key={t.id} className={`set-nav-btn ${tab === t.id ? "active" : ""}`} aria-current={tab === t.id ? "page" : undefined} onClick={() => open(t.id)}><SettingsIcon name={t.icon} />{t.label}{t.id === "plugins" && pluginTasks > 0 && <span className="set-nav-badge" aria-label={`${pluginTasks} 个下载任务`}>{pluginTasks}</span>}</button>)}</div>
         <ResizeHandle pane={navigation} label="设置分类" />
       </nav>
       <section className="set-body">
         {/* CR-068 S01/S04：头部只放标题与说明。模型页生图图标若接到本行，按设计位于最右业务位（CSS margin-left:auto），
             头部右侧预留 58px，右上 X 独立定位在 14px，两者不重叠。 */}
-        <div className="set-head"><div><h2>{selected.label}</h2></div>
+        <div className="set-head cr164-set-head">
+          <div className="set-head-title"><h2>{selected.label}</h2>
+            {tab === "abilities" && <span className="set-head-sub">统一管理智能体可用的技能、MCP 服务、内置工具与联网搜索</span>}
+          </div>
           {/* CR-099：新增供应商已移到列表下方，头部只留生图配置。 */}
           {tab === "models" && <div className="row cr085-head-actions"><button type="button" className="set-icon-btn set-head-imagegen" onClick={() => window.dispatchEvent(new CustomEvent("settings:open-imagegen"))} title="生图配置" aria-label="生图配置"><SettingsIcon name="image" /></button></div>}
+          {tab === "plugins" && <div className="set-head-actions"><button type="button" className="btn sm" onClick={() => void refreshAllPlugins()}>刷新状态</button></div>}
+          {tab === "abilities" && <div className="set-head-actions cr164-head-actions">{abilityActions[abilityTab]}</div>}
         </div>
-        <div className="set-scroll">
+        <div className={`set-scroll${tab === "plugins" ? " set-plugins-scroll" : ""}`} hidden={tab === "abilities"}>
           <div hidden={tab !== "general"}><SettingsGeneral /></div>
           <div hidden={tab !== "models"}><SettingsModels /></div>
           <div hidden={tab !== "routes"}><SettingsModelRouting /></div>
           {/* CR-058：模型检测十九针探针（左栏「模型管理」下方独立页签）。 */}
           <div hidden={tab !== "probe"}><SettingsModelProbe /></div>
           <div hidden={tab !== "sdk"}><SettingsSdk /></div>
-          {/* CR-099：能力管理——四个子页常驻挂载，切换只切显隐，不丢各自的列表与操作状态。 */}
-          <div hidden={tab !== "abilities"}>
-            <div className="set-tabs cr099-ability-tabs" role="tablist" aria-label="能力管理分类">
-              {ABILITY_TABS.map(t => <button key={t.id} type="button" role="tab" aria-selected={abilityTab === t.id}
-                aria-controls={`ability-panel-${t.id}`} onClick={() => setAbilityTab(t.id)}>{t.label}</button>)}
+          {/* CR-157：应用级插件统一管理，常驻挂载保持下载/详情状态。 */}
+          <div hidden={tab !== "plugins"}><SettingsPlugins initialKind={pluginTarget} onConsumeInitialKind={() => setPluginTarget(null)} /></div>
+        </div>
+        {/* CR-164：能力管理统一工作台——固定双层头部 + 四页签子导航 + 主滚动区 + 内嵌抽屉挂载点。
+            四子页常驻挂载，切换只切显隐，不丢各自的列表与操作状态。 */}
+        <div className="cap-workspace" hidden={tab !== "abilities"}>
+          <div className="cap-toolbar">
+            <div className="cap-tabs cr099-ability-tabs" role="tablist" aria-label="能力管理分类">
+              {ABILITY_TABS.map(t => <button key={t.id} type="button" role="tab" className="cap-tab" aria-selected={abilityTab === t.id}
+                aria-controls={`ability-panel-${t.id}`} onClick={() => setAbilityTab(t.id)}>
+                <SettingsIcon name={t.icon} /><span>{t.label}</span><span className="cap-tab-count">{abilityCounts[t.id]}</span>
+              </button>)}
             </div>
-            <div id={`ability-panel-${abilityTab}`} role="tabpanel" aria-labelledby={undefined}>
-              <div hidden={abilityTab !== "skill"}><SettingsSkill /></div>
-              <div hidden={abilityTab !== "mcp"}><SettingsMcp /></div>
-              <div hidden={abilityTab !== "tool"}><SettingsTool /></div>
-              <div hidden={abilityTab !== "search"}><SettingsSearch /></div>
-            </div>
+            <div className="cap-toolbar-right">{abilityTools[abilityTab]}</div>
           </div>
+          <div className="cap-scroll set-scroll" id={`ability-panel-${abilityTab}`} role="tabpanel">
+            <div hidden={abilityTab !== "skill"}><SettingsSkill /></div>
+            <div hidden={abilityTab !== "mcp"}><SettingsMcp /></div>
+            <div hidden={abilityTab !== "tool"}><SettingsTool /></div>
+            <div hidden={abilityTab !== "search"}><SettingsSearch /></div>
+          </div>
+          {abilityTab === "search" && <div className="cap-dock-foot">{abilityFoot.search}</div>}
+          <div className="cap-drawer-root" id="ability-drawer-root" />
         </div>
       </section>
       {/* CR-068 S01/S02：右上角 X 关闭；左栏不再有「设置与账户」文案与关闭按钮。 */}
@@ -156,5 +214,6 @@ export function SettingsCenter(props: { initialTab: string; onOpenTab: (tab: str
         onCancel={() => setConfirmClose(false)}
         onOk={() => { setConfirmClose(false); props.onClose(); }} />}
     </div>
+    </AbilityChromeContext.Provider>
   </dialog>;
 }

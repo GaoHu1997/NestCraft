@@ -2,13 +2,12 @@ import { Icon } from "@/components/icons";
 /** 项目工作区：需求贯通阅读 / 设计（UI/模型）/ 编码（文件/Git + 编辑器 + AI）；
  *  办公项目（CR-043）：文件树 + 文档查看器 + 统一 AI 侧栏。 */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "@/api";
 import type { RequirementNode } from "@/api";
 import { useApp } from "@/store/app";
 import { Empty, Field, Modal, extractToc, renderMarkdown, useToast } from "@/components/ui";
 import { GitPanel } from "@/modules/git";
-import { CodeArea } from "@/modules/editor";
 import { onLocate, takePendingLocate } from "@/modules/locate";
 import { OfficeFileTree } from "@/modules/office/OfficeFileTree";
 import { OfficeViewer } from "@/modules/office/OfficeViewer";
@@ -26,9 +25,13 @@ import { virtualRange } from "@/modules/editor/performance-model";
 import { WindowPreview } from "@/modules/editor/WindowPreview";
 import { blankNodeForm, frontMatter, patchFrontMatter, stripFrontMatter, acSection, writeAcSection, NodeFields, KIND_DIR, type NodeForm } from "./requirementForm";
 import { flattenRequirements, mergeRequirementSources, normalizedSource } from "./requirementSources";
+import { loadRequirementManifest, loadRequirementTree } from "./requirementLoadCache";
 import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
-import { OrchestrationPanel } from "@/modules/orchestration/OrchestrationPanel";
+/* CR-163：编码区（CodeMirror + 15 种语言）与编排画布（LogicFlow）只在对应页签用到，
+   原本随项目工作区一起打进 1.55MB 的主 chunk。改为按页签按需加载，进入项目时只解析首屏需要的代码。 */
+const CodeArea = lazy(() => import("@/modules/editor").then(module => ({ default: module.CodeArea })));
+const OrchestrationPanel = lazy(() => import("@/modules/orchestration/OrchestrationPanel").then(module => ({ default: module.OrchestrationPanel })));
 import { OrchestrationArtifacts } from "@/modules/orchestration/OrchestrationArtifacts";
 import type { FlowDirection } from "@/modules/orchestration/types";
 import "./projects.css";
@@ -53,12 +56,15 @@ function VisitedPane({ selected, active, children }: { selected: boolean; active
   return <section className="pw-pane" role="tabpanel" hidden={!selected}>{(active || visited) ? children : null}</section>;
 }
 
-export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?: boolean; chatController?: ChatController | null; chatSlotRef?: (slot: HTMLDivElement | null) => void }) {
+export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?: boolean; initialProject?: api.Project | null; chatController?: ChatController | null; chatSlotRef?: (slot: HTMLDivElement | null) => void }) {
   const { go, route, aiVisible, setAiVisible } = useApp();
   const toast = useToast();
-  const [project, setProject] = useState<api.Project | null>(null);
-  const [loading, setLoading] = useState(true);
+  /* CR-163：父级已持有项目快照时直接用于首帧，后台静默复核；不再阻塞子页签挂载。 */
+  const [project, setProject] = useState<api.Project | null>(props.initialProject ?? null);
+  const [loading, setLoading] = useState(!props.initialProject);
   const projectRequest = useRef(0);
+  /* 首帧快照只用于挂载时省掉一次 IPC；放进 reload 依赖会与父级刷新互相触发。 */
+  const initialProjectRef = useRef(props.initialProject ?? null);
   const [tab, setTab] = useState<Tab>(props.tab);
   const [reqFocus, setReqFocus] = useState<string | null>(null);
   /* UI-CR066 r2：从需求导图打开模型文档时，定位「设计 → 数据库」的对应文件。 */
@@ -83,7 +89,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
 
   const reload = useCallback(async () => {
     const seq = ++projectRequest.current;
-    setLoading(true);
+    if (!initialProjectRef.current) setLoading(true);
     try {
       const list = await api.listProjects();
       if (projectRequest.current !== seq) return;
@@ -220,7 +226,7 @@ function OfficeWorkspace({ project, tab, active, flowFocus, onOpenFile }: { proj
         <div className="pane-controls"><PaneToggle pane={filePane} label="办公文件" /></div>
       </div>
     </section>
-    <VisitedPane selected={tab === "orchestration"} active={active && tab === "orchestration"}><OrchestrationPanel project={project} active={active && tab === "orchestration"} runFocus={flowFocus} /></VisitedPane>
+    <VisitedPane selected={tab === "orchestration"} active={active && tab === "orchestration"}><Suspense fallback={<Empty title="加载编排画布…" />}><OrchestrationPanel project={project} active={active && tab === "orchestration"} runFocus={flowFocus} /></Suspense></VisitedPane>
     <section className="pw-pane" hidden={tab !== "design"}><OrchestrationArtifacts project={project} active={active && tab === "design"} /><OfficeArtifacts projectId={project.id} onOpenFile={fileId => { officeLocateFile(project.id, fileId); onOpenFile(); }} /></section>
   </>;
 }
@@ -247,7 +253,7 @@ function TaskViews({ project, active, targetTaskId, targetRun, targetFlow, entry
     void Promise.allSettled([
       api.invoke<api.ExecutionTask[]>("execution_forward_task_list", { projectId: project.id }),
       reverseReviewApi.runs(project.id),
-      api.readRequirements(project.id),
+      loadRequirementTree(project.id),
     ]).then(([taskResult, runResult, requirements]) => {
       if (!current) return;
       const errors: string[] = [];
@@ -278,7 +284,7 @@ function TaskViews({ project, active, targetTaskId, targetRun, targetFlow, entry
   };
   const openNewInputPlan = async (task: api.ExecutionTask, isCurrent: () => boolean) => {
     if (task.projectId !== project.id || !task.featureId) throw new Error("原任务不属于当前项目或缺少执行特性。");
-    const tree = await api.readRequirements(project.id);
+    const tree = await loadRequirementTree(project.id);
     if (!isCurrent()) return;
     const features = flattenRequirements(tree).filter(node => node.kind === "feature" && node.entityId === task.featureId);
     if (features.length !== 1) throw new Error("无法唯一核对原任务所属 Feature，请先修复需求关系。");
@@ -296,9 +302,10 @@ function TaskViews({ project, active, targetTaskId, targetRun, targetFlow, entry
   };
   return <div className="task-unified-host" data-ui-version="UI-CR143-v1">
     {historyError && <div className="task-unified-warning" role="alert"><span>{historyError}</span><button className="btn sm" onClick={() => setHistoryRevision(value => value + 1)}>重试</button></div>}
-    <OrchestrationPanel project={project} active={active} runFocus={targetFlow} entry={panelEntry}
+    <Suspense fallback={<Empty title="加载编排画布…" />}><OrchestrationPanel project={project} active={active} runFocus={targetFlow} entry={panelEntry}
       requirementAdapter={{ Picker: RequirementFlowPicker, generate: generateRequirementFlow }}
       legacyItems={legacyItems} legacyDetail={legacyDetail} legacyFocus={legacyFocus} legacyFocusNonce={legacyFocusNonce} />
+    </Suspense>
     {inputPlan && <RequirementsDispatch project={project} node={inputPlan.feature} feature={inputPlan.feature} newPlanFromTaskId={inputPlan.taskId}
       onClose={() => setInputPlan(null)} onPrepared={taskId => { setInputPlan(null); focusLegacy(`task:${taskId}`); setHistoryRevision(value => value + 1); }} />}
     {legacyReverseRunId && <Modal title="历史逆向候选（旧版记录）" width={1100} heightRatio={0.9} onClose={() => setLegacyReverseRunId(null)}>
@@ -363,10 +370,11 @@ function RequirementsPane(props: { project: api.Project; onOpenOrchestration: ()
   /* UI-CR066 r2：模型文档跳转到「设计 → 数据库」页签，定位到对应文件。 */
   const [designTarget, setDesignTarget] = useState<{ section: "PRD" | "UI" | "LLD" | "DB"; path: string } | null>(null);
   const addChild = (parent: RequirementNode | null) => { setCreateParent(parent); setCreateOpen(true); };
-  const reload = useCallback(async () => {
+  /* CR-163：写文档后必须绕过共享缓存（force），单纯切页签/重进则复用上次结果。 */
+  const reload = useCallback(async (force = false) => {
     const seq = ++request.current;
     setLoading(true);
-    const results = await Promise.allSettled([api.readRequirements(project.id), api.readRequirementSources(project.id)]);
+    const results = await Promise.allSettled([loadRequirementTree(project.id, force), loadRequirementManifest(project.id, force)]);
     if (request.current !== seq) return;
     const [indexed, sources] = results, failures: string[] = [];
     if (indexed.status === "fulfilled") setTree(indexed.value);
@@ -384,7 +392,7 @@ function RequirementsPane(props: { project: api.Project; onOpenOrchestration: ()
   return <>
     <div style={{flex:1,minHeight:0,display:"contents"}}>
     <RequirementsReading key={JSON.stringify([project.id, project.rootUri])} project={project} sources={sources} loading={loading} errors={errors} warnings={manifest?.warnings ?? []} complete={manifest !== null} revision={revision}
-      focusEntityId={props.focusEntityId} onFocusDone={props.onFocusDone} onReload={() => void reload()} onNew={() => addChild(null)} onAddChild={addChild} onEdit={setEditTarget} onDelete={setDelTarget} onDispatch={(node, content) => void generate(node, undefined, content)} onOpenModel={props.onOpenModel}
+      focusEntityId={props.focusEntityId} onFocusDone={props.onFocusDone} onReload={() => void reload(true)} onNew={() => addChild(null)} onAddChild={addChild} onEdit={setEditTarget} onDelete={setDelTarget} onDispatch={(node, content) => void generate(node, undefined, content)} onOpenModel={props.onOpenModel}
       dispatching={generation?.state === "planning"}
       dispatchNotice={generation && <div className={`requirement-flow-notice ${generation.state}`} role={generation.state === "planning" ? "status" : "alert"} aria-live="polite">
         <div><strong>{generation.state === "planning" ? "规划中" : generation.state === "unavailable" ? "规划能力不可用" : "生成失败"} · {generation.node.title}</strong><p>{generation.message}</p></div>
@@ -392,16 +400,16 @@ function RequirementsPane(props: { project: api.Project; onOpenOrchestration: ()
         {generation.state !== "planning" && !generation.activeTaskIds?.length && <><button className="btn sm" onClick={() => void generate(generation.node, generation.sourceChanged ? undefined : generation)}>{generation.sourceChanged ? "重新核对并生成" : "重试"}</button><button className="btn sm" onClick={props.onOpenOrchestration}>从空白开始</button></>}
       </div>}
       panelEdit={panelEdit}
-      panelEditForm={panelEdit ? <NodeEditorPanel project={project} node={panelEdit} onClose={closePanel} onSaved={() => { closePanel(); void reload(); }} /> : null}
+      panelEditForm={panelEdit ? <NodeEditorPanel project={project} node={panelEdit} onClose={closePanel} onSaved={() => { closePanel(); void reload(true); }} /> : null}
       panelCreate={panelCreate}
-      panelCreateForm={panelCreate ? <NodeEditorPanel project={project} parent={panelCreate.parent} kind={panelCreate.kind} tree={tree} onClose={closePanel} onSaved={() => { closePanel(); void reload(); }} /> : null}
+      panelCreateForm={panelCreate ? <NodeEditorPanel project={project} parent={panelCreate.parent} kind={panelCreate.kind} tree={tree} onClose={closePanel} onSaved={() => { closePanel(); void reload(true); }} /> : null}
       onPanelEdit={node => { setPanelCreate(null); setPanelEdit(node); }}
       onPanelCreate={(parent, kind) => { setPanelEdit(null); setPanelCreate({ parent, kind }); }}
     />
     </div>
-    {editTarget && <DocEditModal project={project} node={editTarget} onClose={() => setEditTarget(null)} onSaved={() => { setEditTarget(null); void reload(); }} />}
-    {createOpen && <CreateNodeModal project={project} parent={createParent} tree={tree} onClose={() => setCreateOpen(false)} onCreated={() => { setCreateOpen(false); void reload(); }} />}
-    {delTarget && <DeleteNodeModal project={project} node={delTarget} onClose={() => setDelTarget(null)} onDeleted={() => { setDelTarget(null); void reload(); }} />}
+    {editTarget && <DocEditModal project={project} node={editTarget} onClose={() => setEditTarget(null)} onSaved={() => { setEditTarget(null); void reload(true); }} />}
+    {createOpen && <CreateNodeModal project={project} parent={createParent} tree={tree} onClose={() => setCreateOpen(false)} onCreated={() => { setCreateOpen(false); void reload(true); }} />}
+    {delTarget && <DeleteNodeModal project={project} node={delTarget} onClose={() => setDelTarget(null)} onDeleted={() => { setDelTarget(null); void reload(true); }} />}
   </>;
 }
 
@@ -541,7 +549,7 @@ function CreateNodeModal(props: { project: api.Project; parent: RequirementNode 
       const prefix = kind === "epic" ? "EPIC" : kind === "feature" ? "FEAT" : "STORY";
       const dir = `docs/Plan/${KIND_DIR[kind]}`;
       const siblings = await api.fsListDir(props.project.rootUri, dir);
-      const ids = [...collectIds(await api.readRequirements(props.project.id)), ...siblings.map(f => f.name.split(/[-：]/).slice(0, 2).join("-"))];
+      const ids = [...collectIds(await loadRequirementTree(props.project.id)), ...siblings.map(f => f.name.split(/[-：]/).slice(0, 2).join("-"))];
       const max = ids.filter(id => id.startsWith(`${prefix}-`)).reduce((m, id) => Math.max(m, Number(/(\d+)$/.exec(id)?.[1] ?? 0)), 0);
       const entityId = `${prefix}-${String(max + 1).padStart(3, "0")}`;
       const file = `${dir}/${entityId}.md`;
@@ -612,7 +620,7 @@ function NodeEditorPanel(props: {
         const prefix = kind === "epic" ? "EPIC" : kind === "feature" ? "FEAT" : "STORY";
         const dir = `docs/Plan/${KIND_DIR[kind]}`;
         const siblings = await api.fsListDir(props.project.rootUri, dir);
-        const ids = [...collectIds(await api.readRequirements(props.project.id)), ...siblings.map(f => f.name.split(/[-：]/).slice(0, 2).join("-"))];
+        const ids = [...collectIds(await loadRequirementTree(props.project.id)), ...siblings.map(f => f.name.split(/[-：]/).slice(0, 2).join("-"))];
         const max = ids.filter(id => id.startsWith(`${prefix}-`)).reduce((m, id) => Math.max(m, Number(/(\d+)$/.exec(id)?.[1] ?? 0)), 0);
         const entityId = `${prefix}-${String(max + 1).padStart(3, "0")}`;
         const file = `${dir}/${entityId}.md`;
@@ -664,10 +672,10 @@ function collectIds(nodes: RequirementNode[]): string[] {
 /* ============ 设计 ============ */
 
 const DESIGN_SECTIONS = [
-  { key: "PRD", label: "PRD", title: "产品需求文档", icon: "doc", mark: "文" },
-  { key: "UI", label: "UI", title: "界面与交互设计", icon: "layers", mark: "界" },
-  { key: "LLD", label: "方案", title: "技术实现方案", icon: "code", mark: "案" },
-  { key: "DB", label: "模型", title: "数据库设计", icon: "database", mark: "库" },
+  { key: "PRD", label: "PRD", title: "产品需求文档", icon: "fileText" },
+  { key: "UI", label: "UI", title: "界面与交互设计", icon: "layers" },
+  { key: "LLD", label: "方案", title: "技术实现方案", icon: "code" },
+  { key: "DB", label: "模型", title: "数据库设计", icon: "database" },
 ] as const;
 const DESIGN_FULL_READ_LIMIT = 1024 * 1024;
 // 设计资料只在用户展开或滚动到底时续页；不再设置第二次字节上限，
@@ -838,7 +846,7 @@ export function DesignPane({ project, focus }: { project: api.Project; focus?: {
   return <div ref={rootRef} className="design-shell">
     {/* UI-CR073（用户第 10 项）：左轨只保留四个分区入口；「关联需求」「目录」移出。 */}
     <nav className="design-rail" aria-label="设计资料">
-      {DESIGN_SECTIONS.map(item => <button key={item.key} className={`rail-btn ${section === item.key ? "active" : ""}`} aria-label={item.title} aria-pressed={section === item.key} title={item.title} onClick={() => setSection(item.key)}><span className="design-rail-mark" aria-hidden="true">{item.mark}</span><span>{item.label}</span></button>)}
+      {DESIGN_SECTIONS.map(item => <button key={item.key} className={`rail-btn ${section === item.key ? "active" : ""}`} aria-label={item.title} aria-pressed={section === item.key} title={item.title} onClick={() => setSection(item.key)}><Icon name={item.icon} size={16} aria-hidden="true" /><span>{item.label}</span></button>)}
     </nav>
     <section className="design-main">
       <div className="design-topbar">
@@ -972,7 +980,7 @@ function TasksPane({ project, onRequirements, active, targetTaskId, onTaskLocate
   const [inputPlan, setInputPlan] = useState<{ tree: RequirementNode[]; feature: RequirementNode; taskId: string } | null>(null);
   const openNewInputPlan = async (task: api.ExecutionTask, isCurrent: () => boolean) => {
     if (task.projectId !== project.id || !task.featureId) throw new Error("原任务不属于当前项目或缺少执行特性。");
-    const tree = await api.readRequirements(project.id);
+    const tree = await loadRequirementTree(project.id);
     if (!isCurrent()) return;
     const features = flattenRequirements(tree).filter(node => node.kind === "feature" && node.entityId === task.featureId);
     if (features.length !== 1) throw new Error("无法唯一核对原任务所属 Feature，请先修复需求关系。");
@@ -1289,16 +1297,18 @@ function WorkspaceIcon({ name }: { name: string }) {
 function CodePane({ project, visible }: { project: api.Project; visible: boolean }) {
   const [leftTab, setLeftTab] = useState<"file" | "git">("file");
   const rootRef = useRef<HTMLDivElement>(null);
-  const gitPane = usePaneWidth(`project:${project.id}`, "code-git", { default: 260, min: 180, max: 480, side: "left", containerRef: rootRef, reserve: 56, minCenter: 320, overlayInset: 56, disabled: !visible });
+  // CR-156：资源管理与 Git 管理共用同一左侧栏宽度设置（默认 351px，与文件管理一致，拖动后切换菜单不变）。
+  // 复用原文件树的 usePaneWidth 键，已有手动宽度偏好不丢失。
+  const leftPane = usePaneWidth(`code:${project.id}:${project.rootUri}`, "files", { default: 351, min: 180, max: 480, side: "left", containerRef: rootRef, reserve: 56, minCenter: 320, overlayInset: 56, disabled: !visible });
   return <div ref={rootRef} className="code-shell">
     <nav className="code-rail" aria-label="编码管理">
       <button className={`rail-btn ${leftTab === "file" ? "active" : ""}`} aria-label="资源管理" title="资源管理" aria-pressed={leftTab === "file"} onClick={() => setLeftTab("file")}><WorkspaceIcon name="folder" /></button>
-      <button className={`rail-btn ${leftTab === "git" ? "active" : ""}`} aria-label="Git 管理" title="Git 管理" aria-pressed={leftTab === "git"} onClick={() => { setLeftTab("git"); gitPane.setVisible(true); }}><WorkspaceIcon name="git" /></button>
+      <button className={`rail-btn ${leftTab === "git" ? "active" : ""}`} aria-label="Git 管理" title="Git 管理" aria-pressed={leftTab === "git"} onClick={() => setLeftTab("git")}><WorkspaceIcon name="git" /></button>
       <button className="rail-btn" aria-label="外部编辑器尚未接入" title="外部编辑器尚未接入" disabled><WorkspaceIcon name="external" /></button>
     </nav>
     <div className={`code-left ${leftTab === "git" ? "git-active" : ""}`}>
-      <div {...gitPane.paneProps} className={`code-git-panel ${gitPane.paneProps.className}`} hidden={leftTab !== "git" || !gitPane.visible}><GitPanel repoPath={project.rootUri} /><ResizeHandle pane={gitPane} label="Git 管理" /></div>
-      <CodeArea rootUri={project.rootUri} projectId={project.id} hideTree={leftTab === "git"} visible={visible} />
+      <div {...leftPane.paneProps} className={`code-git-panel ${leftPane.paneProps.className}`} hidden={leftTab !== "git"}><GitPanel repoPath={project.rootUri} /><ResizeHandle pane={leftPane} label="Git 管理" /></div>
+      <Suspense fallback={<Empty title="加载编码区…" />}><CodeArea rootUri={project.rootUri} projectId={project.id} hideTree={leftTab === "git"} visible={visible} leftPane={leftPane} /></Suspense>
     </div>
   </div>;
 }

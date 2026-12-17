@@ -24,6 +24,84 @@ const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_RESULT_CHARS: usize = 8_000;
 const MAX_EVENT_CHARS: usize = 800;
 const MAX_LINE_BYTES: usize = 256 * 1024;
+const MAX_STDERR_BYTES: usize = 16 * 1024;
+
+#[derive(Default)]
+struct StderrCapture {
+    tail: Vec<u8>,
+    bytes: u64,
+    complete: bool,
+}
+
+impl StderrCapture {
+    fn push(&mut self, bytes: &[u8]) {
+        self.bytes = self.bytes.saturating_add(bytes.len() as u64);
+        if bytes.len() >= MAX_STDERR_BYTES {
+            self.tail.clear();
+            self.tail.extend_from_slice(&bytes[bytes.len() - MAX_STDERR_BYTES..]);
+        } else {
+            let discard = (self.tail.len() + bytes.len()).saturating_sub(MAX_STDERR_BYTES);
+            self.tail.drain(..discard);
+            self.tail.extend_from_slice(bytes);
+        }
+    }
+
+    fn category(&self) -> &'static str {
+        let text = String::from_utf8_lossy(&self.tail).to_ascii_lowercase();
+        if text.contains("unknown option") || text.contains("invalid argument") {
+            "invalid_cli_arguments"
+        } else if text.contains("invalid api key") || text.contains("authentication_error") {
+            "authentication"
+        } else if text.contains("permission denied") || text.contains("access is denied") {
+            "permission_denied"
+        } else if text.contains("econnrefused") || text.contains("enotfound") || text.contains("etimedout") {
+            "connection"
+        } else if text.contains("invalid json") || text.contains("syntaxerror") {
+            "invalid_configuration"
+        } else {
+            "unknown"
+        }
+    }
+}
+
+fn write_failure_diagnostic(data_dir: &std::path::Path, record: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let directory = data_dir.join("logs").join("subagents");
+    std::fs::create_dir_all(&directory)?;
+    let path = directory.join(format!("{}.json", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(record.to_string().as_bytes())
+}
+
+fn failure_diagnostic(
+    run: &AgentRun,
+    identity: &RunIdentity,
+    sink: &Sink,
+    stderr: &StderrCapture,
+    exit_code: Option<i32>,
+    wait_error_code: Option<i32>,
+    duration_ms: u64,
+) -> Value {
+    json!({
+        "schema": "subagent-failure-v1",
+        "createdAt": crate::models::now_ms(),
+        "parentSessionId": identity.parent_session_id,
+        "parentTurnId": identity.parent_turn_id,
+        "agentId": run.agent_id,
+        "generation": identity.generation,
+        "cli": run.cli,
+        "permission": run.permission,
+        "durationMs": duration_ms,
+        "exitCode": exit_code,
+        "waitErrorCode": wait_error_code,
+        "nativeSessionObserved": sink.resume_ref.is_some(),
+        "completedFrame": sink.completed_frame,
+        "stderrBytes": stderr.bytes,
+        "stderrTruncated": stderr.bytes > MAX_STDERR_BYTES as u64,
+        "stderrComplete": stderr.complete,
+        "stderrCategory": stderr.category(),
+    })
+}
 
 /// 一次 CLI 子代理执行的结果；`status` 直接使用前端已登记的 `running`/`done`/`failed`/`stopped` 词表。
 pub struct CliSubagentOutcome {
@@ -152,15 +230,28 @@ fn parse_params(args: &Value) -> Result<Params, String> {
 
 // 权限来自持久用户选择和可信父轮，而不是工具 schema 的模型默认值。
 fn saved_cli_permission(conn: &rusqlite::Connection, cli: &str) -> Result<String, String> {
-    let raw: Option<String> = conn.query_row(
-        "SELECT value FROM setting_default WHERE scope='global' AND key=?1",
-        [format!("cli.preferences.{cli}")], |row| row.get(0),
-    ).optional().map_err(|error| error.to_string())?;
-    let Some(raw) = raw else { return Ok("default".into()); };
-    let value: Value = serde_json::from_str(&raw).map_err(|_| "CLI 已保存权限无效，请重新保存设置")?;
-    let object = value.as_object().ok_or("CLI 已保存权限无效，请重新保存设置")?;
-    let Some(permission) = object.get("permission") else { return Ok("default".into()); };
-    let permission = permission.as_str().ok_or("CLI 已保存权限无效，请重新保存设置")?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM setting_default WHERE scope='global' AND key=?1",
+            [format!("cli.preferences.{cli}")],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some(raw) = raw else {
+        return Ok("default".into());
+    };
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|_| "CLI 已保存权限无效，请重新保存设置")?;
+    let object = value
+        .as_object()
+        .ok_or("CLI 已保存权限无效，请重新保存设置")?;
+    let Some(permission) = object.get("permission") else {
+        return Ok("default".into());
+    };
+    let permission = permission
+        .as_str()
+        .ok_or("CLI 已保存权限无效，请重新保存设置")?;
     crate::commands::chat::validate_permission(cli, Some(permission))
         .map_err(|_| "CLI 已保存权限不受支持，请重新保存设置")?;
     Ok(permission.into())
@@ -169,11 +260,17 @@ fn saved_cli_permission(conn: &rusqlite::Connection, cli: &str) -> Result<String
 /// 不把不同 CLI 的模式视为简单数字强弱。auto 和 agent 的原生审批含义不同，
 /// 模型不能用二者互换来改变用户保存的审批策略。
 fn permission_within(requested: &str, ceiling: &str) -> bool {
-    requested == ceiling || ceiling == "full" || requested == "plan"
+    requested == ceiling
+        || ceiling == "full"
+        || requested == "plan"
         || matches!((requested, ceiling), ("default", "auto" | "agent"))
 }
 
-fn parent_permission_ceiling(runner: &str, permission: Option<&str>, cli: &str) -> Result<&'static str, String> {
+fn parent_permission_ceiling(
+    runner: &str,
+    permission: Option<&str>,
+    cli: &str,
+) -> Result<&'static str, String> {
     let mode = if runner == "platform" {
         match Permission::try_parse(permission)? {
             Permission::Readonly => "plan",
@@ -192,14 +289,17 @@ fn parent_permission_ceiling(runner: &str, permission: Option<&str>, cli: &str) 
         return Err("父轮运行时无效，不能派发".into());
     };
     match (mode, cli) {
-        ("plan", "grok") => Err("Grok 尚无与父轮只读档等价的执行模式，未启动，也未改用其他 CLI".into()),
+        ("plan", "grok") => {
+            Err("Grok 尚无与父轮只读档等价的执行模式，未启动，也未改用其他 CLI".into())
+        }
         ("auto", "grok") => Ok("default"),
         _ => Ok(mode),
     }
 }
 
 fn capture_parent_permission(
-    session_id: &str, effective: Option<&str>,
+    session_id: &str,
+    effective: Option<&str>,
 ) -> Result<ParentPermissionSnapshot, String> {
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -207,22 +307,32 @@ fn capture_parent_permission(
 }
 
 fn resolve_permission_inner(
-    conn: &rusqlite::Connection, session_id: &str, cli: &str, requested: Option<&str>,
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    cli: &str,
+    requested: Option<&str>,
     parent: &ParentPermissionSnapshot,
 ) -> Result<String, String> {
     // 数据库只用于撤权一致性检查，执行上限始终取接纳该父轮时的有效快照。
     parent.recheck(conn, session_id)?;
-    let ceiling = parent_permission_ceiling(&parent.runner, Some(&parent.effective_permission), cli)?;
+    let ceiling =
+        parent_permission_ceiling(&parent.runner, Some(&parent.effective_permission), cli)?;
     let saved = saved_cli_permission(conn, cli)?;
     if let Some(requested) = requested.filter(|value| !value.is_empty()) {
         crate::commands::chat::validate_permission(cli, Some(requested))?;
         if !permission_within(requested, ceiling) || !permission_within(requested, &saved) {
-            return Err("子代理请求权限超过父轮或该 CLI 已保存授权，未启动；请由用户修改权限设置".into());
+            return Err(
+                "子代理请求权限超过父轮或该 CLI 已保存授权，未启动；请由用户修改权限设置".into(),
+            );
         }
         return Ok(requested.into());
     }
-    if permission_within(&saved, ceiling) { return Ok(saved); }
-    if permission_within(ceiling, &saved) { return Ok(ceiling.into()); }
+    if permission_within(&saved, ceiling) {
+        return Ok(saved);
+    }
+    if permission_within(ceiling, &saved) {
+        return Ok(ceiling.into());
+    }
     // 两个审批策略不可比较时保留原生默认，不能选择较宽的一端。
     if permission_within("default", ceiling) && permission_within("default", &saved) {
         return Ok("default".into());
@@ -231,7 +341,10 @@ fn resolve_permission_inner(
 }
 
 pub(crate) fn require_current_cli_permission(
-    conn: &rusqlite::Connection, session_id: &str, cli: &str, permission: &str,
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    cli: &str,
+    permission: &str,
     parent: &ParentPermissionSnapshot,
 ) -> Result<(), String> {
     resolve_permission_inner(conn, session_id, cli, Some(permission), parent).map(|_| ())
@@ -265,7 +378,9 @@ fn project_root(ctx: &ToolContext) -> Result<PathBuf, String> {
     let root: String = {
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        if let Some(binding) = super::chat_worktree::active(conn, project_id, ctx.session_id.as_deref())? {
+        if let Some(binding) =
+            super::chat_worktree::active(conn, project_id, ctx.session_id.as_deref())?
+        {
             return Ok(binding.cwd().to_path_buf());
         }
         conn.query_row(
@@ -456,20 +571,32 @@ fn prepare_model(
 /// 只返回平台已安装、启用、拥有合格模型配置及有效权限的受管执行器。
 /// 目录检查不读取秘密值、不生成 profile，也不启动进程；真正派发仍重验。
 pub(crate) fn available_cli_targets(
-    ctx: &ToolContext, session_id: &str, task: &str, parent_permission: Option<&str>,
+    ctx: &ToolContext,
+    session_id: &str,
+    task: &str,
+    parent_permission: Option<&str>,
 ) -> Result<Vec<&'static str>, String> {
     let parent = capture_parent_permission(session_id, parent_permission)?;
     let mut available = Vec::new();
     for cli in ["codex", "claude", "grok"] {
-        if ensure_cli_installed(cli).is_err() { continue; }
+        if ensure_cli_installed(cli).is_err() {
+            continue;
+        }
         let permission_ok = {
             let guard = crate::db::conn()?;
             let conn = guard.as_ref().ok_or("db not initialized")?;
             resolve_permission_inner(conn, session_id, cli, None, &parent).is_ok()
         };
-        if !permission_ok { continue; }
-        let params = Params { cli:cli.into(), task:task.into(), task_name:String::new(),
-            model:String::new(), permission:String::new() };
+        if !permission_ok {
+            continue;
+        }
+        let params = Params {
+            cli: cli.into(),
+            task: task.into(),
+            task_name: String::new(),
+            model: String::new(),
+            permission: String::new(),
+        };
         let selections = platform_selections(ctx, session_id, &params, true)?;
         let ready = {
             let guard = crate::db::conn()?;
@@ -478,21 +605,42 @@ pub(crate) fn available_cli_targets(
             selections.into_iter().any(|mut selection| {
                 if selection.inherit_parent_group {
                     let Ok(model) = crate::commands::model_routing::inherit_selection_for_cli(
-                        conn, &selection.model, cli,
-                        Some(selection.effort.as_str()).filter(|effort| !effort.is_empty() && *effort != "off"),
-                    ) else { return false; };
+                        conn,
+                        &selection.model,
+                        cli,
+                        Some(selection.effort.as_str())
+                            .filter(|effort| !effort.is_empty() && *effort != "off"),
+                    ) else {
+                        return false;
+                    };
                     selection.model = model;
                 }
                 if selection.provider_id == crate::commands::model_routing::ROUTE_PROVIDER_ID {
-                    let Ok(protocol) = crate::commands::model_route::cli_protocol(cli) else { return false; };
-                    crate::commands::model_routing::validate_selection(conn, &selection.model, protocol,
-                        Some(selection.effort.as_str()).filter(|effort| !effort.is_empty() && *effort != "off")).is_ok()
+                    let Ok(protocol) = crate::commands::model_route::cli_protocol(cli) else {
+                        return false;
+                    };
+                    crate::commands::model_routing::validate_selection(
+                        conn,
+                        &selection.model,
+                        protocol,
+                        Some(selection.effort.as_str())
+                            .filter(|effort| !effort.is_empty() && *effort != "off"),
+                    )
+                    .is_ok()
                 } else {
-                    crate::commands::model_route::resolve_for_cli(&providers, &selection.provider_id, cli, &selection.model).is_ok()
+                    crate::commands::model_route::resolve_for_cli(
+                        &providers,
+                        &selection.provider_id,
+                        cli,
+                        &selection.model,
+                    )
+                    .is_ok()
                 }
             })
         };
-        if ready { available.push(cli); }
+        if ready {
+            available.push(cli);
+        }
     }
     Ok(available)
 }
@@ -843,30 +991,67 @@ fn usage_tokens(v: &Value) -> Option<(i64, i64, i64)> {
 fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
     let before = sink.usage;
     let mut events = parse_line_content(v, cli, sink);
-    let child = v.get("parent_tool_use_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
+    let child = v
+        .get("parent_tool_use_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
     if cli == "claude" && !child {
         let typ = v["type"].as_str().unwrap_or("");
-        let event = if typ == "stream_event" { &v["event"] } else { v };
-        let id = event.pointer("/message/id").and_then(Value::as_str).map(str::to_owned)
+        let event = if typ == "stream_event" {
+            &v["event"]
+        } else {
+            v
+        };
+        let id = event
+            .pointer("/message/id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
             .unwrap_or_else(|| sink.current_message.clone());
-        if !id.is_empty() && matches!(event["type"].as_str(), Some("message_start" | "message_delta" | "assistant")) {
-            let usage = event.pointer("/message/usage").or_else(|| event.get("usage"));
+        if !id.is_empty()
+            && matches!(
+                event["type"].as_str(),
+                Some("message_start" | "message_delta" | "assistant")
+            )
+        {
+            let usage = event
+                .pointer("/message/usage")
+                .or_else(|| event.get("usage"));
             if let Some(usage) = usage {
                 let prior = sink.observed_usage.get(&id).copied();
-                let input = usage["input_tokens"].as_i64().filter(|value| *value >= 0).or(prior.map(|v| v.0));
-                let output = usage["output_tokens"].as_i64().filter(|value| *value >= 0).or(prior.map(|v| v.1));
-                let cache = usage["cache_read_input_tokens"].as_i64().filter(|value| *value >= 0).or(prior.map(|v| v.2)).unwrap_or(0);
+                let input = usage["input_tokens"]
+                    .as_i64()
+                    .filter(|value| *value >= 0)
+                    .or(prior.map(|v| v.0));
+                let output = usage["output_tokens"]
+                    .as_i64()
+                    .filter(|value| *value >= 0)
+                    .or(prior.map(|v| v.1));
+                let cache = usage["cache_read_input_tokens"]
+                    .as_i64()
+                    .filter(|value| *value >= 0)
+                    .or(prior.map(|v| v.2))
+                    .unwrap_or(0);
                 if let (Some(input), Some(output)) = (input, output) {
                     sink.observed_usage.insert(id, (input, output, cache));
-                    sink.usage = sink.observed_usage.values().try_fold((0i64,0i64,0i64), |sum, value|
-                        Some((sum.0.checked_add(value.0)?, sum.1.checked_add(value.1)?, sum.2.checked_add(value.2)?)));
+                    sink.usage =
+                        sink.observed_usage
+                            .values()
+                            .try_fold((0i64, 0i64, 0i64), |sum, value| {
+                                Some((
+                                    sum.0.checked_add(value.0)?,
+                                    sum.1.checked_add(value.1)?,
+                                    sum.2.checked_add(value.2)?,
+                                ))
+                            });
                 }
             }
         }
     }
     if sink.usage != before {
         if let Some((input, output, _)) = sink.usage {
-            if let Some(tokens) = input.checked_add(output) { events.push(json!({"kind":"usage","tokens":tokens})); }
+            if let Some(tokens) = input.checked_add(output) {
+                events.push(json!({"kind":"usage","tokens":tokens}));
+            }
         }
     }
     events
@@ -1220,7 +1405,10 @@ pub async fn run_agent(
             .session_id
             .clone()
             .unwrap_or_else(|| format!("isolated-{}", run.agent_id)),
-        parent_turn_id: ctx.session_id.as_deref().and_then(crate::commands::chat::browser_turn),
+        parent_turn_id: ctx
+            .session_id
+            .as_deref()
+            .and_then(crate::commands::chat::browser_turn),
         parent_permission: None,
         parent_tool_call_id: None,
         generation: 1,
@@ -1249,7 +1437,13 @@ async fn run_agent_with_dispatch(
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         // 首发与续接都保留冻结的子模式；父快照失效或最新 CLI 策略收窄即拒绝。
-        require_current_cli_permission(conn, &identity.parent_session_id, &run.cli, &run.permission, parent)?;
+        require_current_cli_permission(
+            conn,
+            &identity.parent_session_id,
+            &run.cli,
+            &run.permission,
+            parent,
+        )?;
     }
     ensure_cli_installed(&run.cli)?;
     let root = project_root(ctx)?;
@@ -1275,9 +1469,15 @@ async fn run_agent_with_dispatch(
                 Some(app),
                 Some(&root),
                 identity.host_dispatch,
-                identity.parent_turn_id.as_deref().ok_or("子智能体能力注入缺少真实父轮身份")?,
+                identity
+                    .parent_turn_id
+                    .as_deref()
+                    .ok_or("子智能体能力注入缺少真实父轮身份")?,
                 &run.permission,
-                identity.parent_permission.as_ref().ok_or("子智能体能力注入缺少可信父轮权限快照")?,
+                identity
+                    .parent_permission
+                    .as_ref()
+                    .ok_or("子智能体能力注入缺少可信父轮权限快照")?,
                 channel,
             )?,
             None => crate::commands::dispatch::resolve_subagent_provider_config(
@@ -1314,31 +1514,38 @@ async fn run_agent_with_dispatch(
         }
     };
 
-    emit(channel, run, identity, sequence, "running", json!({"processStarted":true,"actualCli":run.cli}));
+    emit(
+        channel,
+        run,
+        identity,
+        sequence,
+        "running",
+        json!({"processStarted":true,"actualCli":run.cli}),
+    );
     dispatch.activate_server_approval();
 
-    // stderr 只收集不返回：可能包含路径、凭证或私有正文。
-    let stderr_buf = Arc::new(Mutex::new(String::new()));
-    if let Some(mut stream) = child.stderr.take() {
-        use tokio::io::AsyncReadExt;
-        let sink = stderr_buf.clone();
-        let mut buf = vec![0u8; 8192];
+    // 原文仅留在有界内存中；本地诊断也只写固定分类，不信任 CLI 对秘密的脱敏。
+    let stderr_buf = Arc::new(Mutex::new(StderrCapture::default()));
+    let stderr_task = child.stderr.take().map(|mut stream| {
+        let capture = stderr_buf.clone();
         tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut buf = [0u8; 8192];
             loop {
                 match stream.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let mut sink = sink.lock().unwrap();
-                        if sink.len() < 16_000 {
-                            sink.push_str(&String::from_utf8_lossy(&buf[..n]));
-                        }
+                    Ok(0) => {
+                        capture.lock().unwrap().complete = true;
+                        break;
                     }
+                    Err(_) => break,
+                    Ok(n) => capture.lock().unwrap().push(&buf[..n]),
                 }
             }
-        });
-    }
+        })
+    });
 
     let prompt = platform_task_prompt(&run.prompt);
+    let mut early_exit = None;
     let mut sink = Sink::default();
     let grok = run.cli == "grok";
     let mut aborted = *abort_rx.borrow();
@@ -1349,12 +1556,24 @@ async fn run_agent_with_dispatch(
             agent_id: Some(run.agent_id.clone()),
             generation: Some(identity.generation),
         };
-        match super::grok::stream(&mut child, &mut abort_rx, &root, &prompt, &run.model, channel, Some(&run.task_summary), &approval_context, |value| {
-            for payload in parse_line(&value, &run.cli, &mut sink) {
-                emit(channel, run, identity, sequence, "running", payload);
-            }
-            Ok(())
-        }).await {
+        match super::grok::stream(
+            &mut child,
+            &mut abort_rx,
+            &root,
+            &prompt,
+            &run.model,
+            channel,
+            Some(&run.task_summary),
+            &approval_context,
+            |value| {
+                for payload in parse_line(&value, &run.cli, &mut sink) {
+                    emit(channel, run, identity, sequence, "running", payload);
+                }
+                Ok(())
+            },
+        )
+        .await
+        {
             Ok(stopped) => aborted = stopped,
             Err(error) => sink.failed = Some(error),
         }
@@ -1362,11 +1581,17 @@ async fn run_agent_with_dispatch(
         tokio::select! {
             result = write_prompt(&mut child, &prompt) => {
                 if let Err(error) = result {
-                    #[cfg(windows)]
-                    process_job.terminate();
-                    let _ = child.kill().await;
-                    dispatch.finish_server_approval().await;
-                    return Err(error);
+                    early_exit = child.try_wait().ok().flatten();
+                    if early_exit.is_none() {
+                        early_exit = tokio::time::timeout(Duration::from_millis(250), child.wait())
+                            .await.ok().and_then(Result::ok);
+                    }
+                    if early_exit.is_none() {
+                        #[cfg(windows)]
+                        process_job.terminate();
+                        let _ = child.kill().await;
+                    }
+                    sink.failed = Some(error);
                 }
             }
             _ = abort_rx.changed() => {
@@ -1380,7 +1605,7 @@ async fn run_agent_with_dispatch(
         let _ = child.kill().await;
     }
 
-    if !aborted && !grok {
+    if !aborted && !grok && sink.failed.is_none() {
         let Some(stdout) = child.stdout.take() else {
             #[cfg(windows)]
             process_job.terminate();
@@ -1442,10 +1667,20 @@ async fn run_agent_with_dispatch(
         }
     }
 
+    let mut exit_code = early_exit.and_then(|exit| exit.code());
+    let mut wait_error_code = None;
     let mut status = if aborted {
         "stopped"
     } else if grok {
-        if sink.completed_frame && sink.failed.is_none() { "done" } else { "failed" }
+        match child.try_wait() {
+            Ok(exit) => exit_code = exit.and_then(|exit| exit.code()),
+            Err(error) => wait_error_code = error.raw_os_error(),
+        }
+        if sink.completed_frame && sink.failed.is_none() {
+            "done"
+        } else {
+            "failed"
+        }
     } else {
         match tokio::select! {
             waited = child.wait() => Some(waited),
@@ -1457,8 +1692,15 @@ async fn run_agent_with_dispatch(
                 None
             }
         } {
-            Some(Ok(exit)) if exit.success() => "done",
-            _ => "failed",
+            Some(Ok(exit)) => {
+                exit_code = exit.code();
+                if exit.success() { "done" } else { "failed" }
+            }
+            Some(Err(error)) => {
+                wait_error_code = error.raw_os_error();
+                "failed"
+            }
+            None => "failed",
         }
     };
     if aborted {
@@ -1477,7 +1719,21 @@ async fn run_agent_with_dispatch(
     }
     dispatch.finish_server_approval().await;
 
+    if let Some(mut task) = stderr_task {
+        if tokio::time::timeout(Duration::from_millis(250), &mut task).await.is_err() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
     let duration_ms = started.elapsed().as_millis() as u64;
+    if status == "failed" {
+        let record = failure_diagnostic(
+            run, identity, &sink, &stderr_buf.lock().unwrap(), exit_code, wait_error_code, duration_ms,
+        );
+        if let Err(error) = write_failure_diagnostic(&ctx.data_dir, &record) {
+            eprintln!("[subagent] diagnostic_write_failed os_error={:?}", error.raw_os_error());
+        }
+    }
     let tokens = sink.usage.map(|(input, output, _)| input + output);
     let reason = if status == "stopped" {
         Some("子代理已停止".to_string())
@@ -1517,7 +1773,7 @@ async fn run_agent_with_dispatch(
         run.cli,
         status,
         duration_ms,
-        stderr_buf.lock().map(|s| s.len()).unwrap_or(0)
+        stderr_buf.lock().map(|s| s.bytes).unwrap_or(0)
     );
 
     Ok(CliSubagentOutcome {
@@ -1622,12 +1878,20 @@ struct QueuedMessage {
 
 #[cfg(test)]
 impl From<String> for QueuedMessage {
-    fn from(text: String) -> Self { Self { text, parent_turn_id: None, parent_permission: None } }
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            parent_turn_id: None,
+            parent_permission: None,
+        }
+    }
 }
 
 #[cfg(test)]
 impl From<&str> for QueuedMessage {
-    fn from(text: &str) -> Self { text.to_string().into() }
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
 }
 
 fn take_queued_run(entry: &mut AgentEntry, current: &AgentRun) -> Option<AgentRun> {
@@ -1811,7 +2075,12 @@ fn start_agent_task(
                     let (tx, rx) = watch::channel(*parent_abort.borrow());
                     entry.cancel = tx.clone();
                     forward_session_abort(&parent_abort, tx);
-                    next_cancel = Some((rx, entry.generation, entry.parent_turn_id.clone(), entry.parent_permission.clone()));
+                    next_cancel = Some((
+                        rx,
+                        entry.generation,
+                        entry.parent_turn_id.clone(),
+                        entry.parent_permission.clone(),
+                    ));
                 } else if entry.generation != current_generation {
                     identity.parent_turn_id = entry.parent_turn_id.clone();
                     identity.parent_permission = entry.parent_permission.clone();
@@ -1884,60 +2153,151 @@ pub fn spawn_cli_subagent_for_tool(
 ) -> Result<AgentSnapshot, String> {
     let turn = crate::commands::chat::browser_turn(session_id);
     let parent = capture_parent_permission(session_id, None)?;
-    spawn_cli_subagent_for_tool_scoped(ctx,session_id,turn.as_deref(),parent_tool_call_id,args,channel,abort,app,false,&parent)
+    spawn_cli_subagent_for_tool_scoped(
+        ctx,
+        session_id,
+        turn.as_deref(),
+        parent_tool_call_id,
+        args,
+        channel,
+        abort,
+        app,
+        false,
+        &parent,
+    )
 }
 
 /// 平台调用者提供宿主保留的父轮，不从任务参数或子 CLI 原生会话猜测。
 pub(crate) fn spawn_cli_subagent_for_turn(
-    ctx: &ToolContext, session_id: &str, parent_turn_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
-    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    ctx: &ToolContext,
+    session_id: &str,
+    parent_turn_id: &str,
+    parent_tool_call_id: Option<&str>,
+    args: &Value,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
     parent: &ParentPermissionSnapshot,
 ) -> Result<AgentSnapshot, String> {
-    spawn_cli_subagent_for_tool_scoped(ctx,session_id,Some(parent_turn_id),parent_tool_call_id,args,channel,abort,app,false,parent)
+    spawn_cli_subagent_for_tool_scoped(
+        ctx,
+        session_id,
+        Some(parent_turn_id),
+        parent_tool_call_id,
+        args,
+        channel,
+        abort,
+        app,
+        false,
+        parent,
+    )
 }
 
 /// 仅本轮宿主桥接可调用；普通 MCP 不拥有此入口，也不能传入调用主体开关。
 pub(crate) fn spawn_codex_host_subagent(
-    ctx: &ToolContext, session_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
-    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    ctx: &ToolContext,
+    session_id: &str,
+    parent_tool_call_id: Option<&str>,
+    args: &Value,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
 ) -> Result<AgentSnapshot, String> {
-    spawn_codex_host_subagent_with_permission(ctx,session_id,parent_tool_call_id,args,channel,abort,app,None)
+    spawn_codex_host_subagent_with_permission(
+        ctx,
+        session_id,
+        parent_tool_call_id,
+        args,
+        channel,
+        abort,
+        app,
+        None,
+    )
 }
 
 pub(crate) fn spawn_codex_host_subagent_with_permission(
-    ctx: &ToolContext, session_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
-    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    ctx: &ToolContext,
+    session_id: &str,
+    parent_tool_call_id: Option<&str>,
+    args: &Value,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
     parent_permission: Option<&str>,
 ) -> Result<AgentSnapshot, String> {
     let turn = crate::commands::chat::browser_turn(session_id);
     let parent = capture_parent_permission(session_id, parent_permission)?;
-    spawn_cli_subagent_for_tool_scoped(ctx,session_id,turn.as_deref(),parent_tool_call_id,args,channel,abort,app,true,&parent)
+    spawn_cli_subagent_for_tool_scoped(
+        ctx,
+        session_id,
+        turn.as_deref(),
+        parent_tool_call_id,
+        args,
+        channel,
+        abort,
+        app,
+        true,
+        &parent,
+    )
 }
 
 pub(crate) fn spawn_host_subagent_for_turn(
-    ctx: &ToolContext, session_id: &str, parent_turn_id: &str, parent_tool_call_id: Option<&str>, args: &Value,
-    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>, parent_permission: Option<&str>,
+    ctx: &ToolContext,
+    session_id: &str,
+    parent_turn_id: &str,
+    parent_tool_call_id: Option<&str>,
+    args: &Value,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
+    parent_permission: Option<&str>,
 ) -> Result<AgentSnapshot, String> {
     let parent = capture_parent_permission(session_id, parent_permission)?;
-    spawn_cli_subagent_for_tool_scoped(ctx,session_id,Some(parent_turn_id),parent_tool_call_id,args,channel,abort,app,true,&parent)
+    spawn_cli_subagent_for_tool_scoped(
+        ctx,
+        session_id,
+        Some(parent_turn_id),
+        parent_tool_call_id,
+        args,
+        channel,
+        abort,
+        app,
+        true,
+        &parent,
+    )
 }
 
 fn spawn_cli_subagent_for_tool_scoped(
-    ctx: &ToolContext, session_id: &str, parent_turn_id: Option<&str>, parent_tool_call_id: Option<&str>, args: &Value,
-    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>, codex_host_dispatch: bool,
+    ctx: &ToolContext,
+    session_id: &str,
+    parent_turn_id: Option<&str>,
+    parent_tool_call_id: Option<&str>,
+    args: &Value,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
+    codex_host_dispatch: bool,
     parent: &ParentPermissionSnapshot,
 ) -> Result<AgentSnapshot, String> {
     if *abort.borrow() {
         return Err("主会话已停止，不能派发子代理".into());
     }
-    if parent_turn_id.is_some_and(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)) {
+    if parent_turn_id
+        .is_some_and(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+    {
         return Err("子智能体父轮身份无效，未启动".into());
     }
     let mut params = parse_params(args)?;
     params.permission = {
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        resolve_permission_inner(conn, session_id, &params.cli, Some(&params.permission), parent)?
+        resolve_permission_inner(
+            conn,
+            session_id,
+            &params.cli,
+            Some(&params.permission),
+            parent,
+        )?
     };
     ensure_cli_installed(&params.cli)?;
     project_root(ctx)?;
@@ -1953,7 +2313,19 @@ fn spawn_cli_subagent_for_tool_scoped(
             ..
         },
         dispatch,
-    ) = prepare_model(ctx, session_id, parent_turn_id, &agent_id, 1, &cancel_rx, &params, app, codex_host_dispatch, parent, channel)?;
+    ) = prepare_model(
+        ctx,
+        session_id,
+        parent_turn_id,
+        &agent_id,
+        1,
+        &cancel_rx,
+        &params,
+        app,
+        codex_host_dispatch,
+        parent,
+        channel,
+    )?;
     if *abort.borrow() || *cancel_rx.borrow() {
         return Err("主会话已停止，不能派发子代理".into());
     }
@@ -2045,23 +2417,58 @@ pub fn send_subagent_message(
 ) -> Result<(AgentSnapshot, &'static str), String> {
     let turn = crate::commands::chat::browser_turn(session_id);
     let parent = capture_parent_permission(session_id, None)?;
-    send_subagent_message_scoped(ctx,session_id,turn.as_deref(),agent_id,message,channel,abort,app,&parent)
+    send_subagent_message_scoped(
+        ctx,
+        session_id,
+        turn.as_deref(),
+        agent_id,
+        message,
+        channel,
+        abort,
+        app,
+        &parent,
+    )
 }
 
 pub(crate) fn send_subagent_message_for_turn(
-    ctx: &ToolContext, session_id: &str, parent_turn_id: &str, agent_id: &str, message: &str,
-    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    ctx: &ToolContext,
+    session_id: &str,
+    parent_turn_id: &str,
+    agent_id: &str,
+    message: &str,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
     parent: &ParentPermissionSnapshot,
 ) -> Result<(AgentSnapshot, &'static str), String> {
-    if parent_turn_id.is_empty() || parent_turn_id.len() > 256 || parent_turn_id.chars().any(char::is_control) {
+    if parent_turn_id.is_empty()
+        || parent_turn_id.len() > 256
+        || parent_turn_id.chars().any(char::is_control)
+    {
         return Err("子智能体续接父轮身份无效".into());
     }
-    send_subagent_message_scoped(ctx,session_id,Some(parent_turn_id),agent_id,message,channel,abort,app,parent)
+    send_subagent_message_scoped(
+        ctx,
+        session_id,
+        Some(parent_turn_id),
+        agent_id,
+        message,
+        channel,
+        abort,
+        app,
+        parent,
+    )
 }
 
 fn send_subagent_message_scoped(
-    ctx: &ToolContext, session_id: &str, parent_turn_id: Option<&str>, agent_id: &str, message: &str,
-    channel: &Channel<Value>, abort: &watch::Receiver<bool>, app: Option<&tauri::AppHandle>,
+    ctx: &ToolContext,
+    session_id: &str,
+    parent_turn_id: Option<&str>,
+    agent_id: &str,
+    message: &str,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
     parent: &ParentPermissionSnapshot,
 ) -> Result<(AgentSnapshot, &'static str), String> {
     if ctx.session_id.as_deref() != Some(session_id) {
@@ -2079,9 +2486,17 @@ fn send_subagent_message_scoped(
     let session = session_state(session_id);
     // 权限字段在创建后冻结。先复制校验输入，释放注册表／entry锁后才取DB锁。
     let (cli, permission) = {
-        let agents = session.agents.lock().map_err(|_| "子代理注册表不可用".to_string())?;
-        let slot = agents.get(agent_id).ok_or_else(|| format!("未知的子代理：{agent_id}"))?;
-        let entry = slot.entry.lock().map_err(|_| "子代理状态不可用".to_string())?;
+        let agents = session
+            .agents
+            .lock()
+            .map_err(|_| "子代理注册表不可用".to_string())?;
+        let slot = agents
+            .get(agent_id)
+            .ok_or_else(|| format!("未知的子代理：{agent_id}"))?;
+        let entry = slot
+            .entry
+            .lock()
+            .map_err(|_| "子代理状态不可用".to_string())?;
         if entry.cli == "grok" {
             return Err("grok 不支持续接（没有原生会话引用），请重新派发一个子代理".into());
         }
@@ -2403,6 +2818,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn story129_stderr_tail_is_byte_bounded_and_categories_are_not_raw_output() {
+        let mut capture = StderrCapture::default();
+        capture.push(&vec![b'x'; MAX_STDERR_BYTES * 2]);
+        capture.push("私有正文 unknown option --private".as_bytes());
+        assert_eq!(capture.tail.len(), MAX_STDERR_BYTES);
+        assert!(capture.bytes > MAX_STDERR_BYTES as u64);
+        assert_eq!(capture.category(), "invalid_cli_arguments");
+        capture.push(&vec![b'x'; MAX_STDERR_BYTES + 1]);
+        assert_eq!(capture.tail.len(), MAX_STDERR_BYTES);
+        assert_eq!(capture.category(), "unknown");
+        assert!(!capture.complete);
+    }
+
+    #[test]
     fn cr115_rejects_unknown_cli_and_empty_task() {
         assert!(parse_params(&json!({"cli": "gpt", "task": "x"})).is_err());
         assert!(parse_params(&json!({"cli": "claude", "task": "  "})).is_err());
@@ -2418,7 +2847,9 @@ mod tests {
         let defaults = parse_params(&json!({"cli": "claude", "task": "x"})).unwrap();
         assert_eq!(defaults.permission, "", "省略权限留给宿主解析已保存偏好");
         for seconds in [0, 1, 99999] {
-            let legacy = parse_params(&json!({"cli": "claude", "task": "x", "timeoutSec": seconds})).unwrap();
+            let legacy =
+                parse_params(&json!({"cli": "claude", "task": "x", "timeoutSec": seconds}))
+                    .unwrap();
             assert_eq!(legacy.permission, defaults.permission);
             assert_eq!(legacy.task, defaults.task);
             assert_eq!(legacy.cli, defaults.cli);
@@ -2435,23 +2866,39 @@ mod tests {
 
     fn permission_fixture(parent: &str) -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,runner TEXT,permissionMode TEXT);
-            CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key));").unwrap();
-        conn.execute("INSERT INTO session VALUES('parent','platform',?1)", [parent]).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session(id TEXT PRIMARY KEY,runner TEXT,permissionMode TEXT);
+            CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key));",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session VALUES('parent','platform',?1)",
+            [parent],
+        )
+        .unwrap();
         conn
     }
 
     fn resolve_saved_permission(
-        conn: &rusqlite::Connection, session: &str, cli: &str,
-        requested: Option<&str>, effective: Option<&str>,
+        conn: &rusqlite::Connection,
+        session: &str,
+        cli: &str,
+        requested: Option<&str>,
+        effective: Option<&str>,
     ) -> Result<String, String> {
         let parent = ParentPermissionSnapshot::capture(conn, session, effective)?;
         resolve_permission_inner(conn, session, cli, requested, &parent)
     }
 
     fn save_permission(conn: &rusqlite::Connection, cli: &str, permission: &str) {
-        conn.execute("INSERT OR REPLACE INTO setting_default VALUES('global',?1,?2)",
-            rusqlite::params![format!("cli.preferences.{cli}"),json!({"permission":permission}).to_string()]).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO setting_default VALUES('global',?1,?2)",
+            rusqlite::params![
+                format!("cli.preferences.{cli}"),
+                json!({"permission":permission}).to_string()
+            ],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2459,15 +2906,30 @@ mod tests {
         let conn = permission_fixture("platform:full");
         for cli in ["codex", "claude", "grok"] {
             save_permission(&conn, cli, "full");
-            assert_eq!(resolve_saved_permission(&conn,"parent",cli,None,None).unwrap(), "full");
-            assert_eq!(resolve_saved_permission(&conn,"parent",cli,Some("agent"),None).unwrap(), "agent");
+            assert_eq!(
+                resolve_saved_permission(&conn, "parent", cli, None, None).unwrap(),
+                "full"
+            );
+            assert_eq!(
+                resolve_saved_permission(&conn, "parent", cli, Some("agent"), None).unwrap(),
+                "agent"
+            );
         }
-        save_permission(&conn,"codex","auto");
-        assert_eq!(resolve_saved_permission(&conn,"parent","codex",None,None).unwrap(), "auto");
-        assert!(resolve_saved_permission(&conn,"parent","codex",Some("full"),None).is_err());
-        assert!(resolve_saved_permission(&conn,"parent","codex",Some("agent"),None).is_err(), "不能把自动审核换成免审核");
-        save_permission(&conn,"claude","agent");
-        assert!(resolve_saved_permission(&conn,"parent","claude",Some("auto"),None).is_err(), "原生策略不可假定等价");
+        save_permission(&conn, "codex", "auto");
+        assert_eq!(
+            resolve_saved_permission(&conn, "parent", "codex", None, None).unwrap(),
+            "auto"
+        );
+        assert!(resolve_saved_permission(&conn, "parent", "codex", Some("full"), None).is_err());
+        assert!(
+            resolve_saved_permission(&conn, "parent", "codex", Some("agent"), None).is_err(),
+            "不能把自动审核换成免审核"
+        );
+        save_permission(&conn, "claude", "agent");
+        assert!(
+            resolve_saved_permission(&conn, "parent", "claude", Some("auto"), None).is_err(),
+            "原生策略不可假定等价"
+        );
     }
 
     #[test]
@@ -2475,26 +2937,43 @@ mod tests {
         let conn = permission_fixture("platform:limited");
         for cli in ["codex", "claude", "grok"] {
             save_permission(&conn, cli, "full");
-            let expected = if cli == "grok" {"default"} else {"auto"};
-            assert_eq!(resolve_saved_permission(&conn,"parent",cli,None,None).unwrap(),expected);
-            assert!(resolve_saved_permission(&conn,"parent",cli,Some("full"),None).is_err());
+            let expected = if cli == "grok" { "default" } else { "auto" };
+            assert_eq!(
+                resolve_saved_permission(&conn, "parent", cli, None, None).unwrap(),
+                expected
+            );
+            assert!(resolve_saved_permission(&conn, "parent", cli, Some("full"), None).is_err());
         }
-        conn.execute("UPDATE session SET permissionMode='platform:readonly'",[]).unwrap();
-        assert_eq!(resolve_saved_permission(&conn,"parent","codex",None,None).unwrap(),"plan");
-        assert_eq!(resolve_saved_permission(&conn,"parent","claude",None,None).unwrap(),"plan");
-        assert!(resolve_saved_permission(&conn,"parent","grok",None,None).is_err());
+        conn.execute("UPDATE session SET permissionMode='platform:readonly'", [])
+            .unwrap();
+        assert_eq!(
+            resolve_saved_permission(&conn, "parent", "codex", None, None).unwrap(),
+            "plan"
+        );
+        assert_eq!(
+            resolve_saved_permission(&conn, "parent", "claude", None, None).unwrap(),
+            "plan"
+        );
+        assert!(resolve_saved_permission(&conn, "parent", "grok", None, None).is_err());
     }
 
     #[test]
     fn cr141_host_permission_is_trusted_snapshot_and_invalid_settings_fail_closed() {
         let conn = permission_fixture("platform:full");
-        conn.execute("UPDATE session SET runner='cli',permissionMode='plan'",[]).unwrap();
-        save_permission(&conn,"codex","full");
-        assert_eq!(resolve_saved_permission(&conn,"parent","codex",None,Some("auto")).unwrap(),"auto");
-        assert!(resolve_saved_permission(&conn,"parent","codex",Some("full"),Some("auto")).is_err());
-        conn.execute("UPDATE setting_default SET value='not-json'",[]).unwrap();
-        assert!(resolve_saved_permission(&conn,"parent","codex",None,Some("full")).is_err());
-        assert!(resolve_saved_permission(&conn,"missing","codex",None,None).is_err());
+        conn.execute("UPDATE session SET runner='cli',permissionMode='plan'", [])
+            .unwrap();
+        save_permission(&conn, "codex", "full");
+        assert_eq!(
+            resolve_saved_permission(&conn, "parent", "codex", None, Some("auto")).unwrap(),
+            "auto"
+        );
+        assert!(
+            resolve_saved_permission(&conn, "parent", "codex", Some("full"), Some("auto")).is_err()
+        );
+        conn.execute("UPDATE setting_default SET value='not-json'", [])
+            .unwrap();
+        assert!(resolve_saved_permission(&conn, "parent", "codex", None, Some("full")).is_err());
+        assert!(resolve_saved_permission(&conn, "missing", "codex", None, None).is_err());
     }
 
     #[test]
@@ -2502,17 +2981,32 @@ mod tests {
         let conn = permission_fixture("platform:full");
         let parent = ParentPermissionSnapshot::capture(&conn, "parent", None).unwrap();
         for cli in ["codex", "claude", "grok"] {
-            assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), "default");
+            assert_eq!(
+                resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(),
+                "default"
+            );
             assert!(resolve_permission_inner(&conn, "parent", cli, Some("full"), &parent).is_err());
             save_permission(&conn, cli, "full");
-            assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), "full");
+            assert_eq!(
+                resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(),
+                "full"
+            );
             for explicit in ["default", "agent", "full"] {
-                assert_eq!(resolve_permission_inner(&conn, "parent", cli, Some(explicit), &parent).unwrap(), explicit);
+                assert_eq!(
+                    resolve_permission_inner(&conn, "parent", cli, Some(explicit), &parent)
+                        .unwrap(),
+                    explicit
+                );
             }
             for saved in ["default", "agent"] {
                 save_permission(&conn, cli, saved);
-                assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), saved);
-                assert!(require_current_cli_permission(&conn, "parent", cli, "full", &parent).is_err());
+                assert_eq!(
+                    resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(),
+                    saved
+                );
+                assert!(
+                    require_current_cli_permission(&conn, "parent", cli, "full", &parent).is_err()
+                );
             }
         }
     }
@@ -2525,20 +3019,40 @@ mod tests {
         assert_eq!(parent.effective_permission, "limited");
         for (cli, expected) in [("codex", "auto"), ("claude", "auto"), ("grok", "default")] {
             save_permission(&conn, cli, "full");
-            assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), expected);
+            assert_eq!(
+                resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(),
+                expected
+            );
             assert!(require_current_cli_permission(&conn, "parent", cli, "full", &parent).is_err());
         }
     }
 
     #[test]
     fn cr144_platform_ceiling_uses_strict_shared_parser_and_fails_closed() {
-        for mode in [None, Some("limited"), Some("platform:limited"), Some("default"), Some("plan"), Some("agent"), Some("auto")] {
-            assert_eq!(parent_permission_ceiling("platform", mode, "codex").unwrap(), "auto");
-            assert_eq!(parent_permission_ceiling("platform", mode, "grok").unwrap(), "default");
+        for mode in [
+            None,
+            Some("limited"),
+            Some("platform:limited"),
+            Some("default"),
+            Some("plan"),
+            Some("agent"),
+            Some("auto"),
+        ] {
+            assert_eq!(
+                parent_permission_ceiling("platform", mode, "codex").unwrap(),
+                "auto"
+            );
+            assert_eq!(
+                parent_permission_ceiling("platform", mode, "grok").unwrap(),
+                "default"
+            );
         }
         for mode in ["readonly", "platform:readonly"] {
             for cli in ["claude", "codex"] {
-                assert_eq!(parent_permission_ceiling("platform", Some(mode), cli).unwrap(), "plan");
+                assert_eq!(
+                    parent_permission_ceiling("platform", Some(mode), cli).unwrap(),
+                    "plan"
+                );
             }
             assert!(parent_permission_ceiling("platform", Some(mode), "grok").is_err());
         }
@@ -2553,15 +3067,24 @@ mod tests {
 
     #[test]
     fn cr144_effective_parent_snapshot_is_not_replaced_by_legacy_db_values() {
-        for stored in [None, Some("default"), Some("full"), Some("platform:limited")] {
+        for stored in [
+            None,
+            Some("default"),
+            Some("full"),
+            Some("platform:limited"),
+        ] {
             let conn = permission_fixture("platform:full");
-            conn.execute("UPDATE session SET permissionMode=?1", [stored]).unwrap();
+            conn.execute("UPDATE session SET permissionMode=?1", [stored])
+                .unwrap();
             let parent = ParentPermissionSnapshot::capture(&conn, "parent", Some("full")).unwrap();
             assert_eq!(parent.stored_permission.as_deref(), stored);
             assert_eq!(parent.effective_permission, "full");
             for cli in ["claude", "codex", "grok"] {
                 save_permission(&conn, cli, "full");
-                assert_eq!(resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(), "full");
+                assert_eq!(
+                    resolve_permission_inner(&conn, "parent", cli, None, &parent).unwrap(),
+                    "full"
+                );
                 require_current_cli_permission(&conn, "parent", cli, "full", &parent).unwrap();
             }
         }
@@ -2579,14 +3102,18 @@ mod tests {
             let parent = ParentPermissionSnapshot::capture(&conn, "parent", Some("full")).unwrap();
             require_current_cli_permission(&conn, "parent", "codex", "full", &parent).unwrap();
             conn.execute_batch(update).unwrap();
-            assert!(require_current_cli_permission(&conn, "parent", "codex", "full", &parent).is_err());
+            assert!(
+                require_current_cli_permission(&conn, "parent", "codex", "full", &parent).is_err()
+            );
             assert!(resolve_permission_inner(&conn, "parent", "codex", None, &parent).is_err());
         }
         let conn = permission_fixture("platform:full");
-        conn.execute("UPDATE session SET permissionMode=NULL", []).unwrap();
+        conn.execute("UPDATE session SET permissionMode=NULL", [])
+            .unwrap();
         save_permission(&conn, "codex", "full");
         let parent = ParentPermissionSnapshot::capture(&conn, "parent", Some("full")).unwrap();
-        conn.execute("UPDATE session SET permissionMode='platform:limited'", []).unwrap();
+        conn.execute("UPDATE session SET permissionMode='platform:limited'", [])
+            .unwrap();
         assert!(require_current_cli_permission(&conn, "parent", "codex", "full", &parent).is_err());
     }
 
@@ -2596,19 +3123,28 @@ mod tests {
         let parent = ParentPermissionSnapshot::capture(&conn, "parent", None).unwrap();
         for cli in ["codex", "claude", "grok"] {
             save_permission(&conn, cli, "full");
-            let frozen = resolve_permission_inner(&conn, "parent", cli, Some("agent"), &parent).unwrap();
+            let frozen =
+                resolve_permission_inner(&conn, "parent", cli, Some("agent"), &parent).unwrap();
             require_current_cli_permission(&conn, "parent", cli, &frozen, &parent).unwrap();
             assert_eq!(frozen, "agent", "保存更宽策略不改变已冻结子模式");
             save_permission(&conn, cli, "default");
-            assert!(require_current_cli_permission(&conn, "parent", cli, &frozen, &parent).is_err());
+            assert!(
+                require_current_cli_permission(&conn, "parent", cli, &frozen, &parent).is_err()
+            );
             assert!(require_current_cli_permission(&conn, "parent", cli, "full", &parent).is_err());
             save_permission(&conn, cli, "future");
-            assert!(require_current_cli_permission(&conn, "parent", cli, "default", &parent).is_err());
+            assert!(
+                require_current_cli_permission(&conn, "parent", cli, "default", &parent).is_err()
+            );
         }
         save_permission(&conn, "codex", "auto");
-        assert!(require_current_cli_permission(&conn, "parent", "codex", "agent", &parent).is_err());
+        assert!(
+            require_current_cli_permission(&conn, "parent", "codex", "agent", &parent).is_err()
+        );
         save_permission(&conn, "claude", "agent");
-        assert!(require_current_cli_permission(&conn, "parent", "claude", "auto", &parent).is_err());
+        assert!(
+            require_current_cli_permission(&conn, "parent", "claude", "auto", &parent).is_err()
+        );
     }
 
     #[test]
@@ -2624,31 +3160,64 @@ mod tests {
         entry.permission = "full".into();
         entry.resume_ref = Some("native-thread".into());
         entry.queue.push_back(QueuedMessage {
-            text: "limited continuation".into(), parent_turn_id: Some("limited-turn".into()),
+            text: "limited continuation".into(),
+            parent_turn_id: Some("limited-turn".into()),
             parent_permission: Some(limited.clone()),
         });
         entry.queue.push_back(QueuedMessage {
-            text: "full continuation".into(), parent_turn_id: Some("full-turn".into()),
+            text: "full continuation".into(),
+            parent_turn_id: Some("full-turn".into()),
             parent_permission: Some(full.clone()),
         });
         let current = AgentRun {
-            agent_id: entry.id.clone(), task_summary: entry.task.clone(), cli: entry.cli.clone(),
-            model: "model".into(), provider_id: "provider".into(), effort: String::new(),
-            permission: "full".into(), prompt: "original".into(), resume_ref: None,
+            agent_id: entry.id.clone(),
+            task_summary: entry.task.clone(),
+            cli: entry.cli.clone(),
+            model: "model".into(),
+            provider_id: "provider".into(),
+            effort: String::new(),
+            permission: "full".into(),
+            prompt: "original".into(),
+            resume_ref: None,
         };
         let next = take_queued_run(&mut entry, &current).unwrap();
         assert_eq!(entry.parent_turn_id.as_deref(), Some("limited-turn"));
         assert_eq!(entry.parent_permission.as_ref(), Some(&limited));
-        assert_eq!(next.permission, "full", "续接不能静默改子模式，应在执行前拒绝越权");
+        assert_eq!(
+            next.permission, "full",
+            "续接不能静默改子模式，应在执行前拒绝越权"
+        );
         assert_eq!(next.resume_ref.as_deref(), Some("native-thread"));
-        assert!(require_current_cli_permission(&conn, "parent", "codex", &next.permission, entry.parent_permission.as_ref().unwrap()).is_err());
+        assert!(require_current_cli_permission(
+            &conn,
+            "parent",
+            "codex",
+            &next.permission,
+            entry.parent_permission.as_ref().unwrap()
+        )
+        .is_err());
         let next = take_queued_run(&mut entry, &next).unwrap();
         assert_eq!(entry.parent_turn_id.as_deref(), Some("full-turn"));
         assert_eq!(entry.parent_permission.as_ref(), Some(&full));
-        require_current_cli_permission(&conn, "parent", "codex", &next.permission, entry.parent_permission.as_ref().unwrap()).unwrap();
+        require_current_cli_permission(
+            &conn,
+            "parent",
+            "codex",
+            &next.permission,
+            entry.parent_permission.as_ref().unwrap(),
+        )
+        .unwrap();
         save_permission(&conn, "codex", "auto");
-        assert!(require_current_cli_permission(&conn, "parent", "codex", &next.permission, entry.parent_permission.as_ref().unwrap()).is_err());
-        conn.execute("UPDATE session SET permissionMode='platform:readonly'", []).unwrap();
+        assert!(require_current_cli_permission(
+            &conn,
+            "parent",
+            "codex",
+            &next.permission,
+            entry.parent_permission.as_ref().unwrap()
+        )
+        .is_err());
+        conn.execute("UPDATE session SET permissionMode='platform:readonly'", [])
+            .unwrap();
         assert!(full.recheck(&conn, "parent").is_err());
         assert_eq!(entry.permission, "full");
     }
@@ -2660,13 +3229,20 @@ mod tests {
         entry.cli = "grok".into();
         let parent = ParentPermissionSnapshot::from_values("platform", None, Some("full")).unwrap();
         entry.queue.push_back(QueuedMessage {
-            text: "continue".into(), parent_turn_id: Some("new-turn".into()),
+            text: "continue".into(),
+            parent_turn_id: Some("new-turn".into()),
             parent_permission: Some(parent.clone()),
         });
         let current = AgentRun {
-            agent_id: entry.id.clone(), task_summary: entry.task.clone(), cli: "grok".into(),
-            model: String::new(), provider_id: String::new(), effort: String::new(),
-            permission: "full".into(), prompt: "original".into(), resume_ref: None,
+            agent_id: entry.id.clone(),
+            task_summary: entry.task.clone(),
+            cli: "grok".into(),
+            model: String::new(),
+            provider_id: String::new(),
+            effort: String::new(),
+            permission: "full".into(),
+            prompt: "original".into(),
+            resume_ref: None,
         };
         assert!(take_queued_run(&mut entry, &current).is_none());
         assert_eq!(entry.status, AgentStatus::Failed);
@@ -2913,14 +3489,23 @@ mod tests {
     fn bug041_claude_child_usage_streams_before_result_and_dedups_snapshots() {
         let mut sink = Sink::default();
         let start = json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":0}}}});
-        assert_eq!(parse_line(&start,"claude",&mut sink).last().unwrap()["tokens"],10);
+        assert_eq!(
+            parse_line(&start, "claude", &mut sink).last().unwrap()["tokens"],
+            10
+        );
         let delta = json!({"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":5}}});
-        assert_eq!(parse_line(&delta,"claude",&mut sink).last().unwrap()["tokens"],15);
-        assert!(parse_line(&delta,"claude",&mut sink).is_empty());
+        assert_eq!(
+            parse_line(&delta, "claude", &mut sink).last().unwrap()["tokens"],
+            15
+        );
+        assert!(parse_line(&delta, "claude", &mut sink).is_empty());
         let final_message = json!({"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"output_tokens":5}}});
-        assert!(parse_line(&final_message,"claude",&mut sink).is_empty());
+        assert!(parse_line(&final_message, "claude", &mut sink).is_empty());
         let start2 = json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m2","usage":{"input_tokens":20,"output_tokens":0}}}});
-        assert_eq!(parse_line(&start2,"claude",&mut sink).last().unwrap()["tokens"],35);
+        assert_eq!(
+            parse_line(&start2, "claude", &mut sink).last().unwrap()["tokens"],
+            35
+        );
         assert!(!sink.completed_frame);
     }
 
@@ -3070,13 +3655,28 @@ mod tests {
     #[test]
     fn bug031_grok_cancellation_is_not_completed_success() {
         let mut sink = Sink::default();
-        parse_line(&json!({"type":"text","data":"准备调用工具"}),"grok",&mut sink);
-        parse_line(&json!({"type":"end","stopReason":"cancelled","sessionId":"grok-thread"}),"grok",&mut sink);
+        parse_line(
+            &json!({"type":"text","data":"准备调用工具"}),
+            "grok",
+            &mut sink,
+        );
+        parse_line(
+            &json!({"type":"end","stopReason":"cancelled","sessionId":"grok-thread"}),
+            "grok",
+            &mut sink,
+        );
         assert!(sink.completed_frame);
-        assert!(sink.failed.as_deref().is_some_and(|reason|reason.contains("取消")));
-        assert_eq!(sink.output,"准备调用工具");
-        let mut success=Sink::default();
-        parse_line(&json!({"type":"end","stopReason":"end_turn"}),"grok",&mut success);
+        assert!(sink
+            .failed
+            .as_deref()
+            .is_some_and(|reason| reason.contains("取消")));
+        assert_eq!(sink.output, "准备调用工具");
+        let mut success = Sink::default();
+        parse_line(
+            &json!({"type":"end","stopReason":"end_turn"}),
+            "grok",
+            &mut success,
+        );
         assert!(success.completed_frame && success.failed.is_none());
     }
 

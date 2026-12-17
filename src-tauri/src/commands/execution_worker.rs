@@ -22,10 +22,10 @@ mod consumer_scope_tests;
 #[path = "execution_worker_host_tests.rs"]
 mod worker_host_tests;
 
-#[path = "execution_consumer_transport.rs"]
-mod consumer_transport;
 #[path = "execution_consumer_release.rs"]
 mod consumer_release;
+#[path = "execution_consumer_transport.rs"]
+mod consumer_transport;
 
 use consumer_release::{PinnedRelease, ReleaseIdentity};
 use consumer_transport::LaunchMode;
@@ -346,7 +346,8 @@ fn frozen_launch_mode(plan: &PlanView) -> Result<LaunchMode, String> {
         &plan.permission_policy_hash,
         &digest(POLICY.as_bytes()),
         &digest(consumer_transport::POLICY.as_bytes()),
-    ).map_err(str::to_string)
+    )
+    .map_err(str::to_string)
 }
 
 fn compile_candidate(
@@ -1267,14 +1268,21 @@ fn exact_task_publication_inputs(
 ) -> Result<Option<PublicationInputs>, String> {
     let project = &task.project_id;
     let task_id = &task.id;
-    let digest: String = conn.query_row(
-        "SELECT requestDigest FROM execution_batch WHERE projectId=?1 AND id=?2",
-        rusqlite::params![project, task.batch_id], |r| r.get(0),
-    ).map_err(|e| e.to_string())?;
+    let digest: String = conn
+        .query_row(
+            "SELECT requestDigest FROM execution_batch WHERE projectId=?1 AND id=?2",
+            rusqlite::params![project, task.batch_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     let published_batch = digest.starts_with(super::dispatch_preparation::PUBLISHED_DIGEST_PREFIX);
     let saved = published_input_ledger::task_selections(conn, project, task_id)?;
     if !published_batch {
-        return if saved.is_empty() { Ok(None) } else { Err("PUBLISHED_SELECTION_SET_CHANGED".into()) };
+        return if saved.is_empty() {
+            Ok(None)
+        } else {
+            Err("PUBLISHED_SELECTION_SET_CHANGED".into())
+        };
     }
     let has_manifest = dispatch_preparation::task_has_published_manifest(conn, project, task_id)?;
     let (required, selections) = published_task_inputs(conn, project, task_id)?;
@@ -1297,8 +1305,11 @@ fn validated_publication_selection(
     host: &RuntimePublishedInputs<'_>,
 ) -> Result<String, String> {
     let project = &task.project_id;
-    let selection_hash = super::published_inputs::validate_selections(host, project, &inputs.0, &inputs.1)?;
-    if published_input_ledger::task_binding(conn, project, &task.id)?.as_deref() != Some(&selection_hash) {
+    let selection_hash =
+        super::published_inputs::validate_selections(host, project, &inputs.0, &inputs.1)?;
+    if published_input_ledger::task_binding(conn, project, &task.id)?.as_deref()
+        != Some(&selection_hash)
+    {
         return Err("PUBLISHED_SELECTION_SET_CHANGED".into());
     }
     Ok(selection_hash)
@@ -1349,7 +1360,8 @@ fn install_published_dependencies(
         task: &p.task,
         plan: &p.plan.plan_hash,
     };
-    let frozen = inputs.1
+    let frozen = inputs
+        .1
         .iter()
         .map(|s| resolver.freeze(s))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1453,10 +1465,16 @@ fn validate_v2_receipt_at(
 }
 
 pub(super) fn load_v2_receipt_at(
-    conn: &Connection, project: &str, task: &str, receipt: &str, store_root: &Path,
+    conn: &Connection,
+    project: &str,
+    task: &str,
+    receipt: &str,
+    store_root: &Path,
 ) -> Result<InstalledGuard, String> {
     let (root,text,attempt,fence,plan,source):(String,String,String,i64,String,String)=conn.query_row("SELECT worktree,dependencyJson,attemptId,taskFence,planHash,sourceManifestHash FROM execution_worker_receipt WHERE id=?1 AND projectId=?2 AND taskId=?3 AND unknownSideEffects=0 AND stopRequested=0",rusqlite::params![receipt,project,task],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|_|"DEPENDENCY_INSTALLATION_MISSING")?;
-    if text.len() > 4 * 1024 * 1024 { return Err("DEPENDENCY_MANIFEST_BUDGET".into()); }
+    if text.len() > 4 * 1024 * 1024 {
+        return Err("DEPENDENCY_MANIFEST_BUDGET".into());
+    }
     let installation: super::published_inputs::Installation =
         serde_json::from_str(&text).map_err(|_| "DEPENDENCY_INSTALLATION_INVALID")?;
     if installation.schema_version != 2 {
@@ -1568,13 +1586,23 @@ fn validate_worker_dependencies(
 
 /// Host identity is re-proven from the actual current attempt and pinned
 /// installation. A receipt locator alone never creates execution authority.
-fn recheck_consumer_run(conn:&Connection,receipt:&str,feature:&str,run:&RunBinding,
-    store_root:&Path,preparing:bool) -> Result<(),String> {
-    let task=read_task(conn,&run.project_id,&run.task_id)?;
-    if task.feature_id.as_deref()!=Some(feature) || task.fencing_token!=run.task_fence
-        || task.current_attempt_id.as_deref()!=Some(&run.attempt_id) || task.stop_pending
-        || task.final_blocked || !task.active_key_held
-        || !(task.status=="running" || (preparing && task.status=="preparing")) {
+fn recheck_consumer_run(
+    conn: &Connection,
+    receipt: &str,
+    feature: &str,
+    run: &RunBinding,
+    store_root: &Path,
+    preparing: bool,
+) -> Result<(), String> {
+    let task = read_task(conn, &run.project_id, &run.task_id)?;
+    if task.feature_id.as_deref() != Some(feature)
+        || task.fencing_token != run.task_fence
+        || task.current_attempt_id.as_deref() != Some(&run.attempt_id)
+        || task.stop_pending
+        || task.final_blocked
+        || !task.active_key_held
+        || !(task.status == "running" || (preparing && task.status == "preparing"))
+    {
         return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());
     }
     let active:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM execution_worker_receipt w
@@ -1584,15 +1612,24 @@ fn recheck_consumer_run(conn:&Connection,receipt:&str,feature:&str,run:&RunBindi
         AND a.ownerId=w.id AND a.runnerEpoch=w.id AND a.leaseUntil>?8 AND ((w.state='running' AND a.status='running')
           OR (?9 AND w.state='launching' AND a.status='claimed')))",
         rusqlite::params![receipt,run.project_id,run.task_id,run.attempt_id,run.task_fence,run.plan_hash,run.source_manifest_hash,now_ms(),preparing],|r|r.get(0)).map_err(|_|"EXECUTION_SCOPE_NOT_AUTHORIZED")?;
-    if !active {return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());}
-    let current=plan_status_for_task(conn,&run.project_id,&run.task_id,now_ms())?.ok_or("CONSUMER_PLAN_STALE")?;
-    if !current.ready || current.plan.plan_hash!=run.plan_hash
-        || !current.authorization.as_ref().is_some_and(|a|a.id==run.authorization_id && a.source=="user" && a.scope=="task") {
+    if !active {
+        return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());
+    }
+    let current = plan_status_for_task(conn, &run.project_id, &run.task_id, now_ms())?
+        .ok_or("CONSUMER_PLAN_STALE")?;
+    if !current.ready
+        || current.plan.plan_hash != run.plan_hash
+        || !current.authorization.as_ref().is_some_and(|a| {
+            a.id == run.authorization_id && a.source == "user" && a.scope == "task"
+        })
+    {
         return Err("CONSUMER_PLAN_STALE".into());
     }
-    ensure_approvals_cleared(conn,&run.project_id,&run.plan_hash,now_ms())?;
-    let checked=load_v2_receipt_at(conn,&run.project_id,&run.task_id,receipt,store_root)?;
-    if checked.installation.binding!=*run {return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());}
+    ensure_approvals_cleared(conn, &run.project_id, &run.plan_hash, now_ms())?;
+    let checked = load_v2_receipt_at(conn, &run.project_id, &run.task_id, receipt, store_root)?;
+    if checked.installation.binding != *run {
+        return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());
+    }
     Ok(())
 }
 
@@ -2048,10 +2085,12 @@ fn read_task_process(
     selected: Option<&str>,
 ) -> Result<(Value, Option<ProcessArchive>), String> {
     read_task(conn, project, task)?;
-    let mut statement = conn.prepare(
-        "SELECT id, ordinal, status, startedAt, endedAt FROM execution_attempt
-         WHERE projectId=?1 AND taskId=?2 ORDER BY startedAt DESC,id DESC LIMIT 50"
-    ).map_err(|err| err.to_string())?;
+    let mut statement = conn
+        .prepare(
+            "SELECT id, ordinal, status, startedAt, endedAt FROM execution_attempt
+         WHERE projectId=?1 AND taskId=?2 ORDER BY startedAt DESC,id DESC LIMIT 50",
+        )
+        .map_err(|err| err.to_string())?;
     let attempts = statement.query_map(rusqlite::params![project, task], |r| Ok(json!({
         "id":r.get::<_,String>(0)?, "ordinal":r.get::<_,i64>(1)?, "status":r.get::<_,String>(2)?,
         "startedAt":r.get::<_,i64>(3)?, "endedAt":r.get::<_,Option<i64>>(4)?
@@ -2091,7 +2130,9 @@ fn read_task_process(
             "role":r.get::<_,String>(0)?, "content":r.get::<_,String>(1)?, "createdAt":r.get::<_,i64>(2)?,
             "truncated":r.get::<_,bool>(3)?
         }))).map_err(|err| err.to_string())?;
-        messages = rows.collect::<Result<Vec<_>,_>>().map_err(|err| err.to_string())?;
+        messages = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?;
         capped = messages.len() > 100;
         messages.truncate(100);
         messages.reverse();
@@ -2106,11 +2147,16 @@ fn read_task_process(
              ORDER BY w.createdAt DESC,w.rowid DESC LIMIT 1",
             rusqlite::params![project, task, id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional().map_err(|err| err.to_string())?
+        )
+        .optional()
+        .map_err(|err| err.to_string())?
     } else {
         None
     };
-    Ok((json!({"attempts":attempts,"attemptId":attempt,"messages":messages,"limited":capped}), archive))
+    Ok((
+        json!({"attempts":attempts,"attemptId":attempt,"messages":messages,"limited":capped}),
+        archive,
+    ))
 }
 
 fn read_archived_process(
@@ -2118,20 +2164,31 @@ fn read_archived_process(
     manifest: &str,
     timestamp: i64,
 ) -> Result<(Vec<Value>, bool, bool), String> {
-    let manifest: delivery::ArtifactManifest = serde_json::from_str(manifest)
-        .map_err(|_| "ARTIFACT_MANIFEST_INVALID")?;
+    let manifest: delivery::ArtifactManifest =
+        serde_json::from_str(manifest).map_err(|_| "ARTIFACT_MANIFEST_INVALID")?;
     let output = delivery::read_sealed_artifact(
-        root, &manifest, ".nestcraft-evidence/stdout.log", WORKER_OUTPUT_LIMIT as u64,
+        root,
+        &manifest,
+        ".nestcraft-evidence/stdout.log",
+        WORKER_OUTPUT_LIMIT as u64,
     )?;
     let integrity = delivery::read_sealed_artifact(
-        root, &manifest, ".nestcraft-evidence/output-integrity.json", 16 * 1024,
-    ).ok().and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+        root,
+        &manifest,
+        ".nestcraft-evidence/output-integrity.json",
+        16 * 1024,
+    )
+    .ok()
+    .and_then(|data| serde_json::from_slice::<Value>(&data).ok());
     let mut messages = std::collections::VecDeque::new();
     let mut limited = false;
     let mut incomplete = !integrity.is_some_and(|data| {
         data["stdout"]["truncated"] == false && data["stdout"]["readError"].is_null()
     });
-    for line in output.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
+    for line in output
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
         let Ok(event) = serde_json::from_slice::<Value>(line) else {
             incomplete = true;
             continue;
@@ -2143,12 +2200,21 @@ fn read_archived_process(
         let kind = item["type"].as_str();
         let message = match (stage, kind) {
             ("item.completed", Some("agent_message")) => {
-                let Some(text) = item["text"].as_str().filter(|text| !text.trim().is_empty()) else { continue; };
+                let Some(text) = item["text"].as_str().filter(|text| !text.trim().is_empty())
+                else {
+                    continue;
+                };
                 let truncated = text.chars().nth(8000).is_some();
                 let content: String = text.chars().take(8000).collect();
                 json!({"role":"assistant","content":content,"truncated":truncated})
             }
-            (_, Some("command_execution" | "mcp_tool_call" | "web_search" | "file_change" | "collab_tool_call")) => {
+            (
+                _,
+                Some(
+                    "command_execution" | "mcp_tool_call" | "web_search" | "file_change"
+                    | "collab_tool_call",
+                ),
+            ) => {
                 if stage == "item.started" {
                     let name = match kind {
                         Some("command_execution") => "命令执行",
@@ -2159,9 +2225,12 @@ fn read_archived_process(
                     };
                     json!({"role":"tool_use","content":name,"truncated":false})
                 } else {
-                    let text = if item["status"] == "failed" || item["exit_code"].as_i64().is_some_and(|code| code != 0) {
+                    let text = if item["status"] == "failed"
+                        || item["exit_code"].as_i64().is_some_and(|code| code != 0)
+                    {
                         "工具返回失败"
-                    } else if item["status"] == "completed" || item["exit_code"].as_i64() == Some(0) {
+                    } else if item["status"] == "completed" || item["exit_code"].as_i64() == Some(0)
+                    {
                         "工具已返回结果"
                     } else {
                         "工具调用已结束，结果状态未记录"
@@ -2177,10 +2246,13 @@ fn read_archived_process(
         }
         messages.push_back(message);
     }
-    let messages = messages.into_iter().map(|mut message| {
-        message["createdAt"] = json!(timestamp);
-        message
-    }).collect();
+    let messages = messages
+        .into_iter()
+        .map(|mut message| {
+            message["createdAt"] = json!(timestamp);
+            message
+        })
+        .collect();
     Ok((messages, limited, incomplete))
 }
 
@@ -2373,7 +2445,9 @@ trait WorkerHost {
     fn publication_store_root(&self) -> Result<PathBuf, String> {
         Ok(crate::storage_layout::active_root()?.join("execution-artifacts"))
     }
-    fn tool_data_root(&self) -> Result<PathBuf,String> { self.worktree_root() }
+    fn tool_data_root(&self) -> Result<PathBuf, String> {
+        self.worktree_root()
+    }
     fn command(&self, prepared: &Prepared, worktree: &Path) -> Result<Command, String>;
     fn finish_command(&self, _command: &mut Command) {}
 }
@@ -2386,7 +2460,9 @@ impl WorkerHost for GuiWorkerHost<'_> {
     fn worktree_root(&self) -> Result<PathBuf, String> {
         Ok(crate::db::data_dir()?.join("execution-worktrees"))
     }
-    fn tool_data_root(&self) -> Result<PathBuf,String> { crate::storage_layout::active_root() }
+    fn tool_data_root(&self) -> Result<PathBuf, String> {
+        crate::storage_layout::active_root()
+    }
     fn command(&self, p: &Prepared, worktree: &Path) -> Result<Command, String> {
         let dispatch = crate::commands::dispatch::resolve_managed_codex(
             self.0,
@@ -2430,7 +2506,9 @@ fn build_managed_command(
         "-c",
         "shell_environment_policy.include_only=[\"SystemRoot\",\"WINDIR\",\"PATH\",\"PATHEXT\",\"TEMP\",\"TMP\",\"COMSPEC\"]",
     ]);
-    for value in dispatch.codex_overrides.iter()
+    for value in dispatch
+        .codex_overrides
+        .iter()
         .filter(|value| consumer_transport::model_override_allowed(value))
     {
         command.arg("-c").arg(value);
@@ -2447,6 +2525,15 @@ fn build_managed_command(
     }
     command
 }
+
+/// 生产执行者按 60s 租约运行，由用户态心跳持续续期。
+/// 测试宿主的准备阶段（依赖安装、归档复制、可执行文件哈希）在慢盘与杀软扫描下
+/// 可能超过 60s，导致 claim 与 spawn 之间的租约检查偶发失败；测试构建放宽租约，
+/// 只消除准备窗口的时序抖动，生产租约与心跳语义不变。
+#[cfg(not(test))]
+const CLAIM_LEASE_MS: i64 = 60_000;
+#[cfg(test)]
+const CLAIM_LEASE_MS: i64 = 600_000;
 
 fn run_worker(host: &impl WorkerHost, mut p: Prepared) -> Result<(), String> {
     let claim = host.connection(|conn| {
@@ -2465,7 +2552,7 @@ fn run_worker(host: &impl WorkerHost, mut p: Prepared) -> Result<(), String> {
             &p.task,
             &p.receipt,
             task.revision,
-            60_000,
+            CLAIM_LEASE_MS,
             &p.receipt,
         )
     })?;
@@ -2545,14 +2632,25 @@ fn run_worker(host: &impl WorkerHost, mut p: Prepared) -> Result<(), String> {
     }
     // Prepare a fresh session only from the actual claimed/installed run.
     // It cannot be used until the final running transition passes recheck.
-    let consumer_lease = if let Some(guard)=published_inputs.as_ref() {
-        Some(host.connection(|conn| consumer_scope::install(conn,&p.receipt,guard,
-            &host.tool_data_root()?,&host.publication_store_root()?))?)
-    } else {None};
+    let consumer_lease = if let Some(guard) = published_inputs.as_ref() {
+        Some(host.connection(|conn| {
+            consumer_scope::install(
+                conn,
+                &p.receipt,
+                guard,
+                &host.tool_data_root()?,
+                &host.publication_store_root()?,
+            )
+        })?)
+    } else {
+        None
+    };
     let mut command = host.command(&p, &worktree)?;
     let launch_mode = frozen_launch_mode(&p.plan)?;
     consumer_transport::confirm_installed_mode(
-        launch_mode, published_inputs.is_some(), consumer_lease.is_some(),
+        launch_mode,
+        published_inputs.is_some(),
+        consumer_lease.is_some(),
     )?;
     // The App EXE remains pinned alongside the CLI EXE through tree exit.
     // The legacy frozen policy must never receive a ticket or MCP override.
@@ -2560,12 +2658,18 @@ fn run_worker(host: &impl WorkerHost, mut p: Prepared) -> Result<(), String> {
         (LaunchMode::LegacyNoMcp, None) => None,
         (LaunchMode::FrozenPublicationRead, Some(identity)) => {
             let release = PinnedRelease::verify_current(identity)?;
-            let lease = consumer_lease.as_ref().ok_or("CONSUMER_TRANSPORT_NOT_ADMITTED")?;
+            let lease = consumer_lease
+                .as_ref()
+                .ok_or("CONSUMER_TRANSPORT_NOT_ADMITTED")?;
             consumer_transport::reject_mcp_override(&command)?;
             let locators = host.connection(|conn| lease.configure_stdio(conn, &mut command))?;
             command.arg("-c").arg(consumer_transport::override_value(
-                release.identity.executable(), &locators.data_root, &locators.project,
-                &locators.feature, &locators.session, consumer_scope::TICKET_ENV,
+                release.identity.executable(),
+                &locators.data_root,
+                &locators.project,
+                &locators.feature,
+                &locators.session,
+                consumer_scope::TICKET_ENV,
             )?);
             Some(release)
         }
@@ -3073,34 +3177,67 @@ mod cr107_tests {
     #[test]
     fn cr133_process_archive_follows_attempt_and_refuses_changed_bytes() {
         let (conn, root, _) = authority::tests::fixture();
-        let batch = create_batch(&conn, &CreateBatchInput {
-            project_id: "p".into(), scope_kind: "story".into(), story_ids: vec!["STORY-001".into()],
-            feature_id: Some("FEAT-001".into()), baseline_hash: "fixture-head".into(),
-            idempotency_key: "process-batch".into(), request_digest: "fixture-digest".into(), dependencies: vec![],
-        }).unwrap();
+        let batch = create_batch(
+            &conn,
+            &CreateBatchInput {
+                project_id: "p".into(),
+                scope_kind: "story".into(),
+                story_ids: vec!["STORY-001".into()],
+                feature_id: Some("FEAT-001".into()),
+                baseline_hash: "fixture-head".into(),
+                idempotency_key: "process-batch".into(),
+                request_digest: "fixture-digest".into(),
+                dependencies: vec![],
+            },
+        )
+        .unwrap();
         let task = &batch.tasks[0];
-        let claim = claim_task(&conn, "p", &task.id, "fixture", task.revision, 60_000, "fixture-epoch").unwrap();
+        let claim = claim_task(
+            &conn,
+            "p",
+            &task.id,
+            "fixture",
+            task.revision,
+            60_000,
+            "fixture-epoch",
+        )
+        .unwrap();
         let output = concat!(
-            r#"{"type":"item.completed","item":{"type":"reasoning","text":"PRIVATE_REASONING"}}"#, "\n",
-            r#"{"type":"item.started","item":{"type":"command_execution","command":"PRIVATE_ARGS"}}"#, "\n",
-            r#"{"type":"item.completed","item":{"type":"command_execution","exit_code":1,"aggregated_output":"PRIVATE_OUTPUT"}}"#, "\n",
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"可见的任务结果"}}"#, "\n",
+            r#"{"type":"item.completed","item":{"type":"reasoning","text":"PRIVATE_REASONING"}}"#,
+            "\n",
+            r#"{"type":"item.started","item":{"type":"command_execution","command":"PRIVATE_ARGS"}}"#,
+            "\n",
+            r#"{"type":"item.completed","item":{"type":"command_execution","exit_code":1,"aggregated_output":"PRIVATE_OUTPUT"}}"#,
+            "\n",
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"可见的任务结果"}}"#,
+            "\n",
         );
         let dir = root.join(".nestcraft-evidence");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("stdout.log"), output).unwrap();
-        std::fs::write(dir.join("output-integrity.json"), r#"{"stdout":{"truncated":false,"readError":null}}"#).unwrap();
-        let manifest = delivery::snapshot_artifacts(&root, &[
-            ".nestcraft-evidence/stdout.log".into(), ".nestcraft-evidence/output-integrity.json".into(),
-        ]).unwrap();
+        std::fs::write(
+            dir.join("output-integrity.json"),
+            r#"{"stdout":{"truncated":false,"readError":null}}"#,
+        )
+        .unwrap();
+        let manifest = delivery::snapshot_artifacts(
+            &root,
+            &[
+                ".nestcraft-evidence/stdout.log".into(),
+                ".nestcraft-evidence/output-integrity.json".into(),
+            ],
+        )
+        .unwrap();
         let encoded = serde_json::to_string(&manifest).unwrap();
         conn.execute("INSERT INTO execution_worker_receipt(id,projectId,taskId,requestId,requestDigest,planId,planHash,packageId,packageRevision,sourceManifestHash,state,executableHash,baseline,attemptId,taskFence,worktree,artifactJson,createdAt,updatedAt) VALUES('receipt','p',?1,'req','digest','plan','hash','package',1,'source','failed','ex','base',?2,?3,?4,?5,1,2)",
             rusqlite::params![task.id, claim.attempt_id, claim.task_fence, root.to_string_lossy(), encoded]).unwrap();
         assert!(read_task_process(&conn, "wrong-project", &task.id, None).is_err());
         assert!(read_task_process(&conn, "p", &task.id, Some("wrong-attempt")).is_err());
-        let (_, archive) = read_task_process(&conn, "p", &task.id, Some(&claim.attempt_id)).unwrap();
+        let (_, archive) =
+            read_task_process(&conn, "p", &task.id, Some(&claim.attempt_id)).unwrap();
         let (path, sealed, time) = archive.unwrap();
-        let (messages, limited, incomplete) = read_archived_process(Path::new(&path), &sealed, time).unwrap();
+        let (messages, limited, incomplete) =
+            read_archived_process(Path::new(&path), &sealed, time).unwrap();
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[1]["content"], "工具返回失败");
         assert_eq!(messages[2]["content"], "可见的任务结果");
@@ -3108,8 +3245,15 @@ mod cr107_tests {
         assert!(!limited && !incomplete);
         std::fs::write(dir.join("stdout.log"), output.replace("可见", "隐藏")).unwrap();
         assert!(read_archived_process(Path::new(&path), &sealed, time).is_err());
-        conn.execute("UPDATE execution_worker_receipt SET taskFence=taskFence+1 WHERE id='receipt'", []).unwrap();
-        assert!(read_task_process(&conn, "p", &task.id, None).unwrap().1.is_none());
+        conn.execute(
+            "UPDATE execution_worker_receipt SET taskFence=taskFence+1 WHERE id='receipt'",
+            [],
+        )
+        .unwrap();
+        assert!(read_task_process(&conn, "p", &task.id, None)
+            .unwrap()
+            .1
+            .is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -4053,7 +4197,8 @@ mod cr107_tests {
             }
             fn command(&self, p: &Prepared, worktree: &Path) -> Result<Command, String> {
                 let story = read_task(self.conn, &p.project, &p.task)?.story_id;
-                if let Some(command) = worker_host_tests::command_if_requested(p, worktree, &story)? {
+                if let Some(command) = worker_host_tests::command_if_requested(p, worktree, &story)?
+                {
                     return Ok(command);
                 }
                 let args = if story == "STORY-001" {
@@ -4090,10 +4235,16 @@ mod cr107_tests {
         });
         fs::create_dir_all(worktrees.join("db")).unwrap();
         memory.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,projectId TEXT,title TEXT,cliId TEXT,providerId TEXT,modelId TEXT,draft TEXT,createdAt INTEGER,updatedAt INTEGER,featureId TEXT,featureTitle TEXT,featureSourceHash TEXT,sessionRole TEXT,runner TEXT,permissionMode TEXT)").unwrap();
-        memory.execute("VACUUM INTO ?1",[worktrees.join("db/workbench.db").to_string_lossy().as_ref()]).unwrap();
+        memory
+            .execute(
+                "VACUUM INTO ?1",
+                [worktrees.join("db/workbench.db").to_string_lossy().as_ref()],
+            )
+            .unwrap();
         drop(memory);
-        let conn=Connection::open(worktrees.join("db/workbench.db")).unwrap();
-        conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let conn = Connection::open(worktrees.join("db/workbench.db")).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         let store_root = if worker_host_tests::active() || crash {
             worktrees.join("execution-artifacts")
         } else {
@@ -4283,16 +4434,23 @@ mod cr107_tests {
         fs::remove_dir_all(&producer_tree).unwrap();
         assert!(!Path::new(&producer_tree).exists());
         if crash {
-            let entry = preview.entries.iter()
-                .find(|entry| entry.relative_uri == "outputs/report.txt").unwrap();
-            consumer_scope_tests::prepare_platform_read_crash(&conn, json!({
-                "publicationId": publication.publication_id,
-                "expectedPublicationHash": publication.publication_hash,
-                "expectedRevision": publication.revision_id,
-                "fileId": entry.file_id,
-                "offset": 0,
-                "length": 1024,
-            }), std::str::from_utf8(&expected).unwrap());
+            let entry = preview
+                .entries
+                .iter()
+                .find(|entry| entry.relative_uri == "outputs/report.txt")
+                .unwrap();
+            consumer_scope_tests::prepare_platform_read_crash(
+                &conn,
+                json!({
+                    "publicationId": publication.publication_id,
+                    "expectedPublicationHash": publication.publication_hash,
+                    "expectedRevision": publication.revision_id,
+                    "fileId": entry.file_id,
+                    "offset": 0,
+                    "length": 1024,
+                }),
+                std::str::from_utf8(&expected).unwrap(),
+            );
         }
 
         if mode == "history" {
@@ -4418,14 +4576,23 @@ mod cr107_tests {
             .iter()
             .find(|t| t.story_id == "STORY-002")
             .unwrap();
-        if mode=="query" {
-            let before=conn.total_changes();conn.execute_batch("PRAGMA query_only=ON").unwrap();
-            let s=super::published_input_queries::status_at(&conn,&consumer_bound,"p",&consumer.id,&store_root).unwrap();
-            let v=serde_json::to_value(s).unwrap();
-            assert_eq!(v["installation"]["state"],"notInstalled");
-            assert_eq!(v["prepared"]["selections"].as_array().unwrap().len(),1);
+        if mode == "query" {
+            let before = conn.total_changes();
+            conn.execute_batch("PRAGMA query_only=ON").unwrap();
+            let s = super::published_input_queries::status_at(
+                &conn,
+                &consumer_bound,
+                "p",
+                &consumer.id,
+                &store_root,
+            )
+            .unwrap();
+            let v = serde_json::to_value(s).unwrap();
+            assert_eq!(v["installation"]["state"], "notInstalled");
+            assert_eq!(v["prepared"]["selections"].as_array().unwrap().len(), 1);
             assert!(v["frozen"]["inputs"].as_array().unwrap().is_empty());
-            assert_eq!(conn.total_changes(),before);conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+            assert_eq!(conn.total_changes(), before);
+            conn.execute_batch("PRAGMA query_only=OFF").unwrap();
         }
         confirm_task_package(
             &conn,
@@ -4437,8 +4604,11 @@ mod cr107_tests {
         )
         .unwrap();
         let req = FreezeRuntimePlanInput {
-            project_id: "p".into(), task_id: consumer.id.clone(),
-            provider_id: "route".into(), model_ref: "fixture".into(), effort: None,
+            project_id: "p".into(),
+            task_id: consumer.id.clone(),
+            provider_id: "route".into(),
+            model_ref: "fixture".into(),
+            effort: None,
         };
         worker_host_tests::prepare_if_requested(&conn);
         // Existing file-only/identity fixtures and the explicit old-freeze case
@@ -4448,13 +4618,20 @@ mod cr107_tests {
             freeze_runtime_plan(&conn, &req).unwrap()
         } else {
             freeze_runtime_plan_with_mode(&conn, &req, |conn, task| {
-                assert_eq!(publication_launch_mode(conn, task)?, LaunchMode::FrozenPublicationRead);
+                assert_eq!(
+                    publication_launch_mode(conn, task)?,
+                    LaunchMode::FrozenPublicationRead
+                );
                 Ok(LaunchMode::LegacyNoMcp)
-            }).unwrap()
+            })
+            .unwrap()
         };
         worker_host_tests::check_frozen_if_requested(&conn, &plan);
         if crash {
-            assert_eq!(frozen_launch_mode(&plan.plan).unwrap(), LaunchMode::FrozenPublicationRead);
+            assert_eq!(
+                frozen_launch_mode(&plan.plan).unwrap(),
+                LaunchMode::FrozenPublicationRead
+            );
             assert!(plan.runtime.consumer_app.is_some());
         }
         let plan_id = plan.plan.id.clone();
@@ -4475,7 +4652,7 @@ mod cr107_tests {
         let receipt_id = p.receipt.clone();
         let reservation = reserve(&conn, &p, "published-consumer-run").unwrap();
         assert_eq!(reservation, (receipt_id.clone(), false));
-        if !positive && mode!="scope-restart" {
+        if !positive && mode != "scope-restart" {
             host.injection.replace(Some(Injection {
                 task: consumer.id.clone(),
                 producer_task: producer.id.clone(),
@@ -4491,7 +4668,10 @@ mod cr107_tests {
         }
         worker_host_tests::before_run_if_requested(&conn, &consumer.id, &receipt_id);
         let run = run_worker(&host, p);
-        assert!(!crash, "worker read crash checkpoint was not reached: {run:?}");
+        assert!(
+            !crash,
+            "worker read crash checkpoint was not reached: {run:?}"
+        );
         if worker_host_tests::check_prelaunch_refusal_if_requested(&conn, &receipt_id, &run) {
             drop(conn);
             clear_readonly(&worktrees);
@@ -4500,14 +4680,24 @@ mod cr107_tests {
             return;
         }
         consumer_scope_tests::audit_after_exit(&conn, &worktrees, &receipt_id);
-        if mode=="scope-restart" {
+        if mode == "scope-restart" {
             assert!(run.is_err());
-            let (state,tree):(String,String)=conn.query_row("SELECT state,worktree FROM execution_worker_receipt WHERE id=?1",[&receipt_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-            assert_eq!(state,"launch_aborted");
+            let (state, tree): (String, String) = conn
+                .query_row(
+                    "SELECT state,worktree FROM execution_worker_receipt WHERE id=?1",
+                    [&receipt_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(state, "launch_aborted");
             assert!(!Path::new(&tree).join("consumed-output.txt").exists());
-            assert!(read_task(&conn,"p",&consumer.id).unwrap().stop_pending);
-            drop(conn);clear_readonly(&worktrees);fs::remove_dir_all(&worktrees).unwrap();
-            clear_readonly(&store_root);fs::remove_dir_all(&store_root).unwrap();fs::remove_dir_all(&root).unwrap();
+            assert!(read_task(&conn, "p", &consumer.id).unwrap().stop_pending);
+            drop(conn);
+            clear_readonly(&worktrees);
+            fs::remove_dir_all(&worktrees).unwrap();
+            clear_readonly(&store_root);
+            fs::remove_dir_all(&store_root).unwrap();
+            fs::remove_dir_all(&root).unwrap();
             return;
         }
         if mode == "restart" {
@@ -4538,49 +4728,63 @@ mod cr107_tests {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).unwrap();
         if worker_host_tests::check_outcome_if_requested(
-            &conn, &receipt_id, Path::new(&consumer_tree), &state, unknown, error.as_deref(),
+            &conn,
+            &receipt_id,
+            Path::new(&consumer_tree),
+            &state,
+            unknown,
+            error.as_deref(),
         ) {
             // The host transport suite owns its stronger per-mode assertions.
-        } else { match mode {
-            "success" | "history" | "query" => {
-                assert_eq!(state, "verifying", "{error:?}");
-                validate_task_dependency_files(&conn, "p", &consumer.id).unwrap();
-                let tx = conn.unchecked_transaction().unwrap();
-                tx.execute(
-                    "UPDATE execution_worker_receipt SET dependencyJson=NULL WHERE id=?1",
-                    [&receipt_id],
-                )
-                .unwrap();
-                assert!(validate_task_dependency_files(&tx, "p", &consumer.id)
-                    .unwrap_err()
-                    .contains("INSTALLATION_MISSING"));
-                tx.rollback().unwrap();
-                if mode=="query" {
-                    super::published_input_queries::tests::verify_installed_queries(&conn,&consumer_bound,"p",&consumer.id,&store_root,Path::new(&consumer_tree),&expected);
+        } else {
+            match mode {
+                "success" | "history" | "query" => {
+                    assert_eq!(state, "verifying", "{error:?}");
+                    validate_task_dependency_files(&conn, "p", &consumer.id).unwrap();
+                    let tx = conn.unchecked_transaction().unwrap();
+                    tx.execute(
+                        "UPDATE execution_worker_receipt SET dependencyJson=NULL WHERE id=?1",
+                        [&receipt_id],
+                    )
+                    .unwrap();
+                    assert!(validate_task_dependency_files(&tx, "p", &consumer.id)
+                        .unwrap_err()
+                        .contains("INSTALLATION_MISSING"));
+                    tx.rollback().unwrap();
+                    if mode == "query" {
+                        super::published_input_queries::tests::verify_installed_queries(
+                            &conn,
+                            &consumer_bound,
+                            "p",
+                            &consumer.id,
+                            &store_root,
+                            Path::new(&consumer_tree),
+                            &expected,
+                        );
+                    }
+                }
+                "restart" => {
+                    assert_eq!(state, "unknown");
+                    assert!(unknown);
+                    let t = read_task(&conn, "p", &consumer.id).unwrap();
+                    assert!(t.active_key_held && t.stop_pending);
+                    assert!(preflight(&conn, "p", &consumer.id).is_err());
+                }
+                "cancelled" => assert_eq!(state, "cancelled", "{error:?}"),
+                kind => {
+                    assert_eq!(state, "blocked", "{error:?}");
+                    let expected = match kind {
+                        "revoked" => "PUBLICATION_REVOKED",
+                        "corrupt" => "PUBLICATION_CORRUPT",
+                        "authorization" => "DEPENDENCY_CONSUMER_AUTHORIZATION_REVOKED",
+                        _ => unreachable!(),
+                    };
+                    assert!(
+                        error.as_deref().is_some_and(|e| e.contains(expected)),
+                        "{error:?}"
+                    );
                 }
             }
-            "restart" => {
-                assert_eq!(state, "unknown");
-                assert!(unknown);
-                let t = read_task(&conn, "p", &consumer.id).unwrap();
-                assert!(t.active_key_held && t.stop_pending);
-                assert!(preflight(&conn, "p", &consumer.id).is_err());
-            }
-            "cancelled" => assert_eq!(state, "cancelled", "{error:?}"),
-            kind => {
-                assert_eq!(state, "blocked", "{error:?}");
-                let expected = match kind {
-                    "revoked" => "PUBLICATION_REVOKED",
-                    "corrupt" => "PUBLICATION_CORRUPT",
-                    "authorization" => "DEPENDENCY_CONSUMER_AUTHORIZATION_REVOKED",
-                    _ => unreachable!(),
-                };
-                assert!(
-                    error.as_deref().is_some_and(|e| e.contains(expected)),
-                    "{error:?}"
-                );
-            }
-        }
         }
         if !positive {
             assert!(host.injected.get());

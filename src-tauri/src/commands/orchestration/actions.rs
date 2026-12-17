@@ -221,7 +221,10 @@ pub(super) fn append_reverse_baseline(
     match super::reverse_augmentation::mode(definition)? {
         "augment-existing" => {
             snapshots["__requirementsBaseline"] = if let Some(pid) = project_id {
-                super::reverse_augmentation::capture_baseline_for_project(std::path::Path::new(root), pid)?
+                super::reverse_augmentation::capture_baseline_for_project(
+                    std::path::Path::new(root),
+                    pid,
+                )?
             } else {
                 super::reverse_augmentation::capture_baseline(std::path::Path::new(root))?
             };
@@ -269,7 +272,9 @@ pub(crate) fn capture_inputs(
         "generatedAt":source.generated_at, "snapshotId":frozen.id,
     });
     if runtime::uses_frozen_facts(definition) && snapshots["__reverseMode"] == "augment-existing" {
-        snapshots["__sourceScope"]["branchBinding"] = json!(super::reverse_scan_priority::branch_binding(std::path::Path::new(root)));
+        snapshots["__sourceScope"]["branchBinding"] = json!(
+            super::reverse_scan_priority::branch_binding(std::path::Path::new(root))
+        );
     }
     snapshots["__reverseSources"] = frozen.evidence_files.clone();
     Ok((snapshots, Some(source), Some(frozen)))

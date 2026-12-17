@@ -33,19 +33,33 @@ struct ActiveApprovalGuard(ApprovalWaitBinding);
 impl Drop for ActiveApprovalGuard {
     fn drop(&mut self) {
         if let Ok(mut active) = active_approvals().lock() {
-            if active.get(&self.0.request_id).is_some_and(|entry| entry.binding == self.0) {
+            if active
+                .get(&self.0.request_id)
+                .is_some_and(|entry| entry.binding == self.0)
+            {
                 active.remove(&self.0.request_id);
             }
         }
     }
 }
 
-fn activate(binding: &ApprovalWaitBinding, abort: &watch::Receiver<bool>) -> Result<ActiveApprovalGuard, String> {
-    let mut active = active_approvals().lock().map_err(|_| "审批宿主状态不可用")?;
+fn activate(
+    binding: &ApprovalWaitBinding,
+    abort: &watch::Receiver<bool>,
+) -> Result<ActiveApprovalGuard, String> {
+    let mut active = active_approvals()
+        .lock()
+        .map_err(|_| "审批宿主状态不可用")?;
     if active.contains_key(&binding.request_id) {
         return Err("原审批已有活动等待，未建立第二执行通道".into());
     }
-    active.insert(binding.request_id.clone(), ActiveApproval { binding: binding.clone(), abort: abort.clone() });
+    active.insert(
+        binding.request_id.clone(),
+        ActiveApproval {
+            binding: binding.clone(),
+            abort: abort.clone(),
+        },
+    );
     Ok(ActiveApprovalGuard(binding.clone()))
 }
 
@@ -64,13 +78,25 @@ pub(crate) fn with_live<T>(
         "SELECT projectId,sessionId,sourceTurnId,sourceToolCallId FROM tool_approval WHERE id=?1 AND operationJson IS NULL",
         [request_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).optional().map_err(|error| error.to_string())?;
-    let Some((project_id, session_id, turn_id, tool_call_id)) = source else { return action() };
-    if turn_id.is_none() && tool_call_id.is_none() { return action() }
-    let active = active_approvals().lock().map_err(|_| "审批宿主状态不可用")?;
-    let entry = active.get(request_id).ok_or("审批原父轮已结束或未建立等待，未执行")?;
-    if entry.binding.project_id != project_id || Some(&entry.binding.session_id) != session_id.as_ref()
-        || Some(&entry.binding.turn_id) != turn_id.as_ref() || Some(&entry.binding.tool_call_id) != tool_call_id.as_ref()
-        || *entry.abort.borrow() || entry.abort.has_changed().is_err() {
+    let Some((project_id, session_id, turn_id, tool_call_id)) = source else {
+        return action();
+    };
+    if turn_id.is_none() && tool_call_id.is_none() {
+        return action();
+    }
+    let active = active_approvals()
+        .lock()
+        .map_err(|_| "审批宿主状态不可用")?;
+    let entry = active
+        .get(request_id)
+        .ok_or("审批原父轮已结束或未建立等待，未执行")?;
+    if entry.binding.project_id != project_id
+        || Some(&entry.binding.session_id) != session_id.as_ref()
+        || Some(&entry.binding.turn_id) != turn_id.as_ref()
+        || Some(&entry.binding.tool_call_id) != tool_call_id.as_ref()
+        || *entry.abort.borrow()
+        || entry.abort.has_changed().is_err()
+    {
         return Err("审批原父轮已停止或身份已变化，未执行".into());
     }
     let binding = entry.binding.clone();
@@ -78,8 +104,13 @@ pub(crate) fn with_live<T>(
     // 先释放等待表，再以 CLI→等待表→取消读守卫的固定顺序执行同步写入。
     drop(active);
     crate::commands::cli_ssh_approval::with_server_authority(conn, request_id, |cli_protected| {
-        let active = active_approvals().lock().map_err(|_| "审批宿主状态不可用")?;
-        if active.get(request_id).is_none_or(|entry| entry.binding != binding) {
+        let active = active_approvals()
+            .lock()
+            .map_err(|_| "审批宿主状态不可用")?;
+        if active
+            .get(request_id)
+            .is_none_or(|entry| entry.binding != binding)
+        {
             return Err("审批原父轮已结束或未建立等待，未执行".into());
         }
         if cli_protected {
@@ -111,15 +142,31 @@ pub(crate) fn with_decision_source<T>(
     action: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     // 平台提案写入与宿主绑定之间也必须只走会话入口；未绑定时任何入口均不能决定。
-    let routed = conn.query_row(
-        &format!("SELECT {} FROM tool_approval AS a WHERE a.id=?1", super::CHAT_APPROVAL_ROUTE),
-        [request_id], |row| row.get::<_, bool>(0),
-    ).optional().map_err(|error| error.to_string())?;
-    let Some(routed) = routed else { return Err("审批请求不存在或已处理".into()) };
-    let Some((session_id, turn_id, tool_call_id)) = scope else {
-        return if routed { Err("请在发起操作的原会话审批".into()) } else { action() };
+    let routed = conn
+        .query_row(
+            &format!(
+                "SELECT {} FROM tool_approval AS a WHERE a.id=?1",
+                super::CHAT_APPROVAL_ROUTE
+            ),
+            [request_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some(routed) = routed else {
+        return Err("审批请求不存在或已处理".into());
     };
-    if ![request_id,session_id,turn_id,tool_call_id].into_iter().all(valid_id) {
+    let Some((session_id, turn_id, tool_call_id)) = scope else {
+        return if routed {
+            Err("请在发起操作的原会话审批".into())
+        } else {
+            action()
+        };
+    };
+    if ![request_id, session_id, turn_id, tool_call_id]
+        .into_iter()
+        .all(valid_id)
+    {
         return Err("审批决策来源无效".into());
     }
     let matches: bool = conn.query_row(
@@ -127,25 +174,40 @@ pub(crate) fn with_decision_source<T>(
           AND sourceToolCallId=?4 AND operationJson IS NULL AND origin IN ('builtin-tool','server-ai'))",
         params![request_id,session_id,turn_id,tool_call_id], |row| row.get(0),
     ).map_err(|error| error.to_string())?;
-    if !matches { return Err("审批不属于当前会话、原轮次或原工具调用".into()) }
+    if !matches {
+        return Err("审批不属于当前会话、原轮次或原工具调用".into());
+    }
     super::validate_request_scope(conn, request_id)?;
     with_live(conn, request_id, action)
 }
 
 /// 事件参数从原提案/冻结目标读取，模型提供的同名字段不进入审批通知。
-pub(crate) fn approval_event(conn: &Connection, binding: &ApprovalWaitBinding) -> Result<Value, String> {
+pub(crate) fn approval_event(
+    conn: &Connection,
+    binding: &ApprovalWaitBinding,
+) -> Result<Value, String> {
     require_binding(conn, binding)?;
-    let (command,target,created_at):(String,Option<String>,i64)=conn.query_row(
-        "SELECT command,targetJson,createdAt FROM tool_approval WHERE id=?1", [&binding.request_id],
-        |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
-    ).map_err(|error|error.to_string())?;
-    let mut target:Value=target.and_then(|text|serde_json::from_str(&text).ok()).ok_or("审批缺少可信冻结目标")?;
-    if let Some(target)=target.as_object_mut() {target.remove("credentialRevision");target.remove("operationEpoch");}
-    Ok(json!({"type":"approvalRequest","source":"server","requestId":binding.request_id,
+    let (command, target, created_at): (String, Option<String>, i64) = conn
+        .query_row(
+            "SELECT command,targetJson,createdAt FROM tool_approval WHERE id=?1",
+            [&binding.request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|error| error.to_string())?;
+    let mut target: Value = target
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .ok_or("审批缺少可信冻结目标")?;
+    if let Some(target) = target.as_object_mut() {
+        target.remove("credentialRevision");
+        target.remove("operationEpoch");
+    }
+    Ok(
+        json!({"type":"approvalRequest","source":"server","requestId":binding.request_id,
         "sessionId":binding.session_id,"turnId":binding.turn_id,"toolId":binding.tool_call_id,
         "toolName":"ssh_exec","toolTitle":"服务器命令审批","risk":"远程命令 · 仅本次",
         "inputJson":json!({"target":target,"command":command}).to_string(),
-        "expiresAt":created_at.saturating_add(super::APPROVAL_TTL_MS)}))
+        "expiresAt":created_at.saturating_add(super::APPROVAL_TTL_MS)}),
+    )
 }
 
 pub(crate) fn settled_event(binding: &ApprovalWaitBinding, status: &str) -> Value {
@@ -156,31 +218,41 @@ pub(crate) fn settled_result_event(binding: &ApprovalWaitBinding, view: &Value) 
     let result_status = view["status"].as_str().unwrap_or("unknown");
     let raw_result = &view["result"]["result"];
     let cancel_reason = if result_status == "cancelled" {
-        view["result"]["reason"].as_str().or_else(|| view["cancelReason"].as_str())
+        view["result"]["reason"]
+            .as_str()
+            .or_else(|| view["cancelReason"].as_str())
     } else {
         view["cancelReason"].as_str()
     };
     let (status, detail) = match result_status {
         "succeeded" => ("allowed", "服务器命令已执行，退出码 0。".to_owned()),
         "failed" => {
-            let detail = raw_result["exitCode"].as_i64().map(|code| format!("服务器命令执行失败，退出码 {code}。"))
+            let detail = raw_result["exitCode"]
+                .as_i64()
+                .map(|code| format!("服务器命令执行失败，退出码 {code}。"))
                 .unwrap_or_else(|| "服务器命令在发出前失败。".into());
             ("ended", detail)
         }
         "rejected" => ("denied", "你拒绝了本次服务器操作，命令未执行。".into()),
         "expired" => ("expired", "服务器审批已过期，命令未执行。".into()),
-        "cancelled" if cancel_reason.is_some() || view["waitingStopped"] == true => {
-            ("cancelled", cancellation_message(cancel_reason.unwrap_or("parent-stopped"), false))
-        }
+        "cancelled" if cancel_reason.is_some() || view["waitingStopped"] == true => (
+            "cancelled",
+            cancellation_message(cancel_reason.unwrap_or("parent-stopped"), false),
+        ),
         "cancelled" => ("cancelled", "服务器审批已取消，原命令未执行。".into()),
-        "invalidated" if view["result"]["reason"] == "notification-undelivered" => {
-            ("channel_error", "服务器审批通知未送达，原命令未执行。".into())
-        }
+        "invalidated" if view["result"]["reason"] == "notification-undelivered" => (
+            "channel_error",
+            "服务器审批通知未送达，原命令未执行。".into(),
+        ),
         "invalidated" => ("unavailable", "服务器操作授权已失效，原命令未执行。".into()),
-        "executing" if view["waitingStopped"] == true => {
-            ("ended", cancellation_message(cancel_reason.unwrap_or("parent-stopped"), true))
-        }
-        _ => ("ended", "原服务器操作的执行结果未知，请核对原审批记录。请勿重放该请求。".into()),
+        "executing" if view["waitingStopped"] == true => (
+            "ended",
+            cancellation_message(cancel_reason.unwrap_or("parent-stopped"), true),
+        ),
+        _ => (
+            "ended",
+            "原服务器操作的执行结果未知，请核对原审批记录。请勿重放该请求。".into(),
+        ),
     };
     json!({"type":"approvalSettled","source":"server","requestId":binding.request_id,
         "sessionId":binding.session_id,"turnId":binding.turn_id,"toolId":binding.tool_call_id,
@@ -351,15 +423,18 @@ fn cancel_bound_with_reason(
             binding.turn_id, binding.tool_call_id, now,
             json!({"state":"cancelled","reason":reason,"message":cancellation_message(reason,false),
                 "executed":false,"replayAllowed":false}).to_string()],
-    ).map_err(|error| error.to_string())?;
+    )
+    .map_err(|error| error.to_string())?;
     let mut view = super::status_view(&tx, &binding.request_id)?;
     tx.commit().map_err(|error| error.to_string())?;
     view["waitingStopped"] = json!(true);
-    let persisted_reason = view["result"]["reason"].as_str().filter(|_| view["status"] == "cancelled");
+    let persisted_reason = view["result"]["reason"]
+        .as_str()
+        .filter(|_| view["status"] == "cancelled");
     view["cancelReason"] = json!(persisted_reason.unwrap_or(reason));
     view["replayAllowed"] = json!(false);
     if view["status"] == "executing" {
-        view["message"] = json!(cancellation_message(reason,true));
+        view["message"] = json!(cancellation_message(reason, true));
         view["executed"] = Value::Null;
     }
     Ok(view)
@@ -375,45 +450,69 @@ pub(crate) fn settle_dispatch_failure(
 ) -> Result<Value, String> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
-    let source: (Option<String>, Option<String>, Option<String>) = tx.query_row(
-        "SELECT sourceTurnId,sourceToolCallId,operationJson
-         FROM tool_approval WHERE id=?1", [request_id],
-        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
-    ).map_err(|error| error.to_string())?;
+    let source: (Option<String>, Option<String>, Option<String>) = tx
+        .query_row(
+            "SELECT sourceTurnId,sourceToolCallId,operationJson
+         FROM tool_approval WHERE id=?1",
+            [request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|error| error.to_string())?;
     // 已有发送事实时只读取原状态，迟到的门禁失败不能把它改写成「未执行」。
     let may_settle: bool = tx.query_row(
         "SELECT status='executing' AND executorEpoch=?2 AND dispatchedAt IS NULL FROM tool_approval WHERE id=?1",
         params![request_id,epoch], |row| row.get(0),
     ).map_err(|error| error.to_string())?;
     if may_settle && (source.2.is_some() || source.0.is_none() && source.1.is_none()) {
-        super::finish(&tx, request_id, epoch, json!({"message":failure,"executed":false}), "failed", now)?;
+        super::finish(
+            &tx,
+            request_id,
+            epoch,
+            json!({"message":failure,"executed":false}),
+            "failed",
+            now,
+        )?;
     } else if may_settle {
         let cli_reason = crate::commands::cli_ssh_approval::server_cancel_reason(&tx, request_id)?;
         let parent_stopped = {
-            let active = active_approvals().lock().map_err(|_| "审批宿主状态不可用")?;
-            active.get(request_id).is_some_and(|entry| *entry.abort.borrow())
+            let active = active_approvals()
+                .lock()
+                .map_err(|_| "审批宿主状态不可用")?;
+            active
+                .get(request_id)
+                .is_some_and(|entry| *entry.abort.borrow())
         };
         let reason = cli_reason.or(parent_stopped.then_some("parent-stopped"));
         let (state, note) = if let Some(reason) = reason {
             let reason = cancellation_reason(reason);
-            ("cancelled", json!({"state":"cancelled","reason":reason,"message":cancellation_message(reason,false),
-                "executed":false,"replayAllowed":false}))
+            (
+                "cancelled",
+                json!({"state":"cancelled","reason":reason,"message":cancellation_message(reason,false),
+                "executed":false,"replayAllowed":false}),
+            )
         } else {
-            ("invalidated", json!({"state":"invalidated","reason":"dispatch-authority-unavailable",
-                "message":failure,"executed":false,"replayAllowed":false}))
+            (
+                "invalidated",
+                json!({"state":"invalidated","reason":"dispatch-authority-unavailable",
+                "message":failure,"executed":false,"replayAllowed":false}),
+            )
         };
         tx.execute(
             "UPDATE tool_approval SET status=?3,completedAt=?4,note=?5
              WHERE id=?1 AND executorEpoch=?2 AND status='executing' AND dispatchedAt IS NULL",
             params![request_id, epoch, state, now, note.to_string()],
-        ).map_err(|error| error.to_string())?;
+        )
+        .map_err(|error| error.to_string())?;
     }
     let view = super::status_view(&tx, request_id)?;
     tx.commit().map_err(|error| error.to_string())?;
     Ok(view)
 }
 
-fn invalidate_undelivered(conn: &Connection, binding: &ApprovalWaitBinding) -> Result<Value, String> {
+fn invalidate_undelivered(
+    conn: &Connection,
+    binding: &ApprovalWaitBinding,
+) -> Result<Value, String> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
     require_binding(&tx, binding)?;
@@ -436,7 +535,7 @@ fn with_approval_connection<T>(
     action: impl FnOnce(&Connection) -> Result<T, String>,
 ) -> Result<T, String> {
     if let Some(database) = database {
-        let conn = database.lock().map_err(|_|"隔离审批数据库不可用")?;
+        let conn = database.lock().map_err(|_| "隔离审批数据库不可用")?;
         action(&conn)
     } else {
         let guard = crate::db::conn()?;
@@ -452,7 +551,8 @@ pub(crate) async fn wait_for_approval(
     database: Option<&Arc<Mutex<Connection>>>,
     publish: impl FnOnce(Value) -> Result<(), String>,
 ) -> Result<Value, String> {
-    wait_for_approval_with_cancel_reason(binding, abort, database, publish, || "parent-stopped").await
+    wait_for_approval_with_cancel_reason(binding, abort, database, publish, || "parent-stopped")
+        .await
 }
 
 /// CLI 取消的原因只由可信宿主提供，不能从工具参数中取得。
@@ -463,17 +563,25 @@ pub(crate) async fn wait_for_approval_with_cancel_reason(
     publish: impl FnOnce(Value) -> Result<(), String>,
     cancel_reason: impl Fn() -> &'static str,
 ) -> Result<Value, String> {
-    let stop = || with_approval_connection(database, |conn| {
-        cancel_bound_with_reason(conn, binding, crate::models::now_ms(), cancel_reason())
-    });
-    if *abort.borrow() { return stop() }
+    let stop = || {
+        with_approval_connection(database, |conn| {
+            cancel_bound_with_reason(conn, binding, crate::models::now_ms(), cancel_reason())
+        })
+    };
+    if *abort.borrow() {
+        return stop();
+    }
     let _active = activate(binding, abort)?;
     let first = with_approval_connection(database, |conn| poll_bound(conn, binding))?;
     if first["status"] == "pending" {
         let event = with_approval_connection(database, |conn| approval_event(conn, binding))?;
-        if *abort.borrow() { return stop() }
+        if *abort.borrow() {
+            return stop();
+        }
         if publish(event).is_err() {
-            return with_approval_connection(database, |conn| invalidate_undelivered(conn, binding));
+            return with_approval_connection(database, |conn| {
+                invalidate_undelivered(conn, binding)
+            });
         }
     }
     wait_with(
@@ -486,7 +594,10 @@ pub(crate) async fn wait_for_approval_with_cancel_reason(
 }
 
 /// 兼容受管等待的调用者；交互入口应显式发布原审批通知。
-pub(crate) async fn wait_global(binding: &ApprovalWaitBinding, abort: &watch::Receiver<bool>) -> Result<Value, String> {
+pub(crate) async fn wait_global(
+    binding: &ApprovalWaitBinding,
+    abort: &watch::Receiver<bool>,
+) -> Result<Value, String> {
     wait_for_approval(binding, abort, None, |_| Ok(())).await
 }
 

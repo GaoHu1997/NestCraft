@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api";
 
 export type Route =
@@ -14,6 +14,8 @@ export interface WorkspaceWindow {
   key: string;
   route: Route;
   open?: boolean;
+  /** CR-156：每次从入口「打开对象」自增；切换窗口页签（activateWindow）不变。 */
+  openSeq?: number;
 }
 
 export function routeKey(route: Route): string {
@@ -109,6 +111,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     api.setThemeCmd(mode).catch(() => {});
   }, []);
 
+  const openSeqCounter = useRef(0);
   const go = useCallback((next: Route) => {
     const key = routeKey(next);
     setWindows(previous => {
@@ -121,10 +124,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const openObject = useCallback((next: Route) => {
     const key = routeKey(next);
+    /* CR-156：只有从入口「打开对象」才记一次打开序号；窗口页签切换（activateWindow）不增加。 */
+    const openSeq = ++openSeqCounter.current;
     setWindows(previous => {
       const existing = previous.find(window => window.key === key);
-      if (!existing) return [...previous, { key, route: next, open: true }];
-      return previous.map(window => window.key === key ? { ...window, open: true } : window);
+      if (!existing) return [...previous, { key, route: next, open: true, openSeq }];
+      return previous.map(window => window.key === key ? { ...window, open: true, openSeq } : window);
     });
     setActiveKey(key);
   }, []);

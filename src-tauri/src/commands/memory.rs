@@ -21,7 +21,14 @@ const MAX_MESSAGES: i64 = 40;
 const MAX_CONVERSATION_BYTES: usize = 32 * 1024;
 const TOP_K_MEMORIES: usize = 6;
 
-pub const KINDS: [&str; 6] = ["fact", "preference", "goal", "event", "decision", "relation"];
+pub const KINDS: [&str; 6] = [
+    "fact",
+    "preference",
+    "goal",
+    "event",
+    "decision",
+    "relation",
+];
 
 pub fn is_valid_kind(kind: &str) -> bool {
     KINDS.contains(&kind)
@@ -80,9 +87,18 @@ fn normalize_for_match(text: &str) -> String {
 
 fn has_negation(text: &str) -> bool {
     let lower = text.to_lowercase();
-    ["不", "没", "无", "别", "not", "no longer", "never", "instead"]
-        .iter()
-        .any(|token| lower.contains(token))
+    [
+        "不",
+        "没",
+        "无",
+        "别",
+        "not",
+        "no longer",
+        "never",
+        "instead",
+    ]
+    .iter()
+    .any(|token| lower.contains(token))
 }
 
 fn bigrams(text: &str) -> HashSet<String> {
@@ -91,7 +107,10 @@ fn bigrams(text: &str) -> HashSet<String> {
     if chars.len() < 2 {
         return chars.into_iter().map(|c| c.to_string()).collect();
     }
-    chars.windows(2).map(|window| window.iter().collect()).collect()
+    chars
+        .windows(2)
+        .map(|window| window.iter().collect())
+        .collect()
 }
 
 fn semantic_conflict(old: &str, new: &str) -> bool {
@@ -118,18 +137,29 @@ fn sanitize_source_type(value: &str) -> String {
 }
 
 fn sanitize_trust(value: &str) -> String {
-    if value.eq_ignore_ascii_case("external") { "external".to_string() } else { "own".to_string() }
+    if value.eq_ignore_ascii_case("external") {
+        "external".to_string()
+    } else {
+        "own".to_string()
+    }
 }
 
 fn sanitize_kind(value: &str) -> Option<String> {
     let kind = value.trim().to_ascii_lowercase();
-    if is_valid_kind(&kind) { Some(kind) } else { None }
+    if is_valid_kind(&kind) {
+        Some(kind)
+    } else {
+        None
+    }
 }
 
 fn json_region(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(after_fence) = trimmed.strip_prefix("```") {
-        let body = after_fence.find('\n').map(|i| &after_fence[i + 1..]).unwrap_or(after_fence);
+        let body = after_fence
+            .find('\n')
+            .map(|i| &after_fence[i + 1..])
+            .unwrap_or(after_fence);
         if let Some(end) = body.rfind("```") {
             return body[..end].trim();
         }
@@ -178,7 +208,9 @@ pub fn parse_extraction(raw: &str) -> Vec<Extracted> {
             match nested {
                 Some(Value::Array(items)) => items,
                 Some(_) => Vec::new(),
-                None if object.get("content").and_then(Value::as_str).is_some() => vec![Value::Object(object)],
+                None if object.get("content").and_then(Value::as_str).is_some() => {
+                    vec![Value::Object(object)]
+                }
                 None => Vec::new(),
             }
         }
@@ -187,13 +219,17 @@ pub fn parse_extraction(raw: &str) -> Vec<Extracted> {
 
     let mut out = Vec::new();
     for item in items.into_iter().take(MAX_EXTRACTED_ITEMS * 4) {
-        let Value::Object(object) = item else { continue; };
+        let Value::Object(object) = item else {
+            continue;
+        };
         let kind = object
             .get("kind")
             .or_else(|| object.get("type"))
             .and_then(Value::as_str)
             .and_then(sanitize_kind);
-        let Some(kind) = kind else { continue; };
+        let Some(kind) = kind else {
+            continue;
+        };
         let content = object
             .get("content")
             .or_else(|| object.get("text"))
@@ -201,7 +237,9 @@ pub fn parse_extraction(raw: &str) -> Vec<Extracted> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        let Some(content) = content else { continue; };
+        let Some(content) = content else {
+            continue;
+        };
         if content.len() > MAX_MEMORY_CONTENT_BYTES {
             continue;
         }
@@ -216,7 +254,12 @@ pub fn parse_extraction(raw: &str) -> Vec<Extracted> {
         let importance = object
             .get("importance")
             .and_then(Value::as_i64)
-            .or_else(|| object.get("importance").and_then(Value::as_f64).map(|v| v.round() as i64))
+            .or_else(|| {
+                object
+                    .get("importance")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.round() as i64)
+            })
             .unwrap_or(3)
             .clamp(1, 5);
         let trust = object
@@ -230,7 +273,11 @@ pub fn parse_extraction(raw: &str) -> Vec<Extracted> {
             content: content.to_string(),
             importance,
             trust,
-            memory_scope: match object.get("memoryScope").or_else(||object.get("scope")).and_then(Value::as_str) {
+            memory_scope: match object
+                .get("memoryScope")
+                .or_else(|| object.get("scope"))
+                .and_then(Value::as_str)
+            {
                 Some("personal" | "global") => "personal".into(),
                 _ => "project".into(),
             },
@@ -264,7 +311,11 @@ pub fn merge(
         }
         let trust = sanitize_trust(&raw.trust);
         let importance = raw.importance.clamp(1, 5);
-        let mem_key = raw.mem_key.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        let mem_key = raw
+            .mem_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
 
         if let Some(key) = mem_key {
             if let Some(existing) = memory_store::find_by_key(conn, scope, &kind, key)? {
@@ -290,7 +341,9 @@ pub fn merge(
             report.skipped += 1;
             continue;
         }
-        let conflict = active.iter().find(|existing| semantic_conflict(&existing.content, content));
+        let conflict = active
+            .iter()
+            .find(|existing| semantic_conflict(&existing.content, content));
         let now = crate::models::now_ms();
         let new_id = crate::models::new_id("mem");
         let new_item = MemoryItem {
@@ -326,7 +379,10 @@ pub fn rebuild_profile(conn: &Connection, scope: &str) -> Result<(), String> {
     let items = memory_store::list(conn, Some(scope), None, Some("active"), 1000)?;
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for item in &items {
-        groups.entry(item.kind.clone()).or_default().push(clip_chars(item.content.trim(), 200));
+        groups
+            .entry(item.kind.clone())
+            .or_default()
+            .push(clip_chars(item.content.trim(), 200));
     }
     let labels = [
         ("preference", "偏好", "preferences"),
@@ -359,9 +415,13 @@ pub fn rebuild_profile(conn: &Connection, scope: &str) -> Result<(), String> {
     let summary = if lines.is_empty() {
         String::new()
     } else {
-        clip_bytes(&format!("【个人画像】\n{}", lines.join("\n")), PROFILE_MAX_BYTES)
+        clip_bytes(
+            &format!("【个人画像】\n{}", lines.join("\n")),
+            PROFILE_MAX_BYTES,
+        )
     };
-    let fields_json = serde_json::to_string(&Value::Object(fields)).unwrap_or_else(|_| "{}".to_string());
+    let fields_json =
+        serde_json::to_string(&Value::Object(fields)).unwrap_or_else(|_| "{}".to_string());
     memory_store::upsert_profile(conn, scope, &fields_json, &summary)
 }
 
@@ -414,7 +474,11 @@ fn setting_value(conn: &Connection, key: &str) -> Option<String> {
 
 fn disabled_value(value: Option<String>) -> bool {
     matches!(
-        value.unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        value
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
         "0" | "false" | "off" | "disabled" | "no"
     )
 }
@@ -425,7 +489,10 @@ pub fn injection_enabled(conn: &Connection, scope: &str) -> bool {
         return false;
     }
     if let Some(project_id) = scope.strip_prefix("project:") {
-        if disabled_value(setting_value(conn, &format!("memory.inject.project.{project_id}"))) {
+        if disabled_value(setting_value(
+            conn,
+            &format!("memory.inject.project.{project_id}"),
+        )) {
             return false;
         }
     }
@@ -437,7 +504,10 @@ pub fn injection_enabled_for_session(conn: &Connection, session_id: &str, scope:
     if !injection_enabled(conn, scope) {
         return false;
     }
-    !disabled_value(setting_value(conn, &format!("memory.inject.session.{session_id}")))
+    !disabled_value(setting_value(
+        conn,
+        &format!("memory.inject.session.{session_id}"),
+    ))
 }
 
 /// 自动抽取总开关（后台任务）；手动沉淀不受此开关阻挡。
@@ -445,7 +515,12 @@ pub fn extraction_enabled(conn: &Connection) -> bool {
     !disabled_value(setting_value(conn, "memory.extract.enabled"))
 }
 
-fn rank_memories(conn: &Connection, scope: &str, query: &str, top_k: usize) -> Result<Vec<MemoryItem>, String> {
+fn rank_memories(
+    conn: &Connection,
+    scope: &str,
+    query: &str,
+    top_k: usize,
+) -> Result<Vec<MemoryItem>, String> {
     let items = memory_store::list(conn, Some(scope), None, Some("active"), 500)?;
     let normalized_query = normalize_for_match(query);
     let terms: Vec<String> = query
@@ -483,7 +558,11 @@ fn rank_memories(conn: &Connection, scope: &str, query: &str, top_k: usize) -> R
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| right.1.updated_at.cmp(&left.1.updated_at))
     });
-    let result: Vec<MemoryItem> = scored.into_iter().take(top_k).map(|(_, item)| item).collect();
+    let result: Vec<MemoryItem> = scored
+        .into_iter()
+        .take(top_k)
+        .map(|(_, item)| item)
+        .collect();
     for item in &result {
         let _ = memory_store::touch_access(conn, &item.id);
     }
@@ -543,7 +622,10 @@ pub fn build_memory_context_for_session(
     prompt: &str,
 ) -> Result<String, String> {
     let query = prompt.rsplit("\n\n").next().unwrap_or(prompt).trim();
-    let project_scope = session.project_id.as_ref().map(|id| format!("project:{id}"));
+    let project_scope = session
+        .project_id
+        .as_ref()
+        .map(|id| format!("project:{id}"));
     let scope = project_scope.as_deref().unwrap_or("global");
     if !injection_enabled_for_session(conn, &session.id, scope) {
         return Ok(String::new());
@@ -590,8 +672,12 @@ pub fn ensure_memory_library(conn: &Connection, data_root: &Path) -> Result<Stri
 }
 
 fn read_provider_secrets() -> BTreeMap<String, String> {
-    let Ok(dir) = crate::storage_layout::category("secrets") else { return BTreeMap::new(); };
-    let Ok(text) = std::fs::read_to_string(dir.join("secrets.json")) else { return BTreeMap::new(); };
+    let Ok(dir) = crate::storage_layout::category("secrets") else {
+        return BTreeMap::new();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("secrets.json")) else {
+        return BTreeMap::new();
+    };
     serde_json::from_str(&text).unwrap_or_default()
 }
 
@@ -602,7 +688,11 @@ struct ModelChannel {
     model_id: String,
 }
 
-fn resolve_model_channel(conn: &Connection, provider_id: &str, model_id: &str) -> Result<ModelChannel, String> {
+fn resolve_model_channel(
+    conn: &Connection,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<ModelChannel, String> {
     let (protocol, disabled): (String, i64) = conn
         .query_row(
             "SELECT protocol, disabled FROM provider WHERE id=?1",
@@ -639,12 +729,18 @@ fn resolve_model_channel(conn: &Connection, provider_id: &str, model_id: &str) -
         let rows = stmt
             .query_map([provider_id], |row| row.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
     };
     let secrets = read_provider_secrets();
     let api_key = key_refs
         .iter()
-        .find_map(|reference| secrets.get(reference).cloned().filter(|value| !value.trim().is_empty()))
+        .find_map(|reference| {
+            secrets
+                .get(reference)
+                .cloned()
+                .filter(|value| !value.trim().is_empty())
+        })
         .ok_or_else(|| "MEMORY_MODEL_UNAVAILABLE：供应商没有可用的启用密钥".to_string())?;
     if api_key.contains(['\r', '\n']) {
         return Err("MEMORY_MODEL_UNAVAILABLE：密钥含无效字符".into());
@@ -670,13 +766,21 @@ fn model_response_text(protocol: &str, value: &Value) -> Option<String> {
             .join("");
         (!text.trim().is_empty()).then_some(text)
     } else {
-        let content = value.pointer("/choices/0/message/content").and_then(Value::as_str)
+        let content = value
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
             .or_else(|| value.pointer("/choices/0/text").and_then(Value::as_str))?;
         (!content.trim().is_empty()).then(|| content.to_string())
     }
 }
 
-fn call_extraction_model(protocol: &str, url: &str, api_key: &str, model_id: &str, conversation: &str) -> Result<String, String> {
+fn call_extraction_model(
+    protocol: &str,
+    url: &str,
+    api_key: &str,
+    model_id: &str,
+    conversation: &str,
+) -> Result<String, String> {
     let body = if protocol == "anthropic" {
         json!({
             "model": model_id,
@@ -724,18 +828,25 @@ fn call_extraction_model(protocol: &str, url: &str, api_key: &str, model_id: &st
         }
         Err(error) => return Err(format!("MEMORY_MODEL_UNAVAILABLE：{error}")),
     };
-    let text = response.into_string().map_err(|error| format!("MEMORY_MODEL_INVALID：{error}"))?;
+    let text = response
+        .into_string()
+        .map_err(|error| format!("MEMORY_MODEL_INVALID：{error}"))?;
     let value = serde_json::from_str::<Value>(&text)
         .map_err(|_| "MEMORY_MODEL_INVALID：模型响应不是 JSON".to_string())?;
     model_response_text(protocol, &value)
         .ok_or_else(|| "MEMORY_MODEL_INVALID：模型响应缺少文本正文".to_string())
 }
 
-fn extraction_messages(conn: &Connection, session_id: &str, limit: i64) -> Result<Vec<(String, String)>, String> {
+fn extraction_messages(
+    conn: &Connection,
+    session_id: &str,
+    limit: i64,
+) -> Result<Vec<(String, String)>, String> {
     // Match platform history ordering, including messages with equal timestamps.
     // Legacy messages without a lifecycle row stay eligible.
-    let mut stmt = conn.prepare(
-        "SELECT m.role, m.content FROM message m
+    let mut stmt = conn
+        .prepare(
+            "SELECT m.role, m.content FROM message m
          LEFT JOIN platform_turn_lifecycle turn ON turn.sessionId=m.sessionId
             AND turn.turnId=CASE WHEN m.role='user' THEN m.id ELSE (
                 SELECT u.id FROM message u
@@ -746,10 +857,16 @@ fn extraction_messages(conn: &Connection, session_id: &str, limit: i64) -> Resul
          WHERE m.sessionId=?1 AND m.role IN ('user','assistant')
             AND (turn.state IS NULL OR turn.state='completed')
          ORDER BY m.createdAt DESC, m.rowid DESC LIMIT ?2",
-    ).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map(rusqlite::params![session_id, limit], |row| Ok((row.get(0)?, row.get(1)?)))
+        )
         .map_err(|e| e.to_string())?;
-    let mut messages = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params![session_id, limit], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut messages = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     messages.reverse();
     Ok(messages)
 }
@@ -760,9 +877,11 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
     let (project_id, provider_id, model_id) = {
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        if !extraction_enabled(conn) { return Ok(MergeReport::default()); }
-        let (project_id, provider_id, model_id): (Option<String>, Option<String>, Option<String>) = conn
-            .query_row(
+        if !extraction_enabled(conn) {
+            return Ok(MergeReport::default());
+        }
+        let (project_id, provider_id, model_id): (Option<String>, Option<String>, Option<String>) =
+            conn.query_row(
                 "SELECT projectId, providerId, modelId FROM session WHERE id=?1",
                 [session_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -788,7 +907,11 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
 
     let mut conversation = String::new();
     for (role, content) in messages {
-        let piece = format!("{}：{}\n", if role == "user" { "用户" } else { "助手" }, clip_chars(&content, 4000));
+        let piece = format!(
+            "{}：{}\n",
+            if role == "user" { "用户" } else { "助手" },
+            clip_chars(&content, 4000)
+        );
         if conversation.len() + piece.len() > MAX_CONVERSATION_BYTES {
             break;
         }
@@ -809,51 +932,76 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
     )?;
     let extracted = parse_extraction(&raw);
     if extracted.is_empty() {
-        if json_region(&raw) == "[]" { return Ok(MergeReport::default()); }
+        if json_region(&raw) == "[]" {
+            return Ok(MergeReport::default());
+        }
         return Err("MEMORY_EXTRACTION_INVALID：模型未返回可解析的记忆".into());
     }
 
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let tx = conn.unchecked_transaction().map_err(|e|e.to_string())?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let report = merge_routed(&tx, project_id.as_deref(), &extracted, Some(session_id))?;
-    tx.commit().map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     sync_personal(conn)?;
     Ok(report)
 }
 
 /// 单轮抽取结果按每条的个人/项目范围路由；旧输出保守留项目。
-pub fn merge_routed(conn:&Connection, project_id:Option<&str>, items:&[Extracted], source_ref:Option<&str>) -> Result<MergeReport,String> {
+pub fn merge_routed(
+    conn: &Connection,
+    project_id: Option<&str>,
+    items: &[Extracted],
+    source_ref: Option<&str>,
+) -> Result<MergeReport, String> {
     let mut total = MergeReport::default();
     let mut scopes = HashSet::new();
     for item in items {
-        let scope = if item.memory_scope == "personal" { "global".to_string() } else {
-            project_id.map(|p|format!("project:{p}")).unwrap_or_else(||"global".into())
+        let scope = if item.memory_scope == "personal" {
+            "global".to_string()
+        } else {
+            project_id
+                .map(|p| format!("project:{p}"))
+                .unwrap_or_else(|| "global".into())
         };
-        let r = merge(conn,&scope,std::slice::from_ref(item),"session",source_ref)?;
-        total.added += r.added; total.updated += r.updated; total.superseded += r.superseded; total.skipped += r.skipped;
+        let r = merge(
+            conn,
+            &scope,
+            std::slice::from_ref(item),
+            "session",
+            source_ref,
+        )?;
+        total.added += r.added;
+        total.updated += r.updated;
+        total.superseded += r.superseded;
+        total.skipped += r.skipped;
         scopes.insert(scope);
     }
-    for scope in scopes { rebuild_profile(conn,&scope)?; }
+    for scope in scopes {
+        rebuild_profile(conn, &scope)?;
+    }
     Ok(total)
 }
 
 /// 同步的是global镜像，绝不导出任何project记录。
-pub fn sync_personal(conn:&Connection) -> Result<usize,String> {
-    let root=crate::storage_layout::root()?;
-    sync_personal_at(conn,&root)
+pub fn sync_personal(conn: &Connection) -> Result<usize, String> {
+    let root = crate::storage_layout::root()?;
+    sync_personal_at(conn, &root)
 }
-pub fn sync_personal_at(conn:&Connection,root:&Path) -> Result<usize,String> {
-    let id=ensure_memory_library(conn,root)?;
-    crate::commands::knowledge::memory_sync::sync(conn,&id).map_err(|e|format!("MEMORY_SYNC_FAILED：数据库已保存，个人知识库尚未同步，请刷新重试：{e}"))
+pub fn sync_personal_at(conn: &Connection, root: &Path) -> Result<usize, String> {
+    let id = ensure_memory_library(conn, root)?;
+    crate::commands::knowledge::memory_sync::sync(conn, &id).map_err(|e| {
+        format!("MEMORY_SYNC_FAILED：数据库已保存，个人知识库尚未同步，请刷新重试：{e}")
+    })
 }
 
 /// BUG016-MEM：启动阶段更新个人镜像与索引，语义工作由调用方统一调度。
 /// 此接口不探测模型、不初始化/调用 ONNX，不启线程或入队。
 pub(crate) fn sync_personal_metadata_at(conn: &Connection, root: &Path) -> Result<usize, String> {
     let id = ensure_memory_library(conn, root)?;
-    crate::commands::knowledge::memory_sync::sync_metadata(conn, &id)
-        .map_err(|e| format!("MEMORY_SYNC_FAILED：数据库已保存，个人知识库尚未同步，请刷新重试：{e}"))
+    crate::commands::knowledge::memory_sync::sync_metadata(conn, &id).map_err(|e| {
+        format!("MEMORY_SYNC_FAILED：数据库已保存，个人知识库尚未同步，请刷新重试：{e}")
+    })
 }
 
 #[cfg(test)]
@@ -887,86 +1035,186 @@ mod scope_fix_tests {
                     ('other','foreign','accepted','epoch','scope','hash',20,20);",
         ).unwrap();
         let rows = extraction_messages(&conn, "s", 4).unwrap();
-        assert_eq!(rows.iter().map(|(role, text)| (role.as_str(), text.as_str())).collect::<Vec<_>>(), vec![
-            ("user", "legacy user"), ("assistant", "legacy answer"),
-            ("user", "completed user"), ("assistant", "completed answer"),
-        ]);
-        assert_eq!(extraction_messages(&conn, "s", 1).unwrap(), vec![("assistant".into(), "completed answer".into())]);
+        assert_eq!(
+            rows.iter()
+                .map(|(role, text)| (role.as_str(), text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("user", "legacy user"),
+                ("assistant", "legacy answer"),
+                ("user", "completed user"),
+                ("assistant", "completed answer"),
+            ]
+        );
+        assert_eq!(
+            extraction_messages(&conn, "s", 1).unwrap(),
+            vec![("assistant".into(), "completed answer".into())]
+        );
         assert!(extraction_messages(&conn, "other", 4).unwrap().is_empty());
     }
 
-    struct Fixture { c:Connection, root:std::path::PathBuf }
+    struct Fixture {
+        c: Connection,
+        root: std::path::PathBuf,
+    }
     impl Fixture {
-        fn new()->Self {
-            let c=Connection::open_in_memory().unwrap();
+        fn new() -> Self {
+            let c = Connection::open_in_memory().unwrap();
             c.execute_batch("CREATE TABLE schema_version(version INTEGER PRIMARY KEY,appliedAt INTEGER); CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,name TEXT,sourceKind TEXT,sourceRef TEXT,revision INTEGER,enabled INTEGER,createdAt INTEGER); CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT,contentHash TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId),UNIQUE(libraryId,relativeUri));").unwrap();
             memory_store::ensure_schema(&c).unwrap();
             crate::commands::kb_index::migrate_cr030_knowledge_index(&c).unwrap();
-            let root=std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("nc-memory-test-{}",uuid::Uuid::new_v4()));
+            let root = std::fs::canonicalize(std::env::temp_dir())
+                .unwrap()
+                .join(format!("nc-memory-test-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&root).unwrap();
-            Self{c,root}
+            Self { c, root }
         }
         fn sync(&self) {
             self.sync_with(sync_personal_at);
         }
         fn sync_with(&self, sync: fn(&Connection, &Path) -> Result<usize, String>) -> usize {
             for _ in 0..200 {
-                match sync(&self.c,&self.root) {
-                    Ok(count)=>return count,
-                    Err(e) if e.contains("MEMORY_SYNC_BUSY")=>std::thread::sleep(std::time::Duration::from_millis(25)),
-                    Err(e)=>panic!("{e}"),
+                match sync(&self.c, &self.root) {
+                    Ok(count) => return count,
+                    Err(e) if e.contains("MEMORY_SYNC_BUSY") => {
+                        std::thread::sleep(std::time::Duration::from_millis(25))
+                    }
+                    Err(e) => panic!("{e}"),
                 }
             }
             panic!("memory file lock remained busy");
         }
     }
-    impl Drop for Fixture {fn drop(&mut self){
-        // 此测试唯一生成的绝对临时目录，已核验归属才清理。
-        let temp=std::fs::canonicalize(std::env::temp_dir()).unwrap();
-        if self.root.starts_with(&temp)&&self.root.file_name().unwrap().to_string_lossy().starts_with("nc-memory-test-") {let _=std::fs::remove_dir_all(&self.root);}
-    }}
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // 此测试唯一生成的绝对临时目录，已核验归属才清理。
+            let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+            if self.root.starts_with(&temp)
+                && self
+                    .root
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("nc-memory-test-")
+            {
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+    }
     #[test]
     fn mixed_extraction_routes_personal_and_project_without_promoting_legacy() {
-        let f=Fixture::new();
-        let items=parse_extraction(r#"[{"kind":"preference","memoryScope":"personal","memKey":"reply","content":"用户偏好简洁中文回复"},{"kind":"decision","memoryScope":"project","memKey":"db","content":"项目A使用SQLite"},{"kind":"fact","content":"旧输出未标注范围"}]"#);
-        assert_eq!(items.len(),3);
-        let r=merge_routed(&f.c,Some("a"),&items,None).unwrap();assert_eq!(r.added,3);
-        assert_eq!(memory_store::list(&f.c,Some("global"),None,Some("active"),100).unwrap().len(),1);
-        assert_eq!(memory_store::list(&f.c,Some("project:a"),None,Some("active"),100).unwrap().len(),2);
-        assert!(memory_store::list(&f.c,Some("project:b"),None,Some("active"),100).unwrap().is_empty());
+        let f = Fixture::new();
+        let items = parse_extraction(
+            r#"[{"kind":"preference","memoryScope":"personal","memKey":"reply","content":"用户偏好简洁中文回复"},{"kind":"decision","memoryScope":"project","memKey":"db","content":"项目A使用SQLite"},{"kind":"fact","content":"旧输出未标注范围"}]"#,
+        );
+        assert_eq!(items.len(), 3);
+        let r = merge_routed(&f.c, Some("a"), &items, None).unwrap();
+        assert_eq!(r.added, 3);
+        assert_eq!(
+            memory_store::list(&f.c, Some("global"), None, Some("active"), 100)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            memory_store::list(&f.c, Some("project:a"), None, Some("active"), 100)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            memory_store::list(&f.c, Some("project:b"), None, Some("active"), 100)
+                .unwrap()
+                .is_empty()
+        );
     }
     #[test]
     fn personal_markdown_index_update_delete_roundtrip_and_project_exclusion() {
-        let f=Fixture::new();
-        let items=parse_extraction(r#"[{"kind":"preference","memoryScope":"personal","memKey":"reply","content":"用户偏好简洁中文回复"},{"kind":"decision","memoryScope":"project","content":"项目隔离秘密SQLite"}]"#);
-        merge_routed(&f.c,Some("a"),&items,None).unwrap();f.sync();f.sync();
-        let id=ensure_memory_library(&f.c,&f.root).unwrap();
-        let active=memory_store::list(&f.c,Some("global"),None,Some("active"),10).unwrap();
-        let path=f.root.join("knowledge/memory/记忆").join(format!("nc-memory-{}.md",active[0].id));
-        let original=std::fs::read_to_string(&path).unwrap();assert!(original.contains("简洁中文"));assert!(!original.contains("项目隔离秘密"));
-        let count:i64=f.c.query_row("SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1",[&id],|r|r.get(0)).unwrap();assert_eq!(count,2);
-        let query=crate::commands::kb_index::parse_query("简洁中文").unwrap();
-        let (hits,_)=crate::commands::kb_index::search_library(&f.c,&id,&query).unwrap();assert!(!hits.is_empty());
-        memory_store::update_content(&f.c,&active[0].id,"用户偏好详细中文回复",None).unwrap();rebuild_profile(&f.c,"global").unwrap();f.sync();
-        let updated=std::fs::read_to_string(&path).unwrap();assert!(updated.contains("详细中文"));assert!(!updated.contains("简洁中文"));
-        memory_store::soft_delete(&f.c,&active[0].id).unwrap();rebuild_profile(&f.c,"global").unwrap();f.sync();assert!(!path.exists());assert!(memory_store::get_profile(&f.c,"global").unwrap().summary.is_empty());
-        let count:i64=f.c.query_row("SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1",[&id],|r|r.get(0)).unwrap();assert_eq!(count,1);
-        memory_store::hard_delete(&f.c,&active[0].id).unwrap();f.sync();assert!(!path.exists());
+        let f = Fixture::new();
+        let items = parse_extraction(
+            r#"[{"kind":"preference","memoryScope":"personal","memKey":"reply","content":"用户偏好简洁中文回复"},{"kind":"decision","memoryScope":"project","content":"项目隔离秘密SQLite"}]"#,
+        );
+        merge_routed(&f.c, Some("a"), &items, None).unwrap();
+        f.sync();
+        f.sync();
+        let id = ensure_memory_library(&f.c, &f.root).unwrap();
+        let active = memory_store::list(&f.c, Some("global"), None, Some("active"), 10).unwrap();
+        let path = f
+            .root
+            .join("knowledge/memory/记忆")
+            .join(format!("nc-memory-{}.md", active[0].id));
+        let original = std::fs::read_to_string(&path).unwrap();
+        assert!(original.contains("简洁中文"));
+        assert!(!original.contains("项目隔离秘密"));
+        let count: i64 =
+            f.c.query_row(
+                "SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        let query = crate::commands::kb_index::parse_query("简洁中文").unwrap();
+        let (hits, _) = crate::commands::kb_index::search_library(&f.c, &id, &query).unwrap();
+        assert!(!hits.is_empty());
+        memory_store::update_content(&f.c, &active[0].id, "用户偏好详细中文回复", None).unwrap();
+        rebuild_profile(&f.c, "global").unwrap();
+        f.sync();
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("详细中文"));
+        assert!(!updated.contains("简洁中文"));
+        memory_store::soft_delete(&f.c, &active[0].id).unwrap();
+        rebuild_profile(&f.c, "global").unwrap();
+        f.sync();
+        assert!(!path.exists());
+        assert!(memory_store::get_profile(&f.c, "global")
+            .unwrap()
+            .summary
+            .is_empty());
+        let count: i64 =
+            f.c.query_row(
+                "SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        memory_store::hard_delete(&f.c, &active[0].id).unwrap();
+        f.sync();
+        assert!(!path.exists());
     }
     #[test]
     fn same_keys_are_not_merged_across_scopes() {
-        let f=Fixture::new();let mut i=parse_extraction(r#"[{"kind":"preference","memKey":"style","content":"fixture"}]"#).remove(0);
-        merge(&f.c,"global",std::slice::from_ref(&i),"manual",None).unwrap();i.content="project fixture".into();
-        merge(&f.c,"project:a",&[i],"manual",None).unwrap();
-        assert_eq!(memory_store::find_by_key(&f.c,"global","preference","style").unwrap().unwrap().content,"fixture");
-        assert_eq!(memory_store::find_by_key(&f.c,"project:a","preference","style").unwrap().unwrap().content,"project fixture");
+        let f = Fixture::new();
+        let mut i =
+            parse_extraction(r#"[{"kind":"preference","memKey":"style","content":"fixture"}]"#)
+                .remove(0);
+        merge(&f.c, "global", std::slice::from_ref(&i), "manual", None).unwrap();
+        i.content = "project fixture".into();
+        merge(&f.c, "project:a", &[i], "manual", None).unwrap();
+        assert_eq!(
+            memory_store::find_by_key(&f.c, "global", "preference", "style")
+                .unwrap()
+                .unwrap()
+                .content,
+            "fixture"
+        );
+        assert_eq!(
+            memory_store::find_by_key(&f.c, "project:a", "preference", "style")
+                .unwrap()
+                .unwrap()
+                .content,
+            "project fixture"
+        );
     }
 
     #[test]
     fn metadata_sync_persists_personal_notes_and_cleans_stale_revisions_without_model() {
         let f = Fixture::new();
         f.c.execute_batch("CREATE TABLE kb_embed(libraryId TEXT,noteId TEXT,chunkKey TEXT,sourcePath TEXT,revision TEXT,modelId TEXT,modelVersion TEXT,dim INTEGER,vector BLOB,preview TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId,chunkKey));").unwrap();
-        let items = parse_extraction(r#"[{"kind":"preference","memoryScope":"personal","memKey":"reply","content":"元数据测试偏好简洁中文"},{"kind":"decision","memoryScope":"project","content":"项目隔离测试内容"}]"#);
+        let items = parse_extraction(
+            r#"[{"kind":"preference","memoryScope":"personal","memKey":"reply","content":"元数据测试偏好简洁中文"},{"kind":"decision","memoryScope":"project","content":"项目隔离测试内容"}]"#,
+        );
         merge_routed(&f.c, Some("metadata-test"), &items, None).unwrap();
         assert_eq!(f.sync_with(sync_personal_metadata_at), 2);
         let library = ensure_memory_library(&f.c, &f.root).unwrap();
@@ -976,38 +1224,79 @@ mod scope_fix_tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("元数据测试偏好简洁中文"));
         assert!(!text.contains("项目隔离测试内容"));
-        assert!(std::fs::read_to_string(f.root.join("knowledge/memory/画像/nc-memory-profile.md")).unwrap().contains("元数据测试偏好简洁中文"));
+        assert!(
+            std::fs::read_to_string(f.root.join("knowledge/memory/画像/nc-memory-profile.md"))
+                .unwrap()
+                .contains("元数据测试偏好简洁中文")
+        );
         let (note, hash): (String, String) = f.c.query_row(
             "SELECT noteId,contentHash FROM knowledge_note_index WHERE libraryId=?1 AND relativeUri=?2",
             rusqlite::params![library, rel], |r| Ok((r.get(0)?, r.get(1)?)),
         ).unwrap();
-        let count: i64 = f.c.query_row("SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1", [&library], |r| r.get(0)).unwrap();
+        let count: i64 =
+            f.c.query_row(
+                "SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1",
+                [&library],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 2, "个人索引只包含个人记忆和画像");
         let query = crate::commands::kb_index::parse_query("元数据测试").unwrap();
-        assert!(!crate::commands::kb_index::search_library(&f.c, &library, &query).unwrap().0.is_empty());
+        assert!(
+            !crate::commands::kb_index::search_library(&f.c, &library, &query)
+                .unwrap()
+                .0
+                .is_empty()
+        );
         f.c.execute(
             "INSERT INTO kb_embed(libraryId,noteId,chunkKey,revision,vector) VALUES (?1,?2,'current',?3,X'0102'),(?1,?2,'stale','old-revision',X'03'),(?1,'removed-note','orphan','old-revision',X'04'),('other-library','other-note','other','old-revision',X'05')",
             rusqlite::params![library, note, hash],
         ).unwrap();
         assert_eq!(f.sync_with(sync_personal_metadata_at), 2);
-        let rows: i64 = f.c.query_row("SELECT COUNT(*) FROM kb_embed", [], |r| r.get(0)).unwrap();
+        let rows: i64 =
+            f.c.query_row("SELECT COUNT(*) FROM kb_embed", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(rows, 2, "清理过期/已删除笔记的向量，保留有效向量和其他库");
-        let vector: Vec<u8> = f.c.query_row("SELECT vector FROM kb_embed WHERE libraryId=?1 AND chunkKey='current'", [&library], |r| r.get(0)).unwrap();
+        let vector: Vec<u8> =
+            f.c.query_row(
+                "SELECT vector FROM kb_embed WHERE libraryId=?1 AND chunkKey='current'",
+                [&library],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(vector, vec![1u8, 2]);
         memory_store::update_content(&f.c, &active[0].id, "元数据测试偏好详细中文", None).unwrap();
         rebuild_profile(&f.c, "global").unwrap();
         f.sync_with(sync_personal_metadata_at);
         assert!(std::fs::read_to_string(&path).unwrap().contains("详细中文"));
-        let rows: i64 = f.c.query_row("SELECT COUNT(*) FROM kb_embed WHERE libraryId=?1", [&library], |r| r.get(0)).unwrap();
+        let rows: i64 =
+            f.c.query_row(
+                "SELECT COUNT(*) FROM kb_embed WHERE libraryId=?1",
+                [&library],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(rows, 0, "修改正文后清理旧revision且不补建向量");
         f.c.execute("INSERT INTO kb_embed(libraryId,noteId,chunkKey,revision) SELECT libraryId,noteId,'before-delete',contentHash FROM knowledge_note_index WHERE libraryId=?1 AND noteId=?2", rusqlite::params![library, note]).unwrap();
         memory_store::soft_delete(&f.c, &active[0].id).unwrap();
         rebuild_profile(&f.c, "global").unwrap();
         assert_eq!(f.sync_with(sync_personal_metadata_at), 1);
         assert!(!path.exists());
-        let rows: i64 = f.c.query_row("SELECT COUNT(*) FROM kb_embed WHERE libraryId=?1", [&library], |r| r.get(0)).unwrap();
+        let rows: i64 =
+            f.c.query_row(
+                "SELECT COUNT(*) FROM kb_embed WHERE libraryId=?1",
+                [&library],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(rows, 0);
-        let count: i64 = f.c.query_row("SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1", [&library], |r| r.get(0)).unwrap();
+        let count: i64 =
+            f.c.query_row(
+                "SELECT COUNT(*) FROM knowledge_note_index WHERE libraryId=?1",
+                [&library],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 1);
     }
 }

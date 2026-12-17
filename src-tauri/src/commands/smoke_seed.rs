@@ -7,7 +7,10 @@ pub fn smoke_seed_chat_demo(session_id: String) -> Result<serde_json::Value, Str
     super::chat::require_user_session(conn, &session_id)?;
     let now = crate::models::now_ms();
     let mut n: i64 = 0;
-    let mut insert = |role: &str, content: &str, meta: Option<serde_json::Value>| -> Result<(), String> {
+    let mut insert = |role: &str,
+                      content: &str,
+                      meta: Option<serde_json::Value>|
+     -> Result<(), String> {
         conn.execute(
             "INSERT INTO message (id, sessionId, role, content, metaJson, createdAt) VALUES (?1,?2,?3,?4,?5,?6)",
             rusqlite::params![
@@ -24,7 +27,11 @@ pub fn smoke_seed_chat_demo(session_id: String) -> Result<serde_json::Value, Str
         Ok(())
     };
 
-    insert("user", "帮我看看这段代码，并显示运行结果图片、关联文件", None)?;
+    insert(
+        "user",
+        "帮我看看这段代码，并显示运行结果图片、关联文件",
+        None,
+    )?;
     insert(
         "system",
         "",

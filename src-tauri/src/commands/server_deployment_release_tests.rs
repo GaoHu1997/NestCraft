@@ -323,7 +323,9 @@ fn stdio_registration_matrix_child() {
     assert_eq!(runner.hash, hash);
     assert_eq!(runner.architecture, "x86_64");
     assert_eq!(RUNNERS.get().unwrap().lock().unwrap().len(), 1);
-    initialize_once(Product, false, || panic!("registered release must be idempotent"));
+    initialize_once(Product, false, || {
+        panic!("registered release must be idempotent")
+    });
     initialize_host(Product);
     initialize_stdio(Product, false);
     assert_eq!(RUNNERS.get().unwrap().lock().unwrap().len(), 1);

@@ -39,14 +39,22 @@ pub(super) struct Kimi;
 impl Kimi {
     pub fn open(cwd: &str, native: Option<&str>) -> Call {
         match native {
-            Some(session) => Call::new("session/resume", json!({"cwd":cwd,"mcpServers":[],"sessionId":session})),
+            Some(session) => Call::new(
+                "session/resume",
+                json!({"cwd":cwd,"mcpServers":[],"sessionId":session}),
+            ),
             None => acp_new(cwd),
         }
     }
 
     pub fn configuration(native: &str, model: &str, effort: Option<&str>, mode: &str) -> Vec<Call> {
-        let mut calls = vec![acp_configuration(native,"model",model),acp_configuration(native,"mode",mode)];
-        if let Some(effort) = effort { calls.push(acp_configuration(native,"thinking",effort)); }
+        let mut calls = vec![
+            acp_configuration(native, "model", model),
+            acp_configuration(native, "mode", mode),
+        ];
+        if let Some(effort) = effort {
+            calls.push(acp_configuration(native, "thinking", effort));
+        }
         calls
     }
 }

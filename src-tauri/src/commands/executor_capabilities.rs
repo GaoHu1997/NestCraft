@@ -177,7 +177,8 @@ pub(crate) fn configuration_model_apis(id: &str) -> Result<BTreeSet<ModelApi>, S
             ModelApi::OpenaiChatCompletions,
             ModelApi::OpenaiResponses,
             ModelApi::AnthropicMessages,
-        ].into()),
+        ]
+        .into()),
         // 原生认证、原生模型目录不等于工作台三种模型 API 中的任意一种。
         "antigravity" => Err("executorCancelled：Antigravity 不在本次范围内".into()),
         "zcode" => Err("executorRetired：ZCode 已从执行器目录移除".into()),
@@ -187,32 +188,46 @@ pub(crate) fn configuration_model_apis(id: &str) -> Result<BTreeSet<ModelApi>, S
 
 pub(crate) fn configuration_permissions(id: &str) -> Result<Vec<PermissionOption>, String> {
     configuration_model_apis(id)?;
-    Ok(vec![PermissionOption {
-        id: "default".into(),
-        native_id: match id {
-            "dsh" => "workspace-write",
-            "kimi" => "default",
-            _ => "build",
-        }.into(),
-        name: "逐次审批".into(),
-        description: if id == "dsh" {
-            "保留工作区写入边界；需要授权的工具操作逐次确认。"
-        } else {
-            "需要授权的工具操作逐次确认。"
-        }.into(),
-    }])
+    // CR-162：按 ccgui 的 provider 门控给出逐 CLI 权限选项。
+    // 无头 CLI 统一三档：默认模式 / 代理模式 / 全自动（ccgui 的 default / acceptEdits / bypassPermissions）。
+    let option = |id: &str, native_id: &str, name: &str, description: &str| PermissionOption {
+        id: id.into(),
+        native_id: native_id.into(),
+        name: name.into(),
+        description: description.into(),
+    };
+    Ok(match id {
+        "mimo" => vec![
+            option("default", "build", "默认模式", "需要手动确认每个操作，适合谨慎使用"),
+            option("agent", "build", "代理模式", "自动接受文件创建/编辑，减少确认步骤"),
+            option("full", "build", "全自动", "完全自动化，绕过所有权限检查【谨慎使用】"),
+        ],
+        "kimi" => vec![
+            option("default", "default", "默认模式", "需要手动确认每个操作，适合谨慎使用"),
+            option("agent", "yolo", "代理模式", "自动接受文件创建/编辑，减少确认步骤"),
+            option("full", "auto", "全自动", "完全自动化，绕过所有权限检查【谨慎使用】"),
+        ],
+        "dsh" => vec![
+            option("default", "workspace-write", "默认模式", "需要手动确认每个操作，适合谨慎使用"),
+            option("agent", "workspace-write-allow", "代理模式", "自动接受文件创建/编辑，减少确认步骤"),
+            option("full", "danger-full-access", "全自动", "完全自动化，绕过所有权限检查【谨慎使用】"),
+        ],
+        _ => return Err("unknownExternalExecutor".into()),
+    })
 }
 
 pub(crate) fn validate_configuration_permission(
-    id: &str, permission: Option<&str>,
+    id: &str,
+    permission: Option<&str>,
 ) -> Result<Option<String>, String> {
     let selected = permission.unwrap_or("default");
-    configuration_permissions(id)?.into_iter()
+    let option = configuration_permissions(id)?
+        .into_iter()
         .find(|option| option.id == selected)
         .ok_or_else(|| "permissionUnavailable：该执行器不支持所选权限模式".to_string())?;
     Ok(match id {
         "mimo" => Some("build".into()),
-        "kimi" => Some("default".into()),
+        "kimi" => Some(option.native_id),
         _ => None,
     })
 }
@@ -227,29 +242,63 @@ fn candidate_api(provider: &Provider, protocol: &str) -> Option<ModelApi> {
 }
 
 fn configured_efforts(id: &str, efforts: &EffortMap) -> EffortMap {
-    efforts.iter().filter(|(level, value)| {
-        !level.is_empty() && !level.chars().any(char::is_control)
-            && (id != "dsh" || matches!(level.as_str(), "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
-            && (id != "kimi" || value.as_deref().unwrap_or("off") == "off"
-                || matches!(value.as_deref(), Some("low" | "medium" | "high" | "xhigh" | "max")))
-            && (id != "mimo" || !level.contains('/'))
-            && value.as_ref().is_none_or(|value| !value.is_empty() && !value.chars().any(char::is_control))
-    }).map(|(key, value)| (key.clone(), value.clone())).collect()
+    efforts
+        .iter()
+        .filter(|(level, value)| {
+            !level.is_empty()
+                && !level.chars().any(char::is_control)
+                && (id != "dsh"
+                    || matches!(
+                        level.as_str(),
+                        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                    ))
+                && (id != "kimi"
+                    || value.as_deref().unwrap_or("off") == "off"
+                    || matches!(
+                        value.as_deref(),
+                        Some("low" | "medium" | "high" | "xhigh" | "max")
+                    ))
+                && (id != "mimo" || !level.contains('/'))
+                && value
+                    .as_ref()
+                    .is_none_or(|value| !value.is_empty() && !value.chars().any(char::is_control))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 fn route_configuration_api(
-    conn: &Connection, providers: &[Provider], model_id: &str, protocol: &str,
+    conn: &Connection,
+    providers: &[Provider],
+    model_id: &str,
+    protocol: &str,
 ) -> Result<ModelApi, String> {
     let group_id = model_routing::parse_model_id(model_id, protocol)?;
-    let group = model_routing::config_for(conn)?.groups.into_iter()
-        .find(|group| group.id == group_id).ok_or("routeGroupMissing")?;
+    let group = model_routing::config_for(conn)?
+        .groups
+        .into_iter()
+        .find(|group| group.id == group_id)
+        .ok_or("routeGroupMissing")?;
     let mut selected = None;
-    for member in group.members {
-        let Some(provider) = providers.iter().find(|provider| provider.id == member.provider_id) else { continue; };
-        let Some(api) = candidate_api(provider, protocol) else { continue; };
-        if model_route::resolve_for_model_api(providers, &member.provider_id, api, &member.model_id).is_err() { continue; }
+    for member in group.all_members() {
+        let Some(provider) = providers
+            .iter()
+            .find(|provider| provider.id == member.provider_id)
+        else {
+            continue;
+        };
+        let Some(api) = candidate_api(provider, protocol) else {
+            continue;
+        };
+        if model_route::resolve_for_model_api(providers, &member.provider_id, api, &member.model_id)
+            .is_err()
+        {
+            continue;
+        }
         if selected.is_some_and(|previous| previous != api) {
-            return Err("routeModelApiMismatch：当前执行器要求路由组成员使用同一种 API 请求格式".into());
+            return Err(
+                "routeModelApiMismatch：当前执行器要求路由组成员使用同一种 API 请求格式".into(),
+            );
         }
         selected = Some(api);
     }
@@ -257,38 +306,82 @@ fn route_configuration_api(
 }
 
 /// 设置和发送前的模型资格使用同一精确 API 判定，保留供应商/原生模型身份。
-pub(crate) fn configuration_models(conn: &Connection, id: &str) -> Result<Vec<ModelCandidate>, String> {
+pub(crate) fn configuration_models(
+    conn: &Connection,
+    id: &str,
+) -> Result<Vec<ModelCandidate>, String> {
     let apis = configuration_model_apis(id)?;
-    if apis.is_empty() { return Ok(Vec::new()); }
+    if apis.is_empty() {
+        return Ok(Vec::new());
+    }
     let providers = providers::load_providers_inner(conn)?;
     let real = model_route::model_candidates_from(&providers);
-    let mut models: Vec<_> = real.iter().filter(|candidate| {
-        providers.iter().find(|provider| provider.id == candidate.provider_id)
-            .and_then(|provider| candidate_api(provider, &candidate.protocol).map(|api| (provider, api)))
-            .is_some_and(|(provider, api)| apis.contains(&api)
-                && model_route::resolve_for_model_api(&providers, &provider.id, api, &candidate.model_id).is_ok())
-    }).cloned().collect();
+    let mut models: Vec<_> = real
+        .iter()
+        .filter(|candidate| {
+            providers
+                .iter()
+                .find(|provider| provider.id == candidate.provider_id)
+                .and_then(|provider| {
+                    candidate_api(provider, &candidate.protocol).map(|api| (provider, api))
+                })
+                .is_some_and(|(provider, api)| {
+                    apis.contains(&api)
+                        && model_route::resolve_for_model_api(
+                            &providers,
+                            &provider.id,
+                            api,
+                            &candidate.model_id,
+                        )
+                        .is_ok()
+                })
+        })
+        .cloned()
+        .collect();
     // 路由组只在每个可落选成员都能通过当前配方时公开；不能把首成员当整组。
     if let Ok(routes) = model_routing::candidates(conn, &real) {
         for route in routes {
-            let Ok(group_id) = model_routing::parse_model_id(&route.model_id, &route.protocol) else { continue; };
-            let Ok(config) = model_routing::config_for(conn) else { continue; };
-            let Some(group) = config.groups.iter().find(|group| group.id == group_id) else { continue; };
-            let possible: Vec<_> = group.members.iter().filter_map(|member| {
-                real.iter().find(|candidate| candidate.provider_id == member.provider_id
-                    && candidate.model_id == member.model_id && candidate.protocol == route.protocol)
-            }).collect();
+            let Ok(group_id) = model_routing::parse_model_id(&route.model_id, &route.protocol)
+            else {
+                continue;
+            };
+            let Ok(config) = model_routing::config_for(conn) else {
+                continue;
+            };
+            let Some(group) = config.groups.iter().find(|group| group.id == group_id) else {
+                continue;
+            };
+            let possible: Vec<_> = group
+                .all_members()
+                .into_iter()
+                .filter_map(|member| {
+                    real.iter().find(|candidate| {
+                        candidate.provider_id == member.provider_id
+                            && candidate.model_id == member.model_id
+                            && candidate.protocol == route.protocol
+                    })
+                })
+                .collect();
             if route_configuration_api(conn, &providers, &route.model_id, &route.protocol).is_ok()
-                && !possible.is_empty() && possible.iter().all(|member| models.iter().any(|model|
-                model.provider_id == member.provider_id && model.model_id == member.model_id
-                    && model.protocol == member.protocol)) {
+                && !possible.is_empty()
+                && possible.iter().all(|member| {
+                    models.iter().any(|model| {
+                        model.provider_id == member.provider_id
+                            && model.model_id == member.model_id
+                            && model.protocol == member.protocol
+                    })
+                })
+            {
                 models.push(route);
             }
         }
     }
     for candidate in &mut models {
         candidate.efforts = configured_efforts(id, &candidate.efforts);
-        candidate.default_effort = candidate.default_effort.take().filter(|effort| candidate.efforts.contains_key(effort));
+        candidate.default_effort = candidate
+            .default_effort
+            .take()
+            .filter(|effort| candidate.efforts.contains_key(effort));
     }
     Ok(models)
 }
@@ -313,9 +406,14 @@ pub(crate) struct ProviderSelection {
 }
 
 pub(crate) fn resolve_provider_selection(
-    conn: &Connection, id: &str, provider_id: &str, model_id: &str, effort: Option<&str>,
+    conn: &Connection,
+    id: &str,
+    provider_id: &str,
+    model_id: &str,
+    effort: Option<&str>,
 ) -> Result<ProviderSelection, String> {
-    let candidate = configuration_models(conn, id)?.into_iter()
+    let candidate = configuration_models(conn, id)?
+        .into_iter()
         .find(|candidate| candidate.provider_id == provider_id && candidate.model_id == model_id)
         .ok_or("modelUnavailable：所选模型没有该执行器可用的协议、端点与密钥")?;
     let effort = effort.filter(|value| !value.is_empty());
@@ -323,7 +421,10 @@ pub(crate) fn resolve_provider_selection(
         return Err("effortUnavailable：所选模型未配置该思考等级".into());
     }
     let native_effort = effort.and_then(|effort| candidate.efforts.get(effort).cloned().flatten());
-    if native_effort.as_ref().is_some_and(|value| value.is_empty() || value.chars().any(char::is_control)) {
+    if native_effort
+        .as_ref()
+        .is_some_and(|value| value.is_empty() || value.chars().any(char::is_control))
+    {
         return Err("nativeEffortInvalid".into());
     }
     let route = provider_id == model_routing::ROUTE_PROVIDER_ID;
@@ -333,27 +434,60 @@ pub(crate) fn resolve_provider_selection(
         let api = route_configuration_api(conn, &providers, model_id, &candidate.protocol)?;
         (api, None, None)
     } else {
-        let provider = providers.iter().find(|provider| provider.id == provider_id).ok_or("providerMissing")?;
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id == provider_id)
+            .ok_or("providerMissing")?;
         let api = candidate_api(provider, &candidate.protocol).ok_or("modelApiUnavailable")?;
         let selected = model_route::resolve_for_model_api(&providers, provider_id, api, model_id)?;
-        let secret_ref: Option<String> = conn.query_row(
-            "SELECT secretRef FROM provider_key WHERE id=?1 AND providerId=?2",
-            rusqlite::params![selected.key.id, provider_id], |row| row.get(0),
-        ).optional().map_err(|_| "secretRefLookupFailed")?.flatten();
-        let secret_ref = secret_ref.filter(|value| !value.trim().is_empty())
+        let secret_ref: Option<String> = conn
+            .query_row(
+                "SELECT secretRef FROM provider_key WHERE id=?1 AND providerId=?2",
+                rusqlite::params![selected.key.id, provider_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "secretRefLookupFailed")?
+            .flatten();
+        let secret_ref = secret_ref
+            .filter(|value| !value.trim().is_empty())
             .ok_or("providerAuthenticationRequired：请重新保存所选供应商密钥")?;
-        (api, Some(selected.endpoint.base_url.clone()), Some(secret_ref))
+        (
+            api,
+            Some(selected.endpoint.base_url.clone()),
+            Some(secret_ref),
+        )
     };
-    let configuration_fingerprint = digest(&serde_json::to_vec(&(
-        id, provider_id, model_id, api, &base_url, &secret_ref, effort, &candidate.efforts,
-        candidate.context_window, candidate.max_tokens,
-    )).map_err(|_| "configurationEncodingFailed")?);
+    let configuration_fingerprint = digest(
+        &serde_json::to_vec(&(
+            id,
+            provider_id,
+            model_id,
+            api,
+            &base_url,
+            &secret_ref,
+            effort,
+            &candidate.efforts,
+            candidate.context_window,
+            candidate.max_tokens,
+        ))
+        .map_err(|_| "configurationEncodingFailed")?,
+    );
     Ok(ProviderSelection {
-        executor_id: id.into(), provider_id: provider_id.into(), model_id: model_id.into(),
-        model_api: api, base_url, secret_ref, selected_effort: effort.map(String::from), native_effort,
-        efforts: candidate.efforts.clone(), context_window: candidate.context_window,
-        max_tokens: candidate.max_tokens, native_provider_id: "nestcraft".into(),
-        display_name: candidate.display_name.clone(), configuration_fingerprint,
+        executor_id: id.into(),
+        provider_id: provider_id.into(),
+        model_id: model_id.into(),
+        model_api: api,
+        base_url,
+        secret_ref,
+        selected_effort: effort.map(String::from),
+        native_effort,
+        efforts: candidate.efforts.clone(),
+        context_window: candidate.context_window,
+        max_tokens: candidate.max_tokens,
+        native_provider_id: "nestcraft".into(),
+        display_name: candidate.display_name.clone(),
+        configuration_fingerprint,
         route_candidate: route.then_some(candidate),
     })
 }
@@ -388,7 +522,18 @@ fn static_ceiling(executor_id: &str) -> Result<CapabilityLayer, String> {
             ],
             &[Subagents],
         ),
-        "kimi" => (&[PermissionModes, Questions, Attachments, McpStdio, McpHttp, McpSse, ResumeReplay], &[Subagents]),
+        "kimi" => (
+            &[
+                PermissionModes,
+                Questions,
+                Attachments,
+                McpStdio,
+                McpHttp,
+                McpSse,
+                ResumeReplay,
+            ],
+            &[Subagents],
+        ),
         "dsh" => (
             &[Attachments, McpStdio, McpHttp],
             &[
@@ -435,9 +580,22 @@ fn safe_permission(executor_id: &str, option: &PermissionOption) -> bool {
     let known = match executor_id {
         "mimo" => matches!(
             (option.id.as_str(), option.native_id.as_str()),
-            ("build", "build") | ("plan", "plan")
+            ("build", "build")
+                | ("plan", "plan")
+                | ("default", "build")
+                | ("agent", "build")
+                | ("full", "build")
         ),
-        "kimi" => option.id == "default" && option.native_id == "default",
+        "kimi" => matches!(
+            (option.id.as_str(), option.native_id.as_str()),
+            ("default", "default") | ("agent", "yolo") | ("full", "auto")
+        ),
+        "dsh" => matches!(
+            (option.id.as_str(), option.native_id.as_str()),
+            ("default", "workspace-write")
+                | ("agent", "workspace-write-allow")
+                | ("full", "danger-full-access")
+        ),
         _ => false,
     };
     known && !option.name.trim().is_empty() && !option.description.trim().is_empty()
@@ -552,7 +710,9 @@ pub(crate) fn ensure_external_chat_release(
     }
     let instance = readiness.instance.ok_or("executorNotInstalled")?;
     if !super::external_chat::driver::supports_release(executor_id, &instance.version) {
-        return Err("adapterReleaseUnavailable：当前版本没有已签发的执行器运行合同，输入已保留".into());
+        return Err(
+            "adapterReleaseUnavailable：当前版本没有已签发的执行器运行合同，输入已保留".into(),
+        );
     }
     Ok(())
 }
@@ -590,7 +750,9 @@ pub(crate) fn capability_projection(
     let readiness = sdk::executor_readiness(conn, executor_id)?;
     let released = ensure_external_chat_release(conn, executor_id).is_ok();
     let mut reasons = readiness.reason_codes;
-    if readiness.adapter != "verified" && !reasons.iter().any(|reason| reason == "adapterUnverified") {
+    if readiness.adapter != "verified"
+        && !reasons.iter().any(|reason| reason == "adapterUnverified")
+    {
         reasons.push("adapterUnverified".into());
     }
     Ok(CapabilityProjection {
@@ -712,7 +874,7 @@ fn resolve_model(
                 .find(|group| group.id == group_id)
                 .ok_or("routeGroupMissing")?;
             let mut compatible = Vec::new();
-            for member in &group.members {
+            for member in &group.all_members() {
                 let member_mapping = ModelMapping {
                     provider_id: member.provider_id.clone(),
                     model_ref: member.model_id.clone(),

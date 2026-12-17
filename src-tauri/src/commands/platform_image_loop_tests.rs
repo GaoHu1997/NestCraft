@@ -299,7 +299,8 @@ async fn full_image_loop(protocol: &'static str) {
         &fixture.prepared.session.runner,
         fixture.prepared.session.permission_mode.as_deref(),
         Some("full"),
-    ).unwrap();
+    )
+    .unwrap();
     tokio::time::timeout(
         Duration::from_secs(20),
         run_tool_loop_context_frozen(

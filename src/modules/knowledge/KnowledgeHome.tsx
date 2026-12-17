@@ -1,9 +1,9 @@
 import { Icon } from "@/components/icons";
-import { LibraryIconTile, ProjectIconTile, IconPopover, IconPopoverTrigger } from "@/components/icon-tiles";
+import { LibraryIconTile, ProjectIconTile, IconPopover, IconPopoverTrigger, anchorOf, libraryIconColor, type ProjectIconAnchor } from "@/components/icon-tiles";
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api";
 import type { KnowledgeLibrary, LibraryGrant, Project } from "@/api";
-import { Confirm, Empty, Field, Modal, useToast } from "@/components/ui";
+import { Confirm, Field, Modal, useToast } from "@/components/ui";
 import { useApp } from "@/store/app";
 import { MemoryPane } from "@/modules/memory/MemoryPane";
 import "./knowledge.css";
@@ -16,15 +16,22 @@ function isCardInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && !!target.closest("button, a, input, select, textarea, summary, details, [role='menu']");
 }
 
+type KbFilter = "all" | "granted" | "private" | "disabled";
+
 /** BUG-013 / UI-CR036-v4：库卡片与按库管理项目多选授权；权限仍由原 IPC 判定。
-    FEAT-026 / STORY-109：知识库页新增「记忆」页签，挂载个人记忆管理界面。 */
+    FEAT-026 / STORY-109：知识库页新增「记忆」页签，挂载个人记忆管理界面。
+    CR-159 / UI-CR159-KB-v1：知识库典藏书册卷宗重设计与 172px 定高卡片统一。 */
 export function Home() {
   const [section, setSection] = useState<"libraries" | "memory">("libraries");
   return (
     <div className="kb-page">
-      <div className="kb-page-tabs" role="tablist" aria-label="知识库页面">
-        <button type="button" role="tab" aria-selected={section === "libraries"} onClick={() => setSection("libraries")}>知识库</button>
-        <button type="button" role="tab" aria-selected={section === "memory"} onClick={() => setSection("memory")}>记忆</button>
+      <div className="kb-page-tabs c159-kb-tabs" role="tablist" aria-label="知识库页面">
+        <button type="button" className="c159-kb-tab" role="tab" aria-selected={section === "libraries"} onClick={() => setSection("libraries")}>
+          <Icon name="bookOpen" size={14} />知识库
+        </button>
+        <button type="button" className="c159-kb-tab" role="tab" aria-selected={section === "memory"} onClick={() => setSection("memory")}>
+          <Icon name="sparkles" size={14} />记忆
+        </button>
       </div>
       <div className="kb-page-body">
         {section === "libraries" ? <HomeView /> : <MemoryPane />}
@@ -42,12 +49,14 @@ function HomeView() {
   const [grantError, setGrantError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [grantTarget, setGrantTarget] = useState<KnowledgeLibrary | null>(null);
-  // CR-051：库图标选择弹窗目标。CR-070：改为卡片图标悬浮层。
-  const [iconTarget, setIconTarget] = useState<KnowledgeLibrary | null>(null);
+  // CR-051 / CR-070 / CR-073：卡片图标悬浮层目标与就近触发锚点。
+  const [iconTarget, setIconTarget] = useState<{ library: KnowledgeLibrary; anchor: ProjectIconAnchor | null } | null>(null);
   const [delTarget, setDelTarget] = useState<KnowledgeLibrary | null>(null);
   // CR-072：编辑知识库信息（负责人/描述/名称）。
   const [metaTarget, setMetaTarget] = useState<KnowledgeLibrary | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [filter, setFilter] = useState<KbFilter>("all");
+  const [keyword, setKeyword] = useState("");
   const loadSeq = useRef(0);
 
   const reloadGrants = useCallback(async () => {
@@ -108,72 +117,267 @@ function HomeView() {
     }
   };
 
+  const allowedProjectsOf = useCallback(
+    (lib: KnowledgeLibrary): LibraryGrant[] =>
+      grants?.filter((g) => g.libraryId === lib.id && g.projectId && g.readAllowed) ?? [],
+    [grants],
+  );
+  const projectName = useCallback(
+    (id: string) => projects.find((p) => p.id === id)?.name ?? id,
+    [projects],
+  );
+
+  const allLibs = libs ?? [];
+  const cntAll = allLibs.length;
+  const cntGranted = allLibs.filter((lib) => lib.enabled && allowedProjectsOf(lib).length > 0).length;
+  const cntPrivate = allLibs.filter((lib) => lib.enabled && allowedProjectsOf(lib).length === 0).length;
+  const cntDisabled = allLibs.filter((lib) => !lib.enabled).length;
+  const totalDocs = allLibs.reduce((sum, lib) => sum + lib.noteCount, 0);
+  const q = keyword.trim().toLowerCase();
+
+  const shown = allLibs.filter((lib) => {
+    const allowed = allowedProjectsOf(lib);
+    if (filter === "granted" && !(lib.enabled && allowed.length > 0)) return false;
+    if (filter === "private" && !(lib.enabled && allowed.length === 0)) return false;
+    if (filter === "disabled" && lib.enabled) return false;
+    if (!q) return true;
+    const grantNames = allowed.map((g) => projectName(g.projectId as string)).join(" ");
+    const hay = `${lib.name || ""} ${lib.description || ""} ${lib.owner || ""} ${grantNames}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const segments: ReadonlyArray<{ key: KbFilter; label: string; count: number }> = [
+    { key: "all", label: "全部馆藏", count: cntAll },
+    { key: "granted", label: "已授权项目", count: cntGranted },
+    { key: "private", label: "仅本人", count: cntPrivate },
+    { key: "disabled", label: "已停用", count: cntDisabled },
+  ];
+
   return (
-    <div className="kb-home">
-      <div className="kb-head">
-        <div className="grow">
-          <h1>知识库</h1>
-          <p className="muted small">本地多格式文件为原件；授权到项目后，AI 才能检索并读取有界片段。</p>
+    <div className="kb-home c159-kb-page" data-ui-version="UI-CR159-KB-v1">
+      <div className="kb-head c159-kb-head">
+        <div className="titles grow">
+          <h1 className="page-title">知识库</h1>
+          <p className="page-sub">本地多格式文件为权威原件；按项目授予只读检索权后，AI 方可引用有界片段。双击书册卡片进入阅读器。</p>
         </div>
-        <div className="row kb-page-actions">
-          <button className="btn primary" onClick={() => setCreateOpen(true)}>新建知识库</button>
+        <div className="row kb-page-actions page-actions">
+          <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}><Icon name="plus" size={14} /> 新建知识库</button>
         </div>
       </div>
+
+      {libs && libs.length > 0 && !loadError && (
+        <div className="c159-kb-toolbar">
+          <div className="c159-kb-seg" role="group" aria-label="馆藏状态筛选">
+            {segments.map((seg) => (
+              <button
+                key={seg.key}
+                type="button"
+                aria-pressed={filter === seg.key}
+                onClick={() => setFilter(seg.key)}
+              >
+                {seg.label}<span className="c159-seg-n">{seg.count}</span>
+              </button>
+            ))}
+          </div>
+
+          <label className="c159-search">
+            <Icon name="search" size={14} />
+            <input
+              aria-label="搜索知识库"
+              placeholder="搜索馆藏名称、主题、维护人或授权项目"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+            {q ? (
+              <button
+                type="button"
+                className="c159-search-clear"
+                aria-label="清除搜索"
+                title="清除搜索"
+                onClick={(e) => { e.preventDefault(); setKeyword(""); }}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            ) : null}
+          </label>
+
+          <span className="c159-kb-total-pill">
+            <Icon name="library" size={14} />{libs.length} 个馆藏库 · {totalDocs} 篇原件
+          </span>
+        </div>
+      )}
+
       {loadError ? (
-        <Empty title="知识库列表加载失败" desc={loadError} action={<button className="btn" onClick={() => void reload()}>重试</button>} />
+        <div className="c159-state-card" role="alert">
+          <span className="c159-state-ico err"><Icon name="alert" size={20} /></span>
+          <b>知识库馆藏列表加载失败</b>
+          <p>{loadError}</p>
+          <div className="c159-state-acts">
+            <button type="button" className="btn primary" onClick={() => { void reload(); void reloadGrants(); }}>
+              <Icon name="refresh" size={14} /> 重试加载
+            </button>
+          </div>
+        </div>
       ) : libs === null ? (
-        <div className="kb-cards kb-list" aria-label="知识库加载中">
-          {[0, 1, 2].map((i) => <div key={i} className="card kb-card kb-skel-card"><div className="kb-skel" /><div className="kb-skel" /></div>)}
+        <div className="kb-cards kb-list" aria-busy="true" aria-label="知识库加载中">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="c159-kb-skel" aria-hidden="true">
+              <div className="c159-kb-skel-top">
+                <span className="c159-shimmer c159-kb-skel-tile" />
+                <div className="c159-kb-skel-titles">
+                  <span className="c159-shimmer" style={{ width: "52%", height: 15 }} />
+                  <span className="c159-shimmer" style={{ width: "82%", height: 12 }} />
+                </div>
+                <span className="c159-shimmer c159-kb-skel-stamp" />
+              </div>
+              <span className="c159-shimmer" style={{ width: "100%", height: 34, borderRadius: 7 }} />
+              <div className="c159-kb-skel-foot">
+                <span className="c159-shimmer" style={{ width: "44%", height: 14 }} />
+                <span className="c159-shimmer" style={{ width: 136, height: 26, borderRadius: 6 }} />
+              </div>
+            </div>
+          ))}
         </div>
       ) : libs.length === 0 ? (
-        <Empty title="还没有知识库" desc="新建后会在数据目录的 knowledge/名称 下建立明文文件夹。直接拷入文件，系统会自动扫描、更新全文、引用与知识图谱，无需手动更新。" action={<button className="btn primary" onClick={() => setCreateOpen(true)}>新建知识库</button>} />
+        <div className="c159-state-card">
+          <span className="c159-state-ico"><Icon name="bookOpen" size={20} /></span>
+          <b>还没有知识库馆藏</b>
+          <p>新建后将绑定本机明文文件夹；拷入 Markdown、Office 或 PDF 原件会自动建立全文索引与知识图谱。</p>
+          <div className="c159-state-acts">
+            <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}>
+              <Icon name="plus" size={14} /> 新建知识库
+            </button>
+          </div>
+        </div>
+      ) : shown.length === 0 ? (
+        <div className="c159-state-card">
+          <span className="c159-state-ico"><Icon name="search" size={20} /></span>
+          <b>没有匹配的知识库</b>
+          <p>未找到符合当前授权状态或关键词的馆藏卷宗。</p>
+          <div className="c159-state-acts">
+            <button type="button" className="btn" onClick={() => { setFilter("all"); setKeyword(""); }}>清空筛选条件</button>
+          </div>
+        </div>
       ) : (
         <div className="kb-cards kb-list">
-          {libs.map((lib) => {
-            const allowed = grants?.filter((g) => g.libraryId === lib.id && g.projectId && g.readAllowed) ?? [];
-            const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? id;
+          {shown.map((lib) => {
+            const allowed = allowedProjectsOf(lib);
+            const colorId = libraryIconColor(lib);
+            const descText = lib.description?.trim() ?? "";
+            const hasDesc = descText.length > 0;
+            const sourceLabel = lib.sourceKind === "connector" ? "多源连接" : "本地原件目录";
+            const ownerText = (lib.owner ?? "").trim();
+            const metaText = `${sourceLabel}${ownerText ? ` · ${ownerText}` : ""}`;
+            const visibleGrants = allowed.slice(0, 3);
+            const restGrants = allowed.slice(3);
+
             return (
-              <div key={lib.id} className="card kb-card" title="双击进入知识库" onDoubleClick={(event) => {
-                if (!isCardInteractiveTarget(event.target)) openObject({ page: "knowledge-lib", libId: lib.id });
-              }}>
-                <div className="kb-card-top">
-                  <IconPopoverTrigger title="选择知识库图标与颜色" onOpen={() => setIconTarget(lib)}>
-                    <LibraryIconTile library={lib} />
+              <article
+                key={lib.id}
+                className={`card kb-card c159-spine-${colorId}${lib.enabled ? "" : " is-disabled"}`}
+                title="双击进入知识库"
+                onDoubleClick={(event) => {
+                  if (!isCardInteractiveTarget(event.target)) openObject({ page: "knowledge-lib", libId: lib.id });
+                }}
+              >
+                <div className="kb-card-top c159-kb-top">
+                  <IconPopoverTrigger
+                    title="选择知识库图标与颜色"
+                    onOpen={() => setIconTarget({ library: lib, anchor: anchorOf(document.querySelector(`[data-kb-icon-trigger="${lib.id}"]`)) })}
+                  >
+                    <span data-kb-icon-trigger={lib.id}><LibraryIconTile library={lib} /></span>
                   </IconPopoverTrigger>
-                  <div className="kb-main">
-                    <div className="kb-card-title"><b className="ellipsis" title={lib.name}>{lib.name}</b><span className={`tag ${lib.enabled ? "good" : "bad"}`}>{lib.enabled ? "已启用" : "已停用"}</span></div>
-                    <p className="kb-sub ellipsis" title={`${lib.description}${lib.owner ? " · " + lib.owner : ""}`}>{lib.description || "暂无描述"}{lib.owner ? ` · ${lib.owner}` : ""}</p>
-                    <div className="kb-tags">
-                      {grants ? (allowed.length ? allowed.map((g) => <span key={g.projectId} className="tag blue">{projectName(g.projectId as string)}</span>) : <span className="tag gray">未授权</span>) : <span className="tag">{grantError ? "授权状态未知" : "授权加载中…"}</span>}
+                  <div className="kb-main c159-kb-title-col">
+                    <div className="kb-card-title c159-kb-title-row">
+                      <b className="ellipsis" title={lib.name}>{lib.name}</b>
                     </div>
+                    <p
+                      className={`c159-kb-desc${hasDesc ? "" : " is-empty"}`}
+                      title={hasDesc ? descText : "双击卡片空白处打开阅读与目录管理"}
+                    >
+                      {hasDesc ? descText : "本地多格式原件馆藏，支持全文、引用与卡片索引"}
+                    </p>
+                  </div>
+                  <div className="c159-kb-stamp" aria-label="馆藏篇数与索引版本">
+                    <span className="c159-kb-stamp-num">{lib.noteCount} <small>篇</small></span>
+                    <span className="c159-kb-stamp-rev">索引 v{lib.revision}</span>
                   </div>
                 </div>
-                <div className="kb-card-foot">
-                  <span className="kb-card-meta">{lib.noteCount} 篇 · 索引版本 {lib.revision}</span>
+
+                <div className="c159-kb-grant-band">
+                  <span className="c159-kb-grant-lbl"><Icon name="shield" size={14} />AI 授权</span>
+                  <div className="c159-kb-grant-chips">
+                    {!lib.enabled ? (
+                      <span className="tag">库已停用 · 暂停 AI 检索</span>
+                    ) : grants === null ? (
+                      <span className="tag">{grantError ? "授权状态未知" : "授权加载中…"}</span>
+                    ) : allowed.length === 0 ? (
+                      <span className="tag">仅本人可读（未授权项目）</span>
+                    ) : (
+                      <>
+                        {visibleGrants.map((g) => {
+                          const nm = projectName(g.projectId as string);
+                          return (
+                            <span key={g.projectId} className="tag blue" title={`已授权只读检索：${nm}`}>
+                              {nm}
+                            </span>
+                          );
+                        })}
+                        {restGrants.length > 0 && (
+                          <span
+                            className="tag c159-more"
+                            title={`其余授权项目：${restGrants.map((g) => projectName(g.projectId as string)).join("、")}`}
+                          >
+                            +{restGrants.length}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="kb-card-foot c159-kb-foot">
+                  <div className="c159-kb-meta">
+                    <span className={`c159-kb-state${lib.enabled ? "" : " off"}`}>{lib.enabled ? "已启用" : "已停用"}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="c159-kb-meta-text" title={metaText}>{metaText}</span>
+                  </div>
                   <div className="kb-card-actions" onDoubleClick={(event) => event.stopPropagation()}>
-                    <button className="btn sm" onClick={() => setGrantTarget(lib)}>授权</button>
-                    <button className="btn sm primary" onClick={() => openObject({ page: "knowledge-lib", libId: lib.id })}>进入</button>
+                    <button type="button" className="btn sm" onClick={() => setGrantTarget(lib)}>授权</button>
+                    <button type="button" className="btn sm primary" onClick={() => openObject({ page: "knowledge-lib", libId: lib.id })}>进入</button>
                     <details className="kb-card-more">
                       <summary className="icon-btn" aria-label="更多操作" title="更多操作"><Icon name="more" size={14} /></summary>
                       <div className="kb-card-menu" role="menu">
-                        <button type="button" role="menuitem" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setMetaTarget(lib); }}><Icon name="edit" size={13} />编辑</button>
-                        <button type="button" role="menuitem" className="danger" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setDelTarget(lib); }}><Icon name="trash" size={13} />删除</button>
+                        <button type="button" role="menuitem" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setMetaTarget(lib); }}><Icon name="edit" size={14} />编辑</button>
+                        <button type="button" role="menuitem" className="danger" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setDelTarget(lib); }}><Icon name="trash" size={14} />删除</button>
                       </div>
                     </details>
                   </div>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>
       )}
-      <div className="kb-page-foot"><span>检索为本地索引仿真，不调用模型嵌入；缺少授权记录默认拒绝。</span><span>{libs ? `${libs.length} 个库 · ${libs.reduce((n, l) => n + l.noteCount, 0)} 篇 Markdown` : "统计未知"}</span></div>
+
+      <div className="kb-page-foot c159-foot">
+        <span>本地明文目录权威存储 · 缺少项目授权记录时默认拒绝 AI 读取</span>
+        <span>{libs ? `${libs.length} 个库 · ${totalDocs} 篇原件` : "统计未知"}</span>
+      </div>
       {metaTarget && <MetaDialog library={metaTarget} onClose={() => setMetaTarget(null)} onSaved={() => { void reload(); }} />}
       {createOpen && <CreateDialog onClose={() => setCreateOpen(false)} onCreated={() => { void reload(); void reloadGrants(); }} />}
-      {iconTarget && <IconPopover open title={iconTarget.name} kind="kb"
-        icon={iconTarget.icon} color={iconTarget.iconColor}
-        onClose={() => setIconTarget(null)}
-        onSave={(icon, color) => void saveIcon(iconTarget, icon, color)} />}
+      {iconTarget && (
+        <IconPopover
+          open
+          title={iconTarget.library.name}
+          kind="kb"
+          icon={iconTarget.library.icon}
+          color={iconTarget.library.iconColor}
+          anchor={iconTarget.anchor}
+          onClose={() => setIconTarget(null)}
+          onSave={(icon, color) => void saveIcon(iconTarget.library, icon, color)}
+        />
+      )}
       {grantTarget && <GrantDialog library={grantTarget} onClose={() => setGrantTarget(null)} onSaved={() => void reloadGrants()} />}
       {delTarget && <div className="kb-dialog kb-confirm kb-dialog-fit"><Confirm title="删除知识库" message={`确定删除知识库「${delTarget.name}」？\n将移除该库及其索引记录；本地目录中的文件不受影响。`} onOk={() => void doDelete()} onCancel={() => setDelTarget(null)} danger /></div>}
     </div>

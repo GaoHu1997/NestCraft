@@ -14,20 +14,20 @@ use serde::{Deserialize, Serialize};
 #[path = "reverse_draft.rs"]
 pub mod reverse;
 
-#[path = "reverse_contract.rs"]
-pub(crate) mod reverse_contract;
-#[path = "reverse_source.rs"]
-pub(crate) mod reverse_source;
-#[path = "reverse_semantic.rs"]
-pub(crate) mod reverse_semantic;
 #[path = "reverse_analysis.rs"]
 pub(crate) mod reverse_analysis;
-#[path = "reverse_review.rs"]
-pub(crate) mod reverse_review;
+#[path = "reverse_contract.rs"]
+pub(crate) mod reverse_contract;
 #[path = "reverse_host.rs"]
 pub(crate) mod reverse_host;
 #[path = "reverse_query.rs"]
 pub(crate) mod reverse_query;
+#[path = "reverse_review.rs"]
+pub(crate) mod reverse_review;
+#[path = "reverse_semantic.rs"]
+pub(crate) mod reverse_semantic;
+#[path = "reverse_source.rs"]
+pub(crate) mod reverse_source;
 
 #[path = "sync_reverse_fields.rs"]
 pub(crate) mod reverse_fields;
@@ -151,12 +151,15 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         names.iter().any(|n| n == "targetUri")
     };
     if !has_target_uri {
-        conn.execute("ALTER TABLE sync_target_journal ADD COLUMN targetUri TEXT", [])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "ALTER TABLE sync_target_journal ADD COLUMN targetUri TEXT",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
     }
     reverse::ensure_schema(conn)?;
-    reverse_review::ensure_schema(conn).map_err(|e|e.to_string())?;
-    reverse_analysis::ensure_schema(conn).map_err(|e|e.to_string())?;
+    reverse_review::ensure_schema(conn).map_err(|e| e.to_string())?;
+    reverse_analysis::ensure_schema(conn).map_err(|e| e.to_string())?;
     reverse_fields::ensure_schema(conn)?;
     Ok(())
 }
@@ -337,7 +340,9 @@ pub fn publish_baseline(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("批次 {batch_id} 不存在或不属于该项目"))?;
         if state != "reconciled" {
-            return Err(format!("批次 {batch_id} 状态为 {state}，未完成对账不能发布基线"));
+            return Err(format!(
+                "批次 {batch_id} 状态为 {state}，未完成对账不能发布基线"
+            ));
         }
         if conflict_count > 0 {
             return Err("批次仍存在冲突目标，不能发布基线".into());
@@ -381,8 +386,7 @@ pub fn publish_baseline(
     )
     .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    current_baseline(conn, &input.project_id)?
-        .ok_or_else(|| "基线发布后读取失败".to_string())
+    current_baseline(conn, &input.project_id)?.ok_or_else(|| "基线发布后读取失败".to_string())
 }
 
 // ---------------- 同步批次 ----------------
@@ -584,7 +588,9 @@ fn transition_sync_batch(
             )
             .map_err(|e| e.to_string())?;
         if pending > 0 {
-            return Err(format!("仍有 {pending} 个目标未应用或冲突，不能标记 reconciled"));
+            return Err(format!(
+                "仍有 {pending} 个目标未应用或冲突，不能标记 reconciled"
+            ));
         }
     }
     tx.execute(
@@ -602,7 +608,11 @@ pub fn stage_target(conn: &Connection, input: &StageTargetInput) -> Result<Journ
     if !matches!(input.kind.as_str(), "document" | "model" | "code" | "index") {
         return Err(format!("未知目标类型 {}", input.kind));
     }
-    let batch = read_sync_batch(conn, &batch_project(conn, &input.batch_id)?, &input.batch_id)?;
+    let batch = read_sync_batch(
+        conn,
+        &batch_project(conn, &input.batch_id)?,
+        &input.batch_id,
+    )?;
     if batch.state != "prepared" {
         return Err(format!("批次状态 {} 不允许登记目标", batch.state));
     }
@@ -615,7 +625,13 @@ pub fn stage_target(conn: &Connection, input: &StageTargetInput) -> Result<Journ
         let safe: String = input
             .target_id
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let file = dir.join(format!("{safe}.staged"));
         std::fs::write(&file, content).map_err(|e| format!("写暂存文件失败：{e}"))?;
@@ -772,13 +788,15 @@ pub fn write_target(conn: &Connection, input: &WriteTargetInput) -> Result<SyncB
             |r| r.get(0),
         )
         .map_err(|_| format!("项目 {} 不存在", input.project_id))?;
-    let _lease = reverse_fields::project_write_lease(std::path::Path::new(&root), &input.project_id)?;
+    let _lease =
+        reverse_fields::project_write_lease(std::path::Path::new(&root), &input.project_id)?;
     ensure_within(&root, &uri)?;
     let current = std::fs::read_to_string(&uri).map_err(|e| format!("读取目标失败：{e}"))?;
     let actual = content_fingerprint(&current);
     let state = if actual == base_hash {
         let staging = staging_ref.ok_or("缺少暂存内容，无法写入")?;
-        let content = std::fs::read_to_string(&staging).map_err(|e| format!("读取暂存失败：{e}"))?;
+        let content =
+            std::fs::read_to_string(&staging).map_err(|e| format!("读取暂存失败：{e}"))?;
         if content_fingerprint(&content) != new_hash {
             return Err("暂存内容与登记的 newHash 不一致，拒绝写入".into());
         }
@@ -839,10 +857,7 @@ fn set_journal_state(
 /// 崩溃／中断后的只读对账：按目标文件的**实际 hash** 回填 journal 状态。
 /// 已写出 new → applied；仍是 base → pending；第三方 → conflict 并使批次冲突。
 /// 不重写文件、不删除用户内容、不自动 reconciled。
-pub fn reconcile_pending(
-    conn: &Connection,
-    project_id: &str,
-) -> Result<ReconcileSummary, String> {
+pub fn reconcile_pending(conn: &Connection, project_id: &str) -> Result<ReconcileSummary, String> {
     let batches: Vec<String> = {
         let mut stmt = conn
             .prepare(
@@ -1011,12 +1026,7 @@ pub fn reverse_field_write_apply(
     expected_plan_hash: String,
 ) -> Result<reverse_fields::ReviewedFieldPlanView, String> {
     with_conn(|conn| {
-        reverse_fields::apply_reviewed_fields(
-            conn,
-            &project_id,
-            &plan_id,
-            &expected_plan_hash,
-        )
+        reverse_fields::apply_reviewed_fields(conn, &project_id, &plan_id, &expected_plan_hash)
     })
 }
 
@@ -1027,12 +1037,7 @@ pub fn reverse_field_write_reconcile(
     expected_plan_hash: String,
 ) -> Result<reverse_fields::ReviewedFieldPlanView, String> {
     with_conn(|conn| {
-        reverse_fields::reconcile_reviewed_fields(
-            conn,
-            &project_id,
-            &plan_id,
-            &expected_plan_hash,
-        )
+        reverse_fields::reconcile_reviewed_fields(conn, &project_id, &plan_id, &expected_plan_hash)
     })
 }
 
@@ -1086,9 +1091,21 @@ pub fn reverse_draft_accept(
 }
 
 #[tauri::command]
-pub fn reverse_draft_reject(project_id: String, draft_id: String, expected_revision: i64,
-    decision_ref: String) -> Result<reverse::ReverseDraftView, String> {
-    with_conn(|conn| reverse::reject_draft(conn, &project_id, &draft_id, expected_revision, &decision_ref))
+pub fn reverse_draft_reject(
+    project_id: String,
+    draft_id: String,
+    expected_revision: i64,
+    decision_ref: String,
+) -> Result<reverse::ReverseDraftView, String> {
+    with_conn(|conn| {
+        reverse::reject_draft(
+            conn,
+            &project_id,
+            &draft_id,
+            expected_revision,
+            &decision_ref,
+        )
+    })
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -1164,23 +1181,38 @@ pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
         if a[i] == b[j] {
-            out.push(DiffLine { kind: "same".into(), text: a[i].into() });
+            out.push(DiffLine {
+                kind: "same".into(),
+                text: a[i].into(),
+            });
             i += 1;
             j += 1;
         } else if dp[i + 1][j] >= dp[i][j + 1] {
-            out.push(DiffLine { kind: "remove".into(), text: a[i].into() });
+            out.push(DiffLine {
+                kind: "remove".into(),
+                text: a[i].into(),
+            });
             i += 1;
         } else {
-            out.push(DiffLine { kind: "add".into(), text: b[j].into() });
+            out.push(DiffLine {
+                kind: "add".into(),
+                text: b[j].into(),
+            });
             j += 1;
         }
     }
     while i < n {
-        out.push(DiffLine { kind: "remove".into(), text: a[i].into() });
+        out.push(DiffLine {
+            kind: "remove".into(),
+            text: a[i].into(),
+        });
         i += 1;
     }
     while j < m {
-        out.push(DiffLine { kind: "add".into(), text: b[j].into() });
+        out.push(DiffLine {
+            kind: "add".into(),
+            text: b[j].into(),
+        });
         j += 1;
     }
     out
@@ -1402,12 +1434,13 @@ pub fn publish_baseline_from_batch(
     reverse::ensure_generic_mutation_allowed(conn, batch_id)?;
     let batch = read_sync_batch(conn, project_id, batch_id)?;
     if batch.state != "reconciled" {
-        return Err(format!(
-            "批次状态 {} 未完成对账，不能发布基线",
-            batch.state
-        ));
+        return Err(format!("批次状态 {} 未完成对账，不能发布基线", batch.state));
     }
-    if batch.targets.iter().any(|target| target.apply_state == "conflict") {
+    if batch
+        .targets
+        .iter()
+        .any(|target| target.apply_state == "conflict")
+    {
         return Err("批次仍有冲突目标，不能发布基线".into());
     }
     let mut entries: Vec<String> = batch
@@ -1438,10 +1471,7 @@ pub fn publish_baseline_from_batch(
 }
 
 #[tauri::command]
-pub fn sync_publish_baseline(
-    project_id: String,
-    batch_id: String,
-) -> Result<BaselineView, String> {
+pub fn sync_publish_baseline(project_id: String, batch_id: String) -> Result<BaselineView, String> {
     with_conn(|conn| publish_baseline_from_batch(conn, &project_id, &batch_id))
 }
 
@@ -1480,8 +1510,8 @@ mod tests {
 
     fn fixture_with_root() -> (Connection, std::path::PathBuf) {
         let conn = fixture();
-        let root = std::env::temp_dir()
-            .join(format!("sync-root-{}", uuid::Uuid::new_v4().simple()));
+        let root =
+            std::env::temp_dir().join(format!("sync-root-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&root).unwrap();
         conn.execute(
             "UPDATE project SET rootUri=?1 WHERE id='p1'",
@@ -1535,7 +1565,10 @@ mod tests {
 
         let second = publish_baseline(&conn, &baseline_input("sha256:c2")).unwrap();
         assert_ne!(second.id, first.id);
-        assert_eq!(current_baseline(&conn, "p1").unwrap().unwrap().id, second.id);
+        assert_eq!(
+            current_baseline(&conn, "p1").unwrap().unwrap().id,
+            second.id
+        );
         let superseded: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sync_baseline WHERE id=?1 AND supersededAt IS NOT NULL",
@@ -1564,12 +1597,18 @@ mod tests {
         };
         let batch = create_sync_batch(&conn, &base).unwrap();
         assert_eq!(batch.state, "prepared");
-        assert_eq!(create_sync_batch(&conn, &base).unwrap().id, batch.id, "同幂等键复用");
+        assert_eq!(
+            create_sync_batch(&conn, &base).unwrap().id,
+            batch.id,
+            "同幂等键复用"
+        );
 
         let mut no_base = base.clone();
         no_base.idempotency_key = "req-2".into();
         no_base.base_id = None;
-        assert!(create_sync_batch(&conn, &no_base).unwrap_err().contains("共同基线"));
+        assert!(create_sync_batch(&conn, &no_base)
+            .unwrap_err()
+            .contains("共同基线"));
 
         let recovery = CreateSyncBatchInput {
             project_id: "p1".into(),
@@ -1583,7 +1622,9 @@ mod tests {
             requirement_decision_ref: None,
             coding_grant_ref: None,
         };
-        assert!(create_sync_batch(&conn, &recovery).unwrap_err().contains("禁止引用"));
+        assert!(create_sync_batch(&conn, &recovery)
+            .unwrap_err()
+            .contains("禁止引用"));
     }
 
     #[test]
@@ -1696,7 +1737,10 @@ mod tests {
         let mut next = baseline_input("sha256:c2");
         next.published_batch_id = Some(batch.id.clone());
         let published = publish_baseline(&conn, &next).unwrap();
-        assert_eq!(published.published_batch_id.as_deref(), Some(batch.id.as_str()));
+        assert_eq!(
+            published.published_batch_id.as_deref(),
+            Some(batch.id.as_str())
+        );
     }
 
     fn stage_doc(
@@ -1946,7 +1990,10 @@ mod tests {
         assert_eq!(reconciled.state, "reconciled");
 
         let published = publish_baseline_from_batch(&conn, "p1", &batch.id).unwrap();
-        assert_eq!(published.published_batch_id.as_deref(), Some(batch.id.as_str()));
+        assert_eq!(
+            published.published_batch_id.as_deref(),
+            Some(batch.id.as_str())
+        );
         assert_eq!(published.coverage, "complete-in-scope");
         let again = publish_baseline_from_batch(&conn, "p1", &batch.id).unwrap();
         assert_eq!(again.id, published.id, "同批次重复发布应幂等");

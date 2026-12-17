@@ -26,12 +26,12 @@ pub mod dispatch_preparation;
 pub(crate) mod evidence;
 #[path = "execution_published_input_ledger.rs"]
 pub(crate) mod published_input_ledger;
+#[path = "execution_published_input_queries.rs"]
+pub mod published_input_queries;
 #[path = "execution_published_input_sources.rs"]
 pub(crate) mod published_input_sources;
 #[path = "execution_published_inputs.rs"]
 pub(crate) mod published_inputs;
-#[path = "execution_published_input_queries.rs"]
-pub mod published_input_queries;
 #[path = "execution_worker.rs"]
 pub mod worker;
 
@@ -2834,8 +2834,11 @@ pub fn execution_forward_task_list(project_id: String) -> Result<Vec<TaskView>, 
                 SELECT taskId FROM execution_plan WHERE projectId=?1 AND hashRuleVersion='orchestration-v1'
             ) ORDER BY queuedAt DESC,id"
         )).map_err(|error| error.to_string())?;
-        let rows = statement.query_map([&project_id], row_to_task).map_err(|error| error.to_string())?;
-        rows.collect::<Result<_,_>>().map_err(|error| error.to_string())
+        let rows = statement
+            .query_map([&project_id], row_to_task)
+            .map_err(|error| error.to_string())?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())
     })
 }
 

@@ -151,6 +151,7 @@ parent: FEAT-003
 | AC-STORY-010-36 | 给定全文预览，当打开，则 Vision／Epic／Feature／Story 四级需求全部出现，正文按 H2／H3／H4／H5 分级，不受搜索、折叠或派发资格过滤。 | 设计断言＋软件断言＋截图 |
 | AC-STORY-010-37 | 给定全文预览的右侧目录，当查看，则以 Vision → Epic → Feature → Story 四级需求结构为主体，每条显示类型标签与标题，有下级时可折叠并隐藏其下级条目，模型分支列在末尾。 | 设计断言＋软件断言 |
 | AC-STORY-010-38 | 给定全文预览，当查看模型部分，则正文末尾有独立的「数据库／领域设计模型」段落，逐个列出模型标题、编号与源文件，并可跳转到「设计 → 数据库」打开对应文档。 | 软件断言＋截图 |
+| AC-STORY-010-39 | 给定项目没有真实 Vision 源，当查看需求导图／全文预览及目录，则不显示 Vision 层级，改以项目名称作为根节点，正文读取项目根目录 README.md；README.md 不存在时只显示项目名称，不显示正文内容。此回退不创建或写入 Vision 实体，不把项目名称或 README 内容标记为已确认愿景事实；Epic 仅在展示树中挂于项目根节点，不改写或伪造源文件父子关系。真实 Vision 源存在时沿用真实 Vision 展示。 | 设计场景检查：真实 Vision、缺失 Vision 且有 README、缺失 Vision 且无 README；用户已明确授权编码；2026-12-17 源码专项45/45、CR-153回归60/60、类型／构建通过；浏览器交互、动态滚动与视觉对照阻塞，未验收 |
 
 - 方案增量：[LLD-CR066 §2.1／§2.2／§3](../../LLD/LLD-CR066-需求思维导图与阅读视图实现.md)；新增 `src/modules/projects/requirementModels.ts`（只读投影 `docs/DB/` 标题，不解析表结构、不执行迁移）。
 - 正式实现位置：`src/modules/projects/requirementMindmap.ts`、`RequirementMindmapPane.tsx`、`requirementModels.ts`、`RequirementsReading.tsx`、`projects.css`、`src/modules/projects/Workspace.tsx`（设计页签定位）；设计资源 `docs/UI/workbench-v4/requirements-mindmap.js`、`requirements-workspace.js`、`requirements-workspace.css`、`data.js`；夹具 `src/smoke/design-preview.ts` 补 `docs/DB/` 模型文档。

@@ -74,6 +74,31 @@ pub(super) fn synthesize_candidate(
     raw_shards: &[Value],
     snapshots: &Value,
 ) -> Result<Value, String> {
+    match synthesize_candidate_with_policy(raw_inventory, raw_shards, snapshots, false)? {
+        CandidateSynthesis::Candidate(candidate) => Ok(candidate),
+        CandidateSynthesis::NoFacts(_) => Err("reverse_synthesis_invalid:no_capabilities".into()),
+    }
+}
+
+pub(super) enum CandidateSynthesis {
+    Candidate(Value),
+    NoFacts(Value),
+}
+
+pub(super) fn synthesize_candidate_v6(
+    raw_inventory: &Value,
+    raw_shards: &[Value],
+    snapshots: &Value,
+) -> Result<CandidateSynthesis, String> {
+    synthesize_candidate_with_policy(raw_inventory, raw_shards, snapshots, true)
+}
+
+fn synthesize_candidate_with_policy(
+    raw_inventory: &Value,
+    raw_shards: &[Value],
+    snapshots: &Value,
+    allow_empty_facts: bool,
+) -> Result<CandidateSynthesis, String> {
     let inventory = reverse_coverage::normalize_inventory(raw_inventory, snapshots)?;
     let mut shards = Vec::with_capacity(raw_shards.len());
     let mut seen_facets = BTreeSet::new();
@@ -91,9 +116,11 @@ pub(super) fn synthesize_candidate(
             .get("nodeId")
             .and_then(Value::as_str)
             .ok_or_else(|| "reverse_synthesis_invalid:node_id_required".to_owned())?;
-        shards.push(reverse_coverage::validate_shard(
-            node_id, facet, shard, &inventory, snapshots,
-        )?);
+        shards.push(if allow_empty_facts {
+            reverse_coverage::validate_shard_v6(node_id, facet, shard, &inventory, snapshots)?
+        } else {
+            reverse_coverage::validate_shard(node_id, facet, shard, &inventory, snapshots)?
+        });
     }
     if seen_facets.len() != FACETS.len() {
         return Err("reverse_synthesis_invalid:all_facets_required".into());
@@ -172,7 +199,12 @@ pub(super) fn synthesize_candidate(
         }
     }
     if capabilities.is_empty() {
-        return Err("reverse_synthesis_invalid:no_capabilities".into());
+        if !allow_empty_facts {
+            return Err("reverse_synthesis_invalid:no_capabilities".into());
+        }
+        return Ok(CandidateSynthesis::NoFacts(no_facts_summary(
+            &inventory, &shards, snapshots,
+        )));
     }
 
     let mut epic_groups = BTreeMap::<(String, String), Vec<String>>::new();
@@ -450,10 +482,67 @@ pub(super) fn synthesize_candidate(
         "omissions": omissions,
         "issueReceipts": receipts.into_values().collect::<Vec<_>>(),
     });
-    if candidate["unknowns"].as_array().is_none_or(Vec::is_empty) {
+    if !allow_empty_facts && candidate["unknowns"].as_array().is_none_or(Vec::is_empty) {
         candidate["unknowns"] = json!(["结构化验收条件须经语义审核，不能仅凭源码结构视为已确认。"]);
     }
-    reverse_coverage::validate_requirements(&candidate, &inventory, &shards, snapshots)
+    let checked = if allow_empty_facts {
+        reverse_coverage::validate_requirements_v6(&candidate, &inventory, &shards, snapshots)?
+    } else {
+        reverse_coverage::validate_requirements(&candidate, &inventory, &shards, snapshots)?
+    };
+    Ok(CandidateSynthesis::Candidate(checked))
+}
+
+fn no_facts_summary(inventory: &Value, shards: &[Value], snapshots: &Value) -> Value {
+    let checked_paths = inventory["checkedPaths"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let unresolved_paths = checked_paths
+        .iter()
+        .filter(|row| row["status"] != "checked")
+        .cloned()
+        .collect::<Vec<_>>();
+    let surfaces = inventory["surfaces"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let dispositions = shards
+        .iter()
+        .flat_map(|shard| shard["dispositions"].as_array().into_iter().flatten())
+        .cloned()
+        .collect::<Vec<_>>();
+    let shard_gaps = shards
+        .iter()
+        .map(|shard| {
+            json!({
+                "facet":shard["facet"],
+                "unknowns":shard["unknowns"],
+                "conflicts":shard["conflicts"],
+                "omissions":shard["omissions"],
+                "issueReceipts":shard["issueReceipts"],
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "kind":"reverse_no_facts",
+        "schemaVersion":1,
+        "snapshotId":snapshots["__sourceScope"]["snapshotId"],
+        "manifestHash":snapshots["__sourceScope"]["manifestHash"],
+        "reason":"未校验出可安全登记的需求事实",
+        "coverage":{
+            "status":"partial",
+            "pathCount":checked_paths.len(),
+            "checkedPathCount":checked_paths.len().saturating_sub(unresolved_paths.len()),
+            "unresolvedPaths":unresolved_paths,
+            "surfaceCount":surfaces.len(),
+            "dispositions":dispositions,
+            "inventoryUnknowns":inventory["unknowns"],
+            "inventoryOmissions":inventory["omissions"],
+            "shardGaps":shard_gaps,
+        },
+        "registration":{"state":"not_applicable","created":0,"updated":0,"reused":0},
+    })
 }
 
 #[cfg(test)]
@@ -687,5 +776,36 @@ mod tests {
             .all(|feature| feature["parentId"] == epic_id));
         let repeated = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
         assert_eq!(candidate, repeated);
+    }
+
+    #[test]
+    fn v6_returns_a_partial_no_facts_result_without_fabricating_entities() {
+        let (snapshots, mut shards, inventory) = fixture();
+        shards[1]["capabilities"] = json!([]);
+        shards[1]["dispositions"] = json!([{
+            "surfaceId":"SVC-1",
+            "status":"unresolved",
+            "reason":"暂态模型失败后，有限重试已耗尽",
+            "capabilityIds":[]
+        }]);
+        shards[1]["evidenceRefs"] = json!([]);
+        shards[1]["unknowns"] = json!(["服务行为尚未核实"]);
+        shards[1]["omissions"] = json!(["SVC-1 未形成可登记事实"]);
+
+        let CandidateSynthesis::NoFacts(summary) =
+            synthesize_candidate_v6(&inventory, &shards, &snapshots).unwrap()
+        else {
+            panic!("没有已验证能力时不得生成需求实体");
+        };
+
+        assert_eq!(summary["kind"], "reverse_no_facts");
+        assert_eq!(summary["coverage"]["status"], "partial");
+        assert_eq!(summary["registration"]["state"], "not_applicable");
+        assert_eq!(summary["registration"]["created"], 0);
+        assert_eq!(
+            summary["coverage"]["dispositions"][0]["status"],
+            "unresolved"
+        );
+        assert_eq!(summary["coverage"]["shardGaps"][1]["unknowns"][0], "服务行为尚未核实");
     }
 }

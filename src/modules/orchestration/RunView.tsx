@@ -2,10 +2,11 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { useToast } from "@/components/ui";
 import { FlowCanvas, type FlowCanvasHandle, type FlowViewport } from "./FlowCanvas";
 import { NodeSession, useNodeMessages } from "./NodeSession";
+import { NodeToolApprovalPanel, pendingApprovalsForRunNode, useNodeToolApprovals } from "./NodeToolApprovals";
 import { RunNodePopover, RunStatusBadge } from "./RunNodePopover";
 import { ReverseReviewHost } from "./ReverseReviewHost";
 import * as api from "./api";
-import type { FlowSummary, RunDetail, RunSummary } from "./types";
+import type { FlowSummary, NodeRun, RunDetail, RunSummary } from "./types";
 import { dateTime, isActive, statusLabels, triggerLabels } from "./types";
 import "./cr143-run.css";
 
@@ -46,6 +47,7 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
   const callbacks = useRef({ onSessionChange, onRunChange });
   callbacks.current = { onSessionChange, onRunChange };
   const currentRun = run?.id === runId && run.projectId === projectId && (!flowId || run.flowId === flowId) ? run : null;
+  const nodeToolApprovals = useNodeToolApprovals(projectId, currentRun?.id ?? null, currentRun?.nodes ?? [], currentRun?.status ?? null, active, readOnly);
   const reverseV5 = currentRun?.definition.direction === "reverse" && currentRun.definition.nodes.some(node =>
     node.type === "start" && node.config.templateRef === "reverse" && node.config.templateVersion === 5 &&
     (node.config.reverseMode === "source-only" || node.config.reverseMode === "augment-existing"));
@@ -189,6 +191,15 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
     window.history.pushState({ ...window.history.state, cr143NodeSession: location }, "");
     setAttemptId(selectedAttempt.id); setSession(location);
   };
+  const openApprovalSession = (node: NodeRun) => {
+    if (!currentRun) return;
+    const snapshotNode = currentRun.definition.nodes.find(item => item.id === node.nodeId);
+    if (!snapshotNode) return;
+    const location: SessionLocation = { owner, projectId, flowId, runId: currentRun.id, nodeId: node.nodeId, nodeRunId: node.id, viewport: canvas.current?.getViewport() ?? null };
+    sessionRef.current = location;
+    window.history.pushState({ ...window.history.state, cr143NodeSession: location }, "");
+    setSelected(node.nodeId); setAttemptId(node.id); setPopoverOpen(false); setSession(location);
+  };
   const closeSession = () => {
     if (sessionLocation(window.history.state)?.owner === owner) window.history.back();
     else { pendingRestore.current = sessionRef.current; sessionRef.current = null; setSession(null); }
@@ -221,6 +232,10 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
       {detailError && <div className="cr143-run-alert error" role="alert">无法读取运行详情：{detailError}<button type="button" className="orch-btn" onClick={() => setDetailReload(value => value + 1)}>重试</button></div>}
       {currentRun?.status === "failed" && <div className="cr143-run-alert error" role="alert"><span>节点执行失败，下游已停止。点击红色节点查看原因。</span>{!readOnly && <button type="button" className="orch-btn" disabled={!authorized || busy || !onRerun} onClick={() => { if (onRerun) void operate(isCurrent => onRerun(currentRun, isCurrent)).catch(() => undefined); }}>重新运行</button>}</div>}
       {runReason && <div className={`cr143-run-alert${currentRun?.status === "failed" ? " error" : ""}`}>{runReason}</div>}
+      {currentRun && currentRun.nodes.filter(node => node.status === "running" && node.executionAttemptId).flatMap(node => {
+        const approvals = pendingApprovalsForRunNode(nodeToolApprovals.approvals, node, Date.now());
+        return approvals.length ? [<NodeToolApprovalPanel key={`${node.id}:${node.attempt}`} projectId={projectId} runId={currentRun.id} taskName={currentRun.name} node={node} state={{ ...nodeToolApprovals, approvals }} active={active} readOnly={readOnly} onViewSession={() => openApprovalSession(node)} />] : [];
+      })}
       {!!(currentRun || runs.length) && <div className="cr143-run-toolbar">
         <div className="cr143-run-legend" aria-label="运行状态说明">{graphLabels.map(([value, title]) => <span key={value}><i className={`cr143-run-dot ${value}`} />{title}</span>)}</div>
         <div className="cr143-run-tools">
@@ -246,7 +261,7 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
       <div className="cr151-review-host"><ReverseReviewHost key={`${projectId}:${currentRun.id}`} projectId={projectId} runId={currentRun.id} visible={reverseReviewOpen} readOnly={readOnly} /></div>
     </dialog>}
     {session && (sessionVisible && selectedAttempt && currentRun ?
-      <NodeSession projectId={projectId} taskName={currentRun.name} node={selectedAttempt} messages={messages.messages} error={messages.error} onRetry={messages.reload} onBack={closeSession} /> :
+      <NodeSession projectId={projectId} runId={currentRun.id} taskName={currentRun.name} node={selectedAttempt} messages={messages.messages} error={messages.error} approvals={nodeToolApprovals} active={active} readOnly={readOnly} onRetry={messages.reload} onBack={closeSession} /> :
       <section className="cr143-session-page"><header className="cr143-session-head"><button type="button" className="orch-btn" onClick={closeSession}>← 返回编排</button></header><div className="cr143-run-empty" role="status">{detailError || (currentRun ? "该尝试的会话记录无法找到。" : "正在读取节点会话…")}</div></section>)}
   </div>;
 }

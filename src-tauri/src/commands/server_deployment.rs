@@ -16,14 +16,14 @@ use contract::*;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(test)]
+use std::path::Path;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
-#[cfg(test)]
-use std::path::Path;
 // FEAT017 owns this opaque, non-serde, non-Clone type and its private constructor.
 use super::approvals::deployment::DeploymentDispatchTicket as DispatchTicket;
 use crate::ssh::{deployment as transport, SshConnection};
@@ -79,14 +79,21 @@ impl BoundDeployment {
             return Err("deployment_scope_denied".into());
         }
         let mut bound = Self::from_host_binding(
-            ctx.project_id.as_deref().ok_or("deployment_project_missing")?,
-            ctx.session_id.as_deref().ok_or("deployment_session_missing")?,
+            ctx.project_id
+                .as_deref()
+                .ok_or("deployment_project_missing")?,
+            ctx.session_id
+                .as_deref()
+                .ok_or("deployment_session_missing")?,
             host,
         )?;
         bound.origin = DeploymentOrigin::Ai;
         let g = crate::db::conn()?;
-        bound.check(g.as_ref().ok_or("db_not_initialized")?, true,
-            "workbench.server_operation_status")?;
+        bound.check(
+            g.as_ref().ok_or("db_not_initialized")?,
+            true,
+            "workbench.server_operation_status",
+        )?;
         Ok(bound)
     }
     fn gui_lease(&self) -> Option<&gui::LeaseFence> {
@@ -104,7 +111,9 @@ impl BoundDeployment {
         }
         if write {
             match &self.origin {
-                DeploymentOrigin::LocalRead => return Err("deployment_write_origin_required".into()),
+                DeploymentOrigin::LocalRead => {
+                    return Err("deployment_write_origin_required".into())
+                }
                 DeploymentOrigin::Ai => require_ai_enabled(c)?,
                 // A trusted user lease or an already-approved dispatch is
                 // governed by its own existing authority, not the AI switch.
@@ -130,9 +139,13 @@ impl BoundDeployment {
             return Err("permission_denied".into());
         }
         if write {
-            let feature: Option<String> = c.query_row(
-                "SELECT featureId FROM session WHERE id=?1", [&self.session], |r| r.get(0),
-            ).map_err(|_| "deployment_scope_unavailable")?;
+            let feature: Option<String> = c
+                .query_row(
+                    "SELECT featureId FROM session WHERE id=?1",
+                    [&self.session],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "deployment_scope_unavailable")?;
             if feature.is_some() {
                 return Err("deployment_scope_denied".into());
             }
@@ -168,10 +181,14 @@ impl BoundDeployment {
     }
 }
 fn require_ai_enabled(c: &Connection) -> R<()> {
-    let setting: Option<Option<String>> = c.query_row(
-        "SELECT value FROM setting_default WHERE scope='global' AND key='aiTools.enabled'",
-        [], |r| r.get(0),
-    ).optional().map_err(|_| "deployment_ai_gate_unavailable")?;
+    let setting: Option<Option<String>> = c
+        .query_row(
+            "SELECT value FROM setting_default WHERE scope='global' AND key='aiTools.enabled'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| "deployment_ai_gate_unavailable")?;
     if !crate::commands::dispatch::ai_tools_enabled_from_setting(setting.flatten()) {
         return Err("tool_disabled".into());
     }
@@ -222,7 +239,10 @@ static RUNNERS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::BTreeMap<String, RunnerRelease>>,
 > = std::sync::OnceLock::new();
 fn register_trusted_runner(runner: RunnerRelease) -> R<()> {
-    let mut registry = RUNNERS.get_or_init(Default::default).lock().map_err(|_| "runner_registry")?;
+    let mut registry = RUNNERS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "runner_registry")?;
     if let Some(existing) = registry.get(&runner.hash) {
         if existing.architecture != runner.architecture || existing.bytes != runner.bytes {
             return Err("runner_registry_conflict".into());
@@ -272,9 +292,11 @@ pub(crate) fn request_bound_approval(b: &BoundDeployment, plan_id: &str) -> R<Va
     let hash = plan["manifestHash"].as_str().ok_or("manifest_hash")?;
     let g = crate::db::conn()?;
     let c = g.as_ref().ok_or("db_not_initialized")?;
-    Ok(json!({"requestId":super::approvals::request_software_deployment_approval_gui(
+    Ok(
+        json!({"requestId":super::approvals::request_software_deployment_approval_gui(
         c, &b.host, plan_id, hash, &b.project, &b.session, lease,
-    )?}))
+    )?}),
+    )
 }
 pub(crate) fn prepare_with_registered_runner(
     b: &BoundDeployment,
@@ -325,9 +347,14 @@ impl RunnerRelease {
         release_file::check_metadata(path, MAX_PAYLOAD as u64).map_err(String::from)?;
         let parent = local::ScopedParent::open(
             path.parent().ok_or("runner_release_path")?,
-            path.file_name().and_then(|n| n.to_str()).ok_or("runner_release_path")?,
-        ).map_err(|_| "runner_release_unsafe_path")?;
-        let bytes = parent.read(MAX_PAYLOAD).map_err(|_| "runner_release_unsafe_file")?;
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("runner_release_path")?,
+        )
+        .map_err(|_| "runner_release_unsafe_path")?;
+        let bytes = parent
+            .read(MAX_PAYLOAD)
+            .map_err(|_| "runner_release_unsafe_file")?;
         if sha(&bytes) != expected_sha {
             return Err("runner_release_hash_or_format".into());
         }
@@ -980,11 +1007,9 @@ impl ReconcileConnection {
         match self {
             Self::OriginalDispatch => require_original_connection(m, &j.binding, conn),
             Self::ExplicitDesktopRead => require_current_connection(m, conn),
-            Self::ExplicitAiReadonly => require_current_connection_or(
-                m,
-                conn,
-                "reconcile_connection_unavailable",
-            ),
+            Self::ExplicitAiReadonly => {
+                require_current_connection_or(m, conn, "reconcile_connection_unavailable")
+            }
         }
     }
 }
@@ -1149,24 +1174,34 @@ fn cancel_deployment(bound: &BoundDeployment, plan: &str, expected: u64) -> R<Va
     // the same nonce; never report cancelled until the original runner ack is read.
     let sent = super::ai_ssh_runtime().is_ok_and(|runtime| {
         runtime.block_on(async {
-            matches!(tokio::time::timeout(
-                Duration::from_secs(10),
-                transport::request_cancel(&connection, &j.root, &q, &|| {
-                    let g = crate::db::conn()?;
-                    let c = g.as_ref().ok_or("db_not_initialized")?;
-                    let (_, current) = verify_original_in(
-                        c, bound, plan, committed_revision, CANCEL_TOOL, true,
-                    )?;
-                    if current.binding != j.binding
-                        || current.cancel.as_ref().is_none_or(|pending| {
-                            pending.nonce != q.nonce || pending.request_revision != q.request_revision
-                        })
-                    {
-                        return Err("job_plan_binding_conflict".into());
-                    }
-                    require_original_connection(&m, &j.binding, &connection)
-                }),
-            ).await, Ok(Ok(())))
+            matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    transport::request_cancel(&connection, &j.root, &q, &|| {
+                        let g = crate::db::conn()?;
+                        let c = g.as_ref().ok_or("db_not_initialized")?;
+                        let (_, current) = verify_original_in(
+                            c,
+                            bound,
+                            plan,
+                            committed_revision,
+                            CANCEL_TOOL,
+                            true,
+                        )?;
+                        if current.binding != j.binding
+                            || current.cancel.as_ref().is_none_or(|pending| {
+                                pending.nonce != q.nonce
+                                    || pending.request_revision != q.request_revision
+                            })
+                        {
+                            return Err("job_plan_binding_conflict".into());
+                        }
+                        require_original_connection(&m, &j.binding, &connection)
+                    }),
+                )
+                .await,
+                Ok(Ok(()))
+            )
         })
     });
     let current = (|| -> R<Value> {

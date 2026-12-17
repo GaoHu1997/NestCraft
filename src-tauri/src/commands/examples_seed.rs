@@ -217,9 +217,11 @@ fn ensure_project(
     };
     let root_uri = canonical.to_string_lossy().to_string();
     let existing: Option<(String, String)> = conn
-        .query_row("SELECT id, rootUri FROM project WHERE name=?1", [name], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+        .query_row(
+            "SELECT id, rootUri FROM project WHERE name=?1",
+            [name],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
         .ok();
     if let Some((id, existing_root)) = existing {
         let same_root = std::fs::canonicalize(&existing_root)
@@ -229,7 +231,13 @@ fn ensure_project(
             warnings.push(format!("已存在同名项目「{name}」且目录不同，未创建示例"));
             return None;
         }
-        return Some(SeedRecord { id, name: name.to_string(), kind: kind.to_string(), root_uri, reused: true });
+        return Some(SeedRecord {
+            id,
+            name: name.to_string(),
+            kind: kind.to_string(),
+            root_uri,
+            reused: true,
+        });
     }
     // 直接插入：本函数已持有数据库连接，不能再经 create_project 二次加锁。
     let id = crate::models::new_id("proj");
@@ -240,7 +248,13 @@ fn ensure_project(
         rusqlite::params![id, name, kind, root_uri, icon, color, now],
     );
     match result {
-        Ok(_) => Some(SeedRecord { id, name: name.to_string(), kind: kind.to_string(), root_uri, reused: false }),
+        Ok(_) => Some(SeedRecord {
+            id,
+            name: name.to_string(),
+            kind: kind.to_string(),
+            root_uri,
+            reused: false,
+        }),
         Err(error) => {
             warnings.push(format!("创建示例项目「{name}」失败：{error}"));
             None
@@ -265,9 +279,11 @@ fn ensure_library(
     };
     let root_uri = canonical.to_string_lossy().to_string();
     let existing: Option<(String, String)> = conn
-        .query_row("SELECT id, sourceRef FROM knowledge_library WHERE name=?1", [name], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+        .query_row(
+            "SELECT id, sourceRef FROM knowledge_library WHERE name=?1",
+            [name],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
         .ok();
     if let Some((id, source_ref)) = existing {
         let same_root = std::fs::canonicalize(&source_ref)
@@ -277,7 +293,13 @@ fn ensure_library(
             warnings.push(format!("已存在同名知识库「{name}」且目录不同，未创建示例"));
             return None;
         }
-        return Some(SeedRecord { id, name: name.to_string(), kind: "library".into(), root_uri, reused: true });
+        return Some(SeedRecord {
+            id,
+            name: name.to_string(),
+            kind: "library".into(),
+            root_uri,
+            reused: true,
+        });
     }
     let id = crate::models::new_id("kb");
     let result = conn.execute(
@@ -286,7 +308,13 @@ fn ensure_library(
         rusqlite::params![id, name, root_uri, crate::models::now_ms(), icon, color],
     );
     match result {
-        Ok(_) => Some(SeedRecord { id, name: name.to_string(), kind: "library".into(), root_uri, reused: false }),
+        Ok(_) => Some(SeedRecord {
+            id,
+            name: name.to_string(),
+            kind: "library".into(),
+            root_uri,
+            reused: false,
+        }),
         Err(error) => {
             warnings.push(format!("创建示例知识库「{name}」失败：{error}"));
             None
@@ -295,14 +323,20 @@ fn ensure_library(
 }
 
 fn project_ids_present(conn: &rusqlite::Connection, key: &str) -> bool {
-    let Some(raw) = read_setting(conn, key) else { return false };
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
+    let Some(raw) = read_setting(conn, key) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
     let mut any = false;
     for entry in map.values() {
         let Some(id) = entry.as_str() else { continue };
         any = true;
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM project WHERE id=?1", [id], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM project WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
             .unwrap_or(0);
         if count == 0 {
             return false;
@@ -312,14 +346,23 @@ fn project_ids_present(conn: &rusqlite::Connection, key: &str) -> bool {
 }
 
 fn library_ids_present(conn: &rusqlite::Connection, key: &str) -> bool {
-    let Some(raw) = read_setting(conn, key) else { return false };
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
+    let Some(raw) = read_setting(conn, key) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&raw)
+    else {
+        return false;
+    };
     let mut any = false;
     for entry in items {
         let Some(id) = entry.as_str() else { continue };
         any = true;
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM knowledge_library WHERE id=?1", [id], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM knowledge_library WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
             .unwrap_or(0);
         if count == 0 {
             return false;
@@ -388,8 +431,24 @@ fn seed_into(base: &Path, conn: &rusqlite::Connection) -> Result<SeedReport, Str
     report.files_written = code_written + work_written + kb_written;
     report.files_skipped = code_skipped + work_skipped + kb_skipped;
 
-    let code = ensure_project(conn, CODE_PROJECT_NAME, "code", &code_dir, "code", "blue", &mut warnings);
-    let work = ensure_project(conn, WORK_PROJECT_NAME, "work", &work_dir, "presentation", "violet", &mut warnings);
+    let code = ensure_project(
+        conn,
+        CODE_PROJECT_NAME,
+        "code",
+        &code_dir,
+        "code",
+        "blue",
+        &mut warnings,
+    );
+    let work = ensure_project(
+        conn,
+        WORK_PROJECT_NAME,
+        "work",
+        &work_dir,
+        "presentation",
+        "violet",
+        &mut warnings,
+    );
     let library = ensure_library(conn, KB_NAME, &kb_dir, "library", "teal", &mut warnings);
 
     let mut projects = serde_json::Map::new();
@@ -407,10 +466,18 @@ fn seed_into(base: &Path, conn: &rusqlite::Connection) -> Result<SeedReport, Str
         report.libraries.push(record.clone());
     }
 
-    if let Err(error) = write_setting(conn, PROJECTS_KEY, &serde_json::Value::Object(projects).to_string()) {
+    if let Err(error) = write_setting(
+        conn,
+        PROJECTS_KEY,
+        &serde_json::Value::Object(projects).to_string(),
+    ) {
         warnings.push(format!("记录示例项目身份失败：{error}"));
     }
-    if let Err(error) = write_setting(conn, LIBRARIES_KEY, &serde_json::Value::Array(libraries).to_string()) {
+    if let Err(error) = write_setting(
+        conn,
+        LIBRARIES_KEY,
+        &serde_json::Value::Array(libraries).to_string(),
+    ) {
         warnings.push(format!("记录示例知识库身份失败：{error}"));
     }
     if code.is_some() && work.is_some() && library.is_some() {
@@ -455,10 +522,13 @@ mod tests {
             .map(|ext| ext.to_ascii_lowercase())
             .collect();
         for required in [
-            "md", "docx", "pptx", "xlsx", "pdf", "png", "drawio", "csv", "json", "txt", "pos", "html", "js", "css",
-            "mjs",
+            "md", "docx", "pptx", "xlsx", "pdf", "png", "drawio", "csv", "json", "txt", "pos",
+            "html", "js", "css", "mjs",
         ] {
-            assert!(extensions.iter().any(|ext| ext == required), "缺少类型：{required}");
+            assert!(
+                extensions.iter().any(|ext| ext == required),
+                "缺少类型：{required}"
+            );
         }
     }
 
@@ -475,11 +545,17 @@ mod tests {
     fn write_tree_skips_existing_files() {
         let dir = std::env::temp_dir().join(format!("seed-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let files = [SeedFile { rel: "a/b.txt", bytes: b"first" }];
+        let files = [SeedFile {
+            rel: "a/b.txt",
+            bytes: b"first",
+        }];
         let mut warnings = Vec::new();
         assert_eq!(write_tree(&dir, &files, &mut warnings), (1, 0));
         assert_eq!(write_tree(&dir, &files, &mut warnings), (0, 1));
-        assert_eq!(std::fs::read_to_string(dir.join("a").join("b.txt")).unwrap(), "first");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a").join("b.txt")).unwrap(),
+            "first"
+        );
         assert!(warnings.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -510,16 +586,31 @@ mod tests {
         assert!(report.installed);
         assert_eq!(report.projects.len(), 2, "编码 + 办公两个项目");
         assert_eq!(report.libraries.len(), 1, "一个示例知识库");
-        assert!(report.warnings.is_empty(), "不应有警告：{:?}", report.warnings);
+        assert!(
+            report.warnings.is_empty(),
+            "不应有警告：{:?}",
+            report.warnings
+        );
         // 文件真实落盘且非空（清单路径以 base 为根）
         for file in WORK_FILES {
             let path = base.join(file.rel);
             assert!(path.is_file(), "{} 未落盘", file.rel);
         }
         let pptx = base.join("work/nestcraft-intro/03 交付成果/NestCraft 产品介绍.pptx");
-        assert_eq!(std::fs::metadata(&pptx).unwrap().len(), WORK_FILES.iter().find(|f| f.rel.ends_with(".pptx")).unwrap().bytes.len() as u64);
+        assert_eq!(
+            std::fs::metadata(&pptx).unwrap().len(),
+            WORK_FILES
+                .iter()
+                .find(|f| f.rel.ends_with(".pptx"))
+                .unwrap()
+                .bytes
+                .len() as u64
+        );
         // 记录版本与身份
-        assert_eq!(read_setting(&conn, VERSION_KEY).as_deref(), Some(SEED_VERSION));
+        assert_eq!(
+            read_setting(&conn, VERSION_KEY).as_deref(),
+            Some(SEED_VERSION)
+        );
         // 第二次：不再重复安装
         let again = seed_into(&base, &conn).unwrap();
         assert!(!again.installed);
@@ -549,9 +640,16 @@ mod tests {
         assert!(upgraded.installed, "版本变化应触发重播种");
         assert!(upgraded.projects.iter().all(|r| r.reused), "已有记录应复用");
         assert!(std::fs::metadata(&pptx).is_ok(), "缺失的新文件应补齐");
-        assert_eq!(std::fs::read_to_string(&readme).unwrap(), "用户改动", "已有文件不得覆盖");
+        assert_eq!(
+            std::fs::read_to_string(&readme).unwrap(),
+            "用户改动",
+            "已有文件不得覆盖"
+        );
         assert_ne!(std::fs::read_to_string(&readme).unwrap(), readme_before);
-        assert_eq!(read_setting(&conn, VERSION_KEY).as_deref(), Some(SEED_VERSION));
+        assert_eq!(
+            read_setting(&conn, VERSION_KEY).as_deref(),
+            Some(SEED_VERSION)
+        );
         let _ = first;
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -571,10 +669,24 @@ mod tests {
         .unwrap();
         let code_dir = base.join("code").join("calculator");
         std::fs::create_dir_all(&code_dir).unwrap();
-        let record = ensure_project(&conn, CODE_PROJECT_NAME, "code", &code_dir, "code", "blue", &mut warnings);
+        let record = ensure_project(
+            &conn,
+            CODE_PROJECT_NAME,
+            "code",
+            &code_dir,
+            "code",
+            "blue",
+            &mut warnings,
+        );
         assert!(record.is_none(), "同名不同目录不得冒用");
-        assert!(warnings.iter().any(|w| w.contains("目录不同")), "应有警告：{:?}", warnings);
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM project", [], |r| r.get(0)).unwrap();
+        assert!(
+            warnings.iter().any(|w| w.contains("目录不同")),
+            "应有警告：{:?}",
+            warnings
+        );
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM project", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(count, 1, "不应新建第二个同名项目");
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -586,15 +698,27 @@ mod tests {
         let first = seed_into(&base, &conn).unwrap();
         let installed_ids: Vec<String> = first.projects.iter().map(|r| r.id.clone()).collect();
         // 用户删除其中一个示例项目记录
-        conn.execute("DELETE FROM project WHERE id=?1", rusqlite::params![installed_ids[0]])
-            .unwrap();
+        conn.execute(
+            "DELETE FROM project WHERE id=?1",
+            rusqlite::params![installed_ids[0]],
+        )
+        .unwrap();
         // 版本标记仍在：下次启动不得重建（「只安装一次」约定）
         let again = seed_into(&base, &conn).unwrap();
         assert!(!again.installed, "记录缺失但版本仍在，不得重新安装");
-        assert!(again.warnings.iter().any(|w| w.contains("不再重建")), "应提示不复活：{:?}", again.warnings);
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM project", [], |r| r.get(0)).unwrap();
+        assert!(
+            again.warnings.iter().any(|w| w.contains("不再重建")),
+            "应提示不复活：{:?}",
+            again.warnings
+        );
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM project", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(count, 1, "被删除的示例项目不得复活");
-        assert_eq!(read_setting(&conn, VERSION_KEY).as_deref(), Some(SEED_VERSION));
+        assert_eq!(
+            read_setting(&conn, VERSION_KEY).as_deref(),
+            Some(SEED_VERSION)
+        );
         std::fs::remove_dir_all(base).unwrap();
     }
 }

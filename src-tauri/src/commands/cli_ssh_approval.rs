@@ -25,13 +25,23 @@ const MAX_FRAME: u64 = 512 * 1024;
 const HEARTBEAT_TTL: Duration = Duration::from_secs(5);
 type Reply = Result<Value, String>;
 type Handler = Arc<
-    dyn Fn(Value, watch::Receiver<bool>, Arc<AtomicU8>) -> Pin<Box<dyn Future<Output = Reply> + Send>>
+    dyn Fn(
+            Value,
+            watch::Receiver<bool>,
+            Arc<AtomicU8>,
+        ) -> Pin<Box<dyn Future<Output = Reply> + Send>>
         + Send
         + Sync,
 >;
 
 #[derive(Clone, Copy)]
-enum CancelReason { ParentStopped=1, RequestCancelled, ConnectionLost, RunEnded, ChildStopped }
+enum CancelReason {
+    ParentStopped = 1,
+    RequestCancelled,
+    ConnectionLost,
+    RunEnded,
+    ChildStopped,
+}
 
 impl CancelReason {
     fn code(reason: &AtomicU8) -> &'static str {
@@ -93,7 +103,12 @@ struct Call {
 
 impl Call {
     fn cancel(&self, reason: CancelReason) {
-        let _ = self.cancel_reason.compare_exchange(0,reason as u8,Ordering::AcqRel,Ordering::Acquire);
+        let _ = self.cancel_reason.compare_exchange(
+            0,
+            reason as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         self.cancel.send_replace(true);
     }
 }
@@ -125,9 +140,16 @@ impl CliApprovalBridge {
         abort: watch::Receiver<bool>,
     ) -> Result<Self, String> {
         let parent = {
-            let session = context.session_id.as_deref().ok_or("CLI审批桥缺少宿主会话")?;
+            let session = context
+                .session_id
+                .as_deref()
+                .ok_or("CLI审批桥缺少宿主会话")?;
             let guard = crate::db::conn()?;
-            ParentPermissionSnapshot::capture(guard.as_ref().ok_or("db not initialized")?, session, permission)?
+            ParentPermissionSnapshot::capture(
+                guard.as_ref().ok_or("db not initialized")?,
+                session,
+                permission,
+            )?
         };
         Self::start_with_parent(context, turn, &parent, child, channel, abort, None)
     }
@@ -167,7 +189,11 @@ impl CliApprovalBridge {
             channel,
             upstream: abort.clone(),
         };
-        let upstream_reason = if authority.child.is_some() {CancelReason::ChildStopped} else {CancelReason::ParentStopped};
+        let upstream_reason = if authority.child.is_some() {
+            CancelReason::ChildStopped
+        } else {
+            CancelReason::ParentStopped
+        };
         let handler: Handler = Arc::new(move |args, abort, reason| {
             let authority = authority.clone();
             Box::pin(async move {
@@ -223,7 +249,9 @@ impl CliApprovalBridge {
                         Err(_) => break,
                     }
                 }
-                if !serving.revoked.load(Ordering::Acquire) { revoke(&serving,CancelReason::ConnectionLost); }
+                if !serving.revoked.load(Ordering::Acquire) {
+                    revoke(&serving, CancelReason::ConnectionLost);
+                }
             })
             .map_err(|_| "无法启动CLI审批桥")?;
         let observed = state.clone();
@@ -273,7 +301,7 @@ impl CliApprovalBridge {
 
     /// 先使尚未派发的请求不可执行，再等其本地结算写入历史。
     pub(crate) async fn finish(&self) {
-        revoke(&self.state,CancelReason::RunEnded);
+        revoke(&self.state, CancelReason::RunEnded);
         let calls = self
             .state
             .calls
@@ -295,7 +323,7 @@ impl CliApprovalBridge {
 
 impl Drop for CliApprovalBridge {
     fn drop(&mut self) {
-        revoke(&self.state,CancelReason::RunEnded);
+        revoke(&self.state, CancelReason::RunEnded);
     }
 }
 
@@ -341,13 +369,21 @@ fn read_args(args: &Value) -> Result<(&str, &str), String> {
 }
 
 fn builtin_args(args: &Value) -> Result<Option<(&str, &Value)>, String> {
-    let Some(arguments) = args.as_object().filter(|object| object.contains_key("tool")) else {
+    let Some(arguments) = args
+        .as_object()
+        .filter(|object| object.contains_key("tool"))
+    else {
         read_args(args)?;
         return Ok(None);
     };
-    let name = arguments.get("tool").and_then(Value::as_str).filter(|name| valid_id(name))
+    let name = arguments
+        .get("tool")
+        .and_then(Value::as_str)
+        .filter(|name| valid_id(name))
         .ok_or("工具名称缺失或无效")?;
-    let input = arguments.get("arguments").filter(|value| value.is_object())
+    let input = arguments
+        .get("arguments")
+        .filter(|value| value.is_object())
         .ok_or("工具参数必须为对象")?;
     if arguments.len() != 2 || !super::ai_tools::is_cli_builtin_approval_tool(name) {
         return Err("原轮审批桥仅接受受支持的内置工具及其参数".into());
@@ -386,11 +422,13 @@ fn require_authority(
         return Err("CLI审批所属项目、特性或父权限已变化".into());
     }
     authority.parent.recheck(conn, session)?;
-    if matches!(authority.parent.effective_permission.as_str(), "plan" | "readonly")
-        || authority
-            .child
-            .as_ref()
-            .is_some_and(|child| matches!(child.permission.as_str(), "plan" | "platform:readonly"))
+    if matches!(
+        authority.parent.effective_permission.as_str(),
+        "plan" | "readonly"
+    ) || authority
+        .child
+        .as_ref()
+        .is_some_and(|child| matches!(child.permission.as_str(), "plan" | "platform:readonly"))
     {
         return Err("当前只读权限不能提交服务器写操作".into());
     }
@@ -415,32 +453,60 @@ async fn run_builtin_approval(
     args: &Value,
     abort: watch::Receiver<bool>,
 ) -> Reply {
-    let session = authority.context.session_id.as_deref().ok_or("原工具缺少父会话")?;
+    let session = authority
+        .context
+        .session_id
+        .as_deref()
+        .ok_or("原工具缺少父会话")?;
     let child = authority.child.as_ref().ok_or("原工具缺少子代次身份")?;
-    let token = authority.scope_token.as_deref().ok_or("原工具缺少子代次授权")?;
+    let token = authority
+        .scope_token
+        .as_deref()
+        .ok_or("原工具缺少子代次授权")?;
     {
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         require_authority(conn, &authority, &abort)?;
-        super::image_artifacts::authorize_host_tool_on(conn, &authority.context, token, &authority.parent,
-            Some((&child.id, child.generation, &child.permission)), true)?;
+        super::image_artifacts::authorize_host_tool_on(
+            conn,
+            &authority.context,
+            token,
+            &authority.parent,
+            Some((&child.id, child.generation, &child.permission)),
+            true,
+        )?;
         super::ai_tools::validate_host_builtin_tool(conn, &authority.context, name, args)?;
     }
     let tool_id = crate::models::new_id("cli-workbench");
     let epoch = super::platform_agent::request_cli_builtin_approval(
-        session, &authority.turn, &tool_id, name, args, &authority.channel, &abort,
+        session,
+        &authority.turn,
+        &tool_id,
+        name,
+        args,
+        &authority.channel,
+        &abort,
         Some((&child.id, child.generation)),
-    ).await?;
+    )
+    .await?;
 
     let name = name.to_owned();
     let args = args.clone();
     tokio::task::spawn_blocking(move || {
-        let token = authority.scope_token.as_deref().ok_or("原工具缺少子代次授权")?;
-        let context = ToolContext { session_id: None, ..authority.context.clone() };
+        let token = authority
+            .scope_token
+            .as_deref()
+            .ok_or("原工具缺少子代次授权")?;
+        let context = ToolContext {
+            session_id: None,
+            ..authority.context.clone()
+        };
         super::ai_tools::run_approved_cli_tool(&context, &name, &args, token, &|| {
             claim_builtin(&authority, &abort, epoch, &name, &args)
         })
-    }).await.map_err(|_| "原工具执行中断，请核实结果".to_string())?
+    })
+    .await
+    .map_err(|_| "原工具执行中断，请核实结果".to_string())?
 }
 
 fn claim_builtin(
@@ -450,14 +516,27 @@ fn claim_builtin(
     name: &str,
     args: &Value,
 ) -> Result<(), String> {
-    let session = authority.context.session_id.as_deref().ok_or("原工具缺少父会话")?;
+    let session = authority
+        .context
+        .session_id
+        .as_deref()
+        .ok_or("原工具缺少父会话")?;
     let child = authority.child.as_ref().ok_or("原工具缺少子代次身份")?;
-    let token = authority.scope_token.as_deref().ok_or("原工具缺少子代次授权")?;
+    let token = authority
+        .scope_token
+        .as_deref()
+        .ok_or("原工具缺少子代次授权")?;
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     require_authority(conn, authority, abort)?;
-    super::image_artifacts::authorize_host_tool_on(conn, &authority.context, token, &authority.parent,
-        Some((&child.id, child.generation, &child.permission)), true)?;
+    super::image_artifacts::authorize_host_tool_on(
+        conn,
+        &authority.context,
+        token,
+        &authority.parent,
+        Some((&child.id, child.generation, &child.permission)),
+        true,
+    )?;
     super::ai_tools::validate_host_builtin_tool(conn, &authority.context, name, args)?;
     let parent = super::chat::image_scope_cancel(session, &authority.turn)
         .ok_or("CLI审批原轮已结束，未执行")?;
@@ -467,10 +546,14 @@ fn claim_builtin(
             signals.push(signal);
         }
     }
-    let held = signals.iter().map(|signal| signal.borrow()).collect::<Vec<_>>();
+    let held = signals
+        .iter()
+        .map(|signal| signal.borrow())
+        .collect::<Vec<_>>();
     if super::platform_agent::browser_approval_epoch(session) != epoch
         || held.iter().any(|signal| **signal)
-        || signals.iter().any(|signal| signal.has_changed().is_err()) {
+        || signals.iter().any(|signal| signal.has_changed().is_err())
+    {
         return Err("审批已失效，工具未执行".into());
     }
     Ok(())
@@ -520,20 +603,36 @@ pub(crate) fn with_server_authority<T>(
         return Err("CLI审批原会话身份不匹配".into());
     }
     require_authority(conn, &current.authority, &current.abort)?;
-    let session = current.authority.context.session_id.as_deref().ok_or("CLI审批桥缺少宿主会话")?;
+    let session = current
+        .authority
+        .context
+        .session_id
+        .as_deref()
+        .ok_or("CLI审批桥缺少宿主会话")?;
     let parent = super::chat::image_scope_cancel(session, &current.authority.turn)
         .ok_or("CLI审批原轮已结束，未执行")?;
     // 普通 CLI 的 upstream 就是 parent。重复借用同一个 watch 通道，可能在
     // 已排队的写入者面前阻塞自身，因此同一通道只取得一个读守卫。
     let mut signals = vec![&parent];
-    if !signals.iter().any(|signal| signal.same_channel(&current.authority.upstream)) {
+    if !signals
+        .iter()
+        .any(|signal| signal.same_channel(&current.authority.upstream))
+    {
         signals.push(&current.authority.upstream);
     }
-    if !signals.iter().any(|signal| signal.same_channel(&current.abort)) {
+    if !signals
+        .iter()
+        .any(|signal| signal.same_channel(&current.abort))
+    {
         signals.push(&current.abort);
     }
-    let held = signals.iter().map(|signal| signal.borrow()).collect::<Vec<_>>();
-    if held.iter().any(|signal| **signal) || signals.iter().any(|signal| signal.has_changed().is_err()) {
+    let held = signals
+        .iter()
+        .map(|signal| signal.borrow())
+        .collect::<Vec<_>>();
+    if held.iter().any(|signal| **signal)
+        || signals.iter().any(|signal| signal.has_changed().is_err())
+    {
         return Err("CLI审批原轮已结束或停止，未执行".into());
     }
     action(true)
@@ -544,31 +643,64 @@ pub(crate) fn server_cancel_reason(
     conn: &rusqlite::Connection,
     request: &str,
 ) -> Result<Option<&'static str>, String> {
-    let tool: Option<String> = conn.query_row(
-        "SELECT sourceToolCallId FROM tool_approval WHERE id=?1", [request], |row| row.get(0),
-    ).map_err(|error| error.to_string())?;
-    let Some(tool) = tool.filter(|tool| tool.starts_with("cli-ssh-")) else { return Ok(None) };
+    let tool: Option<String> = conn
+        .query_row(
+            "SELECT sourceToolCallId FROM tool_approval WHERE id=?1",
+            [request],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let Some(tool) = tool.filter(|tool| tool.starts_with("cli-ssh-")) else {
+        return Ok(None);
+    };
     let active = authorities().lock().map_err(|_| "CLI原轮权限状态不可用")?;
-    let Some(current) = active.get(&tool) else { return Ok(Some("cli-run-ended")) };
-    let parent = current.authority.context.session_id.as_deref()
+    let Some(current) = active.get(&tool) else {
+        return Ok(Some("cli-run-ended"));
+    };
+    let parent = current
+        .authority
+        .context
+        .session_id
+        .as_deref()
         .and_then(|session| super::chat::image_scope_cancel(session, &current.authority.turn));
     let parent_stopped = parent.as_ref().is_some_and(|parent| *parent.borrow());
     if *current.abort.borrow() {
         let reason = CancelReason::code(&current.cancel_reason);
-        return Ok(Some(if reason == "cli-child-stopped" && parent_stopped { "parent-stopped" } else { reason }));
+        return Ok(Some(if reason == "cli-child-stopped" && parent_stopped {
+            "parent-stopped"
+        } else {
+            reason
+        }));
     }
-    if parent_stopped { return Ok(Some("parent-stopped")) }
-    if parent.is_none() || parent.as_ref().is_some_and(|parent| parent.has_changed().is_err()) {
+    if parent_stopped {
+        return Ok(Some("parent-stopped"));
+    }
+    if parent.is_none()
+        || parent
+            .as_ref()
+            .is_some_and(|parent| parent.has_changed().is_err())
+    {
         return Ok(Some("cli-run-ended"));
     }
     if *current.authority.upstream.borrow() {
-        return Ok(Some(if current.authority.child.is_some() { "cli-child-stopped" } else { "parent-stopped" }));
+        return Ok(Some(if current.authority.child.is_some() {
+            "cli-child-stopped"
+        } else {
+            "parent-stopped"
+        }));
     }
-    if current.authority.upstream.has_changed().is_err() { return Ok(Some("cli-run-ended")) }
+    if current.authority.upstream.has_changed().is_err() {
+        return Ok(Some("cli-run-ended"));
+    }
     Ok(None)
 }
 
-async fn run_approval(authority: Authority, args: Value, abort: watch::Receiver<bool>, reason: Arc<AtomicU8>) -> Reply {
+async fn run_approval(
+    authority: Authority,
+    args: Value,
+    abort: watch::Receiver<bool>,
+    reason: Arc<AtomicU8>,
+) -> Reply {
     let session = authority
         .context
         .session_id
@@ -623,10 +755,16 @@ async fn run_approval(authority: Authority, args: Value, abort: watch::Receiver<
                 .map_err(|_| "原会话审批通知未送达".into())
         },
         || {
-            let code=CancelReason::code(&reason);
+            let code = CancelReason::code(&reason);
             // 子代次停止信号可能源自父轮，同时检查真实父轮的信号。
-            if code == "cli-child-stopped" && super::chat::image_scope_cancel(session,&authority.turn)
-                .is_some_and(|parent| *parent.borrow()) { "parent-stopped" } else {code}
+            if code == "cli-child-stopped"
+                && super::chat::image_scope_cancel(session, &authority.turn)
+                    .is_some_and(|parent| *parent.borrow())
+            {
+                "parent-stopped"
+            } else {
+                code
+            }
         },
     )
     .await?;
@@ -788,11 +926,25 @@ fn spawn_call(
     let ttl = state.heartbeat_ttl;
     runtime.spawn(async move {
         loop {
-            if call.result.lock().map(|value| value.is_some()).unwrap_or(true) { return; }
-            let stale = call.polled_at.lock().map(|at| at.elapsed() > ttl).unwrap_or(true);
-            if *lease_cancel.borrow() || lease_cancel.has_changed().is_err() { return; }
+            if call
+                .result
+                .lock()
+                .map(|value| value.is_some())
+                .unwrap_or(true)
+            {
+                return;
+            }
+            let stale = call
+                .polled_at
+                .lock()
+                .map(|at| at.elapsed() > ttl)
+                .unwrap_or(true);
+            if *lease_cancel.borrow() || lease_cancel.has_changed().is_err() {
+                return;
+            }
             if stale {
-                call.cancel(CancelReason::ConnectionLost); return;
+                call.cancel(CancelReason::ConnectionLost);
+                return;
             }
             tokio::select! {
                 _ = lease_cancel.wait_for(|value| *value) => return,
@@ -828,7 +980,11 @@ pub(crate) fn call_builtin_from_stdio(
     cancelled: &AtomicBool,
     disconnected: &AtomicBool,
 ) -> Reply {
-    call_from_stdio_with_disconnect(&json!({"tool":name,"arguments":args}), cancelled, disconnected)
+    call_from_stdio_with_disconnect(
+        &json!({"tool":name,"arguments":args}),
+        cancelled,
+        disconnected,
+    )
 }
 
 fn call_at(url: &str, token: &str, args: &Value, cancelled: &AtomicBool) -> Reply {

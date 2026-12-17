@@ -1,7 +1,7 @@
 //! FEAT005 desktop ownership. FEAT025 supplies the isolated network job, never a DB handle.
 use super::{
-    reverse_analysis as analysis, reverse_contract::*, reverse_review as review, reverse_source,
-    reverse_query as query,
+    reverse_analysis as analysis, reverse_contract::*, reverse_query as query,
+    reverse_review as review, reverse_source,
 };
 use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize};
@@ -552,15 +552,27 @@ pub fn reverse_analysis_preview(
         let project = transport::BoundProject::resolve(&host, &i.project_id)?;
         let target = transport::resolve_readonly_analysis_target(&host, &project, i.selection)?;
         if match i.draft_id.as_deref() {
-            Some(id) => review::head_revision(c, &i.project_id, id)? != i.expected_proposal_revision,
+            Some(id) => {
+                review::head_revision(c, &i.project_id, id)? != i.expected_proposal_revision
+            }
             None => i.expected_proposal_revision != 0,
         } {
             return Err(error("ANALYSIS_STALE_RESULT"));
         }
         let snapshot = reverse_source::preview_live_project(c, &i.project_id)?;
         let view = target.view();
-        let intent = planned_intent(snapshot.identity(), String::new(), i.expected_proposal_revision, view.config_hash.clone())?;
-        let plan_hash = analysis::run_plan_hash(&intent, &view.budget, &target_identity(&view.selection), i.draft_id.as_deref())?;
+        let intent = planned_intent(
+            snapshot.identity(),
+            String::new(),
+            i.expected_proposal_revision,
+            view.config_hash.clone(),
+        )?;
+        let plan_hash = analysis::run_plan_hash(
+            &intent,
+            &view.budget,
+            &target_identity(&view.selection),
+            i.draft_id.as_deref(),
+        )?;
         value(serde_json::json!({
             "planHash": plan_hash,
             "target": view,
@@ -601,10 +613,18 @@ pub fn reverse_analysis_start(
         return Err(error("ANALYSIS_PLAN_REQUIRED"));
     }
     let identity = target_identity(&i.selection);
-    let replay = with_conn(|c| analysis::replay_confirmed_plan(
-        c, &i.project_id, &i.request_id, &i.expected_plan_hash, &i.expected_config_hash,
-        &identity, i.draft_id.as_deref(), i.expected_proposal_revision,
-    ))?;
+    let replay = with_conn(|c| {
+        analysis::replay_confirmed_plan(
+            c,
+            &i.project_id,
+            &i.request_id,
+            &i.expected_plan_hash,
+            &i.expected_config_hash,
+            &identity,
+            i.draft_id.as_deref(),
+            i.expected_proposal_revision,
+        )
+    })?;
     if let Some(run) = replay {
         return value(run);
     }
@@ -621,8 +641,15 @@ pub fn reverse_analysis_start(
     let intent = with_conn(|c| {
         let snapshot = reverse_source::preview_live_project(c, &i.project_id)
             .map_err(|_| error("ANALYSIS_PLAN_CHANGED"))?;
-        let intent = planned_intent(snapshot.identity(), i.request_id, i.expected_proposal_revision, view.config_hash)?;
-        if analysis::run_plan_hash(&intent, &view.budget, &identity, i.draft_id.as_deref())? != i.expected_plan_hash {
+        let intent = planned_intent(
+            snapshot.identity(),
+            i.request_id,
+            i.expected_proposal_revision,
+            view.config_hash,
+        )?;
+        if analysis::run_plan_hash(&intent, &view.budget, &identity, i.draft_id.as_deref())?
+            != i.expected_plan_hash
+        {
             return Err(error("ANALYSIS_PLAN_CHANGED"));
         }
         reverse_source::store_snapshot(c, snapshot)?;

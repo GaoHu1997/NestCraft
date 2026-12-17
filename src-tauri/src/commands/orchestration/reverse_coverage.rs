@@ -457,7 +457,12 @@ fn disposition_rows(
     out
 }
 
-fn assigned_surfaces(c: &mut Check, facet: &str, inventory: &Value) -> BTreeSet<String> {
+fn assigned_surfaces(
+    c: &mut Check,
+    facet: &str,
+    inventory: &Value,
+    allow_unresolved_empty_facet: bool,
+) -> BTreeSet<String> {
     if !FACETS.contains(&facet) {
         c.fail("invalid_facet", "/facet", "未知取证维度");
     }
@@ -468,8 +473,13 @@ fn assigned_surfaces(c: &mut Check, facet: &str, inventory: &Value) -> BTreeSet<
         .filter(|row| row["facet"] == facet)
         .filter_map(|row| row["id"].as_str().map(str::to_owned))
         .collect::<BTreeSet<_>>();
-    if expected.is_empty() {
-        for (index, row) in inventory["checkedPaths"].as_array().into_iter().flatten().enumerate() {
+    if expected.is_empty() && !allow_unresolved_empty_facet {
+        for (index, row) in inventory["checkedPaths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             if row["status"] != "checked" {
                 c.fail(
                     "incomplete_facet_inventory",
@@ -491,9 +501,26 @@ pub(super) fn shard_surface_ids(
     inventory: &Value,
     snapshots: &Value,
 ) -> Result<BTreeSet<String>, String> {
+    shard_surface_ids_with_policy(facet, inventory, snapshots, false)
+}
+
+pub(super) fn shard_surface_ids_v6(
+    facet: &str,
+    inventory: &Value,
+    snapshots: &Value,
+) -> Result<BTreeSet<String>, String> {
+    shard_surface_ids_with_policy(facet, inventory, snapshots, true)
+}
+
+fn shard_surface_ids_with_policy(
+    facet: &str,
+    inventory: &Value,
+    snapshots: &Value,
+    allow_unresolved_empty_facet: bool,
+) -> Result<BTreeSet<String>, String> {
     let inventory = normalize_inventory(inventory, snapshots)?;
     let mut check = Check::default();
-    let expected = assigned_surfaces(&mut check, facet, &inventory);
+    let expected = assigned_surfaces(&mut check, facet, &inventory, allow_unresolved_empty_facet);
     check.finish(Value::Null)?;
     Ok(expected)
 }
@@ -505,6 +532,27 @@ pub(super) fn validate_shard(
     raw: &Value,
     inventory: &Value,
     snapshots: &Value,
+) -> Result<Value, String> {
+    validate_shard_with_policy(node_id, facet, raw, inventory, snapshots, false)
+}
+
+pub(super) fn validate_shard_v6(
+    node_id: &str,
+    facet: &str,
+    raw: &Value,
+    inventory: &Value,
+    snapshots: &Value,
+) -> Result<Value, String> {
+    validate_shard_with_policy(node_id, facet, raw, inventory, snapshots, true)
+}
+
+fn validate_shard_with_policy(
+    node_id: &str,
+    facet: &str,
+    raw: &Value,
+    inventory: &Value,
+    snapshots: &Value,
+    allow_unresolved_empty_facet: bool,
 ) -> Result<Value, String> {
     let mut c = Check::default();
     envelope(&mut c, raw, "capability_shard");
@@ -518,7 +566,7 @@ pub(super) fn validate_shard(
             inventory.clone()
         }
     };
-    let expected = assigned_surfaces(&mut c, facet, &inventory);
+    let expected = assigned_surfaces(&mut c, facet, &inventory, allow_unresolved_empty_facet);
     let mut value = raw.clone();
     let f = frozen(&mut c, snapshots);
     let evidence = bind(&mut c, &mut value, &f);
@@ -704,6 +752,25 @@ pub(super) fn validate_requirements(
     shards: &[Value],
     snapshots: &Value,
 ) -> Result<Value, String> {
+    validate_requirements_with_policy(candidate, inventory, shards, snapshots, false)
+}
+
+pub(super) fn validate_requirements_v6(
+    candidate: &Value,
+    inventory: &Value,
+    shards: &[Value],
+    snapshots: &Value,
+) -> Result<Value, String> {
+    validate_requirements_with_policy(candidate, inventory, shards, snapshots, true)
+}
+
+fn validate_requirements_with_policy(
+    candidate: &Value,
+    inventory: &Value,
+    shards: &[Value],
+    snapshots: &Value,
+    allow_unresolved_empty_facet: bool,
+) -> Result<Value, String> {
     let mut c = Check::default();
     envelope(&mut c, candidate, "requirements_candidate");
     let inventory = match normalize_inventory(inventory, snapshots) {
@@ -786,7 +853,14 @@ pub(super) fn validate_requirements(
                 format!("重复全量维度分片：{facet}"),
             );
         }
-        let shard = match validate_shard(&node, &facet, shard, &inventory, snapshots) {
+        let shard = match validate_shard_with_policy(
+            &node,
+            &facet,
+            shard,
+            &inventory,
+            snapshots,
+            allow_unresolved_empty_facet,
+        ) {
             Ok(v) => v,
             Err(e) => {
                 c.absorb(&loc, e);
@@ -1091,10 +1165,35 @@ pub(super) fn collect_requirements(
     shards: &[Value],
     snapshots: &Value,
 ) -> Result<Value, String> {
+    collect_requirements_with_policy(files, inventory, shards, snapshots, false)
+}
+
+pub(super) fn collect_requirements_v6(
+    files: &[(String, String)],
+    inventory: &Value,
+    shards: &[Value],
+    snapshots: &Value,
+) -> Result<Value, String> {
+    collect_requirements_with_policy(files, inventory, shards, snapshots, true)
+}
+
+fn collect_requirements_with_policy(
+    files: &[(String, String)],
+    inventory: &Value,
+    shards: &[Value],
+    snapshots: &Value,
+    allow_unresolved_empty_facet: bool,
+) -> Result<Value, String> {
     let mut c = Check::default();
     let pages = parse_files(&mut c, files, "requirements_candidate");
     let merged = merge_pages(&mut c, &pages, snapshots);
-    match validate_requirements(&merged, inventory, shards, snapshots) {
+    match validate_requirements_with_policy(
+        &merged,
+        inventory,
+        shards,
+        snapshots,
+        allow_unresolved_empty_facet,
+    ) {
         Ok(v) => c.finish(v),
         Err(e) => {
             c.absorb("", e);
@@ -1185,10 +1284,38 @@ pub(super) fn collect_shard(
     inventory: &Value,
     snapshots: &Value,
 ) -> Result<Value, String> {
+    collect_shard_with_policy(files, node_id, facet, inventory, snapshots, false)
+}
+
+pub(super) fn collect_shard_v6(
+    files: &[(String, String)],
+    node_id: &str,
+    facet: &str,
+    inventory: &Value,
+    snapshots: &Value,
+) -> Result<Value, String> {
+    collect_shard_with_policy(files, node_id, facet, inventory, snapshots, true)
+}
+
+fn collect_shard_with_policy(
+    files: &[(String, String)],
+    node_id: &str,
+    facet: &str,
+    inventory: &Value,
+    snapshots: &Value,
+    allow_unresolved_empty_facet: bool,
+) -> Result<Value, String> {
     let mut c = Check::default();
     let pages = parse_files(&mut c, files, "capability_shard");
     let merged = merge_fact_pages(&mut c, &pages, "capability_shard", snapshots);
-    match validate_shard(node_id, facet, &merged, inventory, snapshots) {
+    match validate_shard_with_policy(
+        node_id,
+        facet,
+        &merged,
+        inventory,
+        snapshots,
+        allow_unresolved_empty_facet,
+    ) {
         Ok(v) => c.finish(v),
         Err(e) => {
             c.absorb("", e);
@@ -1607,7 +1734,32 @@ pub(super) fn registration_batch(
     shards: &[Value],
     snapshots: &Value,
 ) -> Result<Value, String> {
-    let value = validate_requirements(candidate, inventory, shards, snapshots)?;
+    registration_batch_with_policy(candidate, inventory, shards, snapshots, false)
+}
+
+pub(super) fn registration_batch_v6(
+    candidate: &Value,
+    inventory: &Value,
+    shards: &[Value],
+    snapshots: &Value,
+) -> Result<Value, String> {
+    registration_batch_with_policy(candidate, inventory, shards, snapshots, true)
+}
+
+fn registration_batch_with_policy(
+    candidate: &Value,
+    inventory: &Value,
+    shards: &[Value],
+    snapshots: &Value,
+    allow_unresolved_empty_facet: bool,
+) -> Result<Value, String> {
+    let value = validate_requirements_with_policy(
+        candidate,
+        inventory,
+        shards,
+        snapshots,
+        allow_unresolved_empty_facet,
+    )?;
     let mut c = Check::default();
     let acs = c.rows(&value, "acceptanceCriteria", "");
     let evidence_table = c.rows(&value, "evidenceRefs", "");
@@ -1978,6 +2130,40 @@ mod tests {
             .unwrap()
             .contains("src/main.rs:1–4"));
     }
+    #[test]
+    fn v6_allows_empty_facet_with_explicit_unverified_path_gaps_only() {
+        let (s, mut i, _, _) = fixture();
+        i["checkedPaths"][0]["status"] = json!("unresolved");
+        i["checkedPaths"][0]["reason"] = json!("扫描域失败，源码路径未核");
+        i["unknowns"] = json!(["未核路径可能包含尚未识别的入口"]);
+        assert!(shard_surface_ids("interaction", &i, &s).is_err());
+        assert!(shard_surface_ids_v6("interaction", &i, &s)
+            .unwrap()
+            .is_empty());
+        let empty = json!({
+            "kind":"capability_shard",
+            "schemaVersion":1,
+            "nodeId":"facts-interaction",
+            "facet":"interaction",
+            "surfaceIds":[],
+            "capabilities":[],
+            "dispositions":[],
+            "evidenceRefs":[],
+            "issueReceipts":[],
+            "unknowns":[],
+            "conflicts":[],
+            "omissions":[],
+            "notApplicable":{"reason":"当前账本未识别交互入口；未核路径仍可能包含入口"}
+        });
+        let files = [("result.json".into(), empty.to_string())];
+        assert!(collect_shard(&files, "facts-interaction", "interaction", &i, &s).is_err());
+        let shard = collect_shard_v6(&files, "facts-interaction", "interaction", &i, &s).unwrap();
+        assert!(shard["capabilities"].as_array().unwrap().is_empty());
+        assert_eq!(
+            shard["notApplicable"]["reason"],
+            "当前账本未识别交互入口；未核路径仍可能包含入口"
+        );
+    }
     fn domain_shard_pages() -> (Value, Value, Vec<(String, String)>, Value) {
         let (s, mut i, shards, c) = fixture();
         let mut surface = i["surfaces"][0].clone();
@@ -2138,22 +2324,38 @@ mod tests {
     fn empty_facet_requires_all_source_paths_checked_before_launch_and_sealing() {
         let (snapshots, inventory, shards, _) = fixture();
         let empty = json!({"kind":"capability_shard","schemaVersion":1,"nodeId":"facts-ui","facet":"interaction","surfaceIds":[],"capabilities":[],"dispositions":[],"evidenceRefs":[],"unknowns":[],"omissions":[],"conflicts":[],"notApplicable":{"reason":"没有交互入口"}});
-        assert!(shard_surface_ids("interaction", &inventory, &snapshots).unwrap().is_empty());
-        assert_eq!(shard_surface_ids("service", &inventory, &snapshots).unwrap(), BTreeSet::from(["S1".into()]));
+        assert!(shard_surface_ids("interaction", &inventory, &snapshots)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            shard_surface_ids("service", &inventory, &snapshots).unwrap(),
+            BTreeSet::from(["S1".into()])
+        );
         for status in ["unresolved", "unsupported", "excluded_with_reason"] {
             let mut partial = inventory.clone();
             partial["checkedPaths"][0]["status"] = json!(status);
             partial["checkedPaths"][0]["reason"] = json!("尚未核查生产行为");
-            assert!(shard_surface_ids("interaction", &partial, &snapshots).unwrap_err().contains("incomplete_facet_inventory"));
-            assert!(validate_shard("facts-ui", "interaction", &empty, &partial, &snapshots).unwrap_err().contains("incomplete_facet_inventory"));
-            assert!(validate_shard("facts-service", "service", &shards[0], &partial, &snapshots).is_ok());
+            assert!(shard_surface_ids("interaction", &partial, &snapshots)
+                .unwrap_err()
+                .contains("incomplete_facet_inventory"));
+            assert!(
+                validate_shard("facts-ui", "interaction", &empty, &partial, &snapshots)
+                    .unwrap_err()
+                    .contains("incomplete_facet_inventory")
+            );
+            assert!(
+                validate_shard("facts-service", "service", &shards[0], &partial, &snapshots)
+                    .is_ok()
+            );
         }
         let mut unknown = inventory;
         unknown["surfaces"] = json!([]);
         unknown["unknowns"] = json!(["入口尚未核清"]);
         unknown["checkedPaths"][0]["status"] = json!("unresolved");
         unknown["checkedPaths"][0]["reason"] = json!("未读完");
-        assert!(shard_surface_ids("service", &unknown, &snapshots).unwrap_err().contains("incomplete_facet_inventory"));
+        assert!(shard_surface_ids("service", &unknown, &snapshots)
+            .unwrap_err()
+            .contains("incomplete_facet_inventory"));
     }
     fn two_independent_trees() -> (Value, Value, Vec<Value>, Value) {
         let (s, i, files, mut c) = domain_shard_pages();

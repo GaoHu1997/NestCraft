@@ -303,7 +303,14 @@ impl FrozenSourceReader for Frozen {
             end_line: actual_end,
             excerpt_hash: bytes_hash(content.as_bytes()),
             content,
-            redactions: self.redactions.iter().filter(|redaction| redaction.start_line <= actual_end && redaction.end_line >= start).cloned().collect(),
+            redactions: self
+                .redactions
+                .iter()
+                .filter(|redaction| {
+                    redaction.start_line <= actual_end && redaction.end_line >= start
+                })
+                .cloned()
+                .collect(),
             next_start_line: (actual_end < file.line_count).then_some(actual_end + 1),
         })
     }
@@ -635,12 +642,18 @@ async fn localhost_both_protocols_clean_wire_and_exact_audit() {
         fn source_strings(value: &Value, file_id: &str, matches: &mut Vec<String>) {
             match value {
                 Value::String(content) => {
-                    if serde_json::from_str::<Value>(content).is_ok_and(|page| page["fileId"] == file_id && page["content"].is_string()) {
+                    if serde_json::from_str::<Value>(content)
+                        .is_ok_and(|page| page["fileId"] == file_id && page["content"].is_string())
+                    {
                         matches.push(content.clone());
                     }
                 }
-                Value::Array(values) => values.iter().for_each(|value| source_strings(value, file_id, matches)),
-                Value::Object(values) => values.values().for_each(|value| source_strings(value, file_id, matches)),
+                Value::Array(values) => values
+                    .iter()
+                    .for_each(|value| source_strings(value, file_id, matches)),
+                Value::Object(values) => values
+                    .values()
+                    .for_each(|value| source_strings(value, file_id, matches)),
                 _ => (),
             }
         }
@@ -650,7 +663,10 @@ async fn localhost_both_protocols_clean_wire_and_exact_audit() {
         let source_json = pages.remove(0);
         let page: Value = serde_json::from_str(&source_json).unwrap();
         assert_eq!(page["evidenceRef"], "read:2");
-        assert_eq!(page["excerptHash"], bytes_hash(source.files[0].1.as_bytes()));
+        assert_eq!(
+            page["excerptHash"],
+            bytes_hash(source.files[0].1.as_bytes())
+        );
         assert!(page["content"].as_str().unwrap().contains("2|pub fn valid"));
         for (index, body) in bodies.iter().enumerate() {
             let started = reply
@@ -748,11 +764,29 @@ async fn localhost_both_protocols_clean_wire_and_exact_audit() {
 #[tokio::test]
 async fn valid_submit_with_explanation_preserves_candidate() {
     let source = Frozen::new(1);
-    let terminal = format!("data: {}\n\n{}", json!({"choices":[{"delta":{"content":"The source has been read; here is the proposal."},"finish_reason":null}]}), sse("openai", vec![("submit", TOOLS[2], proposal(&source))]));
-    let wire = Wire::new(vec![Step::ok(sse("openai", vec![("read", TOOLS[1], source_call(&source))])), Step::ok(terminal)]);
+    let terminal = format!(
+        "data: {}\n\n{}",
+        json!({"choices":[{"delta":{"content":"The source has been read; here is the proposal."},"finish_reason":null}]}),
+        sse("openai", vec![("submit", TOOLS[2], proposal(&source))])
+    );
+    let wire = Wire::new(vec![
+        Step::ok(sse(
+            "openai",
+            vec![("read", TOOLS[1], source_call(&source))],
+        )),
+        Step::ok(terminal),
+    ]);
     let target = fixture_target(Arc::new(Mutex::new(config_db(&wire.url))), "openai");
     let (_tx, abort) = watch::channel(false);
-    let reply = execute(target, source, Arc::new(Sink::default()), Arc::new(Gate::default()), abort).await.unwrap();
+    let reply = execute(
+        target,
+        source,
+        Arc::new(Sink::default()),
+        Arc::new(Gate::default()),
+        abort,
+    )
+    .await
+    .unwrap();
     assert_eq!(reply.proposal.nodes.len(), 3);
     assert_eq!(wire.count(), 2);
 }
@@ -762,52 +796,104 @@ async fn missing_story_and_misplaced_scenarios_are_repaired_with_field_feedback(
     for misplaced in [false, true] {
         let source = Frozen::new(1);
         let mut invalid = proposal(&source);
-        if misplaced { invalid["nodes"][1]["scenarios"] = invalid["nodes"][2]["scenarios"].clone(); }
+        if misplaced {
+            invalid["nodes"][1]["scenarios"] = invalid["nodes"][2]["scenarios"].clone();
+        }
         invalid["nodes"].as_array_mut().unwrap().pop();
         let wire = Wire::new(vec![
-            Step::ok(sse("openai", vec![("read", TOOLS[1], source_call(&source))])),
+            Step::ok(sse(
+                "openai",
+                vec![("read", TOOLS[1], source_call(&source))],
+            )),
             Step::ok(sse("openai", vec![("submit", TOOLS[2], invalid)])),
             Step::ok(sse("openai", vec![("submit", TOOLS[2], proposal(&source))])),
         ]);
         let target = fixture_target(Arc::new(Mutex::new(config_db(&wire.url))), "openai");
         let (_tx, abort) = watch::channel(false);
-        let reply = execute(target, source, Arc::new(Sink::default()), Arc::new(Gate::default()), abort).await.unwrap();
+        let reply = execute(
+            target,
+            source,
+            Arc::new(Sink::default()),
+            Arc::new(Gate::default()),
+            abort,
+        )
+        .await
+        .unwrap();
         assert_eq!(reply.proposal.nodes.len(), 3);
-        assert!(wire.bodies.lock().unwrap()[2].to_string().contains("needs_repair"));
+        assert!(wire.bodies.lock().unwrap()[2]
+            .to_string()
+            .contains("needs_repair"));
         assert!(wire.bodies.lock().unwrap()[2].to_string().contains("Story"));
     }
 }
 
 #[test]
 fn source_analysis_uses_declared_output_and_character_based_input_estimate() {
-    let body = json!({"messages":[{"content":"仓库业务能力与权限边界".repeat(100)}],"max_tokens":16384});
+    let body =
+        json!({"messages":[{"content":"仓库业务能力与权限边界".repeat(100)}],"max_tokens":16384});
     assert!(source_estimated_input(&body) < body.to_string().len());
     let ascii = json!({"messages":[{"content":"source paths and functions ".repeat(1000)}]});
     assert!(source_estimated_input(&ascii) < ascii.to_string().len() / 2);
-    let errors = crate::commands::sync::reverse_semantic::structure_issues(&json!({"nodes":[{"kind":"Epic","localId":"e","parentLocalId":null,"provenance":"inferred","claimIds":["c"],"scenarios":[]}],"claims":[{"id":"c"}]}));
-    assert!(errors.iter().any(|error| error.to_string().contains("Story")));
+    let errors = crate::commands::sync::reverse_semantic::structure_issues(
+        &json!({"nodes":[{"kind":"Epic","localId":"e","parentLocalId":null,"provenance":"inferred","claimIds":["c"],"scenarios":[]}],"claims":[{"id":"c"}]}),
+    );
+    assert!(errors
+        .iter()
+        .any(|error| error.to_string().contains("Story")));
     let database = config_db("http://127.0.0.1:1");
-    database.execute("UPDATE model SET contextWindow=1048576,maxTokens=131072", []).unwrap();
-    let (view, _) = resolve_config(&database, "p", &selection("openai"), &|_| Some("key".into())).unwrap();
+    database
+        .execute(
+            "UPDATE model SET contextWindow=1048576,maxTokens=131072",
+            [],
+        )
+        .unwrap();
+    let (view, _) = resolve_config(&database, "p", &selection("openai"), &|_| {
+        Some("key".into())
+    })
+    .unwrap();
     assert_eq!(view.budget.max_output_tokens, 65536);
 }
 
 #[tokio::test]
 async fn observed_masked_evidence_is_repaired_before_the_owner_finalizes() {
     let mut source = Frozen::new(1);
-    source.redactions.push(SourceRedaction { start_line: 1, end_line: 1, reason: "masked-test-line".into() });
+    source.redactions.push(SourceRedaction {
+        start_line: 1,
+        end_line: 1,
+        reason: "masked-test-line".into(),
+    });
     source.files[0].0.redaction_count = 1;
     let wire = Wire::new(vec![
-        Step::ok(sse("openai", vec![("read", TOOLS[1], source_call(&source))])),
+        Step::ok(sse(
+            "openai",
+            vec![("read", TOOLS[1], source_call(&source))],
+        )),
         Step::ok(sse("openai", vec![("submit", TOOLS[2], proposal(&source))])),
-        Step::ok(sse("openai", vec![("submit", TOOLS[2], json!({"patches":[{"op":"set","path":"/claims/0/provenance","value":"inferred"},{"op":"set","path":"/claims/0/limitations","value":["引用包含遮罩行，仅保留推断，不声明已直接观察"]}]}))])),
+        Step::ok(sse(
+            "openai",
+            vec![(
+                "submit",
+                TOOLS[2],
+                json!({"patches":[{"op":"set","path":"/claims/0/provenance","value":"inferred"},{"op":"set","path":"/claims/0/limitations","value":["引用包含遮罩行，仅保留推断，不声明已直接观察"]}]}),
+            )],
+        )),
     ]);
     let target = fixture_target(Arc::new(Mutex::new(config_db(&wire.url))), "openai");
     let (_tx, abort) = watch::channel(false);
-    let result = execute(target, source, Arc::new(Sink::default()), Arc::new(Gate::default()), abort).await.unwrap();
+    let result = execute(
+        target,
+        source,
+        Arc::new(Sink::default()),
+        Arc::new(Gate::default()),
+        abort,
+    )
+    .await
+    .unwrap();
     assert_eq!(result.proposal.claims[0].provenance, Provenance::Inferred);
     assert_eq!(wire.count(), 3);
-    assert!(wire.bodies.lock().unwrap()[2].to_string().contains("cannot cite masked lines"));
+    assert!(wire.bodies.lock().unwrap()[2]
+        .to_string()
+        .contains("cannot cite masked lines"));
 }
 
 #[tokio::test]
@@ -815,24 +901,55 @@ async fn field_patches_repair_pending_proposals_without_repeating_the_tree() {
     for protocol in ["openai", "anthropic"] {
         let source = Frozen::new(1);
         let mut incomplete = proposal(&source);
-        incomplete["nodes"][2].as_object_mut().unwrap().remove("scope");
+        incomplete["nodes"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("scope");
         incomplete["nodes"][2]["unregistered"] = json!("remove this field");
         let wire = Wire::new(vec![
-            Step::ok(sse(protocol, vec![("read", TOOLS[1], source_call(&source))])),
+            Step::ok(sse(
+                protocol,
+                vec![("read", TOOLS[1], source_call(&source))],
+            )),
             Step::ok(sse(protocol, vec![("submit", TOOLS[2], incomplete)])),
-            Step::ok(sse(protocol, vec![("submit", TOOLS[2], json!({"patches":[{"op":"set","path":"/nodes/2/scope","value":[]},{"op":"remove","path":"/nodes/2/unregistered"}]}))])),
+            Step::ok(sse(
+                protocol,
+                vec![(
+                    "submit",
+                    TOOLS[2],
+                    json!({"patches":[{"op":"set","path":"/nodes/2/scope","value":[]},{"op":"remove","path":"/nodes/2/unregistered"}]}),
+                )],
+            )),
         ]);
         let target = fixture_target(Arc::new(Mutex::new(config_db(&wire.url))), protocol);
         let (_tx, abort) = watch::channel(false);
-        let result = execute(target, source, Arc::new(Sink::default()), Arc::new(Gate::default()), abort).await.unwrap();
+        let result = execute(
+            target,
+            source,
+            Arc::new(Sink::default()),
+            Arc::new(Gate::default()),
+            abort,
+        )
+        .await
+        .unwrap();
         assert_eq!(result.proposal.nodes.len(), 3);
         assert!(result.proposal.nodes[2].scope.is_empty());
         assert_eq!(wire.count(), 3);
-        assert!(wire.bodies.lock().unwrap()[2].to_string().contains("pending proposal"));
+        assert!(wire.bodies.lock().unwrap()[2]
+            .to_string()
+            .contains("pending proposal"));
     }
     let mut pending = json!({"nodes":[{"scope":[]}]});
-    assert!(apply_proposal_patches(&mut pending, &json!({"patches":[{"op":"set","path":"/nodes/999/scope","value":[]}]})).is_err());
-    assert!(apply_proposal_patches(&mut pending, &json!({"patches":[{"op":"execute","path":"/nodes/0/scope","value":[]}]})).is_err());
+    assert!(apply_proposal_patches(
+        &mut pending,
+        &json!({"patches":[{"op":"set","path":"/nodes/999/scope","value":[]}]})
+    )
+    .is_err());
+    assert!(apply_proposal_patches(
+        &mut pending,
+        &json!({"patches":[{"op":"execute","path":"/nodes/0/scope","value":[]}]})
+    )
+    .is_err());
 }
 
 #[tokio::test]
@@ -844,19 +961,34 @@ async fn evidence_references_resolve_only_sent_pages_and_invalid_hashes_are_repa
             if bad_reference {
                 invalid["claims"][0]["evidence"] = json!(["read:999"]);
             } else {
-                invalid["claims"][0]["evidence"][0]["excerptHash"] = json!(bytes_hash(b"fabricated"));
+                invalid["claims"][0]["evidence"][0]["excerptHash"] =
+                    json!(bytes_hash(b"fabricated"));
             }
             let mut corrected = proposal(&source);
             corrected["claims"][0]["evidence"] = json!(["read:2"]);
             let wire = Wire::new(vec![
-                Step::ok(sse(protocol, vec![("read", TOOLS[1], source_call(&source))])),
+                Step::ok(sse(
+                    protocol,
+                    vec![("read", TOOLS[1], source_call(&source))],
+                )),
                 Step::ok(sse(protocol, vec![("submit", TOOLS[2], invalid)])),
                 Step::ok(sse(protocol, vec![("submit", TOOLS[2], corrected)])),
             ]);
             let target = fixture_target(Arc::new(Mutex::new(config_db(&wire.url))), protocol);
             let (_tx, abort) = watch::channel(false);
-            let result = execute(target, source.clone(), Arc::new(Sink::default()), Arc::new(Gate::default()), abort).await.unwrap();
-            assert_eq!(result.proposal.claims[0].evidence[0].excerpt_hash, bytes_hash(source.files[0].1.as_bytes()));
+            let result = execute(
+                target,
+                source.clone(),
+                Arc::new(Sink::default()),
+                Arc::new(Gate::default()),
+                abort,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                result.proposal.claims[0].evidence[0].excerpt_hash,
+                bytes_hash(source.files[0].1.as_bytes())
+            );
             assert_eq!(wire.count(), 3);
             let bodies = wire.bodies.lock().unwrap();
             assert!(bodies[1].to_string().contains("evidenceRef"));
@@ -868,20 +1000,41 @@ async fn evidence_references_resolve_only_sent_pages_and_invalid_hashes_are_repa
 #[test]
 fn evidence_references_cannot_reuse_another_shards_source_context() {
     let source = Frozen::new(1);
-    let page = source.analysis_source_lines(&source.file().file_id, 1, 2, MAX_SOURCE_PAGE_BYTES).unwrap();
+    let page = source
+        .analysis_source_lines(&source.file().file_id, 1, 2, MAX_SOURCE_PAGE_BYTES)
+        .unwrap();
     let mut state = State::new();
-    state.attachments.push(Attachment { sequence: 1, content: String::new(), page: Some(page) });
+    state.attachments.push(Attachment {
+        sequence: 1,
+        content: String::new(),
+        page: Some(page),
+    });
     state.requests.lock().unwrap().push(AnalysisRequestReceipt {
-        request_ordinal: 1, attempt: 1, phase: RequestReceiptPhase::Started,
-        request_digest: bytes_hash(b"request"), remote_state: RemoteState::PossiblySent,
-        started_at_ms: 1, ended_at_ms: None, body_bytes: 1,
-        source_sends: vec![AnalysisSourceSend { read_sequence: 1, serialized_bytes: 1 }],
+        request_ordinal: 1,
+        attempt: 1,
+        phase: RequestReceiptPhase::Started,
+        request_digest: bytes_hash(b"request"),
+        remote_state: RemoteState::PossiblySent,
+        started_at_ms: 1,
+        ended_at_ms: None,
+        body_bytes: 1,
+        source_sends: vec![AnalysisSourceSend {
+            read_sequence: 1,
+            serialized_bytes: 1,
+        }],
     });
     let mut value = json!({"claims":[{"evidence":["read:1"]}]});
-    assert!(!expand_evidence_refs(&mut value, &state, 2).unwrap().is_empty());
+    assert!(!expand_evidence_refs(&mut value, &state, 2)
+        .unwrap()
+        .is_empty());
     assert_eq!(value["claims"][0]["evidence"][0], "read:1");
-    assert!(expand_evidence_refs(&mut value, &state, 1).unwrap().is_empty());
-    assert_eq!(value["claims"][0]["evidence"][0]["fileId"], source.file().file_id);
+    assert!(expand_evidence_refs(&mut value, &state, 1)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        value["claims"][0]["evidence"][0]["fileId"],
+        source.file().file_id
+    );
 }
 
 #[test]
@@ -1100,7 +1253,16 @@ async fn rejected_event_does_not_skip_sequence_or_replace_the_original_error() {
     let sink = Arc::new(Sink::default());
     sink.fail_event_once.store(true, Ordering::SeqCst);
     let (_tx, abort) = watch::channel(false);
-    let failure = execute(target, Frozen::new(1), sink.clone(), Arc::new(Gate::default()), abort).await.err().unwrap();
+    let failure = execute(
+        target,
+        Frozen::new(1),
+        sink.clone(),
+        Arc::new(Gate::default()),
+        abort,
+    )
+    .await
+    .err()
+    .unwrap();
     assert_eq!(failure.code, "ANALYSIS_UNKNOWN");
     assert_eq!(wire.count(), 0);
     let events = sink.events.lock().unwrap();
@@ -1365,16 +1527,40 @@ async fn source_stream_budget_allows_large_frames_while_regular_chat_keeps_its_l
     let padding = format!(":{}\n\n", " ".repeat(3 * 1024 * 1024));
     let source = Frozen::new(1);
     let wire = Wire::new(vec![
-        Step::ok(sse("openai", vec![("read", TOOLS[1], source_call(&source))])),
-        Step::ok(format!("{padding}{}", sse("openai", vec![("submit", TOOLS[2], proposal(&source))]))),
+        Step::ok(sse(
+            "openai",
+            vec![("read", TOOLS[1], source_call(&source))],
+        )),
+        Step::ok(format!(
+            "{padding}{}",
+            sse("openai", vec![("submit", TOOLS[2], proposal(&source))])
+        )),
     ]);
     let target = fixture_target(Arc::new(Mutex::new(config_db(&wire.url))), "openai");
     let (_tx, abort) = watch::channel(false);
-    let result = execute(target, source, Arc::new(Sink::default()), Arc::new(Gate::default()), abort.clone()).await.unwrap();
+    let result = execute(
+        target,
+        source,
+        Arc::new(Sink::default()),
+        Arc::new(Gate::default()),
+        abort.clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(result.proposal.nodes.len(), 3);
     let regular = Wire::new(vec![Step::ok(format!("{padding}data: [DONE]\n\n"))]);
     let target = fixture_target(Arc::new(Mutex::new(config_db(&regular.url))), "openai");
-    let failure = super::super::request_model_captured(&target.turn, &[ChatMsg::User("ordinary chat".into())], &[], None, &abort, &ContextBudget::from_model(Some(262144), Some(8192))).await.err().unwrap();
+    let failure = super::super::request_model_captured(
+        &target.turn,
+        &[ChatMsg::User("ordinary chat".into())],
+        &[],
+        None,
+        &abort,
+        &ContextBudget::from_model(Some(262144), Some(8192)),
+    )
+    .await
+    .err()
+    .unwrap();
     assert_eq!(failure.message, "模型响应超过流式字节上限");
     assert_eq!(regular.count(), 1);
 }

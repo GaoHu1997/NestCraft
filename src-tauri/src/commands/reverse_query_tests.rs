@@ -431,7 +431,10 @@ fn successful_finalize_result_draft_is_not_mistaken_for_initial_input_and_remain
     assert_eq!(process.reads.len(), 1);
     assert_eq!(process.reads[0].start_line, Some(1));
     assert_eq!(process.reads[0].send_state, "possiblySent");
-    assert_eq!(process.reads[0].relative_path.as_deref(), Some(f.snapshot.files()[0].summary.relative_path.as_str()));
+    assert_eq!(
+        process.reads[0].relative_path.as_deref(),
+        Some(f.snapshot.files()[0].summary.relative_path.as_str())
+    );
     assert_eq!(process.attempts[0].phase, RequestReceiptPhase::Prepared);
     assert_eq!(process.attempts[2].phase, RequestReceiptPhase::Finished);
     f.reopen();
@@ -1091,13 +1094,19 @@ fn live_source_cache_reuses_only_exact_bytes_and_never_persists_the_view() {
     let fixture = Fixture::new();
     let snapshot = reverse_source::live_project(&fixture.c, "p").unwrap();
     let file = snapshot.file_for_path("src/approval.rs").unwrap();
-    let first = snapshot.analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES).unwrap();
-    let again = snapshot.analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES).unwrap();
+    let first = snapshot
+        .analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES)
+        .unwrap();
+    let again = snapshot
+        .analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES)
+        .unwrap();
     assert_eq!(first.content, again.content);
     assert_eq!(first.excerpt_hash, again.excerpt_hash);
     let changed = SOURCE.replace("Err(403)", "Err(401)");
     std::fs::write(fixture.root.join("src/approval.rs"), &changed).unwrap();
-    let fresh = snapshot.analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES).unwrap();
+    let fresh = snapshot
+        .analysis_source_lines(&file.file_id, 1, 4, MAX_SOURCE_PAGE_BYTES)
+        .unwrap();
     assert!(fresh.content.contains("Err(401)"));
     assert_ne!(first.source_hash, fresh.source_hash);
     assert_ne!(first.excerpt_hash, fresh.excerpt_hash);
@@ -1185,12 +1194,18 @@ fn cr133_live_preview_is_metadata_only_and_detects_changed_scope() {
     let f = Fixture::new();
     std::fs::write(f.root.join("src/binary.rs"), [0xff, 0x00]).unwrap();
     let count = || -> i64 {
-        f.c.query_row("SELECT count(*) FROM reverse_source_snapshot", [], |row| row.get(0)).unwrap()
+        f.c.query_row("SELECT count(*) FROM reverse_source_snapshot", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
     };
     let before = count();
     let first = reverse_source::preview_live_project(&f.c, "p").unwrap();
     let projection = serde_json::to_value(path_scope(&first)).unwrap();
-    assert_eq!(projection["paths"], serde_json::json!(["src/approval.rs", "src/binary.rs"]));
+    assert_eq!(
+        projection["paths"],
+        serde_json::json!(["src/approval.rs", "src/binary.rs"])
+    );
     assert!(first.files().iter().all(|file| file.content.is_empty()));
     assert_eq!(count(), before);
     assert!(list_runs(&f.c, &f.authority, "p").unwrap().is_empty());
@@ -1199,8 +1214,13 @@ fn cr133_live_preview_is_metadata_only_and_detects_changed_scope() {
     intent.snapshot = first.identity();
     let hash = analysis::run_plan_hash(&intent, &budget, &target, None).unwrap();
     std::fs::write(f.root.join("src/extra.rs"), "fn extra() {} ").unwrap();
-    intent.snapshot = reverse_source::preview_live_project(&f.c, "p").unwrap().identity();
-    assert_ne!(analysis::run_plan_hash(&intent, &budget, &target, None).unwrap(), hash);
+    intent.snapshot = reverse_source::preview_live_project(&f.c, "p")
+        .unwrap()
+        .identity();
+    assert_ne!(
+        analysis::run_plan_hash(&intent, &budget, &target, None).unwrap(),
+        hash
+    );
     assert_eq!(count(), before);
 }
 
@@ -1211,13 +1231,27 @@ fn cr133_replays_confirmed_plan_and_archive_stays_project_scoped() {
     let hash = analysis::run_plan_hash(&intent, &budget, &target, None).unwrap();
     let run = f.start();
     assert!(run.id.starts_with("system-"));
-    let replay = |plan_hash| analysis::replay_confirmed_plan(
-        &f.c, "p", &intent.request_id, plan_hash, &intent.target_config_hash, &target, None, 0,
-    );
+    let replay = |plan_hash| {
+        analysis::replay_confirmed_plan(
+            &f.c,
+            "p",
+            &intent.request_id,
+            plan_hash,
+            &intent.target_config_hash,
+            &target,
+            None,
+            0,
+        )
+    };
     assert_eq!(replay(&hash).unwrap().unwrap().id, run.id);
-    assert_eq!(replay(&bytes_hash(b"new plan")).unwrap_err().code, "ANALYSIS_INTENT_CONFLICT");
-    f.c.execute("UPDATE project SET rootUri='' WHERE id='p'", []).unwrap();
-    f.c.execute("INSERT INTO project VALUES('other','code','')", []).unwrap();
+    assert_eq!(
+        replay(&bytes_hash(b"new plan")).unwrap_err().code,
+        "ANALYSIS_INTENT_CONFLICT"
+    );
+    f.c.execute("UPDATE project SET rootUri='' WHERE id='p'", [])
+        .unwrap();
+    f.c.execute("INSERT INTO project VALUES('other','code','')", [])
+        .unwrap();
     let own = list_runs(&f.c, &f.authority, "p").unwrap();
     assert_eq!(own.len(), 1);
     assert_eq!(own[0].id, run.id);

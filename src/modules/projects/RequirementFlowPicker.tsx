@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { readRequirementSources, type RequirementNode, type RequirementSources } from "@/api";
+import { loadRequirementManifest } from "./requirementLoadCache";
 import type { RequirementScope } from "./requirement-orchestration";
 import "./requirement-flow.css";
 
@@ -22,7 +23,7 @@ export function RequirementFlowPicker({ projectId, value, onChange, disabled }: 
   useEffect(() => {
     let current = true;
     setLoading(true); setError(null);
-    void readRequirementSources(projectId).then(raw => {
+    void loadRequirementManifest(projectId).then(raw => {
       if (!current) return;
       const manifest = raw as Omit<RequirementSources, "sources"> & { complete?: boolean; sources: Array<RequirementSources["sources"][number] & { documentHash?: string | null }> };
       if (manifest.complete === false || manifest.sources.some(source => !!source.error)) throw new Error("需求来源未完整读取，请重新核对后选择。");

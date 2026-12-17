@@ -580,15 +580,57 @@ export const providerDelete = (id: string) => invoke<void>("provider_delete", { 
 export const providerSetDisabled = (id: string, disabled: boolean) =>
   invoke<void>("provider_set_disabled", { id, disabled });
 export const modelCandidates = () => invoke<ModelCandidate[]>("model_candidates");
-export type ModelRoutingStrategy = "order" | "rotate" | "speed";
-export interface ModelRouteMember { providerId: string; modelId: string }
-export interface ModelRouteGroup { id: string; name: string; enabled: boolean; strategy: ModelRoutingStrategy; members: ModelRouteMember[] }
+export type ModelRoutingStrategy = "order" | "rotate" | "speed" | "weight";
+export type ModelDifficultyTier = "low" | "medium" | "high";
+export interface ModelRouteMember { providerId: string; modelId: string; weight?: number }
+export interface ModelRouteTierPool { strategy: ModelRoutingStrategy; defaultEffort: string; members: ModelRouteMember[] }
+export interface ModelRouteClassifier {
+  preset: "eco" | "balanced" | "quality" | "custom";
+  lowToMedium: number; mediumToHigh: number; confidenceThreshold: number;
+  ambiguousDefaultTier: ModelDifficultyTier; holdTurnsAfterEscalate: number;
+  llmJudge: { enabled: boolean; onlyWhenAmbiguous: boolean; providerId: string; modelId: string; timeoutMs: number };
+}
+export type ModelRouteRuleType = "token_gte" | "has_image" | "has_tools" | "tool_errors_gte" | "keyword_any" | "regex";
+export interface ModelRouteConditionRule {
+  id: string; name: string; enabled: boolean;
+  when: { type: ModelRouteRuleType; threshold?: number | null; value?: string | null };
+  action: { kind: "set_tier" | "pin_model"; tier: ModelDifficultyTier; providerId?: string | null; modelId?: string | null };
+}
+/** Optional v2 fields preserve compatibility with legacy flat route callers. Normalize before editing. */
+export interface ModelRouteGroup {
+  id: string; name: string; enabled: boolean; strategy: ModelRoutingStrategy; members: ModelRouteMember[];
+  description?: string; mode?: "flat" | "tiered";
+  tiers?: Record<ModelDifficultyTier, ModelRouteTierPool>;
+  fallbackPolicy?: { escalateOnExhausted: boolean; allowDowngrade: boolean; fallbackMembers: ModelRouteMember[] };
+  classifier?: ModelRouteClassifier; rules?: ModelRouteConditionRule[];
+}
+export interface ModelRouteSimulationRequest {
+  groupDraft: ModelRouteGroup; prompt: string; estimatedTokens: number;
+  hasImage: boolean; hasTools: boolean; recentToolErrors: number; protocol?: "openai" | "anthropic" | null;
+}
+export interface ModelRouteSimulationCandidate {
+  providerId: string; providerName: string; modelId: string; displayName: string; protocol: string;
+  sourceTag: string; weight: number; contextWindow: number | null;
+}
+export interface ModelRouteSimulationResult {
+  mode: "flat" | "tiered"; tier: ModelDifficultyTier | null; strategy: ModelRoutingStrategy; defaultEffort: string;
+  evaluation: {
+    tier: ModelDifficultyTier; rawTier: ModelDifficultyTier; totalScore: number; confidence: number;
+    lowToMedium: number; mediumToHigh: number; confidenceThreshold: number; ambiguousFallback: boolean;
+    matchedRuleId: string | null; matchedRuleName: string | null; pinnedMember: ModelRouteMember | null;
+    dims: { id: string; label: string; weight: number; raw: number; contribution: number }[];
+  } | null;
+  holdNotice: string | null; selected: ModelRouteSimulationCandidate | null;
+  chain: ModelRouteSimulationCandidate[]; skipped: { label: string; reason: string; sourceTag: string }[];
+}
 export interface ModelRouteConfig { version: number; groups: ModelRouteGroup[] }
 export const modelRoutingList = () => invoke<ModelRouteConfig>("model_routing_list");
 export const modelRoutingSave = (group: ModelRouteGroup) => invoke<ModelRouteConfig>("model_routing_save", { routeGroup: group });
 export const modelRoutingDelete = (id: string) => invoke<ModelRouteConfig>("model_routing_delete", { id });
 export interface ModelRouteSpeed { providerId: string; modelId: string; tokensPerSecond: number; measuredAt: number }
 export const modelRoutingSpeeds = () => invoke<ModelRouteSpeed[]>("model_routing_speeds");
+/** Runs the backend's local routing evaluator; never sends an upstream completion. */
+export const modelRoutingSimulate = (request: ModelRouteSimulationRequest) => invoke<ModelRouteSimulationResult>("model_routing_simulate", { request });
 export interface DiscoveredModel {
   modelId: string;
   displayName: string;

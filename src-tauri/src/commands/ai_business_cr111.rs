@@ -50,7 +50,9 @@ pub(crate) fn is_ordinary_session(c: &Connection, ctx: &ToolContext) -> bool {
 }
 
 fn artifacts_group() -> Option<&'static crate::commands::tool_groups::ToolGroup> {
-    crate::commands::tool_groups::TOOL_GROUPS.iter().find(|group| group.id == "artifacts")
+    crate::commands::tool_groups::TOOL_GROUPS
+        .iter()
+        .find(|group| group.id == "artifacts")
 }
 
 /// The host's verified execution lease acts as a transient artifacts group.
@@ -66,11 +68,15 @@ pub(crate) fn managed_publication_names(
     managed_publication_group_names().map(Some)
 }
 
-pub(super) fn managed_publication_group_names() -> Result<std::collections::HashSet<&'static str>, String> {
+pub(super) fn managed_publication_group_names(
+) -> Result<std::collections::HashSet<&'static str>, String> {
     let group = artifacts_group().ok_or("tool_group_not_loaded")?;
-    Ok(group.tools.iter().copied().filter(|name| {
-        publication_tool(name) && consumer_scope::allows_managed_tool(name)
-    }).collect())
+    Ok(group
+        .tools
+        .iter()
+        .copied()
+        .filter(|name| publication_tool(name) && consumer_scope::allows_managed_tool(name))
+        .collect())
 }
 
 fn lookup(name: &str) -> Option<(&'static str, bool)> {
@@ -113,10 +119,14 @@ fn gate_with_publication_scope(
     let Some((registry, mutates)) = lookup(name) else {
         return Ok(None);
     };
-    let project = ctx.project_id.as_deref()
+    let project = ctx
+        .project_id
+        .as_deref()
         .filter(|id| !id.trim().is_empty())
         .ok_or("permission_denied")?;
-    let session = ctx.session_id.as_deref()
+    let session = ctx
+        .session_id
+        .as_deref()
         .filter(|id| !id.trim().is_empty())
         .ok_or("permission_denied")?;
     let (bound, mode, current_feature, role): (
@@ -144,7 +154,15 @@ fn gate_with_publication_scope(
     ) {
         return Err("permission_denied".into());
     }
-    let deploy = matches!(name, DEPLOY_PLAN | DEPLOY_STATUS | DEPLOY_PREPARE | DEPLOY_APPROVAL | DEPLOY_RECONCILE | DEPLOY_CANCEL);
+    let deploy = matches!(
+        name,
+        DEPLOY_PLAN
+            | DEPLOY_STATUS
+            | DEPLOY_PREPARE
+            | DEPLOY_APPROVAL
+            | DEPLOY_RECONCILE
+            | DEPLOY_CANCEL
+    );
     if deploy && role.as_deref() != Some("ordinary") {
         return Err("permission_denied".into());
     }
@@ -160,9 +178,9 @@ fn gate_with_publication_scope(
     let scope = if publication_tool(name) {
         let scope = resolve_scope()?;
         match (&scope, managed, role.as_deref()) {
-            (Some(_), true, Some("executor")) => {},
+            (Some(_), true, Some("executor")) => {}
             (None, false, Some("ordinary"))
-                if ctx.execution_feature_id.is_none() && current_feature.is_none() => {},
+                if ctx.execution_feature_id.is_none() && current_feature.is_none() => {}
             _ => return Err(PUBLICATION_DENIED.into()),
         }
         scope
@@ -208,7 +226,8 @@ pub(super) fn scoped_catalog_allows(
     name: &str,
     scope: &consumer_read::ExecutionScope,
 ) -> bool {
-    publication_tool(name) && consumer_scope::allows_managed_tool(name)
+    publication_tool(name)
+        && consumer_scope::allows_managed_tool(name)
         && gate_with_publication_scope(conn, ctx, name, || Ok(Some(scope.clone()))).is_ok()
 }
 
@@ -251,7 +270,11 @@ fn authorize(
 }
 
 /// For the transport's final result fence, after domain I/O is complete.
-pub(crate) fn recheck_managed_publication(c: &Connection, ctx: &ToolContext, name: &str) -> Result<(), String> {
+pub(crate) fn recheck_managed_publication(
+    c: &Connection,
+    ctx: &ToolContext,
+    name: &str,
+) -> Result<(), String> {
     if !publication_tool(name) || authorize(c, ctx, name, ToolBoundary::Stdio)?.is_none() {
         return Err(PUBLICATION_DENIED.into());
     }
@@ -297,18 +320,35 @@ fn u64_value(args: &Value, key: &str, default: u64) -> Result<u64, String> {
     })
 }
 
-pub(super) fn execute(ctx: &ToolContext, name: &str, args: &Value, boundary: ToolBoundary) -> Result<Value, String> {
+pub(super) fn execute(
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
+    boundary: ToolBoundary,
+) -> Result<Value, String> {
     let guard = crate::db::conn()?;
     let c = guard.as_ref().ok_or("db not initialized")?;
     let scope = authorize(c, ctx, name, boundary)?;
     let project = ctx.project_id.as_deref().ok_or("permission_denied")?;
     let session = ctx.session_id.as_deref().ok_or("permission_denied")?;
-    if matches!(name, DEPLOY_PLAN | DEPLOY_STATUS | DEPLOY_PREPARE | DEPLOY_APPROVAL | DEPLOY_RECONCILE | DEPLOY_CANCEL) {
+    if matches!(
+        name,
+        DEPLOY_PLAN
+            | DEPLOY_STATUS
+            | DEPLOY_PREPARE
+            | DEPLOY_APPROVAL
+            | DEPLOY_RECONCILE
+            | DEPLOY_CANCEL
+    ) {
         // The deployment owner acquires the database lock and rechecks the
         // original status capability and bound plan/job scope itself.
         drop(guard);
         let host = req_str(args, "hostId")?;
-        let plan = if name == DEPLOY_PREPARE { String::new() } else { req_str(args, "planId")? };
+        let plan = if name == DEPLOY_PREPARE {
+            String::new()
+        } else {
+            req_str(args, "planId")?
+        };
         let bound = if matches!(name, DEPLOY_PREPARE | DEPLOY_RECONCILE | DEPLOY_CANCEL) {
             deployment::BoundDeployment::from_ai_host_binding(ctx, &host)?
         } else {
@@ -317,21 +357,39 @@ pub(super) fn execute(ctx: &ToolContext, name: &str, args: &Value, boundary: Too
         let result = match name {
             DEPLOY_PLAN => deployment::deployment_plan(&bound, &plan),
             DEPLOY_STATUS => deployment::deployment_status(
-                &bound, &plan, u64_value(args, "afterSequence", 0)?, u32_value(args, "limit", 50)?,
+                &bound,
+                &plan,
+                u64_value(args, "afterSequence", 0)?,
+                u32_value(args, "limit", 50)?,
             ),
             DEPLOY_PREPARE => {
                 let operation = req_str(args, "operationId")?;
-                let spec: deployment::contract::DeploymentSpecV2 = input(args.get("spec").cloned().ok_or("缺少参数：spec")?)?;
+                let spec: deployment::contract::DeploymentSpecV2 =
+                    input(args.get("spec").cloned().ok_or("缺少参数：spec")?)?;
                 deployment::prepare_software_deployment_for_ai(&bound, &operation, spec)
             }
-            DEPLOY_RECONCILE => deployment::reconcile_bound_ai_readonly(&bound, &plan, u64_value(args, "expectedRevision", 0)?),
-            DEPLOY_CANCEL => deployment::cancel_bound_original(&bound, &plan, u64_value(args, "expectedRevision", 0)?),
+            DEPLOY_RECONCILE => deployment::reconcile_bound_ai_readonly(
+                &bound,
+                &plan,
+                u64_value(args, "expectedRevision", 0)?,
+            ),
+            DEPLOY_CANCEL => deployment::cancel_bound_original(
+                &bound,
+                &plan,
+                u64_value(args, "expectedRevision", 0)?,
+            ),
             DEPLOY_APPROVAL => {
                 let manifest_hash = req_str(args, "manifestHash")?;
                 let guard = crate::db::conn()?;
                 let c = guard.as_ref().ok_or("db not initialized")?;
-                approvals::request_software_deployment_approval_scoped(c, &host, &plan, &manifest_hash, ctx)
-                    .map(|request_id| json!({"requestId": request_id, "state": "pending"}))
+                approvals::request_software_deployment_approval_scoped(
+                    c,
+                    &host,
+                    &plan,
+                    &manifest_hash,
+                    ctx,
+                )
+                .map(|request_id| json!({"requestId": request_id, "state": "pending"}))
             }
             _ => unreachable!(),
         };
@@ -339,7 +397,12 @@ pub(super) fn execute(ctx: &ToolContext, name: &str, args: &Value, boundary: Too
         let value = result?;
         let final_fence = (|| {
             let guard = crate::db::conn()?;
-            authorize(guard.as_ref().ok_or("db not initialized")?, ctx, name, boundary)
+            authorize(
+                guard.as_ref().ok_or("db not initialized")?,
+                ctx,
+                name,
+                boundary,
+            )
         })();
         // A successful domain write may already be durable. Keep its record in
         // the domain without disclosing the body to a now-unauthorized caller.
@@ -430,7 +493,12 @@ pub(super) fn execute(ctx: &ToolContext, name: &str, args: &Value, boundary: Too
                 None => publications::detail(c, ctx, &request)?,
             };
             if detail.summary.identity.producer.revision_id != revision {
-                return Err(if scope.is_some() { PUBLICATION_DENIED } else { "PUBLICATION_PREVIEW_CHANGED" }.into());
+                return Err(if scope.is_some() {
+                    PUBLICATION_DENIED
+                } else {
+                    "PUBLICATION_PREVIEW_CHANGED"
+                }
+                .into());
             }
             wire(detail)
         }
@@ -548,23 +616,41 @@ fn deployment_spec_schema() -> Value {
     let integer = || json!({"type":"integer","minimum":0});
     let strings = || json!({"type":"array","items":{"type":"string"}});
     let object = |properties: Value| {
-        let keys = properties.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+        let keys = properties
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         schema_obj(properties.clone(), &keys)
     };
-    let artifact = object(json!({"sourcePath":text(),"relativePath":text(),"mode":{"type":"string","enum":["0600","0700"]}}));
+    let artifact = object(
+        json!({"sourcePath":text(),"relativePath":text(),"mode":{"type":"string","enum":["0600","0700"]}}),
+    );
     let step = object(json!({
         "stepId":text(),"phase":text(),"script":text(),"cwd":text(),
         "env":{"type":"object","additionalProperties":{"type":"string"}},
         "timeoutMs":integer(),"expectedExitCodes":{"type":"array","items":{"type":"integer"}},
         "changes":text(),"reversibility":text(),"cancelPolicy":text()
     }));
-    let health = schema_obj(json!({
-        "checkId":text(),"kind":text(),"url":{"type":["string","null"]},
-        "expectedStatus":{"type":["integer","null"],"minimum":0,"maximum":65535},
-        "expectedBodySha256":{"type":["string","null"]},"identityProof":text(),
-        "expectedRelease":text(),"script":{"type":["string","null"]},
-        "attemptTimeoutMs":integer(),"totalTimeoutMs":integer(),"consecutiveSuccesses":integer()
-    }), &["checkId","kind","identityProof","expectedRelease","attemptTimeoutMs","totalTimeoutMs","consecutiveSuccesses"]);
+    let health = schema_obj(
+        json!({
+            "checkId":text(),"kind":text(),"url":{"type":["string","null"]},
+            "expectedStatus":{"type":["integer","null"],"minimum":0,"maximum":65535},
+            "expectedBodySha256":{"type":["string","null"]},"identityProof":text(),
+            "expectedRelease":text(),"script":{"type":["string","null"]},
+            "attemptTimeoutMs":integer(),"totalTimeoutMs":integer(),"consecutiveSuccesses":integer()
+        }),
+        &[
+            "checkId",
+            "kind",
+            "identityProof",
+            "expectedRelease",
+            "attemptTimeoutMs",
+            "totalTimeoutMs",
+            "consecutiveSuccesses",
+        ],
+    );
     object(json!({
         "schemaVersion":{"type":"integer","enum":[2]},"kind":{"type":"string","enum":["software-deployment"]},
         "name":text(),"remoteRoot":text(),"releaseId":text(),

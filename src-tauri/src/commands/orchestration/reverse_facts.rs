@@ -42,6 +42,7 @@ pub(super) struct FactTask {
     snapshots: Value,
     prompts: Vec<String>,
     assignments: Vec<Assignment>,
+    allow_unresolved_empty_facet: bool,
 }
 
 fn token(value: &str) -> bool {
@@ -301,11 +302,31 @@ pub(super) fn prepare(
     facet: &str,
     node_id: &str,
 ) -> Result<FactTask, String> {
+    prepare_with_policy(snapshots, inventory, facet, node_id, false)
+}
+
+pub(super) fn prepare_v6(
+    snapshots: &Value,
+    inventory: &Value,
+    facet: &str,
+    node_id: &str,
+) -> Result<FactTask, String> {
+    prepare_with_policy(snapshots, inventory, facet, node_id, true)
+}
+
+fn prepare_with_policy(
+    snapshots: &Value,
+    inventory: &Value,
+    facet: &str,
+    node_id: &str,
+    allow_unresolved_empty_facet: bool,
+) -> Result<FactTask, String> {
     prepare_with_reader(
         snapshots,
         inventory,
         facet,
         node_id,
+        allow_unresolved_empty_facet,
         super::scope::read_frozen_source,
     )
 }
@@ -315,6 +336,7 @@ fn prepare_with_reader<F>(
     inventory: &Value,
     facet: &str,
     node_id: &str,
+    allow_unresolved_empty_facet: bool,
     read_frozen: F,
 ) -> Result<FactTask, String>
 where
@@ -325,8 +347,12 @@ where
     }
     let normalized = super::reverse_coverage::normalize_inventory(inventory, snapshots)
         .map_err(|_| error("invalid_surface_inventory"))?;
-    let expected = super::reverse_coverage::shard_surface_ids(facet, &normalized, snapshots)
-        .map_err(|_| error("incomplete_surface_inventory"))?;
+    let expected = if allow_unresolved_empty_facet {
+        super::reverse_coverage::shard_surface_ids_v6(facet, &normalized, snapshots)
+    } else {
+        super::reverse_coverage::shard_surface_ids(facet, &normalized, snapshots)
+    }
+    .map_err(|_| error("incomplete_surface_inventory"))?;
     let surfaces = normalized["surfaces"]
         .as_array()
         .ok_or_else(|| error("inventory_surfaces_missing"))?
@@ -366,6 +392,7 @@ where
         snapshots: snapshots.clone(),
         prompts,
         assignments,
+        allow_unresolved_empty_facet,
     })
 }
 
@@ -400,6 +427,47 @@ impl FactTask {
 
     pub(super) fn validate_response(&self, index: usize, response: &str) -> Result<(), String> {
         self.checked_response(index, response).map(|_| ())
+    }
+
+    pub(super) fn unresolved_response(&self, index: usize, reason: &str) -> Result<String, String> {
+        let assignment = self
+            .assignments
+            .get(index)
+            .ok_or_else(|| error("unknown_fact_group"))?;
+        let reason = reason.trim().chars().take(512).collect::<String>();
+        if reason.is_empty() {
+            return Err(error("unresolved_reason_required"));
+        }
+        let dispositions = assignment
+            .surfaces
+            .iter()
+            .map(|surface| {
+                json!({
+                    "surfaceId":surface,
+                    "status":"unresolved",
+                    "reason":reason,
+                    "factIndexes":[]
+                })
+            })
+            .collect::<Vec<_>>();
+        let omissions = assignment
+            .surfaces
+            .iter()
+            .map(|surface| format!("入口 {surface} 的取证未完成：{reason}"))
+            .collect::<Vec<_>>();
+        let response = json!({
+            "kind":"frozen_facts",
+            "schemaVersion":1,
+            "facts":[],
+            "dispositions":dispositions,
+            "issueReceipts":[],
+            "unknowns":[format!("取证组未完成：{reason}")],
+            "conflicts":[],
+            "omissions":omissions
+        })
+        .to_string();
+        self.validate_response(index, &response)?;
+        Ok(response)
     }
 
     pub(super) fn invalid_groups(
@@ -498,6 +566,35 @@ impl FactTask {
             if !response.trim().is_empty() {
                 return Err(error("unexpected_response_for_empty_facet"));
             }
+            let unresolved_paths = self.inventory["checkedPaths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["status"] != "checked")
+                .collect::<Vec<_>>();
+            let unknowns = if self.allow_unresolved_empty_facet && !unresolved_paths.is_empty() {
+                vec![format!(
+                    "存在{}条未核源码路径，不能确认{}维度没有入口。",
+                    unresolved_paths.len(),
+                    self.facet
+                )]
+            } else {
+                Vec::new()
+            };
+            let omissions = if self.allow_unresolved_empty_facet {
+                unresolved_paths
+                    .iter()
+                    .map(|row| {
+                        format!(
+                            "未核源码路径可能包含{}维度入口：{}",
+                            self.facet,
+                            row["path"].as_str().unwrap_or("未知路径")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             json!({
                 "kind":"capability_shard",
                 "schemaVersion":1,
@@ -508,10 +605,10 @@ impl FactTask {
                 "dispositions":[],
                 "evidenceRefs":[],
                 "issueReceipts":[],
-                "unknowns":[],
+                "unknowns":unknowns,
                 "conflicts":[],
-                "omissions":[],
-                "notApplicable":{"reason":"冻结入口账本完整，当前facet没有已确认入口"}
+                "omissions":omissions,
+                "notApplicable":{"reason":if unresolved_paths.is_empty() {"冻结入口账本完整，当前facet没有已确认入口"} else {"存在未核路径；当前facet没有已确认入口，但不能判定该维度不适用"}}
             })
         } else {
             let facts: Value = serde_json::from_str(response)
@@ -525,14 +622,24 @@ impl FactTask {
             )?
         };
         let file = ("result.json".to_owned(), raw.to_string());
-        super::reverse_coverage::collect_shard(
-            &[file],
-            &self.node_id,
-            &self.facet,
-            &self.inventory,
-            &self.snapshots,
-        )
-        .map_err(|_| error("capability_shard_rejected"))
+        let collected = if self.allow_unresolved_empty_facet {
+            super::reverse_coverage::collect_shard_v6(
+                &[file],
+                &self.node_id,
+                &self.facet,
+                &self.inventory,
+                &self.snapshots,
+            )
+        } else {
+            super::reverse_coverage::collect_shard(
+                &[file],
+                &self.node_id,
+                &self.facet,
+                &self.inventory,
+                &self.snapshots,
+            )
+        };
+        collected.map_err(|_| error("capability_shard_rejected"))
     }
 }
 
@@ -918,6 +1025,28 @@ mod tests {
             inventory,
             facet,
             node_id,
+            false,
+            move |_snapshot_id, relative, _proof| {
+                let path = super::super::files::checked_path(&root, relative)?;
+                std::fs::read(path).map_err(|error| error.to_string())
+            },
+        )
+    }
+
+    fn prepare_local_v6(
+        root: &std::path::Path,
+        snapshots: &Value,
+        inventory: &Value,
+        facet: &str,
+        node_id: &str,
+    ) -> Result<FactTask, String> {
+        let root = root.to_path_buf();
+        prepare_with_reader(
+            snapshots,
+            inventory,
+            facet,
+            node_id,
+            true,
             move |_snapshot_id, relative, _proof| {
                 let path = super::super::files::checked_path(&root, relative)?;
                 std::fs::read(path).map_err(|error| error.to_string())
@@ -1113,6 +1242,196 @@ mod tests {
             .validate_response(1, &responses[1].replace("[0]", "[16]"))
             .is_err());
         assert!(task.validate_response(1, "{}").is_err());
+    }
+
+    #[test]
+    fn failed_group_preserves_successful_facts_and_complete_surface_denominator() {
+        let task = grouped_fixture(17, 2).unwrap();
+        let unresolved = task
+            .unresolved_response(1, "rate_limited：有限重试已耗尽")
+            .unwrap();
+        task.validate_response(1, &unresolved).unwrap();
+        let responses = [grouped_answer(1..=16), unresolved];
+        let combined = task.combine_responses(&responses).unwrap();
+        let shard = task.shard(&combined).unwrap();
+        assert_eq!(shard["capabilities"].as_array().unwrap().len(), 16);
+        assert_eq!(shard["surfaceIds"].as_array().unwrap().len(), 17);
+        let dispositions = shard["dispositions"].as_array().unwrap();
+        assert_eq!(dispositions.len(), 17);
+        assert_eq!(
+            dispositions
+                .iter()
+                .filter(|row| row["status"] == "covered")
+                .count(),
+            16
+        );
+        let failed = dispositions
+            .iter()
+            .find(|row| row["surfaceId"] == "S17")
+            .unwrap();
+        assert_eq!(failed["status"], "unresolved");
+        assert_eq!(failed["capabilityIds"], json!([]));
+        assert_eq!(failed["reason"], "rate_limited：有限重试已耗尽");
+        assert!(!shard["unknowns"].as_array().unwrap().is_empty());
+        assert!(shard["omissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row.as_str().unwrap().contains("S17")));
+        assert!(shard["notApplicable"].is_null());
+        assert!(task.unresolved_response(2, "失败").is_err());
+        assert!(task.unresolved_response(1, "  ").is_err());
+    }
+
+    #[test]
+    fn v6_fact_group_checkpoints_resume_only_for_the_same_frozen_task() {
+        let (_temp, snapshots, inventory) = fixture();
+        let task = prepare_local_v6(
+            _temp.path(),
+            &snapshots,
+            &inventory,
+            "service",
+            "evidence-service",
+        )
+        .unwrap();
+        let response = response();
+        task.validate_response(0, &response).unwrap();
+        let conn = super::super::store::test_db();
+        let definition: super::super::types::FlowDefinition = serde_json::from_value(json!({
+            "schemaVersion":1,
+            "direction":"reverse",
+            "origin":"manual",
+            "nodes":[
+                {"id":"start","type":"start","title":"start","x":0,"y":0,"config":{"templateRef":"reverse","templateVersion":6}},
+                {"id":"evidence-service","type":"exec","title":"facts","x":0,"y":0,"config":{"cli":"codex","providerId":"provider","model":"model","prompt":"facts","permission":"plan"}},
+                {"id":"end","type":"end","title":"end","x":0,"y":0,"config":{}}
+            ],
+            "edges":[
+                {"id":"start-facts","from":"start","to":"evidence-service"},
+                {"id":"facts-end","from":"evidence-service","to":"end"}
+            ]
+        })).unwrap();
+        let saved = super::super::flow::save(
+            &conn,
+            &super::super::types::SaveFlowInput {
+                project_id: "p".into(),
+                scope: "code".into(),
+                id: None,
+                name: "v6 checkpoint test".into(),
+                description: String::new(),
+                revision: 0,
+                definition: definition.clone(),
+            },
+        )
+        .unwrap();
+        let published =
+            super::super::flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision)
+                .unwrap();
+        let run_id = super::super::run::create(
+            &conn,
+            "p",
+            &published.summary.id,
+            "manual",
+            None,
+            snapshots.clone(),
+        )
+        .unwrap();
+        let initial = super::super::run::get(&conn, "p", &run_id).unwrap();
+        let pending = initial
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "evidence-service")
+            .unwrap();
+        super::super::run::update_node(
+            &conn,
+            "p",
+            &run_id,
+            &pending.id,
+            "running",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let running = super::super::run::get(&conn, "p", &run_id).unwrap();
+        let node = running
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "evidence-service")
+            .unwrap()
+            .clone();
+        let context =
+            super::super::runtime::fact_checkpoint_context(&node, &task, &snapshots).unwrap();
+        super::super::runtime::persist_fact_group_checkpoint(
+            &conn,
+            &running,
+            &node,
+            &task,
+            &context,
+            0,
+            &response,
+            &super::super::types::Usage::default(),
+        )
+        .unwrap();
+        assert!(super::super::run::get(&conn, "p", &run_id)
+            .unwrap()
+            .events
+            .iter()
+            .all(|event| event["type"] != "reverse_fact_group_checkpoint"));
+
+        super::super::run::update_node(
+            &conn,
+            "p",
+            &run_id,
+            &node.id,
+            "failed",
+            Some("retry fixture"),
+            Some("exec_failed"),
+            None,
+        )
+        .unwrap();
+        let flow_node = definition
+            .nodes
+            .iter()
+            .find(|flow_node| flow_node.id == "evidence-service")
+            .unwrap();
+        let next_id =
+            super::super::run::insert_node(&conn, "p", &run_id, flow_node, node.attempt + 1)
+                .unwrap();
+        super::super::run::update_node(&conn, "p", &run_id, &next_id, "running", None, None, None)
+            .unwrap();
+        let resumed = super::super::run::get(&conn, "p", &run_id).unwrap();
+        let resumed_node = resumed
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "evidence-service")
+            .unwrap();
+        let recovered = super::super::runtime::load_fact_group_checkpoints(
+            &conn,
+            "p",
+            &run_id,
+            resumed_node,
+            &task,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(
+            recovered.get(&0).map(|(response, _)| response),
+            Some(&response)
+        );
+
+        let mut changed_source = context.clone();
+        changed_source.source_hash = super::super::store::hash("changed-source");
+        assert!(super::super::runtime::load_fact_group_checkpoints(
+            &conn,
+            "p",
+            &run_id,
+            resumed_node,
+            &task,
+            &changed_source,
+        )
+        .unwrap()
+        .is_empty());
     }
 
     #[test]

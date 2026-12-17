@@ -20,10 +20,15 @@ use tokio::process::Command;
 /// 与 `gitcmd.rs` 共用同一套执行约定：数组参数、无窗口、失败回 stderr。
 async fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new(crate::util::resolve_command("git"));
-    cmd.current_dir(repo).args(args).env("GIT_OPTIONAL_LOCKS", "0");
+    cmd.current_dir(repo)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0");
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
-    let out = cmd.output().await.map_err(|e| format!("git 启动失败：{}", e))?;
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("git 启动失败：{}", e))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
@@ -57,7 +62,10 @@ pub fn remote_name_issue(name: &str) -> Option<String> {
     if n.starts_with('-') {
         return Some("远程名称不能以 - 开头".into());
     }
-    if !n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+    if !n
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
         return Some("远程名称只能包含字母、数字、点、下划线与短横线".into());
     }
     None
@@ -91,7 +99,9 @@ fn parse_remotes(raw: &str) -> Vec<RemoteEntry> {
         let url = rest.trim_end_matches("(fetch)").trim();
         map.insert(name.to_string(), url.to_string());
     }
-    map.into_iter().map(|(name, url)| RemoteEntry { name, url }).collect()
+    map.into_iter()
+        .map(|(name, url)| RemoteEntry { name, url })
+        .collect()
 }
 
 #[tauri::command]
@@ -111,13 +121,18 @@ pub async fn git_remote_save(repo_path: String, name: String, url: String) -> Re
         return Err(issue);
     }
     let repo = find_repo(&repo_path)?;
-    let exists = git(&repo, &["remote"]).await?
+    let exists = git(&repo, &["remote"])
+        .await?
         .lines()
         .any(|line| line.trim() == name.trim());
     if exists {
-        git(&repo, &["remote", "set-url", name.trim(), url.trim()]).await.map(|_| ())
+        git(&repo, &["remote", "set-url", name.trim(), url.trim()])
+            .await
+            .map(|_| ())
     } else {
-        git(&repo, &["remote", "add", name.trim(), url.trim()]).await.map(|_| ())
+        git(&repo, &["remote", "add", name.trim(), url.trim()])
+            .await
+            .map(|_| ())
     }
 }
 
@@ -128,7 +143,9 @@ pub async fn git_remote_remove(repo_path: String, name: String) -> Result<(), St
         return Err(issue);
     }
     let repo = find_repo(&repo_path)?;
-    git(&repo, &["remote", "remove", name.trim()]).await.map(|_| ())
+    git(&repo, &["remote", "remove", name.trim()])
+        .await
+        .map(|_| ())
 }
 
 /* ---------- 国内加速 ---------- */
@@ -148,7 +165,11 @@ pub fn normalize_accel_url(value: &str) -> Result<String, String> {
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("镜像前缀必须以 http:// 或 https:// 开头".into());
     }
-    Ok(if trimmed.ends_with('/') { trimmed.to_string() } else { format!("{}/", trimmed) })
+    Ok(if trimmed.ends_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("{}/", trimmed)
+    })
 }
 
 fn read_accel() -> AccelConfig {
@@ -159,9 +180,16 @@ fn read_accel() -> AccelConfig {
     match parsed {
         Some(cfg) => AccelConfig {
             enabled: cfg.enabled,
-            url: if cfg.url.trim().is_empty() { DEFAULT_ACCEL_URL.to_string() } else { cfg.url },
+            url: if cfg.url.trim().is_empty() {
+                DEFAULT_ACCEL_URL.to_string()
+            } else {
+                cfg.url
+            },
         },
-        None => AccelConfig { enabled: false, url: DEFAULT_ACCEL_URL.to_string() },
+        None => AccelConfig {
+            enabled: false,
+            url: DEFAULT_ACCEL_URL.to_string(),
+        },
     }
 }
 
@@ -173,7 +201,10 @@ pub fn git_accel_get() -> Result<AccelConfig, String> {
 #[tauri::command]
 pub fn git_accel_set(enabled: bool, url: String) -> Result<AccelConfig, String> {
     let normalized = normalize_accel_url(&url)?;
-    let cfg = AccelConfig { enabled, url: normalized };
+    let cfg = AccelConfig {
+        enabled,
+        url: normalized,
+    };
     let text = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
     set_setting(ACCEL_KEY.to_string(), Some(text))?;
     Ok(cfg)
@@ -184,10 +215,15 @@ pub fn accel_args(enabled: bool, url: &str) -> Vec<String> {
     if !enabled {
         return Vec::new();
     }
-    let Ok(base) = normalize_accel_url(url) else { return Vec::new() };
+    let Ok(base) = normalize_accel_url(url) else {
+        return Vec::new();
+    };
     vec![
         "-c".to_string(),
-        format!("url.{}https://github.com/.insteadOf=https://github.com/", base),
+        format!(
+            "url.{}https://github.com/.insteadOf=https://github.com/",
+            base
+        ),
     ]
 }
 
@@ -223,10 +259,15 @@ fn write_secrets(app: &tauri::AppHandle, map: &BTreeMap<String, String>) -> Resu
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&tmp).map_err(|_| "无法写入受管密钥文件".to_string())?;
-        file.write_all(&serde_json::to_vec_pretty(map).map_err(|_| "无法序列化受管密钥".to_string())?)
+        let mut file = options
+            .open(&tmp)
             .map_err(|_| "无法写入受管密钥文件".to_string())?;
-        file.sync_all().map_err(|_| "无法保存受管密钥文件".to_string())?;
+        file.write_all(
+            &serde_json::to_vec_pretty(map).map_err(|_| "无法序列化受管密钥".to_string())?,
+        )
+        .map_err(|_| "无法写入受管密钥文件".to_string())?;
+        file.sync_all()
+            .map_err(|_| "无法保存受管密钥文件".to_string())?;
         drop(file);
         std::fs::rename(&tmp, &path).map_err(|_| "无法替换受管密钥文件，原文件已保留".to_string())
     })();
@@ -257,7 +298,11 @@ pub fn normalize_host(host: &str) -> Result<String, String> {
     if h.contains(':') {
         return Err("暂不支持 IPv6 字面量主机".into());
     }
-    if !h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) || !h.contains('.') {
+    if !h
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        || !h.contains('.')
+    {
         return Err("主机名格式无效（示例：github.com）".into());
     }
     Ok(h)
@@ -269,13 +314,16 @@ pub fn git_credentials_list(app: tauri::AppHandle) -> Result<Vec<CredentialHostE
     let map = read_secrets(&app)?;
     let mut out = Vec::new();
     for (key, value) in map.iter() {
-        let Some(host) = key.strip_prefix("git-credential:") else { continue };
+        let Some(host) = key.strip_prefix("git-credential:") else {
+            continue;
+        };
         // 只解析元信息；令牌字段在此被丢弃，绝不进入返回结构。
-        let stored: StoredGitCredential = serde_json::from_str(value).unwrap_or(StoredGitCredential {
-            username: "oauth2".into(),
-            token: String::new(),
-            saved_at: String::new(),
-        });
+        let stored: StoredGitCredential =
+            serde_json::from_str(value).unwrap_or(StoredGitCredential {
+                username: "oauth2".into(),
+                token: String::new(),
+                saved_at: String::new(),
+            });
         out.push(CredentialHostEntry {
             host: host.to_string(),
             username: stored.username,
@@ -322,10 +370,21 @@ pub fn git_credentials_save(
         .or_else(|| existing.as_ref().map(|p| p.username.clone()))
         .unwrap_or_else(|| "oauth2".to_string());
     let saved_at = chrono_now();
-    let record = StoredGitCredential { username: username.clone(), token, saved_at: saved_at.clone() };
-    map.insert(reference, serde_json::to_string(&record).map_err(|_| "无法序列化令牌".to_string())?);
+    let record = StoredGitCredential {
+        username: username.clone(),
+        token,
+        saved_at: saved_at.clone(),
+    };
+    map.insert(
+        reference,
+        serde_json::to_string(&record).map_err(|_| "无法序列化令牌".to_string())?,
+    );
     write_secrets(&app, &map)?;
-    Ok(CredentialHostEntry { host, username, saved_at })
+    Ok(CredentialHostEntry {
+        host,
+        username,
+        saved_at,
+    })
 }
 
 #[tauri::command]
@@ -391,9 +450,15 @@ pub async fn git_credential_status(
 ) -> Result<RemoteProbe, String> {
     let repo = find_repo(&repo_path)?;
     let raw = git(&repo, &["remote", "-v"]).await.unwrap_or_default();
-    let hosts: Vec<String> = parse_remotes(&raw).iter().filter_map(|r| host_of_remote_url(&r.url)).collect();
+    let hosts: Vec<String> = parse_remotes(&raw)
+        .iter()
+        .filter_map(|r| host_of_remote_url(&r.url))
+        .collect();
     let host = hosts.into_iter().next();
-    let credential = host.as_deref().and_then(|h| load_credential(&app, h)).is_some();
+    let credential = host
+        .as_deref()
+        .and_then(|h| load_credential(&app, h))
+        .is_some();
     Ok(RemoteProbe { host, credential })
 }
 
@@ -405,8 +470,14 @@ mod tests {
     fn accel_url_requires_http_scheme() {
         assert!(normalize_accel_url("gh-proxy.com").is_err());
         assert!(normalize_accel_url("").is_err());
-        assert_eq!(normalize_accel_url("https://gh-proxy.com").unwrap(), "https://gh-proxy.com/");
-        assert_eq!(normalize_accel_url(" https://a.b/ ").unwrap(), "https://a.b/");
+        assert_eq!(
+            normalize_accel_url("https://gh-proxy.com").unwrap(),
+            "https://gh-proxy.com/"
+        );
+        assert_eq!(
+            normalize_accel_url(" https://a.b/ ").unwrap(),
+            "https://a.b/"
+        );
     }
 
     #[test]
@@ -415,7 +486,10 @@ mod tests {
         let args = accel_args(true, "https://gh-proxy.com/");
         assert_eq!(args.len(), 2);
         assert_eq!(args[0], "-c");
-        assert_eq!(args[1], "url.https://gh-proxy.com/https://github.com/.insteadOf=https://github.com/");
+        assert_eq!(
+            args[1],
+            "url.https://gh-proxy.com/https://github.com/.insteadOf=https://github.com/"
+        );
     }
 
     #[test]
@@ -444,16 +518,28 @@ mod tests {
 
     #[test]
     fn host_extraction() {
-        assert_eq!(host_of_remote_url("https://github.com/a/b.git").as_deref(), Some("github.com"));
-        assert_eq!(host_of_remote_url("git@github.com:a/b.git").as_deref(), Some("github.com"));
-        assert_eq!(host_of_remote_url("https://user@gitlab.com:8443/a/b").as_deref(), Some("gitlab.com"));
+        assert_eq!(
+            host_of_remote_url("https://github.com/a/b.git").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            host_of_remote_url("git@github.com:a/b.git").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            host_of_remote_url("https://user@gitlab.com:8443/a/b").as_deref(),
+            Some("gitlab.com")
+        );
         assert_eq!(host_of_remote_url("D:/repos/local"), None);
     }
 
     #[test]
     fn host_normalization() {
         assert_eq!(normalize_host("GitHub.com").unwrap(), "github.com");
-        assert_eq!(normalize_host("https://github.com/x").unwrap(), "github.com");
+        assert_eq!(
+            normalize_host("https://github.com/x").unwrap(),
+            "github.com"
+        );
         assert!(normalize_host("").is_err());
         assert!(normalize_host("localhost").is_err());
     }

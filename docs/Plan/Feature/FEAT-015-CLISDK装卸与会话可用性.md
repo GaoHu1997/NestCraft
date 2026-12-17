@@ -7,6 +7,8 @@ parent: EPIC-007
 
 # FEAT-015：CLI SDK 装卸与会话可用性
 
+> 2026-12-17 · **CR-162 三新执行器统一全局 npm 安装、界面对齐与路径规范化（已授权编码，已实现，验证中）**：响应用户反馈 MiMo / Kimi / DSH 在设置 → SDK 与 CLI 中多出「可执行文件路径」「工具来源」等割裂字段、未装在全局 Node 且路径带 `//?/` / `\\?\` 前缀的问题。归属 [STORY-174 CR-162 增量](../Story/STORY-174-新增执行器目录与实例就绪.md#cr-162-三新执行器统一全局-npm-与界面对齐增量2026-12-17)，统一六款执行器全局 `npm -g` 装卸与检测、全链路剥离 Windows verbatim 路径前缀、收敛 `SettingsSdk` 为单一组件模板；权限按 ccgui 逐 CLI 定义（Claude/Codex 5 档、Grok/Kimi/DSH/MiMo 3 档），DSH 不区分稳定/预览。[需求与 AC](../../PRD/CR-162-SDK与CLI新执行器统一全局安装与界面对齐.md)／[技术方案](../../LLD/LLD-CR162-SDK与CLI新执行器统一全局安装与路径规范化.md)／[UI-CR162-v1](../../UI/文档/UI-CR162-SDK与CLI六执行器统一管理设计.md)／[验证报告](../../Test/REPORT-CR162-SDK与CLI新执行器统一全局安装与路径规范化验证.md)。
+
 2026-12-11，[STORY-174安装增量](../Story/STORY-174-新增执行器目录与实例就绪.md#2026-12-11-安装修复增量)与[STORY-077角标增量](../Story/STORY-077-CLI与SDK管理评审调整.md#2026-12-11-操作记录安装角标增量)源码修复、技术验证通过，待用户验收；三款指定发行版隔离安装通过，51项UI与27项SDK合同通过。未替换便携EXE，普通会话开放范围不变。[报告](../../Test/REPORT-CR139-SDK安装修复-20261211.md)。
 
 > 2026-12-09 CR-139-v3：继承用户「同意，授权编码」，本Feature责任Story按[现行分包计划](../../LLD/WP-CR139-v3-Kimi与Antigravity-CLI.md)推进。ZCode活跃执行退役、Antigravity取消，新增Kimi官方npm，MiMo／DSH统一npm；模型／工具全部取平台。设计52项通过，正式组件49项通过；真实安装／工具闭环仍验证中，未用户验收。[本轮报告](../../Test/REPORT-CR139-v3-npm与平台配置验证.md)。

@@ -137,3 +137,34 @@ parent: FEAT-013
 - 共同义务 **UI-SCROLL-001／UI-CR049-v1**：本轮**未新增滚动区域**，也未改显隐时序；仅取消通用页 `set-scroll` 的 `padding-top`（粘附条边界修正），不禁滚、不改宽、不丢草稿。该判断依据见 UI 说明 §4，正式实现时须补 WebView2 动态证据。
 - UI准入：采用 UI-CR099-v1 的场景表（16 行）；设计侧 14 项断言通过、0 异常。**正式软件 AC 全部未执行**，`SettingsGeneral.tsx`／`index.tsx`／`general.css` 未改动。
 - 未决：身份是否在会话界面显示生效角标（Q1）；Codex 自动审核的版本阈值（Q2）。
+
+## CR-157：插件统一迁入设置中心管理（2026-12-17）
+
+- 来源：2026-12-17 用户要求将知识库中的插件移入设置中心新增的「插件」页统一管理，分「已安装 / 未安装 / 全部」Tab，重新设计卡片与详情下载内容，GitHub 下载来源使用软件更新同源加速，尽量使用官方 Logo，并明确「先出页面设计」。
+- 归属与状态：主归属 FEAT-013（知识库入口移除与缺失态跳转跨域关联 FEAT-009 / STORY-014）；当前状态为**待验收（2026-12-17 用户「授权编码」后已完成正式实现与隔离组件/构建/Rust 检查验证）**；历史实现与验收结论保持不变。
+- 关联文档：[CR-157 需求](../../PRD/CR-157-插件统一迁入设置中心管理.md) ／ [UI-CR157-v1 设计说明](../../UI/文档/UI-CR157-设置插件统一管理.md) ／ [唯一原型入口](../../UI/仿真原型UI.html?design=settings-plugins) ／ [设计验证](../../Test/cr157-design-results.json) ／ [软件组件验证](../../Test/cr157-software-results.json)
+- 实现位置：
+  - 前端设置与插件统一管理：`src/modules/settings/pluginStore.ts`、`src/modules/settings/SettingsPlugins.tsx`、`src/modules/settings/plugins-cr157.css`、`src/modules/settings/index.tsx`、`src/modules/settings/settings.css`、`src/App.tsx`
+  - 知识库入口收敛与跳转：`src/modules/knowledge/Reader.tsx`、`src/modules/knowledge/OnlyOfficeDocument.tsx`
+  - 后端进度与线路状态透传（复用 `updater::accelerated_fetch` 同源 GitHub 加速）：`src-tauri/src/commands/kb_onlyoffice.rs`、`src-tauri/src/commands/kb_semantic.rs`
+- 验证结果：设计检查 37/37（0 错误）；`npx tsc --noEmit` 通过；`npx vite build` 通过；`cargo check --lib` 通过；真实组件打包验证 `scripts/verify-cr157-software.mjs` 34/34 通过（0 错误），覆盖浅/深色、390px 窄屏、UI-SCROLL-001 动态显隐及设计/软件成对截图审阅。未验证：真实 Tauri 原生桌面端、真实外网 GitHub 加速下载实测、发布/便携版替换与用户验收。
+- 验收标准：
+  - **AC-CR157-01**：设置弹窗左栏新增「插件」页签（位于「能力管理」下方），打开后展示统一插件管理页；知识库左侧活动栏不再显示「插件」入口（仅保留「目录 / 管理」）。
+  - **AC-CR157-02**：插件页提供「已安装 / 未安装 / 全部」三个 Tab（含实时数量计数）与搜索筛选，切换 Tab 或搜索能准确过滤插件列表，并在无匹配时展示清晰空态。
+  - **AC-CR157-03**：插件卡片呈现官方 Logo、名称、定位描述、状态徽章、核心元信息（版本、适用范围、占用与传输来源标签）、主操作按钮及详情入口；下载/解包进行中时卡片内联展示进度条、当前阶段与传输线路。
+  - **AC-CR157-04**：点击卡片可在设置弹窗内打开插件详情面板（含头部操作、传输与下载进度卡、能力概览、组件与许可元数据、安全卸载内联确认），无需嵌套第二个模态弹窗。
+  - **AC-CR157-05**：GitHub 下载来源的插件（如 ONLYOFFICE 主包回退源、InnoUnpacker 等）统一复用软件更新器加速链路（直连优先 + 加速镜像自动回退 + SHA-256 校验），并在卡片标签与详情下载区如实呈现传输方式、当前命中线路及失败重试信息；非 GitHub 源保持各自官方/镜像策略。
+  - **AC-CR157-06**：插件 Logo 优先使用官方标识（ONLYOFFICE 三色叠片标志、BAAI/BGE 向量标识等），并在详情或设计资产中保留来源与许可归属说明。
+  - **AC-CR157-07**：知识库中打开需要插件的文档（如未安装 ONLYOFFICE 时打开 Office 文件）时，提示区按钮改为「前往设置 → 插件」，点击后直接打开设置弹窗并定位到「插件」页及对应插件详情。
+  - **AC-CR157-08**：支持浅色/深色主题与宽屏（1280×800 / 1040×700 弹窗）/ 窄屏（390×844）自适应无横向溢出；继承 **UI-SCROLL-001 / UI-CR049-v1**，列表与详情容器静止隐藏滚动条、实际滚动显示、停止 700ms 后隐藏、悬停不唤醒。
+
+## CR-160：设置插件页接入代码语言服务（2026-12-17）
+
+- 来源：2026-12-17 用户确认方案 C，将 Java / .NET / Python / TS-JS-Vue / HTML-CSS / C-C++ 六大静态语言分析引擎纳入设置中心统一插件管理，实现「只看不启动、按需安装、复用加速」。
+- 归属与状态：归属 FEAT-013（与 FEAT-007 / STORY-111 跨域联动）；当前状态为**待验收（2026-12-17 用户明确「授权编码实现」，已完成设置中心 6 大静态代码语言插件集成与验证）**；CR-157 既有实现与验证结论保持不变。
+- 实现位置：`src/modules/settings/{pluginStore.ts,SettingsPlugins.tsx,plugins-cr157.css}`、`src-tauri/src/commands/lsp/installer.rs`。
+- 验证结果：真实软件组件验证 `verify-cr160-software.mjs` 15/15（含全部 8 卡 / 代码语言分析 6 卡 / 文档与知识 2 卡分类筛选、详情抽屉环境检测与编码区直达联动）、`tsc`、`vite build`、`cargo check --lib` 通过；真实桌面端实网下载与用户验收待执行。
+- 关联文档：[CR-160 需求](../../PRD/CR-160-编码区多语言LSP语义导航与包内类只读跳转.md) ／ [LLD-CR160 技术方案](../../LLD/LLD-CR160-编码区多语言LSP语义导航与包内类只读跳转.md) ／ [UI-CR160-v1 设计说明](../../UI/文档/UI-CR160-编码区LSP导航与语言插件设计.md)
+- 验收标准：
+  - **AC-CR160-09**（代码语言插件目录与分类筛选）：在 CR-157 设置「插件」页中新增 6 个受管代码语言分析插件（`lsp-java`、`lsp-dotnet`、`lsp-python`、`lsp-web-ts`、`lsp-web-markup`、`lsp-clangd`），保留「已安装 / 未安装 / 全部」Tab 与搜索，并支持按「全部类型 / 代码语言分析 / 文档与知识」筛选；详情抽屉明示静态只读属性、本机环境自动复用情况（如私有 Node 24 / 本机 JDK）与受管目录。
+  - **AC-CR160-10**（同源下载加速与编码区联动）：代码语言插件安装统一复用软件更新器 GitHub 加速回退与 SHA-256 校验，卡片与抽屉实时呈现进度与命中线路；从编码区底部状态条点击「前往设置 → 安装语言插件」可直达设置中心「插件」页并自动展开对应语言插件详情抽屉；卸载后编码区安全降级为语法索引。

@@ -46,7 +46,10 @@ pub(crate) fn resolve(raw: Option<&str>) -> Option<ClientIdentity> {
 pub(crate) fn headers(identity: ClientIdentity) -> Vec<(&'static str, String)> {
     match identity {
         ClientIdentity::Codex => vec![
-            ("user-agent", "codex_cli_rs/0.55.0 (Windows 10; x86_64)".to_string()),
+            (
+                "user-agent",
+                "codex_cli_rs/0.55.0 (Windows 10; x86_64)".to_string(),
+            ),
             ("originator", "codex_cli_rs".to_string()),
             ("x-codex-session-id", process_session_id()),
         ],
@@ -76,12 +79,18 @@ fn process_session_id() -> String {
 
 /// 合并身份头到已有请求头：同名（忽略大小写）时**保留身份头**，
 /// 因为身份识别依赖这些标记的一致性；但凭证类字段永不出现在这里。
-pub(crate) fn merge(existing: &[(String, String)], identity_headers: Vec<(&'static str, String)>) -> Vec<(String, String)> {
+pub(crate) fn merge(
+    existing: &[(String, String)],
+    identity_headers: Vec<(&'static str, String)>,
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = existing.to_vec();
     for (name, value) in identity_headers {
         let lower = name.to_ascii_lowercase();
         // 安全兜底：即便调用方误传，也拒绝身份头覆盖凭证类字段。
-        if matches!(lower.as_str(), "authorization" | "x-api-key" | "host" | "cookie" | "proxy-authorization") {
+        if matches!(
+            lower.as_str(),
+            "authorization" | "x-api-key" | "host" | "cookie" | "proxy-authorization"
+        ) {
             continue;
         }
         if let Some(slot) = out.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&lower)) {
@@ -108,8 +117,14 @@ mod tests {
 
     #[test]
     fn enabled_presets_resolve() {
-        assert_eq!(resolve(Some(r#"{"enabled":true,"preset":"codex"}"#)), Some(ClientIdentity::Codex));
-        assert_eq!(resolve(Some(r#"{"enabled":true,"preset":"claude"}"#)), Some(ClientIdentity::Claude));
+        assert_eq!(
+            resolve(Some(r#"{"enabled":true,"preset":"codex"}"#)),
+            Some(ClientIdentity::Codex)
+        );
+        assert_eq!(
+            resolve(Some(r#"{"enabled":true,"preset":"claude"}"#)),
+            Some(ClientIdentity::Claude)
+        );
     }
 
     #[test]
@@ -132,16 +147,28 @@ mod tests {
         ];
         let merged = merge(&existing, headers(ClientIdentity::Codex));
         assert!(merged.iter().any(|(n, _)| n == "X-Trace"));
-        let ua = merged.iter().find(|(n, _)| n.eq_ignore_ascii_case("user-agent")).unwrap();
+        let ua = merged
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("user-agent"))
+            .unwrap();
         assert!(ua.1.starts_with("codex_cli_rs/"));
         // 同名只保留一条
-        assert_eq!(merged.iter().filter(|(n, _)| n.eq_ignore_ascii_case("user-agent")).count(), 1);
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("user-agent"))
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn merge_refuses_to_override_credentials() {
         let existing = vec![("authorization".to_string(), "Bearer real".to_string())];
-        let merged = merge(&existing, vec![("Authorization", "Bearer fake".to_string())]);
+        let merged = merge(
+            &existing,
+            vec![("Authorization", "Bearer fake".to_string())],
+        );
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].1, "Bearer real");
     }

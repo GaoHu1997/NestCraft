@@ -2,25 +2,27 @@ import { useId } from "react";
 import type { ModelCandidate, SdkState } from "@/api";
 import type { ReviewConfig, ReviewMember, ReviewRule } from "./review-types";
 import { reviewRuleLabels } from "./review-types";
-import { executionEfforts } from "./effort";
+import { executorLabel, findExecutor, findExecutorModel, modelEfforts, modelIdentity, parseModelIdentity, permissionOptions, validPermission, type ExecutorSelection } from "./executors";
+import type { OrchestrationExecutor } from "./types";
 import "./review.css";
 
 export interface ReviewInspectorProps {
   value: Record<string, unknown>;
   onChange: (value: Record<string, unknown>) => void;
   disabled?: boolean;
-  models: ModelCandidate[];
-  clis: SdkState[];
+  models?: ModelCandidate[];
+  clis?: SdkState[];
+  /** CR-155：来自 orchestration_capabilities 的同源执行器投影。 */
+  executors?: OrchestrationExecutor[];
+  /** 仅兼容旧保存字段，不再作为生产评审品牌白名单。 */
   reviewClis?: string[];
   compact?: boolean;
 }
 
-function matchesCli(model: ModelCandidate, cli: string): boolean {
-  return model.protocol === (cli === "claude" ? "anthropic" : "openai");
-}
+const legacyModels = (models: ModelCandidate[] | undefined, cli: string) => (models ?? []).filter(model => model.protocol === (cli === "claude" ? "anthropic" : "openai"));
 const modelKey = (provider: string, model: string) => JSON.stringify([provider, model]);
 
-export function ReviewInspector({ value, onChange, disabled = false, models, clis, reviewClis = ["claude", "codex"], compact = false }: ReviewInspectorProps) {
+export function ReviewInspector({ value, onChange, disabled = false, models = [], clis = [], executors = [], compact = false }: ReviewInspectorProps) {
   const prefix = useId();
   const config = value as unknown as Partial<ReviewConfig>;
   const members = Array.isArray(config.members) ? config.members : [];
@@ -29,51 +31,52 @@ export function ReviewInspector({ value, onChange, disabled = false, models, cli
   const patch = (changes: Partial<ReviewConfig>) => onChange({ ...value, ...changes });
   const patchMember = (id: string, changes: Partial<ReviewMember>) => patch({ members: members.map(member => member.id === id ? { ...member, ...changes } : member) });
   const addMember = () => {
-    const cli = clis.find(cli => cli.enabled && cli.installState === "installed" && reviewClis.includes(cli.id))?.id ?? reviewClis[0] ?? "claude";
-    const model = models.find(model => matchesCli(model, cli));
-    patch({ members: [...members, { id: crypto.randomUUID(), cli, providerId: model?.providerId ?? "", model: model?.modelId ?? "", role: "", effort: model?.defaultEffort ?? "" }] });
+    const executor = executors.find(item => item.available && item.models.length > 0);
+    const model = executor?.models[0];
+    const legacyCli = clis.find(cli => cli.enabled && cli.installState === "installed")?.id ?? "";
+    const cli = executor?.id ?? legacyCli;
+    const perms = permissionOptions(executor);
+    patch({ members: [...members, { id: crypto.randomUUID(), cli, providerId: model?.providerId ?? "", model: model?.modelId ?? "", role: "", effort: model?.defaultEffort ?? "", permission: executor ? executor.defaultPermission : undefined }] });
   };
   return <div className="orch-review-config" data-testid="review-inspector">
     <fieldset disabled={disabled}>
       <legend>评审成员（{members.length}，至少 2）</legend>
       {members.map((member, index) => {
-        const available = clis.find(cli => cli.id === member.cli);
-        const candidates = models.filter(model => matchesCli(model, member.cli));
-        const selectedModel = candidates.find(model => model.providerId === member.providerId && model.modelId === member.model);
-        const effortOptions = executionEfforts(member.cli, selectedModel);
+        const executor = findExecutor(executors, member.cli);
+        const available = executor ? (executor.available && executor.models.length > 0) : !!clis.find(cli => cli.id === member.cli && cli.enabled && cli.installState === "installed");
+        const candidates = executor?.models ?? legacyModels(models, member.cli);
+        const selectedModel = executor ? findExecutorModel(executor, member.providerId, member.model) : candidates.find(model => model.providerId === member.providerId && model.modelId === member.model);
+        const effortOptions = modelEfforts(selectedModel);
         const staleEffort = !!member.effort && !effortOptions.includes(member.effort);
+        const permissions = permissionOptions(executor);
+        const selectedPermission = validPermission(executor, member.permission);
+        const stalePermission = !!member.permission && !selectedPermission;
         return <div className="orch-review-member" key={member.id}>
-          <span className={`orch-review-logo cli-${member.cli}`} aria-hidden="true">{member.cli.slice(0, 1).toUpperCase()}</span>
+          <span className={`orch-review-logo cli-${member.cli}`} aria-hidden="true">{(executorLabel(executor, member.cli || "?").slice(0, 1) || "?").toUpperCase()}</span>
           <div className="orch-review-member-fields">
-            <label>{compact && <span>CLI</span>}<select aria-label={`成员 ${index + 1} CLI`} value={member.cli} onChange={event => {
-              const cli = event.target.value;
-              patchMember(member.id, { cli });
-            }}>
-              {!["claude", "codex", "grok"].includes(member.cli) && <option value={member.cli} disabled>{member.cli || "请选择 CLI"}（当前不可用）</option>}
-              {["claude", "codex", "grok"].map(cli => {
-                const sdk = clis.find(item => item.id === cli);
-                const unavailable = !sdk?.enabled || sdk.installState !== "installed";
-                const isolated = reviewClis.includes(cli);
-                return <option value={cli} key={cli} disabled={unavailable || !isolated}>{cli}{unavailable ? "（未安装或未启用）" : !isolated ? "（评审隔离未接入）" : ""}</option>;
-              })}
+            <label>{compact && <span>CLI</span>}<select aria-label={`成员 ${index + 1} CLI`} value={member.cli} onChange={event => patchMember(member.id, { cli: event.target.value })}>
+              {!member.cli && <option value="" disabled>请选择 CLI</option>}
+              {member.cli && !available && <option value={member.cli} disabled>{executorLabel(executor, member.cli)}（当前不可用）</option>}
+              {(executors.length ? executors.filter(item => item.available && item.models.length > 0) : clis.filter(cli => cli.enabled && cli.installState === "installed").map(cli => ({ id: cli.id, displayName: cli.id, available: true, reason: null, models: legacyModels(models, cli.id), permissions: [], defaultPermission: "" }))).map(item => <option value={item.id} key={item.id}>{item.displayName}</option>)}
             </select></label>
-            <label>{compact && <span>模型</span>}<select aria-label={`成员 ${index + 1} 模型`} value={modelKey(member.providerId, member.model)} onChange={event => {
-              const [providerId, model] = JSON.parse(event.target.value) as [string, string];
-              patchMember(member.id, { providerId, model });
-            }}>
+            <label>{compact && <span>模型</span>}<select aria-label={`成员 ${index + 1} 模型`} value={modelKey(member.providerId, member.model)} onChange={event => { const identity = parseModelIdentity(event.target.value); if (identity) patchMember(member.id, { providerId: identity.providerId, model: identity.modelId }); }}>
               {!selectedModel && <option value={modelKey(member.providerId, member.model)} disabled>{member.model ? `${member.model}（不可用）` : "请选择模型"}</option>}
-              {candidates.map(model => <option key={`${model.providerId}:${model.modelRowId}`} value={modelKey(model.providerId, model.modelId)}>{model.providerName} / {model.displayName || model.modelId}</option>)}
+              {candidates.map(model => <option key={`${model.providerId}:${model.modelRowId}`} value={modelIdentity(model)}>{model.providerName} / {model.displayName || model.modelId}</option>)}
             </select></label>
             <label>{compact && <span>思考等级</span>}<select aria-label={`成员 ${index + 1} 思考等级`} value={member.effort ?? ""} aria-invalid={staleEffort} onChange={event => patchMember(member.id, { effort: event.target.value })}>
               {staleEffort && <option value={member.effort} disabled>{member.effort}（不支持）</option>}
               <option value="">默认</option>{effortOptions.map(level => <option key={level} value={level}>{level}</option>)}
             </select></label>
+            {(permissions.length > 0 || stalePermission) && <label>{compact && <span>权限</span>}<select aria-label={`成员 ${index + 1} 权限`} value={member.permission ?? ""} aria-invalid={stalePermission} onChange={event => patchMember(member.id, { permission: event.target.value })}>
+              {stalePermission && <option value={member.permission} disabled>{member.permission}（不支持）</option>}
+              <option value="">默认（{executor?.defaultPermission || "未指定"}）</option>{permissions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+            </select></label>}
             <label>{compact && <span>角色提示词</span>}<textarea aria-label={`成员 ${index + 1} 角色提示词`} placeholder="角色 / 提示词" value={member.role} maxLength={16000} rows={3} onChange={event => patchMember(member.id, { role: event.target.value })} /></label>
-            {(!available?.enabled || available.installState !== "installed") && <span className="orch-review-error">CLI 未安装或未启用，请到设置 → SDK 管理修复。</span>}
-            {!selectedModel && <span className="orch-review-error">请在设置 → 模型配置可用的供应商与模型。</span>}
-            {staleEffort && <span className="orch-review-error">当前 CLI 或模型不支持所选思考等级，请重新选择。</span>}
+            {!available && <span className="orch-review-error">{executor?.reason || "执行器未通过会话资格检查，请修复后重试。"}</span>}
+            {!selectedModel && <span className="orch-review-error">请在会话能力中选择当前执行器可用的模型，原选择已保留。</span>}
+            {staleEffort && <span className="orch-review-error">当前模型不支持所选思考等级，请重新选择。</span>}
+            {stalePermission && <span className="orch-review-error">当前执行器不支持所选权限，请重新选择。</span>}
             {!member.role.trim() && <span className="orch-review-error">请填写该成员的评审关注点。</span>}
-            {!reviewClis.includes(member.cli) && <span className="orch-review-error">此 CLI 的评审工具隔离尚未接入，无法启动此成员；可选择已支持的 CLI。</span>}
           </div>
           <button className="orch-review-remove" type="button" aria-label={`移除成员 ${index + 1}`} title="移除" onClick={() => patch({ members: members.filter(item => item.id !== member.id) })}>×</button>
         </div>;

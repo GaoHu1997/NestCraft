@@ -262,8 +262,8 @@ export const OnlyOfficeDocument=forwardRef<OnlyOfficeHandle,Props>(function Only
         </>}
       </div>}
       {!waiting&&!session&&!errorText&&!cancelled&&state&&!state.installed&&<div className="kw-onlyoffice-state">
-        <h2>需要安装 ONLYOFFICE</h2><p>在知识库内阅读和编辑 Word、Excel、PowerPoint。</p>
-        {!busy&&<button className="btn primary" onClick={onPlugins}>前往插件</button>}
+        <h2>需要安装 ONLYOFFICE</h2><p>在知识库内阅读和编辑 Word、Excel、PowerPoint。插件已统一移至「设置 → 插件」管理，安装后所有知识库共享。</p>
+        {!busy&&<button className="btn primary" onClick={onPlugins}>前往设置 → 插件</button>}
         <button className="btn" onClick={onExport}>下载原件</button>
       </div>}
       {!waiting&&!session&&!errorText&&!cancelled&&state?.installed&&<div className="kw-onlyoffice-state">

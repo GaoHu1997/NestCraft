@@ -118,12 +118,16 @@ pub fn normalize(value: &str) -> String {
             // 仅在「字母 → 数字」的一次跨越处插入空格（qwen3 → qwen 3）；
             // 数字链内部（v4.1 中的 4→1）不再拆，保持 v4 1 形态。
             if let Some(p) = prev {
-                if p.is_ascii_alphabetic() && c.is_ascii_digit() { out.push(' '); }
+                if p.is_ascii_alphabetic() && c.is_ascii_digit() {
+                    out.push(' ');
+                }
             }
             out.push(c);
             prev = Some(c);
         } else {
-            if !out.ends_with(' ') { out.push(' '); }
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
             prev = None;
         }
     }
@@ -137,7 +141,9 @@ pub fn match_entry(model_id: &str, display_name: &str) -> Option<&'static Entry>
     for entry in KNOWLEDGE {
         for pattern in entry.patterns {
             let needle = normalize(pattern);
-            if needle.is_empty() { continue; }
+            if needle.is_empty() {
+                continue;
+            }
             let mut from = 0;
             while let Some(at) = hay[from..].find(&needle) {
                 let pos = from + at;
@@ -161,7 +167,8 @@ mod tests {
 
     #[test]
     fn knowledge_entries_match_known_models() {
-        let entry = match_entry("deepseek-v4.1-flash", "DeepSeek V4.1 Flash").expect("应命中 DeepSeek 条目");
+        let entry = match_entry("deepseek-v4.1-flash", "DeepSeek V4.1 Flash")
+            .expect("应命中 DeepSeek 条目");
         assert!(entry.efforts.iter().any(|(level, _)| *level == "high"));
         assert_eq!(entry.context_window, Some(1_048_576));
         let gpt = match_entry("gpt-5.2", "GPT-5.2").expect("应命中 GPT-5.2");

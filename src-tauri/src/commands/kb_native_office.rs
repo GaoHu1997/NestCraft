@@ -1,7 +1,9 @@
 //! CR-150: bounded local document sessions with source identity and version CAS.
 use super::{db, files, onlyoffice::open_task::WorkDir, preview, resolve, writable_diagram_root};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use knowledge_xlsx::{Cell as XlsxCell, Edit as XlsxEdit, SheetInfo as XlsxSheetInfo, Workbook as XlsxWorkbook};
+use knowledge_xlsx::{
+    Cell as XlsxCell, Edit as XlsxEdit, SheetInfo as XlsxSheetInfo, Workbook as XlsxWorkbook,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -161,10 +163,12 @@ pub async fn kb_native_office_open(
         } else {
             offline_path
         };
-        let snapshot_size = fs::metadata(&snapshot_path).map_err(|e| e.to_string())?.len();
-        let warning = charts
-            .has_inert_objects()
-            .then(|| "文档含惰性嵌入对象或外部图表；仅显示离线缓存，保存时将核验并恢复原始部件".to_string());
+        let snapshot_size = fs::metadata(&snapshot_path)
+            .map_err(|e| e.to_string())?
+            .len();
+        let warning = charts.has_inert_objects().then(|| {
+            "文档含惰性嵌入对象或外部图表；仅显示离线缓存，保存时将核验并恢复原始部件".to_string()
+        });
         let session_id = uuid::Uuid::new_v4().to_string();
         let view = NativeOfficeView {
             session_id: session_id.clone(),
@@ -373,7 +377,10 @@ fn commit_draft(
     upload_id: &str,
 ) -> Result<NativeOfficeView, String> {
     let format = session.view.format.clone();
-    let restored = session.work.path.join(format!("restored-{upload_id}.{format}"));
+    let restored = session
+        .work
+        .path
+        .join(format!("restored-{upload_id}.{format}"));
     if session.charts.is_empty() {
         fs::copy(draft, &restored).map_err(|e| e.to_string())?;
     } else {
@@ -392,7 +399,9 @@ fn commit_draft(
     } else {
         next_static
     };
-    let next_size = fs::metadata(&next_snapshot).map_err(|e| e.to_string())?.len();
+    let next_size = fs::metadata(&next_snapshot)
+        .map_err(|e| e.to_string())?
+        .len();
     let _mutation = files::MUTATION.lock().map_err(|_| "知识操作锁不可用")?;
     let conn = db::knowledge_connection()?;
     let mut root = writable_diagram_root(&conn, &session.library_id)?;
@@ -440,7 +449,8 @@ pub struct NativeXlsxMeta {
 
 fn ensure_xlsx(session: &mut NativeSession) -> Result<(), String> {
     if session.workbook.is_none() {
-        let file = File::open(&session.snapshot_path).map_err(|e| format!("Excel 原件读取失败：{e}"))?;
+        let file =
+            File::open(&session.snapshot_path).map_err(|e| format!("Excel 原件读取失败：{e}"))?;
         session.workbook = Some(
             XlsxWorkbook::open(BufReader::new(file))
                 .map_err(|e| format!("Excel 工作簿无法解析：{e}"))?,

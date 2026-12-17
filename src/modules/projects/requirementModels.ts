@@ -58,11 +58,19 @@ async function loadDesignModels(rootUri: string): Promise<DesignModel[]> {
     const rel = projectRelativePath(rootUri, file.path).toLowerCase();
     return rel.startsWith("docs/db/") && /\.(md|markdown)$/.test(rel);
   });
-  const models: DesignModel[] = [];
-  for (const file of candidates) {
-    const relPath = projectRelativePath(rootUri, file.path);
-    const text = await api.fsReadFile(rootUri, file.path);
-    models.push(parseModelTitle(text, relPath, file.path));
-  }
-  return models.sort((a, b) => a.id.localeCompare(b.id));
+  /* CR-163：原实现 `for ... await` 逐篇串行调用同步 `fs_read_file`；文件多时每次都
+   * 独占主线程一个来回。改为受限并发，保持返回顺序稳定。 */
+  const models: DesignModel[] = new Array(candidates.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < candidates.length) {
+      const index = cursor++;
+      const file = candidates[index];
+      const relPath = projectRelativePath(rootUri, file.path);
+      const text = await api.fsReadFile(rootUri, file.path);
+      models[index] = parseModelTitle(text, relPath, file.path);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(8, candidates.length) }, worker));
+  return models.filter(Boolean).sort((a, b) => a.id.localeCompare(b.id));
 }

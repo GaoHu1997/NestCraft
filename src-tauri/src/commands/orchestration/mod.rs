@@ -5,26 +5,34 @@ mod actions;
 pub(super) use actions::capture_inputs;
 pub mod cron;
 pub mod engine;
+mod executors;
+mod execution_tools;
+mod external_executor;
+mod tool_policy_gateway;
+mod tool_approvals;
+mod platform_tools;
+/// File tools served by the node-scoped MCP adapter instead of the platform catalog.
+pub(super) const EXECUTION_FILE_TOOLS: [&str; 5] = ["fs_read", "fs_glob", "fs_grep", "fs_write", "fs_edit"];
 pub mod files;
 pub mod flow;
 pub mod ledger;
 pub mod planner;
-mod reverse_default;
-mod reverse_coverage;
-mod reverse_facts;
-mod reverse_synthesis;
-mod reverse_windows;
-mod reverse_scan_batches;
-mod reverse_scan_priority;
 mod reverse_augmentation;
+mod reverse_coverage;
+mod reverse_default;
+mod reverse_facts;
 pub(crate) mod reverse_reconcile;
 mod reverse_reconcile_store;
-pub mod review_artifacts;
-pub mod review_artifact_transport;
+mod reverse_scan_batches;
+mod reverse_scan_priority;
+mod reverse_synthesis;
 mod reverse_template;
-mod run_memory;
+mod reverse_windows;
 pub mod review;
+pub mod review_artifact_transport;
+pub mod review_artifacts;
 pub mod run;
+mod run_memory;
 pub mod runtime;
 pub mod scheduler;
 pub mod scope;
@@ -50,35 +58,40 @@ fn capabilities(conn: &Connection, pid: &str) -> Result<Value, String> {
     if !std::path::Path::new(&root).is_dir() {
         reasons.push("项目目录不存在；请检查项目设置".into());
     }
-    let installed: [bool; 3] =
-        ["claude", "codex", "grok"].map(|c| runtime::ensure_cli(conn, c).is_ok());
-    if !installed.iter().any(|v| *v) {
+    let executors = executors::snapshot(conn)?;
+    if !executors.iter().any(|executor| executor.available) {
         reasons.push("CLI未安装或全部停用；请到设置→SDK与CLI配置".into());
     }
-    let providers = crate::commands::providers::load_providers_inner(conn)?;
-    let available = providers.iter().any(|provider| {
-        provider.models.iter().any(|m| {
-            ["claude", "codex", "grok"].iter().any(|cli| {
-                crate::commands::model_route::resolve_for_cli(
-                    &providers,
-                    &provider.id,
-                    cli,
-                    &m.model_id,
-                )
-                .is_ok()
-            })
-        })
-    });
+    let available = executors.iter().any(|executor| executor.available && !executor.models.is_empty());
     if !available {
         reasons.push("没有可用模型；请到设置→模型管理配置供应商、密钥与模型".into());
     }
-    Ok(
-        json!({"root":root,"scope":scope,"reasons":reasons,"reviewClis":["claude","codex"],"note":"仅在应用运行期间触发；评审限无工具通道（Codex需支持严格配置的版本）；原生Office导出未接入"}),
-    )
+    let review_clis: Vec<_> = executors.iter().filter(|executor| executor.available).map(|executor| executor.id.clone()).collect();
+    Ok(json!({"root":root,"scope":scope,"reasons":reasons,"executors":executors,"reviewClis":review_clis,
+        "note":"仅在应用运行期间触发；执行器与模型沿用 AI 会话配置，评审只读取本次指定资料；原生Office导出未接入"}))
 }
 #[tauri::command]
 pub fn orchestration_capabilities(project_id: String) -> Result<Value, String> {
     with_conn(|c| capabilities(c, &project_id))
+}
+
+#[tauri::command]
+pub fn orchestration_tool_approvals(project_id: String, run_id: String) -> Result<Value, String> {
+    with_conn(|conn| serde_json::to_value(tool_approvals::list(conn, &project_id, &run_id)?)
+        .map_err(|_| "节点审批记录无法编码".into()))
+}
+
+#[tauri::command]
+pub fn orchestration_tool_approval_decide(
+    project_id: String,
+    run_id: String,
+    approval_id: String,
+    expected_args_hash: String,
+    decision: String,
+) -> Result<Value, String> {
+    with_conn(|conn| serde_json::to_value(tool_approvals::decide(conn, &project_id, &run_id,
+        &approval_id, &expected_args_hash, &decision, crate::models::now_ms())?)
+        .map_err(|_| "节点审批决定无法编码".into()))
 }
 #[tauri::command]
 pub fn orchestration_authorize(
@@ -173,26 +186,21 @@ pub fn orchestration_source_scope(
     })
 }
 
-fn reverse_executor(conn: &Connection, project_id: &str, restricted: bool) -> Result<(Value, Value), String> {
+fn reverse_executor(
+    conn: &Connection,
+    project_id: &str,
+    restricted: bool,
+) -> Result<(Value, Value), String> {
+    let candidates = executors::snapshot(conn)?;
+    let active: Vec<_> = candidates.iter().filter(|executor|executor.available).collect();
     let project_choice: Option<(String, String, String)> = conn.query_row(
         "SELECT cliId,providerId,modelId FROM session WHERE projectId=?1 AND runner='cli'
-         AND cliId IN ('claude','codex') AND coalesce(providerId,'')<>'' AND coalesce(modelId,'')<>''
+         AND coalesce(cliId,'')<>'' AND coalesce(providerId,'')<>'' AND coalesce(modelId,'')<>''
          ORDER BY updatedAt DESC,id ASC LIMIT 1", [project_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional().map_err(|error| error.to_string())?;
-    let providers = crate::commands::providers::load_providers_inner(conn)?;
-    let select_cli = |provider: &str, model: &str, allowed: &[&str]| {
-        allowed
-            .iter()
-            .find(|cli| {
-                runtime::ensure_cli(conn, cli).is_ok()
-                    && crate::commands::model_route::resolve_for_cli(
-                        &providers, provider, cli, model,
-                    )
-                    .is_ok()
-            })
-            .map(|cli| (*cli).to_string())
-    };
+    let select_cli = |provider: &str, model: &str| active.iter().find(|executor|executor.models.iter().any(|candidate|candidate.provider_id == provider && candidate.model_id == model)).map(|executor|executor.id.clone());
+    let project_choice = project_choice.filter(|(cli,provider,model)|active.iter().any(|executor|executor.id == *cli && executor.models.iter().any(|candidate|candidate.provider_id == *provider && candidate.model_id == *model)));
     let (cli, provider, model) = match project_choice {
         Some(choice) => choice,
         None => {
@@ -205,34 +213,53 @@ fn reverse_executor(conn: &Connection, project_id: &str, restricted: bool) -> Re
                 .unwrap_or_default();
             let provider = cfg_str(&choice, "providerId", "");
             let model = cfg_str(&choice, "modelId", "");
-            let cli = select_cli(provider, model, &["claude", "codex"]).unwrap_or_default();
-            (cli, provider.to_string(), model.to_string())
+            if let Some(cli) = select_cli(provider, model) {
+                (cli, provider.to_string(), model.to_string())
+            } else if let Some(executor) = active.first() {
+                let model = executor.models.first().ok_or("没有可用的编排模型")?;
+                (executor.id.clone(),model.provider_id.clone(),model.model_id.clone())
+            } else {
+                (String::new(),String::new(),String::new())
+            }
         }
     };
-    let execution = json!({"cli":cli,"providerId":provider,"model":model,"permission":"plan","effort":"","timeoutSec":1800,"retries":0});
-    let preferred = if cli == "codex" {
-        ["claude", "codex"]
+    let permission = candidates.iter().find(|candidate|candidate.id == cli).map(|candidate|candidate.default_permission.as_str()).unwrap_or("default");
+    let effort = candidates.iter().find(|candidate|candidate.id == cli).and_then(|executor|
+        executor.models.iter().find(|candidate|candidate.provider_id == provider && candidate.model_id == model))
+        .and_then(|candidate|candidate.default_effort.as_deref().filter(|value|
+            crate::commands::chat::validate_execution_effort(candidate,Some(value)).is_ok())).unwrap_or("");
+    let execution = json!({"cli":cli,"providerId":provider,"model":model,"permission":permission,"effort":effort,"timeoutSec":1800,"retries":0});
+    let reviewer = active.iter().find(|executor|executor.id != cli && executor.models.iter().any(|candidate|candidate.provider_id == provider && candidate.model_id == model))
+        .map(|executor|executor.id.clone()).unwrap_or_else(||cli.clone());
+    let members = if reviewer.is_empty() {
+        json!([])
     } else {
-        ["codex", "claude"]
+        json!([
+            {"id":"content-review","cli":reviewer,"providerId":provider,"model":model,"role":"内容正确性"},
+            {"id":"coverage-review","cli":reviewer,"providerId":provider,"model":model,"role":"证据与覆盖"}
+        ])
     };
-    let reviewer = select_cli(&provider, &model, if restricted { &["claude"] } else { &preferred }).unwrap_or_default();
-    let members = if reviewer.is_empty() {json!([])} else {json!([
+    let review = if restricted {
+        json!({"members":members,"reviewInputMode":"restricted_artifact_read","rounds":1,"rule":"all_pass","timeoutSec":300})
+    } else {
+        json!({"members":[
         {"id":"content-review","cli":reviewer,"providerId":provider,"model":model,"role":"内容正确性"},
         {"id":"coverage-review","cli":reviewer,"providerId":provider,"model":model,"role":"证据与覆盖"}
-    ])};
-    let review = if restricted {json!({"members":members,"reviewInputMode":"restricted_artifact_read","rounds":1,"rule":"all_pass","timeoutSec":300})} else {json!({"members":[
-        {"id":"content-review","cli":reviewer,"providerId":provider,"model":model,"role":"内容正确性"},
-        {"id":"coverage-review","cli":reviewer,"providerId":provider,"model":model,"role":"证据与覆盖"}
-    ],"rounds":1,"rule":"all_pass","timeoutSec":300})};
+    ],"rounds":1,"rule":"all_pass","timeoutSec":300})
+    };
     Ok((execution, review))
 }
 
 #[tauri::command]
-pub async fn orchestration_reverse_default(project_id: String, legacy: Option<bool>) -> Result<Value, String> {
+pub async fn orchestration_reverse_default(
+    project_id: String,
+    legacy: Option<bool>,
+) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (root, execution, review) = with_conn(|conn| {
             let root = store::project(conn, &project_id, Some("code"))?;
-            let (execution, review) = reverse_executor(conn, &project_id, !legacy.unwrap_or(false))?;
+            let (execution, review) =
+                reverse_executor(conn, &project_id, !legacy.unwrap_or(false))?;
             Ok((root, execution, review))
         })?;
         let source = scope::inventory(&root, "reverse", false)?;
@@ -366,8 +393,16 @@ pub async fn orchestration_ai_draft(
         .map_err(|_| "AI 编排规划任务中断")?
 }
 #[tauri::command]
-pub fn orchestration_cron_preview(expression: String, after: Option<i64>, timezone: Option<String>) -> Result<Value, String> {
-    cron::preview_in(&expression, timezone.as_deref().unwrap_or_default(), after.unwrap_or_else(crate::models::now_ms))
+pub fn orchestration_cron_preview(
+    expression: String,
+    after: Option<i64>,
+    timezone: Option<String>,
+) -> Result<Value, String> {
+    cron::preview_in(
+        &expression,
+        timezone.as_deref().unwrap_or_default(),
+        after.unwrap_or_else(crate::models::now_ms),
+    )
 }
 
 #[tauri::command]
@@ -392,9 +427,24 @@ pub async fn orchestration_start(
 }
 
 #[tauri::command]
-pub async fn orchestration_schedule_current(project_id: String, flow_id: String, expected_revision: i64, request_id: String, enabled: bool) -> Result<FlowDetail, String> {
-    tauri::async_runtime::spawn_blocking(move || actions::schedule(&project_id, &flow_id, expected_revision, &request_id, enabled))
-        .await.map_err(|_| "更新定时任务中断")?
+pub async fn orchestration_schedule_current(
+    project_id: String,
+    flow_id: String,
+    expected_revision: i64,
+    request_id: String,
+    enabled: bool,
+) -> Result<FlowDetail, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        actions::schedule(
+            &project_id,
+            &flow_id,
+            expected_revision,
+            &request_id,
+            enabled,
+        )
+    })
+    .await
+    .map_err(|_| "更新定时任务中断")?
 }
 fn verify_start_consent(
     flow: &FlowDetail,
@@ -478,8 +528,12 @@ pub fn manual(
             });
             if let Some(frozen) = &frozen {
                 captured["snapshotId"] = json!(frozen.id);
-                if runtime::uses_frozen_facts(definition) && reverse_augmentation::mode(definition)? == "augment-existing" {
-                    captured["branchBinding"] = json!(reverse_scan_priority::branch_binding(std::path::Path::new(&root)));
+                if runtime::uses_frozen_facts(definition)
+                    && reverse_augmentation::mode(definition)? == "augment-existing"
+                {
+                    captured["branchBinding"] = json!(reverse_scan_priority::branch_binding(
+                        std::path::Path::new(&root)
+                    ));
                 }
                 object.insert("__reverseSources".into(), frozen.evidence_files.clone());
             }
@@ -880,7 +934,12 @@ pub fn orchestration_artifacts(project_id: String) -> Result<Vec<Value>, String>
 #[cfg(test)]
 mod manual_run_now_tests {
     use super::*;
-    use std::{cell::RefCell, collections::BTreeSet, path::PathBuf, sync::{Mutex, MutexGuard}};
+    use std::{
+        cell::RefCell,
+        collections::BTreeSet,
+        path::PathBuf,
+        sync::{Mutex, MutexGuard},
+    };
 
     static SERIAL: Mutex<()> = Mutex::new(());
     thread_local! {
@@ -888,16 +947,22 @@ mod manual_run_now_tests {
     }
     pub(super) fn after_capture(snapshots: &Value) {
         let hook = AFTER_CAPTURE.with(|slot| slot.borrow_mut().take());
-        if let Some(hook) = hook { hook(snapshots); }
+        if let Some(hook) = hook {
+            hook(snapshots);
+        }
     }
     fn hook(f: impl FnOnce(&Value) + 'static) {
         AFTER_CAPTURE.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
     }
     fn source_ids() -> BTreeSet<String> {
-        let parent = crate::storage_layout::root().unwrap().join("reverse-run-sources");
-        std::fs::read_dir(parent).into_iter().flatten().map(|row| {
-            row.unwrap().file_name().to_string_lossy().into_owned()
-        }).collect()
+        let parent = crate::storage_layout::root()
+            .unwrap()
+            .join("reverse-run-sources");
+        std::fs::read_dir(parent)
+            .into_iter()
+            .flatten()
+            .map(|row| row.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
     }
     struct Fixture {
         _serial: MutexGuard<'static, ()>,
@@ -911,10 +976,15 @@ mod manual_run_now_tests {
     impl Fixture {
         fn new(config: Value) -> Self {
             let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-            let root = std::env::temp_dir().join(format!("manual-run-now-{}", uuid::Uuid::new_v4()));
+            let root =
+                std::env::temp_dir().join(format!("manual-run-now-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(root.join("src")).unwrap();
             std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
-            for (kind, id, parent) in [("Epic", "EPIC-001", ""), ("Feature", "FEAT-001", "EPIC-001"), ("Story", "STORY-001", "FEAT-001")] {
+            for (kind, id, parent) in [
+                ("Epic", "EPIC-001", ""),
+                ("Feature", "FEAT-001", "EPIC-001"),
+                ("Story", "STORY-001", "FEAT-001"),
+            ] {
                 std::fs::create_dir_all(root.join(format!("docs/Plan/{kind}"))).unwrap();
                 std::fs::write(root.join(format!("docs/Plan/{kind}/{id}.md")), format!(
                     "---\nid: {id}\ntype: {}\ntitle: Original {id}\nparent: {parent}\nstatus: draft\n---\n# Original {id}\nHuman original bytes\n- AC-01: preserve me\n", kind.to_lowercase()
@@ -922,38 +992,102 @@ mod manual_run_now_tests {
             }
             let conn = store::test_db();
             conn.execute_batch("CREATE TABLE requirement_index(projectId TEXT,entityId TEXT,type TEXT,parentId TEXT,title TEXT,status TEXT,owner TEXT,sourceUri TEXT,contentHash TEXT,indexedAt INTEGER,PRIMARY KEY(projectId,entityId));").unwrap();
-            conn.execute("UPDATE project SET rootUri=?1 WHERE id='p'", [root.to_str().unwrap()]).unwrap();
+            conn.execute(
+                "UPDATE project SET rootUri=?1 WHERE id='p'",
+                [root.to_str().unwrap()],
+            )
+            .unwrap();
             // A lexically earlier alias sharing the root must NOT be selected for capture.
-            conn.execute("INSERT INTO project VALUES('a','code',?1)", [root.to_str().unwrap()]).unwrap();
+            conn.execute(
+                "INSERT INTO project VALUES('a','code',?1)",
+                [root.to_str().unwrap()],
+            )
+            .unwrap();
             conn.execute("INSERT INTO orchestration_authorization(projectId,enabled,actor,reason,rootUri,createdAt,updatedAt) VALUES('p',1,'local-user','isolated fixture',?1,0,0)", [root.to_str().unwrap()]).unwrap();
             let definition: FlowDefinition = serde_json::from_value(json!({
                 "schemaVersion":1,"direction":"reverse","origin":"manual",
                 "nodes":[{"id":"start","type":"start","title":"Start","x":0,"y":0,"config":config},
                     {"id":"end","type":"end","title":"End","x":0,"y":0,"config":{}}],
                 "edges":[{"id":"se","from":"start","to":"end"}]
-            })).unwrap();
-            let saved = flow::save(&conn, &SaveFlowInput {project_id:"p".into(),scope:"code".into(),id:None,name:"manual production entry".into(),description:String::new(),revision:0,definition}).unwrap();
-            let flow = flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision).unwrap();
-            let events_before = conn.query_row("SELECT COUNT(*) FROM orchestration_event", [], |row| row.get(0)).unwrap();
+            }))
+            .unwrap();
+            let saved = flow::save(
+                &conn,
+                &SaveFlowInput {
+                    project_id: "p".into(),
+                    scope: "code".into(),
+                    id: None,
+                    name: "manual production entry".into(),
+                    description: String::new(),
+                    revision: 0,
+                    definition,
+                },
+            )
+            .unwrap();
+            let flow =
+                flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision).unwrap();
+            let events_before = conn
+                .query_row("SELECT COUNT(*) FROM orchestration_event", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
             let previous = crate::db::conn().unwrap().replace(conn);
             let source = scope::inventory(root.to_str().unwrap(), "reverse", true).unwrap();
-            Self {_serial:serial,previous,root,flow,source,sources_before:source_ids(),events_before}
+            Self {
+                _serial: serial,
+                previous,
+                root,
+                flow,
+                source,
+                sources_before: source_ids(),
+                events_before,
+            }
         }
         fn config(mode: &str) -> Value {
             json!({"templateRef":"reverse","templateVersion":4,"reverseAugmentationVersion":1,"reverseMode":mode})
         }
         fn launch(&self, request: &str) -> Result<RunDetail, String> {
-            manual("p", &self.flow.summary.id, request, self.flow.published_plan_hash.as_deref(), Some(&self.source.manifest_hash), true)
+            manual(
+                "p",
+                &self.flow.summary.id,
+                request,
+                self.flow.published_plan_hash.as_deref(),
+                Some(&self.source.manifest_hash),
+                true,
+            )
         }
         fn snapshots(&self, detail: &RunDetail) -> Value {
             with_conn(|conn| run::input_snapshots(conn, detail)).unwrap()
         }
         fn assert_no_run(&self) {
-            for table in ["orchestration_run", "orchestration_node_run", "orchestration_request", "orchestration_event"] {
-                let count: i64 = with_conn(|conn| conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).map_err(|e| e.to_string())).unwrap();
-                assert_eq!(count, if table == "orchestration_event" { self.events_before } else { 0 }, "partial write to {table}");
+            for table in [
+                "orchestration_run",
+                "orchestration_node_run",
+                "orchestration_request",
+                "orchestration_event",
+            ] {
+                let count: i64 = with_conn(|conn| {
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(|e| e.to_string())
+                })
+                .unwrap();
+                assert_eq!(
+                    count,
+                    if table == "orchestration_event" {
+                        self.events_before
+                    } else {
+                        0
+                    },
+                    "partial write to {table}"
+                );
             }
-            assert_eq!(source_ids(), self.sources_before, "failed capture retained source generation");
+            assert_eq!(
+                source_ids(),
+                self.sources_before,
+                "failed capture retained source generation"
+            );
         }
     }
     impl Drop for Fixture {
@@ -961,7 +1095,12 @@ mod manual_run_now_tests {
             AFTER_CAPTURE.with(|slot| slot.borrow_mut().take());
             *crate::db::conn().unwrap() = self.previous.take();
             for id in source_ids().difference(&self.sources_before) {
-                let _ = std::fs::remove_dir_all(crate::storage_layout::root().unwrap().join("reverse-run-sources").join(id));
+                let _ = std::fs::remove_dir_all(
+                    crate::storage_layout::root()
+                        .unwrap()
+                        .join("reverse-run-sources")
+                        .join(id),
+                );
             }
             let _ = std::fs::remove_dir_all(&self.root);
         }
@@ -972,42 +1111,109 @@ mod manual_run_now_tests {
         let fixture = Fixture::new(Fixture::config("augment-existing"));
         let original = std::fs::read(fixture.root.join("docs/Plan/Story/STORY-001.md")).unwrap();
         let detail = tauri::async_runtime::block_on(orchestration_run_now(
-            "p".into(), fixture.flow.summary.id.clone(), "public".into(), fixture.flow.published_plan_hash.clone(), Some(fixture.source.manifest_hash.clone()), Some(true)
-        )).unwrap();
+            "p".into(),
+            fixture.flow.summary.id.clone(),
+            "public".into(),
+            fixture.flow.published_plan_hash.clone(),
+            Some(fixture.source.manifest_hash.clone()),
+            Some(true),
+        ))
+        .unwrap();
         let snapshots = fixture.snapshots(&detail);
         assert_eq!(snapshots["__reverseMode"], "augment-existing");
-        assert_eq!(snapshots["__sourceScope"]["manifestHash"], fixture.source.manifest_hash);
-        assert_eq!(snapshots["__reverseSources"]["src/main.rs"]["hash"], store::hash("fn main() {}\n"));
-        let fresh: Vec<_> = source_ids().difference(&fixture.sources_before).cloned().collect();
-        assert_eq!(fresh, vec![snapshots["__sourceScope"]["snapshotId"].as_str().unwrap().to_string()]);
+        assert_eq!(
+            snapshots["__sourceScope"]["manifestHash"],
+            fixture.source.manifest_hash
+        );
+        assert_eq!(
+            snapshots["__reverseSources"]["src/main.rs"]["hash"],
+            store::hash("fn main() {}\n")
+        );
+        let fresh: Vec<_> = source_ids()
+            .difference(&fixture.sources_before)
+            .cloned()
+            .collect();
+        assert_eq!(
+            fresh,
+            vec![snapshots["__sourceScope"]["snapshotId"]
+                .as_str()
+                .unwrap()
+                .to_string()]
+        );
         let baseline = reverse_augmentation::load_baseline(&fixture.root, &snapshots).unwrap();
         assert_eq!(baseline["documents"].as_array().unwrap().len(), 3);
         assert_eq!(baseline["tree"][0]["entityId"], "EPIC-001");
         assert_eq!(baseline["tree"][0]["children"][0]["entityId"], "FEAT-001");
-        assert_eq!(baseline["tree"][0]["children"][0]["children"][0]["entityId"], "STORY-001");
-        let story = baseline["documents"].as_array().unwrap().iter().find(|doc| doc["relativeUri"] == "docs/Plan/Story/STORY-001.md").unwrap();
+        assert_eq!(
+            baseline["tree"][0]["children"][0]["children"][0]["entityId"],
+            "STORY-001"
+        );
+        let story = baseline["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|doc| doc["relativeUri"] == "docs/Plan/Story/STORY-001.md")
+            .unwrap();
         assert_eq!(story["content"].as_str().unwrap().as_bytes(), original);
         assert_eq!(story["documentHash"], store::hash(&original));
-        let path = snapshots["__requirementsBaseline"]["path"].as_str().unwrap();
-        assert_eq!(snapshots["__requirementsBaseline"]["hash"], store::hash(std::fs::read(fixture.root.join(path)).unwrap()));
-        let alias_count: i64 = with_conn(|conn| conn.query_row("SELECT COUNT(*) FROM requirement_index WHERE projectId='a'", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
-        assert_eq!(alias_count, 0, "capture must scan requested pid, not same-root alias");
-        std::fs::write(fixture.root.join("docs/Plan/Story/STORY-001.md"), "changed after run").unwrap();
-        assert_eq!(reverse_augmentation::load_baseline(&fixture.root, &snapshots).unwrap(), baseline);
-        assert_eq!(fixture.snapshots(&fixture.launch("public").unwrap()), snapshots, "idempotent receipt must not recapture T0");
+        let path = snapshots["__requirementsBaseline"]["path"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            snapshots["__requirementsBaseline"]["hash"],
+            store::hash(std::fs::read(fixture.root.join(path)).unwrap())
+        );
+        let alias_count: i64 = with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM requirement_index WHERE projectId='a'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(
+            alias_count, 0,
+            "capture must scan requested pid, not same-root alias"
+        );
+        std::fs::write(
+            fixture.root.join("docs/Plan/Story/STORY-001.md"),
+            "changed after run",
+        )
+        .unwrap();
+        assert_eq!(
+            reverse_augmentation::load_baseline(&fixture.root, &snapshots).unwrap(),
+            baseline
+        );
+        assert_eq!(
+            fixture.snapshots(&fixture.launch("public").unwrap()),
+            snapshots,
+            "idempotent receipt must not recapture T0"
+        );
         assert_eq!(source_ids().difference(&fixture.sources_before).count(), 1);
     }
 
     #[test]
     fn manual_source_only_and_legacy_versions_do_not_capture_baseline() {
-        for config in [Fixture::config("source-only"), json!({"templateRef":"reverse","templateVersion":3}), json!({"templateRef":"reverse","templateVersion":2}), json!({})] {
+        for config in [
+            Fixture::config("source-only"),
+            json!({"templateRef":"reverse","templateVersion":3}),
+            json!({"templateRef":"reverse","templateVersion":2}),
+            json!({}),
+        ] {
             let fixture = Fixture::new(config.clone());
             let detail = fixture.launch("compatible").unwrap();
             let snapshots = fixture.snapshots(&detail);
             assert!(snapshots.get("__requirementsBaseline").is_none());
-            assert!(!fixture.root.join(".nestcraft/orchestration-baselines").exists());
-            if config["reverseMode"] == "source-only" { assert_eq!(snapshots["__reverseMode"], "source-only"); }
-            else { assert!(snapshots.get("__reverseMode").is_none()); }
+            assert!(!fixture
+                .root
+                .join(".nestcraft/orchestration-baselines")
+                .exists());
+            if config["reverseMode"] == "source-only" {
+                assert_eq!(snapshots["__reverseMode"], "source-only");
+            } else {
+                assert!(snapshots.get("__reverseMode").is_none());
+            }
             assert_eq!(source_ids().difference(&fixture.sources_before).count(), 1);
         }
     }
@@ -1018,15 +1224,29 @@ mod manual_run_now_tests {
         config.as_object_mut().unwrap().remove("reverseMode");
         {
             let fixture = Fixture::new(config);
-            assert!(fixture.launch("missing-mode").unwrap_err().contains("reverse_augmentation_invalid"));
+            assert!(fixture
+                .launch("missing-mode")
+                .unwrap_err()
+                .contains("reverse_augmentation_invalid"));
             fixture.assert_no_run();
         }
         let fixture = Fixture::new(Fixture::config("augment-existing"));
         let root = fixture.root.clone();
         hook(move |snapshots| {
-            std::fs::write(root.join(snapshots["__requirementsBaseline"]["path"].as_str().unwrap()), "corrupt hash").unwrap();
+            std::fs::write(
+                root.join(
+                    snapshots["__requirementsBaseline"]["path"]
+                        .as_str()
+                        .unwrap(),
+                ),
+                "corrupt hash",
+            )
+            .unwrap();
         });
-        assert!(fixture.launch("bad-hash").unwrap_err().contains("baseline file changed"));
+        assert!(fixture
+            .launch("bad-hash")
+            .unwrap_err()
+            .contains("baseline file changed"));
         fixture.assert_no_run();
     }
 
@@ -1038,13 +1258,24 @@ mod manual_run_now_tests {
             let before = fixture.sources_before.clone();
             hook(move |_| {
                 assert_eq!(source_ids().difference(&before).count(), 1);
-                let path = if source_change { "src/main.rs" } else { "docs/Plan/Story/STORY-001.md" };
+                let path = if source_change {
+                    "src/main.rs"
+                } else {
+                    "docs/Plan/Story/STORY-001.md"
+                };
                 let mut content = std::fs::read_to_string(root.join(path)).unwrap();
                 content.push_str("\nchanged during capture\n");
                 std::fs::write(root.join(path), content).unwrap();
             });
             let error = fixture.launch("drift").unwrap_err();
-            assert!(error.contains(if source_change { "SOURCE_SCOPE_CHANGED" } else { "baseline changed before run creation" }), "{error}");
+            assert!(
+                error.contains(if source_change {
+                    "SOURCE_SCOPE_CHANGED"
+                } else {
+                    "baseline changed before run creation"
+                }),
+                "{error}"
+            );
             fixture.assert_no_run();
         }
     }
@@ -1053,21 +1284,63 @@ mod manual_run_now_tests {
     fn manual_preserves_plan_consent_permission_and_concurrent_version_gates() {
         let fixture = Fixture::new(Fixture::config("augment-existing"));
         let plan = fixture.flow.published_plan_hash.as_deref();
-        for (hash, consent, expected) in [(Some("stale"), true, "PLAN_NOT_CONFIRMED"), (plan, false, "SOURCE_CONSENT_REQUIRED")] {
-            assert!(manual("p", &fixture.flow.summary.id, "denied", hash, Some(&fixture.source.manifest_hash), consent).unwrap_err().contains(expected));
+        for (hash, consent, expected) in [
+            (Some("stale"), true, "PLAN_NOT_CONFIRMED"),
+            (plan, false, "SOURCE_CONSENT_REQUIRED"),
+        ] {
+            assert!(manual(
+                "p",
+                &fixture.flow.summary.id,
+                "denied",
+                hash,
+                Some(&fixture.source.manifest_hash),
+                consent
+            )
+            .unwrap_err()
+            .contains(expected));
             fixture.assert_no_run();
         }
         hook(|_| {
-            with_conn(|conn| conn.execute("UPDATE orchestration_authorization SET enabled=0 WHERE projectId='p'", []).map(|_| ()).map_err(|e| e.to_string())).unwrap();
+            with_conn(|conn| {
+                conn.execute(
+                    "UPDATE orchestration_authorization SET enabled=0 WHERE projectId='p'",
+                    [],
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
         });
-        assert!(fixture.launch("revoked").unwrap_err().contains("permission_denied"));
+        assert!(fixture
+            .launch("revoked")
+            .unwrap_err()
+            .contains("permission_denied"));
         fixture.assert_no_run();
-        with_conn(|conn| conn.execute("UPDATE orchestration_authorization SET enabled=1 WHERE projectId='p'", []).map(|_| ()).map_err(|e| e.to_string())).unwrap();
+        with_conn(|conn| {
+            conn.execute(
+                "UPDATE orchestration_authorization SET enabled=1 WHERE projectId='p'",
+                [],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
         let flow_id = fixture.flow.summary.id.clone();
         hook(move |_| {
-            with_conn(|conn| conn.execute("UPDATE orchestration_flow SET publishedVersionId=NULL WHERE id=?1", [&flow_id]).map(|_| ()).map_err(|e| e.to_string())).unwrap();
+            with_conn(|conn| {
+                conn.execute(
+                    "UPDATE orchestration_flow SET publishedVersionId=NULL WHERE id=?1",
+                    [&flow_id],
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
         });
-        assert!(fixture.launch("version-race").unwrap_err().contains("REVISION_CONFLICT"));
+        assert!(fixture
+            .launch("version-race")
+            .unwrap_err()
+            .contains("REVISION_CONFLICT"));
         fixture.assert_no_run();
     }
 }

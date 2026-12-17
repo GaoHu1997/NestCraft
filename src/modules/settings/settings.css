@@ -34,6 +34,7 @@ html[data-theme="dark"] .set-modal::backdrop, html[data-theme="dark"] .set-sub-d
 .set-nav-list { display: grid; gap: 2px; overflow: auto; padding: 10px 8px; }
 .set-nav-btn { border: 0; background: transparent; display: flex; align-items: center; gap: 8px; text-align: left; border-radius: 6px; padding: 8px 10px; color: var(--set-ink-2); font: inherit; cursor: pointer; }
 .set-nav-btn:hover { background: var(--set-surface-3); }
+.set-nav-btn .set-nav-badge { margin-left: auto; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px; background: var(--set-primary); color: #fff; font-size: 10px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
 .set-nav-btn.active { background: var(--set-primary-soft); color: var(--set-primary); font-weight: 550; }
 .set-body { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 /* CR-068 S01/S04：头部右侧预留 58px 给右上 X；业务图标（如模型页生图）接在头部最右，始终在 X 左侧。

@@ -59,7 +59,7 @@ pub struct RequirementNode {
 #[serde(rename_all = "camelCase")]
 pub struct FileNode {
     pub name: String,
-    pub path: String,       // 绝对路径
+    pub path: String, // 绝对路径
     pub is_dir: bool,
     pub size: Option<u64>,
 }
@@ -265,7 +265,7 @@ pub struct SdkState {
 pub struct SdkJob {
     pub id: String,
     pub sdk_id: String,
-    pub kind: String, // install | uninstall | refresh
+    pub kind: String,  // install | uninstall | refresh
     pub phase: String, // queued | running | done | failed | cancelled | timeout
     pub error: Option<String>,
     pub logs: Vec<String>,
@@ -374,9 +374,13 @@ pub struct SessionMeta {
     pub permission_mode: Option<String>,
 }
 
-fn default_runner() -> String { "cli".into() }
+fn default_runner() -> String {
+    "cli".into()
+}
 
-fn ordinary_session_role() -> String { "ordinary".into() }
+fn ordinary_session_role() -> String {
+    "ordinary".into()
+}
 
 /// CR-063/CR-065：会话历史分页游标，与 ORDER BY pinnedAt DESC, updatedAt DESC, id DESC 对应。
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -425,16 +429,50 @@ pub struct ChatMessage {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum ChatEvent {
-    Delta { delta: String },
-    Thinking { delta: String },
-    ToolUse { tool_id: String, name: String, input_json: String },
-    ToolResult { tool_id: String, content: String, is_error: bool },
-    ApprovalRequest { request_id: String, tool_name: String, input_json: String, risk: String },
-    Usage { input_tokens: i64, output_tokens: i64, cache_read_tokens: i64 },
-    Subagent { id: String, task: String, status: String },
-    Retrying { attempt: i64, max_attempts: i64, delay_ms: i64, reason: String },
-    Error { message: String },
-    Done { session_ref: Option<String> },
+    Delta {
+        delta: String,
+    },
+    Thinking {
+        delta: String,
+    },
+    ToolUse {
+        tool_id: String,
+        name: String,
+        input_json: String,
+    },
+    ToolResult {
+        tool_id: String,
+        content: String,
+        is_error: bool,
+    },
+    ApprovalRequest {
+        request_id: String,
+        tool_name: String,
+        input_json: String,
+        risk: String,
+    },
+    Usage {
+        input_tokens: i64,
+        output_tokens: i64,
+        cache_read_tokens: i64,
+    },
+    Subagent {
+        id: String,
+        task: String,
+        status: String,
+    },
+    Retrying {
+        attempt: i64,
+        max_attempts: i64,
+        delay_ms: i64,
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+    Done {
+        session_ref: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

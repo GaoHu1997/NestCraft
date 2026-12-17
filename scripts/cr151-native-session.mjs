@@ -12,13 +12,17 @@ if (!stateArg || !isAbsolute(stateArg) || (!releaseOnly && (!requestArg || !isAb
   throw new Error("用法：node scripts/cr151-native-session.mjs <session-state.json绝对路径> <request.json绝对路径> | node scripts/cr151-native-session.mjs --release <session-state.json绝对路径>");
 }
 
-const evidenceRoot = realpathSync(resolve("docs/Test/cr151-effect/real-v5"));
+const evidenceRoots = ["real-v5", "real-v6"].flatMap((version) => {
+  const candidate = resolve(`docs/Test/cr151-effect/${version}`);
+  return existsSync(candidate) && !lstatSync(candidate).isSymbolicLink() ? [realpathSync(candidate)] : [];
+});
 const statePath = resolve(stateArg);
 const sessionDirectoryPath = dirname(statePath);
 const sessionDirectory = realpathSync(sessionDirectoryPath);
+const evidenceRoot = evidenceRoots.find((root) => sessionDirectory === join(root, basename(sessionDirectoryPath))
+  && realpathSync(statePath).startsWith(`${root}${sep}`));
 if (lstatSync(statePath).isSymbolicLink() || lstatSync(sessionDirectoryPath).isSymbolicLink()
-  || sessionDirectory !== join(evidenceRoot, basename(sessionDirectoryPath))
-  || !realpathSync(statePath).startsWith(`${evidenceRoot}${sep}`)) {
+  || !evidenceRoot) {
   throw new Error("session-state 必须位于 CR-151 隔离证据目录且不能是符号链接。");
 }
 const state = JSON.parse(readFileSync(statePath, "utf8"));
@@ -291,7 +295,7 @@ function findMatchingManifest(project, state) {
       throw new Error("当前源码清单路径或文件属性无效，拒绝归档候选。");
     }
     const value = JSON.parse(readFileSync(expectedManifestPath, "utf8"));
-    if (value.fixture !== "cr151-current-workspace-code-v1" || value.revision !== "workspace-v1"
+    if (value.fixture !== "cr151-current-workspace-code-v1" || !["workspace-v1", "workspace-v2"].includes(value.revision)
       || !Array.isArray(value.files) || value.files.length > 3000
       || value.sourceHash !== createHash("sha256").update(JSON.stringify(value.files)).digest("hex")
       || value.sourceHash !== state.sourceInputManifestHash) {

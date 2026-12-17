@@ -9,6 +9,8 @@ import * as api from "./api";
 import type { NodeMessage, NodeRun } from "./types";
 import { isActive } from "./types";
 import { useStableOverflowGutter } from "./useStableOverflowGutter";
+import { NodeToolApprovalPanel, type NodeToolApprovalState } from "./NodeToolApprovals";
+import "./cr155-approvals.css";
 
 export interface NodeMessageState {
   messages: NodeMessage[] | null;
@@ -123,9 +125,9 @@ function ArchivedToolRow({ row }: { row: ArchivedTool }) {
   </article>;
 }
 
-export function NodeSession({ projectId, taskName, node, messages, error, onRetry, onBack }: {
-  projectId: string; taskName: string; node: NodeRun; messages: NodeMessage[] | null; error: string;
-  onRetry: () => void; onBack: () => void;
+export function NodeSession({ projectId, runId, taskName, node, messages, error, approvals, active, readOnly, onRetry, onBack }: {
+  projectId: string; runId: string; taskName: string; node: NodeRun; messages: NodeMessage[] | null; error: string;
+  approvals: NodeToolApprovalState; active: boolean; readOnly: boolean; onRetry: () => void; onBack: () => void;
 }) {
   const backButton = useRef<HTMLButtonElement>(null), root = useRef<HTMLElement>(null);
   useStableOverflowGutter(root, ".cr143-archive-stream");
@@ -145,13 +147,16 @@ export function NodeSession({ projectId, taskName, node, messages, error, onRetr
       <button type="button" className="orch-btn" ref={backButton} onClick={onBack}><span>← 返回</span><span>编排</span></button>
       <div className="cr143-session-heading"><h1>{node.title} · CLI 会话</h1><small>{taskName} / {executors}{node.config.model ? ` · ${String(node.config.model)}` : ""} · 第 {node.attempt} 次尝试</small></div>
       <span className="orch-spacer" />
-      <span className="cr143-readonly-badge">只读</span>
-    </header>
-    {error && <div className="cr143-run-alert error" role="alert">无法读取节点会话：{error}<button type="button" className="orch-btn" onClick={onRetry}>重试</button></div>}
-    {messages === null ? !error && <div className="cr143-run-empty" role="status">正在读取本次尝试的会话…</div> : rows.length ? <div className="cr143-session-body cr143-archive-stream" data-session-key={node.id}>{archive.map(row => row.kind === "text" ? <ArchivedText key={row.message.id} message={row.message} projectId={projectId} fallbackCli={executors} /> : <ArchivedToolRow key={row.id} row={row} />)}</div> : final ? <>
-      <p className="cr143-session-notice">该尝试未记录中间过程，仅显示已有最终结果。</p>
-      <div className="cr143-session-body cr143-archive-stream" data-session-key={node.id}><ArchivedText message={final} projectId={projectId} fallbackCli={executors} /></div>
-    </> : <div className="cr143-run-empty"><h2>该尝试没有会话记录</h2><p>当前没有已归档的正文或工具调用。</p></div>}
+       <span className="cr143-readonly-badge">历史消息只读</span>
+     </header>
+     {error && <div className="cr143-run-alert error" role="alert">无法读取节点会话：{error}<button type="button" className="orch-btn" onClick={onRetry}>重试</button></div>}
+    <div className="cr143-session-body cr143-archive-stream" data-session-key={node.id}>
+      <NodeToolApprovalPanel projectId={projectId} runId={runId} taskName={taskName} node={node} state={approvals} active={active} readOnly={readOnly} />
+      {messages === null ? !error && <div className="cr143-run-empty" role="status">正在读取本次尝试的会话…</div> : rows.length ? archive.map(row => row.kind === "text" ? <ArchivedText key={row.message.id} message={row.message} projectId={projectId} fallbackCli={executors} /> : <ArchivedToolRow key={row.id} row={row} />) : final ? <>
+        <p className="cr143-session-notice">该尝试未记录中间过程，仅显示已有最终结果。</p>
+        <ArchivedText message={final} projectId={projectId} fallbackCli={executors} />
+      </> : <div className="cr143-run-empty"><h2>该尝试没有会话记录</h2><p>当前没有会话记录。</p></div>}
+    </div>
     <footer className="cr143-session-foot">节点会话由本次运行管理，可返回流程图继续查看。</footer>
   </section>;
 }

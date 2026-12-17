@@ -132,7 +132,12 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<MemoryItem>, String> {
 }
 
 /// 按 scope+kind+memKey 查找当前生效条。
-pub fn find_by_key(conn: &Connection, scope: &str, kind: &str, mem_key: &str) -> Result<Option<MemoryItem>, String> {
+pub fn find_by_key(
+    conn: &Connection,
+    scope: &str,
+    kind: &str,
+    mem_key: &str,
+) -> Result<Option<MemoryItem>, String> {
     conn.query_row(
         &format!(
             "SELECT {ITEM_COLUMNS} FROM memory_item
@@ -173,10 +178,16 @@ pub fn list(
     let rows = stmt
         .query_map(rusqlite::params_from_iter(values.iter()), row_item)
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
-pub fn update_content(conn: &Connection, id: &str, content: &str, importance: Option<i64>) -> Result<(), String> {
+pub fn update_content(
+    conn: &Connection,
+    id: &str,
+    content: &str,
+    importance: Option<i64>,
+) -> Result<(), String> {
     let changed = conn
         .execute(
             "UPDATE memory_item SET content=?2, importance=COALESCE(?3, importance), updatedAt=?4 WHERE id=?1",
@@ -245,23 +256,42 @@ pub fn all_active_texts(conn: &Connection, scope: &str) -> Result<Vec<(String, S
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([scope], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .query_map([scope], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 pub fn counts(conn: &Connection, scope: &str) -> Result<Value, String> {
     let total: i64 = conn
-        .query_row("SELECT COUNT(*) FROM memory_item WHERE scope=?1", [scope], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM memory_item WHERE scope=?1",
+            [scope],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     let active: i64 = conn
-        .query_row("SELECT COUNT(*) FROM memory_item WHERE scope=?1 AND status='active'", [scope], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM memory_item WHERE scope=?1 AND status='active'",
+            [scope],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     let superseded: i64 = conn
-        .query_row("SELECT COUNT(*) FROM memory_item WHERE scope=?1 AND status='superseded'", [scope], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM memory_item WHERE scope=?1 AND status='superseded'",
+            [scope],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     let deleted: i64 = conn
-        .query_row("SELECT COUNT(*) FROM memory_item WHERE scope=?1 AND status='deleted'", [scope], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM memory_item WHERE scope=?1 AND status='deleted'",
+            [scope],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     let external: i64 = conn
         .query_row(
@@ -279,7 +309,9 @@ pub fn counts(conn: &Connection, scope: &str) -> Result<Value, String> {
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([scope], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .query_map([scope], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
             .map_err(|e| e.to_string())?;
         for row in rows {
             let (kind, count) = row.map_err(|e| e.to_string())?;
@@ -321,7 +353,12 @@ pub fn get_profile(conn: &Connection, scope: &str) -> Result<Profile, String> {
     }))
 }
 
-pub fn upsert_profile(conn: &Connection, scope: &str, fields_json: &str, summary: &str) -> Result<(), String> {
+pub fn upsert_profile(
+    conn: &Connection,
+    scope: &str,
+    fields_json: &str,
+    summary: &str,
+) -> Result<(), String> {
     conn.execute(
         "INSERT INTO memory_profile(scope, fieldsJson, summary, revision, updatedAt)
          VALUES (?1, ?2, ?3, 1, ?4)
@@ -370,10 +407,16 @@ mod tests {
     #[test]
     fn migrate_feat026_is_idempotent_and_creates_tables_and_indexes() {
         let conn = conn();
-        insert(&conn, &item("m1", "global", "fact", None, "用户使用 Windows")).unwrap();
+        insert(
+            &conn,
+            &item("m1", "global", "fact", None, "用户使用 Windows"),
+        )
+        .unwrap();
         migrate_feat026(&conn).unwrap();
         migrate_feat026(&conn).unwrap();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM memory_item", [], |r| r.get(0)).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM memory_item", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(count, 1, "重复迁移不得改动数据");
         let tables: i64 = conn
             .query_row(
@@ -400,8 +443,16 @@ mod tests {
         insert(&conn, &item("b", "global", "fact", None, "b")).unwrap();
         soft_delete(&conn, "a").unwrap();
         assert_eq!(get(&conn, "a").unwrap().unwrap().status, "deleted");
-        assert_eq!(list(&conn, Some("global"), None, Some("active"), 10).unwrap().len(), 1);
-        assert_eq!(list(&conn, Some("global"), None, None, 10).unwrap().len(), 2);
+        assert_eq!(
+            list(&conn, Some("global"), None, Some("active"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            list(&conn, Some("global"), None, None, 10).unwrap().len(),
+            2
+        );
         hard_delete(&conn, "a").unwrap();
         assert!(get(&conn, "a").unwrap().is_none());
     }
@@ -410,22 +461,55 @@ mod tests {
     fn scope_and_kind_filters_are_isolated() {
         let conn = conn();
         insert(&conn, &item("g", "global", "preference", None, "global")).unwrap();
-        insert(&conn, &item("p", "project:p1", "preference", None, "project")).unwrap();
+        insert(
+            &conn,
+            &item("p", "project:p1", "preference", None, "project"),
+        )
+        .unwrap();
         insert(&conn, &item("f", "global", "fact", None, "fact")).unwrap();
-        assert_eq!(list(&conn, Some("global"), None, Some("active"), 10).unwrap().len(), 2);
-        assert_eq!(list(&conn, Some("project:p1"), None, Some("active"), 10).unwrap().len(), 1);
-        assert_eq!(list(&conn, Some("global"), Some("fact"), Some("active"), 10).unwrap().len(), 1);
+        assert_eq!(
+            list(&conn, Some("global"), None, Some("active"), 10)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            list(&conn, Some("project:p1"), None, Some("active"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            list(&conn, Some("global"), Some("fact"), Some("active"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn supersede_keeps_old_row_with_link() {
         let conn = conn();
-        insert(&conn, &item("old", "global", "preference", Some("theme"), "喜欢深色")).unwrap();
-        insert(&conn, &item("new", "global", "preference", Some("theme"), "喜欢浅色")).unwrap();
+        insert(
+            &conn,
+            &item("old", "global", "preference", Some("theme"), "喜欢深色"),
+        )
+        .unwrap();
+        insert(
+            &conn,
+            &item("new", "global", "preference", Some("theme"), "喜欢浅色"),
+        )
+        .unwrap();
         supersede(&conn, "old", "new").unwrap();
         let old = get(&conn, "old").unwrap().unwrap();
         assert_eq!(old.status, "superseded");
         assert_eq!(old.superseded_by.as_deref(), Some("new"));
-        assert_eq!(find_by_key(&conn, "global", "preference", "theme").unwrap().unwrap().id, "new");
+        assert_eq!(
+            find_by_key(&conn, "global", "preference", "theme")
+                .unwrap()
+                .unwrap()
+                .id,
+            "new"
+        );
     }
 }

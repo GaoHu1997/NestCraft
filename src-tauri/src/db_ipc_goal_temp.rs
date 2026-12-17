@@ -21,11 +21,7 @@ impl Drop for PointerRestore {
     }
 }
 
-fn invoke(
-    window: &tauri::WebviewWindow,
-    command: &str,
-    arguments: Value,
-) -> Result<Value, Value> {
+fn invoke(window: &tauri::WebviewWindow, command: &str, arguments: Value) -> Result<Value, Value> {
     let request = tauri::webview::InvokeRequest {
         cmd: command.to_string(),
         callback: tauri::ipc::CallbackFn(0),
@@ -42,17 +38,16 @@ fn invoke(
             let _ = sender.send(response);
         }),
     );
-    match receiver.recv_timeout(Duration::from_secs(300)).expect("IPC response timed out") {
+    match receiver
+        .recv_timeout(Duration::from_secs(300))
+        .expect("IPC response timed out")
+    {
         tauri::ipc::InvokeResponse::Ok(body) => Ok(body.deserialize::<Value>().unwrap()),
         tauri::ipc::InvokeResponse::Err(tauri::ipc::InvokeError(error)) => Err(error),
     }
 }
 
-fn call(
-    window: &tauri::WebviewWindow,
-    command: &str,
-    arguments: Value,
-) -> Value {
+fn call(window: &tauri::WebviewWindow, command: &str, arguments: Value) -> Value {
     invoke(window, command, arguments)
         .unwrap_or_else(|error| panic!("{command} IPC failed: {error}"))
 }
@@ -96,9 +91,12 @@ fn requirement_counts(nodes: &[Value]) -> Value {
     }
     collect(nodes, &mut all);
     let count = |kind: &str| {
-        all
-            .iter()
-            .filter(|node| node["kind"].as_str().is_some_and(|value| value.eq_ignore_ascii_case(kind)))
+        all.iter()
+            .filter(|node| {
+                node["kind"]
+                    .as_str()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(kind))
+            })
             .count()
     };
     json!({
@@ -116,7 +114,10 @@ pub fn run_real() -> i32 {
         eprintln!("IPC_V4_INIT_FAILED {error}");
         return 1;
     }
-    let executable_directory = match std::env::current_exe().ok().and_then(|path| path.parent().map(PathBuf::from)) {
+    let executable_directory = match std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(PathBuf::from))
+    {
         Some(path) => path,
         None => {
             eprintln!("IPC_V4_INIT_FAILED current executable directory unavailable");
@@ -178,7 +179,10 @@ pub fn run_real() -> i32 {
             crate::commands::orchestration::scheduler::start(handle.clone());
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(1));
-                let success = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| perform_ipc_v4(&window))).is_ok();
+                let success = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    perform_ipc_v4(&window)
+                }))
+                .is_ok();
                 handle.exit(if success { 0 } else { 1 });
             });
             Ok(())
@@ -198,17 +202,21 @@ pub fn run_real() -> i32 {
 }
 
 fn perform_ipc_v4(window: &tauri::WebviewWindow) {
-
     let baseline_id = "proj-092e3380f64348ba87c30f9da198799d";
     let baseline = call(
         &window,
         "read_requirements",
         json!({ "projectId": baseline_id }),
     );
-    let baseline = baseline.as_array().expect("baseline requirement read failed");
+    let baseline = baseline
+        .as_array()
+        .expect("baseline requirement read failed");
     let baseline_counts = requirement_counts(baseline);
     let baseline_count = baseline_counts["total"].as_u64().unwrap_or(0);
-    assert!(baseline_count > 0, "baseline project has no indexed requirements");
+    assert!(
+        baseline_count > 0,
+        "baseline project has no indexed requirements"
+    );
 
     let project_name = "IPC逆向-20261213-v4-B-纯源码";
     let project_root = r"D:\ipc-test-20261213-v4\production-code";
@@ -225,8 +233,7 @@ fn perform_ipc_v4(window: &tauri::WebviewWindow) {
             .expect("existing target project root is missing")
             .trim_start_matches(r"\\?\");
         assert_eq!(
-            existing_root,
-            project_root,
+            existing_root, project_root,
             "existing target project points outside the code-only copy"
         );
         existing
@@ -244,17 +251,23 @@ fn perform_ipc_v4(window: &tauri::WebviewWindow) {
             }),
         )
     };
-    let project_id = project["id"].as_str().expect("reverse project ID missing").to_string();
+    let project_id = project["id"]
+        .as_str()
+        .expect("reverse project ID missing")
+        .to_string();
     let empty_tree = call(
         &window,
         "read_requirements",
         json!({ "projectId": project_id }),
     );
-    assert_eq!(empty_tree.as_array().unwrap().len(), 0, "code-only project must begin without requirement documents");
+    assert_eq!(
+        empty_tree.as_array().unwrap().len(),
+        0,
+        "code-only project must begin without requirement documents"
+    );
 
     let provider_id = "ipc-local-gpt61sol-20261213";
-    let api_key = std::env::var("IPC_GPT61SOL_API_KEY")
-        .expect("IPC_GPT61SOL_API_KEY is missing");
+    let api_key = std::env::var("IPC_GPT61SOL_API_KEY").expect("IPC_GPT61SOL_API_KEY is missing");
     let mut cleanup = EphemeralProviderCleanup {
         window: &window,
         provider_id: provider_id.to_string(),
@@ -338,7 +351,10 @@ fn perform_ipc_v4(window: &tauri::WebviewWindow) {
         "orchestration_reverse_default",
         json!({ "projectId": project_id, "legacy": false }),
     );
-    assert_eq!(default_flow["templateVersion"], 4, "latest reverse template was not selected");
+    assert_eq!(
+        default_flow["templateVersion"], 4,
+        "latest reverse template was not selected"
+    );
     assert!(default_flow["sourceFileCount"].as_u64().unwrap_or(0) > 0);
     let mut definition = default_flow["definition"].clone();
     for node in definition["nodes"].as_array_mut().unwrap() {
@@ -359,13 +375,28 @@ fn perform_ipc_v4(window: &tauri::WebviewWindow) {
         .unwrap();
     start["config"]["reverseMode"] = json!("source-only");
     start["config"]["parallelism"] = json!(2);
-    let start = definition["nodes"].as_array().unwrap().iter().find(|node| node["id"] == "start").unwrap();
+    let start = definition["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "start")
+        .unwrap();
     assert_eq!(start["config"]["templateRef"], "reverse");
     assert_eq!(start["config"]["templateVersion"], 4);
     assert_eq!(start["config"]["reverseMode"], "source-only");
-    assert_eq!(start["config"]["scanInventoryStrategy"], "entry-map-delta-v1");
-    let issues = call(&window, "orchestration_flow_validate", json!({ "definition": definition }));
-    assert!(issues.as_array().unwrap().is_empty(), "latest reverse flow failed validation: {issues}");
+    assert_eq!(
+        start["config"]["scanInventoryStrategy"],
+        "entry-map-delta-v1"
+    );
+    let issues = call(
+        &window,
+        "orchestration_flow_validate",
+        json!({ "definition": definition }),
+    );
+    assert!(
+        issues.as_array().unwrap().is_empty(),
+        "latest reverse flow failed validation: {issues}"
+    );
     let saved = call(
         &window,
         "orchestration_flow_list",
@@ -378,7 +409,12 @@ fn perform_ipc_v4(window: &tauri::WebviewWindow) {
         .find(|flow| flow["name"] == "逆向源码内容对照 v4")
         .cloned();
     let flow_id = if let Some(existing) = &existing_flow {
-        Some(existing["id"].as_str().expect("existing flow ID missing").to_string())
+        Some(
+            existing["id"]
+                .as_str()
+                .expect("existing flow ID missing")
+                .to_string(),
+        )
     } else {
         None
     };
@@ -414,7 +450,10 @@ fn perform_ipc_v4(window: &tauri::WebviewWindow) {
         json!({ "projectId": project_id, "flowId": flow_id }),
     );
     let blockers = prepared["blockers"].as_array().unwrap();
-    assert!(blockers.is_empty(), "reverse execution is blocked: {blockers:?}");
+    assert!(
+        blockers.is_empty(),
+        "reverse execution is blocked: {blockers:?}"
+    );
     let plan_hash = prepared["planHash"].as_str().expect("plan hash missing");
     let source_scope_hash = prepared["sourceScope"]["manifestHash"]
         .as_str()
@@ -492,21 +531,26 @@ fn perform_ipc_v4(window: &tauri::WebviewWindow) {
         "read_requirements",
         json!({ "projectId": project_id }),
     );
-    let final_tree = final_tree.as_array().expect("reverse project re-read failed");
+    let final_tree = final_tree
+        .as_array()
+        .expect("reverse project re-read failed");
     let mut documents = Vec::new();
     let mut pending = final_tree.to_vec();
     while let Some(node) = pending.pop() {
         if let Some(children) = node["children"].as_array() {
             pending.extend(children.iter().cloned());
         }
-        let source = node["sourceUri"].as_str().expect("requirement source missing");
+        let source = node["sourceUri"]
+            .as_str()
+            .expect("requirement source missing");
         let content = call(window, "read_doc", json!({"sourceUri":source}));
         documents.push(json!({"id":node["entityId"],"kind":node["kind"],"title":node["title"],"parentId":node["parentId"],"path":source,"content":content}));
     }
     std::fs::write(
         r"D:\ipc-test-20261213-v4\b-requirements.json",
         serde_json::to_string_pretty(&documents).unwrap(),
-    ).expect("B snapshot write failed");
+    )
+    .expect("B snapshot write failed");
     println!(
         "IPC_V4_FINISHED baseline={:?} project_id={} tree={:?} candidates={} acceptance_complete={} status={} source_files={} template_version=4 flow_id={} run_id={} published_plan_hash={}",
         baseline_counts,

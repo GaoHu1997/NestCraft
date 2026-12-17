@@ -223,9 +223,7 @@ pub(super) fn read_revision(
     let (body,hash,context,validation,selection,at,snapshot_id):(String,String,String,String,String,i64,String)=c.query_row("SELECT proposalJson,proposalHash,analysisContext,validationJson,selectionJson,createdAt,snapshotId FROM reverse_proposal_revision WHERE projectId=?1 AND draftId=?2 AND revision=?3",params![project,draft,revision],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(db)?.ok_or_else(||error("ANALYSIS_SCOPE_CHANGED"))?;
     let (accepted,state):(String,String)=c.query_row("SELECT acceptedJson,state FROM reverse_proposal_head WHERE projectId=?1 AND draftId=?2",params![project,draft],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db)?;
     let proposal: SemanticProposal = decode(&body)?;
-    if reverse_semantic::proposal_hash(&proposal)? != hash
-        || proposal.snapshot_id != snapshot_id
-    {
+    if reverse_semantic::proposal_hash(&proposal)? != hash || proposal.snapshot_id != snapshot_id {
         return Err(error("ANALYSIS_OUTPUT_CONTRACT"));
     }
     let snapshot = reverse_source::read_snapshot_existing(c, project, &snapshot_id)?;

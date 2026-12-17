@@ -147,7 +147,8 @@ fn tool_context() -> crate::commands::ai_tools::ToolContext {
         session_id: Some("s".into()),
     }
 }
-const DISABLE_AI: &str = "INSERT OR REPLACE INTO setting_default VALUES('global','aiTools.enabled','0')";
+const DISABLE_AI: &str =
+    "INSERT OR REPLACE INTO setting_default VALUES('global','aiTools.enabled','0')";
 impl Drop for Fixture {
     fn drop(&mut self) {
         disconnect();
@@ -167,9 +168,8 @@ fn managed_release_registers_before_real_prepare_without_remote_io() {
     // pinned release first, so this observation must start from a clean test
     // process instead of clearing RUNNERS behind an already-consumed OnceLock.
     let module = module_path!().split_once("::").unwrap().1;
-    let child = format!(
-        "{module}::managed_release_registers_before_real_prepare_without_remote_io_child"
-    );
+    let child =
+        format!("{module}::managed_release_registers_before_real_prepare_without_remote_io_child");
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &child, "--nocapture"])
         .env("NESTCRAFT_TEST_ADAPTER_RELEASE_CHILD", "1")
@@ -194,7 +194,12 @@ fn managed_release_registers_before_real_prepare_without_remote_io_child() {
     }
     let f = Fixture::new();
     RUNNERS.get().unwrap().lock().unwrap().clear();
-    assert!(!std::env::current_exe().unwrap().parent().unwrap().join("managed-runner-release").exists());
+    assert!(!std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("managed-runner-release")
+        .exists());
     release::initialize_host(crate::storage_layout::StartupMode::Smoke { keep_db: true });
     assert!(RUNNERS.get().unwrap().lock().unwrap().is_empty());
     release::initialize_host(crate::storage_layout::StartupMode::Product);
@@ -275,27 +280,44 @@ fn freeze_transaction_revocation_rolls_back_plan_and_payload() {
 fn global_gate_and_both_feature_sources_reject_new_ai_writes() {
     let f = Fixture::new();
     f.sql(DISABLE_AI);
-    assert_eq!(prepare_software_deployment_for_ai(&f.bound, "blocked", f.spec()).unwrap_err(), "tool_disabled");
+    assert_eq!(
+        prepare_software_deployment_for_ai(&f.bound, "blocked", f.spec()).unwrap_err(),
+        "tool_disabled"
+    );
     assert_eq!(f.count("server_managed_plan"), 0);
     assert_eq!(f.count("server_deployment_artifact"), 0);
     f.sql("DELETE FROM setting_default");
     let mut feature_context = tool_context();
     feature_context.execution_feature_id = Some("FEAT-016".into());
-    assert!(matches!(BoundDeployment::from_ai_host_binding(&feature_context, "h"), Err(e) if e == "deployment_scope_denied"));
+    assert!(
+        matches!(BoundDeployment::from_ai_host_binding(&feature_context, "h"), Err(e) if e == "deployment_scope_denied")
+    );
     let read = BoundDeployment::from_host_binding("p", "s", "h").unwrap();
-    assert_eq!(prepare_software_deployment_for_ai(&read, "blocked", f.spec()).unwrap_err(), "deployment_write_origin_required");
+    assert_eq!(
+        prepare_software_deployment_for_ai(&read, "blocked", f.spec()).unwrap_err(),
+        "deployment_write_origin_required"
+    );
     f.sql("UPDATE session SET featureId='FEAT-016'");
-    assert_eq!(prepare_software_deployment_for_ai(&f.bound, "blocked", f.spec()).unwrap_err(), "deployment_scope_denied");
+    assert_eq!(
+        prepare_software_deployment_for_ai(&f.bound, "blocked", f.spec()).unwrap_err(),
+        "deployment_scope_denied"
+    );
     f.sql("UPDATE session SET featureId=NULL");
     f.sql("DROP TABLE setting_default");
-    assert_eq!(prepare_software_deployment_for_ai(&f.bound, "blocked", f.spec()).unwrap_err(), "deployment_ai_gate_unavailable");
+    assert_eq!(
+        prepare_software_deployment_for_ai(&f.bound, "blocked", f.spec()).unwrap_err(),
+        "deployment_ai_gate_unavailable"
+    );
     assert_eq!(f.count("server_managed_plan"), 0);
 }
 #[test]
 fn global_gate_rolls_back_freeze_and_never_blocks_a_typed_gui_approval() {
     let f = Fixture::new();
     f.sql(&format!("CREATE TRIGGER ai_during_freeze AFTER INSERT ON server_managed_plan BEGIN {DISABLE_AI}; END;"));
-    assert_eq!(prepare_software_deployment_for_ai(&f.bound, "blocked", f.spec()).unwrap_err(), "tool_disabled");
+    assert_eq!(
+        prepare_software_deployment_for_ai(&f.bound, "blocked", f.spec()).unwrap_err(),
+        "tool_disabled"
+    );
     assert_eq!(f.count("server_managed_plan"), 0);
     assert_eq!(f.count("server_deployment_artifact"), 0);
     assert_eq!(f.count("setting_default"), 0);
@@ -303,18 +325,27 @@ fn global_gate_rolls_back_freeze_and_never_blocks_a_typed_gui_approval() {
     f.sql(DISABLE_AI);
     let plan = prepare_with_registered_runner(&desktop, "gui", f.spec()).unwrap();
     let id = plan["planId"].as_str().unwrap();
-    assert_eq!(request_bound_approval(&f.bound, id).unwrap_err(), "deployment_gui_lease_required");
+    assert_eq!(
+        request_bound_approval(&f.bound, id).unwrap_err(),
+        "deployment_gui_lease_required"
+    );
     assert_eq!(f.count("tool_approval"), 0);
     let approved = request_bound_approval(&desktop, id).unwrap()["requestId"].clone();
     assert!(approved.as_str().is_some());
-    assert_eq!(request_bound_approval(&desktop, id).unwrap()["requestId"], approved);
+    assert_eq!(
+        request_bound_approval(&desktop, id).unwrap()["requestId"],
+        approved
+    );
     assert_eq!(f.count("tool_approval"), 1);
     assert_eq!(f.count("server_deployment_job"), 0);
     {
         let g = crate::db::conn().unwrap();
         let c = g.as_ref().unwrap();
         let lease = desktop.gui_lease().unwrap();
-        assert_eq!(gui::check_lease_scope(c, lease, "p", "other-session", "h").unwrap_err(), "scope_mismatch");
+        assert_eq!(
+            gui::check_lease_scope(c, lease, "p", "other-session", "h").unwrap_err(),
+            "scope_mismatch"
+        );
     }
     // A committed pending request is still subject to the existing user decision and ticket.
 }
@@ -812,7 +843,10 @@ fn restart_ai_readonly_reconciles_same_frozen_run_after_explicit_reconnect() {
             let g = crate::db::conn().unwrap();
             g.as_ref()
                 .unwrap()
-                .execute("UPDATE session SET permissionMode='readonly' WHERE id='s'", [])
+                .execute(
+                    "UPDATE session SET permissionMode='readonly' WHERE id='s'",
+                    [],
+                )
                 .unwrap();
         }
         assert_eq!(
@@ -822,10 +856,16 @@ fn restart_ai_readonly_reconciles_same_frozen_run_after_explicit_reconnect() {
         {
             let g = crate::db::conn().unwrap();
             let c = g.as_ref().unwrap();
-            c.execute("UPDATE session SET permissionMode='limited' WHERE id='s'", [])
-                .unwrap();
-            c.execute("UPDATE session SET featureId='feature-session' WHERE id='s'", [])
-                .unwrap();
+            c.execute(
+                "UPDATE session SET permissionMode='limited' WHERE id='s'",
+                [],
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE session SET featureId='feature-session' WHERE id='s'",
+                [],
+            )
+            .unwrap();
         }
         assert_eq!(
             reconcile_bound_ai_readonly(&ai, &plan, rev).unwrap_err(),
@@ -952,14 +992,22 @@ fn global_gate_before_cancel_commit_has_no_side_effects_and_mid_io_keeps_origina
     pin_original(&j.binding, &origin).unwrap();
     f.sql("CREATE TRIGGER revoke_cancel AFTER UPDATE OF cancel_nonce ON server_deployment_job BEGIN INSERT OR REPLACE INTO setting_default VALUES('global','aiTools.enabled','0'); END;");
     let before = observation.snapshot();
-    assert_eq!(cancel_bound_original(&f.bound, &id, 1).unwrap_err(), "tool_disabled");
+    assert_eq!(
+        cancel_bound_original(&f.bound, &id, 1).unwrap_err(),
+        "tool_disabled"
+    );
     assert_eq!(observation.snapshot(), before);
     assert_eq!(f.persisted_job(&id).revision, 1);
     assert!(f.persisted_job(&id).cancel.is_none());
     assert_eq!(f.count("setting_default"), 0);
     f.sql("DROP TRIGGER revoke_cancel");
     observation.on_next_realpath(|| {
-        crate::db::conn().unwrap().as_ref().unwrap().execute_batch(DISABLE_AI).unwrap();
+        crate::db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .execute_batch(DISABLE_AI)
+            .unwrap();
     });
     let result = cancel_bound_original(&f.bound, &id, 1).unwrap();
     assert_eq!(result["status"], "unknown");
@@ -975,22 +1023,42 @@ fn global_gate_before_cancel_commit_has_no_side_effects_and_mid_io_keeps_origina
     let pending = f.persisted_job(&id);
     assert_eq!(pending.state, "cancelling");
     assert!(pending.binding == j.binding && pending.cancel.unwrap().binding == j.binding);
-    assert_eq!(cancel_bound_original(&f.bound, &id, 2).unwrap_err(), "tool_disabled");
-    assert_eq!(reconcile_bound_original(&f.bound, &id, 2).unwrap_err(), "tool_disabled");
+    assert_eq!(
+        cancel_bound_original(&f.bound, &id, 2).unwrap_err(),
+        "tool_disabled"
+    );
+    assert_eq!(
+        reconcile_bound_original(&f.bound, &id, 2).unwrap_err(),
+        "tool_disabled"
+    );
     assert_eq!(observation.snapshot(), after);
 }
 #[test]
 fn global_gate_and_feature_revoke_between_ai_reconcile_io_and_cas_but_desktop_can_observe() {
-    for (change, error) in [(DISABLE_AI, "tool_disabled"), ("UPDATE session SET featureId='FEAT-016'", "deployment_scope_denied")] {
+    for (change, error) in [
+        (DISABLE_AI, "tool_disabled"),
+        (
+            "UPDATE session SET featureId='FEAT-016'",
+            "deployment_scope_denied",
+        ),
+    ] {
         let f = Fixture::new();
         let (origin, observation, _, _) = local_connection(&f);
         let (id, _) = f.job();
         let j = f.persisted_job(&id);
         pin_original(&j.binding, &origin).unwrap();
         observation.on_next_realpath(move || {
-            crate::db::conn().unwrap().as_ref().unwrap().execute_batch(change).unwrap();
+            crate::db::conn()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .execute_batch(change)
+                .unwrap();
         });
-        assert_eq!(reconcile_bound_original(&f.bound, &id, 1).unwrap_err(), error);
+        assert_eq!(
+            reconcile_bound_original(&f.bound, &id, 1).unwrap_err(),
+            error
+        );
         let after = observation.snapshot();
         assert_eq!((after.reads, after.writes), (0, 0));
         assert_eq!(f.count("server_deployment_event"), 0);
@@ -1027,7 +1095,10 @@ fn cancel_revocation_after_first_sftp_request_leaves_only_the_original_pending_n
         });
         let result = cancel_bound_original(bound, &id, 1);
         if bound_desktop {
-            assert_eq!(result.unwrap_err(), "OPERATION_UNKNOWN:cancel_committed:tool_disabled");
+            assert_eq!(
+                result.unwrap_err(),
+                "OPERATION_UNKNOWN:cancel_committed:tool_disabled"
+            );
         } else {
             let receipt = result.unwrap();
             assert_eq!(receipt["status"], "unknown");
@@ -1133,8 +1204,15 @@ fn replacement_after_first_sftp_request_stops_dispatch_read_and_cancel() {
                     assert_eq!(receipt["status"], "unknown");
                     assert_eq!(receipt["job"]["remoteRunId"], j.binding.remote_run_id);
                 }
-                "desktop-cancel" => assert_eq!(result.unwrap_err(), "OPERATION_UNKNOWN:cancel_committed:target_or_original_arc_changed"),
-                _ => assert_eq!(result.unwrap_err(), "target_or_original_arc_changed", "{operation}"),
+                "desktop-cancel" => assert_eq!(
+                    result.unwrap_err(),
+                    "OPERATION_UNKNOWN:cancel_committed:target_or_original_arc_changed"
+                ),
+                _ => assert_eq!(
+                    result.unwrap_err(),
+                    "target_or_original_arc_changed",
+                    "{operation}"
+                ),
             }
             let state = f.persisted_job(&id);
             assert_eq!(

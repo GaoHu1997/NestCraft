@@ -4,7 +4,7 @@ import {deploymentEntry,retainDeploymentSelection,sameDeploymentSelection,subscr
 import { Icon } from "@/components/icons";
 import { usePaneWidth, ResizeHandle, PaneToggle } from "@/components/pane-resize";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { serverList, serverConnect, serverDisconnect, serverHostKeyProbe, serverMetrics, serverTree, serverReadFile, serverExec, serverExecApproved, serverExecReject, type FileNode, type ServerHost, type ExecResult, type HostKeyChallenge } from "@/api";
+import { serverList, serverConnect, serverHostKeyProbe, serverMetrics, serverTree, serverReadFile, serverExec, serverExecApproved, serverExecReject, type FileNode, type ServerHost, type ExecResult, type HostKeyChallenge } from "@/api";
 import { useToast, Empty, Modal, Confirm } from "@/components/ui";
 import { useApp } from "@/store/app";
 import { errText } from "./HostForm";
@@ -16,7 +16,8 @@ import { HostKeyTrustDialog } from "./HostKeyTrustDialog";
 /**
  * 服务器工作台（CR-075）：左文件树 / 中终端 / 右监控。
  *
- * 打开即自动连接（不再有"连接/断开"按钮），关闭工作台页签由外层自动断开；
+ * 从入口打开即自动试连一次，关闭工作台页签由外层自动断开；切换窗口页签不断开、也不自动重连
+ * （CR-156：断开后切回显示「未连接」与「重新连接」按钮，由用户自己重连）。
  * 失败只提供"重试"，不伪造已连接，也不显示旧主机的陈旧数据。
  */
 
@@ -292,7 +293,7 @@ export function ControlledCommandPanel({ hostId, connected, visible }: { hostId:
 /* ---------------- 工作台 ---------------- */
 
 export function Workbench({ hostId, visible = true, deploymentBinding=null }: { hostId: string; visible?: boolean; deploymentBinding?:DeploymentScope|null }) {
-  const { go } = useApp();
+  const { go, windows } = useApp();
   const [workspaceView,setWorkspaceView]=useState(()=>deploymentEntry(hostId).blocked?"deployment":"terminal");
   const [deploymentScope,setDeploymentScope]=useState<DeploymentScope|null>(deploymentBinding);
   const [deploymentReadonly,setDeploymentReadonly]=useState(true);
@@ -357,8 +358,13 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
   const loadSeq = useRef(0);
   const connectBusy = useRef(false);
   const connectSeq = useRef(0);
-  /** 每次进入本次工作台只自动试连一次；失败后等用户点"重试"，避免反复重连。 */
+  /** 每次从入口「打开工作台」只自动试连一次；窗口页签切换回来不重置、不自动重连。 */
   const autoTried = useRef(false);
+  const handledOpenSeq = useRef<number | null>(null);
+  /** CR-156：openObject 自增的 openSeq 才算“打开工作台”；activateWindow 切换页签不改变它。 */
+  const windowState = windows?.find(item => item.key === `server:${hostId}`);
+  const openSeq = windowState?.openSeq ?? 0;
+  const windowOpen = windowState ? windowState.open !== false : true;
   const layoutRef = useRef<HTMLDivElement>(null);
   const files = usePaneWidth(`server:${hostId}`, "files", { default: 248, min: 180, max: 480, side: "left", containerRef: layoutRef, minCenter: 320, disabled: !visible });
   const monitor = usePaneWidth(`server:${hostId}`, "monitor", { default: 300, min: 220, max: 440, side: "right", containerRef: layoutRef, reserve: files.overlay ? 0 : files.width, minCenter: 320, disabled: !visible });
@@ -383,7 +389,7 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
     if (connectBusy.current || !visibleRef.current || !remoteAllowed()) return;
     connectBusy.current = true;
     const seq = ++connectSeq.current;
-    const current = () => mounted.current && visibleRef.current && currentHostId.current === hostId && seq === connectSeq.current && remoteAllowed();
+    const current = () => mounted.current && currentHostId.current === hostId && seq === connectSeq.current && remoteAllowed();
     let probingIdentity = true;
     setConnPhase("connecting");
     setConnError(null);
@@ -434,7 +440,6 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
 
   useEffect(() => {
     if (!visible) return;
-    autoTried.current = false;
     setHost(null);
     setLoadErr(null);
     setConnPhase("idle");
@@ -442,16 +447,28 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
     void reload();
     return () => {
       loadSeq.current += 1;
-      connectSeq.current += 1;
-      connectBusy.current = false;
-      setIdentityProbe(null);
-      setTrustChallenge(null);
-      // 关闭时立即提升后端连接世代，不能等旧认证完成后再断开新会话。
-      if(remoteAllowed())void serverDisconnect(hostId).catch(() => {});
+      // CR-156：切到其他窗口页签只隐藏本工作台；不断开服务器连接，也不取消进行中的连接。
     };
   }, [reload, visible]);
 
-  // 打开工作台自动连接：只在本次进入且当前确实未连接时发起一次。
+  // CR-156：只有从入口「打开工作台」（openSeq 自增）才允许本轮的自动试连；窗口页签切回不重置。
+  useEffect(() => {
+    if (!visible) return;
+    if (handledOpenSeq.current === openSeq) return;
+    handledOpenSeq.current = openSeq;
+    autoTried.current = false;
+  }, [visible, openSeq]);
+
+  // CR-156：显式关闭工作台页签（window.open=false）才取消进行中的连接；页签切换不断开。
+  useEffect(() => {
+    if (windowOpen) return;
+    connectSeq.current += 1;
+    connectBusy.current = false;
+    setIdentityProbe(null);
+    setTrustChallenge(null);
+  }, [windowOpen]);
+
+  // 打开工作台自动连接：只在本次从入口打开且当前确实未连接时发起一次；切换页签回来不自动重连。
   useEffect(() => {
     if (!remoteAllowed() || !visible || !host || host.id !== hostId || host.connected || autoTried.current) return;
     autoTried.current = true;
@@ -495,8 +512,9 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
 
   const connected = host.connected && remoteAllowed();
   const identitySequence = connectSeq.current;
-  const connecting = !connected && connPhase !== "fail";
+  const connecting = !connected && connPhase === "connecting";
   const failed = !connected && connPhase === "fail";
+  const disconnected = !connected && !connecting && !failed;
   const logo = osLogoSrc(host.os);
   const address = hostAddress(host);
 
@@ -509,9 +527,9 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
         <b title={host.name}>{host.name}</b>
         <span className="mono srv-wb-addr">{address}</span>
         <span className="spacer" />
-        <span className={`srv-wb-conn${connected ? " ok" : failed ? " fail" : " connecting"}`}>
-          {!connected && <span className="srv-spin" aria-hidden />}
-          {connected ? `已连接 · ${host.os || "系统未知"}` : failed ? "连接失败" : "正在连接"}
+        <span className={`srv-wb-conn${connected ? " ok" : failed ? " fail" : connecting ? " connecting" : disconnected ? " idle" : ""}`}>
+          {connecting && <span className="srv-spin" aria-hidden />}
+          {connected ? `已连接 · ${host.os || "系统未知"}` : failed ? "连接失败" : connecting ? "正在连接" : "未连接"}
         </span>
       </header>
 
@@ -546,11 +564,19 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
                     重试
                   </button>
                 </>
-              ) : (
+              ) : connecting ? (
                 <>
                   <span className="srv-spin lg" aria-hidden />
                   <b>正在连接</b>
                   <span className="srv-conn-sub">{address}</span>
+                </>
+              ) : (
+                <>
+                  <b>未连接</b>
+                  <span className="srv-conn-sub">连接已断开，点击「重新连接」继续。</span>
+                  <button className="btn sm" onClick={retry}>
+                    重新连接
+                  </button>
                 </>
               )}
             </div>

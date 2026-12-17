@@ -123,17 +123,33 @@ pub static EXECUTORS: &[ExecutorDescriptor] = &[
         )],
     },
     ExecutorDescriptor {
-        id: "mimo", display_name: "MiMo Code", binary_candidates: &["mimo"],
-        adapter_key: "mimo-acp", supported_surfaces: CHAT_ONLY, tested_version_ranges: &[], legacy: false,
-        install_channels: &[npm_channel("@mimo-ai/cli", "https://github.com/XiaomiMiMo/MiMo-Code#readme")],
+        id: "mimo",
+        display_name: "MiMo Code",
+        binary_candidates: &["mimo"],
+        adapter_key: "mimo-acp",
+        supported_surfaces: CHAT_ONLY,
+        tested_version_ranges: &[],
+        legacy: false,
+        install_channels: &[npm_channel(
+            "@mimo-ai/cli",
+            "https://github.com/XiaomiMiMo/MiMo-Code#readme",
+        )],
     },
     ExecutorDescriptor {
-        id: "kimi", display_name: "Kimi Code", binary_candidates: &["kimi"],
-        adapter_key: "kimi-acp", supported_surfaces: CHAT_ONLY, tested_version_ranges: &[], legacy: false,
+        id: "kimi",
+        display_name: "Kimi Code",
+        binary_candidates: &["kimi"],
+        adapter_key: "kimi-acp",
+        supported_surfaces: CHAT_ONLY,
+        tested_version_ranges: &[],
+        legacy: false,
         install_channels: &[InstallChannel {
-            kind: "managedNpm", package: Some("@moonshot-ai/kimi-code"),
-            official_url: "https://github.com/MoonshotAI/kimi-code#readme", pinned_version: None,
-            minimum_node: Some("22.19.0"), prerelease: false,
+            kind: "managedNpm",
+            package: Some("@moonshot-ai/kimi-code"),
+            official_url: "https://github.com/MoonshotAI/kimi-code#readme",
+            pinned_version: None,
+            minimum_node: Some("22.19.0"),
+            prerelease: false,
         }],
     },
     ExecutorDescriptor {
@@ -271,8 +287,19 @@ pub(super) fn load_record(conn: &Connection, id: &str) -> Result<InstanceRecord,
             node_reason: None,
         });
     };
-    let record: InstanceRecord =
+    let mut record: InstanceRecord =
         serde_json::from_str(&raw).map_err(|_| "EXECUTOR_CACHE_INVALID")?;
+    // CR-162：历史版本可能把 Windows verbatim 路径（\\?\ / //?/）写进缓存；
+    // 读时清洗，老数据无需重新检测即可正确显示。
+    if let Some(configured) = record.configured_path.as_mut() {
+        *configured = crate::util::normalize_display_path_str(configured);
+    }
+    if let Some(instance) = record.last_success.as_mut() {
+        instance.path = crate::util::normalize_display_path_str(&instance.path);
+        if let Some(node_path) = instance.node_path.as_mut() {
+            *node_path = crate::util::normalize_display_path_str(node_path);
+        }
+    }
     if record.schema_version != INSTANCE_SCHEMA
         || record.executor_id != id
         || record
@@ -280,9 +307,23 @@ pub(super) fn load_record(conn: &Connection, id: &str) -> Result<InstanceRecord,
             .as_ref()
             .is_some_and(|instance| instance.executor_id != id || instance.instance_id.is_empty())
         || (id != "dsh" && record.managed_install.is_some())
-        || record.native_install.as_ref().is_some_and(|install| !matches!(id, "mimo" | "zcode") || install.executor_id != id)
-        || record.npm_install.as_ref().is_some_and(|install| !npm::IDS.contains(&id) || install.executor_id != id)
-        || [record.managed_install.is_some(), record.native_install.is_some(), record.npm_install.is_some()].iter().filter(|v| **v).count() > 1
+        || record
+            .native_install
+            .as_ref()
+            .is_some_and(|install| !matches!(id, "mimo" | "zcode") || install.executor_id != id)
+        || record
+            .npm_install
+            .as_ref()
+            .is_some_and(|install| !npm::IDS.contains(&id) || install.executor_id != id)
+        || [
+            record.managed_install.is_some(),
+            record.native_install.is_some(),
+            record.npm_install.is_some(),
+        ]
+        .iter()
+        .filter(|v| **v)
+        .count()
+            > 1
     {
         return Err("EXECUTOR_CACHE_INVALID".into());
     }
@@ -335,10 +376,12 @@ pub(super) fn project_state(
             .into(),
         enabled,
         install_state: install_state.into(),
-        version: record
-            .last_success
-            .as_ref()
-            .map(|instance| instance.package_version.clone().unwrap_or_else(|| instance.version.clone())),
+        version: record.last_success.as_ref().map(|instance| {
+            instance
+                .package_version
+                .clone()
+                .unwrap_or_else(|| instance.version.clone())
+        }),
         path: record
             .last_success
             .as_ref()
@@ -403,9 +446,12 @@ pub fn executor_readiness(conn: &Connection, id: &str) -> Result<ExecutorReadine
     if record.last_success.is_none() {
         reasons.push("notInstalled".into());
     }
-    let supported = record.last_success.as_ref().is_some_and(|instance|
-        crate::commands::external_chat::driver::supports_release(id, &instance.version));
-    if !supported { reasons.push("adapterUnverified".into()); }
+    let supported = record.last_success.as_ref().is_some_and(|instance| {
+        crate::commands::external_chat::driver::supports_release(id, &instance.version)
+    });
+    if !supported {
+        reasons.push("adapterUnverified".into());
+    }
     reasons.extend(["authUnverified".into(), "providerUnverified".into()]);
     let install = match (failure, record.last_success.is_some()) {
         (Some("entryMissing"), false) | (None, false) => "missing",
@@ -602,8 +648,13 @@ pub(super) async fn detect_record(mut record: InstanceRecord, root: &Path) -> In
         let checked = npm::node(root, &record.executor_id, &mut abort).await;
         record.node_ready = Some(checked.is_ok());
         record.node_reason = checked.err().map(|_| {
-            let min = npm::package(&record.executor_id).map(|p| p.3).unwrap_or((0,0,0));
-            format!("要求 Node.js ≥ {}.{}.{}；请更新 Node 后重新检测。", min.0, min.1, min.2)
+            let min = npm::package(&record.executor_id)
+                .map(|p| p.3)
+                .unwrap_or((0, 0, 0));
+            format!(
+                "要求 Node.js ≥ {}.{}.{}；请更新 Node 后重新检测。",
+                min.0, min.1, min.2
+            )
         });
     }
     let reason_code = match detect_instance(&record, root).await {
@@ -631,14 +682,27 @@ async fn detect_instance(record: &InstanceRecord, root: &Path) -> Result<Executo
         .managed_install
         .as_ref()
         .filter(|_| record.configured_path.is_none());
-    let native_install = record.native_install.as_ref().filter(|_| record.configured_path.is_none());
-    let npm_install = record.npm_install.as_ref().filter(|_| record.configured_path.is_none());
+    let native_install = record
+        .native_install
+        .as_ref()
+        .filter(|_| record.configured_path.is_none());
+    let npm_install = record
+        .npm_install
+        .as_ref()
+        .filter(|_| record.configured_path.is_none());
     let (program, script, source) = if let Some(install) = npm_install {
         let entry = npm::entry(root, install).map_err(reason_code)?;
-        if entry.node.is_some() { (entry.program, Some(entry.entry), "platformManaged") }
-        else { (entry.program, None, "platformManaged") }
+        if entry.node.is_some() {
+            (entry.program, Some(entry.entry), "platformManaged")
+        } else {
+            (entry.program, None, "platformManaged")
+        }
     } else if let Some(install) = native_install {
-        (native::entry(root, install).map_err(reason_code)?, None, "platformManaged")
+        (
+            native::entry(root, install).map_err(reason_code)?,
+            None,
+            "platformManaged",
+        )
     } else if let Some(install) = active_install {
         let root = root.to_path_buf();
         let install = install.clone();
@@ -664,9 +728,13 @@ async fn detect_instance(record: &InstanceRecord, root: &Path) -> Result<Executo
     let entry = script.as_ref().unwrap_or(&program);
     let hash = fingerprint(entry.clone()).await?;
     let version = if let Some(install) = npm_install {
-        npm::probe_version(root, install).await.map_err(reason_code)?
+        npm::probe_version(root, install)
+            .await
+            .map_err(reason_code)?
     } else if let Some(install) = native_install {
-        native::probe_version(root, install).await.map_err(reason_code)?
+        native::probe_version(root, install)
+            .await
+            .map_err(reason_code)?
     } else if let Some(install) = active_install {
         managed::probe_version(root, install)
             .await
@@ -674,23 +742,22 @@ async fn detect_instance(record: &InstanceRecord, root: &Path) -> Result<Executo
     } else {
         version_probe(&program).await?
     };
-    if source == "platformManaged" && active_install.is_some_and(|install| version != install.version) {
+    if source == "platformManaged"
+        && active_install.is_some_and(|install| version != install.version)
+    {
         return Err("managedVersionMismatch".into());
     }
     if hash != fingerprint(entry.clone()).await? {
         return Err("entryChangedDuringDetection".into());
     }
-    let path = entry
-        .to_str()
-        .ok_or("entryEncodingUnsupported")?
-        .to_string();
+    // CR-162：展示和持久化路径必须是普通绝对路径，不得带 \\?\ 或 //?/ 前缀。
+    let path = crate::util::normalize_display_path_str(
+        entry.to_str().ok_or("entryEncodingUnsupported")?,
+    );
     let node_path = if script.is_some() {
-        Some(
-            program
-                .to_str()
-                .ok_or("entryEncodingUnsupported")?
-                .to_string(),
-        )
+        Some(crate::util::normalize_display_path_str(
+            program.to_str().ok_or("entryEncodingUnsupported")?,
+        ))
     } else {
         None
     };

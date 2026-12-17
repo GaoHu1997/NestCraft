@@ -354,7 +354,10 @@ fn hard_quota_during_scored_probes_stops_sending_and_suppresses_rating() {
 #[test]
 fn hard_quota_only_on_fingerprint_preserves_the_scored_result() {
     let fixture = Fixture::start(|path, body, index| {
-        let prompt = body.pointer("/input/0/content").and_then(Value::as_str).unwrap_or("");
+        let prompt = body
+            .pointer("/input/0/content")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if prompt.contains("from 1 through 355") || prompt.contains("个1到355之间的整数") {
             Reply::limited("insufficient_quota", "0")
         } else {
@@ -378,7 +381,10 @@ fn hard_quota_only_on_fingerprint_preserves_the_scored_result() {
     let (available, score, grade, verdict, _) = detection_result(&ctx, &probes);
     assert!(available);
     let expected = aggregate(&probes, &ctx.model_id);
-    assert_eq!((score, grade, verdict), (expected.0, expected.1, expected.2));
+    assert_eq!(
+        (score, grade, verdict),
+        (expected.0, expected.1, expected.2)
+    );
 }
 
 #[test]

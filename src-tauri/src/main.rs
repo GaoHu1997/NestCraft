@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    /* CR-163：临时验证入口仅在 debug 构建存在；Release 二进制不再响应这个隐藏开关。 */
+    #[cfg(debug_assertions)]
     if std::env::args().any(|arg| arg == "--ipc-goal-temp-v4") {
         std::process::exit(agent_workbench_lib::ipc_goal_temp::run_real());
     }
@@ -17,14 +19,20 @@ fn main() {
         }
         std::process::exit(1);
     }
-    if args.first().is_some_and(|arg| arg == "--app-review-mcp-stdio") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--app-review-mcp-stdio")
+    {
         match agent_workbench_lib::commands::orchestration::review_artifact_transport::run_stdio() {
             Ok(()) => return,
             Err(error) => eprintln!("review MCP stdio failed: {error}"),
         }
         std::process::exit(1);
     }
-    if args.first().is_some_and(|arg| arg == "--app-dispatch-mcp-stdio") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--app-dispatch-mcp-stdio")
+    {
         if args.len() == 1 {
             match agent_workbench_lib::commands::child_dispatch_stdio::run() {
                 Ok(()) => return,

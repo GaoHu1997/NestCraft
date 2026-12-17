@@ -130,6 +130,26 @@
   font-weight: 600;
   color: var(--ink);
 }
+.cda-nav-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cda-nav-pick-ext {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #6d28d9 12%, transparent);
+  color: #6d28d9;
+  border: 1px solid color-mix(in srgb, #6d28d9 30%, transparent);
+  font-weight: 500;
+}
+html[data-theme="dark"] .cda-nav-pick-ext {
+  color: #c4b5fd;
+  background: color-mix(in srgb, #7c3aed 22%, transparent);
+  border-color: color-mix(in srgb, #a78bfa 38%, transparent);
+}
 .cda-nav-pick-loc {
   font: 11px Consolas, "Cascadia Mono", monospace;
   color: var(--accent);
@@ -183,7 +203,7 @@
 .cda-nav-gutter-group { display: inline-flex; justify-content: center; width: 24px; }
 .cda-nav-gutter-mark { border: 0; background: transparent; padding: 0; font: 12px/1 Consolas, monospace; }
 .cda-nav-precision { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; padding: 5px 12px; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); font-size: 11.5px; color: var(--ink-2); }
-.cda-nav-precision > span { flex: 1; min-width: 0; }
+.cda-nav-precision > span:not(.cda-lsp-dot):not(.cda-tab-ro-badge):not(.cda-lsp-status-actions) { flex: 1; min-width: 0; }
 
 .cda-nav-gutter-mark:hover {
   opacity: 1;
@@ -192,3 +212,86 @@
 .cda-nav-gutter-down { color: #2b6cf6; }
 .cda-nav-gutter-up { color: #8a5cf6; }
 .cda-nav-gutter-both { color: #2b6cf6; letter-spacing: -1px; }
+.cda-tab-readonly {
+  border-style: dashed !important;
+}
+.cda-tab-ro-badge {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, #6d28d9 12%, transparent);
+  color: #6d28d9;
+  border: 1px solid color-mix(in srgb, #6d28d9 28%, transparent);
+  flex: 0 0 auto;
+  line-height: 16px;
+}
+html[data-theme="dark"] .cda-tab-ro-badge {
+  color: #c4b5fd;
+  background: color-mix(in srgb, #7c3aed 22%, transparent);
+  border-color: color-mix(in srgb, #a78bfa 35%, transparent);
+}
+
+/* CR-160：Ctrl 悬停 LSP 签名与注释浮层（互斥不遮挡多目标选择器） */
+.cda-lsp-hover {
+  position: fixed;
+  z-index: 62;
+  max-width: min(480px, 90vw);
+  max-height: 220px;
+  overflow: auto;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+  padding: 9px 11px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.cda-lsp-hover-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.cda-lsp-hover-sig {
+  margin: 0 0 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-soft);
+  font: 11.5px/1.45 Consolas, "Cascadia Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cda-lsp-hover-doc {
+  color: var(--ink-2);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* CR-160：底部 LSP 状态条 / 外部只读来源条 */
+.cda-nav-precision.cda-ro-bar {
+  background: color-mix(in srgb, #6d28d9 8%, var(--panel));
+  border-top-color: color-mix(in srgb, #6d28d9 25%, var(--line));
+}
+.cda-lsp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: 0 0 7px;
+  background: var(--muted);
+}
+.cda-lsp-dot.ready { background: #16a34a; }
+.cda-lsp-dot.indexing { background: var(--accent); }
+.cda-lsp-dot.degraded { background: #d97706; }
+.cda-lsp-status-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}

@@ -188,9 +188,17 @@ pub(crate) fn initial_status(
     if !skip && queued < cfg_u64(config, "queueLimit", 1) as i64 {
         return Ok("queued");
     }
-    store::event(conn, pid, Some(flow_id), None, None, "run_dropped", json!({
-        "trigger":trigger, "plannedAt":planned, "reason":if skip {"运行中跳过本次"} else {"排队上限已满"}
-    }))?;
+    store::event(
+        conn,
+        pid,
+        Some(flow_id),
+        None,
+        None,
+        "run_dropped",
+        json!({
+            "trigger":trigger, "plannedAt":planned, "reason":if skip {"运行中跳过本次"} else {"排队上限已满"}
+        }),
+    )?;
     Err("RUN_DROPPED：运行中或队列已满，本次已丢弃并留痕".into())
 }
 pub(crate) fn insert_node(
@@ -205,9 +213,290 @@ pub(crate) fn insert_node(
     conn.execute("INSERT INTO orchestration_node_run(id,projectId,runId,nodeId,type,status,attempt,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,'pending',?6,?7,?7)",params![id,pid,run_id,node.id,node.kind,attempt,now]).map_err(|e|e.to_string())?;
     Ok(id)
 }
+
+pub(super) fn next_model_retry_at(
+    failed_attempt: i64,
+    now: i64,
+    deadline: i64,
+    error: &str,
+) -> Option<i64> {
+    crate::commands::cli_retry::next_retry_at(failed_attempt, now, deadline, error)
+}
+
+pub(super) fn retry_after_delay_ms(error: &str, now: i64) -> Option<i64> {
+    crate::commands::cli_retry::retry_after_delay_ms(error, now)
+}
+
+pub(super) fn insert_retry_node(
+    conn: &Connection,
+    pid: &str,
+    run_id: &str,
+    node: &FlowNode,
+    attempt: i64,
+    retry_at: i64,
+    failure_class: &str,
+) -> Result<String, String> {
+    if retry_at <= now_ms() || failure_class.trim().is_empty() {
+        return Err("model_retry_invalid：重试时间或失败类别无效".into());
+    }
+    let id = insert_node(conn, pid, run_id, node, attempt)?;
+    let artifact = json!({
+        "kind":"automatic_model_retry",
+        "retryAt":retry_at,
+        "failureClass":failure_class,
+        "policy":"bounded-exponential-backoff-v1"
+    });
+    let changed = conn
+        .execute(
+            "UPDATE orchestration_node_run SET artifactJson=?1,reason=?2,updatedAt=?3
+         WHERE id=?4 AND projectId=?5 AND runId=?6 AND attempt=?7 AND status='pending'",
+            params![
+                artifact.to_string(),
+                format!("暂态模型错误，计划于 {retry_at} 自动重试"),
+                now_ms(),
+                id,
+                pid,
+                run_id,
+                attempt
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    if changed != 1 {
+        return Err("model_retry_invalid：无法保存重试计划".into());
+    }
+    Ok(id)
+}
+
+fn retry_is_due(artifact: Option<&Value>, now: i64) -> bool {
+    if artifact.is_some_and(|value| value["kind"] == "automatic_model_retry") {
+        if let Some(retry_at) = artifact.and_then(|value| value["retryAt"].as_i64()) {
+            return now >= retry_at;
+        }
+    }
+    true
+}
+
+const AUTOMATIC_RECONCILE_STARTED: &str = "reverse_automatic_reconcile_started";
+const AUTOMATIC_RECONCILE_COMPLETED: &str = "reverse_automatic_reconcile_completed";
+
+fn automatic_reconcile_binding(node: &NodeRun) -> Option<String> {
+    if node.node_id != "extract"
+        || node.status != "succeeded"
+        || node.config["candidateMode"] != "auto-register"
+        || node.config["resultAction"] != "register-requirements"
+    {
+        return None;
+    }
+    let artifact = node.artifact.as_ref()?;
+    if !artifact["validationError"].is_null() {
+        return None;
+    }
+    if artifact["kind"] == "reverse_no_facts" {
+        let no_facts = &artifact["noFacts"];
+        let expected = artifact["noFactsHandoff"]["hash"].as_str()?;
+        let body = node.output.as_deref()?.parse::<Value>().ok()?;
+        if no_facts["kind"] != "reverse_no_facts"
+            || no_facts["schemaVersion"].as_u64() != Some(1)
+            || artifact["registrationState"] != "not_applicable"
+            || body != *no_facts
+            || expected != store::hash(no_facts.to_string())
+        {
+            return None;
+        }
+        return Some(expected.to_owned());
+    }
+    queried_candidate(&node.node_id, node.output.as_deref(), artifact)?;
+    candidate_artifact_hash(artifact)
+}
+
+fn project_automatic_reconcile(
+    conn: &Connection,
+    pid: &str,
+    run_id: &str,
+    node: &mut NodeRun,
+) -> Result<(), String> {
+    let Some(candidate_hash) = automatic_reconcile_binding(node) else {
+        return Ok(());
+    };
+    let receipt: Option<String> = conn
+        .query_row(
+            "SELECT payloadJson FROM orchestration_event
+             WHERE projectId=?1 AND runId=?2 AND nodeRunId=?3 AND eventType=?4
+             AND json_extract(payloadJson,'$.attempt')=?5
+             AND json_extract(payloadJson,'$.candidateHash')=?6
+             ORDER BY seq DESC LIMIT 1",
+            params![
+                pid,
+                run_id,
+                node.id,
+                AUTOMATIC_RECONCILE_COMPLETED,
+                node.attempt,
+                candidate_hash
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if let Some(receipt) = receipt {
+        let receipt: Value = serde_json::from_str(&receipt).map_err(|error| error.to_string())?;
+        if matches!(
+            receipt["receipt"]["state"].as_str(),
+            Some("succeeded" | "partial")
+        ) {
+            if let Some(artifact) = node.artifact.as_mut().and_then(Value::as_object_mut) {
+                artifact.insert("automaticReconcile".into(), receipt["receipt"].clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reconcile_automatic_candidate(conn: &Connection, detail: &RunDetail) -> Result<bool, String> {
+    let start = start_config(&detail.definition);
+    if start["templateRef"] != "reverse" || start["templateVersion"].as_u64() != Some(6) {
+        return Ok(false);
+    }
+    let Some((node, candidate_hash)) = detail.nodes.iter().find_map(|node| {
+        automatic_reconcile_binding(node).map(|candidate_hash| (node, candidate_hash))
+    }) else {
+        return Ok(false);
+    };
+    if node.artifact.as_ref().is_some_and(|artifact| {
+        matches!(
+            artifact["automaticReconcile"]["state"].as_str(),
+            Some("succeeded" | "partial")
+        )
+    }) {
+        return Ok(false);
+    }
+    let pid = &detail.summary.project_id;
+    let run_id = &detail.summary.id;
+    let started: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestration_event
+             WHERE projectId=?1 AND runId=?2 AND nodeRunId=?3 AND eventType=?4
+             AND json_extract(payloadJson,'$.attempt')=?5
+             AND json_extract(payloadJson,'$.candidateHash')=?6)",
+            params![
+                pid,
+                run_id,
+                node.id,
+                AUTOMATIC_RECONCILE_STARTED,
+                node.attempt,
+                candidate_hash
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !started {
+        store::event(
+            conn,
+            pid,
+            Some(&detail.summary.flow_id),
+            Some(run_id),
+            Some(&node.id),
+            AUTOMATIC_RECONCILE_STARTED,
+            json!({"attempt":node.attempt,"candidateHash":candidate_hash}),
+        )?;
+    }
+    let artifact = node.artifact.as_ref().ok_or("逆向结果工件缺失")?;
+    let mut receipt = if artifact["kind"] == "reverse_no_facts" {
+        let summary = &artifact["noFacts"];
+        json!({
+            "projectId":pid,
+            "runId":run_id,
+            "state":"partial",
+            "reason":summary["reason"],
+            "noVerifiedFacts":true,
+            "coverage":summary["coverage"],
+            "registration":summary["registration"],
+            "plans":[],
+            "targets":[],
+            "automatic":{"created":0,"updated":0,"reused":0,"needsReview":[],
+                "readBack":false,"batchCount":0,"partial":true}
+        })
+    } else {
+        match super::reverse_reconcile_store::automatic_reconcile(conn, pid, run_id) {
+            Ok(receipt) => receipt,
+            Err(error) => json!({
+                "projectId":pid,
+                "runId":run_id,
+                "state":"partial",
+                "error":error,
+                "plans":[],
+                "targets":[],
+                "automatic":{"created":0,"updated":0,"reused":0,"needsReview":[{"reason":error}],
+                    "readBack":false,"batchCount":0,"partial":true}
+            }),
+        }
+    };
+    if let Some(candidate) = queried_candidate(&node.node_id, node.output.as_deref(), artifact) {
+        let validation = &candidate["validation"];
+        let gaps = validation["gaps"].as_array().cloned().unwrap_or_default();
+        let status = validation["status"].as_str().unwrap_or("partial");
+        receipt["coverage"] = json!({
+            "status":status,
+            "gaps":gaps,
+            "metrics":validation["metrics"]
+        });
+        if status != "valid" || !gaps.is_empty() {
+            receipt["state"] = json!("partial");
+            receipt["automatic"]["partial"] = json!(true);
+        }
+    }
+    store::event(
+        conn,
+        pid,
+        Some(&detail.summary.flow_id),
+        Some(run_id),
+        Some(&node.id),
+        AUTOMATIC_RECONCILE_COMPLETED,
+        json!({"attempt":node.attempt,"candidateHash":candidate_hash,"receipt":receipt}),
+    )?;
+    Ok(true)
+}
+
 pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> {
     store::project(conn, pid, None)?;
-    let (summary,definition,edges):(RunSummary,String,String)=conn.query_row("SELECT r.id,r.projectId,r.flowId,f.name,r.versionId,v.versionNo,r.trigger,r.status,r.plannedAt,r.startedAt,r.endedAt,r.createdAt,r.reason,v.definitionJson,r.edgesJson FROM orchestration_run r JOIN orchestration_flow f ON f.id=r.flowId AND f.projectId=r.projectId JOIN orchestration_flow_version v ON v.id=r.versionId AND v.projectId=r.projectId WHERE r.projectId=?1 AND r.id=?2",params![pid,id],|r|Ok((RunSummary{id:r.get(0)?,project_id:r.get(1)?,flow_id:r.get(2)?,name:r.get(3)?,version_id:r.get(4)?,version_no:r.get(5)?,trigger:r.get(6)?,status:r.get(7)?,planned_at:r.get(8)?,started_at:r.get(9)?,ended_at:r.get(10)?,created_at:r.get(11)?,reason:r.get(12)?,completed:0,total:0,tokens:None,cost:None},r.get(13)?,r.get(14)?))).map_err(|_|"运行不存在或不属于本项目".to_string())?;
+    let (summary, definition, edges): (RunSummary, String, String) = conn
+        .query_row(
+            "SELECT r.id,r.projectId,r.flowId,f.name,r.versionId,v.versionNo,r.trigger,r.status,r.completionLevel,r.plannedAt,r.startedAt,r.endedAt,r.createdAt,r.reason,v.definitionJson,r.edgesJson FROM orchestration_run r JOIN orchestration_flow f ON f.id=r.flowId AND f.projectId=r.projectId JOIN orchestration_flow_version v ON v.id=r.versionId AND v.projectId=r.projectId WHERE r.projectId=?1 AND r.id=?2",
+            params![pid, id],
+            |row| {
+                let stored_status: String = row.get(7)?;
+                let completion_level: String = row.get(8)?;
+                let status = if stored_status == "succeeded" && completion_level == "partial" {
+                    "partial".to_owned()
+                } else {
+                    stored_status
+                };
+                Ok((
+                    RunSummary {
+                        id: row.get(0)?,
+                        project_id: row.get(1)?,
+                        flow_id: row.get(2)?,
+                        name: row.get(3)?,
+                        version_id: row.get(4)?,
+                        version_no: row.get(5)?,
+                        trigger: row.get(6)?,
+                        status,
+                        completion_level,
+                        planned_at: row.get(9)?,
+                        started_at: row.get(10)?,
+                        ended_at: row.get(11)?,
+                        created_at: row.get(12)?,
+                        reason: row.get(13)?,
+                        completed: 0,
+                        total: 0,
+                        tokens: None,
+                        cost: None,
+                    },
+                    row.get(14)?,
+                    row.get(15)?,
+                ))
+            },
+        )
+        .map_err(|_| "运行不存在或不属于本项目".to_string())?;
     let definition: FlowDefinition =
         serde_json::from_str(&definition).map_err(|e| e.to_string())?;
     let mut q=conn.prepare("SELECT id,nodeId,type,status,attempt,reason,failureClass,startedAt,endedAt,executionTaskId,executionAttemptId,outputText,inputText,consumedJson,usageJson,artifactJson FROM orchestration_node_run WHERE projectId=?1 AND runId=?2 ORDER BY attempt,nodeId").map_err(|e|e.to_string())?;
@@ -256,6 +545,7 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
     let mut nodes = vec![];
     let mut history = vec![];
     for mut n in rows {
+        project_automatic_reconcile(conn, pid, id, &mut n)?;
         if n.kind == "review" {
             n.review = super::review::get(conn, pid, &n.id)?
                 .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
@@ -283,7 +573,7 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         tokens.and_then(|n| u64::try_from(n).ok())
     };
     summary.cost = if cost_unknown > 0 { None } else { cost };
-    let mut events_q=conn.prepare("SELECT seq,eventType,payloadJson,createdAt FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND (nodeRunId IS NULL OR nodeRunId NOT LIKE '__r11_partition_%') ORDER BY seq DESC LIMIT 300").map_err(|e|e.to_string())?;
+    let mut events_q=conn.prepare("SELECT seq,eventType,payloadJson,createdAt FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType<>'reverse_fact_group_checkpoint' AND (nodeRunId IS NULL OR nodeRunId NOT LIKE '__r11_partition_%') ORDER BY seq DESC LIMIT 300").map_err(|e|e.to_string())?;
     let mut events=events_q.query_map(params![pid,id],|r|{let p:String=r.get(2)?;Ok(json!({"seq":r.get::<_,i64>(0)?,"type":r.get::<_,String>(1)?,"payload":serde_json::from_str::<Value>(&p).unwrap_or(Value::Null),"createdAt":r.get::<_,i64>(3)?}))}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     events.reverse();
     let acceptance = acceptance_state(conn, pid, id)?;
@@ -305,7 +595,7 @@ pub fn list(
     limit: usize,
 ) -> Result<Vec<RunSummary>, String> {
     store::project(conn, pid, None)?;
-    let mut q=conn.prepare("SELECT id FROM orchestration_run WHERE projectId=?1 AND (?2 IS NULL OR flowId=?2) AND (?3 IS NULL OR status=?3) ORDER BY createdAt DESC LIMIT ?4").map_err(|e|e.to_string())?;
+    let mut q=conn.prepare("SELECT id FROM orchestration_run WHERE projectId=?1 AND (?2 IS NULL OR flowId=?2) AND (?3 IS NULL OR (status=?3 AND (?3<>'succeeded' OR completionLevel='complete')) OR (?3='partial' AND status='succeeded' AND completionLevel='partial')) ORDER BY createdAt DESC LIMIT ?4").map_err(|e|e.to_string())?;
     let ids = q
         .query_map(params![pid, flow_id, status, limit.min(100) as i64], |r| {
             r.get::<_, String>(0)
@@ -370,7 +660,17 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
         Value::Null
     };
     for _ in 0..=detail.definition.nodes.len() {
-        let moves = engine::advance(&detail.definition, &detail.nodes, &snapshots);
+        if reconcile_automatic_candidate(conn, &detail)? {
+            detail = get(conn, pid, id)?;
+        }
+        let now = now_ms();
+        let moves = engine::advance(&detail.definition, &detail.nodes, &snapshots)
+            .into_iter()
+            .filter(|movement| {
+                let node = detail.nodes.iter().find(|node| node.id == movement.node_id);
+                retry_is_due(node.and_then(|node| node.artifact.as_ref()), now)
+            })
+            .collect::<Vec<_>>();
         if moves.is_empty() {
             if apply_returns(conn, &detail)? {
                 detail = get(conn, pid, id)?;
@@ -381,7 +681,11 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
         for m in moves {
             let exhausted = selected_return(&detail.definition, m.output.as_deref())
                 .map(|edge| {
-                    let source = detail.definition.nodes.iter().find(|node| node.id == edge.from)
+                    let source = detail
+                        .definition
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == edge.from)
                         .ok_or("退回判断节点不存在")?;
                     let count = return_count(conn, pid, id, &edge.id)?;
                     Ok::<bool, String>(count >= cfg_u64(&source.config, "maxReturns", 3))
@@ -389,8 +693,13 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
                 .transpose()?
                 .unwrap_or(false);
             if exhausted {
-                let edge = selected_return(&detail.definition, m.output.as_deref()).ok_or("退回线不存在")?;
-                let source = detail.definition.nodes.iter().find(|node| node.id == edge.from)
+                let edge = selected_return(&detail.definition, m.output.as_deref())
+                    .ok_or("退回线不存在")?;
+                let source = detail
+                    .definition
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == edge.from)
                     .ok_or("退回判断节点不存在")?;
                 if cfg_str(&source.config, "onReturnLimit", "stop") == "continue" {
                     continue_after_return_limit(conn, &detail, &m.node_id, m.output.as_deref())?;
@@ -426,16 +735,25 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
     )
     .map_err(|e| e.to_string())?;
     if let Some(status) = engine::outcome(&detail.nodes) {
-        let reason = detail.nodes.iter().filter_map(|node| node.reason.as_deref())
+        let reason = detail
+            .nodes
+            .iter()
+            .filter_map(|node| node.reason.as_deref())
             .find(|reason| reason.starts_with("RETURN_LIMIT_REACHED"));
         set_status(conn, pid, id, status, reason)?;
     }
     get(conn, pid, id)
 }
-fn selected_return<'a>(definition: &'a FlowDefinition, output: Option<&str>) -> Option<&'a FlowEdge> {
+fn selected_return<'a>(
+    definition: &'a FlowDefinition,
+    output: Option<&str>,
+) -> Option<&'a FlowEdge> {
     let output: Value = serde_json::from_str(output?).ok()?;
     let selected = output["selectedEdgeId"].as_str()?;
-    definition.edges.iter().find(|edge| edge.id == selected && edge.is_return())
+    definition
+        .edges
+        .iter()
+        .find(|edge| edge.id == selected && edge.is_return())
 }
 fn return_count(conn: &Connection, pid: &str, run_id: &str, edge_id: &str) -> Result<u64, String> {
     conn.query_row(
@@ -452,37 +770,76 @@ fn continue_after_return_limit(
     output: Option<&str>,
 ) -> Result<(), String> {
     let edge = selected_return(&detail.definition, output).ok_or("退回线不存在")?;
-    let spec = detail.definition.nodes.iter().find(|node| node.id == edge.from)
+    let spec = detail
+        .definition
+        .nodes
+        .iter()
+        .find(|node| node.id == edge.from)
         .ok_or("退回判断节点不存在")?;
-    let next = detail.definition.edges.iter().find(|next| next.from == edge.from
-        && !next.is_return() && next.condition.as_deref() == Some("true"))
+    let next = detail
+        .definition
+        .edges
+        .iter()
+        .find(|next| {
+            next.from == edge.from && !next.is_return() && next.condition.as_deref() == Some("true")
+        })
         .ok_or("config_missing：次数耗尽继续需要判断的true正常后继")?;
-    let review = detail.nodes.iter().find(|node| node.node_id == cfg_str(&spec.config, "source", ""))
-        .and_then(|node| node.output.as_deref()).ok_or("config_missing：缺少当前评审结论")?;
+    let review = detail
+        .nodes
+        .iter()
+        .find(|node| node.node_id == cfg_str(&spec.config, "source", ""))
+        .and_then(|node| node.output.as_deref())
+        .ok_or("config_missing：缺少当前评审结论")?;
     let review: Value = serde_json::from_str(review).map_err(|error| error.to_string())?;
-    let mut value: Value = serde_json::from_str(output.ok_or("缺少判断输出")?).map_err(|error| error.to_string())?;
+    let mut value: Value =
+        serde_json::from_str(output.ok_or("缺少判断输出")?).map_err(|error| error.to_string())?;
     value["selectedEdgeId"] = json!(next.id);
     value["limitReached"] = json!(true);
     value["continued"] = json!(true);
     value["returnEdgeId"] = json!(edge.id);
-    value["returnCount"] = json!(return_count(conn, &detail.summary.project_id, &detail.summary.id, &edge.id)?);
+    value["returnCount"] = json!(return_count(
+        conn,
+        &detail.summary.project_id,
+        &detail.summary.id,
+        &edge.id
+    )?);
     value["reviewOutput"] = review.clone();
     value["verdict"] = review["verdict"].clone();
     value["issues"] = review["issues"].clone();
     let pid = &detail.summary.project_id;
     let run_id = &detail.summary.id;
-    conn.execute_batch("SAVEPOINT orchestration_return_continue").map_err(|error| error.to_string())?;
+    conn.execute_batch("SAVEPOINT orchestration_return_continue")
+        .map_err(|error| error.to_string())?;
     let result = (|| {
-        update_node(conn, pid, run_id, branch_id, "succeeded", Some("评审未通过，返工次数已耗尽，携带未解决问题继续"), None, Some(&value.to_string()))?;
-        store::event(conn, pid, Some(&detail.summary.flow_id), Some(run_id), Some(branch_id),
-            "return_limit_continued", value)?;
+        update_node(
+            conn,
+            pid,
+            run_id,
+            branch_id,
+            "succeeded",
+            Some("评审未通过，返工次数已耗尽，携带未解决问题继续"),
+            None,
+            Some(&value.to_string()),
+        )?;
+        store::event(
+            conn,
+            pid,
+            Some(&detail.summary.flow_id),
+            Some(run_id),
+            Some(branch_id),
+            "return_limit_continued",
+            value,
+        )?;
         Ok::<(), String>(())
     })();
     if let Err(error) = result {
-        let _ = conn.execute_batch("ROLLBACK TO orchestration_return_continue; RELEASE orchestration_return_continue");
+        let _ = conn.execute_batch(
+            "ROLLBACK TO orchestration_return_continue; RELEASE orchestration_return_continue",
+        );
         return Err(error);
     }
-    conn.execute_batch("RELEASE orchestration_return_continue").map_err(|error| error.to_string())
+    conn.execute_batch("RELEASE orchestration_return_continue")
+        .map_err(|error| error.to_string())
 }
 
 const RETURN_LIMIT_REASON: &str =
@@ -501,8 +858,14 @@ fn stop_after_return_limit(
         .map_err(|error| error.to_string())?;
     let result = (|| {
         update_node(
-            conn, pid, run_id, branch_id, "failed", Some(RETURN_LIMIT_REASON),
-            Some("review_rejected"), output,
+            conn,
+            pid,
+            run_id,
+            branch_id,
+            "failed",
+            Some(RETURN_LIMIT_REASON),
+            Some("review_rejected"),
+            output,
         )?;
         set_status(conn, pid, run_id, "stopping", Some(RETURN_LIMIT_REASON))?;
         // 先清除尚未派发的节点和人工等待，调度器不会在本轮继续启动并行支路。
@@ -513,20 +876,32 @@ fn stop_after_return_limit(
             }
             if node.id != branch_id && node.status != "running" && !terminal(&node.status) {
                 update_node(
-                    conn, pid, run_id, &node.id, "cancelled", Some(RETURN_LIMIT_REASON),
-                    Some("review_rejected"), None,
+                    conn,
+                    pid,
+                    run_id,
+                    &node.id,
+                    "cancelled",
+                    Some(RETURN_LIMIT_REASON),
+                    Some("review_rejected"),
+                    None,
                 )?;
             }
         }
         store::event(
-            conn, pid, Some(&detail.summary.flow_id), Some(run_id), Some(branch_id),
+            conn,
+            pid,
+            Some(&detail.summary.flow_id),
+            Some(run_id),
+            Some(branch_id),
             "return_limit_reached",
             json!({"edgeId":edge.id,"targetNodeId":edge.to,"returnCount":return_count(conn,pid,run_id,&edge.id)?,"reason":RETURN_LIMIT_REASON}),
         )?;
         Ok::<(), String>(())
     })();
     if let Err(error) = result {
-        let _ = conn.execute_batch("ROLLBACK TO orchestration_return_stop; RELEASE orchestration_return_stop");
+        let _ = conn.execute_batch(
+            "ROLLBACK TO orchestration_return_stop; RELEASE orchestration_return_stop",
+        );
         return Err(error);
     }
     conn.execute_batch("RELEASE orchestration_return_stop")
@@ -543,7 +918,11 @@ pub fn settle_stopping(conn: &Connection, pid: &str, id: &str) -> Result<RunDeta
         return Ok(detail);
     }
     super::runtime::stop(pid, Some(id));
-    if detail.nodes.iter().any(|node| super::runtime::active(&node.id)) {
+    if detail
+        .nodes
+        .iter()
+        .any(|node| super::runtime::active(&node.id))
+    {
         return Ok(detail);
     }
     let reason = detail.summary.reason.as_deref();
@@ -559,8 +938,20 @@ pub fn settle_stopping(conn: &Connection, pid: &str, id: &str) -> Result<RunDeta
     for node in &detail.nodes {
         if !terminal(&node.status) {
             update_node(
-                conn, pid, id, &node.id, if timeout { "failed" } else { "cancelled" },
-                Some(node_reason), if timeout { Some("timeout") } else if return_limit { Some("review_rejected") } else { None }, None,
+                conn,
+                pid,
+                id,
+                &node.id,
+                if timeout { "failed" } else { "cancelled" },
+                Some(node_reason),
+                if timeout {
+                    Some("timeout")
+                } else if return_limit {
+                    Some("review_rejected")
+                } else {
+                    None
+                },
+                None,
             )?;
         }
     }
@@ -570,43 +961,82 @@ pub fn settle_stopping(conn: &Connection, pid: &str, id: &str) -> Result<RunDeta
     conn.execute(
         "UPDATE orchestration_run SET edgesJson=?1,updatedAt=?2 WHERE id=?3 AND projectId=?4",
         params![edges, now_ms(), id, pid],
-    ).map_err(|error| error.to_string())?;
+    )
+    .map_err(|error| error.to_string())?;
     // 结束后不沿用普通用户取消的进行时文案；特殊停止原因继续保留。
     let final_reason = reason.filter(|reason| *reason != "正在停止运行中的进程");
-    set_status(conn, pid, id, if timeout || return_limit { "failed" } else { "cancelled" }, final_reason)?;
+    set_status(
+        conn,
+        pid,
+        id,
+        if timeout || return_limit {
+            "failed"
+        } else {
+            "cancelled"
+        },
+        final_reason,
+    )?;
     get(conn, pid, id)
 }
 
 /// 每条问题的每个显式标记都要合法；任一漏标/越界即整批回统一入口。
 fn return_targets(detail: &RunDetail, branch: &NodeRun, edge: &FlowEdge) -> BTreeSet<String> {
     let fallback = || BTreeSet::from([edge.to.clone()]);
-    let Some(spec) = detail.definition.nodes.iter().find(|spec| spec.id == branch.node_id) else {
+    let Some(spec) = detail
+        .definition
+        .nodes
+        .iter()
+        .find(|spec| spec.id == branch.node_id)
+    else {
         return fallback();
     };
     let Some(allowed) = branch.config.get("reworkTargets").and_then(Value::as_array) else {
         return fallback();
     };
-    let Some(review) = detail.nodes.iter().find(|node| node.node_id == cfg_str(&branch.config, "source", ""))
-        .and_then(|node| node.output.as_deref()).and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
+    let Some(review) = detail
+        .nodes
+        .iter()
+        .find(|node| node.node_id == cfg_str(&branch.config, "source", ""))
+        .and_then(|node| node.output.as_deref())
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    else {
         return fallback();
     };
-    let Some(issues) = review["issues"].as_array().filter(|issues| !issues.is_empty()) else {
+    let Some(issues) = review["issues"]
+        .as_array()
+        .filter(|issues| !issues.is_empty())
+    else {
         return fallback();
     };
     let mut targets = BTreeSet::new();
     for issue in issues {
-        let Some(issue) = issue.as_str() else { return fallback(); };
+        let Some(issue) = issue.as_str() else {
+            return fallback();
+        };
         let mut marked = false;
         for (offset, _) in issue.match_indices("targetNodeId=") {
             // 只接受独立的固定标记，不从mytargetNodeId之类的普通文本提权。
-            if issue[..offset].chars().next_back().is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+            if issue[..offset]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            {
                 return fallback();
             }
             let tail = &issue[offset + "targetNodeId=".len()..];
-            let target = tail.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '，' | '；' | ')' | ']' | '}' | '"' | '\''))
-                .next().unwrap_or("");
-            if target.is_empty() || !allowed.iter().any(|allowed| allowed.as_str() == Some(target))
-                || !flow::return_target_allowed(&detail.definition, spec, edge, target) {
+            let target = tail
+                .split(|ch: char| {
+                    ch.is_whitespace()
+                        || matches!(ch, ',' | ';' | '，' | '；' | ')' | ']' | '}' | '"' | '\'')
+                })
+                .next()
+                .unwrap_or("");
+            if target.is_empty()
+                || !allowed
+                    .iter()
+                    .any(|allowed| allowed.as_str() == Some(target))
+                || !flow::return_target_allowed(&detail.definition, spec, edge, target)
+            {
                 return fallback();
             }
             marked = true;
@@ -616,11 +1046,19 @@ fn return_targets(detail: &RunDetail, branch: &NodeRun, edge: &FlowEdge) -> BTre
             return fallback();
         }
     }
-    if targets.is_empty() { fallback() } else { targets }
+    if targets.is_empty() {
+        fallback()
+    } else {
+        targets
+    }
 }
 
 fn apply_returns(conn: &Connection, detail: &RunDetail) -> Result<bool, String> {
-    for branch in detail.nodes.iter().filter(|node| node.kind == "branch" && node.status == "succeeded") {
+    for branch in detail
+        .nodes
+        .iter()
+        .filter(|node| node.kind == "branch" && node.status == "succeeded")
+    {
         let Some(edge) = selected_return(&detail.definition, branch.output.as_deref()) else {
             continue;
         };
@@ -636,7 +1074,12 @@ fn apply_returns(conn: &Connection, detail: &RunDetail) -> Result<bool, String> 
         let mut reset = targets.clone();
         let mut pending: Vec<_> = targets.iter().cloned().collect();
         while let Some(node_id) = pending.pop() {
-            for next in detail.definition.edges.iter().filter(|next| next.from == node_id && !next.is_return()) {
+            for next in detail
+                .definition
+                .edges
+                .iter()
+                .filter(|next| next.from == node_id && !next.is_return())
+            {
                 if reset.insert(next.to.clone()) {
                     pending.push(next.to.clone());
                 }
@@ -644,26 +1087,57 @@ fn apply_returns(conn: &Connection, detail: &RunDetail) -> Result<bool, String> 
         }
         let review_source = cfg_str(&branch.config, "source", "");
         if !reset.contains(review_source)
-            || !detail.definition.nodes.iter().any(|node| node.id == review_source && node.kind == "review")
+            || !detail
+                .definition
+                .nodes
+                .iter()
+                .any(|node| node.id == review_source && node.kind == "review")
         {
-            return Err("config_missing：退回路径不能重新执行判断所用的评审，请修改退回目标".into());
+            return Err(
+                "config_missing：退回路径不能重新执行判断所用的评审，请修改退回目标".into(),
+            );
         }
-        if detail.nodes.iter().any(|node| reset.contains(&node.node_id) && matches!(node.status.as_str(), "running" | "waiting_human")) {
+        if detail.nodes.iter().any(|node| {
+            reset.contains(&node.node_id)
+                && matches!(node.status.as_str(), "running" | "waiting_human")
+        }) {
             continue;
         }
         let pid = &detail.summary.project_id;
         let run_id = &detail.summary.id;
-        conn.execute_batch("SAVEPOINT orchestration_return").map_err(|error| error.to_string())?;
+        conn.execute_batch("SAVEPOINT orchestration_return")
+            .map_err(|error| error.to_string())?;
         let result = (|| {
             let turn = return_count(conn, pid, run_id, &edge.id)? + 1;
-            let review_output = detail.nodes.iter().find(|node| node.node_id == cfg_str(&branch.config, "source", ""))
+            let review_output = detail
+                .nodes
+                .iter()
+                .find(|node| node.node_id == cfg_str(&branch.config, "source", ""))
                 .and_then(|node| node.output.clone());
             let assignment = json!({"kind":"flow_return_assignment","edgeId":edge.id,"fromNodeId":edge.from,
                 "targetNodeIds":targets,"sourceNodeId":review_source,"reviewOutput":review_output,"returnNo":turn});
-            for spec in detail.definition.nodes.iter().filter(|spec| reset.contains(&spec.id)) {
-                let previous = detail.nodes.iter().find(|node| node.node_id == spec.id).ok_or("返工节点缺少当前尝试")?;
+            for spec in detail
+                .definition
+                .nodes
+                .iter()
+                .filter(|spec| reset.contains(&spec.id))
+            {
+                let previous = detail
+                    .nodes
+                    .iter()
+                    .find(|node| node.node_id == spec.id)
+                    .ok_or("返工节点缺少当前尝试")?;
                 if !terminal(&previous.status) {
-                    update_node(conn, pid, run_id, &previous.id, "cancelled", Some("评审退回，后继使用新尝试"), None, None)?;
+                    update_node(
+                        conn,
+                        pid,
+                        run_id,
+                        &previous.id,
+                        "cancelled",
+                        Some("评审退回，后继使用新尝试"),
+                        None,
+                        None,
+                    )?;
                 }
                 let fresh_id = insert_node(conn, pid, run_id, spec, previous.attempt + 1)?;
                 if targets.contains(&spec.id) {
@@ -681,14 +1155,24 @@ fn apply_returns(conn: &Connection, detail: &RunDetail) -> Result<bool, String> 
                         .map_err(|error| error.to_string())?;
                 }
             }
-            store::event(conn, pid, Some(&detail.summary.flow_id), Some(run_id), Some(&branch.id), "return_applied", json!({"edgeId":edge.id,"targetNodeId":edge.to,"targetNodeIds":targets,"returnNo":turn,"maxReturns":cfg_u64(&branch.config,"maxReturns",3),"invalidatedNodeIds":reset,"assignment":assignment}))?;
+            store::event(
+                conn,
+                pid,
+                Some(&detail.summary.flow_id),
+                Some(run_id),
+                Some(&branch.id),
+                "return_applied",
+                json!({"edgeId":edge.id,"targetNodeId":edge.to,"targetNodeIds":targets,"returnNo":turn,"maxReturns":cfg_u64(&branch.config,"maxReturns",3),"invalidatedNodeIds":reset,"assignment":assignment}),
+            )?;
             Ok::<(), String>(())
         })();
         if let Err(error) = result {
-            let _ = conn.execute_batch("ROLLBACK TO orchestration_return; RELEASE orchestration_return");
+            let _ = conn
+                .execute_batch("ROLLBACK TO orchestration_return; RELEASE orchestration_return");
             return Err(error);
         }
-        conn.execute_batch("RELEASE orchestration_return").map_err(|error| error.to_string())?;
+        conn.execute_batch("RELEASE orchestration_return")
+            .map_err(|error| error.to_string())?;
         return Ok(true);
     }
     Ok(false)
@@ -700,18 +1184,33 @@ pub fn set_status(
     status: &str,
     reason: Option<&str>,
 ) -> Result<(), String> {
-    let prev: String = conn
+    let (stored_previous, previous_level): (String, String) = conn
         .query_row(
-            "SELECT status FROM orchestration_run WHERE projectId=?1 AND id=?2",
+            "SELECT status,completionLevel FROM orchestration_run WHERE projectId=?1 AND id=?2",
             params![pid, id],
-            |r| r.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|_| "运行不存在")?;
+    let prev = if stored_previous == "succeeded" && previous_level == "partial" {
+        "partial".to_owned()
+    } else {
+        stored_previous
+    };
     if prev == status {
         return Ok(());
     }
-    let end = matches!(status, "succeeded" | "failed" | "cancelled");
-    conn.execute("UPDATE orchestration_run SET status=?1,reason=?2,startedAt=CASE WHEN ?1='running' THEN COALESCE(startedAt,?3) ELSE startedAt END,endedAt=?4,updatedAt=?3 WHERE projectId=?5 AND id=?6",params![status,reason,now_ms(),if end{Some(now_ms())}else{None},pid,id]).map_err(|e|e.to_string())?;
+    let end = matches!(status, "succeeded" | "partial" | "failed" | "cancelled");
+    let stored_status = if status == "partial" {
+        "succeeded"
+    } else {
+        status
+    };
+    let completion_level = if status == "partial" {
+        "partial"
+    } else {
+        "complete"
+    };
+    conn.execute("UPDATE orchestration_run SET status=?1,completionLevel=?2,reason=?3,startedAt=CASE WHEN ?1='running' THEN COALESCE(startedAt,?4) ELSE startedAt END,endedAt=?5,updatedAt=?4 WHERE projectId=?6 AND id=?7",params![stored_status,completion_level,reason,now_ms(),if end{Some(now_ms())}else{None},pid,id]).map_err(|e|e.to_string())?;
     store::event(
         conn,
         pid,
@@ -731,7 +1230,7 @@ pub(crate) fn notification_available(
 ) -> Result<bool, String> {
     if !matches!(
         status,
-        "succeeded" | "failed" | "cancelled" | "waiting_human"
+        "succeeded" | "partial" | "failed" | "cancelled" | "waiting_human"
     ) {
         return Ok(false);
     }
@@ -760,7 +1259,7 @@ pub fn cancel(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Strin
     let detail = get(conn, pid, id)?;
     if matches!(
         detail.summary.status.as_str(),
-        "succeeded" | "failed" | "cancelled"
+        "succeeded" | "partial" | "failed" | "cancelled"
     ) {
         return Ok(detail);
     }
@@ -868,7 +1367,10 @@ pub fn decide_end(
     set_status(&tx, pid, run_id, "running", Some("人工结束确认已记录"))?;
     let result = advance(&tx, pid, run_id)?;
     // IPC可直接完成运行，下一次tick不会再查询终态运行；此处保存待提示事实。
-    if matches!(result.summary.status.as_str(), "succeeded" | "failed") {
+    if matches!(
+        result.summary.status.as_str(),
+        "succeeded" | "partial" | "failed"
+    ) {
         notification_available(&tx, pid, run_id, &result.summary.status)?;
     }
     let result = get(&tx, pid, run_id)?;
@@ -932,7 +1434,12 @@ pub fn retry(
         || matches!(target.kind.as_str(), "branch" | "join")
     {
         while let Some(n) = todo.pop() {
-            for e in detail.definition.edges.iter().filter(|e| e.from == n && !e.is_return()) {
+            for e in detail
+                .definition
+                .edges
+                .iter()
+                .filter(|e| e.from == n && !e.is_return())
+            {
                 if reset.insert(e.to.clone()) {
                     todo.push(e.to.clone());
                 }
@@ -952,7 +1459,7 @@ pub fn retry(
         let previous = detail.nodes.iter().find(|r| r.node_id == n.id).unwrap();
         insert_node(&tx, pid, id, n, previous.attempt + 1)?;
     }
-    tx.execute("UPDATE orchestration_run SET status='running',reason=NULL,endedAt=NULL,updatedAt=?1 WHERE projectId=?2 AND id=?3",params![now_ms(),pid,id]).map_err(|e|e.to_string())?;
+    tx.execute("UPDATE orchestration_run SET status='running',completionLevel='complete',reason=NULL,endedAt=NULL,updatedAt=?1 WHERE projectId=?2 AND id=?3",params![now_ms(),pid,id]).map_err(|e|e.to_string())?;
     store::event(
         &tx,
         pid,
@@ -1031,35 +1538,37 @@ pub(super) fn reverse_candidates_page(
         )
         .map_err(|error| error.to_string())?;
     let rows = query
-        .query_map(
-            params![project_id, run_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, String>(6)?,
-                ))
-            },
-        )
+        .query_map(params![project_id, run_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })
         .map_err(|error| error.to_string())?;
     let mut result = Vec::new();
     for row in rows {
         let (run, node_run, attempt, status, body, artifact, node_id) =
             row.map_err(|error| error.to_string())?;
         let artifact: Value = serde_json::from_str(&artifact).map_err(|error| error.to_string())?;
-        let Some(candidate)=queried_candidate(&node_id,body.as_deref(),&artifact) else {continue};
+        let Some(candidate) = queried_candidate(&node_id, body.as_deref(), &artifact) else {
+            continue;
+        };
         let hash = candidate_artifact_hash(&artifact);
         let mut item = json!({"runId":run,"nodeRunId":node_run,"attempt":attempt,"status":status,
             "validationError":artifact["validationError"],"requirements":candidate});
-        if node_id=="extract" {
-            item["candidateHash"]=json!(hash);
-            item["candidateHandoff"]=artifact["candidateHandoff"].clone();
-            if let Some(receipt)=body.as_deref().and_then(|text|serde_json::from_str::<Value>(text).ok()) {
-                item["registrationReceipt"]=receipt["receipt"].clone();
+        if node_id == "extract" {
+            item["candidateHash"] = json!(hash);
+            item["candidateHandoff"] = artifact["candidateHandoff"].clone();
+            if let Some(receipt) = body
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            {
+                item["registrationReceipt"] = receipt["receipt"].clone();
             }
         }
         if let Some(hash) = hash {
@@ -1079,34 +1588,52 @@ pub(super) fn reverse_candidates_page(
         }
         result.push(item);
     }
-    let total=result.len();
-    let items:Vec<_>=result.into_iter().skip(offset).take(limit_value).collect();
-    let has_more=offset.saturating_add(items.len())<total;
+    let total = result.len();
+    let items: Vec<_> = result.into_iter().skip(offset).take(limit_value).collect();
+    let has_more = offset.saturating_add(items.len()) < total;
     Ok(json!({"items":items,"offset":offset,"limit":limit,"total":total,"hasMore":has_more}))
 }
 
-fn queried_candidate(node_id:&str,body:Option<&str>,artifact:&Value)->Option<Value>{
-    if !matches!(node_id,"r07"|"extract"){return None;}
-    let output=body.and_then(|text|serde_json::from_str::<Value>(text).ok());
-    let candidate=if node_id=="extract" {
-        if artifact["port"]!="requirements_candidate:v1" && artifact["kind"]!="requirements_candidate" {return None;}
-        let value=if artifact["candidate"]["kind"]=="requirements_candidate" {artifact["candidate"].clone()}
-            else {output.as_ref()?.get("candidate")?.clone()};
-        let expected=artifact["candidateHandoff"]["hash"].as_str()?;
-        if expected!=store::hash(value.to_string()) {return None;}
+fn queried_candidate(node_id: &str, body: Option<&str>, artifact: &Value) -> Option<Value> {
+    if !matches!(node_id, "r07" | "extract") {
+        return None;
+    }
+    let output = body.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let candidate = if node_id == "extract" {
+        if artifact["port"] != "requirements_candidate:v1"
+            && artifact["kind"] != "requirements_candidate"
+        {
+            return None;
+        }
+        let value = if artifact["candidate"]["kind"] == "requirements_candidate" {
+            artifact["candidate"].clone()
+        } else {
+            output.as_ref()?.get("candidate")?.clone()
+        };
+        let expected = artifact["candidateHandoff"]["hash"].as_str()?;
+        if expected != store::hash(value.to_string()) {
+            return None;
+        }
         value
-    }else{
-        if !artifact["originals"].is_array(){return None;}
-        output.unwrap_or_else(||artifact["candidate"].clone())
+    } else {
+        if !artifact["originals"].is_array() {
+            return None;
+        }
+        output.unwrap_or_else(|| artifact["candidate"].clone())
     };
-    (candidate["kind"]=="requirements_candidate" && candidate["schemaVersion"]==1).then_some(candidate)
+    (candidate["kind"] == "requirements_candidate" && candidate["schemaVersion"] == 1)
+        .then_some(candidate)
 }
 
 fn candidate_artifact_hash(artifact: &Value) -> Option<String> {
     artifact
         .get("candidateHandoff")
         .and_then(|handoff| handoff["hash"].as_str())
-        .or_else(|| artifact.get("handoff").and_then(|handoff|handoff["hash"].as_str()))
+        .or_else(|| {
+            artifact
+                .get("handoff")
+                .and_then(|handoff| handoff["hash"].as_str())
+        })
         .or_else(|| artifact.get("candidateHash").and_then(Value::as_str))
         .map(str::to_string)
 }
@@ -2642,17 +3169,16 @@ pub fn node_sources(
     let mut pending = vec![node.node_id.clone()];
     let mut seen = std::collections::BTreeSet::new();
     while let Some(target) = pending.pop() {
-        for edge in detail
-            .definition
-            .edges
-            .iter()
-            .filter(|edge| {
-                !edge.is_return() && edge.to == target
-                    && (edges.get(&edge.id).is_some_and(|state| state == "active")
-                        || (target == node.node_id && return_entry
-                            && detail.nodes.iter().any(|upstream| upstream.node_id == edge.from && upstream.status == "succeeded")))
-            })
-        {
+        for edge in detail.definition.edges.iter().filter(|edge| {
+            !edge.is_return()
+                && edge.to == target
+                && (edges.get(&edge.id).is_some_and(|state| state == "active")
+                    || (target == node.node_id
+                        && return_entry
+                        && detail.nodes.iter().any(|upstream| {
+                            upstream.node_id == edge.from && upstream.status == "succeeded"
+                        })))
+        }) {
             if !seen.insert(edge.from.clone()) {
                 continue;
             }
@@ -2661,15 +3187,19 @@ pub fn node_sources(
                     continue;
                 }
                 let model_join = n.kind == "join" && cfg_str(&n.config, "mode", "local") == "model";
-                if ancestors || (!model_join
-                    && matches!(
-                        n.kind.as_str(),
-                        "join" | "branch" | "start" | "human" | "system"
-                    ))
+                if ancestors
+                    || (!model_join
+                        && matches!(
+                            n.kind.as_str(),
+                            "join" | "branch" | "start" | "human" | "system"
+                        ))
                 {
                     pending.push(n.node_id.clone());
                 }
-                if ancestors || model_join || matches!(n.kind.as_str(), "exec" | "review" | "human" | "system") {
+                if ancestors
+                    || model_join
+                    || matches!(n.kind.as_str(), "exec" | "review" | "human" | "system")
+                {
                     if let Some(output) = &n.output {
                         inputs.push(NodeInput {
                             label: format!("上游 {}（尝试{}）", n.title, n.attempt),
@@ -2720,7 +3250,11 @@ pub fn node_sources(
             handoff: None,
         });
     }
-    if node.artifact.as_ref().is_some_and(|artifact| artifact["kind"] == "flow_return_assignment") {
+    if node
+        .artifact
+        .as_ref()
+        .is_some_and(|artifact| artifact["kind"] == "flow_return_assignment")
+    {
         let assignment = node.artifact.as_ref().unwrap();
         let text = serde_json::to_string_pretty(assignment).map_err(|error| error.to_string())?;
         inputs.push(NodeInput {
@@ -2730,9 +3264,12 @@ pub fn node_sources(
             handoff: None,
         });
         if let Some(previous) = assignment.get("previousResult") {
-            let output = previous["output"].as_str().ok_or("config_missing：返工上一产物缺少正文")?;
+            let output = previous["output"]
+                .as_str()
+                .ok_or("config_missing：返工上一产物缺少正文")?;
             if previous["nodeId"].as_str() != Some(node.node_id.as_str())
-                || previous["hash"].as_str() != Some(store::hash(output).as_str()) {
+                || previous["hash"].as_str() != Some(store::hash(output).as_str())
+            {
                 return Err("config_missing：返工上一产物绑定或摘要无效".into());
             }
             inputs.push(NodeInput {
@@ -2740,24 +3277,40 @@ pub fn node_sources(
                 text: output.to_string(),
                 record: json!({"nodeId":node.node_id,"nodeRunId":previous["nodeRunId"],
                     "attempt":previous["attempt"],"hash":previous["hash"],"previousAttempt":true}),
-                handoff: previous.get("handoff").filter(|handoff| !handoff.is_null()).cloned(),
+                handoff: previous
+                    .get("handoff")
+                    .filter(|handoff| !handoff.is_null())
+                    .cloned(),
             });
         }
     } else if ancestors {
         // 当前评审已被新尝试替换时，单独交付最近否决任务；不复活旧attempt作为当前祖先。
         let mut query = conn.prepare("SELECT payloadJson FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='return_applied' ORDER BY seq DESC")
             .map_err(|error| error.to_string())?;
-        let rows = query.query_map(params![detail.summary.project_id, detail.summary.id], |row| row.get::<_, String>(0))
+        let rows = query
+            .query_map(
+                params![detail.summary.project_id, detail.summary.id],
+                |row| row.get::<_, String>(0),
+            )
             .map_err(|error| error.to_string())?;
         for row in rows {
-            let event: Value = serde_json::from_str(&row.map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+            let event: Value = serde_json::from_str(&row.map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
             let assignment = &event["assignment"];
-            let relevant = assignment["targetNodeIds"].as_array().is_some_and(|targets| targets.iter().any(|target|
-                target.as_str().is_some_and(|target| flow::normal_reachable(&detail.definition, target, &node.node_id))));
+            let relevant = assignment["targetNodeIds"]
+                .as_array()
+                .is_some_and(|targets| {
+                    targets.iter().any(|target| {
+                        target.as_str().is_some_and(|target| {
+                            flow::normal_reachable(&detail.definition, target, &node.node_id)
+                        })
+                    })
+                });
             if !relevant {
                 continue;
             }
-            let text = serde_json::to_string_pretty(assignment).map_err(|error| error.to_string())?;
+            let text =
+                serde_json::to_string_pretty(assignment).map_err(|error| error.to_string())?;
             inputs.push(NodeInput {
                 label: "最近评审否决与返工任务（历史意见，非当前评审结论）".into(),
                 text: text.clone(),
@@ -2806,8 +3359,7 @@ pub(super) fn review_input_paths(
     let mut consumed = Vec::with_capacity(inputs.len());
     for (index, input) in inputs.iter().enumerate() {
         let name = format!("input-{index:02}");
-        let path =
-            super::run_memory::write_review_input(root, run_id, node, &name, &input.text)?;
+        let path = super::run_memory::write_review_input(root, run_id, node, &name, &input.text)?;
         references.push(json!({"label":input.label,"path":path,"hash":store::hash(&input.text)}));
         consumed.push(input.record.clone());
     }
@@ -2923,7 +3475,9 @@ pub(super) fn reverse_review_input(
     consumed.push(json!({"nodeId":"r10","nodeRunId":bundle_node.id,"attempt":bundle_node.attempt,"bundleHash":store::hash(body),"snapshotId":snapshot_id,"excerptCount":seen.len()}));
     // Legacy no-tools review must retain its original inline contract. The new
     // restricted mode uses a separate frozen manifest and never falls back here.
-    if frozen.len() > LIMIT { return Err("隔离评审的固定输入超出512KiB，请缩小评审范围".into()); }
+    if frozen.len() > LIMIT {
+        return Err("隔离评审的固定输入超出512KiB，请缩小评审范围".into());
+    }
     let _ = node;
     Ok((frozen, json!(consumed)))
 }
@@ -2978,7 +3532,8 @@ pub(super) fn referenced_readable_input_in(
     inputs: Vec<NodeInput>,
 ) -> Result<(String, Value), String> {
     let root = std::fs::canonicalize(root).map_err(|_| "json_read_view_root_invalid")?;
-    let destination = std::fs::canonicalize(destination).map_err(|_| "json_read_view_destination_invalid")?;
+    let destination =
+        std::fs::canonicalize(destination).map_err(|_| "json_read_view_destination_invalid")?;
     let mut references = Vec::with_capacity(inputs.len());
     let mut consumed = Vec::with_capacity(inputs.len());
     // Reuse only verified copies. Unlike project_handoff's new-file contract,
@@ -2987,8 +3542,9 @@ pub(super) fn referenced_readable_input_in(
         files::verify_handoff(&root, run_id, handoff, text)?;
         match std::fs::symlink_metadata(destination.join(&handoff.path)) {
             Ok(_) => files::verify_handoff(&destination, run_id, handoff, text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-                files::project_handoff(&root, &destination, run_id, handoff, text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                files::project_handoff(&root, &destination, run_id, handoff, text)
+            }
             Err(_) => Err("json_read_view_projection_invalid".into()),
         }
     };
@@ -2996,7 +3552,11 @@ pub(super) fn referenced_readable_input_in(
         if input.text.len() > 8 * 1024 * 1024 {
             return Err("json_read_view_source_limit：原始输入超过8MiB，不截断正文".into());
         }
-        if input.record.get("hash").is_some_and(|hash| hash.as_str() != Some(store::hash(&input.text).as_str())) {
+        if input
+            .record
+            .get("hash")
+            .is_some_and(|hash| hash.as_str() != Some(store::hash(&input.text).as_str()))
+        {
             return Err("json_read_view_source_hash_mismatch".into());
         }
         let handoff = match input.handoff {
@@ -3008,7 +3568,8 @@ pub(super) fn referenced_readable_input_in(
             }
             None => files::handoff(&root, run_id, &input.text)?,
         };
-        let view = super::run_memory::verified_json_read_view(&root, run_id, &handoff, &input.text)?;
+        let view =
+            super::run_memory::verified_json_read_view(&root, run_id, &handoff, &input.text)?;
         project(&handoff, &input.text)?;
         let original = json!({"path":handoff.path,"hash":handoff.hash,"bytes":input.text.len()});
         if let Some((derived, text)) = view {
@@ -3025,7 +3586,9 @@ pub(super) fn referenced_readable_input_in(
         input.record["handoff"] = json!(handoff);
         consumed.push(input.record);
     }
-    let text = if references.is_empty() { String::new() } else {
+    let text = if references.is_empty() {
+        String::new()
+    } else {
         serde_json::to_string_pretty(&references).map_err(|error| error.to_string())?
     };
     Ok((text, json!(consumed)))
@@ -3038,124 +3601,272 @@ mod json_read_view_tests {
     struct Root(PathBuf);
     impl Root {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("json-read-view-{}", uuid::Uuid::new_v4()));
+            let path =
+                std::env::temp_dir().join(format!("json-read-view-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&path).unwrap();
             Self(std::fs::canonicalize(path).unwrap())
         }
     }
-    impl Drop for Root { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     fn input(root: &Path, text: &str) -> NodeInput {
-        NodeInput { label:"upstream".into(), text:text.into(),
-            record:json!({"nodeId":"scan","nodeRunId":"nr-scan","attempt":2,"hash":store::hash(text)}),
-            handoff:Some(json!(files::handoff(root, "readable-test", text).unwrap())) }
+        NodeInput {
+            label: "upstream".into(),
+            text: text.into(),
+            record: json!({"nodeId":"scan","nodeRunId":"nr-scan","attempt":2,"hash":store::hash(text)}),
+            handoff: Some(json!(files::handoff(root, "readable-test", text).unwrap())),
+        }
     }
     #[test]
     fn json_read_view_large_complete_semantic_body_and_seal_preserved() {
-        let root = Root::new(); let destination = Root::new();
+        let root = Root::new();
+        let destination = Root::new();
         let value = json!({"entries":(0..3000).map(|n| json!({"id":n,"name":"完整中文🙂","values":[null,true,-12,18446744073709551615u64,0.125,1.5e30]})).collect::<Vec<_>>(),
             "zz_tail":"TAIL_MARKER_NOT_INLINE"});
-        let compact = value.to_string(); assert!(compact.len() > 100_000);
+        let compact = value.to_string();
+        assert!(compact.len() > 100_000);
         assert_eq!(compact.lines().count(), 1);
         let item = input(&root.0, &compact);
-        let source:files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
-        let (prompt, consumed) = referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item]).unwrap();
-        let refs:Value = serde_json::from_str(&prompt).unwrap();
-        let derived:files::Handoff = serde_json::from_value(refs[0]["derived"].clone()).unwrap();
+        let source: files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
+        let (prompt, consumed) =
+            referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item])
+                .unwrap();
+        let refs: Value = serde_json::from_str(&prompt).unwrap();
+        let derived: files::Handoff = serde_json::from_value(refs[0]["derived"].clone()).unwrap();
         let pretty = std::fs::read_to_string(destination.0.join(&derived.path)).unwrap();
-        assert!(pretty.contains("TAIL_MARKER_NOT_INLINE")); assert!(!prompt.contains("TAIL_MARKER_NOT_INLINE"));
+        assert!(pretty.contains("TAIL_MARKER_NOT_INLINE"));
+        assert!(!prompt.contains("TAIL_MARKER_NOT_INLINE"));
         assert_eq!(serde_json::from_str::<Value>(&pretty).unwrap(), value);
         assert_eq!(refs[0]["derived"]["lineCount"], pretty.lines().count());
         assert_eq!(refs[0]["derived"]["bytes"], pretty.len());
         assert_eq!(refs[0]["original"]["bytes"], compact.len());
         assert_eq!(refs[0]["derived"]["formatVersion"], "json-readable-v1");
         assert_ne!(derived.hash, source.hash);
-        assert_eq!(std::fs::read(root.0.join(&source.path)).unwrap(), compact.as_bytes());
+        assert_eq!(
+            std::fs::read(root.0.join(&source.path)).unwrap(),
+            compact.as_bytes()
+        );
         files::verify_handoff(&root.0, "readable-test", &source, &compact).unwrap();
-        assert_eq!(std::fs::read(destination.0.join(&source.path)).unwrap(), compact.as_bytes());
-        assert_eq!(consumed[0]["hash"], source.hash); assert_eq!(consumed[0]["attempt"], 2);
-        assert_eq!(consumed[0]["handoff"], json!(source)); assert_eq!(consumed[0]["derived"]["hash"], derived.hash);
+        assert_eq!(
+            std::fs::read(destination.0.join(&source.path)).unwrap(),
+            compact.as_bytes()
+        );
+        assert_eq!(consumed[0]["hash"], source.hash);
+        assert_eq!(consumed[0]["attempt"], 2);
+        assert_eq!(consumed[0]["handoff"], json!(source));
+        assert_eq!(consumed[0]["derived"]["hash"], derived.hash);
     }
     #[test]
     fn json_read_view_is_idempotent_and_rejects_changed_source_or_view() {
-        let root = Root::new(); let destination = Root::new(); let text = "{\"array\":[1,2,3]}";
+        let root = Root::new();
+        let destination = Root::new();
+        let text = "{\"array\":[1,2,3]}";
         let item = input(&root.0, text);
-        let source:files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
-        let make_input = || NodeInput {label:"upstream".into(),text:text.into(),record:json!({"hash":store::hash(text)}),handoff:Some(json!(source))};
-        let first = referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item]).unwrap();
-        let second = referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![make_input()]).unwrap();
+        let source: files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
+        let make_input = || NodeInput {
+            label: "upstream".into(),
+            text: text.into(),
+            record: json!({"hash":store::hash(text)}),
+            handoff: Some(json!(source)),
+        };
+        let first =
+            referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item])
+                .unwrap();
+        let second = referenced_readable_input_in(
+            &root.0,
+            &destination.0,
+            "readable-test",
+            vec![make_input()],
+        )
+        .unwrap();
         assert_eq!(first.0, second.0);
-        let derived:files::Handoff = serde_json::from_value(first.1[0]["derived"].clone()).unwrap();
+        let derived: files::Handoff =
+            serde_json::from_value(first.1[0]["derived"].clone()).unwrap();
         std::fs::write(root.0.join(&derived.path), "{}").unwrap();
-        assert!(referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![make_input()]).is_err());
+        assert!(referenced_readable_input_in(
+            &root.0,
+            &destination.0,
+            "readable-test",
+            vec![make_input()]
+        )
+        .is_err());
         std::fs::write(root.0.join(&source.path), "{\"array\":[1,2,4]}").unwrap();
-        assert!(super::super::run_memory::verified_json_read_view(&root.0,"readable-test",&source,text).is_err());
+        assert!(super::super::run_memory::verified_json_read_view(
+            &root.0,
+            "readable-test",
+            &source,
+            text
+        )
+        .is_err());
     }
     #[test]
     fn json_read_view_rejects_changed_projection_and_preserves_source() {
-        let root = Root::new(); let destination = Root::new(); let text = "{\"nested\":[\"完整\",42]}";
-        let item = input(&root.0,text);
-        let source:files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
-        let (_, consumed) = referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).unwrap();
-        let projected = destination.0.join(consumed[0]["derived"]["path"].as_str().unwrap());
-        std::fs::write(&projected,"tampered view").unwrap();
-        let item = NodeInput {label:"upstream".into(),text:text.into(),record:json!({"hash":store::hash(text)}),handoff:Some(json!(source))};
-        assert!(referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).is_err());
-        assert_eq!(std::fs::read_to_string(&projected).unwrap(),"tampered view");
-        files::verify_handoff(&root.0,"readable-test",&source,text).unwrap();
+        let root = Root::new();
+        let destination = Root::new();
+        let text = "{\"nested\":[\"完整\",42]}";
+        let item = input(&root.0, text);
+        let source: files::Handoff = serde_json::from_value(item.handoff.clone().unwrap()).unwrap();
+        let (_, consumed) =
+            referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item])
+                .unwrap();
+        let projected = destination
+            .0
+            .join(consumed[0]["derived"]["path"].as_str().unwrap());
+        std::fs::write(&projected, "tampered view").unwrap();
+        let item = NodeInput {
+            label: "upstream".into(),
+            text: text.into(),
+            record: json!({"hash":store::hash(text)}),
+            handoff: Some(json!(source)),
+        };
+        assert!(
+            referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item])
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&projected).unwrap(),
+            "tampered view"
+        );
+        files::verify_handoff(&root.0, "readable-test", &source, text).unwrap();
     }
     #[test]
     fn json_read_view_plain_text_keeps_original_path_and_legacy_stays_byte_exact() {
-        let root = Root::new(); let destination = Root::new();
+        let root = Root::new();
+        let destination = Root::new();
         for text in ["# Markdown\n正文\n", "{\"x\":[1,2]}"] {
-            let item = input(&root.0, text); let source = item.handoff.clone().unwrap();
-            let (legacy, consumed) = referenced_input_in(&root.0, None, "readable-test", vec![item]).unwrap();
-            assert_eq!(serde_json::from_str::<Value>(&legacy).unwrap()[0], json!({"label":"upstream","path":source["path"]}));
+            let item = input(&root.0, text);
+            let source = item.handoff.clone().unwrap();
+            let (legacy, consumed) =
+                referenced_input_in(&root.0, None, "readable-test", vec![item]).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&legacy).unwrap()[0],
+                json!({"label":"upstream","path":source["path"]})
+            );
             assert!(consumed[0].get("derived").is_none());
-            assert_eq!(std::fs::read_to_string(root.0.join(source["path"].as_str().unwrap())).unwrap(), text);
+            assert_eq!(
+                std::fs::read_to_string(root.0.join(source["path"].as_str().unwrap())).unwrap(),
+                text
+            );
             if text.starts_with('#') {
-                let item = NodeInput {label:"upstream".into(),text:text.into(),record:json!({"hash":store::hash(text)}),handoff:Some(source.clone())};
-                let (readable, consumed) = referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).unwrap();
-                assert_eq!(readable, legacy); assert!(consumed[0].get("derived").is_none());
+                let item = NodeInput {
+                    label: "upstream".into(),
+                    text: text.into(),
+                    record: json!({"hash":store::hash(text)}),
+                    handoff: Some(source.clone()),
+                };
+                let (readable, consumed) = referenced_readable_input_in(
+                    &root.0,
+                    &destination.0,
+                    "readable-test",
+                    vec![item],
+                )
+                .unwrap();
+                assert_eq!(readable, legacy);
+                assert!(consumed[0].get("derived").is_none());
             }
         }
     }
     #[test]
     fn json_read_view_rejects_source_record_hash_and_outside_run_paths() {
-        let root = Root::new(); let destination = Root::new(); let text = "{\"ok\":true}";
-        let mut item = input(&root.0,text); item.record["hash"] = json!("changed");
-        assert!(referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).unwrap_err().contains("source_hash_mismatch"));
-        for path in ["../outside.json", ".nestcraft/orchestration-runs/other/input.json"] {
-            let source = files::Handoff { path:path.into(),hash:store::hash(text) };
-            assert!(super::super::run_memory::verified_json_read_view(&root.0,"readable-test",&source,text).is_err());
+        let root = Root::new();
+        let destination = Root::new();
+        let text = "{\"ok\":true}";
+        let mut item = input(&root.0, text);
+        item.record["hash"] = json!("changed");
+        assert!(
+            referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item])
+                .unwrap_err()
+                .contains("source_hash_mismatch")
+        );
+        for path in [
+            "../outside.json",
+            ".nestcraft/orchestration-runs/other/input.json",
+        ] {
+            let source = files::Handoff {
+                path: path.into(),
+                hash: store::hash(text),
+            };
+            assert!(super::super::run_memory::verified_json_read_view(
+                &root.0,
+                "readable-test",
+                &source,
+                text
+            )
+            .is_err());
         }
     }
     #[test]
     fn json_read_view_budgets_fail_without_truncation_or_partial_view() {
-        let root = Root::new(); let destination = Root::new();
+        let root = Root::new();
+        let destination = Root::new();
         let text = format!("\"{}\"", "x".repeat(8 * 1024 * 1024));
-        let item = input(&root.0,&text); let source = item.handoff.clone().unwrap();
-        assert!(referenced_readable_input_in(&root.0,&destination.0,"readable-test",vec![item]).unwrap_err().contains("source_limit"));
-        assert_eq!(std::fs::read_to_string(root.0.join(source["path"].as_str().unwrap())).unwrap(),text);
-        let nested = format!("{}{}{}", "[".repeat(100), vec!["0";100_000].join(","), "]".repeat(100));
-        let item = input(&root.0,&nested);
-        let source:files::Handoff = serde_json::from_value(item.handoff.unwrap()).unwrap();
-        let error = super::super::run_memory::verified_json_read_view(&root.0,"readable-test",&source,&nested).unwrap_err();
+        let item = input(&root.0, &text);
+        let source = item.handoff.clone().unwrap();
+        assert!(
+            referenced_readable_input_in(&root.0, &destination.0, "readable-test", vec![item])
+                .unwrap_err()
+                .contains("source_limit")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.0.join(source["path"].as_str().unwrap())).unwrap(),
+            text
+        );
+        let nested = format!(
+            "{}{}{}",
+            "[".repeat(100),
+            vec!["0"; 100_000].join(","),
+            "]".repeat(100)
+        );
+        let item = input(&root.0, &nested);
+        let source: files::Handoff = serde_json::from_value(item.handoff.unwrap()).unwrap();
+        let error = super::super::run_memory::verified_json_read_view(
+            &root.0,
+            "readable-test",
+            &source,
+            &nested,
+        )
+        .unwrap_err();
         assert!(error.contains("json_read_view_limit"), "{error}");
-        files::verify_handoff(&root.0,"readable-test",&source,&nested).unwrap();
-        assert!(!std::fs::read_dir(root.0.join(".nestcraft/orchestration-runs/readable-test")).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().contains("json-readable")));
+        files::verify_handoff(&root.0, "readable-test", &source, &nested).unwrap();
+        assert!(
+            !std::fs::read_dir(root.0.join(".nestcraft/orchestration-runs/readable-test"))
+                .unwrap()
+                .any(|e| e
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("json-readable"))
+        );
     }
     #[cfg(any(unix, windows))]
     #[test]
     fn json_read_view_rejects_source_symlink() {
-        let root = Root::new(); let target = root.0.join("target.json"); std::fs::write(&target,"{}").unwrap();
-        let item = input(&root.0,"{}"); let source:files::Handoff = serde_json::from_value(item.handoff.unwrap()).unwrap();
-        let path = root.0.join(&source.path); std::fs::remove_file(&path).unwrap();
-        #[cfg(unix)] std::os::unix::fs::symlink(&target,&path).unwrap();
-        #[cfg(windows)] {
+        let root = Root::new();
+        let target = root.0.join("target.json");
+        std::fs::write(&target, "{}").unwrap();
+        let item = input(&root.0, "{}");
+        let source: files::Handoff = serde_json::from_value(item.handoff.unwrap()).unwrap();
+        let path = root.0.join(&source.path);
+        std::fs::remove_file(&path).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        #[cfg(windows)]
+        {
             // File hardlinks are not symlinks; do not silently substitute them.
-            std::os::windows::fs::symlink_file(&target,&path).expect("symlink regression requires developer mode or symlink privilege");
+            std::os::windows::fs::symlink_file(&target, &path)
+                .expect("symlink regression requires developer mode or symlink privilege");
         }
-        assert!(super::super::run_memory::verified_json_read_view(&root.0,"readable-test",&source,"{}").unwrap_err().contains("permission_denied"));
+        assert!(super::super::run_memory::verified_json_read_view(
+            &root.0,
+            "readable-test",
+            &source,
+            "{}"
+        )
+        .unwrap_err()
+        .contains("permission_denied"));
     }
 }
 
@@ -4502,29 +5213,444 @@ pub(super) fn record_unrun_review_partition(
 #[cfg(test)]
 mod restricted_candidate_tests {
     use super::*;
+
+    fn automatic_run_fixture() -> (Connection, String, String) {
+        let conn = store::test_db();
+        conn.execute("INSERT INTO orchestration_authorization(projectId,enabled,actor,reason,rootUri,createdAt,updatedAt) VALUES('p',1,'local-user','自动登记投影隔离测试','.',0,0)", []).unwrap();
+        let make_node = |id: &str, kind: &str, config: Value| FlowNode {
+            id: id.into(),
+            kind: kind.into(),
+            title: id.into(),
+            x: 0.0,
+            y: 0.0,
+            config,
+        };
+        let definition = FlowDefinition {
+            schema_version: 1,
+            direction: "reverse".into(),
+            origin: "manual".into(),
+            nodes: vec![
+                make_node(
+                    "start",
+                    "start",
+                    json!({"templateRef":"reverse","templateVersion":6,"reverseMode":"source-only"}),
+                ),
+                make_node(
+                    "extract",
+                    "exec",
+                    json!({"cli":"claude","providerId":"test-provider","model":"test-model","prompt":"test","permission":"plan","candidateMode":"auto-register","resultAction":"register-requirements"}),
+                ),
+                make_node("end", "end", json!({})),
+            ],
+            edges: vec![
+                FlowEdge {
+                    id: "start-extract".into(),
+                    from: "start".into(),
+                    to: "extract".into(),
+                    condition: None,
+                    kind: None,
+                },
+                FlowEdge {
+                    id: "extract-end".into(),
+                    from: "extract".into(),
+                    to: "end".into(),
+                    condition: None,
+                    kind: None,
+                },
+            ],
+        };
+        let saved = flow::save(
+            &conn,
+            &SaveFlowInput {
+                project_id: "p".into(),
+                scope: "code".into(),
+                id: None,
+                name: "自动登记投影".into(),
+                description: String::new(),
+                revision: 0,
+                definition,
+            },
+        )
+        .unwrap();
+        flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision).unwrap();
+        let run_id = create(&conn, "p", &saved.summary.id, "manual", None, json!({})).unwrap();
+        let detail = get(&conn, "p", &run_id).unwrap();
+        let node_id = detail
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "extract")
+            .unwrap()
+            .id
+            .clone();
+        let candidate = json!({"kind":"requirements_candidate","schemaVersion":1,"stories":[]});
+        let artifact = json!({"kind":"requirements_candidate","port":"requirements_candidate:v1", "candidate":candidate,"candidateHandoff":{"hash":store::hash(candidate.to_string())}});
+        conn.execute(
+            "UPDATE orchestration_node_run SET artifactJson=?1 WHERE id=?2 AND projectId='p'",
+            params![artifact.to_string(), node_id],
+        )
+        .unwrap();
+        update_node(
+            &conn,
+            "p",
+            &run_id,
+            &node_id,
+            "succeeded",
+            None,
+            None,
+            Some(&candidate.to_string()),
+        )
+        .unwrap();
+        (conn, run_id, node_id)
+    }
+
+    fn reconciliation_event(
+        conn: &Connection,
+        run_id: &str,
+        node_id: &str,
+        kind: &str,
+        attempt: i64,
+        hash: &str,
+        state: &str,
+    ) {
+        store::event(conn, "p", None, Some(run_id), Some(node_id), kind,
+            json!({"attempt":attempt,"candidateHash":hash,"receipt":{"state":state,"automatic":{"readBack":true}}})).unwrap();
+    }
+
+    #[test]
+    fn automatic_receipt_projects_without_mutating_terminal_candidate_or_reusing_other_attempt() {
+        let (conn, run_id, node_id) = automatic_run_fixture();
+        let detail = get(&conn, "p", &run_id).unwrap();
+        let node = detail.nodes.iter().find(|node| node.id == node_id).unwrap();
+        let hash = automatic_reconcile_binding(node).unwrap();
+        reconciliation_event(
+            &conn,
+            &run_id,
+            &node_id,
+            AUTOMATIC_RECONCILE_COMPLETED,
+            2,
+            &hash,
+            "partial",
+        );
+        reconciliation_event(
+            &conn,
+            &run_id,
+            &node_id,
+            AUTOMATIC_RECONCILE_COMPLETED,
+            1,
+            "wrong-hash",
+            "partial",
+        );
+        let unrelated = get(&conn, "p", &run_id).unwrap();
+        assert!(unrelated
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .unwrap()
+            .artifact
+            .as_ref()
+            .unwrap()["automaticReconcile"]
+            .is_null());
+        reconciliation_event(
+            &conn,
+            &run_id,
+            &node_id,
+            AUTOMATIC_RECONCILE_COMPLETED,
+            1,
+            &hash,
+            "partial",
+        );
+        for _ in 0..301 {
+            store::event(
+                &conn,
+                "p",
+                None,
+                Some(&run_id),
+                None,
+                "later_event",
+                json!({}),
+            )
+            .unwrap();
+        }
+        let projected = get(&conn, "p", &run_id).unwrap();
+        assert_eq!(
+            projected
+                .nodes
+                .iter()
+                .find(|node| node.id == node_id)
+                .unwrap()
+                .artifact
+                .as_ref()
+                .unwrap()["automaticReconcile"]["state"],
+            "partial"
+        );
+        let raw: String = conn
+            .query_row(
+                "SELECT artifactJson FROM orchestration_node_run WHERE id=?1",
+                [&node_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(serde_json::from_str::<Value>(&raw).unwrap()["automaticReconcile"].is_null());
+        let spec = projected
+            .definition
+            .nodes
+            .iter()
+            .find(|node| node.id == "extract")
+            .unwrap();
+        let fresh_id = insert_node(&conn, "p", &run_id, spec, 2).unwrap();
+        conn.execute(
+            "UPDATE orchestration_node_run SET artifactJson=?1 WHERE id=?2",
+            params![raw, fresh_id],
+        )
+        .unwrap();
+        update_node(
+            &conn,
+            "p",
+            &run_id,
+            &fresh_id,
+            "succeeded",
+            None,
+            None,
+            node.output.as_deref(),
+        )
+        .unwrap();
+        let fresh = get(&conn, "p", &run_id).unwrap();
+        assert!(fresh
+            .nodes
+            .iter()
+            .find(|node| node.id == fresh_id)
+            .unwrap()
+            .artifact
+            .as_ref()
+            .unwrap()["automaticReconcile"]
+            .is_null());
+        assert_eq!(
+            fresh
+                .history
+                .iter()
+                .find(|node| node.id == node_id)
+                .unwrap()
+                .artifact
+                .as_ref()
+                .unwrap()["automaticReconcile"]["state"],
+            "partial"
+        );
+    }
+
+    #[test]
+    fn automatic_registration_recovers_started_event_and_finishes_partial_once_on_failure() {
+        let (conn, run_id, node_id) = automatic_run_fixture();
+        let detail = get(&conn, "p", &run_id).unwrap();
+        let hash = automatic_reconcile_binding(
+            detail.nodes.iter().find(|node| node.id == node_id).unwrap(),
+        )
+        .unwrap();
+        reconciliation_event(
+            &conn,
+            &run_id,
+            &node_id,
+            AUTOMATIC_RECONCILE_STARTED,
+            1,
+            &hash,
+            "running",
+        );
+        let result = advance(&conn, "p", &run_id).unwrap();
+        assert_eq!(result.summary.status, "partial");
+        assert_eq!(result.summary.completion_level, "partial");
+        assert!(result.summary.ended_at.is_some());
+        assert!(result.nodes.iter().all(|node| node.status == "succeeded"));
+        let receipt = &result
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .unwrap()
+            .artifact
+            .as_ref()
+            .unwrap()["automaticReconcile"];
+        assert_eq!(receipt["state"], "partial");
+        assert_eq!(
+            receipt["error"],
+            "REVERSE_RECONCILE_SOURCE_BASELINE_MISSING"
+        );
+        assert_eq!(
+            advance(&conn, "p", &run_id).unwrap().summary.status,
+            "partial"
+        );
+        assert_eq!(
+            cancel(&conn, "p", &run_id).unwrap().summary.status,
+            "partial"
+        );
+        let counts: (i64, i64) = conn.query_row(
+            "SELECT SUM(eventType=?1),SUM(eventType=?2) FROM orchestration_event WHERE projectId='p' AND runId=?3",
+            params![AUTOMATIC_RECONCILE_STARTED,AUTOMATIC_RECONCILE_COMPLETED,run_id], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+        assert_eq!(counts, (1, 1));
+    }
+
+    #[test]
+    fn partial_status_persists_with_compatible_storage_filtering_and_notification_deduplication() {
+        let (conn, run_id, _) = automatic_run_fixture();
+        set_status(
+            &conn,
+            "p",
+            &run_id,
+            "partial",
+            Some("已登记确定项，保留未解决范围"),
+        )
+        .unwrap();
+        let stored: (String, String) = conn
+            .query_row(
+                "SELECT status,completionLevel FROM orchestration_run WHERE id=?1",
+                [&run_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("succeeded".into(), "partial".into()));
+        assert_eq!(get(&conn, "p", &run_id).unwrap().summary.status, "partial");
+        assert_eq!(
+            list(&conn, "p", None, Some("partial"), 10).unwrap().len(),
+            1
+        );
+        assert!(list(&conn, "p", None, Some("succeeded"), 10)
+            .unwrap()
+            .is_empty());
+        assert!(notification_available(&conn, "p", &run_id, "partial").unwrap());
+        assert!(!notification_available(&conn, "p", &run_id, "partial").unwrap());
+        set_status(&conn, "p", &run_id, "partial", None).unwrap();
+        assert!(!notification_available(&conn, "p", &run_id, "partial").unwrap());
+        set_status(&conn, "p", &run_id, "running", None).unwrap();
+        assert_eq!(
+            get(&conn, "p", &run_id).unwrap().summary.completion_level,
+            "complete"
+        );
+        set_status(&conn, "p", &run_id, "succeeded", None).unwrap();
+        assert!(list(&conn, "p", None, Some("partial"), 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            list(&conn, "p", None, Some("succeeded"), 10).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn automatic_model_retry_uses_bounded_backoff_retry_after_and_run_deadline() {
+        assert_eq!(
+            next_model_retry_at(1, 10_000, 200_000, "HTTP 429"),
+            Some(10_750)
+        );
+        assert_eq!(
+            next_model_retry_at(2, 10_000, 200_000, "HTTP 503"),
+            Some(11_500)
+        );
+        assert_eq!(
+            next_model_retry_at(1, 10_000, 200_000, "HTTP 429\nRetry-After: 8"),
+            Some(18_000)
+        );
+        assert_eq!(
+            next_model_retry_at(
+                1,
+                10_000,
+                200_000,
+                "rate_limited；retry-after-ms: 8000；cli_exit_code=1"
+            ),
+            Some(18_000)
+        );
+        assert_eq!(
+            retry_after_delay_ms("rate_limited；retry-after-ms: 8000 cli_exit_code=1", 10_000),
+            Some(8_000)
+        );
+        assert_eq!(
+            retry_after_delay_ms("HTTP 429\nRetry-After: 8 secret-token", 10_000),
+            Some(8_000)
+        );
+        assert_eq!(
+            next_model_retry_at(
+                1,
+                0,
+                20_000,
+                "HTTP 429\nRetry-After: Thu, 01 Jan 1970 00:00:10 GMT"
+            ),
+            Some(10_000)
+        );
+        assert_eq!(next_model_retry_at(1, 10_000, 10_750, "HTTP 429"), None);
+        assert_eq!(
+            next_model_retry_at(1, 10_000, 200_000, "Retry-After: 301"),
+            None
+        );
+    }
+
+    #[test]
+    fn scheduled_model_retry_waits_without_blocking_other_work() {
+        let future = json!({"kind":"automatic_model_retry","retryAt":20_000});
+        let due = json!({"kind":"automatic_model_retry","retryAt":10_000});
+        let malformed = json!({"kind":"automatic_model_retry"});
+        assert!(!retry_is_due(Some(&future), 19_999));
+        assert!(retry_is_due(Some(&future), 20_000));
+        assert!(retry_is_due(Some(&due), 20_000));
+        assert!(retry_is_due(Some(&malformed), 20_000));
+        assert!(retry_is_due(None, 20_000));
+    }
+
     #[test]
     fn candidate_query_mixes_legacy_and_registered_extract_with_valid_page_totals() {
-        let conn=Connection::open_in_memory().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE project(id TEXT,type TEXT,rootUri TEXT);INSERT INTO project VALUES('p','code','unused');
             CREATE TABLE orchestration_node_run(id TEXT,projectId TEXT,runId TEXT,nodeId TEXT,attempt INTEGER,status TEXT,outputText TEXT,artifactJson TEXT,updatedAt INTEGER);
             CREATE TABLE orchestration_acceptance_round(roundNo INTEGER,roundId TEXT,maxRounds INTEGER,snapshotId TEXT,candidateNodeRunId TEXT,candidateAttempt INTEGER,candidateHash TEXT,status TEXT,complete INTEGER,reportHash TEXT,reportJson TEXT,receiptJson TEXT,createdAt INTEGER,updatedAt INTEGER,projectId TEXT,runId TEXT);").unwrap();
-        let candidate=json!({"kind":"requirements_candidate","schemaVersion":1,"stories":[{"id":"s","behavior":"full body"}]});
-        let hash=store::hash(candidate.to_string());
-        let artifact=json!({"port":"requirements_candidate:v1","candidate":candidate,"candidateHandoff":{"hash":hash},"handoff":{"hash":"receipt-hash"}});
-        let receipt=json!({"resultAction":"register-requirements","candidate":candidate,"receipt":{"visible":true}});
-        let legacy=json!({"kind":"reverse_node_files","originals":[],"candidate":candidate,"handoff":{"hash":"legacy-hash"}});
-        for (id,run,node,body,value,time) in [
-            ("new","run","extract",Some(receipt.to_string()),artifact.clone(),5),
-            ("legacy","run","r07",None,legacy,4),
-            ("fake","run","extract",Some("{}".into()),json!({"candidate":candidate,"originals":[]}),9),
-            ("other","other-run","extract",Some(receipt.to_string()),artifact.clone(),10),
-        ] {conn.execute("INSERT INTO orchestration_node_run VALUES(?1,'p',?2,?3,1,'succeeded',?4,?5,?6)",params![id,run,node,body,value.to_string(),time]).unwrap();}
-        let page=reverse_candidates_page(&conn,"p",Some("run"),0,Some(1)).unwrap();
-        assert_eq!(page["total"],2);assert_eq!(page["hasMore"],true);assert_eq!(page["items"][0]["nodeRunId"],"new");assert_eq!(page["items"][0]["requirements"],candidate);
-        let page=reverse_candidates_page(&conn,"p",Some("run"),1,Some(1)).unwrap();assert_eq!(page["items"][0]["nodeRunId"],"legacy");assert_eq!(page["hasMore"],false);
-        let page=reverse_candidates_page(&conn,"p",Some("run"),2,Some(1)).unwrap();assert_eq!(page["total"],2);assert_eq!(page["items"],json!([]));assert_eq!(page["hasMore"],false);
-        assert_eq!(candidate_artifact_hash(&artifact),Some(hash));
-        let mut wrong=artifact.clone();wrong["candidateHandoff"]["hash"]=json!("wrong");assert!(queried_candidate("extract",Some(&receipt.to_string()),&wrong).is_none());
+        let candidate = json!({"kind":"requirements_candidate","schemaVersion":1,"stories":[{"id":"s","behavior":"full body"}]});
+        let hash = store::hash(candidate.to_string());
+        let artifact = json!({"port":"requirements_candidate:v1","candidate":candidate,"candidateHandoff":{"hash":hash},"handoff":{"hash":"receipt-hash"}});
+        let receipt = json!({"resultAction":"register-requirements","candidate":candidate,"receipt":{"visible":true}});
+        let legacy = json!({"kind":"reverse_node_files","originals":[],"candidate":candidate,"handoff":{"hash":"legacy-hash"}});
+        for (id, run, node, body, value, time) in [
+            (
+                "new",
+                "run",
+                "extract",
+                Some(receipt.to_string()),
+                artifact.clone(),
+                5,
+            ),
+            ("legacy", "run", "r07", None, legacy, 4),
+            (
+                "fake",
+                "run",
+                "extract",
+                Some("{}".into()),
+                json!({"candidate":candidate,"originals":[]}),
+                9,
+            ),
+            (
+                "other",
+                "other-run",
+                "extract",
+                Some(receipt.to_string()),
+                artifact.clone(),
+                10,
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO orchestration_node_run VALUES(?1,'p',?2,?3,1,'succeeded',?4,?5,?6)",
+                params![id, run, node, body, value.to_string(), time],
+            )
+            .unwrap();
+        }
+        let page = reverse_candidates_page(&conn, "p", Some("run"), 0, Some(1)).unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["hasMore"], true);
+        assert_eq!(page["items"][0]["nodeRunId"], "new");
+        assert_eq!(page["items"][0]["requirements"], candidate);
+        let page = reverse_candidates_page(&conn, "p", Some("run"), 1, Some(1)).unwrap();
+        assert_eq!(page["items"][0]["nodeRunId"], "legacy");
+        assert_eq!(page["hasMore"], false);
+        let page = reverse_candidates_page(&conn, "p", Some("run"), 2, Some(1)).unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"], json!([]));
+        assert_eq!(page["hasMore"], false);
+        assert_eq!(candidate_artifact_hash(&artifact), Some(hash));
+        let mut wrong = artifact.clone();
+        wrong["candidateHandoff"]["hash"] = json!("wrong");
+        assert!(queried_candidate("extract", Some(&receipt.to_string()), &wrong).is_none());
     }
 }
 #[cfg(test)]

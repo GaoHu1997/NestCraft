@@ -1,0 +1,1010 @@
+/* CR-159 / UI-CR159-v1：知识库（「典藏书册与档案卷宗」风）与服务器管理（「机架刀片与硬件遥测台」风）差异化重设计。
+   仅设计资源使用；全部令牌引用 tokens.css；滚动容器严格遵守 UI-SCROLL-001（不新增常显滑块样式）。 */
+
+.content:has(.c159-kb-page),
+.content:has(.c159-srv-page) {
+  scrollbar-gutter: stable;
+}
+
+/* ============================================================================
+   一、知识库管理页（Editorial Book-Spine & Folio Archive · 定高 172px 宽幅书册卡）
+   ============================================================================ */
+.page.c159-kb-page {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: 0 28px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.page.c159-kb-page > * { flex-shrink: 0; }
+
+/* 顶部「知识库 | 记忆」一级书签栏 */
+.c159-kb-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  border-bottom: 1px solid var(--line);
+  margin: 0 -28px;
+  padding: 0 28px;
+  background: var(--surface);
+}
+.c159-kb-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 44px;
+  padding: 0 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.c159-kb-tab:hover { color: var(--ink); }
+.c159-kb-tab[aria-selected="true"] {
+  color: var(--teal);
+  font-weight: 650;
+}
+.c159-kb-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--teal);
+}
+
+/* 知识库页头与馆藏筛选工具栏 */
+.c159-kb-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 6px;
+}
+.c159-kb-head .titles { min-width: 0; }
+.c159-kb-head .page-title {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  color: var(--ink);
+}
+.c159-kb-head .page-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.c159-kb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 36px;
+}
+.c159-kb-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+}
+.c159-kb-seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition: background .12s var(--ease), color .12s var(--ease);
+}
+.c159-kb-seg button:hover { color: var(--ink); }
+.c159-kb-seg button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, .08);
+}
+.c159-kb-seg button[aria-selected="true"] .c159-seg-n {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+.c159-seg-n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgba(134, 144, 156, .14);
+  color: var(--muted);
+}
+
+.c159-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 320px;
+  max-width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  transition: border-color .12s var(--ease), box-shadow .12s var(--ease);
+}
+.c159-search:hover { border-color: var(--line-strong); }
+.c159-search:focus-within {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(15, 159, 143, .15);
+  color: var(--teal);
+}
+.c159-srv-page .c159-search:focus-within {
+  border-color: var(--primary);
+  box-shadow: var(--ring);
+  color: var(--primary);
+}
+.c159-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+}
+.c159-search input::placeholder { color: var(--muted); }
+.c159-search-clear {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.c159-search-clear:hover { background: var(--surface-3); color: var(--ink); }
+
+.c159-kb-total-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--teal-soft);
+  border: 1px solid var(--teal-line);
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 宽幅书册栅格：2560px 为 3 列宽幅书册，1440/1100 为 2 列宽幅书册（区别于项目的 3～5 列方卡！），≤980px 为 1 列 */
+.c159-kb-page .kb-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+@media (min-width: 2160px) {
+  .c159-kb-page .kb-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 980px) {
+  .c159-kb-page .kb-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 典藏书脊卷宗卡片：定高 172px + 左侧 5px 装帧书脊 + 微层叠书页边缘 + 内部三段轨道严格对齐 */
+.c159-kb-page .kb-card {
+  --kb-spine: var(--c51c-teal-strong);
+  --kb-wash: var(--c51c-teal-soft);
+  position: relative;
+  box-sizing: border-box;
+  height: 172px;
+  min-height: 172px;
+  max-height: 172px;
+  min-width: 0;
+  /* 左侧留出 21px 给 5px 装帧书脊色带；14 + 48 + 10 + 32 + 10 + 34 + 12 + 2(边框) + 10?
+     精确算式：padding-top 14 + 48(头) + 10(gap) + 32(授权带) + 10(gap) + 34(底栏) + 12(padding-bottom) + 2(border) = 162 -> 头部 52px + 授权带 34px + 底栏 36px：
+     15 + 50 + 9 + 34 + 9 + 35 + 18? 让我们精确配平到 172px：
+     14(top) + 50(头部) + 10(gap) + 34(AI授权带) + 10(gap) + 38(底栏含顶边) + 14(bottom) + 2(border) = 172px！ */
+  padding: 14px 18px 14px 22px;
+  display: grid;
+  grid-template-rows: 50px 34px 38px;
+  row-gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px 13px 13px 8px;
+  /* 右侧微层叠书页质感阴影，一眼呈现卷宗/藏书册形态 */
+  box-shadow:
+    2px 0 0 0 var(--surface),
+    3px 0 0 0 var(--line),
+    0 1px 3px rgba(17, 24, 39, .04);
+  overflow: visible;
+  cursor: default;
+  transition: border-color .14s var(--ease), box-shadow .14s var(--ease);
+}
+/* 左侧 5px 彩色装帧书脊色带 + 书脊沟槽压线 */
+.c159-kb-page .kb-card::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  bottom: -1px;
+  width: 6px;
+  background: var(--kb-spine);
+  border-radius: 8px 0 0 8px;
+}
+.c159-kb-page .kb-card::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  background: var(--line-soft);
+  pointer-events: none;
+}
+.c159-kb-page .kb-card.is-disabled {
+  --kb-spine: var(--muted-2) !important;
+}
+.c159-kb-page .kb-card:hover {
+  border-color: var(--line-strong);
+  box-shadow:
+    2px 0 0 0 var(--surface),
+    3px 0 0 0 var(--line-strong),
+    0 8px 20px rgba(17, 24, 39, .07);
+}
+html[data-theme="dark"] .c159-kb-page .kb-card:hover {
+  box-shadow:
+    2px 0 0 0 var(--surface),
+    3px 0 0 0 var(--line-strong),
+    0 8px 22px rgba(0, 0, 0, .38);
+}
+
+/* 第 1 段：书册头部（50px）—— 书册图标砖 + 馆藏名/单行提要 + 右上角票据式「篇数藏书章」 */
+.c159-kb-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 50px;
+  min-width: 0;
+}
+.c159-kb-top .kb-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+.c159-kb-title-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+.c159-kb-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.c159-kb-title-row b {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 20px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c159-kb-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c159-kb-desc.is-empty { color: var(--muted); }
+
+/* 右上角票据式「篇数 / 索引代际」藏书章（彻底区别于项目进度条！） */
+.c159-kb-stamp {
+  flex: 0 0 auto;
+  min-width: 82px;
+  height: 46px;
+  padding: 4px 11px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px dashed var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 1px;
+}
+.c159-kb-stamp-num {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.c159-kb-stamp-num small {
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.c159-kb-stamp-rev {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 第 2 段：中段「AI 检索授权印记带」（34px） */
+.c159-kb-grant-band {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  min-width: 0;
+  overflow: hidden;
+}
+.c159-kb-grant-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.c159-kb-grant-lbl .ico { color: var(--teal); }
+.c159-kb-grant-chips {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+}
+.c159-kb-grant-chips .tag {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.c159-kb-grant-chips .tag.c159-more {
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 第 3 段：书册底栏（38px，兼容 CR-123 授权 / 进入 / 更多三操作契约） */
+.c159-kb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 38px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line-soft);
+  min-width: 0;
+}
+.c159-kb-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.c159-kb-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 550;
+  color: var(--success);
+  flex: 0 0 auto;
+}
+.c159-kb-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.c159-kb-state.off { color: var(--muted); }
+.c159-kb-meta-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c159-kb-page .kb-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.c159-kb-page .kb-card-actions .btn.sm {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.c159-kb-page .kb-card-more { position: relative; }
+.c159-kb-page .kb-card-more > summary {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  list-style: none;
+  cursor: pointer;
+  color: var(--muted);
+}
+.c159-kb-page .kb-card-more > summary::-webkit-details-marker { display: none; }
+.c159-kb-page .kb-card-more > summary:hover,
+.c159-kb-page .kb-card-more[open] > summary {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.c159-kb-page .kb-card-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  min-width: 148px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+}
+.c159-kb-page .kb-card-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--ink-2);
+  text-align: left;
+}
+.c159-kb-page .kb-card-menu button:hover { background: var(--surface-3); color: var(--ink); }
+.c159-kb-page .kb-card-menu button.danger { color: var(--danger); }
+.c159-kb-page .kb-card-menu button.danger:hover { background: var(--danger-soft); }
+
+/* 知识库 172px 同尺寸骨架卡 */
+.c159-kb-skel {
+  box-sizing: border-box;
+  height: 172px;
+  padding: 14px 18px 14px 22px;
+  border-radius: 8px 13px 13px 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  grid-template-rows: 50px 34px 38px;
+  row-gap: 10px;
+  position: relative;
+}
+.c159-kb-skel::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  bottom: -1px;
+  width: 6px;
+  border-radius: 8px 0 0 8px;
+  background: var(--line-strong);
+}
+
+/* 记忆页签占位演示卡（仅在原型切换「记忆」Tab 时展示） */
+.c159-mem-demo {
+  padding: 24px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 12px;
+}
+
+
+/* ============================================================================
+   二、服务器管理页（Rack Blade & Telemetry Console · 定高 212px 机架三联遥测卡）
+   ============================================================================ */
+.page.c159-srv-page {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: 24px 28px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.page.c159-srv-page > * { flex-shrink: 0; }
+
+/* 服务器顶栏：严守 CR-075 无冗余解释副标题段 */
+.c159-srv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0;
+}
+.c159-srv-head .page-title {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+.c159-srv-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 36px;
+}
+.c159-srv-fleet {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.c159-fleet-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.c159-fleet-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.c159-fleet-dot.warn { background: var(--warning); }
+
+/* 响应式等宽机架栅格：2560px 为 4 列，1440px 为 3 列，1100px 为 2 列，≤720px 为 1 列 */
+.c159-srv-page .c075-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+@media (min-width: 2160px) {
+  .c159-srv-page .c075-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 1180px) {
+  .c159-srv-page .c075-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .c159-srv-page .c075-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 机架刀片遥测卡：定高 212px + 顶部机架金属微导轨条 + 三段固定轨道对齐 */
+.c159-srv-page .c075-host {
+  position: relative;
+  box-sizing: border-box;
+  height: 212px;
+  min-height: 212px;
+  max-height: 212px;
+  min-width: 0;
+  /* 精确算式：16(top) + 48(铭牌头) + 12(gap) + 78(三联遥测舱) + 10(gap) + 32(底栏) + 14(bottom) + 2(border) = 212px */
+  padding: 16px 16px 14px;
+  display: grid;
+  grid-template-rows: 48px 78px 32px;
+  row-gap: 11px;
+  gap: 11px 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color .14s var(--ease), box-shadow .14s var(--ease);
+}
+/* 机架刀片顶部双铆钉孔/状态微边饰，营造硬件机柜辨识度 */
+.c159-srv-page .c075-host::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--primary) 0%, var(--teal) 100%);
+  opacity: .78;
+}
+.c159-srv-page .c075-host.is-unsampled::before {
+  background: var(--line-strong);
+  opacity: .7;
+}
+.c159-srv-page .c075-host.is-highload::before {
+  background: linear-gradient(90deg, var(--warning) 0%, var(--danger) 100%);
+  opacity: .9;
+}
+.c159-srv-page .c075-host:hover {
+  border-color: var(--line-strong);
+  box-shadow: 0 8px 20px rgba(17, 24, 39, .07);
+}
+html[data-theme="dark"] .c159-srv-page .c075-host:hover {
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .38);
+}
+
+/* 第 1 段：机架铭牌头（48px）—— 官方 OS 铭牌 + 主机名/分组 + SSH 终端端点胶囊 */
+.c159-srv-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  min-width: 0;
+}
+.c159-os-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+.c159-os-wrap .c075-os-tile {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+}
+.c159-sample-led {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--success);
+  border: 2px solid var(--surface);
+}
+.c159-sample-led.idle {
+  background: var(--muted-2);
+}
+
+.c159-host-id {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+}
+.c159-host-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.c159-host-title b {
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 19px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c159-group-badge {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 18px;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  flex: 0 0 auto;
+}
+.c159-ssh-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.c159-ssh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c159-auth-tag {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.c159-host-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  margin-right: -4px;
+  opacity: .72;
+  transition: opacity .12s var(--ease);
+}
+.c159-srv-page .c075-host:hover .c159-host-acts,
+.c159-srv-page .c075-host:focus-within .c159-host-acts { opacity: 1; }
+.c159-host-acts .icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+/* 第 2 段：三联硬件遥测仪表舱（78px 固定高，CPU / 内存 / 磁盘 阈值变色水位计） */
+.c159-telemetry-pod {
+  box-sizing: border-box;
+  height: 78px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+}
+.c159-gauge {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 0 10px;
+}
+.c159-gauge:first-child { padding-left: 2px; }
+.c159-gauge:last-child { padding-right: 2px; }
+.c159-gauge + .c159-gauge { border-left: 1px solid var(--line); }
+
+.c159-gauge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--muted);
+  letter-spacing: .02em;
+}
+.c159-gauge-val {
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.c159-gauge.is-null .c159-gauge-val {
+  color: var(--muted-2);
+  font-weight: 500;
+}
+.c159-gauge.is-warn .c159-gauge-val { color: var(--warning); }
+.c159-gauge.is-crit .c159-gauge-val { color: var(--danger); }
+
+.c159-meter {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.c159-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width .2s var(--ease);
+}
+.c159-gauge.is-warn .c159-meter > i { background: var(--warning); }
+.c159-gauge.is-crit .c159-meter > i { background: var(--danger); }
+.c159-gauge.is-null .c159-meter {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--line) 0 6px,
+    transparent 6px 10px
+  );
+}
+
+/* 第 3 段：底栏（30px = 系统发行版 + 最近采样时戳 + 工作台进入微提示） */
+.c159-srv-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 30px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 11.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+.c159-srv-os-name {
+  font-weight: 500;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c159-srv-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+.c159-enter-hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+  opacity: 0;
+  transform: translateX(-3px);
+  transition: opacity .14s var(--ease), transform .14s var(--ease);
+}
+.c159-srv-page .c075-host:hover .c159-enter-hint {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+/* 服务器 212px 同尺寸骨架卡 */
+.c159-srv-skel {
+  box-sizing: border-box;
+  height: 212px;
+  padding: 16px 16px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  grid-template-rows: 48px 78px 32px;
+  row-gap: 11px;
+}
+
+/* 共用脉冲条、空/错误状态卡与评审底栏 */
+.c159-shimmer {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(100deg, var(--surface-3) 25%, var(--line-soft) 48%, var(--surface-3) 72%);
+  background-size: 220% 100%;
+  animation: c159-pulse 1.3s ease-in-out infinite;
+}
+@keyframes c159-pulse {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+.c159-state-card {
+  padding: 48px 24px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+}
+.c159-state-ico {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: var(--surface-3);
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.c159-state-ico.err { background: var(--danger-soft); color: var(--danger); }
+.c159-state-card b { font-size: 14.5px; font-weight: 600; color: var(--ink); }
+.c159-state-card p { font-size: 12.5px; color: var(--muted); max-width: 400px; line-height: 1.6; }
+.c159-state-acts { margin-top: 8px; display: flex; gap: 8px; }
+
+.c159-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.c159-demo-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.c159-demo-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.c159-demo-chip:hover { border-color: var(--line-strong); color: var(--ink); }
+.c159-demo-chip.on {
+  background: var(--primary-soft);
+  border-color: var(--primary-line);
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+
+/* 窄屏适配（≤720px） */
+@media (max-width: 720px) {
+  .page.c159-kb-page { padding: 0 14px 36px; gap: 12px; }
+  .c159-kb-tabs { margin: 0 -14px; padding: 0 14px; }
+  .page.c159-srv-page { padding: 16px 14px 36px; gap: 12px; }
+  .c159-kb-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .c159-srv-head { flex-direction: row !important; justify-content: space-between; align-items: center; gap: 10px; }
+  .c159-kb-toolbar, .c159-srv-toolbar { gap: 8px; }
+  .c159-kb-seg { width: 100%; height: auto; flex-wrap: wrap; }
+  .c159-kb-seg button { flex: 1 1 auto; justify-content: center; padding: 0 8px; white-space: nowrap; }
+  .c159-search { width: 100%; }
+  .c159-kb-total-pill, .c159-srv-fleet { margin-left: 0; }
+  .c159-kb-stamp { min-width: 68px; padding: 4px 8px; }
+  .c159-kb-grant-chips .tag:nth-child(n+3):not(.c159-more) { display: none; }
+}

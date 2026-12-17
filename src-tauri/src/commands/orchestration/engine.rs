@@ -23,8 +23,12 @@ fn acceptance_gate(node: &NodeRun) -> Option<bool> {
 
 pub fn edge_states(def: &FlowDefinition, nodes: &[NodeRun]) -> BTreeMap<String, String> {
     let by: BTreeMap<_, _> = nodes.iter().map(|n| (n.node_id.as_str(), n)).collect();
-    let parallel: std::collections::BTreeSet<_> = def.nodes.iter()
-        .filter(|node| node.is_parallel_branch()).map(|node| node.id.as_str()).collect();
+    let parallel: std::collections::BTreeSet<_> = def
+        .nodes
+        .iter()
+        .filter(|node| node.is_parallel_branch())
+        .map(|node| node.id.as_str())
+        .collect();
     def.edges
         .iter()
         .map(|edge| {
@@ -90,12 +94,20 @@ pub(super) fn is_return_entry(def: &FlowDefinition, node: &NodeRun) -> bool {
                 return false;
             };
             assignment["targetNodeId"].as_str() == Some(node.node_id.as_str())
-                && assignment["targetNodeIds"].as_array().is_some_and(|targets| {
-                    targets.iter().any(|target| target.as_str() == Some(node.node_id.as_str()))
-                })
-                && branch.config["reworkTargets"].as_array().is_some_and(|targets| {
-                    targets.iter().any(|target| target.as_str() == Some(node.node_id.as_str()))
-                })
+                && assignment["targetNodeIds"]
+                    .as_array()
+                    .is_some_and(|targets| {
+                        targets
+                            .iter()
+                            .any(|target| target.as_str() == Some(node.node_id.as_str()))
+                    })
+                && branch.config["reworkTargets"]
+                    .as_array()
+                    .is_some_and(|targets| {
+                        targets
+                            .iter()
+                            .any(|target| target.as_str() == Some(node.node_id.as_str()))
+                    })
                 && flow::return_target_allowed(def, branch, edge, &node.node_id)
         })
 }
@@ -110,7 +122,11 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
         let Some(spec) = def.nodes.iter().find(|n| n.id == node.node_id) else {
             continue;
         };
-        let incoming: Vec<_> = def.edges.iter().filter(|e| e.to == node.node_id && !e.is_return()).collect();
+        let incoming: Vec<_> = def
+            .edges
+            .iter()
+            .filter(|e| e.to == node.node_id && !e.is_return())
+            .collect();
         if spec.kind == "start" {
             moves.push(Move {
                 node_id: node.id.clone(),
@@ -165,7 +181,11 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
         }
         let (status, reason, output) = match spec.kind.as_str() {
             "join" if !spec.uses_execution_cli() => ("succeeded".into(), None, Some("{}".into())),
-            "human" => ("waiting_human".into(), Some("等待本机用户确认".into()), None),
+            "human" => (
+                "waiting_human".into(),
+                Some("等待本机用户确认".into()),
+                None,
+            ),
             "end" => (
                 cfg_str(&spec.config, "status", "succeeded").into(),
                 None,
@@ -220,7 +240,8 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
 }
 
 fn runs_profile(runs: &[NodeRun]) -> Value {
-    runs.iter().find(|node| node.node_id == "r02" && node.status == "succeeded")
+    runs.iter()
+        .find(|node| node.node_id == "r02" && node.status == "succeeded")
         .and_then(|node| node.output.as_deref())
         .and_then(|output| serde_json::from_str(output).ok())
         .unwrap_or_default()
@@ -240,7 +261,8 @@ fn system_output(
     match action {
         "checkpoint" => Ok(json!({"action":action,"output":output})),
         "source_manifest" => {
-            let scope = snapshots.get("__sourceScope")
+            let scope = snapshots
+                .get("__sourceScope")
                 .filter(|scope| scope["manifestHash"].as_str().is_some())
                 .ok_or("缺少已确认的源码清单")?;
             let mut manifest = json!({"action":action,"output":output,"manifestHash":scope["manifestHash"],"fileCount":scope["fileCount"],"excludedDirs":scope["excludedDirs"]});
@@ -254,26 +276,39 @@ fn system_output(
             }
             Ok(manifest)
         }
-        "reverse_profile" | "reverse_validate_requirements" | "reverse_validate_bundle" =>
-            super::reverse_default::system_output(node, snapshots, runs),
+        "reverse_profile" | "reverse_validate_requirements" | "reverse_validate_bundle" => {
+            super::reverse_default::system_output(node, snapshots, runs)
+        }
         "input_snapshot" => {
-            let frozen: Vec<_> = files.into_iter().flatten().map(|file| {
-                json!({"path":file["path"],"hash":file["hash"]})
-            }).collect();
+            let frozen: Vec<_> = files
+                .into_iter()
+                .flatten()
+                .map(|file| json!({"path":file["path"],"hash":file["hash"]}))
+                .collect();
             Ok(json!({"action":action,"output":output,"files":frozen}))
         }
         "require_input" => {
-            let by_id: BTreeMap<_, _> = runs.iter().map(|run| (run.node_id.as_str(), run)).collect();
+            let by_id: BTreeMap<_, _> =
+                runs.iter().map(|run| (run.node_id.as_str(), run)).collect();
             let mut visited = std::collections::BTreeSet::new();
             let mut pending = vec![node.id.as_str()];
             while let Some(target) = pending.pop() {
-                for edge in definition.edges.iter().filter(|edge| edge.to == target && edges[&edge.id] == "active") {
+                for edge in definition
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.to == target && edges[&edge.id] == "active")
+                {
                     if !visited.insert(edge.from.as_str()) {
                         continue;
                     }
                     if by_id.get(edge.from.as_str()).is_some_and(|run| {
-                        matches!(run.kind.as_str(), "exec" | "review" | "human" | "system" | "join")
-                            && run.output.as_deref().is_some_and(|text| !matches!(text.trim(), "" | "{}"))
+                        matches!(
+                            run.kind.as_str(),
+                            "exec" | "review" | "human" | "system" | "join"
+                        ) && run
+                            .output
+                            .as_deref()
+                            .is_some_and(|text| !matches!(text.trim(), "" | "{}"))
                     }) {
                         return Ok(json!({"action":action,"output":output,"fileCount":file_count}));
                     }
@@ -304,10 +339,21 @@ pub fn outcome(nodes: &[NodeRun]) -> Option<&'static str> {
     if nodes.iter().any(|n| n.status == "cancelled") {
         return Some("cancelled");
     }
-    if nodes
+    let automatic_reverse_partial = nodes.iter().any(|node| {
+        node.node_id == "extract"
+            && node.config["candidateMode"] == "auto-register"
+            && node.config["resultAction"] == "register-requirements"
+            && node.artifact.as_ref().is_some_and(|artifact| {
+                artifact["automaticReconcile"]["state"] == "partial"
+                    || artifact["registrationState"] == "not_applicable"
+            })
+    });
+    let end_succeeded = nodes
         .iter()
-        .any(|n| n.kind == "end" && n.status == "succeeded")
-    {
+        .any(|node| node.kind == "end" && node.status == "succeeded");
+    if automatic_reverse_partial && end_succeeded {
+        Some("partial")
+    } else if end_succeeded {
         Some("succeeded")
     } else {
         Some("failed")
@@ -423,6 +469,25 @@ mod tests {
         );
         acceptance.artifact = Some(json!({"acceptance":{"status":"passed","complete":true}}));
         assert_eq!(edge_states(&g, &[acceptance, next])["0"], "active");
+    }
+
+    #[test]
+    fn automatic_reverse_partial_requires_v6_receipt_and_completed_end() {
+        let mut extract = node("extract", "exec", "succeeded");
+        extract.config = json!({
+            "candidateMode":"auto-register",
+            "resultAction":"register-requirements"
+        });
+        extract.artifact = Some(json!({"automaticReconcile":{"state":"partial"}}));
+        let end = node("end", "end", "succeeded");
+        assert_eq!(outcome(&[extract.clone(), end.clone()]), Some("partial"));
+
+        extract.config["candidateMode"] = json!("review-before-acceptance");
+        assert_eq!(outcome(&[extract.clone(), end.clone()]), Some("succeeded"));
+
+        extract.config["candidateMode"] = json!("auto-register");
+        let unfinished = node("end", "end", "skipped");
+        assert_eq!(outcome(&[extract, unfinished]), Some("failed"));
     }
 
     #[test]

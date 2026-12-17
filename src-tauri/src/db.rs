@@ -15,6 +15,17 @@ static DB_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 /// LLD-CR060 的跨进程约定一致；足以覆盖知识库快照发布的短暂持锁。
 pub const BUSY_TIMEOUT_MS: u64 = 5000;
 
+/// CR-163：结构迁移代数，保存在 SQLite 内置 `PRAGMA user_version` 中。
+///
+/// 启动期曾把全部 `CREATE/ALTER/UPDATE` 逐条执行，每条语句在 WAL 下都会独立提交并
+/// 触发一次 `FlushFileBuffers`；新库冷启动仅开库阶段实测 8.29s～36.48s。现在记录代数，
+/// 已升级的库直接跳过整套结构迁移，只为「新库 / 升级」保留一次完整执行。
+///
+/// **任何新增或修改 `migrate()`、`deployment::migrate`、`knowledge::{entities,auto,compile,
+/// compile_host}::migrate` 的 DDL 或一次性回填后，必须递增 `SCHEMA_VERSION`**，否则已升级
+/// 的库会跳过新迁移，导致运行期缺表/缺列。
+pub const SCHEMA_VERSION: i64 = 1;
+
 /// BUG-046：是否可识别的并发写冲突。SQLite 的 busy/snapshot 两类扩展码都归到这里，
 /// 供上层给出「可直接重试」的提示，而不是伪装成配置损坏。
 pub fn is_busy_error(error: &str) -> bool {
@@ -27,30 +38,54 @@ pub fn is_busy_error(error: &str) -> bool {
 
 /// 打开（或创建）数据库并执行迁移。多线程共享一个连接（rusqlite 单写者足够）。
 pub fn init(path: &Path) -> Result<(), String> {
-    init_connection(path,true)
+    init_connection(path, true)
 }
 /// MCP clients attach to the live desktop DB; they do not own its workers and
 /// must never mark the desktop's in-flight snapshot/publication interrupted.
-pub(crate) fn init_client(path:&Path)->Result<(),String>{init_connection(path,false)}
-fn init_connection(path:&Path,recover:bool)->Result<(),String>{
+pub(crate) fn init_client(path: &Path) -> Result<(), String> {
+    init_connection(path, false)
+}
+fn init_connection(path: &Path, recover: bool) -> Result<(), String> {
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
     // BUG-046：知识库后台经 knowledge_connection() 另开连接写同一 WAL 库，与共享主连接
     // 真正并发。SQLite 默认 busy_timeout=0，任何锁等待都会立即放弃并报 database is locked。
     // 取值与 MCP 连接（ai_tools.rs）及跨进程约定（LLD-CR060）一致。
     conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
         .map_err(|e| e.to_string())?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+    // CR-163：`synchronous=NORMAL` 在 WAL 下仍保证事务原子性与进程崩溃后可恢复，
+    // 但不再对每次提交调用 `FlushFileBuffers`。这是冷启动开库从「秒级」回到「毫秒级」的关键。
+    // `temp_store=MEMORY` 让排序/临时表不进磁盘；`mmap_size` 减少大索引查询的 read 次数。
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;
+         PRAGMA mmap_size = 67108864;",
+    )
+    .map_err(|e| e.to_string())?;
+
+    // CR-163：结构迁移按代数门控。已升级的库不再重跑数百条 DDL 与全表回填 UPDATE。
+    let applied: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    migrate(&conn)?;
-    crate::commands::servers::deployment::migrate(&conn)?;
-    crate::commands::servers::deployment::recover_after_restart(&conn)?;
+    if applied < SCHEMA_VERSION {
+        migrate(&conn)?;
+        crate::commands::servers::deployment::migrate(&conn)?;
+        crate::commands::knowledge::entities::migrate(&conn)?;
+        crate::commands::knowledge::auto::migrate(&conn)?;
+        // CR-117：编纂候选账本与发布 journal（幂等建表；不改动已有 user/知识表）。
+        crate::commands::knowledge::compile::migrate(&conn)?;
+        crate::commands::knowledge::compile_host::migrate(&conn)?;
+        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+            .map_err(|e| e.to_string())?;
+    }
+
+    // 以下迁移内含「上次进程中断状态回收」，必须每次启动都执行（即使结构已是最新）。
+    // 两者内部均为 `CREATE ... IF NOT EXISTS` + 幂等 UPDATE，在 NORMAL 下成本可忽略。
     crate::commands::knowledge::performance::migrate(&conn)?;
     crate::commands::knowledge::snapshot::migrate(&conn)?;
-    crate::commands::knowledge::entities::migrate(&conn)?;
-    crate::commands::knowledge::auto::migrate(&conn)?;
-    // CR-117：编纂候选账本与发布 journal（幂等建表；不改动已有 user/知识表）。
-    crate::commands::knowledge::compile::migrate(&conn)?;
-    crate::commands::knowledge::compile_host::migrate(&conn)?;
+    crate::commands::servers::deployment::recover_after_restart(&conn)?;
     if recover {
         crate::commands::knowledge::performance::recover_interrupted(&conn)?;
         crate::commands::knowledge::snapshot::recover_interrupted(&conn)?;
@@ -65,11 +100,15 @@ fn init_connection(path:&Path,recover:bool)->Result<(),String>{
 /// Attach a previously authenticated read-only stdio connection without
 /// migrations, recovery or opening a second database.
 pub(crate) fn attach_consumer_stdio(conn: Connection) -> Result<(), String> {
-    let mut active=CONN.lock().map_err(|e|e.to_string())?;
-    if active.is_some() || !conn.is_readonly(rusqlite::DatabaseName::Main).map_err(|e|e.to_string())? {
+    let mut active = CONN.lock().map_err(|e| e.to_string())?;
+    if active.is_some()
+        || !conn
+            .is_readonly(rusqlite::DatabaseName::Main)
+            .map_err(|e| e.to_string())?
+    {
         return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());
     }
-    *active=Some(conn);
+    *active = Some(conn);
     Ok(())
 }
 
@@ -85,13 +124,20 @@ pub fn data_dir() -> Result<std::path::PathBuf, String> {
 /// Knowledge workers use bounded admission before opening this connection.
 /// Other business commands keep the existing shared connection unchanged.
 pub fn knowledge_connection() -> Result<Connection, String> {
-    let path = DB_PATH.lock().map_err(|_| "数据库路径锁不可用")?
-        .clone().ok_or("db not initialized")?;
-    let conn = Connection::open_with_flags(path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    let path = DB_PATH
+        .lock()
+        .map_err(|_| "数据库路径锁不可用")?
+        .clone()
+        .ok_or("db not initialized")?;
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_millis(250))
         .map_err(|e| e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_millis(250)).map_err(|e| e.to_string())?;
-    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA cache_size=-8192;").map_err(|e| e.to_string())?;
+    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA cache_size=-8192;")
+        .map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -133,6 +179,10 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             PRIMARY KEY (projectId, entityId),
             UNIQUE (projectId, sourceUri)
         );
+        -- CR-163：项目卡片的需求进度统计（按项目 + 类型 + 状态聚合）改为单条 SQL，
+        -- 需要覆盖索引避免每个项目回表扫描全部需求节点。
+        CREATE INDEX IF NOT EXISTS idx_requirement_index_proj_type_status
+            ON requirement_index(projectId, type, status);
 
         -- 知识库与条目索引
         CREATE TABLE IF NOT EXISTS knowledge_library (
@@ -445,7 +495,9 @@ fn migrate_cr063_session_page_index(conn: &Connection) -> Result<(), String> {
 /// CR-065：会话置顶字段与索引重建（DB-CR064）。幂等：列已存在则跳过 ALTER，索引已含 pinnedAt 则跳过重建。
 fn migrate_cr065_session_pin(conn: &Connection) -> Result<(), String> {
     let has_column: bool = {
-        let mut stmt = conn.prepare("PRAGMA table_info(session)").map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(session)")
+            .map_err(|e| e.to_string())?;
         let names: Vec<String> = stmt
             .query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
@@ -454,8 +506,11 @@ fn migrate_cr065_session_pin(conn: &Connection) -> Result<(), String> {
         names.iter().any(|name| name == "pinnedAt")
     };
     if !has_column {
-        conn.execute("ALTER TABLE session ADD COLUMN pinnedAt INTEGER NOT NULL DEFAULT 0", [])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "ALTER TABLE session ADD COLUMN pinnedAt INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
     }
 
     let index_fresh: i64 = conn
@@ -482,7 +537,9 @@ fn migrate_cr065_session_pin(conn: &Connection) -> Result<(), String> {
 /// CR-072：项目管理／知识库／服务器扩展字段（DB-CR072）。纯增量 ALTER，幂等可重复执行。
 fn migrate_cr072(conn: &Connection) -> Result<(), String> {
     fn columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
-        let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table)).map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info({})", table))
+            .map_err(|e| e.to_string())?;
         let names = stmt
             .query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
@@ -503,15 +560,27 @@ fn migrate_cr072(conn: &Connection) -> Result<(), String> {
     }
     let kb_cols = columns(conn, "knowledge_library")?;
     if !kb_cols.iter().any(|n| n == "owner") {
-        batch.push_str("ALTER TABLE knowledge_library ADD COLUMN owner TEXT NOT NULL DEFAULT '';\n");
+        batch
+            .push_str("ALTER TABLE knowledge_library ADD COLUMN owner TEXT NOT NULL DEFAULT '';\n");
     }
     if !kb_cols.iter().any(|n| n == "description") {
-        batch.push_str("ALTER TABLE knowledge_library ADD COLUMN description TEXT NOT NULL DEFAULT '';\n");
+        batch.push_str(
+            "ALTER TABLE knowledge_library ADD COLUMN description TEXT NOT NULL DEFAULT '';\n",
+        );
     }
     let host_cols = columns(conn, "server_host")?;
-    for (col, def) in [("os", "TEXT"), ("lastSeenAt", "INTEGER"), ("cpuPct", "REAL"), ("memPct", "REAL"), ("diskPct", "REAL")] {
+    for (col, def) in [
+        ("os", "TEXT"),
+        ("lastSeenAt", "INTEGER"),
+        ("cpuPct", "REAL"),
+        ("memPct", "REAL"),
+        ("diskPct", "REAL"),
+    ] {
         if !host_cols.iter().any(|n| n == col) {
-            batch.push_str(&format!("ALTER TABLE server_host ADD COLUMN {} {};\n", col, def));
+            batch.push_str(&format!(
+                "ALTER TABLE server_host ADD COLUMN {} {};\n",
+                col, def
+            ));
         }
     }
     if !batch.is_empty() {
@@ -592,9 +661,13 @@ fn migrate_cr058_model_probe(conn: &Connection) -> Result<(), String> {
 
 /// CR-085：供应商精确API模式与排序，兼容迁移且仅首次回填。
 fn migrate_cr085_provider_metadata(conn: &Connection) -> Result<(), String> {
-    let cols: Vec<String> = conn.prepare("PRAGMA table_info(provider)").map_err(|e| e.to_string())?
-        .query_map([], |r| r.get(1)).map_err(|e| e.to_string())?
-        .collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(provider)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     if !cols.iter().any(|c| c == "apiMode") {
         tx.execute_batch("ALTER TABLE provider ADD COLUMN apiMode TEXT NOT NULL DEFAULT ''; UPDATE provider SET apiMode=CASE WHEN protocol='anthropic' THEN 'Anthropic' ELSE 'Chat' END;")
@@ -609,8 +682,13 @@ fn migrate_cr085_provider_metadata(conn: &Connection) -> Result<(), String> {
 
 /// CR-059：模型配置与生图（DB-CR059）。幂等 ALTER / CREATE。
 fn migrate_cr059_model_config(conn: &Connection) -> Result<(), String> {
-    let key_cols: Vec<String> = conn.prepare("PRAGMA table_info(provider_key)").map_err(|e| e.to_string())?
-        .query_map([], |row| row.get::<_, String>(1)).map_err(|e| e.to_string())?.filter_map(Result::ok).collect();
+    let key_cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(provider_key)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
     let mut batch = String::new();
     if !key_cols.iter().any(|n| n == "protocol") {
         batch.push_str("ALTER TABLE provider_key ADD COLUMN protocol TEXT NOT NULL DEFAULT '';");
@@ -624,15 +702,22 @@ fn migrate_cr059_model_config(conn: &Connection) -> Result<(), String> {
     if !key_cols.iter().any(|n| n == "probedAt") {
         batch.push_str("ALTER TABLE provider_key ADD COLUMN probedAt INTEGER;");
     }
-    let model_cols: Vec<String> = conn.prepare("PRAGMA table_info(model)").map_err(|e| e.to_string())?
-        .query_map([], |row| row.get::<_, String>(1)).map_err(|e| e.to_string())?.filter_map(Result::ok).collect();
+    let model_cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(model)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
     if !model_cols.iter().any(|n| n == "sortOrder") {
         batch.push_str("ALTER TABLE model ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0;");
     }
     batch.push_str(
         "CREATE TABLE IF NOT EXISTS image_gen_config (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, orderJson TEXT NOT NULL DEFAULT '[]', defaultsJson TEXT NOT NULL DEFAULT '{}', outputDir TEXT NOT NULL DEFAULT 'generated-images', updatedAt INTEGER NOT NULL);",
     );
-    if !batch.is_empty() { conn.execute_batch(&batch).map_err(|e| e.to_string())?; }
+    if !batch.is_empty() {
+        conn.execute_batch(&batch).map_err(|e| e.to_string())?;
+    }
     // 历史模型按创建顺序补齐排序序号（仅在全部为 0 时执行一次）。
     conn.execute(
         "UPDATE model SET sortOrder = (SELECT COUNT(*) FROM model m2 WHERE m2.providerId = model.providerId AND m2.createdAt <= model.createdAt)
@@ -643,28 +728,62 @@ fn migrate_cr059_model_config(conn: &Connection) -> Result<(), String> {
 }
 
 fn migrate_mcp_oauth(conn: &Connection) -> Result<(), String> {
-    let columns: Vec<String> = conn.prepare("PRAGMA table_info(mcp_server)").map_err(|e| e.to_string())?
-        .query_map([], |row| row.get::<_, String>(1)).map_err(|e| e.to_string())?.filter_map(Result::ok).collect();
+    let columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(mcp_server)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
     let mut batch = String::new();
-    if !columns.iter().any(|name| name == "authStatus") { batch.push_str("ALTER TABLE mcp_server ADD COLUMN authStatus TEXT NOT NULL DEFAULT 'unauthenticated';\n"); }
-    if !columns.iter().any(|name| name == "authCredentialRef") { batch.push_str("ALTER TABLE mcp_server ADD COLUMN authCredentialRef TEXT;\n"); }
-    if !columns.iter().any(|name| name == "authServerMetadataJson") { batch.push_str("ALTER TABLE mcp_server ADD COLUMN authServerMetadataJson TEXT;\n"); }
-    if !columns.iter().any(|name| name == "authRevision") { batch.push_str("ALTER TABLE mcp_server ADD COLUMN authRevision INTEGER NOT NULL DEFAULT 0;\n"); }
-    if !columns.iter().any(|name| name == "authMode") { batch.push_str("ALTER TABLE mcp_server ADD COLUMN authMode TEXT NOT NULL DEFAULT 'oauth';\n"); }
-    if !columns.iter().any(|name| name == "allowInsecureLocalTls") { batch.push_str("ALTER TABLE mcp_server ADD COLUMN allowInsecureLocalTls INTEGER NOT NULL DEFAULT 0;\n"); }
-    if !batch.is_empty() { conn.execute_batch(&batch).map_err(|e| e.to_string())?; }
+    if !columns.iter().any(|name| name == "authStatus") {
+        batch.push_str("ALTER TABLE mcp_server ADD COLUMN authStatus TEXT NOT NULL DEFAULT 'unauthenticated';\n");
+    }
+    if !columns.iter().any(|name| name == "authCredentialRef") {
+        batch.push_str("ALTER TABLE mcp_server ADD COLUMN authCredentialRef TEXT;\n");
+    }
+    if !columns.iter().any(|name| name == "authServerMetadataJson") {
+        batch.push_str("ALTER TABLE mcp_server ADD COLUMN authServerMetadataJson TEXT;\n");
+    }
+    if !columns.iter().any(|name| name == "authRevision") {
+        batch.push_str(
+            "ALTER TABLE mcp_server ADD COLUMN authRevision INTEGER NOT NULL DEFAULT 0;\n",
+        );
+    }
+    if !columns.iter().any(|name| name == "authMode") {
+        batch.push_str(
+            "ALTER TABLE mcp_server ADD COLUMN authMode TEXT NOT NULL DEFAULT 'oauth';\n",
+        );
+    }
+    if !columns.iter().any(|name| name == "allowInsecureLocalTls") {
+        batch.push_str(
+            "ALTER TABLE mcp_server ADD COLUMN allowInsecureLocalTls INTEGER NOT NULL DEFAULT 0;\n",
+        );
+    }
+    if !batch.is_empty() {
+        conn.execute_batch(&batch).map_err(|e| e.to_string())?;
+    }
     conn.execute_batch("CREATE TABLE IF NOT EXISTS mcp_auth_attempt (id TEXT PRIMARY KEY,mcpServerId TEXT NOT NULL,stateHash TEXT NOT NULL,pkceChallenge TEXT NOT NULL,redirectUri TEXT NOT NULL,authorizationServer TEXT,expiresAt INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS idx_mcp_auth_attempt_expiry ON mcp_auth_attempt(mcpServerId,status,expiresAt);").map_err(|e| e.to_string())?;
     // 启动回收：内存中的 verifier 与 loopback 监听随进程消失，残留 pending 不可恢复。
     let now = now_ms_static();
-    conn.execute("UPDATE mcp_auth_attempt SET status='expired', updatedAt=?1 WHERE status='pending'", [now]).map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE mcp_auth_attempt SET status='expired', updatedAt=?1 WHERE status='pending'",
+        [now],
+    )
+    .map_err(|e| e.to_string())?;
     conn.execute("UPDATE mcp_server SET authStatus='unauthenticated', authRevision=authRevision+1 WHERE authStatus='pending'", []).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn now_ms_static() -> i64 { chrono::Utc::now().timestamp_millis() }
+fn now_ms_static() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
 
-fn migrate_session_feature_binding(conn: &Connection) -> Result<(), String> {    let columns: Vec<String> = {
-        let mut statement = conn.prepare("PRAGMA table_info(session)").map_err(|e| e.to_string())?;
+fn migrate_session_feature_binding(conn: &Connection) -> Result<(), String> {
+    let columns: Vec<String> = {
+        let mut statement = conn
+            .prepare("PRAGMA table_info(session)")
+            .map_err(|e| e.to_string())?;
         let names = statement
             .query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
@@ -776,7 +895,9 @@ fn migrate_cr051_display_icons(conn: &Connection) -> Result<(), String> {
 /// 幂等：逐列检查后追加，重跑不重复加列（模式同 migrate_session_feature_binding）。
 fn migrate_cr037_native_binding(conn: &Connection) -> Result<(), String> {
     let columns: Vec<String> = {
-        let mut statement = conn.prepare("PRAGMA table_info(session)").map_err(|e| e.to_string())?;
+        let mut statement = conn
+            .prepare("PRAGMA table_info(session)")
+            .map_err(|e| e.to_string())?;
         let names = statement
             .query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
@@ -798,7 +919,9 @@ fn migrate_cr037_native_binding(conn: &Connection) -> Result<(), String> {
         batch.push_str("ALTER TABLE session ADD COLUMN nativeGrantRevision INTEGER;\n");
     }
     if !columns.iter().any(|name| name == "nativeBindingRevision") {
-        batch.push_str("ALTER TABLE session ADD COLUMN nativeBindingRevision INTEGER NOT NULL DEFAULT 0;\n");
+        batch.push_str(
+            "ALTER TABLE session ADD COLUMN nativeBindingRevision INTEGER NOT NULL DEFAULT 0;\n",
+        );
     }
     if !columns.iter().any(|name| name == "nativeConfirmedTurnId") {
         batch.push_str("ALTER TABLE session ADD COLUMN nativeConfirmedTurnId TEXT;\n");
@@ -843,8 +966,10 @@ fn migrate_cr037_native_binding(conn: &Connection) -> Result<(), String> {
         return Err("CR-037 迁移前置缺失：表 project_library_grant 不存在".to_string());
     }
     if !grant_columns.iter().any(|name| name == "revision") {
-        conn.execute_batch("ALTER TABLE project_library_grant ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;")
-            .map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "ALTER TABLE project_library_grant ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -887,9 +1012,14 @@ mod tests {
             )
             .is_err());
         // 软删除后不在部分索引覆盖的查询结果中
-        conn.execute("UPDATE schedule_event SET deletedAt=1 WHERE id='e1'", []).unwrap();
+        conn.execute("UPDATE schedule_event SET deletedAt=1 WHERE id='e1'", [])
+            .unwrap();
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM schedule_event WHERE deletedAt IS NULL", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM schedule_event WHERE deletedAt IS NULL",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(count, 0);
         // 待办默认未完成；message 时间索引存在
@@ -899,7 +1029,9 @@ mod tests {
         )
         .unwrap();
         let done: i64 = conn
-            .query_row("SELECT done FROM schedule_todo WHERE id='t1'", [], |r| r.get(0))
+            .query_row("SELECT done FROM schedule_todo WHERE id='t1'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(done, 0);
         let idx: i64 = conn
@@ -925,12 +1057,24 @@ mod tests {
         migrate_cr065_session_pin(&conn).unwrap();
 
         let has: i64 = conn
-            .query_row("SELECT COUNT(*) FROM pragma_table_info('session') WHERE name='pinnedAt'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('session') WHERE name='pinnedAt'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(has, 1, "pinnedAt 字段应存在且只添加一次");
 
-        conn.execute("INSERT INTO session (id, title, updatedAt) VALUES ('a','a',1)", []).unwrap();
-        let pinned: i64 = conn.query_row("SELECT pinnedAt FROM session WHERE id='a'", [], |r| r.get(0)).unwrap();
+        conn.execute(
+            "INSERT INTO session (id, title, updatedAt) VALUES ('a','a',1)",
+            [],
+        )
+        .unwrap();
+        let pinned: i64 = conn
+            .query_row("SELECT pinnedAt FROM session WHERE id='a'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         assert_eq!(pinned, 0, "旧行默认未置顶");
 
         let fresh: i64 = conn
@@ -950,7 +1094,10 @@ mod tests {
             .unwrap()
             .filter_map(|r| r.ok())
             .collect();
-        assert!(!detail.iter().any(|d| d.contains("TEMP B-TREE")), "plan: {detail:?}");
+        assert!(
+            !detail.iter().any(|d| d.contains("TEMP B-TREE")),
+            "plan: {detail:?}"
+        );
     }
 
     #[test]
@@ -1005,17 +1152,32 @@ mod tests {
              );
              INSERT INTO session (id, projectId, title, draft, createdAt, updatedAt)
              VALUES ('old','p1','旧会话','',1,1);",
-        ).unwrap();
+        )
+        .unwrap();
         migrate_session_feature_binding(&conn).unwrap();
-        let (role, feature): (String, Option<String>) = conn.query_row(
-            "SELECT sessionRole, featureId FROM session WHERE id='old'", [], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
+        let (role, feature): (String, Option<String>) = conn
+            .query_row(
+                "SELECT sessionRole, featureId FROM session WHERE id='old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
         assert_eq!(role, "ordinary");
         assert_eq!(feature, None);
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM session", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM session", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
         // Re-running the migration must be idempotent.
         migrate_session_feature_binding(&conn).unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM session", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM session", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -1049,7 +1211,10 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .unwrap();
-        assert_eq!((ref_, compat, grant_rev, bind_rev, turn), (None, None, None, 0, None));
+        assert_eq!(
+            (ref_, compat, grant_rev, bind_rev, turn),
+            (None, None, None, 0, None)
+        );
         let grant_rev: i64 = conn
             .query_row("SELECT revision FROM project_library_grant WHERE projectId='p1' AND libraryId='kb1'", [], |r| r.get(0))
             .unwrap();
@@ -1076,18 +1241,36 @@ mod tests {
         migrate_cr037_native_binding(&conn).unwrap();
         let cols: Vec<String> = {
             let mut statement = conn.prepare("PRAGMA table_info(session)").unwrap();
-            statement.query_map([], |row| row.get::<_, String>(1)).unwrap().filter_map(Result::ok).collect()
+            statement
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .filter_map(Result::ok)
+                .collect()
         };
-        for name in ["nativeThreadRef", "nativeCompatibilityKey", "nativeGrantRevision", "nativeBindingRevision", "nativeConfirmedTurnId"] {
-            assert_eq!(cols.iter().filter(|c| c == &name).count(), 1, "列 {} 不应重复", name);
+        for name in [
+            "nativeThreadRef",
+            "nativeCompatibilityKey",
+            "nativeGrantRevision",
+            "nativeBindingRevision",
+            "nativeConfirmedTurnId",
+        ] {
+            assert_eq!(
+                cols.iter().filter(|c| c == &name).count(),
+                1,
+                "列 {} 不应重复",
+                name
+            );
         }
         // 前置表缺失时报错，不静默通过
         let empty = Connection::open_in_memory().unwrap();
         assert!(migrate_cr037_native_binding(&empty).is_err());
         // 会话删除时轮次记录级联删除
-        conn.execute("DELETE FROM session WHERE id='old'", []).unwrap();
+        conn.execute("DELETE FROM session WHERE id='old'", [])
+            .unwrap();
         assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM execution_session_turn", [], |r| r.get::<_, i64>(0)).unwrap(),
+            conn.query_row("SELECT COUNT(*) FROM execution_session_turn", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
             0
         );
     }
@@ -1097,12 +1280,27 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE mcp_server (id TEXT PRIMARY KEY,name TEXT NOT NULL,transport TEXT NOT NULL,command TEXT,argsJson TEXT,envJson TEXT,url TEXT,enabled INTEGER NOT NULL DEFAULT 1,toolsJson TEXT,createdAt INTEGER NOT NULL); INSERT INTO mcp_server (id,name,transport,createdAt) VALUES ('m1','测试','http',1);").unwrap();
         migrate_mcp_oauth(&conn).unwrap();
-        let status: String = conn.query_row("SELECT authStatus FROM mcp_server WHERE id='m1'", [], |r| r.get(0)).unwrap();
+        let status: String = conn
+            .query_row("SELECT authStatus FROM mcp_server WHERE id='m1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         assert_eq!(status, "unauthenticated");
         conn.execute("INSERT INTO mcp_auth_attempt (id,mcpServerId,stateHash,pkceChallenge,redirectUri,expiresAt,status,createdAt,updatedAt) VALUES ('a1','m1','h','c','http://127.0.0.1:1/callback',2,'pending',1,1)", []).unwrap();
         migrate_mcp_oauth(&conn).unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM mcp_auth_attempt", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
-        let columns: Vec<String> = conn.prepare("PRAGMA table_info(mcp_server)").unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap().filter_map(Result::ok).collect();
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM mcp_auth_attempt", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        let columns: Vec<String> = conn
+            .prepare("PRAGMA table_info(mcp_server)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
         assert!(columns.iter().any(|name| name == "authStatus"));
     }
     #[test]
@@ -1110,12 +1308,29 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE mcp_server (id TEXT PRIMARY KEY,name TEXT NOT NULL,transport TEXT NOT NULL,command TEXT,argsJson TEXT,envJson TEXT,url TEXT,enabled INTEGER NOT NULL DEFAULT 1,toolsJson TEXT,createdAt INTEGER NOT NULL); INSERT INTO mcp_server (id,name,transport,createdAt) VALUES ('m1','测试','http',1);").unwrap();
         migrate_mcp_oauth(&conn).unwrap();
-        conn.execute("UPDATE mcp_server SET authStatus='pending' WHERE id='m1'", []).unwrap();
+        conn.execute(
+            "UPDATE mcp_server SET authStatus='pending' WHERE id='m1'",
+            [],
+        )
+        .unwrap();
         conn.execute("INSERT INTO mcp_auth_attempt (id,mcpServerId,stateHash,pkceChallenge,redirectUri,expiresAt,status,createdAt,updatedAt) VALUES ('a1','m1','h','c','http://127.0.0.1:1/callback',9999999999999,'pending',1,1)", []).unwrap();
         // 重启后内存 verifier 丢失，残留 pending 必须被回收。
         migrate_mcp_oauth(&conn).unwrap();
-        assert_eq!(conn.query_row("SELECT status FROM mcp_auth_attempt WHERE id='a1'", [], |r| r.get::<_, String>(0)).unwrap(), "expired");
-        assert_eq!(conn.query_row("SELECT authStatus FROM mcp_server WHERE id='m1'", [], |r| r.get::<_, String>(0)).unwrap(), "unauthenticated");
+        assert_eq!(
+            conn.query_row(
+                "SELECT status FROM mcp_auth_attempt WHERE id='a1'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "expired"
+        );
+        assert_eq!(
+            conn.query_row("SELECT authStatus FROM mcp_server WHERE id='m1'", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "unauthenticated"
+        );
     }
 
     #[test]
@@ -1142,12 +1357,19 @@ mod tests {
         migrate_cr051_display_icons(&conn).unwrap();
         let columns: Vec<String> = {
             let mut statement = conn.prepare("PRAGMA table_info(project)").unwrap();
-            statement.query_map([], |row| row.get::<_, String>(1)).unwrap().filter_map(Result::ok).collect()
+            statement
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .filter_map(Result::ok)
+                .collect()
         };
         assert_eq!(columns.iter().filter(|name| name == &"icon").count(), 1);
         // 显式赋值后可读回。
-        conn.execute("UPDATE project SET icon='briefcase' WHERE id='p1'", []).unwrap();
-        let icon: String = conn.query_row("SELECT icon FROM project WHERE id='p1'", [], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE project SET icon='briefcase' WHERE id='p1'", [])
+            .unwrap();
+        let icon: String = conn
+            .query_row("SELECT icon FROM project WHERE id='p1'", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(icon, "briefcase");
         // 前置表缺失时迁移必须报错，不静默通过。
         let empty = Connection::open_in_memory().unwrap();
@@ -1171,13 +1393,21 @@ mod tests {
         .unwrap();
         migrate_session_runner(&conn).unwrap();
         let runner: String = conn
-            .query_row("SELECT runner FROM session WHERE id='old'", [], |r| r.get(0))
+            .query_row("SELECT runner FROM session WHERE id='old'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(runner, "cli", "旧行必须默认 cli，不得改变既有行为");
         // 新插入行不指定 runner 时同样默认 cli
-        conn.execute("INSERT INTO session (id, title, createdAt, updatedAt) VALUES ('new','新会话',2,2)", []).unwrap();
+        conn.execute(
+            "INSERT INTO session (id, title, createdAt, updatedAt) VALUES ('new','新会话',2,2)",
+            [],
+        )
+        .unwrap();
         let runner: String = conn
-            .query_row("SELECT runner FROM session WHERE id='new'", [], |r| r.get(0))
+            .query_row("SELECT runner FROM session WHERE id='new'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(runner, "cli");
     }
@@ -1200,16 +1430,26 @@ mod tests {
         migrate_session_runner(&conn).unwrap();
         migrate_session_runner(&conn).unwrap();
         let (count, runner): (i64, String) = conn
-            .query_row("SELECT COUNT(*), MAX(runner) FROM session", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row("SELECT COUNT(*), MAX(runner) FROM session", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!(count, 1);
         assert_eq!(runner, "cli");
         // 列不重复
         let cols: Vec<String> = {
             let mut statement = conn.prepare("PRAGMA table_info(session)").unwrap();
-            statement.query_map([], |row| row.get::<_, String>(1)).unwrap().filter_map(Result::ok).collect()
+            statement
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .filter_map(Result::ok)
+                .collect()
         };
-        assert_eq!(cols.iter().filter(|name| name == &"runner").count(), 1, "runner 列不应重复");
+        assert_eq!(
+            cols.iter().filter(|name| name == &"runner").count(),
+            1,
+            "runner 列不应重复"
+        );
         assert!(cols.iter().any(|name| name == "runner"));
     }
 
@@ -1227,14 +1467,72 @@ mod tests {
         )
         .unwrap();
         migrate_session_runner(&conn).unwrap();
-        conn.execute("INSERT INTO session (id, title, createdAt, updatedAt) VALUES ('r','会话',1,1)", []).unwrap();
-        assert!(conn
-            .execute("UPDATE session SET runner='bogus'", [])
-            .is_err(), "runner='bogus' 必须被 CHECK 拒绝");
+        conn.execute(
+            "INSERT INTO session (id, title, createdAt, updatedAt) VALUES ('r','会话',1,1)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute("UPDATE session SET runner='bogus'", [])
+                .is_err(),
+            "runner='bogus' 必须被 CHECK 拒绝"
+        );
         // 合法取值可以写入
         conn.execute("INSERT INTO session (id, title, createdAt, updatedAt, runner) VALUES ('p','平台会话',1,1,'platform')", []).unwrap();
-        let runner: String = conn.query_row("SELECT runner FROM session WHERE id='p'", [], |r| r.get(0)).unwrap();
+        let runner: String = conn
+            .query_row("SELECT runner FROM session WHERE id='p'", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(runner, "platform");
     }
 
+    /// CR-163：结构迁移代数门控必须「首次执行、二次跳过」，且新增的统计覆盖索引确实建立。
+    #[test]
+    fn cr163_schema_version_gate_skips_second_migration() {
+        let path = std::env::temp_dir().join(format!(
+            "nestcraft-cr163-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
+                .unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+            let fresh: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(fresh, 0, "新库的 user_version 应为 0，才会跑完整迁移");
+            migrate(&conn).expect("首次结构迁移应成功");
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+                .unwrap();
+            let applied: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(applied, SCHEMA_VERSION);
+            let index: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_requirement_index_proj_type_status'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(index, 1, "项目进度统计依赖的覆盖索引必须存在");
+        }
+        {
+            // 重开同一个库：门控应让调用方跳过结构迁移。
+            let conn = Connection::open(&path).unwrap();
+            let applied: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert!(
+                applied >= SCHEMA_VERSION,
+                "已升级的库不应再次执行结构迁移"
+            );
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 }

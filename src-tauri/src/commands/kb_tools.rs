@@ -67,7 +67,8 @@ pub struct KbToolSpec {
 }
 
 fn schema_obj(props: Value, required: &[&str]) -> Value {
-    let mut schema = json!({ "type": "object", "properties": props, "additionalProperties": false });
+    let mut schema =
+        json!({ "type": "object", "properties": props, "additionalProperties": false });
     if !required.is_empty() {
         schema["required"] = json!(required);
     }
@@ -157,7 +158,9 @@ fn req_str(args: &Value, key: &str) -> Result<String, String> {
 }
 
 fn opt_str(args: &Value, key: &str) -> Option<String> {
-    str_arg(args, key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    str_arg(args, key)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 fn opt_usize(args: &Value, key: &str) -> Option<usize> {
@@ -174,13 +177,19 @@ fn ensure_library_enabled(conn: &Connection, library_id: &str) -> Result<(), Str
         )
         .map_err(|_| format!("KB_LIBRARY_UNAVAILABLE：知识库不存在或已停用：{library_id}"))?;
     if enabled == 0 {
-        return Err(format!("KB_LIBRARY_UNAVAILABLE：知识库已停用：{library_id}"));
+        return Err(format!(
+            "KB_LIBRARY_UNAVAILABLE：知识库已停用：{library_id}"
+        ));
     }
     Ok(())
 }
 
 /// 项目读取授权校验：`project_library_grant.readAllowed=1` 且库启用，否则 `KB_ACCESS_DENIED`。
-fn ensure_project_grant(conn: &Connection, project_id: &str, library_id: &str) -> Result<(), String> {
+fn ensure_project_grant(
+    conn: &Connection,
+    project_id: &str,
+    library_id: &str,
+) -> Result<(), String> {
     let allowed: Option<i64> = conn
         .query_row(
             "SELECT g.readAllowed FROM project_library_grant g
@@ -199,7 +208,11 @@ fn ensure_project_grant(conn: &Connection, project_id: &str, library_id: &str) -
 }
 
 /// 统一权限校验：先查库启用；若带 projectId 再查项目授权。
-fn check_access(conn: &Connection, library_id: &str, project_id: Option<&str>) -> Result<(), String> {
+fn check_access(
+    conn: &Connection,
+    library_id: &str,
+    project_id: Option<&str>,
+) -> Result<(), String> {
     ensure_library_enabled(conn, library_id)?;
     if let Some(pid) = project_id {
         ensure_project_grant(conn, pid, library_id)?;
@@ -218,7 +231,8 @@ fn visible_libraries(conn: &Connection, project_id: Option<&str>) -> Result<Vec<
             let rows = stmt
                 .query_map([], |r| r.get::<_, String>(0))
                 .map_err(|e| e.to_string())?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
         }
     }
 }
@@ -226,8 +240,17 @@ fn visible_libraries(conn: &Connection, project_id: Option<&str>) -> Result<Vec<
 // ==================== 审计 ====================
 
 /// 审计：设置 `CR089_AUDIT_LOG` 时追加一行 TSV；未设置/写失败静默。
-fn audit(tool: &str, library: Option<&str>, note: Option<&str>, count: usize, denied: bool, reason: &str) {
-    let Ok(path) = std::env::var("CR089_AUDIT_LOG") else { return };
+fn audit(
+    tool: &str,
+    library: Option<&str>,
+    note: Option<&str>,
+    count: usize,
+    denied: bool,
+    reason: &str,
+) {
+    let Ok(path) = std::env::var("CR089_AUDIT_LOG") else {
+        return;
+    };
     if path.trim().is_empty() {
         return;
     }
@@ -241,7 +264,11 @@ fn audit(tool: &str, library: Option<&str>, note: Option<&str>, count: usize, de
     );
     // 追加写；失败静默（不因审计影响业务）。
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -261,7 +288,9 @@ fn clip_snippet(s: &str) -> String {
 fn tool_search(conn: &Connection, args: &Value) -> Result<Value, String> {
     let query = req_str(args, "query")?;
     let project_id = opt_str(args, "projectId");
-    let limit = opt_usize(args, "limit").unwrap_or(10).clamp(1, LIST_MAX_ITEMS);
+    let limit = opt_usize(args, "limit")
+        .unwrap_or(10)
+        .clamp(1, LIST_MAX_ITEMS);
 
     // 候选库：显式 libraryId 时先校验该库权限；否则用可见库集合。
     let libraries: Vec<String> = match opt_str(args, "libraryId") {
@@ -429,7 +458,9 @@ fn locate_note(
             }
         }
     }
-    Err(format!("KB_NOTE_NOT_FOUND：未找到笔记 {note_id}（在可见库范围内）"))
+    Err(format!(
+        "KB_NOTE_NOT_FOUND：未找到笔记 {note_id}（在可见库范围内）"
+    ))
 }
 
 fn tool_read(conn: &Connection, args: &Value) -> Result<Value, String> {
@@ -437,7 +468,9 @@ fn tool_read(conn: &Connection, args: &Value) -> Result<Value, String> {
     let project_id = opt_str(args, "projectId");
     let library_hint = opt_str(args, "libraryId");
     let offset = opt_usize(args, "offset").unwrap_or(0);
-    let length = opt_usize(args, "length").unwrap_or(8192).clamp(1, READ_MAX_BYTES);
+    let length = opt_usize(args, "length")
+        .unwrap_or(8192)
+        .clamp(1, READ_MAX_BYTES);
 
     // 候选库：显式 libraryId 优先并校验，否则用可见库集合。
     let libraries: Vec<String> = match library_hint {
@@ -455,7 +488,9 @@ fn tool_read(conn: &Connection, args: &Value) -> Result<Value, String> {
     // 只对文本类笔记提供正文；非文本一律拒绝，不返回整篇二进制。
     let path = std::path::Path::new(&rel);
     if !(super::files::markdown(path) || super::files::indexable_text(path)) {
-        return Err(format!("KB_READ_UNSUPPORTED：笔记 {note_id} 不是可读文本（{rel}）"));
+        return Err(format!(
+            "KB_READ_UNSUPPORTED：笔记 {note_id} 不是可读文本（{rel}）"
+        ));
     }
     let mut root = super::enabled_root(conn, &library_id)?;
     let (content, _hash) = super::files::read_text(&mut root, &rel)?;
@@ -622,7 +657,13 @@ fn path_from_rel(rel: &str) -> std::path::PathBuf {
 
 // ==================== Tauri 命令（供主代理注册） ====================
 
-fn run_with_conn<F>(tool: &'static str, _args: &Value, library: Option<&str>, note: Option<&str>, f: F) -> Result<Value, String>
+fn run_with_conn<F>(
+    tool: &'static str,
+    _args: &Value,
+    library: Option<&str>,
+    note: Option<&str>,
+    f: F,
+) -> Result<Value, String>
 where
     F: FnOnce(&Connection) -> Result<Value, String>,
 {
@@ -638,7 +679,8 @@ where
         }
         Err(e) => {
             // 拒绝类错误统一记 DENY；其余算失败但同样留痕。
-            let denied = e.starts_with("KB_ACCESS_DENIED") || e.starts_with("KB_LIBRARY_UNAVAILABLE");
+            let denied =
+                e.starts_with("KB_ACCESS_DENIED") || e.starts_with("KB_LIBRARY_UNAVAILABLE");
             audit(tool, library, note, 0, denied, e);
         }
     }
@@ -680,9 +722,13 @@ pub fn kb_tool_graph(args: Option<Value>) -> Result<Value, String> {
     let args = args.unwrap_or(json!({}));
     let lib = opt_str(&args, "libraryId");
     let note = opt_str(&args, "noteId");
-    run_with_conn("knowledge_graph", &args, lib.as_deref(), note.as_deref(), |conn| {
-        tool_graph(conn, &args)
-    })
+    run_with_conn(
+        "knowledge_graph",
+        &args,
+        lib.as_deref(),
+        note.as_deref(),
+        |conn| tool_graph(conn, &args),
+    )
 }
 
 #[tauri::command]
@@ -779,7 +825,10 @@ mod tests {
         fx.grant("p1", "lib1", 0);
         let args = json!({ "query": "退款", "projectId": "p1", "libraryId": "lib1" });
         let err = tool_search(&fx.conn, &args).unwrap_err();
-        assert!(err.starts_with("KB_ACCESS_DENIED"), "应拒绝未授权项目：{err}");
+        assert!(
+            err.starts_with("KB_ACCESS_DENIED"),
+            "应拒绝未授权项目：{err}"
+        );
     }
 
     #[test]
@@ -788,7 +837,10 @@ mod tests {
         fx.add_library("lib1", 0); // 停用
         let args = json!({ "query": "x", "libraryId": "lib1" });
         let err = tool_search(&fx.conn, &args).unwrap_err();
-        assert!(err.starts_with("KB_LIBRARY_UNAVAILABLE"), "应报库不可用：{err}");
+        assert!(
+            err.starts_with("KB_LIBRARY_UNAVAILABLE"),
+            "应报库不可用：{err}"
+        );
     }
 
     #[test]
@@ -802,7 +854,11 @@ mod tests {
         // length 请求 100000，应被夹到 65536。
         let args = json!({ "noteId": nid, "offset": 0, "length": 100000 });
         let v = tool_read(&fx.conn, &args).unwrap();
-        assert_eq!(v["length"].as_u64().unwrap(), READ_MAX_BYTES as u64, "应截断到 65536");
+        assert_eq!(
+            v["length"].as_u64().unwrap(),
+            READ_MAX_BYTES as u64,
+            "应截断到 65536"
+        );
         assert!(v["truncated"].as_bool().unwrap());
     }
 
@@ -815,12 +871,20 @@ mod tests {
         let nid = fx.write_note("mb.md", content);
         fx.index_note("lib1", &nid, "mb.md", "mb");
         // offset=1 落在第一个字符中间 → 向后对齐到 3。
-        let v = tool_read(&fx.conn, &json!({ "noteId": nid, "offset": 1, "length": 3 })).unwrap();
+        let v = tool_read(
+            &fx.conn,
+            &json!({ "noteId": nid, "offset": 1, "length": 3 }),
+        )
+        .unwrap();
         let start = v["offset"].as_u64().unwrap() as usize;
         assert_eq!(start, 3, "offset 应对齐到字符边界");
         assert_eq!(v["content"].as_str().unwrap(), "文");
         // offset=2 → 也对齐到 3。
-        let v2 = tool_read(&fx.conn, &json!({ "noteId": nid, "offset": 2, "length": 64 })).unwrap();
+        let v2 = tool_read(
+            &fx.conn,
+            &json!({ "noteId": nid, "offset": 2, "length": 64 }),
+        )
+        .unwrap();
         assert_eq!(v2["offset"].as_u64().unwrap() as usize, 3);
     }
 
@@ -846,9 +910,19 @@ mod tests {
                 )
                 .unwrap();
         }
-        let v = tool_graph(&fx.conn, &json!({ "noteId": center, "depth": 1, "libraryId": "lib1" })).unwrap();
-        assert!(v["nodeCount"].as_u64().unwrap() <= GRAPH_MAX_NODES as u64, "节点应≤50");
-        assert!(v["edgeCount"].as_u64().unwrap() <= GRAPH_MAX_EDGES as u64, "边应≤100");
+        let v = tool_graph(
+            &fx.conn,
+            &json!({ "noteId": center, "depth": 1, "libraryId": "lib1" }),
+        )
+        .unwrap();
+        assert!(
+            v["nodeCount"].as_u64().unwrap() <= GRAPH_MAX_NODES as u64,
+            "节点应≤50"
+        );
+        assert!(
+            v["edgeCount"].as_u64().unwrap() <= GRAPH_MAX_EDGES as u64,
+            "边应≤100"
+        );
         assert!(v["truncated"].as_bool().unwrap(), "应标记截断");
     }
 
@@ -866,7 +940,11 @@ mod tests {
             // 只含这四个键，且无正文。
             let mut keys: Vec<&String> = obj.keys().collect();
             keys.sort();
-            assert_eq!(keys, vec!["kind", "name", "path", "size"], "字段应只有名称/路径/类型/大小: {keys:?}");
+            assert_eq!(
+                keys,
+                vec!["kind", "name", "path", "size"],
+                "字段应只有名称/路径/类型/大小: {keys:?}"
+            );
             assert!(obj.get("content").is_none());
         }
         // 目录项 kind=directory。

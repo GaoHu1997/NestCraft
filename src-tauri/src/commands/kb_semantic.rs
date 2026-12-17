@@ -177,7 +177,11 @@ fn dir_has_model(dir: &Path) -> bool {
 /// 在模型目录内确定 DLL 路径（同目录优先）。
 fn dylib_in(dir: &Path) -> Option<PathBuf> {
     let p = dir.join(ORT_DYLIB_FILE);
-    if p.is_file() { Some(p) } else { None }
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
 }
 
 /// 定位本地模型目录。缺失返回稳定错误码 `SEMANTIC_MODEL_UNAVAILABLE: ...`。
@@ -220,24 +224,49 @@ fn build_engine(dir: PathBuf) -> Result<Engine, String> {
     let tokenizer = Tokenizer::from_file(dir.join(TOKENIZER_FILE))
         .map_err(|e| model_unavailable(format!("tokenizer.json 加载失败：{e}")))?;
     let env = {
-        let mut slot = ENVIRONMENT.lock().map_err(|_| model_unavailable("环境锁不可用"))?;
-        if let Some(env) = slot.as_ref() { env.clone() } else {
-            let env = ort::init().build().map_err(|e| model_unavailable(format!("onnxruntime 环境初始化失败（检查 {ORT_DYLIB_FILE} 是否 >= 1.31.x）：{e}")))?;
+        let mut slot = ENVIRONMENT
+            .lock()
+            .map_err(|_| model_unavailable("环境锁不可用"))?;
+        if let Some(env) = slot.as_ref() {
+            env.clone()
+        } else {
+            let env = ort::init().build().map_err(|e| {
+                model_unavailable(format!(
+                    "onnxruntime 环境初始化失败（检查 {ORT_DYLIB_FILE} 是否 >= 1.31.x）：{e}"
+                ))
+            })?;
             *slot = Some(env.clone());
             env
         }
     };
     let builder = Session::builder(&env).map_err(model_unavailable)?;
     let builder = builder.with_intra_threads(2).map_err(model_unavailable)?;
-    let builder = builder.with_parallel_execution(false).map_err(model_unavailable)?;
-    let builder = builder.with_intra_op_spinning(false).map_err(model_unavailable)?;
-    let builder = builder.with_inter_op_spinning(false).map_err(model_unavailable)?;
-    let builder = builder.with_memory_pattern(false).map_err(model_unavailable)?;
-    let mut builder = builder.with_execution_providers([
-        ort::ep::CPU::default().with_arena_allocator(false).build().error_on_failure()
-    ]).map_err(model_unavailable)?;
-    let session = builder.commit_from_file(dir.join(MODEL_FILE))
-        .map_err(|e| model_unavailable(format!("模型加载失败（{}）：{e}", dir.join(MODEL_FILE).display())))?;
+    let builder = builder
+        .with_parallel_execution(false)
+        .map_err(model_unavailable)?;
+    let builder = builder
+        .with_intra_op_spinning(false)
+        .map_err(model_unavailable)?;
+    let builder = builder
+        .with_inter_op_spinning(false)
+        .map_err(model_unavailable)?;
+    let builder = builder
+        .with_memory_pattern(false)
+        .map_err(model_unavailable)?;
+    let mut builder = builder
+        .with_execution_providers([ort::ep::CPU::default()
+            .with_arena_allocator(false)
+            .build()
+            .error_on_failure()])
+        .map_err(model_unavailable)?;
+    let session = builder
+        .commit_from_file(dir.join(MODEL_FILE))
+        .map_err(|e| {
+            model_unavailable(format!(
+                "模型加载失败（{}）：{e}",
+                dir.join(MODEL_FILE).display()
+            ))
+        })?;
     Ok(Engine {
         _env: env,
         session: Mutex::new(session),
@@ -249,33 +278,62 @@ fn build_engine(dir: PathBuf) -> Result<Engine, String> {
 /// Successful engine is shared; failed initialization can be retried after installation.
 fn engine() -> Result<Arc<Engine>, String> {
     // embed_texts holds the non-reentrant plugin lease for the whole inference.
-    let dir=ensure_model()?;
-    let mut slot=ENGINE.try_lock().map_err(|_|infer_failed("SEMANTIC_BUSY: 引擎正在准备"))?;
-    *LAST_USED.get_or_init(|| Mutex::new(std::time::Instant::now())).lock().map_err(|_| infer_failed("空闲计时锁不可用"))? = std::time::Instant::now();
-    if let Some(engine)=slot.as_ref() { return Ok(engine.clone()); }
-    let engine=Arc::new(build_engine(dir)?);
-    *slot=Some(engine.clone());
-    REAPER.get_or_init(|| { std::thread::spawn(|| loop {
-        std::thread::sleep(std::time::Duration::from_secs(5));
-        if let Ok(mut slot) = ENGINE.try_lock() {
-            let idle = LAST_USED.get().and_then(|v| v.lock().ok()).map(|v| v.elapsed().as_secs() >= 30).unwrap_or(false);
-            if idle && slot.as_ref().is_some_and(|e| Arc::strong_count(e) == 1) { *slot = None; }
-        }
-    }); });
+    let dir = ensure_model()?;
+    let mut slot = ENGINE
+        .try_lock()
+        .map_err(|_| infer_failed("SEMANTIC_BUSY: 引擎正在准备"))?;
+    *LAST_USED
+        .get_or_init(|| Mutex::new(std::time::Instant::now()))
+        .lock()
+        .map_err(|_| infer_failed("空闲计时锁不可用"))? = std::time::Instant::now();
+    if let Some(engine) = slot.as_ref() {
+        return Ok(engine.clone());
+    }
+    let engine = Arc::new(build_engine(dir)?);
+    *slot = Some(engine.clone());
+    REAPER.get_or_init(|| {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            if let Ok(mut slot) = ENGINE.try_lock() {
+                let idle = LAST_USED
+                    .get()
+                    .and_then(|v| v.lock().ok())
+                    .map(|v| v.elapsed().as_secs() >= 30)
+                    .unwrap_or(false);
+                if idle && slot.as_ref().is_some_and(|e| Arc::strong_count(e) == 1) {
+                    *slot = None;
+                }
+            }
+        });
+    });
     Ok(engine)
 }
-pub(super) fn release_engine() -> Result<(),String> {
-    let mut slot=ENGINE.lock().map_err(|_|"引擎锁不可用")?;
-    if slot.as_ref().map(|engine|Arc::strong_count(engine)>1).unwrap_or(false) { return Err("模型正在推理，请稍后卸载".into()); }
-    *slot=None;
+pub(super) fn release_engine() -> Result<(), String> {
+    let mut slot = ENGINE.lock().map_err(|_| "引擎锁不可用")?;
+    if slot
+        .as_ref()
+        .map(|engine| Arc::strong_count(engine) > 1)
+        .unwrap_or(false)
+    {
+        return Err("模型正在推理，请稍后卸载".into());
+    }
+    *slot = None;
     Ok(())
 }
 
 /// File-only readiness probe: unchanged startup must not create an ONNX session.
 pub fn model_available() -> bool {
-    if installed_root().join(".disabled").is_file() { return false; }
-    ensure_model().map(|dir| dylib_in(&dir).is_some() || std::env::var_os("ORT_DYLIB_PATH")
-        .map(PathBuf::from).is_some_and(|p| p.is_file())).unwrap_or(false)
+    if installed_root().join(".disabled").is_file() {
+        return false;
+    }
+    ensure_model()
+        .map(|dir| {
+            dylib_in(&dir).is_some()
+                || std::env::var_os("ORT_DYLIB_PATH")
+                    .map(PathBuf::from)
+                    .is_some_and(|p| p.is_file())
+        })
+        .unwrap_or(false)
 }
 
 // ==================== 推理 ====================
@@ -318,8 +376,11 @@ pub fn embed_texts(texts: &[String]) -> Result<Vec<Vec<i8>>, String> {
             texts.len()
         )));
     }
-    let _admission = INFERENCE.try_lock().map_err(|_| infer_failed("SEMANTIC_BUSY: 模型繁忙，保留关键词检索"))?;
-    let _plugin = super::plugins::lease("model").map_err(|e| infer_failed(format!("SEMANTIC_BUSY: {e}")))?;
+    let _admission = INFERENCE
+        .try_lock()
+        .map_err(|_| infer_failed("SEMANTIC_BUSY: 模型繁忙，保留关键词检索"))?;
+    let _plugin =
+        super::plugins::lease("model").map_err(|e| infer_failed(format!("SEMANTIC_BUSY: {e}")))?;
     let eng = engine()?;
     // 分词（padding + truncation 至 512），准入覆盖预处理，避免并发张量累积。
     let mut ids_rows: Vec<Vec<i64>> = Vec::with_capacity(texts.len());
@@ -330,9 +391,24 @@ pub fn embed_texts(texts: &[String]) -> Result<Vec<Vec<i8>>, String> {
         .encode_batch(texts.to_vec(), true)
         .map_err(|e| infer_failed(format!("分词失败：{e}")))?;
     for enc in &encodings {
-        let mut ids: Vec<i64> = enc.get_ids().iter().take(MAX_TOKENS).map(|x| *x as i64).collect();
-        let mut mask: Vec<i64> = enc.get_attention_mask().iter().take(MAX_TOKENS).map(|x| *x as i64).collect();
-        let mut types: Vec<i64> = enc.get_type_ids().iter().take(MAX_TOKENS).map(|x| *x as i64).collect();
+        let mut ids: Vec<i64> = enc
+            .get_ids()
+            .iter()
+            .take(MAX_TOKENS)
+            .map(|x| *x as i64)
+            .collect();
+        let mut mask: Vec<i64> = enc
+            .get_attention_mask()
+            .iter()
+            .take(MAX_TOKENS)
+            .map(|x| *x as i64)
+            .collect();
+        let mut types: Vec<i64> = enc
+            .get_type_ids()
+            .iter()
+            .take(MAX_TOKENS)
+            .map(|x| *x as i64)
+            .collect();
         while ids.len() < MAX_TOKENS {
             ids.push(0);
             mask.push(0);
@@ -374,7 +450,9 @@ pub fn embed_texts(texts: &[String]) -> Result<Vec<Vec<i8>>, String> {
     let dim = *shape.last().unwrap() as usize;
     let seq = shape[ndims - 2] as usize;
     if dim != EMBED_DIM {
-        return Err(infer_failed(format!("模型输出维度 {dim} 与预期 {EMBED_DIM} 不符")));
+        return Err(infer_failed(format!(
+            "模型输出维度 {dim} 与预期 {EMBED_DIM} 不符"
+        )));
     }
     let stride_b = seq * dim;
     let mut out: Vec<Vec<i8>> = Vec::with_capacity(b);
@@ -542,7 +620,11 @@ pub fn upsert_embeddings(
 }
 
 /// 删除某 note 的全部向量行。
-pub fn delete_embeddings(conn: &Connection, library_id: &str, note_id: &str) -> Result<usize, String> {
+pub fn delete_embeddings(
+    conn: &Connection,
+    library_id: &str,
+    note_id: &str,
+) -> Result<usize, String> {
     let n = conn
         .execute(
             "DELETE FROM kb_embed WHERE libraryId=?1 AND noteId=?2",
@@ -556,7 +638,10 @@ pub fn delete_embeddings(conn: &Connection, library_id: &str, note_id: &str) -> 
 
 /// 余弦近似：i8 点积（向量已 L2 归一化后量化到 [-127,127]，点积/127^2 近似余弦）。
 fn dot_i8(a: &[i8], b: &[i8]) -> i64 {
-    a.iter().zip(b.iter()).map(|(x, y)| *x as i64 * *y as i64).sum()
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| *x as i64 * *y as i64)
+        .sum()
 }
 
 /// CR-107: this identity is only a ranking hint. Its body must be obtained from
@@ -576,19 +661,32 @@ pub(super) fn source_revision(bytes: &[u8]) -> String {
 }
 
 pub(super) fn verified_candidates(
-    conn: &Connection, library_id: &str, query: &str, limit: usize,
+    conn: &Connection,
+    library_id: &str,
+    query: &str,
+    limit: usize,
 ) -> Result<VerifiedCandidates, String> {
-    if query.trim().is_empty() { return Ok(VerifiedCandidates { hits: vec![], rejected_rows: false }); }
+    if query.trim().is_empty() {
+        return Ok(VerifiedCandidates {
+            hits: vec![],
+            rejected_rows: false,
+        });
+    }
     // Check model availability even if an Engine was initialized earlier. A
     // missing installation must not be reported as a healthy semantic channel.
     ensure_model()?;
-    let vector = embed_texts(&[query.trim().to_string()])?.into_iter().next()
+    let vector = embed_texts(&[query.trim().to_string()])?
+        .into_iter()
+        .next()
         .ok_or_else(|| infer_failed("query 编码返回空向量"))?;
     rank_verified_candidates(conn, library_id, &vector, limit)
 }
 
 fn rank_verified_candidates(
-    conn: &Connection, library_id: &str, query: &[i8], limit: usize,
+    conn: &Connection,
+    library_id: &str,
+    query: &[i8],
+    limit: usize,
 ) -> Result<VerifiedCandidates, String> {
     let mut statement = conn.prepare(
         "SELECT noteId,sourcePath,revision,modelId,modelVersion,dim,vector FROM kb_embed WHERE libraryId=?1",
@@ -596,32 +694,61 @@ fn rank_verified_candidates(
     let mut rows = statement.query([library_id]).map_err(|e| e.to_string())?;
     let mut hits = Vec::new();
     let mut rejected_rows = false;
-    let query_norm = query.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
+    let query_norm = query
+        .iter()
+        .map(|&v| (v as f64).powi(2))
+        .sum::<f64>()
+        .sqrt();
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let revision: String = row.get(2).map_err(|e| e.to_string())?;
         let model: String = row.get(3).map_err(|e| e.to_string())?;
         let version: String = row.get(4).map_err(|e| e.to_string())?;
         let dim: usize = row.get(5).map_err(|e| e.to_string())?;
         let blob: Vec<u8> = row.get(6).map_err(|e| e.to_string())?;
-        let valid_hash = revision.strip_prefix("sha256:").is_some_and(|s|
-            s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
-        if !valid_hash || model != MODEL_ID || version != MODEL_VERSION || dim != EMBED_DIM
-            || blob.len() != dim || query.len() != dim {
-            rejected_rows = true; continue;
+        let valid_hash = revision
+            .strip_prefix("sha256:")
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !valid_hash
+            || model != MODEL_ID
+            || version != MODEL_VERSION
+            || dim != EMBED_DIM
+            || blob.len() != dim
+            || query.len() != dim
+        {
+            rejected_rows = true;
+            continue;
         }
         let vector = blob_to_vector(&blob);
-        let norm = vector.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
-        if norm == 0.0 || query_norm == 0.0 { rejected_rows = true; continue; }
-        hits.push(VerifiedCandidate { note_id: row.get(0).map_err(|e| e.to_string())?,
-            source_path: row.get(1).map_err(|e| e.to_string())?, revision,
-            score: dot_i8(query, &vector) as f64 / (query_norm * norm) });
+        let norm = vector
+            .iter()
+            .map(|&v| (v as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if norm == 0.0 || query_norm == 0.0 {
+            rejected_rows = true;
+            continue;
+        }
+        hits.push(VerifiedCandidate {
+            note_id: row.get(0).map_err(|e| e.to_string())?,
+            source_path: row.get(1).map_err(|e| e.to_string())?,
+            revision,
+            score: dot_i8(query, &vector) as f64 / (query_norm * norm),
+        });
     }
-    hits.sort_by(|a,b| b.score.total_cmp(&a.score).then(a.note_id.cmp(&b.note_id))
-        .then(a.source_path.cmp(&b.source_path)).then(a.revision.cmp(&b.revision)));
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then(a.note_id.cmp(&b.note_id))
+            .then(a.source_path.cmp(&b.source_path))
+            .then(a.revision.cmp(&b.revision))
+    });
     let mut seen = std::collections::HashSet::new();
     hits.retain(|hit| seen.insert(hit.note_id.clone()));
     hits.truncate(limit);
-    Ok(VerifiedCandidates { hits, rejected_rows })
+    Ok(VerifiedCandidates {
+        hits,
+        rejected_rows,
+    })
 }
 
 /// 语义检索：query 编码 → 对 kb_embed 该库所有行暴力余弦（i8 点积）→ TopN。
@@ -651,15 +778,18 @@ pub fn semantic_search(
         )
         .map_err(|e| e.to_string())?;
     let mut rows = stmt
-        .query_map(rusqlite::params![library_id, MODEL_ID, MODEL_VERSION, EMBED_DIM], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Vec<u8>>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        })
+        .query_map(
+            rusqlite::params![library_id, MODEL_ID, MODEL_VERSION, EMBED_DIM],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
         .map_err(|e| e.to_string())?;
 
     let denom_q = q_norm_sq.sqrt();
@@ -759,7 +889,8 @@ fn keyword_channel(
     });
     let mut out = Vec::new();
     for hit in ranked.into_iter().take(limit) {
-        let preview = crate::commands::kb_index::snippet_for(&hit, &parsed.needles, parsed.single_char);
+        let preview =
+            crate::commands::kb_index::snippet_for(&hit, &parsed.needles, parsed.single_char);
         out.push((hit.note_id, hit.relative_uri, hit.title, preview));
     }
     Ok(out)
@@ -875,7 +1006,11 @@ fn fuse_channels(
     HybridResult {
         keyword_available,
         semantic_available,
-        degraded_reason: if degraded.is_empty() { None } else { Some(degraded.join("；")) },
+        degraded_reason: if degraded.is_empty() {
+            None
+        } else {
+            Some(degraded.join("；"))
+        },
         hits,
     }
 }
@@ -892,7 +1027,9 @@ pub fn rebuild_library_embeddings(
 ) -> Result<usize, String> {
     // Own connection: no shared business DB guard spans filesystem IO or inference.
     let conn = crate::db::knowledge_connection()?;
-    worker::rebuild(&conn, library_id, cancel, progress, &mut |texts| embed_texts(texts))
+    worker::rebuild(&conn, library_id, cancel, progress, &mut |texts| {
+        embed_texts(texts)
+    })
 }
 
 // ==================== 状态 ====================
@@ -984,7 +1121,8 @@ mod tests {
     #[test]
     fn chunk_text_bounds_and_coverage() {
         let para = "退款流程：用户在下单后可在订单详情页发起退款申请，填写退款原因并提交，客服审核通过后原路退款。".repeat(3);
-        let content = format!("# 退款说明\n\n{para}\n\n## 常见问题\n\n退款多久到账？一般 1-7 个工作日。");
+        let content =
+            format!("# 退款说明\n\n{para}\n\n## 常见问题\n\n退款多久到账？一般 1-7 个工作日。");
         let chunks = chunk_text(&content);
         assert!(!chunks.is_empty());
         for (key, text) in &chunks {
@@ -1026,7 +1164,10 @@ mod tests {
             let s2 = dot_i8(&vs[0], &vs[2]) as f64 / (127.0 * 127.0);
             println!("[CR-089] sim(如何申请退款,退款流程是什么) = {s1:.4}");
             println!("[CR-089] sim(如何申请退款,服务器磁盘告警) = {s2:.4}");
-            assert!(s1 > s2 + 0.1, "退款相关相似度应明显高于磁盘告警：{s1:.4} vs {s2:.4}");
+            assert!(
+                s1 > s2 + 0.1,
+                "退款相关相似度应明显高于磁盘告警：{s1:.4} vs {s2:.4}"
+            );
         } else {
             eprintln!("[CR-089] 跳过真实推理测试：未找到本地模型（设置 NESTCRAFT_EMBED_MODEL 指向含 model_quantized.onnx 的目录）");
         }
@@ -1064,17 +1205,29 @@ mod tests {
         let lib = "lib1";
         // 构造真实 md 内容：退款笔记 + 无关笔记。
         let refund = "# 退款与退货\n\n想退货怎么办？可以在订单详情页点击申请退款，填写原因后提交，客服审核通过后原路退款，一般 1-7 个工作日到账。";
-        let disk = "# 运维手册\n\n服务器磁盘告警处理：检查 /var/log 分区使用率，清理旧日志，扩容磁盘。";
+        let disk =
+            "# 运维手册\n\n服务器磁盘告警处理：检查 /var/log 分区使用率，清理旧日志，扩容磁盘。";
         conn.execute("INSERT INTO knowledge_note_index VALUES('lib1','note_refund','退款','退款与退货.md','v1',0)",[]).unwrap();
         conn.execute("INSERT INTO knowledge_note_index VALUES('lib1','note_disk','运维','运维手册.md','v1',0)",[]).unwrap();
         let refund_chunks = chunk_text(refund);
         let disk_chunks = chunk_text(disk);
-        upsert_embeddings(&conn, lib, "note_refund", "退款与退货.md", "v1", &refund_chunks).unwrap();
+        upsert_embeddings(
+            &conn,
+            lib,
+            "note_refund",
+            "退款与退货.md",
+            "v1",
+            &refund_chunks,
+        )
+        .unwrap();
         upsert_embeddings(&conn, lib, "note_disk", "运维手册.md", "v1", &disk_chunks).unwrap();
 
         let hits = semantic_search(&conn, lib, "想退货怎么办", 10).unwrap();
         assert!(!hits.is_empty(), "语义检索应有命中");
-        println!("[CR-089] semantic_search('想退货怎么办') top: {}", hits[0].title);
+        println!(
+            "[CR-089] semantic_search('想退货怎么办') top: {}",
+            hits[0].title
+        );
         assert_eq!(hits[0].note_id, "note_refund", "语义检索应命中退款笔记");
         assert!(hits[0].preview.contains("退款") || hits[0].title.contains("退款"));
     }
@@ -1095,12 +1248,20 @@ mod tests {
         let res = fuse_channels(keyword, semantic, 10);
         assert!(res.keyword_available, "关键词通道应可用");
         assert!(!res.semantic_available, "语义通道应不可用");
-        let reason = res.degraded_reason.expect("语义不可用时必须有 degraded_reason");
-        assert!(reason.contains("语义通道不可用"), "degraded_reason 应明确标注语义不可用：{reason}");
+        let reason = res
+            .degraded_reason
+            .expect("语义不可用时必须有 degraded_reason");
+        assert!(
+            reason.contains("语义通道不可用"),
+            "degraded_reason 应明确标注语义不可用：{reason}"
+        );
         assert!(!res.hits.is_empty(), "应返回关键词结果");
         assert_eq!(res.hits[0].note_id, "note_refund");
         assert_eq!(res.hits[0].source, "keyword");
-        assert!((res.hits[0].score - 1.0 / 61.0).abs() < 1e-6, "RRF rank1 分应为 1/61");
+        assert!(
+            (res.hits[0].score - 1.0 / 61.0).abs() < 1e-6,
+            "RRF rank1 分应为 1/61"
+        );
     }
 
     #[test]
@@ -1213,20 +1374,34 @@ pub mod install {
             Some(dir) => dir.join("NestCraft").join("semantic-model"),
             None => return notes,
         };
-        if !legacy.is_dir() { return notes; }
-        if legacy == target { return notes; }
-        let entries = match std::fs::read_dir(&legacy) { Ok(entries) => entries, Err(_) => return notes };
+        if !legacy.is_dir() {
+            return notes;
+        }
+        if legacy == target {
+            return notes;
+        }
+        let entries = match std::fs::read_dir(&legacy) {
+            Ok(entries) => entries,
+            Err(_) => return notes,
+        };
         let _ = std::fs::create_dir_all(target);
         for entry in entries.flatten() {
             let from = entry.path();
-            if !from.is_file() { continue; }
-            let name = match from.file_name() { Some(name) => name.to_os_string(), None => continue };
+            if !from.is_file() {
+                continue;
+            }
+            let name = match from.file_name() {
+                Some(name) => name.to_os_string(),
+                None => continue,
+            };
             let to = target.join(&name);
             let same = match (std::fs::metadata(&from), std::fs::metadata(&to)) {
                 (Ok(a), Ok(b)) => a.len() == b.len() && a.len() > 0,
                 _ => false,
             };
-            if same { continue; }
+            if same {
+                continue;
+            }
             match std::fs::copy(&from, &to) {
                 Ok(_) => notes.push(format!("已迁移 {} → {}", from.display(), to.display())),
                 Err(error) => notes.push(format!("迁移 {} 失败：{error}", from.display())),
@@ -1237,22 +1412,32 @@ pub mod install {
 
     pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
         use sha2::{Digest, Sha256};
-        let mut file = std::fs::File::open(path).map_err(|e| format!("打开失败 {}: {e}", path.display()))?;
+        let mut file =
+            std::fs::File::open(path).map_err(|e| format!("打开失败 {}: {e}", path.display()))?;
         let mut hasher = Sha256::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let read = file.read(&mut buffer).map_err(|e| e.to_string())?;
-            if read == 0 { break; }
+            if read == 0 {
+                break;
+            }
             hasher.update(&buffer[..read]);
         }
-        Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect())
     }
 
     fn http_get(url: &str) -> Result<Box<dyn Read>, String> {
         let agent = ureq::AgentBuilder::new()
             .timeout(std::time::Duration::from_secs(600))
             .build();
-        let response = agent.get(url).call().map_err(|e| format!("GET {url} 失败：{e}"))?;
+        let response = agent
+            .get(url)
+            .call()
+            .map_err(|e| format!("GET {url} 失败：{e}"))?;
         Ok(Box::new(response.into_reader()))
     }
 
@@ -1261,6 +1446,16 @@ pub mod install {
         spec: &FileSpec,
         dir: &std::path::Path,
         progress: &mut dyn FnMut(&str, u64, u64),
+    ) -> Result<std::path::PathBuf, String> {
+        download_file_with_details(spec, dir, &mut |name, done, total, _, _| {
+            progress(name, done, total)
+        })
+    }
+
+    pub fn download_file_with_details(
+        spec: &FileSpec,
+        dir: &std::path::Path,
+        progress: &mut dyn FnMut(&str, u64, u64, Option<u64>, Option<&str>),
     ) -> Result<std::path::PathBuf, String> {
         let target = dir.join(spec.name);
         if target.exists() {
@@ -1271,8 +1466,11 @@ pub mod install {
             }
         }
         let urls: Vec<String> = spec.urls.iter().map(|u| u.to_string()).collect();
-        let mut sink = |_url: &str, done: u64, total: u64, _speed: u64| progress(spec.name, done, total);
-        let fetched = crate::updater::accelerated_fetch(&urls, &target, spec.sha256, spec.size, &mut sink)?;
+        let mut sink = |url: &str, done: u64, total: u64, speed: u64| {
+            progress(spec.name, done, total, Some(speed), Some(url));
+        };
+        let fetched =
+            crate::updater::accelerated_fetch(&urls, &target, spec.sha256, spec.size, &mut sink)?;
         Ok(fetched.path)
     }
 
@@ -1324,10 +1522,15 @@ pub mod install {
             })
         }
 
-        pub fn counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> { self.fetched.clone() }
+        pub fn counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+            self.fetched.clone()
+        }
 
         fn fill_at(&mut self, offset: u64, want: u64) -> Result<(), String> {
-            if offset >= self.len { self.buffer.clear(); return Ok(()); }
+            if offset >= self.len {
+                self.buffer.clear();
+                return Ok(());
+            }
             let end = (offset + want).min(self.len) - 1;
             let range = format!("bytes={offset}-{end}");
             let response = self
@@ -1337,9 +1540,15 @@ pub mod install {
                 .call()
                 .map_err(|e| format!("读取 {range} 失败：{e}"))?;
             let mut body = Vec::new();
-            response.into_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
-            if body.is_empty() { return Err(format!("{range} 返回空内容")); }
-            self.fetched.fetch_add(body.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            response
+                .into_reader()
+                .read_to_end(&mut body)
+                .map_err(|e| e.to_string())?;
+            if body.is_empty() {
+                return Err(format!("{range} 返回空内容"));
+            }
+            self.fetched
+                .fetch_add(body.len() as u64, std::sync::atomic::Ordering::Relaxed);
             self.buffer = body;
             self.buffer_at = offset;
             Ok(())
@@ -1348,15 +1557,19 @@ pub mod install {
 
     impl Read for RangeReader {
         fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-            if self.pos >= self.len || out.is_empty() { return Ok(0); }
-            let in_cache = self.pos >= self.buffer_at
-                && self.pos < self.buffer_at + self.buffer.len() as u64;
+            if self.pos >= self.len || out.is_empty() {
+                return Ok(0);
+            }
+            let in_cache =
+                self.pos >= self.buffer_at && self.pos < self.buffer_at + self.buffer.len() as u64;
             if !in_cache {
                 self.fill_at(self.pos, RANGE_CHUNK)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
             }
             let start = (self.pos - self.buffer_at) as usize;
-            if start >= self.buffer.len() { return Ok(0); }
+            if start >= self.buffer.len() {
+                return Ok(0);
+            }
             let available = self.buffer.len() - start;
             let take = available.min(out.len());
             out[..take].copy_from_slice(&self.buffer[start..start + take]);
@@ -1372,7 +1585,12 @@ pub mod install {
                 std::io::SeekFrom::Current(delta) => self.pos as i128 + delta as i128,
                 std::io::SeekFrom::End(delta) => self.len as i128 + delta as i128,
             };
-            if next < 0 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek 到负偏移")); }
+            if next < 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "seek 到负偏移",
+                ));
+            }
             self.pos = (next as u64).min(self.len);
             Ok(self.pos)
         }
@@ -1386,11 +1604,19 @@ pub mod install {
     ) -> Result<u64, String> {
         let reader = RangeReader::open(url)?;
         let counter = reader.counter();
-        let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("压缩包无法读取：{e}"))?;
+        let mut archive =
+            zip::ZipArchive::new(reader).map_err(|e| format!("压缩包无法读取：{e}"))?;
         let mut picked = None;
         for index in 0..archive.len() {
-            let name = archive.by_index(index).map_err(|e| e.to_string())?.name().to_string();
-            if name.ends_with(DLL_ENTRY_SUFFIX) { picked = Some(index); break; }
+            let name = archive
+                .by_index(index)
+                .map_err(|e| e.to_string())?
+                .name()
+                .to_string();
+            if name.ends_with(DLL_ENTRY_SUFFIX) {
+                picked = Some(index);
+                break;
+            }
         }
         let index = picked.ok_or_else(|| format!("包内未找到 {DLL_ENTRY_SUFFIX}"))?;
         let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
@@ -1400,8 +1626,12 @@ pub mod install {
         let mut done: u64 = 0;
         loop {
             let read = entry.read(&mut buffer).map_err(|e| e.to_string())?;
-            if read == 0 { break; }
-            output.write_all(&buffer[..read]).map_err(|e| e.to_string())?;
+            if read == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..read])
+                .map_err(|e| e.to_string())?;
             done += read as u64;
             progress(DLL_NAME, done, size);
         }
@@ -1415,10 +1645,25 @@ pub mod install {
         progress: &mut dyn FnMut(&str, u64, u64),
         cancel: &AtomicBool,
     ) -> Result<std::path::PathBuf, String> {
-        let _lease=super::super::plugins::lease("model")?;
-        let dir=installed_root();
-        let result=install_runtime_to(&dir, progress, cancel);
-        if result.is_ok() { let _=std::fs::remove_file(dir.join(".disabled")); }
+        let _lease = super::super::plugins::lease("model")?;
+        let dir = installed_root();
+        let result = install_runtime_to(&dir, progress, cancel);
+        if result.is_ok() {
+            let _ = std::fs::remove_file(dir.join(".disabled"));
+        }
+        result
+    }
+
+    pub fn install_runtime_with_details(
+        progress: &mut dyn FnMut(&str, u64, u64, Option<u64>, Option<&str>),
+        cancel: &AtomicBool,
+    ) -> Result<std::path::PathBuf, String> {
+        let _lease = super::super::plugins::lease("model")?;
+        let dir = installed_root();
+        let result = install_runtime_to_with_details(&dir, progress, cancel);
+        if result.is_ok() {
+            let _ = std::fs::remove_file(dir.join(".disabled"));
+        }
         result
     }
 
@@ -1428,18 +1673,35 @@ pub mod install {
         progress: &mut dyn FnMut(&str, u64, u64),
         cancel: &AtomicBool,
     ) -> Result<std::path::PathBuf, String> {
+        install_runtime_to_with_details(
+            dir,
+            &mut |name, done, total, _, _| progress(name, done, total),
+            cancel,
+        )
+    }
+
+    fn install_runtime_to_with_details(
+        dir: &std::path::Path,
+        progress: &mut dyn FnMut(&str, u64, u64, Option<u64>, Option<&str>),
+        cancel: &AtomicBool,
+    ) -> Result<std::path::PathBuf, String> {
         let dir = dir.to_path_buf();
         std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建模型目录：{e}"))?;
         for spec in MODEL_FILES.iter() {
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("已取消".into()); }
-            download_file(spec, &dir, progress)?;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("已取消".into());
+            }
+            download_file_with_details(spec, &dir, progress)?;
         }
         let dll = dir.join(DLL_NAME);
         let dll_ok = dll.exists() && sha256_file(&dll).map(|h| h == DLL_SHA256).unwrap_or(false);
         if !dll_ok {
             let mut last: Option<String> = None;
             for url in DLL_PACKAGES {
-                match fetch_dll_from_package(url, &dll, progress) {
+                let mut dll_progress = |name: &str, done: u64, total: u64| {
+                    progress(name, done, total, None, Some(url));
+                };
+                match fetch_dll_from_package(url, &dll, &mut dll_progress) {
                     Ok(fetched) => {
                         if sha256_file(&dll)? == DLL_SHA256 {
                             eprintln!("[CR-089] 运行时按需读取完成，实际下载 {fetched} B");
@@ -1452,7 +1714,9 @@ pub mod install {
                     Err(error) => last = Some(error),
                 }
             }
-            if let Some(error) = last { return Err(error); }
+            if let Some(error) = last {
+                return Err(error);
+            }
         }
         Ok(dir)
     }
@@ -1463,15 +1727,65 @@ pub mod install {
         pub file: String,
         pub done: u64,
         pub total: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub speed: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub url: Option<String>,
+    }
+
+    static MODEL_PROGRESS: OnceLock<std::sync::Mutex<Option<ModelProgress>>> = OnceLock::new();
+    static MODEL_INSTALL_ERROR: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
+
+    fn model_progress_slot() -> &'static std::sync::Mutex<Option<ModelProgress>> {
+        MODEL_PROGRESS.get_or_init(Default::default)
+    }
+    fn model_install_error_slot() -> &'static std::sync::Mutex<Option<String>> {
+        MODEL_INSTALL_ERROR.get_or_init(Default::default)
+    }
+    fn clear_model_progress() {
+        if let Ok(mut value) = model_progress_slot().lock() {
+            *value = None;
+        }
     }
 
     #[tauri::command]
     pub fn kb_semantic_model_state() -> serde_json::Value {
         let dir = installed_root();
+        let progress = model_progress_slot().lock().ok().and_then(|value| value.clone());
+        let last_error = model_install_error_slot().lock().ok().and_then(|value| value.clone());
+        let disabled = dir.join(".disabled").is_file();
+        let installed = super::model_available();
+        if installed {
+            return serde_json::json!({ "installed": true, "dir": dir.display().to_string(), "managed": true });
+        }
+        if let Some(progress) = progress {
+            let phase = if progress.phase == "downloading" { "downloading" } else { "extracting" };
+            return serde_json::json!({
+                "installed": false,
+                "dir": dir.display().to_string(),
+                "managed": true,
+                "phase": phase,
+                "progress": progress,
+            });
+        }
+        if !disabled {
+            if let Some(error) = last_error {
+                return serde_json::json!({
+                    "installed": false,
+                    "dir": dir.display().to_string(),
+                    "managed": true,
+                    "phase": "error",
+                    "error": error,
+                });
+            }
+        }
         match super::ensure_model() {
-            Ok(path) if dylib_in(&path).is_some() || std::env::var_os("ORT_DYLIB_PATH").map(std::path::PathBuf::from).map(|p|p.is_file()).unwrap_or(false) => serde_json::json!({ "installed": true, "dir": path.display().to_string(), "managed": path == dir }),
-            Ok(path) => serde_json::json!({ "installed": false, "dir": path.display().to_string(), "error":"模型运行时尚未就绪" }),
-            Err(error) => serde_json::json!({ "installed": false, "dir": dir.display().to_string(), "error": error }),
+            Ok(path) => {
+                serde_json::json!({ "installed": false, "dir": path.display().to_string(), "error":"模型运行时尚未就绪" })
+            }
+            Err(error) => {
+                serde_json::json!({ "installed": false, "dir": dir.display().to_string(), "error": error })
+            }
         }
     }
 
@@ -1480,21 +1794,49 @@ pub mod install {
         use tauri::Emitter;
         let dir = installed_root();
         set_model_root(dir.clone());
+        clear_model_progress();
+        if let Ok(mut value) = model_install_error_slot().lock() {
+            *value = None;
+        }
         let handle = app.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             let cancel = AtomicBool::new(false);
-            let mut progress = |phase: &str, done: u64, total: u64| {
-                let _ = handle.emit("kb-semantic-progress", ModelProgress {
-                    phase: phase.to_string(), file: phase.to_string(), done, total,
-                });
-            };
-            install_runtime(&mut progress, &cancel)
+            let mut progress =
+                |file: &str, done: u64, total: u64, speed: Option<u64>, url: Option<&str>| {
+                    let message = ModelProgress {
+                        phase: "downloading".to_string(),
+                        file: file.to_string(),
+                        done,
+                        total,
+                        speed,
+                        url: url.map(str::to_string),
+                    };
+                    if let Ok(mut value) = model_progress_slot().lock() {
+                        *value = Some(message.clone());
+                    }
+                    let _ = handle.emit("kb-semantic-progress", message);
+                };
+            install_runtime_with_details(&mut progress, &cancel)
         })
         .await
         .map_err(|e| e.to_string())?;
         match outcome {
-            Ok(path) => { let _=app.emit("kb-semantic-progress",serde_json::json!({"phase":"done","done":1,"total":1})); Ok(serde_json::json!({ "installed": true, "dir": path.display().to_string() })) },
-            Err(error) => { eprintln!("[CR-089] 模型下载失败：{error}"); Err(error) }
+            Ok(path) => {
+                clear_model_progress();
+                let _ = app.emit(
+                    "kb-semantic-progress",
+                    serde_json::json!({"phase":"done","done":1,"total":1}),
+                );
+                Ok(serde_json::json!({ "installed": true, "dir": path.display().to_string() }))
+            }
+            Err(error) => {
+                clear_model_progress();
+                if let Ok(mut value) = model_install_error_slot().lock() {
+                    *value = Some(error.clone());
+                }
+                eprintln!("[CR-089] 模型下载失败：{error}");
+                Err(error)
+            }
         }
     }
 
@@ -1526,11 +1868,17 @@ pub mod install {
             std::fs::create_dir_all(&dir).unwrap();
             let started = std::time::Instant::now();
             let mut sink = |name: &str, done: u64, total: u64| {
-                if done == total || done == 0 { eprintln!("[probe] {name} {done}/{total}"); }
+                if done == total || done == 0 {
+                    eprintln!("[probe] {name} {done}/{total}");
+                }
             };
             let spec = &MODEL_FILES[2];
             let path = download_file(spec, &dir, &mut sink).expect("config.json 应下载成功");
-            eprintln!("[probe] 用时 {}ms, {}", started.elapsed().as_millis(), path.display());
+            eprintln!(
+                "[probe] 用时 {}ms, {}",
+                started.elapsed().as_millis(),
+                path.display()
+            );
             assert_eq!(sha256_file(&path).unwrap(), spec.sha256);
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -1547,13 +1895,23 @@ pub mod install {
             let mut sink = |name: &str, done: u64, total: u64| {
                 if done - last >= 2 * 1024 * 1024 || done == total {
                     last = done;
-                    eprintln!("[probe] {name} {done}/{total} ({}ms)", started.elapsed().as_millis());
+                    eprintln!(
+                        "[probe] {name} {done}/{total} ({}ms)",
+                        started.elapsed().as_millis()
+                    );
                 }
             };
-            let fetched = fetch_dll_from_package(DLL_PACKAGES[0], &out, &mut sink).expect("应能按需取到 DLL");
-            eprintln!("[probe] 实际下载 {fetched} B, 用时 {}ms", started.elapsed().as_millis());
+            let fetched =
+                fetch_dll_from_package(DLL_PACKAGES[0], &out, &mut sink).expect("应能按需取到 DLL");
+            eprintln!(
+                "[probe] 实际下载 {fetched} B, 用时 {}ms",
+                started.elapsed().as_millis()
+            );
             assert_eq!(sha256_file(&out).unwrap(), DLL_SHA256);
-            assert!(fetched < 40 * 1024 * 1024, "按需读取不应接近整包 159MB，实际 {fetched}");
+            assert!(
+                fetched < 40 * 1024 * 1024,
+                "按需读取不应接近整包 159MB，实际 {fetched}"
+            );
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -1567,16 +1925,27 @@ pub mod install {
             let mut last = String::new();
             let mut report = |phase: &str, done: u64, total: u64| {
                 let line = format!("{phase} {done}/{total}");
-                if line != last { eprintln!("[download] {line}"); last = line.clone(); }
+                if line != last {
+                    eprintln!("[download] {line}");
+                    last = line.clone();
+                }
             };
             let root = install_runtime_to(&dir, &mut report, &cancel).expect("真实下载应成功");
-            for name in ["model_quantized.onnx", "tokenizer.json", "config.json", DLL_NAME] {
+            for name in [
+                "model_quantized.onnx",
+                "tokenizer.json",
+                "config.json",
+                DLL_NAME,
+            ] {
                 let path = root.join(name);
                 let meta = std::fs::metadata(&path).unwrap_or_else(|_| panic!("缺少 {name}"));
                 eprintln!("[download] {name} = {} B", meta.len());
                 assert!(meta.len() > 0, "{name} 不应为空");
             }
-            assert_eq!(sha256_file(&root.join("model_quantized.onnx")).unwrap(), MODEL_FILES[0].sha256);
+            assert_eq!(
+                sha256_file(&root.join("model_quantized.onnx")).unwrap(),
+                MODEL_FILES[0].sha256
+            );
             assert_eq!(sha256_file(&root.join(DLL_NAME)).unwrap(), DLL_SHA256);
             // 幂等：第二次应立即成功且不重复下载。
             let mut noop = |_: &str, _: u64, _: u64| {};
@@ -1602,21 +1971,27 @@ pub mod install {
                 let file = std::fs::File::create(&zip_path).unwrap();
                 let mut writer = zip::ZipWriter::new(file);
                 let options = zip::write::SimpleFileOptions::default();
-                writer.start_file("runtimes/win-x64/native/onnxruntime.dll", options).unwrap();
+                writer
+                    .start_file("runtimes/win-x64/native/onnxruntime.dll", options)
+                    .unwrap();
                 let payload = vec![7u8; 300 * 1024];
                 writer.write_all(&payload).unwrap();
                 writer.finish().unwrap();
             }
             let file = std::fs::File::open(&zip_path).unwrap();
             let mut archive = zip::ZipArchive::new(file).unwrap();
-            let mut entry = archive.by_name("runtimes/win-x64/native/onnxruntime.dll").unwrap();
+            let mut entry = archive
+                .by_name("runtimes/win-x64/native/onnxruntime.dll")
+                .unwrap();
             let mut got = Vec::new();
             entry.read_to_end(&mut got).unwrap();
             assert_eq!(got.len(), 300 * 1024);
             assert!(got.iter().all(|b| *b == 7));
             let _ = std::fs::remove_dir_all(&dir);
         }
-
     }
 }
-pub use install::{installed_root, kb_semantic_install, kb_semantic_model_state, migrate_legacy_root, set_model_root};
+pub use install::{
+    installed_root, kb_semantic_install, kb_semantic_model_state, migrate_legacy_root,
+    set_model_root,
+};

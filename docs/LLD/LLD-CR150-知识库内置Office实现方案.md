@@ -1,12 +1,22 @@
 # LLD-CR150：知识库内置 Office 实现方案
 
 - 归属：FEAT-009／[STORY-182](../Plan/Story/STORY-182-知识库内置Office打开与编辑.md)；需求：[CR-150](../PRD/CR-150-知识库内置Office编辑器.md)。
-- 状态：**已实现、技术验证完成，待验收**。编码授权：用户 2026-12-10「我们自己实现，内置」「都要」。独立工作区：`C:\Users\gaohu\.codex\worktrees\office-open-20261210\AI_Delelovelop`；不动主工作区和部署目录。
+- 状态：CR-150 原方案已实现并技术验证（历史）；CR-152 已恢复所有 Office 格式的 OnlyOffice 路由并通过前端构建，原生桌面／视觉／文件往返仍待验证。
 - UI 准入：先完成并实际查看 [UI-CR150-v1](../UI/文档/UI-CR150-内置Office编辑器.md) 与 [可操作设计](../UI/native-office/index.html)，登记场景、视口、资源指纹后才写应用界面。
 
-## 1. 现状与目标
+## CR-152 当前方案增量（2026-12-16；仅需求／设计）
 
-现行知识库 Reader 的 Office 路由挂载 `OnlyOfficeDocument`，其 Tauri 会话负责授权文件快照、编辑工作副本、原件身份／版本校验、签名保存和冲突保护。该读写安全链必须保留，但 Office 解析、绘制和编辑由新内置格式内核实现。PDF 继续使用现行 `PagedDocumentPreview` 和 PDF.js，不通过 Office 服务。
+- Office 路由目标恢复为 OnlyOffice：现代 OOXML 与既有旧格式统一经 OnlyOffice；知识库不再将内置 Office 编辑器作为运行时读写引擎或失败回退。PDF 继续走 `PagedDocumentPreview`／PDF.js。
+- 复用现有 `OnlyOfficeDocument`、受控知识库文件会话、保存／冲突保护和插件状态设计；OnlyOffice 的可用性、格式兼容和保存限制应按现有真实状态呈现，不以静态或内置预览冒充成功。
+- UI 基线复用 [UI-CR048-v15.1](../UI/文档/UI-CR048-文档自动保存与预览内编辑.md#v151-onlyoffice-原生导航2026-11-29) 及 [UI-CR112](../PRD/CR-112-知识库阅读与Office组件整合.md) 对应的 Office 错误、滚动与 PDF 状态。CR-150 内置编辑器 UI 对本次路由已标记为历史，不作当前实现依据。
+- 数据设计：无需新增数据库结构；保留既有知识库文件身份、授权及 OnlyOffice 会话行为。
+- CR-152 实现已限于 `OfficeDocument.tsx` 统一路由及 `Reader.tsx` 页头状态文案；不删除未再被路由调用的内置组件、Rust 命令或依赖，避免触及本次回退之外的工作区改动。构建已执行；原生 UI 与真实格式验证仍待完成。
+
+## CR-150 原始实现方案与结果（历史记录）
+
+以下章节记录 CR-150 内置引擎方案和当时实现状态，不是 CR-152 当前路由的实现说明。
+
+CR-150 实施时，知识库 Reader 的 Office 路由已接入内置格式内核，OnlyOffice 仅用于旧格式兼容。CR-152 已将当前路由恢复为所有 Office 格式挂载 `OnlyOfficeDocument`；其 Tauri 会话负责授权文件快照、编辑工作副本、原件身份／版本校验、签名保存和冲突保护。PDF 继续使用现行 `PagedDocumentPreview` 和 PDF.js，不通过 Office 服务。
 
 目标是以应用内模块承担 DOCX、XLSX、PPTX 读取、排版／绘制和编辑差异生成；通过本项目 Tauri 的受控工作会话提交结果，运行时不依赖外置 Office 服务、网络内容服务或 Electron。集成不采用“解析成 PDF 后编辑”，也不以纯文本提取冒充原生格式阅读。
 

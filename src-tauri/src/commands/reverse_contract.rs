@@ -100,7 +100,10 @@ pub trait FrozenSourceReader: Send + Sync {
     fn file_for_path(&self, _path: &str) -> Option<SourceFileSummary> {
         None
     }
-    fn suggested_ranges(&self, _file: &SourceFileSummary) -> Result<Vec<(u32, u32)>, AnalysisError> {
+    fn suggested_ranges(
+        &self,
+        _file: &SourceFileSummary,
+    ) -> Result<Vec<(u32, u32)>, AnalysisError> {
         Ok(vec![(1, 48)])
     }
     fn validate_candidate(&self, _proposal: &SemanticProposal) -> Result<(), AnalysisError> {
@@ -521,7 +524,12 @@ pub trait AnalysisEventSink: Send + Sync {
         run: &AnalysisRunFence,
         receipt: &AnalysisRequestReceipt,
     ) -> Result<(), AnalysisError>;
-    fn append_stage(&self, _run: &AnalysisRunFence, _stage: u32, _proposal: &SemanticProposal) -> Result<(), AnalysisError> {
+    fn append_stage(
+        &self,
+        _run: &AnalysisRunFence,
+        _stage: u32,
+        _proposal: &SemanticProposal,
+    ) -> Result<(), AnalysisError> {
         Ok(())
     }
 }

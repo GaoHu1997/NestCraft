@@ -133,14 +133,37 @@ fn index_hash(text: &str) -> String {
     }
     format!("{hash:x}")
 }
-fn collect(root: &Path) -> Result<Vec<Entry>, String> {
+/// 一次扫描的文件指纹：相对路径 + 修改时间（纳秒）+ 字节数。
+/// 采集成本仅为 `symlink_metadata`，与全文读取/解析相比可忽略。
+type Fingerprint = Vec<(String, u64, u64)>;
+
+/// CR-163：需求扫描结果缓存。原实现每次打开需求页都全量读 300+ 篇 Markdown、重算哈希、
+/// 重解析 front-matter，并无条件 `DELETE + INSERT` 重写 `requirement_index`。现在先用指纹
+/// 判断磁盘是否真的变了：未变化直接复用上次的树，零文件读取、零解析、零 SQLite 写事务。
+struct ScanCache {
+    fingerprint: Fingerprint,
+    tree: Vec<RequirementNode>,
+}
+static SCAN_CACHE: OnceLock<Mutex<HashMap<String, ScanCache>>> = OnceLock::new();
+
+fn file_stats(meta: &std::fs::Metadata) -> (u64, u64) {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|delta| delta.as_nanos() as u64)
+        .unwrap_or(0);
+    (mtime, meta.len())
+}
+
+/// 阶段一：只枚举并采集指纹，不做任何文件内容读取。
+/// 安全校验（`plan_scope`、`RootedPath` 句柄钉扎、重解析点拒绝、目录 `verify`）与原实现一致。
+fn enumerate(root: &Path) -> Result<Fingerprint, String> {
     let Some(plan) = plan_scope(root)? else {
         return Ok(vec![]);
     };
-    let mut entries = vec![];
+    let mut fingerprint = Vec::new();
     let mut visited = 0;
-    let mut response_bytes_used = 2usize;
-    let mut files = 0;
     for relative in [
         "docs/Plan/Vision",
         "docs/Plan/Epic",
@@ -176,47 +199,69 @@ fn collect(root: &Path) -> Result<Vec<Entry>, String> {
             if !meta.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
                 continue;
             }
-            files += 1;
-            if files > MAX_FILES {
+            if fingerprint.len() >= MAX_FILES {
                 return Err("REQUIREMENTS_FILE_LIMIT: 需求源文件超过5000".into());
             }
-            let text = read_source(&plan.root, &path)?;
-            let fm = parse_front_matter(&text);
-            let Some(id) = fm.get("id").filter(|id| !id.is_empty()) else {
-                continue;
-            };
-            entries.push(Entry {
-                node: RequirementNode {
-                    entity_id: id.clone(),
-                    kind: fm
-                        .get("type")
-                        .or_else(|| fm.get("kind"))
-                        .cloned()
-                        .unwrap_or_else(|| "story".into()),
-                    parent_id: fm.get("parent").filter(|v| !v.is_empty()).cloned(),
-                    title: fm.get("title").cloned().unwrap_or_else(|| {
-                        path.file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string()
-                    }),
-                    status: fm.get("status").cloned(),
-                    owner: fm.get("owner").cloned(),
-                    source_uri: path.to_string_lossy().to_string(),
-                    children: vec![],
-                },
-                hash: index_hash(&text),
-            });
-            // 检查累计元数据，避免先分配所有文件后才检查响应。
-            response_bytes_used += response_bytes(&entries.last().unwrap().node)? + 1;
-            if response_bytes_used > MAX_RESPONSE {
-                return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求索引响应过大".into());
-            }
+            let (mtime, size) = file_stats(&meta);
+            fingerprint.push((path.to_string_lossy().to_string(), mtime, size));
         }
         directory.verify()?;
     }
     plan.verify()?;
+    Ok(fingerprint)
+}
+
+/// 阶段二：读取已枚举文件并解析为索引条目。
+fn read_entries(root: &Path, fingerprint: &Fingerprint) -> Result<Vec<Entry>, String> {
+    let Some(plan) = plan_scope(root)? else {
+        return Ok(vec![]);
+    };
+    let mut entries = Vec::with_capacity(fingerprint.len());
+    let mut response_bytes_used = 2usize;
+    for (path, _, _) in fingerprint {
+        let path = Path::new(path);
+        let text = read_source(&plan.root, path)?;
+        let fm = parse_front_matter(&text);
+        let Some(id) = fm.get("id").filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        entries.push(Entry {
+            node: RequirementNode {
+                entity_id: id.clone(),
+                kind: fm
+                    .get("type")
+                    .or_else(|| fm.get("kind"))
+                    .cloned()
+                    .unwrap_or_else(|| "story".into()),
+                parent_id: fm.get("parent").filter(|v| !v.is_empty()).cloned(),
+                title: fm.get("title").cloned().unwrap_or_else(|| {
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string()
+                }),
+                status: fm.get("status").cloned(),
+                owner: fm.get("owner").cloned(),
+                source_uri: path.to_string_lossy().to_string(),
+                children: vec![],
+            },
+            hash: index_hash(&text),
+        });
+        // 检查累计元数据，避免先分配所有文件后才检查响应。
+        response_bytes_used += response_bytes(&entries.last().unwrap().node)? + 1;
+        if response_bytes_used > MAX_RESPONSE {
+            return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求索引响应过大".into());
+        }
+    }
+    plan.verify()?;
     Ok(entries)
+}
+
+/// 测试用兼容入口：等价于「枚举 + 读取」两步，保持既有安全边界回归的调用形态。
+#[cfg(test)]
+fn collect(root: &Path) -> Result<Vec<Entry>, String> {
+    let fingerprint = enumerate(root)?;
+    read_entries(root, &fingerprint)
 }
 fn tree(entries: &[Entry]) -> Result<Vec<RequirementNode>, String> {
     let mut index = HashMap::new();
@@ -321,7 +366,17 @@ fn scan_inner(root: Option<&Path>, project: &str) -> Result<Vec<RequirementNode>
     {
         return Err("PROJECT_ROOT_CHANGED: 需求扫描根与当前绑定不一致".into());
     }
-    let entries = collect(root)?;
+    let fingerprint = enumerate(root)?;
+    // 缓存键包含绑定根：用户更换项目目录后旧缓存不再命中。
+    let cache_key = format!("{project}\u{0}{expected}");
+    if let Ok(guard) = SCAN_CACHE.get_or_init(Default::default).lock() {
+        if let Some(hit) = guard.get(&cache_key) {
+            if hit.fingerprint == fingerprint {
+                return Ok(hit.tree.clone());
+            }
+        }
+    }
+    let entries = read_entries(root, &fingerprint)?;
     let result = tree(&entries)?;
     let guard = crate::db::conn()?;
     publish(
@@ -330,6 +385,16 @@ fn scan_inner(root: Option<&Path>, project: &str) -> Result<Vec<RequirementNode>
         &expected,
         &entries,
     )?;
+    drop(guard);
+    if let Ok(mut cache) = SCAN_CACHE.get_or_init(Default::default).lock() {
+        cache.insert(
+            cache_key,
+            ScanCache {
+                fingerprint,
+                tree: result.clone(),
+            },
+        );
+    }
     Ok(result)
 }
 pub(super) fn scan(root: Option<&Path>, project: &str) -> Result<Vec<RequirementNode>, String> {

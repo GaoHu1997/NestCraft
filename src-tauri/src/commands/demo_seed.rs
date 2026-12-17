@@ -153,7 +153,11 @@ fn seed_into(base: &Path, conn: &rusqlite::Connection) -> Result<Vec<(String, Pa
     for demo in DEMOS {
         // 同名用户项目已存在则跳过该演示项（避免重复名称）。
         let same_name: i64 = conn
-            .query_row("SELECT COUNT(*) FROM project WHERE name=?1", [demo.name], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM project WHERE name=?1",
+                [demo.name],
+                |r| r.get(0),
+            )
             .unwrap_or(0);
         if same_name > 0 {
             continue;
@@ -230,6 +234,12 @@ fn write_doc(path: &PathBuf, content: &str) -> Result<(), String> {
 /// 仅用于文件名：保留中文，替换路径分隔与空白。
 fn slug(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_whitespace() || c == '/' || c == '\\' { '-' } else { c })
+        .map(|c| {
+            if c.is_whitespace() || c == '/' || c == '\\' {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect()
 }

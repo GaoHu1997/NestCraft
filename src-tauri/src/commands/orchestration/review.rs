@@ -9,7 +9,9 @@ use std::collections::HashSet;
 const MAX_INPUT_BYTES: usize = 512 * 1024;
 const MAX_REPLY_BYTES: usize = 128 * 1024;
 
-fn default_input_mode() -> String { "legacy".into() }
+fn default_input_mode() -> String {
+    "legacy".into()
+}
 fn default_rounds() -> u32 {
     1
 }
@@ -212,7 +214,10 @@ pub fn validate(config: &Value) -> Vec<String> {
 
 fn validate_config(config: &ReviewConfig) -> Vec<String> {
     let mut errors = Vec::new();
-    if !matches!(config.review_input_mode.as_str(), "legacy" | "restricted_artifact_read") {
+    if !matches!(
+        config.review_input_mode.as_str(),
+        "legacy" | "restricted_artifact_read"
+    ) {
         errors.push("reviewInputMode须为legacy或restricted_artifact_read；未知模式不得回退".into());
     }
     if !(2..=32).contains(&config.members.len()) {
@@ -223,7 +228,7 @@ fn validate_config(config: &ReviewConfig) -> Vec<String> {
         if member.id.trim().is_empty() || member.id.len() > 128 || !ids.insert(&member.id) {
             errors.push(format!("第 {} 位成员的标识为空、重复或过长", index + 1));
         }
-        if !matches!(member.cli.as_str(), "claude" | "codex" | "grok") {
+        if !super::executors::known(&member.cli) {
             errors.push(format!("第 {} 位成员的 CLI 不受支持", index + 1));
         }
         if member.provider_id.trim().is_empty() || member.model.trim().is_empty() {
@@ -787,8 +792,12 @@ fn conclude(session: &ReviewSession, stop: Option<String>) -> ReviewConclusion {
     let (verdict, mut summary) = if let Some(reason) = stop {
         ("incomplete".into(), reason)
     } else if session.config.review_input_mode == "restricted_artifact_read"
-        && (!session.absent_members.is_empty() || votes.iter().any(|vote| vote.verdict == "absent")) {
-        ("incomplete".into(), "受限评审存在技术失败、资料未读完或成员缺席，不能作为语义否决或通过".into())
+        && (!session.absent_members.is_empty() || votes.iter().any(|vote| vote.verdict == "absent"))
+    {
+        (
+            "incomplete".into(),
+            "受限评审存在技术失败、资料未读完或成员缺席，不能作为语义否决或通过".into(),
+        )
     } else if valid == 0 && session.config.rule != "human" {
         (
             "incomplete".into(),
@@ -964,16 +973,62 @@ mod restricted_tests {
         let config:ReviewConfig=serde_json::from_value(json!({"members":[
             {"id":"a","cli":"claude","providerId":"p","model":"m","role":"content"},
             {"id":"b","cli":"claude","providerId":"p","model":"m","role":"coverage"}],"rule":"all_pass"})).unwrap();
-        assert_eq!(config.review_input_mode,"legacy");
-        let mut session=ReviewSession{id:"s".into(),project_id:"p".into(),run_id:"r".into(),node_run_id:"n".into(),phase:"discussing".into(),config,current_round:1,input_snapshot:"references only".into(),messages:vec![],pending_calls:vec![],absent_members:vec![],usage:ReviewUsage::default(),budget_stop_reason:None,conclusion:None,human_decision:None,revision:0,created_at:0,updated_at:0};
-        session.messages.push(ReviewMessage{request_id:"q".into(),member_id:"a".into(),cli:"claude".into(),model:"m".into(),round:1,stage:"discussion".into(),content:String::new(),opinion:Some(ReviewOpinion{verdict:"pass".into(),reasons:vec!["read".into()],issues:vec![],stance:None}),failure_class:None,reason:None,tokens:Some(0),cost:Some(0.0),execution_task_id:None,execution_attempt_id:None,created_at:0});
-        session.absent_members.push(AbsentMember{member_id:"b".into(),reason:"catalog missing".into(),round:1});
-        assert_eq!(conclude(&session,None).verdict,"fail");
-        session.config.review_input_mode="restricted_artifact_read".into();
-        assert_eq!(conclude(&session,None).verdict,"incomplete");
-        let prompt=&make_calls(&session)[0].prompt;
-        assert!(prompt.contains("review_artifact_read"));assert!(!prompt.contains("不得读取其它会话、文件、知识或调用工具"));
-        session.config.review_input_mode="typo".into();assert!(!validate_config(&session.config).is_empty());
+        assert_eq!(config.review_input_mode, "legacy");
+        let mut session = ReviewSession {
+            id: "s".into(),
+            project_id: "p".into(),
+            run_id: "r".into(),
+            node_run_id: "n".into(),
+            phase: "discussing".into(),
+            config,
+            current_round: 1,
+            input_snapshot: "references only".into(),
+            messages: vec![],
+            pending_calls: vec![],
+            absent_members: vec![],
+            usage: ReviewUsage::default(),
+            budget_stop_reason: None,
+            conclusion: None,
+            human_decision: None,
+            revision: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        session.messages.push(ReviewMessage {
+            request_id: "q".into(),
+            member_id: "a".into(),
+            cli: "claude".into(),
+            model: "m".into(),
+            round: 1,
+            stage: "discussion".into(),
+            content: String::new(),
+            opinion: Some(ReviewOpinion {
+                verdict: "pass".into(),
+                reasons: vec!["read".into()],
+                issues: vec![],
+                stance: None,
+            }),
+            failure_class: None,
+            reason: None,
+            tokens: Some(0),
+            cost: Some(0.0),
+            execution_task_id: None,
+            execution_attempt_id: None,
+            created_at: 0,
+        });
+        session.absent_members.push(AbsentMember {
+            member_id: "b".into(),
+            reason: "catalog missing".into(),
+            round: 1,
+        });
+        assert_eq!(conclude(&session, None).verdict, "fail");
+        session.config.review_input_mode = "restricted_artifact_read".into();
+        assert_eq!(conclude(&session, None).verdict, "incomplete");
+        let prompt = &make_calls(&session)[0].prompt;
+        assert!(prompt.contains("review_artifact_read"));
+        assert!(!prompt.contains("不得读取其它会话、文件、知识或调用工具"));
+        session.config.review_input_mode = "typo".into();
+        assert!(!validate_config(&session.config).is_empty());
     }
 }
 #[cfg(test)]

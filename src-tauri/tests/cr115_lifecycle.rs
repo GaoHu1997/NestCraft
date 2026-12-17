@@ -14,6 +14,95 @@ use tokio::sync::watch;
 include!("fixtures/cr115_lifecycle_support.rs");
 
 #[tokio::test]
+async fn story129_failure_diagnostic_keeps_exit_and_never_persists_stderr() {
+    let f = Fixture::new();
+    let (_tx, abort) = watch::channel(false);
+    let agent = f.spawn("claude", "status=startup-exit", &abort);
+    let rows = f.done(&abort).await;
+    assert_eq!(rows[0].status, "failed");
+    assert_no_stderr(&rows, &f.events.lock().unwrap());
+    let files: Vec<_> = std::fs::read_dir(f.root.join("logs/subagents"))
+        .unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(files.len(), 1);
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(text.len() < 2048);
+    for private in ["PRIVATE_STDERR", "CR115_TEST_SECRET_NEVER_RETURN", "私有正文", "--private-example"] {
+        assert!(!text.contains(private), "不允许原始stderr落盘");
+    }
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(record["parentSessionId"], f.session);
+    assert_eq!(record["agentId"], agent.id);
+    assert_eq!(record["generation"], 1);
+    assert_eq!(record["exitCode"], 7);
+    assert_eq!(record["stderrCategory"], "invalid_cli_arguments");
+    assert_eq!(record["stderrTruncated"], true);
+    assert_eq!(record["stderrComplete"], true);
+    assert_eq!(record["nativeSessionObserved"], false);
+    assert_eq!(record["completedFrame"], false);
+    assert!(record["stderrBytes"].as_u64().unwrap() > 16 * 1024);
+}
+
+#[tokio::test]
+async fn story129_exit_before_reading_stdin_still_produces_diagnostic() {
+    let f = Fixture::new();
+    let (_tx, abort) = watch::channel(false);
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        conn.execute("INSERT INTO model(id,providerId,modelId,displayName,createdAt) VALUES('early','cr115-provider','cr115-early-exit','early',1)", []).unwrap();
+    }
+    let task = "大".repeat(15_000);
+    let agent = spawn_cli_subagent(&f.ctx, &f.session,
+        &json!({"cli":"claude","model":"cr115-early-exit","task":task}),
+        &f.channel, &abort, None).unwrap();
+    let rows = f.done(&abort).await;
+    assert_eq!(rows[0].status, "failed");
+    let files: Vec<_> = std::fs::read_dir(f.root.join("logs/subagents"))
+        .unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(files.len(), 1);
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(!text.contains("PRIVATE_STDERR"));
+    assert!(!text.contains("CR115_TEST_SECRET_NEVER_RETURN"));
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(record["agentId"], agent.id);
+    assert_eq!(record["exitCode"], 9);
+    assert_eq!(record["stderrCategory"], "invalid_cli_arguments");
+    assert_eq!(record["nativeSessionObserved"], false);
+    assert_eq!(record["stderrComplete"], true);
+}
+
+#[tokio::test]
+async fn story129_permissions_reach_cli_without_implicit_elevation() {
+    let f = Fixture::new();
+    let (_tx, abort) = watch::channel(false);
+    {
+        let guard = db::conn().unwrap();
+        let conn = guard.as_ref().unwrap();
+        conn.execute("UPDATE session SET permissionMode='platform:full' WHERE id=?1", [&f.session]).unwrap();
+        conn.execute("INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','cli.preferences.claude',?1,1)",
+            [json!({"permission":"auto"}).to_string()]).unwrap();
+    }
+    let inherited = f.spawn("claude", "label=inherited", &abort);
+    let explicit = spawn_cli_subagent(&f.ctx, &f.session,
+        &json!({"cli":"claude","task":"label=explicit","permission":"default"}),
+        &f.channel, &abort, None).unwrap();
+    assert!(spawn_cli_subagent(&f.ctx, &f.session,
+        &json!({"cli":"claude","task":"label=denied","permission":"full"}),
+        &f.channel, &abort, None).is_err());
+    let rows = f.done(&abort).await;
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row.status, "completed", "{}", row.output);
+        let expected = if row.id == inherited.id { "--permission-mode auto" } else {
+            assert_eq!(row.id, explicit.id);
+            "--permission-mode default"
+        };
+        assert!(row.output.contains(expected), "{}", row.output);
+    }
+    assert!(!f.root.join("logs/subagents").exists(), "成功不能产生失败诊断");
+}
+
+#[tokio::test]
 async fn cr115_parallel_cli_processes_and_native_resume() {
     let f = Fixture::new();
     let (_tx, abort) = watch::channel(false);
@@ -169,20 +258,20 @@ async fn cr122_task_identity_and_sequence_survive_queued_and_manual_resume() {
             .filter(|event| event["id"] == agent.id && event["generation"] == generation)
             .collect();
         assert!(!run.is_empty(), "每代都必须产生事件");
-        let mut runtime_sequence=0u64;
+        let mut runtime_sequence = 0u64;
         for event in &run {
             assert_eq!(event["parentToolCallId"], "call-cr122");
             assert_eq!(event["taskName"], "检查执行代次");
             if event["eventId"].as_str().unwrap().ends_with(":created") {
-                assert_eq!(generation,1,"新派发的创建事件只属于首代");
-                assert_eq!(event["sequence"],0);
-                assert_eq!(event["status"],"dispatching");
-                assert_eq!(event["requestedCli"],"codex");
-                assert_eq!(event["processStarted"],false);
+                assert_eq!(generation, 1, "新派发的创建事件只属于首代");
+                assert_eq!(event["sequence"], 0);
+                assert_eq!(event["status"], "dispatching");
+                assert_eq!(event["requestedCli"], "codex");
+                assert_eq!(event["processStarted"], false);
                 assert!(event["actualCli"].is_null());
             } else {
-                runtime_sequence+=1;
-                assert_eq!(event["sequence"],runtime_sequence);
+                runtime_sequence += 1;
+                assert_eq!(event["sequence"], runtime_sequence);
             }
             assert!(ids.insert(event["eventId"].as_str().unwrap().to_string()));
         }

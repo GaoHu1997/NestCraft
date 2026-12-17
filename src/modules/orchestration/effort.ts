@@ -1,12 +1,7 @@
 import type { ModelCandidate } from "@/api";
-import { EFFORT_ORDER } from "@/modules/settings/modelCapacity";
+import { modelEfforts } from "./executors";
 
-const nativeLevels: Record<string, readonly string[]> = {
-  codex: ["off", "minimal", "low", "medium", "high", "xhigh"],
-  claude: ["low", "medium", "high", "xhigh", "max"],
-  grok: ["minimal", "low", "medium", "high", "xhigh", "max"],
-};
-
-export function executionEfforts(cli: string, model: ModelCandidate | undefined): string[] {
-  return EFFORT_ORDER.filter(level => nativeLevels[cli]?.includes(level) && Object.prototype.hasOwnProperty.call(model?.efforts ?? {}, level));
+/** 思考等级由共享会话 defaults/model.efforts 投影提供，不按 CLI 品牌维护固定表。 */
+export function executionEfforts(_cli: string, model: ModelCandidate | undefined): string[] {
+  return modelEfforts(model);
 }

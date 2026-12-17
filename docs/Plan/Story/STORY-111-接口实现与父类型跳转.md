@@ -39,3 +39,20 @@ parent: FEAT-007
 - 验证结果：`npx tsc --noEmit` 0 错误；`npm run build` 成功；适配器断言 Java 77/77、C# 51/51、Python 55/55、TS 等价性 31/31；索引聚合 27/27（lead 复核）。详见 [REPORT-CR094](../../Test/REPORT-CR094-多语言代码阅读导航验证.md)。
 - 验收结论及依据：未验收。
 - 阻塞、遗留事项和下一步：等待 `UI-CR094-v1`；开发前必须先确认 `Ctrl+U` 与编辑器／系统既有键位不冲突（若冲突，取推荐替代键并在设计稿与 LLD 同步，不擅改）。
+
+## CR-160：多语言 LSP 语义导航与包内类只读跳转（2026-12-17）
+
+- 来源：2026-12-17 用户反馈编码区仍有部分类、实现类及包中类无法 `Ctrl+左键` 跳转，确认采用方案 C 并指定「支持 java/net/python/ts/js/vue/html/C 等常见的语言，不需要运行时，我只看不启动」。
+- 归属与状态：主归属 FEAT-007（设置插件目录扩展跨域关联 FEAT-013 / STORY-023）；当前状态为**待验收（2026-12-17 用户明确「授权编码实现」，已完成前后端正式源码实现与隔离验证）**；既有 CR-094 实现与验收记录保持不变。
+- 实现位置：`src-tauri/src/commands/lsp/{mod.rs,registry.rs,external.rs,transport.rs,installer.rs}`、`src/modules/editor/{index.tsx,EditorTabs.tsx,file-types.ts}`、`src/modules/editor/navigation/{lspClient.ts,goto.ts,GotoPopup.tsx,navigation.css}`。
+- 验证结果：`cargo check --lib` 通过；Rust `commands::lsp::` 单元/安全测试 **9/9 通过**；`npx tsc --noEmit` & `npx vite build` 通过；既有编码阅读回归 `verify-editor-reading-core.mjs` **40/40 通过**；真实软件组件验证 `verify-cr160-software.mjs` **15/15 通过（0 错误）**，含 3 场景图审修正与 `UI-SCROLL-001` 动态显隐验证（[cr160-software-results.json](../../Test/cr160-software-results.json)）。未验证：真实 Tauri 原生桌面窗口、外网实装各语言服务器及真实大仓端到端跳转、发布与用户验收。
+- 关联文档：[CR-160 需求](../../PRD/CR-160-编码区多语言LSP语义导航与包内类只读跳转.md) ／ [LLD-CR160 技术方案](../../LLD/LLD-CR160-编码区多语言LSP语义导航与包内类只读跳转.md) ／ [UI-CR160-v1 设计说明](../../UI/文档/UI-CR160-编码区LSP导航与语言插件设计.md) ／ [唯一原型入口](../../UI/仿真原型UI.html?design=editor-lsp)
+- 验收标准：
+  - **AC-CR160-01**（8+ 常见语言语义定义跳转）：给定已安装对应语言分析插件的 Java / .NET(C#) / Python / TS / JS / Vue / HTML / CSS / C / C++ 项目，当用户按 `Ctrl+左键`（macOS `⌘+左键`）点击项目内类、接口、方法、组件或头文件符号，则通过 LSP 精准定位至真实定义（无 5000 文件 / 12 层深度截断）；若光标本身位于定义处，则提示或列出其引用/实现。
+  - **AC-CR160-02**（方法级与类型级实现/父类型跳转）：给定接口、抽象类或其成员方法，当用户触发 `Ctrl+Alt+左键`、`Ctrl+Alt+B`、右键「跳转到实现」或点击行号旁 `↓` gutter，则通过 LSP `textDocument/implementation` 精准列出所有项目内及依赖包内的实现类与重写方法；`Ctrl+U` 与 `↑` gutter 精准跳回父类型或被重写声明。
+  - **AC-CR160-03**（包内类与反编译只读打开）：给定指向外部依赖包的符号（Java 本地 Maven/Gradle jar、.NET NuGet dll、Python `.venv/site-packages`、TS/Vue `node_modules` `.d.ts`/源码、C/C++ 头文件），当 `Ctrl+左键` 跳转时，后端经受控只读通道读取外部源码或由 LSP 反编译（`jdt://`、`csharp-meta://`），在编码区以只读页签打开，页签带只读/反编译标识，底部展示依赖包来源且严格禁止写入。
+  - **AC-CR160-04**（外部库内链式导航与历史）：给定已打开的外部库或反编译只读页签，当在其中继续 `Ctrl+左键` 或点击父类型跳转时，可继续链式跳入下一层父类或更深层包类，且 `Alt+←/→` 导航历史完整记录并可返回原项目文件。
+  - **AC-CR160-05**（纯静态只读零运行安全边界）：在任意项目开启 LSP 导航全过程，软件绝不编译运行用户代码、绝不自动执行 `mvn`/`gradle`/`npm`/`dotnet`/`cmake`/`setup.py` 等构建脚本，编码区不新增运行或调试按钮；`lsp_read_readonly_doc` 严格校验会话级白名单，拒绝未登记外部路径与写操作，索引缓存写入软件私有目录不污染项目仓库。
+  - **AC-CR160-06**（平滑降级与缺失缓存明确提示）：当目标语言分析插件未安装或处于首次索引中时，TS/JS/Java/C#/Python 自动降级至既有语法索引并在底部状态条与选择器明示降级原因及「前往设置 → 安装语言插件」入口；当本机依赖缓存确实缺失某第三方包时，明示静态只读不自动拉包，不给出错误跳转。
+  - **AC-CR160-07**（Ctrl 悬停签名摘要与代次取消）：按住 `Ctrl` 悬停标识符时异步展示 LSP 类型签名与文档摘要浮层（不影响直接点击速度）；切换项目、切文件或编辑内容后过期请求与旧选择器立即失效，且后台 LSP 进程在切换项目或闲置后自动回收无进程泄漏。
+  - **AC-CR160-08**（视觉与滚动条义务）：继承 CR-132 40px 页签紧邻代码布局与 CR-156 351px 左侧栏；支持浅/深主题与 390px 窄屏无横向溢出；文件树、代码区、只读包页签、多目标选择器与 Hover 浮层均满足 **UI-SCROLL-001 / UI-CR049-v1**（静止隐藏、实际滚动显示、停止 700ms 隐藏、悬停不唤醒、嵌套隔离）。

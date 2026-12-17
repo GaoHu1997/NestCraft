@@ -279,23 +279,56 @@ fn cr141_async_wait_does_not_return_pending_and_stop_wakes_without_extra_poll() 
 #[test]
 fn cr141_chat_routing_uses_explicit_atomic_source_and_preserves_manual_operations() {
     let (conn, id, binding) = fixture();
-    let route = |request: &str| super::super::pending(&conn).unwrap().into_iter()
-        .find(|item| item["id"] == request).unwrap()["approvalRoute"].clone();
+    let route = |request: &str| {
+        super::super::pending(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|item| item["id"] == request)
+            .unwrap()["approvalRoute"]
+            .clone()
+    };
     assert_eq!(route(&id), "chat");
     assert!(require_decision_source(&conn, &id, None).is_err());
-    let unbound = create_with_scope(&conn, "h", "echo pending", "builtin-tool", Some((Some("p1"), "s1")), crate::models::now_ms()).unwrap();
+    let unbound = create_with_scope(
+        &conn,
+        "h",
+        "echo pending",
+        "builtin-tool",
+        Some((Some("p1"), "s1")),
+        crate::models::now_ms(),
+    )
+    .unwrap();
     assert_eq!(route(&unbound), "operations");
-    let atomic = super::super::create_chat_scoped(&conn, "h", "echo pending", Some("p1"), "s1",
-        "turn-2", "call-2", crate::models::now_ms()).unwrap();
+    let atomic = super::super::create_chat_scoped(
+        &conn,
+        "h",
+        "echo pending",
+        Some("p1"),
+        "s1",
+        "turn-2",
+        "call-2",
+        crate::models::now_ms(),
+    )
+    .unwrap();
     assert_eq!(route(&atomic), "chat", "提案首次落库时即固定其会话审批入口");
     assert!(require_decision_source(&conn, &atomic, None).is_err());
     assert!(require_decision_source(&conn, &atomic, Some(("s1", "turn-2", "call-2"))).is_err());
     assert!(bind_to_turn(&conn, &atomic, Some("p1"), "s1", "turn-2", "call-2").is_ok());
     assert!(require_decision_source(&conn, &unbound, Some(("s1", "turn-1", "call-1"))).is_err());
-    let manual = super::super::create(&conn, "h", "echo standalone", "server-ai", crate::models::now_ms()).unwrap();
+    let manual = super::super::create(
+        &conn,
+        "h",
+        "echo standalone",
+        "server-ai",
+        crate::models::now_ms(),
+    )
+    .unwrap();
     assert_eq!(route(&manual), "operations");
     require_decision_source(&conn, &manual, None).unwrap();
-    assert!(require_live(&conn, &binding.request_id).is_err(), "持久绑定不能冒充宿主正在等待");
+    assert!(
+        require_live(&conn, &binding.request_id).is_err(),
+        "持久绑定不能冒充宿主正在等待"
+    );
 }
 
 #[test]
@@ -307,13 +340,16 @@ fn cr141_decision_requires_current_source_and_stop_immediately_revokes_dispatch_
     assert!(require_decision_source(&conn, &id, Some(("s2", "turn-1", "call-1"))).is_err());
     assert!(require_decision_source(&conn, &id, Some(("s1", "turn-2", "call-1"))).is_err());
     assert!(require_decision_source(&conn, &id, Some(("s1", "turn-1", "call-2"))).is_err());
-    let now=crate::models::now_ms();
+    let now = crate::models::now_ms();
     let frozen = claim_and_freeze(&conn, &id, now, "executor").unwrap();
     require_live(&conn, &id).unwrap();
     send.send(true).unwrap();
-    assert!(require_live(&conn, &id).is_err(), "不等待150ms轮询也必须挡住迟到派发");
+    assert!(
+        require_live(&conn, &id).is_err(),
+        "不等待150ms轮询也必须挡住迟到派发"
+    );
     assert!(mark_dispatch_conn(&conn, &id, "executor", &frozen.target_hash).is_err());
-    cancel_bound(&conn, &binding, now+1).unwrap();
+    cancel_bound(&conn, &binding, now + 1).unwrap();
     drop(active);
     assert!(require_decision_source(&conn, &id, Some(("s1", "turn-1", "call-1"))).is_err());
     assert_eq!(read_status(&conn, &id).unwrap(), "cancelled");
@@ -331,9 +367,13 @@ fn cr141_server_dispatch_rejects_claim_when_original_waiter_has_exited() {
     drop(active);
     let error = mark_dispatch_conn(&conn, &id, "executor", &frozen.target_hash).unwrap_err();
     assert!(error.contains("未建立等待"));
-    let dispatched_at: Option<i64> = conn.query_row(
-        "SELECT dispatchedAt FROM tool_approval WHERE id=?1", [&id], |row| row.get(0),
-    ).unwrap();
+    let dispatched_at: Option<i64> = conn
+        .query_row(
+            "SELECT dispatchedAt FROM tool_approval WHERE id=?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(dispatched_at, None);
 }
 
@@ -343,8 +383,16 @@ fn cr141_server_decision_and_dispatch_also_require_cli_bridge_authority() {
     let now = crate::models::now_ms();
     let tool = crate::models::new_id("cli-ssh");
     let id = super::super::create_chat_scoped(
-        &conn, "h", "echo fixture", Some("p1"), "s1", "turn-cli", &tool, now,
-    ).unwrap();
+        &conn,
+        "h",
+        "echo fixture",
+        Some("p1"),
+        "s1",
+        "turn-cli",
+        &tool,
+        now,
+    )
+    .unwrap();
     let binding = bind_to_turn(&conn, &id, Some("p1"), "s1", "turn-cli", &tool).unwrap();
     let (_stop, abort) = watch::channel(false);
     let _active = activate(&binding, &abort).unwrap();
@@ -357,32 +405,42 @@ fn cr141_server_decision_and_dispatch_also_require_cli_bridge_authority() {
     let frozen = claim_and_freeze(&conn, &id, now, "executor").unwrap();
     let denied = mark_dispatch_conn(&conn, &id, "executor", &frozen.target_hash).unwrap_err();
     assert!(denied.contains("CLI原调用已结束"));
-    let dispatched_at: Option<i64> = conn.query_row(
-        "SELECT dispatchedAt FROM tool_approval WHERE id=?1", [&id], |row| row.get(0),
-    ).unwrap();
+    let dispatched_at: Option<i64> = conn
+        .query_row(
+            "SELECT dispatchedAt FROM tool_approval WHERE id=?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(dispatched_at, None);
 }
 
 #[test]
 fn cr141_event_uses_frozen_safe_parameters_and_same_identity_in_settlement() {
     let (conn, id, binding) = fixture();
-    let event=approval_event(&conn, &binding).unwrap();
+    let event = approval_event(&conn, &binding).unwrap();
     assert_eq!(event["source"], "server");
     assert_eq!(event["sessionId"], "s1");
     assert_eq!(event["turnId"], "turn-1");
     assert_eq!(event["toolId"], "call-1");
     assert_eq!(event["requestId"], id);
-    let input:Value=serde_json::from_str(event["inputJson"].as_str().unwrap()).unwrap();
+    let input: Value = serde_json::from_str(event["inputJson"].as_str().unwrap()).unwrap();
     assert_eq!(input["command"], "echo result");
     assert!(input["target"].get("credentialRevision").is_none());
     assert!(input["target"].get("operationEpoch").is_none());
-    assert_eq!(settled_event(&binding,"rejected")["status"],"denied");
-    assert_eq!(settled_event(&binding,"invalidated")["status"],"unavailable");
+    assert_eq!(settled_event(&binding, "rejected")["status"], "denied");
+    assert_eq!(
+        settled_event(&binding, "invalidated")["status"],
+        "unavailable"
+    );
     let unknown = settled_event(&binding, "unknown");
     assert_eq!(unknown["status"], "ended");
     assert!(unknown["detail"].as_str().unwrap().contains("执行结果未知"));
-    let failure = settled_result_event(&binding, &json!({"status":"failed","decision":"approved","executed":true,
-        "result":{"result":{"exitCode":2,"output":"failure"}}}));
+    let failure = settled_result_event(
+        &binding,
+        &json!({"status":"failed","decision":"approved","executed":true,
+        "result":{"result":{"exitCode":2,"output":"failure"}}}),
+    );
     assert_eq!(failure["exitCode"], 2);
     assert_eq!(failure["executed"], true);
     assert!(failure["detail"].as_str().unwrap().contains("退出码 2"));
@@ -391,32 +449,61 @@ fn cr141_event_uses_frozen_safe_parameters_and_same_identity_in_settlement() {
 #[test]
 fn cr141_wait_publishes_after_activation_and_releases_stale_decision_channel() {
     let (conn, id, binding) = fixture();
-    let database=Arc::new(Mutex::new(conn));
-    let (_send, abort)=watch::channel(false);
-    let runtime=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-    let view=runtime.block_on(wait_for_approval(&binding, &abort, Some(&database), |event| {
-        assert_eq!(event["requestId"],id);
-        let conn=database.lock().unwrap();
-        require_decision_source(&conn,&id,Some(("s1","turn-1","call-1"))).unwrap();
-        let now=crate::models::now_ms();
-        claim_and_freeze(&conn,&id,now,"executor").unwrap();
-        finish(&conn,&id,"executor",json!({"exitCode":0,"output":"actual once"}),"succeeded",now+1).unwrap();
-        Ok(())
-    })).unwrap();
-    assert_eq!(view["result"]["result"]["output"],"actual once");
-    assert!(require_live(&database.lock().unwrap(),&id).is_err());
+    let database = Arc::new(Mutex::new(conn));
+    let (_send, abort) = watch::channel(false);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let view = runtime
+        .block_on(wait_for_approval(
+            &binding,
+            &abort,
+            Some(&database),
+            |event| {
+                assert_eq!(event["requestId"], id);
+                let conn = database.lock().unwrap();
+                require_decision_source(&conn, &id, Some(("s1", "turn-1", "call-1"))).unwrap();
+                let now = crate::models::now_ms();
+                claim_and_freeze(&conn, &id, now, "executor").unwrap();
+                finish(
+                    &conn,
+                    &id,
+                    "executor",
+                    json!({"exitCode":0,"output":"actual once"}),
+                    "succeeded",
+                    now + 1,
+                )
+                .unwrap();
+                Ok(())
+            },
+        ))
+        .unwrap();
+    assert_eq!(view["result"]["result"]["output"], "actual once");
+    assert!(require_live(&database.lock().unwrap(), &id).is_err());
 }
 
 #[test]
 fn cr141_lost_control_channel_is_not_reported_as_user_stop() {
     use std::cell::Cell;
-    let (send,abort)=watch::channel(false);
+    let (send, abort) = watch::channel(false);
     drop(send);
-    let cancelled=Cell::new(false);
-    let runtime=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-    let error=runtime.block_on(wait_with(&abort,||Ok(json!({"status":"pending"})),|| {
-        cancelled.set(true);Ok(json!({"status":"cancelled"}))
-    },Duration::from_secs(1))).unwrap_err();
+    let cancelled = Cell::new(false);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let error = runtime
+        .block_on(wait_with(
+            &abort,
+            || Ok(json!({"status":"pending"})),
+            || {
+                cancelled.set(true);
+                Ok(json!({"status":"cancelled"}))
+            },
+            Duration::from_secs(1),
+        ))
+        .unwrap_err();
     assert!(!cancelled.get());
     assert!(error.contains("控制通道已失效"));
 }
@@ -426,13 +513,21 @@ fn cr141_failed_approval_delivery_permanently_invalidates_the_original_pending_r
     let (conn, id, binding) = fixture();
     let database = Arc::new(Mutex::new(conn));
     let (_send, abort) = watch::channel(false);
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-    let result = runtime.block_on(wait_for_approval(&binding, &abort, Some(&database), |_| {
-        Err("synthetic notification failure".into())
-    })).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let result = runtime
+        .block_on(wait_for_approval(&binding, &abort, Some(&database), |_| {
+            Err("synthetic notification failure".into())
+        }))
+        .unwrap();
     assert_eq!(result["status"], "invalidated");
     assert_eq!(result["executed"], false);
-    assert_eq!(settled_result_event(&binding, &result)["status"], "channel_error");
+    assert_eq!(
+        settled_result_event(&binding, &result)["status"],
+        "channel_error"
+    );
     let conn = database.lock().unwrap();
     assert!(claim_and_freeze(&conn, &id, crate::models::now_ms(), "late").is_err());
 }
@@ -456,7 +551,10 @@ fn cr141_cancellation_reason_is_durable_and_distinct_before_and_after_dispatch()
                 mark_dispatch_conn(&conn, &id, "executor", &frozen.target_hash).unwrap();
             }
             let view = cancel_bound_with_reason(&conn, &binding, now + 1, reason).unwrap();
-            assert_eq!(view["status"], if dispatched { "executing" } else { "cancelled" });
+            assert_eq!(
+                view["status"],
+                if dispatched { "executing" } else { "cancelled" }
+            );
             assert_eq!(view["cancelReason"], reason);
             assert_eq!(view["replayAllowed"], false);
             let event = settled_result_event(&binding, &view);
@@ -465,16 +563,34 @@ fn cr141_cancellation_reason_is_durable_and_distinct_before_and_after_dispatch()
             if dispatched {
                 assert!(view["executed"].is_null());
                 assert!(event["detail"].as_str().unwrap().contains("已派发"));
-                finish(&conn, &id, "executor", json!({"exitCode":0,"output":"actual"}), "succeeded", now+2).unwrap();
+                finish(
+                    &conn,
+                    &id,
+                    "executor",
+                    json!({"exitCode":0,"output":"actual"}),
+                    "succeeded",
+                    now + 2,
+                )
+                .unwrap();
                 assert_eq!(poll_bound(&conn, &binding).unwrap()["status"], "succeeded");
             } else {
                 assert_eq!(view["executed"], false);
                 let persisted = poll_bound(&conn, &binding).unwrap();
                 assert_eq!(persisted["result"]["reason"], reason);
-                assert_eq!(settled_result_event(&binding, &persisted)["cancelReason"], reason);
-                let repeated = cancel_bound_with_reason(&conn, &binding, now+2, "parent-stopped").unwrap();
-                assert_eq!(repeated["result"]["reason"], reason, "终态原因不能被迟到的父停止覆盖");
-                assert_eq!(settled_result_event(&binding, &repeated)["cancelReason"], reason);
+                assert_eq!(
+                    settled_result_event(&binding, &persisted)["cancelReason"],
+                    reason
+                );
+                let repeated =
+                    cancel_bound_with_reason(&conn, &binding, now + 2, "parent-stopped").unwrap();
+                assert_eq!(
+                    repeated["result"]["reason"], reason,
+                    "终态原因不能被迟到的父停止覆盖"
+                );
+                assert_eq!(
+                    settled_result_event(&binding, &repeated)["cancelReason"],
+                    reason
+                );
                 assert!(claim_and_freeze(&conn, &id, now + 3, "replay").is_err());
             }
         }
@@ -484,26 +600,44 @@ fn cr141_cancellation_reason_is_durable_and_distinct_before_and_after_dispatch()
 #[test]
 fn cr141_waiting_cancellation_reason_is_resolved_at_original_stop() {
     use std::cell::Cell;
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
     for pre_cancelled in [false, true] {
         let (conn, id, binding) = fixture();
         let database = Arc::new(Mutex::new(conn));
         let (stop, abort) = watch::channel(pre_cancelled);
         let reason = Cell::new("parent-stopped");
         let published = Cell::new(false);
-        if pre_cancelled { reason.set("cli-run-ended"); }
-        let view = runtime.block_on(wait_for_approval_with_cancel_reason(
-            &binding, &abort, Some(&database), |_| {
-                published.set(true);
-                reason.set("cli-request-cancelled");
-                stop.send_replace(true);
-                Ok(())
-            }, || reason.get(),
-        )).unwrap();
+        if pre_cancelled {
+            reason.set("cli-run-ended");
+        }
+        let view = runtime
+            .block_on(wait_for_approval_with_cancel_reason(
+                &binding,
+                &abort,
+                Some(&database),
+                |_| {
+                    published.set(true);
+                    reason.set("cli-request-cancelled");
+                    stop.send_replace(true);
+                    Ok(())
+                },
+                || reason.get(),
+            ))
+            .unwrap();
         assert_eq!(published.get(), !pre_cancelled);
         assert_eq!(view["requestId"], id);
         assert_eq!(view["status"], "cancelled");
-        assert_eq!(view["cancelReason"], if pre_cancelled { "cli-run-ended" } else { "cli-request-cancelled" });
+        assert_eq!(
+            view["cancelReason"],
+            if pre_cancelled {
+                "cli-run-ended"
+            } else {
+                "cli-request-cancelled"
+            }
+        );
         assert!(!active_approvals().lock().unwrap().contains_key(&id));
     }
 }
@@ -513,14 +647,26 @@ fn cr141_late_cancellation_does_not_replace_final_execution_result() {
     let (conn, id, binding) = fixture();
     let now = crate::models::now_ms();
     claim_and_freeze(&conn, &id, now, "executor").unwrap();
-    finish(&conn, &id, "executor", json!({"exitCode":7,"output":"actual failure"}), "failed", now+1).unwrap();
+    finish(
+        &conn,
+        &id,
+        "executor",
+        json!({"exitCode":7,"output":"actual failure"}),
+        "failed",
+        now + 1,
+    )
+    .unwrap();
     let before = poll_bound(&conn, &binding).unwrap();
-    let stopped = cancel_bound_with_reason(&conn, &binding, now+2, "cli-connection-lost").unwrap();
+    let stopped =
+        cancel_bound_with_reason(&conn, &binding, now + 2, "cli-connection-lost").unwrap();
     assert_eq!(stopped["status"], before["status"]);
     assert_eq!(stopped["result"], before["result"]);
     let event = settled_result_event(&binding, &stopped);
     assert!(event["detail"].as_str().unwrap().contains("退出码 7"));
-    assert!(!event["detail"].as_str().unwrap().contains("原服务器命令未执行"));
+    assert!(!event["detail"]
+        .as_str()
+        .unwrap()
+        .contains("原服务器命令未执行"));
 }
 
 #[test]
@@ -532,14 +678,14 @@ fn cr141_dispatch_failure_settles_original_stop_before_generic_failure() {
     let frozen = claim_and_freeze(&conn, &id, now, "executor").unwrap();
     stop.send_replace(true);
     let denied = mark_dispatch_conn(&conn, &id, "executor", &frozen.target_hash).unwrap_err();
-    let settled = settle_dispatch_failure(&conn, &id, "executor", &denied, now+1).unwrap();
+    let settled = settle_dispatch_failure(&conn, &id, "executor", &denied, now + 1).unwrap();
     assert_eq!(settled["status"], "cancelled");
     assert_eq!(settled["result"]["reason"], "parent-stopped");
     let event = settled_result_event(&binding, &settled);
     assert_eq!(event["status"], "cancelled");
     assert!(event["detail"].as_str().unwrap().contains("父会话已停止"));
     assert!(!event["detail"].as_str().unwrap().contains("发出前失败"));
-    assert!(claim_and_freeze(&conn, &id, now+2, "replay").is_err());
+    assert!(claim_and_freeze(&conn, &id, now + 2, "replay").is_err());
 }
 
 #[test]
@@ -551,25 +697,42 @@ fn cr141_dispatch_failure_keeps_revocation_and_prior_execution_fact() {
     let frozen = claim_and_freeze(&conn, &id, now, "executor").unwrap();
     drop(active);
     let denied = mark_dispatch_conn(&conn, &id, "executor", &frozen.target_hash).unwrap_err();
-    let settled = settle_dispatch_failure(&conn, &id, "executor", &denied, now+1).unwrap();
+    let settled = settle_dispatch_failure(&conn, &id, "executor", &denied, now + 1).unwrap();
     assert_eq!(settled["status"], "invalidated");
-    assert_eq!(settled_result_event(&binding, &settled)["status"], "unavailable");
+    assert_eq!(
+        settled_result_event(&binding, &settled)["status"],
+        "unavailable"
+    );
 
     let (conn, id, binding) = fixture();
     let (_stop, abort) = watch::channel(false);
     let _active = activate(&binding, &abort).unwrap();
     let frozen = claim_and_freeze(&conn, &id, now, "executor").unwrap();
     mark_dispatch_conn(&conn, &id, "executor", &frozen.target_hash).unwrap();
-    let retained = settle_dispatch_failure(&conn, &id, "executor", "late failure", now+1).unwrap();
+    let retained =
+        settle_dispatch_failure(&conn, &id, "executor", "late failure", now + 1).unwrap();
     assert_eq!(retained["status"], "executing");
     assert!(retained["executed"].is_null(), "已经派发不能标成未执行");
-    let dispatched: Option<i64> = conn.query_row(
-        "SELECT dispatchedAt FROM tool_approval WHERE id=?1", [&id], |row| row.get(0),
-    ).unwrap();
+    let dispatched: Option<i64> = conn
+        .query_row(
+            "SELECT dispatchedAt FROM tool_approval WHERE id=?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert!(dispatched.is_some());
-    finish(&conn, &id, "executor", json!({"exitCode":2,"output":"real"}), "failed", now+2).unwrap();
+    finish(
+        &conn,
+        &id,
+        "executor",
+        json!({"exitCode":2,"output":"real"}),
+        "failed",
+        now + 2,
+    )
+    .unwrap();
     let before = poll_bound(&conn, &binding).unwrap();
-    let retained = settle_dispatch_failure(&conn, &id, "executor", "later failure", now+3).unwrap();
+    let retained =
+        settle_dispatch_failure(&conn, &id, "executor", "later failure", now + 3).unwrap();
     assert_eq!(retained["status"], before["status"]);
     assert_eq!(retained["result"], before["result"]);
 }
@@ -580,10 +743,12 @@ fn cr141_manual_dispatch_failure_keeps_original_operations_semantics() {
     let now = crate::models::now_ms();
     let id = super::super::create(&conn, "h", "echo standalone", "test", now).unwrap();
     claim_and_freeze(&conn, &id, now, "executor").unwrap();
-    let settled = settle_dispatch_failure(&conn, &id, "executor", "target unavailable", now+1).unwrap();
+    let settled =
+        settle_dispatch_failure(&conn, &id, "executor", "target unavailable", now + 1).unwrap();
     assert_eq!(settled["status"], "failed");
     assert_eq!(settled["result"]["result"]["message"], "target unavailable");
-    let repeated = settle_dispatch_failure(&conn, &id, "executor", "late failure", now+2).unwrap();
+    let repeated =
+        settle_dispatch_failure(&conn, &id, "executor", "late failure", now + 2).unwrap();
     assert_eq!(repeated["status"], settled["status"]);
     assert_eq!(repeated["result"], settled["result"]);
 }
@@ -606,7 +771,8 @@ fn cr141_final_dispatch_and_cancel_signal_have_one_order_without_a_postcheck_gap
         stop.send_replace(true);
         done.send(()).unwrap();
     });
-    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate).unwrap();
+    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
     super::super::recheck_claim_conn(&tx, &id, "executor", &frozen.target_hash).unwrap();
     with_live(&conn, &id, || {
         ready.send(()).unwrap();
@@ -622,7 +788,7 @@ fn cr141_final_dispatch_and_cancel_signal_have_one_order_without_a_postcheck_gap
     completion.recv_timeout(Duration::from_secs(1)).unwrap();
     canceller.join().unwrap();
     assert!(*abort.borrow());
-    let cancelled = cancel_bound(&conn, &binding, now+1).unwrap();
+    let cancelled = cancel_bound(&conn, &binding, now + 1).unwrap();
     assert_eq!(cancelled["status"], "executing");
     assert!(cancelled["executed"].is_null());
     assert_eq!(cancelled["replayAllowed"], false);
@@ -654,12 +820,19 @@ fn cr141_source_decision_and_cancel_share_the_original_synchronous_write_boundar
                 assert!(super::super::reject(&conn, &id, now)?);
             }
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         completion.recv_timeout(Duration::from_secs(1)).unwrap();
         canceller.join().unwrap();
-        assert_eq!(read_status(&conn, &id).unwrap(), if approve { "executing" } else { "rejected" });
-        let stopped = cancel_bound(&conn, &binding, now+1).unwrap();
-        assert_eq!(stopped["status"], if approve { "cancelled" } else { "rejected" });
+        assert_eq!(
+            read_status(&conn, &id).unwrap(),
+            if approve { "executing" } else { "rejected" }
+        );
+        let stopped = cancel_bound(&conn, &binding, now + 1).unwrap();
+        assert_eq!(
+            stopped["status"],
+            if approve { "cancelled" } else { "rejected" }
+        );
         assert_eq!(stopped["executed"], false);
     }
 }
@@ -679,5 +852,8 @@ fn cr141_stop_before_source_decision_never_runs_its_write_callback() {
     assert!(result.is_err());
     assert!(!called.get());
     assert_eq!(read_status(&conn, &id).unwrap(), "pending");
-    assert_eq!(cancel_bound(&conn, &binding, crate::models::now_ms()).unwrap()["status"], "cancelled");
+    assert_eq!(
+        cancel_bound(&conn, &binding, crate::models::now_ms()).unwrap()["status"],
+        "cancelled"
+    );
 }

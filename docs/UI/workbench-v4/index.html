@@ -73,6 +73,10 @@
   <link rel="stylesheet" href="cr111-f001-narrow.css">
   <link rel="stylesheet" href="cr138-settings.css">
   <link rel="stylesheet" href="cr138-chat.css">
+  <!-- CR-158：项目管理页面重设计与卡片宽高统一（设计资源）。 -->
+  <link rel="stylesheet" href="cr158-projects.css">
+  <!-- CR-159：知识库（典藏书册风）与服务器管理（机架三联遥测风）差异化重设计（设计资源）。 -->
+  <link rel="stylesheet" href="cr159-kb-servers.css">
 
 </head>
 <body>
@@ -159,6 +163,10 @@
   <script src="cr138-chat.js"></script>
   <!-- CR-143：现行任务、需求派发进入通用编排设计。 -->
   <script src="../orchestration-cr143/workbench-entry.js"></script>
+  <!-- CR-158：项目管理页面重设计与卡片宽高统一（接管 Screens.home("projects")）。 -->
+  <script src="cr158-projects.js"></script>
+  <!-- CR-159：知识库与服务器管理差异化特色重设计（接管 Screens.home("knowledge"|"servers")）。 -->
+  <script src="cr159-kb-servers.js"></script>
 
   <!-- CR-026 执行计划桥接（execution-plan-model.js / execution-closure.js / execution-closure.css）
        为并行会话产物，文件原地保留；本版新外壳未挂载，待合并确认后再接入，避免两套派发流程互相覆盖。 -->

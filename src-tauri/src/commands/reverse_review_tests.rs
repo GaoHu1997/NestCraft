@@ -737,16 +737,38 @@ fn stage_checkpoints_are_immutable_idempotent_and_block_late_cancelled_writes() 
     analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 1, &fixture.proposal).unwrap();
     let mut changed = fixture.proposal.clone();
     changed.nodes[0].title = "不同的候选".into();
-    assert_eq!(analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 1, &changed).unwrap_err().code, "ANALYSIS_STAGE_CONFLICT");
+    assert_eq!(
+        analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 1, &changed)
+            .unwrap_err()
+            .code,
+        "ANALYSIS_STAGE_CONFLICT"
+    );
     reopen(&mut fixture);
     analysis::ensure_schema(&fixture.c).unwrap();
-    let (stored, hash): (String, String) = fixture.c.query_row("SELECT proposalJson,proposalHash FROM reverse_analysis_stage WHERE runId=?1", [&run.id], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+    let (stored, hash): (String, String) = fixture
+        .c
+        .query_row(
+            "SELECT proposalJson,proposalHash FROM reverse_analysis_stage WHERE runId=?1",
+            [&run.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(bytes_hash(stored.as_bytes()), hash);
     assert_eq!(stored, serde_json::to_string(&fixture.proposal).unwrap());
     let current = analysis::read_run(&fixture.c, "p", &run.id).unwrap();
     analysis::stop_run(&fixture.c, "p", &run.id, current.revision).unwrap();
-    assert!(analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 2, &fixture.proposal).is_err());
-    let count: i64 = fixture.c.query_row("SELECT count(*) FROM reverse_analysis_stage WHERE runId=?1", [&run.id], |row| row.get(0)).unwrap();
+    assert!(
+        analysis::append_stage(&fixture.c, &fence, &fixture.snapshot, 2, &fixture.proposal)
+            .is_err()
+    );
+    let count: i64 = fixture
+        .c
+        .query_row(
+            "SELECT count(*) FROM reverse_analysis_stage WHERE runId=?1",
+            [&run.id],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 1);
 }
 
@@ -1833,14 +1855,12 @@ fn omitted_fixture() -> Fixture {
     )
     .unwrap();
     std::fs::write(root.join("src/invalid.ts"), [0xff_u8, 0xfe_u8, 0x00_u8]).unwrap();
-    std::fs::write(
-        root.join("src/oversize.ts"),
-        vec![b'x'; 128 * 1024 + 1],
+    std::fs::write(root.join("src/oversize.ts"), vec![b'x'; 128 * 1024 + 1]).unwrap();
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "PRAGMA foreign_keys=ON;CREATE TABLE project(id TEXT PRIMARY KEY,type TEXT,rootUri TEXT);",
     )
     .unwrap();
-    let c = Connection::open_in_memory().unwrap();
-    c.execute_batch("PRAGMA foreign_keys=ON;CREATE TABLE project(id TEXT PRIMARY KEY,type TEXT,rootUri TEXT);")
-        .unwrap();
     c.execute(
         "INSERT INTO project VALUES('p','code',?1)",
         [root.to_str().unwrap()],
@@ -1993,10 +2013,7 @@ fn model_omission_is_additive_but_cannot_replace_the_host_denominator() {
             .filter(|o| o.file_id.as_deref() == Some(file_id.as_str()))
             .map(|o| (o.relative_path.as_str(), o.reason.as_str()))
             .collect::<Vec<_>>(),
-        vec![(
-            "src/order.rs",
-            "model_did_not_analyze_declared_file"
-        )]
+        vec![("src/order.rs", "model_did_not_analyze_declared_file")]
     );
 }
 

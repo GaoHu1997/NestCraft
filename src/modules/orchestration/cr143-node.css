@@ -18,6 +18,20 @@
 .orch-config-drawer.orch-cr143-node .orch-drawer-close { width: 30px; height: 30px; font-size: 17px; color: inherit; }
 .orch-cr143-node .orch-drawer-body { padding: 20px 22px; overflow: auto; overscroll-behavior: contain; }
 .orch-cr143-node .orch-drawer-body > .orch-inspector-body { padding: 0; }
+.orch-cr143-node .cr155-inline-note,
+.orch-cr143-node .cr155-inline-loading,
+.orch-cr143-node .cr155-inline-empty {
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--or-bg, var(--bg));
+  color: var(--or-sub, var(--muted));
+  font-size: 11px;
+  line-height: 1.55;
+}
+.orch-cr143-node .cr155-inline-note { border-left: 3px solid var(--or-accent, var(--primary)); }
+.orch-cr143-node .cr155-inline-loading { border-left: 3px solid #d19a3e; }
+.orch-cr143-node .cr155-inline-empty { border: 1px dashed var(--or-line, var(--line)); }
 .orch-cr143-node .orch-node-fields { min-width: 0; padding: 0; margin: 0; border: 0; }
 .orch-config-drawer.orch-cr143-node .orch-field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 17px; }
 .orch-config-drawer.orch-cr143-node .orch-field > label, .orch-cr143-node .orch-prompt-label > label { margin: 0; font-size: 12px; font-weight: 600; color: var(--or-text, var(--ink)); }

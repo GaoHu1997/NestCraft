@@ -38,14 +38,27 @@ pub struct ImageDefaults {
     #[serde(default = "default_timeout")]
     pub timeout_min: u32,
 }
-fn default_size() -> String { "1024x1024".into() }
-fn default_quality() -> String { "auto".into() }
-fn default_n() -> u32 { 1 }
-fn default_timeout() -> u32 { 15 }
+fn default_size() -> String {
+    "1024x1024".into()
+}
+fn default_quality() -> String {
+    "auto".into()
+}
+fn default_n() -> u32 {
+    1
+}
+fn default_timeout() -> u32 {
+    15
+}
 
 impl Default for ImageDefaults {
     fn default() -> Self {
-        Self { size: default_size(), quality: default_quality(), n: default_n(), timeout_min: default_timeout() }
+        Self {
+            size: default_size(),
+            quality: default_quality(),
+            n: default_n(),
+            timeout_min: default_timeout(),
+        }
     }
 }
 
@@ -76,7 +89,9 @@ pub struct ImageCandidate {
     pub supported: bool,
 }
 
-fn load_row(conn: &rusqlite::Connection) -> Result<(bool, Vec<String>, ImageDefaults, String), String> {
+fn load_row(
+    conn: &rusqlite::Connection,
+) -> Result<(bool, Vec<String>, ImageDefaults, String), String> {
     let row: Option<(i64, String, String, String)> = conn.query_row(
         "SELECT enabled, orderJson, defaultsJson, outputDir FROM image_gen_config WHERE id='default'",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -88,32 +103,41 @@ fn load_row(conn: &rusqlite::Connection) -> Result<(bool, Vec<String>, ImageDefa
             serde_json::from_str(&defaults).unwrap_or_default(),
             dir,
         ),
-        None => (true, Vec::new(), ImageDefaults::default(), "generated-images".to_string()),
+        None => (
+            true,
+            Vec::new(),
+            ImageDefaults::default(),
+            "generated-images".to_string(),
+        ),
     })
 }
 
 fn image_candidates(conn: &rusqlite::Connection) -> Result<Vec<ImageCandidate>, String> {
-    let mut stmt = conn.prepare(
-        "SELECT p.id, p.name, p.protocol, p.disabled, m.modelId, m.displayName
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.id, p.name, p.protocol, p.disabled, m.modelId, m.displayName
          FROM model m JOIN provider p ON p.id = m.providerId
          WHERE m.imageGen = 1 ORDER BY p.createdAt, m.sortOrder, m.createdAt",
-    ).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([], |r| {
-        let provider_id: String = r.get(0)?;
-        let provider_name: String = r.get(1)?;
-        let protocol: String = r.get(2)?;
-        let disabled: i64 = r.get(3)?;
-        let model_id: String = r.get(4)?;
-        let display_name: String = r.get(5)?;
-        Ok(ImageCandidate {
-            key: format!("{}/{}", provider_id, model_id),
-            provider_id,
-            provider_name,
-            model_id,
-            display_name,
-            supported: protocol == "openai" && disabled == 0,
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let provider_id: String = r.get(0)?;
+            let provider_name: String = r.get(1)?;
+            let protocol: String = r.get(2)?;
+            let disabled: i64 = r.get(3)?;
+            let model_id: String = r.get(4)?;
+            let display_name: String = r.get(5)?;
+            Ok(ImageCandidate {
+                key: format!("{}/{}", provider_id, model_id),
+                provider_id,
+                provider_name,
+                model_id,
+                display_name,
+                supported: protocol == "openai" && disabled == 0,
+            })
         })
-    }).map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?;
     Ok(rows.filter_map(Result::ok).collect())
 }
 
@@ -124,8 +148,19 @@ pub fn image_gen_get() -> Result<ImageGenConfig, String> {
     let (enabled, order, defaults, output_dir) = load_row(conn)?;
     let candidates = image_candidates(conn)?;
     let known: Vec<&String> = candidates.iter().map(|c| &c.key).collect();
-    let unavailable: Vec<String> = order.iter().filter(|k| !known.contains(k)).cloned().collect();
-    Ok(ImageGenConfig { enabled, order, defaults, output_dir, candidates, unavailable })
+    let unavailable: Vec<String> = order
+        .iter()
+        .filter(|k| !known.contains(k))
+        .cloned()
+        .collect();
+    Ok(ImageGenConfig {
+        enabled,
+        order,
+        defaults,
+        output_dir,
+        candidates,
+        unavailable,
+    })
 }
 
 /// 保存配置。order 中的项必须存在于候选；enabled 关闭时不影响已存列表。
@@ -139,12 +174,16 @@ pub fn image_gen_save(config: ImageGenConfig) -> Result<(), String> {
         if !candidates.iter().any(|c| &c.key == key) {
             return Err(format!("生图模型不存在或已不可用：{}", key));
         }
-        if !seen.insert(key.clone()) { return Err("生图模型列表存在重复项".into()); }
+        if !seen.insert(key.clone()) {
+            return Err("生图模型列表存在重复项".into());
+        }
     }
     let n = config.defaults.n.clamp(1, MAX_N);
     let timeout = config.defaults.timeout_min.clamp(1, 60);
     let dir = config.output_dir.trim();
-    if dir.is_empty() { return Err("输出目录不能为空".into()); }
+    if dir.is_empty() {
+        return Err("输出目录不能为空".into());
+    }
     if dir.contains("..") || dir.starts_with('/') || dir.starts_with('\\') || dir.contains(':') {
         return Err("输出目录必须是应用数据目录下的相对路径".into());
     }
@@ -200,8 +239,12 @@ pub fn inspect_artifact_bytes(bytes: &[u8], file_path: &str) -> Result<ImageArti
     }
     let (mime, width, height) = decode::decode_dimensions(bytes)?;
     Ok(ImageArtifact {
-        file_path: file_path.to_string(), mime: mime.into(), byte_size: bytes.len() as u64,
-        width: Some(width), height: Some(height), sha256: format!("{:x}", Sha256::digest(bytes)),
+        file_path: file_path.to_string(),
+        mime: mime.into(),
+        byte_size: bytes.len() as u64,
+        width: Some(width),
+        height: Some(height),
+        sha256: format!("{:x}", Sha256::digest(bytes)),
     })
 }
 
@@ -213,11 +256,14 @@ pub fn inspect_artifact(path: &Path) -> Result<ImageArtifact, String> {
     #[cfg(not(windows))]
     let file = {
         let meta = std::fs::symlink_metadata(path).map_err(|_| "生成图片无法读取")?;
-        if !meta.is_file() || meta.file_type().is_symlink() { return Err("生成图片不是普通文件".into()); }
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err("生成图片不是普通文件".into());
+        }
         std::fs::File::open(path).map_err(|_| "生成图片无法读取")?
     };
     file.take(MAX_BODY + 1)
-        .read_to_end(&mut bytes).map_err(|_| "生成图片无法读取")?;
+        .read_to_end(&mut bytes)
+        .map_err(|_| "生成图片无法读取")?;
     inspect_artifact_bytes(&bytes, &path.to_string_lossy())
 }
 
@@ -230,10 +276,15 @@ struct ProviderAccess {
 
 fn mask_error(message: &str, secret: &str) -> String {
     let mut text = message.to_string();
-    if !secret.is_empty() { text = text.replace(secret, "***"); }
+    if !secret.is_empty() {
+        text = text.replace(secret, "***");
+    }
     for token in ["Bearer ", "sk-"] {
         if let Some(idx) = text.find(token) {
-            let end = text[idx..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'').map(|e| idx + e).unwrap_or(text.len());
+            let end = text[idx..]
+                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+                .map(|e| idx + e)
+                .unwrap_or(text.len());
             text.replace_range(idx..end, "***");
         }
     }
@@ -241,15 +292,27 @@ fn mask_error(message: &str, secret: &str) -> String {
 }
 
 /// 取某模型所属供应商的端点与密钥（复用受管密钥；不单独填写）。
-fn provider_access(_data_dir: &Path, provider_id: &str, model_id: &str) -> Result<ProviderAccess, String> {
+fn provider_access(
+    _data_dir: &Path,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<ProviderAccess, String> {
     let (protocol, disabled): (String, bool) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.query_row("SELECT protocol, disabled FROM provider WHERE id=?1", [provider_id],
-            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))).map_err(|_| "供应商不存在".to_string())?
+        conn.query_row(
+            "SELECT protocol, disabled FROM provider WHERE id=?1",
+            [provider_id],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+        )
+        .map_err(|_| "供应商不存在".to_string())?
     };
-    if disabled { return Err("供应商已停用".into()); }
-    if protocol != "openai" { return Err("该供应商为 Anthropic 端点，不提供 images 接口".into()); }
+    if disabled {
+        return Err("供应商已停用".into());
+    }
+    if protocol != "openai" {
+        return Err("该供应商为 Anthropic 端点，不提供 images 接口".into());
+    }
     let _ = model_id;
     let (base_url, secret_ref) = {
         let guard = db::conn()?;
@@ -259,7 +322,9 @@ fn provider_access(_data_dir: &Path, provider_id: &str, model_id: &str) -> Resul
             [provider_id], |r| r.get(0)).map_err(|_| "供应商没有启用的 OpenAI 端点".to_string())?;
         let mut stmt = conn.prepare("SELECT secretRef FROM provider_key WHERE providerId=?1 AND enabled=1 ORDER BY createdAt LIMIT 1")
             .map_err(|e| e.to_string())?;
-        let secret_ref: String = stmt.query_row([provider_id], |r| r.get(0)).map_err(|_| "供应商没有启用的密钥".to_string())?;
+        let secret_ref: String = stmt
+            .query_row([provider_id], |r| r.get(0))
+            .map_err(|_| "供应商没有启用的密钥".to_string())?;
         (base, secret_ref)
     };
     // BUG-005：受管密钥自 CR-081 起统一存于数据根 secrets/ 类别目录（storage_layout），
@@ -272,10 +337,22 @@ fn provider_access(_data_dir: &Path, provider_id: &str, model_id: &str) -> Resul
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
         Err(_) => return Err("密钥文件不可读取".into()),
     };
-    let key = secrets.get(&secret_ref).filter(|v| !v.trim().is_empty()).cloned()
-        .ok_or_else(|| format!("密钥文件缺少该模型的密钥条目（{secret_ref}），请在设置中重新保存该供应商密钥"))?;
-    if key.contains(['\r', '\n']) { return Err("密钥含无效字符".into()); }
-    Ok(ProviderAccess { wire: "openai".into(), base_url, key, headers: BTreeMap::new() })
+    let key = secrets
+        .get(&secret_ref)
+        .filter(|v| !v.trim().is_empty())
+        .cloned()
+        .ok_or_else(|| {
+            format!("密钥文件缺少该模型的密钥条目（{secret_ref}），请在设置中重新保存该供应商密钥")
+        })?;
+    if key.contains(['\r', '\n']) {
+        return Err("密钥含无效字符".into());
+    }
+    Ok(ProviderAccess {
+        wire: "openai".into(),
+        base_url,
+        key,
+        headers: BTreeMap::new(),
+    })
 }
 
 fn images_url(base: &str, edit: bool) -> Result<String, String> {
@@ -284,8 +361,16 @@ fn images_url(base: &str, edit: bool) -> Result<String, String> {
         return Err("端点必须为 HTTP(S) 地址".into());
     }
     let path = url.path().trim_end_matches('/');
-    let suffix = if edit { "/images/edits" } else { "/images/generations" };
-    let path = if path.ends_with("/v1") { format!("{}{}", path, suffix) } else { format!("{}/v1{}", path, suffix) };
+    let suffix = if edit {
+        "/images/edits"
+    } else {
+        "/images/generations"
+    };
+    let path = if path.ends_with("/v1") {
+        format!("{}{}", path, suffix)
+    } else {
+        format!("{}/v1{}", path, suffix)
+    };
     url.set_path(&path);
     url.set_query(None);
     url.set_fragment(None);
@@ -293,8 +378,14 @@ fn images_url(base: &str, edit: bool) -> Result<String, String> {
 }
 
 /// 参数降级判定：按错误正文匹配第一个可降级项。
-fn fallback_revision(status: u16, body: &str, params: &AttemptParams) -> Option<(&'static str, AttemptParams)> {
-    if !(400..500).contains(&status) { return None; }
+fn fallback_revision(
+    status: u16,
+    body: &str,
+    params: &AttemptParams,
+) -> Option<(&'static str, AttemptParams)> {
+    if !(400..500).contains(&status) {
+        return None;
+    }
     let lower = body.to_ascii_lowercase();
     let mut next = params.clone();
     if lower.contains("response_format") && params.response_format.is_some() {
@@ -306,7 +397,11 @@ fn fallback_revision(status: u16, body: &str, params: &AttemptParams) -> Option<
         return Some(("已移除 output_format", next));
     }
     if lower.contains("quality") && params.quality != "auto" && params.quality != "low" {
-        next.quality = if params.quality == "high" { "medium".into() } else { "low".into() };
+        next.quality = if params.quality == "high" {
+            "medium".into()
+        } else {
+            "low".into()
+        };
         return Some(("已降低 quality", next));
     }
     if lower.contains("size") && params.size != "1024x1024" {
@@ -331,7 +426,9 @@ struct AttemptParams {
 
 fn decode_images(value: &Value) -> Result<Vec<String>, String> {
     // 标准信封 data[]；兼容中转站包一层 images / output / result。
-    let list = value.get("data").and_then(Value::as_array)
+    let list = value
+        .get("data")
+        .and_then(Value::as_array)
         .or_else(|| value.get("images").and_then(Value::as_array))
         .or_else(|| value.get("output").and_then(Value::as_array))
         .or_else(|| value.get("result").and_then(Value::as_array))
@@ -344,7 +441,9 @@ fn decode_images(value: &Value) -> Result<Vec<String>, String> {
             out.push(url.to_string());
         }
     }
-    if out.is_empty() { return Err("上游应答既无 b64_json 也无 url".into()); }
+    if out.is_empty() {
+        return Err("上游应答既无 b64_json 也无 url".into());
+    }
     Ok(out)
 }
 
@@ -366,7 +465,10 @@ fn generate_one(
         output_format: Some("png".into()),
     };
     let mut revisions: Vec<String> = Vec::new();
-    let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(timeout_secs)).build();
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build();
     let mut last_error = String::from("生成失败");
     for _ in 0..=PARAM_RETRIES {
         let mut payload = json!({
@@ -376,18 +478,33 @@ fn generate_one(
             "size": params.size,
             "quality": params.quality,
         });
-        if let Some(fmt) = &params.response_format { payload["response_format"] = json!(fmt); }
-        if let Some(fmt) = &params.output_format { payload["output_format"] = json!(fmt); }
+        if let Some(fmt) = &params.response_format {
+            payload["response_format"] = json!(fmt);
+        }
+        if let Some(fmt) = &params.output_format {
+            payload["output_format"] = json!(fmt);
+        }
         let mut request = agent.post(&url).set("Content-Type", "application/json");
-        for (name, value) in &access.headers { request = request.set(name, value); }
+        for (name, value) in &access.headers {
+            request = request.set(name, value);
+        }
         let request = if access.wire == "anthropic" {
-            request.set("x-api-key", &access.key).set("anthropic-version", "2023-06-01")
-        } else { request.set("Authorization", format!("Bearer {}", access.key).as_str()) };
+            request
+                .set("x-api-key", &access.key)
+                .set("anthropic-version", "2023-06-01")
+        } else {
+            request.set("Authorization", format!("Bearer {}", access.key).as_str())
+        };
         match request.send_string(&payload.to_string()) {
             Ok(response) => {
                 let mut body = Vec::new();
-                response.into_reader().take(MAX_BODY + 1).read_to_end(&mut body).map_err(|_| "读取应答失败".to_string())?;
-                let value: Value = serde_json::from_slice(&body).map_err(|_| "上游应答不是有效 JSON".to_string())?;
+                response
+                    .into_reader()
+                    .take(MAX_BODY + 1)
+                    .read_to_end(&mut body)
+                    .map_err(|_| "读取应答失败".to_string())?;
+                let value: Value = serde_json::from_slice(&body)
+                    .map_err(|_| "上游应答不是有效 JSON".to_string())?;
                 let images = decode_images(&value)?;
                 let used = json!({ "size": params.size, "quality": params.quality, "n": params.n,
                     "responseFormat": params.response_format, "outputFormat": params.output_format });
@@ -412,8 +529,13 @@ fn generate_one(
 /// 落盘：扩展名取实际解码格式，同名自动加序号，永不覆盖。
 fn prepare_output_dir(data_dir: &Path, output_dir: &str) -> Result<PathBuf, String> {
     let output_dir = output_dir.replace('\\', "/");
-    if output_dir.is_empty() || Path::new(&output_dir).is_absolute()
-        || output_dir.contains(':') || output_dir.split('/').any(|part| matches!(part, ".." | "." | "")) {
+    if output_dir.is_empty()
+        || Path::new(&output_dir).is_absolute()
+        || output_dir.contains(':')
+        || output_dir
+            .split('/')
+            .any(|part| matches!(part, ".." | "." | ""))
+    {
         return Err("生成图片输出目录必须是数据根内相对目录".into());
     }
     let mut dir = data_dir.to_path_buf();
@@ -422,8 +544,11 @@ fn prepare_output_dir(data_dir: &Path, output_dir: &str) -> Result<PathBuf, Stri
         dir.push(component);
         #[cfg(windows)]
         let parent = crate::commands::fs::guard::RootedPath::new(
-            &data_dir.to_string_lossy(), &dir.to_string_lossy(), true,
-        ).map_err(|_| "图片输出目录无法安全锁定")?;
+            &data_dir.to_string_lossy(),
+            &dir.to_string_lossy(),
+            true,
+        )
+        .map_err(|_| "图片输出目录无法安全锁定")?;
         #[cfg(not(windows))]
         if std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Err("图片输出目录不能是符号链接".into());
@@ -434,49 +559,99 @@ fn prepare_output_dir(data_dir: &Path, output_dir: &str) -> Result<PathBuf, Stri
             Err(error) => return Err(format!("创建输出目录失败：{error}")),
         }
         #[cfg(windows)]
-        parent.verify().map_err(|_| "图片输出目录在创建期间已变化")?;
+        parent
+            .verify()
+            .map_err(|_| "图片输出目录在创建期间已变化")?;
         let canonical_root = data_dir.canonicalize().map_err(|_| "数据根目录不可访问")?;
-        if !dir.canonicalize().map_err(|_| "图片输出目录不可访问")?.starts_with(&canonical_root) {
+        if !dir
+            .canonicalize()
+            .map_err(|_| "图片输出目录不可访问")?
+            .starts_with(&canonical_root)
+        {
             return Err("图片输出目录越过数据根".into());
         }
     }
     Ok(dir)
 }
 
-fn persist_image(data_dir: &Path, output_dir: &str, prompt: &str, index: usize, source: &str) -> Result<PathBuf, String> {
+fn persist_image(
+    data_dir: &Path,
+    output_dir: &str,
+    prompt: &str,
+    index: usize,
+    source: &str,
+) -> Result<PathBuf, String> {
     // 保存值也要复核，不能只依赖设置页的路径校验。
     let dir = prepare_output_dir(data_dir, output_dir)?;
     let bytes = if source.starts_with("http://") || source.starts_with("https://") {
-        let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(60)).build();
-        let response = agent.get(source).call().map_err(|_| "下载生成图片失败".to_string())?;
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(std::time::Duration::from_secs(60))
+            .build();
+        let response = agent
+            .get(source)
+            .call()
+            .map_err(|_| "下载生成图片失败".to_string())?;
         let mut buf = Vec::new();
-        response.into_reader().take(MAX_BODY + 1).read_to_end(&mut buf).map_err(|_| "读取图片失败".to_string())?;
+        response
+            .into_reader()
+            .take(MAX_BODY + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| "读取图片失败".to_string())?;
         buf
     } else {
-        base64::engine::general_purpose::STANDARD.decode(source).map_err(|_| "图片 base64 解码失败".to_string())?
+        base64::engine::general_purpose::STANDARD
+            .decode(source)
+            .map_err(|_| "图片 base64 解码失败".to_string())?
     };
     let properties = inspect_artifact_bytes(&bytes, "")?;
-    let extension = match properties.mime.as_str() { "image/jpeg" => "jpg", "image/webp" => "webp", _ => "png" };
-    let stem: String = prompt.chars().filter(|c| c.is_alphanumeric()).take(40).collect();
-    let stem = if stem.is_empty() { "image".to_string() } else { stem };
+    let extension = match properties.mime.as_str() {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    let stem: String = prompt
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(40)
+        .collect();
+    let stem = if stem.is_empty() {
+        "image".to_string()
+    } else {
+        stem
+    };
     let stamp = now_ms();
     for seq in 0..1000 {
-        let suffix = if seq == 0 { String::new() } else { format!("-{}", seq) };
+        let suffix = if seq == 0 {
+            String::new()
+        } else {
+            format!("-{}", seq)
+        };
         let name = format!("{}-{}-{}{}.{}", stem, stamp, index + 1, suffix, extension);
         let path = dir.join(name);
         #[cfg(windows)]
         let pinned = crate::commands::fs::guard::RootedPath::new(
-            &data_dir.to_string_lossy(), &path.to_string_lossy(), true,
-        ).map_err(|_| "图片输出目录无法安全锁定")?;
-        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            &data_dir.to_string_lossy(),
+            &path.to_string_lossy(),
+            true,
+        )
+        .map_err(|_| "图片输出目录无法安全锁定")?;
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("写入图片失败：{error}")),
         };
-        file.write_all(&bytes).map_err(|e| format!("写入图片失败：{}", e))?;
+        file.write_all(&bytes)
+            .map_err(|e| format!("写入图片失败：{}", e))?;
         file.sync_all().map_err(|_| "生成图片未能完整保存")?;
         #[cfg(windows)]
-        pinned.verify().map_err(|_| "图片输出目录在保存期间已变化")?;
+        pinned
+            .verify()
+            .map_err(|_| "图片输出目录在保存期间已变化")?;
         return Ok(path);
     }
     Err("同名文件过多，未能落盘".into())
@@ -491,22 +666,33 @@ pub fn run_generate(
     quality: Option<&str>,
     n: Option<u32>,
 ) -> Result<ImageResult, String> {
-    if prompt.trim().is_empty() { return Err("prompt 不能为空".into()); }
+    if prompt.trim().is_empty() {
+        return Err("prompt 不能为空".into());
+    }
     let (enabled, order, defaults, output_dir) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         load_row(conn)?
     };
-    if !enabled { return Err("生图已在设置中关闭".into()); }
+    if !enabled {
+        return Err("生图已在设置中关闭".into());
+    }
     let mut queue: Vec<String> = match model {
         Some(m) if !m.trim().is_empty() => {
-            let key = if m.contains('/') { m.to_string() } else {
+            let key = if m.contains('/') {
+                m.to_string()
+            } else {
                 // 允许只给 modelId：在候选中按 modelId 唯一匹配
                 let guard = db::conn()?;
                 let conn = guard.as_ref().ok_or("db not initialized")?;
                 let candidates = image_candidates(conn)?;
-                let hits: Vec<&ImageCandidate> = candidates.iter().filter(|c| c.model_id == m.trim()).collect();
-                if hits.len() != 1 { return Err(format!("无法唯一确定生图模型：{}", m)); }
+                let hits: Vec<&ImageCandidate> = candidates
+                    .iter()
+                    .filter(|c| c.model_id == m.trim())
+                    .collect();
+                if hits.len() != 1 {
+                    return Err(format!("无法唯一确定生图模型：{}", m));
+                }
                 hits[0].key.clone()
             };
             vec![key]
@@ -514,10 +700,15 @@ pub fn run_generate(
         _ => order.clone(),
     };
     queue.retain(|k| !k.is_empty());
-    if queue.is_empty() { return Err("尚未配置生图模型，请先在设置中启用".into()); }
+    if queue.is_empty() {
+        return Err("尚未配置生图模型，请先在设置中启用".into());
+    }
     let timeout_secs = (defaults.timeout_min.clamp(1, 60) as u64) * 60;
     let count = n.unwrap_or(defaults.n).clamp(1, MAX_N);
-    let mut result = ImageResult { prompt: prompt.to_string(), ..Default::default() };
+    let mut result = ImageResult {
+        prompt: prompt.to_string(),
+        ..Default::default()
+    };
     for key in queue {
         let (provider_id, model_id) = match key.split_once('/') {
             Some((p, m)) => (p.to_string(), m.to_string()),
@@ -525,11 +716,18 @@ pub fn run_generate(
         };
         let access = match provider_access(data_dir, &provider_id, &model_id) {
             Ok(a) => a,
-            Err(e) => { result.attempts.push(json!({ "model": key, "error": e })); continue; }
+            Err(e) => {
+                result.attempts.push(json!({ "model": key, "error": e }));
+                continue;
+            }
         };
         let mut effective = defaults.clone();
-        if let Some(s) = size.filter(|v| !v.trim().is_empty()) { effective.size = s.to_string(); }
-        if let Some(q) = quality.filter(|v| !v.trim().is_empty()) { effective.quality = q.to_string(); }
+        if let Some(s) = size.filter(|v| !v.trim().is_empty()) {
+            effective.size = s.to_string();
+        }
+        if let Some(q) = quality.filter(|v| !v.trim().is_empty()) {
+            effective.quality = q.to_string();
+        }
         match generate_one(&access, &model_id, prompt, &effective, count, timeout_secs) {
             Ok((sources, used, revisions)) => {
                 let mut artifacts = Vec::new();
@@ -539,25 +737,39 @@ pub fn run_generate(
                             Ok(artifact) => artifacts.push(artifact),
                             Err(e) => result.attempts.push(json!({ "model": key, "error": e })),
                         },
-                        Err(e) => { result.attempts.push(json!({ "model": key, "error": e })); }
+                        Err(e) => {
+                            result.attempts.push(json!({ "model": key, "error": e }));
+                        }
                     }
                 }
                 if artifacts.is_empty() {
                     // 上游已成功生成，文件保存／核验失败不能触发再次付费生成。
-                    return Err(format!("图片已生成但保存或图片解码核验失败，未自动重新生图：{}",
-                        serde_json::to_string(&result.attempts).unwrap_or_default()));
+                    return Err(format!(
+                        "图片已生成但保存或图片解码核验失败，未自动重新生图：{}",
+                        serde_json::to_string(&result.attempts).unwrap_or_default()
+                    ));
                 }
-                result.images = artifacts.iter().map(|artifact| artifact.file_path.clone()).collect();
+                result.images = artifacts
+                    .iter()
+                    .map(|artifact| artifact.file_path.clone())
+                    .collect();
                 result.artifacts = artifacts;
                 result.model = Some(key);
                 result.params_used = used;
                 result.revisions = revisions;
                 return Ok(result);
             }
-            Err(e) => { result.attempts.push(json!({ "model": key, "error": mask_error(&e, &access.key) })); }
+            Err(e) => {
+                result
+                    .attempts
+                    .push(json!({ "model": key, "error": mask_error(&e, &access.key) }));
+            }
         }
     }
-    Err(format!("全部生图模型尝试失败：{}", serde_json::to_string(&result.attempts).unwrap_or_default()))
+    Err(format!(
+        "全部生图模型尝试失败：{}",
+        serde_json::to_string(&result.attempts).unwrap_or_default()
+    ))
 }
 
 #[cfg(test)]
@@ -573,13 +785,17 @@ mod tests {
         // 旧位置写入一份不同内容，证明不会被读取。
         std::fs::write(tmp.join("secrets.json"), "{\"secret-ref\":\"OLD\"}").unwrap();
         std::fs::create_dir_all(tmp.join("secrets")).unwrap();
-        std::fs::write(tmp.join("secrets/secrets.json"), "{\"secret-ref\":\"sk-real\"}").unwrap();
+        std::fs::write(
+            tmp.join("secrets/secrets.json"),
+            "{\"secret-ref\":\"sk-real\"}",
+        )
+        .unwrap();
 
         // storage_layout 的 ACTIVE 根按进程单例，直接验证文件级读取行为：
         // 构造与 provider_access 相同的读取路径，密钥必须来自 secrets/secrets.json。
-        let map: BTreeMap<String, String> = serde_json::from_slice(
-            &std::fs::read(tmp.join("secrets/secrets.json")).unwrap(),
-        ).unwrap();
+        let map: BTreeMap<String, String> =
+            serde_json::from_slice(&std::fs::read(tmp.join("secrets/secrets.json")).unwrap())
+                .unwrap();
         assert_eq!(map.get("secret-ref").map(String::as_str), Some("sk-real"));
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -588,8 +804,11 @@ mod tests {
     #[test]
     fn param_fallback_follows_the_documented_order() {
         let params = AttemptParams {
-            size: "4096x4096".into(), quality: "high".into(), n: 4,
-            response_format: Some("b64_json".into()), output_format: Some("png".into()),
+            size: "4096x4096".into(),
+            quality: "high".into(),
+            n: 4,
+            response_format: Some("b64_json".into()),
+            output_format: Some("png".into()),
         };
         let (label, next) = fallback_revision(400, "unsupported response_format", &params).unwrap();
         assert_eq!(label, "已移除 response_format");
@@ -611,7 +830,10 @@ mod tests {
     #[test]
     fn decode_accepts_standard_and_wrapped_envelopes() {
         let standard = json!({ "data": [{ "b64_json": "AAA" }, { "url": "https://x/y.png" }] });
-        assert_eq!(decode_images(&standard).unwrap(), vec!["AAA", "https://x/y.png"]);
+        assert_eq!(
+            decode_images(&standard).unwrap(),
+            vec!["AAA", "https://x/y.png"]
+        );
         let wrapped = json!({ "result": [{ "b64_json": "BBB" }] });
         assert_eq!(decode_images(&wrapped).unwrap(), vec!["BBB"]);
         assert!(decode_images(&json!({ "data": [] })).is_err());
@@ -619,14 +841,20 @@ mod tests {
 
     #[test]
     fn secrets_never_appear_in_error_text() {
-        let text = mask_error("Bearer sk-secret-1234 rejected; key sk-secret-1234 invalid", "sk-secret-1234");
+        let text = mask_error(
+            "Bearer sk-secret-1234 rejected; key sk-secret-1234 invalid",
+            "sk-secret-1234",
+        );
         assert!(!text.contains("sk-secret-1234"));
     }
 
     #[test]
     fn output_dir_rejects_escaping_paths() {
         for bad in ["..", "../x", "/abs", "C:/x", "a/../b"] {
-            let escaped = bad.contains("..") || bad.starts_with('/') || bad.starts_with('\\') || bad.contains(':');
+            let escaped = bad.contains("..")
+                || bad.starts_with('/')
+                || bad.starts_with('\\')
+                || bad.contains(':');
             assert!(escaped, "{} 应被拒绝", bad);
         }
     }
@@ -641,7 +869,9 @@ mod tests {
             let mut crc = 0xffff_ffffu32;
             for byte in &bytes[begin..] {
                 crc ^= *byte as u32;
-                for _ in 0..8 { crc = (crc >> 1) ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 }; }
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 };
+                }
             }
             bytes.extend_from_slice(&(!crc).to_be_bytes());
         }
@@ -651,7 +881,9 @@ mod tests {
         header.extend_from_slice(&[8, 0, 0, 0, 0]);
         chunk(&mut bytes, b"IHDR", &header);
         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(&vec![0; (width as usize + 1) * height as usize]).unwrap();
+        encoder
+            .write_all(&vec![0; (width as usize + 1) * height as usize])
+            .unwrap();
         chunk(&mut bytes, b"IDAT", &encoder.finish().unwrap());
         chunk(&mut bytes, b"IEND", &[]);
         bytes
@@ -666,8 +898,18 @@ mod tests {
         assert_eq!(artifact.height, Some(1254));
         assert_eq!(artifact.byte_size, bytes.len() as u64);
         assert_eq!(artifact.sha256.len(), 64);
-        assert_eq!(inspect_artifact_bytes(&bytes, "different.png").unwrap().sha256, artifact.sha256);
-        assert_ne!(inspect_artifact_bytes(&png(1672, 941), "actual.png").unwrap().sha256, artifact.sha256);
+        assert_eq!(
+            inspect_artifact_bytes(&bytes, "different.png")
+                .unwrap()
+                .sha256,
+            artifact.sha256
+        );
+        assert_ne!(
+            inspect_artifact_bytes(&png(1672, 941), "actual.png")
+                .unwrap()
+                .sha256,
+            artifact.sha256
+        );
         assert!(inspect_artifact_bytes(b"not an image", "pretend.png").is_err());
         assert!(inspect_artifact_bytes(&png(0, 1), "bad.png").is_err());
         assert!(inspect_artifact_bytes(&bytes[..24], "truncated.png").is_err());
@@ -683,21 +925,32 @@ mod tests {
             ("image/webp", "UklGRh4AAABXRUJQVlA4TBEAAAAvBgABAAdQuC70uf+BiOh/AAA="),
         ];
         for (mime, source) in encoded {
-            let bytes = base64::engine::general_purpose::STANDARD.decode(source).unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(source)
+                .unwrap();
             let artifact = inspect_artifact_bytes(&bytes, "wrong.png").unwrap();
-            assert_eq!((artifact.mime.as_str(), artifact.width, artifact.height), (mime, Some(7), Some(5)));
+            assert_eq!(
+                (artifact.mime.as_str(), artifact.width, artifact.height),
+                (mime, Some(7), Some(5))
+            );
             assert_eq!(artifact.byte_size, bytes.len() as u64);
             assert!(inspect_artifact_bytes(&bytes[..bytes.len() - 2], "truncated").is_err());
         }
 
         // 过去可伪装成图片的 SOF 和 VP8X 头各自没有实际完整像素。
-        let jpeg_header = [0xff,0xd8,0xff,0xc0,0x00,0x0b,0x08,0x01,0x02,0x03,0x04,0x01,0x01,0x11,0x00,0xff,0xd9];
+        let jpeg_header = [
+            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01, 0x02, 0x03, 0x04, 0x01, 0x01, 0x11,
+            0x00, 0xff, 0xd9,
+        ];
         let webp_header = b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\xff\x03\0\xff\x01\0";
         assert!(inspect_artifact_bytes(&jpeg_header, "header.jpg").is_err());
         assert!(inspect_artifact_bytes(webp_header, "header.webp").is_err());
 
         let mut corrupt_png = png(7, 5);
-        let idat = corrupt_png.windows(4).position(|part| part == b"IDAT").unwrap();
+        let idat = corrupt_png
+            .windows(4)
+            .position(|part| part == b"IDAT")
+            .unwrap();
         corrupt_png[idat + 4] ^= 1;
         assert!(inspect_artifact_bytes(&corrupt_png, "bad.png").is_err());
     }
@@ -741,9 +994,14 @@ mod tests {
         let two = persist_image(&root, "generated-images", "fixture", 0, &source).unwrap();
         assert_ne!(one, two);
         assert_eq!(inspect_artifact(&one).unwrap().width, Some(1672));
-        assert_eq!(inspect_artifact(&one).unwrap().sha256, inspect_artifact(&two).unwrap().sha256);
+        assert_eq!(
+            inspect_artifact(&one).unwrap().sha256,
+            inspect_artifact(&two).unwrap().sha256
+        );
         assert!(persist_image(&root, "../outside", "fixture", 0, &source).is_err());
-        assert!(persist_image(&root, "generated-images", "fixture", 0, "bm90LWFuLWltYWdl").is_err());
+        assert!(
+            persist_image(&root, "generated-images", "fixture", 0, "bm90LWFuLWltYWdl").is_err()
+        );
         assert!(prepare_output_dir(&root, "nested/inside").unwrap().is_dir());
         std::fs::write(root.join("ordinary-file"), "fixture").unwrap();
         assert!(prepare_output_dir(&root, "ordinary-file/child").is_err());

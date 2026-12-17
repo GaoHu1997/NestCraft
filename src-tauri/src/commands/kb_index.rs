@@ -132,7 +132,10 @@ fn line_spans(content: &str) -> Vec<Span> {
         }
     }
     if start < bytes.len() {
-        spans.push(Span { start, end: bytes.len() });
+        spans.push(Span {
+            start,
+            end: bytes.len(),
+        });
     }
     spans
 }
@@ -217,13 +220,19 @@ fn paragraph_pieces(content: &str, markdown: bool) -> Vec<Span> {
                 }
             };
         if brk {
-            pieces.push(Span { start: piece_start, end: line.start });
+            pieces.push(Span {
+                start: piece_start,
+                end: line.start,
+            });
             piece_start = line.start;
         }
         prev_kind = kind;
         prev_table = is_table;
     }
-    pieces.push(Span { start: piece_start, end: content.len() });
+    pieces.push(Span {
+        start: piece_start,
+        end: content.len(),
+    });
     pieces
 }
 
@@ -235,14 +244,20 @@ fn force_split(content: &str, span: Span) -> Vec<Span> {
     for (idx, ch) in content[span.start..span.end].char_indices() {
         let ch_len = ch.len_utf8();
         if len + ch_len > CHUNK_TARGET_BYTES && len > 0 {
-            out.push(Span { start, end: span.start + idx });
+            out.push(Span {
+                start,
+                end: span.start + idx,
+            });
             start = span.start + idx;
             len = ch_len;
         } else {
             len += ch_len;
         }
     }
-    out.push(Span { start, end: span.end });
+    out.push(Span {
+        start,
+        end: span.end,
+    });
     out
 }
 
@@ -262,7 +277,10 @@ fn accumulate(content: &str, pieces: &[Span]) -> Vec<Span> {
             None => cur = Some(*p),
             Some(c) => {
                 if p.end - c.start <= CHUNK_TARGET_BYTES {
-                    cur = Some(Span { start: c.start, end: p.end });
+                    cur = Some(Span {
+                        start: c.start,
+                        end: p.end,
+                    });
                 } else {
                     blocks.push(c);
                     cur = Some(*p);
@@ -316,14 +334,19 @@ fn validate(content: &str, mut blocks: Vec<Span>) -> LayerOutcome {
         }
         max_len = repaired.iter().map(|b| b.len()).max().unwrap_or(0);
         if max_len > CHUNK_HARD_CAP_BYTES {
-            return LayerOutcome::Fatal(format!("续分后仍超过硬顶 {CHUNK_HARD_CAP_BYTES} bytes（chunker bug）"));
+            return LayerOutcome::Fatal(format!(
+                "续分后仍超过硬顶 {CHUNK_HARD_CAP_BYTES} bytes（chunker bug）"
+            ));
         }
         blocks = repaired;
     }
     if blocks.len() == 1 && blocks[0].len() > 2 * CHUNK_TARGET_BYTES {
         return LayerOutcome::Degrade(Degrade);
     }
-    let tiny = blocks[..blocks.len() - 1].iter().filter(|b| b.len() < 50).count();
+    let tiny = blocks[..blocks.len() - 1]
+        .iter()
+        .filter(|b| b.len() < 50)
+        .count();
     if tiny > blocks.len() / 4 && tiny > 2 {
         return LayerOutcome::Degrade(Degrade);
     }
@@ -340,7 +363,10 @@ fn run_layer(content: &str, markdown: bool, heading_sections: bool) -> LayerOutc
             let local = &content[section.start..section.end];
             let pieces: Vec<Span> = paragraph_pieces(local, markdown)
                 .into_iter()
-                .map(|p| Span { start: p.start + section.start, end: p.end + section.start })
+                .map(|p| Span {
+                    start: p.start + section.start,
+                    end: p.end + section.start,
+                })
                 .collect();
             blocks.extend(accumulate(content, &pieces));
         }
@@ -356,7 +382,16 @@ fn run_layer(content: &str, markdown: bool, heading_sections: bool) -> LayerOutc
 }
 
 fn force_split_layer(content: &str) -> LayerOutcome {
-    validate(content, force_split(content, Span { start: 0, end: content.len() }))
+    validate(
+        content,
+        force_split(
+            content,
+            Span {
+                start: 0,
+                end: content.len(),
+            },
+        ),
+    )
 }
 
 /// 主导标题层级（出现次数最多的层级，并列取更浅）；无标题时整篇为单节。
@@ -396,7 +431,10 @@ fn heading_section_spans(content: &str) -> Vec<Span> {
         levels.push(level);
     }
     if !has_heading {
-        return vec![Span { start: 0, end: content.len() }];
+        return vec![Span {
+            start: 0,
+            end: content.len(),
+        }];
     }
     let mut dominant = 1usize;
     for level in 2..=6 {
@@ -408,11 +446,17 @@ fn heading_section_spans(content: &str) -> Vec<Span> {
     let mut current_start = 0usize;
     for (idx, line) in lines.iter().enumerate() {
         if levels[idx] == dominant && line.start > current_start {
-            sections.push(Span { start: current_start, end: line.start });
+            sections.push(Span {
+                start: current_start,
+                end: line.start,
+            });
             current_start = line.start;
         }
     }
-    sections.push(Span { start: current_start, end: content.len() });
+    sections.push(Span {
+        start: current_start,
+        end: content.len(),
+    });
     sections
 }
 
@@ -467,7 +511,8 @@ fn heading_breadcrumbs(content: &str, markdown: bool, blocks: &[Span]) -> Vec<St
             if hashes >= 1 && hashes <= 6 {
                 let rest = &body[hashes..];
                 if rest.starts_with(' ') || rest.is_empty() {
-                    heading_here = Some((hashes, rest.trim().trim_end_matches('#').trim().to_string()));
+                    heading_here =
+                        Some((hashes, rest.trim().trim_end_matches('#').trim().to_string()));
                 }
             }
         }
@@ -477,7 +522,11 @@ fn heading_breadcrumbs(content: &str, markdown: bool, blocks: &[Span]) -> Vec<St
             stack.push((level, title_text));
         }
         while bi < blocks.len() && blocks[bi].start < line.end {
-            out[bi] = stack.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>().join(" > ");
+            out[bi] = stack
+                .iter()
+                .map(|(_, t)| t.clone())
+                .collect::<Vec<_>>()
+                .join(" > ");
             bi += 1;
         }
     }
@@ -492,7 +541,11 @@ pub fn chunk_content(content: &str, markdown: bool, title: &str) -> Result<Vec<C
     let starts = line_starts(content);
     let mut out = Vec::with_capacity(spans.len());
     for (i, s) in spans.iter().enumerate() {
-        let end_line = if s.end > s.start { line_no(&starts, s.end - 1) } else { line_no(&starts, s.start) };
+        let end_line = if s.end > s.start {
+            line_no(&starts, s.end - 1)
+        } else {
+            line_no(&starts, s.start)
+        };
         out.push(Chunk {
             ordinal: i,
             kind: "body",
@@ -533,7 +586,9 @@ pub fn normalize(text: &str) -> String {
         .map(|c| {
             let mapped = match c {
                 '\u{3000}' => ' ',
-                c if ('\u{FF01}'..='\u{FF5E}').contains(&c) => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+                c if ('\u{FF01}'..='\u{FF5E}').contains(&c) => {
+                    char::from_u32(c as u32 - 0xFEE0).unwrap_or(c)
+                }
                 c => c,
             };
             if mapped.is_ascii() {
@@ -582,7 +637,10 @@ fn runs(norm: &str) -> Vec<Run> {
         let class = classify_char(c);
         match out.last_mut() {
             Some(last) if last.class == class => last.text.push(c),
-            _ => out.push(Run { class, text: c.to_string() }),
+            _ => out.push(Run {
+                class,
+                text: c.to_string(),
+            }),
         }
     }
     out
@@ -614,13 +672,17 @@ pub(crate) fn push_terms(norm: &str, words: &mut String, bigrams: &mut String) {
                 let chars: Vec<char> = run.text.chars().collect();
                 if chars.len() >= 2 {
                     for pair in chars.windows(2) {
-                        if !bigrams.is_empty() { bigrams.push(' '); }
+                        if !bigrams.is_empty() {
+                            bigrams.push(' ');
+                        }
                         bigrams.extend(pair.iter());
                     }
                 }
             }
             CharClass::Word => {
-                if !words.is_empty() { words.push(' '); }
+                if !words.is_empty() {
+                    words.push(' ');
+                }
                 words.push_str(&run.text);
             }
             CharClass::Sep => {}
@@ -629,7 +691,9 @@ pub(crate) fn push_terms(norm: &str, words: &mut String, bigrams: &mut String) {
 }
 
 fn split_terms(joined: String) -> Vec<String> {
-    if joined.is_empty() { return Vec::new(); }
+    if joined.is_empty() {
+        return Vec::new();
+    }
     joined.split(' ').map(|t| t.to_string()).collect()
 }
 
@@ -656,12 +720,19 @@ impl ParsedQuery {
 pub fn parse_query(query: &str) -> Result<ParsedQuery, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return Ok(ParsedQuery { terms: vec![], needles: vec![], single_char: None, keyword_limited: false });
+        return Ok(ParsedQuery {
+            terms: vec![],
+            needles: vec![],
+            single_char: None,
+            keyword_limited: false,
+        });
     }
     let norm = normalize(trimmed);
     let scalars = norm.chars().count();
     if scalars > QUERY_MAX_SCALARS {
-        return Err(format!("查询过长：最多 {QUERY_MAX_SCALARS} 个字符，收到 {scalars} 个"));
+        return Err(format!(
+            "查询过长：最多 {QUERY_MAX_SCALARS} 个字符，收到 {scalars} 个"
+        ));
     }
     let (words, bigrams) = tokens(&norm);
     let mut terms: Vec<String> = Vec::new();
@@ -684,8 +755,15 @@ pub fn parse_query(query: &str) -> Result<ParsedQuery, String> {
     } else {
         None
     };
-    if keyword_limited { terms.clear(); }
-    Ok(ParsedQuery { terms, needles, single_char, keyword_limited })
+    if keyword_limited {
+        terms.clear();
+    }
+    Ok(ParsedQuery {
+        terms,
+        needles,
+        single_char,
+        keyword_limited,
+    })
 }
 
 fn join_terms(terms: &[String]) -> String {
@@ -726,9 +804,17 @@ pub(crate) fn terms_for_chunk(chunk: &Chunk, relative_uri: &str) -> ChunkTerms {
 /// title 列词项（标题+相对路径的 w 与 b）。同一文件各分块相同，调用方可缓存。
 pub(crate) fn title_terms_for(title: &str, relative_uri: &str) -> String {
     let (mut words, mut bigrams) = (String::new(), String::new());
-    push_terms(&normalize(&format!("{title}\n{relative_uri}")), &mut words, &mut bigrams);
-    if words.is_empty() { return bigrams; }
-    if bigrams.is_empty() { return words; }
+    push_terms(
+        &normalize(&format!("{title}\n{relative_uri}")),
+        &mut words,
+        &mut bigrams,
+    );
+    if words.is_empty() {
+        return bigrams;
+    }
+    if bigrams.is_empty() {
+        return words;
+    }
     words.push(' ');
     words.push_str(&bigrams);
     words
@@ -738,8 +824,12 @@ pub(crate) fn title_terms_for(title: &str, relative_uri: &str) -> String {
 pub(crate) fn heading_terms_for(heading: &str) -> String {
     let (mut words, mut bigrams) = (String::new(), String::new());
     push_terms(&normalize(heading), &mut words, &mut bigrams);
-    if words.is_empty() { return bigrams; }
-    if bigrams.is_empty() { return words; }
+    if words.is_empty() {
+        return bigrams;
+    }
+    if bigrams.is_empty() {
+        return words;
+    }
     words.push(' ');
     words.push_str(&bigrams);
     words
@@ -754,7 +844,10 @@ pub(crate) fn body_terms_for(text: &str) -> (String, String) {
 
 /// 确保库状态行与 FTS 表存在；返回 (fts 表名, 当前 indexEpoch)。
 /// FTS 表创建时机 = 该库首次发布时（分配 partitionNo 处），不在启动迁移建。
-fn ensure_partition_tx(tx: &rusqlite::Transaction, library_id: &str) -> Result<(String, i64), String> {
+fn ensure_partition_tx(
+    tx: &rusqlite::Transaction,
+    library_id: &str,
+) -> Result<(String, i64), String> {
     let existing: Option<(i64, i64)> = tx
         .query_row(
             "SELECT partitionNo, indexEpoch FROM kb_library_state WHERE libraryId=?1",
@@ -768,12 +861,18 @@ fn ensure_partition_tx(tx: &rusqlite::Transaction, library_id: &str) -> Result<(
         // 这里只保证表存在，不改 tokenizerVersion：本函数被单篇替换路径共用，
         // 单篇替换只重写一篇，其余篇仍是旧词项；若在此刷版本，检索闸门会放行，
         // 导致“只命中刚保存那一篇、其余静默消失”。版本刷新只由整库替换（republish_library_tx）负责。
-        tx.execute_batch(&format!("CREATE VIRTUAL TABLE IF NOT EXISTS {name} {FTS_DDL};"))
-            .map_err(|e| format!("FTS 表创建失败（FTS5 不可用即显式失败，不静默回退逐篇扫描）：{e}"))?;
+        tx.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS {name} {FTS_DDL};"
+        ))
+        .map_err(|e| format!("FTS 表创建失败（FTS5 不可用即显式失败，不静默回退逐篇扫描）：{e}"))?;
         return Ok((name, epoch));
     }
     let next: i64 = tx
-        .query_row("SELECT COALESCE(MAX(partitionNo),0)+1 FROM kb_library_state", [], |r| r.get(0))
+        .query_row(
+            "SELECT COALESCE(MAX(partitionNo),0)+1 FROM kb_library_state",
+            [],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     let name = fts_table_name(next)?;
     tx.execute(
@@ -781,17 +880,27 @@ fn ensure_partition_tx(tx: &rusqlite::Transaction, library_id: &str) -> Result<(
         rusqlite::params![library_id, next, TOKENIZER_VERSION, crate::models::now_ms()],
     )
     .map_err(|e| e.to_string())?;
-    tx.execute_batch(&format!("CREATE VIRTUAL TABLE IF NOT EXISTS {name} {FTS_DDL};"))
-        .map_err(|e| format!("FTS 表创建失败（FTS5 不可用即显式失败，不静默回退逐篇扫描）：{e}"))?;
+    tx.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS {name} {FTS_DDL};"
+    ))
+    .map_err(|e| format!("FTS 表创建失败（FTS5 不可用即显式失败，不静默回退逐篇扫描）：{e}"))?;
     Ok((name, 0))
 }
 
 /// 单篇替换前确认库内词项与当前分词器同版本。不同版本时重写单篇会让其余篇的词项与新查询不同构，
 /// 检索会静默漏掉它们；这里显式拒绝，让调用方提示重建索引（原件保存不受影响）。
-fn require_current_tokenizer_tx(tx: &rusqlite::Transaction, library_id: &str) -> Result<(), String> {
+fn require_current_tokenizer_tx(
+    tx: &rusqlite::Transaction,
+    library_id: &str,
+) -> Result<(), String> {
     let stored: Option<String> = tx
-        .query_row("SELECT tokenizerVersion FROM kb_library_state WHERE libraryId=?1", [library_id], |r| r.get(0))
-        .optional().map_err(|e| e.to_string())?;
+        .query_row(
+            "SELECT tokenizerVersion FROM kb_library_state WHERE libraryId=?1",
+            [library_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
     if let Some(version) = stored {
         if version != TOKENIZER_VERSION {
             return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{version}），后台自动重建完成后才能更新单篇索引"));
@@ -801,7 +910,12 @@ fn require_current_tokenizer_tx(tx: &rusqlite::Transaction, library_id: &str) ->
 }
 /// 退役：词项删除从 kb_chunk 存储行取精确值（rowid=chunkKey），按 rowid 集 DELETE；
 /// 禁止手工重建词项。note_id=None 删除整库（kb_scan 重建）。
-fn retire_rows_tx(tx: &rusqlite::Transaction, fts: &str, library_id: &str, note_id: Option<&str>) -> Result<(), String> {
+fn retire_rows_tx(
+    tx: &rusqlite::Transaction,
+    fts: &str,
+    library_id: &str,
+    note_id: Option<&str>,
+) -> Result<(), String> {
     match note_id {
         Some(nid) => {
             tx.execute(
@@ -809,8 +923,11 @@ fn retire_rows_tx(tx: &rusqlite::Transaction, fts: &str, library_id: &str, note_
                 rusqlite::params![library_id, nid],
             )
             .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM kb_chunk WHERE libraryId=?1 AND noteId=?2", rusqlite::params![library_id, nid])
-                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM kb_chunk WHERE libraryId=?1 AND noteId=?2",
+                rusqlite::params![library_id, nid],
+            )
+            .map_err(|e| e.to_string())?;
         }
         None => {
             tx.execute(
@@ -818,7 +935,8 @@ fn retire_rows_tx(tx: &rusqlite::Transaction, fts: &str, library_id: &str, note_
                 [library_id],
             )
             .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM kb_chunk WHERE libraryId=?1", [library_id]).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM kb_chunk WHERE libraryId=?1", [library_id])
+                .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -865,7 +983,11 @@ fn insert_chunk_tx(
     Ok(())
 }
 
-fn bump_epoch_tx(tx: &rusqlite::Transaction, library_id: &str, new_epoch: i64) -> Result<(), String> {
+fn bump_epoch_tx(
+    tx: &rusqlite::Transaction,
+    library_id: &str,
+    new_epoch: i64,
+) -> Result<(), String> {
     tx.execute(
         "UPDATE kb_library_state SET indexEpoch=?2, updatedAt=?3 WHERE libraryId=?1",
         rusqlite::params![library_id, new_epoch, crate::models::now_ms()],
@@ -899,19 +1021,34 @@ pub fn republish_note_tx(
         chunks.push(metadata_chunk(title));
     }
     for chunk in &chunks {
-        insert_chunk_tx(tx, &fts, library_id, note_id, &parse_generation, chunk, relative_uri, source_hash)?;
+        insert_chunk_tx(
+            tx,
+            &fts,
+            library_id,
+            note_id,
+            &parse_generation,
+            chunk,
+            relative_uri,
+            source_hash,
+        )?;
     }
     bump_epoch_tx(tx, library_id, old_epoch + 1)
 }
 
 /// 发布事务内的整库替换（kb_scan / 惰性回填）：单短事务发布全部 chunk/词项/epoch++。
-pub fn republish_library_tx(tx: &rusqlite::Transaction, library_id: &str, files: &[LibraryFile]) -> Result<(), String> {
+pub fn republish_library_tx(
+    tx: &rusqlite::Transaction,
+    library_id: &str,
+    files: &[LibraryFile],
+) -> Result<(), String> {
     let (fts, old_epoch) = ensure_partition_tx(tx, library_id)?;
     retire_rows_tx(tx, &fts, library_id, None)?;
     let parse_generation = (old_epoch + 1).to_string();
     for file in files {
         let mut chunks = match &file.content {
-            Some((content, _)) if !content.is_empty() => chunk_content(content, file.markdown, &file.title)?,
+            Some((content, _)) if !content.is_empty() => {
+                chunk_content(content, file.markdown, &file.title)?
+            }
             _ => vec![metadata_chunk(&file.title)],
         };
         if chunks.is_empty() {
@@ -919,12 +1056,24 @@ pub fn republish_library_tx(tx: &rusqlite::Transaction, library_id: &str, files:
         }
         let source_hash = file.content.as_ref().map(|(_, h)| h.as_str()).unwrap_or("");
         for chunk in &chunks {
-            insert_chunk_tx(tx, &fts, library_id, &file.note_id, &parse_generation, chunk, &file.relative_uri, source_hash)?;
+            insert_chunk_tx(
+                tx,
+                &fts,
+                library_id,
+                &file.note_id,
+                &parse_generation,
+                chunk,
+                &file.relative_uri,
+                source_hash,
+            )?;
         }
     }
     // 整库词项已全部按当前分词器重写，此时才把版本刷成当前值。
-    tx.execute("UPDATE kb_library_state SET tokenizerVersion=?2,updatedAt=?3 WHERE libraryId=?1",
-        rusqlite::params![library_id, TOKENIZER_VERSION, crate::models::now_ms()]).map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE kb_library_state SET tokenizerVersion=?2,updatedAt=?3 WHERE libraryId=?1",
+        rusqlite::params![library_id, TOKENIZER_VERSION, crate::models::now_ms()],
+    )
+    .map_err(|e| e.to_string())?;
     bump_epoch_tx(tx, library_id, old_epoch + 1)
 }
 
@@ -965,8 +1114,14 @@ fn row_to_hit(r: &rusqlite::Row) -> rusqlite::Result<RawHit> {
 
 /// 单库检索：词项 AND 主检索 + 归一化原文核验（去掉偶然分散组合）；
 /// 单字查询走受限扫描（护栏 + incomplete 标记），不读原件。
-pub fn search_library(conn: &Connection, library_id: &str, q: &ParsedQuery) -> Result<(Vec<RawHit>, bool), String> {
-    if q.keyword_limited { return Ok((vec![],true)); }
+pub fn search_library(
+    conn: &Connection,
+    library_id: &str,
+    q: &ParsedQuery,
+) -> Result<(Vec<RawHit>, bool), String> {
+    if q.keyword_limited {
+        return Ok((vec![], true));
+    }
     let (partition, _epoch): (i64, i64) = conn
         .query_row(
             "SELECT partitionNo, indexEpoch FROM kb_library_state WHERE libraryId=?1",
@@ -979,10 +1134,18 @@ pub fn search_library(conn: &Connection, library_id: &str, q: &ParsedQuery) -> R
     // 检索闸门：库内词项由哪个 tokenizer 版本生成，就必须用同版本查询；
     // 版本不一致时 MATCH 会静默 0 命中，必须显式要求重建，不能把“索引需重建”显示成“无匹配结果”。
     let stored: Option<String> = conn
-        .query_row("SELECT tokenizerVersion FROM kb_library_state WHERE libraryId=?1", [library_id], |r| r.get(0))
-        .optional().map_err(|e| e.to_string())?;
+        .query_row(
+            "SELECT tokenizerVersion FROM kb_library_state WHERE libraryId=?1",
+            [library_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
     if stored.as_deref().is_some_and(|v| v != TOKENIZER_VERSION) {
-        return Err(format!("INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{}），后台自动重建完成后可检索", stored.unwrap_or_default()));
+        return Err(format!(
+            "INDEX_REBUILD_REQUIRED: 索引使用旧版分词器（{}），后台自动重建完成后可检索",
+            stored.unwrap_or_default()
+        ));
     }
     if q.terms.is_empty() {
         return scan_literal(conn, library_id, q);
@@ -1001,13 +1164,19 @@ pub fn search_library(conn: &Connection, library_id: &str, q: &ParsedQuery) -> R
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-    let incomplete=rows.len()>SEARCH_CANDIDATE_LIMIT;
+    let incomplete = rows.len() > SEARCH_CANDIDATE_LIMIT;
     // 原文核验：hex 词项可能被正文中同形字符串误配（hex 碰撞），统一按归一化子串复核。
     let hits: Vec<RawHit> = rows
-        .into_iter().take(SEARCH_CANDIDATE_LIMIT)
+        .into_iter()
+        .take(SEARCH_CANDIDATE_LIMIT)
         .filter(|h| {
-            let hay = literal_normalize(&format!("{}\n{}\n{}\n{}", h.chunk_text, h.title, h.heading,h.relative_uri));
-            q.needles.iter().all(|n| hay.contains(&literal_normalize(n)))
+            let hay = literal_normalize(&format!(
+                "{}\n{}\n{}\n{}",
+                h.chunk_text, h.title, h.heading, h.relative_uri
+            ));
+            q.needles
+                .iter()
+                .all(|n| hay.contains(&literal_normalize(n)))
         })
         .collect();
     Ok((hits, incomplete))
@@ -1015,17 +1184,51 @@ pub fn search_library(conn: &Connection, library_id: &str, q: &ParsedQuery) -> R
 
 /// 单字受限扫描：只扫当前授权库的 DB 派生 chunk（text+title），不读原件；
 /// 超护栏标 incomplete，不是「全库无结果」。
-fn literal_normalize(text:&str)->String{normalize(text).chars().map(|c|{let mut lower=c.to_lowercase();let a=lower.next().unwrap_or(c);if lower.next().is_none(){a}else{c}}).collect()}
+fn literal_normalize(text: &str) -> String {
+    normalize(text)
+        .chars()
+        .map(|c| {
+            let mut lower = c.to_lowercase();
+            let a = lower.next().unwrap_or(c);
+            if lower.next().is_none() {
+                a
+            } else {
+                c
+            }
+        })
+        .collect()
+}
 #[cfg(test)]
-fn scan_single_char(conn:&Connection,library_id:&str,ch:char)->Result<(Vec<RawHit>,bool),String>{scan_literal(conn,library_id,&ParsedQuery{terms:vec![],needles:vec![ch.to_string()],single_char:Some(ch),keyword_limited:false})}
-fn scan_literal(conn: &Connection, library_id: &str, q: &ParsedQuery) -> Result<(Vec<RawHit>, bool), String> {
+fn scan_single_char(
+    conn: &Connection,
+    library_id: &str,
+    ch: char,
+) -> Result<(Vec<RawHit>, bool), String> {
+    scan_literal(
+        conn,
+        library_id,
+        &ParsedQuery {
+            terms: vec![],
+            needles: vec![ch.to_string()],
+            single_char: Some(ch),
+            keyword_limited: false,
+        },
+    )
+}
+fn scan_literal(
+    conn: &Connection,
+    library_id: &str,
+    q: &ParsedQuery,
+) -> Result<(Vec<RawHit>, bool), String> {
     let sql = format!(
         "SELECT c.noteId, c.relativeUri, c.title, c.heading, c.chunkKey, c.ordinal, 0.0 AS score, c.text, c.kind
          FROM kb_chunk c WHERE c.libraryId = ?1 AND {CURRENT_GEN_FILTER}
          ORDER BY c.noteId ASC, c.ordinal ASC"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let mut rows = stmt.query_map([library_id], |r| row_to_hit(r)).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query_map([library_id], |r| row_to_hit(r))
+        .map_err(|e| e.to_string())?;
     let mut hits = Vec::new();
     let mut incomplete = false;
     let mut scanned_rows = 0usize;
@@ -1038,8 +1241,17 @@ fn scan_literal(conn: &Connection, library_id: &str, q: &ParsedQuery) -> Result<
             incomplete = true;
             break;
         }
-        let hay = literal_normalize(&format!("{}\n{}\n{}\n{}", hit.chunk_text, hit.title,hit.heading,hit.relative_uri));
-        let matches=if let Some(ch)=q.single_char{hay.contains(&literal_normalize(&ch.to_string()))}else{q.needles.iter().all(|n|hay.contains(&literal_normalize(n)))};
+        let hay = literal_normalize(&format!(
+            "{}\n{}\n{}\n{}",
+            hit.chunk_text, hit.title, hit.heading, hit.relative_uri
+        ));
+        let matches = if let Some(ch) = q.single_char {
+            hay.contains(&literal_normalize(&ch.to_string()))
+        } else {
+            q.needles
+                .iter()
+                .all(|n| hay.contains(&literal_normalize(n)))
+        };
         if matches {
             hits.push(hit);
         }
@@ -1077,7 +1289,11 @@ pub fn snippet_for(hit: &RawHit, needles: &[String], single_char: Option<char>) 
         }
     }
     let window = |chars: &str, start: usize| -> String {
-        chars.chars().skip(start).take(SNIPPET_MAX_CODEPOINTS).collect()
+        chars
+            .chars()
+            .skip(start)
+            .take(SNIPPET_MAX_CODEPOINTS)
+            .collect()
     };
     match best {
         Some(idx) if idx < text_len => window(&hit.chunk_text, idx),
@@ -1117,7 +1333,11 @@ pub struct ChunkView {
 }
 
 /// 每篇笔记当前代（删除式退役 + MAX 防御）。
-fn current_generation(conn: &Connection, library_id: &str, note_id: &str) -> Result<Option<String>, String> {
+fn current_generation(
+    conn: &Connection,
+    library_id: &str,
+    note_id: &str,
+) -> Result<Option<String>, String> {
     let gen: Option<i64> = conn
         .query_row(
             "SELECT MAX(CAST(parseGeneration AS INTEGER)) FROM kb_chunk WHERE libraryId=?1 AND noteId=?2",
@@ -1140,7 +1360,13 @@ struct ChunkRow {
     heading: String,
 }
 
-fn load_chunk(conn: &Connection, library_id: &str, note_id: &str, generation: &str, ordinal: usize) -> Result<Option<ChunkRow>, String> {
+fn load_chunk(
+    conn: &Connection,
+    library_id: &str,
+    note_id: &str,
+    generation: &str,
+    ordinal: usize,
+) -> Result<Option<ChunkRow>, String> {
     conn.query_row(
         "SELECT chunkKey, sourceHash, kind, text, startByte, endByte, startLine, endLine, heading FROM kb_chunk
          WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 AND ordinal=?4",
@@ -1198,10 +1424,16 @@ fn read_note_chunk_conn(
         }
     }
     if row.kind == "metadata" {
-        return Err("METADATA_ONLY|该文件正文不可检索（仅文件名与路径可搜索）；不提供虚构正文".into());
+        return Err(
+            "METADATA_ONLY|该文件正文不可检索（仅文件名与路径可搜索）；不提供虚构正文".into(),
+        );
     }
     let eof = load_chunk(conn, library_id, note_id, &generation, ordinal + 1)?.is_none();
-    let next_cursor = if eof { None } else { Some(format!("{note_id}:{}:{}", ordinal + 1, row.source_hash)) };
+    let next_cursor = if eof {
+        None
+    } else {
+        Some(format!("{note_id}:{}:{}", ordinal + 1, row.source_hash))
+    };
     let mut content = row.text;
     let mut truncated = false;
     if let Some(max) = max_bytes {
@@ -1242,12 +1474,24 @@ pub fn gateway_read_chunk_conn(
     max_bytes: Option<usize>,
 ) -> Result<ChunkView, String> {
     // Bind issuance and grant revision in the same bounded SQLite read snapshot.
-    if conn.is_autocommit(){let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;let view=gateway_read_chunk_conn(&tx,project_id,library_id,note_id,max_bytes)?;tx.commit().map_err(|e|e.to_string())?;return Ok(view);}
-    if !crate::commands::knowledge::authorized(conn, project_id)?.iter().any(|l| l == library_id) {
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let view = gateway_read_chunk_conn(&tx, project_id, library_id, note_id, max_bytes)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        return Ok(view);
+    }
+    if !crate::commands::knowledge::authorized(conn, project_id)?
+        .iter()
+        .any(|l| l == library_id)
+    {
         return Err("知识库未授权或已禁用，读取被拒绝".into());
     }
-    if let Some(view)=crate::commands::knowledge::snapshot::read_chunk_conn(conn,library_id,note_id,None,0,max_bytes)?{
-        if let Some(c)=view.next_cursor.as_deref(){crate::commands::knowledge::snapshot::bind_cursor(conn,c,project_id)?;}
+    if let Some(view) = crate::commands::knowledge::snapshot::read_chunk_conn(
+        conn, library_id, note_id, None, 0, max_bytes,
+    )? {
+        if let Some(c) = view.next_cursor.as_deref() {
+            crate::commands::knowledge::snapshot::bind_cursor(conn, c, project_id)?;
+        }
         return Ok(view);
     }
     read_note_chunk_conn(conn, library_id, note_id, 0, None, max_bytes)
@@ -1263,28 +1507,53 @@ pub fn gateway_read_cursor_conn(
     max_bytes: Option<usize>,
 ) -> Result<ChunkView, String> {
     // Never renew an old capability with a revision observed after continuation.
-    if conn.is_autocommit(){let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;let view=gateway_read_cursor_conn(&tx,project_id,library_id,cursor,max_bytes)?;tx.commit().map_err(|e|e.to_string())?;return Ok(view);}
-    if !crate::commands::knowledge::authorized(conn, project_id)?.iter().any(|l| l == library_id) {
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let view = gateway_read_cursor_conn(&tx, project_id, library_id, cursor, max_bytes)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        return Ok(view);
+    }
+    if !crate::commands::knowledge::authorized(conn, project_id)?
+        .iter()
+        .any(|l| l == library_id)
+    {
         return Err("知识库未授权或已禁用，读取被拒绝".into());
     }
-    if cursor.starts_with("kbsnapcursor"){
-        crate::commands::knowledge::snapshot::check_cursor_scope(conn,cursor,project_id)?;
-        let view=crate::commands::knowledge::snapshot::read_cursor_conn(conn,library_id,cursor,max_bytes)?;
-        if let Some(c)=view.next_cursor.as_deref(){crate::commands::knowledge::snapshot::bind_cursor(conn,c,project_id)?;}
+    if cursor.starts_with("kbsnapcursor") {
+        crate::commands::knowledge::snapshot::check_cursor_scope(conn, cursor, project_id)?;
+        let view = crate::commands::knowledge::snapshot::read_cursor_conn(
+            conn, library_id, cursor, max_bytes,
+        )?;
+        if let Some(c) = view.next_cursor.as_deref() {
+            crate::commands::knowledge::snapshot::bind_cursor(conn, c, project_id)?;
+        }
         return Ok(view);
     }
     let parts: Vec<&str> = cursor.splitn(3, ':').collect();
     if parts.len() != 3 || parts[0].is_empty() || parts[2].is_empty() {
         return Err("CURSOR_INVALID|游标格式无效".into());
     }
-    let ordinal: usize = parts[1].parse().map_err(|_| "CURSOR_INVALID|游标格式无效".to_string())?;
-    read_note_chunk_conn(conn, library_id, parts[0], ordinal, Some(parts[2]), max_bytes)
+    let ordinal: usize = parts[1]
+        .parse()
+        .map_err(|_| "CURSOR_INVALID|游标格式无效".to_string())?;
+    read_note_chunk_conn(
+        conn,
+        library_id,
+        parts[0],
+        ordinal,
+        Some(parts[2]),
+        max_bytes,
+    )
 }
 
 /// 单次完整 JSON 响应 ≤8192 UTF-8 bytes：装不下就按字符边界收缩正文，
 /// metadata 永不截断；最小 envelope 也装不下则显式失败，不伪造 eof。
 pub fn fit_response(mut view: ChunkView) -> Result<ChunkView, String> {
-    let measure = |v: &ChunkView| serde_json::to_string(v).map(|s| s.len()).map_err(|e| e.to_string());
+    let measure = |v: &ChunkView| {
+        serde_json::to_string(v)
+            .map(|s| s.len())
+            .map_err(|e| e.to_string())
+    };
     if measure(&view)? <= RESPONSE_BUDGET_BYTES {
         return Ok(view);
     }
@@ -1301,7 +1570,11 @@ pub fn fit_response(mut view: ChunkView) -> Result<ChunkView, String> {
             return Ok(view);
         }
         // 按比例收敛（二分式），避免逐字节循环。
-        cut = cut.saturating_sub(1).saturating_mul(RESPONSE_BUDGET_BYTES).saturating_sub(256) / size.max(1);
+        cut = cut
+            .saturating_sub(1)
+            .saturating_mul(RESPONSE_BUDGET_BYTES)
+            .saturating_sub(256)
+            / size.max(1);
         if cut == 0 {
             view.content = String::new();
             view.truncated = true;
@@ -1322,7 +1595,9 @@ mod tests {
 
     /// FNV-1a64（与 knowledge_files::hash 同算法，测试本地副本避免跨模块私有依赖）。
     fn hash(bytes: &[u8]) -> String {
-        let h = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3));
+        let h = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+        });
         format!("fnv1a64:{h:016x}")
     }
 
@@ -1350,7 +1625,14 @@ mod tests {
             Self { conn }
         }
 
-        pub fn publish(&self, note_id: &str, rel: &str, title: &str, content: &str, markdown: bool) {
+        pub fn publish(
+            &self,
+            note_id: &str,
+            rel: &str,
+            title: &str,
+            content: &str,
+            markdown: bool,
+        ) {
             let h = hash(content.as_bytes());
             self.conn
                 .execute(
@@ -1383,12 +1665,18 @@ mod tests {
         for c in chunks {
             assert_eq!(c.start_byte, offset, "切片必须连续覆盖，无缝隙/重叠");
             assert_eq!(c.end_byte - c.start_byte, c.text.len());
-            assert!(c.text.as_bytes().len() <= CHUNK_HARD_CAP_BYTES, "单块不得超过硬顶");
+            assert!(
+                c.text.as_bytes().len() <= CHUNK_HARD_CAP_BYTES,
+                "单块不得超过硬顶"
+            );
             offset = c.end_byte;
         }
         assert_eq!(offset, content.len(), "切片必须铺满全部输入字节");
         let rebuilt: String = chunks.iter().map(|c| c.text.clone()).collect();
-        assert_eq!(rebuilt, content, "按 ordinal 拼接应逐字节还原原文（无重叠无丢失）");
+        assert_eq!(
+            rebuilt, content,
+            "按 ordinal 拼接应逐字节还原原文（无重叠无丢失）"
+        );
     }
 
     // ---------- 迁移 ----------
@@ -1397,7 +1685,10 @@ mod tests {
     fn cr030_migration_is_idempotent_and_enforces_checks() {
         let f = IndexFixture::new();
         migrate_cr030_knowledge_index(&f.conn).unwrap();
-        let version: i64 = f.conn.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0)).unwrap();
+        let version: i64 = f
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, 2, "schema_version 应登记 2");
         assert!(f.conn.execute("INSERT INTO kb_chunk(libraryId,noteId,relativeUri,parseGeneration,sourceHash,ordinal,kind,startByte,endByte,text,title,heading,startLine,endLine) VALUES('kb','n','r.md','1','h',0,'other',0,0,'','','',0,0)", []).is_err(), "kind CHECK 应拒绝非法值");
         assert!(f.conn.execute("INSERT INTO kb_library_state(libraryId,partitionNo,indexEpoch,tokenizerVersion,updatedAt) VALUES('kb2',0,0,'t',0)", []).is_err(), "partitionNo 必须 > 0");
@@ -1412,9 +1703,19 @@ mod tests {
         let chunks = chunk_content(doc, true, "根标题").unwrap();
         assert_cover(doc, &chunks);
         // 标题面包屑进 heading 列（主导层级 = H2，各节独立成块）
-        let sub1 = chunks.iter().find(|c| c.text.contains("第一段内容")).unwrap();
-        assert_eq!(sub1.heading, "根标题 > 子节一", "面包屑应含祖先标题，实际：{}", sub1.heading);
-        let sub2 = chunks.iter().find(|c| c.text.contains("第二段正文")).unwrap();
+        let sub1 = chunks
+            .iter()
+            .find(|c| c.text.contains("第一段内容"))
+            .unwrap();
+        assert_eq!(
+            sub1.heading, "根标题 > 子节一",
+            "面包屑应含祖先标题，实际：{}",
+            sub1.heading
+        );
+        let sub2 = chunks
+            .iter()
+            .find(|c| c.text.contains("第二段正文"))
+            .unwrap();
         assert_eq!(sub2.heading, "根标题 > 子节二");
         assert_eq!(sub2.start_line, 9, "行号按同一内容计（CRLF 每行占一行）");
         assert_eq!(chunks[0].start_line, 1);
@@ -1428,11 +1729,20 @@ mod tests {
         // 围栏代码块原子：开头与代码体永远同块
         let code_chunks: Vec<&Chunk> = chunks.iter().filter(|c| c.text.contains("echo")).collect();
         assert_eq!(code_chunks.len(), 1, "围栏代码体不得被切开");
-        assert!(code_chunks[0].text.contains("```bash"), "围栏开头应与代码体同块");
+        assert!(
+            code_chunks[0].text.contains("```bash"),
+            "围栏开头应与代码体同块"
+        );
         // 表格原子：表头与数据行同块
-        let table_chunks: Vec<&Chunk> = chunks.iter().filter(|c| c.text.contains("| 列A |")).collect();
+        let table_chunks: Vec<&Chunk> = chunks
+            .iter()
+            .filter(|c| c.text.contains("| 列A |"))
+            .collect();
         assert_eq!(table_chunks.len(), 1, "表格不得被切开");
-        assert!(table_chunks[0].text.contains("| 1 | 2 |"), "表头与数据行应同块");
+        assert!(
+            table_chunks[0].text.contains("| 1 | 2 |"),
+            "表头与数据行应同块"
+        );
         // 围栏内 # 不产生面包屑污染
         assert!(!code_chunks[0].heading.contains("这不是标题"));
     }
@@ -1444,7 +1754,9 @@ mod tests {
         let chunks = chunk_content(&doc, true, "大文件").unwrap();
         assert_cover(&doc, &chunks);
         assert!(chunks.len() >= 2, "超目标段落必须续分");
-        assert!(chunks.iter().all(|c| c.text.as_bytes().len() <= CHUNK_HARD_CAP_BYTES));
+        assert!(chunks
+            .iter()
+            .all(|c| c.text.as_bytes().len() <= CHUNK_HARD_CAP_BYTES));
     }
 
     #[test]
@@ -1455,13 +1767,22 @@ mod tests {
         }
         let chunks = chunk_content(&doc, true, "多节").unwrap();
         assert_cover(&doc, &chunks);
-        let tiny_non_tail = chunks[..chunks.len() - 1].iter().filter(|c| c.text.len() < 50).count();
-        assert!(tiny_non_tail <= chunks.len() / 4, "降级后不应仍然过碎：tiny={tiny_non_tail} total={}", chunks.len());
+        let tiny_non_tail = chunks[..chunks.len() - 1]
+            .iter()
+            .filter(|c| c.text.len() < 50)
+            .count();
+        assert!(
+            tiny_non_tail <= chunks.len() / 4,
+            "降级后不应仍然过碎：tiny={tiny_non_tail} total={}",
+            chunks.len()
+        );
     }
 
     #[test]
     fn chunker_txt_json_csv_line_grouping() {
-        let lines: Vec<String> = (0..400).map(|i| format!("log line {i} with payload data\n")).collect();
+        let lines: Vec<String> = (0..400)
+            .map(|i| format!("log line {i} with payload data\n"))
+            .collect();
         let content = lines.concat();
         let chunks = chunk_content(&content, false, "app.log").unwrap();
         assert_cover(&content, &chunks);
@@ -1469,15 +1790,21 @@ mod tests {
         let json = format!("{{\"key\": \"{}\"}}", "值".repeat(3000));
         let jc = chunk_content(&json, false, "data.json").unwrap();
         assert_cover(&json, &jc);
-        assert!(jc.iter().all(|c| c.text.as_bytes().len() <= CHUNK_HARD_CAP_BYTES));
+        assert!(jc
+            .iter()
+            .all(|c| c.text.as_bytes().len() <= CHUNK_HARD_CAP_BYTES));
     }
 
     #[test]
     fn chunker_single_line_no_newline_and_empty_content() {
-        let content = "single line without newline but long enough: ".to_string() + &"x".repeat(3000);
+        let content =
+            "single line without newline but long enough: ".to_string() + &"x".repeat(3000);
         let chunks = chunk_content(&content, false, "a.txt").unwrap();
         assert_cover(&content, &chunks);
-        assert!(chunk_content("", true, "empty.md").unwrap().is_empty(), "空内容产出 0 块 → 发布侧落 metadata");
+        assert!(
+            chunk_content("", true, "empty.md").unwrap().is_empty(),
+            "空内容产出 0 块 → 发布侧落 metadata"
+        );
     }
 
     // ---------- 词项管线 ----------
@@ -1490,9 +1817,17 @@ mod tests {
         // v4：词项是原始 UTF-8 字面，不再 hex 编码；6 字节二字组不再膨胀成 13 字节 ASCII。
         assert!(bigrams.contains(&"数据".to_string()));
         assert!(bigrams.contains(&"据库".to_string()));
-        assert!(!bigrams.iter().any(|t| t == "库d"), "二字组不跨 Han/拉丁边界");
+        assert!(
+            !bigrams.iter().any(|t| t == "库d"),
+            "二字组不跨 Han/拉丁边界"
+        );
         assert!(words.contains(&"database".to_string()));
-        assert!(bigrams.iter().all(|t| !t.chars().all(|c| c.is_ascii_hexdigit())), "词项不含十六进制编码");
+        assert!(
+            bigrams
+                .iter()
+                .all(|t| !t.chars().all(|c| c.is_ascii_hexdigit())),
+            "词项不含十六进制编码"
+        );
         assert_eq!("数据".len(), 6);
         // 单字 Han 不入索引（走受限扫描路径）
         let (_, bigrams_single) = tokens(&normalize("知"));
@@ -1504,26 +1839,49 @@ mod tests {
         let src = "ＡＢＣ：Ｄａｔａ１";
         let norm = normalize(src);
         assert_eq!(norm, "abc:data1");
-        assert_eq!(norm.chars().count(), src.chars().count(), "1:1 字符映射保证片段定位可回原文");
+        assert_eq!(
+            norm.chars().count(),
+            src.chars().count(),
+            "1:1 字符映射保证片段定位可回原文"
+        );
     }
 
     #[test]
     fn parse_query_literal_limits_and_single_char_modes() {
         let q = parse_query("a* AND (b) OR \"c\"").unwrap();
-        assert!(!q.terms.iter().any(|t| t.contains('*')), "通配符不进入词项（literal）");
+        assert!(
+            !q.terms.iter().any(|t| t.contains('*')),
+            "通配符不进入词项（literal）"
+        );
         let long = "中".repeat(129);
         assert!(parse_query(&long).is_err(), "超过 128 scalars 应拒绝");
         let ok = parse_query("一二三四五六七八九十").unwrap();
-        assert_eq!(ok.terms.len(), 9, "10 个不同汉字 → 9 个二字组（重复二字组去重）");
+        assert_eq!(
+            ok.terms.len(),
+            9,
+            "10 个不同汉字 → 9 个二字组（重复二字组去重）"
+        );
         let many: String = (0..20).map(|i| format!(" w{i:02}")).collect();
-        let limited=parse_query(&many).unwrap();
-        assert!(limited.keyword_limited, "超过 16 个词项应标记关键词受限并保留语义通道");
-        assert!(limited.terms.is_empty()&&!limited.needles.is_empty());
+        let limited = parse_query(&many).unwrap();
+        assert!(
+            limited.keyword_limited,
+            "超过 16 个词项应标记关键词受限并保留语义通道"
+        );
+        assert!(limited.terms.is_empty() && !limited.needles.is_empty());
         let single = parse_query("知").unwrap();
-        assert!(single.terms.is_empty() && single.single_char == Some('知'), "单字中文走受限扫描");
+        assert!(
+            single.terms.is_empty() && single.single_char == Some('知'),
+            "单字中文走受限扫描"
+        );
         let latin = parse_query("a").unwrap();
-        assert!(!latin.terms.is_empty() && latin.single_char.is_none(), "单字拉丁走 FTS 词项");
-        assert!(parse_query("！！！").unwrap().is_empty(), "全分隔符查询为空结果不报错");
+        assert!(
+            !latin.terms.is_empty() && latin.single_char.is_none(),
+            "单字拉丁走 FTS 词项"
+        );
+        assert!(
+            parse_query("！！！").unwrap().is_empty(),
+            "全分隔符查询为空结果不报错"
+        );
     }
 
     // ---------- 发布 / 检索 / 网关 ----------
@@ -1531,13 +1889,33 @@ mod tests {
     #[test]
     fn publish_and_search_chinese_body_and_latin_case() {
         let f = IndexFixture::new();
-        f.publish("n1", "docs/缓存设计.md", "缓存设计", "# 缓存设计\n\n分布式缓存一致性协议保证最终一致。", true);
-        f.publish("n2", "sensors.md", "Sensors", "AlphaSensor reports temperature.", true);
+        f.publish(
+            "n1",
+            "docs/缓存设计.md",
+            "缓存设计",
+            "# 缓存设计\n\n分布式缓存一致性协议保证最终一致。",
+            true,
+        );
+        f.publish(
+            "n2",
+            "sensors.md",
+            "Sensors",
+            "AlphaSensor reports temperature.",
+            true,
+        );
         let (hits, _) = f.search("缓存一致");
         let body = body_hits(&hits);
-        assert_eq!(body.len(), 1, "应命中 n1 正文，实际 {:?}", hits.iter().map(|h| &h.note_id).collect::<Vec<_>>());
+        assert_eq!(
+            body.len(),
+            1,
+            "应命中 n1 正文，实际 {:?}",
+            hits.iter().map(|h| &h.note_id).collect::<Vec<_>>()
+        );
         assert_eq!(body[0].note_id, "n1");
-        assert!(body[0].chunk_text.contains("分布式缓存一致性"), "命中应来自正文切片而非仅标题");
+        assert!(
+            body[0].chunk_text.contains("分布式缓存一致性"),
+            "命中应来自正文切片而非仅标题"
+        );
         let (hits, _) = f.search("alphasensor");
         assert_eq!(body_hits(&hits).len(), 1, "拉丁词项大小写折叠后命中");
         let (hits, _) = f.search("完全不存在的词组");
@@ -1566,7 +1944,10 @@ mod tests {
         assert!(hits[0].metadata_only, "PDF 应为 metadata-only 命中");
         assert!(snippet_for(&hits[0], &[], None).contains("metadata_only"));
         let err = read_note_chunk_conn(&f.conn, "kb", "pdf1", 0, None, None).unwrap_err();
-        assert!(err.contains("METADATA_ONLY"), "AI 读取应显式拒绝，实际：{err}");
+        assert!(
+            err.contains("METADATA_ONLY"),
+            "AI 读取应显式拒绝，实际：{err}"
+        );
     }
 
     #[test]
@@ -1574,18 +1955,54 @@ mod tests {
         let f = IndexFixture::new();
         f.publish("n1", "a.md", "A", "# A\n旧内容包含量子算法描述。", true);
         assert_eq!(f.search("量子算法").0.len(), 1);
-        let epoch_before: i64 = f.conn.query_row("SELECT indexEpoch FROM kb_library_state WHERE libraryId='kb'", [], |r| r.get(0)).unwrap();
+        let epoch_before: i64 = f
+            .conn
+            .query_row(
+                "SELECT indexEpoch FROM kb_library_state WHERE libraryId='kb'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         f.publish("n1", "a.md", "A", "# A\n新内容讨论神经网络。", true);
-        let epoch_after: i64 = f.conn.query_row("SELECT indexEpoch FROM kb_library_state WHERE libraryId='kb'", [], |r| r.get(0)).unwrap();
-        assert_eq!(epoch_after, epoch_before + 1, "发布事务内 indexEpoch 必须递增");
+        let epoch_after: i64 = f
+            .conn
+            .query_row(
+                "SELECT indexEpoch FROM kb_library_state WHERE libraryId='kb'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            epoch_after,
+            epoch_before + 1,
+            "发布事务内 indexEpoch 必须递增"
+        );
         let (hits, _) = f.search("量子算法");
         assert!(hits.is_empty(), "退役后旧词项必须零命中");
         assert_eq!(f.search("神经网络").0.len(), 1);
-        let rows: i64 = f.conn.query_row("SELECT COUNT(*) FROM kb_chunk WHERE libraryId='kb' AND noteId='n1'", [], |r| r.get(0)).unwrap();
+        let rows: i64 = f
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM kb_chunk WHERE libraryId='kb' AND noteId='n1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(rows, 1, "每篇笔记只保留当前代 chunk 行");
-        let partition: i64 = f.conn.query_row("SELECT partitionNo FROM kb_library_state WHERE libraryId='kb'", [], |r| r.get(0)).unwrap();
+        let partition: i64 = f
+            .conn
+            .query_row(
+                "SELECT partitionNo FROM kb_library_state WHERE libraryId='kb'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         let fts = fts_table_name(partition).unwrap();
-        f.conn.execute_batch(&format!("INSERT INTO {fts}({fts}) VALUES('integrity-check');")).unwrap();
+        f.conn
+            .execute_batch(&format!(
+                "INSERT INTO {fts}({fts}) VALUES('integrity-check');"
+            ))
+            .unwrap();
     }
 
     #[test]
@@ -1594,7 +2011,11 @@ mod tests {
         f.publish("n1", "a.md", "A", "# A\n独特词组甲乙丙丁。", true);
         f.publish("n2", "b.md", "B", "# B\n另外的内容戊己庚辛。", true);
         f.publish("n1", "a.md", "A", "# A\n更新后的独特词组甲乙丙丁。", true);
-        assert_eq!(f.search("戊己庚辛").0.len(), 1, "其它笔记词项不受单篇重发影响");
+        assert_eq!(
+            f.search("戊己庚辛").0.len(),
+            1,
+            "其它笔记词项不受单篇重发影响"
+        );
         assert_eq!(f.search("甲乙丙丁").0.len(), 1);
     }
 
@@ -1608,17 +2029,47 @@ mod tests {
         f.conn.execute("UPDATE kb_library_state SET tokenizerVersion='local-bigram-hex-v1' WHERE libraryId='kb'", []).unwrap();
         let tx = f.conn.unchecked_transaction().unwrap();
         let h = hash("brand-new".as_bytes());
-        let error = republish_note_tx(&tx, "kb", "n1", "a.md", "A", "# A\n更新后的甲乙丙丁。", &h, true).unwrap_err();
+        let error = republish_note_tx(
+            &tx,
+            "kb",
+            "n1",
+            "a.md",
+            "A",
+            "# A\n更新后的甲乙丙丁。",
+            &h,
+            true,
+        )
+        .unwrap_err();
         drop(tx);
-        assert!(error.contains("INDEX_REBUILD_REQUIRED"), "单篇替换在旧分词器库上必须要求重建，实际: {error}");
-        let version: String = f.conn.query_row("SELECT tokenizerVersion FROM kb_library_state WHERE libraryId='kb'", [], |r| r.get(0)).unwrap();
+        assert!(
+            error.contains("INDEX_REBUILD_REQUIRED"),
+            "单篇替换在旧分词器库上必须要求重建，实际: {error}"
+        );
+        let version: String = f
+            .conn
+            .query_row(
+                "SELECT tokenizerVersion FROM kb_library_state WHERE libraryId='kb'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(version, "local-bigram-hex-v1", "单篇替换不得刷版本");
-        let chunks: i64 = f.conn.query_row("SELECT count(*) FROM kb_chunk WHERE libraryId='kb' AND noteId='n2'", [], |r| r.get(0)).unwrap();
+        let chunks: i64 = f
+            .conn
+            .query_row(
+                "SELECT count(*) FROM kb_chunk WHERE libraryId='kb' AND noteId='n2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert!(chunks > 0, "被拒绝的发布不得删除其它笔记的分块");
         // 检索侧同样被闸门挡住，而不是给出“只有一篇”的部分结果。
         let q = parse_query("戊己庚辛").unwrap();
         let gate = search_library(&f.conn, "kb", &q).unwrap_err();
-        assert!(gate.contains("INDEX_REBUILD_REQUIRED"), "旧版本库检索必须要求重建，实际: {gate}");
+        assert!(
+            gate.contains("INDEX_REBUILD_REQUIRED"),
+            "旧版本库检索必须要求重建，实际: {gate}"
+        );
     }
     #[test]
     fn library_republish_upgrades_legacy_tokenizer_version_and_search_recovers() {
@@ -1627,19 +2078,36 @@ mod tests {
         f.publish("n1", "a.md", "A", "# A\n甲乙丙丁内容。", true);
         f.conn.execute("UPDATE kb_library_state SET tokenizerVersion='local-bigram-hex-v1' WHERE libraryId='kb'", []).unwrap();
         let q = parse_query("甲乙丙丁").unwrap();
-        assert!(search_library(&f.conn, "kb", &q).unwrap_err().contains("INDEX_REBUILD_REQUIRED"));
+        assert!(search_library(&f.conn, "kb", &q)
+            .unwrap_err()
+            .contains("INDEX_REBUILD_REQUIRED"));
         let body = "# A\n甲乙丙丁内容。";
         let files = vec![LibraryFile {
-            note_id: "n1".into(), relative_uri: "a.md".into(), title: "A".into(), markdown: true,
+            note_id: "n1".into(),
+            relative_uri: "a.md".into(),
+            title: "A".into(),
+            markdown: true,
             content: Some((body.to_string(), hash(body.as_bytes()))),
         }];
         let tx = f.conn.unchecked_transaction().unwrap();
         republish_library_tx(&tx, "kb", &files).unwrap();
         tx.commit().unwrap();
-        let version: String = f.conn.query_row("SELECT tokenizerVersion FROM kb_library_state WHERE libraryId='kb'", [], |r| r.get(0)).unwrap();
+        let version: String = f
+            .conn
+            .query_row(
+                "SELECT tokenizerVersion FROM kb_library_state WHERE libraryId='kb'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(version, TOKENIZER_VERSION, "整库替换后版本应为当前值");
-        assert_eq!(search_library(&f.conn, "kb", &q).unwrap().0.len(), 1, "整库替换后检索应恢复");
-    }    #[test]
+        assert_eq!(
+            search_library(&f.conn, "kb", &q).unwrap().0.len(),
+            1,
+            "整库替换后检索应恢复"
+        );
+    }
+    #[test]
     fn cursor_pagination_eof_nextcursor_and_source_changed() {
         let f = IndexFixture::new();
         f.conn.execute("INSERT INTO project_library_grant(projectId,libraryId,readAllowed,updatedAt,actor,revision) VALUES('p','kb',1,0,'t',0)", []).unwrap();
@@ -1662,17 +2130,36 @@ mod tests {
         assert!(view.eof && view.next_cursor.is_none(), "最后一块应 eof");
         assert!(steps >= 2, "长文应至少 3 块，实际续读 {steps} 次");
         // 伪造 hash 的游标 → SOURCE_CHANGED
-        let err = gateway_read_cursor_conn(&f.conn, Some("p"), "kb", "n1:1:fnv1a64:0000000000000000", None).unwrap_err();
+        let err = gateway_read_cursor_conn(
+            &f.conn,
+            Some("p"),
+            "kb",
+            "n1:1:fnv1a64:0000000000000000",
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("SOURCE_CHANGED"), "实际：{err}");
         // 代际推进后，旧代游标同样 SOURCE_CHANGED
-        f.publish("n1", "long.md", "长文", &format!("# 长文\n\n{}", "新版本内容句子。".repeat(400)), true);
-        let err = gateway_read_cursor_conn(&f.conn, Some("p"), "kb", &cursor_after_first, None).unwrap_err();
-        assert!(err.contains("SOURCE_CHANGED"), "重发后旧游标必须失效，实际：{err}");
+        f.publish(
+            "n1",
+            "long.md",
+            "长文",
+            &format!("# 长文\n\n{}", "新版本内容句子。".repeat(400)),
+            true,
+        );
+        let err = gateway_read_cursor_conn(&f.conn, Some("p"), "kb", &cursor_after_first, None)
+            .unwrap_err();
+        assert!(
+            err.contains("SOURCE_CHANGED"),
+            "重发后旧游标必须失效，实际：{err}"
+        );
         // 越界游标
-        let err = gateway_read_cursor_conn(&f.conn, Some("p"), "kb", "n1:9999:x", None).unwrap_err();
+        let err =
+            gateway_read_cursor_conn(&f.conn, Some("p"), "kb", "n1:9999:x", None).unwrap_err();
         assert!(err.contains("CURSOR_INVALID"), "实际：{err}");
         // 游标格式非法
-        let err = gateway_read_cursor_conn(&f.conn, Some("p"), "kb", "not-a-cursor", None).unwrap_err();
+        let err =
+            gateway_read_cursor_conn(&f.conn, Some("p"), "kb", "not-a-cursor", None).unwrap_err();
         assert!(err.contains("CURSOR_INVALID"));
     }
 
@@ -1687,13 +2174,17 @@ mod tests {
         assert!(view.content.contains("需要授权的内容"));
         // metadata-only 笔记：授权后仍显式拒绝正文
         let tx = f.conn.unchecked_transaction().unwrap();
-        republish_library_tx(&tx, "kb", &[LibraryFile {
-            note_id: "img1".into(),
-            relative_uri: "图.png".into(),
-            title: "图.png".into(),
-            markdown: false,
-            content: None,
-        }])
+        republish_library_tx(
+            &tx,
+            "kb",
+            &[LibraryFile {
+                note_id: "img1".into(),
+                relative_uri: "图.png".into(),
+                title: "图.png".into(),
+                markdown: false,
+                content: None,
+            }],
+        )
         .unwrap();
         tx.commit().unwrap();
         let err = gateway_read_chunk_conn(&f.conn, Some("p"), "kb", "img1", None).unwrap_err();
@@ -1703,7 +2194,13 @@ mod tests {
     #[test]
     fn max_bytes_narrows_and_marks_truncated() {
         let f = IndexFixture::new();
-        f.publish("n2", "b.md", "B", &format!("# B\n\n{}", "正文内容。".repeat(500)), true);
+        f.publish(
+            "n2",
+            "b.md",
+            "B",
+            &format!("# B\n\n{}", "正文内容。".repeat(500)),
+            true,
+        );
         let view = read_note_chunk_conn(&f.conn, "kb", "n2", 0, None, Some(2)).unwrap();
         assert!(view.truncated, "maxBytes 向下收窄应标记 truncated");
         assert!(view.content.as_bytes().len() <= 2);
@@ -1735,9 +2232,15 @@ mod tests {
             let raw = serde_json::to_string(&view).unwrap().len();
             let fitted = fit_response(view).unwrap();
             let final_size = serde_json::to_string(&fitted).unwrap().len();
-            assert!(final_size <= RESPONSE_BUDGET_BYTES, "target={target} raw={raw} final={final_size} 应 ≤8192");
+            assert!(
+                final_size <= RESPONSE_BUDGET_BYTES,
+                "target={target} raw={raw} final={final_size} 应 ≤8192"
+            );
             if raw > RESPONSE_BUDGET_BYTES {
-                assert!(fitted.truncated && !fitted.eof, "越界必须 truncated 且不伪造 eof");
+                assert!(
+                    fitted.truncated && !fitted.eof,
+                    "越界必须 truncated 且不伪造 eof"
+                );
             }
         }
     }
@@ -1768,7 +2271,8 @@ mod tests {
         f.conn.execute_batch("CREATE TRIGGER fail_chunk BEFORE INSERT ON kb_chunk BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
         let result: Result<(), String> = (|| {
             let tx = f.conn.unchecked_transaction().map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM knowledge_note_index WHERE libraryId='kb'", []).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM knowledge_note_index WHERE libraryId='kb'", [])
+                .map_err(|e| e.to_string())?;
             republish_library_tx(
                 &tx,
                 "kb",
@@ -1784,8 +2288,16 @@ mod tests {
         })();
         assert!(result.is_err(), "trigger 注入必须使发布失败");
         drop(result);
-        let notes: i64 = f.conn.query_row("SELECT COUNT(*) FROM knowledge_note_index", [], |r| r.get(0)).unwrap();
-        let chunks: i64 = f.conn.query_row("SELECT COUNT(*) FROM kb_chunk", [], |r| r.get(0)).unwrap();
+        let notes: i64 = f
+            .conn
+            .query_row("SELECT COUNT(*) FROM knowledge_note_index", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let chunks: i64 = f
+            .conn
+            .query_row("SELECT COUNT(*) FROM kb_chunk", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(notes, 1, "事务回滚后 note_index 不变");
         assert_eq!(chunks, 1, "事务回滚后 chunk 不变");
         assert_eq!(f.search("原始内容").0.len(), 1, "回滚后旧词项仍可命中");

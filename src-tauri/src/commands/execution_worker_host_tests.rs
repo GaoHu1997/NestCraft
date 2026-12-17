@@ -21,10 +21,8 @@ const LAUNCH: &str = "NESTCRAFT_WH4_LAUNCH";
 const DRIVER_TEST: &str = "commands::execution::worker::worker_host_tests::worker_cli_driver_child";
 const APP_TEST: &str = "commands::execution::worker::worker_host_tests::application_stdio_child";
 const READ_TOOL: &str = "artifact_publication_read";
-const REAL_CODEX_SHA256: &str =
-    "9d563ee4e0441ff9d59d612013e0460ddf8e5709735c2d9f6b98b7ef8ca4eb42";
-const V11_APP_SHA256: &str =
-    "452b97cde3c95b035c1511b9386ea4b68a17081b1a5562c41f7e7e23fe46868e";
+const REAL_CODEX_SHA256: &str = "9d563ee4e0441ff9d59d612013e0460ddf8e5709735c2d9f6b98b7ef8ca4eb42";
+const V11_APP_SHA256: &str = "452b97cde3c95b035c1511b9386ea4b68a17081b1a5562c41f7e7e23fe46868e";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -197,15 +195,20 @@ pub(super) fn prepare_if_requested(conn: &Connection) {
         return;
     }
     if MODE.with(Cell::get) == Some(Mode::RealCodex) {
-        let codex = PathBuf::from(std::env::var_os("NESTCRAFT_REAL_CODEX_EXE").expect(
-            "NESTCRAFT_REAL_CODEX_EXE must be supplied by the sealed runner",
-        ));
+        let codex = PathBuf::from(
+            std::env::var_os("NESTCRAFT_REAL_CODEX_EXE")
+                .expect("NESTCRAFT_REAL_CODEX_EXE must be supplied by the sealed runner"),
+        );
         assert!(codex.is_absolute() && codex.file_name().is_some_and(|e| e == "codex.exe"));
         assert_eq!(real_codex::sha256_file(&codex).unwrap(), REAL_CODEX_SHA256);
-        assert_eq!(conn.execute(
-            "UPDATE cli_sdk SET path=?1 WHERE id='codex' AND version='0.166.0' AND enabled=1",
-            [codex.to_string_lossy().as_ref()],
-        ).unwrap(), 1);
+        assert_eq!(
+            conn.execute(
+                "UPDATE cli_sdk SET path=?1 WHERE id='codex' AND version='0.166.0' AND enabled=1",
+                [codex.to_string_lossy().as_ref()],
+            )
+            .unwrap(),
+            1
+        );
         let endpoint = REAL_FIXTURE.with(|slot| slot.borrow().as_ref().unwrap().endpoint());
         // Freeze the same local endpoint the launcher will use. The producer
         // is already settled; this changes only the synthetic route address.
@@ -250,13 +253,24 @@ pub(super) fn check_frozen_if_requested(conn: &Connection, frozen: &FrozenRuntim
     assert_eq!(candidate.capability_hash, frozen.runtime.capability_hash);
     assert_eq!(candidate.consumer_app.is_some(), mode != Mode::Legacy);
     if mode == Mode::RealCodex {
-        assert_eq!(candidate.executable_hash, format!("sha256:{REAL_CODEX_SHA256}"));
+        assert_eq!(
+            candidate.executable_hash,
+            format!("sha256:{REAL_CODEX_SHA256}")
+        );
         let providers = crate::commands::providers::load_providers_inner(conn).unwrap();
-        let route = crate::commands::model_route::resolve_for_cli(&providers, "route", "codex", "fixture").unwrap();
-        assert_eq!(route.endpoint.base_url, REAL_FIXTURE.with(|slot| slot.borrow().as_ref().unwrap().endpoint()));
+        let route =
+            crate::commands::model_route::resolve_for_cli(&providers, "route", "codex", "fixture")
+                .unwrap();
+        assert_eq!(
+            route.endpoint.base_url,
+            REAL_FIXTURE.with(|slot| slot.borrow().as_ref().unwrap().endpoint())
+        );
         let app = candidate.consumer_app.as_ref().unwrap();
         assert_eq!(app.sha256(), V11_APP_SHA256);
-        assert_eq!(app.executable(), fs::canonicalize(real_codex_app().unwrap()).unwrap());
+        assert_eq!(
+            app.executable(),
+            fs::canonicalize(real_codex_app().unwrap()).unwrap()
+        );
         assert_eq!(frozen.runtime.consumer_app.as_ref().unwrap(), app);
     }
     assert!(
@@ -298,39 +312,48 @@ pub(super) fn command_if_requested(
         fs::create_dir(&temp).map_err(|e| e.to_string())?;
         let mut dispatch = crate::commands::dispatch::empty_config();
         dispatch.env = std::collections::BTreeMap::from([(
-                "AGENT_WORKBENCH_PROVIDER_KEY".into(),
-                "SYNTHETIC_LOOPBACK_ONLY_NOT_A_CREDENTIAL".into(),
-            )]);
+            "AGENT_WORKBENCH_PROVIDER_KEY".into(),
+            "SYNTHETIC_LOOPBACK_ONLY_NOT_A_CREDENTIAL".into(),
+        )]);
         dispatch.codex_overrides = vec![
-                "model=\"fixture\"".into(),
-                "model_provider=\"agent_workbench\"".into(),
-                "model_providers.agent_workbench.name=\"agent-workbench\"".into(),
-                format!("model_providers.agent_workbench.base_url=\"{endpoint}\""),
-                "model_providers.agent_workbench.env_key=\"AGENT_WORKBENCH_PROVIDER_KEY\"".into(),
-                "model_providers.agent_workbench.wire_api=\"responses\"".into(),
-            ];
+            "model=\"fixture\"".into(),
+            "model_provider=\"agent_workbench\"".into(),
+            "model_providers.agent_workbench.name=\"agent-workbench\"".into(),
+            format!("model_providers.agent_workbench.base_url=\"{endpoint}\""),
+            "model_providers.agent_workbench.env_key=\"AGENT_WORKBENCH_PROVIDER_KEY\"".into(),
+            "model_providers.agent_workbench.wire_api=\"responses\"".into(),
+        ];
         dispatch.ignore_user_config = true;
         let mut command = build_managed_command(p, worktree, &profile, &dispatch);
-        command.args(["--ephemeral", "--skip-git-repo-check", "-c", "web_search=\"disabled\"",
-            "-c", "check_for_update_on_startup=false"]);
+        command.args([
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "-c",
+            "web_search=\"disabled\"",
+            "-c",
+            "check_for_update_on_startup=false",
+        ]);
         for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
             command.env(key, &profile);
         }
         command.env("TEMP", &temp).env("TMP", &temp);
         command.env("GIT_CONFIG_NOSYSTEM", "1");
         command.env("GIT_CONFIG_GLOBAL", profile.join("nonexistent.gitconfig"));
-        command.env("PATH", PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32"));
+        command.env(
+            "PATH",
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32"),
+        );
         return Ok(Some(command));
     }
     let mut dispatch = crate::commands::dispatch::empty_config();
     dispatch.env = std::collections::BTreeMap::from([(
-            "AGENT_WORKBENCH_PROVIDER_KEY".into(),
-            "synthetic-never-a-real-provider-key".into(),
-        )]);
+        "AGENT_WORKBENCH_PROVIDER_KEY".into(),
+        "synthetic-never-a-real-provider-key".into(),
+    )]);
     dispatch.codex_overrides = vec![
-            "model=\"fixture\"".into(),
-            "mcp_servers.must_not_survive={command=\"invalid\"}".into(),
-        ];
+        "model=\"fixture\"".into(),
+        "mcp_servers.must_not_survive={command=\"invalid\"}".into(),
+    ];
     dispatch.ignore_user_config = true;
     let profile = consumer_transport::create_profile(&worktree.join("wh4-profiles"), &p.receipt)?;
     // Exercise exactly the production argument/environment builder. The real
@@ -340,14 +363,20 @@ pub(super) fn command_if_requested(
     if !mode_actions(mode).is_empty() {
         assert_eq!(p.project, "p");
         assert_eq!(p.plan.task_id, p.task);
-        assert_eq!(worktree.file_name().and_then(|s| s.to_str()), Some(p.receipt.as_str()));
+        assert_eq!(
+            worktree.file_name().and_then(|s| s.to_str()),
+            Some(p.receipt.as_str())
+        );
         assert!(pending_action(worktree, mode, &[false; 6])?.is_none());
         let channel = ActionChannel {
             root: worktree.to_path_buf(),
             canonical_root: fs::canonicalize(worktree).map_err(|e| e.to_string())?,
-            receipt: p.receipt.clone(), task: p.task.clone(),
-            plan_hash: p.plan.plan_hash.clone(), authorization: p.authorization_id.clone(),
-            applied: [false; 6], proof: Vec::with_capacity(4),
+            receipt: p.receipt.clone(),
+            task: p.task.clone(),
+            plan_hash: p.plan.plan_hash.clone(),
+            authorization: p.authorization_id.clone(),
+            applied: [false; 6],
+            proof: Vec::with_capacity(4),
         };
         ACTION_CHANNEL.with(|v| assert!(v.replace(Some(channel)).is_none()));
         command.env(ACTION_RECEIPT, &p.receipt);
@@ -384,17 +413,30 @@ pub(super) fn finish_command_if_requested(command: &mut Command) {
         let config = &configs[0][1];
         assert!(config.starts_with("mcp_servers={nestcraft_consumer={"));
         let executable: String = json_prefix(config, "command=");
-        assert_eq!(PathBuf::from(executable), fs::canonicalize(real_codex_app().unwrap()).unwrap());
+        assert_eq!(
+            PathBuf::from(executable),
+            fs::canonicalize(real_codex_app().unwrap()).unwrap()
+        );
         let tools: Vec<String> = json_prefix(config, "enabled_tools=");
         assert_eq!(tools, consumer_transport::TOOLS.map(str::to_string));
         let env_keys: Vec<String> = json_prefix(config, "env_vars=");
         assert_eq!(env_keys, vec![consumer_scope::TICKET_ENV]);
-        for knob in ["--ignore-user-config", "--ignore-rules", "--ephemeral",
-            "features.plugins=false", "sandbox_workspace_write.network_access=false",
-            "approval_policy=\"never\"", "model_provider=\"agent_workbench\"", "web_search=\"disabled\""] {
+        for knob in [
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--ephemeral",
+            "features.plugins=false",
+            "sandbox_workspace_write.network_access=false",
+            "approval_policy=\"never\"",
+            "model_provider=\"agent_workbench\"",
+            "web_search=\"disabled\"",
+        ] {
             assert!(original.iter().any(|arg| arg == knob), "missing {knob}");
         }
-        assert_eq!(real_codex::sha256_file(Path::new(command.get_program())).unwrap(), REAL_CODEX_SHA256);
+        assert_eq!(
+            real_codex::sha256_file(Path::new(command.get_program())).unwrap(),
+            REAL_CODEX_SHA256
+        );
         // Keep the real executable and production-generated override and ticket.
         command.arg("-");
         return;
@@ -453,7 +495,12 @@ fn wait_file(path: &Path) -> Result<(), String> {
 // One-shot, positive-only test channel: no payload, replacement, or recycling.
 const ACTION_RECEIPT: &str = "NESTCRAFT_WH4_ACTION_RECEIPT";
 const ACTION_NAMES: [&str; 6] = [
-    "disable-read", "enable-read", "disable-master", "enable-master", "stop", "revoke",
+    "disable-read",
+    "enable-read",
+    "disable-master",
+    "enable-master",
+    "stop",
+    "revoke",
 ];
 const MARKER_ENTRY_LIMIT: usize = 64;
 
@@ -488,7 +535,10 @@ fn empty_marker(path: &Path) -> Result<bool, String> {
 
 fn create_marker(path: &Path) -> Result<(), String> {
     // The name itself is the entire message. There is no partially written body.
-    let file = fs::OpenOptions::new().write(true).create_new(true).open(path)
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
         .map_err(|e| format!("WH4_MARKER_CREATE:{}:{e}", path.display()))?;
     drop(file);
     Ok(())
@@ -501,8 +551,10 @@ fn pending_action(root: &Path, mode: Mode, applied: &[bool; 6]) -> Result<Option
     }
     // Inspect at most 65 entries. An oversized fixture fails closed, including
     // when an unknown marker would lie beyond the bounded enumeration.
-    for (index, entry) in fs::read_dir(root).map_err(|e| e.to_string())?
-        .take(MARKER_ENTRY_LIMIT + 1).enumerate()
+    for (index, entry) in fs::read_dir(root)
+        .map_err(|e| e.to_string())?
+        .take(MARKER_ENTRY_LIMIT + 1)
+        .enumerate()
     {
         if index == MARKER_ENTRY_LIMIT {
             return Err("WH4_CHANNEL_ENTRY_BUDGET".into());
@@ -541,7 +593,9 @@ fn pending_action(root: &Path, mode: Mode, applied: &[bool; 6]) -> Result<Option
         }
     }
     if let Some(index) = pending {
-        let expected = ACTION_NAMES.iter().enumerate()
+        let expected = ACTION_NAMES
+            .iter()
+            .enumerate()
             .position(|(i, action)| allowed.contains(action) && !applied[i]);
         if expected != Some(index) {
             return Err("WH4_ACTION_OUT_OF_ORDER".into());
@@ -551,7 +605,9 @@ fn pending_action(root: &Path, mode: Mode, applied: &[bool; 6]) -> Result<Option
 }
 
 pub(super) fn poll_if_requested(conn: &Connection) -> Result<(), String> {
-    let Some(mode) = MODE.with(Cell::get) else { return Ok(()); };
+    let Some(mode) = MODE.with(Cell::get) else {
+        return Ok(());
+    };
     if MODE.with(Cell::get) == Some(Mode::RealCodex) {
         let expired = REAL_FIXTURE.with(|slot| slot.borrow().as_ref().unwrap().expired());
         if expired {
@@ -659,7 +715,6 @@ pub(super) fn poll_if_requested(conn: &Connection) -> Result<(), String> {
     })
 }
 
-
 pub(super) fn check_outcome_if_requested(
     conn: &Connection,
     receipt: &str,
@@ -672,7 +727,9 @@ pub(super) fn check_outcome_if_requested(
         return false;
     };
     if mode == Mode::RealCodex {
-        let proof = REAL_FIXTURE.with(|slot| slot.borrow().as_ref().unwrap().proof()).unwrap();
+        let proof = REAL_FIXTURE
+            .with(|slot| slot.borrow().as_ref().unwrap().proof())
+            .unwrap();
         assert!(!unknown);
         assert_eq!(state, "verifying", "{error:?}");
         assert!(error.is_none(), "{error:?}");
@@ -684,13 +741,18 @@ pub(super) fn check_outcome_if_requested(
         assert_eq!(cli_hash, format!("sha256:{REAL_CODEX_SHA256}"));
         assert_eq!(exit, 0);
         assert!(!identity.is_empty());
-        let cli_events = real_codex::verify_cli_events(&root.join(".nestcraft-evidence/stdout.log"), &proof).unwrap();
+        let cli_events =
+            real_codex::verify_cli_events(&root.join(".nestcraft-evidence/stdout.log"), &proof)
+                .unwrap();
         // The enclosing fixture already compared original, install and HTTP
         // output bytes, and asserted producer-tree removal before freezing.
-        println!("WH6_REAL_CODEX_RESULT:{}", json!({"receipt":receipt,"state":state,
+        println!(
+            "WH6_REAL_CODEX_RESULT:{}",
+            json!({"receipt":receipt,"state":state,
             "unknown":unknown,"processIdentity":identity,"codexSha256":REAL_CODEX_SHA256,
             "appSha256":V11_APP_SHA256,"producerTreeGone":true,"installedBytesEqual":true,
-            "archivedBytesEqual":true,"cliEvents":cli_events,"proof":proof}));
+            "archivedBytesEqual":true,"cliEvents":cli_events,"proof":proof})
+        );
         // Preserve the ordinary success path and its missing-install check.
         return false;
     }
@@ -744,16 +806,26 @@ pub(super) fn check_outcome_if_requested(
     let host_actions = ACTION_CHANNEL.with(|slot| {
         let slot = slot.borrow();
         let Some(channel) = slot.as_ref() else {
-            assert!(mode_actions(mode).is_empty(), "WH4_CHANNEL_MISSING_AT_OUTCOME");
+            assert!(
+                mode_actions(mode).is_empty(),
+                "WH4_CHANNEL_MISSING_AT_OUTCOME"
+            );
             return Vec::new();
         };
         assert_eq!(channel.receipt, receipt);
         assert_eq!(channel.root, root);
-        assert!(pending_action(root, mode, &channel.applied).unwrap().is_none());
-        let observed: Vec<&str> = channel.proof.iter().map(|p| p["action"].as_str().unwrap()).collect();
+        assert!(pending_action(root, mode, &channel.applied)
+            .unwrap()
+            .is_none());
+        let observed: Vec<&str> = channel
+            .proof
+            .iter()
+            .map(|p| p["action"].as_str().unwrap())
+            .collect();
         assert_eq!(observed, mode_actions(mode));
         assert!(channel.proof.iter().all(|p| p["receipt"] == receipt
-            && p["task"] == channel.task && p["planHash"] == channel.plan_hash
+            && p["task"] == channel.task
+            && p["planHash"] == channel.plan_hash
             && p["authorizationId"] == channel.authorization));
         channel.proof.clone()
     });
@@ -929,29 +1001,48 @@ fn action(root: &Path, name: &str) {
         Ok("Revoke") => Mode::Revoke,
         _ => panic!("WH4_ACTION_DRIVER_MODE_INVALID"),
     };
-    assert!(mode_actions(mode).contains(&name), "WH4_ACTION_NOT_ALLOWED:{name}");
+    assert!(
+        mode_actions(mode).contains(&name),
+        "WH4_ACTION_NOT_ALLOWED:{name}"
+    );
     assert!(std::env::var(LAUNCH).is_ok(), "WH4_ACTION_LAUNCH_MISSING");
     let receipt = std::env::var(ACTION_RECEIPT).expect("WH4_ACTION_RECEIPT_MISSING");
-    assert_eq!(root.file_name().and_then(|s| s.to_str()), Some(receipt.as_str()), "WH4_ACTION_RECEIPT_MISMATCH");
+    assert_eq!(
+        root.file_name().and_then(|s| s.to_str()),
+        Some(receipt.as_str()),
+        "WH4_ACTION_RECEIPT_MISMATCH"
+    );
     let request = root.join(format!("wh4-request-{name}"));
     let ack = root.join(format!("wh4-ack-{name}"));
     assert!(!empty_marker(&request).unwrap(), "WH4_ACTION_REPLAY:{name}");
-    assert!(!empty_marker(&ack).unwrap(), "WH4_ACTION_ACK_PREEXISTS:{name}");
+    assert!(
+        !empty_marker(&ack).unwrap(),
+        "WH4_ACTION_ACK_PREEXISTS:{name}"
+    );
     create_marker(&request).unwrap();
     // One original 12s deadline, including publication. Only this test child
     // waits; the product path acquires no artificial delay or retry window.
     loop {
-        assert!(start.elapsed() < Duration::from_secs(12),
-            "WH4_ACTION_TIMEOUT action={name} request={} ack={}", request.display(), ack.display());
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "WH4_ACTION_TIMEOUT action={name} request={} ack={}",
+            request.display(),
+            ack.display()
+        );
         if empty_marker(&ack).unwrap() {
-            assert!(empty_marker(&request).unwrap(), "WH4_ACTION_REQUEST_CHANGED:{name}");
-            assert!(start.elapsed() < Duration::from_secs(12), "WH4_ACTION_ACK_TOO_LATE:{name}");
+            assert!(
+                empty_marker(&request).unwrap(),
+                "WH4_ACTION_REQUEST_CHANGED:{name}"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "WH4_ACTION_ACK_TOO_LATE:{name}"
+            );
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
 }
-
 
 fn tool_names(result: &Value) -> std::collections::BTreeSet<String> {
     result["tools"]

@@ -1,9 +1,7 @@
 //! 五字段 cron；预览与调度共用。独立实现，不复制参考源码。
-use chrono::{
-    DateTime, Datelike, Duration, Local, LocalResult, NaiveDate, TimeZone, Timelike,
-};
 #[cfg(test)]
 use chrono::Utc;
+use chrono::{DateTime, Datelike, Duration, Local, LocalResult, NaiveDate, TimeZone, Timelike};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 
@@ -228,10 +226,8 @@ pub fn preview_in(expression: &str, timezone_name: &str, after: i64) -> Result<V
     } else {
         timezone_name.to_string()
     };
-    Ok(
-        json!({"times":times,"timezone":timezone_label,
-        "note":if times.is_empty(){"未来32年没有有效日期（不存在的日期会跳过）"}else{"仅在应用运行期间触发"}}),
-    )
+    Ok(json!({"times":times,"timezone":timezone_label,
+        "note":if times.is_empty(){"未来32年没有有效日期（不存在的日期会跳过）"}else{"仅在应用运行期间触发"}}))
 }
 
 pub fn preview(expression: &str, after: i64) -> Result<Value, String> {
@@ -316,8 +312,7 @@ mod tests {
         assert_eq!(preview["timezone"], "Asia/Shanghai");
         assert_eq!(preview["times"], json!(times));
         assert_eq!(
-            next_for_config(&json!({"cron":"0 9 * * *","timezone":"UTC"}), after, 1)
-                .unwrap(),
+            next_for_config(&json!({"cron":"0 9 * * *","timezone":"UTC"}), after, 1).unwrap(),
             vec![t("2026-12-07T09:00:00Z")]
         );
     }
@@ -328,8 +323,7 @@ mod tests {
             assert!(validate_timezone(zone).is_err(), "{zone}");
             assert!(preview_in("0 9 * * *", zone, 0).is_err(), "{zone}");
         }
-        assert!(next_for_config(&json!({"cron":"0 9 * * *","timezone":8}), 0, 5)
-            .is_err());
+        assert!(next_for_config(&json!({"cron":"0 9 * * *","timezone":8}), 0, 5).is_err());
         assert!(validate_timezone("").is_ok());
         assert_eq!(
             next_for_config(&json!({"cron":"0 9 * * *"}), 0, 5).unwrap(),

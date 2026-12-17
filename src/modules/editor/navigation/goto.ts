@@ -17,6 +17,7 @@ import { sharedIndex } from "./symbols";
 import type { SymbolDef, SymbolIndex, TypeTarget } from "./symbols";
 import { historyOf } from "./history";
 import type { GotoTarget } from "./GotoPopup";
+import { hasLspBackend, lspHover, lspNavigate, type LspLocationTarget } from "./lspClient";
 import "./navigation.css";
 
 export interface GotoDeps {
@@ -34,6 +35,7 @@ let pickerIsCurrent: (() => boolean) | null = null;
 export function invalidateNavigation(): void {
   requestGeneration++;
   closeGotoPicker();
+  closeLspHover();
 }
 
 function captureNavigation(deps: GotoDeps) {
@@ -67,6 +69,38 @@ export interface GotoPickerState {
   open: boolean;
   title: string;
   targets: GotoTarget[];
+  sourceNote?: string;
+}
+
+export interface LspHoverTooltipState {
+  open: boolean;
+  x: number;
+  y: number;
+  engineLabel: string;
+  signature: string;
+  documentation: string;
+}
+
+type HoverListener = (state: LspHoverTooltipState) => void;
+const hoverListeners = new Set<HoverListener>();
+let hoverState: LspHoverTooltipState = { open: false, x: 0, y: 0, engineLabel: "", signature: "", documentation: "" };
+
+export function onLspHover(fn: HoverListener): () => void {
+  hoverListeners.add(fn);
+  try { fn(hoverState); } catch { /* 忽略首次回调异常 */ }
+  return () => { hoverListeners.delete(fn); };
+}
+
+function emitHover(next: LspHoverTooltipState): void {
+  hoverState = next;
+  for (const fn of Array.from(hoverListeners)) {
+    try { fn(next); } catch { /* 忽略 */ }
+  }
+}
+
+export function closeLspHover(): void {
+  if (!hoverState.open) return;
+  emitHover({ open: false, x: 0, y: 0, engineLabel: "", signature: "", documentation: "" });
 }
 
 type PickerListener = (state: GotoPickerState) => void;
@@ -88,6 +122,7 @@ export function onGotoPicker(fn: PickerListener): () => void {
 }
 
 function emitPicker(state: GotoPickerState): void {
+  if (state.open) closeLspHover();
   pickerState = state;
   for (const fn of Array.from(pickerListeners)) {
     try {
@@ -161,6 +196,37 @@ function typeTargetToGoto(t: TypeTarget): GotoTarget {
   return { ...toTarget(t), note };
 }
 
+/** CR-160：LSP 目标 → 统一多目标选择器条目（保留外部库与反编译标记）。 */
+function lspTargetToGoto(t: LspLocationTarget): GotoTarget {
+  const note = t.packageLabel
+    ? t.packageLabel
+    : t.relation === "direct"
+      ? "语义实现"
+      : t.relation === "reference"
+        ? "语义引用"
+        : t.relation === "super"
+          ? "类型定义"
+          : undefined;
+  return {
+    name: t.name,
+    kind: t.kind,
+    path: t.path,
+    displayPath: t.displayPath,
+    isExternal: t.isExternal,
+    isDecompiled: t.isDecompiled,
+    packageLabel: t.packageLabel ?? undefined,
+    line: t.line,
+    col: t.col,
+    preview: t.preview,
+    note,
+  };
+}
+
+function sameOriginLocation(path: string, originLine: number, target: LspLocationTarget): boolean {
+  const norm = (s: string) => s.replace(/\\/g, "/").toLowerCase();
+  return norm(path) === norm(target.path) && Math.abs(originLine - target.line) <= 1;
+}
+
 /* ---------------- 跳转编排 ---------------- */
 
 export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<void> {
@@ -169,6 +235,50 @@ export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<
     if (!path) {
       deps.notify("未找到定义", "warn");
       return;
+    }
+    const scope = deps.currentScope?.() ?? "";
+    if (hasLspBackend() && scope && text != null) {
+      const lspRes = await lspNavigate(scope, path, text, offset, "definition");
+      if (!isCurrent()) return;
+      if (lspRes?.engineReady) {
+        const origin = lineColOfOffset(text, offset);
+        let targets = lspRes.targets;
+        let titlePrefix = "跳转到定义";
+        // 光标已经在定义本身时，自动转为查实现或引用（贴合 IDE 习惯）
+        if (targets.length === 1 && sameOriginLocation(path, origin.line, targets[0]!)) {
+          const implRes = await lspNavigate(scope, path, text, offset, "implementation");
+          if (!isCurrent()) return;
+          if (implRes?.engineReady && implRes.targets.length > 0) {
+            targets = implRes.targets;
+            titlePrefix = "方法 / 类型实现";
+          } else {
+            const refRes = await lspNavigate(scope, path, text, offset, "references");
+            if (!isCurrent()) return;
+            if (refRes?.engineReady && refRes.targets.length > 0) {
+              targets = refRes.targets;
+              titlePrefix = "引用位置";
+            }
+          }
+        }
+        if (targets.length > 0) {
+          lastOpenAt = deps.openAt;
+          historyOf(path, origin.line, origin.col);
+          if (targets.length === 1) {
+            const t = targets[0]!;
+            historyOf(t.path, t.line, t.col);
+            deps.openAt(t.path, t.line, t.col);
+            return;
+          }
+          pickerIsCurrent = isCurrent;
+          emitPicker({
+            open: true,
+            title: `${titlePrefix}（${targets.length} 处 · LSP 语义）`,
+            sourceNote: "LSP 语义精确匹配 · 含项目内源码与外部依赖包",
+            targets: targets.map(lspTargetToGoto),
+          });
+          return;
+        }
+      }
     }
     const index = await indexForNavigation(deps, isCurrent, "正在查找定义…");
     if (!isCurrent()) return;
@@ -186,7 +296,10 @@ export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<
       return;
     }
     if (!defs.length) {
-      deps.notify("未找到定义", "warn");
+      deps.notify(
+        scope ? "未找到定义（若为外部包内类，请在「设置 → 插件」安装对应语言插件并确认本地缓存存在）" : "未找到定义",
+        "warn"
+      );
       return;
     }
 
@@ -201,7 +314,12 @@ export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<
       return;
     }
     pickerIsCurrent = isCurrent;
-    emitPicker({ open: true, title: `跳转到定义（${defs.length} 处）`, targets: defs.map(toTarget) });
+    emitPicker({
+      open: true,
+      title: `跳转到定义（${defs.length} 处）`,
+      sourceNote: "基于语法索引，可能不全（安装语言插件可精准跳包内类）",
+      targets: defs.map(toTarget),
+    });
   } catch {
     if (!isCurrent()) return;
     try {
@@ -278,7 +396,41 @@ async function gotoRelation(
 }
 
 /** Ctrl+Alt+B：跳转到实现类 / 子类（含间接继承，标注在条目上）。 */
-export function gotoImplementationsAt(deps: GotoDeps, offset: number): Promise<void> {
+export async function gotoImplementationsAt(deps: GotoDeps, offset: number): Promise<void> {
+  const { path, text, isCurrent } = captureNavigation(deps);
+  const scope = deps.currentScope?.() ?? "";
+  if (hasLspBackend() && scope && path && text != null) {
+    try {
+      const lspRes = await lspNavigate(scope, path, text, offset, "implementation");
+      if (!isCurrent()) return;
+      if (lspRes?.engineReady) {
+        const targets = lspRes.targets;
+        if (targets.length > 0) {
+          lastOpenAt = deps.openAt;
+          const origin = lineColOfOffset(text, offset);
+          historyOf(path, origin.line, origin.col);
+          if (targets.length === 1) {
+            const t = targets[0]!;
+            historyOf(t.path, t.line, t.col);
+            deps.openAt(t.path, t.line, t.col);
+            return;
+          }
+          pickerIsCurrent = isCurrent;
+          emitPicker({
+            open: true,
+            title: `方法 / 类型实现（${targets.length} 处 · LSP 语义）`,
+            sourceNote: "LSP 语义精确 · 支持方法级重写与外部依赖包实现",
+            targets: targets.map(lspTargetToGoto),
+          });
+          return;
+        }
+        deps.notify("未找到实现（LSP 语义查询 · 不含本机未缓存的远程包）", "warn");
+        return;
+      }
+    } catch {
+      /* LSP 异常时降级至语法索引 */
+    }
+  }
   return gotoRelation(deps, offset, (index, word, path) => index.implementationsOf(word, path), {
     empty: (word) => (word ? `未找到 ${word} 的实现` : "未找到实现"),
     title: (word, count) => `${word} 的实现（${count} 处）`,
@@ -286,7 +438,36 @@ export function gotoImplementationsAt(deps: GotoDeps, offset: number): Promise<v
 }
 
 /** Ctrl+U：跳转到父类型（父类 / 接口）。 */
-export function gotoSupertypesAt(deps: GotoDeps, offset: number): Promise<void> {
+export async function gotoSupertypesAt(deps: GotoDeps, offset: number): Promise<void> {
+  const { path, text, isCurrent } = captureNavigation(deps);
+  const scope = deps.currentScope?.() ?? "";
+  if (hasLspBackend() && scope && path && text != null) {
+    try {
+      const lspRes = await lspNavigate(scope, path, text, offset, "typeDefinition");
+      if (!isCurrent()) return;
+      if (lspRes?.engineReady && lspRes.targets.length > 0) {
+        lastOpenAt = deps.openAt;
+        const origin = lineColOfOffset(text, offset);
+        historyOf(path, origin.line, origin.col);
+        if (lspRes.targets.length === 1) {
+          const t = lspRes.targets[0]!;
+          historyOf(t.path, t.line, t.col);
+          deps.openAt(t.path, t.line, t.col);
+          return;
+        }
+        pickerIsCurrent = isCurrent;
+        emitPicker({
+          open: true,
+          title: `父类型 / 类型定义（${lspRes.targets.length} 处 · LSP 语义）`,
+          sourceNote: "LSP 语义精确 · 含外部依赖包类型",
+          targets: lspRes.targets.map(lspTargetToGoto),
+        });
+        return;
+      }
+    } catch {
+      /* 降级 */
+    }
+  }
   return gotoRelation(deps, offset, (index, word, path) => index.supertypesOf(word, path), {
     empty: (word) => (word ? `未找到 ${word} 的父类型` : "未找到父类型"),
     title: (word, count) => `${word} 的父类型（${count} 处）`,
@@ -374,12 +555,14 @@ export function navigationExtension(opts: {
       generation.set(view, gen);
       if (!isNavGesture(event)) {
         clearDeco(view);
+        closeLspHover();
         return;
       }
       if (event.buttons !== 0) return; // 拖拽选择时不加装饰
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (pos == null) {
         clearDeco(view);
+        closeLspHover();
         return;
       }
       const text = view.state.doc.toString();
@@ -387,7 +570,28 @@ export function navigationExtension(opts: {
       const path = opts.currentPath();
       if (!word || !path) {
         clearDeco(view);
+        closeLspHover();
         return;
+      }
+      // CR-160：若存在 LSP 悬停签名，立即给下划线并展示轻量浮层（不阻塞点击）
+      const root = opts.rootUri();
+      if (hasLspBackend() && root && !pickerState.open) {
+        void lspHover(root, path, text, word.start).then((hover) => {
+          if (generation.get(view) !== gen || pickerState.open) return;
+          if (hover) {
+            setDeco(view, word.start, word.end);
+            const x = Math.min(event.clientX + 12, Math.max(12, window.innerWidth - 496));
+            const y = Math.min(event.clientY + 18, Math.max(12, window.innerHeight - 236));
+            emitHover({
+              open: true,
+              x,
+              y,
+              engineLabel: hover.engineLabel,
+              signature: hover.signature,
+              documentation: hover.documentation,
+            });
+          }
+        });
       }
       const index = await getIndex();
       if (generation.get(view) !== gen) return;
@@ -417,7 +621,7 @@ export function navigationExtension(opts: {
     constructor(private view: EditorView) {
       setGotoTextProvider(() => this.view.state.doc.toString());
       this.off = onNavModifier((held) => {
-        if (!held) clearDeco(this.view);
+        if (!held) { clearDeco(this.view); closeLspHover(); }
       });
     }
     destroy(): void {
@@ -440,6 +644,7 @@ export function navigationExtension(opts: {
       },
       mouseleave(_event, view) {
         clearDeco(view);
+        closeLspHover();
       },
     },
   });

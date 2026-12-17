@@ -16,7 +16,11 @@ fn resolve(root_uri: &str, rel: &str) -> Result<PathBuf, String> {
     }
     let root = Path::new(root_uri);
     // 目标本身若是符号链接（含断链），拒绝，避免借链接改写 root 之外的内容。
-    let raw = if Path::new(rel).is_absolute() { PathBuf::from(rel) } else { root.join(rel) };
+    let raw = if Path::new(rel).is_absolute() {
+        PathBuf::from(rel)
+    } else {
+        root.join(rel)
+    };
     if let Ok(meta) = std::fs::symlink_metadata(&raw) {
         if meta.file_type().is_symlink() {
             return Err("目标为符号链接，已拒绝".into());

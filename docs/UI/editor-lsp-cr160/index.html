@@ -1,0 +1,1003 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>编码区多语言 LSP 语义导航与包内类只读跳转 · UI-CR160-v1</title>
+<style>
+:root{
+  --paper:#ffffff;--panel:#f8fafc;--line:#e4e9f0;--line-strong:#d3dce8;
+  --ink:#172b4d;--ink-2:#3f516c;--muted:#7b879a;--muted-2:#a4abb5;
+  --accent:#2b6cf6;--accent-soft:#edf3ff;--accent-line:#bfd4ff;
+  --code:#fbfcfe;--gutter:#f4f7fb;
+  --ok:#15803d;--ok-bg:#ecfdf3;--ok-line:#bbf7d0;
+  --warn:#b45309;--warn-bg:#fffbeb;--warn-line:#fde68a;
+  --info:#1d4ed8;--info-bg:#eff6ff;--info-line:#bfdbfe;
+  --err:#b91c1c;--err-bg:#fef2f2;--err-line:#fecaca;
+  --ro:#6d28d9;--ro-bg:#f5f3ff;--ro-line:#ddd6fe;
+  --kw:#7c3aed;--ty:#0369a1;--fn:#1d4ed8;--str:#15803d;--cm:#8b95a5;--num:#b45309;--ann:#9a3412;
+  --shadow:0 12px 32px rgba(15,23,42,.12);
+}
+html[data-theme="dark"]{
+  --paper:#181c23;--panel:#1f2530;--line:#2f3847;--line-strong:#3e495c;
+  --ink:#e5eaf2;--ink-2:#bcc6d6;--muted:#8b96a8;--muted-2:#7d8794;
+  --accent:#6ea0ff;--accent-soft:#1e2e49;--accent-line:#335085;
+  --code:#141820;--gutter:#191e27;
+  --ok:#4ade80;--ok-bg:#122b1e;--ok-line:#1f4f36;
+  --warn:#fbbf24;--warn-bg:#2d2310;--warn-line:#594114;
+  --info:#60a5fa;--info-bg:#18263d;--info-line:#2a4268;
+  --err:#f87171;--err-bg:#311619;--err-line:#5f242a;
+  --ro:#c4b5fd;--ro-bg:#261d3b;--ro-line:#44346b;
+  --kw:#c678dd;--ty:#56b6c2;--fn:#61afef;--str:#98c379;--cm:#697589;--num:#d19a66;--ann:#e5c07b;
+  --shadow:0 14px 36px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--paper);color:var(--ink);font:13px/1.55 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+button,select,input{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:4px 9px}
+button{cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+button:hover{background:var(--accent-soft);border-color:var(--accent-line)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{filter:brightness(1.06)}
+button.ghost{background:transparent;border-color:transparent}
+button.ghost:hover{background:var(--accent-soft)}
+code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consolas,monospace}
+
+/* UI-SCROLL-001 / UI-CR049-v1: 静止隐藏，实际滚动显示，停止 700ms 后隐藏，悬停不唤醒，不改变宽度 */
+*{scrollbar-width:thin;scrollbar-color:transparent transparent}
+.scrollbar-active{scrollbar-color:var(--muted-2) transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:transparent;border:3px solid transparent;background-clip:content-box;border-radius:8px}
+.scrollbar-active::-webkit-scrollbar-thumb{background:var(--muted-2);background-clip:content-box}
+.scrollbar-active::-webkit-scrollbar-thumb:hover{background:var(--muted);background-clip:content-box}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+
+.lab{height:46px;padding:0 12px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.lab::-webkit-scrollbar{display:none}
+.lab b{white-space:nowrap;font-size:12.5px}
+.lab .pill{font-size:11px;padding:2px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent-line);white-space:nowrap}
+.lab-spacer{flex:1}
+
+.shell{height:calc(100vh - 46px);display:flex;min-height:0;position:relative}
+.shell.narrow{max-width:390px;margin:0 auto;border-left:1px solid var(--line);border-right:1px solid var(--line)}
+
+/* 编码区左轨 + 文件树（继承 CR-125/CR-156：351px 宽） */
+.rail{width:42px;flex:0 0 42px;border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:6px}
+.rail-btn{width:30px;height:30px;padding:0;justify-content:center;border-radius:6px;border-color:transparent;background:transparent;color:var(--muted)}
+.rail-btn.active{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-line)}
+
+.tree{width:351px;flex:0 0 351px;border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--paper)}
+.shell.narrow .tree{display:none}
+.tree-head{height:40px;padding:0 12px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;font-weight:600}
+.tree-list{flex:1;overflow:auto;min-height:0;padding:6px}
+.tree-group{font-size:11px;color:var(--muted);padding:8px 8px 4px;font-weight:600;display:flex;align-items:center;justify-content:space-between}
+.tree-row{height:27px;display:flex;align-items:center;gap:7px;padding:0 10px;border-radius:6px;cursor:pointer;white-space:nowrap}
+.tree-row:hover{background:var(--panel)}
+.tree-row.active{background:var(--accent-soft);color:var(--accent);font-weight:500}
+.tree-row .sub{margin-left:auto;font-size:11px;color:var(--muted)}
+
+.ftype{width:15px;height:15px;flex:0 0 15px;border-radius:3px;display:inline-flex;align-items:center;justify-content:center;font:700 8px/1 "Segoe UI",sans-serif;letter-spacing:-.4px;color:var(--fc);background:color-mix(in srgb,var(--fc) 14%,transparent)}
+.ftype.java{--fc:#c46a16}.ftype.csharp{--fc:#7e3af2}.ftype.python{--fc:#3776ab}.ftype.ts{--fc:#3178c6}.ftype.vue{--fc:#16a34a}.ftype.html{--fc:#e34f26}.ftype.c{--fc:#0284c7}.ftype.jar{--fc:#6d28d9}
+
+/* 主编辑区（严格继承 CR-132：40px 页签紧邻正文，底部放状态条，无中间面包屑） */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative;background:var(--code)}
+.tabs{height:40px;flex:0 0 40px;display:flex;align-items:center;gap:4px;padding:0 8px;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{height:28px;flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;padding:0 8px 0 10px;border-radius:6px;font-size:12px;cursor:pointer;color:var(--ink-2);border:1px solid transparent;white-space:nowrap}
+.tab:hover{background:var(--paper)}
+.tab.active{background:var(--code);color:var(--ink);border-color:var(--line);font-weight:500}
+.tab.readonly{border-style:dashed;border-color:var(--ro-line);background:color-mix(in srgb,var(--ro-bg) 55%,transparent)}
+.tab.readonly.active{background:var(--code);border-style:solid;border-color:var(--ro-line)}
+.ro-chip{font-size:10px;padding:1px 5px;border-radius:4px;background:var(--ro-bg);color:var(--ro);border:1px solid var(--ro-line);font-weight:600}
+.tab .x{opacity:.55;font-size:13px;line-height:1;padding:0 2px}
+.tab .x:hover{opacity:1;color:var(--err)}
+
+.code-wrap{flex:1;min-height:0;overflow:auto;position:relative;padding:8px 0}
+.line{display:flex;align-items:flex-start;min-height:22px;padding-right:16px;font:13px/22px ui-monospace,"Cascadia Code",Consolas,monospace;white-space:pre}
+.line.hl{background:color-mix(in srgb,var(--accent) 13%,transparent)}
+.ln{width:46px;flex:0 0 46px;text-align:right;padding-right:10px;color:var(--muted);user-select:none}
+.gm{width:24px;flex:0 0 24px;display:inline-flex;align-items:center;justify-content:center;user-select:none}
+.gm button{width:18px;height:18px;padding:0;justify-content:center;font-size:11px;border-radius:4px;border-color:transparent;background:transparent;color:var(--accent)}
+.gm button:hover{background:var(--accent-soft);border-color:var(--accent-line)}
+.gm button.up{color:var(--ok)}
+.src{flex:1;min-width:0}
+
+.kw{color:var(--kw)}.ty{color:var(--ty)}.fn{color:var(--fn)}.str{color:var(--str)}.cm{color:var(--cm);font-style:italic}.ann{color:var(--ann)}
+.sym{border-radius:3px;cursor:pointer;position:relative;transition:background .12s}
+.sym:hover,.sym.armed{text-decoration:underline;text-underline-offset:3px;background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.sym.pkg{text-decoration-style:dotted}
+
+/* Hover 签名浮层 */
+.hover-tip{position:absolute;z-index:20;left:96px;top:168px;width:min(480px,calc(100% - 112px));max-height:210px;overflow:auto;background:var(--paper);border:1px solid var(--line-strong);border-radius:8px;box-shadow:var(--shadow);padding:10px 12px}
+.shell.narrow .hover-tip{left:10px;right:10px;width:auto}
+.hover-sig{font:12px/1.5 ui-monospace,Consolas,monospace;background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px 8px;margin-bottom:6px;white-space:pre-wrap}
+.hover-meta{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;font-size:11px}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:500;border:1px solid var(--line);background:var(--panel);color:var(--ink-2)}
+.badge.ok{color:var(--ok);background:var(--ok-bg);border-color:var(--ok-line)}
+.badge.warn{color:var(--warn);background:var(--warn-bg);border-color:var(--warn-line)}
+.badge.info{color:var(--info);background:var(--info-bg);border-color:var(--info-line)}
+.badge.ro{color:var(--ro);background:var(--ro-bg);border-color:var(--ro-line)}
+.badge.err{color:var(--err);background:var(--err-bg);border-color:var(--err-line)}
+
+/* 多目标选择器（支持普通源码 / 外部库 / 反编译 / 方法实现） */
+.picker{position:absolute;z-index:25;left:84px;top:368px;width:min(520px,calc(100% - 100px));background:var(--paper);border:1px solid var(--line-strong);border-radius:10px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
+.shell.narrow .picker{left:10px;right:10px;width:auto}
+.picker-head{padding:10px 12px 6px;display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line)}
+.picker-head h3{margin:0;font-size:13px}
+.picker-sub{padding:6px 12px;font-size:11.5px;color:var(--muted);background:var(--panel);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.picker-filter{margin:8px 12px 4px;width:calc(100% - 24px)}
+.picker-list{max-height:240px;overflow:auto;padding:4px 6px 8px}
+.pick{width:100%;text-align:left;padding:7px 9px;border:1px solid transparent;background:transparent;border-radius:7px;display:flex;align-items:flex-start;gap:8px;margin-bottom:2px}
+.pick:hover,.pick.active{background:var(--accent-soft);border-color:var(--accent-line)}
+.pick-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.pick-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pick-name{font-weight:600;color:var(--ink)}
+.pick-path{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick-code{font:11.5px/1.4 ui-monospace,Consolas,monospace;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 底部 LSP 状态与只读来源条（继承 UI-CR094-v2：固定代码区底部，不插页签与正文之间） */
+.statusbar{min-height:34px;flex:0 0 auto;border-top:1px solid var(--line);background:var(--panel);padding:5px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
+.statusbar.ro-bar{background:color-mix(in srgb,var(--ro-bg) 65%,var(--panel));border-top-color:var(--ro-line)}
+.dot{width:8px;height:8px;border-radius:999px;background:var(--ok);flex:0 0 8px}
+.dot.indexing{background:var(--info)}
+.dot.degraded{background:var(--warn)}
+.dot.missing{background:var(--muted)}
+.dot.err{background:var(--err)}
+.sb-msg{color:var(--ink-2);flex:1;min-width:160px}
+.sb-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.sb-actions button{padding:2px 8px;font-size:11.5px}
+
+/* 设置中心「插件」联动弹窗视图（复用 UI-CR157 壳与抽屉模型） */
+.settings-backdrop{position:absolute;inset:0;z-index:40;background:rgba(15,23,42,.38);display:flex;align-items:center;justify-content:center;padding:18px}
+.settings-dialog{width:min(1040px,96%);height:min(660px,94%);background:var(--paper);border:1px solid var(--line-strong);border-radius:12px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
+.shell.narrow .settings-backdrop{padding:0}
+.shell.narrow .settings-dialog{width:100%;height:100%;border-radius:0}
+.set-top{height:48px;padding:0 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;background:var(--panel)}
+.set-body{flex:1;min-height:0;display:flex}
+.set-nav{width:176px;flex:0 0 176px;border-right:1px solid var(--line);padding:10px 8px;overflow:auto;background:var(--panel)}
+.shell.narrow .set-nav{display:none}
+.set-nav-item{padding:7px 10px;border-radius:7px;color:var(--ink-2);margin-bottom:3px;display:flex;align-items:center;justify-content:space-between;font-size:12.5px}
+.set-nav-item.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.set-content{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+.plug-toolbar{padding:12px 16px 10px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.plug-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.seg{display:inline-flex;background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:2px;gap:2px}
+.seg button{border:none;background:transparent;padding:4px 10px;font-size:12px;border-radius:5px}
+.seg button.active{background:var(--paper);color:var(--accent);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.plug-scroll{flex:1;overflow:auto;padding:14px 16px;min-height:0}
+.plug-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.shell.narrow .plug-grid{grid-template-columns:1fr}
+.pcard{border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--paper);display:flex;flex-direction:column;gap:8px;cursor:pointer}
+.pcard:hover{border-color:var(--accent-line)}
+.pcard.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-line)}
+.pcard-head{display:flex;gap:10px;align-items:flex-start}
+.plogo{width:38px;height:38px;border-radius:9px;flex:0 0 38px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;color:#fff}
+.pcard-title{flex:1;min-width:0}
+.pcard-title strong{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pcard-title small{color:var(--muted);font-size:11.5px}
+.pcard-desc{font-size:12px;color:var(--ink-2);margin:0;line-height:1.45}
+.pcard-meta{display:flex;gap:6px;flex-wrap:wrap}
+.pcard-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px solid var(--line)}
+.pbar{height:6px;border-radius:999px;background:var(--panel);overflow:hidden;border:1px solid var(--line)}
+.pbar > i{display:block;height:100%;background:var(--accent)}
+
+.drawer{position:absolute;top:0;right:0;bottom:0;width:min(390px,100%);background:var(--paper);border-left:1px solid var(--line-strong);box-shadow:var(--shadow);display:flex;flex-direction:column;z-index:10}
+.drawer-head{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
+.drawer-scroll{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:12px;min-height:0}
+.dbox{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--panel);font-size:12px}
+.dbox h4{margin:0 0 6px;font-size:12px;color:var(--ink)}
+.dbox ul{margin:0;padding-left:16px;color:var(--ink-2)}
+.dbox li{margin-bottom:4px}
+.toast{position:absolute;right:14px;bottom:44px;z-index:50;padding:8px 12px;border-radius:8px;border:1px solid var(--line-strong);background:var(--paper);box-shadow:var(--shadow);font-size:12px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header class="lab">
+  <b>UI-CR160-v1 · 编码区多语言 LSP 语义导航与包内类只读跳转</b>
+  <span class="pill">仅静态阅读 · 不启动运行时</span>
+  <select id="sceneSel" aria-label="切换设计场景">
+    <option value="ready-method-impl">SC-160-01 Java 就绪 · 方法级实现跳转 + Hover</option>
+    <option value="jar-decompiled">SC-160-02 Java 跳入 JAR 包内类（只读反编译 + 链式跳转）</option>
+    <option value="multi-lang-pkg">SC-160-03 .NET / Python / TS / Vue / HTML / C 包内跳转</option>
+    <option value="indexing-degraded">SC-160-04 首次索引中 · 语法索引平滑降级</option>
+    <option value="plugin-missing">SC-160-05 未安装语言插件 · 引导前往设置安装</option>
+    <option value="cache-missing">SC-160-06 纯拷贝源码缺失本地依赖包 · 静态明确提示</option>
+    <option value="settings-plugins">SC-160-07 设置 → 插件 · 6 大代码语言分析插件（含下载中）</option>
+  </select>
+  <select id="langSel" aria-label="切换示例语言">
+    <option value="java">Java</option>
+    <option value="csharp">.NET / C#</option>
+    <option value="python">Python</option>
+    <option value="ts">TS / JS</option>
+    <option value="vue">Vue</option>
+    <option value="html">HTML / CSS</option>
+    <option value="c">C / C++</option>
+  </select>
+  <div class="lab-spacer"></div>
+  <button id="btnTheme">浅色 / 深色</button>
+  <button id="btnNarrow">宽屏 / 390 窄屏</button>
+  <button id="btnOpenSettings" class="primary">设置 · 语言插件</button>
+</header>
+
+<div class="shell" id="shell">
+  <nav class="rail" aria-label="编码区左轨">
+    <button class="rail-btn active" title="资源管理">📁</button>
+    <button class="rail-btn" title="Git 管理">⎇</button>
+  </nav>
+
+  <aside class="tree" aria-label="项目文件树">
+    <div class="tree-head"><span>demo-polyglot-app</span><span class="badge">静态只读阅读</span></div>
+    <div class="tree-list" id="treeList"></div>
+  </aside>
+
+  <main class="main">
+    <div class="tabs" id="tabs"></div>
+    <div class="code-wrap" id="codeWrap"></div>
+
+    <div class="hover-tip" id="hoverTip" hidden>
+      <div class="hover-meta" id="hoverMeta"></div>
+      <div class="hover-sig" id="hoverSig"></div>
+      <div id="hoverDoc" style="font-size:12px;color:var(--ink-2)"></div>
+    </div>
+
+    <section class="picker" id="picker" hidden aria-label="多目标跳转选择器">
+      <div class="picker-head">
+        <h3 id="pickerTitle"></h3>
+        <button class="ghost" id="pickerClose" aria-label="关闭选择器">✕</button>
+      </div>
+      <div class="picker-sub">
+        <span id="pickerSource"></span>
+        <span class="mono" style="font-size:11px">↑↓ 选择 · Enter 跳转 · Esc 关闭</span>
+      </div>
+      <input class="picker-filter" id="pickerFilter" placeholder="输入类名、方法名或包名过滤…">
+      <div class="picker-list" id="pickerList"></div>
+    </section>
+
+    <footer class="statusbar" id="statusBar"></footer>
+    <div class="toast" id="toast" hidden></div>
+  </main>
+
+  <!-- 设置中心 → 插件联动弹窗（复用 UI-CR157 结构） -->
+  <div class="settings-backdrop" id="settingsModal" hidden>
+    <section class="settings-dialog" role="dialog" aria-label="设置中心 · 插件管理">
+      <div class="set-top">
+        <b>设置中心 · 插件</b>
+        <button class="ghost" id="closeSettings">✕ 关闭</button>
+      </div>
+      <div class="set-body">
+        <aside class="set-nav" aria-label="设置分类">
+          <div class="set-nav-item">通用</div>
+          <div class="set-nav-item">模型管理</div>
+          <div class="set-nav-item">模型路由</div>
+          <div class="set-nav-item">模型检测</div>
+          <div class="set-nav-item">SDK 与 CLI</div>
+          <div class="set-nav-item">能力管理</div>
+          <div class="set-nav-item active"><span>插件</span><span class="badge info">1</span></div>
+        </aside>
+        <div class="set-content">
+          <div class="plug-toolbar">
+            <div class="plug-row">
+              <div class="seg" id="plugTabs">
+                <button data-tab="installed">已安装 (5)</button>
+                <button data-tab="available">未安装 (3)</button>
+                <button data-tab="all" class="active">全部 (8)</button>
+              </div>
+              <div class="seg" id="plugCat">
+                <button data-cat="all" class="active">全部类型</button>
+                <button data-cat="lsp">代码语言分析 (6)</button>
+                <button data-cat="kb">文档与知识 (2)</button>
+              </div>
+              <input id="plugSearch" placeholder="搜索语言或插件（如 Java、Vue、C++）…" style="flex:1;min-width:160px">
+            </div>
+            <div style="font-size:11.5px;color:var(--muted)">
+              所有代码语言插件仅执行<strong>离线静态分析与只读反编译</strong>，绝不启动或编译用户项目；GitHub 下载源自动复用软件更新加速与 SHA-256 校验。
+            </div>
+          </div>
+          <div class="plug-scroll" id="plugScroll">
+            <div class="plug-grid" id="plugGrid"></div>
+          </div>
+          <aside class="drawer" id="plugDrawer" hidden></aside>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* UI-SCROLL-001 / UI-CR049-v1: 仅实际滚动唤醒，停止 700ms 后隐藏，各滚动容器独立计时 */
+  const scrollTimers = new WeakMap();
+  document.addEventListener('scroll', (e) => {
+    const el = e.target;
+    if (!(el instanceof Element)) return;
+    el.classList.add('scrollbar-active');
+    clearTimeout(scrollTimers.get(el));
+    scrollTimers.set(el, setTimeout(() => el.classList.remove('scrollbar-active'), 700));
+  }, true);
+
+  const LANG_SAMPLES = {
+    java: {
+      pluginId: 'lsp-java',
+      engine: 'Java · Eclipse JDT.LS (静态只读)',
+      file: 'src/main/java/com/demo/pay/PayController.java',
+      short: 'PayController.java',
+      icon: ['java', 'J'],
+      pkgFile: 'spring-web-6.1.3.jar!/org/springframework/web/client/RestTemplate.class',
+      pkgShort: 'RestTemplate.class',
+      pkgBadge: 'JAR 反编译只读',
+      pkgSource: 'org.springframework:spring-web:6.1.3（Fernflower 反编译 · 可继续 Ctrl+左键链式跳转）',
+      lines: [
+        '<span class="kw">package</span> com.demo.pay;',
+        '',
+        '<span class="kw">import</span> org.springframework.web.client.<span class="sym pkg" data-act="pkg">RestTemplate</span>;',
+        '<span class="kw">import</span> com.demo.pay.service.<span class="sym" data-act="def">PayService</span>;',
+        '',
+        '<span class="ann">@RestController</span>',
+        '<span class="kw">public class</span> <span class="ty">PayController</span> {',
+        '    <span class="kw">private final</span> <span class="ty sym" data-act="def">PayService</span> payService;',
+        '    <span class="kw">private final</span> <span class="ty sym pkg" data-act="pkg">RestTemplate</span> restTemplate;',
+        '',
+        '    <span class="kw">public</span> <span class="ty">PayReceipt</span> <span class="fn">checkout</span>(<span class="ty">OrderCmd</span> cmd) {',
+        '        <span class="cm">// Ctrl+Alt+左键 / ↓ 可直接跳到方法级实现类重写方法</span>',
+        '        <span class="kw">var</span> resp = restTemplate.<span class="fn sym pkg" data-act="pkg">postForObject</span>(cmd.url(), cmd, <span class="ty">String</span>.<span class="kw">class</span>);',
+        '        <span class="kw">return</span> payService.<span class="fn sym" data-act="impl">charge</span>(cmd.orderId(), resp);',
+        '    }',
+        '}',
+      ],
+      pkgLines: [
+        '<span class="cm">// Decompiled from spring-web-6.1.3.jar (只读虚拟文档，不可编辑)</span>',
+        '<span class="kw">package</span> org.springframework.web.client;',
+        '',
+        '<span class="kw">public class</span> <span class="ty">RestTemplate</span> <span class="kw">extends</span> <span class="ty sym pkg" data-act="chain">InterceptingHttpAccessor</span> <span class="kw">implements</span> <span class="ty sym pkg" data-act="chain">RestOperations</span> {',
+        '    <span class="ann">@Nullable</span>',
+        '    <span class="kw">public</span> &lt;T&gt; T <span class="fn">postForObject</span>(<span class="ty">String</span> url, <span class="ann">@Nullable</span> <span class="ty">Object</span> request, <span class="ty">Class</span>&lt;T&gt; responseType) {',
+        '        <span class="ty">RequestCallback</span> cb = <span class="fn">httpEntityCallback</span>(request, responseType);',
+        '        <span class="ty">HttpMessageConverterExtractor</span>&lt;T&gt; ex = <span class="kw">new</span> <span class="ty">HttpMessageConverterExtractor</span>&lt;&gt;(responseType, <span class="fn">getMessageConverters</span>());',
+        '        <span class="kw">return</span> <span class="fn">execute</span>(url, <span class="ty">HttpMethod</span>.POST, cb, ex);',
+        '    }',
+        '}',
+      ],
+      hover: {
+        meta: ['Java · JDT.LS 语义解析', '接口方法 · 4 个实现'],
+        sig: 'PayReceipt com.demo.pay.service.PayService.charge(String orderId, String payload)',
+        doc: '执行渠道扣款并返回统一回执。按 Ctrl+左键 跳接口声明，按 Ctrl+Alt+左键 或点击左侧 ↓ 查看全部实现方法。',
+      },
+      implTargets: [
+        { icon: ['java', 'J'], name: 'AlipayService.charge()', tag: '方法实现', path: 'src/main/java/com/demo/pay/impl/AlipayService.java:42', code: 'public PayReceipt charge(String orderId, String payload) {' },
+        { icon: ['java', 'J'], name: 'WechatPayService.charge()', tag: '方法实现', path: 'src/main/java/com/demo/pay/impl/WechatPayService.java:38', code: 'public PayReceipt charge(String orderId, String payload) {' },
+        { icon: ['java', 'J'], name: 'UnionPayService.charge()', tag: '间接 · AbstractChannelPay', path: 'src/main/java/com/demo/pay/impl/UnionPayService.java:51', code: '@Override public PayReceipt charge(String orderId, String payload) {' },
+        { icon: ['jar', 'JAR'], name: 'SandboxPayStub.charge()', tag: '外部库 · pay-sdk-2.4.jar', ext: true, path: 'pay-sdk-2.4.jar!/com/sdk/pay/SandboxPayStub.class:29', code: 'public PayReceipt charge(String orderId, String payload) /* compiled code */' },
+      ],
+    },
+    csharp: {
+      pluginId: 'lsp-dotnet',
+      engine: '.NET / C# · Roslyn 静态分析 (只读)',
+      file: 'src/Order/OrderHandler.cs',
+      short: 'OrderHandler.cs',
+      icon: ['csharp', 'C#'],
+      pkgFile: 'Microsoft.Extensions.Logging.Abstractions.dll!/ILogger.cs',
+      pkgShort: 'ILogger.cs (元数据)',
+      pkgBadge: 'NuGet 反编译只读',
+      pkgSource: 'Microsoft.Extensions.Logging.Abstractions 8.0.0（ICSharpCode.Decompiler 只读生成）',
+      lines: [
+        '<span class="kw">using</span> Microsoft.Extensions.Logging;',
+        '<span class="kw">namespace</span> Demo.Order;',
+        '<span class="kw">public class</span> <span class="ty">OrderHandler</span>(<span class="ty sym" data-act="impl">IOrderGateway</span> gateway, <span class="ty sym pkg" data-act="pkg">ILogger</span>&lt;<span class="ty">OrderHandler</span>&gt; logger) {',
+        '    <span class="kw">public</span> <span class="ty">Task</span> <span class="fn">HandleAsync</span>(<span class="ty">OrderDto</span> dto) => gateway.<span class="fn sym" data-act="impl">SubmitAsync</span>(dto);',
+        '}',
+      ],
+      pkgLines: [
+        '<span class="cm">// Assembly Microsoft.Extensions.Logging.Abstractions, Version=8.0.0.0 (只读元数据)</span>',
+        '<span class="kw">namespace</span> Microsoft.Extensions.Logging;',
+        '<span class="kw">public interface</span> <span class="ty">ILogger</span> { <span class="kw">void</span> <span class="fn">Log</span>&lt;TState&gt;(<span class="ty sym pkg" data-act="chain">LogLevel</span> logLevel, ...); }',
+      ],
+      hover: { meta: ['.NET · Roslyn', 'NuGet 外部接口'], sig: 'interface Microsoft.Extensions.Logging.ILogger<out TCategoryName>', doc: '来自 ~/.nuget/packages 缓存，无需 dotnet run 即可只读跳转查看完整成员签名。' },
+      implTargets: [
+        { icon: ['csharp', 'C#'], name: 'SqlOrderGateway.SubmitAsync()', tag: '接口实现', path: 'src/Order/SqlOrderGateway.cs:24', code: 'public async Task SubmitAsync(OrderDto dto)' },
+        { icon: ['csharp', 'C#'], name: 'CachedOrderGateway.SubmitAsync()', tag: '装饰实现', path: 'src/Order/CachedOrderGateway.cs:19', code: 'public Task SubmitAsync(OrderDto dto)' },
+      ],
+    },
+    python: {
+      pluginId: 'lsp-python',
+      engine: 'Python · basedpyright (私有 Node · 无需本机 Python)',
+      file: 'app/services/sync_worker.py',
+      short: 'sync_worker.py',
+      icon: ['python', 'Py'],
+      pkgFile: '.venv/lib/site-packages/httpx/_client.py',
+      pkgShort: '_client.py',
+      pkgBadge: '外部库只读',
+      pkgSource: 'httpx 0.27.2（.venv/site-packages 只读打开）',
+      lines: [
+        '<span class="kw">from</span> httpx <span class="kw">import</span> <span class="ty sym pkg" data-act="pkg">AsyncClient</span>',
+        '<span class="kw">from</span> app.ports.storage <span class="kw">import</span> <span class="ty sym" data-act="impl">StoragePort</span>',
+        '<span class="kw">async def</span> <span class="fn">push</span>(store: <span class="ty sym" data-act="impl">StoragePort</span>, client: <span class="ty sym pkg" data-act="pkg">AsyncClient</span>):',
+        '    <span class="kw">return await</span> store.<span class="fn sym" data-act="impl">save_batch</span>(client)',
+      ],
+      pkgLines: [
+        '<span class="cm"># Read-only external library: .venv/lib/site-packages/httpx/_client.py</span>',
+        '<span class="kw">class</span> <span class="ty">AsyncClient</span>(<span class="ty sym pkg" data-act="chain">BaseClient</span>):',
+        '    <span class="kw">async def</span> <span class="fn">post</span>(self, url, **kwargs) -> <span class="ty sym pkg" data-act="chain">Response</span>: ...',
+      ],
+      hover: { meta: ['Python · basedpyright', '外部包类'], sig: 'class httpx.AsyncClient(BaseClient)', doc: '基于私有 Node 静态解析 .venv/site-packages 与 typeshed 存根，不执行任何 Python 脚本。' },
+      implTargets: [
+        { icon: ['python', 'Py'], name: 'S3StoragePort.save_batch()', tag: '子类重写', path: 'app/adapters/s3_storage.py:31', code: 'async def save_batch(self, client: AsyncClient):' },
+        { icon: ['python', 'Py'], name: 'LocalStoragePort.save_batch()', tag: '子类重写', path: 'app/adapters/local_storage.py:18', code: 'async def save_batch(self, client: AsyncClient):' },
+      ],
+    },
+    ts: {
+      pluginId: 'lsp-web-ts',
+      engine: 'TS/JS · vtsls (私有 Node)',
+      file: 'web/src/hooks/useOrderQuery.ts',
+      short: 'useOrderQuery.ts',
+      icon: ['ts', 'TS'],
+      pkgFile: 'node_modules/@tanstack/react-query/build/modern/index.d.ts',
+      pkgShort: 'index.d.ts',
+      pkgBadge: 'node_modules 只读',
+      pkgSource: '@tanstack/react-query@5.59.0（tsconfig paths + node_modules 语义解析）',
+      lines: [
+        '<span class="kw">import</span> { <span class="fn sym pkg" data-act="pkg">useQuery</span> } <span class="kw">from</span> <span class="str">"@tanstack/react-query"</span>;',
+        '<span class="kw">import type</span> { <span class="ty sym" data-act="impl">OrderFetcher</span> } <span class="kw">from</span> <span class="str">"@/ports/order"</span>;',
+        '<span class="kw">export function</span> <span class="fn">useOrderQuery</span>(fetcher: <span class="ty sym" data-act="impl">OrderFetcher</span>) {',
+        '  <span class="kw">return</span> <span class="fn sym pkg" data-act="pkg">useQuery</span>({ queryKey: [<span class="str">"orders"</span>], queryFn: () => fetcher.<span class="fn sym" data-act="impl">list</span>() });',
+        '}',
+      ],
+      pkgLines: [
+        '<span class="cm">// Read-only external declaration: node_modules/@tanstack/react-query/.../index.d.ts</span>',
+        '<span class="kw">export declare function</span> <span class="fn">useQuery</span>&lt;TQueryFnData&gt;(options: <span class="ty sym pkg" data-act="chain">UseQueryOptions</span>&lt;TQueryFnData&gt;): <span class="ty">UseQueryResult</span>;',
+      ],
+      hover: { meta: ['TypeScript · vtsls', 'node_modules 类型声明'], sig: 'function useQuery<TQueryFnData>(options: UseQueryOptions): UseQueryResult', doc: '直接解析 tsconfig.json paths 与 node_modules 包导出。' },
+      implTargets: [
+        { icon: ['ts', 'TS'], name: 'HttpOrderFetcher.list()', tag: '接口实现', path: 'web/src/api/httpOrderFetcher.ts:14', code: 'async list(): Promise<Order[]> {' },
+      ],
+    },
+    vue: {
+      pluginId: 'lsp-web-ts',
+      engine: 'Vue · @vue/language-server + vtsls (私有 Node)',
+      file: 'web/src/views/OrderDetail.vue',
+      short: 'OrderDetail.vue',
+      icon: ['vue', 'V'],
+      pkgFile: 'node_modules/element-plus/es/components/table/index.d.ts',
+      pkgShort: 'table/index.d.ts',
+      pkgBadge: '组件库只读',
+      pkgSource: 'element-plus@2.8.4（Vue 模板组件标签与 props 定义直跳）',
+      lines: [
+        '&lt;<span class="kw">script</span> setup lang=<span class="str">"ts"</span>&gt;',
+        '<span class="kw">import</span> <span class="ty sym" data-act="def">OrderHeader</span> <span class="kw">from</span> <span class="str">"@/components/OrderHeader.vue"</span>;',
+        '&lt;/<span class="kw">script</span>&gt;',
+        '&lt;<span class="kw">template</span>&gt;',
+        '  &lt;<span class="ty sym" data-act="def">OrderHeader</span> :id=<span class="str">"orderId"</span> /&gt;',
+        '  &lt;<span class="ty sym pkg" data-act="pkg">ElTable</span> :data=<span class="str">"rows"</span> /&gt;',
+        '&lt;/<span class="kw">template</span>&gt;',
+      ],
+      pkgLines: [
+        '<span class="cm">// Read-only external component: node_modules/element-plus/es/components/table/index.d.ts</span>',
+        '<span class="kw">export declare const</span> <span class="ty">ElTable</span>: <span class="ty sym pkg" data-act="chain">SFCWithInstall</span>&lt;<span class="kw">typeof</span> Table&gt;;',
+      ],
+      hover: { meta: ['Vue · Volar + vtsls', '第三方组件定义'], sig: 'const ElTable: SFCWithInstall<typeof Table>', doc: '支持在 <template> 标签和 <script setup> 上直接 Ctrl+左键跳入 .vue 或组件库定义。' },
+      implTargets: [{ icon: ['vue', 'V'], name: 'OrderHeader.vue', tag: '组件定义', path: 'web/src/components/OrderHeader.vue:1', code: '<script setup lang="ts">' }],
+    },
+    html: {
+      pluginId: 'lsp-web-markup',
+      engine: 'HTML/CSS · vscode-langservers-extracted (私有 Node)',
+      file: 'public/report.html',
+      short: 'report.html',
+      icon: ['html', '<>'],
+      pkgFile: 'public/assets/theme.css',
+      pkgShort: 'theme.css',
+      pkgBadge: '样式定义',
+      pkgSource: '静态 HTML / CSS 引用与类选择器解析',
+      lines: [
+        '&lt;<span class="kw">link</span> rel=<span class="str">"stylesheet"</span> href=<span class="str sym pkg" data-act="pkg">"./assets/theme.css"</span>&gt;',
+        '&lt;<span class="kw">main</span> class=<span class="str sym" data-act="def">"report-shell"</span>&gt;...&lt;/<span class="kw">main</span>&gt;',
+      ],
+      pkgLines: [
+        '<span class="cm">/* public/assets/theme.css */</span>',
+        '.<span class="ty">report-shell</span> { max-width: 1200px; margin: 0 auto; }',
+      ],
+      hover: { meta: ['HTML/CSS LSP', '样式表链接'], sig: './assets/theme.css', doc: '支持 HTML 资源链接、CSS 变量与类名定义跳转。' },
+      implTargets: [{ icon: ['html', '<>'], name: '.report-shell', tag: 'CSS 选择器', path: 'public/assets/theme.css:2', code: '.report-shell { max-width: 1200px; }' }],
+    },
+    c: {
+      pluginId: 'lsp-clangd',
+      engine: 'C/C++ · clangd 静态二进制 (无需编译器)',
+      file: 'native/src/ring_buffer.c',
+      short: 'ring_buffer.c',
+      icon: ['c', 'C'],
+      pkgFile: 'sysroot/include/stdint.h',
+      pkgShort: 'stdint.h',
+      pkgBadge: '系统头文件只读',
+      pkgSource: 'clangd 内置头文件/系统 include 只读查看（零编译模式）',
+      lines: [
+        '<span class="kw">#include</span> <span class="str sym pkg" data-act="pkg">&lt;stdint.h&gt;</span>',
+        '<span class="kw">#include</span> <span class="str sym" data-act="def">"ring_buffer.h"</span>',
+        '<span class="ty sym pkg" data-act="pkg">uint32_t</span> <span class="fn sym" data-act="impl">rb_write</span>(<span class="kw">struct</span> <span class="ty sym" data-act="def">ring_buf</span> *rb, <span class="kw">const void</span> *src, <span class="ty">size_t</span> len) {',
+        '    <span class="kw">return</span> rb-&gt;ops-&gt;<span class="fn sym" data-act="impl">commit</span>(rb, len);',
+        '}',
+      ],
+      pkgLines: [
+        '<span class="cm">/* Read-only system header: sysroot/include/stdint.h */</span>',
+        '<span class="kw">typedef unsigned int</span> <span class="ty">uint32_t</span>;',
+      ],
+      hover: { meta: ['C/C++ · clangd', '头文件类型'], sig: 'typedef unsigned int uint32_t', doc: '零编译静态解析 C/C++ 头文件、结构体与函数声明/实现互跳。' },
+      implTargets: [{ icon: ['c', 'C'], name: 'rb_write 声明', tag: '头文件声明', path: 'native/include/ring_buffer.h:18', code: 'uint32_t rb_write(struct ring_buf *rb, const void *src, size_t len);' }],
+    },
+  };
+
+  const PLUGINS = [
+    { id: 'lsp-java', cat: 'lsp', name: 'Java 语言分析 (Eclipse JDT.LS)', logo: 'J', color: '#c46a16', ver: '1.43.0', size: '约 58 MB（已复用本机 JDK 21）', phase: 'ready', installed: true, scope: '编码区 · .java / JAR 反编译', desc: '离线静态解析 Maven/Gradle 依赖与本地 ~/.m2 仓库，支持方法级实现跳转与内置 Fernflower .class 自动反编译。', accel: '支持 GitHub 加速（同软件更新）', env: '已自动检测到本机 JDK 21（仅驱动静态分析进程，绝不运行用户项目）' },
+    { id: 'lsp-web-ts', cat: 'lsp', name: 'TS / JS / Vue 语言分析 (vtsls + Volar)', logo: 'TS', color: '#3178c6', ver: '0.2.9 + 2.2.0', size: '约 18 MB（复用应用私有 Node 24）', phase: 'ready', installed: true, scope: '编码区 · .ts / .js / .vue / node_modules', desc: '原生解析 tsconfig paths、Monorepo 与 node_modules 类型声明，支持 Vue 模板标签与 script setup 跳转。', accel: '支持 GitHub / npm 镜像加速', env: '直接复用软件内置私有 Node 24，零外部依赖' },
+    { id: 'lsp-python', cat: 'lsp', name: 'Python 语言分析 (basedpyright)', logo: 'Py', color: '#3776ab', ver: '1.23.1', size: '约 12 MB（复用应用私有 Node 24）', phase: 'downloading', installed: false, progress: 64, route: 'GitHub 加速镜像（github-proxy.lixxing.top）', scope: '编码区 · .py / .pyi / site-packages', desc: '纯静态类型与包分析，直接跳转 .venv/site-packages 与内置 typeshed 存根，无需本机安装 Python。', accel: '支持 GitHub 加速（同软件更新）', env: '直接复用软件内置私有 Node 24，不执行任何 Python 代码' },
+    { id: 'lsp-dotnet', cat: 'lsp', name: '.NET / C# 语言分析 (Roslyn 静态)', logo: 'C#', color: '#7e3af2', ver: '4.12.0', size: '约 54 MB（自包含静态分析包）', phase: 'missing', installed: false, scope: '编码区 · .cs / .razor / NuGet 反编译', desc: '静态解析 .sln/.csproj 与本地 NuGet 缓存，精确区分基类与接口，内置反编译只读查看 DLL 元数据。', accel: '支持 GitHub 加速（同软件更新）', env: '自包含静态包或复用本机 .NET SDK，不执行 dotnet run / MSBuild 脚本' },
+    { id: 'lsp-web-markup', cat: 'lsp', name: 'HTML / CSS 语言分析', logo: '<>', color: '#e34f26', ver: '4.10.0', size: '约 6 MB（复用应用私有 Node 24）', phase: 'ready', installed: true, scope: '编码区 · .html / .css / .scss / .less', desc: '支持 HTML 资源引用、锚点、CSS 变量与类名选择器的跨文件定义跳转与悬停预览。', accel: '支持 GitHub / npm 镜像加速', env: '直接复用软件内置私有 Node 24' },
+    { id: 'lsp-clangd', cat: 'lsp', name: 'C / C++ 语言分析 (LLVM clangd)', logo: 'C+', color: '#0284c7', ver: '19.1.6', size: '约 35 MB（单文件静态二进制）', phase: 'missing', installed: false, scope: '编码区 · .c / .h / .cpp / .hpp', desc: '单文件原生静态分析器，无需安装 MSVC/GCC 即可跳转头文件、结构体、函数声明与实现。', accel: '支持 GitHub 加速（同软件更新）', env: '原生单文件二进制，不触发 CMake / Make 构建' },
+    { id: 'onlyoffice', cat: 'kb', name: 'ONLYOFFICE Document Server', logo: 'OO', color: '#26a9e0', ver: '10.0.0.169', size: '约 874 MiB', phase: 'ready', installed: true, scope: '全知识库共享 · Office 读写', desc: '既有文档插件（CR-157）：为知识库提供 Word/Excel/PPT 内嵌阅读与编辑。', accel: '支持 GitHub 加速（同软件更新）', env: '本机回环受管进程' },
+    { id: 'bge', cat: 'kb', name: 'BGE 中文语义模型', logo: 'BG', color: '#1d4ed8', ver: 'bge-small-zh-v1.5', size: '约 34 MB', phase: 'ready', installed: true, scope: '全知识库共享 · 向量检索', desc: '既有知识插件（CR-157）：本机 ONNX 中文向量召回。', accel: 'HF Mirror 官方镜像源', env: '本地 ONNX Runtime' },
+  ];
+
+  const state = {
+    scene: 'ready-method-impl',
+    lang: 'java',
+    activeTab: 'main', // main | pkg
+    openPkgTab: false,
+    pickerOpen: false,
+    pickerQuery: '',
+    hoverOpen: false,
+    settingsOpen: false,
+    plugTab: 'all',
+    plugCat: 'all',
+    plugQuery: '',
+    drawerId: null,
+    theme: 'light',
+    narrow: false,
+  };
+
+  const $ = (s) => document.querySelector(s);
+
+  function showToast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(showToast._tm);
+    showToast._tm = setTimeout(() => { t.hidden = true; }, 2600);
+  }
+
+  function renderTree() {
+    const cur = LANG_SAMPLES[state.lang];
+    const extra = Array.from({ length: 24 }, (_, i) =>
+      `<div class="tree-row"><span class="ftype ${cur.icon[0]}">${cur.icon[1]}</span><span>ModuleService${i + 1}.${state.lang === 'csharp' ? 'cs' : state.lang === 'python' ? 'py' : state.lang}</span></div>`
+    ).join('');
+    $('#treeList').innerHTML = `
+      <div class="tree-group"><span>项目源码（可编辑）</span><span>8+ 语言</span></div>
+      ${Object.entries(LANG_SAMPLES).map(([k, v]) => `
+        <div class="tree-row ${k === state.lang && state.activeTab === 'main' ? 'active' : ''}" data-pick-lang="${k}">
+          <span class="ftype ${v.icon[0]}">${v.icon[1]}</span>
+          <span>${v.short}</span>
+          <span class="sub">${k.toUpperCase()}</span>
+        </div>
+      `).join('')}
+      <div class="tree-group"><span>已打开外部依赖 / 反编译（只读）</span></div>
+      <div class="tree-row ${state.activeTab === 'pkg' ? 'active' : ''}" data-open-pkg="1">
+        <span class="ftype jar">包</span>
+        <span>${cur.pkgShort}</span>
+        <span class="ro-chip">只读</span>
+      </div>
+      <div class="tree-group"><span>更多源码（用于滚动条验证）</span></div>
+      ${extra}
+    `;
+    $('#treeList').querySelectorAll('[data-pick-lang]').forEach(el => {
+      el.onclick = () => {
+        state.lang = el.getAttribute('data-pick-lang');
+        $('#langSel').value = state.lang;
+        state.activeTab = 'main';
+        render();
+      };
+    });
+    $('#treeList').querySelector('[data-open-pkg]').onclick = () => {
+      state.openPkgTab = true;
+      state.activeTab = 'pkg';
+      render();
+    };
+  }
+
+  function renderTabs() {
+    const cur = LANG_SAMPLES[state.lang];
+    const tabs = [
+      `<div class="tab ${state.activeTab === 'main' ? 'active' : ''}" data-tab="main">
+        <span class="ftype ${cur.icon[0]}">${cur.icon[1]}</span><span>${cur.short}</span><span class="x">×</span>
+      </div>`
+    ];
+    if (state.openPkgTab) {
+      tabs.push(`<div class="tab readonly ${state.activeTab === 'pkg' ? 'active' : ''}" data-tab="pkg" title="${cur.pkgFile}">
+        <span class="ftype jar">🔒</span><span>${cur.pkgShort}</span><span class="ro-chip">${cur.pkgBadge}</span><span class="x" data-close-pkg="1">×</span>
+      </div>`);
+    }
+    $('#tabs').innerHTML = tabs.join('');
+    $('#tabs').querySelectorAll('.tab').forEach(el => {
+      el.onclick = (e) => {
+        if (e.target.getAttribute('data-close-pkg')) {
+          state.openPkgTab = false;
+          state.activeTab = 'main';
+          render();
+          return;
+        }
+        state.activeTab = el.getAttribute('data-tab');
+        render();
+      };
+    });
+  }
+
+  function renderCode() {
+    const cur = LANG_SAMPLES[state.lang];
+    const baseLines = state.activeTab === 'pkg' ? cur.pkgLines : cur.lines;
+    const filler = Array.from({ length: 42 }, (_, i) => `<span class="cm">// 合成静态阅读行 ${i + 1} · 仅用于测试代码区纵向滚动与 UI-SCROLL-001 显隐（绝不执行）</span>`);
+    const all = [...baseLines, '', ...filler];
+    $('#codeWrap').innerHTML = all.map((html, idx) => {
+      const ln = idx + 1;
+      let gm = '';
+      if (state.activeTab === 'main' && ln === (state.lang === 'java' ? 14 : 4)) {
+        gm = `<button data-gutter="impl" title="跳转到方法/类型实现（LSP 语义 · 支持方法级与包内实现）">↓</button>`;
+      } else if (state.activeTab === 'pkg' && ln === 4) {
+        gm = `<button class="up" data-gutter="chain" title="继续跳到父类型 / 上级包类（链式只读导航）">↑</button>`;
+      }
+      const hl = (state.activeTab === 'pkg' && ln === 4) || (state.activeTab === 'main' && ln === (state.lang === 'java' ? 14 : 4));
+      return `<div class="line ${hl ? 'hl' : ''}"><span class="ln">${ln}</span><span class="gm">${gm}</span><span class="src">${html}</span></div>`;
+    }).join('');
+
+    $('#codeWrap').querySelectorAll('[data-gutter="impl"]').forEach(b => b.onclick = () => {
+      state.pickerOpen = true;
+      renderPicker();
+    });
+    $('#codeWrap').querySelectorAll('[data-gutter="chain"]').forEach(b => b.onclick = () => {
+      showToast('已链式跳转至父类定义（只读虚拟文档 · 按 Alt+← 返回上一处）');
+    });
+    $('#codeWrap').querySelectorAll('.sym').forEach(s => {
+      s.onclick = () => {
+        const act = s.getAttribute('data-act');
+        if (act === 'pkg') {
+          if (state.scene === 'cache-missing') {
+            showToast('本机依赖缓存未找到该包源码（纯静态阅读不会自动执行 mvn/npm 拉包）');
+            return;
+          }
+          state.openPkgTab = true;
+          state.activeTab = 'pkg';
+          state.hoverOpen = false;
+          state.pickerOpen = false;
+          render();
+          showToast(`已只读打开包内类：${cur.pkgShort}`);
+        } else if (act === 'impl') {
+          state.pickerOpen = true;
+          state.hoverOpen = false;
+          renderPicker();
+        } else if (act === 'chain') {
+          showToast('已在外部库只读页签中完成链式跳转（支持 Alt+← 返回）');
+        } else {
+          showToast(`已通过 LSP 定位到 ${s.textContent} 定义`);
+        }
+      };
+    });
+  }
+
+  function renderHover() {
+    const cur = LANG_SAMPLES[state.lang];
+    const tip = $('#hoverTip');
+    tip.hidden = !state.hoverOpen;
+    if (!state.hoverOpen) return;
+    $('#hoverMeta').innerHTML = cur.hover.meta.map((m, i) => `<span class="badge ${i === 0 ? 'info' : 'ok'}">${m}</span>`).join('');
+    $('#hoverSig').textContent = cur.hover.sig;
+    $('#hoverDoc').textContent = cur.hover.doc;
+  }
+
+  function renderPicker() {
+    const cur = LANG_SAMPLES[state.lang];
+    const box = $('#picker');
+    box.hidden = !state.pickerOpen;
+    if (!state.pickerOpen) return;
+    const degraded = state.scene === 'indexing-degraded';
+    const items = cur.implTargets.filter(it => {
+      if (degraded && it.ext) return false;
+      const q = state.pickerQuery.trim().toLowerCase();
+      return !q || `${it.name} ${it.path} ${it.tag}`.toLowerCase().includes(q);
+    });
+    $('#pickerTitle').textContent = degraded
+      ? `charge 的实现（${items.length} 处 · 语法索引降级）`
+      : `方法 / 类型实现（${items.length} 处 · LSP 语义精确匹配）`;
+    $('#pickerSource').innerHTML = degraded
+      ? '<span class="badge warn">LSP 索引中 · 已临时降级为语法索引（暂不含外部 jar）</span>'
+      : '<span class="badge ok">LSP 语义精确 · 含项目内方法实现与外部依赖包</span>';
+    $('#pickerList').innerHTML = items.map((it, idx) => `
+      <button class="pick ${idx === 0 ? 'active' : ''}" data-pick-idx="${idx}">
+        <span class="ftype ${it.icon[0]}">${it.icon[1]}</span>
+        <span class="pick-body">
+          <span class="pick-top">
+            <span class="pick-name">${it.name}</span>
+            <span class="badge ${it.ext ? 'ro' : 'info'}">${it.tag}</span>
+          </span>
+          <span class="pick-path">${it.path}</span>
+          <span class="pick-code">${it.code}</span>
+        </span>
+      </button>
+    `).join('') || '<div style="padding:12px;color:var(--muted)">无匹配结果</div>';
+    $('#pickerList').querySelectorAll('.pick').forEach((btn, idx) => {
+      btn.onclick = () => {
+        const chosen = items[idx];
+        state.pickerOpen = false;
+        state.hoverOpen = false;
+        if (chosen && chosen.ext) {
+          state.openPkgTab = true;
+          state.activeTab = 'pkg';
+        }
+        render();
+        showToast(`已定位至 ${chosen.name}`);
+      };
+    });
+  }
+
+  function renderStatusBar() {
+    const cur = LANG_SAMPLES[state.lang];
+    const bar = $('#statusBar');
+    bar.className = 'statusbar';
+    if (state.activeTab === 'pkg') {
+      bar.classList.add('ro-bar');
+      bar.innerHTML = `
+        <span class="badge ro">🔒 外部库 / 反编译只读</span>
+        <span class="sb-msg">${cur.pkgSource}</span>
+        <span class="sb-actions">
+          <button id="sbBack">← 返回来源文件 (Alt+←)</button>
+          <button id="sbCopy">复制全限定名</button>
+        </span>`;
+      $('#sbBack').onclick = () => { state.activeTab = 'main'; render(); };
+      $('#sbCopy').onclick = () => showToast('已复制类全限定名');
+      return;
+    }
+    if (state.scene === 'indexing-degraded') {
+      bar.innerHTML = `
+        <span class="dot indexing"></span>
+        <span class="sb-msg"><strong>${cur.engine}</strong> · 首次静态索引依赖中 (62%)，当前跳转自动降级为语法索引</span>
+        <span class="sb-actions"><button id="sbRetry">查看插件状态</button></span>`;
+      $('#sbRetry').onclick = () => openSettings(cur.pluginId);
+      return;
+    }
+    if (state.scene === 'plugin-missing') {
+      bar.innerHTML = `
+        <span class="dot missing"></span>
+        <span class="sb-msg">未安装当前语言的静态分析插件，当前处于<strong>语法索引降级模式</strong>（不支持包内类与方法级实现）</span>
+        <span class="sb-actions"><button class="primary" id="sbInstall">前往设置 → 安装语言插件</button></span>`;
+      $('#sbInstall').onclick = () => openSettings(cur.pluginId);
+      return;
+    }
+    if (state.scene === 'cache-missing') {
+      bar.innerHTML = `
+        <span class="dot degraded"></span>
+        <span class="sb-msg"><strong>${cur.engine} 就绪</strong> · 项目内类精准可跳；未在本机缓存找到外部依赖 <code>spring-web-6.1.3.jar</code>（静态只读不自动拉包）</span>
+        <span class="sb-actions"><button id="sbHelp">查看缓存路径</button></span>`;
+      $('#sbHelp').onclick = () => showToast('当前离线读取 ~/.m2/repository 与 ~/.gradle/caches，绝不自动运行构建命令');
+      return;
+    }
+    bar.innerHTML = `
+      <span class="dot"></span>
+      <span class="sb-msg"><strong>${cur.engine} 就绪</strong> · 支持 Ctrl+左键跳定义/包内类、Ctrl+Alt+左键跳方法与类型实现（纯静态，不启动运行时）</span>
+      <span class="sb-actions">
+        <button id="sbToggleHover">Hover 摘要</button>
+        <button id="sbTogglePicker">实现列表</button>
+        <button id="sbManage">语言插件</button>
+      </span>`;
+    $('#sbToggleHover').onclick = () => { state.hoverOpen = !state.hoverOpen; if (state.hoverOpen) state.pickerOpen = false; renderHover(); renderPicker(); };
+    $('#sbTogglePicker').onclick = () => { state.pickerOpen = !state.pickerOpen; if (state.pickerOpen) state.hoverOpen = false; renderHover(); renderPicker(); };
+    $('#sbManage').onclick = () => openSettings(cur.pluginId);
+  }
+
+  function openSettings(focusPluginId) {
+    state.settingsOpen = true;
+    state.drawerId = focusPluginId || null;
+    renderSettings();
+  }
+
+  function renderSettings() {
+    const modal = $('#settingsModal');
+    modal.hidden = !state.settingsOpen;
+    if (!state.settingsOpen) return;
+
+    const filtered = PLUGINS.filter(p => {
+      if (state.plugTab === 'installed' && !p.installed) return false;
+      if (state.plugTab === 'available' && p.installed) return false;
+      if (state.plugCat !== 'all' && p.cat !== state.plugCat) return false;
+      const q = state.plugQuery.trim().toLowerCase();
+      return !q || `${p.name} ${p.scope} ${p.desc}`.toLowerCase().includes(q);
+    });
+
+    $('#plugGrid').innerHTML = filtered.map(p => {
+      const statusBadge = p.phase === 'ready'
+        ? '<span class="badge ok">已就绪</span>'
+        : p.phase === 'downloading'
+          ? `<span class="badge info">下载中 ${p.progress}%</span>`
+          : '<span class="badge">未安装</span>';
+      const prog = p.phase === 'downloading'
+        ? `<div><div class="pbar"><i style="width:${p.progress}%"></i></div><div style="font-size:11px;color:var(--muted);margin-top:3px">${p.route}</div></div>`
+        : '';
+      const action = p.installed
+        ? '<button data-detail="1">查看详情</button>'
+        : p.phase === 'downloading'
+          ? '<button disabled>下载中…</button>'
+          : '<button class="primary" data-install="1">立即安装</button>';
+      return `
+        <article class="pcard ${state.drawerId === p.id ? 'selected' : ''}" data-pid="${p.id}">
+          <div class="pcard-head">
+            <div class="plogo" style="background:${p.color}">${p.logo}</div>
+            <div class="pcard-title"><strong>${p.name}</strong><small class="mono">v${p.ver} · ${p.size}</small></div>
+            ${statusBadge}
+          </div>
+          <p class="pcard-desc">${p.desc}</p>
+          <div class="pcard-meta">
+            <span class="badge">${p.scope}</span>
+            <span class="badge info">${p.accel}</span>
+          </div>
+          ${prog}
+          <div class="pcard-foot">
+            <span style="font-size:11px;color:var(--muted)">${p.cat === 'lsp' ? '纯静态分析 · 零代码执行' : '知识库受管插件'}</span>
+            ${action}
+          </div>
+        </article>`;
+    }).join('') || '<div style="color:var(--muted);padding:20px">当前筛选下无匹配插件</div>';
+
+    $('#plugGrid').querySelectorAll('.pcard').forEach(card => {
+      card.onclick = (e) => {
+        const pid = card.getAttribute('data-pid');
+        if (e.target.getAttribute('data-install')) {
+          const item = PLUGINS.find(x => x.id === pid);
+          if (item) { item.phase = 'ready'; item.installed = true; showToast(`已演示安装 ${item.name}`); }
+        }
+        state.drawerId = pid;
+        renderSettings();
+      };
+    });
+
+    const drawer = $('#plugDrawer');
+    const selected = PLUGINS.find(p => p.id === state.drawerId);
+    drawer.hidden = !selected;
+    if (selected) {
+      drawer.innerHTML = `
+        <div class="drawer-head">
+          <b>插件 / ${selected.name}</b>
+          <button class="ghost" id="closeDrawer">✕</button>
+        </div>
+        <div class="drawer-scroll" id="drawerScroll">
+          <div style="display:flex;gap:10px;align-items:center">
+            <div class="plogo" style="background:${selected.color}">${selected.logo}</div>
+            <div><div style="font-weight:600">${selected.name}</div><div class="mono" style="font-size:11.5px;color:var(--muted)">v${selected.ver} · ${selected.size}</div></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${selected.installed ? '<button id="dCheck">重新检查</button><button id="dUninstall" style="color:var(--err);border-color:var(--err-line)">卸载插件</button>' : '<button class="primary" id="dInstall">立即安装（GitHub 加速）</button>'}
+          </div>
+          <div class="dbox">
+            <h4>静态只读与运行环境说明</h4>
+            <p style="margin:0;color:var(--ink-2)">${selected.env}</p>
+          </div>
+          <div class="dbox">
+            <h4>下载源与加速策略（同软件更新器）</h4>
+            <ul>
+              <li>直连优先：GitHub Release / 官方镜像</li>
+              <li>自动回退：内置 GitHub 加速镜像，逐文件 SHA-256 校验</li>
+              <li>受管落盘目录：<span class="mono">data/plugins/lsp/${selected.id}</span></li>
+            </ul>
+          </div>
+          <div class="dbox">
+            <h4>能力覆盖</h4>
+            <ul>
+              <li>项目内类 / 方法 / 变量精准定义跳转（Ctrl+左键）</li>
+              <li>接口与方法级实现跳转（Ctrl+Alt+左键 / Ctrl+Alt+B / ↓）</li>
+              <li>本地依赖包源码与反编译只读页签（支持链式跳转）</li>
+              <li>严格不执行用户项目构建脚本、测试或运行时进程</li>
+            </ul>
+          </div>
+        </div>`;
+      $('#closeDrawer').onclick = () => { state.drawerId = null; renderSettings(); };
+      const dInstall = $('#dInstall');
+      if (dInstall) dInstall.onclick = () => { selected.installed = true; selected.phase = 'ready'; renderSettings(); showToast(`已演示安装 ${selected.name}`); };
+      const dUninstall = $('#dUninstall');
+      if (dUninstall) dUninstall.onclick = () => { selected.installed = false; selected.phase = 'missing'; renderSettings(); showToast(`已卸载 ${selected.name}（编码区自动降级为语法索引）`); };
+      const dCheck = $('#dCheck');
+      if (dCheck) dCheck.onclick = () => showToast(`${selected.name} 环境与校验完整正常`);
+    }
+  }
+
+  function applyScene(scene) {
+    state.scene = scene;
+    state.settingsOpen = false;
+    state.pickerOpen = false;
+    state.hoverOpen = false;
+    state.activeTab = 'main';
+    state.openPkgTab = false;
+    if (scene === 'ready-method-impl') {
+      state.lang = 'java';
+      state.hoverOpen = false;
+      state.pickerOpen = true;
+    } else if (scene === 'jar-decompiled') {
+      state.lang = 'java';
+      state.openPkgTab = true;
+      state.activeTab = 'pkg';
+    } else if (scene === 'multi-lang-pkg') {
+      state.lang = 'vue';
+      state.openPkgTab = true;
+      state.activeTab = 'main';
+      state.hoverOpen = true;
+    } else if (scene === 'indexing-degraded') {
+      state.lang = 'java';
+      state.pickerOpen = true;
+    } else if (scene === 'plugin-missing') {
+      state.lang = 'csharp';
+    } else if (scene === 'cache-missing') {
+      state.lang = 'java';
+    } else if (scene === 'settings-plugins') {
+      state.settingsOpen = true;
+      state.drawerId = 'lsp-java';
+    }
+    $('#sceneSel').value = scene;
+    $('#langSel').value = state.lang;
+    render();
+  }
+
+  function render() {
+    document.documentElement.dataset.theme = state.theme;
+    $('#shell').classList.toggle('narrow', state.narrow);
+    renderTree();
+    renderTabs();
+    renderCode();
+    renderHover();
+    renderPicker();
+    renderStatusBar();
+    renderSettings();
+  }
+
+  $('#sceneSel').onchange = (e) => applyScene(e.target.value);
+  $('#langSel').onchange = (e) => { state.lang = e.target.value; state.activeTab = 'main'; render(); };
+  $('#btnTheme').onclick = () => { state.theme = state.theme === 'light' ? 'dark' : 'light'; render(); };
+  $('#btnNarrow').onclick = () => { state.narrow = !state.narrow; render(); };
+  $('#btnOpenSettings').onclick = () => openSettings(LANG_SAMPLES[state.lang].pluginId);
+  $('#closeSettings').onclick = () => { state.settingsOpen = false; render(); };
+  $('#pickerClose').onclick = () => { state.pickerOpen = false; renderPicker(); };
+  $('#pickerFilter').oninput = (e) => { state.pickerQuery = e.target.value; renderPicker(); };
+  $('#plugSearch').oninput = (e) => { state.plugQuery = e.target.value; renderSettings(); };
+  $('#plugTabs').querySelectorAll('button').forEach(b => b.onclick = () => {
+    state.plugTab = b.getAttribute('data-tab');
+    $('#plugTabs').querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
+    renderSettings();
+  });
+  $('#plugCat').querySelectorAll('button').forEach(b => b.onclick = () => {
+    state.plugCat = b.getAttribute('data-cat');
+    $('#plugCat').querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
+    renderSettings();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      state.pickerOpen = false; state.hoverOpen = false; state.settingsOpen = false; render();
+    }
+  });
+
+  // 支持 URL 参数直达场景与主题
+  const q = new URLSearchParams(location.search);
+  if (q.get('theme') === 'dark') state.theme = 'dark';
+  if (q.get('narrow') === '1') state.narrow = true;
+  const initScene = q.get('scene');
+  applyScene(initScene && [...$('#sceneSel').options].some(o => o.value === initScene) ? initScene : 'ready-method-impl');
+
+  window.designState = () => ({
+    version: 'UI-CR160-v1',
+    scene: state.scene,
+    lang: state.lang,
+    activeTab: state.activeTab,
+    openPkgTab: state.openPkgTab,
+    pickerOpen: state.pickerOpen,
+    hoverOpen: state.hoverOpen,
+    settingsOpen: state.settingsOpen,
+    drawerId: state.drawerId,
+    theme: state.theme,
+    narrow: state.narrow,
+    pluginCount: PLUGINS.length,
+    lspPluginCount: PLUGINS.filter(p => p.cat === 'lsp').length,
+  });
+})();
+</script>
+</body>
+</html>

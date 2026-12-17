@@ -50,6 +50,14 @@ enum RouteOwner {
 }
 
 impl RouteOwner {
+    fn state_scope(&self, fallback: &str) -> String {
+        match self {
+            Self::ChatSession(id) => id.clone(),
+            Self::CliSubagent { parent_session_id, agent_id, run_generation, .. } =>
+                format!("subagent:{parent_session_id}:{agent_id}:{run_generation}"),
+            #[cfg(test)] Self::Fixture => fallback.into(),
+        }
+    }
     fn cancelled(&self) -> bool {
         match self {
             Self::ChatSession(id) => !crate::commands::chat::is_running(id),
@@ -61,7 +69,9 @@ impl RouteOwner {
 
     fn needs_connection(&self) -> bool {
         #[cfg(test)]
-        if matches!(self, Self::Fixture) { return false; }
+        if matches!(self, Self::Fixture) {
+            return false;
+        }
         true
     }
 }
@@ -76,7 +86,10 @@ impl Drop for SubagentRouteLease {
     fn drop(&mut self) {
         self.target.stop();
         if let Ok(mut map) = gateways().lock() {
-            if map.get(&self.registry_key).is_some_and(|t| t.token == self.target.token) {
+            if map
+                .get(&self.registry_key)
+                .is_some_and(|t| t.token == self.target.token)
+            {
                 map.remove(&self.registry_key);
             }
         }
@@ -256,6 +269,12 @@ fn start_connection_front(
 }
 impl GatewayTarget {
     fn stop(&self) {
+        let scope = self.owner.state_scope("");
+        if !scope.is_empty() {
+            if let Ok(mut state) = selector_state().lock() {
+                state.tier_holds.retain(|key, _| key.split('\0').next() != Some(scope.as_str()));
+            }
+        }
         if !self.cancelled.swap(true, Ordering::SeqCst) {
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -263,13 +282,21 @@ impl GatewayTarget {
         if let Ok(connections) = self.connections.lock() {
             for state in connections.values() {
                 state.closed.store(true, Ordering::SeqCst);
-                if let Ok(probe) = state.probe.lock() { let _ = probe.shutdown(Shutdown::Both); }
+                if let Ok(probe) = state.probe.lock() {
+                    let _ = probe.shutdown(Shutdown::Both);
+                }
             }
         }
     }
 
     pub(crate) fn register_model(&self, candidate: ModelCandidate) {
         if let Ok(mut models) = self.models.lock() {
+            if !models.contains_key(&candidate.model_id) {
+                let scope = self.owner.state_scope("");
+                if let Ok(mut state) = selector_state().lock() {
+                    state.tier_holds.retain(|key, _| key.split('\0').next() != Some(scope.as_str()));
+                }
+            }
             // 每次派发只公开本次选择，避免携带其它会话的模型清单。
             models.clear();
             models.insert(candidate.model_id.clone(), candidate);
@@ -288,11 +315,16 @@ impl GatewayTarget {
         }
     }
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct SelectorState {
     cursors: HashMap<String, u64>,
     speeds: HashMap<String, (f64, i64)>,
     pinned: HashMap<String, (String, String)>,
+    /// CR-161：平滑加权轮询（SWRR）按 scope 维护各成员当前权重。
+    weighted_currents: HashMap<String, HashMap<String, i64>>,
+    /// CR-161：会话防抖滞回状态（key = session:group:protocol → (held_tier, remaining_turns, updated_ms)）。
+    tier_holds: HashMap<String, (String, u8, i64)>,
+    pool_fingerprints: HashMap<String, String>,
 }
 fn selector_state() -> &'static Mutex<SelectorState> {
     static STATE: OnceLock<Mutex<SelectorState>> = OnceLock::new();
@@ -304,10 +336,19 @@ fn gateways() -> &'static Mutex<HashMap<String, GatewayTarget>> {
 }
 
 fn supersede_subagent(
-    map: &mut HashMap<String, GatewayTarget>, parent: &str, agent: &str, generation: u64,
+    map: &mut HashMap<String, GatewayTarget>,
+    parent: &str,
+    agent: &str,
+    generation: u64,
 ) -> Result<(), String> {
     for target in map.values() {
-        if let RouteOwner::CliSubagent { parent_session_id, agent_id, run_generation, .. } = &target.owner {
+        if let RouteOwner::CliSubagent {
+            parent_session_id,
+            agent_id,
+            run_generation,
+            ..
+        } = &target.owner
+        {
             if parent_session_id == parent && agent_id == agent && *run_generation >= generation {
                 return Err("子智能体执行代次已存在或过期".into());
             }
@@ -324,22 +365,35 @@ fn supersede_subagent(
 fn watch_subagent_cancel(target: &GatewayTarget) -> Result<(), String> {
     if matches!(target.owner, RouteOwner::CliSubagent { .. }) {
         let watched = target.clone();
-        std::thread::Builder::new().name("subagent-route-cancel".into()).spawn(move || {
-            while !watched.stopped.load(Ordering::SeqCst) {
-                if watched.owner.cancelled() { watched.stop(); break; }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-        }).map_err(|_| { target.stop(); "无法启动子智能体路由取消监听" })?;
+        std::thread::Builder::new()
+            .name("subagent-route-cancel".into())
+            .spawn(move || {
+                while !watched.stopped.load(Ordering::SeqCst) {
+                    if watched.owner.cancelled() {
+                        watched.stop();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            })
+            .map_err(|_| {
+                target.stop();
+                "无法启动子智能体路由取消监听"
+            })?;
     }
     Ok(())
 }
 pub(crate) fn cancel_session(session: &str) {
+    if let Ok(mut state) = selector_state().lock() {
+        state.tier_holds.retain(|key, _| key.split('\0').next() != Some(session));
+    }
     if let Ok(map) = gateways().lock() {
         for (key, target) in map.iter() {
             if key == session {
                 target.cancelled.store(true, Ordering::SeqCst);
                 target.generation.fetch_add(1, Ordering::SeqCst);
-            } else if matches!(&target.owner, RouteOwner::CliSubagent { parent_session_id, .. } if parent_session_id == session) {
+            } else if matches!(&target.owner, RouteOwner::CliSubagent { parent_session_id, .. } if parent_session_id == session)
+            {
                 target.stop();
             }
         }
@@ -359,7 +413,13 @@ pub(crate) fn endpoint_for_session(
     if map.len() >= 128 {
         return Err("本地路由会话数量已达上限，请稍后重试".into());
     }
-    let target = start_gateway(app, session, session, RouteOwner::ChatSession(session.into()), 0)?;
+    let target = start_gateway(
+        app,
+        session,
+        session,
+        RouteOwner::ChatSession(session.into()),
+        0,
+    )?;
     map.insert(session.to_string(), target.clone());
     Ok(target)
 }
@@ -375,22 +435,35 @@ pub(crate) fn endpoint_for_subagent(
         return Err("子智能体路由缺少父会话、代理或执行代次".into());
     }
     let owner = RouteOwner::CliSubagent {
-        parent_session_id: parent_session_id.into(), agent_id: agent_id.into(),
-        run_generation: generation, cancel: cancel.clone(),
+        parent_session_id: parent_session_id.into(),
+        agent_id: agent_id.into(),
+        run_generation: generation,
+        cancel: cancel.clone(),
     };
-    if owner.cancelled() { return Err("子智能体发送已停止".into()); }
+    if owner.cancelled() {
+        return Err("子智能体发送已停止".into());
+    }
     let registry_key = format!("subagent\0{parent_session_id}\0{agent_id}\0{generation}");
     let mut map = gateways().lock().map_err(|_| "模型路由入口不可用")?;
     supersede_subagent(&mut map, parent_session_id, agent_id, generation)?;
-    if map.len() >= 128 { return Err("本地路由会话数量已达上限，请稍后重试".into()); }
+    if map.len() >= 128 {
+        return Err("本地路由会话数量已达上限，请稍后重试".into());
+    }
     let target = start_gateway(app, &registry_key, agent_id, owner, generation)?;
     map.insert(registry_key.clone(), target.clone());
-    let lease = SubagentRouteLease { registry_key, target: target.clone() };
+    let lease = SubagentRouteLease {
+        registry_key,
+        target: target.clone(),
+    };
     Ok((target, lease))
 }
 
 fn start_gateway(
-    app: tauri::AppHandle, registry_key: &str, pin_session: &str, owner: RouteOwner, generation: u64,
+    app: tauri::AppHandle,
+    registry_key: &str,
+    pin_session: &str,
+    owner: RouteOwner,
+    generation: u64,
 ) -> Result<GatewayTarget, String> {
     let server = tiny_http::Server::http("127.0.0.1:0").map_err(|_| "无法启动本地模型路由入口")?;
     let internal = server.server_addr().to_ip().ok_or("本地路由地址不可用")?;
@@ -425,7 +498,8 @@ fn start_gateway(
                     }
                     Ok(None)
                         if idle.elapsed() < Duration::from_secs(600)
-                            || matches!(shared.owner, RouteOwner::CliSubagent { .. }) && !shared.owner.cancelled()
+                            || matches!(shared.owner, RouteOwner::CliSubagent { .. })
+                                && !shared.owner.cancelled()
                             || crate::commands::chat::is_running(&key) =>
                     {
                         continue
@@ -440,16 +514,19 @@ fn start_gateway(
                 }
             }
         })
-        .map_err(|_| { target.stop(); "无法启动模型路由线程" })?;
+        .map_err(|_| {
+            target.stop();
+            "无法启动模型路由线程"
+        })?;
     Ok(target)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeedSample {
-    provider_id: String,
-    model_id: String,
-    tokens_per_second: f64,
-    measured_at: i64,
+    pub(crate) provider_id: String,
+    pub(crate) model_id: String,
+    pub(crate) tokens_per_second: f64,
+    pub(crate) measured_at: i64,
 }
 #[tauri::command]
 pub fn model_routing_speeds() -> Vec<SpeedSample> {
@@ -554,21 +631,33 @@ fn serve_with<G, M>(
         .next()
         .unwrap_or_default()
         .to_string();
-    if cancelled() { respond_error(request, 499, "发送已停止"); return; }
+    if cancelled() {
+        respond_error(request, 499, "发送已停止");
+        return;
+    }
     if request.method() == &tiny_http::Method::Get && path == "/v1/models" {
         let models = target.models.lock().unwrap_or_else(|e| e.into_inner());
-        let data: Vec<_> = models.values().map(|m| json!({
-            "id":m.model_id,"object":"model","owned_by":"nestcraft",
-            "name":m.display_name,"context_window":m.context_window.unwrap_or(32768),
-            "api_backend":"chat_completions"
-        })).collect();
-        let response = tiny_http::Response::from_string(json!({"object":"list","data":data}).to_string())
-            .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap());
+        let data: Vec<_> = models
+            .values()
+            .map(|m| {
+                json!({
+                    "id":m.model_id,"object":"model","owned_by":"nestcraft",
+                    "name":m.display_name,"context_window":m.context_window.unwrap_or(32768),
+                    "api_backend":"chat_completions"
+                })
+            })
+            .collect();
+        let response =
+            tiny_http::Response::from_string(json!({"object":"list","data":data}).to_string())
+                .with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
+                );
         let _ = request.respond(response);
         return;
     }
     if request.method() != &tiny_http::Method::Post {
-        respond_error(request, 405, "只接受模型请求与模型目录读取"); return;
+        respond_error(request, 405, "只接受模型请求与模型目录读取");
+        return;
     }
     let protocol = match path.as_str() {
         "/v1/messages" => "anthropic",
@@ -597,7 +686,12 @@ fn serve_with<G, M>(
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if target.models.lock().map(|models| !models.is_empty() && !models.contains_key(selected)).unwrap_or(true) {
+    if target
+        .models
+        .lock()
+        .map(|models| !models.is_empty() && !models.contains_key(selected))
+        .unwrap_or(true)
+    {
         respond_error(request, 400, "本次派发未授权该路由模型");
         return;
     }
@@ -609,8 +703,28 @@ fn serve_with<G, M>(
             return;
         }
     };
-    let pin = pin_key(session, &group.id, protocol);
-    let mut attempts = order_members(&group, &candidates, crate::models::now_ms());
+    let candidates: Vec<_> = candidates.into_iter().filter(|(member, _)| {
+        providers.iter().find(|p| p.id == member.provider_id).is_some_and(|p| {
+            !((p.api_mode == "Chat" && path.ends_with("/responses"))
+                || (p.api_mode == "Responses" && path.ends_with("/chat/completions")))
+        })
+    }).collect();
+    let pin = pin_key(&target.owner.state_scope(session), &group.id, protocol);
+    let now = crate::models::now_ms();
+    let mut attempts = if has_private_resume(&payload) {
+        order_members(&group, &candidates, now)
+    } else {
+        order_members_for_payload(
+            &group,
+            &candidates,
+            &providers,
+            &payload,
+            protocol,
+            &pin,
+            now,
+            &member_resolver,
+        )
+    };
     if has_private_resume(&payload) {
         let previous = selector_state()
             .lock()
@@ -657,11 +771,16 @@ fn serve_with<G, M>(
             failures += 1;
             continue;
         }
-        let (endpoint, secret, extra) = match member_resolver(provider, &member.model_id, protocol) {
+        let credential_api = if protocol == "anthropic" { "anthropic" }
+            else if path.ends_with("/responses") { "openai-responses" } else { "openai-chat" };
+        let (endpoint, secret, extra) = match member_resolver(provider, &member.model_id, credential_api)
+        {
             Ok(value) => value,
             Err(reason) => {
                 failures += 1;
-                if configuration_failures.len() < 4 { configuration_failures.push(reason); }
+                if configuration_failures.len() < 4 {
+                    configuration_failures.push(reason);
+                }
                 continue;
             }
         };
@@ -692,6 +811,7 @@ fn serve_with<G, M>(
         // 每次从原始请求克隆：只替换远端模型 ID，不裁剪历史、引用或工具结果。
         let mut outgoing = payload.clone();
         outgoing["model"] = json!(candidate.model_id);
+        if group.is_tiered() { apply_tier_effort(&mut outgoing, &candidate, protocol); }
         let builder = upstream_request(&url, protocol, &secret, &extra, request.headers());
         match builder.send_bytes(&serde_json::to_vec(&outgoing).unwrap_or_default()) {
             Ok(upstream) => {
@@ -791,8 +911,14 @@ fn serve_with<G, M>(
         respond_error(
             request,
             503,
-            &format!("路由组的模型均不可用（{failures} 次尝试），请检查模型配置或稍后重试{}",
-                if configuration_failures.is_empty() { String::new() } else { format!("；{}", configuration_failures.join("；")) }),
+            &format!(
+                "路由组的模型均不可用（{failures} 次尝试），请检查模型配置或稍后重试{}",
+                if configuration_failures.is_empty() {
+                    String::new()
+                } else {
+                    format!("；{}", configuration_failures.join("；"))
+                }
+            ),
         );
     }
 }
@@ -818,17 +944,18 @@ fn resolve_group(
     let providers = crate::commands::providers::load_providers_inner(conn)?;
     let real = model_route::model_candidates_from(&providers);
     let candidates = group
-        .members
-        .iter()
+        .all_members()
+        .into_iter()
         .flat_map(|m| {
             real.iter()
-                .filter(move |c| {
+                .filter(|c| {
                     c.provider_id == m.provider_id
                         && c.model_id == m.model_id
                         && c.protocol == protocol
                 })
                 .cloned()
                 .map(|c| (m.clone(), c))
+                .collect::<Vec<_>>()
         })
         .collect();
     Ok((group, providers, candidates))
@@ -844,26 +971,401 @@ fn order_members(
 
 pub(crate) fn title_candidates(model: &str, protocol: &str) -> Result<Vec<ModelCandidate>, String> {
     let (group, _, candidates) = resolve_group(model, protocol)?;
-    Ok(order_members(&group, &candidates, crate::models::now_ms()).into_iter().map(|(_, candidate)| candidate).collect())
+    Ok(order_members(&group, &candidates, crate::models::now_ms())
+        .into_iter()
+        .map(|(_, candidate)| candidate)
+        .collect())
 }
+
+/// CR-161：从原始协议请求体中提取用于难度分层与条件规则的只读信号（不修改、不裁剪请求体）。
+fn extract_signals_from_payload(payload: &Value) -> model_routing::RouteSignalInput {
+    fn collect_text(v: &Value, out: &mut String, limit: usize) {
+        if out.len() >= limit {
+            return;
+        }
+        match v {
+            Value::String(s) => {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                for ch in s.chars() {
+                    if out.len() + ch.len_utf8() > limit {
+                        break;
+                    }
+                    out.push(ch);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect_text(item, out, limit);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str).is_some_and(|t| t == "tool_result" || t == "function_call_output") { return; }
+                if let Some(t) = map.get("text").or_else(|| map.get("content")) {
+                    collect_text(t, out, limit);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut prompt = String::new();
+    let mut recent_tool_errors: u32 = 0;
+    let mut count_recent_errors = true;
+    let failed_tool = |text: &str| {
+        serde_json::from_str::<Value>(text).ok().is_some_and(|v| {
+            v.get("is_error").and_then(Value::as_bool) == Some(true)
+                || v.get("error").is_some_and(|e| !e.is_null() && e != &Value::Bool(false))
+                || v.get("exit_code").and_then(Value::as_i64).is_some_and(|n| n != 0)
+        }) || text.contains("[exit code: 1]") || text.starts_with("Error:") || text.starts_with("error:")
+    };
+
+    if let Some(messages) = payload.get("messages").and_then(Value::as_array) {
+        for msg in messages.iter().rev() {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+            if prompt.is_empty() && role == "user" {
+                if let Some(content) = msg.get("content") {
+                    collect_text(content, &mut prompt, 8192);
+                }
+            }
+            if role == "tool" && count_recent_errors {
+                let text = msg.get("content").and_then(Value::as_str).unwrap_or("");
+                if failed_tool(text) {
+                    recent_tool_errors = recent_tool_errors.saturating_add(1);
+                } else { count_recent_errors = false; }
+            } else if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+                for block in blocks.iter().rev() {
+                    if count_recent_errors && block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                        if block.get("is_error").and_then(Value::as_bool) == Some(true) {
+                            recent_tool_errors = recent_tool_errors.saturating_add(1);
+                        } else { count_recent_errors = false; }
+                    }
+                }
+            }
+            if !prompt.is_empty() && recent_tool_errors >= 10 {
+                break;
+            }
+        }
+    } else if let Some(input) = payload.get("input") {
+        if let Some(items) = input.as_array() {
+            for item in items.iter().rev() {
+                let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+                let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+                if prompt.is_empty() && role == "user" {
+                    collect_text(item, &mut prompt, 8192);
+                }
+                if count_recent_errors && kind == "function_call_output" {
+                    let out_str = item
+                        .get("output")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if failed_tool(out_str) {
+                        recent_tool_errors = recent_tool_errors.saturating_add(1);
+                    } else { count_recent_errors = false; }
+                }
+            }
+        } else {
+            collect_text(input, &mut prompt, 8192);
+        }
+    }
+
+    let estimated_tokens = super::platform_agent::estimated_model_input(payload) as u64;
+    let has_image = contains_type(payload, &["image", "image_url", "input_image"]);
+    let has_tools = payload
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|t| !t.is_empty());
+
+    model_routing::RouteSignalInput {
+        prompt,
+        estimated_tokens,
+        has_image,
+        has_tools,
+        recent_tool_errors,
+    }
+}
+
+/// CR-161：可选低置信度轻量小模型裁判（显式开启且带超时保护；失败或超时静默回落本地默认档）。
+fn try_llm_judge_tier<M>(
+    group: &RouteGroup,
+    providers: &[Provider],
+    signals: &model_routing::RouteSignalInput,
+    member_resolver: &M,
+) -> Option<String>
+where
+    M: Fn(
+        &Provider,
+        &str,
+        &str,
+    ) -> Result<(crate::models::ProviderEndpoint, String, Vec<(String, String)>), String>,
+{
+    let judge = &group.classifier.llm_judge;
+    if !judge.enabled || judge.provider_id.trim().is_empty() || judge.model_id.trim().is_empty() {
+        return None;
+    }
+    let provider = providers
+        .iter()
+        .find(|p| p.id == judge.provider_id && !p.disabled)?;
+    let protocol = if provider.protocol.to_ascii_lowercase().contains("anthropic") {
+        "anthropic"
+    } else {
+        "openai"
+    };
+    let credential_api = if protocol == "anthropic" { "anthropic" }
+        else if provider.api_mode == "Responses" { "openai-responses" } else { "openai-chat" };
+    let (endpoint, secret, extra) = member_resolver(provider, &judge.model_id, credential_api).ok()?;
+    let path = if protocol == "anthropic" {
+        "/v1/messages"
+    } else if provider.api_mode == "Responses" {
+        "/v1/responses"
+    } else {
+        "/v1/chat/completions"
+    };
+    let url = upstream_url(&endpoint.base_url, path).ok()?;
+    let snippet: String = signals.prompt.chars().take(600).collect();
+    let judge_prompt = format!(
+        "Classify the coding/AI task difficulty into exactly one word: low, medium, or high.\n\
+         Signals: estimated_tokens={}, has_image={}, has_tools={}, recent_tool_errors={}.\n\
+         User message:\n{}",
+        signals.estimated_tokens,
+        signals.has_image,
+        signals.has_tools,
+        signals.recent_tool_errors,
+        snippet
+    );
+    let body = if provider.api_mode == "Responses" && protocol != "anthropic" {
+        json!({"model":judge.model_id, "input":judge_prompt, "max_output_tokens":16})
+    } else { json!({
+        "model": judge.model_id,
+        "max_tokens": 12,
+        "temperature": 0,
+        "messages": [{"role": "user", "content": judge_prompt}]
+    }) };
+    let timeout = Duration::from_millis(judge.timeout_ms.clamp(500, 5000) as u64);
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .timeout_write(timeout)
+        .build();
+    let mut req = agent.post(&url).timeout(timeout).set("Content-Type", "application/json");
+    if protocol == "anthropic" {
+        req = req
+            .set("x-api-key", &secret)
+            .set("anthropic-version", "2023-06-01");
+    } else {
+        req = req.set("Authorization", &format!("Bearer {secret}"));
+    }
+    for (k, v) in extra {
+        if header_allowed(&k) {
+            req = req.set(&k, &v);
+        }
+    }
+    let resp = req.send_json(body).ok()?;
+    let mut bytes = Vec::new();
+    resp.into_reader().take(65537).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 65536 { return None; }
+    let val: Value = serde_json::from_slice(&bytes).ok()?;
+    let raw_text = if protocol == "anthropic" {
+        val.pointer("/content/0/text").and_then(Value::as_str)
+    } else if provider.api_mode == "Responses" {
+        val.pointer("/output/0/content/0/text").and_then(Value::as_str)
+    } else {
+        val.pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+    }?;
+    let lower = raw_text.trim().trim_matches('"').to_ascii_lowercase();
+    matches!(lower.as_str(), "high" | "low" | "medium").then_some(lower)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn order_members_for_payload<M>(
+    group: &RouteGroup,
+    candidates: &[(RouteMember, ModelCandidate)],
+    providers: &[Provider],
+    payload: &Value,
+    protocol: &str,
+    pin: &str,
+    now: i64,
+    member_resolver: &M,
+) -> Vec<(RouteMember, ModelCandidate)>
+where
+    M: Fn(
+        &Provider,
+        &str,
+        &str,
+    ) -> Result<(crate::models::ProviderEndpoint, String, Vec<(String, String)>), String>,
+{
+    if !group.is_tiered() {
+        return order_members(group, candidates, now);
+    }
+    let signals = extract_signals_from_payload(payload);
+    let mut eval = model_routing::evaluate_group_difficulty(group, &signals);
+
+    if eval.matched_rule_id.is_none()
+        && eval.ambiguous_fallback
+        && group.classifier.llm_judge.enabled
+    {
+        if let Some(judged_tier) = try_llm_judge_tier(group, providers, &signals, member_resolver) {
+            eval.tier = judged_tier;
+        }
+    }
+
+    let mut state = selector_state().lock().unwrap_or_else(|e| e.into_inner());
+    state
+        .tier_holds
+        .retain(|_, (_, _, updated)| now.saturating_sub(*updated) < SPEED_TTL);
+
+    let hold_turns = group.classifier.hold_turns_after_escalate;
+    if hold_turns > 0 {
+        if eval.tier == "high" {
+            state
+                .tier_holds
+                .insert(pin.to_string(), ("high".into(), hold_turns, now));
+        } else if let Some((held_tier, remaining, updated)) = state.tier_holds.get_mut(pin) {
+            if held_tier == "high" && *remaining > 0 {
+                eval.tier = "high".into();
+                *remaining = remaining.saturating_sub(1);
+                *updated = now;
+            }
+        }
+    }
+
+    let mut tier_order: Vec<&str> = vec![eval.tier.as_str()];
+    if group.fallback_policy.escalate_on_exhausted {
+        match eval.tier.as_str() {
+            "low" => {
+                tier_order.push("medium");
+                tier_order.push("high");
+            }
+            "medium" => tier_order.push("high"),
+            _ => {}
+        }
+    }
+    if group.fallback_policy.allow_downgrade && eval.tier == "high" {
+        tier_order.push("medium");
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+
+    let mut append_pool = |pool_members: &[RouteMember], strategy: &str, scope_suffix: &str| {
+        let matched: Vec<(RouteMember, ModelCandidate)> = pool_members
+            .iter()
+            .filter_map(|m| {
+                candidates
+                    .iter()
+                    .find(|(cm, _)| cm.same_model(m))
+                    .map(|(_, cand)| {
+                        let mut cand = cand.clone();
+                        cand.default_effort = if matches!(scope_suffix, "low" | "medium" | "high") {
+                            Some(group.tiers.pool(scope_suffix).default_effort.clone())
+                        } else { None };
+                        (m.clone(), cand)
+                    })
+            })
+            // 先排除硬约束不合格的成员，再计算轮转/权重，避免不合格成员占用负载份额。
+            .filter(|(_, cand)| {
+                let mut outgoing = payload.clone();
+                apply_tier_effort(&mut outgoing, cand, protocol);
+                payload_compatible(&outgoing, cand)
+            })
+            .collect();
+        let scope = format!("{}:{}:{}", group.id, protocol, scope_suffix);
+        let ordered = order_pool_with_state(&scope, strategy, &matched, now, &mut state);
+        for row in ordered {
+            let k = member_key(&row.0);
+            if seen.insert(k) {
+                result.push(row);
+            }
+        }
+    };
+
+    if let Some(pinned) = &eval.pinned_member {
+        append_pool(std::slice::from_ref(pinned), "order", "pin");
+    }
+    for tid in tier_order {
+        let pool = group.tiers.pool(tid);
+        append_pool(&pool.members, &pool.strategy, tid);
+    }
+    if !group.fallback_policy.fallback_members.is_empty() {
+        append_pool(&group.fallback_policy.fallback_members, "order", "fallback");
+    }
+    result
+}
+
 fn order_with_state(
     group: &RouteGroup,
     candidates: &[(RouteMember, ModelCandidate)],
     now: i64,
     state: &mut SelectorState,
 ) -> Vec<(RouteMember, ModelCandidate)> {
+    if candidates.len() < 2 {
+        return candidates.to_vec();
+    }
+    let scope = format!("{}:{}", group.id, candidates[0].1.protocol);
+    order_pool_with_state(&scope, &group.strategy, candidates, now, state)
+}
+
+fn order_pool_with_state(
+    scope: &str,
+    strategy: &str,
+    candidates: &[(RouteMember, ModelCandidate)],
+    now: i64,
+    state: &mut SelectorState,
+) -> Vec<(RouteMember, ModelCandidate)> {
     let mut rows = candidates.to_vec();
+    let fingerprint = rows.iter().map(|(m, _)| format!("{}:{}", member_key(m), m.weight)).collect::<Vec<_>>().join("|");
+    if state.pool_fingerprints.get(scope) != Some(&fingerprint) {
+        state.pool_fingerprints.insert(scope.into(), fingerprint);
+        state.cursors.remove(scope);
+        state.weighted_currents.remove(scope);
+    }
     if rows.len() < 2 {
         return rows;
     }
-    let scope = format!("{}:{}", group.id, rows[0].1.protocol);
-    let cursor = state.cursors.entry(scope).or_default();
+    let cursor = state.cursors.entry(scope.to_string()).or_default();
     let start = *cursor;
     *cursor = cursor.saturating_add(1);
-    match group.strategy.as_str() {
+    match strategy {
         "rotate" => {
             let len = rows.len();
             rows.rotate_left(start as usize % len);
+        }
+        "weight" => {
+            // 平滑加权轮询（SWRR）：按成员权重 1～100 选出本轮首选，其余按权重降序作为回退链。
+            let currents = state
+                .weighted_currents
+                .entry(scope.to_string())
+                .or_default();
+            currents.retain(|key, _| rows.iter().any(|(m, _)| member_key(m) == *key));
+            let total_weight: i64 = rows
+                .iter()
+                .map(|(m, _)| i64::from(m.weight.clamp(1, 100)))
+                .sum();
+            let mut best_idx = 0usize;
+            let mut best_val = i64::MIN;
+            for (idx, (m, _)) in rows.iter().enumerate() {
+                let key = member_key(m);
+                let w = i64::from(m.weight.clamp(1, 100));
+                let entry = currents.entry(key).or_insert(0);
+                *entry += w;
+                if *entry > best_val {
+                    best_val = *entry;
+                    best_idx = idx;
+                }
+            }
+            let chosen_key = member_key(&rows[best_idx].0);
+            if let Some(v) = currents.get_mut(&chosen_key) {
+                *v -= total_weight;
+            }
+            let primary = rows.remove(best_idx);
+            rows.sort_by(|a, b| b.0.weight.cmp(&a.0.weight));
+            rows.insert(0, primary);
         }
         "speed" => {
             let speed = |m: &RouteMember| {
@@ -901,7 +1403,21 @@ fn order_with_state(
     }
     rows
 }
-fn payload_compatible(payload: &Value, candidate: &ModelCandidate) -> bool {
+
+/// 试算复用相同排序算法，克隆调度状态，不推进真实游标、权重或采样计数。
+pub(crate) fn preview_pool_order(
+    scope: &str, strategy: &str, candidates: &[(RouteMember, ModelCandidate)],
+    speeds: &[SpeedSample],
+) -> Vec<(RouteMember, ModelCandidate)> {
+    let mut snapshot = selector_state().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for sample in speeds {
+        snapshot.speeds.insert(format!("{}\0{}", sample.provider_id, sample.model_id),
+            (sample.tokens_per_second, sample.measured_at));
+    }
+    order_pool_with_state(scope, strategy, candidates, crate::models::now_ms(), &mut snapshot)
+}
+
+pub(crate) fn payload_compatible(payload: &Value, candidate: &ModelCandidate) -> bool {
     let output = payload
         .get("max_tokens")
         .or_else(|| payload.get("max_completion_tokens"))
@@ -909,7 +1425,7 @@ fn payload_compatible(payload: &Value, candidate: &ModelCandidate) -> bool {
         .and_then(Value::as_u64)
         .unwrap_or(4096);
     let input = super::platform_agent::estimated_model_input(payload) as u64;
-    if input.saturating_add(output)
+    if input.saturating_mul(11).div_ceil(10).saturating_add(output)
         > candidate.context_window.filter(|n| *n > 0).unwrap_or(32768) as u64
         || candidate
             .max_tokens
@@ -945,6 +1461,22 @@ fn payload_compatible(payload: &Value, candidate: &ModelCandidate) -> bool {
         return false;
     }
     true
+}
+
+/// 只应用本档建议，保留客户端显式思考设置与私有续接；不支持建议档位则保持模型默认。
+pub(crate) fn apply_tier_effort(payload: &mut Value, candidate: &ModelCandidate, protocol: &str) {
+    if has_private_resume(payload) || payload.get("reasoning_effort").is_some()
+        || payload.get("reasoning").is_some() || payload.get("thinking").is_some() { return; }
+    let Some(level) = candidate.default_effort.as_deref().filter(|s| !s.is_empty()) else { return; };
+    let Some(Some(wire)) = candidate.efforts.get(level) else { return; };
+    if protocol == "anthropic" {
+        let budget = match level { "minimal" => 1024, "low" => 2048, "medium" => 8192, "high" => 16384, "xhigh" | "max" => 32768, _ => return };
+        if payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(4096) > budget {
+            payload["thinking"] = json!({"type":"enabled", "budget_tokens":budget});
+        }
+    } else if payload.get("input").is_some() {
+        payload["reasoning"] = json!({"effort":wire});
+    } else { payload["reasoning_effort"] = json!(wire); }
 }
 fn contains_type(value: &Value, types: &[&str]) -> bool {
     match value {
@@ -992,13 +1524,13 @@ fn resolve_member(
     ),
     String,
 > {
-    let cli = if protocol == "anthropic" {
-        "claude"
-    } else {
-        "codex"
+    let api = match protocol {
+        "anthropic" => model_route::ModelApi::AnthropicMessages,
+        "openai-chat" => model_route::ModelApi::OpenaiChatCompletions,
+        _ => model_route::ModelApi::OpenaiResponses,
     };
     let route =
-        model_route::resolve_for_cli(std::slice::from_ref(provider), &provider.id, cli, model)?;
+        model_route::resolve_for_model_api(std::slice::from_ref(provider), &provider.id, api, model)?;
     let key_ref =
         crate::commands::providers::key_secret_ref_for_routing(&provider.id, &route.key.id)?;
     let secret = dispatch::read_secret(app, &key_ref)
@@ -1377,6 +1909,7 @@ mod tests {
             RouteMember {
                 provider_id: id.into(),
                 model_id: format!("m-{id}"),
+                weight: 100,
             },
             ModelCandidate {
                 provider_id: id.into(),
@@ -1397,9 +1930,15 @@ mod tests {
         RouteGroup {
             id: format!("route-{}", uuid::Uuid::new_v4()),
             name: "测试组".into(),
+            description: String::new(),
             enabled: true,
+            mode: "flat".into(),
             strategy: strategy.into(),
             members: rows.iter().map(|r| r.0.clone()).collect(),
+            tiers: model_routing::RouteTiers::default(),
+            fallback_policy: model_routing::RouteFallbackPolicy::default(),
+            classifier: model_routing::RouteClassifierConfig::default(),
+            rules: Vec::new(),
         }
     }
     fn event(v: Value) -> String {
@@ -1722,19 +2261,25 @@ mod tests {
         candidate.context_window = Some(32768);
         candidate.vision = true;
         let data = "AAAA".repeat(65536);
-        let openai=json!({"messages":[{"role":"user","content":[
+        let openai = json!({"messages":[{"role":"user","content":[
             {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{data}")}}
         ]}]});
-        let anthropic=json!({"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"read-image",
+        let anthropic = json!({"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"read-image",
             "content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}]}]}]});
-        for payload in [openai,anthropic] {
-            assert!(payload_compatible(&payload,&candidate));
-            candidate.vision=false;
-            assert!(!payload_compatible(&payload,&candidate));
-            candidate.vision=true;
+        for payload in [openai, anthropic] {
+            assert!(payload_compatible(&payload, &candidate));
+            candidate.vision = false;
+            assert!(!payload_compatible(&payload, &candidate));
+            candidate.vision = true;
         }
-        assert!(!payload_compatible(&json!({"messages":[{"role":"user","content":data}]}),&candidate));
-        assert!(!payload_compatible(&json!({"messages":[],"tools":[{"schema":{"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}}]}),&candidate));
+        assert!(!payload_compatible(
+            &json!({"messages":[{"role":"user","content":data}]}),
+            &candidate
+        ));
+        assert!(!payload_compatible(
+            &json!({"messages":[],"tools":[{"schema":{"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}}]}),
+            &candidate
+        ));
     }
     #[test]
     fn url_auth_and_json_validation_are_safe() {
@@ -2019,12 +2564,25 @@ mod tests {
         assert!(state.disconnected());
     }
 
-    fn child_target(parent: &str, agent: &str, generation: u64, cancel: tokio::sync::watch::Receiver<bool>) -> GatewayTarget {
+    fn child_target(
+        parent: &str,
+        agent: &str,
+        generation: u64,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> GatewayTarget {
         GatewayTarget {
-            base_url: "http://127.0.0.1:1/v1".into(), token: uuid::Uuid::new_v4().to_string(),
-            generation: Arc::new(AtomicU64::new(generation)), cancelled: Arc::new(AtomicBool::new(false)),
-            owner: RouteOwner::CliSubagent { parent_session_id: parent.into(), agent_id: agent.into(), run_generation: generation, cancel },
-            stopped: Arc::new(AtomicBool::new(false)), models: Arc::new(Mutex::new(HashMap::new())),
+            base_url: "http://127.0.0.1:1/v1".into(),
+            token: uuid::Uuid::new_v4().to_string(),
+            generation: Arc::new(AtomicU64::new(generation)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            owner: RouteOwner::CliSubagent {
+                parent_session_id: parent.into(),
+                agent_id: agent.into(),
+                run_generation: generation,
+                cancel,
+            },
+            stopped: Arc::new(AtomicBool::new(false)),
+            models: Arc::new(Mutex::new(HashMap::new())),
             connections: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -2036,10 +2594,16 @@ mod tests {
         let first = child_target("fixture-parent", "fixture-child-a", 1, first_rx);
         let other = child_target("fixture-parent", "fixture-child-b", 1, other_rx);
         assert!(!crate::commands::chat::is_running("fixture-child-a"));
-        assert!(!first.owner.cancelled()); assert!(first.owner.needs_connection());
+        assert!(!first.owner.cancelled());
+        assert!(first.owner.needs_connection());
         watch_subagent_cancel(&first).unwrap();
         first_tx.send(true).unwrap();
-        for _ in 0..30 { if first.stopped.load(Ordering::SeqCst) { break; } std::thread::sleep(Duration::from_millis(10)); }
+        for _ in 0..30 {
+            if first.stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(first.stopped.load(Ordering::SeqCst));
         assert_eq!(first.generation.load(Ordering::SeqCst), 2);
         assert!(!other.owner.cancelled() && !other.stopped.load(Ordering::SeqCst));
@@ -2054,31 +2618,47 @@ mod tests {
         let first = child_target(&parent, "a", 1, first_rx);
         let next = child_target(&parent, "a", 2, next_rx);
         let sibling = child_target(&parent, "b", 1, sibling_rx);
-        let first_key = format!("{parent}-first"); let next_key = format!("{parent}-next"); let sibling_key = format!("{parent}-sibling");
+        let first_key = format!("{parent}-first");
+        let next_key = format!("{parent}-next");
+        let sibling_key = format!("{parent}-sibling");
         {
             let mut map = gateways().lock().unwrap();
-            map.insert(first_key.clone(), first.clone()); map.insert(sibling_key.clone(), sibling.clone());
+            map.insert(first_key.clone(), first.clone());
+            map.insert(sibling_key.clone(), sibling.clone());
             assert!(supersede_subagent(&mut map, &parent, "a", 1).is_err());
             supersede_subagent(&mut map, &parent, "a", 2).unwrap();
             assert!(first.stopped.load(Ordering::SeqCst));
             assert!(!sibling.stopped.load(Ordering::SeqCst));
             map.insert(next_key.clone(), next.clone());
         }
-        drop(SubagentRouteLease { registry_key: first_key, target: first });
+        drop(SubagentRouteLease {
+            registry_key: first_key,
+            target: first,
+        });
         assert!(!next.stopped.load(Ordering::SeqCst));
         cancel_session(&parent);
         assert!(next.stopped.load(Ordering::SeqCst) && sibling.stopped.load(Ordering::SeqCst));
-        let mut map = gateways().lock().unwrap(); map.remove(&next_key); map.remove(&sibling_key);
+        let mut map = gateways().lock().unwrap();
+        map.remove(&next_key);
+        map.remove(&sibling_key);
     }
 
     #[test]
     fn cr122_closed_cancel_channel_fails_closed_and_lease_cleans_registry() {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let target = child_target("parent", "child", 3, rx);
-        assert!(!target.owner.cancelled()); drop(tx); assert!(target.owner.cancelled());
+        assert!(!target.owner.cancelled());
+        drop(tx);
+        assert!(target.owner.cancelled());
         let key = format!("cr122-lease-{}", uuid::Uuid::new_v4());
-        gateways().lock().unwrap().insert(key.clone(), target.clone());
-        drop(SubagentRouteLease { registry_key: key.clone(), target: target.clone() });
+        gateways()
+            .lock()
+            .unwrap()
+            .insert(key.clone(), target.clone());
+        drop(SubagentRouteLease {
+            registry_key: key.clone(),
+            target: target.clone(),
+        });
         assert!(!gateways().lock().unwrap().contains_key(&key));
         assert!(target.stopped.load(Ordering::SeqCst));
     }
@@ -2089,11 +2669,24 @@ mod tests {
         let mut first = Mock::start(429, "busy".into(), None);
         let mut second = Mock::start(200, stream(), None);
         let rows = vec![row("child-a"), row("child-b")];
-        let owner = RouteOwner::CliSubagent { parent_session_id:"parent".into(), agent_id:"isolated-test".into(), run_generation:1, cancel };
-        let (status, body) = run_gateway_owned(group("order", &rows), rows,
-            vec![first.url.clone(), second.url.clone()], json!({"messages":[],"stream":true}), Arc::new(AtomicU64::new(1)), owner);
-        assert_eq!(status, 200); assert!(body.contains("完成"));
-        first.join(); second.join();
+        let owner = RouteOwner::CliSubagent {
+            parent_session_id: "parent".into(),
+            agent_id: "isolated-test".into(),
+            run_generation: 1,
+            cancel,
+        };
+        let (status, body) = run_gateway_owned(
+            group("order", &rows),
+            rows,
+            vec![first.url.clone(), second.url.clone()],
+            json!({"messages":[],"stream":true}),
+            Arc::new(AtomicU64::new(1)),
+            owner,
+        );
+        assert_eq!(status, 200);
+        assert!(body.contains("完成"));
+        first.join();
+        second.join();
         assert_eq!(first.received.lock().unwrap().len(), 1);
         assert_eq!(second.received.lock().unwrap().len(), 1);
     }
@@ -2106,19 +2699,41 @@ mod tests {
         // 此测试直接使用tiny_http，连接隔离另由真实front测试覆盖。
         target.owner = RouteOwner::Fixture;
         target.base_url = format!("http://{}/v1", server.server_addr());
-        let mut candidate = row("catalog").1; candidate.model_id = "route-catalog::openai".into();
+        let mut candidate = row("catalog").1;
+        candidate.model_id = "route-catalog::openai".into();
         target.register_model(candidate);
-        let base = target.base_url.clone(); let token = target.token.clone();
+        let base = target.base_url.clone();
+        let token = target.token.clone();
         let worker = std::thread::spawn(move || {
             for _ in 0..3 {
-                let request = server.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
-                serve_with(request, "catalog", &target, |_, _| panic!("目录或未授权模型不得解析真实成员"), |_, _, _| panic!("目录不得读取密钥"));
+                let request = server
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                    .unwrap();
+                serve_with(
+                    request,
+                    "catalog",
+                    &target,
+                    |_, _| panic!("目录或未授权模型不得解析真实成员"),
+                    |_, _, _| panic!("目录不得读取密钥"),
+                );
             }
         });
-        assert!(matches!(ureq::get(&format!("{base}/models")).call(), Err(ureq::Error::Status(401, _))));
-        let data: Value = ureq::get(&format!("{base}/models")).set("Authorization", &format!("Bearer {token}")).call().unwrap().into_json().unwrap();
-        assert_eq!(data["data"][0]["id"], "route-catalog::openai"); assert_eq!(data["data"].as_array().unwrap().len(), 1);
-        let response = ureq::post(&format!("{base}/chat/completions")).set("Authorization", &format!("Bearer {token}")).send_json(json!({"model":"grok-4.6","messages":[]}));
+        assert!(matches!(
+            ureq::get(&format!("{base}/models")).call(),
+            Err(ureq::Error::Status(401, _))
+        ));
+        let data: Value = ureq::get(&format!("{base}/models"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(data["data"][0]["id"], "route-catalog::openai");
+        assert_eq!(data["data"].as_array().unwrap().len(), 1);
+        let response = ureq::post(&format!("{base}/chat/completions"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(json!({"model":"grok-4.6","messages":[]}));
         assert!(matches!(response, Err(ureq::Error::Status(400, _))));
         worker.join().unwrap();
     }
@@ -2128,19 +2743,34 @@ mod tests {
     #[ignore = "需设置 CR122_GROK_BIN 指向本机真实 Grok CLI"]
     fn cr122_real_grok_uses_virtual_route_and_fails_over_inside_gateway() {
         let binary = std::env::var("CR122_GROK_BIN").expect("CR122_GROK_BIN");
-        let directory = std::env::temp_dir().join(format!("cr122-grok-gateway-{}", uuid::Uuid::new_v4()));
+        let directory =
+            std::env::temp_dir().join(format!("cr122-grok-gateway-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(directory.join("work")).unwrap();
         let first = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let second = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let mut rows = vec![row("grok-first"), row("grok-second")];
-        for (_, candidate) in &mut rows { candidate.context_window=Some(1000000); candidate.max_tokens=Some(64000); }
-        let mut group = group("order", &rows); group.id = "route-cr122-real".into();
-        let providers = vec![fixture_provider(&rows[0].0.provider_id, &format!("http://{}", first.server_addr())), fixture_provider(&rows[1].0.provider_id, &format!("http://{}", second.server_addr()))];
+        for (_, candidate) in &mut rows {
+            candidate.context_window = Some(1000000);
+            candidate.max_tokens = Some(64000);
+        }
+        let mut group = group("order", &rows);
+        group.id = "route-cr122-real".into();
+        let providers = vec![
+            fixture_provider(
+                &rows[0].0.provider_id,
+                &format!("http://{}", first.server_addr()),
+            ),
+            fixture_provider(
+                &rows[1].0.provider_id,
+                &format!("http://{}", second.server_addr()),
+            ),
+        ];
         let captures = Arc::new(Mutex::new(Vec::<Value>::new()));
         let stop_upstream = Arc::new(AtomicBool::new(false));
         let mut upstream_threads = vec![];
         for (index, server) in [first, second].into_iter().enumerate() {
-            let capture = captures.clone(); let stop = stop_upstream.clone();
+            let capture = captures.clone();
+            let stop = stop_upstream.clone();
             upstream_threads.push(std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     let Some(mut request) = server.recv_timeout(Duration::from_millis(25)).unwrap() else { continue };
@@ -2162,46 +2792,329 @@ mod tests {
         let mut target = child_target("isolated-parent", "isolated-grok", 1, cancel);
         target.base_url = format!("http://{}/v1", front.local_addr().unwrap());
         let model = "route-cr122-real::openai";
-        let mut candidate = rows[0].1.clone(); candidate.model_id = model.into(); candidate.context_window=Some(1000000); candidate.max_tokens=Some(64000);
+        let mut candidate = rows[0].1.clone();
+        candidate.model_id = model.into();
+        candidate.context_window = Some(1000000);
+        candidate.max_tokens = Some(64000);
         target.register_model(candidate);
-        start_connection_front(front, internal.server_addr().to_ip().unwrap(), target.connections.clone(), target.stopped.clone()).unwrap();
+        start_connection_front(
+            front,
+            internal.server_addr().to_ip().unwrap(),
+            target.connections.clone(),
+            target.stopped.clone(),
+        )
+        .unwrap();
         watch_subagent_cancel(&target).unwrap();
-        let shared=target.clone();
-        let gateway=std::thread::spawn(move || {
+        let shared = target.clone();
+        let gateway = std::thread::spawn(move || {
             while !shared.stopped.load(Ordering::SeqCst) {
-                let Some(request)=internal.recv_timeout(Duration::from_millis(25)).unwrap() else { continue };
-                serve_with(request,"isolated-grok",&shared,|selected,protocol|{
-                    assert_eq!(model_routing::parse_model_id(selected,protocol).unwrap(),group.id);
-                    Ok((group.clone(),providers.clone(),rows.clone()))
-                },|p,_,_|Ok((p.endpoints[0].clone(),"fixture-not-real".into(),vec![])));
+                let Some(request) = internal.recv_timeout(Duration::from_millis(25)).unwrap()
+                else {
+                    continue;
+                };
+                serve_with(
+                    request,
+                    "isolated-grok",
+                    &shared,
+                    |selected, protocol| {
+                        assert_eq!(
+                            model_routing::parse_model_id(selected, protocol).unwrap(),
+                            group.id
+                        );
+                        Ok((group.clone(), providers.clone(), rows.clone()))
+                    },
+                    |p, _, _| Ok((p.endpoints[0].clone(), "fixture-not-real".into(), vec![])),
+                );
             }
         });
         let config=format!("[features]\ntelemetry=false\n[model.\"{model}\"]\nmodel=\"{model}\"\nbase_url=\"{}\"\nenv_key=\"XAI_API_KEY\"\napi_backend=\"chat_completions\"\ncontext_window=1000000\nmax_completion_tokens=64000\n",target.base_url);
-        std::fs::write(directory.join("config.toml"),config).unwrap();
-        let stdout=std::fs::File::create(directory.join("stdout.jsonl")).unwrap();
-        let stderr=std::fs::File::create(directory.join("stderr.log")).unwrap();
-        let mut command=std::process::Command::new(binary);
-        command.args(["--output-format","streaming-json","--model",model]).current_dir(directory.join("work"))
-            .stdin(std::process::Stdio::piped()).stdout(stdout).stderr(stderr);
-        for (key,_) in std::env::vars() { if ["GROK_","XAI_","OPENAI_","ANTHROPIC_","CLAUDE_","CODEX_"].iter().any(|p|key.starts_with(p)) { command.env_remove(key); } }
-        command.env("GROK_HOME",&directory).env("USERPROFILE",&directory).env("GROK_NO_AUTO_UPDATE","1")
-            .env("GROK_XAI_API_BASE_URL",&target.base_url).env("GROK_MODELS_BASE_URL",&target.base_url)
-            .env("GROK_MODELS_LIST_URL",format!("{}/models",target.base_url)).env("XAI_API_KEY",&target.token)
-            .env("HTTP_PROXY","http://127.0.0.1:1").env("HTTPS_PROXY","http://127.0.0.1:1").env("ALL_PROXY","http://127.0.0.1:1").env("NO_PROXY","127.0.0.1,localhost");
-        for vendor in ["CLAUDE","CURSOR","CODEX"] { for cell in ["SKILLS","RULES","AGENTS","MCPS","HOOKS","SESSIONS"] { command.env(format!("GROK_{vendor}_{cell}_ENABLED"),"false"); } }
-        #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
-        let mut child=command.spawn().unwrap(); child.stdin.take().unwrap().write_all(b"Reply with RANDOM_NUMBER=7 only. No tools.").unwrap();
-        let deadline=Instant::now()+Duration::from_secs(55);
-        let status=loop { if let Some(status)=child.try_wait().unwrap(){break Some(status);} if Instant::now()>deadline { let _=child.kill(); let _=child.wait(); break None; } std::thread::sleep(Duration::from_millis(100)); };
-        let _=tx.send(true); target.stop(); stop_upstream.store(true,Ordering::SeqCst);
-        gateway.join().unwrap(); for thread in upstream_threads { thread.join().unwrap(); }
-        let stdout=std::fs::read_to_string(directory.join("stdout.jsonl")).unwrap();
-        let calls=captures.lock().unwrap();
-        std::fs::write(directory.join("calls.json"),serde_json::to_string_pretty(&*calls).unwrap()).unwrap();
-        eprintln!("CR122_GROK_EVIDENCE={}",directory.display());
-        assert!(status.is_some_and(|s|s.success()),"真实CLI失败，见隔离stderr"); assert!(stdout.contains("RANDOM_NUMBER=7"));
-        assert!(calls.len()>=2 && calls[0]["member"]==0 && calls[1]["member"]==1);
-        assert!(calls.iter().all(|c| c["body"]["model"]=="m-grok-first" || c["body"]["model"]=="m-grok-second"));
-        let mut a=calls[0]["body"].clone(); let mut b=calls[1]["body"].clone(); a.as_object_mut().unwrap().remove("model");b.as_object_mut().unwrap().remove("model");assert_eq!(a,b);
+        std::fs::write(directory.join("config.toml"), config).unwrap();
+        let stdout = std::fs::File::create(directory.join("stdout.jsonl")).unwrap();
+        let stderr = std::fs::File::create(directory.join("stderr.log")).unwrap();
+        let mut command = std::process::Command::new(binary);
+        command
+            .args(["--output-format", "streaming-json", "--model", model])
+            .current_dir(directory.join("work"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(stdout)
+            .stderr(stderr);
+        for (key, _) in std::env::vars() {
+            if [
+                "GROK_",
+                "XAI_",
+                "OPENAI_",
+                "ANTHROPIC_",
+                "CLAUDE_",
+                "CODEX_",
+            ]
+            .iter()
+            .any(|p| key.starts_with(p))
+            {
+                command.env_remove(key);
+            }
+        }
+        command
+            .env("GROK_HOME", &directory)
+            .env("USERPROFILE", &directory)
+            .env("GROK_NO_AUTO_UPDATE", "1")
+            .env("GROK_XAI_API_BASE_URL", &target.base_url)
+            .env("GROK_MODELS_BASE_URL", &target.base_url)
+            .env(
+                "GROK_MODELS_LIST_URL",
+                format!("{}/models", target.base_url),
+            )
+            .env("XAI_API_KEY", &target.token)
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("ALL_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "127.0.0.1,localhost");
+        for vendor in ["CLAUDE", "CURSOR", "CODEX"] {
+            for cell in ["SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS", "SESSIONS"] {
+                command.env(format!("GROK_{vendor}_{cell}_ENABLED"), "false");
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"Reply with RANDOM_NUMBER=7 only. No tools.")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(55);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let _ = tx.send(true);
+        target.stop();
+        stop_upstream.store(true, Ordering::SeqCst);
+        gateway.join().unwrap();
+        for thread in upstream_threads {
+            thread.join().unwrap();
+        }
+        let stdout = std::fs::read_to_string(directory.join("stdout.jsonl")).unwrap();
+        let calls = captures.lock().unwrap();
+        std::fs::write(
+            directory.join("calls.json"),
+            serde_json::to_string_pretty(&*calls).unwrap(),
+        )
+        .unwrap();
+        eprintln!("CR122_GROK_EVIDENCE={}", directory.display());
+        assert!(
+            status.is_some_and(|s| s.success()),
+            "真实CLI失败，见隔离stderr"
+        );
+        assert!(stdout.contains("RANDOM_NUMBER=7"));
+        assert!(calls.len() >= 2 && calls[0]["member"] == 0 && calls[1]["member"] == 1);
+        assert!(
+            calls
+                .iter()
+                .all(|c| c["body"]["model"] == "m-grok-first"
+                    || c["body"]["model"] == "m-grok-second")
+        );
+        let mut a = calls[0]["body"].clone();
+        let mut b = calls[1]["body"].clone();
+        a.as_object_mut().unwrap().remove("model");
+        b.as_object_mut().unwrap().remove("model");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn cr161_smooth_weighted_round_robin_matches_configured_ratio() {
+        let mut r1 = row("w70");
+        r1.0.weight = 70;
+        let mut r2 = row("w30");
+        r2.0.weight = 30;
+        let rows = [r1, r2];
+        let g = group("weight", &rows);
+        let mut state = SelectorState::default();
+        let mut counts = HashMap::<String, usize>::new();
+        for _ in 0..10 {
+            let picked = order_with_state(&g, &rows, 0, &mut state)[0]
+                .0
+                .provider_id
+                .clone();
+            *counts.entry(picked).or_default() += 1;
+        }
+        assert_eq!(counts.get("w70").copied(), Some(7));
+        assert_eq!(counts.get("w30").copied(), Some(3));
+    }
+
+    #[test]
+    fn cr161_latest_user_text_excludes_tool_results_and_counts_consecutive_failures() {
+        let payload = json!({"messages":[
+            {"role":"user","content":"架构重构与并发排障"},
+            {"role":"assistant","content":"执行工具"},
+            {"role":"user","content":[{"type":"tool_result","is_error":true,"content":"用户关键词不能来自工具输出"}]}
+        ]});
+        let signal = extract_signals_from_payload(&payload);
+        assert_eq!(signal.prompt, "架构重构与并发排障");
+        assert_eq!(signal.recent_tool_errors, 1);
+        let payload = json!({"messages":[
+            {"role":"tool","content":"Error: old failure"},
+            {"role":"tool","content":"success"},
+            {"role":"tool","content":"Error: last failure"},
+            {"role":"user","content":"继续"}
+        ]});
+        assert_eq!(extract_signals_from_payload(&payload).recent_tool_errors, 1);
+        let response = json!({"input":[{"role":"user","content":"原任务"},{"role":"assistant","type":"message","content":"模型回复"}]});
+        assert_eq!(extract_signals_from_payload(&response).prompt, "原任务");
+    }
+
+    #[test]
+    fn cr161_tier_effort_preserves_explicit_parameters_and_private_resume() {
+        let mut candidate = row("effort").1;
+        candidate.default_effort = Some("high".into());
+        candidate.efforts.insert("high".into(), Some("high".into()));
+        let mut body = json!({"messages":[]});
+        apply_tier_effort(&mut body, &candidate, "openai");
+        assert_eq!(body["reasoning_effort"], "high");
+        let mut body = json!({"input":[]});
+        apply_tier_effort(&mut body, &candidate, "openai");
+        assert_eq!(body["reasoning"]["effort"], "high");
+        let mut body = json!({"reasoning_effort":"low"});
+        apply_tier_effort(&mut body, &candidate, "openai");
+        assert_eq!(body["reasoning_effort"], "low");
+        let mut body = json!({"previous_response_id":"private"});
+        apply_tier_effort(&mut body, &candidate, "openai");
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn cr161_weight_changes_reset_and_preview_does_not_advance_selector() {
+        let mut a = row("70"); a.0.weight = 70;
+        let mut b = row("30"); b.0.weight = 30;
+        let mut local = SelectorState::default();
+        let first = order_pool_with_state("reset", "weight", &[a.clone(), b.clone()], 0, &mut local);
+        assert_eq!(first[0].0.provider_id, "70");
+        a.0.weight = 10; b.0.weight = 90;
+        let next = order_pool_with_state("reset", "weight", &[a.clone(), b.clone()], 0, &mut local);
+        assert_eq!(next[0].0.provider_id, "30");
+        let g = group("rotate", &[a.clone(), b.clone()]);
+        let scope = format!("{}:openai", g.id);
+        let first = preview_pool_order(&scope, "rotate", &[a.clone(), b.clone()], &[]);
+        let second = preview_pool_order(&scope, "rotate", &[a.clone(), b.clone()], &[]);
+        assert_eq!(first[0].0.provider_id, second[0].0.provider_id);
+        assert_eq!(order_members(&g, &[a,b], 0)[0].0.provider_id, first[0].0.provider_id);
+    }
+
+    #[test]
+    fn cr161_tiered_routing_dispatches_by_difficulty_escalates_and_holds() {
+        let low_row = row("low");
+        let med_row = row("med");
+        let high_row = row("high");
+        let mut low_mock = Mock::start(200, stream(), None);
+        let mut med_mock = Mock::start(200, stream(), None);
+        let mut high_mock = Mock::start(200, stream(), None);
+        let epoch = Arc::new(AtomicU64::new(0));
+
+        let mut g = group("order", &[]);
+        g.mode = "tiered".into();
+        g.tiers.low.members = vec![low_row.0.clone()];
+        g.tiers.medium.members = vec![med_row.0.clone()];
+        g.tiers.high.members = vec![high_row.0.clone()];
+        g.classifier.hold_turns_after_escalate = 2;
+
+        let urls = vec![low_mock.url.clone(), med_mock.url.clone(), high_mock.url.clone()];
+        let candidates = vec![low_row.clone(), med_row.clone(), high_row.clone()];
+
+        // 1. 低难度请求 → 命中 low 上游
+        let low_payload = json!({
+            "messages": [{"role": "user", "content": "你好，什么是 HTTP 429？请用两句话解释一下。"}],
+            "stream": true
+        });
+        let (code1, _) = run_gateway(
+            g.clone(),
+            candidates.clone(),
+            urls.clone(),
+            low_payload.clone(),
+            epoch.clone(),
+        );
+        assert_eq!(code1, 200);
+        assert_eq!(low_mock.received.lock().unwrap().len(), 1);
+        assert_eq!(high_mock.received.lock().unwrap().len(), 0);
+
+        // 2. 高难度并发排障请求 → 命中 high 上游并激活防抖保持
+        let long_trace = "stack trace frame at sqlite3LockAndPrepare ".repeat(260);
+        let high_payload = json!({
+            "messages": [
+                {"role": "system", "content": long_trace},
+                {"role": "user", "content": "Rust SQLite 并发事务死锁，请分步骤根因分析：1. 对比锁升级路径；2. 给出零数据丢失的重构架构方案。\n```rust\nlet tx = conn.transaction()?;\n```"}
+            ],
+            "tools": [{"type": "function", "function": {"name": "read_file"}}],
+            "stream": true
+        });
+        let (code2, _) = run_gateway(
+            g.clone(),
+            candidates.clone(),
+            urls.clone(),
+            high_payload,
+            epoch.clone(),
+        );
+        assert_eq!(code2, 200);
+        assert_eq!(high_mock.received.lock().unwrap().len(), 1);
+        high_mock.join();
+
+        // 3. 同一会话防抖滞回：紧接着发一条短消息仍保持高档（hold_turns_after_escalate = 2）
+        let mut high_mock2 = Mock::start(200, stream(), None);
+        let urls_turn3 = vec![
+            low_mock.url.clone(),
+            med_mock.url.clone(),
+            high_mock2.url.clone(),
+        ];
+        let (code3, _) = run_gateway(
+            g.clone(),
+            candidates.clone(),
+            urls_turn3,
+            low_payload,
+            epoch.clone(),
+        );
+        assert_eq!(code3, 200);
+        assert_eq!(
+            high_mock2.received.lock().unwrap().len(),
+            1,
+            "防抖期内短消息应保持高档"
+        );
+
+        low_mock.join();
+        med_mock.join();
+        high_mock2.join();
+
+        // 4. 低档上游 503 时自动向上升档至中档
+        let mut fail_low = Mock::start(503, "busy".into(), None);
+        let mut ok_med = Mock::start(200, stream(), None);
+        let mut g2 = group("order", &[]);
+        g2.mode = "tiered".into();
+        g2.tiers.low.members = vec![low_row.0.clone()];
+        g2.tiers.medium.members = vec![med_row.0.clone()];
+        g2.fallback_policy.escalate_on_exhausted = true;
+        let urls2 = vec![fail_low.url.clone(), ok_med.url.clone()];
+        let (code4, _) = run_gateway(
+            g2.clone(),
+            vec![low_row, med_row],
+            urls2,
+            json!({
+                "messages": [{"role": "user", "content": "你好，什么是 TCP？"}],
+                "stream": true
+            }),
+            epoch,
+        );
+        assert_eq!(code4, 200);
+        assert_eq!(fail_low.received.lock().unwrap().len(), 1);
+        assert_eq!(ok_med.received.lock().unwrap().len(), 1);
+        fail_low.join();
+        ok_med.join();
     }
 }

@@ -16,6 +16,9 @@ export type TabCloseAction = "close" | "others" | "left" | "right" | "all" | "un
 
 export interface TabInfo {
   path: string;
+  label?: string;
+  readonlyBadge?: string;
+  title?: string;
   dirty: boolean;
   /** 预览页签（UI-CR090 SC-090-05）：斜体表达，可被下一次预览替换。 */
   preview?: boolean;
@@ -60,7 +63,7 @@ export function EditorTabs({
   /** 双击页签：预览转正式。 */
   onKeep?: (path: string) => void;
 }) {
-  const items = tabs.map(t => ({ key: t.path, label: baseName(t.path), active: active === t.path }));
+  const items = tabs.map(t => ({ key: t.path, label: t.label || baseName(t.path), active: active === t.path }));
   const sig = items.map(item => `${item.key}:${item.label}:${item.active ? 1 : 0}`).join("|");
   const overflow = useTabOverflow({ tabSelector: ".cda-tab", items, deps: [sig] });
 
@@ -220,8 +223,8 @@ export function EditorTabs({
               tabIndex={active === t.path ? 0 : -1}
               aria-grabbed={isDragging || undefined}
               data-index={i}
-              title={t.path}
-              className={`cda-tab clickable ${active === t.path ? "active" : ""} ${t.preview ? "cda-tab-preview" : ""} ${isDragging ? "cda-tab-dragging" : ""} ${dropSide === "before" ? "cda-tab-drop-before" : ""} ${dropSide === "after" ? "cda-tab-drop-after" : ""}`}
+              title={t.title || t.path}
+              className={`cda-tab clickable ${active === t.path ? "active" : ""} ${t.preview ? "cda-tab-preview" : ""} ${t.readonlyBadge ? "cda-tab-readonly" : ""} ${isDragging ? "cda-tab-dragging" : ""} ${dropSide === "before" ? "cda-tab-drop-before" : ""} ${dropSide === "after" ? "cda-tab-drop-after" : ""}`}
               onPointerDown={e => handlePointerDown(e, i)}
               onContextMenu={event => {
                 event.preventDefault();
@@ -256,7 +259,9 @@ export function EditorTabs({
               }}
               onDoubleClick={() => onKeep?.(t.path)}
             >
-              <FileTypeIcon path={t.path} /><span className="cda-tab-name ellipsis">{baseName(t.path)}</span>
+              <FileTypeIcon path={t.label || t.path} />
+              <span className="cda-tab-name ellipsis">{t.label || baseName(t.path)}</span>
+              {t.readonlyBadge && <span className="cda-tab-ro-badge">{t.readonlyBadge}</span>}
               {t.dirty && <span className="cda-dirty" title="有未保存修改" />}
               <button
                 className="cda-tab-close"

@@ -34,7 +34,11 @@ pub(crate) fn set_enabled_inner(
         if flow.published_plan_hash.as_ref() != Some(&flow.draft_plan_hash) {
             return Err("REVISION_CONFLICT：草稿已修改，请启用当前草稿的定时计划".into());
         }
-        let version = flow.summary.published_version_id.as_deref().ok_or("发布版本缺失")?;
+        let version = flow
+            .summary
+            .published_version_id
+            .as_deref()
+            .ok_or("发布版本缺失")?;
         store::version_access(conn, pid, version)?;
         require_source_binding(conn, pid, version, def)?;
         runtime::preflight_current(conn, pid, def)?;
@@ -203,18 +207,22 @@ fn pause_unplanned_schedules(conn: &Connection) -> Result<(), String> {
             .prepare("SELECT projectId,id FROM orchestration_flow WHERE enabled=1 AND nextPlannedAt IS NULL")
             .map_err(|error| error.to_string())?;
         let rows = query
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
         rows
     };
     for (project_id, flow_id) in rows {
-        transaction.execute(
-            "UPDATE orchestration_flow SET enabled=0,updatedAt=?1
+        transaction
+            .execute(
+                "UPDATE orchestration_flow SET enabled=0,updatedAt=?1
              WHERE projectId=?2 AND id=?3 AND enabled=1 AND nextPlannedAt IS NULL",
-            params![now_ms(), project_id, flow_id],
-        ).map_err(|error| error.to_string())?;
+                params![now_ms(), project_id, flow_id],
+            )
+            .map_err(|error| error.to_string())?;
         store::event(
             &transaction,
             &project_id,
@@ -241,8 +249,10 @@ pub fn scheduled(
     restarting: bool,
     snapshots: Result<Value, String>,
 ) -> Result<Option<String>, String> {
-    scheduled_inner(conn, pid, id, version, planned, now, restarting, snapshots, None)
-        .map(|(run_id, _)| run_id)
+    scheduled_inner(
+        conn, pid, id, version, planned, now, restarting, snapshots, None,
+    )
+    .map(|(run_id, _)| run_id)
 }
 
 fn scheduled_inner(
@@ -339,7 +349,8 @@ fn scheduled_inner(
             }
         }
     };
-    let references_frozen = if let (Some(run_id), Some(snapshot_id)) = (&result, frozen_snapshot_id) {
+    let references_frozen = if let (Some(run_id), Some(snapshot_id)) = (&result, frozen_snapshot_id)
+    {
         let saved: Option<String> = tx
             .query_row(
                 "SELECT json_extract(inputSnapshotsJson,'$.__sourceScope.snapshotId')
@@ -389,8 +400,9 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
         .and_then(|inputs| {
             inputs
                 .map(|(root, definition)| {
-                    super::capture_inputs(&root, &definition)
-                        .map(|(snapshots, source_scope, frozen)| (root, snapshots, source_scope, frozen))
+                    super::capture_inputs(&root, &definition).map(
+                        |(snapshots, source_scope, frozen)| (root, snapshots, source_scope, frozen),
+                    )
                 })
                 .transpose()
         });
@@ -405,7 +417,9 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
                         return Ok(None);
                     }
                     if store::project(conn, &pid, None)? != root {
-                        return Err("REVISION_CONFLICT：捕获定时资料期间项目目录已变化，定时已暂停".into());
+                        return Err(
+                            "REVISION_CONFLICT：捕获定时资料期间项目目录已变化，定时已暂停".into(),
+                        );
                     }
                     store::version_access(conn, &pid, &version)?;
                     store::verify_source_paths(conn, &pid, &version, source_scope.as_ref())?;
@@ -416,7 +430,8 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
                         .map(|_| snapshots)
                         .map_err(|error| {
                             if error.starts_with("SOURCE_SCOPE_CHANGED") {
-                                "SOURCE_SCOPE_CHANGED：捕获定时资料期间源码范围已变化，本次未运行".to_string()
+                                "SOURCE_SCOPE_CHANGED：捕获定时资料期间源码范围已变化，本次未运行"
+                                    .to_string()
                             } else {
                                 error
                             }
@@ -443,7 +458,14 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
             }
             Err(error) => with_conn(|conn| {
                 scheduled(
-                    conn, &pid, &id, &version, planned, now, restarting, Err(error),
+                    conn,
+                    &pid,
+                    &id,
+                    &version,
+                    planned,
+                    now,
+                    restarting,
+                    Err(error),
                 )
                 .map(|_| ())
             }),
@@ -507,8 +529,8 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
                 detail.summary.started_at
             };
             if window_start.is_some_and(|at| now - at > max_ms)
-                && (detail.summary.status == "running" || (detail.summary.status == "waiting_human"
-                    && !default_reverse))
+                && (detail.summary.status == "running"
+                    || (detail.summary.status == "waiting_human" && !default_reverse))
             {
                 runtime::stop(&pid, Some(&id));
                 let cancelled = run::cancel(conn, &pid, &id)?;
@@ -550,7 +572,7 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
         }
         if matches!(
             detail.summary.status.as_str(),
-            "succeeded" | "failed" | "cancelled" | "waiting_human"
+            "succeeded" | "partial" | "failed" | "cancelled" | "waiting_human"
         ) {
             let should_notify = with_conn(|conn| {
                 run::notification_available(conn, &pid, &id, &detail.summary.status)
@@ -573,7 +595,11 @@ mod tests {
     }
 
     fn flow_with_cron(conn: &Connection, name: &str, template: &str, cron: &str) -> FlowDetail {
-        let direction = if template == "reverse" { "reverse" } else { "forward" };
+        let direction = if template == "reverse" {
+            "reverse"
+        } else {
+            "forward"
+        };
         let definition: FlowDefinition = serde_json::from_value(json!({
             "schemaVersion":1,
             "direction":direction,
@@ -612,7 +638,9 @@ mod tests {
     }
 
     fn timestamp(value: &str) -> i64 {
-        DateTime::parse_from_rfc3339(value).unwrap().timestamp_millis()
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .timestamp_millis()
     }
 
     #[test]
@@ -630,7 +658,10 @@ mod tests {
                     |row| row.get(0),
                 )
                 .unwrap();
-            let local = chrono_tz::Asia::Shanghai.timestamp_millis_opt(cursor).single().unwrap();
+            let local = chrono_tz::Asia::Shanghai
+                .timestamp_millis_opt(cursor)
+                .single()
+                .unwrap();
             assert_eq!(local.hour(), 9);
             assert_eq!(local.minute(), 0);
             due(&conn, &draft, planned);
@@ -646,7 +677,10 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(run::get(&conn, "p", &run_id).unwrap().summary.trigger, "cron");
+            assert_eq!(
+                run::get(&conn, "p", &run_id).unwrap().summary.trigger,
+                "cron"
+            );
             let next: i64 = conn
                 .query_row(
                     "SELECT nextPlannedAt FROM orchestration_flow WHERE id=?1",
@@ -664,12 +698,19 @@ mod tests {
         let detail = flow(&conn, "原子启用", "forward");
         {
             let transaction = conn.unchecked_transaction().unwrap();
-            assert!(set_enabled_inner(&transaction, "p", &detail.summary.id, true)
+            assert!(
+                set_enabled_inner(&transaction, "p", &detail.summary.id, true)
+                    .unwrap()
+                    .summary
+                    .enabled
+            );
+        }
+        assert!(
+            !flow::get(&conn, "p", &detail.summary.id)
                 .unwrap()
                 .summary
-                .enabled);
-        }
-        assert!(!flow::get(&conn, "p", &detail.summary.id).unwrap().summary.enabled);
+                .enabled
+        );
         conn.execute_batch(
             "CREATE TRIGGER reject_schedule_resume BEFORE INSERT ON orchestration_event
              WHEN NEW.eventType='schedule_resumed'
@@ -677,7 +718,12 @@ mod tests {
         )
         .unwrap();
         assert!(set_enabled(&conn, "p", &detail.summary.id, true).is_err());
-        assert!(!flow::get(&conn, "p", &detail.summary.id).unwrap().summary.enabled);
+        assert!(
+            !flow::get(&conn, "p", &detail.summary.id)
+                .unwrap()
+                .summary
+                .enabled
+        );
     }
 
     #[test]
@@ -724,7 +770,8 @@ mod tests {
             },
         )
         .unwrap();
-        let published = flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision).unwrap();
+        let published =
+            flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision).unwrap();
         assert!(set_enabled(&conn, "p", &published.summary.id, true)
             .unwrap_err()
             .starts_with("SOURCE_SCOPE_REQUIRED"));
@@ -741,8 +788,14 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(set_enabled(&conn, "p", &published.summary.id, true).unwrap().summary.enabled);
-        conn.execute("UPDATE project SET rootUri='' WHERE id='p'", []).unwrap();
+        assert!(
+            set_enabled(&conn, "p", &published.summary.id, true)
+                .unwrap()
+                .summary
+                .enabled
+        );
+        conn.execute("UPDATE project SET rootUri='' WHERE id='p'", [])
+            .unwrap();
         assert!(set_enabled(&conn, "p", &published.summary.id, true).is_err());
     }
 
@@ -767,7 +820,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rejected, (None, false));
-        assert!(run::list(&conn, "p", Some(&detail.summary.id), None, 10).unwrap().is_empty());
+        assert!(run::list(&conn, "p", Some(&detail.summary.id), None, 10)
+            .unwrap()
+            .is_empty());
         due(&conn, &detail, planned);
         let (run_id, retained) = scheduled_inner(
             &conn,
@@ -930,7 +985,8 @@ mod tests {
             },
         )
         .unwrap();
-        let published = flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision).unwrap();
+        let published =
+            flow::publish(&conn, "p", &saved.summary.id, saved.summary.revision).unwrap();
         let planned = timestamp("2027-01-10T01:00:00Z");
         // 模拟旧调用已启用的记录，实际触发仍必须复核来源，不能只依赖生成时检查。
         conn.execute(
@@ -960,6 +1016,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(runs, 0);
-        assert!(rejected.starts_with("REQUIREMENT_RECEIPT_MISSING"), "{rejected}");
+        assert!(
+            rejected.starts_with("REQUIREMENT_RECEIPT_MISSING"),
+            "{rejected}"
+        );
     }
 }

@@ -6,7 +6,7 @@ import type { DesignModel } from "./requirementModels";
  *  层级固定为 Vision → Epic → Feature → Story/Bug；父在左、子在右，父节点垂直居中于其子树。
  *  本模块只做只读投影与几何计算，不写需求、不改父子关系。 */
 
-export type MindmapKind = "vision" | "epic" | "feature" | "story" | "bug" | "model";
+export type MindmapKind = "project" | "vision" | "epic" | "feature" | "story" | "bug" | "model";
 
 export interface MindmapNode {
   key: string;
@@ -35,7 +35,7 @@ export const MINDMAP_H_GAP = 58;
 export const MINDMAP_V_GAP = 16;
 export const MINDMAP_NODE_HEIGHT = 46;
 
-const KIND_ORDER: Record<string, number> = { vision: 0, epic: 1, feature: 2, story: 3, bug: 4, model: 5 };
+const KIND_ORDER: Record<string, number> = { project: 0, vision: 0, epic: 1, feature: 2, story: 3, bug: 4, model: 5 };
 
 /** 每个节点类型允许新增的直接下级；Story/Bug 没有下级。 */
 export const MINDMAP_CHILD_KIND: Partial<Record<MindmapKind, MindmapKind>> = {
@@ -43,7 +43,7 @@ export const MINDMAP_CHILD_KIND: Partial<Record<MindmapKind, MindmapKind>> = {
 };
 
 export function mindmapKindLabel(kind: string): string {
-  return { vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", bug: "Bug", model: "模型" }[kind] ?? kind;
+  return { project: "项目", vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", bug: "Bug", model: "模型" }[kind] ?? kind;
 }
 
 /** 中文按全角、英文按半角估算像素宽；节点右侧还要放两个 22px 图标，一并计入。 */
@@ -53,26 +53,106 @@ export function mindmapNodeWidth(title: string): number {
   return Math.round(Math.min(320, Math.max(200, width + 66 + 50)));
 }
 
-/** 收集一个节点的全部直接子项；折叠状态只影响渲染，不影响关系计算。 */
+/** 关系索引：一次 O(N) 预编译，供布局、目录树与折叠点复用。
+ *  CR-163：原实现每次求子项都 `nodes.filter(...)` 扫全表，根节点还额外做全图 DFS，
+ *  布局、目录、折叠点各算一遍，缩放与点选时又在 render 中重算，整图达 4×O(N²)。 */
+export interface MindmapChildIndex {
+  nodes: MindmapSourceNode[];
+  byId: Map<string, MindmapSourceNode>;
+  /** 显式父项 → 直接子项（按 id 排序，保持既有展示顺序）。 */
+  direct: Map<string, MindmapSourceNode[]>;
+  /** 无显式父项或父项不在集合内的条目；它们仍挂在 Vision/Project 下，但不伪造父项。 */
+  orphans: MindmapSourceNode[];
+  models: MindmapSourceNode[];
+}
+
+export function buildMindmapChildIndex(nodes: MindmapSourceNode[]): MindmapChildIndex {
+  const byId = new Map<string, MindmapSourceNode>();
+  for (const node of nodes) if (!byId.has(node.id)) byId.set(node.id, node);
+  const direct = new Map<string, MindmapSourceNode[]>();
+  const orphans: MindmapSourceNode[] = [];
+  const models: MindmapSourceNode[] = [];
+  for (const node of nodes) {
+    if (node.kind === "model") models.push(node);
+    const parent = node.parentId ? byId.get(node.parentId) : null;
+    if (!parent) {
+      if (node.kind !== "vision") orphans.push(node);
+      continue;
+    }
+    const bucket = direct.get(parent.id);
+    if (bucket) bucket.push(node);
+    else direct.set(parent.id, [node]);
+  }
+  return { nodes, byId, direct, orphans, models };
+}
+
+function sortChildren(list: MindmapSourceNode[]): MindmapSourceNode[] {
+  return list.sort((a, b) =>
+    (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) || a.id.localeCompare(b.id));
+}
+
+/** 收集一个节点的全部直接子项；折叠状态只影响渲染，不影响关系计算。
+ *  传入预建 `index` 时为 O(k)；省略时临时建一次索引（O(N)），不再退化为 O(N²)。 */
 export function mindmapChildren(
   nodes: MindmapSourceNode[],
   node: { id: string; kind: string },
+  index?: MindmapChildIndex,
 ): MindmapSourceNode[] {
-  const out = nodes.filter(candidate => candidate.id !== node.id && candidate.parentId === node.id);
-  if (node.kind === "vision") {
+  const source = index ?? buildMindmapChildIndex(nodes);
+  const out = (source.direct.get(node.id) ?? []).filter(candidate => candidate.id !== node.id);
+  if (node.kind === "vision" || node.kind === "project") {
     // 没有显式父项的条目仍挂在 Vision 下，避免丢失需求；但不会伪造父项文本。
-    nodes.forEach(candidate => {
-      if (candidate.id === node.id || candidate.kind === "vision") return;
-      if (!candidate.parentId && !out.some(item => item.id === candidate.id)) out.push(candidate);
-    });
+    const seen = new Set(out.map(item => item.id));
+    const adopt = (candidate: MindmapSourceNode) => {
+      if (candidate.id === node.id || candidate.kind === "vision" || seen.has(candidate.id)) return;
+      seen.add(candidate.id);
+      out.push(candidate);
+    };
+    if (node.kind === "project") {
+      // 项目视图：Epic／模型／断链条目都提升为一级。
+      for (const candidate of source.nodes) {
+        if (candidate.kind === "epic" || candidate.kind === "model") adopt(candidate);
+      }
+      for (const candidate of source.orphans) adopt(candidate);
+    } else {
+      for (const candidate of source.orphans) {
+        if (!candidate.parentId) adopt(candidate);
+      }
+    }
     // 模型是项目级独立分支，与 Epic 平级挂在 Vision 下；不按名称猜关联、不成为 Story 父项。
-    nodes.forEach(candidate => {
-      if (candidate.kind !== "model") return;
-      if (!out.some(item => item.id === candidate.id)) out.push(candidate);
-    });
+    for (const candidate of source.models) adopt(candidate);
+    // Reachability ignores folding so collapsed descendants never become fallback roots.
+    const reached = new Set([node.id]);
+    const visit = (item: MindmapSourceNode) => {
+      if (reached.has(item.id)) return;
+      reached.add(item.id);
+      for (const child of source.direct.get(item.id) ?? []) visit(child);
+    };
+    out.forEach(visit);
+    for (const candidate of source.nodes) {
+      if (reached.has(candidate.id)) continue;
+      let representative = candidate;
+      const ancestors = new Set<string>();
+      while (!ancestors.has(representative.id)) {
+        ancestors.add(representative.id);
+        const parent = representative.parentId ? source.byId.get(representative.parentId) : null;
+        if (!parent || reached.has(parent.id)) break;
+        representative = parent;
+      }
+      out.push({ ...representative, broken: true });
+      visit(representative);
+    }
   }
-  return out.sort((a, b) =>
-    (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) || a.id.localeCompare(b.id));
+  return sortChildren(out);
+}
+
+/** 折叠点显示依据：忽略折叠状态，只要有下级就显示。
+ *  根节点复用 `mindmapChildren` 的完整归并；其余节点查预建邻接表，避免逐个扫全表。 */
+export function mindmapFoldableIds(index: MindmapChildIndex, rootId: string, rootKind: string): Set<string> {
+  const foldable = new Set<string>();
+  for (const [parentId, children] of index.direct) if (children.length) foldable.add(parentId);
+  if (mindmapChildren(index.nodes, { id: rootId, kind: rootKind }, index).length) foldable.add(rootId);
+  return foldable;
 }
 
 /** 层级布局：父在左、子在右；子节点纵向排开，父节点垂直居中于其子树。 */
@@ -80,19 +160,21 @@ export function layoutMindmap(
   root: { id: string; kind: string; title: string },
   nodes: MindmapSourceNode[],
   collapsed: Set<string>,
+  index?: MindmapChildIndex,
 ): MindmapLayout {
-  const byId = new Map(nodes.map(node => [node.id, node]));
+  const childIndex = index ?? buildMindmapChildIndex(nodes);
+  const byId = childIndex.byId;
   const placed: MindmapNode[] = [];
   const edges: MindmapEdge[] = [];
   const seen = new Set<string>();
   let cursor = 0;
 
-  const place = (node: { id: string; kind: string; title: string; parentId?: string | null }, depth: number, x: number): MindmapNode | null => {
+  const place = (node: { id: string; kind: string; title: string; parentId?: string | null; broken?: boolean }, depth: number, x: number): MindmapNode | null => {
     if (seen.has(node.id)) return null;
     seen.add(node.id);
     const source = byId.get(node.id);
     const width = mindmapNodeWidth(node.title || node.id);
-    const children = mindmapChildren(nodes, node as { id: string; kind: string })
+    const children = mindmapChildren(nodes, node as { id: string; kind: string }, childIndex)
       .filter(child => !collapsed.has(node.id));
     const childNodes: MindmapNode[] = [];
     children.forEach(child => {
@@ -106,7 +188,7 @@ export function layoutMindmap(
     const entry: MindmapNode = {
       key: node.id, id: node.id, kind: node.kind as MindmapKind, title: node.title || node.id,
       x, y, width, height: MINDMAP_NODE_HEIGHT, depth,
-      broken: node.kind !== "vision" && !!node.parentId && !byId.has(node.parentId),
+      broken: Boolean(node.broken) || (node.kind !== "vision" && node.kind !== "project" && !!node.parentId && !byId.has(node.parentId)),
     };
     placed.push(entry);
     /* 模型与 Vision 之间是关联线（虚线），不是父子实线。 */
@@ -156,6 +238,7 @@ export interface MindmapSourceNode {
   kind: MindmapKind | "file";
   parentId: string | null;
   title: string;
+  broken?: boolean;
 }
 
 /** 需求树（含 Vision 根）投影为导图集合；用于正式软件的树形数据。 */

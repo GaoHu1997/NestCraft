@@ -23,12 +23,21 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import * as api from "@/api";
 import { directoryPage } from "@/api/editor-performance";
 import { Confirm, Empty, renderMarkdown, useToast } from "@/components/ui";
-import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
+import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth, type PaneWidthController } from "@/components/pane-resize";
 import { FileTree } from "./FileTree";
 import { EditorTabs, baseName, type TabCloseAction } from "./EditorTabs";
 import { GotoPopup } from "./navigation/GotoPopup";
-import { navigationExtension, onGotoPicker, pickGotoTarget, closeGotoPicker, gotoDefinitionAt, gotoImplementationsAt, gotoSupertypesAt, invalidateNavigation } from "./navigation/goto";
-import type { GotoPickerState, GotoDeps } from "./navigation/goto";
+import { navigationExtension, onGotoPicker, onLspHover, closeLspHover, pickGotoTarget, closeGotoPicker, gotoDefinitionAt, gotoImplementationsAt, gotoSupertypesAt, invalidateNavigation } from "./navigation/goto";
+import type { GotoPickerState, LspHoverTooltipState, GotoDeps } from "./navigation/goto";
+import {
+  isVirtualOrExternalUri,
+  lspReadReadonlyDoc,
+  lspShutdownRoot,
+  lspStatus,
+  lspSyncDocument,
+  type LspStatusInfo,
+} from "./navigation/lspClient";
+import { requestOpenPluginSettings, type PluginKind } from "@/modules/settings/pluginStore";
 import { inheritanceGutter } from "./navigation/InheritanceGutter";
 import { languageInfoFor } from "./navigation/adapters/registry";
 import { FileContextMenu, type ContextMenuEntry } from "./FileContextMenu";
@@ -128,6 +137,12 @@ interface Tab {
   scrollLeft: number;
   readScroll: number;
   mode: "reading" | "editing";
+  /** CR-160：外部依赖包 / 反编译虚拟只读页签（绝不写盘）。 */
+  readonlyExternal?: boolean;
+  displayName?: string;
+  displayPath?: string;
+  packageLabel?: string;
+  sourceKind?: "external-file" | "jar-source" | "decompiled";
 }
 
 const parkedSessions = new Map<string, { tabs: Tab[]; active: string | null }>();
@@ -175,14 +190,16 @@ function MarkdownReading({ tab, source }: { tab: Tab; source: string }) {
 
 /* ---------- CodeArea ---------- */
 
-export function CodeArea({ rootUri, projectId, className, hideTree = false, visible = true }: { rootUri: string; projectId?: string; className?: string; hideTree?: boolean; visible?: boolean }) {
+export function CodeArea({ rootUri, projectId, className, hideTree = false, visible = true, leftPane }: { rootUri: string; projectId?: string; className?: string; hideTree?: boolean; visible?: boolean; leftPane?: PaneWidthController }) {
   const toast = useToast();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const treeId = useId();
-  const treePane = usePaneWidth(`code:${projectId ?? rootUri}:${rootUri}`, "files", {
+  const ownTreePane = usePaneWidth(`code:${projectId ?? rootUri}:${rootUri}`, "files", {
     default: 351, min: 180, max: 480, side: "left", containerRef, minCenter: 320,
     visible: hideTree ? false : undefined, disabled: !visible || hideTree,
   });
+  // CR-156：编码区文件树与 Git 管理共用同一左侧栏宽度控制器（同一默认值与手动宽度）。
+  const treePane = leftPane ?? ownTreePane;
   const [closeTarget, setCloseTarget] = useState<{ tabs: Tab[]; reviewed: Map<Tab, Text | undefined>; batch: boolean } | null>(null);
   const [openingStatus, setOpeningStatus] = useState<string | null>(null);
   const [discardTarget, setDiscardTarget] = useState<string | null>(null);
@@ -205,6 +222,9 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   /** locateTarget 的转发 ref：编辑器扩展在渲染期创建，早于 locateTarget 定义（CR-090 导航）。 */
   const locateTargetRef = useRef<(path: string, line?: number, col?: number) => Promise<void>>(async () => {});
   const [picker, setPicker] = useState<GotoPickerState>({ open: false, title: "", targets: [] });
+  const [lspHoverTip, setLspHoverTip] = useState<LspHoverTooltipState>({ open: false, x: 0, y: 0, engineLabel: "", signature: "", documentation: "" });
+  const [lspInfo, setLspInfo] = useState<LspStatusInfo | null>(null);
+  const lspSyncTimerRef = useRef<number | null>(null);
   const [editorMenu, setEditorMenu] = useState<{ x: number; y: number; offset: number } | null>(null);
   const [singleClickOpen, setSingleClickOpen] = useState<boolean>(() => {
     try { return localStorage.getItem("cda.singleClickOpen") === "1"; } catch { return false; }
@@ -229,7 +249,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
 
   const saveTab = useCallback((tab: Tab, retry = false) => {
     window.clearTimeout(tab.autoSaveTimer);
-    if ((!tab.dirty && !tab.saveSession?.unresolved) || !tab.state || !tab.queue || (tab.saveError && !retry)) return;
+    if (tab.readonlyExternal || (!tab.dirty && !tab.saveSession?.unresolved) || !tab.state || !tab.queue || (tab.saveError && !retry)) return;
     if (retry) tab.saveError = null;
     void tab.queue.request(tab.state).catch(e => {
       tab.saveError = errMsg(e); tab.notify();
@@ -237,7 +257,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   }, [rerender]);
   const saveActive = useCallback(async () => {
     const tab = tabsRef.current.find(t => t.path === activeRef.current);
-    if (!tab || tab.binary || tab.windowOnly) return;
+    if (!tab || tab.binary || tab.windowOnly || tab.readonlyExternal) return;
     if (viewRef.current) tab.state = viewRef.current.state;
     saveTab(tab, true);
   }, [saveTab]);
@@ -262,9 +282,16 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     (u: ViewUpdate) => {
       const path = activeRef.current;
       const tab = path ? tabsRef.current.find(t => t.path === path) : null;
-      if (!tab || tab.binary || tab.windowOnly || tab.suspended) return;
+      if (!tab || tab.binary || tab.windowOnly || tab.suspended || tab.readonlyExternal) return;
       tab.state = u.state;
       if (!u.docChanged) return;
+      if (lspSyncTimerRef.current != null) window.clearTimeout(lspSyncTimerRef.current);
+      const snapRoot = rootUriRef.current;
+      const snapPath = tab.path;
+      const snapText = u.state.doc.toString();
+      lspSyncTimerRef.current = window.setTimeout(() => {
+        void lspSyncDocument(snapRoot, snapPath, snapText, false);
+      }, 250);
       tab.tracker?.update(u.state.doc);
       window.clearTimeout(tab.autoSaveTimer);
       if (tab.dirty && !tab.saveError) tab.autoSaveTimer = window.setTimeout(() => saveTab(tab), 1000);
@@ -330,9 +357,11 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   /** 对当前视图重配语言 / 主题 / 字号（切页签或主题字号变化后调用）。 */
   const applyCompartments = useCallback(
     (view: EditorView, path: string | null) => {
+      const tab = path ? tabsRef.current.find(t => t.path === path) : null;
+      const syntaxPath = tab?.displayName && tab.readonlyExternal ? tab.displayName.replace(/\.class$/i, ".java") : path;
       view.dispatch({
         effects: [
-          langComp.reconfigure(path ? languageFor(path) : []),
+          langComp.reconfigure(syntaxPath ? languageFor(syntaxPath) : []),
           themeComp.reconfigure(themeRef.current === "dark" ? oneDark : []),
           fontComp.reconfigure(fontTheme(fontRef.current)),
         ],
@@ -472,7 +501,42 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       }
     }
     if (isBinaryPath(path)) {
-      const tab = emptyTab(path); tab.binary = true; tab.isPreview = !!opts?.preview; tabsRef.current.push(tab); activate(path); return;
+      if (isVirtualOrExternalUri(path)) {
+        // 虚拟/外部 URI（如 jdt://.../RestTemplate.class）走受控只读反编译通道，不按本地二进制拦截
+      } else {
+        const tab = emptyTab(path); tab.binary = true; tab.isPreview = !!opts?.preview; tabsRef.current.push(tab); activate(path); return;
+      }
+    }
+    if (isVirtualOrExternalUri(path)) {
+      setOpeningStatus("正在只读加载外部依赖源码…");
+      try {
+        const payload = await lspReadReadonlyDoc(root, path);
+        if (rootUriRef.current !== root || fileRequestRef.current !== seq || !viewRef.current) return;
+        const tab = existing ?? emptyTab(path);
+        tab.suspended = false;
+        tab.readonlyExternal = true;
+        tab.displayName = payload.displayName;
+        tab.displayPath = payload.displayPath;
+        tab.packageLabel = payload.packageLabel;
+        tab.sourceKind = payload.sourceKind;
+        tab.saved = Text.of(payload.content.split(/\r?\n/));
+        tab.state = EditorState.create({
+          doc: tab.saved,
+          extensions: [...extensions, EditorState.readOnly.of(true), EditorView.editable.of(false)],
+        });
+        tab.savedState = tab.state;
+        tab.mode = "editing";
+        tab.dirty = false;
+        if (!existing) tabsRef.current.push(tab);
+        void lspSyncDocument(root, path, payload.content, false);
+        rerender();
+        activate(path);
+      } catch (e) {
+        if (rootUriRef.current === root) toast(errMsg(e), "warn");
+      } finally {
+        if (fileRequestRef.current === seq) setOpeningStatus(null);
+      }
+      return;
     }
     let pending: Promise<void>;
     {
@@ -528,6 +592,9 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
           });
         }
         if (!existing) tabsRef.current.push(tab); rerender();
+        if (!("windowOnly" in loaded)) {
+          void lspSyncDocument(root, path, loaded.doc.toString(), false);
+        }
       }).finally(() => { openingReservations.delete(sessionOwner); if (openingRef.current.get(path) === pending) openingRef.current.delete(path); if (fileRequestRef.current === seq) setOpeningStatus(null); });
       openingSerialRef.current = pending.catch(() => {});
       openingRef.current.set(path, pending);
@@ -568,6 +635,9 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       window.clearTimeout(tab.autoSaveTimer);
       tab.tracker?.dispose();
       tab.queue?.dispose();
+      if (!tab.binary && !tab.windowOnly) {
+        void lspSyncDocument(rootUriRef.current, tab.path, "", true);
+      }
     }
     tabsRef.current = original.filter(tab => !removing.has(tab));
     if (index >= 0 && removing.has(original[index])) {
@@ -658,11 +728,30 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     invalidateNavigation();
     clearHistory();
     const timer = window.setTimeout(() => { void sharedIndex(rootUri).catch(() => {}); }, 800);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      if (lspSyncTimerRef.current != null) window.clearTimeout(lspSyncTimerRef.current);
+      void lspShutdownRoot(rootUri);
+    };
   }, [rootUri]);
 
   // 多目标选择器：goto.ts 通过订阅驱动，只有 pickGotoTarget 才记录历史并跳转。
   useEffect(() => onGotoPicker(setPicker), []);
+  useEffect(() => onLspHover(setLspHoverTip), []);
+
+  // CR-160：切换活动文件时刷新当前语言的 LSP 静态分析引擎状态（用于底部状态条）。
+  const activePathForStatus = activeRef.current;
+  useEffect(() => {
+    if (!rootUri || !activePathForStatus) {
+      setLspInfo(null);
+      return;
+    }
+    let alive = true;
+    void lspStatus(rootUri, activePathForStatus).then((info) => {
+      if (alive) setLspInfo(info);
+    });
+    return () => { alive = false; };
+  }, [rootUri, activePathForStatus]);
 
   // CR-094：Ctrl+Alt+B 跳实现、Ctrl+U 跳父类型（IntelliJ 键位）。
   // 允许 CodeMirror 的 contenteditable 接收，但排除真实输入框与已打开的弹窗。
@@ -746,7 +835,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
 
   const locateTarget = useCallback(
     async (path: string, line?: number, col?: number) => {
-      if (isBinaryPath(path)) {
+      if (isBinaryPath(path) && !isVirtualOrExternalUri(path)) {
         toast(`${baseName(path)} 为非文本文件，无法定位到行`, "err");
         return;
       }
@@ -819,7 +908,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
 
   return (
     <div ref={containerRef} className={`cda ${className ?? ""}`} data-ui-version="UI-CR132-v1">
-      <aside {...treePane.paneProps} id={treeId} className={`cda-aside ${treePane.paneProps.className}`} aria-label="文件树">
+      <aside {...treePane.paneProps} hidden={hideTree || !treePane.visible} aria-hidden={hideTree || !treePane.visible ? true : undefined} id={treeId} className={`cda-aside ${treePane.paneProps.className}`} aria-label="文件树">
         {treePane.overlay && <PaneClose pane={treePane} label="文件树" className="cda-tree-close btn sm" />}
         <FileTree
           rootUri={rootUri}
@@ -844,10 +933,15 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
           visible={visible}
           tabs={tabs.map(tab => ({
             path: tab.path, dirty: hasDraft(tab), preview: tab.isPreview,
+            label: tab.readonlyExternal ? tab.displayName : undefined,
+            readonlyBadge: tab.readonlyExternal
+              ? (tab.sourceKind === "decompiled" ? "反编译只读" : tab.sourceKind === "jar-source" ? "JAR 只读" : "外部库只读")
+              : undefined,
+            title: tab.readonlyExternal ? (tab.displayPath || tab.path) : undefined,
             canCloseClean: !hasDraft(tab) && !savePending(tab),
-            canPreview: !tab.binary && !tab.windowOnly && !tab.suspended,
+            canPreview: !tab.binary && !tab.windowOnly && !tab.suspended && !tab.readonlyExternal,
             showingPreview: tab.preview,
-            canDiscard: hasDraft(tab) && !savePending(tab) && !!tab.state,
+            canDiscard: !tab.readonlyExternal && hasDraft(tab) && !savePending(tab) && !!tab.state,
           }))}
           active={active}
           onSelect={path => {
@@ -893,12 +987,67 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
             </div>
           )}
         </div>
-        {showEditor && active && languageInfoFor(active) && <div className="cda-nav-precision">
-          <span>{languageInfoFor(active)!.name} · 基于语法索引，可能不全</span>
-          <button type="button" className="btn sm" title={languageInfoFor(active)!.precisionNote} onClick={() => toast(languageInfoFor(active)!.precisionNote, "info")}>语言限制</button>
-        </div>}
+        {showEditor && active && activeTab?.readonlyExternal && (
+          <div className="cda-nav-precision cda-ro-bar" role="status">
+            <span className="cda-tab-ro-badge">{activeTab.sourceKind === "decompiled" ? "反编译只读" : "外部库只读"}</span>
+            <span>{activeTab.packageLabel || activeTab.displayPath || active}（可继续 Ctrl+左键链式跳转，禁止编辑）</span>
+            <span className="cda-lsp-status-actions">
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  const open = (p: string, l: number, c?: number) => { void locateTargetRef.current(p, l, c); };
+                  historyBack(open);
+                }}
+              >← 返回来源 (Alt+←)</button>
+            </span>
+          </div>
+        )}
+        {showEditor && active && !activeTab?.readonlyExternal && (lspInfo?.supported || languageInfoFor(active)) && (
+          <div className="cda-nav-precision" role="status">
+            <span className={`cda-lsp-dot ${lspInfo?.status === "ready" ? "ready" : lspInfo?.status === "indexing" || lspInfo?.status === "starting" ? "indexing" : lspInfo?.status === "degraded" ? "degraded" : ""}`} />
+            <span>
+              {lspInfo?.supported && lspInfo.status === "ready"
+                ? `${lspInfo.pluginName} · 静态只读 LSP 就绪（支持包内类与方法级实现，不启动运行时）`
+                : lspInfo?.supported && (lspInfo.status === "indexing" || lspInfo.status === "starting")
+                  ? `${lspInfo.pluginName} · ${lspInfo.progressMessage || "正在静态索引依赖…"}${lspInfo.progressPercent != null ? ` (${lspInfo.progressPercent}%)` : ""}（当前由语法索引兜底）`
+                  : languageInfoFor(active)
+                    ? `${languageInfoFor(active)!.name} · 基于语法索引，可能不全（安装语言插件可精准跳包内类与方法实现）`
+                    : `${lspInfo?.pluginName ?? "当前语言"} · 未安装静态分析插件`}
+            </span>
+            <span className="cda-lsp-status-actions">
+              {lspInfo?.supported && lspInfo.status === "uninstalled" && lspInfo.pluginId && (
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  onClick={() => requestOpenPluginSettings(lspInfo.pluginId as PluginKind)}
+                >安装语言插件</button>
+              )}
+              {languageInfoFor(active) && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  title={languageInfoFor(active)!.precisionNote}
+                  onClick={() => toast(languageInfoFor(active)!.precisionNote, "info")}
+                >语言限制</button>
+              )}
+            </span>
+          </div>
+        )}
       </section>
-      <GotoPopup open={picker.open} title={picker.title} targets={picker.targets} onPick={pickGotoTarget} onClose={closeGotoPicker} />
+      {lspHoverTip.open && !picker.open && (
+        <div
+          className="cda-lsp-hover"
+          style={{ left: lspHoverTip.x, top: lspHoverTip.y }}
+          role="tooltip"
+          onMouseLeave={closeLspHover}
+        >
+          <div className="cda-lsp-hover-meta">{lspHoverTip.engineLabel} · 静态语义摘要</div>
+          {lspHoverTip.signature && <pre className="cda-lsp-hover-sig">{lspHoverTip.signature}</pre>}
+          {lspHoverTip.documentation && <div className="cda-lsp-hover-doc">{lspHoverTip.documentation}</div>}
+        </div>
+      )}
+      <GotoPopup open={picker.open} title={picker.title} sourceNote={picker.sourceNote} targets={picker.targets} onPick={pickGotoTarget} onClose={closeGotoPicker} />
       {editorMenu && (
         <FileContextMenu
           x={editorMenu.x}

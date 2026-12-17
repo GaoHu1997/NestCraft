@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api";
 import type {
   ExecutorCapabilityProjection, ExecutorDescriptor, ExecutorReadiness, ExecutorSurface,
-  ModelCandidate, SdkJob, SdkState, SdkVersionChannel,
+  ModelCandidate, SdkJob, SdkState,
 } from "@/api";
 import { Field, useToast } from "@/components/ui";
 import { errMsg } from "./shared";
@@ -16,18 +16,19 @@ import {
 import "./cr085-sdk.css";
 
 /**
- * CR-085 D/E：CLI 管理与 SDK 管理。
+ * CR-085 D/E / CR-139 / CR-162：CLI 管理与 SDK 管理。
  *
- * - 权限挡位按各 CLI 自身能力（与 AI 侧栏同源），未核验挡位禁用并给原因；
- * - 任务模型路由：单行折叠，0～5 槽＋兜底；兜底可跟随主 agent 或指定模型，
- *   思考档位只来自所选模型已配置的档位，切换模型清理失效档位；
+ * CR-162：六款执行器（Claude / Codex / Grok / MiMo / Kimi / DSH）共用同一套
+ * CLI 表单与 SDK 安装/升级/卸载/刷新交互；MiMo / Kimi / DSH 同样通过全局 npm
+ * 安装到用户 Node/npm 环境，路径统一剥离 Windows `\\?\` 与 `//?/` 前缀。
+ * - 权限挡位按各 CLI 自身能力同源（cliCapabilities），未核验挡位不出现；
+ * - 任务模型路由：单行折叠，0～5 槽＋兜底；
  * - SDK 折叠头：过期显示「当前 → 最新」＋「有新版本」，只在未安装时标「未安装」；
  * - 安装与版本合为一个按钮；任务从发起跟踪到真实终态，期间禁用重复操作；
  * - 顶部右侧「操作记录」保留最近五次操作与脱敏日志；
  * - 「刷新」一次完成本机检测与版本列表，失败保留上次成功值。
  */
 
-const SDK_IDS = ["claude", "codex", "grok"] as const;
 const EXECUTOR_IDS = ["claude", "codex", "grok", "mimo", "kimi", "dsh"] as const;
 const NEW_EXECUTORS = new Set(["mimo", "dsh", "kimi"]);
 const EXECUTOR_NAMES: Record<string, string> = {
@@ -38,6 +39,15 @@ const sdkName = (id: string) => EXECUTOR_NAMES[id] || id;
 const CATALOG_SURFACE: ExecutorSurface = "ordinaryChat";
 const PHASE_LABEL: Record<SdkJob["phase"], string> = { queued: "排队中", running: "执行中", done: "已完成", failed: "失败", cancelled: "已取消", timeout: "已超时" };
 const EMPTY_TRACKER: SdkTrackerSnapshot = { tracking: {}, operations: [] };
+
+/** CR-162：防御性清洗 Windows verbatim 前缀，历史缓存里的 \\?\ / //?/ 也不上屏。 */
+export function cleanInstallPath(raw: string | null | undefined): string {
+  const value = (raw || "").trim();
+  if (!value) return "";
+  if (/^(\\\\\?\\UNC\\|\/\/\?\/UNC\/)/i.test(value)) return "\\\\" + value.slice(8).replace(/\//g, "\\");
+  if (/^(\\\\\?\\|\/\/\?\/)/i.test(value)) return value.slice(4).replace(/\//g, "\\");
+  return value;
+}
 
 interface CliPreference { route: RouteConfig; permission: string }
 
@@ -71,8 +81,6 @@ export function SettingsSdk() {
   const [descriptors, setDescriptors] = useState<Record<string, ExecutorDescriptor>>({});
   const [readiness, setReadiness] = useState<Record<string, ExecutorReadiness>>({});
   const [capabilities, setCapabilities] = useState<Record<string, ExecutorCapabilityProjection>>({});
-  const [channels, setChannels] = useState<Record<string, SdkVersionChannel>>({});
-  const [paths, setPaths] = useState<Record<string, string>>({});
   const [snapshotAt, setSnapshotAt] = useState<number | null>(null);
   const [bootError, setBootError] = useState("");
 
@@ -113,7 +121,7 @@ export function SettingsSdk() {
     } catch { /* 保留上一次成功投影 */ }
   }, []);
 
-  const detect = useCallback(async (id: string, force: boolean, configuredPath?: string): Promise<string | null> => {
+  const detect = useCallback(async (id: string, force: boolean): Promise<string | null> => {
     if (detectRef.current.has(id)) return null;
     detectRef.current.add(id);
     const mark = (checking: boolean) => setDetections(previous => {
@@ -132,7 +140,7 @@ export function SettingsSdk() {
     });
     mark(true);
     try {
-      const state = await api.sdkDetectOne(id, force, configuredPath);
+      const state = await api.sdkDetectOne(id, force);
       if (alive.current) setDetections(previous => ({ ...previous, [id]: { state, checking: false, error: "" } }));
       if (NEW_EXECUTORS.has(id)) void refreshReadiness();
       return null;
@@ -151,7 +159,7 @@ export function SettingsSdk() {
     }
   }, [refreshReadiness]);
 
-  /** 首次挂载：缓存快照立刻上屏（无整页 loading），再并发逐项刷新。 */
+  /** 首次挂载：缓存快照立刻上屏（无整页 loading），再并发逐项刷新全部六款。 */
   const boot = useCallback(async () => {
     setBootError("");
     try {
@@ -159,17 +167,7 @@ export function SettingsSdk() {
       if (alive.current) {
         setSnapshotAt(snapshot.checkedAt);
         if (snapshot.descriptors) setDescriptors(Object.fromEntries(snapshot.descriptors.map(item => [item.id, item])));
-        if (snapshot.readiness) {
-          setReadiness(Object.fromEntries(snapshot.readiness.map(item => [item.executorId, item])));
-          setPaths(previous => {
-            const next = { ...previous };
-            for (const item of snapshot.readiness ?? []) {
-              // 自动检测出的受管代次不是用户路径覆盖，空值在更新后继续跟随新代次。
-              if (next[item.executorId] === undefined) next[item.executorId] = item.configuredPath ?? "";
-            }
-            return next;
-          });
-        }
+        if (snapshot.readiness) setReadiness(Object.fromEntries(snapshot.readiness.map(item => [item.executorId, item])));
         setDetections(previous => {
           const next = { ...previous };
           for (const state of snapshot.states) next[state.id] = { state, checking: false, error: "" };
@@ -179,12 +177,12 @@ export function SettingsSdk() {
     } catch (e) {
       if (alive.current) setBootError(errMsg(e));
     }
-    await Promise.all(SDK_IDS.map(id => detect(id, false)));
+    await Promise.all(EXECUTOR_IDS.map(id => detect(id, false)));
     if (alive.current) setSnapshotAt(Date.now());
   }, [detect]);
 
   const detectAll = useCallback(async (force: boolean) => {
-    await Promise.all(SDK_IDS.map(id => detect(id, force)));
+    await Promise.all(EXECUTOR_IDS.map(id => detect(id, force)));
     if (alive.current && force) setSnapshotAt(Date.now());
   }, [detect]);
 
@@ -217,14 +215,14 @@ export function SettingsSdk() {
     }
   }, [prefReady, prefErrors, toast]);
 
-  const loadVersions = useCallback(async (id: string, channel?: SdkVersionChannel): Promise<string | null> => {
-    const key = `versions:${id}:${channel ?? "stable"}`;
+  const loadVersions = useCallback(async (id: string): Promise<string | null> => {
+    const key = `versions:${id}`;
     if (pendingRef.current.has(key)) return null;
     pendingRef.current.add(key);
     setVersionLoading(previous => ({ ...previous, [id]: true }));
     setVersionError(previous => { const next = { ...previous }; delete next[id]; return next; });
     try {
-      const data = await api.sdkVersions(id, channel);
+      const data = await api.sdkVersions(id);
       if (alive.current) setVersions(previous => ({ ...previous, [id]: data }));
       return null;
     } catch (e) {
@@ -238,19 +236,19 @@ export function SettingsSdk() {
     }
   }, []);
 
-  /* CR-085 AC-06：SDK 页签首次打开即后台预取版本列表（不阻塞首帧）。 */
+  /* CR-085 AC-06：SDK 页签首次打开即后台预取六款执行器的版本列表（不阻塞首帧）。 */
   useEffect(() => {
     if (tab !== "sdk" || versionsPrefetched) return;
     setVersionsPrefetched(true);
-    for (const id of EXECUTOR_IDS) void loadVersions(id, channels[id] ?? "stable");
+    for (const id of EXECUTOR_IDS) void loadVersions(id);
   }, [tab, versionsPrefetched, loadVersions]);
 
   /* 任务到达终态后刷新真实检测与版本，保证界面与后端一致。 */
   useEffect(() => onOperationSettled(id => {
     void detect(id, true);
-    void loadVersions(id, NEW_EXECUTORS.has(id) ? (channels[id] ?? "stable") : undefined);
+    void loadVersions(id);
     void refreshReadiness();
-  }), [detect, loadVersions, refreshReadiness, channels]);
+  }), [detect, loadVersions, refreshReadiness]);
 
   const operation = async (id: string, action: () => Promise<void>) => {
     if (pendingRef.current.has(id)) return;
@@ -277,10 +275,7 @@ export function SettingsSdk() {
   const runJob = (state: SdkState, kind: "install" | "uninstall", target?: string) => operation(state.id, async () => {
     if (busyJob(state.id)) return;
     const version = kind === "install" ? (target || versionSelected[state.id] || versions[state.id]?.[0] || undefined) : undefined;
-    const channel = NEW_EXECUTORS.has(state.id)
-      ? (channels[state.id] ?? "stable")
-      : undefined;
-    const id = await api.sdkRunJob(state.id, kind, version, channel);
+    const id = await api.sdkRunJob(state.id, kind, version);
     await trackJob(state.id, id, kind, version ?? null);
     setUninstallTarget(null);
   });
@@ -290,6 +285,7 @@ export function SettingsSdk() {
     setDetections(previous => previous[state.id]
       ? { ...previous, [state.id]: { ...previous[state.id], state: { ...previous[state.id].state, enabled } } }
       : previous);
+    if (NEW_EXECUTORS.has(state.id)) void refreshReadiness();
     window.dispatchEvent(new CustomEvent("app:settings-changed", { detail: { keys: ["sdks"] } }));
   });
 
@@ -320,6 +316,7 @@ export function SettingsSdk() {
       : "没有 OpenAI 协议的可对话模型：该 CLI 只认 Chat／Responses 端点，请检查端点与密钥的启用状态。";
   };
 
+  /** CR-162：六款执行器共用同一 CLI 管理表单（仅任务模型路由＋权限模式＋保存/放弃修改/刷新）。 */
   const cliBody = (state: SdkState) => {
     const preference = preferences[state.id] || { route: emptyRoute(), permission: "default" };
     const detection = detections[state.id];
@@ -352,7 +349,9 @@ export function SettingsSdk() {
         <button type="button" className="btn sm" disabled={!!pending[`refresh:${state.id}`]} onClick={() => refresh(state.id)}>刷新</button>
         {detection?.checking && <span className="caption">检测中…</span>}
       </div>
-    </fieldset></div>;
+    </fieldset>
+    {detection?.error && <p className="set-note" role="status">检测失败：{detection.error}（保留上次结果）</p>}
+    </div>;
   };
 
   const executorStateOf = (id: string): SdkState => {
@@ -392,10 +391,7 @@ export function SettingsSdk() {
   const toggleCard = (id: string) => {
     const open = tab === "cli" ? cliOpen === id : expanded === id;
     if (tab === "cli") setCliOpen(open ? null : id); else setExpanded(open ? null : id);
-    if (!open) {
-      void ensureCapability(id);
-      if (tab === "sdk" && id === "dsh") void loadVersions(id, channels[id] ?? "prerelease");
-    }
+    if (!open) void ensureCapability(id);
   };
 
   const reasonText = (codes: string[]) => codes.map(code => ({
@@ -409,158 +405,6 @@ export function SettingsSdk() {
   const INSTALL_LABEL: Record<string, string> = { missing: "未安装", detected: "已检测", invalid: "入口无效" };
   const ADAPTER_LABEL: Record<string, string> = { unsupported: "不支持", unverified: "未验证", verified: "已验证" };
   const PROVIDER_LABEL: Record<string, string> = { unknown: "未知", unconfigured: "未配置", ready: "已就绪" };
-
-  const executorSdkBody = (id: string) => {
-    const ready = readiness[id];
-    const detection = detections[id];
-    const channel = channels[id] ?? "stable";
-    const list = versions[id] ?? [];
-    const target = versionSelected[id] || list[0] || "";
-    const current = ready?.instance?.packageVersion ?? ready?.instance?.version ?? detection?.state.version ?? "";
-    const busy = !!busyJob(id) || !!pending[id];
-    const owned = ready?.instance?.platformOwned === true;
-    const external = !!current && !owned;
-    const same = !!current && current === target;
-    const label = !target ? "暂无可安装版本" : same ? "已是当前版本" : current ? `更新到 ${target}` : `安装 ${target}`;
-    return <div className="set-sdk-body">
-      {id === "dsh" && <Field label="版本通道">
-        <select className="select" aria-label={`${id} 版本通道`} value={channel} disabled={busy}
-          onChange={event => {
-            const next = event.target.value as SdkVersionChannel;
-            setChannels(previous => ({ ...previous, [id]: next }));
-            setVersionSelected(previous => ({ ...previous, [id]: "" }));
-            setVersions(previous => ({ ...previous, [id]: [] }));
-            void loadVersions(id, next);
-          }}>
-          <option value="stable">稳定版</option>
-          <option value="prerelease">预发布版</option>
-        </select>
-      </Field>}
-      <Field label="目标版本">
-        <div className="row">
-          <select className="select" aria-label={`${id} 目标版本`} value={target} disabled={busy}
-            onChange={event => setVersionSelected(previous => ({ ...previous, [id]: event.target.value }))}>
-            {!list.length && <option value="">{versionLoading[id] ? "版本列表加载中…" : "暂无可安装版本"}</option>}
-            {list.slice(0, 10).map(version =>
-              <option key={version} value={version}>{version}{version.includes("-") ? "（预发布）" : ""}</option>)}
-          </select>
-          <button type="button" className="btn sm" disabled={busy} onClick={() => void loadVersions(id, channel)}>
-            <SettingsIcon name="refresh" />{versionLoading[id] ? "加载中…" : "刷新"}
-          </button>
-        </div>
-      </Field>
-      <div className="row">
-        <button type="button" className="btn sm primary" disabled={busy || !target || same || external || ready?.nodeReady === false}
-          onClick={() => runJob(executorStateOf(id), "install", target)}>
-          {busy ? "处理中…" : label}
-        </button>
-        {owned && current && <button type="button" className="btn sm danger" disabled={busy}
-          onClick={() => setUninstallTarget(executorStateOf(id))}>卸载</button>}
-      </div>
-      {versionError[id] && <p className="set-note" role="status">{versionError[id]}（上次有效版本已保留）</p>}
-      {external && <p className="set-caption">此实例由外部安装，请通过原安装方式管理。</p>}
-      {ready?.nodeReady === false && <p className="set-note" role="status">{ready.nodeReason || "Node 运行时未满足要求，请更新后重新检测。"}</p>}
-      {["dsh", "kimi"].includes(id) && <p className="set-caption">安装前按所选版本检查 Node 要求，版本不足时更新 Node 后重试。</p>}
-      <p className="set-caption">安装后在 CLI 管理配置模型与权限。</p>
-      <Field label="安装路径">
-        <div className="set-sdk-path mono" tabIndex={0}>{ready?.instance?.path || detection?.state.path || "未检测到入口"}</div>
-      </Field>
-      {detection?.error && <p className="set-note" role="status">检测失败：{detection.error}（保留上次结果）</p>}
-      {detection?.checking && <span className="caption">检测中…</span>}
-    </div>;
-  };
-
-  const executorCliBody = (id: string) => {
-    const capability = capabilities[id];
-    const ready = readiness[id];
-    const detection = detections[id];
-    const busy = !!busyJob(id) || !!pending[id];
-    const permissions = capability?.configurationPermissions ?? [];
-    const hasPermissions = permissions.length > 0;
-    const preference = preferences[id] ?? { route: emptyRoute(), permission: "default" };
-    const saved = preference.permission;
-    const disabled = busy || !prefReady[id];
-    const emptyReason = modelEmptyReason(id);
-    const savePreference = async () => {
-      if (!permissions.some(item => item.id === saved)) throw new Error("请选择此执行器支持的权限模式");
-      const candidates = compatibleModels(id);
-      for (const slot of [preference.route.fallback, ...preference.route.slots]) {
-        if (!slot.model) continue;
-        const model = candidates.find(item => `${item.providerId}/${item.modelId}` === slot.model);
-        if (!model || (slot.effort && !Object.prototype.hasOwnProperty.call(model.efforts, slot.effort))) {
-          throw new Error("已保存模型或思考等级不可用，请调整后保存");
-        }
-      }
-      await api.setSetting(`cli.preferences.${id}`, JSON.stringify(preference));
-      window.dispatchEvent(new CustomEvent("app:settings-changed", { detail: { keys: [`cli.preferences.${id}`] } }));
-      toast("CLI 偏好已保存；仅对之后的新会话生效");
-    };
-    return <div className="set-cli-body"><fieldset className="set-fieldset" disabled={disabled}>
-      <CliRoute cliId={id} cliName={sdkName(id)} route={preference.route}
-        models={compatibleModels(id)} disabled={disabled}
-        onChange={route => updatePreference(id, { route })} />
-      {emptyReason && <p className="set-caption cr099-model-empty" role="status">{emptyReason}</p>}
-      {id === "dsh" ? <div><label className="set-field-label">权限</label>
-        <p className="set-caption">需要授权的工具操作会逐次询问。</p></div> : <div>
-        <label className="set-field-label">权限模式</label>
-        <select className="select" aria-label={`${id} 权限模式`} value={saved} disabled={disabled || !hasPermissions}
-          onChange={event => updatePreference(id, { permission: event.target.value })}>
-          {!hasPermissions && <option value="">配置能力读取中…</option>}
-          {!!saved && hasPermissions && !permissions.some(item => item.id === saved) && <option value={saved}>{saved}（原权限已失效）</option>}
-          {permissions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-        {!!saved && <p className="set-caption">{permissions.find(item => item.id === saved)?.description ?? ""}</p>}
-      </div>}
-      <div><div className="set-field-label">工具来源</div>
-        <p className="set-caption">平台启用并授权的工具。</p></div>
-      <Field label="可执行文件路径">
-        <div className="row">
-          <input className="input mono" value={paths[id] ?? ""} disabled={disabled}
-            aria-label={`${id} 可执行入口`} placeholder="留空自动检测；也可填写绝对路径"
-            onChange={event => setPaths(previous => ({ ...previous, [id]: event.target.value }))} />
-          <button type="button" className="btn sm" disabled={disabled}
-            onClick={() => operation(id, async () => {
-              const error = await detect(id, true, paths[id] ?? "");
-              if (error) throw new Error(error);
-              toast(paths[id]?.trim() ? "路径已通过版本检测并保存" : "已恢复自动检测");
-            })}>保存并检测</button>
-        </div>
-      </Field>
-      <div className="row">
-        <div><label className="set-field-label">启动配置</label>
-          <p className="set-caption">工作台受管配置</p></div>
-        <button type="button" className="btn sm" disabled={busy} onClick={() => operation(id, async () => {
-          const error = await detect(id, true, paths[id] || undefined);
-          if (error) throw new Error(error);
-        })}>重新检测</button>
-      </div>
-      {prefErrors[id] && <p className="set-note" role="alert">{prefErrors[id]}</p>}
-      {detection?.error && <p className="set-err" role="alert">检测失败：{detection.error}（保留上次结果）</p>}
-      <details className="set-cli-diagnostics"><summary>检测详情</summary>
-        <div className="set-cli-diagnostics-scroll" tabIndex={0} aria-label={`${sdkName(id)} 检测详情`}>
-          <dl>
-            <div><dt>安装入口</dt><dd>{INSTALL_LABEL[ready?.install ?? ""] ?? "未知"}</dd></div>
-            <div><dt>当前版本</dt><dd>{ready?.instance?.version ?? "尚未检测"}</dd></div>
-            <div><dt>会话连接</dt><dd>{ADAPTER_LABEL[ready?.adapter ?? ""] ?? "未知"}</dd></div>
-            <div><dt>会话协议</dt><dd>ACP</dd></div>
-            <div><dt>模型凭据</dt><dd>{ready?.auth === "ready" ? "已核验" : "发送前核验"}</dd></div>
-            <div><dt>模型配置</dt><dd>{PROVIDER_LABEL[ready?.provider ?? ""] ?? "未知"}</dd></div>
-            <div><dt>会话范围</dt><dd>普通 AI 会话</dd></div>
-          </dl>
-          {!!ready?.reasonCodes.length && <p className="set-note" role="status">{reasonText(ready.reasonCodes)}</p>}
-        </div>
-      </details>
-      <div className="row">
-        <button type="button" className="btn sm primary" disabled={disabled || !hasPermissions}
-          onClick={() => operation(id, savePreference)}>保存</button>
-        <button type="button" className="btn sm" disabled={disabled} onClick={() => operation(id, async () => {
-          const value = await api.getSetting(`cli.preferences.${id}`);
-          if (alive.current) setPreferences(previous => ({ ...previous, [id]: readPreference(value).preference }));
-          toast("已放弃未保存修改");
-        })}>放弃修改</button>
-      </div>
-    </fieldset></div>;
-  };
 
   /** 状态标签：只在未安装／检测中／失败时出现；最新已安装不标记。 */
   const statusOf = (state: SdkState) => {
@@ -603,19 +447,22 @@ export function SettingsSdk() {
   const versionOptions = (state: SdkState) => {
     const list = (versions[state.id] || []).slice(0, 10);
     const current = ver(state.version);
-    const options = list.map((v, index) => <option key={v} value={v}>{v}{index === 0 ? "（最新稳定）" : ""}</option>);
+    const options = list.map((v, index) => <option key={v} value={v}>{v}{index === 0 ? (v.includes("-") ? "（最新预发布）" : "（最新稳定）") : ""}</option>);
     if (current && current !== "未知" && !list.includes(current)) {
       options.push(<option key={`current-${current}`} value={current}>{current}（当前）</option>);
     }
     return options;
   };
 
+  /** CR-162：六款执行器共用同一 SDK 管理卡片（全局 npm 安装、升级、卸载、刷新）。 */
   const sdkBody = (state: SdkState) => {
     const loading = versionLoading[state.id];
     const failure = versionError[state.id];
     const latest = latestOf(state.id);
     const action = installAction(state);
     const job = busyJob(state.id);
+    const ready = readiness[state.id];
+    const nodeBlocked = NEW_EXECUTORS.has(state.id) && ready?.nodeReady === false;
     return <div className="set-sdk-body">
       <Field label="目标版本">
         <div className="row">
@@ -631,7 +478,7 @@ export function SettingsSdk() {
         </div>
       </Field>
       <div className="row">
-        <button className="btn sm primary" disabled={action.busy || !action.target || action.upToDate}
+        <button className="btn sm primary" disabled={action.busy || !action.target || action.upToDate || nodeBlocked}
           onClick={() => runJob(state, "install", action.target)}>
           {action.label}
         </button>
@@ -639,32 +486,24 @@ export function SettingsSdk() {
       </div>
       {failure && <p className="set-err" role="alert">版本列表刷新失败：{failure}（保留上次结果）</p>}
       {job && <p className="caption">任务 {PHASE_LABEL[job.phase]}{job.phase !== "done" ? ` · ${job.logs.slice(-1)[0] ?? ""}` : ""}</p>}
-      <div className="caption">当前版本 {state.version || "未知"} · 最新稳定 {latest || (failure ? "未取到" : "尚未查询")}</div>
-      <div className="set-sdk-path mono">{state.path || "路径尚未检测到"}</div>
+      {nodeBlocked && <p className="set-note" role="status">{ready?.nodeReason || "Node 运行时未满足要求，请更新后重新检测。"}</p>}
+      {NEW_EXECUTORS.has(state.id) && <p className="set-caption">安装前按所选版本检查 Node 要求，版本不足时更新 Node 后重试。</p>}
+      <div className="caption">当前版本 {state.version || "未知"} · 最新版本 {latest || (failure ? "未取到" : "尚未查询")}</div>
+      <div className="set-sdk-path mono">{cleanInstallPath(state.path) || "路径尚未检测到"}</div>
     </div>;
   };
 
   const cliList = EXECUTOR_IDS.map(id => {
-    const isNew = NEW_EXECUTORS.has(id);
     const detection = detections[id];
-    const state = isNew
-      ? executorStateOf(id)
-      : detection?.state ?? { id, package: "", enabled: true, installState: "checking" as const, version: null, path: null };
-    const ready = readiness[id];
+    const state = detection?.state ?? executorStateOf(id);
     const legacyStatus = statusOf(state);
-    const installed = isNew ? ready?.install === "detected" : legacyStatus.installed;
-    const text = isNew
-      ? (ready?.install === "missing" ? "未安装"
-        : ready?.install === "invalid" ? "入口无效"
-          : ready?.adapter === "verified" ? "" : ready ? "未验证" : "状态未知")
-      : legacyStatus.text;
-    const tone = isNew
-      ? (ready?.install === "invalid" ? "bad" : ready && ready.adapter !== "verified" ? "warn" : legacyStatus.tone)
-      : legacyStatus.tone;
+    const installed = legacyStatus.installed;
+    const text = legacyStatus.text;
+    const tone = legacyStatus.tone;
     const open = tab === "cli" ? cliOpen === id : expanded === id;
     const job = busyJob(id);
-    const headline = tab === "sdk" ? (isNew ? null : headlineVersion(state)) : null;
-    const versionLabel = isNew ? (ready?.instance?.packageVersion || ready?.instance?.version || "版本未知") : (headline ? headline.label : (state.version || "版本未知"));
+    const headline = tab === "sdk" ? headlineVersion(state) : null;
+    const versionLabel = headline ? headline.label : (state.version || "版本未知");
     return <div className="set-sdk-card" key={id}>
       <div className="set-sdk-head">
         <button className="set-sdk-select" aria-expanded={open} onClick={() => toggleCard(id)}>
@@ -673,26 +512,16 @@ export function SettingsSdk() {
             {headline?.outdated && <span className="tag warn">有新版本</span>}
             {text && <span className={`tag ${tone}`}>{text}</span>}
             {job && <span className="tag blue">{PHASE_LABEL[job.phase]}</span>}
-          </b><span>{isNew
-            ? (state.package || "官方 npm 包")
-            : (state.package || "包名待检测")}</span></span>
+          </b><span>{state.package || "官方 npm 包"}</span></span>
           <span className="caption">{versionLabel}</span>
           <SettingsIcon name={open ? "chevronUp" : "chevronDown"} />
         </button>
-        {tab === "cli" && <SettingsSwitch checked={isNew ? (ready?.enabled ?? false) : state.enabled}
+        {tab === "cli" && <SettingsSwitch checked={state.enabled}
           disabled={!installed || !!job || !!pending[id]} label={`启用 CLI ${sdkName(id)}`}
-          onChange={value => isNew
-            ? operation(id, async () => {
-              await api.sdkSetEnabled(id, value);
-              await refreshReadiness();
-              window.dispatchEvent(new CustomEvent("app:settings-changed", { detail: { keys: ["sdks"] } }));
-            })
-            : toggle(state, value)} />}
+          onChange={value => toggle(state, value)} />}
       </div>
       {detection?.error && <p className="set-err" role="alert">检测失败：{detection.error}（保留上次结果）</p>}
-      {open && (isNew
-        ? (tab === "cli" ? executorCliBody(id) : executorSdkBody(id))
-        : (tab === "cli" ? cliBody(state) : sdkBody(state)))}
+      {open && (tab === "cli" ? cliBody(state) : sdkBody(state))}
     </div>;
   });
 
@@ -769,7 +598,7 @@ export function SettingsSdk() {
     </div>}
     <div className="set-sdk-cards">{cliList}</div>
     {uninstallTarget && <SettingsConfirm title="卸载 SDK"
-      message={NEW_EXECUTORS.has(uninstallTarget.id) ? `将卸载工作台管理的 ${sdkName(uninstallTarget.id)} 运行包。登录、配置和历史会保留。` : `将从全局 npm 环境卸载 ${uninstallTarget.package}。确定继续？`}
+      message={`将从全局 npm 环境卸载 ${uninstallTarget.package || sdkName(uninstallTarget.id)}。你的登录、配置和历史会话会保留。确定继续？`}
       busy={!!pending[uninstallTarget.id]}
       onCancel={() => setUninstallTarget(null)}
       onOk={() => runJob(uninstallTarget, "uninstall")} />}

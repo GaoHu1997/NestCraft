@@ -12,7 +12,10 @@ use std::{
     collections::BTreeMap,
     fs,
     path::Path,
-    sync::{atomic::{AtomicBool, Ordering}, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -105,13 +108,19 @@ pub fn migrate(conn: &Connection) -> Result<(), String> {
         ("modelRetryAt", "INTEGER"),
         ("modelRetryCount", "INTEGER NOT NULL DEFAULT 0"),
     ] {
-        let mut statement = conn.prepare("PRAGMA table_info(kb_auto_state)").map_err(|error| error.to_string())?;
-        let columns = statement.query_map([], |row| row.get::<_, String>(1)).map_err(|error| error.to_string())?;
+        let mut statement = conn
+            .prepare("PRAGMA table_info(kb_auto_state)")
+            .map_err(|error| error.to_string())?;
+        let columns = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|error| error.to_string())?;
         let exists = columns.filter_map(Result::ok).any(|column| column == name);
         drop(statement);
         if !exists {
-            conn.execute_batch(&format!("ALTER TABLE kb_auto_state ADD COLUMN {name} {declaration}"))
-                .map_err(|error| format!("KB_AUTO_DB: {error}"))?;
+            conn.execute_batch(&format!(
+                "ALTER TABLE kb_auto_state ADD COLUMN {name} {declaration}"
+            ))
+            .map_err(|error| format!("KB_AUTO_DB: {error}"))?;
         }
     }
     Ok(())
@@ -123,7 +132,13 @@ pub fn start(app: AppHandle) {
         return;
     }
     let _ = APP.set(app);
-    if let Ok(conn)=db::knowledge_connection(){if let Err(error)=super::compile_host::project::recover(&conn){eprintln!("[CR129] publication recovery: {error}");STARTED.store(false,Ordering::Release);return;}}
+    if let Ok(conn) = db::knowledge_connection() {
+        if let Err(error) = super::compile_host::project::recover(&conn) {
+            eprintln!("[CR129] publication recovery: {error}");
+            STARTED.store(false, Ordering::Release);
+            return;
+        }
+    }
     // A job left in queued/running belongs to the previous process. Keep its
     // published generation usable and let the startup pass reconcile sources.
     if let Ok(guard) = db::conn() {
@@ -158,7 +173,10 @@ pub fn schedule(library_id: &str, reason: &str) {
     let first = !state.due.contains_key(library_id);
     state.due.insert(
         library_id.to_string(),
-        Due { at: Instant::now() + DEBOUNCE, reason: reason.to_string() },
+        Due {
+            at: Instant::now() + DEBOUNCE,
+            reason: reason.to_string(),
+        },
     );
     drop(state);
     if first {
@@ -203,7 +221,12 @@ fn tick(last_external_scan: &mut Instant) -> Result<(), String> {
     let active = {
         let state = scheduler().lock().map_err(|_| "KB_AUTO_STATE_POISONED")?;
         state.active.as_ref().map(|active| {
-            (active.library.clone(), active.task_id.clone(), active.last_phase.clone(), active.fingerprint.clone())
+            (
+                active.library.clone(),
+                active.task_id.clone(),
+                active.last_phase.clone(),
+                active.fingerprint.clone(),
+            )
         })
     };
     if let Some((library, task_id, last_phase, fingerprint)) = active {
@@ -225,12 +248,25 @@ fn tick(last_external_scan: &mut Instant) -> Result<(), String> {
 }
 
 fn schedule_at(library: &str, delay: Duration, reason: &str) {
-    let Ok(mut state) = scheduler().lock() else { return };
+    let Ok(mut state) = scheduler().lock() else {
+        return;
+    };
     let at = Instant::now() + delay;
     match state.due.get_mut(library) {
         Some(existing) if existing.at <= at => {}
-        Some(existing) => { existing.at = at; existing.reason = reason.to_string(); }
-        None => { state.due.insert(library.to_string(), Due { at, reason: reason.to_string() }); }
+        Some(existing) => {
+            existing.at = at;
+            existing.reason = reason.to_string();
+        }
+        None => {
+            state.due.insert(
+                library.to_string(),
+                Due {
+                    at,
+                    reason: reason.to_string(),
+                },
+            );
+        }
     }
 }
 
@@ -263,7 +299,9 @@ fn run_library(app: &AppHandle, library: &str, reason: &str) -> Result<(), Strin
                 if retry_at.is_some_and(|at| at <= now_ms()) {
                     return start_snapshot_task(app, library, &fingerprint, "模型增强自动重试");
                 }
-                let delay = retry_at.map_or(RETRY_BASE, |at| Duration::from_millis(at.saturating_sub(now_ms()).max(1) as u64));
+                let delay = retry_at.map_or(RETRY_BASE, |at| {
+                    Duration::from_millis(at.saturating_sub(now_ms()).max(1) as u64)
+                });
                 schedule_at(library, delay, "模型增强自动重试");
             }
             set_checked(library)?;
@@ -280,10 +318,18 @@ fn run_library(app: &AppHandle, library: &str, reason: &str) -> Result<(), Strin
     start_snapshot_task(app, library, &fingerprint, reason)
 }
 
-fn start_snapshot_task(app: &AppHandle, library: &str, fingerprint: &str, reason: &str) -> Result<(), String> {
+fn start_snapshot_task(
+    app: &AppHandle,
+    library: &str,
+    fingerprint: &str,
+    reason: &str,
+) -> Result<(), String> {
     let request_id = format!("auto-{}", now_ms());
     let result = tauri::async_runtime::block_on(snapshot::start_auto_index_task(
-        app.clone(), AUTO_OWNER.to_string(), library.to_string(), request_id,
+        app.clone(),
+        AUTO_OWNER.to_string(),
+        library.to_string(),
+        request_id,
     ));
     match result {
         Ok(task) => {
@@ -303,7 +349,10 @@ fn start_snapshot_task(app: &AppHandle, library: &str, fingerprint: &str, reason
             let mut state = scheduler().lock().map_err(|_| "KB_AUTO_STATE_POISONED")?;
             state.due.insert(
                 library.to_string(),
-                Due { at: Instant::now() + Duration::from_secs(2), reason: "后台槽释放后继续".into() },
+                Due {
+                    at: Instant::now() + Duration::from_secs(2),
+                    reason: "后台槽释放后继续".into(),
+                },
             );
         }
         Err(error) => fail_and_retry(library, error),
@@ -314,11 +363,15 @@ fn start_snapshot_task(app: &AppHandle, library: &str, fingerprint: &str, reason
 fn model_retry_state(library: &str) -> Result<(String, Option<i64>), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let (state, retry_at) = conn.query_row(
-        "SELECT modelState,modelRetryAt FROM kb_auto_state WHERE libraryId=?1",
-        [library],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)),
-    ).optional().map_err(|error| error.to_string())?.unwrap_or_else(|| ("local".into(), None));
+    let (state, retry_at) = conn
+        .query_row(
+            "SELECT modelState,modelRetryAt FROM kb_auto_state WHERE libraryId=?1",
+            [library],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_else(|| ("local".into(), None));
     Ok((state, retry_at))
 }
 
@@ -334,12 +387,21 @@ fn poll_active(
         Err(error) => {
             drop(conn);
             let exists = db::conn()?.as_ref().is_some_and(|conn| {
-                conn.query_row("SELECT enabled FROM knowledge_library WHERE id=?1", [library], |row| row.get::<_, i64>(0))
-                    .optional().ok().flatten() == Some(1)
+                conn.query_row(
+                    "SELECT enabled FROM knowledge_library WHERE id=?1",
+                    [library],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                    == Some(1)
             });
             let mut state = scheduler().lock().map_err(|_| "KB_AUTO_STATE_POISONED")?;
             state.active = None;
-            if !exists { state.retries.remove(library); }
+            if !exists {
+                state.retries.remove(library);
+            }
             drop(state);
             if exists {
                 set_queued(library, "自动任务状态丢失，正在恢复")?;
@@ -350,7 +412,10 @@ fn poll_active(
             return Ok(());
         }
     };
-    let terminal = matches!(task.phase.as_str(), "completed" | "cancelled" | "failed" | "interrupted");
+    let terminal = matches!(
+        task.phase.as_str(),
+        "completed" | "cancelled" | "failed" | "interrupted"
+    );
     if !terminal {
         if task.phase != last_phase {
             let mut state = scheduler().lock().map_err(|_| "KB_AUTO_STATE_POISONED")?;
@@ -380,31 +445,36 @@ fn poll_active(
             }
         };
         if current == fingerprint {
-            let generation: Option<i64> = db::conn()?
-                .as_ref()
-                .and_then(|conn| {
-                    conn.query_row(
-                        "SELECT activeGeneration FROM kb_snap_control WHERE libraryId=?1",
-                        [library],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .ok()
-                    .flatten()
-                });
+            let generation: Option<i64> = db::conn()?.as_ref().and_then(|conn| {
+                conn.query_row(
+                    "SELECT activeGeneration FROM kb_snap_control WHERE libraryId=?1",
+                    [library],
+                    |row| row.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            });
             sync_model_retry_state(library)?;
             set_ready(library, generation, fingerprint)?;
-            if let Ok(mut state) = scheduler().lock() { state.retries.remove(library); }
+            if let Ok(mut state) = scheduler().lock() {
+                state.retries.remove(library);
+            }
         } else {
             set_queued(library, "构建期间来源变化，继续自动同步")?;
             let mut state = scheduler().lock().map_err(|_| "KB_AUTO_STATE_POISONED")?;
             state.due.insert(
                 library.to_string(),
-                Due { at: Instant::now() + Duration::from_secs(1), reason: "来源在构建期间变化".into() },
+                Due {
+                    at: Instant::now() + Duration::from_secs(1),
+                    reason: "来源在构建期间变化".into(),
+                },
             );
         }
     } else {
-        let error = task.error.unwrap_or_else(|| format!("自动同步未完成：{}", task.phase));
+        let error = task
+            .error
+            .unwrap_or_else(|| format!("自动同步未完成：{}", task.phase));
         fail_and_retry(library, error);
     }
     emit_changed(library);
@@ -445,7 +515,10 @@ fn scan_external_changes() {
             }
         };
         let graph_current = generation.is_some_and(|generation| {
-            active_generation(&library).ok().flatten().is_some_and(|active| active == generation)
+            active_generation(&library)
+                .ok()
+                .flatten()
+                .is_some_and(|active| active == generation)
         });
         if fingerprint != stored || !graph_current {
             schedule(&library, "检测到外部文件变化");
@@ -464,16 +537,24 @@ fn current_publication(library: &str, fingerprint: &str) -> Result<bool, String>
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((stored, generation)) = row else { return Ok(false) };
+    let Some((stored, generation)) = row else {
+        return Ok(false);
+    };
     if stored != fingerprint || generation.is_none() {
         return Ok(false);
     }
-    let Some(active) = snapshot::active_snapshot(conn, library)? else { return Ok(false) };
+    let Some(active) = snapshot::active_snapshot(conn, library)? else {
+        return Ok(false);
+    };
     if Some(active.generation) != generation {
         return Ok(false);
     }
     let entity: Option<i64> = conn
-        .query_row("SELECT generation FROM kb_entity_active WHERE libraryId=?1", [library], |row| row.get(0))
+        .query_row(
+            "SELECT generation FROM kb_entity_active WHERE libraryId=?1",
+            [library],
+            |row| row.get(0),
+        )
         .optional()
         .map_err(|error| error.to_string())?;
     Ok(entity == generation)
@@ -511,10 +592,7 @@ fn source_fingerprint_conn(conn: &Connection, library: &str) -> Result<(String, 
     Ok((fingerprint, inputs.source))
 }
 
-fn fingerprint_inputs_conn(
-    conn: &Connection,
-    library: &str,
-) -> Result<FingerprintInputs, String> {
+fn fingerprint_inputs_conn(conn: &Connection, library: &str) -> Result<FingerprintInputs, String> {
     let (source, revision, enabled): (String, i64, i64) = conn
         .query_row(
             "SELECT sourceRef,revision,enabled FROM knowledge_library WHERE id=?1",
@@ -562,7 +640,8 @@ fn fingerprint_from_inputs(inputs: &FingerprintInputs) -> Result<String, String>
         for part in entry.rel.split('/').filter(|part| !part.is_empty()) {
             path.push(part);
         }
-        let meta = fs::symlink_metadata(&path).map_err(|_| format!("文件状态不可读取：{}", entry.rel))?;
+        let meta =
+            fs::symlink_metadata(&path).map_err(|_| format!("文件状态不可读取：{}", entry.rel))?;
         let modified = meta
             .modified()
             .ok()
@@ -577,7 +656,11 @@ fn fingerprint_from_inputs(inputs: &FingerprintInputs) -> Result<String, String>
             .unwrap_or(0);
         sha.update(b"\0entry\0");
         sha.update(entry.rel.as_bytes());
-        sha.update(if entry.is_dir { b"\0dir\0".as_slice() } else { b"\0file\0".as_slice() });
+        sha.update(if entry.is_dir {
+            b"\0dir\0".as_slice()
+        } else {
+            b"\0file\0".as_slice()
+        });
         sha.update(meta.len().to_string().as_bytes());
         sha.update(b"\0");
         sha.update(modified.to_string().as_bytes());
@@ -636,8 +719,15 @@ fn sync_model_retry_state(library: &str) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let (state, error, retryable) = super::entities::auto_model_state_conn(conn, library)?;
-    let attempt: i64 = conn.query_row("SELECT modelRetryCount FROM kb_auto_state WHERE libraryId=?1", [library], |row| row.get(0))
-        .optional().map_err(|value| value.to_string())?.unwrap_or(0);
+    let attempt: i64 = conn
+        .query_row(
+            "SELECT modelRetryCount FROM kb_auto_state WHERE libraryId=?1",
+            [library],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|value| value.to_string())?
+        .unwrap_or(0);
     if retryable {
         let next = attempt.saturating_add(1).min(16);
         let delay_seconds = retry_delay(Duration::from_secs(30), next as u32).as_secs() as i64;
@@ -645,7 +735,11 @@ fn sync_model_retry_state(library: &str) -> Result<(), String> {
         conn.execute("UPDATE kb_auto_state SET modelState=?2,modelError=?3,modelRetryCount=?4,modelRetryAt=?5,updatedAt=?6 WHERE libraryId=?1",
             params![library, state, error, next, retry_at, now_ms()]).map_err(|value| value.to_string())?;
         drop(guard);
-        schedule_at(library, Duration::from_secs(delay_seconds as u64), "模型增强自动重试");
+        schedule_at(
+            library,
+            Duration::from_secs(delay_seconds as u64),
+            "模型增强自动重试",
+        );
     } else {
         conn.execute("UPDATE kb_auto_state SET modelState=?2,modelError=?3,modelRetryCount=0,modelRetryAt=NULL,updatedAt=?4 WHERE libraryId=?1",
             params![library, state, error, now_ms()]).map_err(|value| value.to_string())?;
@@ -678,7 +772,8 @@ fn update_state(
         )
         .map_err(|error| format!("KB_AUTO_DB: {error}"))?;
     }
-    conn.execute(sql, values).map_err(|error| format!("KB_AUTO_DB: {error}"))?;
+    conn.execute(sql, values)
+        .map_err(|error| format!("KB_AUTO_DB: {error}"))?;
     Ok(())
 }
 
@@ -699,7 +794,10 @@ fn fail_and_retry(library: &str, error: String) {
     if let Ok(mut state) = scheduler().lock() {
         state.due.insert(
             library.to_string(),
-            Due { at: Instant::now() + delay, reason: "自动重试".into() },
+            Due {
+                at: Instant::now() + delay,
+                reason: "自动重试".into(),
+            },
         );
     }
     emit_changed(library);
@@ -721,21 +819,40 @@ pub fn kb_auto_status(library_id: String) -> Result<AutoStatus, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let enabled: Option<i64> = conn
-        .query_row("SELECT enabled FROM knowledge_library WHERE id=?1", [&library_id], |row| row.get(0))
+        .query_row(
+            "SELECT enabled FROM knowledge_library WHERE id=?1",
+            [&library_id],
+            |row| row.get(0),
+        )
         .optional()
         .map_err(|error| error.to_string())?;
     if enabled != Some(1) {
         return Err("LIBRARY_UNAVAILABLE: 知识库不存在或已停用".into());
     }
-    let row: Option<(String, String, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<String>)> = conn
+    let row: Option<(
+        String,
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+    )> = conn
         .query_row(
             "SELECT state,reason,taskId,generation,lastRunAt,lastCheckedAt,updatedAt,lastError \
              FROM kb_auto_state WHERE libraryId=?1",
             [&library_id],
             |row| {
                 Ok((
-                    row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
-                    row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?,
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
                 ))
             },
         )
@@ -743,30 +860,71 @@ pub fn kb_auto_status(library_id: String) -> Result<AutoStatus, String> {
         .map_err(|error| error.to_string())?;
     let active = snapshot::active_snapshot(conn, &library_id)?;
     let entity_generation: Option<i64> = conn
-        .query_row("SELECT generation FROM kb_entity_active WHERE libraryId=?1", [&library_id], |row| row.get(0))
+        .query_row(
+            "SELECT generation FROM kb_entity_active WHERE libraryId=?1",
+            [&library_id],
+            |row| row.get(0),
+        )
         .optional()
         .map_err(|error| error.to_string())?;
-    let model_status: Option<(String, Option<String>, Option<i64>)> = conn.query_row(
-        "SELECT modelState,modelError,modelRetryAt FROM kb_auto_state WHERE libraryId=?1",
-        [&library_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).optional().map_err(|error| error.to_string())?;
-    let (model_state, model_error, model_retry_at) = model_status.unwrap_or_else(|| ("local".into(), None, None));
-    let (state, reason, task_id, generation, last_run_at, last_checked_at, updated_at, last_error) = match row {
-        Some((state, reason, task_id, generation, last_run_at, last_checked_at, updated_at, last_error)) => {
-            (state, reason, task_id, generation.or(active.as_ref().map(|value| value.generation)), last_run_at, last_checked_at, updated_at, last_error)
-        }
-        None => {
-            let state = if active.as_ref().is_some_and(|snapshot| entity_generation == Some(snapshot.generation)) {
-                "ready"
-            } else {
-                "idle"
-            };
-            (state.into(), "等待首次自动同步".into(), None, active.as_ref().map(|value| value.generation), None, None, None, None)
-        }
-    };
-    let publication = snapshot::current_joint_publication(conn, &library_id).ok().flatten();
-    let (phase, processed_files, link_count, snapshot_epoch) = if let Some(task_id) = task_id.as_deref() {
+    let model_status: Option<(String, Option<String>, Option<i64>)> = conn
+        .query_row(
+            "SELECT modelState,modelError,modelRetryAt FROM kb_auto_state WHERE libraryId=?1",
+            [&library_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let (model_state, model_error, model_retry_at) =
+        model_status.unwrap_or_else(|| ("local".into(), None, None));
+    let (state, reason, task_id, generation, last_run_at, last_checked_at, updated_at, last_error) =
+        match row {
+            Some((
+                state,
+                reason,
+                task_id,
+                generation,
+                last_run_at,
+                last_checked_at,
+                updated_at,
+                last_error,
+            )) => (
+                state,
+                reason,
+                task_id,
+                generation.or(active.as_ref().map(|value| value.generation)),
+                last_run_at,
+                last_checked_at,
+                updated_at,
+                last_error,
+            ),
+            None => {
+                let state = if active
+                    .as_ref()
+                    .is_some_and(|snapshot| entity_generation == Some(snapshot.generation))
+                {
+                    "ready"
+                } else {
+                    "idle"
+                };
+                (
+                    state.into(),
+                    "等待首次自动同步".into(),
+                    None,
+                    active.as_ref().map(|value| value.generation),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+        };
+    let publication = snapshot::current_joint_publication(conn, &library_id)
+        .ok()
+        .flatten();
+    let (phase, processed_files, link_count, snapshot_epoch) = if let Some(task_id) =
+        task_id.as_deref()
+    {
         conn.query_row(
             "SELECT phase,processedFiles,linkCount,snapshotEpoch FROM kb_snap_job WHERE id=?1 AND libraryId=?2",
             params![task_id, &library_id],
@@ -778,7 +936,9 @@ pub fn kb_auto_status(library_id: String) -> Result<AutoStatus, String> {
     } else {
         (
             state.clone(),
-            publication.as_ref().map_or(0, |value| value.processed_files),
+            publication
+                .as_ref()
+                .map_or(0, |value| value.processed_files),
             publication.as_ref().map(|value| value.link_count),
             publication
                 .as_ref()
@@ -847,8 +1007,14 @@ mod tests {
 
     #[test]
     fn retry_delay_grows_exponentially_and_caps() {
-        assert_eq!(retry_delay(Duration::from_secs(10), 1), Duration::from_secs(10));
-        assert_eq!(retry_delay(Duration::from_secs(10), 4), Duration::from_secs(80));
+        assert_eq!(
+            retry_delay(Duration::from_secs(10), 1),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            retry_delay(Duration::from_secs(10), 4),
+            Duration::from_secs(80)
+        );
         assert_eq!(retry_delay(Duration::from_secs(10), 7), RETRY_MAX);
         assert_eq!(retry_delay(Duration::from_secs(30), 5), RETRY_MAX);
     }
@@ -864,22 +1030,35 @@ mod tests {
                fingerprint TEXT NOT NULL DEFAULT '', generation INTEGER, lastRunAt INTEGER,
                lastCheckedAt INTEGER, lastError TEXT, updatedAt INTEGER NOT NULL DEFAULT 0
              );",
-        ).unwrap();
+        )
+        .unwrap();
         migrate(&conn).unwrap();
         migrate(&conn).unwrap();
         let mut statement = conn.prepare("PRAGMA table_info(kb_auto_state)").unwrap();
-        let columns = statement.query_map([], |row| row.get::<_, String>(1)).unwrap()
-            .collect::<Result<Vec<_>, _>>().unwrap();
-        for name in ["modelState", "modelError", "modelRetryAt", "modelRetryCount"] {
+        let columns = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for name in [
+            "modelState",
+            "modelError",
+            "modelRetryAt",
+            "modelRetryCount",
+        ] {
             assert!(columns.iter().any(|column| column == name), "缺少列 {name}");
         }
-        conn.execute("INSERT INTO knowledge_library(id) VALUES('l')", []).unwrap();
-        conn.execute("INSERT INTO kb_auto_state(libraryId) VALUES('l')", []).unwrap();
-        let defaults: (String, i64) = conn.query_row(
-            "SELECT modelState,modelRetryCount FROM kb_auto_state WHERE libraryId='l'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
+        conn.execute("INSERT INTO knowledge_library(id) VALUES('l')", [])
+            .unwrap();
+        conn.execute("INSERT INTO kb_auto_state(libraryId) VALUES('l')", [])
+            .unwrap();
+        let defaults: (String, i64) = conn
+            .query_row(
+                "SELECT modelState,modelRetryCount FROM kb_auto_state WHERE libraryId='l'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
         assert_eq!(defaults, ("local".into(), 0));
     }
 
@@ -902,7 +1081,11 @@ mod tests {
         let configured = source_fingerprint_conn(&conn, "l").unwrap().0;
         assert_ne!(modified, configured);
 
-        conn.execute("UPDATE knowledge_library SET revision=revision+1 WHERE id='l'", []).unwrap();
+        conn.execute(
+            "UPDATE knowledge_library SET revision=revision+1 WHERE id='l'",
+            [],
+        )
+        .unwrap();
         let revised = source_fingerprint_conn(&conn, "l").unwrap().0;
         assert_ne!(configured, revised);
 
@@ -927,14 +1110,18 @@ mod tests {
                modelState TEXT NOT NULL DEFAULT 'local', modelError TEXT, modelRetryAt INTEGER,
                modelRetryCount INTEGER NOT NULL DEFAULT 0, updatedAt INTEGER NOT NULL DEFAULT 0
              );",
-        ).unwrap();
+        )
+        .unwrap();
         fs::write(root.join("first.md"), "first").unwrap();
         let first = source_fingerprint_conn(&conn, "l").unwrap().0;
         assert_eq!(source_fingerprint_conn(&conn, "l").unwrap().0, first);
         fs::write(root.join("first.md"), "a different length").unwrap();
         assert_ne!(source_fingerprint_conn(&conn, "l").unwrap().0, first);
-        conn.execute("UPDATE knowledge_library SET enabled=0 WHERE id='l'", []).unwrap();
-        assert!(fingerprint_inputs_conn(&conn, "l").unwrap_err().contains("已停用"));
+        conn.execute("UPDATE knowledge_library SET enabled=0 WHERE id='l'", [])
+            .unwrap();
+        assert!(fingerprint_inputs_conn(&conn, "l")
+            .unwrap_err()
+            .contains("已停用"));
         drop(conn);
         let _ = fs::remove_dir_all(root);
     }

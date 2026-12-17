@@ -234,15 +234,40 @@ pub fn collect_requirement_sources(root: &Path) -> Result<RequirementSources, St
         return Ok(out);
     };
     let mut response_bytes = 2usize;
-    for (visited, result) in walkdir::WalkDir::new(&pinned.path).follow_links(false).into_iter().enumerate() {
-        if visited >= super::requirement_scan::MAX_VISITED { return Err("REQUIREMENTS_ENTRY_LIMIT: 需求目录条目过多".into()); }
-        let entry = result.map_err(|error| format!("REQUIREMENTS_UNREADABLE: 源目录读取失败：{error}"))?;
-        if entry.depth() > 12 { return Err("REQUIREMENTS_DEPTH_LIMIT: 需求源目录超过12层".into()); }
+    for (visited, result) in walkdir::WalkDir::new(&pinned.path)
+        .follow_links(false)
+        .into_iter()
+        .enumerate()
+    {
+        if visited >= super::requirement_scan::MAX_VISITED {
+            return Err("REQUIREMENTS_ENTRY_LIMIT: 需求目录条目过多".into());
+        }
+        let entry =
+            result.map_err(|error| format!("REQUIREMENTS_UNREADABLE: 源目录读取失败：{error}"))?;
+        if entry.depth() > 12 {
+            return Err("REQUIREMENTS_DEPTH_LIMIT: 需求源目录超过12层".into());
+        }
         let path = entry.path();
-        let metadata = std::fs::symlink_metadata(path).map_err(|e| format!("REQUIREMENTS_UNREADABLE: {e}"))?;
-        if crate::commands::fs::guard::reparse(&metadata) { return Err(format!("REQUIREMENTS_PATH_LINK: 不读取链接或重解析点：{}", path.display())); }
-        if !entry.file_type().is_file() || !path.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("md") || x.eq_ignore_ascii_case("markdown")).unwrap_or(false) { continue; }
-        if out.sources.len() >= super::requirement_scan::MAX_FILES { return Err("REQUIREMENTS_FILE_LIMIT: 源清单超过5000文件，未发布不完整结果".into()); }
+        let metadata =
+            std::fs::symlink_metadata(path).map_err(|e| format!("REQUIREMENTS_UNREADABLE: {e}"))?;
+        if crate::commands::fs::guard::reparse(&metadata) {
+            return Err(format!(
+                "REQUIREMENTS_PATH_LINK: 不读取链接或重解析点：{}",
+                path.display()
+            ));
+        }
+        if !entry.file_type().is_file()
+            || !path
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("md") || x.eq_ignore_ascii_case("markdown"))
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        if out.sources.len() >= super::requirement_scan::MAX_FILES {
+            return Err("REQUIREMENTS_FILE_LIMIT: 源清单超过5000文件，未发布不完整结果".into());
+        }
         let uri = path.to_string_lossy().to_string();
         let relative_uri = path
             .strip_prefix(&root)
@@ -272,7 +297,9 @@ pub fn collect_requirement_sources(root: &Path) -> Result<RequirementSources, St
             }
         }
         response_bytes += super::requirement_scan::response_bytes(out.sources.last().unwrap())? + 1;
-        if response_bytes > super::requirement_scan::MAX_RESPONSE { return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into()); }
+        if response_bytes > super::requirement_scan::MAX_RESPONSE {
+            return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into());
+        }
     }
     out.sources
         .sort_by(|a, b| a.relative_uri.cmp(&b.relative_uri));
@@ -623,14 +650,21 @@ pub fn compile_feature_manifest(
                 blocking.push(format!("{story} 的 {} 没有场景覆盖", criterion.id));
             }
         }
+        /* CR-163：原实现把 `read_requirement_source` 放在场景循环内，每个场景都重跑
+         * 一次路径安全校验 + 全文读取 + SHA-256，只为用行号定位。改为整篇只读一次。 */
+        let source_body = if source.scenarios.is_empty() {
+            None
+        } else {
+            Some(read_requirement_source(&root, &source.source_uri, Some(hash))?.content)
+        };
         for scenario in &source.scenarios {
             if !all_ids.insert(scenario.id.clone()) {
                 blocking.push(format!("义务编号重复 {}", scenario.id));
             }
             let text = serde_json::to_string(scenario).map_err(|error| error.to_string())?;
-            let source_text =
-                read_requirement_source(&root, &source.source_uri, Some(hash))?.content;
-            let line = source_text
+            let line = source_body
+                .as_deref()
+                .unwrap_or_default()
                 .lines()
                 .position(|line| line.contains(&format!("\"{}\"", scenario.id)))
                 .map(|line| line + 1)
@@ -757,12 +791,16 @@ fn read_inner(project_id: &str) -> Result<RequirementSources, String> {
     Ok(result)
 }
 #[tauri::command(rename = "read_requirement_sources")]
-pub async fn read_requirement_sources_ipc(project_id: String) -> Result<RequirementSources, String> {
+pub async fn read_requirement_sources_ipc(
+    project_id: String,
+) -> Result<RequirementSources, String> {
     let permit = super::requirement_scan::admission()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         read_inner(&project_id)
-    }).await.map_err(|e| format!("REQUIREMENTS_WORKER_FAILED: {e}"))?
+    })
+    .await
+    .map_err(|e| format!("REQUIREMENTS_WORKER_FAILED: {e}"))?
 }
 #[cfg(test)]
 mod tests {

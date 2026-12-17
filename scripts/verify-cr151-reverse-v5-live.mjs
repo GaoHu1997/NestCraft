@@ -9,12 +9,14 @@ import { DatabaseSync } from "node:sqlite";
 
 const scopeCheckOnly = process.argv.includes("--check-scope");
 const base = scopeCheckOnly ? "" : mkdtempSync(join(tmpdir(), "cr151-v5-live-"));
+const flowVersion = process.env.CR151_FLOW_VERSION === "6" ? 6 : 5;
+if (process.env.CR151_FLOW_VERSION && flowVersion !== 6) throw new Error("CR151_FLOW_VERSION 仅支持 6。v5 请直接运行旧入口。");
 const projectRoot = join(base, "project");
 const sourceMode = process.env.CR151_SOURCE_MODE ?? "fixture";
 if (!["fixture", "workspace-code-only"].includes(sourceMode)) throw new Error("CR151_SOURCE_MODE 只能为 fixture 或 workspace-code-only。");
 const workspaceRoot = resolve(".");
 const fixtureRoot = resolve("docs/Test/cr151-effect/fixture");
-const evidenceRoot = resolve("docs/Test/cr151-effect/real-v5");
+const evidenceRoot = resolve(`docs/Test/cr151-effect/real-v${flowVersion}`);
 const appExe = join(base, "agent-workbench.exe");
 const sourceExe = resolve("src-tauri/target/debug/agent-workbench.exe");
 const providerId = "prov-d4fbad9c37654865be95d7eefa597593";
@@ -24,6 +26,7 @@ const relayUsagePath = join(base, "model-relay-usage.json");
 const relayStopPath = join(base, "model-relay.stop");
 const releaseSessionPath = join(base, "release-session.stop");
 const holdSession = process.env.CR151_HOLD_SESSION === "1";
+if (flowVersion >= 6 && holdSession) throw new Error("reverse@6 隔离验证不保留等待人工审核的会话。");
 if (holdSession && sourceMode !== "fixture") throw new Error("保留会话仅适用于独立夹具。");
 const relaySecretRef = "cr151-model-relay-ticket";
 const isolatedDatabase = join(base, "data/db/workbench-smoke.db");
@@ -405,7 +408,9 @@ const hashTree = (root) => {
 };
 const hashTreeSnapshot = (snapshot) => hash(Buffer.from(JSON.stringify(snapshot)));
 let bridgeRequestNumber = 0;
+let lastBridgeCommand = null;
 const invokeThroughNativeBridge = async (command, args = {}) => {
+  lastBridgeCommand = command;
   const requestId = `${verificationId}-${++bridgeRequestNumber}`;
   const requestDirectory = join(base, "native-ipc/requests");
   const responsePath = join(base, "native-ipc/responses", `${requestId}.json`);
@@ -413,7 +418,7 @@ const invokeThroughNativeBridge = async (command, args = {}) => {
   writeFileSync(temporaryPath, JSON.stringify({ requestId, command, args }), { flag: "wx" });
   renameSync(temporaryPath, join(requestDirectory, `${requestId}.json`));
   const response = await until(() => existsSync(responsePath) ? JSON.parse(readFileSync(responsePath, "utf8")) : null,
-    Number(process.env.CR151_IPC_TIMEOUT_MS ?? 300000), `Tauri 原生 IPC：${command}`);
+    Number(process.env.CR151_IPC_TIMEOUT_MS ?? 330000), `Tauri 原生 IPC：${command}`);
   rmSync(responsePath, { force: true });
   if (!response.ok) throw new Error(`Tauri IPC ${command} 失败：${safeDiagnosticText(response.error)}`);
   return response.value;
@@ -658,11 +663,14 @@ let requirementsRoot;
 let sourceRoot;
 let workspaceSourceSummary;
 let sessionState;
+let completedRunIds = [];
+let failedBridgeCommand = null;
 let result = {
   status: "running",
+  flowVersion,
   scope: sourceMode === "workspace-code-only"
-    ? "真实 Tauri/WebView2 IPC 与当前工作区代码隔离副本；需求树为空且不写入正式仓库；供应商凭据仅由原生应用托管代理消费，不自动接纳需求"
-    : "真实 Tauri/WebView2 IPC 与隔离合成项目；供应商凭据仅由原生应用托管代理消费，验证脚本只接收本次限时票据；不自动接纳需求",
+    ? `真实 Tauri/WebView2 IPC 与当前工作区代码隔离副本；需求树由 reverse@${flowVersion} 在隔离项目中处理，不写入正式仓库；供应商凭据仅由原生应用托管代理消费`
+    : `真实 Tauri/WebView2 IPC 与隔离合成项目；供应商凭据仅由原生应用托管代理消费，验证脚本只接收本次限时票据；reverse@${flowVersion} 结果只留在隔离项目`,
   sourceMode,
   verificationId,
   base,
@@ -785,17 +793,17 @@ try {
   });
 
   let definition = flowTemplate("reverse", models, clis, ["codex"]);
-  if (definition.nodes.find((node) => node.id === "start")?.config?.templateVersion !== 5) {
-    throw new Error("当前产品逆向模板不是 reverse@5。");
+  if (definition.nodes.find((node) => node.id === "start")?.config?.templateVersion !== flowVersion) {
+    throw new Error(`当前产品逆向模板不是 reverse@${flowVersion}。`);
   }
   const includedNodes = new Set(["start", "scan", "evidence-interaction", "evidence-service", "evidence-integration", "extract", "end"]);
   definition.nodes = definition.nodes.filter((node) => includedNodes.has(node.id));
   definition.edges = definition.edges.filter((edge) => includedNodes.has(edge.from) && includedNodes.has(edge.to));
-  definition.edges.push({ id: "cr151-extract-end", from: "extract", to: "end", condition: null });
+  if (flowVersion < 6) definition.edges.push({ id: "cr151-extract-end", from: "extract", to: "end", condition: null });
   if (sourceMode === "workspace-code-only") {
     const start = definition.nodes.find((node) => node.id === "start");
     start.config.reverseMode = "source-only";
-    start.config.reverseAugmentationVersion = 1;
+    if (flowVersion < 6) start.config.reverseAugmentationVersion = 1;
   }
   for (const node of definition.nodes) {
     if (node.type !== "exec") continue;
@@ -807,15 +815,27 @@ try {
   }
   definition.nodes.find((node) => node.id === "end").config.status = "succeeded";
   const validation = await invoke("orchestration_flow_validate", { definition });
-  if (validation.length) throw new Error(`reverse@5 子流程无效：${JSON.stringify(validation)}`);
-  result.checks.push({ name: "产品 reverse@5 三域取证与候选提取结构有效", status: "passed" });
+  if (validation.length) throw new Error(`reverse@${flowVersion} 子流程无效：${JSON.stringify(validation)}`);
+  if (flowVersion >= 6) {
+    const extract = definition.nodes.find((node) => node.id === "extract");
+    if (extract?.config?.candidateMode !== "auto-register" || extract?.config?.resultAction !== "register-requirements"
+      || definition.nodes.some((node) => node.type === "review" || node.type === "wait_human")) {
+      throw new Error("reverse@6 缺少自动登记配置，或包含运行后人工审核／确认节点。");
+    }
+    const longRunningNodes = new Set(["scan", "evidence-interaction", "evidence-service", "evidence-integration", "extract"]);
+    if (definition.nodes.some((node) => longRunningNodes.has(node.id) && node.config?.timeoutSec !== 3600)) {
+      throw new Error("reverse@6 模型产出节点必须使用3600秒单节点期限，并受120分钟整次运行预算约束。");
+    }
+    result.checks.push({ name: "reverse@6 扫描、取证与归并节点保留3600秒单节点预算", status: "passed" });
+  }
+  result.checks.push({ name: `产品 reverse@${flowVersion} 三域取证与候选提取结构有效`, status: "passed" });
 
   const saved = await invoke("orchestration_flow_save", { input: {
     projectId: project.id,
     scope: "code",
     id: null,
-    name: "CR151 reverse@5 隔离实测",
-    description: "真实模型候选效果实测；不写入正式需求",
+    name: `CR151 reverse@${flowVersion} 隔离实测`,
+    description: "真实模型候选效果实测；只写入隔离项目需求",
     revision: 0,
     definition,
   } });
@@ -874,12 +894,14 @@ try {
     sourceConsent: true,
   });
   result.runId = run.id;
+  completedRunIds = [run.id];
   result.checks.push({ name: "正式 IPC 启动冻结源码逆向运行", status: "passed", runId: run.id });
 
   let detail = run;
   let lastStatus = "";
   const deadline = Date.now() + 125 * 60 * 1000;
   let extracted = false;
+  const runIds = [run.id];
   const evidenceNodeIds = ["evidence-interaction", "evidence-service", "evidence-integration"];
   const resumedEvidenceNodes = new Set();
   while (Date.now() < deadline) {
@@ -891,6 +913,16 @@ try {
       lastStatus = status;
     }
     const extract = detail.nodes?.find((node) => (node.nodeId ?? node.id) === "extract");
+    if (flowVersion >= 6) {
+      const reconcileState = extract?.artifact?.automaticReconcile?.state;
+      const terminal = ["succeeded", "partial", "failed", "cancelled"].includes(detail.status);
+      const reconciliationSettled = ["succeeded", "partial"].includes(reconcileState);
+      if (terminal && (reconciliationSettled || detail.status === "failed" || detail.status === "cancelled")) {
+        extracted = extract?.status === "succeeded" && reconciliationSettled;
+        break;
+      }
+      continue;
+    }
     if (extract?.status === "succeeded") { extracted = true; break; }
     const failedEvidence = evidenceNodeIds
       .map((nodeId) => detail.nodes?.find((node) => (node.nodeId ?? node.id) === nodeId))
@@ -932,15 +964,18 @@ try {
   result.runStatus = detail.status;
   result.nodes = [...(detail.nodes ?? []), ...(detail.history ?? [])].map(nodeDiagnostic);
   result.scanCoverage = reverseCoverageSummary({}, detail, result.plan.sourceFiles).frozenSourcePaths;
-  if (!extracted) throw new Error("三域取证或候选提取未全部成功，候选不可评分。");
-  result.checks.push({ name: "真实模型完成取证与候选提取", status: "passed" });
+  if (!extracted && flowVersion < 6) throw new Error("三域取证或候选提取未全部成功，候选不可评分。");
+  if (flowVersion >= 6 && !extracted) {
+    throw new Error(`reverse@6 未以成功或部分完成状态完成自动对账：run=${detail.status}，extract=${detail.nodes?.find((node) => (node.nodeId ?? node.id) === "extract")?.status}。`);
+  }
+  result.checks.push({ name: `真实模型完成 reverse@${flowVersion} 取证与自动对账`, status: "passed" });
 
   const candidates = await invoke("orchestration_reverse_candidates", { projectId: project.id, runId: run.id });
   const candidateItem = candidates.find((item) => item.runId === run.id && item.status === "succeeded"
     && item.requirements?.kind === "requirements_candidate" && item.requirements?.schemaVersion === 1);
   if (!candidateItem) throw new Error("运行没有可验证的原始 requirements_candidate 工件。");
   const candidate = candidateItem.requirements;
-  const candidatePath = join(evidenceRoot, `candidate-${verificationId}.json`);
+  const candidatePath = join(evidenceRoot, `candidate-${flowVersion >= 6 ? run.id : verificationId}.json`);
   mkdirSync(evidenceRoot, { recursive: true });
   const candidateBytes = Buffer.from(JSON.stringify(candidate, null, 2));
   writeFileSync(candidatePath, candidateBytes, { flag: "wx" });
@@ -951,7 +986,7 @@ try {
   result.candidateRunStatus = candidateItem.status;
   result.candidateHashFromHost = candidateItem.candidateHash ?? null;
   const comparison = await invoke("orchestration_reverse_reconcile_compare", { projectId: project.id, runId: run.id });
-  const comparisonPath = join(evidenceRoot, `comparison-${verificationId}.json`);
+  const comparisonPath = join(evidenceRoot, `comparison-${flowVersion >= 6 ? run.id : verificationId}.json`);
   writeFileSync(comparisonPath, `${JSON.stringify(comparison, null, 2)}\n`, { flag: "wx" });
   result.comparisonPath = relative(resolve("."), comparisonPath).replaceAll("\\", "/");
   const requirementsAfter = hashTree(requirementsRoot);
@@ -967,14 +1002,213 @@ try {
     changedFields: comparison.items?.reduce((count, item) => count + (item.fields ?? []).filter((field) => field.state !== "same").length, 0) ?? null,
     blocked: comparison.blockReasons ?? [],
   };
-  result.requirementsUnchanged = JSON.stringify(requirementsBefore) === JSON.stringify(requirementsAfter);
+  if (flowVersion >= 6) {
+    const flattenRequirementTree = (tree) => {
+      const rows = [];
+      const visit = (node, parentId = null) => {
+        rows.push({ ...node, parentId: node.parentId ?? parentId });
+        for (const child of node.children ?? []) visit(child, node.entityId);
+      };
+      for (const node of tree ?? []) visit(node);
+      return rows;
+    };
+    const readPublicRequirements = async (runId) => {
+      const tree = await invoke("read_requirements", { projectId: project.id });
+      const nodes = flattenRequirementTree(tree);
+      const stories = nodes.filter((node) => node.kind === "story");
+      const storyDocuments = await Promise.all(stories.map(async (node) => {
+        const content = await invoke("read_doc", { sourceUri: node.sourceUri });
+        const parent = nodes.find((candidate) => candidate.entityId === node.parentId);
+        const criteria = content.match(/^\s*-\s+AC-[A-Z0-9_-]+[：:].+$/gm) ?? [];
+        return {
+          id: node.entityId,
+          title: node.title,
+          parentId: node.parentId,
+          parentKind: parent?.kind ?? null,
+          sourceUri: node.sourceUri,
+          documentHash: hash(Buffer.from(content)),
+          acceptanceCriteriaCount: criteria.length,
+          hasAcceptanceSection: /^##\s+验收标准\s*$/m.test(content),
+          localProtectionMarker: content.includes("CR151_LOCAL_PROTECTION_VERIFICATION"),
+        };
+      }));
+      const byId = new Map(nodes.map((node) => [node.entityId, node]));
+      const invalidParentLinks = nodes.filter((node) => {
+        const parent = node.parentId ? byId.get(node.parentId) : null;
+        if (node.kind === "epic") return node.parentId != null;
+        if (node.kind === "feature") return parent?.kind !== "epic";
+        if (node.kind === "story") return parent?.kind !== "feature";
+        return false;
+      }).map((node) => node.entityId);
+      const missingAcceptance = storyDocuments.filter((doc) => doc.acceptanceCriteriaCount === 0 || !doc.hasAcceptanceSection)
+        .map((doc) => doc.id);
+      const counts = {
+        epics: nodes.filter((node) => node.kind === "epic").length,
+        features: nodes.filter((node) => node.kind === "feature").length,
+        stories: stories.length,
+        acceptanceCriteria: storyDocuments.reduce((total, doc) => total + doc.acceptanceCriteriaCount, 0),
+      };
+      const entities = nodes.filter((node) => ["epic", "feature", "story"].includes(node.kind));
+      const snapshot = {
+        runId,
+        counts,
+        entityIds: entities.map((node) => node.entityId).sort(),
+        identitySignatures: entities.map((node) => `${node.kind}\u0000${node.parentId ?? ""}\u0000${node.title.trim().toLocaleLowerCase().replace(/\s+/g, " ")}`),
+        invalidParentLinks,
+        missingAcceptance,
+        storyDocuments,
+        treeHash: hash(Buffer.from(JSON.stringify(nodes.map(({ children, ...node }) => node)))),
+      };
+      const path = join(evidenceRoot, `requirement-readback-${runId}.json`);
+      writeFileSync(path, `${JSON.stringify(snapshot, null, 2)}\n`, { flag: "wx" });
+      snapshot.path = relative(resolve("."), path).replaceAll("\\", "/");
+      return { snapshot, nodes };
+    };
+    const extractNode = detail.nodes?.find((node) => (node.nodeId ?? node.id) === "extract");
+    result.automaticReconcile = extractNode?.artifact?.automaticReconcile ?? null;
+    result.runs = [{ runId: run.id, status: detail.status, candidate: result.candidate, automaticReconcile: result.automaticReconcile }];
+    result.requirementReadback = (await readPublicRequirements(run.id)).snapshot;
+    if (!result.automaticReconcile || !["succeeded", "partial"].includes(result.automaticReconcile.state)) {
+      throw new Error("reverse@6 缺少有效自动对账回执；拒绝声称已完成。");
+    }
+    result.checks.push({ name: "正式 read_requirements/read_doc 回读 Epic、Feature、Story、AC 与父链", status: "passed", counts: result.requirementReadback.counts });
+    if (result.requirementReadback.invalidParentLinks.length || result.requirementReadback.missingAcceptance.length) {
+      throw new Error("需求页公共回读发现无效父链或缺少 AC 的 Story。");
+    }
+    const shouldRepeat = process.env.CR151_REPEAT_RUN !== "0";
+    const relayUsageBeforeRepeat = existsSync(relayUsagePath)
+      ? (() => { try { return JSON.parse(readFileSync(relayUsagePath, "utf8")); } catch { return null; } })()
+      : null;
+    const remainingRequests = relayUsageBeforeRepeat?.schemaVersion === 1
+      ? relayUsageBeforeRepeat.maxRequests - relayUsageBeforeRepeat.requestCount
+      : 0;
+    const repeatMinimumRequests = sourceMode === "fixture" ? 12 : 30;
+    const repeatBudgetSufficient = remainingRequests >= repeatMinimumRequests;
+    if (shouldRepeat && repeatBudgetSufficient && result.requirementReadback.counts.stories > 0) {
+      const firstStory = (await invoke("read_requirements", { projectId: project.id }))
+        .flatMap((node) => {
+          const rows = [];
+          const visit = (entry, parentId = null) => {
+            rows.push({ ...entry, parentId: entry.parentId ?? parentId });
+            for (const child of entry.children ?? []) visit(child, entry.entityId);
+          };
+          visit(node);
+          return rows;
+        })
+        .find((node) => node.kind === "story");
+      if (!firstStory || !isAbsolute(firstStory.sourceUri)) throw new Error("无法通过正式需求树读取可用于保护验证的 Story 原件。");
+      const canonicalRequirementsRoot = realpathSync(requirementsRoot);
+      const canonicalStoryPath = realpathSync(firstStory.sourceUri);
+      if (!canonicalStoryPath.toLowerCase().startsWith(`${canonicalRequirementsRoot.toLowerCase()}${sep}`)) {
+        throw new Error("本地改动保护验证拒绝写入隔离需求根目录之外。");
+      }
+      const storyBeforeEdit = await invoke("read_doc", { sourceUri: firstStory.sourceUri });
+      if (storyBeforeEdit.includes("CR151_LOCAL_PROTECTION_VERIFICATION")) throw new Error("Story 原文已经包含本地保护标记。");
+      writeFileSync(firstStory.sourceUri, `${storyBeforeEdit.trimEnd()}\n\n人工保留备注：CR151_LOCAL_PROTECTION_VERIFICATION\n`);
+      result.localProtection = { entityId: firstStory.entityId, sourceUri: firstStory.sourceUri, marker: "CR151_LOCAL_PROTECTION_VERIFICATION" };
+      result.repeatSkippedReason = null;
+      const repeatPlan = await invoke("orchestration_plan_prepare", { projectId: project.id, flowId: saved.id });
+      if (repeatPlan.blockers?.length) throw new Error(`同源复跑计划被阻断：${JSON.stringify(repeatPlan.blockers)}`);
+      const repeatRun = await invoke("orchestration_run_now", {
+        projectId: project.id,
+        flowId: saved.id,
+        requestId: randomUUID(),
+        planHash: repeatPlan.planHash,
+        sourceScopeHash: repeatPlan.sourceScope.manifestHash,
+        sourceConsent: true,
+      });
+      runIds.push(repeatRun.id);
+      completedRunIds = [...runIds];
+      let repeatDetail = repeatRun;
+      let repeatLastStatus = "";
+      while (Date.now() < deadline) {
+        await pause(3000);
+        repeatDetail = await invoke("orchestration_run_get", { projectId: project.id, runId: repeatRun.id });
+        const repeatStatus = `${repeatDetail.status}|${(repeatDetail.nodes ?? []).map((node) => `${node.nodeId ?? node.id}:${node.status}`).join(",")}`;
+        if (repeatStatus !== repeatLastStatus) {
+          process.stdout.write(`${JSON.stringify({ runId: repeatRun.id, status: repeatDetail.status, nodes: (repeatDetail.nodes ?? []).map((node) => ({ nodeId: node.nodeId ?? node.id, status: node.status })) })}\n`);
+          repeatLastStatus = repeatStatus;
+        }
+        const repeatExtract = repeatDetail.nodes?.find((node) => (node.nodeId ?? node.id) === "extract");
+        const repeatReconcileState = repeatExtract?.artifact?.automaticReconcile?.state;
+        if (["succeeded", "partial", "failed", "cancelled"].includes(repeatDetail.status)
+          && (["succeeded", "partial"].includes(repeatReconcileState) || ["failed", "cancelled"].includes(repeatDetail.status))) break;
+      }
+      const repeatExtract = repeatDetail.nodes?.find((node) => (node.nodeId ?? node.id) === "extract");
+      const repeatCandidatePage = await invoke("orchestration_reverse_candidates", { projectId: project.id, runId: repeatRun.id });
+      const repeatCandidate = repeatCandidatePage.find((item) => item.runId === repeatRun.id && item.status === "succeeded"
+        && item.requirements?.kind === "requirements_candidate" && item.requirements?.schemaVersion === 1);
+      const repeatReadback = (await readPublicRequirements(repeatRun.id)).snapshot;
+      const previousIdentityCounts = new Map();
+      for (const signature of result.requirementReadback.identitySignatures) {
+        previousIdentityCounts.set(signature, (previousIdentityCounts.get(signature) ?? 0) + 1);
+      }
+      const repeatIdentityCounts = new Map();
+      for (const signature of repeatReadback.identitySignatures) {
+        repeatIdentityCounts.set(signature, (repeatIdentityCounts.get(signature) ?? 0) + 1);
+      }
+      const duplicateIdentitySignatures = [...repeatIdentityCounts]
+        .filter(([signature, count]) => count > (previousIdentityCounts.get(signature) ?? 0))
+        .map(([signature, count]) => ({ signature, previousCount: previousIdentityCounts.get(signature) ?? 0, repeatCount: count }));
+      result.repeatRun = {
+        runId: repeatRun.id,
+        status: repeatDetail.status,
+        candidate: repeatCandidate ? summary(repeatCandidate.requirements) : null,
+        automaticReconcile: repeatExtract?.artifact?.automaticReconcile ?? null,
+        requirementReadback: repeatReadback,
+        sameSourceManifest: repeatPlan.sourceScope?.manifestHash === plan.sourceScope?.manifestHash,
+        localMarkerPreserved: repeatReadback.storyDocuments.find((doc) => doc.id === firstStory.entityId)?.localProtectionMarker === true,
+        requirementCountDelta: Object.fromEntries(Object.keys(result.requirementReadback.counts)
+          .map((key) => [key, repeatReadback.counts[key] - result.requirementReadback.counts[key]])),
+        duplicateIdentitySignatures,
+        preexistingEntityIdsPreserved: result.requirementReadback.entityIds.every((id) => repeatReadback.entityIds.includes(id)),
+      };
+      if (!result.repeatRun.automaticReconcile || !["succeeded", "partial"].includes(result.repeatRun.automaticReconcile.state)) {
+        throw new Error("同源复跑没有形成有效自动对账回执。");
+      }
+      if (!result.repeatRun.sameSourceManifest || !result.repeatRun.localMarkerPreserved
+        || !result.repeatRun.preexistingEntityIdsPreserved || result.repeatRun.duplicateIdentitySignatures.length) {
+        throw new Error("同源复跑未维持来源指纹，或覆盖了隔离需求中的本地修改。");
+      }
+      if (Object.values(result.repeatRun.requirementCountDelta).some((delta) => delta < 0)) {
+        throw new Error("同源复跑导致需求树已登记实体数量下降。");
+      }
+      result.runs.push({
+        runId: repeatRun.id,
+        status: repeatDetail.status,
+        candidate: result.repeatRun.candidate,
+        automaticReconcile: result.repeatRun.automaticReconcile,
+      });
+      result.checks.push({ name: "同源码复跑保持需求树与本地修改，并公共回读自动登记结果", status: "passed", runId: repeatRun.id });
+      result.checks.push({ name: "同源复跑的原需求 ID 全部保留且无完全同父同标题重复项", status: "passed", runId: repeatRun.id });
+      result.runIds = runIds;
+      completedRunIds = [...runIds];
+      result.runId = run.id;
+      result.status = repeatDetail.status === "partial" || result.repeatRun.automaticReconcile.state === "partial"
+        ? "partial-auto-registered" : "succeeded-auto-registered";
+    } else {
+      result.repeatSkippedReason = !shouldRepeat
+        ? "CR151_REPEAT_RUN=0"
+        : !repeatBudgetSufficient
+          ? `模型代理剩余请求预算不足（${remainingRequests}，本模式复跑要求至少${repeatMinimumRequests}）`
+          : "首次运行未自动登记可回读的 Story";
+      result.repeatRun = { status: "skipped", reason: result.repeatSkippedReason };
+    }
+    result.runIds = [...completedRunIds];
+    result.requirementsChangedByAutomaticReconcile = JSON.stringify(requirementsBefore) !== JSON.stringify(requirementsAfter);
+    result.requirementsUnchanged = false;
+  } else {
+    result.requirementsUnchanged = JSON.stringify(requirementsBefore) === JSON.stringify(requirementsAfter);
+  }
   result.sourceUnchanged = JSON.stringify(sourceBefore) === JSON.stringify(sourceAfter);
   result.sourceInputManifestHash = JSON.parse(readFileSync(manifestPath, "utf8")).sourceHash;
   if (sourceMode === "fixture") result.fixtureManifestHash = result.sourceInputManifestHash;
-  result.checks.push({ name: "候选阶段需求文件保持原样", status: result.requirementsUnchanged ? "passed" : "failed" });
+  if (flowVersion < 6) result.checks.push({ name: "候选阶段需求文件保持原样", status: result.requirementsUnchanged ? "passed" : "failed" });
   result.checks.push({ name: "冻结源码运行后保持原样", status: result.sourceUnchanged ? "passed" : "failed" });
-  if (!result.requirementsUnchanged || !result.sourceUnchanged) throw new Error("隔离运行发生需求文件或源码变化。");
-  result.status = "candidate-generated-needs-manual-audit";
+  if ((flowVersion < 6 && !result.requirementsUnchanged) || !result.sourceUnchanged) throw new Error("隔离运行发生意外需求文件或源码变化。");
+  result.status = flowVersion >= 6
+    ? detail.status === "partial" || result.automaticReconcile?.state === "partial" ? "partial-auto-registered" : "succeeded-auto-registered"
+    : "candidate-generated-needs-manual-audit";
   if (holdSession) {
     const frozenProjectPath = join(evidenceRoot, `fixture-initial-${verificationId}`);
     copyEvidenceProject(projectRoot, frozenProjectPath, run.id);
@@ -1031,8 +1265,10 @@ try {
   }
 } catch (error) {
   result.status = "blocked-or-failed";
+  failedBridgeCommand = lastBridgeCommand;
   result.error = {
     ...reasonDigest(String(error?.stack ?? error)),
+    command: failedBridgeCommand,
     ...(!result.projectId ? { text: safeDiagnosticText(error?.stack ?? error, 2000) } : {}),
   };
   result.appEventsAtFailure = appEvents.slice();
@@ -1075,9 +1311,11 @@ try {
       }
     } catch {
       result.diagnosticsUnavailable = true;
+      result.diagnosticsUnavailableCommand = lastBridgeCommand;
     }
   } else if (result.projectId && result.runId && app && (!app.pid || app.exitCode !== null || app.signalCode !== null)) {
     result.diagnosticsUnavailable = true;
+    result.diagnosticsUnavailableCommand = lastBridgeCommand;
   }
   if (requirementsRoot && requirementsBefore && existsSync(requirementsRoot)) {
     try {
@@ -1147,7 +1385,7 @@ try {
   if (appStopped && relayStopped) {
     try {
       if (sourceMode === "fixture" && result.projectId && result.runId && !sessionState
-        && copyEvidenceProject(projectRoot, join(evidenceRoot, `fixture-${verificationId}`), result.runId)) {
+        && copyEvidenceProject(projectRoot, join(evidenceRoot, `fixture-${verificationId}`), completedRunIds.length ? completedRunIds : result.runId)) {
         result.evidenceProjectPath = relative(resolve("."), join(evidenceRoot, `fixture-${verificationId}`)).replaceAll("\\", "/");
       }
       if (manifestPath && existsSync(manifestPath) && !sessionState) {
@@ -1162,7 +1400,7 @@ try {
     if (sessionState && result.projectId) {
       try {
         const currentState = JSON.parse(readFileSync(sessionStatePath, "utf8"));
-        const runIds = [...new Set([...(currentState.allowedRunIds ?? []), result.runId])];
+        const runIds = [...new Set([...(currentState.allowedRunIds ?? []), ...completedRunIds, result.runId])];
         const finalProjectPath = join(evidenceRoot, `fixture-final-${verificationId}`);
         if (copyEvidenceProject(projectRoot, finalProjectPath, runIds)) {
           result.finalEvidenceProjectPath = relative(resolve("."), finalProjectPath).replaceAll("\\", "/");

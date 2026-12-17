@@ -1,4 +1,5 @@
 import type { ReviewSession } from "./review-types";
+import type { ModelCandidate } from "@/api";
 
 export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "system" | "human" | "end";
 export type FlowDirection = "forward" | "reverse";
@@ -43,7 +44,27 @@ export interface FlowSummary {
 export interface FlowDetail extends FlowSummary { definition: FlowDefinition; publishedDefinition: FlowDefinition | null; draftPlanHash: string; publishedPlanHash: string | null }
 export interface SaveFlowInput { projectId: string; scope: "code" | "work"; id: string | null; name: string; description: string; revision: number; definition: FlowDefinition }
 export interface ValidationIssue { code: string; message: string; focus: string | null }
-export interface Capabilities { authorized: boolean; root: string; scope: "code" | "work"; reasons: string[]; reviewClis: string[]; note: string }
+export interface ExecutorPermission { id: string; name: string; description: string }
+/** 编排能力接口的同源执行器投影；模型与权限必须来自该执行器，不在前端按 CLI 猜测。 */
+export interface OrchestrationExecutor {
+  id: string;
+  displayName: string;
+  available: boolean;
+  reason: string | null;
+  models: ModelCandidate[];
+  permissions: ExecutorPermission[];
+  defaultPermission: string;
+}
+export interface Capabilities {
+  authorized: boolean;
+  root: string;
+  scope: "code" | "work";
+  reasons: string[];
+  note: string;
+  executors: OrchestrationExecutor[];
+  /** 旧快照兼容字段；生产选择器不再据此推断评审品牌。 */
+  reviewClis?: string[];
+}
 export interface SourceFile { path: string; size: number; modifiedAt: number }
 export interface SourceScope {
   manifestHash: string; fileCount: number; totalBytes: number; paths: string[]; files: SourceFile[];
@@ -74,6 +95,22 @@ export interface NodeMessage {
   id: string; runId: string; nodeRunId: string; seq: number;
   role: "user" | "assistant" | "tool_use" | "tool_result";
   content: string; meta: Record<string, unknown>; createdAt: number;
+}
+/** 宿主绑定真实运行／节点尝试的工具审批；身份字段不可由客户端改写。 */
+export interface NodeToolApproval {
+  id: string;
+  projectId: string;
+  runId: string;
+  nodeRunId: string;
+  attempt: number;
+  executionAttemptId: string;
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  finalArgsHash: string;
+  decision: "pending" | "approved" | "rejected" | "expired" | "cancelled" | "consumed";
+  createdAt: number;
+  expiresAt: number;
 }
 export interface AcceptanceIssue {
   issueId?: string; kind?: string; producerNodeId?: string; expectedChange?: string;
@@ -222,7 +259,7 @@ export interface ReviewedFieldPlanView {
 }
 export interface RunSummary {
   id: string; projectId: string; flowId: string; name: string; versionId: string; versionNo: number;
-  trigger: string; status: string; plannedAt: number | null; startedAt: number | null; endedAt: number | null;
+  trigger: string; status: string; completionLevel: "complete" | "partial"; plannedAt: number | null; startedAt: number | null; endedAt: number | null;
   createdAt: number; reason: string | null; completed: number; total: number; tokens: number | null; cost: number | null;
 }
 export interface RunEvent { seq: number; type: string; payload: Record<string, unknown>; createdAt: number }
@@ -235,14 +272,14 @@ export const insertableKinds = ["exec", "review", "branch", "join", "system", "h
 export type InsertableKind = typeof insertableKinds[number];
 export const isParallelBranch = (node: FlowNode | undefined) => node?.type === "branch" && node.config.mode === "parallel";
 export const isSixStepReverse = (definition: FlowDefinition) => definition.direction === "reverse" && definition.nodes.some(node =>
-  node.type === "start" && node.config.templateRef === "reverse" && (node.config.templateVersion === 2 || node.config.templateVersion === 3 || node.config.templateVersion === 4 || node.config.templateVersion === 5));
+  node.type === "start" && node.config.templateRef === "reverse" && (node.config.templateVersion === 2 || node.config.templateVersion === 3 || node.config.templateVersion === 4 || node.config.templateVersion === 5 || node.config.templateVersion === 6));
 export const reworkTargetIds = (node?: FlowNode) => Array.isArray(node?.config.reworkTargets)
   ? node.config.reworkTargets.filter((id): id is string => typeof id === "string") : [];
 export const usesExecutionCli = (node: FlowNode) => node.type === "exec" || (node.type === "join" && node.config.mode === "model");
 export const systemActions = { checkpoint: "记录检查点", source_manifest: "生成只读清单", input_snapshot: "冻结输入快照", require_input: "校验输入" };
 export const statusLabels: Record<string, string> = {
   pending: "待执行", ready: "等待执行槽", queued: "排队中", running: "运行中", succeeded: "已成功", failed: "失败",
-  cancelled: "已取消", stopping: "停止中", skipped: "已跳过", blocked: "等待上游", waiting_human: "等待人工",
+  cancelled: "已取消", partial: "部分完成", stopping: "停止中", skipped: "已跳过", blocked: "等待上游", waiting_human: "等待人工",
   rework: "返工中",
 };
 export const triggerLabels: Record<string, string> = { manual: "手动", cron: "定时", catchup: "补跑" };

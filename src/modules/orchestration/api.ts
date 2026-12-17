@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { NodeToolApproval } from "./types";
 import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SourceScope, ValidationIssue } from "./types";
 
 export const capabilities = (projectId: string) => invoke<Capabilities>("orchestration_capabilities", { projectId });
@@ -41,3 +42,7 @@ export const reverseReconcile = (projectId: string, planId: string, expectedPlan
   invoke<ReverseReconcileReceipt>("orchestration_reverse_reconcile_reconcile", { projectId, planId, expectedPlanHash });
 export const projectFiles = (projectId: string) => invoke<ProjectFile[]>("orchestration_files", { projectId });
 export const artifacts = (projectId: string) => invoke<Artifact[]>("orchestration_artifacts", { projectId });
+export const nodeToolApprovals = (projectId: string, runId: string) =>
+  invoke<NodeToolApproval[]>("orchestration_tool_approvals", { projectId, runId });
+export const decideNodeToolApproval = (projectId: string, runId: string, approvalId: string, expectedArgsHash: string, decision: "approved" | "rejected") =>
+  invoke<NodeToolApproval>("orchestration_tool_approval_decide", { projectId, runId, approvalId, expectedArgsHash, decision });

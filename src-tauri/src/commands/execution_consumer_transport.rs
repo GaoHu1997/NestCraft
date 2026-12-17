@@ -229,7 +229,10 @@ mod tests {
         assert!(!cfg.contains("AGENT_WORKBENCH_PROVIDER_KEY"));
         assert!(!SYSTEM_ENV.contains(&"NESTCRAFT_CONSUMER_TICKET"));
         // Regression: Codex must wait for the consumer catalog before turn one.
-        assert!(cfg.contains("required=true"), "consumer MCP must be required: {cfg}");
+        assert!(
+            cfg.contains("required=true"),
+            "consumer MCP must be required: {cfg}"
+        );
         assert!(
             cfg.contains("startup_readiness=\"catalog\""),
             "consumer MCP must gate on catalog readiness: {cfg}"

@@ -45,10 +45,10 @@ const REVERSE_EXCLUDED: &[&str] = &[
 ];
 const REVERSE_SENSITIVE_DIRS: &[&str] = &[".ssh", "secrets", "credentials", ".git-credentials"];
 const CODE_EXTENSIONS: &[&str] = &[
-    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "go", "py", "java", "kt",
-    "kts", "swift", "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "sql", "sh", "ps1", "bat",
-    "cmd", "toml", "yaml", "yml", "json", "jsonc", "css", "scss", "sass", "html", "htm", "xml",
-    "gradle", "proto", "graphql", "gql", "md", "txt",
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "go", "py", "java", "kt", "kts",
+    "swift", "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "sql", "sh", "ps1", "bat", "cmd",
+    "toml", "yaml", "yml", "json", "jsonc", "css", "scss", "sass", "html", "htm", "xml", "gradle",
+    "proto", "graphql", "gql", "md", "txt",
 ];
 const SKIPPED_FILES: &[&str] = &[
     "package-lock.json",
@@ -63,12 +63,20 @@ const SKIPPED_FILES: &[&str] = &[
 ];
 const SCRIPT_VALIDATION_PREFIXES: &[&str] = &["verify", "diagnose", "probe", "shot", "sim"];
 const SCRIPT_VALIDATION_TOKENS: &[&str] = &[
-    "benchmark", "fixture", "fixtures", "harness", "regression", "test", "tests",
+    "benchmark",
+    "fixture",
+    "fixtures",
+    "harness",
+    "regression",
+    "test",
+    "tests",
 ];
 
 fn excluded_dir(name: &str, reverse: bool) -> bool {
     let lower = name.to_ascii_lowercase();
-    COMMON_EXCLUDED.iter().any(|item| lower == *item || lower.starts_with(&format!("{item}-")))
+    COMMON_EXCLUDED
+        .iter()
+        .any(|item| lower == *item || lower.starts_with(&format!("{item}-")))
         || (reverse && REVERSE_EXCLUDED.iter().any(|item| lower == *item))
         || (reverse
             && (REVERSE_SENSITIVE_DIRS.iter().any(|item| lower == *item)
@@ -104,7 +112,10 @@ fn auditable_exclusion(path: &Path) -> Option<(&'static str, &'static str)> {
         .unwrap_or("");
     let lower = name.to_ascii_lowercase();
     if sensitive(path, &lower) {
-        return Some(("reverse-sensitive-file-v1", "敏感文件，仅登记路径，不读取内容"));
+        return Some((
+            "reverse-sensitive-file-v1",
+            "敏感文件，仅登记路径，不读取内容",
+        ));
     }
     let extension = path
         .extension()
@@ -112,30 +123,51 @@ fn auditable_exclusion(path: &Path) -> Option<(&'static str, &'static str)> {
         .unwrap_or("")
         .to_ascii_lowercase();
     if lower.ends_with(".min.js") || lower.ends_with(".map") {
-        return Some(("reverse-generated-asset-v1", "压缩或映射生成文件不单独作为产品行为证据"));
+        return Some((
+            "reverse-generated-asset-v1",
+            "压缩或映射生成文件不单独作为产品行为证据",
+        ));
     }
     if extension.is_empty() || !CODE_EXTENSIONS.contains(&extension.as_str()) {
         return None;
     }
-    if lower.contains(".test.") || lower.contains(".spec.") || lower.starts_with("test_")
-        || lower.contains("_test.") || lower.contains("_tests.")
+    if lower.contains(".test.")
+        || lower.contains(".spec.")
+        || lower.starts_with("test_")
+        || lower.contains("_test.")
+        || lower.contains("_tests.")
     {
-        return Some(("reverse-test-file-name-v1", "测试源码不作为产品行为证据；测试断言可用于验证，但需回到实现源码"));
+        return Some((
+            "reverse-test-file-name-v1",
+            "测试源码不作为产品行为证据；测试断言可用于验证，但需回到实现源码",
+        ));
     }
     if lower.ends_with(".schema.json") {
-        return Some(("reverse-generated-schema-v1", "生成的序列化 schema 不单独视为用户可观察能力"));
+        return Some((
+            "reverse-generated-schema-v1",
+            "生成的序列化 schema 不单独视为用户可观察能力",
+        ));
     }
     if matches!(extension.as_str(), "md" | "txt") {
         return None;
     }
-    let normalized = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let normalized = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     let stem = lower.rsplit_once('.')?.0;
     if normalized.starts_with("src/smoke/") && stem.ends_with("-suite") {
         return Some(("reverse-smoke-suite-v1", "冒烟测试套件不作为产品行为证据"));
     }
     if normalized.starts_with("scripts/") {
-        if normalized.split('/').any(|part| part.ends_with("-evidence")) {
-            return Some(("reverse-script-evidence-v1", "验证证据目录中的归档文件不参与产品取证"));
+        if normalized
+            .split('/')
+            .any(|part| part.ends_with("-evidence"))
+        {
+            return Some((
+                "reverse-script-evidence-v1",
+                "验证证据目录中的归档文件不参与产品取证",
+            ));
         }
         let mut tokens = stem.split(['-', '_', '.']);
         let prefix = tokens.next().unwrap_or_default();
@@ -143,11 +175,17 @@ fn auditable_exclusion(path: &Path) -> Option<(&'static str, &'static str)> {
             || SCRIPT_VALIDATION_TOKENS.contains(&prefix)
             || tokens.any(|token| SCRIPT_VALIDATION_TOKENS.contains(&token))
         {
-            return Some(("reverse-script-validation-v1", "scripts 中命名明确的验证、夹具、取证或生成检查脚本不作为产品行为"));
+            return Some((
+                "reverse-script-validation-v1",
+                "scripts 中命名明确的验证、夹具、取证或生成检查脚本不作为产品行为",
+            ));
         }
     }
     if normalized.contains("/licenses/") && lower.contains("copyright") && extension == "html" {
-        return Some(("reverse-license-notice-v1", "第三方版权声明页面不作为产品行为证据"));
+        return Some((
+            "reverse-license-notice-v1",
+            "第三方版权声明页面不作为产品行为证据",
+        ));
     }
     None
 }
@@ -207,7 +245,11 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 }
 
 /// 盘点项目源码。`hash_content` 为 true 时流式计算文件内容哈希，供运行前复核。
-pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result<SourceScope, String> {
+pub fn inventory(
+    root_path: &str,
+    direction: &str,
+    hash_content: bool,
+) -> Result<SourceScope, String> {
     let root = files::root(root_path)?;
     let reverse = direction == "reverse";
     let mut rows: Vec<(SourceFile, Option<String>)> = vec![];
@@ -239,7 +281,9 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
                 return true;
             }
             let lower = name.to_ascii_lowercase();
-            if reverse && (REVERSE_SENSITIVE_DIRS.contains(&lower.as_str()) || lower.starts_with(".env")) {
+            if reverse
+                && (REVERSE_SENSITIVE_DIRS.contains(&lower.as_str()) || lower.starts_with(".env"))
+            {
                 if let Ok(relative) = entry.path().strip_prefix(&root) {
                     sensitive_dirs.push(SourceExclusion {
                         path: relative.to_string_lossy().replace('\\', "/"),
@@ -261,7 +305,10 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
         if !entry.file_type().is_file() {
             continue;
         }
-        let relative_path = entry.path().strip_prefix(&root).map_err(|_| "源码路径不在项目内")?;
+        let relative_path = entry
+            .path()
+            .strip_prefix(&root)
+            .map_err(|_| "源码路径不在项目内")?;
         let relative = relative_path.to_string_lossy().replace('\\', "/");
         if reverse {
             if let Some((rule, reason)) = auditable_exclusion(relative_path) {
@@ -341,7 +388,9 @@ pub fn inventory(root_path: &str, direction: &str, hash_content: bool) -> Result
 pub fn confirm_reverse(root_path: &str, expected: &str) -> Result<SourceScope, String> {
     let scope = inventory(root_path, "reverse", true)?;
     if scope.truncated {
-        return Err("SOURCE_SCOPE_TRUNCATED：源码范围超过上限或部分文件不可读，已拒绝逆向启动".into());
+        return Err(
+            "SOURCE_SCOPE_TRUNCATED：源码范围超过上限或部分文件不可读，已拒绝逆向启动".into(),
+        );
     }
     if scope.file_count == 0 {
         return Err("SOURCE_SCOPE_EMPTY：没有可复核的源码文件，已拒绝逆向启动".into());
@@ -391,7 +440,8 @@ fn copy_checked(
     let source = files::checked_path(root, relative)?;
     let file = std::fs::File::open(source).map_err(|_| "permission_denied：读取快照文件失败")?;
     let mut bytes = Vec::new();
-    file.take(expected_size + 1).read_to_end(&mut bytes)
+    file.take(expected_size + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| "permission_denied：读取快照文件失败")?;
     if bytes.len() as u64 != expected_size {
         return Err(format!("SOURCE_SCOPE_CHANGED：文件大小变化：{relative}"));
@@ -405,7 +455,10 @@ fn copy_checked(
         files::ensure_directory(target, parent)?;
     }
     use std::io::Write;
-    std::fs::OpenOptions::new().create_new(true).write(true).open(path)
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
         .and_then(|mut output| output.write_all(&bytes))
         .map_err(|_| "permission_denied：保存冻结快照失败")?;
     Ok((sha, line_count, facets))
@@ -416,7 +469,11 @@ pub fn freeze(root: &str, scope: &SourceScope) -> Result<FrozenScope, String> {
     let id = uuid::Uuid::new_v4().to_string();
     let directory = snapshot_path(&id)?;
     std::fs::create_dir(&directory).map_err(|_| "permission_denied：创建源码快照失败")?;
-    let mut frozen = FrozenScope { directory: Some(directory.clone()), id, evidence_files: serde_json::json!({}) };
+    let mut frozen = FrozenScope {
+        directory: Some(directory.clone()),
+        id,
+        evidence_files: serde_json::json!({}),
+    };
     let mut manifest = Vec::with_capacity(scope.files.len());
     for file in &scope.files {
         let (sha, line_count, mut proof) = copy_checked(&root, &directory, &file.path, file.size)?;
@@ -428,46 +485,74 @@ pub fn freeze(root: &str, scope: &SourceScope) -> Result<FrozenScope, String> {
             "path":file.path,"size":file.size,"identity":sha.trim_start_matches("sha256:")
         }));
     }
-    if store::hash(serde_json::to_vec(&manifest).map_err(|e| e.to_string())?) != scope.manifest_hash {
+    if store::hash(serde_json::to_vec(&manifest).map_err(|e| e.to_string())?) != scope.manifest_hash
+    {
         return Err("SOURCE_SCOPE_CHANGED：复制的快照字节与已确认清单不符".into());
     }
     Ok(frozen)
 }
 
 /// 每次执行从同一代复制，CLI 对其工作目录的变化无法污染其他尝试或原始项目。
-pub fn project_snapshot(scope: &serde_json::Value, ledger: &serde_json::Value, target: &Path) -> Result<(), String> {
-    let id = scope["snapshotId"].as_str().ok_or("config_missing：缺少冻结的源码代")?;
+pub fn project_snapshot(
+    scope: &serde_json::Value,
+    ledger: &serde_json::Value,
+    target: &Path,
+) -> Result<(), String> {
+    let id = scope["snapshotId"]
+        .as_str()
+        .ok_or("config_missing：缺少冻结的源码代")?;
     let directory = snapshot_path(id)?;
-    let parent = directory.parent().ok_or("config_missing：源码目录无父路径")?;
+    let parent = directory
+        .parent()
+        .ok_or("config_missing：源码目录无父路径")?;
     let directory = files::checked_path(parent, id)?;
     let entries = ledger.as_object().ok_or("config_missing：证据索引缺失")?;
     if entries.len() as u64 != scope["fileCount"].as_u64().unwrap_or(0) || entries.is_empty() {
         return Err("config_missing：证据索引和冻结清单不匹配".into());
     }
     for (relative, proof) in entries {
-        let size = proof["size"].as_u64().ok_or("config_missing：源码大小缺失")?;
+        let size = proof["size"]
+            .as_u64()
+            .ok_or("config_missing：源码大小缺失")?;
         let (sha, lines, _) = copy_checked(&directory, target, relative, size)?;
-        if proof["hash"].as_str() != Some(sha.as_str()) || proof["totalLines"].as_u64() != Some(lines as u64) {
-            return Err(format!("SOURCE_SCOPE_CHANGED：冻结内容与承诺不符：{relative}"));
+        if proof["hash"].as_str() != Some(sha.as_str())
+            || proof["totalLines"].as_u64() != Some(lines as u64)
+        {
+            return Err(format!(
+                "SOURCE_SCOPE_CHANGED：冻结内容与承诺不符：{relative}"
+            ));
         }
     }
     Ok(())
 }
 
 pub(super) fn read_frozen_source(
-    snapshot_id: &str, relative: &str, proof: &serde_json::Value,
+    snapshot_id: &str,
+    relative: &str,
+    proof: &serde_json::Value,
 ) -> Result<Vec<u8>, String> {
     let directory = snapshot_path(snapshot_id)?;
-    let parent = directory.parent().ok_or("config_missing：源码目录无父路径")?;
+    let parent = directory
+        .parent()
+        .ok_or("config_missing：源码目录无父路径")?;
     let directory = files::checked_path(parent, snapshot_id)?;
     let source = files::checked_path(&directory, relative)?;
-    let size = proof["size"].as_u64().ok_or("config_missing：缺少源码大小")?;
-    if size > MAX_BYTES { return Err("config_missing：冻结的源码大小超限".into()); }
+    let size = proof["size"]
+        .as_u64()
+        .ok_or("config_missing：缺少源码大小")?;
+    if size > MAX_BYTES {
+        return Err("config_missing：冻结的源码大小超限".into());
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(source).map_err(|_| "permission_denied：冻结的源码不可读")?
-        .take(size + 1).read_to_end(&mut bytes).map_err(|_| "permission_denied：冻结的源码读取失败")?;
+    std::fs::File::open(source)
+        .map_err(|_| "permission_denied：冻结的源码不可读")?
+        .take(size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "permission_denied：冻结的源码读取失败")?;
     if bytes.len() as u64 != size || proof["hash"].as_str() != Some(store::hash(&bytes).as_str()) {
-        return Err(format!("SOURCE_SCOPE_CHANGED：冻结内容与承诺不符：{relative}"));
+        return Err(format!(
+            "SOURCE_SCOPE_CHANGED：冻结内容与承诺不符：{relative}"
+        ));
     }
     Ok(bytes)
 }
@@ -488,12 +573,24 @@ mod tests {
         std::fs::create_dir_all(dir.join(".env.local")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
         std::fs::write(dir.join("src/main.test.rs"), "#[test] fn test_main() {} ").unwrap();
-        std::fs::write(dir.join("scripts/product-tool.ts"), "export const run = true;").unwrap();
-        std::fs::write(dir.join("scripts/verify-harness.mjs"), "export const verify = true;").unwrap();
+        std::fs::write(
+            dir.join("scripts/product-tool.ts"),
+            "export const run = true;",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("scripts/verify-harness.mjs"),
+            "export const verify = true;",
+        )
+        .unwrap();
         std::fs::write(dir.join("src/smoke/reverse-suite.rs"), "fn smoke() {} ").unwrap();
         std::fs::write(dir.join("secrets/source.ts"), "export const secret = true;").unwrap();
         std::fs::write(dir.join(".ssh/config.ts"), "export const secret = true;").unwrap();
-        std::fs::write(dir.join(".env.local/config.ts"), "export const secret = true;").unwrap();
+        std::fs::write(
+            dir.join(".env.local/config.ts"),
+            "export const secret = true;",
+        )
+        .unwrap();
         std::fs::write(dir.join("docs/spec.md"), "# 文档").unwrap();
         std::fs::write(dir.join("tests/a.rs"), "#[test] fn a() {}").unwrap();
         std::fs::write(dir.join(".env"), "TOKEN=x").unwrap();
@@ -503,16 +600,31 @@ mod tests {
         assert!(scope.excluded_dirs.iter().any(|value| value == "secrets"));
         assert!(scope.excluded_dirs.iter().any(|value| value == ".ssh"));
         assert!(scope.excluded_dirs.iter().any(|value| value == ".env*"));
-        assert!(scope.excluded_sources.iter().any(|file| file.path == "scripts/verify-harness.mjs"
-            && file.rule == "reverse-script-validation-v1" && !file.reason.is_empty()));
-        assert!(scope.excluded_sources.iter().any(|file| file.path == "src/smoke/reverse-suite.rs"
-            && file.rule == "reverse-smoke-suite-v1"));
-        assert!(scope.excluded_sources.iter().any(|file| file.path == "src/main.test.rs"
-            && file.rule == "reverse-test-file-name-v1"));
-        assert!(scope.excluded_sources.iter().any(|file| file.path == ".env.local"
-            && file.rule == "reverse-sensitive-directory-v1"));
-        assert!(scope.excluded_sources.iter().any(|file| file.path == ".env"
-            && file.rule == "reverse-sensitive-file-v1"));
+        assert!(scope
+            .excluded_sources
+            .iter()
+            .any(|file| file.path == "scripts/verify-harness.mjs"
+                && file.rule == "reverse-script-validation-v1"
+                && !file.reason.is_empty()));
+        assert!(scope
+            .excluded_sources
+            .iter()
+            .any(|file| file.path == "src/smoke/reverse-suite.rs"
+                && file.rule == "reverse-smoke-suite-v1"));
+        assert!(scope.excluded_sources.iter().any(
+            |file| file.path == "src/main.test.rs" && file.rule == "reverse-test-file-name-v1"
+        ));
+        assert!(
+            scope
+                .excluded_sources
+                .iter()
+                .any(|file| file.path == ".env.local"
+                    && file.rule == "reverse-sensitive-directory-v1")
+        );
+        assert!(scope
+            .excluded_sources
+            .iter()
+            .any(|file| file.path == ".env" && file.rule == "reverse-sensitive-file-v1"));
         assert!(!serde_json::to_string(&scope).unwrap().contains("TOKEN="));
         assert!(scope.manifest_hash.starts_with("sha256:"));
         let confirmed = confirm_reverse(dir.to_str().unwrap(), &scope.manifest_hash).unwrap();
@@ -525,22 +637,37 @@ mod tests {
     #[test]
     fn validation_rules_are_relative_and_do_not_remove_product_scripts_or_model_data() {
         for path in [
-            "scripts/product-tool.ts", "scripts/render-invoice.ts", "scripts/credit-check.ts",
-            "scripts/cr151-product.sh", "src/smoke/runner.ts", "src/verify-document.ts",
-            "src-tauri/semantic/model/tokenizer.json", "src-tauri/managed-runner-release/runner.js",
+            "scripts/product-tool.ts",
+            "scripts/render-invoice.ts",
+            "scripts/credit-check.ts",
+            "scripts/cr151-product.sh",
+            "src/smoke/runner.ts",
+            "src/verify-document.ts",
+            "src-tauri/semantic/model/tokenizer.json",
+            "src-tauri/managed-runner-release/runner.js",
         ] {
             assert!(auditable_exclusion(Path::new(path)).is_none(), "{path}");
         }
         for (path, rule) in [
-            ("scripts/cr055-editor-evidence/browser.js", "reverse-script-evidence-v1"),
+            (
+                "scripts/cr055-editor-evidence/browser.js",
+                "reverse-script-evidence-v1",
+            ),
             ("scripts/VERIFY-app.mjs", "reverse-script-validation-v1"),
             ("scripts/core-harness.tsx", "reverse-script-validation-v1"),
             ("src/smoke/ui-suite.ts", "reverse-smoke-suite-v1"),
-            ("runner/licenses/Rust-COPYRIGHT-library.html", "reverse-license-notice-v1"),
+            (
+                "runner/licenses/Rust-COPYRIGHT-library.html",
+                "reverse-license-notice-v1",
+            ),
             ("src/order.test.ts", "reverse-test-file-name-v1"),
             ("src/out.min.js", "reverse-generated-asset-v1"),
         ] {
-            assert_eq!(auditable_exclusion(Path::new(path)).unwrap().0, rule, "{path}");
+            assert_eq!(
+                auditable_exclusion(Path::new(path)).unwrap().0,
+                rule,
+                "{path}"
+            );
         }
     }
 }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_DECISIONS: usize = 4096;
 const MAX_TARGETS: usize = 256;
+const MAX_AUTO_BATCHES: usize = 64;
 const MAX_SELECTED_VALUE_BYTES: usize = 64 * 1024;
 const MAX_TOTAL_SELECTED_VALUE_BYTES: usize = 1024 * 1024;
 
@@ -221,6 +222,172 @@ pub(crate) fn prepare(
     if targets.len() > MAX_TARGETS {
         return Err("REVERSE_RECONCILE_TARGET_LIMIT".into());
     }
+    let (plan, plan_hash) = persist_plan(conn, project_id, run_id, &review, targets)?;
+    Ok(
+        json!({"projectId":project_id,"runId":run_id,"planId":plan.plan_id,"planHash":plan_hash,
+        "reviewHash":review.review_hash,"candidateHash":review.candidate_hash,
+        "sourceManifestHash":review.source_manifest_hash,"localManifestHash":review.local_manifest_hash,
+        "targets":plan.targets,"state":"prepared"}),
+    )
+}
+
+pub(crate) fn automatic_reconcile(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Value, String> {
+    ensure_schema(conn)?;
+    let detail = run::get(conn, project_id, run_id)?;
+    let start = detail
+        .definition
+        .nodes
+        .iter()
+        .find(|node| node.id == "start")
+        .ok_or("REVERSE_RECONCILE_TEMPLATE_MISSING")?;
+    if start.config["templateRef"] != "reverse"
+        || start.config["templateVersion"].as_u64() != Some(6)
+    {
+        return Err("REVERSE_RECONCILE_AUTOMATIC_REQUIRES_REVERSE_V6".into());
+    }
+
+    let root = std::fs::canonicalize(store::project(conn, project_id, Some("code"))?)
+        .map_err(|_| "REVERSE_RECONCILE_PROJECT_UNAVAILABLE")?;
+    let mut plans = Vec::new();
+    let mut targets = Vec::new();
+    let mut needs_review = Vec::new();
+    let mut created = 0usize;
+    let mut updated = 0usize;
+    let mut reused = 0usize;
+    let mut batch_count = 0usize;
+    let mut first_error = None;
+    let mut blocked_targets = BTreeMap::<String, Value>::new();
+    let mut finished = false;
+
+    for _ in 0..MAX_AUTO_BATCHES {
+        let mut review = load_review(conn, project_id, run_id)?;
+        let (decisions, unresolved) = automatic_decisions(&review.items, &blocked_targets);
+        needs_review = unresolved;
+        review.decisions = decisions;
+        let (mut batch, target_failures) = build_targets_isolated(&review, &root)?;
+        for (identity_id, candidate_key, kind, path, reason) in target_failures {
+            let failure = json!({
+                "candidateKey":candidate_key,
+                "identityId":identity_id,
+                "kind":kind,
+                "path":path,
+                "reason":reason
+            });
+            blocked_targets.insert(identity_id.clone(), failure.clone());
+        }
+        needs_review.extend(blocked_targets.values().cloned());
+        extend_baseline_confirmations(&review.items, &mut batch);
+        batch.retain(|target| !blocked_targets.contains_key(&target.identity_id));
+        if batch.is_empty() {
+            finished = true;
+            break;
+        }
+        let first_update = batch.iter().position(|target| target.action == "update");
+        let count = batch.len().min(MAX_TARGETS).min(match first_update {
+            Some(0) => 1,
+            Some(index) => index,
+            None => MAX_TARGETS,
+        });
+        let remainder = batch.split_off(count);
+        let selected = batch;
+        let (plan, plan_hash) = persist_plan(conn, project_id, run_id, &review, selected)?;
+        let receipt = execute_plan(conn, project_id, &plan.plan_id, &plan_hash, false, true)?;
+        let receipt_targets = receipt["targets"].as_array().cloned().unwrap_or_default();
+        for target in &receipt_targets {
+            if target["state"] == "applied" {
+                match target["action"].as_str() {
+                    Some("create") => created += 1,
+                    Some("update") => updated += 1,
+                    Some("confirm") => reused += 1,
+                    _ => {}
+                }
+            }
+        }
+        targets.extend(receipt_targets.iter().cloned());
+        batch_count += 1;
+        if receipt["state"] == "conflict" {
+            first_error = receipt["error"].as_str().map(str::to_owned);
+            plans.push(receipt);
+            finished = true;
+            break;
+        }
+        if receipt["state"] == "partial" {
+            first_error.get_or_insert_with(|| {
+                receipt["error"]
+                    .as_str()
+                    .unwrap_or("automatic_target_partial")
+                    .to_owned()
+            });
+            let mut blocked_in_batch = 0usize;
+            for (planned, actual) in plan.targets.iter().zip(receipt_targets.iter()) {
+                if actual["state"] != "applied" {
+                    blocked_targets.insert(
+                        planned.identity_id.clone(),
+                        json!({
+                            "candidateKey":planned.identity_id,
+                            "kind":planned.kind,
+                            "path":planned.path,
+                            "reason":actual["error"].as_str().unwrap_or("automatic_target_partial")
+                        }),
+                    );
+                    blocked_in_batch += 1;
+                }
+            }
+            if blocked_in_batch == 0 {
+                plans.push(receipt);
+                finished = true;
+                break;
+            }
+        }
+        plans.push(receipt);
+        if !remainder.is_empty() {
+            continue;
+        }
+    }
+
+    if !finished {
+        finished = true;
+        needs_review.push(json!({
+            "reason":"automatic_batch_limit_exceeded",
+            "limit":MAX_AUTO_BATCHES.saturating_mul(MAX_TARGETS)
+        }));
+    }
+    let read_back = targets.iter().all(|target| target["state"] == "applied");
+    let status = if finished && first_error.is_none() && needs_review.is_empty() && read_back {
+        "succeeded"
+    } else {
+        "partial"
+    };
+    Ok(json!({
+        "projectId":project_id,
+        "runId":run_id,
+        "state":status,
+        "error":first_error,
+        "plans":plans,
+        "targets":targets,
+        "automatic":{
+            "created":created,
+            "updated":updated,
+            "reused":reused,
+            "needsReview":needs_review,
+            "readBack":read_back,
+            "batchCount":batch_count,
+            "partial":status=="partial"
+        }
+    }))
+}
+
+fn persist_plan(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    review: &LoadedReview,
+    targets: Vec<ReviewTarget>,
+) -> Result<(ReviewPlan, String), String> {
     let plan_id = format!("reconcile-{}", uuid::Uuid::new_v4().simple());
     let field_plan_id = format!("reconcile-fields-{}", uuid::Uuid::new_v4().simple());
     let field_targets: Vec<_> = targets
@@ -282,12 +449,145 @@ pub(crate) fn prepare(
         transaction.execute("INSERT INTO reverse_reconcile_target(projectId,planId,targetId,state,actualHash,lastError,updatedAt) VALUES(?1,?2,?3,'prepared',NULL,NULL,?4)",params![project_id,plan_id,target.target_id,now]).map_err(|error|error.to_string())?;
     }
     transaction.commit().map_err(|error| error.to_string())?;
-    Ok(
-        json!({"projectId":project_id,"runId":run_id,"planId":plan_id,"planHash":plan_hash,
-        "reviewHash":review.review_hash,"candidateHash":review.candidate_hash,
-        "sourceManifestHash":review.source_manifest_hash,"localManifestHash":review.local_manifest_hash,
-        "targets":plan.targets,"state":"prepared"}),
-    )
+    Ok((plan, plan_hash))
+}
+
+fn automatic_decisions(
+    items: &[ReviewItem],
+    blocked: &BTreeMap<String, Value>,
+) -> (Vec<engine::ReconcileDecision>, Vec<Value>) {
+    let now = crate::models::now_ms();
+    let mut decisions = Vec::new();
+    let mut needs_review = Vec::new();
+    let mut resolved_candidates = BTreeSet::new();
+
+    for item in items {
+        let comparison = &item.comparison;
+        if blocked.contains_key(&comparison.identity_id) {
+            continue;
+        }
+        if comparison.match_state == "matched" {
+            resolved_candidates.insert(comparison.candidate_key.clone());
+        }
+        if comparison.match_state == "unmatched_candidate" {
+            let parent_resolved = comparison
+                .parent_key
+                .as_deref()
+                .map_or(true, |parent| resolved_candidates.contains(parent));
+            if item.evidence.is_empty() || !parent_resolved {
+                needs_review.push(json!({
+                    "candidateKey":comparison.candidate_key,
+                    "kind":comparison.kind,
+                    "reason":if item.evidence.is_empty() { "candidate_evidence_missing" } else { "parent_chain_unresolved" }
+                }));
+                continue;
+            }
+            decisions.push(engine::ReconcileDecision {
+                identity_id: comparison.identity_id.clone(),
+                path: "$candidate".into(),
+                difference_hash: comparison.candidate_difference_hash.clone(),
+                choice: "accept_code".into(),
+                selected_value: None,
+                actor: "automatic-reverse-v6".into(),
+                decided_at: now,
+            });
+            resolved_candidates.insert(comparison.candidate_key.clone());
+            continue;
+        }
+        if comparison.match_state != "matched" {
+            needs_review.push(json!({
+                "candidateKey":comparison.candidate_key,
+                "kind":comparison.kind,
+                "matchState":comparison.match_state,
+                "reason":comparison.match_reason
+            }));
+            continue;
+        }
+        if item.evidence.is_empty() {
+            needs_review.push(json!({
+                "candidateKey":comparison.candidate_key,
+                "kind":comparison.kind,
+                "reason":"candidate_evidence_missing"
+            }));
+            continue;
+        }
+        for field in &comparison.fields {
+            match field.state.as_str() {
+                "same" | "converged" | "local_only" => {}
+                "code_only" => decisions.push(engine::ReconcileDecision {
+                    identity_id: comparison.identity_id.clone(),
+                    path: field.path.clone(),
+                    difference_hash: field.difference_hash.clone(),
+                    choice: "accept_code".into(),
+                    selected_value: None,
+                    actor: "automatic-reverse-v6".into(),
+                    decided_at: now,
+                }),
+                _ => needs_review.push(json!({
+                    "candidateKey":comparison.candidate_key,
+                    "kind":comparison.kind,
+                    "path":field.path,
+                    "state":field.state,
+                    "reason":"field_change_not_safely_attributable"
+                })),
+            }
+        }
+    }
+
+    (decisions, needs_review)
+}
+
+fn extend_baseline_confirmations(items: &[ReviewItem], targets: &mut Vec<ReviewTarget>) {
+    for item in items
+        .iter()
+        .filter(|item| item.comparison.match_state == "matched")
+    {
+        let comparison = &item.comparison;
+        let same_paths: BTreeSet<_> = item
+            .comparison
+            .fields
+            .iter()
+            .filter(|field| {
+                field.state == "same"
+                    && (field.baseline_code.is_none() || field.baseline_local.is_none())
+            })
+            .map(|field| field.path.clone())
+            .collect();
+        if same_paths.is_empty() || item.evidence.is_empty() {
+            continue;
+        }
+        if let Some(target) = targets
+            .iter_mut()
+            .find(|target| target.identity_id == comparison.identity_id)
+        {
+            target.confirmed_paths.extend(same_paths);
+            continue;
+        }
+        let (Some(entity_id), Some(path), Some(expected_hash)) = (
+            comparison.local_entity_id.as_deref(),
+            comparison.local_source_uri.as_deref(),
+            comparison.local_document_hash.as_deref(),
+        ) else {
+            continue;
+        };
+        targets.push(ReviewTarget {
+            target_id: format!("confirm-{}", uuid::Uuid::new_v4().simple()),
+            entity_id: entity_id.into(),
+            identity_id: comparison.identity_id.clone(),
+            kind: comparison.kind.clone(),
+            path: path.into(),
+            action: "confirm".into(),
+            expected_hash: Some(expected_hash.into()),
+            new_hash: expected_hash.into(),
+            content: String::new(),
+            fields: item.local.clone(),
+            code_fields: item.candidate.clone(),
+            parent_entity_id: comparison.parent_entity_id.clone(),
+            candidate_anchor: comparison.candidate_anchor.clone(),
+            confirmed_paths: same_paths,
+            criterion_mappings: item.criterion_mappings.clone(),
+        });
+    }
 }
 
 pub(crate) fn apply(
@@ -296,7 +596,7 @@ pub(crate) fn apply(
     plan_id: &str,
     expected_plan_hash: &str,
 ) -> Result<Value, String> {
-    execute_plan(conn, project_id, plan_id, expected_plan_hash, false)
+    execute_plan(conn, project_id, plan_id, expected_plan_hash, false, false)
 }
 
 pub(crate) fn reconcile(
@@ -305,7 +605,7 @@ pub(crate) fn reconcile(
     plan_id: &str,
     expected_plan_hash: &str,
 ) -> Result<Value, String> {
-    execute_plan(conn, project_id, plan_id, expected_plan_hash, true)
+    execute_plan(conn, project_id, plan_id, expected_plan_hash, true, false)
 }
 
 struct LoadedReview {
@@ -461,10 +761,10 @@ fn verify_reverse_v5(detail: &RunDetail) -> Result<(), String> {
         .find(|node| node.id == "start")
         .ok_or("REVERSE_RECONCILE_TEMPLATE_MISSING")?;
     if start.config["templateRef"] != "reverse"
-        || start.config["templateVersion"].as_u64() != Some(5)
+        || !matches!(start.config["templateVersion"].as_u64(), Some(5 | 6))
         || !supports_reverse_mode(&start.config["reverseMode"])
     {
-        return Err("REVERSE_RECONCILE_REQUIRES_REVERSE_V5".into());
+        return Err("REVERSE_RECONCILE_REQUIRES_REVERSE_V5_OR_V6".into());
     }
     Ok(())
 }
@@ -771,6 +1071,23 @@ fn verify_decisions(
 }
 
 fn build_targets(review: &LoadedReview, root: &Path) -> Result<Vec<ReviewTarget>, String> {
+    let (targets, failures) = build_targets_isolated(review, root)?;
+    if let Some((_, _, _, _, error)) = failures.first() {
+        return Err(error.clone());
+    }
+    Ok(targets)
+}
+
+fn build_targets_isolated(
+    review: &LoadedReview,
+    root: &Path,
+) -> Result<
+    (
+        Vec<ReviewTarget>,
+        Vec<(String, String, String, String, String)>,
+    ),
+    String,
+> {
     let decisions: BTreeMap<_, _> = review
         .decisions
         .iter()
@@ -786,218 +1103,238 @@ fn build_targets(review: &LoadedReview, root: &Path) -> Result<Vec<ReviewTarget>
         })
         .collect();
     let mut rows = Vec::new();
+    let mut failures = Vec::new();
     let mut candidate_entities = BTreeMap::<String, String>::new();
     let mut next_ids = next_requirement_numbers(root, &review.local_nodes)?;
     for item in &review.items {
-        let comparison = &item.comparison;
-        let mut resolved_fields = item.local.clone();
-        let mut changed = false;
-        if let Some(entity_id) = comparison.local_entity_id.as_deref() {
-            if comparison.match_state == "matched" {
-                candidate_entities.insert(comparison.candidate_key.clone(), entity_id.to_owned());
-            }
-            if comparison.match_state != "matched" {
-                continue;
-            }
-            let mut updated = false;
-            let mut confirmed_paths = BTreeSet::new();
-            let mut criterion_mappings = item.criterion_mappings.clone();
-            for field in &comparison.fields {
-                if field.state == "same" || field.state == "converged" {
-                    continue;
+        let identity_id = item.comparison.identity_id.clone();
+        let candidate_key = item.comparison.candidate_key.clone();
+        let kind = item.comparison.kind.clone();
+        let path = item
+            .comparison
+            .local_source_uri
+            .clone()
+            .unwrap_or_else(|| "$candidate".into());
+        let result = (|| -> Result<(), String> {
+            let comparison = &item.comparison;
+            let mut resolved_fields = item.local.clone();
+            let mut changed = false;
+            if let Some(entity_id) = comparison.local_entity_id.as_deref() {
+                if comparison.match_state == "matched" {
+                    candidate_entities
+                        .insert(comparison.candidate_key.clone(), entity_id.to_owned());
                 }
-                let decision = decisions
+                if comparison.match_state != "matched" {
+                    return Ok(());
+                }
+                let mut updated = false;
+                let mut confirmed_paths = BTreeSet::new();
+                let mut criterion_mappings = item.criterion_mappings.clone();
+                for field in &comparison.fields {
+                    if field.state == "same" || field.state == "converged" {
+                        continue;
+                    }
+                    let decision = decisions
+                        .get(&(
+                            comparison.identity_id.as_str(),
+                            field.path.as_str(),
+                            field.difference_hash.as_str(),
+                        ))
+                        .copied();
+                    let Some(decision) = decision else {
+                        continue;
+                    };
+                    if decision.choice != "defer" {
+                        confirmed_paths.insert(field.path.clone());
+                    }
+                    let value = match decision.choice.as_str() {
+                        "accept_code" => field.code.clone(),
+                        "manual_merge" => decision
+                            .selected_value
+                            .clone()
+                            .ok_or("REVERSE_RECONCILE_SELECTED_VALUE_REQUIRED")?,
+                        "keep_local" | "defer" => continue,
+                        _ => return Err("REVERSE_RECONCILE_DECISION_INVALID".into()),
+                    };
+                    if value == field.local {
+                        continue;
+                    }
+                    set_field(
+                        &mut resolved_fields,
+                        &field.path,
+                        &value,
+                        entity_id,
+                        &item.candidate,
+                        &mut criterion_mappings,
+                    )?;
+                    changed = true;
+                    updated = true;
+                }
+                if updated {
+                    let relative_path = comparison
+                        .local_source_uri
+                        .as_deref()
+                        .ok_or("REVERSE_RECONCILE_LOCAL_SOURCE_MISSING")?;
+                    if !relative_path.starts_with("docs/Plan/") {
+                        return Err("REVERSE_RECONCILE_LOCAL_PATH_INVALID".into());
+                    }
+                    let absolute = files::checked_path(root, relative_path)?;
+                    let current = std::fs::read_to_string(&absolute)
+                        .map_err(|_| "REVERSE_RECONCILE_LOCAL_UNREADABLE")?;
+                    let actual_hash = crate::commands::projects::document_hash(&current);
+                    if comparison.local_document_hash.as_deref() != Some(actual_hash.as_str()) {
+                        return Err("REVERSE_RECONCILE_LOCAL_CHANGED".into());
+                    }
+                    let content = patch_document(&current, &resolved_fields, &item.local)?;
+                    crate::commands::projects::validate_ai_requirement_edit(
+                        Some(&current),
+                        &content,
+                    )?;
+                    let new_hash = crate::commands::projects::document_hash(&content);
+                    rows.push(ReviewTarget {
+                        target_id: format!("field-{}", uuid::Uuid::new_v4().simple()),
+                        entity_id: entity_id.into(),
+                        identity_id: comparison.identity_id.clone(),
+                        kind: comparison.kind.clone(),
+                        path: relative_path.into(),
+                        action: "update".into(),
+                        expected_hash: comparison.local_document_hash.clone(),
+                        new_hash,
+                        content,
+                        fields: resolved_fields,
+                        code_fields: item.candidate.clone(),
+                        parent_entity_id: comparison.parent_entity_id.clone(),
+                        candidate_anchor: comparison.candidate_anchor.clone(),
+                        confirmed_paths,
+                        criterion_mappings,
+                    });
+                } else if !confirmed_paths.is_empty() {
+                    let relative_path = comparison
+                        .local_source_uri
+                        .as_deref()
+                        .ok_or("REVERSE_RECONCILE_LOCAL_SOURCE_MISSING")?;
+                    let actual_hash = comparison
+                        .local_document_hash
+                        .as_deref()
+                        .ok_or("REVERSE_RECONCILE_LOCAL_SOURCE_MISSING")?;
+                    rows.push(ReviewTarget {
+                        target_id: format!("confirm-{}", uuid::Uuid::new_v4().simple()),
+                        entity_id: entity_id.into(),
+                        identity_id: comparison.identity_id.clone(),
+                        kind: comparison.kind.clone(),
+                        path: relative_path.into(),
+                        action: "confirm".into(),
+                        expected_hash: Some(actual_hash.into()),
+                        new_hash: actual_hash.into(),
+                        content: String::new(),
+                        fields: item.local.clone(),
+                        code_fields: item.candidate.clone(),
+                        parent_entity_id: comparison.parent_entity_id.clone(),
+                        candidate_anchor: comparison.candidate_anchor.clone(),
+                        confirmed_paths,
+                        criterion_mappings,
+                    });
+                }
+                if changed {
+                    return Ok(());
+                }
+            } else if comparison.match_state != "unmatched_candidate" {
+                return Ok(());
+            }
+            if comparison.local_entity_id.is_none() {
+                let candidate_decision = decisions
                     .get(&(
                         comparison.identity_id.as_str(),
-                        field.path.as_str(),
-                        field.difference_hash.as_str(),
+                        "$candidate",
+                        comparison.candidate_difference_hash.as_str(),
                     ))
                     .copied();
-                let Some(decision) = decision else {
-                    continue;
-                };
-                if decision.choice != "defer" {
-                    confirmed_paths.insert(field.path.clone());
+                if !candidate_decision.is_some_and(|decision| decision.choice == "accept_code") {
+                    return Ok(());
                 }
-                let value = match decision.choice.as_str() {
-                    "accept_code" => field.code.clone(),
-                    "manual_merge" => decision
-                        .selected_value
-                        .clone()
-                        .ok_or("REVERSE_RECONCILE_SELECTED_VALUE_REQUIRED")?,
-                    "keep_local" | "defer" => continue,
-                    _ => return Err("REVERSE_RECONCILE_DECISION_INVALID".into()),
+                let parent_entity_id = if let Some(parent_key) = comparison.parent_key.as_deref() {
+                    Some(
+                        candidate_entities
+                            .get(parent_key)
+                            .cloned()
+                            .or_else(|| comparison.parent_entity_id.clone())
+                            .ok_or("REVERSE_RECONCILE_PARENT_UNRESOLVED")?,
+                    )
+                } else {
+                    None
                 };
-                if value == field.local {
-                    continue;
-                }
-                set_field(
-                    &mut resolved_fields,
-                    &field.path,
-                    &value,
-                    entity_id,
+                let prefix = match comparison.kind.as_str() {
+                    "epic" => "EPIC",
+                    "feature" => "FEAT",
+                    "story" => "STORY",
+                    _ => return Err("REVERSE_RECONCILE_KIND_INVALID".into()),
+                };
+                let number = next_ids
+                    .get_mut(prefix)
+                    .ok_or("REVERSE_RECONCILE_ID_PREFIX_INVALID")?;
+                *number += 1;
+                let entity_id = if *number < 1000 {
+                    format!("{prefix}-{number:03}")
+                } else {
+                    format!("{prefix}-{number}")
+                };
+                let directory = match comparison.kind.as_str() {
+                    "epic" => "Epic",
+                    "feature" => "Feature",
+                    "story" => "Story",
+                    _ => unreachable!(),
+                };
+                let title = item.candidate.title.trim();
+                let file_name = format!("{entity_id}-{}.md", safe_filename(title));
+                let path = format!("docs/Plan/{directory}/{file_name}");
+                validate_create_target_path(root, &path)?;
+                let content = create_document(
+                    &entity_id,
+                    &comparison.kind,
+                    parent_entity_id.as_deref(),
                     &item.candidate,
-                    &mut criterion_mappings,
+                    &item.evidence,
                 )?;
-                changed = true;
-                updated = true;
-            }
-            if updated {
-                let relative_path = comparison
-                    .local_source_uri
-                    .as_deref()
-                    .ok_or("REVERSE_RECONCILE_LOCAL_SOURCE_MISSING")?;
-                if !relative_path.starts_with("docs/Plan/") {
-                    return Err("REVERSE_RECONCILE_LOCAL_PATH_INVALID".into());
-                }
-                let absolute = files::checked_path(root, relative_path)?;
-                let current = std::fs::read_to_string(&absolute)
-                    .map_err(|_| "REVERSE_RECONCILE_LOCAL_UNREADABLE")?;
-                let actual_hash = crate::commands::projects::document_hash(&current);
-                if comparison.local_document_hash.as_deref() != Some(actual_hash.as_str()) {
-                    return Err("REVERSE_RECONCILE_LOCAL_CHANGED".into());
-                }
-                let content = patch_document(&current, &resolved_fields, &item.local)?;
-                crate::commands::projects::validate_ai_requirement_edit(Some(&current), &content)?;
-                let new_hash = crate::commands::projects::document_hash(&content);
+                crate::commands::projects::validate_ai_requirement_edit(None, &content)?;
+                let hash = crate::commands::projects::document_hash(&content);
                 rows.push(ReviewTarget {
-                    target_id: format!("field-{}", uuid::Uuid::new_v4().simple()),
-                    entity_id: entity_id.into(),
+                    target_id: format!("create-{}", uuid::Uuid::new_v4().simple()),
+                    entity_id: entity_id.clone(),
                     identity_id: comparison.identity_id.clone(),
                     kind: comparison.kind.clone(),
-                    path: relative_path.into(),
-                    action: "update".into(),
-                    expected_hash: comparison.local_document_hash.clone(),
-                    new_hash,
+                    path,
+                    action: "create".into(),
+                    expected_hash: None,
+                    new_hash: hash,
                     content,
-                    fields: resolved_fields,
+                    fields: item.candidate.clone(),
                     code_fields: item.candidate.clone(),
-                    parent_entity_id: comparison.parent_entity_id.clone(),
+                    parent_entity_id,
                     candidate_anchor: comparison.candidate_anchor.clone(),
-                    confirmed_paths,
-                    criterion_mappings,
+                    confirmed_paths: engine::all_requirement_field_paths(),
+                    criterion_mappings: item
+                        .candidate
+                        .acceptance_criteria_ids
+                        .iter()
+                        .enumerate()
+                        .map(|(index, candidate_id)| {
+                            (
+                                candidate_id.clone(),
+                                Some(format!("AC-{entity_id}-{:02}", index + 1)),
+                            )
+                        })
+                        .collect(),
                 });
-            } else if !confirmed_paths.is_empty() {
-                let relative_path = comparison
-                    .local_source_uri
-                    .as_deref()
-                    .ok_or("REVERSE_RECONCILE_LOCAL_SOURCE_MISSING")?;
-                let actual_hash = comparison
-                    .local_document_hash
-                    .as_deref()
-                    .ok_or("REVERSE_RECONCILE_LOCAL_SOURCE_MISSING")?;
-                rows.push(ReviewTarget {
-                    target_id: format!("confirm-{}", uuid::Uuid::new_v4().simple()),
-                    entity_id: entity_id.into(),
-                    identity_id: comparison.identity_id.clone(),
-                    kind: comparison.kind.clone(),
-                    path: relative_path.into(),
-                    action: "confirm".into(),
-                    expected_hash: Some(actual_hash.into()),
-                    new_hash: actual_hash.into(),
-                    content: String::new(),
-                    fields: item.local.clone(),
-                    code_fields: item.candidate.clone(),
-                    parent_entity_id: comparison.parent_entity_id.clone(),
-                    candidate_anchor: comparison.candidate_anchor.clone(),
-                    confirmed_paths,
-                    criterion_mappings,
-                });
+                candidate_entities.insert(comparison.candidate_key.clone(), entity_id);
             }
-            if changed {
-                continue;
-            }
-        } else if comparison.match_state != "unmatched_candidate" {
-            continue;
-        }
-        if comparison.local_entity_id.is_none() {
-            let candidate_decision = decisions
-                .get(&(
-                    comparison.identity_id.as_str(),
-                    "$candidate",
-                    comparison.candidate_difference_hash.as_str(),
-                ))
-                .copied();
-            if !candidate_decision.is_some_and(|decision| decision.choice == "accept_code") {
-                continue;
-            }
-            let parent_entity_id = if let Some(parent_key) = comparison.parent_key.as_deref() {
-                Some(
-                    candidate_entities
-                        .get(parent_key)
-                        .cloned()
-                        .or_else(|| comparison.parent_entity_id.clone())
-                        .ok_or("REVERSE_RECONCILE_PARENT_UNRESOLVED")?,
-                )
-            } else {
-                None
-            };
-            let prefix = match comparison.kind.as_str() {
-                "epic" => "EPIC",
-                "feature" => "FEAT",
-                "story" => "STORY",
-                _ => return Err("REVERSE_RECONCILE_KIND_INVALID".into()),
-            };
-            let number = next_ids
-                .get_mut(prefix)
-                .ok_or("REVERSE_RECONCILE_ID_PREFIX_INVALID")?;
-            *number += 1;
-            let entity_id = if *number < 1000 {
-                format!("{prefix}-{number:03}")
-            } else {
-                format!("{prefix}-{number}")
-            };
-            let directory = match comparison.kind.as_str() {
-                "epic" => "Epic",
-                "feature" => "Feature",
-                "story" => "Story",
-                _ => unreachable!(),
-            };
-            let title = item.candidate.title.trim();
-            let file_name = format!("{entity_id}-{}.md", safe_filename(title));
-            let path = format!("docs/Plan/{directory}/{file_name}");
-            validate_create_target_path(root, &path)?;
-            let content = create_document(
-                &entity_id,
-                &comparison.kind,
-                parent_entity_id.as_deref(),
-                &item.candidate,
-                &item.evidence,
-            )?;
-            crate::commands::projects::validate_ai_requirement_edit(None, &content)?;
-            let hash = crate::commands::projects::document_hash(&content);
-            rows.push(ReviewTarget {
-                target_id: format!("create-{}", uuid::Uuid::new_v4().simple()),
-                entity_id: entity_id.clone(),
-                identity_id: comparison.identity_id.clone(),
-                kind: comparison.kind.clone(),
-                path,
-                action: "create".into(),
-                expected_hash: None,
-                new_hash: hash,
-                content,
-                fields: item.candidate.clone(),
-                code_fields: item.candidate.clone(),
-                parent_entity_id,
-                candidate_anchor: comparison.candidate_anchor.clone(),
-                confirmed_paths: engine::all_requirement_field_paths(),
-                criterion_mappings: item
-                    .candidate
-                    .acceptance_criteria_ids
-                    .iter()
-                    .enumerate()
-                    .map(|(index, candidate_id)| {
-                        (
-                            candidate_id.clone(),
-                            Some(format!("AC-{entity_id}-{:02}", index + 1)),
-                        )
-                    })
-                    .collect(),
-            });
-            candidate_entities.insert(comparison.candidate_key.clone(), entity_id);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            candidate_entities.remove(&candidate_key);
+            failures.push((identity_id, candidate_key, kind, path, error));
         }
     }
-    Ok(rows)
+    Ok((rows, failures))
 }
 
 fn upsert_mapping(
@@ -1986,6 +2323,7 @@ fn execute_plan(
     plan_id: &str,
     expected_plan_hash: &str,
     reconcile: bool,
+    automatic: bool,
 ) -> Result<Value, String> {
     ensure_schema(conn)?;
     let (saved_hash,state,plan_json):(String,String,String)=conn.query_row(
@@ -2011,7 +2349,7 @@ fn execute_plan(
     }
     let root = std::fs::canonicalize(store::project(conn, project_id, Some("code"))?)
         .map_err(|_| "REVERSE_RECONCILE_PROJECT_UNAVAILABLE")?;
-    let candidate_check = (|| {
+    let candidate_check: Result<(), String> = (|| {
         verify_source_current(&root, &plan.source_manifest_hash)?;
         let detail = run::get(conn, project_id, &plan.run_id)?;
         verify_reverse_v5(&detail)?;
@@ -2021,7 +2359,10 @@ fn execute_plan(
             return Err("REVERSE_RECONCILE_CANDIDATE_CHANGED".into());
         }
         verify_candidate_evidence(&candidate, &snapshots)?;
-        verify_local_progress(&root, &plan)
+        if !automatic {
+            verify_local_progress(&root, &plan)?;
+        }
+        Ok(())
     })();
     if let Err(error) = candidate_check {
         update_plan_state(conn, project_id, plan_id, "conflict")?;
@@ -2036,6 +2377,7 @@ fn execute_plan(
         plan_id,
         if reconcile { "reconciling" } else { "applying" },
     )?;
+    let mut first_target_error = None;
     if plan.targets.iter().any(|target| target.action == "update") {
         let result = if reconcile {
             crate::commands::sync::reverse_fields::reconcile_reviewed_fields(
@@ -2053,9 +2395,9 @@ fn execute_plan(
             )
         };
         let view = match result {
-            Ok(view) => view,
+            Ok(view) => Some(view),
             Err(error) => {
-                update_plan_state(conn, project_id, plan_id, "partial")?;
+                first_target_error = Some(error.clone());
                 for target in plan
                     .targets
                     .iter()
@@ -2078,46 +2420,57 @@ fn execute_plan(
                         )?;
                     }
                 }
-                return plan_receipt(conn, &plan, "partial", Some(&error));
+                if !automatic {
+                    update_plan_state(conn, project_id, plan_id, "partial")?;
+                    return plan_receipt(conn, &plan, "partial", Some(&error));
+                }
+                None
             }
         };
-        for field_target in &view.targets {
-            if let Some(target) = plan
-                .targets
-                .iter()
-                .find(|target| target.target_id == field_target.target_id)
-            {
-                if field_target.state == "applied" {
-                    set_target_state(
-                        conn,
-                        project_id,
-                        plan_id,
-                        &target.target_id,
-                        "written",
-                        observed_target_hash(&root, target).as_deref(),
-                        None,
-                    )?;
-                } else {
-                    set_target_state(
-                        conn,
-                        project_id,
-                        plan_id,
-                        &target.target_id,
-                        &field_target.state,
-                        observed_target_hash(&root, target).as_deref(),
-                        None,
-                    )?;
+        if let Some(view) = view {
+            for field_target in &view.targets {
+                if let Some(target) = plan
+                    .targets
+                    .iter()
+                    .find(|target| target.target_id == field_target.target_id)
+                {
+                    if field_target.state == "applied" {
+                        set_target_state(
+                            conn,
+                            project_id,
+                            plan_id,
+                            &target.target_id,
+                            "written",
+                            observed_target_hash(&root, target).as_deref(),
+                            None,
+                        )?;
+                    } else {
+                        set_target_state(
+                            conn,
+                            project_id,
+                            plan_id,
+                            &target.target_id,
+                            &field_target.state,
+                            observed_target_hash(&root, target).as_deref(),
+                            None,
+                        )?;
+                    }
                 }
             }
-        }
-        if view.state != "applied" {
-            let state = if view.state == "conflict" {
-                "conflict"
-            } else {
-                "partial"
-            };
-            update_plan_state(conn, project_id, plan_id, state)?;
-            return plan_receipt(conn, &plan, state, Some(&view.state));
+            if view.state != "applied" {
+                if !automatic {
+                    let state = if view.state == "conflict" {
+                        "conflict"
+                    } else {
+                        "partial"
+                    };
+                    update_plan_state(conn, project_id, plan_id, state)?;
+                    return plan_receipt(conn, &plan, state, Some(&view.state));
+                }
+                if first_target_error.is_none() {
+                    first_target_error = Some(view.state.clone());
+                }
+            }
         }
     }
     let lease = match crate::commands::sync::reverse_fields::project_write_lease(&root, project_id)
@@ -2128,9 +2481,12 @@ fn execute_plan(
             return plan_receipt(conn, &plan, "partial", Some(&error));
         }
     };
-    let locked_check = (|| {
+    let locked_check: Result<(), String> = (|| {
         verify_source_current(&root, &plan.source_manifest_hash)?;
-        verify_local_progress(&root, &plan)
+        if !automatic {
+            verify_local_progress(&root, &plan)?;
+        }
+        Ok(())
     })();
     if let Err(error) = locked_check {
         drop(lease);
@@ -2160,9 +2516,14 @@ fn execute_plan(
                 observed_target_hash(&root, target).as_deref(),
                 Some(&error),
             )?;
-            drop(lease);
-            update_plan_state(conn, project_id, plan_id, "partial")?;
-            return plan_receipt(conn, &plan, "partial", Some(&error));
+            if !automatic {
+                drop(lease);
+                update_plan_state(conn, project_id, plan_id, "partial")?;
+                return plan_receipt(conn, &plan, "partial", Some(&error));
+            }
+            if first_target_error.is_none() {
+                first_target_error = Some(error);
+            }
         }
     }
     for target in plan
@@ -2177,9 +2538,24 @@ fn execute_plan(
             .to_owned();
         if status == "applied" {
             if let Err(error) = register_applied_target(conn, project_id, plan_id, &root, target) {
-                drop(lease);
-                update_plan_state(conn, project_id, plan_id, "conflict")?;
-                return plan_receipt(conn, &plan, "conflict", Some(&error));
+                set_target_state(
+                    conn,
+                    project_id,
+                    plan_id,
+                    &target.target_id,
+                    "conflict",
+                    observed_target_hash(&root, target).as_deref(),
+                    Some(&error),
+                )?;
+                if !automatic {
+                    drop(lease);
+                    update_plan_state(conn, project_id, plan_id, "conflict")?;
+                    return plan_receipt(conn, &plan, "conflict", Some(&error));
+                }
+                if first_target_error.is_none() {
+                    first_target_error = Some(error);
+                }
+                continue;
             }
             continue;
         }
@@ -2202,9 +2578,15 @@ fn execute_plan(
                 observed_target_hash(&root, target).as_deref(),
                 Some(&error),
             )?;
-            drop(lease);
-            update_plan_state(conn, project_id, plan_id, "conflict")?;
-            return plan_receipt(conn, &plan, "conflict", Some(&error));
+            if !automatic {
+                drop(lease);
+                update_plan_state(conn, project_id, plan_id, "conflict")?;
+                return plan_receipt(conn, &plan, "conflict", Some(&error));
+            }
+            if first_target_error.is_none() {
+                first_target_error = Some(error);
+            }
+            continue;
         }
     }
     for target in plan
@@ -2212,9 +2594,15 @@ fn execute_plan(
         .iter()
         .filter(|target| target.action == "create")
     {
-        if let Err(error) = verify_source_current(&root, &plan.source_manifest_hash)
-            .and_then(|_| verify_local_progress(&root, &plan))
-        {
+        let current_check =
+            verify_source_current(&root, &plan.source_manifest_hash).and_then(|_| {
+                if automatic {
+                    Ok(())
+                } else {
+                    verify_local_progress(&root, &plan)
+                }
+            });
+        if let Err(error) = current_check {
             drop(lease);
             update_plan_state(conn, project_id, plan_id, "conflict")?;
             return plan_receipt(conn, &plan, "conflict", Some(&error));
@@ -2226,9 +2614,23 @@ fn execute_plan(
             .to_owned();
         if status == "applied" {
             if let Err(error) = register_applied_target(conn, project_id, plan_id, &root, target) {
-                drop(lease);
-                update_plan_state(conn, project_id, plan_id, "conflict")?;
-                return plan_receipt(conn, &plan, "conflict", Some(&error));
+                set_target_state(
+                    conn,
+                    project_id,
+                    plan_id,
+                    &target.target_id,
+                    "conflict",
+                    observed_target_hash(&root, target).as_deref(),
+                    Some(&error),
+                )?;
+                if !automatic {
+                    drop(lease);
+                    update_plan_state(conn, project_id, plan_id, "conflict")?;
+                    return plan_receipt(conn, &plan, "conflict", Some(&error));
+                }
+                if first_target_error.is_none() {
+                    first_target_error = Some(error);
+                }
             }
             continue;
         }
@@ -2262,6 +2664,26 @@ fn execute_plan(
                     .any(|item| item.entity_id == target.entity_id)
                 {
                     return Err("REVERSE_RECONCILE_ENTITY_ID_COLLISION".into());
+                }
+                if automatic
+                    && existing.iter().any(|item| {
+                        item.kind == target.kind
+                            && item.parent_id == target.parent_entity_id
+                            && item
+                                .fields
+                                .title
+                                .trim()
+                                .eq_ignore_ascii_case(target.fields.title.trim())
+                    })
+                {
+                    return Err("REVERSE_RECONCILE_TARGET_IDENTITY_BECAME_AMBIGUOUS".into());
+                }
+                if automatic
+                    && target.parent_entity_id.as_deref().is_some_and(|parent_id| {
+                        !existing.iter().any(|item| item.entity_id == parent_id)
+                    })
+                {
+                    return Err("REVERSE_RECONCILE_PARENT_TARGET_UNAVAILABLE".into());
                 }
                 let occupied = next_requirement_numbers(&root, &existing)?;
                 let (prefix, number) = target
@@ -2304,10 +2726,16 @@ fn execute_plan(
                 observed_target_hash(&root, target).as_deref(),
                 Some(&error),
             )?;
-            drop(lease);
             let state = if conflict { "conflict" } else { "partial" };
-            update_plan_state(conn, project_id, plan_id, state)?;
-            return plan_receipt(conn, &plan, state, Some(&error));
+            if !automatic {
+                drop(lease);
+                update_plan_state(conn, project_id, plan_id, state)?;
+                return plan_receipt(conn, &plan, state, Some(&error));
+            }
+            if first_target_error.is_none() {
+                first_target_error = Some(format!("{state}:{error}"));
+            }
+            continue;
         }
         if let Err(error) = register_applied_target(conn, project_id, plan_id, &root, target) {
             set_target_state(
@@ -2319,14 +2747,24 @@ fn execute_plan(
                 observed_target_hash(&root, target).as_deref(),
                 Some(&error),
             )?;
-            drop(lease);
-            update_plan_state(conn, project_id, plan_id, "partial")?;
-            return plan_receipt(conn, &plan, "partial", Some(&error));
+            if !automatic {
+                drop(lease);
+                update_plan_state(conn, project_id, plan_id, "partial")?;
+                return plan_receipt(conn, &plan, "partial", Some(&error));
+            }
+            if first_target_error.is_none() {
+                first_target_error = Some(error);
+            }
         }
     }
     drop(lease);
-    update_plan_state(conn, project_id, plan_id, "applied")?;
-    plan_receipt(conn, &plan, "applied", None)
+    let state = if first_target_error.is_some() {
+        "partial"
+    } else {
+        "applied"
+    };
+    update_plan_state(conn, project_id, plan_id, state)?;
+    plan_receipt(conn, &plan, state, first_target_error.as_deref())
 }
 
 fn publish_new_document(
@@ -2603,12 +3041,165 @@ mod tests {
         }
     }
 
+    fn review_item(
+        key: &str,
+        kind: &str,
+        parent_key: Option<&str>,
+        match_state: &str,
+        field_states: &[(&str, &str)],
+        has_evidence: bool,
+    ) -> ReviewItem {
+        ReviewItem {
+            comparison: engine::RequirementComparison {
+                candidate_key: key.into(),
+                candidate_anchor: format!("anchor-{key}"),
+                mapping_id: None,
+                identity_id: format!("identity-{key}"),
+                kind: kind.into(),
+                parent_key: parent_key.map(str::to_owned),
+                parent_entity_id: None,
+                local_entity_id: (match_state == "matched").then(|| format!("entity-{key}")),
+                local_source_uri: None,
+                local_document_hash: None,
+                match_state: match_state.into(),
+                match_reason: format!("{match_state}-reason"),
+                match_score: 1.0,
+                candidate_difference_hash: format!("candidate-hash-{key}"),
+                candidate_decision: None,
+                fields: field_states
+                    .iter()
+                    .map(|(path, state)| engine::FieldComparison {
+                        path: (*path).into(),
+                        baseline_code: None,
+                        baseline_local: None,
+                        local: Value::Null,
+                        code: json!("new code value"),
+                        state: (*state).into(),
+                        difference_hash: format!("difference-{key}-{path}"),
+                        decision: None,
+                    })
+                    .collect(),
+                evidence_ids: has_evidence
+                    .then(|| format!("evidence-{key}"))
+                    .into_iter()
+                    .collect(),
+            },
+            candidate: fields(&format!("{key} title"), "candidate behavior", &[]),
+            local: fields(&format!("{key} title"), "local behavior", &[]),
+            criterion_mappings: BTreeMap::new(),
+            evidence: has_evidence
+                .then(|| vec![json!({"id":format!("evidence-{key}")})])
+                .unwrap_or_default(),
+        }
+    }
+
     #[test]
     fn reverse_reconcile_accepts_source_only_and_augmentation_runs() {
         assert!(supports_reverse_mode(&json!("source-only")));
         assert!(supports_reverse_mode(&json!("augment-existing")));
         assert!(!supports_reverse_mode(&json!("legacy")));
         assert!(!supports_reverse_mode(&Value::Null));
+    }
+
+    #[test]
+    fn automatic_decisions_accept_only_unique_evidenced_parent_chains_and_code_only_fields() {
+        let items = vec![
+            review_item("epic", "epic", None, "unmatched_candidate", &[], true),
+            review_item(
+                "feature",
+                "feature",
+                Some("epic"),
+                "unmatched_candidate",
+                &[],
+                true,
+            ),
+            review_item(
+                "matched",
+                "story",
+                Some("feature"),
+                "matched",
+                &[
+                    ("content", "code_only"),
+                    ("title", "conflict"),
+                    ("acceptanceCriteria:AC-1", "same"),
+                    ("acceptanceCriteria:local:AC-LOCAL", "local_only"),
+                ],
+                true,
+            ),
+            review_item(
+                "unproven",
+                "story",
+                Some("feature"),
+                "unmatched_candidate",
+                &[],
+                false,
+            ),
+            review_item(
+                "ambiguous",
+                "story",
+                Some("feature"),
+                "ambiguous",
+                &[],
+                true,
+            ),
+        ];
+
+        let (decisions, needs_review) = automatic_decisions(&items, &BTreeMap::new());
+
+        assert_eq!(decisions.len(), 3);
+        assert_eq!(decisions[0].identity_id, "identity-epic");
+        assert_eq!(decisions[1].identity_id, "identity-feature");
+        assert_eq!(decisions[2].identity_id, "identity-matched");
+        assert_eq!(decisions[2].path, "content");
+        assert!(decisions
+            .iter()
+            .all(|decision| decision.choice == "accept_code"));
+        assert_eq!(needs_review.len(), 3);
+        assert_eq!(needs_review[0]["path"], "title");
+        assert_eq!(needs_review[1]["reason"], "candidate_evidence_missing");
+        assert_eq!(needs_review[2]["matchState"], "ambiguous");
+    }
+
+    #[test]
+    fn automatic_decisions_skip_failed_parent_and_its_new_descendants_only() {
+        let items = vec![
+            review_item(
+                "blocked-epic",
+                "epic",
+                None,
+                "unmatched_candidate",
+                &[],
+                true,
+            ),
+            review_item(
+                "blocked-feature",
+                "feature",
+                Some("blocked-epic"),
+                "unmatched_candidate",
+                &[],
+                true,
+            ),
+            review_item(
+                "independent-epic",
+                "epic",
+                None,
+                "unmatched_candidate",
+                &[],
+                true,
+            ),
+        ];
+        let blocked = BTreeMap::from([(
+            "identity-blocked-epic".into(),
+            json!({"candidateKey":"blocked-epic","reason":"write_conflict"}),
+        )]);
+
+        let (decisions, needs_review) = automatic_decisions(&items, &blocked);
+
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].identity_id, "identity-independent-epic");
+        assert!(needs_review
+            .iter()
+            .any(|item| item["reason"] == "parent_chain_unresolved"));
     }
 
     #[test]

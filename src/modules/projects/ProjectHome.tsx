@@ -4,7 +4,7 @@ import type { ProjectIconAnchor } from "@/components/icon-tiles";
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api";
 import { useApp } from "@/store/app";
-import { Confirm, Empty, Field, Modal, useToast } from "@/components/ui";
+import { Confirm, Field, Modal, useToast } from "@/components/ui";
 import "./projects.css";
 import { requestLocate } from "@/modules/locate";
 import { displayPath } from "@/utils/displayPath";
@@ -15,15 +15,25 @@ function ownerInitial(owner: string): string {
   return t ? t.slice(0, 1).toUpperCase() : "";
 }
 
+/** CR-158 / UI-CR158-v1：缩写形如 proj-<16位以上hex> 的自动生成长编号为 proj-<前6位>，完整 ID 保留在 title 与搜索中。 */
+function formatShortProjectId(id: string): string {
+  const m = /^proj-([0-9a-f]{16,})$/i.exec(id);
+  return m ? `proj-${m[1].slice(0, 6).toLowerCase()}` : id;
+}
+
 function splitTags(raw: string): string[] {
   return raw.split(/[，,、\s]+/).map(s => s.trim()).filter(Boolean);
 }
 
-export function ProjectHome() {
+export function ProjectHome({ initialProjects }: { initialProjects?: api.Project[] } = {}) {
   const { openObject } = useApp();
   const toast = useToast();
-  const [projects, setProjects] = useState<api.Project[]>([]);
-  const [loading, setLoading] = useState(true);
+  /* CR-163：父级已加载过项目列表时用它做首帧（stale-while-revalidate），
+     切到「项目管理」不再先闪骨架屏再重拉一次。 */
+  const [projects, setProjects] = useState<api.Project[]>(initialProjects ?? []);
+  const [loading, setLoading] = useState(!initialProjects?.length);
+  /* 首帧快照只影响「是否显示骨架屏」，不参与 reload 依赖，避免父级刷新触发循环。 */
+  const initialProjectsRef = useRef(initialProjects);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<api.Project | null>(null);
@@ -34,7 +44,7 @@ export function ProjectHome() {
   const [keyword, setKeyword] = useState("");
 
   const reload = useCallback(async () => {
-    setLoading(true);
+    if (!initialProjectsRef.current?.length) setLoading(true);
     setError(null);
     try {
       setProjects(await api.listProjects());
@@ -76,27 +86,137 @@ export function ProjectHome() {
   const shown = projects.filter(p => (filter === "all" || p.kind === filter) && (!q ||
     `${p.name} ${p.id} ${p.owner} ${p.description} ${p.tags.join(" ")} ${p.rootUri}`.toLowerCase().includes(q)));
 
+  const countAll = projects.length;
+  const countCode = projects.filter(p => p.kind === "code").length;
+  const countWork = projects.filter(p => p.kind === "work").length;
+  const runningTotal = shown.reduce((sum, p) => sum + (p.runningCount > 0 ? p.runningCount : 0), 0);
+  const isFiltered = filter !== "all" || q.length > 0;
+  const summaryText = loading
+    ? "正在读取…"
+    : isFiltered
+      ? `显示 ${shown.length} / ${countAll} 个项目`
+      : `${countAll} 个项目`;
+
   return (
-    <div className="pagebody project-home">
-      <div className="project-page-head">
-        <div><h1>项目管理</h1><p className="small muted">双击卡片或点击「打开」进入项目；点击编辑修改项目信息。</p></div>
-        <div className="row">
-          <div className="segment" role="group" aria-label="项目分类">
-            {(["all", "code", "work"] as const).map((kind, i) => <button key={kind} aria-pressed={filter === kind} onClick={() => setFilter(kind)}>{["全部", "编码", "办公"][i]}</button>)}
-          </div>
-          <button className="btn primary" onClick={() => setCreateOpen(true)}><Icon name="plus" /> 新建项目</button>
+    <div className="pagebody project-home c158-projects-page" data-ui-version="UI-CR158-v1">
+      <div className="project-page-head c158-head">
+        <div className="titles">
+          <h1>项目管理</h1>
+          <p className="page-sub small muted">单击卡片或「打开」进入项目工作台；点击左侧图标砖可更换配色与图标，点击右侧编辑修改项目信息。</p>
+        </div>
+        <div className="c158-head-actions">
+          <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}><Icon name="plus" size={14} /> 新建项目</button>
         </div>
       </div>
-      <div className="project-toolbar row">
-        <input className="input" aria-label="搜索项目" placeholder="搜索项目、负责人或标签" value={keyword} onChange={e => setKeyword(e.target.value)} />
-        <span className="spacer" /><span className="small muted">{shown.length} 个项目</span>
+
+      <div className="project-toolbar c158-toolbar">
+        <div className="c158-seg" role="group" aria-label="项目分类">
+          {([
+            ["all", "全部", countAll],
+            ["code", "编码", countCode],
+            ["work", "办公", countWork],
+          ] as const).map(([kind, label, n]) => (
+            <button key={kind} type="button" aria-pressed={filter === kind} onClick={() => setFilter(kind)}>
+              {label}<span className="c158-seg-n">{n}</span>
+            </button>
+          ))}
+        </div>
+        <label className="c158-search">
+          <Icon name="search" size={14} />
+          <input
+            aria-label="搜索项目"
+            placeholder="搜索项目、负责人或标签"
+            value={keyword}
+            onChange={e => setKeyword(e.target.value)}
+          />
+          {q ? (
+            <button
+              type="button"
+              className="c158-search-clear"
+              aria-label="清除搜索"
+              title="清除搜索"
+              onClick={e => { e.preventDefault(); setKeyword(""); }}
+            >
+              <Icon name="x" size={12} />
+            </button>
+          ) : null}
+        </label>
+        <div className="c158-summary">
+          {!loading && !error && runningTotal > 0 && (
+            <span className="c158-run-pill"><i className="c158-pulse" aria-hidden="true" />{runningTotal} 个运行中</span>
+          )}
+          <span>{summaryText}</span>
+        </div>
       </div>
-      {loading ? <Empty title="加载中…" /> : error ? <Empty title="读取项目失败" desc={error} action={<button className="btn" onClick={() => void reload()}>重试</button>} /> : shown.length === 0 ? (
-        <Empty title={projects.length ? "没有匹配的项目" : "还没有项目"} desc={projects.length ? "换一个关键词或切换类型。" : "选择本地目录，创建编码或办公项目。"} />
+
+      {loading ? (
+        <div className="proj-grid" aria-busy="true" aria-label="正在加载项目列表">
+          {Array.from({ length: 6 }, (_, idx) => (
+            <div key={idx} className="c158-skel-card" aria-hidden="true">
+              <div className="c158-skel-head">
+                <span className="c158-skel-bar c158-skel-tile" />
+                <div className="c158-skel-titles">
+                  <span className="c158-skel-bar" style={{ width: "68%", height: 14 }} />
+                  <span className="c158-skel-bar" style={{ width: "42%", height: 11 }} />
+                </div>
+              </div>
+              <div className="c158-skel-body">
+                <span className="c158-skel-bar" style={{ width: "90%", height: 12 }} />
+                <span className="c158-skel-bar" style={{ width: "56%", height: 12 }} />
+              </div>
+              <span className="c158-skel-bar" style={{ width: "100%", height: 28, borderRadius: 7 }} />
+              <div className="c158-skel-foot">
+                <span className="c158-skel-bar" style={{ width: "48%", height: 14 }} />
+                <span className="c158-skel-bar" style={{ width: 52, height: 24, borderRadius: 6 }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : error ? (
+        <div className="c158-state-card" role="alert">
+          <span className="c158-state-ico err"><Icon name="alert" size={20} /></span>
+          <b>读取项目失败</b>
+          <p>{error}</p>
+          <div className="c158-state-acts">
+            <button type="button" className="btn primary" onClick={() => void reload()}><Icon name="refresh" size={14} /> 重试</button>
+          </div>
+        </div>
+      ) : projects.length === 0 ? (
+        <div className="c158-state-card">
+          <span className="c158-state-ico"><Icon name="folder" size={20} /></span>
+          <b>还没有项目</b>
+          <p>选择本机目录创建编码或办公项目；卡片将统一展示需求进度、运行状态与负责人。</p>
+          <div className="c158-state-acts">
+            <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}><Icon name="plus" size={14} /> 新建项目</button>
+          </div>
+        </div>
+      ) : shown.length === 0 ? (
+        <div className="c158-state-card">
+          <span className="c158-state-ico"><Icon name="search" size={20} /></span>
+          <b>没有匹配的项目</b>
+          <p>当前筛选条件下未找到结果，可尝试更换关键词或重置分类筛选。</p>
+          <div className="c158-state-acts">
+            <button type="button" className="btn" onClick={() => { setFilter("all"); setKeyword(""); }}>清空筛选条件</button>
+          </div>
+        </div>
       ) : (
         <div className="proj-grid">
           {shown.map(p => {
-            const pct = p.storyTotal ? Math.round(p.storyDone / p.storyTotal * 100) : 0;
+            const pct = p.storyTotal > 0 ? Math.min(100, Math.round(p.storyDone / p.storyTotal * 100)) : 0;
+            const isDone = p.storyTotal > 0 && p.storyDone >= p.storyTotal;
+            const isZero = p.storyTotal === 0;
+            const descText = p.description?.trim() ?? "";
+            const hasDesc = descText.length > 0;
+            const cleanTags = (p.tags ?? []).map(t => t.trim()).filter(Boolean);
+            const maxVisibleTags = p.runningCount > 0 ? 2 : 3;
+            const visibleTags = cleanTags.slice(0, maxVisibleTags);
+            const restTags = cleanTags.slice(maxVisibleTags);
+            const hasTags = p.runningCount > 0 || cleanTags.length > 0;
+            const bodyCls = hasDesc && hasTags ? "has-both" : (!hasDesc && !hasTags ? "is-bare" : "has-single");
+            const ownerName = (p.owner ?? "").trim();
+            const hasOwner = ownerName.length > 0;
+            const updatedText = `更新于 ${new Date(p.updatedAt).toLocaleDateString()}`;
+
             return <article key={p.id} className="card proj-card" tabIndex={0} aria-label={`打开项目 ${p.name}`}
               onClick={() => openProject(p)}
               onDoubleClick={() => openProject(p)}
@@ -105,30 +225,52 @@ export function ProjectHome() {
                 <IconPopoverTrigger title="选择项目图标与颜色" onOpen={() => setIconTarget({ project: p, anchor: anchorOf(document.querySelector(`[data-icon-trigger="${p.id}"]`)) })}>
                   <span data-icon-trigger={p.id}><ProjectIconTile project={p} size={36} /></span>
                 </IconPopoverTrigger>
-                <div className="proj-card-t"><b className="ellipsis">{p.name}</b><span>{p.id} · {p.kind === "code" ? "编码" : "办公"}</span></div>
-                <button className="btn icon ghost sm" aria-label={`编辑项目 ${p.name}`} title="编辑项目" onClick={e => { e.stopPropagation(); setEditTarget(p); }}>
-                  <Icon name="edit" />
+                <div className="proj-card-t">
+                  <b className="ellipsis" title={p.name}>{p.name}</b>
+                  <div className="c158-submeta">
+                    <span className={`c158-kind ${p.kind === "work" ? "work" : "code"}`}>{p.kind === "work" ? "办公" : "编码"}</span>
+                    <span className="c158-dot" aria-hidden="true">·</span>
+                    <span className="c158-id" title={p.id}>{formatShortProjectId(p.id)}</span>
+                  </div>
+                </div>
+                <button type="button" className="c158-edit-btn" aria-label={`编辑项目 ${p.name}`} title="编辑项目" onClick={e => { e.stopPropagation(); setEditTarget(p); }}>
+                  <Icon name="edit" size={14} />
                 </button>
               </div>
-              {p.description?.trim() && <p className="proj-card-desc" title={p.description}>{p.description}</p>}
-              <div className="proj-card-tags">
-                {p.tags.map(t => <span key={t} className="tag">{t}</span>)}
-                {p.runningCount > 0 && <span className="tag blue">{p.runningCount} 个运行</span>}
+
+              <div className={`c158-card-body ${bodyCls}`}>
+                {hasDesc && <p className="proj-card-desc" title={p.description}>{p.description}</p>}
+                {hasTags && (
+                  <div className="proj-card-tags">
+                    {p.runningCount > 0 && <span className="tag blue c158-tag-run"><i className="c158-pulse" aria-hidden="true" />{p.runningCount} 个运行</span>}
+                    {visibleTags.map(t => <span key={t} className="tag" title={t}>{t}</span>)}
+                    {restTags.length > 0 && <span className="tag c158-tag-more" title={`其余标签：${restTags.join("、")}`}>+{restTags.length}</span>}
+                  </div>
+                )}
               </div>
-              <div className="proj-progress">
-                <div className="proj-bar" aria-hidden><i style={{ width: `${pct}%` }} /></div>
+
+              <div className={`proj-progress c158-progress${isDone ? " is-done" : ""}${isZero ? " is-zero" : ""}`}>
+                <span className="c158-progress-lbl">需求进度</span>
+                <div className="proj-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} /></div>
                 <span className="num">{p.storyDone}/{p.storyTotal}</span>
               </div>
+
               <div className="proj-card-f">
-                <span className="proj-owner">{p.owner ? <><span className="av">{ownerInitial(p.owner)}</span><span className="caption">{p.owner}</span></> : <span className="caption">未分配负责人</span>}</span>
-                <span className="caption">更新于 {new Date(p.updatedAt).toLocaleDateString()}</span>
-                <button className="btn sm" onClick={e => { e.stopPropagation(); openProject(p); }}>打开</button>
+                <div className="c158-foot-meta">
+                  <span className={`proj-owner c158-owner${hasOwner ? "" : " is-unassigned"}`} title={hasOwner ? `负责人：${ownerName}` : "未分配负责人"}>
+                    <span className="av c158-owner-av" aria-hidden="true">{hasOwner ? ownerInitial(ownerName) : <Icon name="user" size={11} />}</span>
+                    <span className="c158-owner-name">{hasOwner ? ownerName : "未分配负责人"}</span>
+                  </span>
+                  <span className="c158-dot" aria-hidden="true">·</span>
+                  <span className="c158-updated" title={updatedText}>{updatedText}</span>
+                </div>
+                <button type="button" className="c158-open-btn" onClick={e => { e.stopPropagation(); openProject(p); }}>打开</button>
               </div>
             </article>;
           })}
         </div>
       )}
-      <div className="project-page-foot"><span>项目数据来自本机工作台，不读取目录内容</span><span>共 {projects.length} 个项目</span></div>
+      <div className="project-page-foot c158-foot"><span>项目数据来自本机工作台，不读取目录内容</span><span>共 {projects.length} 个项目</span></div>
       {createOpen && <ProjectFormModal onClose={() => setCreateOpen(false)} onSaved={p => { setCreateOpen(false); void reload(); if (p.kind === "code") openCodeProject(p); else openProject(p); }} />}
       {editTarget && <ProjectFormModal project={editTarget} onClose={() => setEditTarget(null)} onSaved={() => { setEditTarget(null); void reload(); }} onRequestDelete={p => { setEditTarget(null); setDelTarget(p); }} onIconChanged={p => { setEditTarget(p); void reload(); }} />}
       {delTarget && <Confirm title="删除项目" message={`确定删除项目「${delTarget.name}」？\n仅移除工作台内的项目记录与索引，不删除磁盘目录内容。`} danger onCancel={() => setDelTarget(null)} onOk={async () => {

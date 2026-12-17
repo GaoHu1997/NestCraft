@@ -344,12 +344,29 @@ fn configuration_uses_exact_api_without_claiming_runtime_readiness() {
     assert!(projection.permissions.is_empty());
     assert_eq!(projection.configuration_models.len(), 1);
     assert_eq!(projection.configuration_permissions[0].id, "default");
-    assert!(validate_configuration_permission("dsh", Some("default")).unwrap().is_none());
-    for id in ["mimo", "kimi", "dsh", "antigravity"] {
+    assert!(validate_configuration_permission("dsh", Some("default"))
+        .unwrap()
+        .is_none());
+    for id in ["mimo", "kimi", "dsh"] {
+        let ids: Vec<_> = configuration_permissions(id)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, vec!["default", "agent", "full"]);
+        assert!(validate_configuration_permission(id, Some("full")).is_ok());
+        assert!(validate_configuration_permission(id, Some("plan")).is_err());
+    }
+    assert_eq!(
+        validate_configuration_permission("kimi", Some("agent")).unwrap(),
+        Some("yolo".into())
+    );
+    for id in ["antigravity"] {
         assert!(validate_configuration_permission(id, Some("full")).is_err());
         assert!(resolve_provider_selection(&db, id, "p", "model/a", Some("typo")).is_err());
     }
-    db.execute("UPDATE provider SET apiMode='Responses' WHERE id='p'", []).unwrap();
+    db.execute("UPDATE provider SET apiMode='Responses' WHERE id='p'", [])
+        .unwrap();
     assert!(configuration_models(&db, "mimo").unwrap().is_empty());
     assert!(resolve_provider_selection(&db, "mimo", "p", "model/a", None).is_err());
     let dsh = resolve_provider_selection(&db, "dsh", "p", "model/a", None).unwrap();
@@ -360,14 +377,27 @@ fn configuration_uses_exact_api_without_claiming_runtime_readiness() {
 #[test]
 fn configuration_refuses_missing_secret_and_preserves_effort_wire_spelling() {
     let db = database();
-    db.execute("UPDATE model SET effortsJson=?1 WHERE modelId='model/a'", [r#"{"high":"ultra","off":null,"typo":"x","max":"max"}"#]).unwrap();
+    db.execute(
+        "UPDATE model SET effortsJson=?1 WHERE modelId='model/a'",
+        [r#"{"high":"ultra","off":null,"typo":"x","max":"max"}"#],
+    )
+    .unwrap();
     let rows = configuration_models(&db, "dsh").unwrap();
-    let current = rows.iter().find(|row| row.model_id == "model/a" && row.protocol == "openai").unwrap();
+    let current = rows
+        .iter()
+        .find(|row| row.model_id == "model/a" && row.protocol == "openai")
+        .unwrap();
     assert_eq!(current.efforts.get("high"), Some(&Some("ultra".into())));
     assert!(!current.efforts.contains_key("typo"));
     assert_eq!(current.efforts.get("max"), Some(&Some("max".into())));
     let selected = resolve_provider_selection(&db, "dsh", "p", "model/a", Some("high")).unwrap();
     assert_eq!(selected.native_effort.as_deref(), Some("ultra"));
-    db.execute("UPDATE provider_key SET secretRef=NULL WHERE id='universal'", []).unwrap();
-    assert!(matches!(resolve_provider_selection(&db, "mimo", "p", "model/a", None), Err(error) if error.contains("providerAuthenticationRequired")));
+    db.execute(
+        "UPDATE provider_key SET secretRef=NULL WHERE id='universal'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        matches!(resolve_provider_selection(&db, "mimo", "p", "model/a", None), Err(error) if error.contains("providerAuthenticationRequired"))
+    );
 }

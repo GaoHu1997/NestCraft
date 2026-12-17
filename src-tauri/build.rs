@@ -78,6 +78,9 @@ fn embed_test_common_controls_manifest() {
         let manifest_path = std::path::Path::new(&out_dir).join("test-common-controls.manifest");
         std::fs::write(&manifest_path, manifest).expect("write test manifest");
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest_path.display());
+        println!(
+            "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
+            manifest_path.display()
+        );
     }
 }

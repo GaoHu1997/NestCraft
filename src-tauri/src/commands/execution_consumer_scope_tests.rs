@@ -136,37 +136,64 @@ fn child_probe(ctx: &ToolContext, ticket: Option<&str>, expected: bool) {
 
 /// Real install before activation. The command is never spawned here; the
 /// native stdio fixture separately checks the receiver after Job activation.
-pub(super) fn audit_prepared_if_requested(conn:&Connection,lease:&consumer_scope::Lease,ctx:&ToolContext) {
-    if MODE.with(Cell::get)!=Some("stdio") {return;}
+pub(super) fn audit_prepared_if_requested(
+    conn: &Connection,
+    lease: &consumer_scope::Lease,
+    ctx: &ToolContext,
+) {
+    if MODE.with(Cell::get) != Some("stdio") {
+        return;
+    }
     let clean = || {
-        let mut command=Command::new(std::env::current_exe().unwrap());
+        let mut command = Command::new(std::env::current_exe().unwrap());
         command.env_clear().arg("--app-mcp-stdio");
         command
     };
     assert!(ctx.execution_scope(conn).is_err());
-    let mut prefilled=clean();
-    prefilled.env(consumer_scope::TICKET_ENV,"untrusted");
-    assert_eq!(lease.configure_stdio(conn,&mut prefilled).err().as_deref(),Some("EXECUTION_SCOPE_NOT_AUTHORIZED"));
-    let mut revoked=clean();
-    let tx=conn.unchecked_transaction().unwrap();
-    tx.execute("UPDATE execution_consumer_session_v1 SET authenticator='invalid' WHERE sessionId=?1",[lease.session_id()]).unwrap();
-    assert_eq!(lease.configure_stdio(&tx,&mut revoked).err().as_deref(),Some("EXECUTION_SCOPE_NOT_AUTHORIZED"));
-    assert_eq!(revoked.get_envs().count(),0);
+    let mut prefilled = clean();
+    prefilled.env(consumer_scope::TICKET_ENV, "untrusted");
+    assert_eq!(
+        lease.configure_stdio(conn, &mut prefilled).err().as_deref(),
+        Some("EXECUTION_SCOPE_NOT_AUTHORIZED")
+    );
+    let mut revoked = clean();
+    let tx = conn.unchecked_transaction().unwrap();
+    tx.execute(
+        "UPDATE execution_consumer_session_v1 SET authenticator='invalid' WHERE sessionId=?1",
+        [lease.session_id()],
+    )
+    .unwrap();
+    assert_eq!(
+        lease.configure_stdio(&tx, &mut revoked).err().as_deref(),
+        Some("EXECUTION_SCOPE_NOT_AUTHORIZED")
+    );
+    assert_eq!(revoked.get_envs().count(), 0);
     tx.rollback().unwrap();
-    let mut command=clean();
-    let locators=lease.configure_stdio(conn,&mut command).unwrap();
-    assert_eq!(locators.data_root, std::fs::canonicalize(&ctx.data_dir).unwrap());
-    assert_eq!(Some(locators.project.as_str()),ctx.project_id.as_deref());
-    assert_eq!(Some(locators.feature.as_str()),ctx.execution_feature_id.as_deref());
-    assert_eq!(Some(locators.session.as_str()),ctx.session_id.as_deref());
-    let mut env=command.get_envs();
-    let (key,value)=env.next().unwrap();
-    assert!(key==consumer_scope::TICKET_ENV && value.and_then(|v|v.to_str())==Some(lease.ticket()));
+    let mut command = clean();
+    let locators = lease.configure_stdio(conn, &mut command).unwrap();
+    assert_eq!(
+        locators.data_root,
+        std::fs::canonicalize(&ctx.data_dir).unwrap()
+    );
+    assert_eq!(Some(locators.project.as_str()), ctx.project_id.as_deref());
+    assert_eq!(
+        Some(locators.feature.as_str()),
+        ctx.execution_feature_id.as_deref()
+    );
+    assert_eq!(Some(locators.session.as_str()), ctx.session_id.as_deref());
+    let mut env = command.get_envs();
+    let (key, value) = env.next().unwrap();
+    assert!(
+        key == consumer_scope::TICKET_ENV && value.and_then(|v| v.to_str()) == Some(lease.ticket())
+    );
     assert!(env.next().is_none());
-    assert!(command.get_args().all(|arg|arg!=lease.ticket()));
-    let mut second=clean();
-    assert_eq!(lease.configure_stdio(conn,&mut second).err().as_deref(),Some("EXECUTION_SCOPE_NOT_AUTHORIZED"));
-    assert_eq!(second.get_envs().count(),0);
+    assert!(command.get_args().all(|arg| arg != lease.ticket()));
+    let mut second = clean();
+    assert_eq!(
+        lease.configure_stdio(conn, &mut second).err().as_deref(),
+        Some("EXECUTION_SCOPE_NOT_AUTHORIZED")
+    );
+    assert_eq!(second.get_envs().count(), 0);
 }
 
 #[test]
@@ -206,11 +233,13 @@ pub(super) fn prepare_platform_read_crash(conn: &Connection, arguments: Value, e
         ); CREATE TABLE IF NOT EXISTS fixture_platform_read_result (
             id INTEGER PRIMARY KEY CHECK(id=1),isError INTEGER NOT NULL,body TEXT NOT NULL
         );",
-    ).unwrap();
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO fixture_platform_read_meta(key,value) VALUES('pending',?1)",
         [json!({"arguments":arguments,"expectedUtf8":expected}).to_string()],
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 /// Runs in the real native worker's last suspended launch checkpoint.
@@ -298,10 +327,15 @@ pub(super) fn audit_if_requested(
             child_probe(&ctx, Some(lease.ticket()), true);
         }
         "stdio" => {
-            let mut late=Command::new(std::env::current_exe().unwrap());
+            let mut late = Command::new(std::env::current_exe().unwrap());
             late.env_clear();
-            assert_eq!(lease.configure_stdio(conn,&mut late).err().as_deref(),Some("EXECUTION_SCOPE_NOT_AUTHORIZED"));
-            assert!(late.get_envs().all(|(key, _)|key!=consumer_scope::TICKET_ENV));
+            assert_eq!(
+                lease.configure_stdio(conn, &mut late).err().as_deref(),
+                Some("EXECUTION_SCOPE_NOT_AUTHORIZED")
+            );
+            assert!(late
+                .get_envs()
+                .all(|(key, _)| key != consumer_scope::TICKET_ENV));
             child_probe(&ctx, None, false);
             child_probe(&ctx, Some(&"0".repeat(64)), false);
             child_probe(&ctx, Some(lease.ticket()), true);
@@ -512,8 +546,11 @@ fn platform_read_worker_hard_exit_and_two_new_process_recoveries() {
                 // Closing the fixture host also closes its kill-on-close Job.
                 let _ = child.kill();
                 let output = child.wait_with_output().unwrap();
-                panic!("{stage} timed out; stdout={} stderr={}",
-                    String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+                panic!(
+                    "{stage} timed out; stdout={} stderr={}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -531,7 +568,9 @@ fn platform_read_worker_hard_exit_and_two_new_process_recoveries() {
             "crash" => run(PLATFORM_READ_CRASH),
             "reopen-1" | "reopen-2" => {
                 crate::commands::platform_agent::verify_consumer_publication_read_recovery(
-                    root, db, stage.as_str(),
+                    root,
+                    db,
+                    stage.as_str(),
                 );
             }
             _ => panic!("unexpected platform read stage: {stage}"),
@@ -548,7 +587,9 @@ fn platform_read_worker_hard_exit_and_two_new_process_recoveries() {
     impl Drop for Cleanup {
         fn drop(&mut self) {
             fn writable(path: &Path) {
-                let Ok(entries) = std::fs::read_dir(path) else { return };
+                let Ok(entries) = std::fs::read_dir(path) else {
+                    return;
+                };
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -569,17 +610,28 @@ fn platform_read_worker_hard_exit_and_two_new_process_recoveries() {
     let cleanup = Cleanup(cleanup);
     let db = root.join("platform-read-worker/db/workbench.db");
     let crashed = child(PLATFORM_READ_TEST, &root, &db, "crash");
-    assert_eq!(crashed.status.code(), Some(PLATFORM_READ_EXIT_CODE),
+    assert_eq!(
+        crashed.status.code(),
+        Some(PLATFORM_READ_EXIT_CODE),
         "worker child did not hard-exit after the second model request; stdout={} stderr={}",
-        String::from_utf8_lossy(&crashed.stdout), String::from_utf8_lossy(&crashed.stderr));
+        String::from_utf8_lossy(&crashed.stdout),
+        String::from_utf8_lossy(&crashed.stderr)
+    );
     assert!(db.is_file());
     for stage in ["reopen-1", "reopen-2"] {
         let reopened = child(PLATFORM_READ_TEST, &root, &db, stage);
-        assert!(reopened.status.success(), "{stage}: stdout={} stderr={}",
-            String::from_utf8_lossy(&reopened.stdout), String::from_utf8_lossy(&reopened.stderr));
+        assert!(
+            reopened.status.success(),
+            "{stage}: stdout={} stderr={}",
+            String::from_utf8_lossy(&reopened.stdout),
+            String::from_utf8_lossy(&reopened.stderr)
+        );
     }
     drop(cleanup);
-    assert!(!root.exists(), "fixture parent must remove its own system temp files");
+    assert!(
+        !root.exists(),
+        "fixture parent must remove its own system temp files"
+    );
 }
 
 pub(super) fn audit_after_exit(conn: &Connection, data: &Path, receipt: &str) {

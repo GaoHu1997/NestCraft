@@ -139,8 +139,9 @@ impl AccessPolicy {
         let project_root = super::project_root_uri(conn, project)?
             .to_string_lossy()
             .to_string();
-        let worktree_mirror = crate::commands::chat_worktree::active(conn, project, ctx.session_id.as_deref())?
-            .map(|binding| (binding.cwd().to_path_buf(), binding.source().to_path_buf()));
+        let worktree_mirror =
+            crate::commands::chat_worktree::active(conn, project, ctx.session_id.as_deref())?
+                .map(|binding| (binding.cwd().to_path_buf(), binding.source().to_path_buf()));
         let data_root = fs::canonicalize(&ctx.data_dir)
             .map_err(|_| "PRIVATE_DATA_SCOPE_UNVERIFIABLE: 应用私密数据目录无法核验")?;
         if !data_root.is_dir() {
@@ -202,7 +203,10 @@ impl AccessPolicy {
     }
 
     pub(crate) fn working_root(&self) -> &Path {
-        self.worktree_mirror.as_ref().map(|(cwd, _)| cwd.as_path()).unwrap_or_else(|| self.project_root())
+        self.worktree_mirror
+            .as_ref()
+            .map(|(cwd, _)| cwd.as_path())
+            .unwrap_or_else(|| self.project_root())
     }
 
     fn authorize(&self, canonical: &Path) -> Result<(), String> {
@@ -210,10 +214,17 @@ impl AccessPolicy {
             return Err("PRIVATE_DATA_DENIED: 禁止读取应用私密配置目录".into());
         }
         let source_equivalent = self.worktree_mirror.as_ref().and_then(|(cwd, source)| {
-            canonical.strip_prefix(cwd).ok().map(|relative| source.join(relative))
+            canonical
+                .strip_prefix(cwd)
+                .ok()
+                .map(|relative| source.join(relative))
         });
-        let matches_root = |root: &Path| within(canonical, root)
-            || source_equivalent.as_ref().is_some_and(|source| within(source, root));
+        let matches_root = |root: &Path| {
+            within(canonical, root)
+                || source_equivalent
+                    .as_ref()
+                    .is_some_and(|source| within(source, root))
+        };
         for library in &self.libraries {
             if library
                 .canonical_root

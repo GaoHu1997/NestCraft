@@ -5,7 +5,7 @@
   const { D, store, esc, icon } = UI;
   const actions = window.__actions;
 
-  const KIND_LABEL = { vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", bug: "Bug", model: "模型" };
+  const KIND_LABEL = { project: "项目", vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", bug: "Bug", model: "模型" };
   const KIND_ORDER = { vision: 0, epic: 1, feature: 2, story: 3, bug: 4, model: 5 };
   /* 导图内新增只允许一级下级：Vision→Epic→Feature→Story。 */
   const CHILD_KIND = { vision: "epic", epic: "feature", feature: "story" };
@@ -36,15 +36,36 @@
       if (candidate.id === node.id) return;
       if (candidate.parent === node.id) out.push(candidate);
     });
-    if (node.kind === "vision") {
+    if (node.kind === "vision" || node.displayRoot) {
       data.all.forEach(candidate => {
         if (candidate.id === node.id || candidate.kind === "vision") return;
-        if (!candidate.parent && !out.some(item => item.id === candidate.id)) out.push(candidate);
+        const projectChild = node.displayRoot && (["epic", "model"].includes(candidate.kind) || !data.all.some(item => item.id === candidate.parent));
+        if ((!candidate.parent || projectChild) && !out.some(item => item.id === candidate.id)) out.push(candidate);
       });
-      /* 模型是项目级独立分支，与 Epic 平级挂在 Vision 下；不成为 Story 的第二父项。 */
       data.all.forEach(candidate => {
         if (candidate.kind !== "model") return;
         if (!out.some(item => item.id === candidate.id)) out.push(candidate);
+      });
+      const reached = new Set([node.id]);
+      const visit = item => {
+        if (reached.has(item.id)) return;
+        reached.add(item.id);
+        data.all.filter(child => child.parent === item.id).forEach(visit);
+      };
+      out.forEach(visit);
+      const byId = new Map(data.all.map(item => [item.id, item]));
+      data.all.forEach(candidate => {
+        if (reached.has(candidate.id)) return;
+        let representative = candidate;
+        const ancestors = new Set();
+        while (!ancestors.has(representative.id)) {
+          ancestors.add(representative.id);
+          const parent = byId.get(representative.parent);
+          if (!parent || reached.has(parent.id)) break;
+          representative = parent;
+        }
+        out.push({ ...representative, relationshipBroken: true });
+        visit(representative);
       });
     }
     return out;
@@ -61,9 +82,10 @@
     const nodes = [], edges = [];
     let cursor = 0;
     const seen = new Set();
-    function place(node, depth, x) {
-      if (seen.has(node.id)) return null;
-      seen.add(node.id);
+    function place(source, depth, x) {
+      if (seen.has(source.id)) return null;
+      seen.add(source.id);
+      const node = { ...source };
       node._w = textWidth(node.title || node.id);
       node._h = NODE_H;
       node._x = x;
@@ -97,12 +119,12 @@
   function nodeHtml(node, data, st) {
     const childKind = CHILD_KIND[node.kind];
     const on = st.selected === node.id;
-    const broken = node.kind !== "vision" && !!node.parent && !data.all.some(candidate => candidate.id === node.parent);
+    const broken = node.relationshipBroken || (node.kind !== "vision" && !!node.parent && !data.all.some(candidate => candidate.id === node.parent));
     return `<div class="req-map-node ${esc(node.kind)}${on ? " on" : ""}${broken ? " broken" : ""}" data-node-id="${esc(node.id)}"
         style="left:${node._x}px;top:${node._y}px;width:${node._w}px;height:${node._h}px" tabindex="0" role="treeitem" aria-selected="${on}"
-        aria-label="${esc(KIND_LABEL[node.kind] || node.kind)} ${esc(node.id)} ${esc(node.title || "")}">
-        <button class="req-map-node-hit" data-act="req-map-select" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">
-          <small>${esc(KIND_LABEL[node.kind] || node.kind)}${node.id ? ` · ${esc(node.id)}` : ""}</small>
+        aria-label="${esc(KIND_LABEL[node.kind] || node.kind)} ${node.displayRoot ? "" : esc(node.id)} ${esc(node.title || "")}">
+        <button class="req-map-node-hit" data-act="${node.displayRoot ? "req-map-open-doc" : "req-map-select"}" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">
+          <small>${esc(KIND_LABEL[node.kind] || node.kind)}${node.displayRoot ? "" : node.id ? ` · ${esc(node.id)}` : ""}</small>
           <b>${esc(node.title || node.id)}</b>
         </button>
         <span class="req-map-node-tools">
@@ -221,7 +243,7 @@
     const st = stateOf(p.id);
     const zoom = s.mapZoom || 1;
     const graph = layout(data.vision, node => childrenOf(data, node, st.collapsed));
-    const selected = data.all.find(node => node.id === st.selected) ?? null;
+    const selected = data.all.find(node => node.id === st.selected && !node.displayRoot) ?? null;
     const selectedVisible = selected && graph.nodes.some(node => node.id === selected.id) ? selected : null;
     const paths = graph.edges.map(edge => `<path class="req-map-edge${edge.to.kind === "model" ? " dashed" : ""}" d="${edgePath(edge.from, edge.to)}"/>`).join("");
     const folds = graph.nodes.map(node => foldHtml(node, data, st)).join("");
@@ -238,7 +260,7 @@
         <button class="btn sm" data-act="req-map-all" data-collapse="true">折叠分支</button>
         <span class="spacer"></span>
         <span class="caption">空白处拖动平移 · Ctrl+滚轮缩放</span>
-        <button class="btn sm" data-act="req-map-add" data-id="${esc(data.vision.id)}" data-kind="epic">${icon("plus", "ico-14")}新增 Epic</button>
+        ${data.vision.displayRoot ? "" : `<button class="btn sm" data-act="req-map-add" data-id="${esc(data.vision.id)}" data-kind="epic">${icon("plus", "ico-14")}新增 Epic</button>`}
       </div>
       <div class="req-map-stage">
         <div class="req-map-scroll"><div class="req-map-scaled" style="width:${Math.round(graph.width * zoom)}px;height:${Math.round(graph.height * zoom)}px">
@@ -251,15 +273,17 @@
         </div></div>
         ${draft ? draftPanelHtml(draft) : selectedVisible ? detailHtml(selectedVisible) : ""}
       </div>
-      <div class="req-map-help">整块为思维导图：Vision 连接 Epic、Epic 连接 Feature、Feature 连接 Story；点击节点在右侧面板直接编辑，左侧「导图目录」可定位节点，节点上可直接新增下级（同样在右侧面板填写）。</div>
+      <div class="req-map-help">整块为思维导图：${data.vision.displayRoot ? "项目名称" : "Vision"} 连接 Epic、Epic 连接 Feature、Feature 连接 Story；点击节点在右侧面板直接编辑，左侧「导图目录」可定位节点，节点上可直接新增下级（同样在右侧面板填写）。</div>
     </section>`;
   }
 
   /** 导图目录：与画布同源同一层级，点击定位并选中画布中对应节点。 */
   function outlineHtml(p, s, data) {
     const st = stateOf(p.id);
-    const rows = [];
+    const rows = [], seen = new Set();
     const walk = (node, depth) => {
+      if (seen.has(node.id)) return;
+      seen.add(node.id);
       rows.push({ node, depth });
       childrenOf(data, node, st.collapsed).forEach(child => walk(child, depth + 1));
     };
@@ -269,7 +293,7 @@
       <button class="req-tree-open" data-act="req-map-locate" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">
         <span class="req-kind ${esc(node.kind)}">${esc(KIND_LABEL[node.kind] || node.kind)}</span>
         <span class="ellipsis">${esc(node.title || node.id)}</span>
-        <small>${esc(node.id)}</small>
+        ${node.displayRoot ? "" : `<small>${esc(node.id)}</small>`}
       </button>
     </div>`).join("");
   }
@@ -325,7 +349,7 @@
     const p = D.projects.find(project => project.id === activeProjectId());
     const data = p && window.RequirementsWorkspace.inventoryById(p.id);
     /* 合成情景愿景不是真实来源，不在其下新增条目，避免把演示节点当真实父项。 */
-    if (data && data.vision.scenario && parent === data.vision.id) { UI.toast("情景愿景不是真实来源，不能在其下新增需求"); return; }
+    if (data && data.vision.displayRoot && parent === data.vision.id) { UI.toast("项目展示根节点不是需求实体，不能直接新增需求"); return; }
     store.reqMenu = null;
     /* UI-CR073：不弹窗；画布出现占位节点，右侧复用编辑面板（新建态）。 */
     const st = activeState();
@@ -403,6 +427,7 @@
   actions["req-map-open-doc"] = el => {
     const p = D.projects.find(project => project.id === activeProjectId());
     if (!p) return;
+    window.RequirementsWorkspace.getState(p.id).mode = "document";
     window.RequirementsWorkspace.openNode(p.id, el.dataset.kind, el.dataset.id);
   };
   actions["req-map-open-model"] = el => {

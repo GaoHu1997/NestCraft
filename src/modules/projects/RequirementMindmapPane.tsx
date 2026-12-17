@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Empty } from "@/components/ui";
 import {
-  MINDMAP_CHILD_KIND, layoutMindmap, mindmapChildren, mindmapKindLabel, mindmapSource,
+  MINDMAP_CHILD_KIND, buildMindmapChildIndex, layoutMindmap, mindmapChildren,
+  mindmapFoldableIds, mindmapKindLabel, mindmapSource,
   type MindmapSourceNode,
 } from "./requirementMindmap";
 import type { ReadingSource } from "./requirementSources";
@@ -52,23 +53,39 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
   /* 画布滚动位置按项目保留；切换阅读方式回来时回到原处。 */
   const scrollRef = useRef<[number, number]>([0, 0]);
 
-  const nodes = useMemo<MindmapSourceNode[]>(() => mindmapSource(sources, models), [sources, models]);
-  const byId = useMemo(() => new Map(sources.map(source => [source.entityId ?? source.key, source])), [sources]);
+  const nodes = useMemo<MindmapSourceNode[]>(() => {
+    const entries = mindmapSource(sources, models);
+    if (vision?.displayRoot) entries.push({ id: vision.key, kind: "project", parentId: null, title: vision.title });
+    return entries;
+  }, [sources, models, vision]);
+  const byId = useMemo(() => {
+    const entries = new Map(sources.map(source => [source.entityId ?? source.key, source]));
+    if (vision?.displayRoot) entries.set(vision.key, vision);
+    return entries;
+  }, [sources, vision]);
   const modelById = useMemo(() => new Map(models.map(model => [model.id, model])), [models]);
   const modelIds = useMemo(() => new Set(models.map(model => model.id)), [models]);
 
+  /* CR-163：关系索引一次 O(N) 预编译；布局、目录、折叠点共用，避免 4×O(N²) 重算。 */
+  const childIndex = useMemo(() => buildMindmapChildIndex(nodes), [nodes]);
+  const rootId = vision ? vision.entityId ?? vision.key : "";
+  const foldableIds = useMemo(
+    () => (vision ? mindmapFoldableIds(childIndex, rootId, vision.kind) : new Set<string>()),
+    [childIndex, vision, rootId],
+  );
+
   const layout = useMemo(() => {
     if (!vision) return null;
-    const rootId = vision.entityId ?? vision.key;
     return layoutMindmap(
       { id: rootId, kind: vision.kind, title: vision.title },
       nodes,
       collapsed,
+      childIndex,
     );
-  }, [vision, nodes, collapsed]);
+  }, [vision, nodes, collapsed, childIndex, rootId]);
 
   const selected = selectedId ? byId.get(selectedId) ?? null : null;
-  const selectedVisible = selected && layout?.nodes.some(node => node.id === selectedId) ? selected : null;
+  const selectedVisible = selected && !selected.displayRoot && layout?.nodes.some(node => node.id === selectedId) ? selected : null;
   /* 模型节点不在需求源集合里，单独取；模型被折叠隐藏时不显示详情。 */
   const selectedModel = selectedId && !selected && modelIds.has(selectedId)
     && layout?.nodes.some(node => node.id === selectedId) ? modelById.get(selectedId) ?? null : null;
@@ -76,20 +93,24 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
   // 目录与画布同源：折叠状态共享，点击目录即选中并定位画布节点。
   const outline = useMemo(() => {
     if (!vision) return [];
-    const rootId = vision.entityId ?? vision.key;
     const rows: { id: string; kind: string; title: string; depth: number }[] = [];
+    const seen = new Set<string>();
     const walk = (id: string, depth: number) => {
+      if (seen.has(id)) return;
+      seen.add(id);
       const source = byId.get(id);
       const model = modelById.get(id);
-      if (!source && !model) return;
-      rows.push({ id, kind: source?.kind ?? "model", title: source?.title ?? model!.title, depth });
-      mindmapChildren(nodes, { id, kind: source?.kind ?? "model" })
+      const displayProjectRoot = Boolean(vision?.displayRoot && id === vision.key);
+      if (!source && !model && !displayProjectRoot) return;
+      const kind = source?.kind ?? (displayProjectRoot ? "project" : "model");
+      rows.push({ id, kind, title: source?.title ?? model?.title ?? vision!.title, depth });
+      mindmapChildren(nodes, { id, kind }, childIndex)
         .filter(child => !collapsed.has(id))
         .forEach(child => walk(child.id, depth + 1));
     };
     walk(rootId, 0);
     return rows;
-  }, [vision, byId, modelById, nodes, collapsed]);
+  }, [vision, byId, modelById, nodes, collapsed, childIndex, rootId]);
 
   useEffect(() => {
     if (!locate) return;
@@ -181,10 +202,10 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
       <div className="req-tree-scroll req-map-outline" role="tree" aria-label="思维导图目录">
         {outline.map(row => <div key={row.id} className={`req-tree-row ${selectedId === row.id ? " on" : ""}`} style={{ "--req-depth": row.depth } as React.CSSProperties} role="treeitem" aria-selected={selectedId === row.id}>
           <span className="req-tree-caret" />
-          <button className="req-tree-open" onClick={() => { props.onSelect(row.id); setLocate(row.id); }} title={`${row.id} ${row.title}`}>
+          <button className="req-tree-open" onClick={() => { props.onSelect(row.id); setLocate(row.id); }} title={row.kind === "project" ? row.title : `${row.id} ${row.title}`}>
             <span className={`req-kind ${row.kind}`}>{mindmapKindLabel(row.kind)}</span>
             <span className="ellipsis">{row.title}</span>
-            <small>{row.id}</small>
+            {row.kind !== "project" && <small>{row.id}</small>}
           </button>
         </div>)}
       </div>
@@ -200,7 +221,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
         <button className="btn sm" onClick={() => props.onToggleFold("__all__")}>全部展开</button>
         <span className="spacer" />
         <span className="caption">空白处拖动平移 · Ctrl+滚轮缩放</span>
-        <button className="btn sm" onClick={() => { const source = byId.get(vision.entityId ?? vision.key); if (source) props.onAddChild(source); }}><Icon name="plus" size={14} />新增 Epic</button>
+        {!vision.displayRoot && <button className="btn sm" onClick={() => { const source = byId.get(vision.entityId ?? vision.key); if (source) props.onAddChild(source); }}><Icon name="plus" size={14} />新增 Epic</button>}
       </div>
       <div className="req-map-stage">
         <div ref={canvasRef}
@@ -220,16 +241,15 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
                 const source = byId.get(node.id);
                 const model = modelById.get(node.id);
                 const childKind = MINDMAP_CHILD_KIND[node.kind];
-                const hasKids = mindmapChildren(nodes, { id: node.id, kind: node.kind }).length > 0;
                 const shut = collapsed.has(node.id);
                 const on = selectedId === node.id;
                 return <div key={node.id} className={`req-map-node ${node.kind}${on ? " on" : ""}${node.broken ? " broken" : ""}`}
                   data-node-id={node.id}
                   style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
                   tabIndex={0} role="treeitem" aria-selected={on}
-                  aria-label={`${mindmapKindLabel(node.kind)} ${node.id} ${node.title}`}>
-                  <button className="req-map-node-hit" onClick={() => props.onSelect(node.id)}>
-                    <small>{mindmapKindLabel(node.kind)}{node.id ? ` · ${node.id}` : ""}</small>
+                  aria-label={`${mindmapKindLabel(node.kind)} ${node.kind === "project" ? "" : node.id} ${node.title}`}>
+                  <button className="req-map-node-hit" onClick={() => { if (source?.displayRoot) props.onOpenDoc(source); else props.onSelect(node.id); }}>
+                    <small>{mindmapKindLabel(node.kind)}{node.kind !== "project" && node.id ? ` · ${node.id}` : ""}</small>
                     <b>{node.title}</b>
                   </button>
                   <span className="req-map-node-tools">
@@ -252,7 +272,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
               })()}
               {/* UI-CR066 r2：折叠控件落在父子连线的连接处，悬浮才显示，避免与新增图标冲突。 */}
               {layout.nodes.map(node => {
-                if (!mindmapChildren(nodes, { id: node.id, kind: node.kind }).length) return null;
+                if (!foldableIds.has(node.id)) return null;
                 const shut = collapsed.has(node.id);
                 return <button key={`fold-${node.id}`} className="req-map-foldpoint" data-for={node.id} aria-expanded={!shut}
                   aria-label={`${shut ? "展开" : "折叠"}${node.title}的子级`} title={shut ? "展开子级" : "折叠子级"}
@@ -312,8 +332,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
           </footer>
         </aside>}
       </div>
-      <div className="req-map-help">整块为思维导图：Vision 连接 Epic、Epic 连接 Feature、Feature 连接 Story，模型为 Vision 下的独立分支（虚线关联）；点击节点在右侧面板直接编辑，左侧「导图目录」可定位节点，节点上可直接新增下级（同样在右侧面板填写）。</div>
+      <div className="req-map-help">整块为思维导图：{vision.displayRoot ? "项目名称" : "Vision"} 连接 Epic、Epic 连接 Feature、Feature 连接 Story，模型为项目级独立分支（虚线关联）；点击节点在右侧面板直接编辑，左侧「导图目录」可定位节点，节点上可直接新增下级（同样在右侧面板填写）。</div>
     </section>
   </>;
 }
-

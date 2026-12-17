@@ -46,7 +46,12 @@ pub(super) enum Source<'a> {
 }
 
 /// 核对资格、读取首条用户消息和写入标题在同一事务中完成。
-pub(super) fn generate(conn: &Connection, id: &str, now: i64, source: Source<'_>) -> Result<Option<String>, String> {
+pub(super) fn generate(
+    conn: &Connection,
+    id: &str,
+    now: i64,
+    source: Source<'_>,
+) -> Result<Option<String>, String> {
     let session_scope = scope(id);
     if !conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM setting_default WHERE scope=?1 AND key=?2 AND value='pending')",
@@ -67,11 +72,16 @@ pub(super) fn generate(conn: &Connection, id: &str, now: i64, source: Source<'_>
         return Ok(None);
     };
     if let Source::Accepted(message_id) = source {
-        let saved = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM message WHERE id=?1 AND sessionId=?2 AND role='user')",
-            [message_id, id], |row| row.get::<_, bool>(0),
-        ).map_err(|error| error.to_string())?;
-        if !saved { return Ok(None); }
+        let saved = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM message WHERE id=?1 AND sessionId=?2 AND role='user')",
+                [message_id, id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if !saved {
+            return Ok(None);
+        }
     }
     let first = tx.query_row(
         "SELECT substr(content,1,16384) FROM message WHERE sessionId=?1 AND role='user' ORDER BY createdAt,rowid LIMIT 1",
@@ -81,28 +91,41 @@ pub(super) fn generate(conn: &Connection, id: &str, now: i64, source: Source<'_>
         return Ok(None);
     };
     let title = summarize_first(&first);
-    tx.execute("UPDATE session SET title=?2 WHERE id=?1", rusqlite::params![id, title])
-        .map_err(|error| error.to_string())?;
-    tx.execute("DELETE FROM setting_default WHERE scope=?1 AND key=?2", rusqlite::params![session_scope, KEY])
-        .map_err(|error| error.to_string())?;
+    tx.execute(
+        "UPDATE session SET title=?2 WHERE id=?1",
+        rusqlite::params![id, title],
+    )
+    .map_err(|error| error.to_string())?;
+    tx.execute(
+        "DELETE FROM setting_default WHERE scope=?1 AND key=?2",
+        rusqlite::params![session_scope, KEY],
+    )
+    .map_err(|error| error.to_string())?;
     save_source(&tx, id, "fallback", now)?;
     if matches!(source, Source::Backfill) {
-        tx.execute("DELETE FROM setting_default WHERE scope=?1 AND key=?2", rusqlite::params![session_scope, SIDECAR_KEY])
-            .map_err(|error| error.to_string())?;
+        tx.execute(
+            "DELETE FROM setting_default WHERE scope=?1 AND key=?2",
+            rusqlite::params![session_scope, SIDECAR_KEY],
+        )
+        .map_err(|error| error.to_string())?;
     }
     if matches!(source, Source::Backfill) {
         let backup = serde_json::json!({"before":previous,"after":title,"pendingAt":marker_time});
         tx.execute(
             "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES(?1,?2,?3,?4)",
             rusqlite::params![session_scope, BACKUP_KEY, backup.to_string(), now],
-        ).map_err(|error| error.to_string())?;
+        )
+        .map_err(|error| error.to_string())?;
     }
     tx.commit().map_err(|error| error.to_string())?;
     Ok(Some(title))
 }
 
 fn session_updated_at(conn: &Connection, id: &str) -> Result<i64, String> {
-    conn.query_row("SELECT updatedAt FROM session WHERE id=?1", [id], |row| row.get(0)).map_err(|error| error.to_string())
+    conn.query_row("SELECT updatedAt FROM session WHERE id=?1", [id], |row| {
+        row.get(0)
+    })
+    .map_err(|error| error.to_string())
 }
 
 fn save_source(conn: &Connection, id: &str, source: &str, now: i64) -> Result<(), String> {
@@ -110,7 +133,8 @@ fn save_source(conn: &Connection, id: &str, source: &str, now: i64) -> Result<()
         "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES(?1,?2,?3,?4)
          ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value,updatedAt=excluded.updatedAt",
         rusqlite::params![scope(id), SOURCE_KEY, source, now],
-    ).map_err(|error| error.to_string())?;
+    )
+    .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -130,31 +154,63 @@ fn first_input(conn: &Connection, id: &str) -> Result<Option<(String, String)>, 
     ).optional().map_err(|error| error.to_string())
 }
 
-fn input_hash(input: &str) -> String { format!("{:x}", Sha256::digest(input.as_bytes())) }
+fn input_hash(input: &str) -> String {
+    format!("{:x}", Sha256::digest(input.as_bytes()))
+}
 
-pub(super) fn claim(conn: &Connection, id: &str, generation: &str, now: i64) -> Result<Option<TitleJob>, String> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+pub(super) fn claim(
+    conn: &Connection,
+    id: &str,
+    generation: &str,
+    now: i64,
+) -> Result<Option<TitleJob>, String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
     let title: Option<String> = tx.query_row(
         "SELECT s.title FROM session s JOIN setting_default k ON k.scope=?2 AND k.key=?3 AND k.value='pending'
          JOIN setting_default source ON source.scope=k.scope AND source.key=?4 AND source.value='fallback'
          WHERE s.id=?1 AND s.sessionRole='ordinary' AND s.featureId IS NULL",
         rusqlite::params![id, scope(id), SIDECAR_KEY, SOURCE_KEY], |row| row.get(0),
     ).optional().map_err(|error| error.to_string())?;
-    let Some(expected_title) = title else { return Ok(None); };
-    let Some((message_id, input)) = first_input(&tx, id)? else { return Ok(None); };
+    let Some(expected_title) = title else {
+        return Ok(None);
+    };
+    let Some((message_id, input)) = first_input(&tx, id)? else {
+        return Ok(None);
+    };
     let hash = input_hash(&input);
-    let marker = serde_json::json!({"state":"running","generation":generation,"messageId":message_id,
-        "inputHash":hash,"expectedTitle":expected_title}).to_string();
-    tx.execute("UPDATE setting_default SET value=?3,updatedAt=?4 WHERE scope=?1 AND key=?2",
-        rusqlite::params![scope(id), SIDECAR_KEY, marker, now]).map_err(|error| error.to_string())?;
+    let marker =
+        serde_json::json!({"state":"running","generation":generation,"messageId":message_id,
+        "inputHash":hash,"expectedTitle":expected_title})
+        .to_string();
+    tx.execute(
+        "UPDATE setting_default SET value=?3,updatedAt=?4 WHERE scope=?1 AND key=?2",
+        rusqlite::params![scope(id), SIDECAR_KEY, marker, now],
+    )
+    .map_err(|error| error.to_string())?;
     tx.commit().map_err(|error| error.to_string())?;
     let mut end = input.len().min(4096);
-    while !input.is_char_boundary(end) { end -= 1; }
-    Ok(Some(TitleJob { session_id: id.into(), input: input[..end].into(), marker, message_id, input_hash: hash, expected_title }))
+    while !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok(Some(TitleJob {
+        session_id: id.into(),
+        input: input[..end].into(),
+        marker,
+        message_id,
+        input_hash: hash,
+        expected_title,
+    }))
 }
 
-pub(super) fn finish(conn: &Connection, job: &TitleJob, title: Option<&str>, now: i64) -> Result<bool, String> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+pub(super) fn finish(
+    conn: &Connection,
+    job: &TitleJob,
+    title: Option<&str>,
+    now: i64,
+) -> Result<bool, String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
     let eligible: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM session s JOIN setting_default k ON k.scope=?2 AND k.key=?3 AND k.value=?4
          JOIN setting_default source ON source.scope=k.scope AND source.key=?6 AND source.value='fallback'
@@ -162,45 +218,77 @@ pub(super) fn finish(conn: &Connection, job: &TitleJob, title: Option<&str>, now
         rusqlite::params![job.session_id, scope(&job.session_id), SIDECAR_KEY, job.marker, job.expected_title, SOURCE_KEY],
         |row| row.get(0),
     ).map_err(|error| error.to_string())?;
-    if !eligible { return Ok(false); }
-    let unchanged = first_input(&tx, &job.session_id)?.is_some_and(|(id, input)| id == job.message_id && input_hash(&input) == job.input_hash);
+    if !eligible {
+        return Ok(false);
+    }
+    let unchanged = first_input(&tx, &job.session_id)?
+        .is_some_and(|(id, input)| id == job.message_id && input_hash(&input) == job.input_hash);
     let title = title.filter(|_| unchanged);
-    let mut marker: serde_json::Value = serde_json::from_str(&job.marker).map_err(|error| error.to_string())?;
-    marker["state"] = serde_json::json!(if title.is_some() { "generated" } else { "failed" });
+    let mut marker: serde_json::Value =
+        serde_json::from_str(&job.marker).map_err(|error| error.to_string())?;
+    marker["state"] = serde_json::json!(if title.is_some() {
+        "generated"
+    } else {
+        "failed"
+    });
     if let Some(title) = title {
-        tx.execute("UPDATE session SET title=?2 WHERE id=?1", rusqlite::params![job.session_id, title]).map_err(|error| error.to_string())?;
+        tx.execute(
+            "UPDATE session SET title=?2 WHERE id=?1",
+            rusqlite::params![job.session_id, title],
+        )
+        .map_err(|error| error.to_string())?;
         save_source(&tx, &job.session_id, "generated", now)?;
     }
-    tx.execute("UPDATE setting_default SET value=?3,updatedAt=?4 WHERE scope=?1 AND key=?2",
-        rusqlite::params![scope(&job.session_id), SIDECAR_KEY, marker.to_string(), now]).map_err(|error| error.to_string())?;
+    tx.execute(
+        "UPDATE setting_default SET value=?3,updatedAt=?4 WHERE scope=?1 AND key=?2",
+        rusqlite::params![scope(&job.session_id), SIDECAR_KEY, marker.to_string(), now],
+    )
+    .map_err(|error| error.to_string())?;
     tx.commit().map_err(|error| error.to_string())?;
     Ok(title.is_some())
 }
 
 pub(super) fn parse_title(raw: &str) -> Option<String> {
-    if raw.len() > 4096 { return None; }
+    if raw.len() > 4096 {
+        return None;
+    }
     let value: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
     let object = value.as_object()?;
-    if object.len() != 1 { return None; }
+    if object.len() != 1 {
+        return None;
+    }
     let title = object.get("title")?.as_str()?;
     if title.chars().any(|ch| ch.is_control() || matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
         || title.contains(['`', '#', '*', '<', '>', '[', ']', '{', '}', '"']) { return None; }
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    if title.is_empty() || [INITIAL_TITLE, PENDING_TITLE].contains(&title.as_str()) { return None; }
+    if title.is_empty() || [INITIAL_TITLE, PENDING_TITLE].contains(&title.as_str()) {
+        return None;
+    }
     Some(title.chars().take(36).collect())
 }
 
-pub(super) fn backfill_candidates(conn: &Connection, after: &str, limit: u32) -> Result<Vec<String>, String> {
-    let mut statement = conn.prepare(
-        "SELECT s.id FROM setting_default k JOIN session s ON s.id=substr(k.scope,9)
+pub(super) fn backfill_candidates(
+    conn: &Connection,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<String>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT s.id FROM setting_default k JOIN session s ON s.id=substr(k.scope,9)
          WHERE k.scope>?1 AND k.scope<'session;' AND k.key=?2 AND k.value='pending'
            AND s.sessionRole='ordinary' AND s.featureId IS NULL AND s.title IN (?3,?4)
            AND EXISTS(SELECT 1 FROM message m WHERE m.sessionId=s.id AND m.role='user')
          ORDER BY k.scope LIMIT ?5",
-    ).map_err(|error| error.to_string())?;
-    let rows = statement.query_map(rusqlite::params![scope(after), KEY, INITIAL_TITLE, PENDING_TITLE, limit], |row| row.get(0))
+        )
         .map_err(|error| error.to_string())?;
-    rows.collect::<Result<_, _>>().map_err(|error| error.to_string())
+    let rows = statement
+        .query_map(
+            rusqlite::params![scope(after), KEY, INITIAL_TITLE, PENDING_TITLE, limit],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())
 }
 
 const ACTIONS: &[&str] = &[
@@ -526,11 +614,20 @@ fn topic_phrase(text: &str) -> Option<&str> {
     let text = text.trim_matches([' ', '，', ',', '。', '！', '？', '?', '：', ':']);
     (text.chars().count() <= 24
         && text.chars().filter(|ch| ch.is_alphabetic()).count() >= 3
-        && !text.contains(['\u{fffd}', '\\', '/', '`', '<', '>', '{', '}', '[', ']', '@', '=', '#', '"', '\'', '“', '”'])
+        && !text.contains([
+            '\u{fffd}', '\\', '/', '`', '<', '>', '{', '}', '[', ']', '@', '=', '#', '"', '\'',
+            '“', '”',
+        ])
         && !text.chars().any(char::is_control)
-        && !text.split_whitespace().any(|word| word.len() >= 16 && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-        && !text.contains("示例") && !text.contains("例如"))
-        .then_some(text)
+        && !text.split_whitespace().any(|word| {
+            word.len() >= 16
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        && !text.contains("示例")
+        && !text.contains("例如"))
+    .then_some(text)
 }
 
 fn summarize_first(input: &str) -> String {
@@ -541,27 +638,53 @@ fn summarize_first(input: &str) -> String {
     if input.is_empty() || input.starts_with("[附件") && !input.contains('\n') {
         return "附件会话".into();
     }
-    if ["你好", "您好", "嗨", "哈喽", "hi", "hello", "hey"].iter()
-        .any(|greeting| input.trim_end_matches(['！', '。', '!', '.']).eq_ignore_ascii_case(greeting))
+    if ["你好", "您好", "嗨", "哈喽", "hi", "hello", "hey"]
+        .iter()
+        .any(|greeting| {
+            input
+                .trim_end_matches(['！', '。', '!', '.'])
+                .eq_ignore_ascii_case(greeting)
+        })
     {
         return "问候交流".into();
     }
     // 问句和现象描述用去掉语气词的主题。复杂上下文沿用上面的严格任务识别。
     let line = input.lines().next().unwrap_or_default();
-    if line.starts_with(['>', '#', '<', '`', '~', '[']) || strip_prefix(line, ROLE_PREFIXES).is_some()
-        || strip_prefix(line, EXAMPLE_PREFIXES).is_some() || strip_prefix(line, CONDITION_PREFIXES).is_some()
+    if line.starts_with(['>', '#', '<', '`', '~', '['])
+        || strip_prefix(line, ROLE_PREFIXES).is_some()
+        || strip_prefix(line, EXAMPLE_PREFIXES).is_some()
+        || strip_prefix(line, CONDITION_PREFIXES).is_some()
         || line.contains("AGENTS.md instructions")
     {
         return "资料讨论".into();
     }
-    let sentence = line.split(['。', '！', '？', '?']).next().unwrap_or_default();
-    for (marker, category) in [("为什么", "原因"), ("怎么", "方法"), ("如何", "方法"), ("是什么", "说明")] {
+    let sentence = line
+        .split(['。', '！', '？', '?'])
+        .next()
+        .unwrap_or_default();
+    for (marker, category) in [
+        ("为什么", "原因"),
+        ("怎么", "方法"),
+        ("如何", "方法"),
+        ("是什么", "说明"),
+    ] {
         if let Some((before, after)) = sentence.split_once(marker) {
-            let topic = if after.trim().is_empty() { before } else { after };
+            let topic = if after.trim().is_empty() {
+                before
+            } else {
+                after
+            };
             let topic = topic.split('，').next().unwrap_or(topic);
-            let topic = topic.split_once("这么").or_else(|| topic.split_once("那么")).map_or(topic, |(prefix, _)| prefix);
+            let topic = topic
+                .split_once("这么")
+                .or_else(|| topic.split_once("那么"))
+                .map_or(topic, |(prefix, _)| prefix);
             if let Some(topic) = topic_phrase(topic) {
-                if let Some(context) = before.trim_end_matches('，').strip_suffix('后').and_then(topic_phrase) {
+                if let Some(context) = before
+                    .trim_end_matches('，')
+                    .strip_suffix('后')
+                    .and_then(topic_phrase)
+                {
                     if context.chars().count() + topic.chars().count() <= 26 {
                         return format!("{context}后的{topic}");
                     }
@@ -571,20 +694,45 @@ fn summarize_first(input: &str) -> String {
         }
     }
     let sentence = strip_prefix(sentence, &["我发现", "目前", "现在"]).unwrap_or(sentence);
-    for marker in ["都是", "总是", "一直", "无法", "不能", "看不到", "不显示", "很慢", "失败"] {
-        if let Some(topic) = sentence.split_once(marker).and_then(|(topic, _)| topic_phrase(topic)) {
+    for marker in [
+        "都是",
+        "总是",
+        "一直",
+        "无法",
+        "不能",
+        "看不到",
+        "不显示",
+        "很慢",
+        "失败",
+    ] {
+        if let Some(topic) = sentence
+            .split_once(marker)
+            .and_then(|(topic, _)| topic_phrase(topic))
+        {
             return format!("{topic}问题");
         }
     }
     let lower = sentence.to_ascii_lowercase();
-    for prefix in ["why is ", "why does ", "how can i ", "how to ", "what is ", "what are ", "please "] {
+    for prefix in [
+        "why is ",
+        "why does ",
+        "how can i ",
+        "how to ",
+        "what is ",
+        "what are ",
+        "please ",
+    ] {
         if lower.starts_with(prefix) {
             if let Some(topic) = topic_phrase(&sentence[prefix.len()..]) {
                 return format!("{topic} · 咨询");
             }
         }
     }
-    if let Some(topic) = sentence.split(['，', ',', '；', ';']).next().and_then(topic_phrase) {
+    if let Some(topic) = sentence
+        .split(['，', ',', '；', ';'])
+        .next()
+        .and_then(topic_phrase)
+    {
         return format!("{topic} · 讨论");
     }
     "任务讨论".into()

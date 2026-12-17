@@ -59,7 +59,12 @@ pub struct GraphOptions {
 }
 
 impl GraphOptions {
-    pub fn new(note_id: Option<&str>, depth: Option<u32>, include_attachments: Option<bool>, only_unresolved: Option<bool>) -> Self {
+    pub fn new(
+        note_id: Option<&str>,
+        depth: Option<u32>,
+        include_attachments: Option<bool>,
+        only_unresolved: Option<bool>,
+    ) -> Self {
         let depth = depth.unwrap_or(DEFAULT_DEPTH).clamp(1, DEPTH_CAP);
         Self {
             note_id_required: note_id.map(|s| !s.trim().is_empty()).unwrap_or(false),
@@ -80,9 +85,13 @@ struct NoteRow {
 
 fn note_title(title: &str, path: &str) -> String {
     let t = title.trim();
-    if !t.is_empty() { return t.to_string(); }
+    if !t.is_empty() {
+        return t.to_string();
+    }
     let stem = path.rsplit('/').next().unwrap_or(path);
-    stem.trim_end_matches(".md").trim_end_matches(".markdown").to_string()
+    stem.trim_end_matches(".md")
+        .trim_end_matches(".markdown")
+        .to_string()
 }
 
 fn all_notes(conn: &Connection, library_id: &str) -> Result<Vec<NoteRow>, String> {
@@ -97,7 +106,8 @@ fn all_notes(conn: &Connection, library_id: &str) -> Result<Vec<NoteRow>, String
             Ok(NoteRow { id, title, path })
         })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 /// One resolved link row used for graph adjacency.
@@ -124,9 +134,15 @@ fn resolved_links(conn: &Connection, library_id: &str) -> Result<Vec<ResolvedLin
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([library_id], |r| Ok(ResolvedLink { source: r.get(0)?, target: r.get(1)? }))
+        .query_map([library_id], |r| {
+            Ok(ResolvedLink {
+                source: r.get(0)?,
+                target: r.get(1)?,
+            })
+        })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 fn unresolved_links(conn: &Connection, library_id: &str) -> Result<Vec<UnresolvedLink>, String> {
@@ -139,27 +155,42 @@ fn unresolved_links(conn: &Connection, library_id: &str) -> Result<Vec<Unresolve
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([library_id], |r| {
-            Ok(UnresolvedLink { source: r.get(0)?, raw: r.get(1)?, name: r.get(2)? })
+            Ok(UnresolvedLink {
+                source: r.get(0)?,
+                raw: r.get(1)?,
+                name: r.get(2)?,
+            })
         })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 /// BFS the resolved adjacency from `start`, keeping notes within `depth` hops.
 /// Undirected: both outgoing and incoming resolved links are followed.
-fn neighborhood(links: &[ResolvedLink], start: &str, depth: u32) -> std::collections::HashSet<String> {
+fn neighborhood(
+    links: &[ResolvedLink],
+    start: &str,
+    depth: u32,
+) -> std::collections::HashSet<String> {
     use std::collections::{HashMap, HashSet, VecDeque};
     let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
     for l in links {
-        adj.entry(l.source.as_str()).or_default().push(l.target.as_str());
-        adj.entry(l.target.as_str()).or_default().push(l.source.as_str());
+        adj.entry(l.source.as_str())
+            .or_default()
+            .push(l.target.as_str());
+        adj.entry(l.target.as_str())
+            .or_default()
+            .push(l.source.as_str());
     }
     let mut seen = HashSet::new();
     seen.insert(start.to_string());
     let mut queue = VecDeque::new();
     queue.push_back((start.to_string(), 0u32));
     while let Some((node, d)) = queue.pop_front() {
-        if d >= depth { continue; }
+        if d >= depth {
+            continue;
+        }
         if let Some(neighbors) = adj.get(node.as_str()) {
             for &next in neighbors {
                 if seen.insert(next.to_string()) {
@@ -181,7 +212,11 @@ pub struct AttachmentEntry {
 /// Map an attachment rel path to the note that references it, if any `kb_link`
 /// row's resolved target path equals the attachment path. Attachments are shown as
 /// detached only when no such reference exists — this keeps the graph honest.
-fn attachments_referenced_by(conn: &Connection, library_id: &str, rel: &str) -> Result<Vec<String>, String> {
+fn attachments_referenced_by(
+    conn: &Connection,
+    library_id: &str,
+    rel: &str,
+) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT sourceNoteId FROM kb_link
@@ -191,7 +226,8 @@ fn attachments_referenced_by(conn: &Connection, library_id: &str, rel: &str) -> 
     let rows = stmt
         .query_map([library_id, rel], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 /// Core graph builder over an open connection. Pure read; caller handles library
@@ -222,7 +258,11 @@ pub fn build_graph(
     let mut included: Vec<String> = match &center {
         Some(id) => {
             let set = neighborhood(&links, id, opts.depth);
-            notes.iter().filter(|n| set.contains(&n.id)).map(|n| n.id.clone()).collect()
+            notes
+                .iter()
+                .filter(|n| set.contains(&n.id))
+                .map(|n| n.id.clone())
+                .collect()
         }
         None => notes.iter().map(|n| n.id.clone()).collect(),
     };
@@ -259,7 +299,9 @@ pub fn build_graph(
         let mut missing_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut missing_nodes: Vec<GraphNode> = Vec::new();
         for u in &unresolved {
-            if !included_set.contains(&u.source) { continue; }
+            if !included_set.contains(&u.source) {
+                continue;
+            }
             let vid = format!("{MISSING_PREFIX}{}", u.name);
             if missing_seen.insert(vid.clone()) {
                 if nodes.len() + missing_nodes.len() >= MAX_NODES {
@@ -278,28 +320,46 @@ pub fn build_graph(
                 truncated = true;
                 break;
             }
-            edges.push(GraphEdge { source: u.source.clone(), target: vid, label: u.raw.clone() });
+            edges.push(GraphEdge {
+                source: u.source.clone(),
+                target: vid,
+                label: u.raw.clone(),
+            });
         }
         nodes.extend(missing_nodes);
     } else {
         // Resolved edges where both endpoints are rendered.
         for l in &links {
-            if !included_set.contains(&l.source) || !included_set.contains(&l.target) { continue; }
+            if !included_set.contains(&l.source) || !included_set.contains(&l.target) {
+                continue;
+            }
             if edges.len() >= MAX_EDGES {
                 truncated = true;
                 break;
             }
             let src_label = note_title(&by_id[&l.source].title, &by_id[&l.source].path);
-            edges.push(GraphEdge { source: l.source.clone(), target: l.target.clone(), label: src_label });
+            edges.push(GraphEdge {
+                source: l.source.clone(),
+                target: l.target.clone(),
+                label: src_label,
+            });
         }
 
         // Optional attachments: shown only when referenced by a rendered note.
         if opts.include_attachments {
             for att in attachments {
-                if nodes.len() >= MAX_NODES { truncated = true; break; }
+                if nodes.len() >= MAX_NODES {
+                    truncated = true;
+                    break;
+                }
                 let refs = attachments_referenced_by(conn, library_id, &att.rel)?;
-                let rendered: Vec<&String> = refs.iter().filter(|id| included_set.contains(*id)).collect();
-                if rendered.is_empty() { continue; }
+                let rendered: Vec<&String> = refs
+                    .iter()
+                    .filter(|id| included_set.contains(*id))
+                    .collect();
+                if rendered.is_empty() {
+                    continue;
+                }
                 let label = att.rel.rsplit('/').next().unwrap_or(&att.rel).to_string();
                 nodes.push(GraphNode {
                     id: att.id.clone(),
@@ -309,8 +369,15 @@ pub fn build_graph(
                     degree: 0,
                 });
                 for src in rendered {
-                    if edges.len() >= MAX_EDGES { truncated = true; break; }
-                    edges.push(GraphEdge { source: src.clone(), target: att.id.clone(), label: String::new() });
+                    if edges.len() >= MAX_EDGES {
+                        truncated = true;
+                        break;
+                    }
+                    edges.push(GraphEdge {
+                        source: src.clone(),
+                        target: att.id.clone(),
+                        label: String::new(),
+                    });
                 }
             }
         }
@@ -326,7 +393,13 @@ pub fn build_graph(
         n.degree = *degree.get(n.id.as_str()).unwrap_or(&0);
     }
 
-    Ok(GraphData { nodes, edges, truncated, note_id: center, message: None })
+    Ok(GraphData {
+        nodes,
+        edges,
+        truncated,
+        note_id: center,
+        message: None,
+    })
 }
 
 /// Tauri entry point. Validates the library is enabled=1 before touching indexes;
@@ -355,7 +428,12 @@ pub fn kb_graph(
         _ => return Err("KB_LIBRARY_UNAVAILABLE: 知识库不存在或已禁用".to_string()),
     }
 
-    let opts = GraphOptions::new(note_id.as_deref(), depth, include_attachments, only_unresolved);
+    let opts = GraphOptions::new(
+        note_id.as_deref(),
+        depth,
+        include_attachments,
+        only_unresolved,
+    );
 
     let mut attachments: Vec<AttachmentEntry> = Vec::new();
     let mut message: Option<String> = None;
@@ -364,8 +442,12 @@ pub fn kb_graph(
             Ok(mut root) => match super::files::entries(&mut root) {
                 Ok(entries) => {
                     for e in entries {
-                        if e.is_dir { continue; }
-                        if super::files::markdown(std::path::Path::new(&e.rel)) { continue; }
+                        if e.is_dir {
+                            continue;
+                        }
+                        if super::files::markdown(std::path::Path::new(&e.rel)) {
+                            continue;
+                        }
                         attachments.push(AttachmentEntry {
                             id: super::files::file_id(&e.rel),
                             rel: e.rel,
@@ -421,20 +503,59 @@ mod tests {
             .unwrap();
         }
         // a -> b resolved, b -> c resolved, a -> 不存在 unresolved
-        let link = |src: &str, src_path: &str, ord: i64, raw: &str, name: &str, tp: Option<&str>, tn: Option<&str>, state: &str| {
+        let link = |src: &str,
+                    src_path: &str,
+                    ord: i64,
+                    raw: &str,
+                    name: &str,
+                    tp: Option<&str>,
+                    tn: Option<&str>,
+                    state: &str| {
             conn.execute(
                 "INSERT INTO kb_link VALUES('lib',?1,?2,'rev',?3,?4,?5,?6,?7,NULL,?8,'snip')",
                 rusqlite::params![src, src_path, ord, raw, name, tp, tn, state],
             )
             .unwrap();
         };
-        link("n-a", "01/产品定位.md", 0, "[[路线图]]", "路线图", Some("01/路线图.md"), Some("n-b"), "resolved");
-        link("n-b", "01/路线图.md", 0, "[[竞品分析]]", "竞品分析", Some("02/竞品分析.md"), Some("n-c"), "resolved");
-        link("n-a", "01/产品定位.md", 1, "[[不存在]]", "不存在", None, None, "unresolved");
+        link(
+            "n-a",
+            "01/产品定位.md",
+            0,
+            "[[路线图]]",
+            "路线图",
+            Some("01/路线图.md"),
+            Some("n-b"),
+            "resolved",
+        );
+        link(
+            "n-b",
+            "01/路线图.md",
+            0,
+            "[[竞品分析]]",
+            "竞品分析",
+            Some("02/竞品分析.md"),
+            Some("n-c"),
+            "resolved",
+        );
+        link(
+            "n-a",
+            "01/产品定位.md",
+            1,
+            "[[不存在]]",
+            "不存在",
+            None,
+            None,
+            "unresolved",
+        );
         conn
     }
 
-    fn opts(note_id: Option<&str>, depth: Option<u32>, att: bool, unresolved: bool) -> GraphOptions {
+    fn opts(
+        note_id: Option<&str>,
+        depth: Option<u32>,
+        att: bool,
+        unresolved: bool,
+    ) -> GraphOptions {
         GraphOptions::new(note_id, depth, Some(att), Some(unresolved))
     }
 
@@ -445,7 +566,10 @@ mod tests {
         assert_eq!(g.nodes.len(), 3, "全部笔记节点");
         assert_eq!(g.edges.len(), 2, "两条 resolved 边");
         assert!(g.nodes.iter().all(|n| n.kind == "note"));
-        assert!(g.edges.iter().all(|e| e.label.contains("产品定位") || e.label.contains("路线图")));
+        assert!(g
+            .edges
+            .iter()
+            .all(|e| e.label.contains("产品定位") || e.label.contains("路线图")));
         assert!(!g.truncated);
         // Degree: a=1, b=2, c=1
         let deg = |id: &str| g.nodes.iter().find(|n| n.id == id).unwrap().degree;
@@ -458,14 +582,28 @@ mod tests {
     fn local_depth_one_excludes_two_hop_note() {
         let conn = fixture();
         // From a at depth 1: a, b. c is 2 hops via b -> excluded.
-        let g1 = build_graph(&conn, "lib", Some("n-a"), opts(Some("n-a"), Some(1), false, false), &[]).unwrap();
+        let g1 = build_graph(
+            &conn,
+            "lib",
+            Some("n-a"),
+            opts(Some("n-a"), Some(1), false, false),
+            &[],
+        )
+        .unwrap();
         let ids1: Vec<&str> = g1.nodes.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(ids1.len(), 2);
         assert!(ids1.contains(&"n-a") && ids1.contains(&"n-b") && !ids1.contains(&"n-c"));
         assert_eq!(g1.edges.len(), 1);
         assert_eq!(g1.note_id.as_deref(), Some("n-a"));
         // Depth 2 reaches c.
-        let g2 = build_graph(&conn, "lib", Some("n-a"), opts(Some("n-a"), Some(2), false, false), &[]).unwrap();
+        let g2 = build_graph(
+            &conn,
+            "lib",
+            Some("n-a"),
+            opts(Some("n-a"), Some(2), false, false),
+            &[],
+        )
+        .unwrap();
         assert_eq!(g2.nodes.len(), 3);
         assert_eq!(g2.edges.len(), 2);
     }
@@ -485,7 +623,11 @@ mod tests {
         assert!(g.edges.len() == 1);
         assert_eq!(g.edges[0].source, "n-a");
         assert_eq!(g.edges[0].label, "[[不存在]]", "保留原始链接文本");
-        let missing = g.nodes.iter().find(|n| n.kind == "missing").expect("虚拟缺失节点");
+        let missing = g
+            .nodes
+            .iter()
+            .find(|n| n.kind == "missing")
+            .expect("虚拟缺失节点");
         assert_eq!(missing.id, "missing:不存在");
         assert_eq!(missing.label, "不存在");
         assert_eq!(g.edges[0].target, "missing:不存在");
@@ -516,7 +658,14 @@ mod tests {
     #[test]
     fn unknown_center_note_is_an_error_not_empty_graph() {
         let conn = fixture();
-        let err = build_graph(&conn, "lib", Some("n-zzz"), opts(Some("n-zzz"), Some(1), false, false), &[]).unwrap_err();
+        let err = build_graph(
+            &conn,
+            "lib",
+            Some("n-zzz"),
+            opts(Some("n-zzz"), Some(1), false, false),
+            &[],
+        )
+        .unwrap_err();
         assert!(err.starts_with("KB_NOTE_NOT_FOUND"), "实际：{err}");
     }
 
@@ -524,8 +673,14 @@ mod tests {
     fn attachments_only_attach_when_referenced() {
         let conn = fixture();
         // 竞品.png is referenced by... nothing resolved to it in fixture, so should not appear.
-        let att = vec![AttachmentEntry { id: "att-x".to_string(), rel: "02/竞品.png".to_string() }];
+        let att = vec![AttachmentEntry {
+            id: "att-x".to_string(),
+            rel: "02/竞品.png".to_string(),
+        }];
         let g = build_graph(&conn, "lib", None, opts(None, None, true, false), &att).unwrap();
-        assert!(g.nodes.iter().all(|n| n.kind == "note"), "未引用的附件不进入图");
+        assert!(
+            g.nodes.iter().all(|n| n.kind == "note"),
+            "未引用的附件不进入图"
+        );
     }
 }

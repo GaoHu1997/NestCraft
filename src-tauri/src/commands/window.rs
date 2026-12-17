@@ -166,13 +166,20 @@ pub async fn window_confirm_close(
 ) -> Result<(), String> {
     ClosePhase::check_label(window.label())?;
     // Keep the window and its editor alive if a local Office save fails.
-    let pending=app.try_state::<WindowCloseState>().ok_or("window close state is unavailable")?
-        .0.lock().map_err(|_|"window close state lock is unavailable")?
-        .pending(window.label(),Instant::now())?;
-    if pending.as_deref()!=Some(token.as_str()){return Err("invalid or expired window close token".into());}
-    let owner=window.label().to_string();
+    let pending = app
+        .try_state::<WindowCloseState>()
+        .ok_or("window close state is unavailable")?
+        .0
+        .lock()
+        .map_err(|_| "window close state lock is unavailable")?
+        .pending(window.label(), Instant::now())?;
+    if pending.as_deref() != Some(token.as_str()) {
+        return Err("invalid or expired window close token".into());
+    }
+    let owner = window.label().to_string();
     tauri::async_runtime::spawn_blocking(move || super::knowledge::onlyoffice::save_window(&owner))
-        .await.map_err(|e|e.to_string())??;
+        .await
+        .map_err(|e| e.to_string())??;
     let state = app
         .try_state::<WindowCloseState>()
         .ok_or("window close state is unavailable")?;

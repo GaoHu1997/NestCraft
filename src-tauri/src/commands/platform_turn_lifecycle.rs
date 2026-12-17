@@ -9,8 +9,9 @@ static OWNER_EPOCH: OnceLock<String> = OnceLock::new();
 pub(crate) const INPUT_HASH_VERSION: &str = "input-v2:";
 
 pub(crate) fn is_legacy_input_hash(value: &str) -> bool {
-    value.strip_prefix("sha256:")
-        .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    value.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 pub(crate) fn strip_host_observations(object: &mut serde_json::Map<String, Value>, stable: bool) {
@@ -46,7 +47,12 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-fn input_source(conn: &Connection, session_id: &str, turn_id: &str, stable: bool) -> Result<Value, String> {
+fn input_source(
+    conn: &Connection,
+    session_id: &str,
+    turn_id: &str,
+    stable: bool,
+) -> Result<Value, String> {
     let row: Option<(String, String, Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT role,content,refsJson,metaJson FROM message WHERE id=?1 AND sessionId=?2",
@@ -73,10 +79,18 @@ fn input_source(conn: &Connection, session_id: &str, turn_id: &str, stable: bool
 
 fn user_input_hash(conn: &Connection, session_id: &str, turn_id: &str) -> Result<String, String> {
     let source = input_source(conn, session_id, turn_id, true)?;
-    Ok(format!("{INPUT_HASH_VERSION}{}", crate::commands::platform_context::hash(&source.to_string())))
+    Ok(format!(
+        "{INPUT_HASH_VERSION}{}",
+        crate::commands::platform_context::hash(&source.to_string())
+    ))
 }
 
-fn input_matches(conn: &Connection, session_id: &str, turn_id: &str, stored: &str) -> Result<bool, String> {
+fn input_matches(
+    conn: &Connection,
+    session_id: &str,
+    turn_id: &str,
+    stored: &str,
+) -> Result<bool, String> {
     let stable = user_input_hash(conn, session_id, turn_id)?;
     if stored.starts_with(INPUT_HASH_VERSION) {
         return Ok(stored == stable);
@@ -128,8 +142,11 @@ pub(crate) fn complete(
         .optional()
         .map_err(|error| error.to_string())?;
     match stored {
-        Some((state, input_hash)) if state == "accepted" && input_matches(conn, session_id, turn_id, &input_hash)? => {}
-        Some((_, input_hash)) if !input_matches(conn, session_id, turn_id, &input_hash)? => return Err("平台轮次原输入已变化".into()),
+        Some((state, input_hash))
+            if state == "accepted" && input_matches(conn, session_id, turn_id, &input_hash)? => {}
+        Some((_, input_hash)) if !input_matches(conn, session_id, turn_id, &input_hash)? => {
+            return Err("平台轮次原输入已变化".into())
+        }
         Some(_) => return Err("平台轮次状态不允许完成".into()),
         None => return Err("平台轮次接受记录不存在".into()),
     }
@@ -170,7 +187,8 @@ pub(crate) fn interrupt_in_transaction(
         .optional()
         .map_err(|error| error.to_string())?;
     match stored {
-        Some((state, input_hash)) if state == "accepted" && input_matches(conn, session_id, turn_id, &input_hash)? => {}
+        Some((state, input_hash))
+            if state == "accepted" && input_matches(conn, session_id, turn_id, &input_hash)? => {}
         Some((_, input_hash)) if !input_matches(conn, session_id, turn_id, &input_hash)? => {
             return Err("平台轮次原输入已变化".into())
         }
@@ -181,7 +199,13 @@ pub(crate) fn interrupt_in_transaction(
         .execute(
             "UPDATE platform_turn_lifecycle SET state='interrupted',reason=?4,updatedAt=?5
              WHERE sessionId=?1 AND turnId=?2 AND ownerEpoch=?3 AND state='accepted'",
-            params![session_id, turn_id, epoch, safe_reason, crate::models::now_ms()],
+            params![
+                session_id,
+                turn_id,
+                epoch,
+                safe_reason,
+                crate::models::now_ms()
+            ],
         )
         .map_err(|error| error.to_string())?;
     if changed != 1 {
@@ -211,7 +235,10 @@ pub(crate) fn interrupt_aborted(
 
 /// Called only after confirming the session has no live turn. A failed same-host
 /// cleanup must not let the next operation consume the still-accepted input.
-pub(crate) fn require_settled_current_epoch(conn: &Connection, session_id: &str) -> Result<(), String> {
+pub(crate) fn require_settled_current_epoch(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<(), String> {
     let pending: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM platform_turn_lifecycle WHERE sessionId=?1 AND state='accepted' AND ownerEpoch=?2)",
         params![session_id, owner_epoch()],
@@ -245,8 +272,12 @@ pub(crate) fn reconcile_old_epoch(
         .map_err(|error| error.to_string())?;
     drop(statement);
 
-    if records.is_empty() { return Ok(0); }
-    let tx = conn.unchecked_transaction().map_err(|error| error.to_string())?;
+    if records.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
     let mut changed = 0;
     for (turn_id, expected_hash) in records {
         if !input_matches(&tx, session_id, &turn_id, &expected_hash)? {
@@ -287,7 +318,12 @@ pub(crate) fn interrupted_for_session(
         .map_err(|error| error.to_string())?;
     let records = statement
         .query_map([session_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
         })
         .map_err(|error| error.to_string())?
         .collect::<Result<Vec<_>, _>>()
@@ -300,12 +336,23 @@ pub(crate) fn interrupted_for_session(
                 return Err("平台轮次原输入已变化；中断提示不可核验".into());
             }
             let content = match reason.as_str() {
-                "process-exit" => "应用在上一轮回复完成前退出。原问题已保留，未自动重新发送。可输入新的消息继续。",
-                "run-aborted" => "上一轮未能完成。原问题已保留，未自动重新发送。可输入新的消息继续。",
-                "terminal-persist-failed" => "上一轮回复保存失败。原问题与已记录的工具回执已保留，未自动重新执行。",
+                "process-exit" => {
+                    "应用在上一轮回复完成前退出。原问题已保留，未自动重新发送。可输入新的消息继续。"
+                }
+                "run-aborted" => {
+                    "上一轮未能完成。原问题已保留，未自动重新发送。可输入新的消息继续。"
+                }
+                "terminal-persist-failed" => {
+                    "上一轮回复保存失败。原问题与已记录的工具回执已保留，未自动重新执行。"
+                }
                 _ => return Err("平台轮次中断原因无法核验".into()),
             };
-            Ok(InterruptedTurn { turn_id, created_at, content: content.into(), reason })
+            Ok(InterruptedTurn {
+                turn_id,
+                created_at,
+                content: content.into(),
+                reason,
+            })
         })
         .collect()
 }
@@ -328,8 +375,14 @@ pub(crate) fn copy_interruption(
     Ok(())
 }
 
-pub(crate) fn interrupted_turn_ids(conn: &Connection, session_id: &str) -> Result<std::collections::BTreeSet<String>, String> {
-    Ok(interrupted_for_session(conn, session_id)?.into_iter().map(|record| record.turn_id).collect())
+pub(crate) fn interrupted_turn_ids(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    Ok(interrupted_for_session(conn, session_id)?
+        .into_iter()
+        .map(|record| record.turn_id)
+        .collect())
 }
 
 pub(crate) fn projection_message(
@@ -347,14 +400,20 @@ pub(crate) fn projection_message(
         session_id: session_id.into(),
         role: "system".into(),
         content: content.into(),
-        meta_json: Some(json!({"kind":"platform-turn-interrupted","turnId":record.turn_id}).to_string()),
+        meta_json: Some(
+            json!({"kind":"platform-turn-interrupted","turnId":record.turn_id}).to_string(),
+        ),
         refs_json: None,
         git_context_json: None,
         created_at: record.created_at,
     })
 }
 
-fn has_unverified_operation(conn: &Connection, session_id: &str, turn_id: &str) -> Result<bool, String> {
+fn has_unverified_operation(
+    conn: &Connection,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<bool, String> {
     // The operation journal is created lazily by platform turns. A fresh
     // database need not contain it simply to read a chat session.
     let has_table = |name: &str| {
@@ -389,7 +448,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> Connection {
-        let conn=Connection::open_in_memory().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON;
             CREATE TABLE session(id TEXT PRIMARY KEY);
             CREATE TABLE message(id TEXT PRIMARY KEY,sessionId TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
@@ -399,43 +458,87 @@ mod tests {
         conn
     }
 
-    fn user(conn:&Connection, turn:&str) {
+    fn user(conn: &Connection, turn: &str) {
         conn.execute("INSERT INTO message(id,sessionId,role,content,refsJson,metaJson,createdAt) VALUES(?1,'s','user','question','[]','{}',1)",[turn]).unwrap();
     }
 
     #[test]
     fn migration_is_idempotent_and_does_not_infer_legacy_turns() {
-        let conn=fixture();
-        migrate(&conn).unwrap();migrate(&conn).unwrap();
-        user(&conn,"legacy");
-        assert!(interrupted_for_session(&conn,"s").unwrap().is_empty());
-        assert_eq!(conn.query_row("SELECT count(*) FROM platform_turn_lifecycle",[],|row|row.get::<_,i64>(0)).unwrap(),0);
+        let conn = fixture();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        user(&conn, "legacy");
+        assert!(interrupted_for_session(&conn, "s").unwrap().is_empty());
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM platform_turn_lifecycle", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            0
+        );
     }
 
     #[test]
     fn epoch_reconciliation_is_idempotent_and_completed_never_regresses() {
-        let conn=fixture();user(&conn,"u1");user(&conn,"u2");
-        accept(&conn,"s","u1","scope","epoch-old").unwrap();
-        accept(&conn,"s","u2","scope","epoch-current").unwrap();
-        assert_eq!(reconcile_old_epoch(&conn,"s","epoch-current").unwrap(),1);
-        assert_eq!(reconcile_old_epoch(&conn,"s","epoch-current").unwrap(),0);
-        assert_eq!(interrupted_for_session(&conn,"s").unwrap().iter().map(|row|row.turn_id.as_str()).collect::<Vec<_>>(),vec!["u1"]);
-        complete(&conn,"s","u2","epoch-current").unwrap();
-        assert_eq!(conn.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u2'",[],|row|row.get::<_,String>(0)).unwrap(),"completed");
-        assert_eq!(interrupted_for_session(&conn,"s").unwrap().len(),1);
+        let conn = fixture();
+        user(&conn, "u1");
+        user(&conn, "u2");
+        accept(&conn, "s", "u1", "scope", "epoch-old").unwrap();
+        accept(&conn, "s", "u2", "scope", "epoch-current").unwrap();
+        assert_eq!(reconcile_old_epoch(&conn, "s", "epoch-current").unwrap(), 1);
+        assert_eq!(reconcile_old_epoch(&conn, "s", "epoch-current").unwrap(), 0);
+        assert_eq!(
+            interrupted_for_session(&conn, "s")
+                .unwrap()
+                .iter()
+                .map(|row| row.turn_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["u1"]
+        );
+        complete(&conn, "s", "u2", "epoch-current").unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT state FROM platform_turn_lifecycle WHERE turnId='u2'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "completed"
+        );
+        assert_eq!(interrupted_for_session(&conn, "s").unwrap().len(), 1);
     }
 
     #[test]
     fn input_hash_ignores_only_host_statistics_and_rejects_body_drift() {
-        let conn=fixture();user(&conn,"u1");
-        accept(&conn,"s","u1","scope","epoch").unwrap();
-        conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'",[r#"{"sessionStats":{"complete":true}}"#]).unwrap();
-        assert!(reconcile_old_epoch(&conn,"s","other").is_ok());
-        assert_eq!(interrupted_for_session(&conn,"s").unwrap().len(),1);
-        let changed=fixture();user(&changed,"u1");accept(&changed,"s","u1","scope","epoch").unwrap();
-        changed.execute("UPDATE message SET content='tampered' WHERE id='u1'",[]).unwrap();
-        assert!(reconcile_old_epoch(&changed,"s","other").unwrap_err().contains("原输入已变化"));
-        assert_eq!(changed.query_row("SELECT state FROM platform_turn_lifecycle WHERE turnId='u1'",[],|row|row.get::<_,String>(0)).unwrap(),"accepted");
+        let conn = fixture();
+        user(&conn, "u1");
+        accept(&conn, "s", "u1", "scope", "epoch").unwrap();
+        conn.execute(
+            "UPDATE message SET metaJson=?1 WHERE id='u1'",
+            [r#"{"sessionStats":{"complete":true}}"#],
+        )
+        .unwrap();
+        assert!(reconcile_old_epoch(&conn, "s", "other").is_ok());
+        assert_eq!(interrupted_for_session(&conn, "s").unwrap().len(), 1);
+        let changed = fixture();
+        user(&changed, "u1");
+        accept(&changed, "s", "u1", "scope", "epoch").unwrap();
+        changed
+            .execute("UPDATE message SET content='tampered' WHERE id='u1'", [])
+            .unwrap();
+        assert!(reconcile_old_epoch(&changed, "s", "other")
+            .unwrap_err()
+            .contains("原输入已变化"));
+        assert_eq!(
+            changed
+                .query_row(
+                    "SELECT state FROM platform_turn_lifecycle WHERE turnId='u1'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+            "accepted"
+        );
     }
 
     #[test]
@@ -443,17 +546,40 @@ mod tests {
         for terminal in ["complete", "abort", "restart"] {
             let conn = fixture();
             user(&conn, "u1");
-            conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"attachments":[{"name":"input.png"}],"origin":"managed"}"#]).unwrap();
+            conn.execute(
+                "UPDATE message SET metaJson=?1 WHERE id='u1'",
+                [r#"{"attachments":[{"name":"input.png"}],"origin":"managed"}"#],
+            )
+            .unwrap();
             accept(&conn, "s", "u1", "scope", "epoch").unwrap();
-            let stored: String = conn.query_row("SELECT inputHash FROM platform_turn_lifecycle WHERE turnId='u1'", [], |row| row.get(0)).unwrap();
+            let stored: String = conn
+                .query_row(
+                    "SELECT inputHash FROM platform_turn_lifecycle WHERE turnId='u1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
             assert!(stored.starts_with(INPUT_HASH_VERSION));
             conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"attachments":[{"name":"input.png"}],"origin":"managed","turnId":"u1","workDurationMs":1234,"workDurationSource":"host_monotonic","sessionStats":{"complete":true}}"#]).unwrap();
             match terminal {
                 "complete" => complete(&conn, "s", "u1", "epoch").unwrap(),
-                "abort" => { interrupt_in_transaction(&conn, "s", "u1", "epoch", "terminal-persist-failed").unwrap(); },
-                _ => { reconcile_old_epoch(&conn, "s", "new-epoch").unwrap(); },
+                "abort" => {
+                    interrupt_in_transaction(&conn, "s", "u1", "epoch", "terminal-persist-failed")
+                        .unwrap();
+                }
+                _ => {
+                    reconcile_old_epoch(&conn, "s", "new-epoch").unwrap();
+                }
             }
-            assert_eq!(conn.query_row("SELECT inputHash FROM platform_turn_lifecycle WHERE turnId='u1'", [], |row| row.get::<_, String>(0)).unwrap(), stored);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT inputHash FROM platform_turn_lifecycle WHERE turnId='u1'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )
+                .unwrap(),
+                stored
+            );
         }
     }
 
@@ -477,45 +603,94 @@ mod tests {
     #[test]
     fn cr141_legacy_hash_compatibility_is_bounded_and_unknown_versions_rejected() {
         for already_timed in [false, true] {
-            let conn = fixture(); user(&conn, "u1");
+            let conn = fixture();
+            user(&conn, "u1");
             if already_timed {
-                conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"turnId":"u1","workDurationMs":7,"workDurationSource":"host_monotonic"}"#]).unwrap();
+                conn.execute(
+                    "UPDATE message SET metaJson=?1 WHERE id='u1'",
+                    [r#"{"turnId":"u1","workDurationMs":7,"workDurationSource":"host_monotonic"}"#],
+                )
+                .unwrap();
             }
-            let old = crate::commands::platform_context::hash(&input_source(&conn, "s", "u1", false).unwrap().to_string());
+            let old = crate::commands::platform_context::hash(
+                &input_source(&conn, "s", "u1", false).unwrap().to_string(),
+            );
             accept(&conn, "s", "u1", "scope", "epoch").unwrap();
-            conn.execute("UPDATE platform_turn_lifecycle SET inputHash=?1", [&old]).unwrap();
+            conn.execute("UPDATE platform_turn_lifecycle SET inputHash=?1", [&old])
+                .unwrap();
             if !already_timed {
-                conn.execute("UPDATE message SET metaJson=?1 WHERE id='u1'", [r#"{"turnId":"u1","workDurationMs":8,"workDurationSource":"host_monotonic"}"#]).unwrap();
+                conn.execute(
+                    "UPDATE message SET metaJson=?1 WHERE id='u1'",
+                    [r#"{"turnId":"u1","workDurationMs":8,"workDurationSource":"host_monotonic"}"#],
+                )
+                .unwrap();
             }
             complete(&conn, "s", "u1", "epoch").unwrap();
         }
-        let conn = fixture(); user(&conn, "u1"); accept(&conn, "s", "u1", "scope", "epoch").unwrap();
-        conn.execute("UPDATE platform_turn_lifecycle SET inputHash='input-v999:unknown'", []).unwrap();
-        assert!(complete(&conn, "s", "u1", "epoch").unwrap_err().contains("原输入已变化"));
+        let conn = fixture();
+        user(&conn, "u1");
+        accept(&conn, "s", "u1", "scope", "epoch").unwrap();
+        conn.execute(
+            "UPDATE platform_turn_lifecycle SET inputHash='input-v999:unknown'",
+            [],
+        )
+        .unwrap();
+        assert!(complete(&conn, "s", "u1", "epoch")
+            .unwrap_err()
+            .contains("原输入已变化"));
     }
 
     #[test]
     fn interrupted_projection_is_virtual_stable_and_cascades_with_message() {
-        let conn=fixture();user(&conn,"u1");accept(&conn,"s","u1","scope","old").unwrap();
-        reconcile_old_epoch(&conn,"s","new").unwrap();
-        let turns=interrupted_for_session(&conn,"s").unwrap();
-        let projected=projection_message(&conn,"s",&turns[0]).unwrap();
-        assert_eq!(projected.id,"platform-turn-interrupted:u1");
-        assert_eq!(projected.role,"system");
-        assert!(projected.meta_json.as_deref().unwrap().contains("platform-turn-interrupted"));
-        assert_eq!(conn.query_row("SELECT count(*) FROM message",[],|row|row.get::<_,i64>(0)).unwrap(),1);
-        conn.execute("DELETE FROM message WHERE id='u1'",[]).unwrap();
-        assert_eq!(conn.query_row("SELECT count(*) FROM platform_turn_lifecycle",[],|row|row.get::<_,i64>(0)).unwrap(),0);
+        let conn = fixture();
+        user(&conn, "u1");
+        accept(&conn, "s", "u1", "scope", "old").unwrap();
+        reconcile_old_epoch(&conn, "s", "new").unwrap();
+        let turns = interrupted_for_session(&conn, "s").unwrap();
+        let projected = projection_message(&conn, "s", &turns[0]).unwrap();
+        assert_eq!(projected.id, "platform-turn-interrupted:u1");
+        assert_eq!(projected.role, "system");
+        assert!(projected
+            .meta_json
+            .as_deref()
+            .unwrap()
+            .contains("platform-turn-interrupted"));
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM message", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        conn.execute("DELETE FROM message WHERE id='u1'", [])
+            .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM platform_turn_lifecycle", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            0
+        );
     }
 
     #[test]
     fn same_process_abort_is_terminal_and_never_completed() {
-        let conn=fixture();user(&conn,"u1");
-        accept(&conn,"s","u1","scope","epoch").unwrap();
-        assert!(interrupt_in_transaction(&conn,"s","u1","epoch","run-aborted").unwrap());
-        assert!(!interrupt_aborted(&conn,"s","u1","epoch").unwrap());
-        assert_eq!(conn.query_row("SELECT state,reason FROM platform_turn_lifecycle WHERE turnId='u1'",[],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?))).unwrap(),("interrupted".to_string(),"run-aborted".to_string()));
-        assert!(complete(&conn,"s","u1","epoch").unwrap_err().contains("状态不允许完成"));
+        let conn = fixture();
+        user(&conn, "u1");
+        accept(&conn, "s", "u1", "scope", "epoch").unwrap();
+        assert!(interrupt_in_transaction(&conn, "s", "u1", "epoch", "run-aborted").unwrap());
+        assert!(!interrupt_aborted(&conn, "s", "u1", "epoch").unwrap());
+        assert_eq!(
+            conn.query_row(
+                "SELECT state,reason FROM platform_turn_lifecycle WHERE turnId='u1'",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            )
+            .unwrap(),
+            ("interrupted".to_string(), "run-aborted".to_string())
+        );
+        assert!(complete(&conn, "s", "u1", "epoch")
+            .unwrap_err()
+            .contains("状态不允许完成"));
     }
 
     #[test]
@@ -542,16 +717,30 @@ mod tests {
             INSERT INTO platform_operation_reconciliation VALUES('s','u1','reviewed','已核对原操作记录',2);").unwrap();
         assert_eq!(content(), ordinary);
 
-        conn.execute("INSERT INTO platform_operation(sessionId,turnId,operationHash,tool,state,startedAt)
-            VALUES('s','u1','operation','write','started',1)", []).unwrap();
+        conn.execute(
+            "INSERT INTO platform_operation(sessionId,turnId,operationHash,tool,state,startedAt)
+            VALUES('s','u1','operation','write','started',1)",
+            [],
+        )
+        .unwrap();
         let expected = "上一轮有工具调用结果尚未核实。原问题和调用记录已保留，未自动重新执行；为避免重复操作，相关操作仍被阻止，核实前不能重试。";
         assert_eq!(content(), expected);
         let pending = super::super::platform_agent::unknown_operations(&conn, "s").unwrap();
-        assert!(pending.iter().any(|row| row["operationHash"] == "operation" && row["turnId"] == "u1" && row["state"] == "started"));
+        assert!(pending.iter().any(|row| row["operationHash"] == "operation"
+            && row["turnId"] == "u1"
+            && row["state"] == "started"));
 
         conn.execute("UPDATE platform_operation SET state='unknown' WHERE sessionId='s' AND turnId='u1' AND operationHash='operation'", []).unwrap();
         assert_eq!(content(), expected);
-        super::super::platform_agent::reconcile_operation(&conn, "s", "u1", "operation", "已人工检查原操作日志记录", true).unwrap();
+        super::super::platform_agent::reconcile_operation(
+            &conn,
+            "s",
+            "u1",
+            "operation",
+            "已人工检查原操作日志记录",
+            true,
+        )
+        .unwrap();
         assert_eq!(content(), ordinary);
     }
 }

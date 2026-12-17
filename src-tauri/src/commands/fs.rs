@@ -8,16 +8,16 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-#[path = "fs_performance.rs"]
-pub mod performance;
-#[path = "fs_guard.rs"]
-pub mod guard;
-#[path = "fs_resources.rs"]
-pub mod resources;
 #[path = "fs_document.rs"]
 pub mod document;
+#[path = "fs_guard.rs"]
+pub mod guard;
 #[path = "fs_ops.rs"]
 pub mod ops;
+#[path = "fs_performance.rs"]
+pub mod performance;
+#[path = "fs_resources.rs"]
+pub mod resources;
 #[path = "fs_tree.rs"]
 mod tree;
 
@@ -25,13 +25,18 @@ mod tree;
 /// 相对路径按 root 解析；target 或其父目录不存在时按词法解析（不逃逸即可）。
 pub(crate) fn ensure_under(root: &Path, target: &Path) -> Result<PathBuf, String> {
     let root_c = std::fs::canonicalize(root).map_err(|e| format!("目录不可访问：{}", e))?;
-    let target_abs = if target.is_absolute() { target.to_path_buf() } else { root.join(target) };
+    let target_abs = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        root.join(target)
+    };
     let target_c = match std::fs::canonicalize(&target_abs) {
         Ok(p) => p,
         Err(_) => {
             // 文件尚不存在：校验其父目录（必须存在且在 root 内）
             let parent = target_abs.parent().ok_or("路径无效")?;
-            let parent_c = std::fs::canonicalize(parent).map_err(|e| format!("路径不可访问：{}", e))?;
+            let parent_c =
+                std::fs::canonicalize(parent).map_err(|e| format!("路径不可访问：{}", e))?;
             if !parent_c.starts_with(&root_c) {
                 return Err("路径越界：目标不在项目目录内".into());
             }
@@ -48,10 +53,17 @@ pub(crate) fn ensure_under(root: &Path, target: &Path) -> Result<PathBuf, String
 #[tauri::command]
 pub fn fs_list_dir(root_uri: String, rel_path: String) -> Result<Vec<FileNode>, String> {
     let root = Path::new(&root_uri);
-    let target = if rel_path.is_empty() { root.to_path_buf() } else { root.join(&rel_path) };
+    let target = if rel_path.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(&rel_path)
+    };
     let dir = ensure_under(root, &target)?;
     let mut out: Vec<FileNode> = Vec::new();
-    for ent in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+    for ent in std::fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
         let path = ent.path();
         let meta = match ent.metadata() {
             Ok(m) => m,
@@ -65,18 +77,28 @@ pub fn fs_list_dir(root_uri: String, rel_path: String) -> Result<Vec<FileNode>, 
             name: ent.file_name().to_string_lossy().to_string(),
             path: path.to_string_lossy().to_string(),
             is_dir: meta.is_dir(),
-            size: if meta.is_file() { Some(meta.len()) } else { None },
+            size: if meta.is_file() {
+                Some(meta.len())
+            } else {
+                None
+            },
         });
     }
     out.sort_by(|a, b| {
-        b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     Ok(out)
 }
 
 /// 有界后台目录树；rel_path 只缩小资料域，授权根始终为原项目根。
 #[tauri::command]
-pub async fn fs_list_tree(root_uri: String, max_depth: Option<u32>, rel_path: Option<String>) -> Result<Vec<FileNode>, String> {
+pub async fn fs_list_tree(
+    root_uri: String,
+    max_depth: Option<u32>,
+    rel_path: Option<String>,
+) -> Result<Vec<FileNode>, String> {
     tree::background(move || tree::list(&root_uri, max_depth, rel_path.as_deref())).await
 }
 
@@ -84,27 +106,36 @@ pub async fn fs_list_tree(root_uri: String, max_depth: Option<u32>, rel_path: Op
 pub fn fs_read_file(root_uri: String, path: String) -> Result<String, String> {
     let p = ensure_under(Path::new(&root_uri), Path::new(&path))?;
     let meta = std::fs::metadata(&p).map_err(|e| format!("读取失败：{}", e))?;
-    if meta.len() > 1024 * 1024 { return Err("LEGACY_FILE_TOO_LARGE: 请使用窗口读取接口".into()); }
+    if meta.len() > 1024 * 1024 {
+        return Err("LEGACY_FILE_TOO_LARGE: 请使用窗口读取接口".into());
+    }
     let file = guard::read_file(&p)?;
     let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
     let mut text = String::new();
     use std::io::Read;
-    reader.read_to_string(&mut text).map_err(|e| format!("读取失败：{}", e))?;
+    reader
+        .read_to_string(&mut text)
+        .map_err(|e| format!("读取失败：{}", e))?;
     Ok(text)
 }
 
 #[tauri::command]
 pub fn fs_write_file(root_uri: String, path: String, content: String) -> Result<(), String> {
-    if content.len() > 1024 * 1024 { return Err("LEGACY_FILE_TOO_LARGE: 请使用分块保存接口".into()); }
+    if content.len() > 1024 * 1024 {
+        return Err("LEGACY_FILE_TOO_LARGE: 请使用分块保存接口".into());
+    }
     let p = ensure_under(Path::new(&root_uri), Path::new(&path))?;
     if let Ok(file) = guard::read_file(&p) {
         let file_id = guard::identity(&file)?;
-        if guard::managed(&file_id) || guard::file_busy(&file_id) { return Err("BASELINE_REQUIRED: 文件由受管编辑器或保存任务占用".into()); }
+        if guard::managed(&file_id) || guard::file_busy(&file_id) {
+            return Err("BASELINE_REQUIRED: 文件由受管编辑器或保存任务占用".into());
+        }
     }
     let tmp = p.with_file_name(format!(".nestcraft-legacy-{}.tmp", uuid::Uuid::new_v4()));
     let mut temp = guard::exclusive(&tmp, true)?;
     use std::io::Write;
-    temp.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+    temp.write_all(content.as_bytes())
+        .map_err(|e| e.to_string())?;
     temp.sync_all().map_err(|e| e.to_string())?;
     drop(temp);
     std::fs::rename(&tmp, &p).map_err(|e| format!("写入失败：{}", e))
@@ -130,7 +161,11 @@ pub struct SearchHit {
 
 /// 简单文本搜索（逐行 LIKE），限制返回条数避免大仓库卡顿。
 #[tauri::command]
-pub fn fs_search(root_uri: String, query: String, limit: Option<i64>) -> Result<Vec<SearchHit>, String> {
+pub fn fs_search(
+    root_uri: String,
+    query: String,
+    limit: Option<i64>,
+) -> Result<Vec<SearchHit>, String> {
     if query.is_empty() {
         return Ok(vec![]);
     }
@@ -158,25 +193,48 @@ pub fn fs_search(root_uri: String, query: String, limit: Option<i64>) -> Result<
             continue;
         }
         // 只搜文本类扩展名，跳过二进制
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        const TEXT_EXT: &[&str] = &["md", "txt", "rs", "ts", "tsx", "js", "jsx", "json", "toml", "yaml", "yml", "css", "html", "py", "java", "go", "c", "h", "cpp", "sql", "sh", "vue", "xml"];
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        const TEXT_EXT: &[&str] = &[
+            "md", "txt", "rs", "ts", "tsx", "js", "jsx", "json", "toml", "yaml", "yml", "css",
+            "html", "py", "java", "go", "c", "h", "cpp", "sql", "sh", "vue", "xml",
+        ];
         if !TEXT_EXT.contains(&ext.as_str()) {
             continue;
         }
-        let relative = match path.strip_prefix(&root) { Ok(v) => v.to_string_lossy().replace('\\', "/"), Err(_) => continue };
-        let file_pin = match guard::RootedPath::new(&root_uri, &relative, false) { Ok(v) => v, Err(_) => continue };
-        if file_pin.verify().is_err() { continue }
-        let file = match guard::read_file(&file_pin.path) { Ok(v) => v, Err(_) => continue };
+        let relative = match path.strip_prefix(&root) {
+            Ok(v) => v.to_string_lossy().replace('\\', "/"),
+            Err(_) => continue,
+        };
+        let file_pin = match guard::RootedPath::new(&root_uri, &relative, false) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if file_pin.verify().is_err() {
+            continue;
+        }
+        let file = match guard::read_file(&file_pin.path) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
         let reader = BufReader::with_capacity(64 * 1024, file);
         for (i, line) in reader.lines().enumerate() {
-            let line = match line { Ok(v) => v, Err(_) => continue };
+            let line = match line {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
             if line.to_lowercase().contains(&q_lower) {
                 hits.push(SearchHit {
                     path: path.to_string_lossy().to_string(),
                     line_no: (i + 1) as i64,
                     line_text: line.chars().take(200).collect(),
                 });
-                if hits.len() >= cap as usize { break; }
+                if hits.len() >= cap as usize {
+                    break;
+                }
             }
         }
     }
@@ -209,30 +267,48 @@ try {
         let windows = std::env::var_os("SystemRoot").ok_or("Windows 系统目录不可用")?;
         let exe = Path::new(&windows).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let mut command = tokio::process::Command::new(exe);
-        command.args(["-NoProfile", "-STA", "-NonInteractive", "-EncodedCommand", &encoded])
-            .stdin(std::process::Stdio::null()).kill_on_drop(true);
+        command
+            .args([
+                "-NoProfile",
+                "-STA",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
         // 不通过 cmd/shell 解释路径，也不落盘脚本或加载 profile。
         command.creation_flags(0x08000000);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(600), command.output()).await
+        let output = tokio::time::timeout(std::time::Duration::from_secs(600), command.output())
+            .await
             .map_err(|_| "目录选择超时，请重试".to_string())?
             .map_err(|_| "无法打开系统目录选择器".to_string())?;
-        if !output.status.success() { return Err("系统目录选择器执行失败".into()); }
+        if !output.status.success() {
+            return Err("系统目录选择器执行失败".into());
+        }
         parse_directory_choice(&output.stdout)
     }
     #[cfg(not(windows))]
-    { Err("当前平台未接入系统目录选择器".into()) }
+    {
+        Err("当前平台未接入系统目录选择器".into())
+    }
 }
 
 #[cfg(any(windows, test))]
 fn parse_directory_choice(bytes: &[u8]) -> Result<Option<String>, String> {
-    if bytes.len() > 32768 { return Err("目录选择结果过长".into()); }
+    if bytes.len() > 32768 {
+        return Err("目录选择结果过长".into());
+    }
     let text = std::str::from_utf8(bytes).map_err(|_| "目录选择结果编码无效".to_string())?;
     let value: Option<String> = serde_json::from_str(text.trim_start_matches('\u{feff}').trim())
         .map_err(|_| "目录选择结果无效".to_string())?;
     match value {
         Some(path) if !path.trim().is_empty() && Path::new(&path).is_absolute() => {
-            let canonical = std::fs::canonicalize(&path).map_err(|_| "选择的目录不可访问".to_string())?;
-            if !canonical.is_dir() || std::fs::read_dir(&canonical).is_err() { return Err("选择的目录不可访问".into()); }
+            let canonical =
+                std::fs::canonicalize(&path).map_err(|_| "选择的目录不可访问".to_string())?;
+            if !canonical.is_dir() || std::fs::read_dir(&canonical).is_err() {
+                return Err("选择的目录不可访问".into());
+            }
             Ok(Some(canonical.to_string_lossy().to_string()))
         }
         Some(_) => Err("目录选择结果不是绝对目录".into()),
@@ -245,8 +321,8 @@ fn parse_directory_choice(bytes: &[u8]) -> Result<Option<String>, String> {
 /// 树内容一律不落盘，此命令只创建空容器。
 #[tauri::command]
 pub fn app_data_ensure_dir(_app: tauri::AppHandle, rel: String) -> Result<String, String> {
-    let base = crate::storage_layout::category("office")
-        .map_err(|e| format!("数据目录不可用：{}", e))?;
+    let base =
+        crate::storage_layout::category("office").map_err(|e| format!("数据目录不可用：{}", e))?;
     let rel_trim = rel.trim().trim_start_matches(['/', '\\']).to_string();
     if rel_trim.is_empty() {
         return Err("子目录不能为空".into());
@@ -293,30 +369,49 @@ try {
         let windows = std::env::var_os("SystemRoot").ok_or("Windows 系统目录不可用")?;
         let exe = Path::new(&windows).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let mut command = tokio::process::Command::new(exe);
-        command.args(["-NoProfile", "-STA", "-NonInteractive", "-EncodedCommand", &encoded])
-            .stdin(std::process::Stdio::null()).kill_on_drop(true);
+        command
+            .args([
+                "-NoProfile",
+                "-STA",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
         command.creation_flags(0x08000000);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(600), command.output()).await
+        let output = tokio::time::timeout(std::time::Duration::from_secs(600), command.output())
+            .await
             .map_err(|_| "文件选择超时，请重试".to_string())?
             .map_err(|_| "无法打开系统文件选择器".to_string())?;
-        if !output.status.success() { return Err("系统文件选择器执行失败".into()); }
+        if !output.status.success() {
+            return Err("系统文件选择器执行失败".into());
+        }
         parse_file_choices(&output.stdout)
     }
     #[cfg(not(windows))]
-    { Err("当前平台未接入系统文件选择器".into()) }
+    {
+        Err("当前平台未接入系统文件选择器".into())
+    }
 }
 
 #[cfg(any(windows, test))]
 fn parse_file_choices(bytes: &[u8]) -> Result<Vec<String>, String> {
-    if bytes.len() > 1_048_576 { return Err("文件选择结果过长".into()); }
+    if bytes.len() > 1_048_576 {
+        return Err("文件选择结果过长".into());
+    }
     let text = std::str::from_utf8(bytes).map_err(|_| "文件选择结果编码无效".to_string())?;
     let value: Vec<String> = serde_json::from_str(text.trim_start_matches('\u{feff}').trim())
         .map_err(|_| "文件选择结果无效".to_string())?;
     let mut out = Vec::with_capacity(value.len());
     for path in value {
         let p = PathBuf::from(&path);
-        if !p.is_absolute() { return Err("文件选择结果不是绝对路径".into()); }
-        if !p.is_file() { return Err("选择的文件不可访问".into()); }
+        if !p.is_absolute() {
+            return Err("文件选择结果不是绝对路径".into());
+        }
+        if !p.is_file() {
+            return Err("选择的文件不可访问".into());
+        }
         out.push(path);
     }
     Ok(out)
@@ -353,7 +448,10 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let bytes = serde_json::to_vec(&directory.to_string_lossy()).unwrap();
         let selected = parse_directory_choice(&bytes).unwrap().unwrap();
-        assert_eq!(PathBuf::from(selected), std::fs::canonicalize(&directory).unwrap());
+        assert_eq!(
+            PathBuf::from(selected),
+            std::fs::canonicalize(&directory).unwrap()
+        );
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
         std::fs::remove_dir(directory).unwrap();
     }

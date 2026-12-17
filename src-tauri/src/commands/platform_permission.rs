@@ -31,7 +31,8 @@ impl Policy {
         let stored = super::policy::Permission::from_stored(session.permission_mode.as_deref())?;
         if let Some(requested) = requested {
             if !matches!(requested, "readonly" | "limited" | "full")
-                || super::policy::Permission::try_parse(Some(requested))? != stored {
+                || super::policy::Permission::try_parse(Some(requested))? != stored
+            {
                 return Err("平台会话权限已变更，请重新选择权限后发送".into());
             }
         }
@@ -72,15 +73,36 @@ impl Policy {
 // A tool must be audited here before it can run without approval. A description or
 // a capability id by itself does not establish that a tool has no side effects.
 fn readonly_tool(name: &str) -> bool {
-    crate::browser::is_observation_tool(name) || matches!(name,
-        "get_context" | "list_projects" | "get_requirements" | "read_requirement_doc"
-        | "list_kbs" | "list_servers" | "read_skill" | "fs_read" | "fs_grep" | "fs_glob"
-        | "knowledge_list" | "knowledge_search" | "knowledge_read" | "knowledge_read_many"
-        | "knowledge_links" | "knowledge_entities" | "knowledge_graph" | "knowledge_cards"
-        | "memory_search" | "memory_list" | "profile_get"
-        | "context_status" | "search_context" | "read_context" | "list_subagents"
-        | "image_artifact_read"
-    )
+    crate::browser::is_observation_tool(name)
+        || matches!(
+            name,
+            "get_context"
+                | "list_projects"
+                | "get_requirements"
+                | "read_requirement_doc"
+                | "list_kbs"
+                | "list_servers"
+                | "read_skill"
+                | "fs_read"
+                | "fs_grep"
+                | "fs_glob"
+                | "knowledge_list"
+                | "knowledge_search"
+                | "knowledge_read"
+                | "knowledge_read_many"
+                | "knowledge_links"
+                | "knowledge_entities"
+                | "knowledge_graph"
+                | "knowledge_cards"
+                | "memory_search"
+                | "memory_list"
+                | "profile_get"
+                | "context_status"
+                | "search_context"
+                | "read_context"
+                | "list_subagents"
+                | "image_artifact_read"
+        )
 }
 
 pub(super) const APPROVAL_PREFIX: &str = "platform-";
@@ -107,8 +129,13 @@ pub(super) fn answer(session_id: &str, id: &str, decision: &str) -> Result<(), S
     let stopped = *request.abort.borrow();
     let request = requests.remove(id).ok_or("该审批请求已结束")?;
     drop(requests);
-    if stopped { return Err("会话已停止，该审批已失效".into()); }
-    request.sender.send(allow).map_err(|_| "该审批请求已结束".into())
+    if stopped {
+        return Err("会话已停止，该审批已失效".into());
+    }
+    request
+        .sender
+        .send(allow)
+        .map_err(|_| "该审批请求已结束".into())
 }
 
 // Normalize to the same complete object shown in the card and passed to the executor.
@@ -135,17 +162,35 @@ fn safe_text(text: &str) -> bool {
     if text.chars().any(|ch| matches!(ch, '\u{001b}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
         return false;
     }
-    trimmed.is_empty() || super::super::chat::sanitize_error_detail(trimmed).as_deref() == Some(trimmed)
+    trimmed.is_empty()
+        || super::super::chat::sanitize_error_detail(trimmed).as_deref() == Some(trimmed)
 }
 
 fn collect_review_text(value: &Value, decoded: &mut String) -> bool {
     match value {
         Value::Object(fields) => fields.iter().all(|(key, value)| {
-            let key_name = key.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
-            if matches!(key_name.as_str(), "authorization" | "apikey" | "xapikey" | "token"
-                | "accesstoken" | "refreshtoken" | "password" | "secret" | "clientsecret"
-                | "privatekey" | "credentials" | "credential" | "cookie" | "setcookie")
-            {
+            let key_name = key
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if matches!(
+                key_name.as_str(),
+                "authorization"
+                    | "apikey"
+                    | "xapikey"
+                    | "token"
+                    | "accesstoken"
+                    | "refreshtoken"
+                    | "password"
+                    | "secret"
+                    | "clientsecret"
+                    | "privatekey"
+                    | "credentials"
+                    | "credential"
+                    | "cookie"
+                    | "setcookie"
+            ) {
                 return false;
             }
             decoded.push_str(key);
@@ -179,7 +224,9 @@ impl Drop for Pending<'_> {
         }
         let status = if *self.abort.borrow() && !matches!(self.status, "allowed" | "denied") {
             "cancelled"
-        } else { self.status };
+        } else {
+            self.status
+        };
         let _ = self.channel.send(json!({"type":"approvalSettled", "requestId":self.id,
             "sessionId":self.session_id, "turnId":self.turn_id, "toolId":self.tool_id, "status":status}));
     }
@@ -194,7 +241,17 @@ pub(super) async fn approve(
     name: &str,
     input: &str,
 ) -> Result<(), &'static str> {
-    approve_with_timeout(channel, abort, session_id, turn_id, tool_id, name, input, Duration::from_secs(300)).await
+    approve_with_timeout(
+        channel,
+        abort,
+        session_id,
+        turn_id,
+        tool_id,
+        name,
+        input,
+        Duration::from_secs(300),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -214,18 +271,35 @@ async fn approve_with_timeout(
     if *abort.borrow() {
         return Err("会话已停止，工具未执行");
     }
-    if [session_id, turn_id, tool_id, name].iter().any(|value|
-        value.is_empty() || value.len() > 256 || !safe_text(value)
-    ) {
+    if [session_id, turn_id, tool_id, name]
+        .iter()
+        .any(|value| value.is_empty() || value.len() > 256 || !safe_text(value))
+    {
         return Err(REVIEW_ERROR);
     }
     let input = reviewable_input(input)?;
     let id = format!("{APPROVAL_PREFIX}{}", uuid::Uuid::new_v4());
     let (sender, receiver) = oneshot::channel();
-    PENDING.lock().map_err(|_| "审批状态不可用，工具未执行")?.insert(id.clone(), PendingRequest {
-        session_id: session_id.into(), abort: abort.clone(), sender,
-    });
-    let mut pending = Pending { id, session_id, turn_id, tool_id, channel, abort: abort.clone(), status: "unavailable" };
+    PENDING
+        .lock()
+        .map_err(|_| "审批状态不可用，工具未执行")?
+        .insert(
+            id.clone(),
+            PendingRequest {
+                session_id: session_id.into(),
+                abort: abort.clone(),
+                sender,
+            },
+        );
+    let mut pending = Pending {
+        id,
+        session_id,
+        turn_id,
+        tool_id,
+        channel,
+        abort: abort.clone(),
+        status: "unavailable",
+    };
     channel.send(json!({
         "type":"approvalRequest", "requestId":pending.id, "toolName":name,
         "sessionId":session_id, "turnId":turn_id, "toolId":tool_id,

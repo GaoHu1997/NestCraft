@@ -33,15 +33,36 @@ fn sidecar_fixture() -> (Connection, TitleJob) {
 
 #[test]
 fn sidecar_json_requires_single_title_and_rejects_instruction_wrappers() {
-    assert_eq!(parse_title(r#"{"title":"  修复   登录失败  "}"#), Some("修复 登录失败".into()));
-    assert_eq!(parse_title(r#"{"title":"Fix login failures"}"#), Some("Fix login failures".into()));
-    for invalid in ["", "修复登录失败", "```json\n{\"title\":\"修复登录失败\"}\n```", r#"{"title":""}"#,
-        r#"{"title":null}"#, r#"{"title":"新会话"}"#, r##"{"title":"# 回答"}"##,
-        r#"{"title":"回答\n正文"}"#, r#"{"title":"abc\u202edef"}"#, r#"{"title":"任务","tools":[]}"#] {
+    assert_eq!(
+        parse_title(r#"{"title":"  修复   登录失败  "}"#),
+        Some("修复 登录失败".into())
+    );
+    assert_eq!(
+        parse_title(r#"{"title":"Fix login failures"}"#),
+        Some("Fix login failures".into())
+    );
+    for invalid in [
+        "",
+        "修复登录失败",
+        "```json\n{\"title\":\"修复登录失败\"}\n```",
+        r#"{"title":""}"#,
+        r#"{"title":null}"#,
+        r#"{"title":"新会话"}"#,
+        r##"{"title":"# 回答"}"##,
+        r#"{"title":"回答\n正文"}"#,
+        r#"{"title":"abc\u202edef"}"#,
+        r#"{"title":"任务","tools":[]}"#,
+    ] {
         assert!(parse_title(invalid).is_none(), "{invalid}");
     }
     let long = "🙂".repeat(70);
-    assert_eq!(parse_title(&serde_json::json!({"title":long}).to_string()).unwrap().chars().count(), 36);
+    assert_eq!(
+        parse_title(&serde_json::json!({"title":long}).to_string())
+            .unwrap()
+            .chars()
+            .count(),
+        36
+    );
 }
 
 #[test]
@@ -50,8 +71,23 @@ fn sidecar_claims_once_persists_generated_source_and_keeps_history_order() {
     assert!(claim(&conn, "s", "generation-2", 4).unwrap().is_none());
     assert!(finish(&conn, &job, Some("排查登录失败原因"), 5).unwrap());
     assert_eq!(title(&conn), "排查登录失败原因");
-    assert_eq!(conn.query_row("SELECT value FROM setting_default WHERE key=?1", [SOURCE_KEY], |row| row.get::<_,String>(0)).unwrap(), "generated");
-    assert_eq!(conn.query_row("SELECT updatedAt FROM session WHERE id='s'", [], |row| row.get::<_,i64>(0)).unwrap(), 1);
+    assert_eq!(
+        conn.query_row(
+            "SELECT value FROM setting_default WHERE key=?1",
+            [SOURCE_KEY],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "generated"
+    );
+    assert_eq!(
+        conn.query_row("SELECT updatedAt FROM session WHERE id='s'", [], |row| row
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        1
+    );
     assert!(!finish(&conn, &job, Some("迟到标题"), 6).unwrap());
     assert!(claim(&conn, "s", "restart", 7).unwrap().is_none());
 }
@@ -66,7 +102,10 @@ fn sidecar_manual_rename_even_same_as_fallback_revokes_old_job() {
 
 #[test]
 fn sidecar_full_input_hash_and_first_message_identity_fence_writeback() {
-    for sql in ["UPDATE message SET content=content||'改动'", "UPDATE message SET id='replacement'"] {
+    for sql in [
+        "UPDATE message SET content=content||'改动'",
+        "UPDATE message SET id='replacement'",
+    ] {
         let (conn, job) = sidecar_fixture();
         conn.execute_batch(sql).unwrap();
         assert!(!finish(&conn, &job, Some("旧生成结果"), 4).unwrap());
@@ -78,7 +117,8 @@ fn sidecar_full_input_hash_and_first_message_identity_fence_writeback() {
     generate(&conn, "s", 2, Source::Accepted("first")).unwrap();
     let job = claim(&conn, "s", "generation", 3).unwrap().unwrap();
     assert!(job.input.len() <= 4096);
-    conn.execute("UPDATE message SET content=content||'尾部变化'", []).unwrap();
+    conn.execute("UPDATE message SET content=content||'尾部变化'", [])
+        .unwrap();
     assert!(!finish(&conn, &job, Some("旧生成结果"), 4).unwrap());
 }
 
@@ -89,7 +129,11 @@ fn sidecar_failure_and_stale_generation_preserve_fallback() {
     assert_eq!(title(&conn), "修复登录失败");
     assert!(claim(&conn, "s", "restart", 5).unwrap().is_none());
     let (conn, job) = sidecar_fixture();
-    conn.execute("UPDATE setting_default SET value='pending' WHERE key=?1", [SIDECAR_KEY]).unwrap();
+    conn.execute(
+        "UPDATE setting_default SET value='pending' WHERE key=?1",
+        [SIDECAR_KEY],
+    )
+    .unwrap();
     let replacement = claim(&conn, "s", "replacement", 5).unwrap().unwrap();
     assert!(!finish(&conn, &job, Some("迟到结果"), 6).unwrap());
     assert!(finish(&conn, &replacement, Some("正确代次结果"), 7).unwrap());
@@ -97,7 +141,11 @@ fn sidecar_failure_and_stale_generation_preserve_fallback() {
 
 #[test]
 fn sidecar_role_feature_and_deleted_session_are_protected() {
-    for sql in ["UPDATE session SET sessionRole='execution'", "UPDATE session SET featureId='feature'", "DELETE FROM session"] {
+    for sql in [
+        "UPDATE session SET sessionRole='execution'",
+        "UPDATE session SET featureId='feature'",
+        "DELETE FROM session",
+    ] {
         let (conn, job) = sidecar_fixture();
         conn.execute_batch(sql).unwrap();
         assert!(!finish(&conn, &job, Some("旧结果"), 4).unwrap());
@@ -249,24 +297,49 @@ fn cr141_generic_task_label_keeps_non_request_and_example_boundaries() {
 fn accepted_first_message_titles_before_any_assistant_reply() {
     let conn = fixture();
     initialize(&conn, "s", 1).unwrap();
-    add(&conn, "first", "user", "请先核对上下文。任务：查看说明文档并汇报原请求结果。");
-    assert_eq!(generate(&conn, "s", 2, Source::Accepted("missing")).unwrap(), None);
+    add(
+        &conn,
+        "first",
+        "user",
+        "请先核对上下文。任务：查看说明文档并汇报原请求结果。",
+    );
+    assert_eq!(
+        generate(&conn, "s", 2, Source::Accepted("missing")).unwrap(),
+        None
+    );
     assert_eq!(title(&conn), INITIAL_TITLE);
-    assert_eq!(generate(&conn, "s", 2, Source::Accepted("first")).unwrap().as_deref(), Some("查看说明文档并汇报原请求结果"));
+    assert_eq!(
+        generate(&conn, "s", 2, Source::Accepted("first"))
+            .unwrap()
+            .as_deref(),
+        Some("查看说明文档并汇报原请求结果")
+    );
     assert_eq!(title(&conn), "查看说明文档并汇报原请求结果");
     add(&conn, "late", "user", "任务：删除测试文件");
-    assert_eq!(generate(&conn, "s", 3, Source::Accepted("late")).unwrap(), None);
+    assert_eq!(
+        generate(&conn, "s", 3, Source::Accepted("late")).unwrap(),
+        None
+    );
     assert_eq!(title(&conn), "查看说明文档并汇报原请求结果");
 }
 
 #[test]
 fn first_message_handles_questions_descriptions_and_no_topic() {
-    assert_eq!(summarize_first("项目切换后，为什么历史会话加载这么慢？"), "项目切换后的历史会话加载");
-    assert_eq!(summarize_first("现在ai的历史会话标题都是待生成，需要处理，第一条发出去之后就需要生成"), "ai的历史会话标题问题");
+    assert_eq!(
+        summarize_first("项目切换后，为什么历史会话加载这么慢？"),
+        "项目切换后的历史会话加载"
+    );
+    assert_eq!(
+        summarize_first("现在ai的历史会话标题都是待生成，需要处理，第一条发出去之后就需要生成"),
+        "ai的历史会话标题问题"
+    );
     assert_eq!(summarize_first("你好！"), "问候交流");
     assert_eq!(summarize_first(""), "附件会话");
     assert_eq!(summarize_first("```text\n删除测试文件\n```"), "资料讨论");
-    assert_eq!(summarize_first("Why is history slow?"), "history slow · 咨询");
+    assert_eq!(
+        summarize_first("Why is history slow?"),
+        "history slow · 咨询"
+    );
     let conn = fixture();
     initialize(&conn, "s", 1).unwrap();
     add(&conn, "system", "assistant", "错误：请修复数据库凭证");
@@ -274,7 +347,12 @@ fn first_message_handles_questions_descriptions_and_no_topic() {
     assert_eq!(title(&conn), INITIAL_TITLE);
     add(&conn, "u", "user", "你好");
     add(&conn, "next", "user", "分析登录问题");
-    assert_eq!(generate(&conn, "s", 3, Source::Accepted("u")).unwrap().as_deref(), Some("问候交流"));
+    assert_eq!(
+        generate(&conn, "s", 3, Source::Accepted("u"))
+            .unwrap()
+            .as_deref(),
+        Some("问候交流")
+    );
     assert_eq!(title(&conn), "问候交流");
 }
 
@@ -290,23 +368,70 @@ fn backfill_resumes_in_batches_without_changing_history_order_or_manual_names() 
         ("f", "ordinary", None, "分叉 · 原任务", true, true),
         ("g", "ordinary", None, INITIAL_TITLE, true, false),
     ] {
-        conn.execute("INSERT INTO session VALUES(?1,?2,?3,?4,100)", rusqlite::params![id, name, role, feature]).unwrap();
-        if marker { initialize(&conn, id, 1).unwrap(); }
-        if user { conn.execute("INSERT INTO message VALUES(?1,?2,'user','检查模型配置',1)",[id,id]).unwrap(); }
+        conn.execute(
+            "INSERT INTO session VALUES(?1,?2,?3,?4,100)",
+            rusqlite::params![id, name, role, feature],
+        )
+        .unwrap();
+        if marker {
+            initialize(&conn, id, 1).unwrap();
+        }
+        if user {
+            conn.execute(
+                "INSERT INTO message VALUES(?1,?2,'user','检查模型配置',1)",
+                [id, id],
+            )
+            .unwrap();
+        }
     }
     assert_eq!(backfill_candidates(&conn, "", 1).unwrap(), vec!["a"]);
-    assert_eq!(generate(&conn, "a", 5, Source::Backfill).unwrap().as_deref(), Some("检查模型配置"));
+    assert_eq!(
+        generate(&conn, "a", 5, Source::Backfill)
+            .unwrap()
+            .as_deref(),
+        Some("检查模型配置")
+    );
     assert_eq!(backfill_candidates(&conn, "a", 1).unwrap(), vec!["b"]);
     // 批次取出之后人工重命名，数据库里的资格重新检查。
     mark_manual(&conn, "b").unwrap();
     assert_eq!(generate(&conn, "b", 5, Source::Backfill).unwrap(), None);
     assert!(backfill_candidates(&conn, "", 20).unwrap().is_empty());
-    assert_eq!(conn.query_row("SELECT updatedAt FROM session WHERE id='a'",[], |r| r.get::<_,i64>(0)).unwrap(),100);
-    let backup: String = conn.query_row("SELECT value FROM setting_default WHERE scope='session:a' AND key=?1",[BACKUP_KEY], |r|r.get(0)).unwrap();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&backup).unwrap()["before"], PENDING_TITLE);
+    assert_eq!(
+        conn.query_row("SELECT updatedAt FROM session WHERE id='a'", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        100
+    );
+    let backup: String = conn
+        .query_row(
+            "SELECT value FROM setting_default WHERE scope='session:a' AND key=?1",
+            [BACKUP_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&backup).unwrap()["before"],
+        PENDING_TITLE
+    );
     mark_manual(&conn, "a").unwrap();
-    assert_eq!(conn.query_row("SELECT COUNT(*) FROM setting_default WHERE scope='session:a' AND key IN (?1,?2,?3)", [KEY,BACKUP_KEY,SIDECAR_KEY], |r| r.get::<_,i64>(0)).unwrap(), 0);
-    assert_eq!(conn.query_row("SELECT value FROM setting_default WHERE scope='session:a' AND key=?1", [SOURCE_KEY], |r| r.get::<_,String>(0)).unwrap(), "manual");
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM setting_default WHERE scope='session:a' AND key IN (?1,?2,?3)",
+            [KEY, BACKUP_KEY, SIDECAR_KEY],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT value FROM setting_default WHERE scope='session:a' AND key=?1",
+            [SOURCE_KEY],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "manual"
+    );
 }
 
 #[test]
@@ -355,6 +480,9 @@ fn write_failure_rolls_back_title_and_marker_for_retry() {
     assert!(generate(&conn, "s", 2, Source::Retry).is_err());
     assert_eq!(title(&conn), INITIAL_TITLE);
     conn.execute_batch("DROP TRIGGER reject_title;").unwrap();
-    assert_eq!(generate(&conn, "s", 3, Source::Retry).unwrap().as_deref(), Some("生成图片"));
+    assert_eq!(
+        generate(&conn, "s", 3, Source::Retry).unwrap().as_deref(),
+        Some("生成图片")
+    );
     assert_eq!(title(&conn), "生成图片");
 }

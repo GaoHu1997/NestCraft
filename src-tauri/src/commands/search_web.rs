@@ -64,15 +64,23 @@ pub struct EngineError {
 
 impl EngineError {
     fn new(class: FailureClass, message: impl Into<String>) -> Self {
-        Self { class, message: message.into() }
+        Self {
+            class,
+            message: message.into(),
+        }
     }
 }
 
 fn classify(message: &str) -> FailureClass {
     let m = message.to_ascii_lowercase();
-    let rate_limited = m.contains("429") || m.contains("rate limit") || m.contains("too many requests");
+    let rate_limited =
+        m.contains("429") || m.contains("rate limit") || m.contains("too many requests");
     if !rate_limited
-        && (m.contains("quota") || m.contains("insufficient") || m.contains("balance") || m.contains("402") || m.contains("payment"))
+        && (m.contains("quota")
+            || m.contains("insufficient")
+            || m.contains("balance")
+            || m.contains("402")
+            || m.contains("payment"))
     {
         return FailureClass::Quota;
     }
@@ -85,13 +93,28 @@ fn classify(message: &str) -> FailureClass {
     {
         return FailureClass::Auth;
     }
-    if m.contains("captcha") || m.contains("anti-bot") || m.contains("robot") || m.contains("unusual traffic") || m.contains("反爬") {
+    if m.contains("captcha")
+        || m.contains("anti-bot")
+        || m.contains("robot")
+        || m.contains("unusual traffic")
+        || m.contains("反爬")
+    {
         return FailureClass::BotWall;
     }
-    if rate_limited || m.contains("timeout") || m.contains("timed out") || m.contains("http 5") || m.contains("connection") || m.contains("network") {
+    if rate_limited
+        || m.contains("timeout")
+        || m.contains("timed out")
+        || m.contains("http 5")
+        || m.contains("connection")
+        || m.contains("network")
+    {
         return FailureClass::Transient;
     }
-    if m.contains("未返回") || m.contains("解析") || m.contains("empty") || m.contains("invalid json") {
+    if m.contains("未返回")
+        || m.contains("解析")
+        || m.contains("empty")
+        || m.contains("invalid json")
+    {
         return FailureClass::InvalidResponse;
     }
     FailureClass::Unknown
@@ -157,7 +180,13 @@ fn cache_lookup(key: &str) -> Option<(Vec<Value>, String, Option<String>)> {
     None
 }
 
-fn cache_store(key: String, results: Vec<Value>, provider: String, note: Option<String>, ttl_min: u64) {
+fn cache_store(
+    key: String,
+    results: Vec<Value>,
+    provider: String,
+    note: Option<String>,
+    ttl_min: u64,
+) {
     if ttl_min == 0 {
         return;
     }
@@ -200,10 +229,19 @@ pub fn parse_time_range(input: &Value) -> Option<TimeRange> {
         Value::Object(o) => {
             if let Some(a) = o.get("after").and_then(Value::as_str) {
                 if a.len() == 10 {
-                    return Some(TimeRange { days: None, after: Some(a.to_string()) });
+                    return Some(TimeRange {
+                        days: None,
+                        after: Some(a.to_string()),
+                    });
                 }
             }
-            o.get("days").and_then(Value::as_f64).filter(|d| *d > 0.0).map(|d| TimeRange { days: Some(d), after: None })
+            o.get("days")
+                .and_then(Value::as_f64)
+                .filter(|d| *d > 0.0)
+                .map(|d| TimeRange {
+                    days: Some(d),
+                    after: None,
+                })
         }
         Value::String(s) => {
             let t = s.trim().to_ascii_lowercase();
@@ -217,13 +255,22 @@ pub fn parse_time_range(input: &Value) -> Option<TimeRange> {
                 "year" => Some(365.0),
                 _ => None,
             } {
-                return Some(TimeRange { days: Some(d), after: None });
+                return Some(TimeRange {
+                    days: Some(d),
+                    after: None,
+                });
             }
             if t.len() == 10 && t.as_bytes()[4] == b'-' && t.as_bytes()[7] == b'-' {
-                return Some(TimeRange { days: None, after: Some(t) });
+                return Some(TimeRange {
+                    days: None,
+                    after: Some(t),
+                });
             }
             // 相对值：12h / 3d / 2w / 2mo / 1y
-            let digits: String = t.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            let digits: String = t
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
             if let Ok(n) = digits.parse::<f64>() {
                 let unit = t[digits.len()..].trim();
                 let days = match unit {
@@ -234,7 +281,10 @@ pub fn parse_time_range(input: &Value) -> Option<TimeRange> {
                     "y" | "year" | "years" => n * 365.0,
                     _ => return None,
                 };
-                return Some(TimeRange { days: Some(days), after: None });
+                return Some(TimeRange {
+                    days: Some(days),
+                    after: None,
+                });
             }
             None
         }
@@ -277,7 +327,8 @@ fn tr_key(tr: Option<&TimeRange>) -> String {
 
 pub fn strip_tags(s: &str) -> String {
     use std::sync::LazyLock;
-    static TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?s)<[^>]+>").unwrap());
+    static TAG_RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?s)<[^>]+>").unwrap());
     static WS_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s+").unwrap());
     let no = TAG_RE.replace_all(s, " ");
     let decoded = decode_entities(&no);
@@ -320,8 +371,19 @@ fn percent_decode(s: &str) -> String {
 fn clean_snippet(raw: &str) -> String {
     let mut s = raw.to_string();
     for noise in [
-        "Sign in", "Sign up", "Log in", "Login", "Subscribe now", "Subscribe",
-        "登录后查看", "立即注册", "登录", "注册", "订阅", "扫码", "广告",
+        "Sign in",
+        "Sign up",
+        "Log in",
+        "Login",
+        "Subscribe now",
+        "Subscribe",
+        "登录后查看",
+        "立即注册",
+        "登录",
+        "注册",
+        "订阅",
+        "扫码",
+        "广告",
     ] {
         s = s.replace(noise, " ");
     }
@@ -365,7 +427,10 @@ fn query_tokens(query: &str) -> Vec<String> {
             out.push(w.iter().collect());
         }
     }
-    for word in query.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()) {
+    for word in query
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+    {
         if word.len() >= 2 {
             out.push(word.to_string());
         }
@@ -401,19 +466,27 @@ fn looks_relevant(query: &str, results: &[Value]) -> bool {
 
 pub fn url_allowed_strong(url: &str) -> Result<(), String> {
     let url = url.trim();
-    if !url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+    if !url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    }) {
         return Err("仅支持 http/https 链接".into());
     }
     let parsed = tauri::Url::parse(url).map_err(|_| "URL 格式无效".to_string())?;
-    let host = parsed.host_str().ok_or("URL 缺少主机名")?.trim_end_matches('.');
+    let host = parsed
+        .host_str()
+        .ok_or("URL 缺少主机名")?
+        .trim_end_matches('.');
     if host == "localhost" || host.ends_with(".local") || host.ends_with(".internal") {
         return Err("出于安全考虑，拒绝访问本机/内网地址".into());
     }
     let literal = host.trim_start_matches('[').trim_end_matches(']');
     match literal.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V6(address)) => {
-            if address.is_loopback() || address.is_unspecified() || address.is_unique_local()
-                || address.is_unicast_link_local() || address.to_ipv4_mapped().is_some()
+            if address.is_loopback()
+                || address.is_unspecified()
+                || address.is_unique_local()
+                || address.is_unicast_link_local()
+                || address.to_ipv4_mapped().is_some()
             {
                 return Err("出于安全考虑，拒绝访问本机/内网地址".into());
             }
@@ -449,11 +522,18 @@ fn redirect_target(current: &str, location: &str) -> Result<String, String> {
     } else {
         tauri::Url::parse(current).and_then(|base| base.join(location))
     };
-    target.map(String::from).map_err(|_| "HTTP 重定向 Location 无效".into())
+    target
+        .map(String::from)
+        .map_err(|_| "HTTP 重定向 Location 无效".into())
 }
 
 /// 抓取字节，手动跟随重定向并逐跳复检地址（≤5 跳）。仅访问 http/https 公网地址。
-fn fetch_bytes(url: &str, timeout: u64, max_bytes: u64, accept_lang: &str) -> Result<RawResponse, String> {
+fn fetch_bytes(
+    url: &str,
+    timeout: u64,
+    max_bytes: u64,
+    accept_lang: &str,
+) -> Result<RawResponse, String> {
     let mut current = url.trim().to_string();
     for _ in 0..6 {
         url_allowed_strong(&current)?;
@@ -482,7 +562,11 @@ fn fetch_bytes(url: &str, timeout: u64, max_bytes: u64, accept_lang: &str) -> Re
                     .take(max_bytes)
                     .read_to_end(&mut buf)
                     .map_err(|e| format!("读取失败：{e}"))?;
-                return Ok(RawResponse { content_type: ctype, body: buf, final_url: current });
+                return Ok(RawResponse {
+                    content_type: ctype,
+                    body: buf,
+                    final_url: current,
+                });
             }
             Err(ureq::Error::Status(code, r)) => {
                 let ctype = r.header("content-type").unwrap_or("").to_string();
@@ -527,14 +611,18 @@ fn decode_body(content_type: &str, bytes: &[u8]) -> String {
     let mut label: Option<String> = None;
     if let Some(p) = lower.find("charset=") {
         let rest = &lower[p + 8..];
-        let end = rest.find(|c: char| c == ';' || c == ' ').unwrap_or(rest.len());
+        let end = rest
+            .find(|c: char| c == ';' || c == ' ')
+            .unwrap_or(rest.len());
         label = Some(rest[..end].trim().trim_matches('"').to_string());
     }
     if label.is_none() {
         let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).to_ascii_lowercase();
         if let Some(p) = head.find("charset=") {
             let rest = &head[p + 8..];
-            let end = rest.find(|c: char| c == '"' || c == '\'' || c == '>' || c == ';' || c == ' ').unwrap_or(rest.len());
+            let end = rest
+                .find(|c: char| c == '"' || c == '\'' || c == '>' || c == ';' || c == ' ')
+                .unwrap_or(rest.len());
             label = Some(rest[..end].trim().to_string());
         }
     }
@@ -558,7 +646,9 @@ fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
@@ -592,7 +682,12 @@ fn result_json(title: String, url: String, snippet: String, published: Option<St
     obj
 }
 
-fn engine_ddg(query: &str, count: usize, timeout: u64, tr: Option<&TimeRange>) -> Result<Vec<Value>, EngineError> {
+fn engine_ddg(
+    query: &str,
+    count: usize,
+    timeout: u64,
+    tr: Option<&TimeRange>,
+) -> Result<Vec<Value>, EngineError> {
     let mut url = format!("https://html.duckduckgo.com/html/?q={}", urlencode(query));
     if let Some(days) = time_days(tr) {
         let df = match approx_tier(days) {
@@ -606,15 +701,24 @@ fn engine_ddg(query: &str, count: usize, timeout: u64, tr: Option<&TimeRange>) -
     let raw = fetch_bytes(&url, timeout, 4 * 1024 * 1024, ACCEPT_LANG)
         .map_err(|e| EngineError::new(classify(&e), format!("DuckDuckGo 抓取失败：{e}")))?;
     if raw.content_type.contains("202") {
-        return Err(EngineError::new(FailureClass::BotWall, "DuckDuckGo 反爬验证"));
+        return Err(EngineError::new(
+            FailureClass::BotWall,
+            "DuckDuckGo 反爬验证",
+        ));
     }
     let html = decode_body(&raw.content_type, &raw.body);
     if html.contains("anomaly") || html.contains("captcha") || html.contains("unusual traffic") {
-        return Err(EngineError::new(FailureClass::BotWall, "DuckDuckGo 触发反爬"));
+        return Err(EngineError::new(
+            FailureClass::BotWall,
+            "DuckDuckGo 触发反爬",
+        ));
     }
     use std::sync::LazyLock;
     static RE_A: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?s)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap()
+        regex::Regex::new(
+            r#"(?s)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#,
+        )
+        .unwrap()
     });
     static RE_SNIP: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(?s)<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>"#).unwrap()
@@ -623,7 +727,10 @@ fn engine_ddg(query: &str, count: usize, timeout: u64, tr: Option<&TimeRange>) -
         .captures_iter(&html)
         .map(|c| (decode_ddg_url(&c[1]), strip_tags(&c[2])))
         .collect();
-    let snippets: Vec<String> = RE_SNIP.captures_iter(&html).map(|c| strip_tags(&c[1])).collect();
+    let snippets: Vec<String> = RE_SNIP
+        .captures_iter(&html)
+        .map(|c| strip_tags(&c[1]))
+        .collect();
     let mut out = Vec::new();
     for (i, (url, title)) in titles.iter().enumerate() {
         if out.len() >= count {
@@ -632,15 +739,28 @@ fn engine_ddg(query: &str, count: usize, timeout: u64, tr: Option<&TimeRange>) -
         if url.is_empty() || title.is_empty() {
             continue;
         }
-        out.push(result_json(title.clone(), url.clone(), snippets.get(i).cloned().unwrap_or_default(), None));
+        out.push(result_json(
+            title.clone(),
+            url.clone(),
+            snippets.get(i).cloned().unwrap_or_default(),
+            None,
+        ));
     }
     if out.is_empty() {
-        return Err(EngineError::new(FailureClass::InvalidResponse, "DuckDuckGo 未返回可解析结果"));
+        return Err(EngineError::new(
+            FailureClass::InvalidResponse,
+            "DuckDuckGo 未返回可解析结果",
+        ));
     }
     Ok(out)
 }
 
-fn engine_bing(query: &str, count: usize, timeout: u64, market: &str) -> Result<Vec<Value>, EngineError> {
+fn engine_bing(
+    query: &str,
+    count: usize,
+    timeout: u64,
+    market: &str,
+) -> Result<Vec<Value>, EngineError> {
     let url = format!(
         "https://www.bing.com/search?q={}&mkt={}&count={}",
         urlencode(query),
@@ -667,44 +787,87 @@ fn engine_bing(query: &str, count: usize, timeout: u64, market: &str) -> Result<
         if let Some(c) = RE_H2.captures(b) {
             let url = c[1].to_string();
             let title = strip_tags(&c[2]);
-            let snippet = RE_P.captures(b).map(|p| strip_tags(&p[1])).unwrap_or_default();
+            let snippet = RE_P
+                .captures(b)
+                .map(|p| strip_tags(&p[1]))
+                .unwrap_or_default();
             if !url.is_empty() && !title.is_empty() {
                 out.push(result_json(title, url, snippet, None));
             }
         }
     }
     if out.is_empty() {
-        return Err(EngineError::new(FailureClass::InvalidResponse, "Bing 未返回可解析结果"));
+        return Err(EngineError::new(
+            FailureClass::InvalidResponse,
+            "Bing 未返回可解析结果",
+        ));
     }
     Ok(out)
 }
 
-fn engine_tavily(query: &str, count: usize, timeout: u64, tr: Option<&TimeRange>, base: &str, key: &str) -> Result<Vec<Value>, EngineError> {
+fn engine_tavily(
+    query: &str,
+    count: usize,
+    timeout: u64,
+    tr: Option<&TimeRange>,
+    base: &str,
+    key: &str,
+) -> Result<Vec<Value>, EngineError> {
     if key.trim().is_empty() {
-        return Err(EngineError::new(FailureClass::Auth, "Tavily 未配置 API Key"));
+        return Err(EngineError::new(
+            FailureClass::Auth,
+            "Tavily 未配置 API Key",
+        ));
     }
     let mut body = json!({ "api_key": key, "query": query, "max_results": count });
     if let Some(days) = time_days(tr) {
         body["days"] = json!(days.ceil() as i64);
     }
-    let v = post_json(&format!("{}/search", base.trim_end_matches('/')), &body, timeout)
-        .map_err(|e| EngineError::new(classify(&e), format!("Tavily 请求失败：{e}")))?;
-    let arr = v.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+    let v = post_json(
+        &format!("{}/search", base.trim_end_matches('/')),
+        &body,
+        timeout,
+    )
+    .map_err(|e| EngineError::new(classify(&e), format!("Tavily 请求失败：{e}")))?;
+    let arr = v
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let out: Vec<Value> = arr
         .into_iter()
         .take(count)
         .map(|r| {
             result_json(
-                r.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
-                r.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
-                r.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
-                r.get("published_date").and_then(Value::as_str).map(str::to_string),
+                r.get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                r.get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                r.get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                r.get("published_date")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             )
         })
-        .filter(|r| r.get("url").and_then(Value::as_str).map(|u| !u.is_empty()).unwrap_or(false))
+        .filter(|r| {
+            r.get("url")
+                .and_then(Value::as_str)
+                .map(|u| !u.is_empty())
+                .unwrap_or(false)
+        })
         .collect();
     if out.is_empty() {
-        return Err(EngineError::new(FailureClass::InvalidResponse, "Tavily 无结果"));
+        return Err(EngineError::new(
+            FailureClass::InvalidResponse,
+            "Tavily 无结果",
+        ));
     }
     Ok(out)
 }
@@ -716,12 +879,28 @@ struct EngineCfg {
     tavily_key: Option<String>,
 }
 
-fn run_engine(engine: &str, query: &str, count: usize, tr: Option<&TimeRange>, cfg: &EngineCfg) -> Result<Vec<Value>, EngineError> {
+fn run_engine(
+    engine: &str,
+    query: &str,
+    count: usize,
+    tr: Option<&TimeRange>,
+    cfg: &EngineCfg,
+) -> Result<Vec<Value>, EngineError> {
     match engine {
         "ddg" => engine_ddg(query, count, cfg.timeout, tr),
         "bing" => engine_bing(query, count, cfg.timeout, &cfg.market),
-        "tavily" => engine_tavily(query, count, cfg.timeout, tr, &cfg.tavily_base, cfg.tavily_key.as_deref().unwrap_or("")),
-        other => Err(EngineError::new(FailureClass::Unknown, format!("未知引擎：{other}"))),
+        "tavily" => engine_tavily(
+            query,
+            count,
+            cfg.timeout,
+            tr,
+            &cfg.tavily_base,
+            cfg.tavily_key.as_deref().unwrap_or(""),
+        ),
+        other => Err(EngineError::new(
+            FailureClass::Unknown,
+            format!("未知引擎：{other}"),
+        )),
     }
 }
 
@@ -731,14 +910,26 @@ fn read_config(conn: &rusqlite::Connection) -> Value {
     let engines_raw = setting_get(conn, "global", K_ENGINES).unwrap_or_else(|| "".into());
     let engines: Vec<String> = serde_json::from_str::<Vec<String>>(&engines_raw)
         .unwrap_or_else(|_| ALL_ENGINES.iter().map(|s| s.to_string()).collect());
-    let timeout: u64 = setting_get(conn, "global", K_TIMEOUT).and_then(|v| v.parse().ok()).unwrap_or(20);
-    let max_results: usize = setting_get(conn, "global", K_MAXRESULTS).and_then(|v| v.parse().ok()).unwrap_or(10);
-    let cache_ttl: u64 = setting_get(conn, "global", K_CACHE_TTL).and_then(|v| v.parse().ok()).unwrap_or(5);
+    let timeout: u64 = setting_get(conn, "global", K_TIMEOUT)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let max_results: usize = setting_get(conn, "global", K_MAXRESULTS)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let cache_ttl: u64 = setting_get(conn, "global", K_CACHE_TTL)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
     let market = setting_get(conn, "global", K_MARKET).unwrap_or_else(|| "zh-CN".into());
     let safe = setting_get(conn, "global", K_SAFE).unwrap_or_else(|| "off".into());
-    let web_fetch = setting_get(conn, "global", K_WEBFETCH).map(|v| v != "0").unwrap_or(true);
-    let tavily_base = setting_get(conn, "global", "search.web.tavily.baseUrl").unwrap_or_else(|| "https://api.tavily.com".into());
-    let tavily_key = data_root(conn).ok().map(|d| read_secrets(&d).get("search.tavily").cloned()).flatten();
+    let web_fetch = setting_get(conn, "global", K_WEBFETCH)
+        .map(|v| v != "0")
+        .unwrap_or(true);
+    let tavily_base = setting_get(conn, "global", "search.web.tavily.baseUrl")
+        .unwrap_or_else(|| "https://api.tavily.com".into());
+    let tavily_key = data_root(conn)
+        .ok()
+        .map(|d| read_secrets(&d).get("search.tavily").cloned())
+        .flatten();
     json!({
         "engines": engines,
         "timeout": timeout,
@@ -755,8 +946,16 @@ fn read_config(conn: &rusqlite::Connection) -> Value {
 fn engine_cfg(cfg: &Value) -> EngineCfg {
     EngineCfg {
         timeout: cfg.get("timeout").and_then(Value::as_u64).unwrap_or(20),
-        market: cfg.get("market").and_then(Value::as_str).unwrap_or("zh-CN").to_string(),
-        tavily_base: cfg.get("tavilyBase").and_then(Value::as_str).unwrap_or("https://api.tavily.com").to_string(),
+        market: cfg
+            .get("market")
+            .and_then(Value::as_str)
+            .unwrap_or("zh-CN")
+            .to_string(),
+        tavily_base: cfg
+            .get("tavilyBase")
+            .and_then(Value::as_str)
+            .unwrap_or("https://api.tavily.com")
+            .to_string(),
         tavily_key: None,
     }
 }
@@ -773,7 +972,12 @@ pub struct SearchResult {
 fn _keep_search_result(_: SearchResult) {}
 
 /// 统一联网搜索：按启用顺序回退，失败分类与冷却，命中缓存。
-pub fn run_search(query: &str, count_arg: Option<usize>, time_arg: Option<&Value>, engine_arg: Option<&str>) -> Result<Value, String> {
+pub fn run_search(
+    query: &str,
+    count_arg: Option<usize>,
+    time_arg: Option<&Value>,
+    engine_arg: Option<&str>,
+) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let cfg = read_config(conn);
@@ -783,12 +987,19 @@ pub fn run_search(query: &str, count_arg: Option<usize>, time_arg: Option<&Value
     let mut order: Vec<String> = cfg
         .get("engines")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_else(|| ALL_ENGINES.iter().map(|s| s.to_string()).collect());
     if order.is_empty() {
         return Err("没有启用任何搜索引擎，请到「设置 · 搜索」至少启用一个".into());
     }
-    let requested = engine_arg.map(str::trim).filter(|e| !e.is_empty()).filter(|e| ALL_ENGINES.contains(e));
+    let requested = engine_arg
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .filter(|e| ALL_ENGINES.contains(e));
     if let Some(req) = requested {
         order.retain(|e| e != req);
         order.insert(0, req.to_string());
@@ -819,7 +1030,9 @@ pub fn run_search(query: &str, count_arg: Option<usize>, time_arg: Option<&Value
     }
 
     let mut base_cfg = engine_cfg(&cfg);
-    base_cfg.tavily_key = data_dir.as_ref().and_then(|d| read_secrets(d).get("search.tavily").cloned());
+    base_cfg.tavily_key = data_dir
+        .as_ref()
+        .and_then(|d| read_secrets(d).get("search.tavily").cloned());
 
     let mut failures: Vec<String> = Vec::new();
     let mut note_parts: Vec<String> = Vec::new();
@@ -827,7 +1040,11 @@ pub fn run_search(query: &str, count_arg: Option<usize>, time_arg: Option<&Value
 
     for engine in &order {
         if let Some(rem) = cooldown_remaining(engine) {
-            let desc = if rem == u64::MAX { "本会话冷却".to_string() } else { format!("冷却 {rem}s") };
+            let desc = if rem == u64::MAX {
+                "本会话冷却".to_string()
+            } else {
+                format!("冷却 {rem}s")
+            };
             failures.push(format!("{engine}（{desc}）"));
             continue;
         }
@@ -870,7 +1087,11 @@ pub fn run_search(query: &str, count_arg: Option<usize>, time_arg: Option<&Value
         None => {
             return Err(format!(
                 "联网搜索失败：所有启用引擎均未返回可用结果。{}",
-                if failures.is_empty() { String::new() } else { format!("详情：{}", failures.join("；")) }
+                if failures.is_empty() {
+                    String::new()
+                } else {
+                    format!("详情：{}", failures.join("；"))
+                }
             ))
         }
     };
@@ -878,9 +1099,19 @@ pub fn run_search(query: &str, count_arg: Option<usize>, time_arg: Option<&Value
     if provider != order[0] {
         note_parts.insert(0, format!("首选 {} 不可用，已改用 {provider}", order[0]));
     }
-    let note = if note_parts.is_empty() { None } else { Some(note_parts.join("；")) };
+    let note = if note_parts.is_empty() {
+        None
+    } else {
+        Some(note_parts.join("；"))
+    };
 
-    cache_store(cache_key.clone(), results.clone(), provider.clone(), note.clone(), cache_ttl);
+    cache_store(
+        cache_key.clone(),
+        results.clone(),
+        provider.clone(),
+        note.clone(),
+        cache_ttl,
+    );
 
     // 供模型阅读的包裹文本（不可信边界），note 放边界外
     let mut body = String::new();
@@ -913,8 +1144,15 @@ fn normalize_url(u: &str) -> String {
     if let Some(pos) = t.find("://") {
         let scheme = &t[..pos];
         let rest = &t[pos + 3..];
-        let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, String::new()));
-        let mut norm = format!("{}://{}", scheme.to_ascii_lowercase(), host.to_ascii_lowercase());
+        let (host, path) = rest
+            .split_once('/')
+            .map(|(h, p)| (h, format!("/{p}")))
+            .unwrap_or((rest, String::new()));
+        let mut norm = format!(
+            "{}://{}",
+            scheme.to_ascii_lowercase(),
+            host.to_ascii_lowercase()
+        );
         let path = path.trim_end_matches('/');
         norm.push_str(path);
         norm
@@ -923,7 +1161,11 @@ fn normalize_url(u: &str) -> String {
     }
 }
 
-pub fn run_multi(query: &str, max_arg: Option<usize>, engines_arg: Option<&Vec<String>>) -> Result<Value, String> {
+pub fn run_multi(
+    query: &str,
+    max_arg: Option<usize>,
+    engines_arg: Option<&Vec<String>>,
+) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let cfg = read_config(conn);
@@ -934,10 +1176,18 @@ pub fn run_multi(query: &str, max_arg: Option<usize>, engines_arg: Option<&Vec<S
     let enabled: Vec<String> = cfg
         .get("engines")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_else(|| ALL_ENGINES.iter().map(|s| s.to_string()).collect());
     let mut targets: Vec<String> = match engines_arg {
-        Some(list) if !list.is_empty() => list.iter().filter(|e| ALL_ENGINES.contains(&e.as_str())).cloned().collect(),
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .filter(|e| ALL_ENGINES.contains(&e.as_str()))
+            .cloned()
+            .collect(),
         _ => enabled.iter().take(3).cloned().collect(),
     };
     targets.dedup();
@@ -948,7 +1198,9 @@ pub fn run_multi(query: &str, max_arg: Option<usize>, engines_arg: Option<&Vec<S
     targets.dedup();
 
     let mut base_cfg = engine_cfg(&cfg);
-    base_cfg.tavily_key = data_dir.as_ref().and_then(|d| read_secrets(d).get("search.tavily").cloned());
+    base_cfg.tavily_key = data_dir
+        .as_ref()
+        .and_then(|d| read_secrets(d).get("search.tavily").cloned());
     let per_engine = count;
 
     let mut raw: Vec<(String, Vec<Value>)> = Vec::new();
@@ -998,7 +1250,12 @@ pub fn run_multi(query: &str, max_arg: Option<usize>, engines_arg: Option<&Vec<S
     let mut seq = 0usize;
     for (engine, results) in raw {
         for r in results {
-            let url = r.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let url = r
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if url.is_empty() {
                 continue;
             }
@@ -1007,7 +1264,12 @@ pub fn run_multi(query: &str, max_arg: Option<usize>, engines_arg: Option<&Vec<S
                 if !m.seen.contains(&engine) {
                     m.seen.push(engine.clone());
                 }
-                if m.source.get("snippet").and_then(Value::as_str).map(|s| s.is_empty()).unwrap_or(true) {
+                if m.source
+                    .get("snippet")
+                    .and_then(Value::as_str)
+                    .map(|s| s.is_empty())
+                    .unwrap_or(true)
+                {
                     if let Some(s) = r.get("snippet") {
                         m.source["snippet"] = s.clone();
                     }
@@ -1015,7 +1277,11 @@ pub fn run_multi(query: &str, max_arg: Option<usize>, engines_arg: Option<&Vec<S
             } else {
                 map.push((
                     key,
-                    Merged { source: r.clone(), seen: vec![engine.clone()], order: seq },
+                    Merged {
+                        source: r.clone(),
+                        seen: vec![engine.clone()],
+                        order: seq,
+                    },
                 ));
                 seq += 1;
             }
@@ -1058,7 +1324,10 @@ fn absolutize_links(md: &str, base: &str) -> String {
         LazyLock::new(|| regex::Regex::new(r"\]\((/[^)\s]+|[^)\s:/][^)\s]*)\)").unwrap());
     let base_root = {
         let scheme_end = base.find("://").map(|i| i + 3).unwrap_or(0);
-        let host_end = base[scheme_end..].find('/').map(|i| scheme_end + i).unwrap_or(base.len());
+        let host_end = base[scheme_end..]
+            .find('/')
+            .map(|i| scheme_end + i)
+            .unwrap_or(base.len());
         &base[..host_end]
     };
     let out = LINK_RE.replace_all(md, |caps: &regex::Captures| {
@@ -1074,14 +1343,17 @@ fn absolutize_links(md: &str, base: &str) -> String {
 }
 
 fn strip_tracking(url: &str) -> String {
-    let Some(qpos) = url.find('?') else { return url.to_string() };
+    let Some(qpos) = url.find('?') else {
+        return url.to_string();
+    };
     let (base, query) = url.split_at(qpos);
     let query = &query[1..];
     let kept: Vec<&str> = query
         .split('&')
         .filter(|p| {
             let name = p.split('=').next().unwrap_or("");
-            !(name.starts_with("utm_") || matches!(name, "gclid" | "fbclid" | "mc_eid" | "igshid" | "spm"))
+            !(name.starts_with("utm_")
+                || matches!(name, "gclid" | "fbclid" | "mc_eid" | "igshid" | "spm"))
         })
         .collect();
     if kept.is_empty() {
@@ -1094,19 +1366,28 @@ fn strip_tracking(url: &str) -> String {
 pub fn run_fetch(url: &str, max_chars_arg: Option<usize>) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let enabled = setting_get(conn, "global", K_WEBFETCH).map(|v| v != "0").unwrap_or(true);
-    let timeout: u64 = setting_get(conn, "global", K_TIMEOUT).and_then(|v| v.parse().ok()).unwrap_or(20);
+    let enabled = setting_get(conn, "global", K_WEBFETCH)
+        .map(|v| v != "0")
+        .unwrap_or(true);
+    let timeout: u64 = setting_get(conn, "global", K_TIMEOUT)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
     drop(guard);
     if !enabled {
         return Err("网页抓取已在设置中关闭".into());
     }
-    let max_chars = max_chars_arg.map(|v| v.clamp(500, 200_000)).unwrap_or(20_000);
+    let max_chars = max_chars_arg
+        .map(|v| v.clamp(500, 200_000))
+        .unwrap_or(20_000);
     let raw = fetch_bytes(url, timeout, 8 * 1024 * 1024, ACCEPT_LANG)?;
     let ctype = raw.content_type.to_ascii_lowercase();
     let body = decode_body(&raw.content_type, &raw.body);
 
     // RSS / Atom / JSON / 纯文本：原样
-    let is_xml = ctype.contains("xml") || ctype.contains("rss") || body.trim_start().starts_with("<?xml") || body.trim_start().starts_with("<rss");
+    let is_xml = ctype.contains("xml")
+        || ctype.contains("rss")
+        || body.trim_start().starts_with("<?xml")
+        || body.trim_start().starts_with("<rss");
     let content = if is_xml {
         body
     } else if ctype.contains("json") {
@@ -1164,20 +1445,33 @@ fn platform_github(query: &str, max: usize, timeout: u64) -> Result<Vec<Value>, 
         max
     );
     let raw = fetch_bytes(&url, timeout, 4 * 1024 * 1024, ACCEPT_LANG)?;
-    let v: Value = serde_json::from_slice(&raw.body).map_err(|e| format!("GitHub 响应无法解析：{e}"))?;
-    let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let v: Value =
+        serde_json::from_slice(&raw.body).map_err(|e| format!("GitHub 响应无法解析：{e}"))?;
+    let items = v
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     Ok(items
         .into_iter()
         .map(|it| {
             let desc = it.get("description").and_then(Value::as_str).unwrap_or("");
-            let stars = it.get("stargazers_count").and_then(Value::as_i64).unwrap_or(0);
+            let stars = it
+                .get("stargazers_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             json!({
                 "title": it.get("full_name").and_then(Value::as_str).unwrap_or(""),
                 "url": it.get("html_url").and_then(Value::as_str).unwrap_or(""),
                 "snippet": truncate_chars(&format!("{desc} ⭐{stars}"), 300),
             })
         })
-        .filter(|r| r.get("url").and_then(Value::as_str).map(|u| !u.is_empty()).unwrap_or(false))
+        .filter(|r| {
+            r.get("url")
+                .and_then(Value::as_str)
+                .map(|u| !u.is_empty())
+                .unwrap_or(false)
+        })
         .collect())
 }
 
@@ -1188,15 +1482,28 @@ fn platform_hn(query: &str, max: usize, timeout: u64) -> Result<Vec<Value>, Stri
         max
     );
     let raw = fetch_bytes(&url, timeout, 4 * 1024 * 1024, ACCEPT_LANG)?;
-    let v: Value = serde_json::from_slice(&raw.body).map_err(|e| format!("HN 响应无法解析：{e}"))?;
-    let hits = v.get("hits").and_then(Value::as_array).cloned().unwrap_or_default();
+    let v: Value =
+        serde_json::from_slice(&raw.body).map_err(|e| format!("HN 响应无法解析：{e}"))?;
+    let hits = v
+        .get("hits")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     Ok(hits
         .into_iter()
         .map(|h| {
-            let title = h.get("title").or_else(|| h.get("story_title")).and_then(Value::as_str).unwrap_or("");
+            let title = h
+                .get("title")
+                .or_else(|| h.get("story_title"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let ext = h.get("url").and_then(Value::as_str).unwrap_or("");
             let obj_id = h.get("objectID").and_then(Value::as_str).unwrap_or("");
-            let url = if !ext.is_empty() { ext.to_string() } else { format!("https://news.ycombinator.com/item?id={obj_id}") };
+            let url = if !ext.is_empty() {
+                ext.to_string()
+            } else {
+                format!("https://news.ycombinator.com/item?id={obj_id}")
+            };
             let points = h.get("points").and_then(Value::as_i64).unwrap_or(0);
             json!({
                 "title": title,
@@ -1204,7 +1511,12 @@ fn platform_hn(query: &str, max: usize, timeout: u64) -> Result<Vec<Value>, Stri
                 "snippet": truncate_chars(&format!("HN · {points} points"), 300),
             })
         })
-        .filter(|r| !r.get("title").and_then(Value::as_str).unwrap_or("").is_empty())
+        .filter(|r| {
+            !r.get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty()
+        })
         .collect())
 }
 
@@ -1215,8 +1527,13 @@ fn platform_stackoverflow(query: &str, max: usize, timeout: u64) -> Result<Vec<V
         max
     );
     let raw = fetch_bytes(&url, timeout, 4 * 1024 * 1024, ACCEPT_LANG)?;
-    let v: Value = serde_json::from_slice(&raw.body).map_err(|e| format!("Stack Overflow 响应无法解析：{e}"))?;
-    let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let v: Value = serde_json::from_slice(&raw.body)
+        .map_err(|e| format!("Stack Overflow 响应无法解析：{e}"))?;
+    let items = v
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     Ok(items
         .into_iter()
         .map(|it| {
@@ -1243,14 +1560,20 @@ pub const PLATFORMS: &[(&str, &str)] = &[
 pub fn run_platform(platform: &str, query: &str, max_arg: Option<usize>) -> Result<Value, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let timeout: u64 = setting_get(conn, "global", K_TIMEOUT).and_then(|v| v.parse().ok()).unwrap_or(20);
+    let timeout: u64 = setting_get(conn, "global", K_TIMEOUT)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
     drop(guard);
     let max = max_arg.map(|m| m.clamp(1, 10)).unwrap_or(5);
     let sources = match platform {
         "github" => platform_github(query, max, timeout),
         "hn" => platform_hn(query, max, timeout),
         "stackoverflow" => platform_stackoverflow(query, max, timeout),
-        other => return Err(format!("不支持的平台：{other}（支持：github、hn、stackoverflow）")),
+        other => {
+            return Err(format!(
+                "不支持的平台：{other}（支持：github、hn、stackoverflow）"
+            ))
+        }
     }?;
     if sources.is_empty() {
         return Err(format!("{platform} 未返回结果（可能查询过窄或上游限流）"));
@@ -1266,14 +1589,22 @@ pub fn run_platform(platform: &str, query: &str, max_arg: Option<usize>) -> Resu
 
 // ---------- 视频搜索 ----------
 
-pub fn run_video(query: &str, source_arg: Option<&str>, max_arg: Option<usize>) -> Result<Value, String> {
+pub fn run_video(
+    query: &str,
+    source_arg: Option<&str>,
+    max_arg: Option<usize>,
+) -> Result<Value, String> {
     let max = max_arg.map(|m| m.clamp(1, 10)).unwrap_or(5);
     let primary = source_arg.unwrap_or("bing");
     let sites = "site:youtube.com OR site:vimeo.com OR site:bilibili.com";
     let q = format!("{query} {sites}");
     let mut note_parts: Vec<String> = Vec::new();
     let mut sources: Vec<Value> = Vec::new();
-    let order: Vec<&str> = if primary == "ddg" { vec!["ddg", "bing"] } else { vec!["bing", "ddg"] };
+    let order: Vec<&str> = if primary == "ddg" {
+        vec!["ddg", "bing"]
+    } else {
+        vec!["bing", "ddg"]
+    };
     for eng in order {
         let r = match eng {
             "ddg" => engine_ddg(&q, max, 20, None),
@@ -1306,12 +1637,20 @@ pub fn run_video(query: &str, source_arg: Option<&str>, max_arg: Option<usize>) 
 // ---------- 引擎测试 ----------
 
 #[derive(Default)]
-struct EngineTestSlots { active: std::collections::BTreeSet<String> }
+struct EngineTestSlots {
+    active: std::collections::BTreeSet<String>,
+}
 impl EngineTestSlots {
     fn reserve(&mut self, engine: &str) -> Result<(), String> {
-        if !ALL_ENGINES.contains(&engine) { return Err("未知搜索引擎".into()); }
-        if self.active.contains(engine) { return Err("该引擎正在测试，请等待本次结果".into()); }
-        if self.active.len() >= 2 { return Err("已有两个引擎正在测试，请稍后重试".into()); }
+        if !ALL_ENGINES.contains(&engine) {
+            return Err("未知搜索引擎".into());
+        }
+        if self.active.contains(engine) {
+            return Err("该引擎正在测试，请等待本次结果".into());
+        }
+        if self.active.len() >= 2 {
+            return Err("已有两个引擎正在测试，请稍后重试".into());
+        }
         self.active.insert(engine.to_string());
         Ok(())
     }
@@ -1320,24 +1659,42 @@ fn engine_test_slots() -> &'static Mutex<EngineTestSlots> {
     static SLOTS: OnceLock<Mutex<EngineTestSlots>> = OnceLock::new();
     SLOTS.get_or_init(|| Mutex::new(EngineTestSlots::default()))
 }
-pub(crate) struct EngineTestPermit { engine: String }
+pub(crate) struct EngineTestPermit {
+    engine: String,
+}
 impl Drop for EngineTestPermit {
-    fn drop(&mut self) { if let Ok(mut slots) = engine_test_slots().lock() { slots.active.remove(&self.engine); } }
+    fn drop(&mut self) {
+        if let Ok(mut slots) = engine_test_slots().lock() {
+            slots.active.remove(&self.engine);
+        }
+    }
 }
 pub(crate) fn reserve_engine_test(engine: &str) -> Result<EngineTestPermit, String> {
-    engine_test_slots().lock().map_err(|_| "搜索测试状态不可用".to_string())?.reserve(engine)?;
-    Ok(EngineTestPermit { engine: engine.to_string() })
+    engine_test_slots()
+        .lock()
+        .map_err(|_| "搜索测试状态不可用".to_string())?
+        .reserve(engine)?;
+    Ok(EngineTestPermit {
+        engine: engine.to_string(),
+    })
 }
 
 // 只对当前阻塞测试线程设置总预算，重定向不能每跳重新获得完整超时。
 thread_local! { static TEST_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; }
 struct TestDeadline;
-impl Drop for TestDeadline { fn drop(&mut self) { TEST_DEADLINE.with(|deadline| deadline.set(None)); } }
+impl Drop for TestDeadline {
+    fn drop(&mut self) {
+        TEST_DEADLINE.with(|deadline| deadline.set(None));
+    }
+}
 fn request_budget(timeout: u64) -> Result<Duration, String> {
     let normal = Duration::from_secs(timeout.max(3));
     TEST_DEADLINE.with(|deadline| match deadline.get() {
-        Some(end) => end.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
-            .map(|left| left.min(normal)).ok_or_else(|| "搜索测试已超时".to_string()),
+        Some(end) => end
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .map(|left| left.min(normal))
+            .ok_or_else(|| "搜索测试已超时".to_string()),
         None => Ok(normal),
     })
 }
@@ -1350,16 +1707,27 @@ pub fn test_engine(engine: &str) -> Value {
     let mut tavily_key = None;
     if let Ok(guard) = db::conn() {
         if let Some(conn) = guard.as_ref() {
-            timeout = setting_get(conn, "global", K_TIMEOUT).and_then(|v| v.parse().ok()).unwrap_or(20);
+            timeout = setting_get(conn, "global", K_TIMEOUT)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(20);
             market = setting_get(conn, "global", K_MARKET).unwrap_or_else(|| "zh-CN".into());
-            tavily_base = setting_get(conn, "global", "search.web.tavily.baseUrl").unwrap_or_else(|| "https://api.tavily.com".into());
-            tavily_key = data_root(conn).ok().and_then(|d| read_secrets(&d).get("search.tavily").cloned());
+            tavily_base = setting_get(conn, "global", "search.web.tavily.baseUrl")
+                .unwrap_or_else(|| "https://api.tavily.com".into());
+            tavily_key = data_root(conn)
+                .ok()
+                .and_then(|d| read_secrets(&d).get("search.tavily").cloned());
         }
     }
     timeout = timeout.clamp(3, 120);
-    TEST_DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + Duration::from_secs(timeout))));
+    TEST_DEADLINE
+        .with(|deadline| deadline.set(Some(Instant::now() + Duration::from_secs(timeout))));
     let _deadline = TestDeadline;
-    let cfg = EngineCfg { timeout, market, tavily_base, tavily_key };
+    let cfg = EngineCfg {
+        timeout,
+        market,
+        tavily_base,
+        tavily_key,
+    };
     let started = now_ms();
     match run_engine(engine, query, 5, None, &cfg) {
         Ok(results) => json!({
@@ -1386,7 +1754,10 @@ pub fn config_snapshot() -> Result<Value, String> {
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut cfg = read_config(conn);
     cfg["allEngines"] = json!(ALL_ENGINES);
-    cfg["platforms"] = json!(PLATFORMS.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>());
+    cfg["platforms"] = json!(PLATFORMS
+        .iter()
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect::<Vec<_>>());
     Ok(cfg)
 }
 
@@ -1404,11 +1775,18 @@ pub fn config_save(
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     if let Some(list) = engines {
-        let cleaned: Vec<String> = list.into_iter().filter(|e| ALL_ENGINES.contains(&e.as_str())).collect();
+        let cleaned: Vec<String> = list
+            .into_iter()
+            .filter(|e| ALL_ENGINES.contains(&e.as_str()))
+            .collect();
         let json_v = serde_json::to_string(&cleaned).map_err(|e| e.to_string())?;
         setting_set(conn, "global", K_ENGINES, &json_v)?;
     }
-    if let Some(base) = tavily_base_url.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+    if let Some(base) = tavily_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
         setting_set(conn, "global", "search.web.tavily.baseUrl", base)?;
     }
     if let Some(t) = timeout_sec {
@@ -1420,11 +1798,23 @@ pub fn config_save(
     if let Some(c) = cache_ttl_min {
         setting_set(conn, "global", K_CACHE_TTL, &c.clamp(0, 5).to_string())?;
     }
-    if let Some(s) = safe_search.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        let v = if matches!(s, "off" | "moderate" | "strict") { s } else { "off" };
+    if let Some(s) = safe_search
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let v = if matches!(s, "off" | "moderate" | "strict") {
+            s
+        } else {
+            "off"
+        };
         setting_set(conn, "global", K_SAFE, v)?;
     }
-    if let Some(m) = bing_market.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+    if let Some(m) = bing_market
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
         setting_set(conn, "global", K_MARKET, m)?;
     }
     if let Some(b) = web_fetch_enabled {
@@ -1459,14 +1849,25 @@ mod tests {
     }
     #[test]
     fn engine_test_budget_is_shared_across_requests() {
-        super::TEST_DEADLINE.with(|d| d.set(Some(std::time::Instant::now() + std::time::Duration::from_millis(80))));
+        super::TEST_DEADLINE.with(|d| {
+            d.set(Some(
+                std::time::Instant::now() + std::time::Duration::from_millis(80),
+            ))
+        });
         let _guard = super::TestDeadline;
         let first = super::request_budget(20).unwrap();
         assert!(first <= std::time::Duration::from_millis(80));
-        super::TEST_DEADLINE.with(|d| d.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(1))));
+        super::TEST_DEADLINE.with(|d| {
+            d.set(Some(
+                std::time::Instant::now() - std::time::Duration::from_millis(1),
+            ))
+        });
         assert!(super::request_budget(20).is_err());
         drop(_guard);
-        assert_eq!(super::request_budget(20).unwrap(), std::time::Duration::from_secs(20));
+        assert_eq!(
+            super::request_budget(20).unwrap(),
+            std::time::Duration::from_secs(20)
+        );
     }
     #[test]
     fn engine_test_permit_releases_after_error() {
@@ -1483,14 +1884,20 @@ mod tests {
         assert_eq!(parse_time_range(&json!("week")).unwrap().days, Some(7.0));
         assert_eq!(parse_time_range(&json!("12h")).unwrap().days, Some(0.5));
         assert_eq!(parse_time_range(&json!("2mo")).unwrap().days, Some(60.0));
-        assert!(parse_time_range(&json!("2026-07-01")).unwrap().after.is_some());
+        assert!(parse_time_range(&json!("2026-07-01"))
+            .unwrap()
+            .after
+            .is_some());
         assert!(parse_time_range(&json!("bogus")).is_none());
         assert!(parse_time_range(&json!(null)).is_none());
     }
 
     #[test]
     fn failure_classes() {
-        assert_eq!(classify("HTTP 429 too many requests"), FailureClass::Transient);
+        assert_eq!(
+            classify("HTTP 429 too many requests"),
+            FailureClass::Transient
+        );
         assert_eq!(classify("quota exceeded"), FailureClass::Quota);
         assert_eq!(classify("invalid api key 401"), FailureClass::Auth);
         assert_eq!(classify("captcha challenge"), FailureClass::BotWall);
@@ -1524,8 +1931,14 @@ mod tests {
 
     #[test]
     fn normalize_and_tracking() {
-        assert_eq!(normalize_url("HTTPS://Example.com/A/"), "https://example.com/A");
-        assert_eq!(strip_tracking("https://x.com/p?utm_source=a&id=3&gclid=z"), "https://x.com/p?id=3");
+        assert_eq!(
+            normalize_url("HTTPS://Example.com/A/"),
+            "https://example.com/A"
+        );
+        assert_eq!(
+            strip_tracking("https://x.com/p?utm_source=a&id=3&gclid=z"),
+            "https://x.com/p?id=3"
+        );
     }
 
     #[test]
@@ -1560,7 +1973,9 @@ mod tests {
 
     #[test]
     fn relevance_guard() {
-        let results = vec![json!({"title":"Rust 编程语言","snippet":"Rust 官方","url":"https://rust-lang.org"})];
+        let results = vec![
+            json!({"title":"Rust 编程语言","snippet":"Rust 官方","url":"https://rust-lang.org"}),
+        ];
         assert!(looks_relevant("Rust 编程", &results));
         let off = vec![json!({"title":"今日天气","snippet":"晴天","url":"https://weather.com"})];
         assert!(!looks_relevant("量子计算论文", &off));
@@ -1573,13 +1988,19 @@ mod tests {
         for invalid in ["%中", "%a中", "%", "%2", "%GG", "中文%2G"] {
             assert_eq!(percent_decode(invalid), invalid);
         }
-        assert_eq!(decode_ddg_url("//duckduckgo.com/l/?uddg=https%3A%2F%2Fx.com"), "https://x.com");
+        assert_eq!(
+            decode_ddg_url("//duckduckgo.com/l/?uddg=https%3A%2F%2Fx.com"),
+            "https://x.com"
+        );
         assert_eq!(decode_ddg_url("https://plain.com"), "https://plain.com");
     }
 
     #[test]
     fn strip_tags_and_entities() {
-        assert_eq!(strip_tags("<b>Hello</b> &amp; <i>world</i>"), "Hello & world");
+        assert_eq!(
+            strip_tags("<b>Hello</b> &amp; <i>world</i>"),
+            "Hello & world"
+        );
     }
 
     #[test]

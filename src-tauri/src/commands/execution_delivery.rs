@@ -354,15 +354,21 @@ pub(super) fn read_sealed_artifact(
     {
         return Err("ARTIFACT_MANIFEST_MISMATCH".into());
     }
-    let entry = manifest.files.iter().find(|entry| entry.relative_uri == relative)
+    let entry = manifest
+        .files
+        .iter()
+        .find(|entry| entry.relative_uri == relative)
         .ok_or("ARTIFACT_NOT_SEALED")?;
     if entry.bytes > limit {
         return Err("ARTIFACT_FILE_BUDGET_EXCEEDED".into());
     }
     let path = checked_path(root, relative)?;
     let mut bytes = Vec::new();
-    fs::File::open(path).map_err(|e| e.to_string())?.take(limit + 1)
-        .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() as u64 != entry.bytes || hash(&bytes) != entry.sha256 {
         return Err("ARTIFACT_VERSION_CHANGED_OR_MANIFEST_TAMPERED".into());
     }
@@ -3226,73 +3232,209 @@ AC-STORY-001-01: observable result
 /// Runtime-safe package authority. Reuses the execution owner's resolver and
 /// coverage/source validator; the queued-only confirmation UI is not a gate
 /// for a running consumer. No execution.rs target change is required.
-pub(crate) fn publication_consumer_package(conn:&Connection,project:&str,task:&str)->Result<(String,i64),String>{
- let task=super::read_task(conn,project,task)?;
- if task.stop_pending||task.final_blocked{return Err("CONSUMER_PLAN_STALE".into())}
- let package=super::current_confirmed_task_package(conn,&task).map_err(|_|"CONSUMER_PLAN_STALE")?;
- super::authority::validate_package(conn,project,&package.id,package.revision).map_err(|_|"CONSUMER_SOURCE_CHANGED")?;
- Ok((package.id,package.revision))
+pub(crate) fn publication_consumer_package(
+    conn: &Connection,
+    project: &str,
+    task: &str,
+) -> Result<(String, i64), String> {
+    let task = super::read_task(conn, project, task)?;
+    if task.stop_pending || task.final_blocked {
+        return Err("CONSUMER_PLAN_STALE".into());
+    }
+    let package =
+        super::current_confirmed_task_package(conn, &task).map_err(|_| "CONSUMER_PLAN_STALE")?;
+    super::authority::validate_package(conn, project, &package.id, package.revision)
+        .map_err(|_| "CONSUMER_SOURCE_CHANGED")?;
+    Ok((package.id, package.revision))
 }
 
-pub(crate) fn publication_commit_fence(conn:&Connection,r:&VerifiedArtifactRevision)->Result<(),String>{
- let (context,_,exit,unknown)=current_snapshot(conn,&r.context.project_id,&r.context.task_id)?;
- if context!=r.context||exit!=Some(0)||unknown{return Err("PUBLICATION_PREVIEW_CHANGED".into())}
- let valid:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM execution_task t JOIN execution_plan p ON p.projectId=t.projectId AND p.taskId=t.id JOIN execution_plan_authorization a ON a.projectId=p.projectId AND a.planHash=p.planHash WHERE t.projectId=?1 AND t.id=?2 AND t.currentAttemptId=?3 AND t.fencingToken=?4 AND t.status='succeeded' AND t.stopPending=0 AND p.planHash=?5 AND a.revokedAt IS NULL AND (a.expiresAt IS NULL OR a.expiresAt>?6) AND length(a.actorRef)>0 AND length(a.source)>0 AND length(a.scope)>0 AND p.planHash=(SELECT planHash FROM execution_plan WHERE projectId=t.projectId AND taskId=t.id ORDER BY createdAt DESC,rowid DESC LIMIT 1))",params![context.project_id,context.task_id,context.attempt_id,context.task_fence,context.plan_hash,crate::models::now_ms()],|row|row.get(0)).map_err(|e|e.to_string())?;
- if !valid{return Err("PUBLICATION_PREVIEW_CHANGED".into())}Ok(())
+pub(crate) fn publication_commit_fence(
+    conn: &Connection,
+    r: &VerifiedArtifactRevision,
+) -> Result<(), String> {
+    let (context, _, exit, unknown) =
+        current_snapshot(conn, &r.context.project_id, &r.context.task_id)?;
+    if context != r.context || exit != Some(0) || unknown {
+        return Err("PUBLICATION_PREVIEW_CHANGED".into());
+    }
+    let valid:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM execution_task t JOIN execution_plan p ON p.projectId=t.projectId AND p.taskId=t.id JOIN execution_plan_authorization a ON a.projectId=p.projectId AND a.planHash=p.planHash WHERE t.projectId=?1 AND t.id=?2 AND t.currentAttemptId=?3 AND t.fencingToken=?4 AND t.status='succeeded' AND t.stopPending=0 AND p.planHash=?5 AND a.revokedAt IS NULL AND (a.expiresAt IS NULL OR a.expiresAt>?6) AND length(a.actorRef)>0 AND length(a.source)>0 AND length(a.scope)>0 AND p.planHash=(SELECT planHash FROM execution_plan WHERE projectId=t.projectId AND taskId=t.id ORDER BY createdAt DESC,rowid DESC LIMIT 1))",params![context.project_id,context.task_id,context.attempt_id,context.task_fence,context.plan_hash,crate::models::now_ms()],|row|row.get(0)).map_err(|e|e.to_string())?;
+    if !valid {
+        return Err("PUBLICATION_PREVIEW_CHANGED".into());
+    }
+    Ok(())
 }
 
 /// FEAT020 publication export. Invoked only by publication service after a
 /// trusted binding. All proof roles come from the current assessed denominator.
 pub(crate) fn publication_source_bundle(
-    conn:&Connection,project:&str,task:&str,key:&str,
-) -> Result<(VerifiedArtifactRevision,String,String,String,Vec<(crate::commands::execution_artifact_publications::ArchiveRole,String,Vec<u8>)>,Vec<String>),String> {
- use crate::commands::execution_artifact_publications::{ArchiveRole,source_bytes};
- let revision=resolve_verified_artifact(conn,project,task,key,None)?;
- let (context,artifacts,exit,unknown)=current_snapshot(conn,project,task)?;
- let assessment=assess_current(conn,&context,&artifacts,exit,unknown)?;
- if !assessment.technical_ready{return Err("PUBLICATION_PROOF_INCOMPLETE".into())}
- let (feature,batch):(String,String)=conn.query_row("SELECT featureId,batchId FROM execution_task WHERE projectId=?1 AND id=?2",params![project,task],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
- let package_hash:String=conn.query_row("SELECT packageHash FROM execution_work_package WHERE projectId=?1 AND id=?2 AND revision=?3",params![project,context.package_id,context.package_revision],|r|r.get(0)).map_err(|e|e.to_string())?;
- let root=super::authority::project_root(conn,project)?;let live=crate::commands::projects::compile_feature_manifest(&root,&feature)?;
- if !live.complete||!live.ready||live.manifest_hash!=context.source_manifest_hash{return Err("PUBLICATION_PREVIEW_CHANGED".into())}
- let mut files=Vec::new();let mut total=0u64;
- let mut push=|role:ArchiveRole,uri:String,bytes:Vec<u8>|->Result<(),String>{total=total.checked_add(bytes.len() as u64).ok_or("PUBLICATION_RESOURCE_BUDGET")?;if bytes.len() as u64>MAX_FILE||total>MAX_TOTAL||files.len()>=MAX_ARTIFACT_FILES{return Err("PUBLICATION_RESOURCE_BUDGET".into())}files.push((role,uri,bytes));Ok(())};
- let bytes=source_bytes(Path::new(&artifacts.root_uri),&revision.file.relative_uri)?;
- if hash(&bytes)!=revision.file.sha256||bytes.len() as u64!=revision.file.bytes{return Err("PUBLICATION_PREVIEW_CHANGED".into())}
- push(ArchiveRole::Artifact,revision.file.relative_uri.clone(),bytes)?;
- for source in &live.frozen_sources {
-  let bytes=source_bytes(&root,&source.relative_uri)?;
-  if crate::commands::projects::document_hash(std::str::from_utf8(&bytes).map_err(|_|"PUBLICATION_SOURCE_ENCODING")?)!=source.source_hash{return Err("PUBLICATION_PREVIEW_CHANGED".into())}
-  push(ArchiveRole::SourceProof,format!(".publication/source/{}",source.relative_uri),bytes)?;
- }
- push(ArchiveRole::SourceProof,".publication/source/manifest.json".into(),serde_json::to_vec(&live).map_err(|e|e.to_string())?)?;
- let mut evidence_ids=std::collections::BTreeSet::new();
- for obligation in &assessment.obligations {if obligation.applicability=="required" {for id in &obligation.evidence_ids{evidence_ids.insert(id.clone());}}}
- let (outcome,review_ids,blockers)=evidence_for(conn,&context,&artifacts,FINAL_REVIEW,"review:final-diff")?;
- if outcome!="passed"||review_ids.is_empty()||!blockers.is_empty(){return Err("PUBLICATION_PROOF_INCOMPLETE".into())}
- for id in &review_ids{evidence_ids.insert(id.clone());}
- let mut references=Vec::new();
- for id in evidence_ids {
-  let text:String=conn.query_row("SELECT payloadJson FROM execution_delivery_evidence WHERE projectId=?1 AND taskId=?2 AND bindingHash=?3 AND id=?4 AND outcome='passed'",params![project,task,assessment.binding_hash,id],|r|r.get(0)).map_err(|_|"PUBLICATION_PROOF_INCOMPLETE")?;
-  let proof:EvidencePayload=serde_json::from_str(&text).map_err(|_|"PUBLICATION_PROOF_INCOMPLETE")?;validate_payload(&proof,&artifacts)?;
-  let role=if review_ids.contains(&id){ArchiveRole::FinalReview}else{ArchiveRole::VerificationProof};
-  let mut count=0usize;for f in proof.files.iter().chain(&proof.design_files).chain(&proof.software_files) {
-   let bytes=source_bytes(Path::new(&artifacts.root_uri),&f.relative_uri)?;
-   if hash(&bytes)!=f.sha256||bytes.len() as u64!=f.bytes{return Err("PUBLICATION_PROOF_INCOMPLETE".into())}
-   push(role,format!(".publication/proof/{}/{count}/{}",hash(id.as_bytes()).trim_start_matches("sha256:"),f.relative_uri),bytes)?;count+=1;
-  }
-  push(role,format!(".publication/proof/{}/receipt.json",hash(id.as_bytes()).trim_start_matches("sha256:")),text.into_bytes())?;
-  references.push(id);
- }
- push(ArchiveRole::VerificationProof,".publication/proof/assessment.json".into(),serde_json::to_vec(&assessment).map_err(|e|e.to_string())?)?;
- // Complete diff belongs to final review and is required independently of a
- // reviewer's short summary; never publish only the favorable proof subset.
- let patch=source_bytes(Path::new(&artifacts.root_uri),CHANGES_PATCH)?;
- if artifacts.workspace_revision.as_ref().is_none_or(|w|w.tracked_patch_hash!=hash(&patch)){return Err("PUBLICATION_PROOF_INCOMPLETE".into())}
- push(ArchiveRole::FinalReview,".publication/review/changes.patch".into(),patch)?;
- let fresh=resolve_verified_artifact(conn,project,task,key,Some(&revision.revision_id))?;
- if fresh!=revision{return Err("PUBLICATION_PREVIEW_CHANGED".into())}
- Ok((revision,feature,batch,package_hash,files,references))
+    conn: &Connection,
+    project: &str,
+    task: &str,
+    key: &str,
+) -> Result<
+    (
+        VerifiedArtifactRevision,
+        String,
+        String,
+        String,
+        Vec<(
+            crate::commands::execution_artifact_publications::ArchiveRole,
+            String,
+            Vec<u8>,
+        )>,
+        Vec<String>,
+    ),
+    String,
+> {
+    use crate::commands::execution_artifact_publications::{source_bytes, ArchiveRole};
+    let revision = resolve_verified_artifact(conn, project, task, key, None)?;
+    let (context, artifacts, exit, unknown) = current_snapshot(conn, project, task)?;
+    let assessment = assess_current(conn, &context, &artifacts, exit, unknown)?;
+    if !assessment.technical_ready {
+        return Err("PUBLICATION_PROOF_INCOMPLETE".into());
+    }
+    let (feature, batch): (String, String) = conn
+        .query_row(
+            "SELECT featureId,batchId FROM execution_task WHERE projectId=?1 AND id=?2",
+            params![project, task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let package_hash:String=conn.query_row("SELECT packageHash FROM execution_work_package WHERE projectId=?1 AND id=?2 AND revision=?3",params![project,context.package_id,context.package_revision],|r|r.get(0)).map_err(|e|e.to_string())?;
+    let root = super::authority::project_root(conn, project)?;
+    let live = crate::commands::projects::compile_feature_manifest(&root, &feature)?;
+    if !live.complete || !live.ready || live.manifest_hash != context.source_manifest_hash {
+        return Err("PUBLICATION_PREVIEW_CHANGED".into());
+    }
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let mut push = |role: ArchiveRole, uri: String, bytes: Vec<u8>| -> Result<(), String> {
+        total = total
+            .checked_add(bytes.len() as u64)
+            .ok_or("PUBLICATION_RESOURCE_BUDGET")?;
+        if bytes.len() as u64 > MAX_FILE || total > MAX_TOTAL || files.len() >= MAX_ARTIFACT_FILES {
+            return Err("PUBLICATION_RESOURCE_BUDGET".into());
+        }
+        files.push((role, uri, bytes));
+        Ok(())
+    };
+    let bytes = source_bytes(Path::new(&artifacts.root_uri), &revision.file.relative_uri)?;
+    if hash(&bytes) != revision.file.sha256 || bytes.len() as u64 != revision.file.bytes {
+        return Err("PUBLICATION_PREVIEW_CHANGED".into());
+    }
+    push(
+        ArchiveRole::Artifact,
+        revision.file.relative_uri.clone(),
+        bytes,
+    )?;
+    for source in &live.frozen_sources {
+        let bytes = source_bytes(&root, &source.relative_uri)?;
+        if crate::commands::projects::document_hash(
+            std::str::from_utf8(&bytes).map_err(|_| "PUBLICATION_SOURCE_ENCODING")?,
+        ) != source.source_hash
+        {
+            return Err("PUBLICATION_PREVIEW_CHANGED".into());
+        }
+        push(
+            ArchiveRole::SourceProof,
+            format!(".publication/source/{}", source.relative_uri),
+            bytes,
+        )?;
+    }
+    push(
+        ArchiveRole::SourceProof,
+        ".publication/source/manifest.json".into(),
+        serde_json::to_vec(&live).map_err(|e| e.to_string())?,
+    )?;
+    let mut evidence_ids = std::collections::BTreeSet::new();
+    for obligation in &assessment.obligations {
+        if obligation.applicability == "required" {
+            for id in &obligation.evidence_ids {
+                evidence_ids.insert(id.clone());
+            }
+        }
+    }
+    let (outcome, review_ids, blockers) = evidence_for(
+        conn,
+        &context,
+        &artifacts,
+        FINAL_REVIEW,
+        "review:final-diff",
+    )?;
+    if outcome != "passed" || review_ids.is_empty() || !blockers.is_empty() {
+        return Err("PUBLICATION_PROOF_INCOMPLETE".into());
+    }
+    for id in &review_ids {
+        evidence_ids.insert(id.clone());
+    }
+    let mut references = Vec::new();
+    for id in evidence_ids {
+        let text:String=conn.query_row("SELECT payloadJson FROM execution_delivery_evidence WHERE projectId=?1 AND taskId=?2 AND bindingHash=?3 AND id=?4 AND outcome='passed'",params![project,task,assessment.binding_hash,id],|r|r.get(0)).map_err(|_|"PUBLICATION_PROOF_INCOMPLETE")?;
+        let proof: EvidencePayload =
+            serde_json::from_str(&text).map_err(|_| "PUBLICATION_PROOF_INCOMPLETE")?;
+        validate_payload(&proof, &artifacts)?;
+        let role = if review_ids.contains(&id) {
+            ArchiveRole::FinalReview
+        } else {
+            ArchiveRole::VerificationProof
+        };
+        let mut count = 0usize;
+        for f in proof
+            .files
+            .iter()
+            .chain(&proof.design_files)
+            .chain(&proof.software_files)
+        {
+            let bytes = source_bytes(Path::new(&artifacts.root_uri), &f.relative_uri)?;
+            if hash(&bytes) != f.sha256 || bytes.len() as u64 != f.bytes {
+                return Err("PUBLICATION_PROOF_INCOMPLETE".into());
+            }
+            push(
+                role,
+                format!(
+                    ".publication/proof/{}/{count}/{}",
+                    hash(id.as_bytes()).trim_start_matches("sha256:"),
+                    f.relative_uri
+                ),
+                bytes,
+            )?;
+            count += 1;
+        }
+        push(
+            role,
+            format!(
+                ".publication/proof/{}/receipt.json",
+                hash(id.as_bytes()).trim_start_matches("sha256:")
+            ),
+            text.into_bytes(),
+        )?;
+        references.push(id);
+    }
+    push(
+        ArchiveRole::VerificationProof,
+        ".publication/proof/assessment.json".into(),
+        serde_json::to_vec(&assessment).map_err(|e| e.to_string())?,
+    )?;
+    // Complete diff belongs to final review and is required independently of a
+    // reviewer's short summary; never publish only the favorable proof subset.
+    let patch = source_bytes(Path::new(&artifacts.root_uri), CHANGES_PATCH)?;
+    if artifacts
+        .workspace_revision
+        .as_ref()
+        .is_none_or(|w| w.tracked_patch_hash != hash(&patch))
+    {
+        return Err("PUBLICATION_PROOF_INCOMPLETE".into());
+    }
+    push(
+        ArchiveRole::FinalReview,
+        ".publication/review/changes.patch".into(),
+        patch,
+    )?;
+    let fresh = resolve_verified_artifact(conn, project, task, key, Some(&revision.revision_id))?;
+    if fresh != revision {
+        return Err("PUBLICATION_PREVIEW_CHANGED".into());
+    }
+    Ok((revision, feature, batch, package_hash, files, references))
 }
 
 #[cfg(test)]

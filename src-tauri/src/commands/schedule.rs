@@ -38,7 +38,9 @@ fn valid_date(s: &str) -> bool {
     b.len() == 10
         && b[4] == b'-'
         && b[7] == b'-'
-        && b.iter().enumerate().all(|(i, c)| (i == 4 || i == 7) || c.is_ascii_digit())
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| (i == 4 || i == 7) || c.is_ascii_digit())
         && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
 }
 
@@ -126,7 +128,11 @@ fn row_todo(r: &rusqlite::Row) -> rusqlite::Result<ScheduleTodo> {
     })
 }
 
-pub(crate) fn list_events(conn: &Connection, from: &str, to: &str) -> Result<Vec<ScheduleEvent>, String> {
+pub(crate) fn list_events(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+) -> Result<Vec<ScheduleEvent>, String> {
     if !valid_date(from) || !valid_date(to) {
         return Err("日期格式无效".into());
     }
@@ -149,11 +155,18 @@ pub(crate) fn list_events(conn: &Connection, from: &str, to: &str) -> Result<Vec
     Ok(rows)
 }
 
-pub(crate) fn save_event(conn: &Connection, event: &ScheduleEvent) -> Result<ScheduleEvent, String> {
+pub(crate) fn save_event(
+    conn: &Connection,
+    event: &ScheduleEvent,
+) -> Result<ScheduleEvent, String> {
     validate_event(event)?;
     let now = chrono::Utc::now().timestamp_millis();
     let exists: bool = conn
-        .query_row("SELECT COUNT(*) FROM schedule_event WHERE id=?1 AND deletedAt IS NULL", [&event.id], |r| r.get::<_, i64>(0))
+        .query_row(
+            "SELECT COUNT(*) FROM schedule_event WHERE id=?1 AND deletedAt IS NULL",
+            [&event.id],
+            |r| r.get::<_, i64>(0),
+        )
         .map(|n| n > 0)
         .map_err(|e| e.to_string())?;
     if exists {
@@ -210,7 +223,11 @@ pub(crate) fn save_todo(conn: &Connection, todo: &ScheduleTodo) -> Result<Schedu
     validate_todo(todo)?;
     let now = chrono::Utc::now().timestamp_millis();
     let exists: bool = conn
-        .query_row("SELECT COUNT(*) FROM schedule_todo WHERE id=?1 AND deletedAt IS NULL", [&todo.id], |r| r.get::<_, i64>(0))
+        .query_row(
+            "SELECT COUNT(*) FROM schedule_todo WHERE id=?1 AND deletedAt IS NULL",
+            [&todo.id],
+            |r| r.get::<_, i64>(0),
+        )
         .map(|n| n > 0)
         .map_err(|e| e.to_string())?;
     if exists {
@@ -235,7 +252,10 @@ pub(crate) fn save_todo(conn: &Connection, todo: &ScheduleTodo) -> Result<Schedu
 pub(crate) fn delete_todo(conn: &Connection, id: &str) -> Result<(), String> {
     let now = chrono::Utc::now().timestamp_millis();
     let n = conn
-        .execute("UPDATE schedule_todo SET deletedAt=?2, updatedAt=?2 WHERE id=?1 AND deletedAt IS NULL", params![id, now])
+        .execute(
+            "UPDATE schedule_todo SET deletedAt=?2, updatedAt=?2 WHERE id=?1 AND deletedAt IS NULL",
+            params![id, now],
+        )
         .map_err(|e| e.to_string())?;
     if n == 0 {
         return Err("待办不存在或已删除".into());
@@ -285,9 +305,17 @@ mod tests {
 
     fn event(id: &str, start: &str, end: &str) -> ScheduleEvent {
         ScheduleEvent {
-            id: id.into(), title: "评审".into(), start_date: start.into(), end_date: end.into(),
-            all_day: true, start_time: "".into(), end_time: "".into(), note: "".into(),
-            color: "blue".into(), created_at: 1, updated_at: 1,
+            id: id.into(),
+            title: "评审".into(),
+            start_date: start.into(),
+            end_date: end.into(),
+            all_day: true,
+            start_time: "".into(),
+            end_time: "".into(),
+            note: "".into(),
+            color: "blue".into(),
+            created_at: 1,
+            updated_at: 1,
         }
     }
     fn setup() -> Connection {
@@ -316,9 +344,15 @@ mod tests {
         e.title = "  ".into();
         assert_eq!(save_event(&conn, &e).unwrap_err(), "请填写日程标题");
         // 日期倒置
-        assert_eq!(save_event(&conn, &event("a", "2026-11-26", "2026-11-20")).unwrap_err(), "结束日期不能早于开始日期");
+        assert_eq!(
+            save_event(&conn, &event("a", "2026-11-26", "2026-11-20")).unwrap_err(),
+            "结束日期不能早于开始日期"
+        );
         // 非法日期（格式对但不存在）
-        assert_eq!(save_event(&conn, &event("a", "2026-02-30", "2026-02-30")).unwrap_err(), "日期格式无效");
+        assert_eq!(
+            save_event(&conn, &event("a", "2026-02-30", "2026-02-30")).unwrap_err(),
+            "日期格式无效"
+        );
         // 非法颜色
         let mut c = event("a", "2026-11-24", "2026-11-24");
         c.color = "black".into();
@@ -328,7 +362,10 @@ mod tests {
         t.all_day = false;
         t.start_time = "10:00".into();
         t.end_time = "09:00".into();
-        assert_eq!(save_event(&conn, &t).unwrap_err(), "结束时间不能早于开始时间");
+        assert_eq!(
+            save_event(&conn, &t).unwrap_err(),
+            "结束时间不能早于开始时间"
+        );
         // 全天缺时间不允许（all_day=false 但时间为空）
         let mut t2 = event("a", "2026-11-24", "2026-11-24");
         t2.all_day = false;
@@ -346,10 +383,14 @@ mod tests {
         assert_eq!(nov.len(), 1);
         assert_eq!(nov[0].end_date, "2026-11-28");
         // 区间外取不到
-        assert!(list_events(&conn, "2026-12-10", "2026-12-20").unwrap().is_empty());
+        assert!(list_events(&conn, "2026-12-10", "2026-12-20")
+            .unwrap()
+            .is_empty());
         // 软删除后列表为空、再删除报不存在
         delete_event(&conn, "e1").unwrap();
-        assert!(list_events(&conn, "2026-10-26", "2026-12-06").unwrap().is_empty());
+        assert!(list_events(&conn, "2026-10-26", "2026-12-06")
+            .unwrap()
+            .is_empty());
         assert_eq!(delete_event(&conn, "e1").unwrap_err(), "日程不存在或已删除");
     }
 
@@ -357,9 +398,17 @@ mod tests {
     fn todo_validation_and_ordering() {
         let conn = setup();
         let mk = |id: &str, title: &str, done: bool| ScheduleTodo {
-            id: id.into(), date: "2026-11-24".into(), title: title.into(), done, created_at: 1, updated_at: 1,
+            id: id.into(),
+            date: "2026-11-24".into(),
+            title: title.into(),
+            done,
+            created_at: 1,
+            updated_at: 1,
         };
-        assert_eq!(save_todo(&conn, &mk("t", "", false)).unwrap_err(), "请填写待办内容");
+        assert_eq!(
+            save_todo(&conn, &mk("t", "", false)).unwrap_err(),
+            "请填写待办内容"
+        );
         save_todo(&conn, &mk("t1", "未完成", false)).unwrap();
         save_todo(&conn, &mk("t2", "已完成", true)).unwrap();
         let list = list_todos(&conn, "2026-11-24").unwrap();

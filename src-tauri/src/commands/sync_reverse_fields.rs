@@ -139,7 +139,9 @@ pub(crate) fn prepare_reviewed_fields(
 
     let staged = stage_targets(&input.project_id, &input.plan_id, &targets)?;
     let now = crate::models::now_ms();
-    let tx = conn.unchecked_transaction().map_err(|error| error.to_string())?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
     tx.execute(
         "INSERT INTO reverse_field_write_plan (projectId, planId, planHash, patchHash, state, revision, createdAt, updatedAt) VALUES (?1,?2,?3,?4,'prepared',0,?5,?5)",
         rusqlite::params![input.project_id, input.plan_id, input.plan_hash, patch_hash, now],
@@ -153,7 +155,8 @@ pub(crate) fn prepare_reviewed_fields(
         .map_err(|error| error.to_string())?;
     }
     tx.commit().map_err(|error| error.to_string())?;
-    read_plan(conn, &input.project_id, &input.plan_id)?.ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into())
+    read_plan(conn, &input.project_id, &input.plan_id)?
+        .ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into())
 }
 
 pub(crate) fn apply_reviewed_fields(
@@ -171,9 +174,7 @@ pub(crate) fn apply_reviewed_fields(
         "applied" => return Ok(plan),
         "prepared" | "ready" => (),
         "conflict" => return Err("REVERSE_FIELD_PLAN_CONFLICT".into()),
-        "applying" | "partial" | "unknown" => {
-            return Err("REVERSE_FIELD_RECONCILE_REQUIRED".into())
-        }
+        "applying" | "partial" | "unknown" => return Err("REVERSE_FIELD_RECONCILE_REQUIRED".into()),
         _ => return Err("REVERSE_FIELD_PLAN_STATE_INVALID".into()),
     }
 
@@ -188,7 +189,8 @@ pub(crate) fn apply_reviewed_fields(
             Err(error) => {
                 update_target_state(conn, project_id, plan_id, &target.target_id, "unknown")?;
                 update_plan_state(conn, project_id, plan_id, "unknown", Some(&error))?;
-                return read_plan(conn, project_id, plan_id)?.ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
+                return read_plan(conn, project_id, plan_id)?
+                    .ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
             }
         };
         let current = match read_document(&pinned) {
@@ -196,7 +198,8 @@ pub(crate) fn apply_reviewed_fields(
             Err(error) => {
                 update_target_state(conn, project_id, plan_id, &target.target_id, "unknown")?;
                 update_plan_state(conn, project_id, plan_id, "unknown", Some(&error))?;
-                return read_plan(conn, project_id, plan_id)?.ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
+                return read_plan(conn, project_id, plan_id)?
+                    .ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
             }
         };
         let actual_hash = crate::commands::projects::document_hash(&current);
@@ -206,8 +209,15 @@ pub(crate) fn apply_reviewed_fields(
         }
         if actual_hash != target.base_hash {
             update_target_state(conn, project_id, plan_id, &target.target_id, "conflict")?;
-            update_plan_state(conn, project_id, plan_id, "conflict", Some("目标原件哈希与预览不符"))?;
-            return read_plan(conn, project_id, plan_id)?.ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
+            update_plan_state(
+                conn,
+                project_id,
+                plan_id,
+                "conflict",
+                Some("目标原件哈希与预览不符"),
+            )?;
+            return read_plan(conn, project_id, plan_id)?
+                .ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
         }
         update_target_state(conn, project_id, plan_id, &target.target_id, "pending")?;
         let staged = match read_staged(&target.staging_ref, &target.new_hash) {
@@ -215,7 +225,8 @@ pub(crate) fn apply_reviewed_fields(
             Err(error) => {
                 update_target_state(conn, project_id, plan_id, &target.target_id, "unknown")?;
                 update_plan_state(conn, project_id, plan_id, "unknown", Some(&error))?;
-                return read_plan(conn, project_id, plan_id)?.ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
+                return read_plan(conn, project_id, plan_id)?
+                    .ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
             }
         };
         let write_result = replace_document(&root, &target.relative_path, &pinned, &staged);
@@ -234,7 +245,8 @@ pub(crate) fn apply_reviewed_fields(
                     "partial",
                     write_result.as_ref().err().map(String::as_str),
                 )?;
-                return read_plan(conn, project_id, plan_id)?.ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
+                return read_plan(conn, project_id, plan_id)?
+                    .ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
             }
             Ok(_) => {
                 update_target_state(conn, project_id, plan_id, &target.target_id, "conflict")?;
@@ -249,12 +261,14 @@ pub(crate) fn apply_reviewed_fields(
                         .map(String::as_str)
                         .or(Some("写入后发现第三方内容")),
                 )?;
-                return read_plan(conn, project_id, plan_id)?.ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
+                return read_plan(conn, project_id, plan_id)?
+                    .ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
             }
             Err(error) => {
                 update_target_state(conn, project_id, plan_id, &target.target_id, "unknown")?;
                 update_plan_state(conn, project_id, plan_id, "unknown", Some(&error))?;
-                return read_plan(conn, project_id, plan_id)?.ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
+                return read_plan(conn, project_id, plan_id)?
+                    .ok_or_else(|| "REVERSE_FIELD_PLAN_MISSING".into());
             }
         }
     }
@@ -414,18 +428,26 @@ fn hash_bytes(bytes: &[u8]) -> String {
 
 fn project_root(conn: &Connection, project_id: &str) -> Result<PathBuf, String> {
     let root_uri: String = conn
-        .query_row("SELECT rootUri FROM project WHERE id=?1", [project_id], |row| row.get(0))
+        .query_row(
+            "SELECT rootUri FROM project WHERE id=?1",
+            [project_id],
+            |row| row.get(0),
+        )
         .optional()
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("项目 {project_id} 不存在"))?;
-    let root = std::fs::canonicalize(root_uri).map_err(|error| format!("项目根不可访问：{error}"))?;
+    let root =
+        std::fs::canonicalize(root_uri).map_err(|error| format!("项目根不可访问：{error}"))?;
     if !root.is_dir() {
         return Err("项目根不是目录".into());
     }
     Ok(root)
 }
 
-pub(crate) fn project_write_lease(root: &Path, project_id: &str) -> Result<ProjectWriteLease, String> {
+pub(crate) fn project_write_lease(
+    root: &Path,
+    project_id: &str,
+) -> Result<ProjectWriteLease, String> {
     let root_key = root.to_string_lossy();
     let permit_key = format!(
         "reverse-field-write:{}:{}",
@@ -438,7 +460,8 @@ pub(crate) fn project_write_lease(root: &Path, project_id: &str) -> Result<Proje
         Ok(metadata) if metadata.is_dir() && !guard::reparse(&metadata) => (),
         Ok(_) => return Err("REVERSE_FIELD_LOCK_PATH_INVALID".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&hidden).map_err(|error| format!("REVERSE_FIELD_LOCK_DIR: {error}"))?;
+            std::fs::create_dir(&hidden)
+                .map_err(|error| format!("REVERSE_FIELD_LOCK_DIR: {error}"))?;
         }
         Err(error) => return Err(format!("REVERSE_FIELD_LOCK_DIR: {error}")),
     }
@@ -451,8 +474,9 @@ pub(crate) fn project_write_lease(root: &Path, project_id: &str) -> Result<Proje
     lock_path.verify()?;
     let file = match guard::exclusive(&lock_path.path, true) {
         Ok(file) => file,
-        Err(_) => guard::exclusive(&lock_path.path, false)
-            .map_err(|_| "REVERSE_FIELD_WRITE_BUSY")?,
+        Err(_) => {
+            guard::exclusive(&lock_path.path, false).map_err(|_| "REVERSE_FIELD_WRITE_BUSY")?
+        }
     };
     lock_path.verify()?;
     Ok(ProjectWriteLease {
@@ -524,7 +548,8 @@ fn stage_targets(
 }
 
 fn read_staged(path: &str, expected_hash: &str) -> Result<String, String> {
-    let content = std::fs::read_to_string(path).map_err(|error| format!("读取字段暂存失败：{error}"))?;
+    let content =
+        std::fs::read_to_string(path).map_err(|error| format!("读取字段暂存失败：{error}"))?;
     if content.len() > MAX_DOCUMENT_BYTES
         || crate::commands::projects::document_hash(&content) != expected_hash
     {
@@ -574,15 +599,26 @@ fn replace_document(
 #[cfg(windows)]
 fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
-    let source_wide = source.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-    let target_wide = target.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    let source_wide = source
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let target_wide = target
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
     #[link(name = "kernel32")]
     extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
     }
     let succeeded = unsafe { MoveFileExW(source_wide.as_ptr(), target_wide.as_ptr(), 0x1 | 0x8) };
     if succeeded == 0 {
-        return Err(format!("原子替换需求文档失败：{}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "原子替换需求文档失败：{}",
+            std::io::Error::last_os_error()
+        ));
     }
     Ok(())
 }
@@ -708,10 +744,8 @@ mod tests {
 
     fn fixture() -> (Connection, PathBuf) {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE project (id TEXT PRIMARY KEY, rootUri TEXT NOT NULL);",
-        )
-        .unwrap();
+        conn.execute_batch("CREATE TABLE project (id TEXT PRIMARY KEY, rootUri TEXT NOT NULL);")
+            .unwrap();
         let root = std::env::temp_dir().join(format!(
             "reverse-field-root-{}",
             uuid::Uuid::new_v4().simple()
@@ -739,7 +773,8 @@ mod tests {
                 target_id: "story_001".into(),
                 relative_path: "docs/Plan/Story/STORY-001.md".into(),
                 expected_document_hash: crate::commands::projects::document_hash(original),
-                proposed_content: "---\nid: STORY-001\nstatus: 已完成\n---\n# 更新正文\n人工备注\n".into(),
+                proposed_content: "---\nid: STORY-001\nstatus: 已完成\n---\n# 更新正文\n人工备注\n"
+                    .into(),
             }],
         }
     }
@@ -756,7 +791,10 @@ mod tests {
 
         let applied = apply_reviewed_fields(&conn, "p1", "plan_001", &input.plan_hash).unwrap();
         assert_eq!(applied.state, "applied");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), input.targets[0].proposed_content);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            input.targets[0].proposed_content
+        );
         assert_eq!(applied.targets[0].state, "applied");
 
         let repeated = apply_reviewed_fields(&conn, "p1", "plan_001", &input.plan_hash).unwrap();
@@ -803,7 +841,10 @@ mod tests {
             std::fs::read_to_string(root.join("docs/Plan/Story/STORY-001.md")).unwrap(),
             input.targets[0].proposed_content
         );
-        assert_eq!(std::fs::read_to_string(second_path).unwrap(), "第三方并发内容");
+        assert_eq!(
+            std::fs::read_to_string(second_path).unwrap(),
+            "第三方并发内容"
+        );
     }
 
     #[test]
@@ -814,7 +855,8 @@ mod tests {
         let path = root.join("docs/Plan/Story/STORY-001.md");
         std::fs::write(&path, &input.targets[0].proposed_content).unwrap();
 
-        let reconciled = reconcile_reviewed_fields(&conn, "p1", "plan_001", &input.plan_hash).unwrap();
+        let reconciled =
+            reconcile_reviewed_fields(&conn, "p1", "plan_001", &input.plan_hash).unwrap();
         assert_eq!(reconciled.state, "applied");
         assert_eq!(reconciled.targets[0].state, "applied");
     }

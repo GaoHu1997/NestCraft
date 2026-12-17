@@ -20,6 +20,11 @@ export interface GotoTarget {
   preview: string;
   /** CR-094：关系标注，如「直接实现」「间接 · 经 BaseService」「父类型」。 */
   note?: string;
+  /** CR-160：外部库 / 反编译展示路径与包来源。 */
+  displayPath?: string;
+  isExternal?: boolean;
+  isDecompiled?: boolean;
+  packageLabel?: string;
 }
 
 function shortPath(path: string): string {
@@ -30,10 +35,11 @@ export function GotoPopup(props: {
   open: boolean;
   title: string;
   targets: GotoTarget[];
+  sourceNote?: string;
   onPick: (t: GotoTarget) => void;
   onClose: () => void;
 }): JSX.Element | null {
-  const { open, title, targets, onPick, onClose } = props;
+  const { open, title, targets, sourceNote, onPick, onClose } = props;
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -44,7 +50,8 @@ export function GotoPopup(props: {
     const q = query.trim().toLowerCase();
     if (!q) return targets;
     return targets.filter((t) => {
-      return t.name.toLowerCase().includes(q) || t.path.toLowerCase().includes(q);
+      const hay = `${t.name} ${t.path} ${t.displayPath ?? ""} ${t.packageLabel ?? ""} ${t.note ?? ""}`.toLowerCase();
+      return hay.includes(q);
     });
   }, [targets, query]);
 
@@ -122,7 +129,7 @@ export function GotoPopup(props: {
         <Icon name="code" size={14} />
         <span>{title}</span>
       </div>
-      <div className="cda-nav-precision">基于语法索引，可能不全</div>
+      <div className="cda-nav-precision">{sourceNote || "基于语法索引，可能不全"}</div>
       <input
         ref={inputRef}
         className="cda-nav-picker-filter"
@@ -151,10 +158,13 @@ export function GotoPopup(props: {
                 <FileTypeIcon path={target.path} />
               </span>
               <span className="cda-nav-pick-main">
-                <span className="cda-nav-pick-name">{target.name}</span>
-                {target.note ? <span className="cda-nav-pick-note">{target.note}</span> : null}
+                <span className="cda-nav-pick-row">
+                  <span className="cda-nav-pick-name">{target.name}</span>
+                  {target.isDecompiled ? <span className="cda-nav-pick-ext">反编译只读</span> : target.isExternal ? <span className="cda-nav-pick-ext">外部库只读</span> : null}
+                  {target.note ? <span className="cda-nav-pick-note">{target.note}</span> : null}
+                </span>
                 <span className="cda-nav-pick-loc" title={target.path}>
-                  {shortPath(target.path)}:{target.line}
+                  {shortPath(target.displayPath || target.path)}:{target.line}
                 </span>
                 {target.preview ? <span className="cda-nav-pick-src">{target.preview}</span> : null}
               </span>

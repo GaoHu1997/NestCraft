@@ -29,6 +29,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         id TEXT PRIMARY KEY, projectId TEXT NOT NULL, flowId TEXT NOT NULL, versionId TEXT NOT NULL,
         trigger TEXT NOT NULL CHECK(trigger IN ('manual','cron','catchup')), plannedAt INTEGER,
         startedAt INTEGER, endedAt INTEGER, status TEXT NOT NULL CHECK(status IN ('queued','running','stopping','succeeded','failed','cancelled','waiting_human')),
+        completionLevel TEXT NOT NULL DEFAULT 'complete' CHECK(completionLevel IN ('complete','partial')),
         reason TEXT, edgesJson TEXT NOT NULL CHECK(json_valid(edgesJson)), inputSnapshotsJson TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(inputSnapshotsJson)),
         createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
         UNIQUE(id,projectId), UNIQUE(projectId,flowId,plannedAt),
@@ -205,6 +206,17 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
     if !has_root {
         conn.execute_batch("ALTER TABLE orchestration_authorization ADD COLUMN rootUri TEXT NOT NULL DEFAULT ''; DELETE FROM orchestration_authorization;").map_err(|e|e.to_string())?;
     }
+    let has_completion_level = conn
+        .prepare("PRAGMA table_info(orchestration_run)")
+        .map_err(|error| error.to_string())?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| error.to_string())?
+        .filter_map(Result::ok)
+        .any(|name| name == "completionLevel");
+    if !has_completion_level {
+        conn.execute_batch("ALTER TABLE orchestration_run ADD COLUMN completionLevel TEXT NOT NULL DEFAULT 'complete' CHECK(completionLevel IN ('complete','partial'));")
+            .map_err(|error| error.to_string())?;
+    }
     // 旧版 rootUri 迁移曾把历史记录统一写成 enabled=0；它来自默认未授权，不是用户显式撤销。
     // 清除这类无目录的禁用记录，回到“无记录即默认授权”；显式撤销始终记录当前项目根目录。
     conn.execute(
@@ -256,7 +268,9 @@ pub fn version_access(conn: &Connection, pid: &str, version: &str) -> Result<(),
             let root = project(conn, pid, None)?;
             let canonical = super::files::root(&root)?.to_string_lossy().into_owned();
             if canonical != bound {
-                return Err("permission_denied：项目目录已改变，请按当前目录重新运行或启用定时".into());
+                return Err(
+                    "permission_denied：项目目录已改变，请按当前目录重新运行或启用定时".into(),
+                );
             }
             Ok(())
         }
@@ -294,7 +308,9 @@ pub fn verify_source_paths(
     if let Some(expected) = expected {
         let current = scope.ok_or("SOURCE_SCOPE_REQUIRED：缺少定时版本的源码范围")?;
         if source_paths_hash(current) != expected {
-            return Err("SOURCE_SCOPE_CHANGED：定时版本的源码路径范围已变化，请检查后重新启用".into());
+            return Err(
+                "SOURCE_SCOPE_CHANGED：定时版本的源码路径范围已变化，请检查后重新启用".into(),
+            );
         }
     }
     Ok(())

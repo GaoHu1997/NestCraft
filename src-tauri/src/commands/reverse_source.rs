@@ -73,8 +73,15 @@ impl FrozenSourceSnapshot {
         self.verify_live(root)?;
         let bytes = read_pinned(root, &file.summary.relative_path, MAX_LIVE_FILE_BYTES)?;
         let source_hash = bytes_hash(&bytes);
-        if let Some(cached) = self.live_cache.lock().map_err(|_| error("ANALYSIS_UNKNOWN"))?.as_ref()
-            .filter(|cached| cached.summary.file_id == file_id && cached.summary.source_hash == source_hash).cloned()
+        if let Some(cached) = self
+            .live_cache
+            .lock()
+            .map_err(|_| error("ANALYSIS_UNKNOWN"))?
+            .as_ref()
+            .filter(|cached| {
+                cached.summary.file_id == file_id && cached.summary.source_hash == source_hash
+            })
+            .cloned()
         {
             self.verify_live(root)?;
             return Ok(std::borrow::Cow::Owned(cached));
@@ -87,7 +94,10 @@ impl FrozenSourceSnapshot {
         )
         .map_err(|reason| error(reason))?;
         self.verify_live(root)?;
-        *self.live_cache.lock().map_err(|_| error("ANALYSIS_UNKNOWN"))? = Some(view.clone());
+        *self
+            .live_cache
+            .lock()
+            .map_err(|_| error("ANALYSIS_UNKNOWN"))? = Some(view.clone());
         Ok(std::borrow::Cow::Owned(view))
     }
     pub(super) fn verify_proposal_sources(
@@ -238,12 +248,19 @@ impl FrozenSourceReader for FrozenSourceSnapshot {
         });
         let view = self.file_view(&file.file_id)?;
         let mut ranges = vec![(1, 12.min(view.summary.line_count))];
-        let candidates: Vec<_> = view.content.lines().enumerate().filter(|(_, line)| MATCHER.is_match(line)).collect();
+        let candidates: Vec<_> = view
+            .content
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| MATCHER.is_match(line))
+            .collect();
         let stride = (candidates.len() / 3).max(1);
         for (index, _) in candidates.into_iter().step_by(stride).take(3) {
             let start = (index as u32 + 1).saturating_sub(2).max(1);
             let end = (start + 14).min(view.summary.line_count);
-            if ranges.iter().all(|&(low, high)| end < low || start > high) { ranges.push((start, end)); }
+            if ranges.iter().all(|&(low, high)| end < low || start > high) {
+                ranges.push((start, end));
+            }
         }
         ranges.retain(|(start, end)| end >= start);
         Ok(ranges)

@@ -237,32 +237,50 @@ pub(super) struct PathScope {
 pub(super) fn path_scope(snapshot: &reverse_source::FrozenSourceSnapshot) -> PathScope {
     PathScope {
         snapshot: snapshot.identity(),
-        paths: snapshot.files().iter().map(|file| file.summary.relative_path.clone()).collect(),
+        paths: snapshot
+            .files()
+            .iter()
+            .map(|file| file.summary.relative_path.clone())
+            .collect(),
         omissions: snapshot.omissions().to_vec(),
     }
 }
 
 // Historical process belongs to the recorded project, even if its source directory moved.
-fn check_run_project(conn: &Connection, authority: &QueryAuthority, project: &str) -> Result<(), AnalysisError> {
+fn check_run_project(
+    conn: &Connection,
+    authority: &QueryAuthority,
+    project: &str,
+) -> Result<(), AnalysisError> {
     authority.check_window(project)?;
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM project WHERE id=?1 AND type='code')",
-        [project],
-        |row| row.get(0),
-    ).map_err(read_error)?;
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM project WHERE id=?1 AND type='code')",
+            [project],
+            |row| row.get(0),
+        )
+        .map_err(read_error)?;
     if !exists {
         return Err(error("ANALYSIS_PERMISSION_DENIED"));
     }
     Ok(())
 }
 
-pub(super) fn list_runs(conn: &Connection, authority: &QueryAuthority, project: &str) -> Result<Vec<analysis::RunView>, AnalysisError> {
+pub(super) fn list_runs(
+    conn: &Connection,
+    authority: &QueryAuthority,
+    project: &str,
+) -> Result<Vec<analysis::RunView>, AnalysisError> {
     check_run_project(conn, authority, project)?;
     let mut statement = conn.prepare(
         "SELECT id FROM reverse_analysis_run WHERE projectId=?1 ORDER BY startedAt DESC,id DESC",
     ).map_err(read_error)?;
-    let ids = statement.query_map([project], |row| row.get::<_, String>(0)).map_err(read_error)?;
-    let runs = ids.map(|id| analysis::read_run(conn, project, &id.map_err(read_error)?)).collect();
+    let ids = statement
+        .query_map([project], |row| row.get::<_, String>(0))
+        .map_err(read_error)?;
+    let runs = ids
+        .map(|id| analysis::read_run(conn, project, &id.map_err(read_error)?))
+        .collect();
     authority.check_window(project)?;
     runs
 }
@@ -336,7 +354,11 @@ pub(super) fn run_process(
         let mut statement = tx.prepare(
             "SELECT createdAt,eventJson FROM reverse_analysis_event WHERE projectId=?1 AND runId=?2 ORDER BY sequence",
         ).map_err(read_error)?;
-        let rows = statement.query_map(params![project, run_id], |row| Ok((row.get(0)?, row.get::<_, String>(1)?))).map_err(read_error)?;
+        let rows = statement
+            .query_map(params![project, run_id], |row| {
+                Ok((row.get(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(read_error)?;
         rows.map(|row| {
             let (created_at, raw) = row.map_err(read_error)?;
             let event: AnalysisEvent = decode(&raw, 16 * 1024)?;
@@ -344,25 +366,42 @@ pub(super) fn run_process(
                 return Err(error("ANALYSIS_QUERY_READ_FAILED"));
             }
             Ok(ProcessEvent { created_at, event })
-        }).collect::<Result<_, AnalysisError>>()?
+        })
+        .collect::<Result<_, AnalysisError>>()?
     };
     let (reads, request_receipts) = analysis::read_audit(&tx, project, run_id)?;
-    let mut attempts: Vec<_> = request_receipts.iter().map(|receipt| RequestAttempt {
-        request_ordinal: receipt.request_ordinal,
-        attempt: receipt.attempt,
-        phase: receipt.phase,
-        remote_state: receipt.remote_state,
-        started_at_ms: receipt.started_at_ms,
-        ended_at_ms: receipt.ended_at_ms,
-    }).collect();
-    attempts.sort_by_key(|receipt| (receipt.request_ordinal, receipt.attempt, match receipt.phase {
-        RequestReceiptPhase::Prepared => 0,
-        RequestReceiptPhase::Started => 1,
-        RequestReceiptPhase::Finished => 2,
-    }));
+    let mut attempts: Vec<_> = request_receipts
+        .iter()
+        .map(|receipt| RequestAttempt {
+            request_ordinal: receipt.request_ordinal,
+            attempt: receipt.attempt,
+            phase: receipt.phase,
+            remote_state: receipt.remote_state,
+            started_at_ms: receipt.started_at_ms,
+            ended_at_ms: receipt.ended_at_ms,
+        })
+        .collect();
+    attempts.sort_by_key(|receipt| {
+        (
+            receipt.request_ordinal,
+            receipt.attempt,
+            match receipt.phase {
+                RequestReceiptPhase::Prepared => 0,
+                RequestReceiptPhase::Started => 1,
+                RequestReceiptPhase::Finished => 2,
+            },
+        )
+    });
     let started = materialize_reads(&reads, &request_receipts)?;
-    let confirmed: std::collections::BTreeSet<_> = request_receipts.iter()
-        .filter(|receipt| receipt.phase == RequestReceiptPhase::Finished && matches!(receipt.remote_state, RemoteState::ResponseStarted | RemoteState::Completed))
+    let confirmed: std::collections::BTreeSet<_> = request_receipts
+        .iter()
+        .filter(|receipt| {
+            receipt.phase == RequestReceiptPhase::Finished
+                && matches!(
+                    receipt.remote_state,
+                    RemoteState::ResponseStarted | RemoteState::Completed
+                )
+        })
         .flat_map(|receipt| receipt.source_sends.iter().map(|send| send.read_sequence))
         .collect();
     let (intent_json, budget_json, target_json, input_digest): (String, String, String, String) = tx.query_row(
@@ -373,34 +412,59 @@ pub(super) fn run_process(
     let intent: AnalysisIntent = decode(&intent_json, 16 * 1024)?;
     let budget: AnalysisBudget = decode(&budget_json, 4096)?;
     let target: analysis::RunTargetIdentity = decode(&target_json, 8192)?;
-    let original_draft = if intent.expected_proposal_revision == 0 { None } else { run.draft_id.as_deref() };
-    if intent.project_id != project || intent.request_id != run.request_id
-        || intent.snapshot.project_id != project || intent.snapshot.snapshot_id != run.snapshot_id
+    let original_draft = if intent.expected_proposal_revision == 0 {
+        None
+    } else {
+        run.draft_id.as_deref()
+    };
+    if intent.project_id != project
+        || intent.request_id != run.request_id
+        || intent.snapshot.project_id != project
+        || intent.snapshot.snapshot_id != run.snapshot_id
         || intent.target_config_hash != run.target_config_hash
         || intent_digest(&intent, &budget)? != run.intent_digest
         || analysis::run_input_digest(&intent, &budget, &target, original_draft)? != input_digest
     {
         return Err(error("ANALYSIS_QUERY_READ_FAILED"));
     }
-    let snapshot = reverse_source::read_snapshot_record(&tx, project, &run.snapshot_id).ok()
+    let snapshot = reverse_source::read_snapshot_record(&tx, project, &run.snapshot_id)
+        .ok()
         .filter(|snapshot| snapshot.identity() == intent.snapshot);
     let scope = snapshot.as_ref().map(path_scope);
-    let paths: std::collections::BTreeMap<_, _> = snapshot.as_ref().into_iter()
+    let paths: std::collections::BTreeMap<_, _> = snapshot
+        .as_ref()
+        .into_iter()
         .flat_map(|source| source.files())
-        .map(|file| (file.summary.file_id.as_str(), file.summary.relative_path.as_str()))
+        .map(|file| {
+            (
+                file.summary.file_id.as_str(),
+                file.summary.relative_path.as_str(),
+            )
+        })
         .collect();
-    let reads = started.into_iter().filter(|read| read.file_id.is_some() || !read.tool_call_id.starts_with("__"))
+    let reads = started
+        .into_iter()
+        .filter(|read| read.file_id.is_some() || !read.tool_call_id.starts_with("__"))
         .map(|read| SourceReadSummary {
             sequence: read.sequence,
-            relative_path: read.file_id.as_deref().and_then(|id| paths.get(id).map(|path| (*path).to_string())),
+            relative_path: read
+                .file_id
+                .as_deref()
+                .and_then(|id| paths.get(id).map(|path| (*path).to_string())),
             source_read: read.file_id.is_some(),
             start_line: read.start_line,
             end_line: read.end_line,
             returned_bytes: read.returned_bytes,
-            send_state: if confirmed.contains(&read.sequence) { "response" }
-                else if read.sent_bytes != 0 { "possiblySent" } else { "notSent" },
+            send_state: if confirmed.contains(&read.sequence) {
+                "response"
+            } else if read.sent_bytes != 0 {
+                "possiblySent"
+            } else {
+                "notSent"
+            },
             truncated: read.truncated,
-        }).collect();
+        })
+        .collect();
     let plan = ArchivedPlan {
         plan_hash: analysis::run_plan_hash(&intent, &budget, &target, original_draft)?,
         scope,
@@ -411,7 +475,13 @@ pub(super) fn run_process(
     };
     authority.check_window(project)?;
     tx.commit().map_err(read_error)?;
-    Ok(AnalysisProcess { run, events, attempts, reads, plan })
+    Ok(AnalysisProcess {
+        run,
+        events,
+        attempts,
+        reads,
+        plan,
+    })
 }
 
 pub(super) fn source_metadata(
