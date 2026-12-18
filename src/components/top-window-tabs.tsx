@@ -252,7 +252,7 @@ export function TopWindowTabsDropdown({ anchorRef, items, onPick, onCloseTab, on
             <Icon name={tabIconName(item.kind)} size={14} />
             <span className="ellipsis">{item.label}</span>
           </button>
-          <button type="button" className="nc-tabs-pop-close" aria-label={`关闭 ${item.label}`} title={`关闭 ${item.label}`}
+          <button type="button" className="nc-tabs-pop-close" aria-label={`关闭 ${item.label}`} title="关闭"
             onClick={() => { onClose(); onCloseTab(item.key); }}>
             <Icon name="close" size={12} />
           </button>
@@ -260,4 +260,3 @@ export function TopWindowTabsDropdown({ anchorRef, items, onPick, onCloseTab, on
       ))}
     </div>, document.body);
 }
-

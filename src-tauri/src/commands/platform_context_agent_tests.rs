@@ -1374,6 +1374,8 @@ fn bug031_summary_only_includes_runs_from_current_turn() {
         output: String::new(),
         tokens: None,
         duration_ms: None,
+        activity: None,
+        capabilities_snapshot: None,
     };
     current.output = "无生图工具".into();
     crate::commands::subagent::seed_notification(&sid, current.clone());
@@ -1412,6 +1414,8 @@ fn cr141_subagent_fallback_requires_missing_answer_failure_or_stop() {
         output: "实际结果 19".into(),
         tokens: None,
         duration_ms: None,
+        activity: None,
+        capabilities_snapshot: None,
     };
     crate::commands::subagent::seed_notification(&session, child.clone());
     let mut outcome = StreamOutcome::default();
@@ -2712,6 +2716,8 @@ fn cr115_completion_during_model_request_reaches_parent_and_persists_cleanly() {
                         output: "child-result-7".into(),
                         tokens: Some(15),
                         duration_ms: Some(60),
+                        activity: None,
+                        capabilities_snapshot: None,
                     },
                 );
                 response(text_stream(&wire, "中间说明", true))
@@ -2794,6 +2800,8 @@ fn cr115_failed_model_request_keeps_notification_until_successful_retry() {
             output: "retained-result".into(),
             tokens: None,
             duration_ms: None,
+            activity: None,
+            capabilities_snapshot: None,
         },
     );
     let model = MockModel::new(|body, index| {

@@ -274,6 +274,63 @@ pub(crate) struct Observation {
     pub logs: Vec<LogFrame>,
     pub runner_alive: bool,
 }
+async fn read_checked_log_frame(
+    s: &Fenced<'_>,
+    c: &SshConnection,
+    logs_dir: &str,
+    sequence: u64,
+) -> R<LogFrame> {
+    c.ensure_active()?;
+    check(s.gate)?;
+    let slot = sequence % 512;
+    let p = format!("{logs_dir}/{slot:03}.json");
+    let m = s.symlink_metadata(&p).await.map_err(|e| e.to_string())?;
+    if m.is_symlink() || !m.is_regular() {
+        return Err("unsafe_or_existing_path".into());
+    }
+    if m.size.is_some_and(|sz| sz > 8192) {
+        return Err("remote_size".into());
+    }
+    check(s.gate)?;
+    let mut f = s.open(&p).await.map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(m.size.unwrap_or(512).min(8192) as usize);
+    let mut read_err: Option<String> = None;
+    loop {
+        if let Err(e) = check(s.gate) {
+            read_err = Some(e);
+            break;
+        }
+        let mut chunk = [0u8; 8192];
+        match f.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                out.extend_from_slice(&chunk[..n]);
+                if out.len() > 8192 {
+                    read_err = Some("remote_size".into());
+                    break;
+                }
+            }
+            Err(e) => {
+                read_err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    if let Some(e) = read_err {
+        let _ = f.close().await;
+        return Err(e);
+    }
+    check(s.gate)?;
+    f.close().await.map_err(|e| e.to_string())?;
+    let f: LogFrame = serde_json::from_slice(&out).map_err(|_| "log_shape")?;
+    if f.sequence != sequence
+        || !matches!(f.stream.as_str(), "stdout" | "stderr")
+        || f.output.len() > 8192
+    {
+        return Err("log_slot_changed_retry_original".into());
+    }
+    Ok(f)
+}
 pub(crate) async fn read_original(
     c: &SshConnection,
     base: &str,
@@ -301,18 +358,43 @@ pub(crate) async fn read_original(
         .max(r.log_sequence.saturating_sub(511));
     let last = r.log_sequence.min(first.saturating_add(99));
     if first <= last {
-        for sequence in first..=last {
-            c.ensure_active()?;
-            let slot = sequence % 512;
-            let bytes = read(&s, &run, &format!("logs/{slot:03}.json"), 8192).await?;
-            let f: LogFrame = serde_json::from_slice(&bytes).map_err(|_| "log_shape")?;
-            if f.sequence != sequence
-                || !matches!(f.stream.as_str(), "stdout" | "stderr")
-                || f.output.len() > 8192
-            {
-                return Err("log_slot_changed_retry_original".into());
+        if !root(&run) {
+            return Err("unsafe_path".into());
+        }
+        // Validate `run/logs` once as a canonical non-symlink directory instead of
+        // repeating ancestor canonicalize + parent lstat up to 100 times per page.
+        let logs_dir = format!("{run}/logs");
+        check(s.gate)?;
+        let logs_meta = s
+            .symlink_metadata(&logs_dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        if logs_meta.is_symlink() || !logs_meta.is_dir() {
+            return Err("unsafe_or_existing_path".into());
+        }
+        canonical(&s, &logs_dir).await?;
+        let sequences: Vec<u64> = (first..=last).collect();
+        for batch in sequences.chunks(8) {
+            match batch {
+                [s0, s1, s2, s3, s4, s5, s6, s7] => {
+                    let (f0, f1, f2, f3, f4, f5, f6, f7) = tokio::try_join!(
+                        read_checked_log_frame(&s, c, &logs_dir, *s0),
+                        read_checked_log_frame(&s, c, &logs_dir, *s1),
+                        read_checked_log_frame(&s, c, &logs_dir, *s2),
+                        read_checked_log_frame(&s, c, &logs_dir, *s3),
+                        read_checked_log_frame(&s, c, &logs_dir, *s4),
+                        read_checked_log_frame(&s, c, &logs_dir, *s5),
+                        read_checked_log_frame(&s, c, &logs_dir, *s6),
+                        read_checked_log_frame(&s, c, &logs_dir, *s7),
+                    )?;
+                    logs.extend([f0, f1, f2, f3, f4, f5, f6, f7]);
+                }
+                rest => {
+                    for &sequence in rest {
+                        logs.push(read_checked_log_frame(&s, c, &logs_dir, sequence).await?);
+                    }
+                }
             }
-            logs.push(f);
         }
     }
     logs.sort_by_key(|l| l.sequence);

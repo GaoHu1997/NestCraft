@@ -187,6 +187,30 @@ fn platform_tool_projection(
     );
     Ok((servers, patterns, fingerprint))
 }
+
+pub(crate) fn project_single_user_mcp(
+    row: &super::McpRow,
+    token_of: &dyn Fn(&super::McpRow) -> Result<Option<String>, String>,
+) -> Result<(Vec<serde_json::Value>, Vec<String>, String), String> {
+    platform_tool_projection(std::slice::from_ref(row), token_of)
+}
+
+fn safe_external_custom_headers(selection: &ProviderSelection) -> BTreeMap<String, String> {
+    if selection.route_candidate.is_some() {
+        return BTreeMap::new();
+    }
+    let raw = super::load_provider_custom_headers(&selection.provider_id);
+    super::sanitize_non_auth_headers(&raw)
+        .into_iter()
+        .filter(|(k, v)| {
+            !k.contains("{env:")
+                && !k.contains("{file:")
+                && !v.contains("{env:")
+                && !v.contains("{file:")
+        })
+        .collect()
+}
+
 pub(crate) fn prepare_provider(
     selection: &ProviderSelection,
     data_root: &Path,
@@ -639,6 +663,19 @@ fn kimi_config(
         [providers.nestcraft]\ntype = \"{provider_type}\"\nbase_url = {base}\napi_key_env = \"{KEY_ENV}\"\n\n\
         [models.{alias}]\nprovider = \"nestcraft\"\nmodel = {model}\nmax_context_size = {context_window}\n"
     );
+    let custom_headers = safe_external_custom_headers(selection);
+    if !custom_headers.is_empty() {
+        let mut header_entries = Vec::with_capacity(custom_headers.len());
+        for (k, v) in &custom_headers {
+            header_entries.push(format!("{} = {}", quote(k)?, quote(v)?));
+        }
+        let target = format!("api_key_env = \"{KEY_ENV}\"\n");
+        let replacement = format!(
+            "api_key_env = \"{KEY_ENV}\"\ncustom_headers = {{ {} }}\n",
+            header_entries.join(", ")
+        );
+        config = config.replacen(&target, &replacement, 1);
+    }
     if selection.model_api == ModelApi::AnthropicMessages {
         if let Some(max) = selection.max_tokens.filter(|value| *value > 0) {
             config.push_str(&format!("max_output_size = {max}\n"));
@@ -839,9 +876,14 @@ fn provider_payload(
             {
                 return Err(ConfigError::InvalidIdentity);
             }
+            let mut options = json!({"baseURL":base,"apiKey":secret});
+            let custom_headers = safe_external_custom_headers(selection);
+            if !custom_headers.is_empty() {
+                options["headers"] = json!(custom_headers);
+            }
             providers.insert(provider.clone(), json!({
                 "name":"NestCraft", "npm":"@ai-sdk/openai-compatible", "only_configured_models":true,
-                "models":models, "options":{"baseURL":base,"apiKey":secret},
+                "models":models, "options":options,
             }));
             Ok(
                 json!({"model":format!("{provider}/{model}"),"provider":providers,"permission":{"*":"ask","task":"deny","actor":"deny","question":"deny"}}),
@@ -867,9 +909,15 @@ fn provider_payload(
                 metadata["maxTokens"] = json!(value);
             }
             let mut providers = serde_json::Map::new();
+            let mut provider_entry =
+                json!({"api":api,"baseURL":base,"apiKeyEnv":KEY_ENV,"models":[metadata]});
+            let custom_headers = safe_external_custom_headers(selection);
+            if !custom_headers.is_empty() {
+                provider_entry["headers"] = json!(custom_headers);
+            }
             providers.insert(
                 provider.clone(),
-                json!({"api":api,"baseURL":base,"apiKeyEnv":KEY_ENV,"models":[metadata]}),
+                provider_entry,
             );
             // JSON 是合法 YAML；不允许字符串插值生成标签或可执行 !!js。
             let mut patch = vec![

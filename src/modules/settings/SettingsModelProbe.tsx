@@ -284,75 +284,93 @@ export function SettingsModelProbe() {
   const shown = report || viewing;
   const ratingAvailable = !!shown && shown.ratingAvailable !== false;
 
+  /* CR-168：模型检测页整页重构——配置卡 → 六格结果概览 → 20 针两列清单。
+     业务状态、文案与 aria 契约原样保留；旧 .probe-result/.probe-rows 类名保留供样式与定位。 */
   return <section className="set-section probe-section" aria-label="模型检测">
-    <div className="probe-pick cr140-probe-toolbar">
-      <select className="select" aria-label="选择供应商" value={providerId} disabled={running || (providerState === "loading" && !providers.length)} onChange={e => { setProviderNotice(""); setProviderId(e.target.value); setModelId(""); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); setRunIdentity(null); }}>
-        <option value="" disabled>选择供应商</option>
-        {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
-      <select className="select" aria-label="选择模型" value={modelId} disabled={!provider || running} onChange={e => { setProviderNotice(""); setModelId(e.target.value); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); setRunIdentity(null); }}>
-        <option value="" disabled>{provider ? "选择模型" : "先选择供应商"}</option>
-        {models.map(m => <option key={m.modelId} value={m.modelId}>{m.displayName || m.modelId}</option>)}
-      </select>
-      <button className="btn sm primary" title="包含 3 条约 300 个整数的指纹采样，会消耗目标模型额度。输出预算受模型配置的上下文窗口和最大输出约束。" disabled={!providerId || !modelId || running || providerState === "error"} onClick={() => void run()}>{running ? "检测中…" : "开始检测"}</button>
-      {running && sampling && <button className="btn sm" disabled={stopping} onClick={() => {
-        setStopping(true);
-        void api.modelProbeCancelFingerprint(runId.current).catch(e => { setStopping(false); toast(errMsg(e), "err"); });
-      }}>{stopping ? "正在停止…" : "停止指纹采样"}</button>}
-      {viewing && <button className="btn sm" onClick={() => { setViewing(null); setItems(EMPTY_ITEMS); setSlots(freshSlots()); setRunIdentity(null); }}>退出历史回看</button>}
-      <div className="probe-hist-wrap" ref={historyRef}>
-        <button className="btn sm" aria-expanded={historyOpen} onClick={openHistory}>
-          <SettingsIcon name="history" />历史记录<SettingsIcon name={historyOpen ? "chevronUp" : "chevronDown"} />
-        </button>
-        {historyOpen && <div className="probe-hist-pop" role="listbox" aria-label="历史检测记录">
-          {history.length ? history.map(h => <button
-            key={h.id}
-            type="button"
-            role="option"
-            aria-selected={viewing?.id === h.id}
-            className={`probe-hist-item ${viewing?.id === h.id ? "on" : ""}`}
-            onClick={() => pickHistory(h)}
-          >
-            <span className="h-when">{fmtTime(h.createdAt)}</span>
-            <span className="h-target">{h.providerName}<span className="mono"> · {h.modelId}</span></span>
-            <span className="h-score mono">{h.ratingAvailable === false ? "—" : h.score}</span>
-            <span className={gradeClass(h.grade)}>{h.grade}</span>
-          </button>) : historyState === "error" ? <div className="probe-hist-state" role="alert">
-            <p className="set-caption">历史记录读取失败：{historyError}</p>
-            <button className="btn sm" onClick={() => void loadHistory()}>重试</button>
-          </div> : <p className="set-caption probe-hist-empty">{historyState === "loading" ? "正在读取历史…" : "还没有检测记录"}</p>}
+    <div className="probe-page">
+      <div className="probe-config-card">
+        <div className="probe-config-head">
+          <div><b>检测目标</b><span className="set-caption">读取已保存的供应商配置，固定 20 针黑盒检测；不修改任何配置</span></div>
+          <div className="probe-config-tools">
+            {viewing && <button className="btn sm" onClick={() => { setViewing(null); setItems(EMPTY_ITEMS); setSlots(freshSlots()); setRunIdentity(null); }}>退出历史回看</button>}
+            <div className="probe-hist-wrap" ref={historyRef}>
+              <button className="btn sm" aria-expanded={historyOpen} onClick={openHistory}>
+                <SettingsIcon name="history" />历史记录<SettingsIcon name={historyOpen ? "chevronUp" : "chevronDown"} />
+              </button>
+              {historyOpen && <div className="probe-hist-pop" role="listbox" aria-label="历史检测记录">
+                {history.length ? history.map(h => <button
+                  key={h.id}
+                  type="button"
+                  role="option"
+                  aria-selected={viewing?.id === h.id}
+                  className={`probe-hist-item ${viewing?.id === h.id ? "on" : ""}`}
+                  onClick={() => pickHistory(h)}
+                >
+                  <span className="h-when">{fmtTime(h.createdAt)}</span>
+                  <span className="h-target">{h.providerName}<span className="mono"> · {h.modelId}</span></span>
+                  <span className="h-score mono">{h.ratingAvailable === false ? "—" : h.score}</span>
+                  <span className={gradeClass(h.grade)}>{h.grade}</span>
+                </button>) : historyState === "error" ? <div className="probe-hist-state" role="alert">
+                  <p className="set-caption">历史记录读取失败：{historyError}</p>
+                  <button className="btn sm" onClick={() => void loadHistory()}>重试</button>
+                </div> : <p className="set-caption probe-hist-empty">{historyState === "loading" ? "正在读取历史…" : "还没有检测记录"}</p>}
+              </div>}
+            </div>
+          </div>
+        </div>
+        <div className="probe-config-grid">
+          <label className="probe-field"><span>供应商</span>
+            <select className="select" aria-label="选择供应商" value={providerId} disabled={running || (providerState === "loading" && !providers.length)} onChange={e => { setProviderNotice(""); setProviderId(e.target.value); setModelId(""); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); setRunIdentity(null); }}>
+              <option value="" disabled>选择供应商</option>
+              {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+          <label className="probe-field"><span>模型</span>
+            <select className="select" aria-label="选择模型" value={modelId} disabled={!provider || running} onChange={e => { setProviderNotice(""); setModelId(e.target.value); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); setRunIdentity(null); }}>
+              <option value="" disabled>{provider ? "选择模型" : "先选择供应商"}</option>
+              {models.map(m => <option key={m.modelId} value={m.modelId}>{m.displayName || m.modelId}</option>)}
+            </select>
+          </label>
+          <div className="probe-run-actions">
+            <button className="btn sm primary probe-run-btn" title="包含 3 条约 300 个整数的指纹采样，会消耗目标模型额度。输出预算受模型配置的上下文窗口和最大输出约束。" disabled={!providerId || !modelId || running || providerState === "error"} onClick={() => void run()}>{running ? "检测中…" : "开始检测"}</button>
+            {running && sampling && <button className="btn sm" disabled={stopping} onClick={() => {
+              setStopping(true);
+              void api.modelProbeCancelFingerprint(runId.current).catch(e => { setStopping(false); toast(errMsg(e), "err"); });
+            }}>{stopping ? "正在停止…" : "停止指纹采样"}</button>}
+          </div>
+        </div>
+        <div className="probe-config-meta">
+          <span className="probe-identity-chip" role="status">客户端身份：{running ? runIdentity ? identityLabel(runIdentity) : "正在确认…" : shown ? identityLabel(shown.clientIdentity) : identityLabel(runIdentity ?? savedIdentity)}</span>
+          {viewing && <span>正在回看历史记录</span>}
+        </div>
+        {providerState === "error" && <div className="set-note probe-error" role="alert">
+          <span>供应商配置读取失败：{providerError}</span>
+          <button className="btn sm" disabled={running} onClick={() => void loadProviders()}>重试</button>
         </div>}
+        {providerNotice && <p className="set-caption probe-hint" role="status">{providerNotice}<button className="set-link" onClick={() => setProviderNotice("")}>知道了</button></p>}
+        {blockReason && !running && <p className="set-caption probe-hint">{blockReason}</p>}
+      </div>
+
+      <div className={`probe-result cr085-result ${running ? "running" : shown ? "done" : "idle"}${!running && shown?.attribution ? " has-attribution" : ""}`}>
+        <div className="cr085-result-grid">
+          {[
+            ["状态", running ? "检测中" : shown ? ratingAvailable ? "已检测" : "证据不足" : "待检测"],
+            ["评分", !running && shown && ratingAvailable ? `${shown.score} / 100` : "—"],
+            ["等级", !running && shown && ratingAvailable ? shown.grade : "—"],
+            ["真伪", !running && shown ? shown.verdict : "—"],
+            ["渠道", !running && shown ? shown.channel : "—"],
+            ["耗时", !running && shown ? fmtDuration(shown.durationMs) : "—"],
+          ].map(([label, value]) => <div key={label}><span className="cr085-result-label">{label}</span><b title={value}>{value}</b></div>)}
+        </div>
+        <div className="cr085-result-summary">{running ? `${runningLabel || "正在连接目标网关…"} · ${doneCount} / ${PENDING_SLOTS}` : shown?.summary || ""}</div>
+        {!running && shown?.attribution ? <AttributionLine attr={shown.attribution} /> : null}
+        {running && <div className="probe-progress cr085-probe-progress" role="progressbar" aria-valuemin={0} aria-valuemax={PENDING_SLOTS} aria-valuenow={doneCount}><span className="probe-progress-fill" style={{ width: `${progressPct}%` }} /></div>}
+      </div>
+
+      <div className="probe-list-card">
+        <div className="probe-list-head"><div><b>20 针探针</b><span className="set-caption">固定清单 · 逐针状态与耗时</span></div><span className="probe-list-count">{doneCount} / {PENDING_SLOTS}</span></div>
+        <ProbeRows slots={slots} items={items} />
       </div>
     </div>
-    <div className="set-caption cr108-probe-identity" role="status">客户端身份：{running ? runIdentity ? identityLabel(runIdentity) : "正在确认…" : shown ? identityLabel(shown.clientIdentity) : identityLabel(runIdentity ?? savedIdentity)}</div>
-    {providerState === "error" && <div className="set-note probe-error" role="alert">
-      <span>供应商配置读取失败：{providerError}</span>
-      <button className="btn sm" disabled={running} onClick={() => void loadProviders()}>重试</button>
-    </div>}
-    {providerNotice && <p className="set-caption probe-hint" role="status">{providerNotice}<button className="set-link" onClick={() => setProviderNotice("")}>知道了</button></p>}
-    {/* CR-099：「检测进行中」这类提示不再插行——进度与状态已由结果区呈现，
-        否则点开始检测时整页位移。blockReason 仍保留：它是按钮不可点的原因，
-        且只在未开始检测时出现，不随检测状态插入。 */}
-    {blockReason && !running && <p className="set-caption probe-hint">{blockReason}</p>}
-
-    {/* 结果区紧贴 20 针列表上方：空闲 → 进行中（进度）→ 完成 / 历史回看 */}
-    <div className={`probe-result cr085-result ${running ? "running" : shown ? "done" : "idle"}${!running && shown?.attribution ? " has-attribution" : ""}`}>
-      <div className="cr085-result-grid">
-        {[
-          ["状态", running ? "检测中" : shown ? ratingAvailable ? "已检测" : "证据不足" : "待检测"],
-          ["评分", !running && shown && ratingAvailable ? `${shown.score} / 100` : "—"],
-          ["等级", !running && shown && ratingAvailable ? shown.grade : "—"],
-          ["真伪", !running && shown ? shown.verdict : "—"],
-          ["渠道", !running && shown ? shown.channel : "—"],
-          ["耗时", !running && shown ? fmtDuration(shown.durationMs) : "—"],
-        ].map(([label, value]) => <div key={label}><span className="cr085-result-label">{label}</span><b title={value}>{value}</b></div>)}
-      </div>
-      <div className="cr085-result-summary">{running ? `${runningLabel || "正在连接目标网关…"} · ${doneCount} / ${PENDING_SLOTS}` : shown?.summary || ""}</div>
-      {/* CR-099：归因作为结果区内的一行正文，不再是独立卡片。 */}
-      {!running && shown?.attribution ? <AttributionLine attr={shown.attribution} /> : null}
-      {running && <div className="probe-progress cr085-probe-progress" role="progressbar" aria-valuemin={0} aria-valuemax={PENDING_SLOTS} aria-valuenow={doneCount}><span className="probe-progress-fill" style={{ width: `${progressPct}%` }} /></div>}
-    </div>
-
-    <ProbeRows slots={slots} items={items} />
   </section>;
 }

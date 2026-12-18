@@ -1,6 +1,8 @@
 //! CR-121 / FEAT-031：应用存活期间的流程编排；不承诺关闭应用后的调度。
 #[cfg(test)]
 mod acceptance_tests;
+#[cfg(test)]
+mod reverse_v6_e2e_tests;
 mod actions;
 pub(super) use actions::capture_inputs;
 pub mod cron;
@@ -17,6 +19,7 @@ pub mod files;
 pub mod flow;
 pub mod ledger;
 pub mod planner;
+pub mod repomap;
 mod reverse_augmentation;
 mod reverse_coverage;
 mod reverse_default;
@@ -89,9 +92,11 @@ pub fn orchestration_tool_approval_decide(
     expected_args_hash: String,
     decision: String,
 ) -> Result<Value, String> {
-    with_conn(|conn| serde_json::to_value(tool_approvals::decide(conn, &project_id, &run_id,
+    let result = with_conn(|conn| serde_json::to_value(tool_approvals::decide(conn, &project_id, &run_id,
         &approval_id, &expected_args_hash, &decision, crate::models::now_ms())?)
-        .map_err(|_| "节点审批决定无法编码".into()))
+        .map_err(|_| "节点审批决定无法编码".into()))?;
+    scheduler::notify();
+    Ok(result)
 }
 #[tauri::command]
 pub fn orchestration_authorize(
@@ -173,17 +178,23 @@ pub fn orchestration_flow_schedule(
     flow_id: String,
     enabled: bool,
 ) -> Result<FlowDetail, String> {
-    with_conn(|c| scheduler::set_enabled(c, &project_id, &flow_id, enabled))
+    let detail = with_conn(|c| scheduler::set_enabled(c, &project_id, &flow_id, enabled))?;
+    if enabled {
+        scheduler::notify();
+    }
+    Ok(detail)
 }
 #[tauri::command]
-pub fn orchestration_source_scope(
+pub async fn orchestration_source_scope(
     project_id: String,
     direction: String,
 ) -> Result<SourceScope, String> {
-    with_conn(|conn| {
-        let root = store::project(conn, &project_id, None)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = with_conn(|conn| store::project(conn, &project_id, None))?;
         scope::inventory(&root, &direction, direction == "reverse")
     })
+    .await
+    .map_err(|_| "源码范围盘点任务中断".to_string())?
 }
 
 fn reverse_executor(
@@ -321,7 +332,21 @@ fn plan_executors(definition: &FlowDefinition) -> Vec<PlanExecutor> {
     }
     rows
 }
-fn prepare_plan(conn: &Connection, project_id: &str, flow_id: &str) -> Result<PlanPrepare, String> {
+struct PreparedPlanSnapshot {
+    direction: String,
+    plan_hash: String,
+    published_version_id: String,
+    version_no: i64,
+    executors: Vec<PlanExecutor>,
+    blockers: Vec<String>,
+    reverse_root: Option<String>,
+}
+
+fn prepare_plan_db_snapshot(
+    conn: &Connection,
+    project_id: &str,
+    flow_id: &str,
+) -> Result<PreparedPlanSnapshot, String> {
     let flow = flow::get(conn, project_id, flow_id)?;
     let definition = flow
         .published_definition
@@ -349,22 +374,12 @@ fn prepare_plan(conn: &Connection, project_id: &str, flow_id: &str) -> Result<Pl
     );
     blockers.sort();
     blockers.dedup();
-    let source_scope = if definition.is_reverse() {
-        let root = store::project(conn, project_id, None)?;
-        let scope = scope::inventory(&root, "reverse", true)?;
-        if scope.truncated {
-            blockers.push("源码范围超过盘点上限或部分文件不可读；不会允许逆向启动".into());
-        }
-        if scope.file_count == 0 {
-            blockers.push("没有可发送的源码文件；不会允许逆向启动".into());
-        }
-        Some(scope)
+    let reverse_root = if definition.is_reverse() {
+        Some(store::project(conn, project_id, None)?)
     } else {
         None
     };
-    Ok(PlanPrepare {
-        project_id: project_id.into(),
-        flow_id: flow_id.into(),
+    Ok(PreparedPlanSnapshot {
         direction,
         plan_hash: flow
             .published_plan_hash
@@ -372,16 +387,53 @@ fn prepare_plan(conn: &Connection, project_id: &str, flow_id: &str) -> Result<Pl
         published_version_id: version_id,
         version_no: flow.summary.version_no.unwrap_or(0),
         executors: plan_executors(definition),
-        source_scope,
         blockers,
+        reverse_root,
+    })
+}
+
+fn finish_prepare_plan(
+    project_id: String,
+    flow_id: String,
+    mut snap: PreparedPlanSnapshot,
+) -> Result<PlanPrepare, String> {
+    let source_scope = if let Some(root) = snap.reverse_root {
+        let scope = scope::inventory(&root, "reverse", true)?;
+        if scope.truncated {
+            snap.blockers
+                .push("源码范围超过盘点上限或部分文件不可读；不会允许逆向启动".into());
+        }
+        if scope.file_count == 0 {
+            snap.blockers
+                .push("没有可发送的源码文件；不会允许逆向启动".into());
+        }
+        Some(scope)
+    } else {
+        None
+    };
+    Ok(PlanPrepare {
+        project_id,
+        flow_id,
+        direction: snap.direction,
+        plan_hash: snap.plan_hash,
+        published_version_id: snap.published_version_id,
+        version_no: snap.version_no,
+        executors: snap.executors,
+        source_scope,
+        blockers: snap.blockers,
     })
 }
 #[tauri::command]
-pub fn orchestration_plan_prepare(
+pub async fn orchestration_plan_prepare(
     project_id: String,
     flow_id: String,
 ) -> Result<PlanPrepare, String> {
-    with_conn(|conn| prepare_plan(conn, &project_id, &flow_id))
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = with_conn(|conn| prepare_plan_db_snapshot(conn, &project_id, &flow_id))?;
+        finish_prepare_plan(project_id, flow_id, snapshot)
+    })
+    .await
+    .map_err(|_| "执行计划准备任务中断".to_string())?
 }
 #[tauri::command]
 pub async fn orchestration_ai_draft(
@@ -541,10 +593,12 @@ pub fn manual(
         }
     }
     actions::append_reverse_baseline(&root, definition, &mut snapshots, Some(pid))?;
+    actions::append_forward_requirement_context(&root, definition, &mut snapshots)?;
+    let snapshots_for_files = snapshots.clone();
     let executors = plan_executors(definition);
     #[cfg(test)]
     manual_run_now_tests::after_capture(&snapshots);
-    with_conn(|c| {
+    let detail = with_conn(|c| {
         let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
         if let Some(existing) = actions::legacy_run_receipt(&tx, pid, flow_id, request_id)? {
             return run::get(&tx, pid, &existing);
@@ -608,7 +662,14 @@ pub fn manual(
             frozen.retain();
         }
         run::get(c, pid, &run_id)
-    })
+    })?;
+    let _ = actions::materialize_requirement_context_file(
+        &root,
+        &detail.summary.id,
+        &snapshots_for_files,
+    );
+    scheduler::notify();
+    Ok(detail)
 }
 #[tauri::command]
 pub async fn orchestration_run_now(
@@ -766,6 +827,7 @@ pub fn orchestration_node_messages(
 pub fn orchestration_run_cancel(project_id: String, run_id: String) -> Result<RunDetail, String> {
     let result = with_conn(|c| run::cancel(c, &project_id, &run_id))?;
     runtime::stop(&project_id, Some(&run_id));
+    scheduler::notify();
     Ok(result)
 }
 #[tauri::command]
@@ -796,13 +858,15 @@ pub async fn orchestration_run_retry(
         if !matches!(mode.as_str(), "retry" | "resume" | "rework") {
             return Err("重跑模式无效".into());
         }
-        with_conn(|c| {
+        let detail = with_conn(|c| {
             let original = run::get(c, &project_id, &run_id)?;
             store::run_access(c, &project_id, &run_id)?;
             runtime::preflight_current(c, &project_id, &original.definition)?;
             let id = run::retry(c, &project_id, &run_id, &node_id, &mode)?;
             run::get(c, &project_id, &id)
-        })
+        })?;
+        scheduler::notify();
+        Ok(detail)
     })
     .await
     .map_err(|_| "重跑任务中断")?
@@ -819,6 +883,7 @@ pub fn orchestration_review_decide(
     let result =
         with_conn(|c| decide_review(c, &project_id, &run_id, &node_run_id, &verdict, &reason))?;
     emit_decision_update(&app, &result);
+    scheduler::notify();
     Ok(result)
 }
 fn decide_review(
@@ -901,6 +966,7 @@ pub fn orchestration_end_decide(
     let result =
         with_conn(|c| run::decide_end(c, &project_id, &run_id, &node_run_id, &status, &reason))?;
     emit_decision_update(&app, &result);
+    scheduler::notify();
     Ok(result)
 }
 #[tauri::command]

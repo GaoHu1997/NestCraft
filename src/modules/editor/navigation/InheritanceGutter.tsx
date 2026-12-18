@@ -130,13 +130,19 @@ export function collectMarkers(path: string, index: SymbolIndex, firstLine = 1, 
 class MarkersPlugin {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private generation = 0;
+  private lastPath: string | null = null;
 
   constructor(private readonly view: EditorView, private readonly deps: GutterDeps) {
     this.refresh();
   }
 
   update(update: { docChanged: boolean; viewportChanged: boolean }): void {
-    if (update.docChanged || update.viewportChanged) { this.generation++; this.refresh(); }
+    // CR-165：一次计算整份文档的继承标记（通常仅数个类型/方法），纯滚动视口不再每 400ms 重算与 dispatch。
+    const curPath = this.deps.currentPath();
+    if (update.docChanged || curPath !== this.lastPath) {
+      this.generation++;
+      this.refresh();
+    }
   }
 
   refresh(): void {
@@ -149,6 +155,7 @@ class MarkersPlugin {
     if (!view.dom.isConnected) return;
     const path = this.deps.currentPath();
     if (!path) return;
+    this.lastPath = path;
     const doc = view.state.doc;
     const generation = ++this.generation;
     try {
@@ -158,9 +165,7 @@ class MarkersPlugin {
         this.apply([]);
         return;
       }
-      const firstLine = view.state.doc.lineAt(view.viewport.from).number - 60;
-      const lastLine = view.state.doc.lineAt(view.viewport.to).number + 60;
-      this.apply(collectMarkers(path, index, firstLine, lastLine));
+      this.apply(collectMarkers(path, index, 1, doc.lines + 1));
     } catch {
       if (generation !== this.generation || doc !== view.state.doc || path !== this.deps.currentPath()) return;
       // 索引不可用时静默降级：不显示标记，不打断编辑。

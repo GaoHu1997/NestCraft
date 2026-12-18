@@ -56,3 +56,16 @@ parent: FEAT-007
   - **AC-CR160-06**（平滑降级与缺失缓存明确提示）：当目标语言分析插件未安装或处于首次索引中时，TS/JS/Java/C#/Python 自动降级至既有语法索引并在底部状态条与选择器明示降级原因及「前往设置 → 安装语言插件」入口；当本机依赖缓存确实缺失某第三方包时，明示静态只读不自动拉包，不给出错误跳转。
   - **AC-CR160-07**（Ctrl 悬停签名摘要与代次取消）：按住 `Ctrl` 悬停标识符时异步展示 LSP 类型签名与文档摘要浮层（不影响直接点击速度）；切换项目、切文件或编辑内容后过期请求与旧选择器立即失效，且后台 LSP 进程在切换项目或闲置后自动回收无进程泄漏。
   - **AC-CR160-08**（视觉与滚动条义务）：继承 CR-132 40px 页签紧邻代码布局与 CR-156 351px 左侧栏；支持浅/深主题与 390px 窄屏无横向溢出；文件树、代码区、只读包页签、多目标选择器与 Hover 浮层均满足 **UI-SCROLL-001 / UI-CR049-v1**（静止隐藏、实际滚动显示、停止 700ms 隐藏、悬停不唤醒、嵌套隔离）。
+
+## CR-170 Java 注解/工具类跳转修复与语言插件显式配置（2026-12-18）
+
+- 来源：2026-12-18 用户明确反馈「安装了 java 插件，ctrl + 左键 点击注解/工具类 提示未找到定义，同时插件有些参数比如 maven/jdk 现在都是默认的，如果插件需要配置，需要增加一个配置操作，不要默认，就比如我的 maven 就不在.m2。授权先修复编码后写文件」。
+- 归属与状态：归属 FEAT-007（设置插件页显式配置跨域关联 FEAT-013 / STORY-023）；当前状态为**待验收（用户明确「授权先修复编码后写文件」，已完成前后端正式源码实现、隔离端到端验证与技术检查；真实 Tauri 桌面宿主与用户实操待验收）**；CR-094 / CR-160 既有实现与验收记录保持不变。
+- 实现位置：`src-tauri/src/commands/lsp/{config.rs,mod.rs,installer.rs,registry.rs,transport.rs,external.rs}`、`src-tauri/src/lib.rs`、`src/modules/editor/index.tsx`、`src/modules/editor/navigation/{lspClient.ts,goto.ts,symbols.ts,navigation.css}`、`src/modules/editor/navigation/adapters/java.ts`。
+- 验证结果：`npx tsc --noEmit`、`npx vite build`、`cargo check --all-targets` 全部 exit 0；Rust `commands::lsp` **16/16 通过**；既有 `verify-cr160-software.mjs` **15/15**、CR-170 端到端 `verify-cr170-software.mjs` **18/18（0 错误）**、设计 `verify-cr160-design.mjs` **26/26** 通过，含 `UI-SCROLL-001` 700ms 动态显隐与浅/深成对截图（[cr170-software-results.json](../../Test/cr170-software-results.json)）。未验证：真实桌面宿主与本机真实 `jdtls` 进程手工点按、便携版替换与用户验收。
+- 关联文档：[CR-170 需求](../../PRD/CR-170-Java插件注解工具类跳转修复与语言插件显式参数配置.md) ／ [LLD-CR170 技术方案](../../LLD/LLD-CR170-Java注解工具类跳转修复与插件显式配置方案.md) ／ [UI-CR160-v2 增量设计](../../UI/文档/UI-CR160-编码区LSP导航与语言插件设计.md#cr-170--ui-cr160-v2-增量插件显式参数配置与待配置联动2026-12-18) ／ [唯一原型入口](../../UI/仿真原型UI.html?design=editor-lsp&scene=needs-config) ／ [验证报告](../../Test/REPORT-CR170-Java注解工具类跳转与插件显式配置验证.md)
+- 验收标准：
+  - **AC-CR170-01**（自定义 Maven / JDK 的注解与工具类精准跳转）：给定用户在「设置 → 插件 → Java → 配置」中显式保存了 JDK 17+ 与非默认 `~/.m2` 的 Maven 本地仓库（或 `settings.xml`），当用户在 Java 源码中 `Ctrl+左键` 点击第三方注解（如 `@Slf4j`、`@Autowired`）与工具类 / 工具方法（如 `StrUtil.isBlank`、`StringUtils`），则经桥接 `nestcraft-maven-settings.xml` 与 `-Dmaven.repo.local` 解析后的 JDT.LS Classpath 精准定位，并以 `JAR 源码只读` 或 `反编译只读` 页签打开；绝不自动执行 `mvn`/`gradle` 构建脚本或运行用户代码。
+  - **AC-CR170-02**（Windows 路径兼容与页签归一）：给定 Eclipse JDT.LS 在 Windows 上返回单斜杠 `file:/d:/...` 或百分号编码盘符的 URI，以及文件树条目带 `\\?\` verbatim 前缀，当用户执行定义跳转，则路径解析与页签匹配归一化成功，同文件不重复打开第二个页签，目标行高亮定位准确。
+  - **AC-CR170-03**（JDT.LS 配置协商与首次索引等待）：LSP 宿主必须按 `params.items[].section` 正确应答 `workspace/configuration` 数组、在 `initialized` 后推送 `workspace/didChangeConfiguration`；JDT.LS 首次启动尚未发送 `language/status = ServiceReady` 时，定义查询返回空须有界等待后自动重试，必要时以 `typeDefinition` 兜底，不得在索引期间误报「未找到定义」。
+  - **AC-CR170-04**（深层包内注解与限定工具方法降级跳转）：当语言插件未就绪或降级至语法索引时，给定超过 12 层目录深度的 Java 多模块项目，当用户点击项目内自定义注解（含点在 `@` 字符上）或 `ToolClass.staticMethod()` 限定调用，则自动对齐注解标识符偏移并通过点分 `import` 路径与限定调用解析精准跳转，不被当前文件同名方法截胡。

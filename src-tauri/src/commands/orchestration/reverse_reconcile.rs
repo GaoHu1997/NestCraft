@@ -233,17 +233,68 @@ fn validated_evidence_ids(
     Ok(ids)
 }
 
+fn projection_field_label(field: &str) -> &'static str {
+    match field {
+        "actor" => "目标角色",
+        "outcome" => "业务成果",
+        "scope" => "范围边界",
+        "value" => "业务价值",
+        "capabilityIds" => "关联能力",
+        "goal" => "核心目标",
+        "behavior" => "行为说明",
+        "rules" => "业务规则",
+        "states" => "状态流转",
+        "errors" => "异常处理",
+        "recovery" => "恢复策略",
+        "sideEffects" => "副作用",
+        "unknowns" => "待确认项",
+        "claimType" => "证据类型",
+        "confidence" => "置信度",
+        _ => "补充说明",
+    }
+}
+
+fn clean_inline_projection(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("；")
+}
+
 fn content_projection(value: &Value, fields: &[&str]) -> String {
-    let projected: serde_json::Map<String, Value> = fields
-        .iter()
-        .filter_map(|field| {
-            value
-                .get(*field)
-                .filter(|item| !matches!(item, Value::Array(values) if values.is_empty()))
-                .map(|item| ((*field).to_owned(), item.clone()))
-        })
-        .collect();
-    Value::Object(projected).to_string()
+    let mut lines = Vec::with_capacity(fields.len());
+    for &field in fields {
+        let Some(item) = value.get(field) else {
+            continue;
+        };
+        let body = match item {
+            Value::Null => continue,
+            Value::String(text) => clean_inline_projection(text),
+            Value::Array(values) => {
+                if values.is_empty() {
+                    continue;
+                }
+                values
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        Value::String(s) => {
+                            let clean = clean_inline_projection(s);
+                            (!clean.is_empty()).then_some(clean)
+                        }
+                        Value::Null => None,
+                        other => Some(clean_inline_projection(&other.to_string())),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("；")
+            }
+            other => clean_inline_projection(&other.to_string()),
+        };
+        if !body.is_empty() {
+            lines.push(format!("- {} ({field})：{body}", projection_field_label(field)));
+        }
+    }
+    lines.join("\n")
 }
 
 pub fn candidate_requirements(candidate: &Value) -> Result<Vec<CandidateRequirement>, String> {
@@ -465,18 +516,26 @@ pub fn local_requirements(root: &Path) -> Result<Vec<LocalRequirement>, String> 
     if !sources.complete {
         return Err("reverse_reconcile_local_unreadable".into());
     }
-    let mut result = Vec::new();
+    let mut raw_items = Vec::new();
     for source in sources.sources {
+        let is_entity_dir = source.relative_uri.starts_with("docs/Plan/Epic/")
+            || source.relative_uri.starts_with("docs/Plan/Feature/")
+            || source.relative_uri.starts_with("docs/Plan/Story/");
+        if source.error.is_none() && source.node.is_none() && !is_entity_dir {
+            continue;
+        }
         if source.error.is_some() || source.node.is_none() {
-            return Err("reverse_reconcile_local_invalid".into());
+            // Isolate an individual malformed draft file so remaining valid
+            // requirements can still be compared; ID scanner still inspects disk.
+            continue;
         }
         let node = source.node.as_ref().unwrap();
         let kind = normalize(&node.kind);
         if !matches!(kind.as_str(), "epic" | "feature" | "story") {
             continue;
         }
-        if source.warning.is_some() || !source.issues.is_empty() {
-            return Err("reverse_reconcile_local_invalid".into());
+        if node.entity_id.trim().is_empty() || node.title.trim().is_empty() {
+            continue;
         }
         let document = crate::commands::projects::read_requirement_source(
             &root,
@@ -485,12 +544,23 @@ pub fn local_requirements(root: &Path) -> Result<Vec<LocalRequirement>, String> 
         )
         .map_err(|_| "reverse_reconcile_local_changed")?;
         let criteria = crate::commands::projects::acceptance_criteria(&document.content);
-        let acceptance_criteria = criteria
+        let acceptance_criteria: Vec<String> = criteria
             .iter()
             .map(|criterion| criterion.text.clone())
             .collect();
-        let acceptance_criteria_ids = criteria.into_iter().map(|criterion| criterion.id).collect();
-        result.push(LocalRequirement {
+        let acceptance_criteria_ids: Vec<String> =
+            criteria.into_iter().map(|criterion| criterion.id).collect();
+        if acceptance_criteria.len() != acceptance_criteria_ids.len()
+            || acceptance_criteria_ids.iter().any(|id| !valid_criterion_id(id))
+            || acceptance_criteria_ids
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .len()
+                != acceptance_criteria_ids.len()
+        {
+            continue;
+        }
+        raw_items.push(LocalRequirement {
             entity_id: node.entity_id.clone(),
             kind,
             parent_id: node.parent_id.clone(),
@@ -503,6 +573,32 @@ pub fn local_requirements(root: &Path) -> Result<Vec<LocalRequirement>, String> 
                 acceptance_criteria_ids,
             },
         });
+    }
+    let mut id_counts = BTreeMap::<String, usize>::new();
+    for item in &raw_items {
+        *id_counts.entry(item.entity_id.clone()).or_default() += 1;
+    }
+    raw_items.retain(|item| id_counts.get(item.entity_id.as_str()).copied() == Some(1));
+    let mut result = raw_items;
+    loop {
+        let kind_by_id: BTreeMap<String, String> = result
+            .iter()
+            .map(|item| (item.entity_id.clone(), item.kind.clone()))
+            .collect();
+        let before = result.len();
+        result.retain(|item| match (item.kind.as_str(), item.parent_id.as_deref()) {
+            ("epic", None) => true,
+            ("feature", Some(parent)) => {
+                kind_by_id.get(parent).map(String::as_str) == Some("epic")
+            }
+            ("story", Some(parent)) => {
+                kind_by_id.get(parent).map(String::as_str) == Some("feature")
+            }
+            _ => false,
+        });
+        if result.len() == before {
+            break;
+        }
     }
     valid_local_tree(&result)?;
     Ok(result)
@@ -1419,6 +1515,22 @@ fn business_text(fields: &RequirementFields) -> String {
                     .any(|prefix| trimmed.starts_with(*prefix))
                 {
                     return None;
+                }
+                if [
+                    "(claimType)：",
+                    "(confidence)：",
+                    "(capabilityIds)：",
+                    "(unknowns)：",
+                ]
+                .iter()
+                .any(|meta| trimmed.contains(*meta))
+                {
+                    return None;
+                }
+                if trimmed.starts_with("- ") {
+                    if let Some((_, body)) = trimmed.split_once(")：") {
+                        return Some(body.trim());
+                    }
                 }
                 Some(line)
             })

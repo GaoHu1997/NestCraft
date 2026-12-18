@@ -41,6 +41,7 @@ export interface KnowledgeSession {
   drafts: Map<string, KnowledgeDraft>;
   diagramDrafts: Map<string, { base: KnowledgeFileInfo; original: string; source: string }>;
   files: Map<string, KnowledgeFileData>;
+  fileRevisions: Map<string, string>;
   collapsed: Set<string>;
   scroll: Map<string, number>;
   folderInput: { key: string; parent: string; name: string; error: string; saving: boolean } | null;
@@ -70,7 +71,10 @@ const cleanCache = new ByteLru<KnowledgeFileData>(cacheBudget, key => {
   return !!session && protectedClean(session, id);
 }, key => {
   const [libraryId, id] = JSON.parse(key) as [string, string];
-  sessions.get(libraryId)?.files.delete(id); cacheEvictions++;
+  const session = sessions.get(libraryId);
+  session?.files.delete(id);
+  session?.fileRevisions.delete(id);
+  cacheEvictions++;
 });
 export function draftBytesOf(session: KnowledgeSession): number {
   let total = 0;
@@ -119,12 +123,19 @@ export function canAdmitKnowledgeFile(session: KnowledgeSession, id: string, byt
   if (!admitted) session.notice = CACHE_PRESSURE_NOTICE;
   return admitted;
 }
-export function cacheKnowledgeFile(session: KnowledgeSession, id: string, data: KnowledgeFileData): boolean {
+export function cacheKnowledgeFile(session: KnowledgeSession, id: string, data: KnowledgeFileData, sourceRevision?: string | null): boolean {
   const infoWeight = (data.info.title.length + data.info.relativeUri.length + data.info.noteId.length) * 2 + 1024;
   const weight = infoWeight + 2 * (data.text?.length ?? 0) + 2 * (data.base64?.length ?? 0);
   const accepted = cleanCache.set(cacheKey(session, id), data, weight);
-  if (accepted) { session.files.set(id, data); trimKnowledgeCache(session); }
-  else session.files.delete(id);
+  if (accepted) {
+    session.files.set(id, data);
+    if (sourceRevision) session.fileRevisions.set(id, sourceRevision);
+    else if (sourceRevision === null) session.fileRevisions.delete(id);
+    trimKnowledgeCache(session);
+  } else {
+    session.files.delete(id);
+    session.fileRevisions.delete(id);
+  }
   session.cachePressure = !accepted || cleanCache.bytes + draftBytesOf(session) + (session.documentRetention?.bytes ?? 0) > cacheBudget;
   return accepted;
 }
@@ -168,7 +179,7 @@ export function nextDraftKey(): string { return `local-draft:${crypto.randomUUID
 export function knowledgeSession(id: string): KnowledgeSession {
   let session = sessions.get(id);
   if (!session) {
-    session = { id, visible: false, directory: new DirectoryModel(), current: null, selectedFolder: "", drafts: new Map(), diagramDrafts: new Map(), files: new Map(), collapsed: new Set(), scroll: new Map(), folderInput: null, notice: "", cachePressure: false, documentRetention: null };
+    session = { id, visible: false, directory: new DirectoryModel(), current: null, selectedFolder: "", drafts: new Map(), diagramDrafts: new Map(), files: new Map(), fileRevisions: new Map(), collapsed: new Set(), scroll: new Map(), folderInput: null, notice: "", cachePressure: false, documentRetention: null };
     sessions.set(id, session);
   }
   return session;

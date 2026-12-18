@@ -515,6 +515,29 @@ pub(super) fn cached_external_relation(name: &str, attrs: &HashMap<String, Strin
         })
 }
 
+/// CR-168：普通文档里只是引用的外部关系（超链接、Word 模板）。只校验形态，不解析目标、
+/// 不访问网络、不进入 external 集合；真正的宏、活动对象、外部更新关系仍由原规则拒绝。
+pub(super) fn inert_external_relation(name: &str, attrs: &HashMap<String, String>) -> bool {
+    let is_external = attrs
+        .get("targetmode")
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
+    if !is_external {
+        return false;
+    }
+    let is_hyperlink = attrs
+        .get("type")
+        .is_some_and(|kind| relationship_is(kind, "hyperlink"));
+    let is_attached_template = relationship_source(name)
+        .is_some_and(|source| source == "word/settings.xml")
+        && attrs
+            .get("type")
+            .is_some_and(|kind| relationship_is(kind, "attachedTemplate"));
+    (is_hyperlink || is_attached_template)
+        && attrs.get("target").is_some_and(|target| {
+            !target.trim().is_empty() && !target.chars().any(char::is_control)
+        })
+}
+
 pub(super) fn workbook_link_part(name: &str) -> bool {
     name.strip_prefix("xl/externalLinks/externalLink")
         .and_then(|tail| tail.strip_suffix(".xml"))
@@ -722,12 +745,15 @@ impl EmbeddedLinks {
             let kind = attrs.get("type").cloned().unwrap_or_default();
             let workbook_external = workbook_link_relation(name, &attrs);
             let external = cached_external_relation(name, &attrs) || workbook_external;
+            let inert = inert_external_relation(name, &attrs);
             let target = if external {
                 if workbook_external {
                     self.workbook_external.insert((name.into(), id.clone()));
                 } else {
                     self.external.insert((name.into(), id.clone()));
                 }
+                None
+            } else if inert {
                 None
             } else {
                 relationship_target(
@@ -737,6 +763,7 @@ impl EmbeddedLinks {
                 )?
             };
             if !external
+                && !inert
                 && (relationship_is(&kind, "package") || relationship_is(&kind, "oleObject"))
             {
                 if target

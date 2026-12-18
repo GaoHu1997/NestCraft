@@ -15,6 +15,7 @@ export interface CardAnchor {
   sourceHash: string;
   status: string;
   parseGeneration?: string;
+  locatorJson?: string;
 }
 
 export interface KnowledgeCard {
@@ -51,6 +52,53 @@ export interface CardGraphData {
   cards: KnowledgeCard[];
   links: CardLink[];
   hubs: string[];
+}
+
+export interface CardGraphCacheEntry {
+  cards: KnowledgeCard[];
+  links: CardLink[];
+  queue: KnowledgeCard[];
+  revision?: string | number;
+  autoCompletedRevision?: string | number;
+  fetchedAt: number;
+}
+
+/** CR-165：按 libraryId 索引的内存 SWR 缓存；无权限（KB_ACCESS_DENIED）时立即清除，严禁残留。 */
+export const cardGraphCache = new Map<string, CardGraphCacheEntry>();
+const prefetchInFlight = new Map<string, Promise<void>>();
+const isAccessDenied = (error: unknown) => String(error).includes('KB_ACCESS_DENIED');
+
+export function clearCardGraphCache(libraryId?: string): void {
+  if (libraryId === undefined) cardGraphCache.clear();
+  else cardGraphCache.delete(libraryId);
+}
+
+export function prefetchCardGraph(libraryId: string): Promise<void> {
+  if (!libraryId) return Promise.resolve();
+  const existing = cardGraphCache.get(libraryId);
+  if (existing && Date.now() - existing.fetchedAt < 15_000) return Promise.resolve();
+  const running = prefetchInFlight.get(libraryId);
+  if (running) return running;
+  const task = kbCardsGraph(libraryId)
+    .then(data => {
+      const prior = cardGraphCache.get(libraryId);
+      cardGraphCache.set(libraryId, {
+        cards: data.cards,
+        links: data.links,
+        queue: prior?.queue ?? [],
+        revision: prior?.revision,
+        autoCompletedRevision: prior?.autoCompletedRevision,
+        fetchedAt: Date.now(),
+      });
+    })
+    .catch(reason => {
+      if (isAccessDenied(reason)) cardGraphCache.delete(libraryId);
+    })
+    .finally(() => {
+      prefetchInFlight.delete(libraryId);
+    });
+  prefetchInFlight.set(libraryId, task);
+  return task;
 }
 
 export interface CardInput {

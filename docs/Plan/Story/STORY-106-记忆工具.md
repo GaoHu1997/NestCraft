@@ -32,3 +32,10 @@ parent: FEAT-026
 - 用户决定：个人通用(global)／项目隔离(project:<id>)，个人需要进入个人记忆库。不得默认全scope给AI。
 - 实现：分类路由与可信ctx；个人文件和索引镜像；三页签单scope和编辑/删除同步；既有project记录不自动提升个人。
 - UI准入（109适用）：UI-FEAT-026-v2，唯一入口 memory-scopes，设计先于代码；UI-SCROLL-001 v1 700ms沿用列表/画像/textarea。设计与实际组件截图均已查看；整个壳层/真实WebView2像素一致不作通过。
+
+## CR-167 三层工具作用域与 Owner 治理命令增量（2026-12-18）
+
+- 5 个 AI 记忆工具扩展 `session | project | personal` 作用域，绑定可信 `ToolContext.session_id` 防跨会话越权；有会话上下文且省略 `scope` 的写入默认保守落 `session:<sid>`。
+- 新增 Owner UI 命令：`memory_create_item`、`memory_move_item_scope`、`memory_clear_session`、`memory_tier_overview`。
+- 验收标准映射：[CR-167](../../PRD/CR-167-AI会话三层记忆架构与知识库去污优化.md) `AC-CR167-01`、`AC-CR167-05`。
+- 验证结果：`memory_tools::tests` 4/4 与 `cr111_catalog_budget` 5/5 全部通过。详见 [REPORT-CR167](../../Test/REPORT-CR167-AI会话三层记忆架构与界面优化验证.md)。状态：**待验收**。

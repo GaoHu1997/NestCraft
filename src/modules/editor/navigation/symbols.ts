@@ -55,10 +55,10 @@ const MAX_FILES = 5000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_TARGETS = 20;
 const READ_CONCURRENCY = 8;
-const MAX_DEPTH = 12;
+const MAX_DEPTH = 20;
 const PREVIEW_LEN = 200;
 
-const norm = (p: string): string => p.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+const norm = (p: string): string => p.replace(/\\/g, "/").replace(/^\/\/?\?\//, "").replace(/\/{2,}/g, "/");
 const pathKey = (p: string): string => norm(p).toLowerCase();
 const extOf = (p: string): string => {
   const base = norm(p).split("/").pop() ?? "";
@@ -712,6 +712,13 @@ class IndexImpl implements SymbolIndex {
       if (!word) return [];
       const fileKey = pathKey(path);
       const entry = this.byPath.get(fileKey);
+      const qualifier = qualifierBefore(text, word.start);
+
+      // ⓪ 限定成员访问（如 ToolUtils.format(...) 点击 format）：优先在限定类对应文件中定位成员，避免被当前文件同名方法截胡
+      if (qualifier && qualifier !== "this" && qualifier !== "super") {
+        const qualifiedHits = this.resolveQualifiedMember(entry, qualifier, word.word);
+        if (qualifiedHits.length) return qualifiedHits;
+      }
 
       // ① 同文件声明（偏移最近的同名）
       if (entry) {
@@ -729,11 +736,9 @@ class IndexImpl implements SymbolIndex {
           }
           return [toPublic(best)];
         }
-        // ② offset 落在 import 的本地名上 → 源文件里的 imported 定义
+        // ② 当前标识符命中顶部 import 的本地名（无论点击在 import 行还是代码正文中的 @Annotation / ToolUtils）→ 优先跳 import 绑定的源文件
         for (const imp of entry.imports) {
           if (imp.local !== word.word) continue;
-          const near = Math.abs(imp.offset - word.start) <= 1 || (offset >= imp.offset && offset <= imp.offset + imp.local.length + 1);
-          if (!near) continue;
           const resolved = this.resolveImport(imp);
           if (resolved.length) return resolved;
         }
@@ -759,6 +764,30 @@ class IndexImpl implements SymbolIndex {
     } catch {
       return [];
     }
+  }
+
+  private resolveQualifiedMember(entry: FileEntry | undefined, qualifier: string, member: string): SymbolDef[] {
+    if (entry) {
+      for (const imp of entry.imports) {
+        if (imp.local !== qualifier) continue;
+        const targetPath = this.resolveTarget(imp);
+        if (!targetPath) continue;
+        const targetEntry = this.byPath.get(pathKey(targetPath));
+        if (!targetEntry) continue;
+        const hits = targetEntry.symbols.filter((s) => s.name === member);
+        if (hits.length) return hits.slice(0, MAX_TARGETS).map(toPublic);
+      }
+    }
+    const qualDecls = this.byTypeName.get(qualifier) ?? [];
+    const out: IndexedSymbol[] = [];
+    for (const decl of qualDecls) {
+      const targetEntry = this.byPath.get(pathKey(decl.path));
+      if (!targetEntry) continue;
+      for (const sym of targetEntry.symbols) {
+        if (sym.name === member) out.push(sym);
+      }
+    }
+    return out.slice(0, MAX_TARGETS).map(toPublic);
   }
 
   private resolveImport(imp: ImportBinding): SymbolDef[] {
@@ -800,9 +829,39 @@ class IndexImpl implements SymbolIndex {
       }
     } else if (imp.spec.startsWith(".")) {
       resolved = this.matchSpecifier(imp, imp.spec);
+    } else if (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(imp.spec)) {
+      // Java / C# 点分隔包路径 import（如 com.company.common.anno.MyLog 或静态方法导入 com.company.util.StrUtils.isBlank）
+      resolved = this.matchPackageImport(imp.spec);
     }
     imp.target = resolved;
     return resolved;
+  }
+
+  private matchPackageImport(spec: string): string | null {
+    const slashFull = "/" + spec.replace(/\./g, "/").toLowerCase();
+    const exts = [".java", ".cs", ".kt", ".scala"];
+    for (const ext of exts) {
+      const suffix = slashFull + ext;
+      for (const k of this.pathKeys) {
+        if (k.endsWith(suffix)) {
+          return this.byPath.get(k)?.path ?? null;
+        }
+      }
+    }
+    // 兼容 Java import static pkg.ToolClass.staticMethod;
+    const lastDot = spec.lastIndexOf(".");
+    if (lastDot > 0) {
+      const parentSlash = "/" + spec.slice(0, lastDot).replace(/\./g, "/").toLowerCase();
+      for (const ext of exts) {
+        const suffix = parentSlash + ext;
+        for (const k of this.pathKeys) {
+          if (k.endsWith(suffix)) {
+            return this.byPath.get(k)?.path ?? null;
+          }
+        }
+      }
+    }
+    return null;
   }
 
   private matchSpecifier(imp: ImportBinding, spec: string): string | null {
@@ -887,6 +946,11 @@ function wordAt(text: string, offset: number): { word: string; start: number; en
   const isId = (c: string): boolean => /[A-Za-z0-9_$]/.test(c);
   if (offset < 0 || offset > text.length) return null;
   let start = offset;
+  if (start < text.length && text[start] === "@") {
+    let next = start + 1;
+    while (next < text.length && (text[next] === " " || text[next] === "\t")) next++;
+    if (next < text.length && isId(text[next]!)) start = next;
+  }
   if (start > 0 && isId(text[start - 1])) start--;
   else if (!(start < text.length && isId(text[start]))) return null;
   let end = start;
@@ -894,6 +958,19 @@ function wordAt(text: string, offset: number): { word: string; start: number; en
   while (end < text.length && isId(text[end])) end++;
   if (end <= start) return null;
   return { word: text.slice(start, end), start, end };
+}
+
+function qualifierBefore(text: string, wordStart: number): string | null {
+  let i = wordStart - 1;
+  while (i >= 0 && (text[i] === " " || text[i] === "\t")) i--;
+  if (i < 0 || text[i] !== ".") return null;
+  i--;
+  while (i >= 0 && (text[i] === " " || text[i] === "\t")) i--;
+  const end = i + 1;
+  while (i >= 0 && /[A-Za-z0-9_$]/.test(text[i]!)) i--;
+  const start = i + 1;
+  if (end <= start) return null;
+  return text.slice(start, end);
 }
 
 /* ---------------- 公共构建入口 ---------------- */

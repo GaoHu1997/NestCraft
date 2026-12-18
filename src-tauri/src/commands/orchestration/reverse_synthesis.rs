@@ -68,6 +68,182 @@ fn evidence_ids(capability: &Value) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+fn clean_label(raw: &str) -> String {
+    let collapsed = raw
+        .replace(['\r', '\n', '\t'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = collapsed
+        .trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '。' | '，' | '；' | '：' | '、' | '.' | ',' | ';' | ':' | '！' | '!'
+                )
+        })
+        .trim();
+    if trimmed.is_empty() {
+        collapsed.trim().to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn actor_norm_key(actor: &str) -> String {
+    let clean = clean_label(actor);
+    let mut core = clean.as_str();
+    for prefix in ["当前", "本机", "本地", "项目", "平台", "普通", "终端"] {
+        if let Some(rest) = core.strip_prefix(prefix) {
+            if rest.chars().count() >= 2 {
+                core = rest.trim();
+                break;
+            }
+        }
+    }
+    core.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn phrase_norm_key(phrase: &str) -> String {
+    let clean = clean_label(phrase);
+    let mut core = clean.as_str();
+    for prefix in ["实现", "支持", "提供", "进行", "完成"] {
+        if let Some(rest) = core.strip_prefix(prefix) {
+            if rest.chars().count() >= 4 {
+                core = rest.trim();
+                break;
+            }
+        }
+    }
+    let normalized = core
+        .replace("以及", "/")
+        .replace("及", "/")
+        .replace("和", "/")
+        .replace("与", "/")
+        .replace('、', "/");
+    normalized
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn char_bigrams(text: &str) -> BTreeSet<(char, char)> {
+    let chars: Vec<char> = text.chars().collect();
+    chars.windows(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+fn should_merge_phrases(left: &str, right: &str) -> bool {
+    let lk = phrase_norm_key(left);
+    let rk = phrase_norm_key(right);
+    if lk.is_empty() || rk.is_empty() {
+        return false;
+    }
+    if lk == rk {
+        return true;
+    }
+    let l_len = lk.chars().count();
+    let r_len = rk.chars().count();
+    if l_len < 5 || r_len < 5 {
+        return false;
+    }
+    let l_prefix: String = lk.chars().take(2).collect();
+    let r_prefix: String = rk.chars().take(2).collect();
+    if l_prefix != r_prefix && !lk.contains(&rk) && !rk.contains(&lk) {
+        return false;
+    }
+    let lb = char_bigrams(&lk);
+    let rb = char_bigrams(&rk);
+    if lb.is_empty() || rb.is_empty() {
+        return false;
+    }
+    let inter = lb.intersection(&rb).count();
+    let union = lb.union(&rb).count();
+    (inter as f64 / union as f64) >= 0.78
+}
+
+fn build_actor_canonical_map(raw_actors: &BTreeSet<String>) -> BTreeMap<String, String> {
+    let mut groups = BTreeMap::<String, BTreeSet<String>>::new();
+    for actor in raw_actors {
+        let clean = clean_label(actor);
+        let key = actor_norm_key(&clean);
+        groups
+            .entry(if key.is_empty() { clean.clone() } else { key })
+            .or_default()
+            .insert(clean);
+    }
+    let mut map = BTreeMap::new();
+    for actor in raw_actors {
+        let clean = clean_label(actor);
+        let key = actor_norm_key(&clean);
+        let group_key = if key.is_empty() { &clean } else { &key };
+        let canonical = groups[group_key]
+            .iter()
+            .min_by(|a, b| a.chars().count().cmp(&b.chars().count()).then_with(|| a.cmp(b)))
+            .cloned()
+            .unwrap_or(clean);
+        map.insert(actor.clone(), canonical);
+    }
+    map
+}
+
+fn build_phrase_canonical_map(raw_phrases: &BTreeSet<String>) -> BTreeMap<String, String> {
+    let cleaned: Vec<String> = raw_phrases
+        .iter()
+        .map(|s| clean_label(s))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut parent: Vec<usize> = (0..cleaned.len()).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..cleaned.len() {
+        for j in (i + 1)..cleaned.len() {
+            if should_merge_phrases(&cleaned[i], &cleaned[j]) {
+                let ri = find(&mut parent, i);
+                let rj = find(&mut parent, j);
+                if ri != rj {
+                    parent[rj] = ri;
+                }
+            }
+        }
+    }
+    let mut clusters = BTreeMap::<usize, Vec<String>>::new();
+    for i in 0..cleaned.len() {
+        let root = find(&mut parent, i);
+        clusters.entry(root).or_default().push(cleaned[i].clone());
+    }
+    let mut clean_to_canonical = BTreeMap::new();
+    for members in clusters.into_values() {
+        let canonical = members
+            .iter()
+            .min_by(|a, b| a.chars().count().cmp(&b.chars().count()).then_with(|| a.cmp(b)))
+            .cloned()
+            .unwrap_or_default();
+        for member in members {
+            clean_to_canonical.insert(member, canonical.clone());
+        }
+    }
+    let mut map = BTreeMap::new();
+    for raw in raw_phrases {
+        let clean = clean_label(raw);
+        let canonical = clean_to_canonical
+            .get(&clean)
+            .cloned()
+            .unwrap_or(clean);
+        map.insert(raw.clone(), canonical);
+    }
+    map
+}
+
 /// Build a structurally valid candidate from already verified facets.
 pub(super) fn synthesize_candidate(
     raw_inventory: &Value,
@@ -207,16 +383,63 @@ fn synthesize_candidate_with_policy(
         )));
     }
 
-    let mut epic_groups = BTreeMap::<(String, String), Vec<String>>::new();
-    for (capability_id, capability) in &capabilities {
+    let mut raw_actors = BTreeSet::new();
+    for capability in capabilities.values() {
         let actor = capability["actor"]
             .as_str()
             .ok_or_else(|| "reverse_synthesis_invalid:actor_required".to_owned())?;
+        raw_actors.insert(actor.to_owned());
+    }
+    let actor_map = build_actor_canonical_map(&raw_actors);
+    let mut outcomes_by_actor = BTreeMap::<String, BTreeSet<String>>::new();
+    for capability in capabilities.values() {
+        let raw_actor = capability["actor"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:actor_required".to_owned())?;
+        let actor = &actor_map[raw_actor];
         let outcome = capability["businessOutcome"]
             .as_str()
             .ok_or_else(|| "reverse_synthesis_invalid:business_outcome_required".to_owned())?;
+        outcomes_by_actor
+            .entry(actor.clone())
+            .or_default()
+            .insert(outcome.to_owned());
+    }
+    let outcome_maps: BTreeMap<String, BTreeMap<String, String>> = outcomes_by_actor
+        .iter()
+        .map(|(actor, set)| (actor.clone(), build_phrase_canonical_map(set)))
+        .collect();
+    let mut goals_by_epic = BTreeMap::<(String, String), BTreeSet<String>>::new();
+    for capability in capabilities.values() {
+        let raw_actor = capability["actor"].as_str().unwrap();
+        let actor = actor_map[raw_actor].clone();
+        let raw_outcome = capability["businessOutcome"].as_str().unwrap();
+        let outcome = outcome_maps[&actor][raw_outcome].clone();
+        let goal = capability["goal"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:goal_required".to_owned())?;
+        goals_by_epic
+            .entry((actor, outcome))
+            .or_default()
+            .insert(goal.to_owned());
+    }
+    let goal_maps: BTreeMap<(String, String), BTreeMap<String, String>> = goals_by_epic
+        .iter()
+        .map(|(epic_key, set)| (epic_key.clone(), build_phrase_canonical_map(set)))
+        .collect();
+
+    let mut epic_groups = BTreeMap::<(String, String), Vec<String>>::new();
+    for (capability_id, capability) in &capabilities {
+        let raw_actor = capability["actor"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:actor_required".to_owned())?;
+        let actor = &actor_map[raw_actor];
+        let raw_outcome = capability["businessOutcome"]
+            .as_str()
+            .ok_or_else(|| "reverse_synthesis_invalid:business_outcome_required".to_owned())?;
+        let outcome = &outcome_maps[actor][raw_outcome];
         epic_groups
-            .entry((actor.to_owned(), outcome.to_owned()))
+            .entry((actor.clone(), outcome.clone()))
             .or_default()
             .push(capability_id.clone());
     }
@@ -258,15 +481,18 @@ fn synthesize_candidate_with_policy(
         .collect::<BTreeMap<_, _>>();
     let mut feature_groups = BTreeMap::<(String, String, String), Vec<String>>::new();
     for (capability_id, capability) in &capabilities {
-        let actor = capability["actor"]
+        let raw_actor = capability["actor"]
             .as_str()
             .ok_or_else(|| "reverse_synthesis_invalid:actor_required".to_owned())?;
-        let outcome = capability["businessOutcome"]
+        let actor = actor_map[raw_actor].clone();
+        let raw_outcome = capability["businessOutcome"]
             .as_str()
             .ok_or_else(|| "reverse_synthesis_invalid:business_outcome_required".to_owned())?;
-        let goal = capability["goal"]
+        let outcome = outcome_maps[&actor][raw_outcome].clone();
+        let raw_goal = capability["goal"]
             .as_str()
             .ok_or_else(|| "reverse_synthesis_invalid:goal_required".to_owned())?;
+        let goal = goal_maps[&(actor.clone(), outcome.clone())][raw_goal].clone();
         let surface_ids = strings(capability, "surfaceIds")?;
         if surface_ids.is_empty() || surface_ids.iter().any(|id| !surfaces.contains_key(id)) {
             return Err(format!(
@@ -274,12 +500,12 @@ fn synthesize_candidate_with_policy(
             ));
         }
         feature_groups
-            .entry((actor.to_owned(), outcome.to_owned(), goal.to_owned()))
+            .entry((actor, outcome, goal))
             .or_default()
             .push(capability_id.clone());
     }
 
-    let mut story_groups = BTreeMap::<(String, &str), Vec<&str>>::new();
+    let mut story_groups = BTreeMap::<(String, String), Vec<&str>>::new();
     let mut features = Vec::with_capacity(feature_groups.len());
     for ((actor, outcome, goal), capability_ids) in &feature_groups {
         let key = format!("{actor}\0{outcome}\0{goal}");
@@ -289,9 +515,10 @@ fn synthesize_candidate_with_policy(
         for capability_id in capability_ids {
             let capability = &capabilities[capability_id];
             references.extend(evidence_ids(capability)?);
-            let trigger = capability["trigger"]
+            let raw_trigger = capability["trigger"]
                 .as_str()
                 .ok_or_else(|| "reverse_synthesis_invalid:trigger_required".to_owned())?;
+            let trigger = clean_label(raw_trigger);
             story_groups
                 .entry((feature_id.clone(), trigger))
                 .or_default()
@@ -312,9 +539,23 @@ fn synthesize_candidate_with_policy(
     let mut capability_entities = BTreeMap::<String, (String, String, String)>::new();
     for ((feature_id, trigger), capability_ids) in story_groups {
         let first = &capabilities[capability_ids[0]];
-        let actor = first["actor"].as_str().unwrap_or_default();
-        let outcome = first["businessOutcome"].as_str().unwrap_or_default();
-        let goal = first["goal"].as_str().unwrap_or_default();
+        let raw_actor = first["actor"].as_str().unwrap_or_default();
+        let actor = actor_map
+            .get(raw_actor)
+            .map(String::as_str)
+            .unwrap_or(raw_actor);
+        let raw_outcome = first["businessOutcome"].as_str().unwrap_or_default();
+        let outcome = outcome_maps
+            .get(actor)
+            .and_then(|m| m.get(raw_outcome))
+            .map(String::as_str)
+            .unwrap_or(raw_outcome);
+        let raw_goal = first["goal"].as_str().unwrap_or_default();
+        let goal = goal_maps
+            .get(&(actor.to_owned(), outcome.to_owned()))
+            .and_then(|m| m.get(raw_goal))
+            .map(String::as_str)
+            .unwrap_or(raw_goal);
         let parent_id = epic_ids[&(actor.to_owned(), outcome.to_owned())].clone();
         let story_id = id("S", &format!("{feature_id}\0{trigger}"));
         let mut branches = BTreeMap::<(&str, &str), (String, BTreeSet<String>)>::new();
@@ -807,5 +1048,23 @@ mod tests {
             "unresolved"
         );
         assert_eq!(summary["coverage"]["shardGaps"][1]["unknowns"][0], "服务行为尚未核实");
+    }
+
+    #[test]
+    fn normalizes_cross_facet_synonymous_actors_and_outcomes_deterministically() {
+        let (snapshots, mut shards, mut inventory) = fixture();
+        add_interaction(&mut shards, &mut inventory, "展示任务详情");
+        shards[0]["capabilities"][0]["actor"] = json!("本机用户");
+        shards[0]["capabilities"][0]["businessOutcome"] = json!("实现任务管理。");
+        shards[0]["capabilities"][0]["goal"] = json!("创建任务。");
+        let forward = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(forward["epics"].as_array().unwrap().len(), 1);
+        assert_eq!(forward["features"].as_array().unwrap().len(), 1);
+        assert_eq!(forward["stories"].as_array().unwrap().len(), 1);
+        shards.reverse();
+        let reversed = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        assert_eq!(forward["epics"], reversed["epics"]);
+        assert_eq!(forward["features"], reversed["features"]);
+        assert_eq!(forward["stories"], reversed["stories"]);
     }
 }

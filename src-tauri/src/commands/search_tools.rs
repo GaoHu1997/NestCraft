@@ -153,12 +153,141 @@ fn session_permission_mode(conn: &rusqlite::Connection, session_id: Option<&str>
         .unwrap_or_else(|| "default".into())
 }
 
+/// Host-only declaration stored in the live ChildScope; the temporary JSON is transport only.
+pub(crate) fn subagent_search_scope_snapshot(
+    conn: &rusqlite::Connection,
+    parent_session_id: &str,
+    parent_turn_id: &str,
+    project_id: &str,
+    feature_id: Option<&str>,
+    permission: &str,
+    agent_id: &str,
+    generation: u64,
+) -> Result<Value, String> {
+    if parent_session_id.is_empty()
+        || project_id.is_empty()
+        || agent_id.is_empty()
+        || parent_turn_id.is_empty()
+        || generation == 0
+    {
+        return Err("搜索范围快照身份无效".into());
+    }
+    let workspace = super::chat_worktree::active(conn, project_id, Some(parent_session_id))?;
+    let worktree_root = workspace
+        .as_ref()
+        .map(|binding| binding.cwd().to_path_buf())
+        .or_else(|| project_root(conn, project_id))
+        .ok_or("项目搜索根不可访问")?;
+    let worktree_root = std::fs::canonicalize(&worktree_root)
+        .map_err(|_| "项目搜索根不可访问")?;
+    let mut roots = vec![worktree_root.clone()];
+    let mut extra_dirs = Vec::new();
+    if !matches!(permission, "plan" | "readonly") {
+        for dir in session_extra_dirs(conn, parent_session_id) {
+            if !roots.contains(&dir) {
+                roots.push(dir.clone());
+                extra_dirs.push(dir);
+            }
+        }
+    }
+    let (web_search_enabled, web_fetch_enabled, web_engines) = web_capabilities_on(conn)?;
+    let grant_revision: Option<i64> = if matches!(permission,"plan" | "readonly") {
+        None
+    } else {
+        conn.query_row("SELECT updatedAt FROM setting_default WHERE scope=?1 AND key=?2",
+            rusqlite::params![scope_for_session(parent_session_id),K_SESSION_DIRS], |row|row.get(0)).ok()
+    };
+    let worktree_identity: Option<String> = conn.query_row(
+        "SELECT placementId || ':' || COALESCE(gitDir,'') || ':' || COALESCE(baseCommit,'') FROM chat_session_worktree WHERE sessionId=?1",
+        [parent_session_id], |row|row.get(0),
+    ).ok();
+    Ok(json!({
+        "schema": "subagent-search-scope-v1",
+        "parentSessionId": parent_session_id,
+        "turnId": parent_turn_id,
+        "projectId": project_id,
+        "featureId": feature_id,
+        "agentId": agent_id,
+        "generation": generation,
+        "permission": permission,
+        "roots": roots.iter().map(|root| root.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        "worktreeRoot": worktree_root.to_string_lossy().to_string(),
+        "worktree": workspace.is_some(),
+        "sourceRoot": project_root(conn, project_id).map(|root| root.to_string_lossy().to_string()),
+        "extraDirs": extra_dirs.iter().map(|root| root.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        "grantRevision": grant_revision,
+        "worktreeIdentity": worktree_identity,
+        "webSearchEnabled": web_search_enabled,
+        "webFetchEnabled": web_fetch_enabled,
+        "webEngines": web_engines,
+    }))
+}
+
+pub(crate) fn web_capabilities_on(conn: &rusqlite::Connection) -> Result<(bool,bool,Vec<String>),String> {
+    let web_engines = setting_get(conn, "global", "search.web.engines")
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_else(|| super::search_web::ALL_ENGINES.iter().map(|name| name.to_string()).collect())
+        .into_iter().filter(|name|super::search_web::ALL_ENGINES.contains(&name.as_str())).take(16).collect::<Vec<_>>();
+    let master = super::ai_tools::workbench_master_enabled(conn)?;
+    let search = master && super::ai_tools::tool_enabled(conn,"web.search") && !web_engines.is_empty();
+    let fetch = master && super::ai_tools::tool_enabled(conn,"web.fetch")
+        && setting_get(conn,"global","search.webFetch.enabled").as_deref() != Some("0");
+    Ok((search,fetch,web_engines))
+}
+
+pub(crate) fn trusted_search_scope_on(
+    conn: &rusqlite::Connection,
+    ctx: &ToolContext,
+) -> Result<Option<(Value, Vec<PathBuf>)>, String> {
+    let manifest = super::image_artifacts::child_capabilities_on(conn, ctx)?;
+    let Some(manifest) = manifest else {
+        if super::ai_tools::stdio_search_scope_file(ctx).is_some() {
+            return Err("SEARCH_SCOPE_DENIED: 搜索参数缺少宿主 lease 声明".into());
+        }
+        return Ok(None);
+    };
+    let value = manifest["searchScope"].clone();
+    // Always recompute current authorization, rather than consuming roots from the file.
+    let current = subagent_search_scope_snapshot(
+        conn,
+        value["parentSessionId"].as_str().ok_or("搜索父会话缺失")?,
+        value["turnId"].as_str().ok_or("搜索父轮缺失")?,
+        value["projectId"].as_str().ok_or("搜索项目缺失")?,
+        value["featureId"].as_str(),
+        value["permission"].as_str().ok_or("搜索权限缺失")?,
+        value["agentId"].as_str().ok_or("搜索子代次缺失")?,
+        value["generation"].as_u64().ok_or("搜索子代次缺失")?,
+    )?;
+    for key in ["roots", "worktreeRoot", "worktree", "sourceRoot", "extraDirs", "grantRevision", "worktreeIdentity"] {
+        if current[key] != value[key] {
+            return Err("SEARCH_SCOPE_CHANGED: 搜索授权或 Worktree 已变化，请重新派发".into());
+        }
+    }
+    let roots = value
+        .get("roots")
+        .and_then(Value::as_array)
+        .ok_or("搜索范围快照缺少 roots")?
+        .iter()
+        .map(|root| {
+            let raw = root.as_str().ok_or("搜索范围快照根目录无效")?;
+            canonical_dir(raw)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if roots.is_empty() || roots.len() > 64 {
+        return Err("搜索范围快照根目录数量无效".into());
+    }
+    Ok(Some((value, roots)))
+}
+
 /// 本轮可搜索的根目录集合：项目根 + 会话额外目录；规划（plan）档位只保留项目根。
 fn search_roots(
     conn: &rusqlite::Connection,
     ctx: &ToolContext,
     project_id: &str,
 ) -> Result<Vec<PathBuf>, String> {
+    if let Some((_snapshot, roots)) = trusted_search_scope_on(conn, ctx)? {
+        return Ok(roots);
+    }
     let mut roots: Vec<PathBuf> = Vec::new();
     let workspace = super::chat_worktree::active(conn, project_id, ctx.session_id.as_deref())?;
     if let Some(root) = workspace
@@ -262,10 +391,12 @@ pub fn search_session_scope_get(session_id: String) -> Result<Value, String> {
 /// 为某会话添加一个额外搜索目录（仅本会话有效；去重、canonical 化）。
 #[tauri::command]
 pub fn search_session_dirs_add(session_id: String, dir: String) -> Result<Vec<String>, String> {
+    // CR-165：先通过只读池校验会话，再在锁外执行 canonicalize，最后短写锁落库。
+    db::with_read_conn(|conn| super::chat::require_user_session(conn, &session_id))?;
+    let c = canonical_dir(&dir)?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     super::chat::require_user_session(conn, &session_id)?;
-    let c = canonical_dir(&dir)?;
     let mut dirs = session_extra_dirs(conn, &session_id);
     if !dirs.contains(&c) {
         dirs.push(c);
@@ -287,12 +418,13 @@ pub fn search_session_dirs_add(session_id: String, dir: String) -> Result<Vec<St
 /// 移除某会话的一个额外搜索目录。
 #[tauri::command]
 pub fn search_session_dirs_remove(session_id: String, dir: String) -> Result<Vec<String>, String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    super::chat::require_user_session(conn, &session_id)?;
+    db::with_read_conn(|conn| super::chat::require_user_session(conn, &session_id))?;
     let target = std::fs::canonicalize(dir.trim())
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| dir.trim().to_string());
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::chat::require_user_session(conn, &session_id)?;
     let dirs: Vec<String> = session_extra_dirs(conn, &session_id)
         .into_iter()
         .map(|p| p.to_string_lossy().to_string())
@@ -808,6 +940,44 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn cr166_web_capability_snapshot_respects_master_tools_engines_and_fetch_setting() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT); CREATE TABLE capability(kind TEXT,name TEXT,enabled INTEGER);").unwrap();
+        let (search,fetch,engines) = web_capabilities_on(&conn).unwrap();
+        assert!(search && fetch); assert_eq!(engines,["bing","ddg","tavily"]);
+        conn.execute("INSERT INTO capability VALUES('tool','web.search',0)",[]).unwrap();
+        assert!(!web_capabilities_on(&conn).unwrap().0);
+        conn.execute("INSERT INTO setting_default VALUES('global','search.webFetch.enabled','0')",[]).unwrap();
+        assert!(!web_capabilities_on(&conn).unwrap().1);
+        conn.execute("DELETE FROM capability",[]).unwrap();
+        conn.execute("INSERT INTO setting_default VALUES('global','search.web.engines','[]')",[]).unwrap();
+        assert!(!web_capabilities_on(&conn).unwrap().0);
+        conn.execute("INSERT INTO setting_default VALUES('global','aiTools.enabled','0')",[]).unwrap();
+        let (search,fetch,_) = web_capabilities_on(&conn).unwrap(); assert!(!search && !fetch);
+    }
+
+    #[test]
+    fn cr166_search_snapshot_uses_parent_grants_and_plan_excludes_extra_dirs() {
+        let root = std::env::temp_dir().join(format!("cr166-search-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        std::fs::create_dir_all(root.join("extra")).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE project(id TEXT,rootUri TEXT); CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT);").unwrap();
+        conn.execute("INSERT INTO project VALUES('project',?1)",[root.join("project").to_string_lossy().as_ref()]).unwrap();
+        conn.execute("INSERT INTO setting_default VALUES('session:parent','search.extraDirs',?1)",[json!([root.join("extra").to_string_lossy()]).to_string()]).unwrap();
+        let full = subagent_search_scope_snapshot(&conn,"parent","turn","project",None,"full","child",1).unwrap();
+        assert_eq!(full["turnId"],"turn");
+        assert_eq!(full["roots"].as_array().unwrap().len(),2);
+        let plan = subagent_search_scope_snapshot(&conn,"parent","turn","project",None,"plan","child",1).unwrap();
+        assert_eq!(plan["roots"].as_array().unwrap().len(),1);
+        conn.execute("DELETE FROM setting_default",[]).unwrap();
+        let revoked = subagent_search_scope_snapshot(&conn,"parent","turn","project",None,"full","child",1).unwrap();
+        assert_ne!(full["extraDirs"],revoked["extraDirs"]);
+        assert!(full.get("scopeToken").is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn binary_detection() {

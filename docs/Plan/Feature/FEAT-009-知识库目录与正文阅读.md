@@ -79,6 +79,8 @@ parent: EPIC-005
 - [STORY-180：Office 含嵌入对象文档降级打开](../Story/STORY-180-Office含嵌入对象文档降级打开.md)（2026-12-07，CR-142 第 3 条；已授权编码，验证中）。
 - [STORY-181：Office 打开等待态合并与计时](../Story/STORY-181-Office打开等待态合并与计时.md)（2026-12-07，CR-142 第 4 条；已授权编码，验证中）。
 - [STORY-182：知识库内置 Office 打开与编辑](../Story/STORY-182-知识库内置Office打开与编辑.md)（2026-12-10，CR-150；已授权编码，设计中）。
+- [STORY-235：知识库 Office 常见文档打开误拦截修复](../Story/STORY-235-知识库Office常见文档打开误拦截修复.md)（2026-12-18，CR-168；已授权编码，已实现，待验收）。
+- [STORY-238：知识库 Markdown 流程图、公式与扩展语法完整解析](../Story/STORY-238-知识库Markdown流程图公式与扩展语法解析.md)（2026-12-18，CR-172；已授权编码 · 已实现，待验收）。
 
 ## CR-030现行增量与交付导航
 
@@ -117,3 +119,11 @@ STORY-014 AC-29～32：目录精简、文末引用卡、读编高亮和管理去
 2026-12-01再修复增量：用户明确要求彻底修复Office超限/服务启动/PDF忙/Markdown源码分页，STORY-014新增AC-40～43、采用UI-CR112-v2。设计15/15及资源指纹已登记后开始软件；Markdown连续排版和PDF独立读取队列源码已改，真实组件15/15、PDF.js2/2、Rust队列1/1及TypeScript通过。Office流式/启动、实际大Markdown路由、安装版与全量成对视觉/滚动仍待，整体验证中。详见[当前报告](../../Test/REPORT-CR112-知识库阅读与Office整合.md#2026-12-01-v2再修复markdownpdf源码及定向验证)，不以历史25MiB拒绝可通过的结论替代本次目标。
 
 STORY-014 AC-33～39复用FEAT-009，改善ONLYOFFICE优先路由、移除产品对LibreOffice的依赖入口并保留用户系统软件/组件数据，修复可复现的Markdown图片/异步双链/扩展块编辑问题，单独调查PDF.js失败。用户已授权正式开发，但源码准入须先完成[CR-112需求](../../PRD/CR-112-知识库阅读与Office组件整合.md)、[LLD与文件边界](../../LLD/LLD-CR112-知识库阅读与Office组件整合.md)、UI-CR112-v1查看/hash/状态覆盖及测试工作包。真实现状、红绿证据和未复现PDF边界以[CR-112报告](../../Test/REPORT-CR112-知识库阅读与Office整合.md)为准。与FEAT-028共享Reader/UI入口处只做协调，不改其实体/图谱API及映射源码。
+
+## CR-168 增量（2026-12-18）
+
+用户反馈知识库打开 Word 报 `UNSUPPORTED_RESTRICTED … word/_rels/settings.xml.rels` → [STORY-235 知识库 Office 常见文档打开误拦截修复](../Story/STORY-235-知识库Office常见文档打开误拦截修复.md)。状态：**已授权编码 · 已实现，待验收**。[需求](../../PRD/CR-168-设置中心统一与模型视觉及Office打开修复.md)／[方案](../../LLD/LLD-CR168-设置中心统一与模型视觉及Office打开修复方案.md)。
+
+## CR-172 增量（2026-12-18）
+
+用户反馈知识库 Markdown 文档流程图显示为代码且要求一并排查公式等其他漏解析项 → [STORY-238 知识库 Markdown 流程图、公式与扩展语法完整解析](../Story/STORY-238-知识库Markdown流程图公式与扩展语法解析.md)。状态：**已授权编码 · 已实现，待验收**（`UI-CR172-v1` 设计 26/26；正式组件 `node scripts/verify-cr172-software.mjs` 20/20）。[需求](../../PRD/CR-172-知识库Markdown流程图公式与扩展语法解析补齐.md)／[方案](../../LLD/LLD-CR172-知识库Markdown流程图公式与扩展语法渲染方案.md)／[UI 设计](../../UI/文档/UI-CR172-知识库Markdown扩展语法渲染设计.md)／[可操作原型](../../UI/仿真原型UI.html?design=knowledge-markdown-cr172)／[设计验证](../../Test/REPORT-CR172-知识库Markdown扩展语法设计验证.md)／[正式实现验证](../../Test/REPORT-CR172-知识库Markdown扩展语法正式实现验证.md)。

@@ -91,13 +91,15 @@ export function FileBytesContent({ bytes, name, offset = 0, raw = false }: { byt
   } catch (error) { return <div className="kf-state" role="alert">无法读取文件内容：{error instanceof Error ? error.message : String(error)}</div>; }
 }
 
+const PREVIEW_CHUNK_BYTES = 256 * 1024;
 async function readBytes(libraryId: string, view: KnowledgePreview, offset: number, length: number, alive: () => boolean) {
   const bytes = new Uint8Array(length);
-  for (let done = 0; done < length; done += 65536) {
+  for (let done = 0; done < length; done += PREVIEW_CHUNK_BYTES) {
     if (!alive()) throw new Error('CANCELLED');
-    const result = await kbPreviewRead(libraryId, view.previewId, view.sourceRevision, offset + done, Math.min(65536, length - done));
+    const expected = Math.min(PREVIEW_CHUNK_BYTES, length - done);
+    const result = await kbPreviewRead(libraryId, view.previewId, view.sourceRevision, offset + done, expected);
     const chunk = bytesFromBase64(result.base64);
-    if (chunk.length !== Math.min(65536, length - done)) throw new Error('源字节范围不完整');
+    if (chunk.length !== expected) throw new Error('源字节范围不完整');
     bytes.set(chunk, done);
   }
   return bytes;

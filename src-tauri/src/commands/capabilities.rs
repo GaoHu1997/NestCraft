@@ -18,62 +18,74 @@ use std::thread;
 mod cr085_skills;
 
 #[tauri::command]
-pub fn skill_list(_app: tauri::AppHandle) -> Result<Vec<SkillEntry>, String> {
-    let skills_dir = crate::storage_layout::category("skills")?;
-    std::fs::create_dir_all(&skills_dir).map_err(|e| e.to_string())?;
-    let _lock = cr085_skills::lock()?;
-    // 目录扫描 + DB 状态；始终先技能锁，再数据库锁。
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    cr085_skills::recover(&skills_dir, conn)?;
-    let mut out = Vec::new();
-    for ent in std::fs::read_dir(&skills_dir)
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        if ent.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let path = ent.path();
-        let skill_md = path.join("SKILL.md");
-        if !path.is_dir() || !skill_md.exists() {
-            continue;
-        }
-        let name = ent.file_name().to_string_lossy().to_string();
-        let content = std::fs::read_to_string(&skill_md).unwrap_or_default();
-        let description = content
-            .lines()
-            .find(|l| l.starts_with("description:"))
-            .map(|l| l.trim_start_matches("description:").trim().to_string());
-        let source_ref = skill_md.to_string_lossy().to_string();
-        let enabled: bool = conn
-            .query_row(
-                "SELECT enabled FROM capability WHERE kind='skill' AND name=?1",
-                [&name],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|v| v != 0)
-            .unwrap_or(true);
-        let description = conn
-            .query_row(
-                "SELECT description FROM capability WHERE kind='skill' AND name=?1",
-                [&name],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .ok()
+pub async fn skill_list(_app: tauri::AppHandle) -> Result<Vec<SkillEntry>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let skills_dir = crate::storage_layout::category("skills")?;
+        std::fs::create_dir_all(&skills_dir).map_err(|e| e.to_string())?;
+        let _lock = cr085_skills::lock()?;
+        // CR-165：短锁执行恢复与单条批量查询后立即释放 DB 锁，在锁外执行 SKILL.md 磁盘读取。
+        let cap_map: std::collections::HashMap<String, (bool, Option<String>)> = {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            cr085_skills::recover(&skills_dir, conn)?;
+            let mut stmt = conn
+                .prepare("SELECT name, enabled, description FROM capability WHERE kind='skill'")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)? != 0,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut map = std::collections::HashMap::new();
+            for row in rows.flatten() {
+                map.insert(row.0, (row.1, row.2));
+            }
+            map
+        };
+        let mut out = Vec::new();
+        for ent in std::fs::read_dir(&skills_dir)
+            .map_err(|e| e.to_string())?
             .flatten()
-            .or(description);
-        out.push(SkillEntry {
-            builtin: false,
-            description,
-            enabled,
-            id: format!("skill:{}", name),
-            name,
-            source_ref,
-        });
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+        {
+            if ent.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = ent.path();
+            let skill_md = path.join("SKILL.md");
+            if !path.is_dir() || !skill_md.exists() {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().to_string();
+            let (enabled, db_desc) = cap_map
+                .get(&name)
+                .map(|(en, desc)| (*en, desc.clone()))
+                .unwrap_or((true, None));
+            let description = db_desc.or_else(|| {
+                let content = std::fs::read_to_string(&skill_md).unwrap_or_default();
+                content
+                    .lines()
+                    .find(|l| l.starts_with("description:"))
+                    .map(|l| l.trim_start_matches("description:").trim().to_string())
+            });
+            let source_ref = skill_md.to_string_lossy().to_string();
+            out.push(SkillEntry {
+                builtin: false,
+                description,
+                enabled,
+                id: format!("skill:{}", name),
+                name,
+                source_ref,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(serde::Deserialize)]
@@ -3257,16 +3269,22 @@ pub fn mcp_auth_status(server_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn mcp_auth_logout(app: tauri::AppHandle, server_id: String) -> Result<(), String> {
+pub async fn mcp_auth_logout(app: tauri::AppHandle, server_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || mcp_auth_logout_sync(app, server_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn mcp_auth_logout_sync(app: tauri::AppHandle, server_id: String) -> Result<(), String> {
     let (reference, metadata_json): (Option<String>, Option<String>) = {
-        let guard = db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        conn.query_row(
-            "SELECT authCredentialRef,authServerMetadataJson FROM mcp_server WHERE id=?1",
-            [&server_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| "MCP服务器不存在")?
+        db::with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT authCredentialRef,authServerMetadataJson FROM mcp_server WHERE id=?1",
+                [&server_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| "MCP服务器不存在".to_string())
+        })?
     };
     if let Some(reference) = reference {
         if let Some(token) = load_mcp_token(&app, &reference)? {

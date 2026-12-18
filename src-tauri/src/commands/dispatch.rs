@@ -73,6 +73,21 @@ pub struct DispatchConfig {
     cli_approval: Option<crate::commands::cli_ssh_approval::CliApprovalBridge>,
     /// 实际使用的供应商/模型信息（不含密钥）
     pub display: ProviderDisplay,
+    /// 经过安全过滤的供应商自定义请求头（过滤 Host/Content-Length/Transfer-Encoding/换行）
+    pub(crate) custom_headers: BTreeMap<String, String>,
+    /// 本代次实际注入能力的有界快照；只包含名称、计数和跳过原因，不含正文或凭证。
+    pub(crate) capabilities_snapshot: serde_json::Value,
+    /// 显式请求的技能正文，留在子进程 stdin 提示词中，不进入事件或日志。
+    pub(crate) inline_skills: Vec<(String, String)>,
+}
+
+/// `subagent` 的能力裁剪请求。`None` 的 mcp_servers/tool_groups 保持旧调用语义。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SubagentCapabilityRequest {
+    pub skills: Vec<String>,
+    pub mcp_servers: Option<Vec<String>>,
+    pub tool_groups: Option<Vec<String>>,
+    pub permission: String,
 }
 
 impl Drop for DispatchConfig {
@@ -99,6 +114,90 @@ fn masked_host(url: &str) -> String {
         .next()
         .unwrap_or(url)
         .to_string()
+}
+
+/// 解析并校验供应商 `headers_json`：过滤 `Host`、`Content-Length`、`Transfer-Encoding`、
+/// 连接控制头以及任何包含 `\r`/`\n`/控制字符的非法键值。
+pub(crate) fn sanitize_provider_headers(raw: Option<&str>) -> BTreeMap<String, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return BTreeMap::new();
+    };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return BTreeMap::new();
+    };
+    let mut seen_lower = std::collections::BTreeSet::new();
+    let mut clean = BTreeMap::new();
+    for (key, val) in map {
+        let Some(val_str) = val.as_str() else {
+            continue;
+        };
+        let name = key.trim();
+        let value = val_str.trim();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            || value.contains(['\r', '\n', '\0'])
+            || value.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host"
+                | "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "keep-alive"
+                | "upgrade"
+                | "te"
+                | "trailer"
+        ) || !seen_lower.insert(lower)
+        {
+            continue;
+        }
+        clean.insert(name.to_owned(), value.to_owned());
+    }
+    clean
+}
+
+pub(crate) fn sanitize_non_auth_headers(
+    headers: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.to_ascii_lowercase().as_str(),
+                "authorization" | "x-api-key" | "anthropic-version"
+            )
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+pub(crate) fn load_provider_custom_headers(provider_id: &str) -> BTreeMap<String, String> {
+    if provider_id.is_empty()
+        || provider_id == crate::commands::model_routing::ROUTE_PROVIDER_ID
+    {
+        return BTreeMap::new();
+    }
+    let Ok(guard) = db::conn() else {
+        return BTreeMap::new();
+    };
+    let Some(conn) = guard.as_ref() else {
+        return BTreeMap::new();
+    };
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT headersJson FROM provider WHERE id=?1",
+            rusqlite::params![provider_id],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    sanitize_provider_headers(raw.as_deref())
 }
 
 /// OpenAI 兼容端点的请求基址：CLI 自己拼 `/responses`（codex）或 `/chat/completions`（grok），
@@ -142,7 +241,16 @@ fn make_temp_dir(tag: &str) -> Result<PathBuf, String> {
 }
 
 fn write_private(path: &std::path::Path, content: &str) -> Result<(), String> {
-    std::fs::write(path, content).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    file.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -166,7 +274,7 @@ fn toml_key(v: &str) -> String {
 }
 
 #[derive(Clone)]
-struct McpRow {
+pub(crate) struct McpRow {
     id: String,
     builtin: bool,
     name: String,
@@ -227,6 +335,87 @@ fn enabled_mcp_servers() -> Result<Vec<McpRow>, String> {
             },
         )
         .collect())
+}
+
+/// CR-166 only: do not silently omit corrupt rows or replace malformed JSON with empty config.
+fn enabled_subagent_mcp_servers_on(conn: &rusqlite::Connection) -> Result<Vec<McpRow>, String> {
+    let mut statement = conn
+        .prepare("SELECT id,name,transport,command,argsJson,envJson,url,authMode,authStatus FROM mcp_server WHERE enabled=1 ORDER BY id")
+        .map_err(|_| "MCP_CATALOG_DB_ERROR: MCP目录无法读取")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })
+        .map_err(|_| "MCP_CATALOG_DB_ERROR: MCP目录查询失败")?;
+    let mut servers = Vec::new();
+    for row in rows {
+        let (id, name, transport, command, raw_args, raw_env, url, auth_mode, auth_status) =
+            row.map_err(|_| "MCP_CATALOG_DB_ERROR: MCP目录字段类型无效")?;
+        if id.is_empty()
+            || id.len() > 128
+            || id.chars().any(char::is_control)
+            || name.is_empty()
+            || name.chars().count() > 32
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err("MCP_CATALOG_SCHEMA_ERROR: MCP身份无效".into());
+        }
+        if !matches!(transport.as_str(), "stdio" | "http") {
+            return Err("MCP_CATALOG_SCHEMA_ERROR: MCP传输类型无效".into());
+        }
+        let args = match raw_args {
+            None => Vec::new(),
+            Some(raw) => serde_json::from_str::<Vec<String>>(&raw)
+                .map_err(|_| "MCP_CATALOG_DECODE_ERROR: MCP argsJson必须为字符串数组")?,
+        };
+        let env = match raw_env {
+            None => BTreeMap::new(),
+            Some(raw) => serde_json::from_str::<BTreeMap<String, String>>(&raw)
+                .map_err(|_| "MCP_CATALOG_DECODE_ERROR: MCP envJson必须为字符串映射")?,
+        };
+        let auth_mode = auth_mode.unwrap_or_else(|| "oauth".into());
+        let auth_status = auth_status.unwrap_or_else(|| "unauthenticated".into());
+        if (transport == "http" && !matches!(auth_mode.as_str(), "none" | "oauth" | "bearer"))
+            || !matches!(auth_status.as_str(), "authenticated" | "unauthenticated" | "pending")
+        {
+            return Err("MCP_CATALOG_SCHEMA_ERROR: MCP认证状态无效".into());
+        }
+        if (transport == "stdio" && command.as_deref().is_none_or(|value| value.trim().is_empty()))
+            || (transport == "http" && url.as_deref().is_none_or(|value| value.trim().is_empty()))
+        {
+            return Err("MCP_CATALOG_SCHEMA_ERROR: MCP端点配置不完整".into());
+        }
+        servers.push(McpRow {
+            id,
+            builtin: false,
+            name,
+            transport,
+            command,
+            args,
+            env,
+            url,
+            auth_mode,
+            auth_status,
+        });
+    }
+    Ok(servers)
+}
+
+fn enabled_subagent_mcp_servers() -> Result<Vec<McpRow>,String> {
+    let guard = db::conn()?;
+    enabled_subagent_mcp_servers_on(guard.as_ref().ok_or("MCP_CATALOG_DB_ERROR: 数据库未初始化")?)
 }
 
 /// 按会话稳定的线程存储目录：`<app_data>/claude-profiles/<sessionId>` 等。
@@ -386,6 +575,16 @@ pub(crate) fn empty_config() -> DispatchConfig {
         image_scope: None,
         cli_approval: None,
         display: ProviderDisplay::default(),
+        custom_headers: BTreeMap::new(),
+        capabilities_snapshot: serde_json::json!({
+            "schemaVersion": 1,
+            "skills": {"injected": [], "inlined": [], "resourcesAvailable": [], "totalEnabled": 0},
+            "mcps": {"selected": [], "injected": [], "pending": [], "confirmedConnected": [], "confirmation": "unknown", "skipped": []},
+            "tools": {"enabledCount": 0, "groups": "all", "readonlyPruned": false},
+            "search": {"worktree": false, "rootCount": 0, "extraDirCount": 0,
+                "webSearchEnabled": false, "webEngines": []}
+        }),
+        inline_skills: Vec::new(),
     }
 }
 
@@ -485,7 +684,8 @@ pub(crate) fn resolve_orchestration_provider_config(
 /// CR-115 / BUG-031：为 CLI 子智能体附加当前项目中已启用的 MCP 与工作台能力。
 ///
 /// 供应商和路由仍使用独立 agentId profile；工作台 MCP 不携带父 sessionId，
-/// 不继承父会话额外目录、会话桥、历史或引用。项目和 Feature 以持久父会话为准。
+/// 不继承父会话浏览器桥、历史或引用；额外搜索目录只从可信 ChildScope 逐调用复核。
+/// 项目和 Feature 以持久父会话为准。
 pub(crate) fn resolve_cli_subagent_provider_config(
     cli_id: &str,
     parent_session_id: &str,
@@ -505,6 +705,7 @@ pub(crate) fn resolve_cli_subagent_provider_config(
     child_permission: &str,
     parent: &super::platform_agent::ParentPermissionSnapshot,
     channel: &tauri::ipc::Channel<serde_json::Value>,
+    capability_request: &SubagentCapabilityRequest,
 ) -> Result<DispatchConfig, String> {
     if *cancel.borrow() || cancel.has_changed().is_err() {
         return Err("子智能体发送已停止".into());
@@ -535,7 +736,7 @@ pub(crate) fn resolve_cli_subagent_provider_config(
         data_dir,
         Some(app),
     )?;
-    let mut servers = enabled_mcp_servers()?;
+    let mut servers = enabled_subagent_mcp_servers()?;
     if let Some((dir, project, feature)) =
         built_in_workbench_config(app, project_id, execution_feature_id)?
     {
@@ -583,7 +784,103 @@ pub(crate) fn resolve_cli_subagent_provider_config(
         )?;
         attach_cli_approval(cli_id, &mut config, workbench, bridge);
     }
-    apply_capabilities(app, cli_id, &servers, &mut config, cwd)?;
+    // 先签发子代次 scope，再签发只读搜索范围快照；快照文件必须与同一
+    // ChildScope token 和父轮身份绑定，裸路径参数不能成为通用权限旁路。
+    if let Some(workbench) = servers.iter_mut().find(|server| server.builtin) {
+        let scope_token = config
+            .image_scope
+            .as_ref()
+            .map(|scope| scope.token().to_owned());
+        if scope_token.is_some() {
+            let snapshot = {
+                let guard = db::conn()?;
+                let conn = guard.as_ref().ok_or("db not initialized")?;
+                crate::commands::search_tools::subagent_search_scope_snapshot(
+                    conn,
+                    parent_session_id,
+                    parent_turn_id,
+                    project_id.ok_or("子智能体搜索范围缺少项目身份")?,
+                    execution_feature_id,
+                    child_permission,
+                    agent_id,
+                    generation,
+                )?
+            };
+            let scope_dir = config
+                .temp_dir
+                .clone();
+            let scope_dir = match scope_dir { Some(dir) => dir, None => make_temp_dir("subagent-scope")? };
+            if config.temp_dir.is_none() {
+                config.temp_dir = Some(scope_dir.clone());
+            }
+            let scope_file = scope_dir.join("search-scope.json");
+            write_private(&scope_file, &snapshot.to_string())?;
+            if let Some(scope) = config.image_scope.as_ref() {
+                scope.bind_capabilities(serde_json::json!({
+                    "schemaVersion": 1,
+                    "searchScope": snapshot,
+                    "toolGroups": capability_request.tool_groups,
+                    "permission": child_permission,
+                }))?;
+            }
+            workbench.args.extend([
+                "--search-scope-file".into(),
+                scope_file.to_string_lossy().to_string(),
+                "--permission-ceiling".into(),
+                child_permission.to_string(),
+            ]);
+            if let Some(groups) = capability_request.tool_groups.as_ref() {
+                workbench.args.push("--tool-groups".into());
+                workbench.args.push(groups.join(","));
+            }
+        }
+    }
+
+    let (selected_servers, skipped_mcps) = select_subagent_mcp_servers(
+        cli_id,
+        servers,
+        capability_request.mcp_servers.as_deref(),
+        &|server| crate::commands::capabilities::mcp_http_authorization(app, &server.id),
+    )?;
+    apply_capabilities(
+        app,
+        cli_id,
+        &selected_servers,
+        &mut config,
+        cwd,
+        capability_request,
+        &skipped_mcps,
+    )?;
+    let count = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        crate::commands::ai_tools::subagent_catalog_count_on(conn,&crate::commands::ai_tools::ToolContext {
+            project_id:project.clone(),execution_feature_id:feature.clone(),session_id:Some(parent_session_id.into()),data_dir:data_dir.into(),
+        },child_permission,capability_request.tool_groups.as_deref())?
+    };
+    config.capabilities_snapshot["tools"]["enabledCount"] = serde_json::json!(
+        if selected_servers.iter().any(|server|server.builtin) { count } else { 0 }
+    );
+    if !selected_servers.iter().any(|server|server.builtin)
+        || capability_request.tool_groups.as_ref().is_some_and(|groups|!groups.iter().any(|group|group == "search")) {
+        config.capabilities_snapshot["search"]["webSearchEnabled"] = serde_json::json!(false);
+        config.capabilities_snapshot["search"]["webFetchEnabled"] = serde_json::json!(false);
+    }
+    if let Some(groups) = capability_request.tool_groups.as_ref() {
+        if !groups.is_empty() && !selected_servers.iter().any(|server|server.builtin) {
+            return Err("TOOL_GROUPS_UNAVAILABLE: 显式工具域缺少已启用的 workbench".into());
+        }
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        let parent_context = crate::commands::ai_tools::ToolContext {
+            project_id:project.clone(),execution_feature_id:feature.clone(),session_id:Some(parent_session_id.into()),data_dir:data_dir.into(),
+        };
+        for group in groups {
+            if crate::commands::ai_tools::subagent_catalog_count_on(conn,&parent_context,child_permission,Some(std::slice::from_ref(group)))? == 0 {
+                return Err(format!("TOOL_GROUPS_UNAVAILABLE: 工具域「{group}」在当前子权限和启用态下没有可用工具"));
+            }
+        }
+    }
     Ok(config)
 }
 
@@ -650,9 +947,11 @@ fn resolve_provider_config_inner(
             if cli_id == "grok" {
                 grok_model = Some(grok_provider_model(&providers, pid, model_id)?);
             }
-            let name = providers
-                .iter()
-                .find(|provider| provider.id == pid)
+            let matched_provider = providers.iter().find(|provider| provider.id == pid);
+            cfg.custom_headers = sanitize_provider_headers(
+                matched_provider.and_then(|provider| provider.headers_json.as_deref()),
+            );
+            let name = matched_provider
                 .map(|provider| provider.name.clone())
                 .unwrap_or_default();
             let protocol = route.protocol.to_string();
@@ -710,6 +1009,19 @@ fn resolve_provider_config_inner(
                         serde_json::json!(budget.to_string()),
                     );
                 }
+                let claude_headers = sanitize_non_auth_headers(&cfg.custom_headers);
+                if !claude_headers.is_empty() {
+                    let formatted = claude_headers
+                        .iter()
+                        .map(|(k, v)| format!("{k}: {v}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    env_block.insert(
+                        "ANTHROPIC_CUSTOM_HEADERS".into(),
+                        serde_json::json!(formatted.clone()),
+                    );
+                    cfg.env.insert("ANTHROPIC_CUSTOM_HEADERS".into(), formatted);
+                }
                 let sf = dir.join("settings.json");
                 write_private(&sf, &serde_json::json!({ "env": env_block }).to_string())?;
                 cfg.env.insert("ANTHROPIC_BASE_URL".into(), base.clone());
@@ -753,6 +1065,17 @@ fn resolve_provider_config_inner(
                     // codex 0.166 起只支持 responses（chat 已被移除，实测报错）
                     "model_providers.agent_workbench.wire_api=\"responses\"".to_string(),
                 ]);
+                let codex_headers = sanitize_non_auth_headers(&cfg.custom_headers);
+                if !codex_headers.is_empty() {
+                    let inline_headers = codex_headers
+                        .iter()
+                        .map(|(k, v)| format!("{}={}", toml_key(k), toml_str(v)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    cfg.codex_overrides.push(format!(
+                        "model_providers.agent_workbench.http_headers={{ {inline_headers} }}"
+                    ));
+                }
                 if !effort.is_empty() && (effort != "off" || native_cli_effort) {
                     let native_effort = if effort == "off" { "none" } else { effort };
                     cfg.codex_overrides.push(format!(
@@ -1005,7 +1328,15 @@ fn resolve_inner(
             )?;
             attach_cli_approval(cli_id, &mut cfg, workbench, bridge);
         }
-        apply_capabilities(app, cli_id, &mcp_servers, &mut cfg, cwd)?;
+        apply_capabilities(
+            app,
+            cli_id,
+            &mcp_servers,
+            &mut cfg,
+            cwd,
+            &SubagentCapabilityRequest::default(),
+            &[],
+        )?;
     }
     // CR-059：codex 的 MCP 走 TOML 覆盖（无 mcp_config_file），因此「是否需要派发配置」
     // 必须同时看 codex_overrides，否则无供应商时内置 workbench 工具会被静默丢掉。
@@ -1446,6 +1777,427 @@ pub(crate) fn bind_grok_task_endpoint(cfg: &mut DispatchConfig, base: &str, toke
     Ok(())
 }
 
+/// 为普通正向编排执行节点接入已启用且通过凭据校验的用户 MCP 配置（冒烟模式跳过；
+/// 不附加会话绑定的内置 workbench，不影响逆向或受限评审节点的严格零工具隔离）。
+pub(crate) fn attach_orchestration_user_mcp(
+    app: &tauri::AppHandle,
+    cli_id: &str,
+    cfg: &mut DispatchConfig,
+) -> Result<(), String> {
+    if std::env::var("TAURI_SMOKE").is_ok() {
+        return Ok(());
+    }
+    let Ok(servers) = enabled_mcp_servers() else {
+        return Ok(());
+    };
+    let token_of = |server: &McpRow| -> Result<Option<String>, String> {
+        crate::commands::capabilities::mcp_http_authorization(app, &server.id)
+    };
+    let authorized: Vec<McpRow> = servers
+        .into_iter()
+        .filter(|s| {
+            if s.transport == "stdio" {
+                !s.command.as_deref().unwrap_or("").trim().is_empty()
+            } else if s.transport == "http" {
+                s.url.as_deref().is_some_and(|u| !u.trim().is_empty())
+                    && http_mcp_token(s, &token_of).is_ok()
+            } else {
+                false
+            }
+        })
+        .collect();
+    if authorized.is_empty() {
+        return Ok(());
+    }
+    apply_mcp_capabilities(cli_id, &authorized, cfg, &token_of)
+}
+
+/// 为 ACP 普通正向执行节点（Grok / 外部 ACP 执行器）投影已启用且已授权的用户 MCP。
+pub(crate) fn prepare_orchestration_acp_user_mcp(
+    app: &tauri::AppHandle,
+    grok_stdio_only: bool,
+) -> (Vec<serde_json::Value>, Vec<String>, Vec<String>) {
+    if std::env::var("TAURI_SMOKE").is_ok() {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let Ok(rows) = enabled_mcp_servers() else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let token_of = |server: &McpRow| -> Result<Option<String>, String> {
+        crate::commands::capabilities::mcp_http_authorization(app, &server.id)
+    };
+    let mut servers = Vec::new();
+    let mut patterns = Vec::new();
+    let mut wildcards = Vec::new();
+    let mut seen_aliases = std::collections::BTreeSet::new();
+    for mut row in rows {
+        if grok_stdio_only {
+            if row.transport != "stdio" {
+                continue;
+            }
+            row.name = row.name.replace('_', "-");
+            if !row
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                continue;
+            }
+        }
+        if row.name.is_empty()
+            || row.name.len() > 44
+            || row.name.contains("__")
+            || matches!(
+                row.name.to_ascii_lowercase().as_str(),
+                "nestcraft_disabled" | "review" | "execution" | "review-0" | "execution-0"
+            )
+            || !row
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            continue;
+        }
+        let Ok((mut projected, mut proj_patterns, _)) =
+            external_config::project_single_user_mcp(&row, &token_of)
+        else {
+            continue;
+        };
+        if let Some(server) = projected.pop() {
+            let alias = server["name"].as_str().unwrap_or("").to_owned();
+            if alias.is_empty() || !seen_aliases.insert(alias.to_ascii_lowercase()) {
+                continue;
+            }
+            wildcards.push(format!("{alias}__*"));
+            servers.push(server);
+            patterns.append(&mut proj_patterns);
+        }
+    }
+    (servers, patterns, wildcards)
+}
+
+#[derive(Clone, Debug)]
+struct SkippedMcp {
+    name: String,
+    reason_code: &'static str,
+    reason: String,
+}
+
+fn subagent_mcp_snapshot(servers: &[McpRow], skipped: &[SkippedMcp], cli: &str) -> serde_json::Value {
+    let injected = servers.iter().take(64).map(|server|server.name.clone()).collect::<Vec<_>>();
+    serde_json::json!({
+        "selected": servers.iter().map(|server|server.name.clone()).chain(skipped.iter().map(|server|server.name.clone())).take(64).collect::<Vec<_>>(),
+        "injected": injected,
+        "pending": servers.iter().take(64).map(|server|server.name.clone()).collect::<Vec<_>>(),
+        "confirmedConnected": [],
+        "confirmation": if servers.is_empty() {"unknown"} else if matches!(cli,"codex" | "grok") {"unavailable"} else {"pending"},
+        "skipped": skipped.iter().take(64).map(|server|serde_json::json!({"name":server.name,"reasonCode":server.reason_code,"reason":server.reason})).collect::<Vec<_>>(),
+        "omitted": servers.len().saturating_sub(64) + skipped.len().saturating_sub(64)
+    })
+}
+
+enum McpQualificationError {
+    Skip(&'static str, &'static str),
+    Host(&'static str),
+}
+
+fn mcp_is_usable(
+    cli_id: &str,
+    server: &McpRow,
+    token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>,
+) -> Result<(), McpQualificationError> {
+    match server.transport.as_str() {
+        "stdio" => {
+            let command = server.command.as_deref().unwrap_or("").trim();
+            if command.is_empty() || !std::path::Path::new(&crate::util::resolve_command(command)).is_file() {
+                return Err(McpQualificationError::Skip("command_unavailable", "stdio MCP 可执行命令不可用"));
+            }
+            Ok(())
+        }
+        "http" | "sse" => {
+            if cli_id == "grok" || server.transport == "sse" {
+                return Err(McpQualificationError::Skip("unsupported_transport", "当前 CLI 不支持该 MCP 传输"));
+            }
+            if server.url.as_deref().unwrap_or("").trim().is_empty() {
+                return Err(McpQualificationError::Host("MCP_ENDPOINT_INVALID: HTTP MCP 缺少 URL"));
+            }
+            if !matches!(server.auth_mode.as_str(), "none" | "oauth" | "bearer") {
+                return Err(McpQualificationError::Host("MCP_AUTH_CONFIGURATION_INVALID: 认证方式无效"));
+            }
+            if server.auth_mode != "none" && server.auth_status != "authenticated" {
+                return Err(McpQualificationError::Skip("unauthorized", "HTTP MCP 尚未授权或授权已失效"));
+            }
+            if server.auth_mode != "none" {
+                match token_of(server) {
+                    Ok(Some(token)) if !token.trim().is_empty() => {},
+                    Ok(_) => return Err(McpQualificationError::Skip("missing_credential", "HTTP MCP 缺少认证凭据")),
+                    Err(error) if matches!(error.as_str(), "MCP静态令牌缺失，请重新填写" | "MCP缺少受管凭据引用" | "MCP受管凭据不存在" | "MCP访问令牌已过期且没有刷新令牌") || error.starts_with("MCP未授权，当前状态：") => {
+                        return Err(McpQualificationError::Skip("unauthorized", "HTTP MCP 尚未授权或授权已失效"));
+                    }
+                    Err(_) => return Err(McpQualificationError::Host("MCP_CREDENTIAL_HOST_ERROR: 凭据读取、端点核验或刷新失败，未派发")),
+                }
+            }
+            Ok(())
+        }
+        _ => Err(McpQualificationError::Skip("unsupported_transport", "不支持的 MCP 传输类型")),
+    }
+}
+
+/// 按服务逐项资格过滤。显式名称支持稳定 id 或显示 name；显式不可用项直接失败，
+/// 默认不可用项只进入 skipped，避免一个未授权 HTTP MCP 阻断整次启动。
+fn select_subagent_mcp_servers(
+    cli_id: &str,
+    servers: Vec<McpRow>,
+    explicit: Option<&[String]>,
+    token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>,
+) -> Result<(Vec<McpRow>, Vec<SkippedMcp>), String> {
+    let builtin = servers.iter().find(|server| server.builtin).cloned();
+    let requested = explicit.map(|names| {
+        names
+            .iter()
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .collect::<std::collections::HashSet<_>>()
+    });
+    if let Some(names) = requested.as_ref() {
+        for name in names {
+            if !servers
+                .iter()
+                .any(|server| server.name == *name || server.id == *name)
+            {
+                return Err(format!("显式指定的 MCP 不存在或未启用：{name}"));
+            }
+        }
+    }
+    let mut selected = Vec::new();
+    let mut skipped = Vec::new();
+    if let Some(workbench) = builtin {
+        selected.push(workbench);
+    }
+    for server in servers.into_iter().filter(|server| !server.builtin) {
+        let is_explicit = requested
+            .as_ref()
+            .is_some_and(|names| names.contains(server.name.as_str()) || names.contains(server.id.as_str()));
+        if requested.as_ref().is_some_and(|names| !is_explicit || names.is_empty()) {
+            continue;
+        }
+        match mcp_is_usable(cli_id, &server, token_of) {
+            Ok(()) => selected.push(server),
+            Err(McpQualificationError::Host(reason)) => return Err(reason.into()),
+            Err(McpQualificationError::Skip(_, reason)) if is_explicit => {
+                return Err(format!("显式指定的 MCP「{}」不可用：{}", server.name, reason));
+            }
+            Err(McpQualificationError::Skip(reason_code, reason)) => skipped.push(SkippedMcp {
+                name: server.name,
+                reason_code,
+                reason: reason.into(),
+            }),
+        }
+    }
+    Ok((selected, skipped))
+}
+
+#[derive(Clone, Debug)]
+struct SkillInfo {
+    name: String,
+    description: String,
+    source: PathBuf,
+}
+
+const MAX_INLINE_SKILL_BYTES: usize = 16 * 1024;
+const MAX_INLINE_SKILLS_BYTES: usize = 32 * 1024;
+const MAX_SKILL_VIEW_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SKILL_VIEW_BYTES: u64 = 32 * 1024 * 1024;
+
+fn load_enabled_skills(
+    request: &SubagentCapabilityRequest,
+) -> Result<(Vec<SkillInfo>, Vec<(String, String)>), String> {
+    let root = crate::storage_layout::category("skills")?;
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    load_enabled_skills_on(conn, &root, request)
+}
+
+fn load_enabled_skills_on(
+    conn: &rusqlite::Connection,
+    root: &std::path::Path,
+    request: &SubagentCapabilityRequest,
+) -> Result<(Vec<SkillInfo>, Vec<(String, String)>), String> {
+    if !request.skills.is_empty()
+        && request.tool_groups.as_ref().is_some_and(|groups| !groups.iter().any(|group| group == "core")) {
+        return Err("SKILL_RESOURCES_NOT_AVAILABLE: 显式 skills 需要 core 工具组的 read_skill 资源读取；请调整 toolGroups 后重派发".into());
+    }
+    let mut states = BTreeMap::<String, (bool, String, Option<PathBuf>)>::new();
+    let mut stmt = conn.prepare(
+        "SELECT name, enabled, COALESCE(description,''), sourceRef FROM capability WHERE kind='skill'",
+    ).map_err(|_| "SKILL_CATALOG_UNAVAILABLE: 技能启用状态无法读取")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let row = row.map_err(|_| "SKILL_CATALOG_UNAVAILABLE: 技能启用状态无效")?;
+            let source = row.3.map(PathBuf::from);
+            states.insert(row.0, (row.1, row.2, source));
+        }
+    let enabled_count = states.values().filter(|state| state.0).count();
+    if enabled_count == 0 && request.skills.is_empty() { return Ok((Vec::new(), Vec::new())) }
+    let root = std::fs::canonicalize(root).map_err(|_| "受管 Skill 目录不可访问")?;
+    let mut skills = Vec::new();
+    for entry in std::fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || !entry.path().is_dir() {
+            continue;
+        }
+        let Some((true, description, _source)) = states.get(&name).cloned() else {
+            continue;
+        };
+        if name.len() > 96 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err("SKILL_CATALOG_INVALID: 技能名称无效".into());
+        }
+        let path = entry.path().join("SKILL.md");
+        for candidate in [entry.path(), path.clone()] {
+            let metadata = std::fs::symlink_metadata(candidate).map_err(|_| "Skill 文件不可读")?;
+            if metadata.file_type().is_symlink() || crate::commands::fs::guard::reparse(&metadata) {
+                return Err("Skill 不允许符号链接或 junction".into());
+            }
+        }
+        let source = std::fs::canonicalize(&path).map_err(|_| format!("Skill「{name}」正文不可读"))?;
+        if !source.starts_with(root.join(&name)) || source.file_name().is_none_or(|n| n != "SKILL.md") {
+            return Err(format!("Skill「{name}」正文不在受管目录内"));
+        }
+        if !source.is_file() {
+            return Err(format!("Skill「{name}」缺少 SKILL.md"));
+        }
+        skills.push(SkillInfo {
+                name,
+                description: description.chars().take(60).collect(),
+                source,
+        });
+    }
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    let requested = request
+        .skills
+        .iter()
+        .map(|name| name.trim())
+        .collect::<Vec<_>>();
+    let mut inline = Vec::new();
+    let mut total = 0usize;
+    for name in requested {
+        if name.is_empty() {
+            return Err("skills 中不能包含空名称".into());
+        }
+        let skill = skills
+            .iter()
+            .find(|skill| skill.name == name)
+            .ok_or_else(|| format!("显式指定的 Skill「{name}」不存在、停用或不可用"))?;
+        let body = crate::commands::ai_tools::read_skill_resource_on(conn,&root,name,"SKILL.md")?["content"]
+            .as_str().ok_or("Skill 正文不是有效文本")?.to_string();
+        let bytes = body.as_bytes().len();
+        if bytes > MAX_INLINE_SKILL_BYTES {
+            return Err(format!("显式 Skill「{name}」正文超过 {MAX_INLINE_SKILL_BYTES} 字节上限"));
+        }
+        total = total.saturating_add(bytes);
+        if total > MAX_INLINE_SKILLS_BYTES {
+            return Err(format!("显式 Skill 正文总量超过 {MAX_INLINE_SKILLS_BYTES} 字节上限"));
+        }
+        inline.push((skill.name.clone(), body));
+    }
+    Ok((skills, inline))
+}
+
+fn copy_skill_view_tree(source: &std::path::Path, destination: &std::path::Path) -> Result<u64, String> {
+    fn copy_one(root: &std::path::Path, source: &std::path::Path, destination: &std::path::Path, total: &mut u64, count: &mut usize, depth: usize) -> Result<(), String> {
+        let metadata = std::fs::symlink_metadata(source).map_err(|e| e.to_string())?;
+        *count += 1;
+        if depth > 32 || *count > 4096 { return Err("Skill 资源目录超过层级或文件数量上限".into()) }
+        if metadata.file_type().is_symlink() || crate::commands::fs::guard::reparse(&metadata) {
+            return Err("Skill 资源包含符号链接，拒绝复制".into());
+        }
+        let canonical = std::fs::canonicalize(source).map_err(|_| "Skill 资源无法规范化")?;
+        if !canonical.starts_with(root) { return Err("Skill 资源越界".into()) }
+        if metadata.is_dir() {
+            std::fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+            for entry in std::fs::read_dir(source).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                copy_one(root, &entry.path(), &destination.join(entry.file_name()), total, count, depth + 1)?;
+            }
+        } else if metadata.is_file() {
+            if metadata.len() > MAX_SKILL_VIEW_FILE_BYTES {
+                return Err("Skill 资源文件超过 4MiB 上限".into());
+            }
+            *total = total.saturating_add(metadata.len());
+            if *total > MAX_SKILL_VIEW_BYTES {
+                return Err("Skill 资源总量超过 32MiB 上限".into());
+            }
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let pinned = crate::commands::fs::guard::RootedPath::new(
+                root.to_str().ok_or("Skill 根目录无效")?,
+                source.to_str().ok_or("Skill 路径无效")?, false,
+            )?;
+            let mut file = pinned.read()?;
+            crate::commands::ai_tools::file_scope::reject_hardlinks(&file)?;
+            let identity = crate::commands::fs::guard::identity(&file)?;
+            if file.metadata().map_err(|_| "Skill 资源无法读取")?.len() > MAX_SKILL_VIEW_FILE_BYTES {
+                return Err("Skill 资源文件超过 4MiB 上限".into());
+            }
+            let mut bytes = Vec::new();
+            use std::io::Read;
+            (&mut file).take(MAX_SKILL_VIEW_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() as u64 > MAX_SKILL_VIEW_FILE_BYTES { return Err("Skill 资源读取超过上限".into()) }
+            pinned.verify()?;
+            if crate::commands::fs::guard::identity(&pinned.read()?)? != identity {
+                return Err("Skill 资源读取期间发生变化".into());
+            }
+            std::fs::write(destination, bytes).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    let mut total = 0;
+    let root = std::fs::canonicalize(source).map_err(|_| "Skill 资源根不可访问")?;
+    copy_one(&root, source, destination, &mut total, &mut 0, 0)?;
+    Ok(total)
+}
+
+fn prepare_enabled_skill_view(
+    cfg: &mut DispatchConfig,
+    cli_id: &str,
+    skills: &[SkillInfo],
+) -> Result<(), String> {
+    if cli_id != "claude" || skills.is_empty() {
+        return Ok(());
+    }
+    let base = if let Some(dir) = cfg.temp_dir.clone() {
+        dir
+    } else {
+        let dir = make_temp_dir("skills-enabled")?;
+        cfg.temp_dir = Some(dir.clone());
+        dir
+    };
+    let view_dir = base.join("skills-enabled");
+    std::fs::create_dir_all(&view_dir).map_err(|e| e.to_string())?;
+    if skills.len() > 512 { return Err("已启用 Skill 数量超过本次视图上限".into()) }
+    let mut bytes = 0u64;
+    for skill in skills {
+        let source_dir = skill
+            .source
+            .parent()
+            .ok_or("Skill 正文路径缺少父目录")?;
+        bytes = bytes.saturating_add(copy_skill_view_tree(source_dir, &view_dir.join(&skill.name))?);
+        if bytes > MAX_SKILL_VIEW_BYTES { return Err("本代次 Skill 视图总量超过32MiB上限".into()) }
+    }
+    cfg.add_dirs.push(view_dir.clone());
+    Ok(())
+}
+
 /// 注入 MCP 与 Skill（能力配置必须真正到达 CLI）。
 fn apply_capabilities(
     app: &tauri::AppHandle,
@@ -1453,13 +2205,84 @@ fn apply_capabilities(
     servers: &[McpRow],
     cfg: &mut DispatchConfig,
     _cwd: Option<&std::path::Path>,
+    request: &SubagentCapabilityRequest,
+    skipped_mcps: &[SkippedMcp],
 ) -> Result<(), String> {
-    if let Some(dir) = skill_dir(app) {
-        cfg.add_dirs.push(dir);
+    let resource_tool_enabled = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        crate::commands::ai_tools::tool_enabled(conn, "workbench.read_skill")
+            && servers.iter().any(|server| server.builtin)
+            && request.tool_groups.as_ref().is_none_or(|groups| groups.iter().any(|group| group == "core"))
+    };
+    if !request.skills.is_empty() && !resource_tool_enabled {
+        return Err("SKILL_RESOURCES_NOT_AVAILABLE: 显式 Skill 缺少已启用的 workbench/read_skill 资源工具，未启动".into());
     }
+    let (skills, inline_skills) = load_enabled_skills(request)?;
+    prepare_enabled_skill_view(cfg, cli_id, &skills)?;
     apply_mcp_capabilities(cli_id, servers, cfg, &|server| {
         crate::commands::capabilities::mcp_http_authorization(app, &server.id)
-    })
+    })?;
+    cfg.inline_skills = inline_skills;
+    let groups = request
+        .tool_groups
+        .clone()
+        .unwrap_or_default();
+    let search = cfg
+        .temp_dir
+        .as_ref()
+        .and_then(|dir| std::fs::read_to_string(dir.join("search-scope.json")).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .map(|value| {
+            serde_json::json!({
+                "worktree": value["worktree"].as_bool().unwrap_or(false),
+                "rootCount": value.get("roots").and_then(serde_json::Value::as_array).map_or(0, Vec::len),
+                "extraDirCount": value.get("extraDirs").and_then(serde_json::Value::as_array).map_or(0, Vec::len),
+                "webSearchEnabled": value.get("webSearchEnabled").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                "webFetchEnabled": value.get("webFetchEnabled").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                "webEngines": value.get("webEngines").cloned().unwrap_or_else(|| serde_json::json!([]))
+            })
+        })
+        .unwrap_or_else(|| serde_json::json!({
+            "worktree": false,
+            "rootCount": 0,
+            "extraDirCount": 0,
+            "webSearchEnabled": false,
+            "webEngines": []
+        }));
+    let (tool_count, readonly_pruned) = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        crate::commands::ai_tools::subagent_tool_catalog_snapshot(
+            conn,
+            &request.permission,
+            request.tool_groups.as_deref(),
+        )
+    };
+    let skill_index = skills
+        .iter()
+        .take(24)
+        .map(|skill| serde_json::json!({"name": skill.name, "summary": skill.description}))
+        .collect::<Vec<_>>();
+    cfg.capabilities_snapshot = serde_json::json!({
+        "schemaVersion": 1,
+        "skills": {
+            "injected": skills.iter().take(24).map(|skill| skill.name.clone()).collect::<Vec<_>>(),
+            "index": skill_index,
+            "inlined": cfg.inline_skills.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+            "resourcesAvailable": if resource_tool_enabled || !cfg.add_dirs.is_empty() { skills.iter().take(24).map(|skill| skill.name.clone()).collect::<Vec<_>>() } else { Vec::new() },
+            "totalEnabled": skills.len(),
+            "omitted": skills.len().saturating_sub(24)
+        },
+        "mcps": subagent_mcp_snapshot(servers,skipped_mcps,cli_id),
+        "tools": {
+            "enabledCount": tool_count,
+            "groups": if request.tool_groups.is_some() { serde_json::json!(groups) } else { serde_json::json!("all") },
+            "readonlyPruned": readonly_pruned
+        },
+        "search": search
+    });
+    Ok(())
 }
 
 fn apply_mcp_capabilities(
@@ -1478,7 +2301,11 @@ fn apply_mcp_capabilities(
                 return Ok(());
             }
             let (payload, allowed) = claude_mcp_config(servers, token_of)?;
-            let dir = make_temp_dir("mcp")?;
+            let dir = match cfg.temp_dir.clone() {
+                Some(dir) => dir,
+                None => make_temp_dir("mcp")?,
+            };
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let file = dir.join("mcp-config.json");
             write_private(&file, &payload.to_string())?;
             cfg.mcp_config_file = Some(file);
@@ -1850,6 +2677,9 @@ mod tests {
             subagent_route: None,
             image_scope: None,
             cli_approval: None,
+            custom_headers: BTreeMap::new(),
+            capabilities_snapshot: serde_json::json!({}),
+            inline_skills: Vec::new(),
         };
         assert!(
             !cfg.codex_overrides.is_empty(),
@@ -1999,6 +2829,9 @@ mod tests {
             subagent_route: None,
             image_scope: None,
             cli_approval: None,
+            custom_headers: BTreeMap::new(),
+            capabilities_snapshot: serde_json::json!({}),
+            inline_skills: Vec::new(),
         };
         drop(config);
         assert!(!provider.exists());
@@ -2029,6 +2862,9 @@ mod tests {
             subagent_route: None,
             image_scope: None,
             cli_approval: None,
+            custom_headers: BTreeMap::new(),
+            capabilities_snapshot: serde_json::json!({}),
+            inline_skills: Vec::new(),
         };
         drop(config);
         assert!(dir.exists(), "profile 目录不得随 Drop 删除");
@@ -2135,6 +2971,26 @@ mod tests {
             .contains("route-test"));
         let _ = std::fs::remove_dir_all(home);
     }
+
+    #[test]
+    fn sanitize_provider_headers_filters_forbidden_and_crlf_headers() {
+        let raw = r#"{
+            "X-Enterprise-Tenant": "team-alpha",
+            "Host": "evil.example",
+            "Content-Length": "999",
+            "Transfer-Encoding": "chunked",
+            "X-Injected": "ok\r\nEvil: 1",
+            "Bad Name": "v",
+            "X-Custom-Gateway": "gw-01"
+        }"#;
+        let clean = sanitize_provider_headers(Some(raw));
+        assert_eq!(clean.len(), 2);
+        assert_eq!(clean["X-Enterprise-Tenant"], "team-alpha");
+        assert_eq!(clean["X-Custom-Gateway"], "gw-01");
+        assert!(!clean.contains_key("Host"));
+        assert!(!clean.contains_key("Content-Length"));
+        assert!(!clean.contains_key("Transfer-Encoding"));
+    }
 }
 
 /// 受管 Skill 目录。
@@ -2146,3 +3002,7 @@ pub fn skill_dir(_app: &tauri::AppHandle) -> Option<PathBuf> {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_cr166_tests.rs"]
+mod cr166_tests;

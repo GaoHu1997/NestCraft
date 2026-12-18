@@ -164,6 +164,112 @@ fn hit_rate(input: i64, cache: i64) -> Option<f64> {
     (denom > 0).then(|| (cache as f64 / denom as f64 * 1000.0).round() / 10.0)
 }
 
+/// CR-171：在可写连接上增量同步 `usage_message_parsed` 高水位缓存表，避免每次打开概览页
+/// 全表扫描 `message` 大表并重复执行数万次 `serde_json` 反序列化 `metaJson`。
+fn sync_parsed_usage_cache(write_conn: &Connection) -> Result<bool, String> {
+    let has_table: bool = write_conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_message_parsed')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !has_table {
+        return Ok(false);
+    }
+
+    let (max_rowid, total_rows): (i64, i64) = write_conn
+        .query_row(
+            "SELECT COALESCE(MAX(rowid), 0), COUNT(*) FROM message",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let state: Option<(i64, i64)> = write_conn
+        .query_row(
+            "SELECT lastMsgRowId, totalMsgRows FROM usage_agg_state WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let (mut last_rowid, prev_total) = state.unwrap_or((0, 0));
+
+    let tx = write_conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if max_rowid < last_rowid || total_rows < prev_total {
+        // 发生过会话或消息删除：清理孤立行并全量对齐一次
+        tx.execute(
+            "DELETE FROM usage_message_parsed WHERE NOT EXISTS (SELECT 1 FROM message m WHERE m.rowid = usage_message_parsed.msgRowId)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        if max_rowid < last_rowid {
+            last_rowid = 0;
+        }
+    }
+
+    // 1) 增量解析新增 rowid > last_rowid 的消息，以及近期平台 user 消息原地追加 closedSteps（metaJson 长度变化）的记录
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT m.rowid, m.createdAt, m.role, m.metaJson, s.runner, s.modelId, s.providerId, s.cliId
+                 FROM message m
+                 JOIN session s ON s.id = m.sessionId
+                 LEFT JOIN usage_message_parsed p ON p.msgRowId = m.rowid
+                 WHERE m.metaJson IS NOT NULL
+                   AND ((s.runner = 'cli' AND m.role = 'assistant') OR (s.runner = 'platform' AND m.role = 'user'))
+                   AND (m.rowid > ?1 OR p.msgRowId IS NULL OR p.metaLen <> length(m.metaJson))",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([last_rowid], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut upserts = Vec::new();
+        for item in rows {
+            let (rid, created, _role, meta, runner, model, provider, cli) =
+                item.map_err(|e| e.to_string())?;
+            let meta_len = meta.as_ref().map(|s| s.len() as i64).unwrap_or(0);
+            let parsed = if runner == "platform" {
+                platform_usage_of(meta)
+            } else {
+                cli_usage_of(meta)
+            };
+            if let Some((i, o, c)) = parsed {
+                let src = if runner == "platform" { "platform" } else { "cli" };
+                let cli_val = if runner == "platform" { None } else { cli };
+                upserts.push((rid, created, src, provider, model, cli_val, i, o, c, meta_len));
+            }
+        }
+        for (rid, created, src, provider, model, cli, i, o, c, meta_len) in upserts {
+            tx.execute(
+                "INSERT OR REPLACE INTO usage_message_parsed
+                 (msgRowId, createdAt, source, providerId, modelId, cliId, inputTokens, outputTokens, cacheTokens, metaLen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                rusqlite::params![rid, created, src, provider, model, cli, i, o, c, meta_len],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    tx.execute(
+        "INSERT OR REPLACE INTO usage_agg_state (id, lastMsgRowId, totalMsgRows) VALUES (1, ?1, ?2)",
+        rusqlite::params![max_rowid, total_rows],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 pub(crate) fn stats(
     conn: &Connection,
     range: &str,
@@ -217,31 +323,43 @@ pub(crate) fn stats(
     }
 
     let mut rows: Vec<Row> = Vec::new();
-    // CLI 会话 assistant 消息。
-    {
+    let use_parsed_cache = !conn
+        .is_readonly(rusqlite::DatabaseName::Main)
+        .unwrap_or(true)
+        && sync_parsed_usage_cache(conn).unwrap_or(false)
+        || conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_agg_state')
+                 AND COALESCE((SELECT totalMsgRows FROM usage_agg_state WHERE id=1), -1) = (SELECT COUNT(*) FROM message)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+
+    if use_parsed_cache {
         let mut stmt = conn
             .prepare(
-                "SELECT m.createdAt, m.metaJson, s.modelId, s.providerId, s.cliId
-                 FROM message m JOIN session s ON s.id = m.sessionId
-                 WHERE m.role='assistant' AND m.createdAt >= ?1 AND m.createdAt < ?2 AND s.runner='cli'",
+                "SELECT createdAt, source, modelId, providerId, cliId, inputTokens, outputTokens, cacheTokens
+                 FROM usage_message_parsed
+                 WHERE createdAt >= ?1 AND createdAt < ?2",
             )
             .map_err(|e| e.to_string())?;
         let mapped = stmt
             .query_map([from_ms, to_ms], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
-                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         for row in mapped {
-            let (created, meta, model, provider, cli) = row.map_err(|e| e.to_string())?;
-            let Some((i, o, c)) = cli_usage_of(meta) else {
-                continue;
-            };
+            let (created, src_str, model, provider, cli, i, o, c) = row.map_err(|e| e.to_string())?;
             let local = chrono::Local
                 .timestamp_millis_opt(created)
                 .single()
@@ -255,51 +373,93 @@ pub(crate) fn stats(
                 model,
                 provider,
                 cli,
-                source: "cli",
+                source: if src_str == "platform" { "platform" } else { "cli" },
             });
         }
-    }
-    // 平台会话（含子智能体）闭合步骤。
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT m.createdAt, m.metaJson, s.modelId, s.providerId
-                 FROM message m JOIN session s ON s.id = m.sessionId
-                 WHERE m.role='user' AND m.createdAt >= ?1 AND m.createdAt < ?2 AND s.runner='platform'",
-            )
-            .map_err(|e| e.to_string())?;
-        let mapped = stmt
-            .query_map([from_ms, to_ms], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        for row in mapped {
-            let (created, meta, model, provider) = row.map_err(|e| e.to_string())?;
-            let Some((i, o, c)) = platform_usage_of(meta) else {
-                continue;
-            };
-            let local = chrono::Local
-                .timestamp_millis_opt(created)
-                .single()
-                .ok_or("时间戳无效")?;
-            rows.push(Row {
-                day: local.format("%Y-%m-%d").to_string(),
-                hour: local.format("%H").to_string().parse().unwrap_or(0),
-                input: i,
-                output: o,
-                cache: c,
-                model,
-                provider,
-                cli: None,
-                // 子智能体与主代理共用平台通道，来源都标 platform；子代理细分在 closedSteps
-                // 的 stepId 中，本页不做逐 step 归属（与 CR-062 只读详情分工）。
-                source: "platform",
-            });
+    } else {
+        // 兼容未建物化表的独立单测内存库或尚未同步的回退扫描路径。
+        // CLI 会话 assistant 消息。
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT m.createdAt, m.metaJson, s.modelId, s.providerId, s.cliId
+                     FROM message m JOIN session s ON s.id = m.sessionId
+                     WHERE m.role='assistant' AND m.createdAt >= ?1 AND m.createdAt < ?2 AND m.metaJson IS NOT NULL AND s.runner='cli'",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([from_ms, to_ms], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in mapped {
+                let (created, meta, model, provider, cli) = row.map_err(|e| e.to_string())?;
+                let Some((i, o, c)) = cli_usage_of(meta) else {
+                    continue;
+                };
+                let local = chrono::Local
+                    .timestamp_millis_opt(created)
+                    .single()
+                    .ok_or("时间戳无效")?;
+                rows.push(Row {
+                    day: local.format("%Y-%m-%d").to_string(),
+                    hour: local.format("%H").to_string().parse().unwrap_or(0),
+                    input: i,
+                    output: o,
+                    cache: c,
+                    model,
+                    provider,
+                    cli,
+                    source: "cli",
+                });
+            }
+        }
+        // 平台会话（含子智能体）闭合步骤。
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT m.createdAt, m.metaJson, s.modelId, s.providerId
+                     FROM message m JOIN session s ON s.id = m.sessionId
+                     WHERE m.role='user' AND m.createdAt >= ?1 AND m.createdAt < ?2 AND m.metaJson IS NOT NULL AND s.runner='platform'",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([from_ms, to_ms], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in mapped {
+                let (created, meta, model, provider) = row.map_err(|e| e.to_string())?;
+                let Some((i, o, c)) = platform_usage_of(meta) else {
+                    continue;
+                };
+                let local = chrono::Local
+                    .timestamp_millis_opt(created)
+                    .single()
+                    .ok_or("时间戳无效")?;
+                rows.push(Row {
+                    day: local.format("%Y-%m-%d").to_string(),
+                    hour: local.format("%H").to_string().parse().unwrap_or(0),
+                    input: i,
+                    output: o,
+                    cache: c,
+                    model,
+                    provider,
+                    cli: None,
+                    source: "platform",
+                });
+            }
         }
     }
 
@@ -498,7 +658,7 @@ pub(crate) fn stats(
 }
 
 #[tauri::command]
-pub(crate) fn usage_stats(
+pub(crate) async fn usage_stats(
     range: String,
     from: Option<String>,
     to: Option<String>,
@@ -506,13 +666,32 @@ pub(crate) fn usage_stats(
     if range != "custom" && !RANGES.contains(&range.as_str()) {
         return Err("周期无效".into());
     }
-    let guard = crate::db::conn()?;
-    stats(
-        guard.as_ref().ok_or("db not initialized")?,
-        &range,
-        from.as_deref(),
-        to.as_deref(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        // 先检查是否有新增消息待同步进 usage_message_parsed 物化缓存；若有则短暂用主连接同步增量，随后在只读池无锁聚合。
+        let needs_sync = crate::db::with_read_conn(|conn| {
+            let ok: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_agg_state')
+                     AND (COALESCE((SELECT lastMsgRowId FROM usage_agg_state WHERE id=1), -1) <> COALESCE((SELECT MAX(rowid) FROM message), 0)
+                          OR COALESCE((SELECT totalMsgRows FROM usage_agg_state WHERE id=1), -1) <> (SELECT COUNT(*) FROM message))",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            Ok(ok)
+        })
+        .unwrap_or(false);
+        if needs_sync {
+            if let Ok(guard) = crate::db::conn() {
+                if let Some(wconn) = guard.as_ref() {
+                    let _ = sync_parsed_usage_cache(wconn);
+                }
+            }
+        }
+        crate::db::with_read_conn(|conn| stats(conn, &range, from.as_deref(), to.as_deref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

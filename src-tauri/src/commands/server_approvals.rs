@@ -72,6 +72,19 @@ fn canonical_hash(value: &Value) -> String {
 /// Idempotent additive migration. Existing approvals remain historical records; legacy
 /// pending rows have no trusted target snapshot and intentionally cannot execute.
 pub fn migrate(conn: &Connection) -> Result<(), String> {
+    if let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT
+           (SELECT count(*) FROM pragma_table_info('tool_approval') WHERE name IN ('targetJson','targetHash','commandHash','decision','executorEpoch','startedAt','deadlineAt','completedAt','dispatchedAt','operationJson','projectId','sessionId','sourceTurnId','sourceToolCallId')) = 14
+           AND (SELECT count(*) FROM sqlite_master WHERE name IN ('server_operation_epoch','idx_tool_approval_deadline','server_deployment_approval_dispatch','idx_deployment_pending_once','idx_deployment_approval_scope','idx_deployment_approval_deadline','trg_deployment_approval_session_revoke_v3','trg_deployment_approval_session_delete')) = 8
+           AND (NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='capability')
+                OR (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('trg_deployment_software_tool_insert','trg_deployment_software_tool_update','trg_deployment_software_tool_delete')) = 3)
+           AND (NOT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='featureId')
+                OR EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='trg_deployment_approval_feature_revoke'))",
+    ) {
+        if let Ok(true) = stmt.query_row([], |r| r.get::<_, bool>(0)) {
+            return Ok(());
+        }
+    }
     if conn.query_row("SELECT count(*) FROM pragma_table_info('tool_approval') WHERE name IN ('targetJson','targetHash','commandHash','decision','executorEpoch','startedAt','deadlineAt','completedAt','dispatchedAt','operationJson','projectId','sessionId','sourceTurnId','sourceToolCallId')",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?==14
         && conn.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('server_operation_epoch','idx_tool_approval_deadline')",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?==2 { return migrate_deployment(conn); }
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
@@ -925,11 +938,25 @@ pub fn reject(conn: &Connection, request_id: &str, now: i64) -> Result<bool, Str
 }
 
 fn expire_pending(conn: &Connection, now: i64) -> Result<(), String> {
+    let cutoff = now - APPROVAL_TTL_MS;
+    if let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT
+           EXISTS(SELECT 1 FROM tool_approval WHERE (status='pending' AND createdAt<=?2) OR (status='executing' AND deadlineAt<=?1))
+           OR EXISTS(SELECT 1 FROM server_deployment_approval_dispatch d
+                     WHERE (d.phase IN ('claimed','reserved') AND (d.deadlineAt<=?1 OR NOT EXISTS(
+                              SELECT 1 FROM tool_approval a WHERE a.id=d.approvalId AND a.status='executing' AND a.executorEpoch=d.executorEpoch)))
+                        OR (d.phase='unknown' AND EXISTS(
+                              SELECT 1 FROM tool_approval a WHERE a.id=d.approvalId AND a.status='executing')))",
+    ) {
+        if let Ok(false) = stmt.query_row(params![now, cutoff], |r| r.get::<_, bool>(0)) {
+            return Ok(());
+        }
+    }
     deployment::recover_expired(conn, now)?;
     conn.execute(
         "UPDATE tool_approval SET status='expired', decision='expired', decidedAt=?1, completedAt=?1,
            note=?2 WHERE status='pending' AND createdAt<=?3",
-        params![now, json!({"state":"expired","message":"审批已过期，请重新申请"}).to_string(), now - APPROVAL_TTL_MS],
+        params![now, json!({"state":"expired","message":"审批已过期，请重新申请"}).to_string(), cutoff],
     ).map_err(|e| e.to_string())?;
     // A process can die after the remote side effect began. Never make the command retryable.
     conn.execute(

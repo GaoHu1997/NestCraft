@@ -1,0 +1,1945 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI-CR169-v1 · 知识图谱（全自动零按钮与多维关系星链）</title>
+<style>
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-alpha: rgba(255, 255, 255, 0.86);
+  --surface-2: #eef1f6;
+  --surface-3: #e5e9f0;
+  --ink: #1d222b;
+  --ink-2: #4b5565;
+  --muted: #7b8494;
+  --muted-2: #a4abb5;
+  --line: #e3e7ee;
+  --line-strong: #cfd6e2;
+  --primary: #2563eb;
+  --primary-strong: #1d4ed8;
+  --primary-soft: #eaf1ff;
+  --primary-line: #bfd4fe;
+  --violet: #6d55d8;
+  --teal: #0d9488;
+  --warning: #b76a00;
+  --success: #169354;
+  --danger: #d93b3b;
+  --shadow-card: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --shadow-pop: 0 14px 34px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --edge-normal: rgba(75, 85, 101, 0.34);
+  --edge-arrow: rgba(75, 85, 101, 0.56);
+  --edge-dim: rgba(75, 85, 101, 0.09);
+  --canvas-center: #e9f0ff;
+  --canvas-outer: #eef1f6;
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  --bg: #14171c;
+  --surface: #1c2027;
+  --surface-alpha: rgba(28, 32, 39, 0.86);
+  --surface-2: #171b21;
+  --surface-3: #252a33;
+  --ink: #e8ecf2;
+  --ink-2: #c0c7d2;
+  --muted: #8f98a6;
+  --muted-2: #7d8794;
+  --line: #2c323c;
+  --line-strong: #39414e;
+  --primary: #5b8eff;
+  --primary-strong: #7da6ff;
+  --primary-soft: #1c2842;
+  --primary-line: #2f4673;
+  --violet: #a796ff;
+  --teal: #45cbbd;
+  --warning: #e2a246;
+  --success: #46c881;
+  --danger: #f4716c;
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.34);
+  --shadow-pop: 0 18px 42px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.42);
+  --edge-normal: rgba(164, 174, 190, 0.34);
+  --edge-arrow: rgba(164, 174, 190, 0.58);
+  --edge-dim: rgba(164, 174, 190, 0.08);
+  --canvas-center: #1b263d;
+  --canvas-outer: #15181e;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body {
+  font-family: var(--font);
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 顶部仅原型评审状态切换条（不属于正式软件界面） */
+.demo-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 12px;
+  background: #fff4cf;
+  color: #6b4d00;
+  border-bottom: 1px solid #eadfae;
+  font-size: 11.5px;
+  z-index: 20;
+}
+html[data-theme="dark"] .demo-bar {
+  background: #272013;
+  color: #e2a246;
+  border-bottom-color: #45371c;
+}
+.demo-bar b { font-weight: 700; white-space: nowrap; }
+.demo-bar label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.demo-bar select, .demo-bar button {
+  flex: none;
+  white-space: nowrap;
+  height: 22px;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.78);
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  padding: 0 7px;
+  cursor: pointer;
+}
+html[data-theme="dark"] .demo-bar select,
+html[data-theme="dark"] .demo-bar button {
+  background: var(--surface-3);
+  border-color: var(--line-strong);
+  color: var(--ink-2);
+}
+.demo-bar .spacer { margin-left: auto; }
+.demo-bar .note { opacity: 0.82; white-space: nowrap; }
+
+/* 知识库标准工作区壳层（继承 CR-129 / CR-157） */
+.kb-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  background: var(--surface);
+}
+.kb-rail {
+  flex: none;
+  width: 46px;
+  border-right: 1px solid var(--line);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 0;
+  gap: 6px;
+  z-index: 12;
+}
+.rail-btn {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.rail-btn:hover { color: var(--ink); background: var(--surface-3); }
+.rail-btn[aria-selected="true"] {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+.rail-btn svg { width: 17px; height: 17px; }
+
+.kb-sidebar {
+  flex: none;
+  width: 204px;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  z-index: 11;
+}
+.kb-sidebar[hidden] { display: none; }
+.kb-side-head {
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.kb-lib-badge {
+  margin: 10px 10px 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.kb-lib-badge b { display: block; font-size: 12px; color: var(--ink); }
+.kb-lib-badge span { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
+.kb-side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+}
+.kb-side-nav[hidden] { display: none; }
+.side-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.side-nav-item:hover { background: var(--surface-2); color: var(--ink); }
+.side-nav-item[aria-current="page"] {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+.side-nav-item svg { width: 15px; height: 15px; flex: none; }
+
+/* 主工作区 */
+.kb-main-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.kw-tool-head {
+  flex: none;
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kw-tool-head b { font-size: 13px; font-weight: 650; }
+.kw-tool-head .spacer { flex: 1; }
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+.icon-btn:hover { background: var(--surface-2); color: var(--ink); }
+.icon-btn svg { width: 15px; height: 15px; }
+.head-link-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.head-link-btn:hover { border-color: var(--line-strong); color: var(--ink); }
+
+/* ==================== 知识图谱画布（UI-CR169-v1 核心：零运维按钮） ==================== */
+.card-graph {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 46% 48%, var(--canvas-center), var(--canvas-outer) 74%);
+  color: var(--ink);
+}
+.card-graph[hidden] { display: none; }
+.card-graph canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+.card-graph canvas:active { cursor: grabbing; }
+.card-graph canvas:focus-visible { outline: 2px solid var(--primary); outline-offset: -3px; }
+
+/* 左上角纯只读视觉图例（pointer-events:none，无任何按钮或输入框） */
+.cg-legend-readonly {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  max-width: calc(100% - 24px);
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-alpha);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-card);
+  font-size: 11px;
+  color: var(--ink-2);
+  pointer-events: none;
+  user-select: none;
+}
+.cg-legend-readonly[hidden] { display: none; }
+.cg-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.cg-legend-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.cg-legend-sep {
+  width: 1px;
+  height: 10px;
+  background: var(--line-strong);
+}
+.cg-legend-line {
+  width: 13px;
+  height: 0;
+  border-top: 1.5px solid var(--muted);
+  display: inline-block;
+}
+.cg-legend-line.dashed {
+  border-top-style: dashed;
+  border-top-color: var(--danger);
+}
+
+/* 右上角静默自动同步状态胶囊（仅同步中浮现，零按钮，完成后自动淡出隐藏） */
+.cg-sync-pill {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-alpha);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-card);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 0.25s ease;
+}
+.cg-sync-pill[hidden] { display: none; }
+.cg-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+  animation: cg-pulse 1.4s ease-in-out infinite;
+}
+@keyframes cg-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.86); }
+}
+
+/* 空库 / 无权限 / 异常 极简状态 */
+.cg-state {
+  position: absolute;
+  inset: 48% 16px auto;
+  transform: translateY(-50%);
+  text-align: center;
+  color: var(--ink-2);
+  z-index: 2;
+  pointer-events: none;
+}
+.cg-state[hidden] { display: none; }
+.cg-state p { margin: 0 0 5px; font-size: 13px; font-weight: 500; }
+.cg-state .sub { margin: 0; font-size: 12px; color: var(--muted); font-weight: 400; }
+
+/* 右侧只读节点溯源浮层（314px，遵循 UI-CR129 / UI-CR137-v3 与 UI-SCROLL-001） */
+.cg-sheet {
+  position: absolute;
+  top: 48px;
+  right: 14px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  width: min(318px, calc(100% - 28px));
+  max-height: min(490px, calc(100% - 64px));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+.cg-sheet[hidden] { display: none; }
+.cg-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 13px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.cg-sheet-head h2 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.42;
+  font-weight: 650;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.cg-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+.cg-close:hover { background: var(--surface-2); color: var(--ink); }
+
+/* UI-SCROLL-001（UI-CR049-v1，700ms）：初始与纯悬停全透明，仅实际滚动显示 --muted-2 */
+.cg-body {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 11px 13px 14px;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.cg-body::-webkit-scrollbar { width: 10px; height: 10px; }
+.cg-body::-webkit-scrollbar-track { background: transparent; }
+.cg-body::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 8px;
+}
+.cg-body.scrolling { scrollbar-color: var(--muted-2) transparent; }
+.cg-body.scrolling::-webkit-scrollbar-thumb { background-color: var(--muted-2); }
+.cg-body.scrolling::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+
+.cg-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 9px;
+}
+.cg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.cg-badge i { width: 6px; height: 6px; border-radius: 50%; }
+.cg-badge.stale {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--line));
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+}
+
+.cg-qualifier {
+  margin: 0 0 9px;
+  padding: 6px 9px;
+  border-left: 2px solid var(--primary-line);
+  background: var(--surface-2);
+  border-radius: 0 6px 6px 0;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.cg-qualifier b { color: var(--ink); font-weight: 600; }
+
+.cg-summary {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.cg-entities {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 12px;
+}
+.cg-entity-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--line-strong);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cg-sec-title {
+  margin: 12px 0 6px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* 关联连线列表：点击直接平滑聚焦到相邻节点 */
+.cg-rel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+.cg-rel-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.cg-rel-item:hover {
+  border-color: var(--primary-line);
+  background: var(--primary-soft);
+}
+.cg-rel-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.cg-rel-pred {
+  flex: none;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--primary-strong);
+}
+.cg-rel-pred.conflict { color: var(--danger); }
+.cg-rel-target {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.cg-rel-why {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* 原文证据卡：整卡可点击跳回原文档，无需独立按钮栏 */
+.cg-anchor-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cg-anchor-card:hover {
+  border-color: var(--primary-line);
+  background: var(--primary-soft);
+}
+.cg-anchor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+.cg-anchor-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.cg-anchor-src span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cg-fmt-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  border: 1px solid var(--line-strong);
+}
+.cg-fmt-tag[data-fmt="PNG"] { color: var(--teal); border-color: color-mix(in srgb, var(--teal) 38%, var(--line)); }
+.cg-fmt-tag[data-fmt="XLSX"] { color: var(--success); border-color: color-mix(in srgb, var(--success) 38%, var(--line)); }
+.cg-fmt-tag[data-fmt="PPTX"] { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 38%, var(--line)); }
+.cg-fmt-tag[data-fmt="DOCX"] { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 38%, var(--line)); }
+.cg-fmt-tag[data-fmt="PDF"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 38%, var(--line)); }
+.cg-anchor-jump {
+  color: var(--primary-strong);
+  font-weight: 600;
+  flex: none;
+}
+.cg-anchor-loc {
+  display: block;
+  margin: 0 0 5px;
+  font-size: 11px;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.cg-anchor-card blockquote {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--primary-line);
+  font-size: 12px;
+  line-height: 1.58;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 文档回跳演示区（点击原文证据或返回文档时展示溯源闭环） */
+.doc-preview-pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 28px 36px;
+  background: var(--surface);
+}
+.doc-preview-pane[hidden] { display: none; }
+.doc-card {
+  max-width: 680px;
+  margin: 0 auto;
+}
+.doc-card .doc-path { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+.doc-card .doc-locator-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.doc-card h1 { font-size: 20px; margin: 0 0 14px; }
+.doc-card p { font-size: 13.5px; line-height: 1.75; color: var(--ink-2); }
+.doc-highlight {
+  padding: 10px 12px;
+  border-left: 3px solid var(--primary);
+  background: var(--primary-soft);
+  border-radius: 0 8px 8px 0;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* 响应式窄屏适配（900px / 390px） */
+@media (max-width: 860px) {
+  .kb-sidebar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 46px;
+    box-shadow: var(--shadow-pop);
+  }
+}
+@media (max-width: 640px) {
+  .demo-bar { gap: 5px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; }
+  .demo-bar::-webkit-scrollbar { display: none; }
+  .demo-bar .note { display: none; }
+  .kb-rail { width: 40px; }
+  .kb-sidebar { left: 40px; width: 188px; }
+  .cg-legend-readonly {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    max-width: none;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 10px;
+    font-size: 10.5px;
+  }
+  .cg-legend-sep, .cg-legend-edge-wrap { display: none; }
+  .cg-sync-pill { top: 42px; right: 8px; height: 24px; font-size: 11px; }
+  .cg-sheet {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    max-height: 50%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cg-sync-dot { animation: none; }
+}
+</style>
+</head>
+<body>
+  <div class="demo-bar" role="region" aria-label="设计原型状态切换">
+    <b>UI-CR169-v1</b>
+    <label>场景
+      <select id="demo-scene" aria-label="演示场景">
+        <option value="ready">正常全景（全自动连线）</option>
+        <option value="multiformat">非 MD 原件入图与溯源（PNG/XLSX/PPTX/DOCX/PDF）</option>
+        <option value="syncing">后台静默同步中</option>
+        <option value="selected">选中节点（邻域高亮+长详情）</option>
+        <option value="conflict">矛盾关系聚焦</option>
+        <option value="empty">空知识库</option>
+        <option value="denied">无访问权限</option>
+        <option value="error">读取异常</option>
+      </select>
+    </label>
+    <button type="button" id="demo-theme">浅色 / 深色</button>
+    <span class="spacer"></span>
+    <span class="note">合成样例 · 零运维按钮 · 多格式隐藏中转且 100% 溯源原件</span>
+  </div>
+
+  <div class="kb-shell" data-design-version="UI-CR169-v1">
+    <nav class="kb-rail" aria-label="知识库活动栏">
+      <button type="button" class="rail-btn" id="rail-dir" aria-selected="false" title="目录" aria-label="目录">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h6l2 2h10v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>
+      </button>
+      <button type="button" class="rail-btn" id="rail-manage" aria-selected="true" title="管理" aria-label="管理">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><circle cx="4.5" cy="5" r="2"/><circle cx="19.5" cy="6" r="2"/><circle cx="5" cy="19.5" r="2"/><circle cx="19.5" cy="19" r="2"/><path d="m6.2 6.4 3.6 3.4m4.8-1.1 3-2m-7.4 7.8-3.6 3.4m7.8-3.2 3.4 2.8"/></svg>
+      </button>
+    </nav>
+
+    <aside class="kb-sidebar" id="kb-sidebar" aria-label="知识库管理导航">
+      <div class="kb-side-head">
+        <span id="kb-side-mode-title">管理</span>
+      </div>
+      <div class="kb-lib-badge">
+        <b>架构与研发知识库</b>
+        <span>7 份多格式原件 · 自动同步已开启</span>
+      </div>
+      <nav class="kb-side-nav" id="side-manage-nav" aria-label="知识库管理项">
+        <button type="button" class="side-nav-item" id="nav-graph" aria-current="page">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><circle cx="4" cy="4" r="2"/><circle cx="20" cy="6" r="2"/><circle cx="5" cy="21" r="2"/><circle cx="21" cy="20" r="2"/><path d="m6 6 4 4m5-1 3-2m-8 8-4 4m9-4 4 3"/></svg>
+          知识图谱
+        </button>
+        <button type="button" class="side-nav-item" id="nav-grant">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>
+          AI 授权
+        </button>
+        <button type="button" class="side-nav-item" id="nav-recycle">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V4h6v2m-8 0 1 14h8l1-14"/></svg>
+          回收站
+        </button>
+      </nav>
+      <!-- 知识库可见文件目录树：仅显示真实原文档，隐藏中转目录 .ai-md 与 .cards 完全不可见 -->
+      <nav class="kb-side-nav" id="side-dir-nav" aria-label="知识库文件目录" hidden>
+        <button type="button" class="side-nav-item" data-open-doc="架构规范/增量索引架构.md"><span class="cg-fmt-tag" data-fmt="MD">MD</span>增量索引架构.md</button>
+        <button type="button" class="side-nav-item" data-open-doc="架构规范/三维星图规范.md"><span class="cg-fmt-tag" data-fmt="MD">MD</span>三维星图规范.md</button>
+        <button type="button" class="side-nav-item" data-open-doc="架构规范/系统拓扑图.png"><span class="cg-fmt-tag" data-fmt="PNG">PNG</span>系统拓扑图.png</button>
+        <button type="button" class="side-nav-item" data-open-doc="安全设计/知识授权边界.docx"><span class="cg-fmt-tag" data-fmt="DOCX">DOCX</span>知识授权边界.docx</button>
+        <button type="button" class="side-nav-item" data-open-doc="方案汇报/季度架构评审.pptx"><span class="cg-fmt-tag" data-fmt="PPTX">PPTX</span>季度架构评审.pptx</button>
+        <button type="button" class="side-nav-item" data-open-doc="评测报告/冷启动压测报告.xlsx"><span class="cg-fmt-tag" data-fmt="XLSX">XLSX</span>冷启动压测报告.xlsx</button>
+        <button type="button" class="side-nav-item" data-open-doc="性能优化/阅读器分包方案.pdf"><span class="cg-fmt-tag" data-fmt="PDF">PDF</span>阅读器分包方案.pdf</button>
+      </nav>
+    </aside>
+
+    <div class="kb-main-area">
+      <header class="kw-tool-head">
+        <button type="button" class="icon-btn" id="toggle-sidebar" title="切换左侧栏" aria-label="切换左侧栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <b id="workspace-title">知识图谱</b>
+        <span class="spacer"></span>
+        <button type="button" class="head-link-btn" id="btn-back-doc">返回文档</button>
+      </header>
+
+      <!-- 知识图谱主画布：无任何运维/新建/审阅/搜索按钮 -->
+      <section class="card-graph" id="card-graph" aria-label="知识图谱">
+        <canvas id="graph-canvas" tabindex="0" aria-label="三维知识图谱：拖动旋转，滚轮缩放，点击节点查看关联与原文证据"></canvas>
+
+        <!-- 左上角只读语义图例（纯展示，非按钮） -->
+        <div class="cg-legend-readonly" id="cg-legend" aria-hidden="true">
+          <span class="cg-legend-item"><i class="cg-legend-dot" style="background:var(--primary)"></i>主张</span>
+          <span class="cg-legend-item"><i class="cg-legend-dot" style="background:var(--violet)"></i>方法</span>
+          <span class="cg-legend-item"><i class="cg-legend-dot" style="background:var(--teal)"></i>案例</span>
+          <span class="cg-legend-item"><i class="cg-legend-dot" style="background:var(--warning)"></i>数据</span>
+          <span class="cg-legend-item"><i class="cg-legend-dot" style="background:var(--success)"></i>概念</span>
+          <span class="cg-legend-item"><i class="cg-legend-dot" style="background:var(--danger)"></i>问题</span>
+          <span class="cg-legend-sep"></span>
+          <span class="cg-legend-item cg-legend-edge-wrap"><span class="cg-legend-line"></span>关联</span>
+          <span class="cg-legend-item cg-legend-edge-wrap"><span class="cg-legend-line dashed"></span>矛盾</span>
+        </div>
+
+        <!-- 右上角静默自动同步状态（仅同步中显示，无按钮，完成后自动收起） -->
+        <div class="cg-sync-pill" id="cg-sync-pill" role="status" hidden>
+          <i class="cg-sync-dot" aria-hidden="true"></i>
+          <span id="cg-sync-text">正在自动更新图谱 · 8/12</span>
+        </div>
+
+        <!-- 空库 / 无权限 / 异常 极简中心文案 -->
+        <div class="cg-state" id="cg-state" role="status" hidden>
+          <p id="cg-state-title"></p>
+          <p class="sub" id="cg-state-sub"></p>
+        </div>
+
+        <!-- 右侧只读溯源浮层（点击节点弹出，右上角仅关闭按钮，无审批/删卡/成员管理按钮） -->
+        <aside class="cg-sheet" id="cg-sheet" aria-label="节点详情" hidden>
+          <header class="cg-sheet-head">
+            <h2 id="sheet-title"></h2>
+            <button type="button" class="cg-close" id="sheet-close" title="关闭" aria-label="关闭">×</button>
+          </header>
+          <div class="cg-body" id="sheet-body">
+            <div class="cg-badges" id="sheet-badges"></div>
+            <div class="cg-qualifier" id="sheet-qualifier" hidden></div>
+            <p class="cg-summary" id="sheet-summary"></p>
+            <div class="cg-entities" id="sheet-entities"></div>
+            <div class="cg-sec-title"><span id="sheet-rel-heading">关联节点</span></div>
+            <div class="cg-rel-list" id="sheet-relations"></div>
+            <div class="cg-sec-title"><span>原文证据</span></div>
+            <div id="sheet-anchors"></div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- 点击原文证据后跳转展示的只读文档定位演示视图 -->
+      <section class="doc-preview-pane" id="doc-preview" aria-label="原文定位预览" hidden>
+        <div class="doc-card">
+          <div class="doc-path" id="doc-path">增量索引架构.md</div>
+          <div class="doc-locator-bar"><span class="cg-fmt-tag" id="doc-fmt-badge" data-fmt="MD">MD</span><span id="doc-locator-text">原生 Markdown 段落定位</span></div>
+          <h1 id="doc-heading">增量指纹与知识图谱自动同步</h1>
+          <p>知识库直接绑定本机明文文件夹：无论放入 Markdown，还是图片（PNG/JPG）、Word（DOCX）、PPT（PPTX）、Excel（XLSX）与 PDF，后台均自动完成结构化翻译、节点抽取与关系连线，且所有关联与跳转 100% 指向原文档本身。</p>
+          <p class="doc-highlight" id="doc-quote"></p>
+          <p>通过点击顶部或左侧「管理 → 知识图谱」可随时回到三维关系星网并保持先前的观察视角。</p>
+        </div>
+      </section>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const TYPE_META = {
+    claim:    { label: '主张', token: '--primary' },
+    method:   { label: '方法', token: '--violet' },
+    case:     { label: '案例', token: '--teal' },
+    data:     { label: '数据', token: '--warning' },
+    concept:  { label: '概念', token: '--success' },
+    question: { label: '问题', token: '--danger' },
+  };
+
+  const PREDICATE_LABEL = {
+    uses_method:       '使用方法',
+    supports:          '支持',
+    exemplifies:       '例证',
+    provides_data_for: '数据支撑',
+    defines:           '定义',
+    derived_from:      '双链引用',
+    contrasts_with:    '跨篇印证',
+    qualifies:         '限定边界',
+    contradicts:       '矛盾',
+  };
+
+  const INVERSE_LABEL = {
+    uses_method:       '被应用于',
+    supports:          '获支撑于',
+    exemplifies:       '有例证',
+    provides_data_for: '引用数据',
+    defines:           '被定义于',
+    derived_from:      '被引用自',
+    contrasts_with:    '跨篇关联',
+    qualifies:         '受限定于',
+    contradicts:       '与…矛盾',
+  };
+
+  function inferFormat(docPath) {
+    const ext = (docPath.split('.').pop() || '').toUpperCase();
+    return ext || 'MD';
+  }
+
+  function defaultLocator(docPath) {
+    const fmt = inferFormat(docPath);
+    if (fmt === 'XLSX') return '工作表「热切入对比」 · 第 1–12 行（表格自动结构化）';
+    if (fmt === 'PPTX') return '第 4 页幻灯片 · 架构演进对比页及演讲者备注';
+    if (fmt === 'DOCX') return '第 2 章 §2.1 · 权限校验门禁规格表';
+    if (fmt === 'PDF')  return '第 3 页 · 分包体积与首屏耗时实测';
+    if (fmt === 'PNG')  return '图像离线文字识别区 · 数据流拓扑框图（1920×1080）';
+    return '正文对应章节原句偏移定位';
+  }
+
+  // 24 个业务情景夹具节点（完整跨越 MD / DOCX / PPTX / XLSX / PDF / PNG 六种原文档格式，绝无 .ai-md 节点暴露）
+  const CARDS = [
+    {
+      id: 'c-hub-fingerprint',
+      type: 'method',
+      hub: true,
+      title: '文件指纹增量跳过可消除重复解析与锁竞争',
+      qualifier: '源文档 (mtime, size) 与规则版本均未变化时',
+      body: '在自动同步入口优先对比持久化的文件指纹与规则代数，未变更文档零磁盘重读、零重复建卡，仅对新增或变更切片执行增量更新并自动重算关联连线。当单库文档规模扩大到数百篇时，增量指纹结合只读连接池可将热切入耗时稳定压在毫秒级，同时保证源文档一旦保存即可精确触发局部图谱自愈。',
+      entities: ['增量指纹', 'SWR 缓存', '自动同步', 'SQLite'],
+      doc: '架构规范/增量索引架构.md',
+      quote: '以已发布正文指纹与规则版本作为唯一增量凭据：未变文档直接跳过，变更文档局部重抽并自动同步关系边。'
+    },
+    {
+      id: 'c-hub-grant',
+      type: 'concept',
+      hub: true,
+      title: '项目级知识只读授权是所有图谱与检索的硬边界',
+      qualifier: '跨项目会话或子智能体访问知识库时',
+      body: '知识图谱、卡片检索与原文读取共用同一套项目授权校验门禁；撤权后立即清空前端内存缓存并拒绝后台查询，绝不退化为全局所有者权限。',
+      entities: ['项目授权', 'KB_ACCESS_DENIED', '零泄露'],
+      doc: '安全设计/知识授权边界.docx',
+      quote: '任何图谱查询与自动整理任务均须先通过 ensure_access 校验当前项目绑定，撤权即刻返回 KB_ACCESS_DENIED。'
+    },
+    {
+      id: 'c-hub-autolink',
+      type: 'method',
+      hub: true,
+      title: '四维确定性关系派生让相关节点无需人工审批即可连线',
+      qualifier: '本地零 Token 自动同步阶段',
+      body: '结合同文档章节论证结构、Markdown [[双链]] 显式引用、跨文档方法/概念枢纽命中以及高区分度共享术语星簇，自动产出 asserted 关系边并附带可读中文理由。该机制在后台同步事务内一次性幂等完成，不依赖付费大模型，也不会因为源文档删改而残留悬空死线。',
+      entities: ['自动连线', '双链引用', '共享术语星簇', '枢纽桥接'],
+      doc: '架构规范/三维星图规范.md',
+      quote: '自动整理流水线在同一事务内派生同篇结构、显式双链、枢纽归属与共享核心术语四类生效连线，无需人工逐条确认。'
+    },
+    {
+      id: 'c-hub-lazy',
+      type: 'concept',
+      hub: true,
+      title: '按格式按需拆包与实例保活兼顾首屏体积与瞬开体验',
+      qualifier: '知识库混合存放 Markdown、PDF 与 Office 文档时',
+      body: '将重型阅读与预览子引擎拆为按需加载分包，同时对星图画布采用 SWR 内存缓存与隐藏保活，在切页返回时保留三维视角且零等待重绘。',
+      entities: ['按需分包', 'SWR 缓存', 'OnlyOffice 预热'],
+      doc: '性能优化/阅读器分包方案.pdf',
+      quote: 'Reader 主包拆出 7 个按需 lazy 子包缩减 85.8% 体积，配合卡片星图 SWR 缓存实现 0ms 切回瞬显。'
+    },
+    {
+      id: 'c-claim-0ms',
+      type: 'claim',
+      title: 'SWR 内存缓存配合空闲预取让图谱再次打开零等待',
+      qualifier: '同一知识库二次进入图谱页',
+      body: '在进入知识库空闲 550ms 时后台静默预取图谱投影，切换到知识图谱时直接渲染缓存星网并在右上角无感校验增量。',
+      entities: ['SWR 缓存', '空闲预取'],
+      doc: '架构规范/增量索引架构.md',
+      quote: '按库维护 SWR 内存缓存并在阅读空闲期预取，切换至图谱页立即呈现已有节点与连线。'
+    },
+    {
+      id: 'c-data-bench',
+      type: 'data',
+      title: '500 篇混合文档热切入图谱耗时从 1.8s 降至 14ms',
+      body: '压测样本包含 320 篇 Markdown 与 180 篇 Office/PDF，开启指纹跳过与单卡索引查询后，无变更重入图谱主线程绘制耗时 14ms。',
+      entities: ['增量指纹', '压测耗时', 'SQLite'],
+      doc: '评测报告/冷启动压测报告.xlsx',
+      quote: '表 3：500 篇基准库二次切入知识图谱 P95 响应由 1840ms 降至 14ms，零全表扫描。'
+    },
+    {
+      id: 'c-case-recheck',
+      type: 'case',
+      title: '段落跨章节移动后四级锚点自动重定位保持连线不断',
+      body: '当作者将某核心定义从第一章剪切至第三章时，重定位器通过逐字引文唯一匹配自动更新字节偏移，原卡片及其关联连线维持生效状态。',
+      entities: ['锚点重定位', '自动同步'],
+      doc: '架构规范/增量索引架构.md',
+      quote: '原句移至同文档新章节后，四级重定位自动写回新坐标，卡片与已连关系边保持 active。'
+    },
+    {
+      id: 'c-question-ambig',
+      type: 'question',
+      title: '同一短引文在同篇出现多次时如何避免错误锚定',
+      body: '若抽取出的短句在全文重复出现，自动重定位不得静默绑定第一处命中，应标记证据待核对并保留原上下文线索。',
+      entities: ['锚点重定位', '歧义保护'],
+      doc: '架构规范/增量索引架构.md',
+      quote: '多处命中同一引文时拒绝静默猜测首个位置，转标 stale 以保护溯源准确性。'
+    },
+    {
+      id: 'c-claim-wikilink',
+      type: 'claim',
+      title: '作者手写的 [[双链]] 是最可信的跨文档知识连线信号',
+      body: 'Markdown 正文中的 [[目标文档]] 代表作者显式声明的脉络，图谱应自动把源切片节点与目标文档代表节点直接连通。',
+      entities: ['双链引用', '自动连线'],
+      doc: '架构规范/三维星图规范.md',
+      quote: '读取 kb_link 已解析双链，自动将引用处节点与被引用文档核心节点建立 asserted 连线。'
+    },
+    {
+      id: 'c-case-star',
+      type: 'case',
+      title: '共享核心术语采用中心星簇连线可避免完全图毛球化',
+      body: '当 6 篇性能报告都提到「OnlyOffice 预热」时，选定度数最高的中心节点建立 5 条辐射边，而非两两互连成 15 条交叉乱线。',
+      entities: ['共享术语星簇', 'OnlyOffice 预热', '自动连线'],
+      doc: '架构规范/三维星图规范.md',
+      quote: '同实体跨文档命中超过 3 篇时采用星簇中心拓扑（k-1 条边），既保持连通又消除团簇毛球。'
+    },
+    {
+      id: 'c-claim-zerobtn',
+      type: 'claim',
+      title: '全自动图谱应清零人工运维按钮以聚焦知识关系探索',
+      body: '建卡、复核、建边、回收与分批续跑全部由后台静默托管后，画布无需暴露抽取、审阅、质量或新建按钮。',
+      entities: ['零按钮画布', '自动连线'],
+      doc: '架构规范/三维星图规范.md',
+      quote: '移除顶栏运维按钮组、右下角新建卡片与常驻通知条，仅在后台实际同步时显示右上角静默胶囊。'
+    },
+    {
+      id: 'c-claim-fullmesh',
+      type: 'claim',
+      title: '旧草案曾假设同实体卡片两两全连接能展示更全信息',
+      qualifier: '节点规模超过 40 张时的早期实验（已被实测推翻）',
+      body: '早期尝试对所有共享任一名词的卡片做完全图直连，结果在 50 张卡片的库上产生逾 300 条重叠灰线，掩盖了核心论证主干。',
+      entities: ['共享术语星簇', '压测耗时'],
+      doc: '评测报告/冷启动压测报告.xlsx',
+      quote: '对比组 A 将同词卡片两两全连接后边数平方级膨胀至 312 条，视觉信噪比严重恶化。'
+    },
+    {
+      id: 'c-case-revoke',
+      type: 'case',
+      title: '撤销项目知识库授权后图谱缓存与连线即刻清零',
+      body: '在授权页关闭某项目对架构库的读取开关后，切回该项目触发的图谱访问立即清空 SWR 缓存并显示无权限状态。',
+      entities: ['项目授权', 'KB_ACCESS_DENIED', 'SWR 缓存'],
+      doc: '安全设计/知识授权边界.docx',
+      quote: '收到 KB_ACCESS_DENIED 时立即调用 clearCardGraphCache，不残留上一会话的节点或计数。'
+    },
+    {
+      id: 'c-claim-recycle',
+      type: 'claim',
+      title: '源文档移入回收站后关联自动边应同步撤销不留悬空线',
+      body: '当某篇设计稿被删除时，其派生卡片退出活动图谱，指向它的自动关系边同步转入撤销态，避免点击关联跳到空白节点。',
+      entities: ['自动同步', '零泄露'],
+      doc: '安全设计/知识授权边界.docx',
+      quote: 'sync_auto_links 每次核对两端卡片可见性，源文档移除后即时撤销悬挂自动边。'
+    },
+    {
+      id: 'c-question-grant',
+      type: 'question',
+      title: '只读授权项目能否通过 AI 工具间接触发跨库关系推理',
+      body: '工具网关必须以会话绑定的可信 projectId 为准校验单库读权限，禁止跨未授权库拼接实体或卡片连线。',
+      entities: ['项目授权', '零泄露'],
+      doc: '安全设计/知识授权边界.docx',
+      quote: '知识图谱查询严格按单库 + 可信会话 projectId 隔离，不跨库合图。'
+    },
+    {
+      id: 'c-data-bundle',
+      type: 'data',
+      title: 'Reader 首包体积由 1,824 kB 缩减至 259 kB（-85.8%）',
+      body: '将 CardGraph、PDF、CSV、绘图与导出模块改为路由级按需加载后，冷启动进入正文首屏解析脚本量下降超过八成。',
+      entities: ['按需分包', '压测耗时'],
+      doc: '性能优化/阅读器分包方案.pdf',
+      quote: '构建产物对比：Reader chunk 由 1,824.52 kB 降至 259.06 kB，CardGraph 独立按需加载。'
+    },
+    {
+      id: 'c-case-office',
+      type: 'case',
+      title: 'OnlyOffice 固定优先端口与延迟预热激活浏览器静态缓存',
+      body: '知识库空闲后再后台启动文档服务并优先复用固定本地端口，使二次打开复杂 Word/Excel 原件命中静态脚本缓存。',
+      entities: ['OnlyOffice 预热', '按需分包'],
+      doc: '性能优化/阅读器分包方案.pdf',
+      quote: '固定优先端口保持同源 URL，使 WebView2 完整复用 OnlyOffice 前端静态资源缓存。'
+    },
+    {
+      id: 'c-claim-eager-preload',
+      type: 'claim',
+      title: '应用冷启动立即全量预载全部重型预览器会拖慢首屏可交互时间',
+      body: '实测表明在主窗口挂载帧同步拉起 OnlyOffice 与全部渲染子包会争抢磁盘 IO 与主线程解析预算，与按需分包策略相冲突。',
+      entities: ['OnlyOffice 预热', '按需分包', '压测耗时'],
+      doc: '评测报告/冷启动压测报告.xlsx',
+      quote: '冷启动第 0 秒同步拉起全部预览引擎会使首屏交互延迟增加 620ms，不应全量急切预载。'
+    },
+    {
+      id: 'c-data-pdf',
+      type: 'data',
+      title: 'PDF 256KB Range 分块与 16 路并发大纲提速长文档首屏',
+      body: '针对百页技术手册采用流式范围读取与 SHA 缓存，避免一次性把整份大文件读入前端内存。',
+      entities: ['按需分包', 'SQLite'],
+      doc: '性能优化/阅读器分包方案.pdf',
+      quote: '256KB Range 流式读取配合 16 并发大纲解析，40MB PDF 首屏渲染控制在 180ms 内。'
+    },
+    {
+      id: 'c-case-microstar',
+      type: 'case',
+      title: '4px/7px 单色实心微星配合 11px 独立命中半径兼顾克制与易点选',
+      body: '把视觉尺寸与指针命中半径解耦后，密集星图不再出现硕大发光球体遮挡连线，同时鼠标轻点微星外沿仍可精准打开详情。',
+      entities: ['零按钮画布', '微星节点'],
+      doc: '架构规范/三维星图规范.md',
+      quote: '普通节点 4px、枢纽 7px 单色实心，鼠标命中半径独立保持 11px，重合优先最近中心。'
+    },
+    {
+      id: 'c-data-batch',
+      type: 'data',
+      title: '超过 50 篇单批上限的大库由后台空闲自动续跑直至全量完成',
+      body: '单轮控制在 50 篇以内保障单次事务轻快，若有剩余待同步文档则在空闲帧自动接续下一批，无需人工点击继续整理。',
+      entities: ['自动同步', '增量指纹'],
+      doc: '架构规范/增量索引架构.md',
+      quote: 'documentsRemaining > 0 时前端在空闲回调自动续跑下一批，全流程无需人工按钮介入。'
+    },
+    {
+      id: 'c-claim-wal',
+      type: 'claim',
+      title: 'SQLite WAL 只读连接池让图谱读取与后台写入互不阻塞',
+      body: '图谱渲染查询走并发只读连接池，后台增量同步写事务独立提交，彻底消除浏览星图时的锁等待卡顿。',
+      entities: ['SQLite', '增量指纹'],
+      doc: '评测报告/冷启动压测报告.xlsx',
+      locator: '工作表「并发读写压测」 · 第 4–9 行',
+      quote: '引入 WAL 只读连接池后，后台自动抽卡期间图谱查询延迟无抖动。'
+    },
+    {
+      id: 'c-case-arch-img',
+      type: 'case',
+      title: '系统拓扑图展示非 MD 原件经隐藏中转层入图后仍直连原文件',
+      qualifier: '图片 / Office / PDF 多格式混合知识库',
+      body: '架构图（PNG）经本机系统级离线 OCR 识别出模块框图与流向文字后，在后台隐藏中转并抽出图谱节点；图谱连线与证据锚点直接绑定原 PNG 图像文件，不产生任何可见中转文档。',
+      entities: ['离线 OCR', '增量指纹', '自动连线', '零泄露'],
+      doc: '架构规范/系统拓扑图.png',
+      locator: '图像离线文字识别 · 中央「原件指纹 → 结构化解析 → 原件锚点映射」拓扑框',
+      quote: '[图像识别文本] 原文档 (PNG/DOCX/PPTX/XLSX/PDF) → 指纹增量校验 → 语义节点与跨格式连线 → 锚点 100% 回指原文档'
+    },
+    {
+      id: 'c-claim-ppt-roadmap',
+      type: 'claim',
+      title: '季度架构评审明确多格式资料无需手工转存即可参与跨文档关系网',
+      body: 'PPT 幻灯片标题、对比表格与演讲者备注按空间阅读顺序结构化提取后，与仓库内的 Markdown 规范、Excel 压测台账及 PNG 拓扑图自动通过共享术语与枢纽连成一体。',
+      entities: ['离线 OCR', '自动连线', '按需分包'],
+      doc: '方案汇报/季度架构评审.pptx',
+      locator: '第 4 页幻灯片《全格式知识自动织网》及底部演讲者备注',
+      quote: '第 4 页结论：业务团队直接放入原始 PPT、Excel 与架构截图即可自动生成跨格式知识连线，禁止要求用户手动转写 Markdown。'
+    }
+  ];
+
+  // 28 条自动派生生效连线（涵盖 L1 同文档论证、L2 [[双链]]引用、L3 跨文档枢纽桥接、L4 共享核心术语关联及矛盾虚线）
+  const LINKS = [
+    // 围绕枢纽 1：增量指纹（L1 同篇 + L3 跨篇枢纽桥接）
+    { id: 'l01', from: 'c-claim-0ms',      to: 'c-hub-fingerprint', pred: 'uses_method',       why: '同篇《增量索引架构.md》主张依托文件指纹跳过重复解析' },
+    { id: 'l02', from: 'c-data-bench',     to: 'c-hub-fingerprint', pred: 'provides_data_for', why: '跨文档《冷启动压测报告.xlsx》实测数据验证「增量指纹」耗时收益' },
+    { id: 'l03', from: 'c-case-recheck',   to: 'c-hub-fingerprint', pred: 'exemplifies',       why: '同篇章节迁移案例展示增量复核与四级锚点自动重定位' },
+    { id: 'l04', from: 'c-question-ambig', to: 'c-case-recheck',    pred: 'qualifies',         why: '同章节问题限定了短引文重复出现时的重定位边界' },
+    { id: 'l05', from: 'c-data-batch',     to: 'c-hub-fingerprint', pred: 'supports',          why: '同篇分批自动续跑机制依赖持久化文档完成指纹' },
+    { id: 'l06', from: 'c-claim-wal',      to: 'c-hub-fingerprint', pred: 'supports',          why: '跨文档共享核心术语「SQLite / 增量指纹」：读写分离支撑静默增量' },
+
+    // 围绕枢纽 2：四维自动连线（L1 同篇 + L2 双链 + 矛盾虚线）
+    { id: 'l07', from: 'c-claim-wikilink', to: 'c-hub-autolink',    pred: 'supports',          why: '同篇《三维星图规范.md》定义 [[双链]] 作为高优先级自动建边源' },
+    { id: 'l08', from: 'c-case-star',      to: 'c-hub-autolink',    pred: 'exemplifies',       why: '同篇星簇中心拓扑案例印证跨文档共享术语自动连线' },
+    { id: 'l09', from: 'c-claim-zerobtn',  to: 'c-hub-autolink',    pred: 'uses_method',       why: '全自动建边消除了待审阅队列，支撑画布零运维按钮体验' },
+    { id: 'l10', from: 'c-case-microstar', to: 'c-claim-zerobtn',   pred: 'supports',          why: '同篇《三维星图规范.md》微星节点与零按钮画布共同降低视觉噪声' },
+    { id: 'l11', from: 'c-case-star',      to: 'c-claim-fullmesh',  pred: 'contradicts',       why: '跨文档冲突：星簇中心拓扑（k-1 条边）反驳早期同词两两全连接假设' },
+    { id: 'l12', from: 'c-hub-autolink',   to: 'c-hub-fingerprint', pred: 'derived_from',      why: '原文通过 [[增量索引架构]] 双链显式引用：建边在指纹增量同步后自动触发' },
+
+    // 围绕枢纽 3：项目级知识授权（L1 同篇 + L3 跨篇）
+    { id: 'l13', from: 'c-case-revoke',    to: 'c-hub-grant',       pred: 'exemplifies',       why: '同篇《知识授权边界.docx》撤权清缓存案例印证授权硬边界' },
+    { id: 'l14', from: 'c-claim-recycle',  to: 'c-hub-grant',       pred: 'supports',          why: '同篇文档回收站撤销悬挂边，确保已移除资料零残留' },
+    { id: 'l15', from: 'c-question-grant', to: 'c-hub-grant',       pred: 'qualifies',         why: '同篇安全问题限定 AI 工具查询不得跨未授权库拼接连线' },
+    { id: 'l16', from: 'c-case-revoke',    to: 'c-claim-0ms',       pred: 'qualifies',         why: '跨文档共享核心术语「SWR 缓存」：撤权时必须立即失效内存图谱缓存' },
+    { id: 'l17', from: 'c-claim-recycle',  to: 'c-hub-autolink',    pred: 'supports',          why: '跨文档自动保鲜：源文档删除后自动撤销关联的自动派生边' },
+
+    // 围绕枢纽 4：按需分包与缓存瞬开（L1 同篇 + L2 双链 + L4 共享术语 + 矛盾虚线）
+    { id: 'l18', from: 'c-data-bundle',    to: 'c-hub-lazy',        pred: 'provides_data_for', why: '同篇《阅读器分包方案.pdf》打包体积缩减 85.8% 验证按需拆包方案' },
+    { id: 'l19', from: 'c-case-office',    to: 'c-hub-lazy',        pred: 'exemplifies',       why: '同篇 OnlyOffice 空闲延迟预热与固定端口案例配合主包瘦身' },
+    { id: 'l20', from: 'c-data-pdf',       to: 'c-hub-lazy',        pred: 'provides_data_for', why: '同篇 PDF Range 流式读取数据支撑大文档瞬开目标' },
+    { id: 'l21', from: 'c-claim-0ms',      to: 'c-hub-lazy',        pred: 'derived_from',      why: '原文通过 [[阅读器分包方案]] 双链引用：CardGraph 独立分包后靠空闲预取瞬显' },
+    { id: 'l22', from: 'c-case-office',    to: 'c-case-star',       pred: 'contrasts_with',    why: '跨文档共同探讨核心术语「OnlyOffice 预热」' },
+    { id: 'l23', from: 'c-claim-eager-preload', to: 'c-hub-lazy',   pred: 'contradicts',       why: '跨文档冲突：实测冷启动第 0 秒全量急切预载增加 620ms 延迟，与按需分包相悖' },
+    { id: 'l24', from: 'c-data-bench',     to: 'c-data-bundle',     pred: 'contrasts_with',    why: '跨文档共同探讨核心术语「压测耗时」：分别度量热切入与首包体积' },
+    { id: 'l25', from: 'c-data-pdf',       to: 'c-claim-wal',       pred: 'contrasts_with',    why: '跨文档共同探讨核心术语「SQLite」：SHA 元数据缓存与只读连接池协同' },
+    { id: 'l26', from: 'c-data-batch',     to: 'c-claim-zerobtn',   pred: 'supports',          why: '跨文档联动：后台自动续跑 50+ 篇大库，彻底消除手动「继续整理」按钮' },
+    // 多格式（PNG 图片 OCR + PPTX 幻灯片 + XLSX 表格 + MD 双链嵌图）跨格式自动连线
+    { id: 'l27', from: 'c-case-arch-img',     to: 'c-hub-autolink',    pred: 'derived_from',   why: '《三维星图规范.md》嵌入并引用架构图《系统拓扑图.png》' },
+    { id: 'l28', from: 'c-case-arch-img',     to: 'c-hub-fingerprint', pred: 'uses_method',    why: '跨格式（PNG 图像识别 → MD 方法枢纽）：原件指纹变更是重译与重算连线的触发源' },
+    { id: 'l29', from: 'c-claim-ppt-roadmap', to: 'c-case-arch-img',   pred: 'supports',       why: '跨格式（PPTX 第 4 页 → PNG 架构图）：共同围绕核心术语「离线 OCR / 自动连线」' },
+    { id: 'l30', from: 'c-claim-ppt-roadmap', to: 'c-hub-lazy',        pred: 'uses_method',    why: '跨格式（PPTX 汇报 → PDF 方案）：幻灯片备注引用按需分包与原生预览定位架构' }
+  ];
+
+  // 关系拓扑驱动的三维连通簇布局（有连线的节点按枢纽簇聚合，自然呈星系链状结构）
+  function computeLayout(cards, links) {
+    const hubAnchors = {
+      'c-hub-autolink':    [  -8,  14,   0],
+      'c-hub-fingerprint': [-138,  34,  48],
+      'c-hub-grant':       [ 136,  42, -44],
+      'c-hub-lazy':        [  16, -98,  62],
+    };
+    const adj = new Map();
+    cards.forEach(c => adj.set(c.id, []));
+    links.forEach(l => {
+      if (adj.has(l.from) && adj.has(l.to)) {
+        adj.get(l.from).push(l.to);
+        adj.get(l.to).push(l.from);
+      }
+    });
+
+    const positions = new Map();
+    Object.entries(hubAnchors).forEach(([id, pos]) => positions.set(id, pos));
+
+    const hubIds = Object.keys(hubAnchors);
+    const buckets = new Map(hubIds.map(h => [h, []]));
+    for (const card of cards) {
+      if (positions.has(card.id)) continue;
+      const neighbors = adj.get(card.id) || [];
+      let owner = neighbors.find(n => hubAnchors[n]);
+      if (!owner) {
+        for (const n of neighbors) {
+          const second = (adj.get(n) || []).find(m => hubAnchors[m]);
+          if (second) { owner = second; break; }
+        }
+      }
+      owner = owner || hubIds[0];
+      buckets.get(owner).push(card);
+    }
+
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    for (const [hubId, list] of buckets.entries()) {
+      const center = hubAnchors[hubId];
+      list.forEach((card, i) => {
+        const t = (i + 0.5) / Math.max(1, list.length);
+        const y = 1 - 2 * t;
+        const rPlanar = Math.sqrt(Math.max(0.08, 1 - y * y));
+        const theta = golden * (i + 1) + hubId.length * 0.7;
+        const dist = 66 + (i % 3) * 18;
+        positions.set(card.id, [
+          center[0] + Math.cos(theta) * rPlanar * dist,
+          center[1] + y * dist * 0.78,
+          center[2] + Math.sin(theta) * rPlanar * dist,
+        ]);
+      });
+    }
+    return positions;
+  }
+
+  const POSITIONS = computeLayout(CARDS, LINKS);
+  const CARD_BY_ID = new Map(CARDS.map(c => [c.id, c]));
+
+  // DOM 引用
+  const sceneSelect = document.getElementById('demo-scene');
+  const themeBtn = document.getElementById('demo-theme');
+  const sidebar = document.getElementById('kb-sidebar');
+  const toggleSidebarBtn = document.getElementById('toggle-sidebar');
+  const backDocBtn = document.getElementById('btn-back-doc');
+  const navGraphBtn = document.getElementById('nav-graph');
+  const railDirBtn = document.getElementById('rail-dir');
+  const railManageBtn = document.getElementById('rail-manage');
+  const sideModeTitle = document.getElementById('kb-side-mode-title');
+  const sideManageNav = document.getElementById('side-manage-nav');
+  const sideDirNav = document.getElementById('side-dir-nav');
+  const workspaceTitle = document.getElementById('workspace-title');
+  const graphSection = document.getElementById('card-graph');
+  const docPreview = document.getElementById('doc-preview');
+  const canvas = document.getElementById('graph-canvas');
+  const legendEl = document.getElementById('cg-legend');
+  const syncPill = document.getElementById('cg-sync-pill');
+  const syncText = document.getElementById('cg-sync-text');
+  const stateBox = document.getElementById('cg-state');
+  const stateTitle = document.getElementById('cg-state-title');
+  const stateSub = document.getElementById('cg-state-sub');
+  const sheet = document.getElementById('cg-sheet');
+  const sheetTitle = document.getElementById('sheet-title');
+  const sheetClose = document.getElementById('sheet-close');
+  const sheetBody = document.getElementById('sheet-body');
+  const sheetBadges = document.getElementById('sheet-badges');
+  const sheetQualifier = document.getElementById('sheet-qualifier');
+  const sheetSummary = document.getElementById('sheet-summary');
+  const sheetEntities = document.getElementById('sheet-entities');
+  const sheetRelHeading = document.getElementById('sheet-rel-heading');
+  const sheetRelations = document.getElementById('sheet-relations');
+  const sheetAnchors = document.getElementById('sheet-anchors');
+
+  const query = new URLSearchParams(location.search);
+  const holdSync = query.get('holdSync') === '1';
+
+  let state = {
+    mode: 'ready', // ready | syncing | empty | denied | error
+    selectedId: null,
+    hoveredId: null,
+    yaw: -0.44,
+    pitch: 0.21,
+    dist: 495,
+  };
+
+  let syncTimer = null;
+
+  // 窄屏默认折叠左侧管理栏，给星图留足完整画布
+  function syncResponsiveSidebar() {
+    if (window.innerWidth <= 860) {
+      sidebar.hidden = true;
+    }
+  }
+  if (window.innerWidth <= 860) sidebar.hidden = true;
+
+  toggleSidebarBtn.addEventListener('click', () => {
+    sidebar.hidden = !sidebar.hidden;
+    requestAnimationFrame(draw);
+  });
+
+  function showGraphWorkspace() {
+    docPreview.hidden = true;
+    graphSection.hidden = false;
+    workspaceTitle.textContent = '知识图谱';
+    backDocBtn.textContent = '返回文档';
+    sideModeTitle.textContent = '管理';
+    sideManageNav.hidden = false;
+    sideDirNav.hidden = true;
+    railManageBtn.setAttribute('aria-selected', 'true');
+    railDirBtn.setAttribute('aria-selected', 'false');
+    requestAnimationFrame(draw);
+  }
+
+  function openSourceDoc(docPath, title, quote, locator) {
+    graphSection.hidden = true;
+    docPreview.hidden = false;
+    workspaceTitle.textContent = docPath.split('/').pop();
+    backDocBtn.textContent = '返回知识图谱';
+    document.getElementById('doc-path').textContent = docPath;
+    const fmt = inferFormat(docPath);
+    const fmtBadge = document.getElementById('doc-fmt-badge');
+    fmtBadge.textContent = fmt;
+    fmtBadge.dataset.fmt = fmt;
+    document.getElementById('doc-locator-text').textContent = locator || defaultLocator(docPath);
+    document.getElementById('doc-heading').textContent = title;
+    document.getElementById('doc-quote').textContent = quote;
+    sideModeTitle.textContent = '空间目录';
+    sideManageNav.hidden = true;
+    sideDirNav.hidden = false;
+    railManageBtn.setAttribute('aria-selected', 'false');
+    railDirBtn.setAttribute('aria-selected', 'true');
+  }
+
+  backDocBtn.addEventListener('click', () => {
+    if (!docPreview.hidden) {
+      showGraphWorkspace();
+    } else {
+      const target = CARD_BY_ID.get(state.selectedId || 'c-case-arch-img');
+      openSourceDoc(target.doc, target.title, target.quote, target.locator);
+    }
+  });
+  navGraphBtn.addEventListener('click', showGraphWorkspace);
+  railManageBtn.addEventListener('click', showGraphWorkspace);
+  railDirBtn.addEventListener('click', () => {
+    if (window.innerWidth <= 860) sidebar.hidden = false;
+    const target = CARD_BY_ID.get(state.selectedId || 'c-case-arch-img');
+    openSourceDoc(target.doc, target.title, target.quote, target.locator);
+  });
+  sideDirNav.querySelectorAll('[data-open-doc]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const path = btn.getAttribute('data-open-doc');
+      const matched = CARDS.find(c => c.doc === path) || CARDS[0];
+      openSourceDoc(matched.doc, matched.title, matched.quote, matched.locator);
+    });
+  });
+
+  // UI-SCROLL-001：仅在实际 scroll 位置变化时加 .scrolling，停止 700ms 后自动移除；悬停/聚焦不触发
+  let scrollHideTimer = null;
+  let lastScrollTop = 0;
+  sheetBody.addEventListener('scroll', () => {
+    if (sheetBody.scrollTop === lastScrollTop) return;
+    lastScrollTop = sheetBody.scrollTop;
+    sheetBody.classList.add('scrolling');
+    clearTimeout(scrollHideTimer);
+    scrollHideTimer = setTimeout(() => {
+      sheetBody.classList.remove('scrolling');
+    }, 700);
+  });
+
+  function renderSheet() {
+    const card = state.selectedId && state.mode !== 'empty' && state.mode !== 'denied' && state.mode !== 'error'
+      ? CARD_BY_ID.get(state.selectedId)
+      : null;
+    if (!card) {
+      sheet.hidden = true;
+      return;
+    }
+    sheet.hidden = false;
+    sheetTitle.textContent = card.title;
+
+    const meta = TYPE_META[card.type];
+    sheetBadges.innerHTML = '';
+    const typeBadge = document.createElement('span');
+    typeBadge.className = 'cg-badge';
+    typeBadge.innerHTML = `<i style="background:var(${meta.token})"></i>${meta.label}${card.hub ? ' · 枢纽' : ''}`;
+    sheetBadges.appendChild(typeBadge);
+
+    const autoBadge = document.createElement('span');
+    autoBadge.className = 'cg-badge';
+    autoBadge.textContent = card.id === 'c-case-recheck' ? '原文移动已自动重定位' : '自动同步';
+    sheetBadges.appendChild(autoBadge);
+
+    if (card.qualifier) {
+      sheetQualifier.hidden = false;
+      sheetQualifier.innerHTML = `成立条件：<b>${card.qualifier}</b>`;
+    } else {
+      sheetQualifier.hidden = true;
+    }
+
+    sheetSummary.textContent = card.body;
+
+    sheetEntities.innerHTML = '';
+    (card.entities || []).forEach(ent => {
+      const span = document.createElement('span');
+      span.className = 'cg-entity-tag';
+      span.textContent = ent;
+      sheetEntities.appendChild(span);
+    });
+
+    const rels = LINKS.filter(l => l.from === card.id || l.to === card.id);
+    sheetRelHeading.textContent = `关联节点（${rels.length} 条自动连线）`;
+    sheetRelations.innerHTML = '';
+    rels.forEach(link => {
+      const outgoing = link.from === card.id;
+      const otherId = outgoing ? link.to : link.from;
+      const other = CARD_BY_ID.get(otherId);
+      if (!other) return;
+      const label = outgoing ? (PREDICATE_LABEL[link.pred] || link.pred) : (INVERSE_LABEL[link.pred] || link.pred);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cg-rel-item';
+      btn.dataset.targetCard = other.id;
+      const conflictClass = link.pred === 'contradicts' ? ' conflict' : '';
+      btn.innerHTML = `
+        <span class="cg-rel-top">
+          <span class="cg-rel-pred${conflictClass}">${outgoing ? '→' : '←'} ${label}</span>
+          <span class="cg-rel-target">${other.title}</span>
+        </span>
+        <span class="cg-rel-why">${link.why}</span>
+      `;
+      btn.addEventListener('click', () => {
+        selectCard(other.id);
+      });
+      sheetRelations.appendChild(btn);
+    });
+
+    sheetAnchors.innerHTML = '';
+    const anchorBtn = document.createElement('button');
+    anchorBtn.type = 'button';
+    anchorBtn.className = 'cg-anchor-card';
+    const fmt = inferFormat(card.doc);
+    const loc = card.locator || defaultLocator(card.doc);
+    anchorBtn.innerHTML = `
+      <span class="cg-anchor-head">
+        <span class="cg-anchor-src"><span class="cg-fmt-tag" data-fmt="${fmt}">${fmt}</span><span>${card.doc}</span></span>
+        <span class="cg-anchor-jump">定位原文 ↗</span>
+      </span>
+      <span class="cg-anchor-loc">${loc}</span>
+      <blockquote>${card.quote}</blockquote>
+    `;
+    anchorBtn.addEventListener('click', () => {
+      openSourceDoc(card.doc, card.title, card.quote, loc);
+    });
+    sheetAnchors.appendChild(anchorBtn);
+
+    lastScrollTop = 0;
+    sheetBody.scrollTop = 0;
+    sheetBody.classList.remove('scrolling');
+  }
+
+  function selectCard(cardId) {
+    state.selectedId = cardId;
+    renderSheet();
+    draw();
+  }
+
+  sheetClose.addEventListener('click', () => selectCard(null));
+
+  // 三维投影与绘制
+  function projectPoint(pt, width, height) {
+    const cosY = Math.cos(state.yaw), sinY = Math.sin(state.yaw);
+    const cosP = Math.cos(state.pitch), sinP = Math.sin(state.pitch);
+    let x = pt[0] * cosY - pt[2] * sinY;
+    let z = pt[0] * sinY + pt[2] * cosY;
+    let y = pt[1] * cosP - z * sinP;
+    z = pt[1] * sinP + z * cosP;
+    const depth = state.dist + z;
+    const factor = (Math.min(width, height) * 1.18) / Math.max(70, depth);
+    return {
+      x: width / 2 + x * factor,
+      y: height / 2 - y * factor,
+      depth,
+      factor,
+    };
+  }
+
+  let lastDrawStats = { nodes: 0, edges: 0, highlightedEdges: 0 };
+
+  function draw() {
+    if (graphSection.hidden) return;
+    const rect = graphSection.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    if (state.mode === 'empty' || state.mode === 'denied' || state.mode === 'error') {
+      lastDrawStats = { nodes: 0, edges: 0, highlightedEdges: 0 };
+      canvas.dataset.renderedNodes = '0';
+      canvas.dataset.renderedEdges = '0';
+      return;
+    }
+
+    const styles = getComputedStyle(document.documentElement);
+    const inkColor = styles.getPropertyValue('--ink').trim() || '#1d222b';
+    const surfaceColor = styles.getPropertyValue('--surface').trim() || '#ffffff';
+    const dangerColor = styles.getPropertyValue('--danger').trim() || '#d93b3b';
+    const edgeNormal = styles.getPropertyValue('--edge-normal').trim();
+    const edgeArrow = styles.getPropertyValue('--edge-arrow').trim();
+    const edgeDim = styles.getPropertyValue('--edge-dim').trim();
+
+    const typeColors = {};
+    for (const [k, v] of Object.entries(TYPE_META)) {
+      typeColors[k] = styles.getPropertyValue(v.token).trim() || '#2563eb';
+    }
+
+    const projected = new Map();
+    for (const card of CARDS) {
+      const pt = POSITIONS.get(card.id);
+      if (pt) projected.set(card.id, projectPoint(pt, width, height));
+    }
+
+    const focusId = state.hoveredId || state.selectedId;
+    const focusNeighbors = new Set();
+    const focusEdges = new Set();
+    if (focusId) {
+      focusNeighbors.add(focusId);
+      for (const link of LINKS) {
+        if (link.from === focusId || link.to === focusId) {
+          focusEdges.add(link.id);
+          focusNeighbors.add(link.from);
+          focusNeighbors.add(link.to);
+        }
+      }
+    }
+
+    // 1. 绘制所有关系连线（凡有关系必连线，聚焦节点时高亮一度连线）
+    let drawnEdges = 0;
+    let hiEdges = 0;
+    const focusedEdgeLabelCandidates = [];
+
+    for (const link of LINKS) {
+      const a = projected.get(link.from);
+      const b = projected.get(link.to);
+      if (!a || !b) continue;
+      drawnEdges++;
+
+      const isConflict = link.pred === 'contradicts';
+      const isFocused = focusEdges.has(link.id);
+      if (isFocused) hiEdges++;
+
+      ctx.save();
+      if (focusId && !isFocused) {
+        ctx.strokeStyle = edgeDim;
+        ctx.lineWidth = 0.85;
+      } else if (isFocused) {
+        const fromCard = CARD_BY_ID.get(link.from);
+        ctx.strokeStyle = isConflict ? dangerColor : (typeColors[fromCard?.type] || typeColors.claim);
+        ctx.globalAlpha = 0.88;
+        ctx.lineWidth = isConflict ? 1.85 : 1.65;
+      } else {
+        ctx.strokeStyle = isConflict ? dangerColor : edgeNormal;
+        if (isConflict) ctx.globalAlpha = 0.72;
+        ctx.lineWidth = isConflict ? 1.35 : 1.05;
+      }
+
+      if (isConflict) ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 方向小三角（非降噪边均绘制）
+      if (!focusId || isFocused) {
+        const t = isFocused ? 0.56 : 0.5;
+        const mx = a.x + (b.x - a.x) * t;
+        const my = a.y + (b.y - a.y) * t;
+        const angle = Math.atan2(b.y - a.y, b.x - a.x);
+        const size = isFocused ? 4.2 : 3.2;
+        ctx.fillStyle = isConflict ? dangerColor : (isFocused ? ctx.strokeStyle : edgeArrow);
+        ctx.beginPath();
+        ctx.moveTo(mx + Math.cos(angle) * size, my + Math.sin(angle) * size);
+        ctx.lineTo(mx + Math.cos(angle + 2.45) * size * 0.85, my + Math.sin(angle + 2.45) * size * 0.85);
+        ctx.lineTo(mx + Math.cos(angle - 2.45) * size * 0.85, my + Math.sin(angle - 2.45) * size * 0.85);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      if (isFocused && width >= 480 && Math.hypot(b.x - a.x, b.y - a.y) >= 68) {
+        focusedEdgeLabelCandidates.push({ a, b, pred: link.pred, isConflict });
+      }
+      ctx.restore();
+    }
+
+    // 2. 绘制 UI-CR137-v3 微星节点（普通直径 4px / 半径 2px；枢纽直径 7px / 半径 3.5px；景深 88%～112%）
+    const nodeRadius = (card, pt) => {
+      const base = card.hub ? 3.5 : 2.0;
+      const depthScale = Math.max(0.88, Math.min(1.12, state.dist / Math.max(70, pt.depth)));
+      return base * depthScale;
+    };
+
+    const ordered = [...projected.entries()].sort((a, b) => b[1].depth - a[1].depth);
+    for (const [cardId, pt] of ordered) {
+      const card = CARD_BY_ID.get(cardId);
+      if (!card) continue;
+      const color = typeColors[card.type] || typeColors.claim;
+      const r = nodeRadius(card, pt);
+      const dimmed = focusId && !focusNeighbors.has(cardId);
+
+      ctx.save();
+      ctx.globalAlpha = dimmed ? 0.26 : 1;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 悬停 0.85px / 选中 1.05px 外沿 +3px 同色细环
+      const ringWidth = cardId === state.selectedId ? 1.05 : (cardId === state.hoveredId ? 0.85 : 0);
+      if (ringWidth > 0) {
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = ringWidth;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r + 3, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 3. 绘制防重叠节点标签（优先选中/悬停与一度邻居、其次核心枢纽；严格保证完整落入画布且不与浮层/边缘裁切）
+    const sheetOccupiedRight = (!sheet.hidden && width > 640) ? Math.min(336, width * 0.45) : 0;
+    const safeRight = width - sheetOccupiedRight - 10;
+    const labelCandidates = CARDS.map(card => ({ card, pt: projected.get(card.id) }))
+      .filter(item => item.pt)
+      .sort((a, b) => {
+        const aFocus = (a.card.id === focusId ? 4 : focusNeighbors.has(a.card.id) ? 2 : 0) + (a.card.hub ? 1 : 0);
+        const bFocus = (b.card.id === focusId ? 4 : focusNeighbors.has(b.card.id) ? 2 : 0) + (b.card.hub ? 1 : 0);
+        return bFocus - aFocus || a.pt.depth - b.pt.depth;
+      });
+
+    const maxLabels = width < 560 ? 5 : width < 960 ? 9 : 13;
+    const placed = [];
+    ctx.font = '600 11px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+
+    for (const { card, pt } of labelCandidates) {
+      if (placed.length >= maxLabels) break;
+      if (focusId && !focusNeighbors.has(card.id) && placed.length >= 4) continue;
+      const text = card.title.length > 14 ? `${card.title.slice(0, 14)}…` : card.title;
+      const tw = Math.min(168, text.length * 11.4 + 10);
+      const y = pt.y + nodeRadius(card, pt) + 14;
+      if (pt.x - tw / 2 < 12 || pt.x + tw / 2 > safeRight || y < 44 || y > height - 16) continue;
+      if (placed.some(p => Math.abs(p.y - y) < 20 && Math.abs(p.x - pt.x) < (p.w + tw) / 2 + 8)) continue;
+      placed.push({ x: pt.x, y, w: tw, h: 16 });
+
+      ctx.save();
+      ctx.globalAlpha = (focusId && !focusNeighbors.has(card.id)) ? 0.35 : 0.94;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = surfaceColor;
+      ctx.strokeText(text, pt.x, y);
+      ctx.fillStyle = inkColor;
+      ctx.fillText(text, pt.x, y);
+      ctx.restore();
+    }
+
+    // 4. 在避开全部节点圆点与已放置节点标签的前提下，为聚焦连线绘制零碰撞谓词微标
+    const nodeObstacles = [...projected.values()].map(p => ({ x: p.x, y: p.y + 4, w: 22, h: 18 }));
+    let drawnEdgeLabels = 0;
+    for (const item of focusedEdgeLabelCandidates) {
+      if (drawnEdgeLabels >= 6) break;
+      const text = PREDICATE_LABEL[item.pred] || item.pred;
+      const tw = text.length * 10.5 + 10;
+      const lx = (item.a.x + item.b.x) * 0.5;
+      const ly = (item.a.y + item.b.y) * 0.5 - 6;
+      if (lx - tw / 2 < 12 || lx + tw / 2 > safeRight || ly < 42 || ly > height - 16) continue;
+      const collidesLabel = placed.some(p => Math.abs(p.y - ly) < 18 && Math.abs(p.x - lx) < (p.w + tw) / 2 + 6);
+      const collidesNode = nodeObstacles.some(n => Math.abs(n.y - ly) < 14 && Math.abs(n.x - lx) < (n.w + tw) / 2 + 2);
+      if (collidesLabel || collidesNode) continue;
+      placed.push({ x: lx, y: ly, w: tw, h: 14 });
+      drawnEdgeLabels++;
+
+      ctx.save();
+      ctx.font = '600 10px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.globalAlpha = 0.92;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = surfaceColor;
+      ctx.strokeText(text, lx, ly);
+      ctx.fillStyle = item.isConflict ? dangerColor : inkColor;
+      ctx.fillText(text, lx, ly);
+      ctx.restore();
+    }
+
+    lastDrawStats = { nodes: CARDS.length, edges: drawnEdges, highlightedEdges: hiEdges };
+    canvas.dataset.renderedNodes = String(CARDS.length);
+    canvas.dataset.renderedEdges = String(drawnEdges);
+    canvas.dataset.highlightedEdges = String(hiEdges);
+  }
+
+  // 独立点选命中半径（鼠标 11px，触控 22px，重合选最近中心）
+  function pickNode(clientX, clientY, pointerType) {
+    if (state.mode === 'empty' || state.mode === 'denied' || state.mode === 'error') return null;
+    const box = canvas.getBoundingClientRect();
+    const x = clientX - box.left;
+    const y = clientY - box.top;
+    const reach = pointerType === 'touch' ? 22 : 11;
+    let best = null;
+    let bestDist = Infinity;
+    for (const card of CARDS) {
+      const pt = POSITIONS.get(card.id);
+      if (!pt) continue;
+      const p = projectPoint(pt, box.width, box.height);
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d <= reach && d < bestDist) {
+        best = card.id;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  let dragStart = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    dragStart = { x: e.clientX, y: e.clientY, yaw: state.yaw, pitch: state.pitch, id: e.pointerId };
+    canvas.setPointerCapture(e.pointerId);
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (dragStart) {
+      const dx = e.clientX - dragStart.x;
+      const dy = e.clientY - dragStart.y;
+      if (Math.hypot(dx, dy) > 3) {
+        state.yaw = dragStart.yaw + dx * 0.0072;
+        state.pitch = Math.max(-1.18, Math.min(1.18, dragStart.pitch + dy * 0.0058));
+        draw();
+      }
+      return;
+    }
+    const hit = pickNode(e.clientX, e.clientY, e.pointerType);
+    if (hit !== state.hoveredId) {
+      state.hoveredId = hit;
+      canvas.style.cursor = hit ? 'pointer' : 'grab';
+      draw();
+    }
+  });
+
+  canvas.addEventListener('pointerup', (e) => {
+    if (!dragStart) return;
+    const moved = Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y);
+    dragStart = null;
+    if (moved <= 3) {
+      const hit = pickNode(e.clientX, e.clientY, e.pointerType);
+      selectCard(hit); // 点击空白处自动收起详情浮层，点击节点打开详情
+    }
+  });
+
+  canvas.addEventListener('pointerleave', () => {
+    if (!dragStart && state.hoveredId) {
+      state.hoveredId = null;
+      canvas.style.cursor = 'grab';
+      draw();
+    }
+  });
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    state.dist = Math.max(230, Math.min(980, state.dist + e.deltaY * 0.52));
+    draw();
+  }, { passive: false });
+
+  canvas.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      selectCard(null);
+      return;
+    }
+    if (e.key === 'Enter' || e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      if (state.mode === 'empty' || state.mode === 'denied' || state.mode === 'error') return;
+      const idx = CARDS.findIndex(c => c.id === state.selectedId);
+      const dir = (e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? -1 : 1;
+      const next = CARDS[(idx + dir + CARDS.length) % CARDS.length];
+      if (next) selectCard(next.id);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !sheet.hidden) selectCard(null);
+  });
+
+  // 演示场景切换
+  function applyScene(sceneName) {
+    clearInterval(syncTimer);
+    showGraphWorkspace();
+    state.hoveredId = null;
+
+    if (sceneName === 'ready') {
+      state.mode = 'ready';
+      state.selectedId = null;
+      legendEl.hidden = false;
+      syncPill.hidden = true;
+      stateBox.hidden = true;
+    } else if (sceneName === 'multiformat') {
+      state.mode = 'ready';
+      state.selectedId = 'c-case-arch-img';
+      legendEl.hidden = false;
+      syncPill.hidden = true;
+      stateBox.hidden = true;
+    } else if (sceneName === 'syncing') {
+      state.mode = 'syncing';
+      state.selectedId = null;
+      legendEl.hidden = false;
+      stateBox.hidden = true;
+      let step = 8;
+      syncText.textContent = `正在自动更新图谱 · ${step}/12`;
+      syncPill.hidden = false;
+      if (!holdSync) {
+        syncTimer = setInterval(() => {
+          step += 2;
+          if (step <= 12) {
+            syncText.textContent = `正在自动更新图谱 · ${step}/12`;
+          } else {
+            clearInterval(syncTimer);
+            syncPill.hidden = true;
+          }
+        }, 1200);
+      }
+    } else if (sceneName === 'selected') {
+      state.mode = 'ready';
+      state.selectedId = 'c-hub-autolink';
+      legendEl.hidden = false;
+      syncPill.hidden = true;
+      stateBox.hidden = true;
+    } else if (sceneName === 'conflict') {
+      state.mode = 'ready';
+      state.selectedId = 'c-case-star';
+      legendEl.hidden = false;
+      syncPill.hidden = true;
+      stateBox.hidden = true;
+    } else if (sceneName === 'empty') {
+      state.mode = 'empty';
+      state.selectedId = null;
+      legendEl.hidden = false;
+      syncPill.hidden = true;
+      stateBox.hidden = false;
+      stateTitle.textContent = '知识库暂无可展示的知识节点';
+      stateSub.textContent = '将 Markdown、图片、Word、Excel、PPT 或 PDF 放入知识库目录后，节点与关系连线将自动生成。';
+    } else if (sceneName === 'denied') {
+      state.mode = 'denied';
+      state.selectedId = null;
+      legendEl.hidden = true;
+      syncPill.hidden = true;
+      stateBox.hidden = false;
+      stateTitle.textContent = '当前无权查看该知识库的知识图谱';
+      stateSub.textContent = '';
+    } else if (sceneName === 'error') {
+      state.mode = 'error';
+      state.selectedId = null;
+      legendEl.hidden = true;
+      syncPill.hidden = true;
+      stateBox.hidden = false;
+      stateTitle.textContent = '暂时无法读取知识图谱数据';
+      stateSub.textContent = '后台将在知识库状态恢复后自动重新同步。';
+    }
+
+    renderSheet();
+    draw();
+  }
+
+  sceneSelect.addEventListener('change', () => applyScene(sceneSelect.value));
+  themeBtn.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    draw();
+  });
+
+  // 暴露只读测试辅助钩子（仅用于设计验证脚本获取节点投影屏幕坐标做真实指针点击测试）
+  window.__cr169Debug = {
+    getProjectedNode(cardId) {
+      const box = canvas.getBoundingClientRect();
+      const pt = POSITIONS.get(cardId);
+      if (!pt) return null;
+      const p = projectPoint(pt, box.width, box.height);
+      return { x: box.left + p.x, y: box.top + p.y };
+    },
+    getStats() {
+      const formats = [...new Set(CARDS.map(c => inferFormat(c.doc)))].sort();
+      return { ...lastDrawStats, selectedId: state.selectedId, mode: state.mode, formats };
+    }
+  };
+
+  if (query.get('theme') === 'dark' || query.get('theme') === 'light') {
+    document.documentElement.dataset.theme = query.get('theme');
+  }
+  const initialScene = query.get('scene') || 'ready';
+  if ([...sceneSelect.options].some(o => o.value === initialScene)) {
+    sceneSelect.value = initialScene;
+  }
+
+  new ResizeObserver(() => {
+    syncResponsiveSidebar();
+    draw();
+  }).observe(document.body);
+
+  applyScene(sceneSelect.value);
+})();
+</script>
+</body>
+</html>

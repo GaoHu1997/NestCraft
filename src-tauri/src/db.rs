@@ -10,6 +10,9 @@ use std::sync::Mutex;
 static CONN: Mutex<Option<Connection>> = Mutex::new(None);
 static DB_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 static DB_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+/// CR-165：WAL 只读连接池（最多驻留 4 个预热连接），使高频只读命令不再在单一 `CONN` Mutex 上与写事务排队。
+static READ_POOL: Mutex<Vec<Connection>> = Mutex::new(Vec::new());
+const READ_POOL_MAX_IDLE: usize = 4;
 
 /// BUG-046：共享主连接等待写锁的时长。与 MCP 连接（ai_tools.rs:111）和
 /// LLD-CR060 的跨进程约定一致；足以覆盖知识库快照发布的短暂持锁。
@@ -24,7 +27,7 @@ pub const BUSY_TIMEOUT_MS: u64 = 5000;
 /// **任何新增或修改 `migrate()`、`deployment::migrate`、`knowledge::{entities,auto,compile,
 /// compile_host}::migrate` 的 DDL 或一次性回填后，必须递增 `SCHEMA_VERSION`**，否则已升级
 /// 的库会跳过新迁移，导致运行期缺表/缺列。
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// BUG-046：是否可识别的并发写冲突。SQLite 的 busy/snapshot 两类扩展码都归到这里，
 /// 供上层给出「可直接重试」的提示，而不是伪装成配置损坏。
@@ -93,6 +96,9 @@ fn init_connection(path: &Path, recover: bool) -> Result<(), String> {
     *DB_PATH.lock().map_err(|_| "数据库路径锁不可用")? = Some(path.to_path_buf());
     // CR-051 r6：登记应用数据目录（workbench.db 所在目录），供头像等受管文件使用。
     *DB_DIR.lock().unwrap() = path.parent().map(|p| p.to_path_buf());
+    if let Ok(mut pool) = READ_POOL.lock() {
+        pool.clear();
+    }
     *CONN.lock().unwrap() = Some(conn);
     Ok(())
 }
@@ -144,6 +150,49 @@ pub fn knowledge_connection() -> Result<Connection, String> {
 /// 供命令模块获取共享连接。
 pub fn conn() -> Result<std::sync::MutexGuard<'static, Option<Connection>>, String> {
     CONN.lock().map_err(|e| e.to_string())
+}
+
+fn open_readonly_connection(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        "PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -8192;
+         PRAGMA mmap_size = 67108864;",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+/// CR-165：在只读连接池上无锁并发执行只读查询；若处于 `attach_consumer_stdio`（无独立 `DB_PATH`）
+/// 则平滑回退到共享 `CONN`，保证所有宿主与 stdio 消费者模式完全兼容。
+pub fn with_read_conn<T>(f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    let db_path = DB_PATH
+        .lock()
+        .map_err(|_| "数据库路径锁不可用".to_string())?
+        .clone();
+    let Some(path) = db_path else {
+        let guard = conn()?;
+        let active = guard.as_ref().ok_or_else(|| "db not initialized".to_string())?;
+        return f(active);
+    };
+    let pooled = READ_POOL.lock().ok().and_then(|mut pool| pool.pop());
+    let read_conn = match pooled {
+        Some(existing) => existing,
+        None => open_readonly_connection(&path)?,
+    };
+    let result = f(&read_conn);
+    if let Ok(mut pool) = READ_POOL.lock() {
+        if pool.len() < READ_POOL_MAX_IDLE {
+            pool.push(read_conn);
+        }
+    }
+    result
 }
 
 fn migrate(conn: &Connection) -> Result<(), String> {
@@ -368,6 +417,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             createdAt INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_message_session ON message(sessionId, createdAt);
+        CREATE INDEX IF NOT EXISTS idx_message_role_created ON message(role, createdAt);
+        CREATE INDEX IF NOT EXISTS idx_message_created ON message(createdAt);
 
         -- 设置（全局默认，键值；scope 预留 project）
         CREATE TABLE IF NOT EXISTS setting_default (
@@ -442,6 +493,42 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     crate::commands::sync::ensure_schema(conn)?;
     // CR-092 / FEAT-026：个人记忆派生表 memory_item / memory_profile（DB-FEAT-026）。纯新增、幂等。
     crate::commands::memory_store::ensure_schema(conn)?;
+    // CR-171：全平台 Token 用量免 JSON 解析物化索引表 & AI 会话回合检查点快照表。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS usage_message_parsed (
+            msgRowId INTEGER PRIMARY KEY,
+            createdAt INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            providerId TEXT,
+            modelId TEXT,
+            cliId TEXT,
+            inputTokens INTEGER NOT NULL,
+            outputTokens INTEGER NOT NULL,
+            cacheTokens INTEGER NOT NULL,
+            metaLen INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_msg_parsed_created ON usage_message_parsed(createdAt);
+        CREATE TABLE IF NOT EXISTS usage_agg_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            lastMsgRowId INTEGER NOT NULL DEFAULT 0,
+            totalMsgRows INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS chat_turn_checkpoint (
+            id TEXT PRIMARY KEY,
+            sessionId TEXT NOT NULL,
+            projectId TEXT NOT NULL,
+            turnMessageId TEXT,
+            label TEXT NOT NULL,
+            workspaceRoot TEXT NOT NULL,
+            treeOid TEXT NOT NULL,
+            headOid TEXT,
+            branch TEXT,
+            changedCount INTEGER NOT NULL DEFAULT 0,
+            createdAt INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_checkpoint_session ON chat_turn_checkpoint(sessionId, createdAt DESC);",
+    )
+    .map_err(|e| e.to_string())?;
     // CR-107：运行恢复由 GUI 受管宿主初始化执行；普通 MCP 辅助进程打开数据库不触发恢复。
 
     let now = chrono::Utc::now().timestamp_millis();

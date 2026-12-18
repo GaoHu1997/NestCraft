@@ -236,6 +236,10 @@ fn close(owner: &str, library: &str, request: &str) -> Result<(), String> {
     Ok(())
 }
 
+static PREVIEW_SHA_CACHE: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<(String, u64, u128), String>>,
+> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
 fn sha_file(file: &mut File, slot: &Slot) -> Result<(String, u64), String> {
     file.seek(SeekFrom::Start(0)).map_err(|_| "READ_FAILED")?;
     let mut digest = Sha256::new();
@@ -271,12 +275,42 @@ fn load_source(
         let mut root = files::SafeRoot::new(Path::new(&source_ref))?;
         let (relative_uri, _) = super::resolve(conn, &mut root, library, note)?;
         let mut file = files::open_snapshot(&mut root, &relative_uri)?;
-        let bytes = file.metadata().map_err(|_| "READ_FAILED")?.len();
+        let meta = file.metadata().map_err(|_| "READ_FAILED")?;
+        let bytes = meta.len();
         if bytes == 0 {
             return Err("EMPTY_FILE: 原件为空".into());
         }
         let entity = files::snapshot_entity_id(&file)?;
-        let (revision, read_bytes) = sha_file(&mut file, slot)?;
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let cache_key = (entity.clone(), bytes, mtime_ns);
+        let cached_rev = if mtime_ns > 0 {
+            PREVIEW_SHA_CACHE
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&cache_key).cloned())
+        } else {
+            None
+        };
+        let (revision, read_bytes) = match cached_rev {
+            Some(rev) => (rev, bytes),
+            None => {
+                let (rev, read_b) = sha_file(&mut file, slot)?;
+                if read_b == bytes && mtime_ns > 0 {
+                    if let Ok(mut map) = PREVIEW_SHA_CACHE.lock() {
+                        if map.len() >= 256 {
+                            map.clear();
+                        }
+                        map.insert(cache_key, rev.clone());
+                    }
+                }
+                (rev, read_b)
+            }
+        };
         if read_bytes != bytes {
             return Err("SOURCE_CHANGED".into());
         }
@@ -1422,6 +1456,100 @@ mod tests {
                 && !error.contains("文档含宏")
         );
     }
+
+    #[test]
+    fn cr168_office_settings_rels_and_hyperlink_are_not_restricted() {
+        let f = Fixture::new();
+        let template = f.root.join("cr168-template.docx");
+        fs::write(
+            &template,
+            stored_zip(&[
+                ("[Content_Types].xml", b"<Types/>"),
+                ("_rels/.rels", b"<Relationships/>"),
+                ("word/document.xml", b"<document/>"),
+                (
+                    "word/settings.xml",
+                    b"<w:settings><w:attachedTemplate r:id=\"rId1\"/></w:settings>",
+                ),
+                (
+                    "word/_rels/settings.xml.rels",
+                    b"<Relationships><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate\" Target=\"file:///C:/Users/demo/AppData/Roaming/Microsoft/Templates/Normal.dotm\" TargetMode=\"External\"/></Relationships>",
+                ),
+            ]),
+        )
+        .unwrap();
+        check_office(&mut File::open(&template).unwrap(), "docx").unwrap();
+
+        for (ext, main, rels) in [
+            ("docx", "word/document.xml", "word/_rels/document.xml.rels"),
+            ("xlsx", "xl/workbook.xml", "xl/_rels/workbook.xml.rels"),
+            ("pptx", "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels"),
+        ] {
+            let path = f.root.join(format!("cr168-hyperlink.{ext}"));
+            fs::write(
+                &path,
+                stored_zip(&[
+                    ("[Content_Types].xml", b"<Types/>"),
+                    ("_rels/.rels", b"<Relationships/>"),
+                    (main, b"<document/>"),
+                    (
+                        rels,
+                        b"<Relationships><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://example.com/doc\" TargetMode=\"External\"/></Relationships>",
+                    ),
+                ]),
+            )
+            .unwrap();
+            check_office(&mut File::open(&path).unwrap(), ext).unwrap();
+        }
+
+        let unknown = f.root.join("cr168-unknown-relation.docx");
+        fs::write(
+            &unknown,
+            stored_zip(&[
+                ("[Content_Types].xml", b"<Types/>"),
+                ("_rels/.rels", b"<Relationships/>"),
+                ("word/document.xml", b"<document/>"),
+                (
+                    "word/_rels/document.xml.rels",
+                    b"<Relationships><Relationship Id=\"rId1\" Type=\"http://example.invalid/unknown\" Target=\"https://example.com/\" TargetMode=\"External\"/></Relationships>",
+                ),
+            ]),
+        )
+        .unwrap();
+        assert!(check_office(&mut File::open(&unknown).unwrap(), "docx")
+            .unwrap_err()
+            .contains("RESTRICTED"));
+
+        let macro_doc = f.root.join("cr168-macro.docx");
+        fs::write(
+            &macro_doc,
+            stored_zip(&[
+                ("[Content_Types].xml", b"<Types/>"),
+                ("_rels/.rels", b"<Relationships/>"),
+                ("word/document.xml", b"<document/>"),
+                ("word/vbaProject.bin", b"unsafe"),
+            ]),
+        )
+        .unwrap();
+        assert!(check_office(&mut File::open(&macro_doc).unwrap(), "docx")
+            .unwrap_err()
+            .contains("宏"));
+
+        let field_doc = f.root.join("cr168-field.docx");
+        fs::write(
+            &field_doc,
+            stored_zip(&[
+                ("[Content_Types].xml", b"<Types/>"),
+                ("_rels/.rels", b"<Relationships/>"),
+                (
+                    "word/document.xml",
+                    b"<document><instrText>DDEAUTO secret</instrText></document>",
+                ),
+            ]),
+        )
+        .unwrap();
+        assert!(check_office(&mut File::open(&field_doc).unwrap(), "docx").is_err());
+    }
 }
 
 fn le16(bytes: &[u8], at: usize) -> Result<u16, String> {
@@ -1545,7 +1673,6 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
         "includetext ",
         " altchunk",
         ":altchunk",
-        "attachedtemplate",
     ] {
         if decoded.contains(feature) {
             return Err(openxml_parts::restricted(
@@ -1583,6 +1710,7 @@ fn check_xml(name: &str, bytes: &[u8], names: &HashSet<String>) -> Result<(), St
             if !mode.eq_ignore_ascii_case("Internal") {
                 if openxml_parts::cached_external_relation(name, &attrs)
                     || openxml_parts::workbook_link_relation(name, &attrs)
+                    || openxml_parts::inert_external_relation(name, &attrs)
                 {
                     continue;
                 }

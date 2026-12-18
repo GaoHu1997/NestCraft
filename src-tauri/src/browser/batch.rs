@@ -97,7 +97,7 @@ pub(super) fn schema() -> Value {
         "steps":{"type":"array","minItems":1,"maxItems":MAX_STEPS,"items":{"oneOf":[
             {"type":"object","additionalProperties":false,"required":["action","node","text"],"properties":{"action":{"const":"fill"},"node":{"type":"integer"},"text":{"type":"string","maxLength":1024}}},
             {"type":"object","additionalProperties":false,"required":["action","node"],"properties":{"action":{"const":"click"},"node":{"type":"integer"}}},
-            {"type":"object","additionalProperties":false,"required":["action","key"],"properties":{"action":{"const":"press"},"key":{"enum":["Enter","Escape","Tab","ArrowDown","ArrowUp"]}}},
+            {"type":"object","additionalProperties":false,"required":["action","key"],"properties":{"action":{"const":"press"},"key":{"enum":["Enter","Escape","Tab","ArrowDown","ArrowUp","Backspace","Space","PageDown","PageUp","Home","End"]}}},
             {"type":"object","additionalProperties":false,"required":["action","deltaY"],"properties":{"action":{"const":"scroll"},"deltaY":{"type":"number","minimum":-2400,"maximum":2400}}},
             {"type":"object","additionalProperties":false,"required":["action","url"],"properties":{"action":{"const":"navigate"},"url":{"type":"string","maxLength":2048}}},
             {"type":"object","additionalProperties":false,"required":["action","text"],"properties":{"action":{"const":"wait"},"text":{"type":"string","maxLength":512}}},
@@ -144,7 +144,20 @@ fn parse(args: &Value) -> Result<Request, String> {
                     && fields.insert(*node) => {}
             Step::Click { node } if *node > 0 => end_inputs = true,
             Step::Press { key }
-                if ["Enter", "Escape", "Tab", "ArrowDown", "ArrowUp"].contains(&key.as_str()) =>
+                if [
+                    "Enter",
+                    "Escape",
+                    "Tab",
+                    "ArrowDown",
+                    "ArrowUp",
+                    "Backspace",
+                    "Space",
+                    "PageDown",
+                    "PageUp",
+                    "Home",
+                    "End",
+                ]
+                .contains(&key.as_str()) =>
             {
                 end_inputs = true
             }

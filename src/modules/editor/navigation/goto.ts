@@ -17,7 +17,7 @@ import { sharedIndex } from "./symbols";
 import type { SymbolDef, SymbolIndex, TypeTarget } from "./symbols";
 import { historyOf } from "./history";
 import type { GotoTarget } from "./GotoPopup";
-import { hasLspBackend, lspHover, lspNavigate, type LspLocationTarget } from "./lspClient";
+import { adjustNavOffsetForAnnotation, hasLspBackend, lspHover, lspNavigate, type LspLocationTarget, type LspNavResult } from "./lspClient";
 import "./navigation.css";
 
 export interface GotoDeps {
@@ -172,7 +172,7 @@ function lineColOfOffset(text: string, offset: number): { line: number; col: num
 function wordRange(text: string, offset: number): { word: string; start: number; end: number } | null {
   const isId = (c: string): boolean => /[A-Za-z0-9_$]/.test(c);
   if (offset < 0 || offset > text.length) return null;
-  let start = offset;
+  let start = adjustNavOffsetForAnnotation(text, offset);
   if (start > 0 && isId(text[start - 1])) start--;
   else if (!(start < text.length && isId(text[start]))) return null;
   let end = start;
@@ -223,8 +223,25 @@ function lspTargetToGoto(t: LspLocationTarget): GotoTarget {
 }
 
 function sameOriginLocation(path: string, originLine: number, target: LspLocationTarget): boolean {
-  const norm = (s: string) => s.replace(/\\/g, "/").toLowerCase();
+  const norm = (s: string) => s.replace(/\\/g, "/").replace(/^\/\/?\?\//, "").toLowerCase();
   return norm(path) === norm(target.path) && Math.abs(originLine - target.line) <= 1;
+}
+
+function buildMissMessage(scope: string, lspRes: LspNavResult | null): string {
+  if (!scope) return "未找到定义";
+  if (lspRes?.status === "needs_config") {
+    return lspRes.message || "未找到定义：当前语言分析插件尚未完成路径配置（如 JDK 17+ / Maven 本地仓库），请点击底部「配置插件」设置";
+  }
+  if (lspRes?.status === "indexing") {
+    return lspRes.message || "语言分析服务正在后台建立项目与依赖包索引，请稍候几秒再试";
+  }
+  if (lspRes?.status === "degraded" && lspRes.message) {
+    return `未找到定义（${lspRes.message}）`;
+  }
+  if (lspRes?.engineReady) {
+    return "未找到定义（项目源码与当前已配置的本地依赖仓库中均未定位到该符号，请确认对应依赖包已缓存在本地仓库）";
+  }
+  return "未找到定义（若为外部包内注解或工具类，请在「设置 → 插件」安装并配置对应语言插件）";
 }
 
 /* ---------------- 跳转编排 ---------------- */
@@ -236,23 +253,25 @@ export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<
       deps.notify("未找到定义", "warn");
       return;
     }
+    const effectiveOffset = text != null ? adjustNavOffsetForAnnotation(text, offset) : offset;
     const scope = deps.currentScope?.() ?? "";
+    let lspRes: LspNavResult | null = null;
     if (hasLspBackend() && scope && text != null) {
-      const lspRes = await lspNavigate(scope, path, text, offset, "definition");
+      lspRes = await lspNavigate(scope, path, text, effectiveOffset, "definition");
       if (!isCurrent()) return;
       if (lspRes?.engineReady) {
-        const origin = lineColOfOffset(text, offset);
+        const origin = lineColOfOffset(text, effectiveOffset);
         let targets = lspRes.targets;
         let titlePrefix = "跳转到定义";
         // 光标已经在定义本身时，自动转为查实现或引用（贴合 IDE 习惯）
         if (targets.length === 1 && sameOriginLocation(path, origin.line, targets[0]!)) {
-          const implRes = await lspNavigate(scope, path, text, offset, "implementation");
+          const implRes = await lspNavigate(scope, path, text, effectiveOffset, "implementation");
           if (!isCurrent()) return;
           if (implRes?.engineReady && implRes.targets.length > 0) {
             targets = implRes.targets;
             titlePrefix = "方法 / 类型实现";
           } else {
-            const refRes = await lspNavigate(scope, path, text, offset, "references");
+            const refRes = await lspNavigate(scope, path, text, effectiveOffset, "references");
             if (!isCurrent()) return;
             if (refRes?.engineReady && refRes.targets.length > 0) {
               targets = refRes.targets;
@@ -290,21 +309,18 @@ export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<
       deps.notify("未找到定义", "warn");
       return;
     }
-    const defs = index.resolve(text, path, offset) as ResolveResult;
+    const defs = index.resolve(text, path, effectiveOffset) as ResolveResult;
     if (defs.tooMany) {
       deps.notify("匹配过多，请更精确", "warn");
       return;
     }
     if (!defs.length) {
-      deps.notify(
-        scope ? "未找到定义（若为外部包内类，请在「设置 → 插件」安装对应语言插件并确认本地缓存存在）" : "未找到定义",
-        "warn"
-      );
+      deps.notify(buildMissMessage(scope, lspRes), "warn");
       return;
     }
 
     lastOpenAt = deps.openAt;
-    const origin = lineColOfOffset(text, offset);
+    const origin = lineColOfOffset(text, effectiveOffset);
     historyOf(path, origin.line, origin.col);
 
     if (defs.length === 1) {

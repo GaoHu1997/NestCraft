@@ -1,7 +1,7 @@
 {
   "name": "agent-workbench",
   "private": true,
-  "version": "0.0.13",
+  "version": "0.0.14",
   "description": "个人 Agent 工作台（Tauri 桌面应用）",
   "type": "module",
   "scripts": {
@@ -30,10 +30,12 @@
     "codemirror": "^6.0.1",
     "dompurify": "^3.1.7",
     "jszip": "3.10.2",
+    "katex": "^0.16.47",
     "marked": "^15.0.0",
     "mdast-util-from-markdown": "2.1.0",
     "mdast-util-gfm": "3.1.0",
     "mdast-util-to-markdown": "2.2.5",
+    "mermaid": "^11.17.2",
     "micromark-extension-gfm": "3.0.0",
     "papaparse": "5.5.3",
     "pdfjs-dist": "4.10.38",

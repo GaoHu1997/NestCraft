@@ -74,7 +74,8 @@ html[data-theme="dark"] .set-modal .plug-logo.bge { background: #1d2638; border-
 .set-modal .plug-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 550; border: 1px solid var(--set-line); background: var(--set-surface-2); color: var(--set-ink-2); flex: 0 0 auto; white-space: nowrap; }
 .set-modal .plug-badge .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
 .set-modal .plug-badge[data-state="ready"] { color: var(--set-success); background: var(--set-success-soft); border-color: var(--set-success-line); }
-.set-modal .plug-badge[data-state="stopped"] { color: var(--set-warning); background: var(--set-warning-soft); border-color: var(--set-warning-line); }
+.set-modal .plug-badge[data-state="stopped"],
+.set-modal .plug-badge[data-state="needs_config"] { color: var(--set-warning); background: var(--set-warning-soft); border-color: var(--set-warning-line); }
 .set-modal .plug-badge[data-state="downloading"],
 .set-modal .plug-badge[data-state="extracting"],
 .set-modal .plug-badge[data-state="starting"],
@@ -133,6 +134,31 @@ html[data-theme="dark"] .set-modal .plug-drawer { box-shadow: -10px 0 32px rgba(
 .set-modal .plug-section h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--set-ink); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .set-modal .plug-section-lead { font-size: 11.5px; color: var(--set-ink-2); line-height: 1.6; }
 .set-modal .plug-download-box { border-color: var(--set-primary-line); background: var(--set-surface); }
+
+/* CR-170：插件显式参数配置面板（内嵌于抽屉，继承 .plug-drawer-scroll 的 UI-SCROLL-001 动态滚动） */
+.set-modal .plug-config-box { border-color: var(--set-primary-line); background: var(--set-surface); gap: 11px; }
+.set-modal .plug-cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.set-modal .plug-cfg-head h4 { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.set-modal .plug-cfg-resolved { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--set-success-line); background: var(--set-success-soft); color: var(--set-ink); font-size: 11.5px; line-height: 1.5; }
+.set-modal .plug-cfg-resolved b { color: var(--set-success); font-weight: 600; }
+.set-modal .plug-cfg-resolved code { font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace; font-size: 11px; word-break: break-all; }
+.set-modal .plug-cfg-banner { padding: 8px 10px; border-radius: 7px; font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.set-modal .plug-cfg-banner.is-ok { background: var(--set-success-soft); border: 1px solid var(--set-success-line); color: var(--set-success); }
+.set-modal .plug-cfg-banner.is-warn { background: var(--set-warning-soft); border: 1px solid var(--set-warning-line); color: var(--set-warning); }
+.set-modal .plug-cfg-banner.is-err { background: var(--set-danger-soft); border: 1px solid var(--set-danger-line); color: var(--set-danger); }
+.set-modal .plug-cfg-warn-list { display: grid; gap: 6px; }
+.set-modal .plug-cfg-fields { display: grid; gap: 11px; min-width: 0; }
+.set-modal .plug-cfg-field { display: grid; gap: 5px; min-width: 0; }
+.set-modal .plug-cfg-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 560; color: var(--set-ink); }
+.set-modal .plug-cfg-req { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--set-warning-soft); border: 1px solid var(--set-warning-line); color: var(--set-warning); font-weight: 600; flex: 0 0 auto; }
+.set-modal .plug-cfg-input-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.set-modal .plug-cfg-input { flex: 1; min-width: 0; height: 31px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--set-line-strong); background: var(--set-surface-2); color: var(--set-ink); font: inherit; font-size: 12px; font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace; }
+.set-modal .plug-cfg-input:focus { outline: none; border-color: var(--set-primary); background: var(--set-surface); box-shadow: 0 0 0 3px rgba(43, 108, 246, .14); }
+.set-modal .plug-cfg-field.has-error .plug-cfg-input { border-color: var(--set-danger); background: var(--set-danger-soft); }
+.set-modal .plug-cfg-err { font-size: 11.5px; color: var(--set-danger); line-height: 1.45; }
+.set-modal .plug-cfg-help { font-size: 11px; color: var(--set-muted); line-height: 1.5; }
+.set-modal .plug-cfg-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid var(--set-line-soft); }
+
 .set-modal .plug-route-list { display: grid; gap: 6px; min-width: 0; }
 .set-modal .plug-route-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--set-line-soft); background: var(--set-surface-2); font-size: 11.5px; min-width: 0; }
 .set-modal .plug-route-row.is-active { border-color: var(--set-primary-line); background: var(--set-primary-soft); }

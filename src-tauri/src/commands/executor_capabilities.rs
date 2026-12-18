@@ -458,8 +458,17 @@ pub(crate) fn resolve_provider_selection(
             Some(secret_ref),
         )
     };
-    let configuration_fingerprint = digest(
-        &serde_json::to_vec(&(
+    let custom_headers = if route {
+        BTreeMap::new()
+    } else {
+        providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .map(|p| crate::commands::dispatch::sanitize_provider_headers(p.headers_json.as_deref()))
+            .unwrap_or_default()
+    };
+    let fingerprint_bytes = if custom_headers.is_empty() {
+        serde_json::to_vec(&(
             id,
             provider_id,
             model_id,
@@ -471,8 +480,23 @@ pub(crate) fn resolve_provider_selection(
             candidate.context_window,
             candidate.max_tokens,
         ))
-        .map_err(|_| "configurationEncodingFailed")?,
-    );
+    } else {
+        serde_json::to_vec(&(
+            id,
+            provider_id,
+            model_id,
+            api,
+            &base_url,
+            &secret_ref,
+            effort,
+            &candidate.efforts,
+            candidate.context_window,
+            candidate.max_tokens,
+            &custom_headers,
+        ))
+    }
+    .map_err(|_| "configurationEncodingFailed")?;
+    let configuration_fingerprint = digest(&fingerprint_bytes);
     Ok(ProviderSelection {
         executor_id: id.into(),
         provider_id: provider_id.into(),

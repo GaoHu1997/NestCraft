@@ -90,6 +90,11 @@ pub(crate) fn test_turn_cancel_sender(session: &str, turn: &str) -> Option<watch
     Some(entry.abort.clone())
 }
 
+#[cfg(test)]
+pub(crate) fn test_reserve_turn_on(conn: &rusqlite::Connection, session: &str) -> Result<(RunningTurn,watch::Receiver<bool>),String> {
+    reserve_turn_on(conn,session)
+}
+
 fn release_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, turn_id: &str) {
     if running.get(session_id).map(|entry| entry.turn_id.as_str()) == Some(turn_id) {
         running.remove(session_id);
@@ -482,9 +487,6 @@ pub fn chat_sessions_page(
     cursor_id: Option<String>,
     limit: Option<i64>,
 ) -> Result<SessionPage, String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-
     let cursor = match (cursor_pinned_at, cursor_updated_at, cursor_id) {
         (None, None, None) => None,
         (Some(pinned_at), Some(updated_at), Some(id)) => Some((pinned_at, updated_at, id)),
@@ -494,14 +496,16 @@ pub fn chat_sessions_page(
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty());
 
-    sessions_page_query(
-        conn,
-        project_id.as_deref(),
-        server_id.as_deref(),
-        keyword.as_deref(),
-        cursor,
-        limit,
-    )
+    db::with_read_conn(|conn| {
+        sessions_page_query(
+            conn,
+            project_id.as_deref(),
+            server_id.as_deref(),
+            keyword.as_deref(),
+            cursor,
+            limit,
+        )
+    })
 }
 
 /// CR-063/CR-065：分页查询主体（命令与单测共用）。
@@ -1313,6 +1317,8 @@ pub fn chat_session_delete(id: String) -> Result<(), String> {
         [format!("session:{id}")],
     )
     .map_err(|e| e.to_string())?;
+    // CR-167：会话删除时联动物理清除仅隶属于本会话的临时记忆（`session:<id>`），项目与个人记忆保留不变。
+    let _ = crate::commands::memory_store::delete_by_scope(&tx, &format!("session:{id}"), true);
     tx.execute("DELETE FROM session WHERE id=?1", [&id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
@@ -3521,6 +3527,8 @@ impl StreamOutcome {
             ("cli", "cli"),
             ("durationMs", "durationMs"),
             ("tokens", "tokens"),
+            ("activity", "activity"),
+            ("capabilitiesSnapshot", "capabilitiesSnapshot"),
         ] {
             if let Some(value) = event.get(source).filter(|value| !value.is_null()) {
                 if source != "task"

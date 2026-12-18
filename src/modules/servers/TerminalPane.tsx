@@ -3,6 +3,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { serverTermOpen, serverTermInput, serverTermResize, serverTermClose } from "@/api";
+import { Icon } from "@/components/icons";
+import { useApp } from "@/store/app";
 import { errText } from "./HostForm";
 
 /**
@@ -17,10 +19,13 @@ const OPEN_WATCHDOG_MS = 30_000;
  * 未就绪时既不缓存也不发送键盘输入，避免终端打开前把缓冲内容当命令执行。
  */
 export function TerminalPane({ hostId, connected = false, visible = true }: { hostId: string; connected?: boolean; visible?: boolean }) {
+  const appCtx = useApp();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [failMsg, setFailMsg] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [hasSelection, setHasSelection] = useState(false);
+  const selectionTextRef = useRef("");
   const active = connected && visible;
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -32,6 +37,8 @@ export function TerminalPane({ hostId, connected = false, visible = true }: { ho
     if (!container || !connected) return;
     setFailMsg(null);
     setReady(false);
+    setHasSelection(false);
+    selectionTextRef.current = "";
     let disposed = false;
     let opening = false;
     let failed = false;
@@ -40,6 +47,10 @@ export function TerminalPane({ hostId, connected = false, visible = true }: { ho
     let watchdog = 0;
     let termId: string | null = null;
     let fitRaf = 0;
+    let lastCols = 0;
+    let lastRows = 0;
+    let pendingInput = "";
+    let flushingInput = false;
     const term = new Terminal({
       fontFamily: "Consolas, 'Cascadia Mono', 'JetBrains Mono', monospace",
       fontSize: 12,
@@ -63,10 +74,35 @@ export function TerminalPane({ hostId, connected = false, visible = true }: { ho
       };
     }
     const reportError = (e: unknown) => { if (!disposed && activeRef.current) setFailMsg(errText(e)); };
+    const flushInput = async () => {
+      if (flushingInput) return;
+      flushingInput = true;
+      try {
+        while (!disposed && readyInner && termId && pendingInput.length > 0) {
+          const chunk = pendingInput.length > 16_384 ? pendingInput.slice(0, 16_384) : pendingInput;
+          pendingInput = pendingInput.slice(chunk.length);
+          await serverTermInput(hostId, termId, chunk);
+        }
+      } catch (e) {
+        reportError(e);
+      } finally {
+        flushingInput = false;
+        if (!disposed && readyInner && termId && pendingInput.length > 0 && activeRef.current) {
+          void flushInput();
+        }
+      }
+    };
     const input = term.onData((data) => {
       // 未就绪或未激活时不缓存也不发送：终端打开前不执行任何输入。
-      if (disposed || !activeRef.current || !readyInner || !termId) return;
-      void serverTermInput(hostId, termId, data).catch(reportError);
+      if (disposed || !activeRef.current || !readyInner || !termId || !data) return;
+      pendingInput += data;
+      void flushInput();
+    });
+    const selSub = term.onSelectionChange(() => {
+      if (disposed) return;
+      const raw = term.getSelection();
+      selectionTextRef.current = raw;
+      setHasSelection(raw.trim().length > 0);
     });
     const sized = () => container.clientWidth > 0 && container.clientHeight > 0;
     const doFit = () => {
@@ -77,7 +113,11 @@ export function TerminalPane({ hostId, connected = false, visible = true }: { ho
       if (!sized()) return;
       try {
         fit.fit();
-        if (termId && term.cols > 0 && term.rows > 0) void serverTermResize(hostId, termId, term.cols, term.rows).catch(reportError);
+        if (termId && term.cols > 0 && term.rows > 0 && (term.cols !== lastCols || term.rows !== lastRows)) {
+          lastCols = term.cols;
+          lastRows = term.rows;
+          void serverTermResize(hostId, termId, term.cols, term.rows).catch(reportError);
+        }
       } catch { /* 容器尺寸为 0 时忽略本次 fit。 */ }
     };
     const scheduleFit = () => {
@@ -136,11 +176,12 @@ export function TerminalPane({ hostId, connected = false, visible = true }: { ho
     activate();
     return () => {
       disposed = true;
+      pendingInput = "";
       activateRef.current = null;
       terminalRef.current = null;
       window.clearTimeout(watchdog);
       if (fitRaf) cancelAnimationFrame(fitRaf);
-      ro.disconnect(); input.dispose(); term.dispose();
+      ro.disconnect(); selSub.dispose(); input.dispose(); term.dispose();
       if (termId) void serverTermClose(termId).catch(() => {});
     };
   }, [hostId, connected, attempt]);
@@ -151,8 +192,37 @@ export function TerminalPane({ hostId, connected = false, visible = true }: { ho
     if (active) activateRef.current?.();
   }, [active, ready]);
 
+  const sendSelectionToAi = () => {
+    const raw = terminalRef.current?.getSelection() || selectionTextRef.current;
+    const selection = raw.trim();
+    if (!selection) return;
+    if (appCtx && !appCtx.aiVisible) {
+      appCtx.setAiVisible(true);
+    }
+    window.dispatchEvent(new CustomEvent("app:inject-ai-context", {
+      detail: {
+        serverId: hostId,
+        appendText: `\n\`\`\`text\n${selection.slice(0, 4000)}\n\`\`\`\n请帮我分析上述服务器终端输出/报错原因并给出排查建议：`,
+        focus: true,
+      },
+    }));
+  };
+
   return <div className="term-host">
     <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
+    {hasSelection && !failMsg && (
+      <button
+        type="button"
+        className="term-ai-pill"
+        data-testid="terminal-send-to-ai"
+        title="将选中的终端日志发送到 AI 进行诊断（最多截取 4,000 字符）"
+        onMouseDown={e => e.preventDefault()}
+        onClick={sendSelectionToAi}
+      >
+        <Icon name="sparkles" size={13} />
+        <span>AI 诊断选中日志</span>
+      </button>
+    )}
     {failMsg && <div className="term-fail" role="alert"><div>终端不可用：{failMsg}</div><button className="btn sm" disabled={!active} onClick={() => setAttempt((n) => n + 1)}>重新打开终端</button></div>}
   </div>;
 }

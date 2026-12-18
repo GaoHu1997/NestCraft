@@ -135,30 +135,37 @@ export function HostForm({ initial, onClose, onSaved }: HostFormProps) {
     const seq = ++probeSeq.current;
     const draft = originalDraft ?? collectDraft();
     pendingTest.current = { seq, draft };
-    let probingIdentity = true;
     setTest({ phase: "testing" });
-    setIdentityProbe({ phase: "loading" });
+    setIdentityProbe(null);
     try {
-      // Probe only the public key; first-time trust never sends saved or typed login credentials.
-      const challenge = await serverHostKeyProbe({ host: draft.host, port: draft.port, username: draft.username });
-      if (!alive.current || seq !== probeSeq.current) return;
-      probingIdentity = false;
-      setIdentityProbe(null);
-      if (challenge.status === "untrusted" || challenge.status === "changed") {
-        setTrustChallenge(challenge);
-        setTest(null);
-        return;
-      }
       const result = await serverTestConnection(draft);
       if (!alive.current || seq !== probeSeq.current) return;
       setTest({ phase: "ok", os: result.os });
     } catch (e) {
       if (!alive.current || seq !== probeSeq.current) return;
-      if (probingIdentity) {
-        setTest(null);
-        setIdentityProbe({ phase: "error", message: errText(e) });
+      const message = errText(e);
+      if (message.includes("SSH_HOST_UNTRUSTED") || message.includes("SSH_HOST_KEY_CHANGED")) {
+        // 后端在发送任何认证凭据前已阻断未信任或指纹变更主机；此时按需探测公钥挑战并弹窗确认。
+        setIdentityProbe({ phase: "loading" });
+        try {
+          const challenge = await serverHostKeyProbe({ host: draft.host, port: draft.port, username: draft.username });
+          if (!alive.current || seq !== probeSeq.current) return;
+          setIdentityProbe(null);
+          if (challenge.status === "untrusted" || challenge.status === "changed") {
+            setTrustChallenge(challenge);
+            setTest(null);
+            return;
+          }
+          const retryResult = await serverTestConnection(draft);
+          if (!alive.current || seq !== probeSeq.current) return;
+          setTest({ phase: "ok", os: retryResult.os });
+        } catch (probeErr) {
+          if (!alive.current || seq !== probeSeq.current) return;
+          setTest(null);
+          setIdentityProbe({ phase: "error", message: errText(probeErr) });
+        }
       } else {
-        setTest({ phase: "fail", message: errText(e) });
+        setTest({ phase: "fail", message });
       }
     } finally {
       if (seq === probeSeq.current) busyRef.current = false;

@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, OnceLock,
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 pub const CARD_DIR: &str = ".cards";
 const MAX_BODY: usize = 800;
@@ -58,6 +58,8 @@ pub struct CardAnchor {
     pub status: String,
     #[serde(default)]
     pub parse_generation: String,
+    #[serde(default)]
+    pub locator_json: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,7 +126,29 @@ pub struct CardInput {
     pub hub_card_id: Option<String>,
 }
 
+static SCHEMA_READY_PATHS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static CARD_FILE_HASH_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, SystemTime, String)>>> =
+    OnceLock::new();
+
+fn card_file_hash_cache() -> &'static Mutex<HashMap<PathBuf, (u64, SystemTime, String)>> {
+    CARD_FILE_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn ensure_schema(conn: &Connection) -> Result<(), String> {
+    let db_path = conn
+        .path()
+        .filter(|p| !p.is_empty())
+        .map(|p| p.to_string());
+    if let Some(ref path) = db_path {
+        if let Ok(ready) = SCHEMA_READY_PATHS
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+        {
+            if ready.contains(path) {
+                return Ok(());
+            }
+        }
+    }
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS kb_card (
@@ -184,6 +208,7 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
         ("parseGeneration", "TEXT NOT NULL DEFAULT ''"),
         ("relocationCount", "INTEGER NOT NULL DEFAULT 0"),
         ("relocatedAt", "INTEGER"),
+        ("locatorJson", "TEXT NOT NULL DEFAULT ''"),
     ] {
         let exists: bool = conn
             .query_row(
@@ -197,6 +222,15 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
                 "ALTER TABLE kb_card_anchor ADD COLUMN {name} {ddl}"
             ))
             .map_err(|e| e.to_string())?;
+        }
+    }
+    super::ai_markdown::ensure_schema(conn)?;
+    if let Some(path) = db_path {
+        if let Ok(mut ready) = SCHEMA_READY_PATHS
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+        {
+            ready.insert(path);
         }
     }
     Ok(())
@@ -311,6 +345,7 @@ fn insert_anchor(
             .find(|c| c.ordinal == ordinal && c.source_hash == source_hash)
             .map(|c| c.parse_generation)
             .unwrap_or_default(),
+        locator_json: String::new(),
     };
     conn.execute(
         "INSERT INTO kb_card_anchor (anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,role,status,verifiedAt,createdAt,parseGeneration)
@@ -404,6 +439,12 @@ fn render_card_file(card: &Card) -> String {
             "    sourceHash: \"{}\"\n",
             yaml_escape(&anchor.source_hash)
         ));
+        if !anchor.locator_json.is_empty() {
+            text.push_str(&format!(
+                "    locatorJson: \"{}\"\n",
+                yaml_escape(&anchor.locator_json)
+            ));
+        }
     }
     text.push_str("---\n\n");
     text.push_str(&card.body);
@@ -506,8 +547,16 @@ fn upsert_from_file(
     card_id: &str,
     rel: &str,
     text: &str,
+    precomputed_hash: Option<&str>,
 ) -> Result<(), String> {
-    let file_hash = digest(&[text]);
+    let owned_hash;
+    let file_hash = match precomputed_hash {
+        Some(hash) => hash,
+        None => {
+            owned_hash = digest(&[text]);
+            &owned_hash
+        }
+    };
     let unchanged: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM kb_card_file_projection WHERE libraryId=?1 AND cardId=?2 AND fileHash=?3)",params![library_id,card_id,file_hash],|r|r.get(0)).map_err(|e|e.to_string())?;
     if unchanged {
         return Ok(());
@@ -589,8 +638,8 @@ fn upsert_from_file(
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(0)
         };
-        tx.execute("INSERT INTO kb_card_anchor(anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,verifiedAt,createdAt,parseGeneration) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'unverified',?11,?11,?12)",
-            params![new_id("anchor"),library_id,card_id,note_id,note_rel,number("chunk"),quote,number("startByte"),number("endByte"),source.get("sourceHash").cloned().unwrap_or_default(),now,source.get("parseGeneration").cloned().unwrap_or_default()]).map_err(|e|e.to_string())?;
+        tx.execute("INSERT INTO kb_card_anchor(anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,verifiedAt,createdAt,parseGeneration,locatorJson) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'unverified',?11,?11,?12,?13)",
+            params![new_id("anchor"),library_id,card_id,note_id,note_rel,number("chunk"),quote,number("startByte"),number("endByte"),source.get("sourceHash").cloned().unwrap_or_default(),now,source.get("parseGeneration").cloned().unwrap_or_default(),source.get("locatorJson").cloned().unwrap_or_default()]).map_err(|e|e.to_string())?;
     }
     // Preserve entity labels in a projection rebuilt from authoritative files.
     tx.execute(
@@ -632,6 +681,18 @@ fn sync_files(conn: &Connection, library_id: &str) -> Result<(), String> {
     if !dir.is_dir() {
         return Ok(());
     }
+    let projected: HashMap<String, String> = {
+        let mut stmt = conn
+            .prepare("SELECT cardId, fileHash FROM kb_card_file_projection WHERE libraryId=?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([library_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(|e| e.to_string())?
+    };
     let entries = fs::read_dir(&dir).map_err(|e| format!("卡片目录不可读取：{e}"))?;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -644,16 +705,46 @@ fn sync_files(conn: &Connection, library_id: &str) -> Result<(), String> {
         let Some(card_id) = stem.strip_suffix(".card") else {
             continue;
         };
+        let meta = entry.metadata().ok().or_else(|| fs::metadata(&path).ok());
+        let stat = meta
+            .as_ref()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        let cached_hash = stat.and_then(|(len, modified)| {
+            let age = SystemTime::now().duration_since(modified).ok()?;
+            if age <= Duration::from_secs(2) {
+                return None;
+            }
+            let cache = card_file_hash_cache().lock().ok()?;
+            let (cached_len, cached_mtime, hash) = cache.get(&path)?;
+            (*cached_len == len && *cached_mtime == modified).then(|| hash.clone())
+        });
+        if let Some(ref file_hash) = cached_hash {
+            if projected.get(card_id) == Some(file_hash) {
+                continue;
+            }
+        }
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
+        let file_hash = digest(&[&text]);
+        if let Some((len, modified)) = stat {
+            if let Ok(mut cache) = card_file_hash_cache().lock() {
+                if cache.len() >= 16_384 {
+                    cache.clear();
+                }
+                cache.insert(path.clone(), (len, modified, file_hash.clone()));
+            }
+        }
+        if projected.get(card_id) == Some(&file_hash) {
+            continue;
+        }
         let rel = format!(
             "{CARD_DIR}/{}",
             path.file_name()
                 .and_then(|v| v.to_str())
                 .unwrap_or_default()
         );
-        upsert_from_file(conn, library_id, card_id, &rel, &text)?;
+        upsert_from_file(conn, library_id, card_id, &rel, &text, Some(&file_hash))?;
     }
     Ok(())
 }
@@ -703,9 +794,60 @@ fn hydrate(conn: &Connection, mut cards: Vec<Card>) -> Result<Vec<Card>, String>
     let Some(library_id) = cards.first().map(|card| card.library_id.clone()) else {
         return Ok(cards);
     };
+    if cards.len() == 1 {
+        let card = &mut cards[0];
+        {
+            let mut stmt = conn
+                .prepare("SELECT anchorId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,parseGeneration,locatorJson FROM kb_card_anchor WHERE libraryId=?1 AND cardId=?2 ORDER BY chunkOrdinal")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![&library_id, &card.card_id], |row| {
+                    Ok(CardAnchor {
+                        anchor_id: row.get(0)?,
+                        note_id: row.get(1)?,
+                        relative_uri: row.get(2)?,
+                        chunk_ordinal: row.get(3)?,
+                        quote: row.get(4)?,
+                        start_byte: row.get(5)?,
+                        end_byte: row.get(6)?,
+                        source_hash: row.get(7)?,
+                        status: row.get(8)?,
+                        parse_generation: row.get(9)?,
+                        locator_json: row.get(10).unwrap_or_default(),
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            card.anchors = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+        }
+        {
+            let mut stmt = conn
+                .prepare("SELECT entityLabel FROM kb_card_entity WHERE libraryId=?1 AND cardId=?2 ORDER BY entityLabel")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![&library_id, &card.card_id], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            card.entities = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+        }
+        {
+            let mut stmt = conn
+                .prepare("SELECT hubCardId FROM kb_card_hub WHERE libraryId=?1 AND cardId=?2")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![&library_id, &card.card_id], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            card.hub_ids = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(cards);
+    }
     let mut anchors: BTreeMap<String, Vec<CardAnchor>> = BTreeMap::new();
     {
-        let mut stmt = conn.prepare("SELECT cardId,anchorId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,parseGeneration FROM kb_card_anchor WHERE libraryId=?1 ORDER BY chunkOrdinal").map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare("SELECT cardId,anchorId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,parseGeneration,locatorJson FROM kb_card_anchor WHERE libraryId=?1 ORDER BY chunkOrdinal").map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([&library_id], |row| {
                 Ok((
@@ -720,6 +862,7 @@ fn hydrate(conn: &Connection, mut cards: Vec<Card>) -> Result<Vec<Card>, String>
                     row.get::<_, String>(8)?,
                     row.get::<_, String>(9)?,
                     row.get::<_, String>(10)?,
+                    row.get::<_, String>(11).unwrap_or_default(),
                 ))
             })
             .map_err(|e| e.to_string())?;
@@ -736,6 +879,7 @@ fn hydrate(conn: &Connection, mut cards: Vec<Card>) -> Result<Vec<Card>, String>
                 source_hash,
                 status,
                 parse_generation,
+                locator_json,
             ) = row.map_err(|e| e.to_string())?;
             anchors.entry(card_id).or_default().push(CardAnchor {
                 anchor_id,
@@ -748,6 +892,7 @@ fn hydrate(conn: &Connection, mut cards: Vec<Card>) -> Result<Vec<Card>, String>
                 source_hash,
                 status,
                 parse_generation,
+                locator_json,
             });
         }
     }
@@ -1153,9 +1298,16 @@ pub fn hub_members(conn: &Connection, library_id: &str, hub_id: &str) -> Result<
 }
 
 #[tauri::command]
-pub fn kb_cards_graph(library_id: String, project_id: Option<String>) -> Result<CardGraph, String> {
-    let conn = db::knowledge_connection()?;
-    graph(&conn, &library_id, project_id.as_deref())
+pub async fn kb_cards_graph(
+    library_id: String,
+    project_id: Option<String>,
+) -> Result<CardGraph, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = db::knowledge_connection()?;
+        graph(&conn, &library_id, project_id.as_deref())
+    })
+    .await
+    .map_err(|_| "KB_CARD_WORKER_FAILED".to_string())?
 }
 
 #[tauri::command]
@@ -1224,15 +1376,19 @@ pub fn kb_card_hub_members(library_id: String, hub_card_id: String) -> Result<Ve
 }
 
 #[tauri::command]
-pub fn kb_card_review_queue(library_id: String) -> Result<Vec<Card>, String> {
-    let conn = db::knowledge_connection()?;
-    ensure_schema(&conn)?;
-    ensure_access(&conn, &library_id, None)?;
-    let cards = list_cards(&conn, &library_id)?;
-    Ok(cards
-        .into_iter()
-        .filter(|card| card.status == "proposed")
-        .collect())
+pub async fn kb_card_review_queue(library_id: String) -> Result<Vec<Card>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = db::knowledge_connection()?;
+        ensure_schema(&conn)?;
+        ensure_access(&conn, &library_id, None)?;
+        let cards = list_cards(&conn, &library_id)?;
+        Ok(cards
+            .into_iter()
+            .filter(|card| card.status == "proposed")
+            .collect())
+    })
+    .await
+    .map_err(|_| "KB_CARD_WORKER_FAILED".to_string())?
 }
 
 // ---------- CR-137 P1：规则抽取（无需模型） ----------
@@ -1400,16 +1556,35 @@ fn rule_candidates(chunk: &ChunkRow) -> Vec<Candidate> {
         });
     }
 
-    // 表格行 → 数据
-    if let Some(line) = lines.iter().find(|line| {
-        line.starts_with('|') && line.matches('|').count() >= 3 && !line.contains("---")
-    }) {
+    // 表格行 → 数据（优先选取表头分隔线之后且在当前切片唯一出现的数据行，无分隔线时回退首表行）
+    let sep_idx = lines
+        .iter()
+        .position(|line| line.starts_with('|') && line.contains("---"));
+    let table_candidate = sep_idx
+        .and_then(|idx| {
+            lines.iter().skip(idx + 1).find(|line| {
+                line.starts_with('|')
+                    && line.matches('|').count() >= 3
+                    && !line.contains("---")
+                    && first_sentence(line).chars().count() >= MIN_QUOTE_CHARS
+                    && chunk.text.matches(&first_sentence(line)).count() == 1
+            })
+        })
+        .or_else(|| {
+            lines.iter().find(|line| {
+                line.starts_with('|')
+                    && line.matches('|').count() >= 3
+                    && !line.contains("---")
+                    && first_sentence(line).chars().count() >= MIN_QUOTE_CHARS
+            })
+        });
+    if let Some(line) = table_candidate {
         let quote = first_sentence(line);
-        if quote.chars().count() >= 8 {
+        if quote.chars().count() >= MIN_QUOTE_CHARS {
             out.push(Candidate {
                 card_type: "data",
                 subtype: "data/table",
-                title: format!("数据：{}", clip_chars(line.trim_matches('|'), 30)),
+                title: format!("数据：{}", clip_chars(line.trim_matches('|').trim(), 30)),
                 body: clip_chars(line, 400),
                 quote,
             });
@@ -1481,6 +1656,36 @@ fn rule_candidates(chunk: &ChunkRow) -> Vec<Candidate> {
             body: clip_chars(&chunk.text, 400),
             quote,
         });
+    }
+
+    // CR-169：非 MD 原文档（图片离线 OCR / PPT 幻灯片 / Word 章节 / PDF 报告 / 脑图等）结构化兜底，
+    // 确保未带特定引导词的非 MD 资料经 .ai-md 中转后也能稳定产出回指原文档的知识节点。
+    if out.is_empty() && super::ai_markdown::is_translatable_non_md(&chunk.relative_uri) {
+        if let Some(line) = lines.iter().find(|line| {
+            !line.starts_with('#')
+                && !line.contains("---")
+                && first_sentence(line).chars().count() >= MIN_QUOTE_CHARS
+                && chunk.text.matches(&first_sentence(line)).count() == 1
+        }) {
+            let quote = first_sentence(line);
+            let ext = super::ai_markdown::normalized_extension(&chunk.relative_uri);
+            let (card_type, subtype, prefix) = match ext.as_str() {
+                "xlsx" | "xls" | "csv" => ("data", "data/sheet", "数据"),
+                "flow.json" => ("method", "method/flow", "流程"),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" => ("case", "case/diagram", "图示"),
+                _ => ("claim", "claim/document", "要点"),
+            };
+            let clean_line = line
+                .trim_start_matches(|c: char| c == '-' || c == '>' || c.is_ascii_digit() || c == '.')
+                .trim();
+            out.push(Candidate {
+                card_type,
+                subtype,
+                title: format!("{prefix}：{}", clip_chars(if clean_line.is_empty() { &topic } else { clean_line }, 28)),
+                body: clip_chars(&chunk.text, 600),
+                quote,
+            });
+        }
     }
 
     out.truncate(2);
@@ -1734,13 +1939,31 @@ pub fn quality(conn: &Connection, library_id: &str) -> Result<CardQuality, Strin
                 })
         })
         .count();
+    let docs = source_documents(conn, library_id)?;
     let mut anchor_total = 0usize;
     let mut anchor_current = 0usize;
-    for card in cards.iter().filter(|card| card.status == "active") {
-        for anchor in &card.anchors {
-            anchor_total += 1;
-            if locate_anchor(conn, library_id, &anchor.note_id, &anchor.quote).is_ok() {
-                anchor_current += 1;
+    {
+        let doc_by_id: HashMap<&str, &SourceDocument> =
+            docs.iter().map(|d| (d.note_id.as_str(), d)).collect();
+        let mut chunks_cache: HashMap<String, Vec<ChunkRow>> = HashMap::new();
+        for card in cards.iter().filter(|card| card.status == "active") {
+            for anchor in &card.anchors {
+                anchor_total += 1;
+                let chunks = if let Some(cached) = chunks_cache.get(&anchor.note_id) {
+                    cached.as_slice()
+                } else {
+                    let loaded = doc_by_id
+                        .get(anchor.note_id.as_str())
+                        .and_then(|doc| document_chunks(conn, library_id, doc).ok())
+                        .unwrap_or_default();
+                    chunks_cache.entry(anchor.note_id.clone()).or_insert(loaded)
+                };
+                if chunks_anchor_hits(chunks, &anchor.quote)
+                    .map(|hits| hits.len() == 1)
+                    .unwrap_or(false)
+                {
+                    anchor_current += 1;
+                }
             }
         }
     }
@@ -1761,16 +1984,31 @@ pub fn quality(conn: &Connection, library_id: &str) -> Result<CardQuality, Strin
         .iter()
         .filter(|link| link.hub_card_id.is_some())
         .count();
-    let docs = source_documents(conn, library_id)?;
+    let failed_map: HashMap<String, (String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT noteId, fingerprint, error FROM kb_card_auto_document WHERE libraryId=?1 AND state='failed'")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([library_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get::<_, String>(1)?, r.get::<_, String>(2)?),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(|e| e.to_string())?
+    };
     let mut auto_failures = Vec::new();
     for doc in docs {
-        let failure:Option<String>=conn.query_row("SELECT error FROM kb_card_auto_document WHERE libraryId=?1 AND noteId=?2 AND fingerprint=?3 AND state='failed'",params![library_id,doc.note_id,doc.fingerprint],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
-        if let Some(reason) = failure {
-            auto_failures.push(AutoRunFailure {
-                note_id: doc.note_id,
-                relative_uri: doc.relative_uri,
-                reason,
-            });
+        if let Some((fp, reason)) = failed_map.get(&doc.note_id) {
+            if fp == &doc.fingerprint {
+                auto_failures.push(AutoRunFailure {
+                    note_id: doc.note_id,
+                    relative_uri: doc.relative_uri,
+                    reason: reason.clone(),
+                });
+            }
         }
     }
     Ok(CardQuality {
@@ -1865,25 +2103,37 @@ pub fn kb_cards_extract(
 }
 
 #[tauri::command]
-pub fn kb_cards_search(
+pub async fn kb_cards_search(
     library_id: String,
     query: String,
     project_id: Option<String>,
 ) -> Result<CardSearchResult, String> {
-    let conn = db::knowledge_connection()?;
-    search(&conn, &library_id, &query, project_id.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = db::knowledge_connection()?;
+        search(&conn, &library_id, &query, project_id.as_deref())
+    })
+    .await
+    .map_err(|_| "KB_CARD_WORKER_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn kb_cards_quality(library_id: String) -> Result<CardQuality, String> {
-    let conn = db::knowledge_connection()?;
-    quality(&conn, &library_id)
+pub async fn kb_cards_quality(library_id: String) -> Result<CardQuality, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = db::knowledge_connection()?;
+        quality(&conn, &library_id)
+    })
+    .await
+    .map_err(|_| "KB_CARD_WORKER_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn kb_cards_faces(library_id: String) -> Result<Faces, String> {
-    let conn = db::knowledge_connection()?;
-    faces(&conn, &library_id)
+pub async fn kb_cards_faces(library_id: String) -> Result<Faces, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = db::knowledge_connection()?;
+        faces(&conn, &library_id)
+    })
+    .await
+    .map_err(|_| "KB_CARD_WORKER_FAILED".to_string())?
 }
 
 // ---------- CR-137 P3：模型增强抽取（显式配置，正文不外发除非设置环境变量） ----------
@@ -2697,27 +2947,14 @@ fn source_documents(conn: &Connection, library: &str) -> Result<Vec<SourceDocume
         })
         .map_err(|e| e.to_string())?;
     let mut docs = Vec::new();
+    let mut seen_uris = HashSet::new();
     for row in rows {
         let (note_id, relative_uri, title, source_hash, parse_generation) =
             row.map_err(|e| e.to_string())?;
-        let path = relative_uri.to_lowercase();
-        if path
-            .split('/')
-            .any(|part| matches!(part, ".cards" | "generated"))
-            || ![
-                ".md",
-                ".markdown",
-                ".txt",
-                ".docx",
-                ".pptx",
-                ".xlsx",
-                ".pdf",
-            ]
-            .iter()
-            .any(|ext| path.ends_with(ext))
-        {
+        if !super::ai_markdown::is_supported_graph_source(&relative_uri) {
             continue;
         }
+        seen_uris.insert(relative_uri.clone());
         let mut doc = SourceDocument {
             note_id,
             relative_uri,
@@ -2761,7 +2998,91 @@ fn source_documents(conn: &Connection, library: &str) -> Result<Vec<SourceDocume
         ]);
         docs.push(doc);
     }
+
+    // CR-169：补充扫描知识库磁盘上尚未进入文本索引的非 MD 原件（如 PNG/JPG/WEBP/SVG 图片、XLS/CSV、脑图/流程图等），
+    // 同时严格跳过 .cards / .ai-md / .recycle / generated 等内部隐藏命名空间。
+    if let Ok(raw_root) = root_path(conn, library) {
+        if let Ok(canonical_root) = raw_root.canonicalize() {
+            let mut unindexed = Vec::new();
+            collect_unindexed_non_md_sources(&canonical_root, &canonical_root, &seen_uris, &mut unindexed);
+            unindexed.sort();
+            for rel_uri in unindexed {
+                let full = canonical_root.join(&rel_uri);
+                let Ok(bytes) = fs::read(&full) else {
+                    continue;
+                };
+                if bytes.len() as u64 > 32 * 1024 * 1024 {
+                    continue;
+                }
+                let mut hasher = Sha256::new();
+                hasher.update(&bytes);
+                let src_hash = format!("sha256:{:x}", hasher.finalize());
+                let title = rel_uri.rsplit('/').next().unwrap_or(&rel_uri).to_string();
+                let note_id = super::files::file_id(&rel_uri);
+                let parse_gen = super::ai_markdown::TRANSLATOR_VERSION.to_string();
+                let fingerprint = digest(&[
+                    AUTO_RULE_VERSION,
+                    &src_hash,
+                    &parse_gen,
+                    &title,
+                    &rel_uri,
+                    "",
+                ]);
+                docs.push(SourceDocument {
+                    note_id,
+                    relative_uri: rel_uri,
+                    title,
+                    source_hash: src_hash,
+                    parse_generation: parse_gen,
+                    snapshot: None,
+                    fingerprint,
+                });
+            }
+        }
+    }
+    docs.sort_by(|a, b| a.relative_uri.cmp(&b.relative_uri));
     Ok(docs)
+}
+
+fn collect_unindexed_non_md_sources(
+    root: &Path,
+    dir: &Path,
+    seen_uris: &HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    if out.len() >= 1000 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || super::files::is_card_namespace_component(&name) || name == "generated" {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_unindexed_non_md_sources(root, &path, seen_uris, out);
+        } else if ft.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let rel_uri = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !seen_uris.contains(&rel_uri) && super::ai_markdown::is_translatable_non_md(&rel_uri) {
+                    out.push(rel_uri);
+                }
+            }
+        }
+    }
 }
 
 fn document_chunks(
@@ -2769,6 +3090,53 @@ fn document_chunks(
     library: &str,
     doc: &SourceDocument,
 ) -> Result<Vec<ChunkRow>, String> {
+    Ok(document_chunks_with_locators(conn, library, doc)?.0)
+}
+
+fn document_chunks_with_locators(
+    conn: &Connection,
+    library: &str,
+    doc: &SourceDocument,
+) -> Result<(Vec<ChunkRow>, HashMap<i64, String>), String> {
+    // CR-169：对磁盘上真实存在的非 MD 原文档，优先经隐藏 .ai-md/<noteId>.ai.md 结构化翻译层提取，
+    // 同时将所有 ChunkRow 的 noteId / relativeUri / sourceHash 100% 绑定回原文档本身。
+    if super::ai_markdown::is_translatable_non_md(&doc.relative_uri) {
+        if let Ok(canonical_root) = root_path(conn, library).and_then(|p| {
+            p.canonicalize()
+                .map_err(|_| "KB_CARD_ROOT_MISSING".to_string())
+        }) {
+            if canonical_root.join(&doc.relative_uri).is_file() {
+                let expected_raw = doc.source_hash.strip_prefix("sha256:");
+                if let Ok(translated) = super::ai_markdown::sync_source_to_ai_md(
+                    conn,
+                    library,
+                    &canonical_root,
+                    &doc.note_id,
+                    &doc.relative_uri,
+                    expected_raw,
+                ) {
+                    let mut locators = HashMap::new();
+                    let mut chunks = Vec::with_capacity(translated.blocks.len());
+                    for block in translated.blocks {
+                        locators.insert(block.ordinal, block.locator_json);
+                        chunks.push(ChunkRow {
+                            note_id: doc.note_id.clone(),
+                            relative_uri: doc.relative_uri.clone(),
+                            title: doc.title.clone(),
+                            heading: block.heading,
+                            text: block.text,
+                            ordinal: block.ordinal,
+                            start_byte: block.start_byte,
+                            source_hash: doc.source_hash.clone(),
+                            parse_generation: doc.parse_generation.clone(),
+                        });
+                    }
+                    return Ok((chunks, locators));
+                }
+            }
+        }
+    }
+
     let sql = if doc.snapshot.is_some() {
         "SELECT ordinal,startByte,heading,text FROM kb_snap_chunk WHERE libraryId=?1 AND noteId=?2 AND parseGeneration=?3 AND kind='body' ORDER BY ordinal LIMIT 402"
     } else {
@@ -2850,7 +3218,27 @@ fn document_chunks(
             parse_generation: doc.parse_generation.clone(),
         });
     }
-    Ok(chunks)
+    Ok((chunks, HashMap::new()))
+}
+
+fn chunks_anchor_hits(
+    chunks: &[ChunkRow],
+    quote: &str,
+) -> Result<Vec<(ChunkRow, i64, i64)>, String> {
+    if quote.chars().count() < MIN_QUOTE_CHARS {
+        return Err("KB_CARD_ANCHOR_SHORT：引文至少8字".into());
+    }
+    let mut hits = Vec::new();
+    for chunk in chunks {
+        // char_indices also detects overlapping repeated quotes.
+        for (pos, _) in chunk.text.char_indices() {
+            if chunk.text[pos..].starts_with(quote) {
+                let start = chunk.start_byte + pos as i64;
+                hits.push((chunk.clone(), start, start + quote.len() as i64));
+            }
+        }
+    }
+    Ok(hits)
 }
 
 fn anchor_hits(
@@ -2862,17 +3250,8 @@ fn anchor_hits(
     if quote.chars().count() < MIN_QUOTE_CHARS {
         return Err("KB_CARD_ANCHOR_SHORT：引文至少8字".into());
     }
-    let mut hits = Vec::new();
-    for chunk in current_chunks(conn, library, Some(note))? {
-        // char_indices also detects overlapping repeated quotes.
-        for (pos, _) in chunk.text.char_indices() {
-            if chunk.text[pos..].starts_with(quote) {
-                let start = chunk.start_byte + pos as i64;
-                hits.push((chunk.clone(), start, start + quote.len() as i64));
-            }
-        }
-    }
-    Ok(hits)
+    let chunks = current_chunks(conn, library, Some(note))?;
+    chunks_anchor_hits(&chunks, quote)
 }
 
 fn checked_card_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -3080,21 +3459,13 @@ fn update_file_sources(text: &str, card: &Card) -> Result<String, String> {
     Ok(out)
 }
 
-fn verify_document(conn: &Connection, library: &str, doc: &SourceDocument) -> Result<(), String> {
-    let now = source_documents(conn, library)?
-        .into_iter()
-        .find(|d| d.note_id == doc.note_id)
-        .ok_or("KB_CARD_SOURCE_CHANGED")?;
-    if now.fingerprint != doc.fingerprint || now.snapshot != doc.snapshot {
-        return Err("KB_CARD_SOURCE_CHANGED".into());
-    }
-    if doc.snapshot.is_some() {
+fn verify_document_disk(doc: &SourceDocument, canonical_root: &Path) -> Result<(), String> {
+    if doc.snapshot.is_some() || doc.source_hash.starts_with("sha256:") {
         // A source modified before the next index publication must not get an old card.
         let expected = doc
             .source_hash
             .strip_prefix("sha256:")
             .ok_or("KB_CARD_SOURCE_HASH")?;
-        let root = root_path(conn, library)?;
         let relative = Path::new(&doc.relative_uri);
         if relative.is_absolute()
             || relative
@@ -3103,12 +3474,12 @@ fn verify_document(conn: &Connection, library: &str, doc: &SourceDocument) -> Re
         {
             return Err("KB_CARD_SOURCE_PATH".into());
         }
-        let path = root.join(relative);
+        let path = canonical_root.join(relative);
         let canonical = path.canonicalize().map_err(|_| "KB_CARD_SOURCE_MISSING")?;
-        if !canonical.starts_with(root.canonicalize().map_err(|_| "KB_CARD_SOURCE_PATH")?) {
+        if !canonical.starts_with(canonical_root) {
             return Err("KB_CARD_SOURCE_PATH".into());
         }
-        let mut file = fs::File::open(path).map_err(|_| "KB_CARD_SOURCE_MISSING")?;
+        let mut file = fs::File::open(canonical).map_err(|_| "KB_CARD_SOURCE_MISSING")?;
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 64 * 1024];
         loop {
@@ -3125,6 +3496,23 @@ fn verify_document(conn: &Connection, library: &str, doc: &SourceDocument) -> Re
     Ok(())
 }
 
+fn verify_document(conn: &Connection, library: &str, doc: &SourceDocument) -> Result<(), String> {
+    let now = source_documents(conn, library)?
+        .into_iter()
+        .find(|d| d.note_id == doc.note_id)
+        .ok_or("KB_CARD_SOURCE_CHANGED")?;
+    if now.fingerprint != doc.fingerprint || now.snapshot != doc.snapshot {
+        return Err("KB_CARD_SOURCE_CHANGED".into());
+    }
+    if doc.snapshot.is_some() {
+        let root = root_path(conn, library)?
+            .canonicalize()
+            .map_err(|_| "KB_CARD_SOURCE_PATH")?;
+        verify_document_disk(doc, &root)?;
+    }
+    Ok(())
+}
+
 fn extract_document(
     conn: &Connection,
     library: &str,
@@ -3137,7 +3525,7 @@ fn extract_document(
     let root = root_path(conn, library)?
         .canonicalize()
         .map_err(|_| "KB_CARD_ROOT_MISSING")?;
-    let chunks = document_chunks(conn, library, doc)?;
+    let (chunks, chunk_locators) = document_chunks_with_locators(conn, library, doc)?;
     let mut summary = ExtractSummary {
         created: 0,
         skipped: 0,
@@ -3189,9 +3577,27 @@ fn extract_document(
             }
             let start = chunk.start_byte + positions[0] as i64;
             let end = start + candidate.quote.len() as i64;
-            tx.execute("INSERT OR IGNORE INTO kb_card_anchor(anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,verifiedAt,createdAt,parseGeneration) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'current',?11,?11,?12)",params![new_id("anchor"),library,card_id,chunk.note_id,chunk.relative_uri,chunk.ordinal,candidate.quote,start,end,chunk.source_hash,now_ms(),chunk.parse_generation]).map_err(|e|e.to_string())?;
+            let locator_json = chunk_locators
+                .get(&chunk.ordinal)
+                .cloned()
+                .unwrap_or_default();
+            tx.execute("INSERT OR IGNORE INTO kb_card_anchor(anchorId,libraryId,cardId,noteId,relativeUri,chunkOrdinal,quote,startByte,endByte,sourceHash,status,verifiedAt,createdAt,parseGeneration,locatorJson) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'current',?11,?11,?12,?13)",params![new_id("anchor"),library,card_id,chunk.note_id,chunk.relative_uri,chunk.ordinal,candidate.quote,start,end,chunk.source_hash,now_ms(),chunk.parse_generation,locator_json]).map_err(|e|e.to_string())?;
             if existing.as_ref().map_or(true, |v| v.1 == "rule") {
-                tx.execute("INSERT OR IGNORE INTO kb_card_entity(libraryId,cardId,entityKey,entityLabel,status,createdAt) VALUES(?1,?2,?3,?4,'accepted',?5)",params![library,card_id,chunk.title.to_lowercase(),chunk.title,now_ms()]).map_err(|e|e.to_string())?;
+                let extracted_entities = extract_card_entities(
+                    &chunk.title,
+                    &chunk.heading,
+                    &candidate.title,
+                    &candidate.quote,
+                    &candidate.body,
+                );
+                let ts = now_ms();
+                for (ent_key, ent_label) in extracted_entities {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO kb_card_entity(libraryId,cardId,entityKey,entityLabel,status,createdAt) VALUES(?1,?2,?3,?4,'accepted',?5)",
+                        params![library, card_id, ent_key, ent_label, ts],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
             touched.insert(card_id);
         }
@@ -3271,6 +3677,7 @@ pub fn extract_rules_active(
             *summary.by_type.entry(k).or_default() += v;
         }
     }
+    let _ = sync_auto_links(conn, library);
     Ok(summary)
 }
 
@@ -3310,14 +3717,45 @@ fn auto_run_scoped(
     ensure_access(conn, library, project)?;
     sync_files(conn, library)?;
     let docs = source_documents(conn, library)?;
+    let active_note_ids: BTreeSet<String> = docs.iter().map(|d| d.note_id.clone()).collect();
+    if let Ok(canonical_root) = root_path(conn, library).and_then(|p| {
+        p.canonicalize()
+            .map_err(|_| "KB_CARD_ROOT_MISSING".to_string())
+    }) {
+        let _ = super::ai_markdown::cleanup_orphan_ai_md(
+            conn,
+            library,
+            &canonical_root,
+            &active_note_ids,
+        );
+    }
+    let prior_map: HashMap<String, (String, String, i64)> = {
+        let mut stmt = conn
+            .prepare("SELECT noteId, fingerprint, state, attemptedAt FROM kb_card_auto_document WHERE libraryId=?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([library], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(|e| e.to_string())?
+    };
     let mut summary = AutoRunSummary {
         documents_total: docs.len(),
         ..Default::default()
     };
     let mut pending = Vec::new();
     for doc in docs {
-        let prior:Option<(String,String,i64)>=conn.query_row("SELECT fingerprint,state,attemptedAt FROM kb_card_auto_document WHERE libraryId=?1 AND noteId=?2",params![library,doc.note_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;
-        if prior.as_ref().is_some_and(|(fingerprint, state, _)| {
+        let prior = prior_map.get(&doc.note_id);
+        if prior.is_some_and(|(fingerprint, state, _)| {
             fingerprint == &doc.fingerprint && state == "done"
         }) {
             summary.documents_skipped += 1;
@@ -3372,6 +3810,9 @@ fn auto_run_scoped(
             break;
         }
     }
+    if !summary.cancelled {
+        let _ = sync_auto_links(conn, library);
+    }
     ensure_access(conn, library, project)?;
     Ok(summary)
 }
@@ -3394,8 +3835,19 @@ fn recheck_scoped(
 ) -> Result<RecheckSummary, String> {
     ensure_schema(conn)?;
     ensure_access(conn, library, project)?;
-    sync_files(conn, library)?;
     let cards = list_cards(conn, library)?;
+    let docs_by_id: HashMap<String, SourceDocument> = source_documents(conn, library)?
+        .into_iter()
+        .map(|d| (d.note_id.clone(), d))
+        .collect();
+    let canonical_root = root_path(conn, library)
+        .ok()
+        .and_then(|p| p.canonicalize().ok());
+    if let Some(root) = &canonical_root {
+        let active_ids: BTreeSet<String> = docs_by_id.keys().cloned().collect();
+        let _ = super::ai_markdown::cleanup_orphan_ai_md(conn, library, root, &active_ids);
+    }
+    let mut verified_chunks: HashMap<String, Option<Result<Vec<ChunkRow>, String>>> = HashMap::new();
     let mut summary = RecheckSummary::default();
     for mut card in cards
         .into_iter()
@@ -3404,9 +3856,12 @@ fn recheck_scoped(
         let result = (|| -> Result<(usize, bool), String> {
             let revision = card.revision;
             let original_status = card.status.clone();
-            let root = root_path(conn, library)?
-                .canonicalize()
-                .map_err(|_| "KB_CARD_ROOT_MISSING")?;
+            let root = match &canonical_root {
+                Some(r) => r.clone(),
+                None => root_path(conn, library)?
+                    .canonicalize()
+                    .map_err(|_| "KB_CARD_ROOT_MISSING")?,
+            };
             let path = checked_card_path(&root, &card.relative_uri)?;
             let before = match fs::read(&path) {
                 Ok(bytes) => Some(bytes),
@@ -3422,17 +3877,22 @@ fn recheck_scoped(
             let mut any_stale = false;
             for anchor in &mut card.anchors {
                 summary.checked += 1;
-                let source = source_documents(&tx, library)?
-                    .into_iter()
-                    .find(|d| d.note_id == anchor.note_id);
-                let hits = if let Some(source) = source {
-                    if verify_document(&tx, library, &source).is_ok() {
-                        anchor_hits(&tx, library, &anchor.note_id, &anchor.quote)?
-                    } else {
-                        Vec::new()
-                    }
+                let cached = if let Some(entry) = verified_chunks.get(&anchor.note_id) {
+                    entry.clone()
                 } else {
-                    Vec::new()
+                    let computed = match docs_by_id.get(&anchor.note_id) {
+                        Some(source) if verify_document_disk(source, &root).is_ok() => {
+                            Some(document_chunks(&tx, library, source))
+                        }
+                        _ => None,
+                    };
+                    verified_chunks.insert(anchor.note_id.clone(), computed.clone());
+                    computed
+                };
+                let hits = match cached {
+                    Some(Ok(chunks)) => chunks_anchor_hits(&chunks, &anchor.quote)?,
+                    Some(Err(err)) => return Err(err),
+                    None => Vec::new(),
                 };
                 let exact = hits.iter().find(|(c, start, end)| {
                     c.parse_generation == anchor.parse_generation
@@ -3513,6 +3973,7 @@ fn recheck_scoped(
         }
     }
     ensure_access(conn, library, project)?;
+    let _ = sync_auto_links(conn, library);
     Ok(summary)
 }
 
@@ -3628,6 +4089,852 @@ pub async fn kb_card_recheck(
     .map_err(|_| "KB_CARD_WORKER_FAILED".to_string())?
 }
 
+// ==================== CR-169：确定性术语实体抽取与四维跨格式自动连线引擎 ====================
+
+const GENERIC_HEADINGS: &[&str] = &[
+    "概述", "简介", "总结", "背景", "目录", "附录", "前言", "引言", "结论", "说明", "备注",
+    "演讲者备注", "overview", "summary", "introduction", "notes",
+];
+
+const ASCII_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "from", "this", "that", "into", "http", "https", "true",
+    "false", "null", "none", "some", "item", "data", "file", "path", "line", "page", "row",
+    "rows", "col", "cols", "test", "todo", "note", "card", "list", "type", "name", "text",
+];
+
+fn clean_entity_candidate(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '`' | '“' | '”' | '‘' | '’' | '《' | '》' | '「' | '」' | '【' | '】'
+                    | '(' | ')' | '（' | '）' | '[' | ']' | ':' | '：' | ';' | '；' | ',' | '，'
+                    | '.' | '。' | '|'
+            ) || c.is_whitespace()
+        })
+        .trim();
+    let char_count = trimmed.chars().count();
+    if !(2..=26).contains(&char_count) {
+        return None;
+    }
+    if trimmed.chars().all(|c| c.is_ascii_digit() || c.is_ascii_punctuation()) {
+        return None;
+    }
+    if trimmed.contains(['\n', '\r', '。', '！', '？', '；']) {
+        return None;
+    }
+    let key = trimmed.to_lowercase();
+    if GENERIC_HEADINGS.contains(&key.as_str()) || ASCII_STOPWORDS.contains(&key.as_str()) {
+        return None;
+    }
+    Some((key, trimmed.to_string()))
+}
+
+fn extract_delimited_spans(text: &str, open: &str, close: &str, out: &mut Vec<String>) {
+    let mut rest = text;
+    while let Some(s) = rest.find(open) {
+        let after = &rest[s + open.len()..];
+        let Some(e) = after.find(close) else {
+            break;
+        };
+        let inner = &after[..e];
+        if !inner.is_empty() && inner.chars().count() <= 36 {
+            out.push(inner.to_string());
+        }
+        rest = &after[e + close.len()..];
+    }
+}
+
+fn strip_card_title_prefix(title: &str) -> &str {
+    for prefix in [
+        "概念：", "方法：", "结论：", "数据：", "案例：", "问题：", "要点：", "流程：", "图示：",
+    ] {
+        if let Some(rest) = title.strip_prefix(prefix) {
+            return rest.trim();
+        }
+    }
+    title.trim()
+}
+
+fn extract_card_entities(
+    doc_title: &str,
+    section_heading: &str,
+    card_title: &str,
+    quote: &str,
+    body: &str,
+) -> Vec<(String, String)> {
+    let mut result: Vec<(String, String)> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+
+    let mut push = |key: String, label: String| {
+        if result.len() < 10 && !key.is_empty() && seen_keys.insert(key.clone()) {
+            result.push((key, label));
+        }
+    };
+
+    // 1. 保留文档原名标签（兼容既有实体查询与提升契约）
+    if !doc_title.trim().is_empty() {
+        push(doc_title.trim().to_lowercase(), doc_title.trim().to_string());
+        if let Some((stem, _)) = doc_title.trim().rsplit_once('.') {
+            if let Some((k, l)) = clean_entity_candidate(stem) {
+                push(k, l);
+            }
+        }
+    }
+
+    let combined = format!("{card_title}\n{quote}\n{body}");
+
+    // 2. 显式 [[双链]] 目标
+    let mut wikilinks = Vec::new();
+    extract_delimited_spans(&combined, "[[", "]]", &mut wikilinks);
+    for raw in wikilinks {
+        let target = raw
+            .split('|')
+            .next()
+            .unwrap_or(&raw)
+            .split('#')
+            .next()
+            .unwrap_or(&raw);
+        if let Some((k, l)) = clean_entity_candidate(target) {
+            push(k, l);
+        }
+    }
+
+    // 3. 反引号技术标识符与书名号/引号专有名词
+    let mut spans = Vec::new();
+    extract_delimited_spans(&combined, "`", "`", &mut spans);
+    extract_delimited_spans(&combined, "《", "》", &mut spans);
+    extract_delimited_spans(&combined, "「", "」", &mut spans);
+    extract_delimited_spans(&combined, "“", "”", &mut spans);
+    for span in spans {
+        if let Some((k, l)) = clean_entity_candidate(&span) {
+            push(k, l);
+        }
+    }
+
+    // 4. 定义主语（“X是指…” / “X定义为…”）与章节核心主题
+    let core_title = strip_card_title_prefix(card_title);
+    for marker in ["是指", "定义为", "称为"] {
+        if let Some((subject, _)) = core_title.split_once(marker).or_else(|| quote.split_once(marker)) {
+            if let Some((k, l)) = clean_entity_candidate(subject) {
+                push(k, l);
+            }
+        }
+    }
+
+    let clean_sec = section_heading
+        .trim()
+        .trim_start_matches('#')
+        .trim();
+    let clean_sec = clean_sec
+        .split_once('：')
+        .map(|(_, r)| r)
+        .unwrap_or(clean_sec);
+    if let Some((k, l)) = clean_entity_candidate(clean_sec) {
+        push(k, l);
+    }
+
+    // 5. 标题与引文中的 ASCII/混合技术专名（如 SQLite / OnlyOffice / WebView2 / Tantivy / Worktree / OCR）
+    let tech_source = format!("{core_title} {quote}");
+    let mut token = String::new();
+    for ch in tech_source.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_alphanumeric() || (ch == '-' && !token.is_empty()) || (ch == '_' && !token.is_empty()) {
+            token.push(ch);
+        } else {
+            if (3..=26).contains(&token.len()) && token.chars().any(|c| c.is_ascii_alphabetic()) {
+                if let Some((k, l)) = clean_entity_candidate(&token) {
+                    push(k, l);
+                }
+            }
+            token.clear();
+        }
+    }
+
+    result
+}
+
+fn has_conflict_marker(text: &str) -> bool {
+    [
+        "相反",
+        "与之矛盾",
+        "相矛盾",
+        "相悖",
+        "推翻",
+        "反驳",
+        "并非如此",
+        "但实测表明",
+        "被实测推翻",
+    ]
+    .iter()
+    .any(|kw| text.contains(kw))
+}
+
+fn card_type_cn(card_type: &str) -> &'static str {
+    match card_type {
+        "method" => "方法",
+        "concept" => "概念",
+        "claim" => "主张",
+        "data" => "数据",
+        "case" => "案例",
+        "question" => "问题",
+        _ => "节点",
+    }
+}
+
+fn extract_markdown_file_refs(text: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    // 匹配 Markdown 链接/嵌入图片 (...path.ext)
+    let mut rest = text;
+    while let Some(idx) = rest.find("](") {
+        let after = &rest[idx + 2..];
+        let Some(end) = after.find(')') else {
+            break;
+        };
+        let target = after[..end]
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !target.is_empty() && !target.starts_with("http://") && !target.starts_with("https://") && !target.starts_with("data:") {
+            refs.push(target.trim_start_matches("./").to_string());
+        }
+        rest = &after[end + 1..];
+    }
+    // 匹配 [[wikilink]] 与 《文档名》
+    extract_delimited_spans(text, "[[", "]]", &mut refs);
+    extract_delimited_spans(text, "《", "》", &mut refs);
+    refs
+}
+
+/// CR-169：四维跨格式确定性自动关系派生与悬空边自动清理。
+/// 所有自动派生的关系直接写入 `kb_card_link`（`origin='auto'`, `status='asserted'`），无需人工确认即可连线。
+pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, String> {
+    ensure_schema(conn)?;
+    let all_docs = source_documents(conn, library_id)?;
+    let active_note_ids: HashSet<String> = all_docs.iter().map(|d| d.note_id.clone()).collect();
+    let doc_name_by_id: HashMap<String, String> = all_docs
+        .iter()
+        .map(|d| {
+            let short = d
+                .relative_uri
+                .rsplit('/')
+                .next()
+                .unwrap_or(&d.title)
+                .to_string();
+            (d.note_id.clone(), short)
+        })
+        .collect();
+
+    let all_cards = list_cards(conn, library_id)?;
+    let live_cards: Vec<Card> = all_cards
+        .into_iter()
+        .filter(|c| {
+            if c.status == "active" {
+                true
+            } else if c.status == "stale" {
+                // 若源文档仍存在于知识库中则保留参与；若源文档已被移入回收站/删除则排除自动连线
+                c.anchors.iter().any(|a| active_note_ids.contains(&a.note_id))
+            } else {
+                false
+            }
+        })
+        .collect();
+
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+
+    // 清理上一轮自动派生边与自动枢纽归属（保留所有 owner / model / 手动边不动）
+    tx.execute(
+        "DELETE FROM kb_card_link WHERE libraryId=?1 AND origin='auto'",
+        [library_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM kb_card_hub WHERE libraryId=?1 AND addedBy='auto'",
+        [library_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    if live_cards.len() < 2 {
+        tx.commit().map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
+
+    // 为存量仅含文档名单一实体的卡片无感回填术语实体（仅更新 SQLite 投影表，不改动 .card.md 权威文件字节）
+    let ts = now_ms();
+    let mut entity_map: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for card in &live_cards {
+        let primary_anchor = card.anchors.first();
+        let doc_title = primary_anchor
+            .and_then(|a| doc_name_by_id.get(&a.note_id))
+            .map(String::as_str)
+            .unwrap_or("");
+        let quote = primary_anchor.map(|a| a.quote.as_str()).unwrap_or("");
+        let mut pairs = extract_card_entities(doc_title, "", &card.title, quote, &card.body);
+        for existing_label in &card.entities {
+            let k = existing_label.trim().to_lowercase();
+            if !k.is_empty() && !pairs.iter().any(|(ek, _)| ek == &k) {
+                pairs.push((k, existing_label.clone()));
+            }
+        }
+        if card.entities.len() <= 1 && pairs.len() > card.entities.len() {
+            for (ek, el) in &pairs {
+                let _ = tx.execute(
+                    "INSERT OR IGNORE INTO kb_card_entity(libraryId,cardId,entityKey,entityLabel,status,createdAt) VALUES(?1,?2,?3,?4,'accepted',?5)",
+                    params![library_id, card.card_id, ek, el, ts],
+                );
+            }
+        }
+        entity_map.insert(card.card_id.clone(), pairs);
+    }
+
+    struct LinkAccumulator {
+        inserted_pairs: HashSet<(String, String)>,
+        auto_degree: HashMap<String, usize>,
+        created_links: usize,
+    }
+    impl LinkAccumulator {
+        fn degree(&self, card_id: &str) -> usize {
+            self.auto_degree.get(card_id).copied().unwrap_or(0)
+        }
+        fn add(
+            &mut self,
+            tx: &rusqlite::Transaction<'_>,
+            library_id: &str,
+            ts: i64,
+            from_id: &str,
+            pred: &str,
+            to_id: &str,
+            rationale: String,
+            scope: &str,
+            hub_id: Option<&str>,
+        ) -> Result<bool, String> {
+            if from_id == to_id || rationale.trim().is_empty() {
+                return Ok(false);
+            }
+            let pair = if from_id < to_id {
+                (from_id.to_string(), to_id.to_string())
+            } else {
+                (to_id.to_string(), from_id.to_string())
+            };
+            if !self.inserted_pairs.insert(pair) {
+                return Ok(false);
+            }
+            let link_id = format!(
+                "autolink_{}",
+                &digest(&[library_id, from_id, pred, to_id])[..22]
+            );
+            let rows = tx
+                .execute(
+                    "INSERT OR IGNORE INTO kb_card_link (linkId,libraryId,fromCardId,predicate,toCardId,rationale,scope,hubCardId,origin,status,createdAt,updatedAt)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'auto','asserted',?9,?9)",
+                    params![link_id, library_id, from_id, pred, to_id, rationale, scope, hub_id, ts],
+                )
+                .map_err(|e| e.to_string())?;
+            if rows > 0 {
+                *self.auto_degree.entry(from_id.to_string()).or_default() += 1;
+                *self.auto_degree.entry(to_id.to_string()).or_default() += 1;
+                self.created_links += 1;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+    }
+    let mut acc = LinkAccumulator {
+        inserted_pairs: HashSet::new(),
+        auto_degree: HashMap::new(),
+        created_links: 0,
+    };
+
+    // 按主来源文档分组
+    let mut cards_by_note: BTreeMap<String, Vec<&Card>> = BTreeMap::new();
+    for card in &live_cards {
+        if let Some(anchor) = card.anchors.first() {
+            cards_by_note
+                .entry(anchor.note_id.clone())
+                .or_default()
+                .push(card);
+        }
+    }
+    for list in cards_by_note.values_mut() {
+        list.sort_by_key(|c| {
+            (
+                c.anchors.first().map(|a| a.chunk_ordinal).unwrap_or(0),
+                c.card_id.clone(),
+            )
+        });
+    }
+
+    // ---------- L1：同文档（含 MD / Word / PPT / Excel / PDF / 图片）结构与论证自动连线 ----------
+    for (note_id, doc_cards) in &cards_by_note {
+        if doc_cards.len() < 2 {
+            continue;
+        }
+        let doc_label = doc_name_by_id
+            .get(note_id)
+            .map(String::as_str)
+            .unwrap_or("当前文档");
+        let hubs: Vec<&&Card> = doc_cards
+            .iter()
+            .filter(|c| matches!(c.card_type.as_str(), "method" | "concept"))
+            .collect();
+        let claims: Vec<&&Card> = doc_cards
+            .iter()
+            .filter(|c| c.card_type == "claim")
+            .collect();
+
+        // 同篇多个枢纽按章节顺序串联成主干
+        for win in hubs.windows(2) {
+            let _ = acc.add(
+                &tx,
+                library_id,
+                ts,
+                &win[1].card_id,
+                "supports",
+                &win[0].card_id,
+                format!("同文档《{doc_label}》相邻核心{}演进关联", card_type_cn(&win[1].card_type)),
+                "intra",
+                Some(&win[0].card_id),
+            )?;
+        }
+
+        for card in doc_cards {
+            if matches!(card.card_type.as_str(), "method" | "concept") {
+                continue;
+            }
+            let ord = card.anchors.first().map(|a| a.chunk_ordinal).unwrap_or(0);
+            let conflict = has_conflict_marker(&card.body)
+                || card.anchors.iter().any(|a| has_conflict_marker(&a.quote));
+
+            if let Some(nearest_hub) = hubs.iter().min_by_key(|h| {
+                let h_ord = h.anchors.first().map(|a| a.chunk_ordinal).unwrap_or(0);
+                (ord - h_ord).abs()
+            }) {
+                let _ = tx.execute(
+                    "INSERT OR IGNORE INTO kb_card_hub (libraryId,hubCardId,cardId,addedBy,createdAt) VALUES (?1,?2,?3,'auto',?4)",
+                    params![library_id, nearest_hub.card_id, card.card_id, ts],
+                );
+                let pred = if conflict {
+                    "contradicts"
+                } else {
+                    match card.card_type.as_str() {
+                        "data" => "provides_data_for",
+                        "case" => "exemplifies",
+                        "question" => "qualifies",
+                        _ if nearest_hub.card_type == "method" => "uses_method",
+                        _ => "supports",
+                    }
+                };
+                let _ = acc.add(
+                    &tx,
+                    library_id,
+                    ts,
+                    &card.card_id,
+                    pred,
+                    &nearest_hub.card_id,
+                    format!(
+                        "同文档《{doc_label}》内{}与核心{}自动关联",
+                        card_type_cn(&card.card_type),
+                        card_type_cn(&nearest_hub.card_type)
+                    ),
+                    "intra",
+                    Some(&nearest_hub.card_id),
+                )?;
+            } else if card.card_type != "claim" && !claims.is_empty() {
+                if let Some(nearest_claim) = claims.iter().min_by_key(|cl| {
+                    let c_ord = cl.anchors.first().map(|a| a.chunk_ordinal).unwrap_or(0);
+                    (ord - c_ord).abs()
+                }) {
+                    let pred = if conflict {
+                        "contradicts"
+                    } else {
+                        match card.card_type.as_str() {
+                            "data" => "provides_data_for",
+                            "case" => "exemplifies",
+                            "question" => "qualifies",
+                            _ => "supports",
+                        }
+                    };
+                    let _ = acc.add(
+                        &tx,
+                        library_id,
+                        ts,
+                        &card.card_id,
+                        pred,
+                        &nearest_claim.card_id,
+                        format!(
+                            "同文档《{doc_label}》内{}支撑主张结论",
+                            card_type_cn(&card.card_type)
+                        ),
+                        "intra",
+                        None,
+                    )?;
+                }
+            }
+        }
+
+        // 若同篇仍存在尚未连线的兄弟卡片（例如纯 Excel 多表数据卡或纯 PPT 多页主张卡），按阅读序串联
+        for idx in 1..doc_cards.len() {
+            let cur = doc_cards[idx];
+            if acc.degree(&cur.card_id) == 0 {
+                let prev = doc_cards[idx - 1];
+                let pred = if has_conflict_marker(&cur.body) {
+                    "contradicts"
+                } else {
+                    "supports"
+                };
+                let _ = acc.add(
+                    &tx,
+                    library_id,
+                    ts,
+                    &cur.card_id,
+                    pred,
+                    &prev.card_id,
+                    format!("同文档《{doc_label}》相邻章节/工作表脉络关联"),
+                    "intra",
+                    None,
+                )?;
+            }
+        }
+    }
+
+    // 每个文档选出代表卡片（优先 method/concept 枢纽，次选 claim，再次首张卡）
+    let rep_card_by_note: HashMap<String, &Card> = cards_by_note
+        .iter()
+        .filter_map(|(nid, list)| {
+            let rep = list
+                .iter()
+                .find(|c| matches!(c.card_type.as_str(), "method" | "concept"))
+                .or_else(|| list.iter().find(|c| c.card_type == "claim"))
+                .or_else(|| list.first())
+                .copied();
+            rep.map(|c| (nid.clone(), c))
+        })
+        .collect();
+
+    // ---------- L2：原文显式 [[双链]]（kb_link）、嵌入图片/附件链接及《文件名》引用连线 ----------
+    let kb_link_exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_link')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if kb_link_exists {
+        let mut stmt = tx
+            .prepare(
+                "SELECT DISTINCT fromNoteId, resolvedNoteId FROM kb_link
+                 WHERE libraryId=?1 AND resolvedNoteId IS NOT NULL AND resolvedNoteId<>''",
+            )
+            .map_err(|e| e.to_string())?;
+        let link_rows: Vec<(String, String)> = stmt
+            .query_map([library_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+        for (from_note, to_note) in link_rows {
+            if from_note == to_note {
+                continue;
+            }
+            if let (Some(c_from), Some(c_to)) =
+                (rep_card_by_note.get(&from_note), rep_card_by_note.get(&to_note))
+            {
+                let target_doc = doc_name_by_id
+                    .get(&to_note)
+                    .map(String::as_str)
+                    .unwrap_or("目标文档");
+                let hub_opt = matches!(c_to.card_type.as_str(), "method" | "concept")
+                    .then_some(c_to.card_id.as_str());
+                if let Some(hid) = hub_opt {
+                    let _ = tx.execute(
+                        "INSERT OR IGNORE INTO kb_card_hub (libraryId,hubCardId,cardId,addedBy,createdAt) VALUES (?1,?2,?3,'auto',?4)",
+                        params![library_id, hid, c_from.card_id, ts],
+                    );
+                }
+                let _ = acc.add(
+                    &tx,
+                    library_id,
+                    ts,
+                    &c_from.card_id,
+                    "derived_from",
+                    &c_to.card_id,
+                    format!("原文通过 [[双链]] 显式引用《{target_doc}》"),
+                    "bridge",
+                    hub_opt,
+                )?;
+            }
+        }
+    }
+
+    // 扫描卡片文本中对同库其他原件（含 .png 图片、.xlsx 表格、.pptx 方案等）的显式文件名/双链引用
+    let mut note_lookup: HashMap<String, String> = HashMap::new();
+    for d in &all_docs {
+        let file_name = d
+            .relative_uri
+            .rsplit('/')
+            .next()
+            .unwrap_or(&d.relative_uri)
+            .to_lowercase();
+        note_lookup.insert(d.relative_uri.to_lowercase(), d.note_id.clone());
+        note_lookup.insert(file_name.clone(), d.note_id.clone());
+        if let Some((stem, _)) = file_name.rsplit_once('.') {
+            if stem.chars().count() >= 2 {
+                note_lookup.entry(stem.to_string()).or_insert_with(|| d.note_id.clone());
+            }
+        }
+    }
+    for card in &live_cards {
+        let Some(src_note) = card.anchors.first().map(|a| &a.note_id) else {
+            continue;
+        };
+        let combined = format!(
+            "{}\n{}",
+            card.body,
+            card.anchors.first().map(|a| a.quote.as_str()).unwrap_or("")
+        );
+        for raw_ref in extract_markdown_file_refs(&combined) {
+            let key = raw_ref
+                .split('|')
+                .next()
+                .unwrap_or(&raw_ref)
+                .split('#')
+                .next()
+                .unwrap_or(&raw_ref)
+                .trim()
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(target_note) = note_lookup.get(&key) {
+                if target_note != src_note {
+                    if let Some(c_to) = rep_card_by_note.get(target_note) {
+                        let target_doc = doc_name_by_id
+                            .get(target_note)
+                            .map(String::as_str)
+                            .unwrap_or(&raw_ref);
+                        let hub_opt = matches!(c_to.card_type.as_str(), "method" | "concept")
+                            .then_some(c_to.card_id.as_str());
+                        if let Some(hid) = hub_opt {
+                            let _ = tx.execute(
+                                "INSERT OR IGNORE INTO kb_card_hub (libraryId,hubCardId,cardId,addedBy,createdAt) VALUES (?1,?2,?3,'auto',?4)",
+                                params![library_id, hid, card.card_id, ts],
+                            );
+                        }
+                        let _ = acc.add(
+                            &tx,
+                            library_id,
+                            ts,
+                            &card.card_id,
+                            "derived_from",
+                            &c_to.card_id,
+                            format!("原文显式引用资料《{target_doc}》"),
+                            "bridge",
+                            hub_opt,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+
+    // 构建实体倒排索引（排除只在单卡出现或泛化度过高的词）
+    let max_df = (live_cards.len() / 2).max(10);
+    let mut entity_to_cards: BTreeMap<String, (String, Vec<&Card>)> = BTreeMap::new();
+    for card in &live_cards {
+        if let Some(ents) = entity_map.get(&card.card_id) {
+            let primary_doc_lower = card
+                .anchors
+                .first()
+                .and_then(|a| doc_name_by_id.get(&a.note_id))
+                .map(|s| s.to_lowercase())
+                .unwrap_or_default();
+            for (ek, el) in ents {
+                // 忽略仅作为本篇文件名的泛化实体键（跨篇被其他文档提及时仍保留）
+                if ek == &primary_doc_lower {
+                    continue;
+                }
+                let entry = entity_to_cards
+                    .entry(ek.clone())
+                    .or_insert_with(|| (el.clone(), Vec::new()));
+                if !entry.1.iter().any(|c| c.card_id == card.card_id) {
+                    entry.1.push(card);
+                }
+            }
+        }
+    }
+
+    // ---------- L3：跨文档/跨格式方法与概念枢纽自动归属桥接 ----------
+    let all_hubs: Vec<&Card> = live_cards
+        .iter()
+        .filter(|c| matches!(c.card_type.as_str(), "method" | "concept"))
+        .collect();
+    for hub in &all_hubs {
+        let hub_note = hub.anchors.first().map(|a| a.note_id.as_str()).unwrap_or("");
+        let hub_core = strip_card_title_prefix(&hub.title)
+            .split(['：', ':', '，', ',', '。', ' '])
+            .next()
+            .unwrap_or("")
+            .trim();
+        let hub_ents: Vec<(String, String)> = entity_map
+            .get(&hub.card_id)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(ek, _)| {
+                entity_to_cards
+                    .get(ek)
+                    .map_or(false, |(_, list)| list.len() <= max_df)
+            })
+            .collect();
+
+        let mut bridged = 0usize;
+        for other in &live_cards {
+            if bridged >= 18 || other.card_id == hub.card_id {
+                continue;
+            }
+            let other_note = other.anchors.first().map(|a| a.note_id.as_str()).unwrap_or("");
+            if other_note == hub_note {
+                continue;
+            }
+            let other_ents = entity_map.get(&other.card_id);
+            let shared_label = hub_ents.iter().find_map(|(hk, hl)| {
+                other_ents
+                    .and_then(|list| list.iter().find(|(ok, _)| ok == hk))
+                    .map(|_| hl.clone())
+            }).or_else(|| {
+                (hub_core.chars().count() >= 3
+                    && (other.title.contains(hub_core) || other.body.contains(hub_core)))
+                .then(|| hub_core.to_string())
+            });
+
+            if let Some(term) = shared_label {
+                let _ = tx.execute(
+                    "INSERT OR IGNORE INTO kb_card_hub (libraryId,hubCardId,cardId,addedBy,createdAt) VALUES (?1,?2,?3,'auto',?4)",
+                    params![library_id, hub.card_id, other.card_id, ts],
+                );
+                let conflict = has_conflict_marker(&other.body) != has_conflict_marker(&hub.body)
+                    && (has_conflict_marker(&other.body) || has_conflict_marker(&hub.body));
+                let pred = if conflict {
+                    "contradicts"
+                } else if hub.card_type == "method" {
+                    "uses_method"
+                } else {
+                    match other.card_type.as_str() {
+                        "data" => "provides_data_for",
+                        "case" => "exemplifies",
+                        _ => "supports",
+                    }
+                };
+                if acc.add(
+                    &tx,
+                    library_id,
+                    ts,
+                    &other.card_id,
+                    pred,
+                    &hub.card_id,
+                    format!(
+                        "跨文档共享核心{}「{term}」",
+                        if hub.card_type == "method" { "方法" } else { "概念" }
+                    ),
+                    "bridge",
+                    Some(&hub.card_id),
+                )? {
+                    bridged += 1;
+                }
+            }
+        }
+    }
+
+    // ---------- L4：跨文档/跨格式高区分度共享术语星簇连线（k-1 星型辐射，杜绝完全图毛球化） ----------
+    let mut specific_clusters: Vec<(&String, &String, &Vec<&Card>)> = entity_to_cards
+        .iter()
+        .filter_map(|(ek, (el, group))| {
+            if group.len() < 2 || group.len() > max_df || ek.chars().count() < 2 {
+                return None;
+            }
+            let distinct_notes: HashSet<&str> = group
+                .iter()
+                .filter_map(|c| c.anchors.first().map(|a| a.note_id.as_str()))
+                .collect();
+            (distinct_notes.len() >= 2).then_some((ek, el, group))
+        })
+        .collect();
+    // 更专一（命中卡片数更紧凑、术语更长）的主题优先建星簇
+    specific_clusters.sort_by(|a, b| a.2.len().cmp(&b.2.len()).then(b.0.len().cmp(&a.0.len())));
+
+    for (_ek, el, group) in specific_clusters {
+        let Some(&center) = group.iter().max_by_key(|c| {
+            let type_rank = match c.card_type.as_str() {
+                "method" | "concept" => 3,
+                "claim" => 2,
+                _ => 1,
+            };
+            let deg = acc.degree(&c.card_id);
+            (type_rank, deg)
+        }) else {
+            continue;
+        };
+        let center_note = center.anchors.first().map(|a| a.note_id.as_str()).unwrap_or("");
+        let hub_opt = matches!(center.card_type.as_str(), "method" | "concept")
+            .then_some(center.card_id.as_str());
+
+        let mut spokes = 0usize;
+        for member in group {
+            if spokes >= 10 || member.card_id == center.card_id {
+                continue;
+            }
+            let member_note = member.anchors.first().map(|a| a.note_id.as_str()).unwrap_or("");
+            if member_note == center_note {
+                continue;
+            }
+            if acc.degree(&member.card_id) >= 6 {
+                continue;
+            }
+            if let Some(hid) = hub_opt {
+                let _ = tx.execute(
+                    "INSERT OR IGNORE INTO kb_card_hub (libraryId,hubCardId,cardId,addedBy,createdAt) VALUES (?1,?2,?3,'auto',?4)",
+                    params![library_id, hid, member.card_id, ts],
+                );
+            }
+            let conflict = has_conflict_marker(&member.body) != has_conflict_marker(&center.body)
+                && (has_conflict_marker(&member.body) || has_conflict_marker(&center.body));
+            let pred = if conflict {
+                "contradicts"
+            } else if member.card_type == "data" {
+                "provides_data_for"
+            } else if member.card_type == "case" {
+                "exemplifies"
+            } else {
+                "contrasts_with"
+            };
+            if acc.add(
+                &tx,
+                library_id,
+                ts,
+                &member.card_id,
+                pred,
+                &center.card_id,
+                format!("跨文档共同探讨核心主题「{el}」"),
+                "bridge",
+                hub_opt,
+            )? {
+                spokes += 1;
+            }
+        }
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(acc.created_links)
+}
+
 #[cfg(test)]
 #[path = "kb_cards_cr142_tests.rs"]
 mod cr142_tests;
@@ -3639,3 +4946,7 @@ mod cr142_lock_tests;
 #[cfg(test)]
 #[path = "kb_cards_cr142_rule_tests.rs"]
 mod cr142_rule_tests;
+
+#[cfg(test)]
+#[path = "kb_cards_cr169_tests.rs"]
+mod cr169_tests;

@@ -40,7 +40,9 @@ pub mod snapshot;
 pub mod tools;
 #[path = "kb_transfers.rs"]
 pub mod transfers;
-// CR-137：知识卡片层（卡片文件为权威，SQLite 为投影）
+// CR-137 / CR-169：知识卡片层与隐藏多格式 Markdown 中转层
+#[path = "kb_ai_markdown.rs"]
+pub(crate) mod ai_markdown;
 #[path = "kb_ai.rs"]
 pub mod ai;
 #[path = "kb_cards.rs"]
@@ -486,34 +488,50 @@ fn ensure_library_indexed(library_id: &str) -> Result<(), String> {
 pub const KB_ICON_IDS: [&str; 50] = super::projects::PROJECT_ICON_IDS;
 
 #[tauri::command]
-pub fn kb_list() -> Result<Vec<KnowledgeLibrary>, String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let mut stmt = conn.prepare(
-        "SELECT l.id,l.name,l.sourceKind,l.sourceRef,l.enabled,l.revision,l.icon,l.iconColor,l.owner,l.description,
-        (SELECT COUNT(*) FROM knowledge_note_index n WHERE n.libraryId=l.id)
-        FROM knowledge_library l ORDER BY l.createdAt",
-    ).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(KnowledgeLibrary {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                source_kind: r.get(2)?,
-                source_ref: r.get(3)?,
-                enabled: r.get::<_, i64>(4)? != 0,
-                revision: r.get(5)?,
-                icon: r.get(6)?,
-                icon_color: r.get(7)?,
-                owner: r.get(8)?,
-                description: r.get(9)?,
-                note_count: r.get(10)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string());
-    rows
+pub async fn kb_list() -> Result<Vec<KnowledgeLibrary>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let rows = db::with_read_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT l.id,l.name,l.sourceKind,l.sourceRef,l.enabled,l.revision,l.icon,l.iconColor,l.owner,l.description,
+                (SELECT COUNT(*) FROM knowledge_note_index n WHERE n.libraryId=l.id)
+                FROM knowledge_library l ORDER BY l.createdAt",
+            ).map_err(|e| e.to_string())?;
+            let list = stmt
+                .query_map([], |r| {
+                    Ok(KnowledgeLibrary {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        source_kind: r.get(2)?,
+                        source_ref: r.get(3)?,
+                        enabled: r.get::<_, i64>(4)? != 0,
+                        revision: r.get(5)?,
+                        icon: r.get(6)?,
+                        icon_color: r.get(7)?,
+                        owner: r.get(8)?,
+                        description: r.get(9)?,
+                        note_count: r.get(10)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            Ok(list)
+        })?;
+        // CR-165：恢复已安装 OnlyOffice 的单次延迟后台预热，消除首次点开 Office 文件时的 15~25s 冷启动等待。
+        static OFFICE_PREWARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if rows.iter().any(|r| r.enabled)
+            && !crate::storage_layout::StartupMode::from_env().is_smoke()
+            && !OFFICE_PREWARMED.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                onlyoffice::prewarm();
+            });
+        }
+        Ok(rows)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// CR-072：更新知识库的可编辑元信息（名称/负责人/描述）；None=保持不变。

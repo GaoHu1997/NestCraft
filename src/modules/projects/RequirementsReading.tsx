@@ -4,6 +4,7 @@ import { Icon } from "@/components/icons";
 import { Empty, renderMarkdown } from "@/components/ui";
 import { PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
+import { useApp } from "@/store/app";
 import { closeReadingTab, orderReadingSources, splitReadingFrontMatter, type ReadingSource } from "./requirementSources";
 import { RequirementMindmapPane } from "./RequirementMindmapPane";
 import { readDesignModels, type DesignModel } from "./requirementModels";
@@ -43,6 +44,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   onPanelEdit?: (node: api.RequirementNode) => void;
   onPanelCreate?: (parent: api.RequirementNode | null, kind: api.RequirementNode["kind"]) => void;
 }) {
+  const appCtx = useApp();
   const scope = useId().replace(/:/g, "");
   const rootRef = useRef<HTMLDivElement>(null), readerRef = useRef<HTMLElement>(null);
   const [mode, setMode] = useState<Mode>("document"), [query, setQuery] = useState("");
@@ -337,6 +339,31 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
           {isMap ? <span className="req-toolbar-caption">思维导图：{root?.displayRoot ? "项目" : "Vision"} → Epic → Feature → Story</span> : isPreview ? <span className="req-toolbar-caption">全项目需求全文</span> : null}
           <span className="spacer" />
           {(showTree && !treePane.visible) || (!isMap && !tocPane.visible) ? <span className="req-pane-restore">{restoreRest}</span> : null}
+          {mode === "document" && current?.node && ["epic", "feature", "story"].includes(current.kind) && (
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="requirement-send-to-ai"
+              title="引用此需求到 AI 会话"
+              onClick={() => {
+                const node = current.node!;
+                if (appCtx && !appCtx.aiVisible) appCtx.setAiVisible(true);
+                window.dispatchEvent(new CustomEvent("app:inject-ai-context", {
+                  detail: {
+                    projectId: project.id,
+                    ref: {
+                      kind: "requirement",
+                      objectId: node.entityId,
+                      display: `${node.entityId} ${node.title}`,
+                    },
+                    focus: true,
+                  },
+                }));
+              }}
+            >
+              <Icon name="sparkles" size={14} />发送到 AI
+            </button>
+          )}
           {current?.node && <button className="btn sm" onClick={() => onEdit(current.node!)}><Icon name="edit" size={14} />编辑</button>}
           {mode === "document" && current?.node && ["epic", "feature", "story"].includes(current.kind) && <button className="btn primary" disabled={dispatching || reads[current.key]?.state !== "ready"} onClick={() => onDispatch(current.node!, reads[current.key]?.text)}>{dispatching ? "生成中…" : "派发"}</button>}
         </div>

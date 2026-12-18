@@ -10,7 +10,7 @@ import { Icon } from "@/components/icons";
  * 防竞态：seqRef 请求序号，旧响应不覆盖新状态。
  * 滚动条：遵守 UI-SCROLL-001，滚动条仅在实际滚动时显示（全局 scrollbar 处理，不在此禁用）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, UIEvent } from "react";
 import * as api from "@/api";
 import type { AccelConfig, BranchEntry, CommitEntry, CommitFileEntry, CredentialHostEntry, GitChange, GitStatus, RemoteEntry } from "@/api";
@@ -21,6 +21,13 @@ import "./GitPanel.css";
 
 const PAGE = 50;
 const COMMIT_MAX = 2000;
+const COMMIT_VIRTUAL_THRESHOLD = 60;
+const COMMIT_OVERSCAN = 12;
+const COMMIT_ROW_GAP = 8;
+const COMMIT_DEFAULT_ROW_H = 44;
+const DIFF_VIRTUAL_THRESHOLD = 300;
+const DIFF_ROW_H = 19;
+const DIFF_OVERSCAN = 40;
 const DEFAULT_ACCEL_URL = "https://gh-proxy.com/";
 const CRED_HOST_PRESETS = ["github.com", "gitlab.com", "gitee.com"];
 
@@ -92,12 +99,83 @@ function classifyDiffLine(line: string): DiffKind {
 }
 
 function DiffView({ text }: { text: string }) {
-  const lines = text.replace(/\n$/, "").split("\n");
+  const lines = useMemo(() => text.replace(/\n$/, "").split("\n"), [text]);
+  const virtualized = lines.length > DIFF_VIRTUAL_THRESHOLD;
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(220);
+
+  useEffect(() => {
+    setScrollTop(0);
+    if (preRef.current) {
+      preRef.current.scrollTop = 0;
+      preRef.current.scrollLeft = 0;
+    }
+  }, [text]);
+
+  useEffect(() => {
+    if (!virtualized) return;
+    const el = preRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      if (el.clientHeight > 0) setViewportH(el.clientHeight);
+    };
+    updateSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [virtualized]);
+
+  const maxCols = useMemo(() => {
+    if (!virtualized) return 0;
+    let max = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].length > max) max = lines[i].length;
+    }
+    return max;
+  }, [lines, virtualized]);
+
+  if (!virtualized) {
+    return (
+      <pre className="gita-pre">
+        {lines.map((ln, i) => (
+          <span key={i} className={`gita-dl ${classifyDiffLine(ln)}`}>{ln.length ? ln : " "}</span>
+        ))}
+      </pre>
+    );
+  }
+
+  const safeTop = Math.max(0, scrollTop);
+  const safeHeight = Math.max(DIFF_ROW_H, viewportH);
+  const start = Math.max(0, Math.min(lines.length, Math.floor(safeTop / DIFF_ROW_H) - DIFF_OVERSCAN));
+  const end = Math.min(lines.length, Math.ceil((safeTop + safeHeight) / DIFF_ROW_H) + DIFF_OVERSCAN);
+  const topPad = start * DIFF_ROW_H;
+  const bottomPad = Math.max(0, (lines.length - end) * DIFF_ROW_H);
+
   return (
-    <pre className="gita-pre">
-      {lines.map((ln, i) => (
-        <span key={i} className={`gita-dl ${classifyDiffLine(ln)}`}>{ln.length ? ln : " "}</span>
-      ))}
+    <pre
+      ref={preRef}
+      className="gita-pre"
+      onScroll={e => setScrollTop(e.currentTarget.scrollTop)}
+    >
+      <div
+        className="gita-pre-virtual"
+        style={{
+          paddingTop: topPad,
+          paddingBottom: bottomPad,
+          minWidth: maxCols > 0 ? `max(100%, ${maxCols}ch)` : "100%",
+        }}
+      >
+        {lines.slice(start, end).map((ln, idx) => {
+          const lineIdx = start + idx;
+          return (
+            <span key={lineIdx} className={`gita-dl ${classifyDiffLine(ln)}`}>
+              {ln.length ? ln : " "}
+            </span>
+          );
+        })}
+      </div>
     </pre>
   );
 }
@@ -282,6 +360,11 @@ export function GitPanel({ repoPath, className }: { repoPath: string; className?
   const [range, setRange] = useState<HistoryRange>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [filesByHash, setFilesByHash] = useState<Record<string, { state: "loading" | "ok" | "failed"; data?: CommitFileEntry[] }>>({});
+  const historyBodyRef = useRef<HTMLDivElement | null>(null);
+  const [historyScrollTop, setHistoryScrollTop] = useState(0);
+  const [historyViewportH, setHistoryViewportH] = useState(360);
+  const [commitBaseRowH, setCommitBaseRowH] = useState(COMMIT_DEFAULT_ROW_H);
+  const [expandedRowH, setExpandedRowH] = useState<number | null>(null);
 
   // diff 预览（同一时间只展开一处）
   const [diffOpen, setDiffOpen] = useState<{ group: GroupKey; path: string } | null>(null);
@@ -319,8 +402,11 @@ export function GitPanel({ repoPath, className }: { repoPath: string; className?
         since: sinceFor(range),
       });
       if (seqRef.current !== seq) return;
-      setCommits(page);
-      setHasMore(page.length >= PAGE);
+      const capped = page.slice(0, COMMIT_MAX);
+      setCommits(capped);
+      setHasMore(page.length >= PAGE && capped.length < COMMIT_MAX);
+      setHistoryScrollTop(0);
+      if (historyBodyRef.current) historyBodyRef.current.scrollTop = 0;
     } catch (e) {
       if (seqRef.current !== seq) return;
       setCommits([]);
@@ -443,11 +529,13 @@ export function GitPanel({ repoPath, className }: { repoPath: string; className?
   /* ---------- 滚动到底加载下一页 ---------- */
 
   const loadMore = useCallback(async () => {
-    if (loadingMore || !hasMore || logLoading) return;
+    if (loadingMore || !hasMore || logLoading || commits.length >= COMMIT_MAX) return;
     const seq = seqRef.current;
     setLoadingMore(true);
     try {
-      const page = await api.gitLog(repoPath, PAGE, commits.length, {
+      const remaining = COMMIT_MAX - commits.length;
+      const fetchSize = Math.min(PAGE, remaining);
+      const page = await api.gitLog(repoPath, fetchSize, commits.length, {
         all: branchFilter === "",
         branch: branchFilter || undefined,
         author,
@@ -455,8 +543,10 @@ export function GitPanel({ repoPath, className }: { repoPath: string; className?
       });
       if (seqRef.current !== seq) return;
       const seen = new Set(commits.map(c => c.hash));
-      setCommits(prev => [...prev, ...page.filter(c => !seen.has(c.hash))]);
-      setHasMore(page.length >= PAGE);
+      const appended = page.filter(c => !seen.has(c.hash)).slice(0, remaining);
+      const nextTotal = commits.length + appended.length;
+      setCommits(prev => [...prev, ...appended].slice(0, COMMIT_MAX));
+      setHasMore(page.length >= fetchSize && nextTotal < COMMIT_MAX);
     } catch (e) {
       if (seqRef.current === seq) toast(errMsg(e), "err");
     } finally {
@@ -464,8 +554,82 @@ export function GitPanel({ repoPath, className }: { repoPath: string; className?
     }
   }, [repoPath, commits, hasMore, loadingMore, logLoading, toast, author, branchFilter, range]);
 
+  const historyVirtualized = commits.length > COMMIT_VIRTUAL_THRESHOLD;
+
+  useEffect(() => {
+    const el = historyBodyRef.current;
+    if (!el) return;
+    const measureViewport = () => {
+      if (el.clientHeight > 0) setHistoryViewportH(el.clientHeight);
+    };
+    measureViewport();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureViewport);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [historyVirtualized]);
+
+  useEffect(() => {
+    if (!expanded) setExpandedRowH(null);
+  }, [expanded]);
+
+  useLayoutEffect(() => {
+    if (!historyVirtualized) return;
+    const el = historyBodyRef.current;
+    if (!el) return;
+    const rows = el.querySelectorAll<HTMLElement>(".gita-commit-row");
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const h = row.getBoundingClientRect().height;
+      if (h <= 0) continue;
+      if (row.dataset.expanded === "1") {
+        setExpandedRowH(prev => (prev != null && Math.abs(prev - h) < 0.5 ? prev : h));
+      } else {
+        setCommitBaseRowH(prev => (Math.abs(prev - h) < 0.5 ? prev : h));
+      }
+    }
+  }, [historyVirtualized, commits.length, historyScrollTop, historyViewportH, expanded, filesByHash]);
+
+  const historyVirtualWindow = useMemo(() => {
+    const count = commits.length;
+    if (!historyVirtualized || count === 0) {
+      return { start: 0, end: count, topPad: 0, bottomPad: 0 };
+    }
+    const offsets = new Array<number>(count);
+    const heights = new Array<number>(count);
+    let cursor = 0;
+    for (let i = 0; i < count; i += 1) {
+      offsets[i] = cursor;
+      const h = commits[i].hash === expanded && expandedRowH != null ? expandedRowH : commitBaseRowH;
+      heights[i] = h;
+      cursor += h + (i < count - 1 ? COMMIT_ROW_GAP : 0);
+    }
+    const totalHeight = cursor;
+    const viewTop = Math.max(0, historyScrollTop);
+    const viewBottom = viewTop + Math.max(commitBaseRowH, historyViewportH);
+
+    let firstVisible = 0;
+    while (firstVisible < count - 1 && offsets[firstVisible] + heights[firstVisible] < viewTop) {
+      firstVisible += 1;
+    }
+    let lastVisible = firstVisible;
+    while (lastVisible < count - 1 && offsets[lastVisible] <= viewBottom) {
+      lastVisible += 1;
+    }
+
+    const start = Math.max(0, firstVisible - COMMIT_OVERSCAN);
+    const end = Math.min(count, lastVisible + 1 + COMMIT_OVERSCAN);
+    const topPad = start > 0 ? offsets[start] : 0;
+    const endBottom = end > 0 ? offsets[end - 1] + heights[end - 1] : 0;
+    const bottomPad = end < count ? Math.max(0, totalHeight - endBottom) : 0;
+    return { start, end, topPad, bottomPad };
+  }, [historyVirtualized, commits, expanded, expandedRowH, commitBaseRowH, historyScrollTop, historyViewportH]);
+
   const onHistoryScroll = (e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
+    if (commits.length > COMMIT_VIRTUAL_THRESHOLD) {
+      setHistoryScrollTop(el.scrollTop);
+    }
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 48) void loadMore();
   };
 
@@ -1089,36 +1253,74 @@ export function GitPanel({ repoPath, className }: { repoPath: string; className?
               </select>
             </div>
           </div>
-          <div className="gita-body scroll" onScroll={onHistoryScroll} style={{ ["--graph-w" as string]: `${band}px` }}>
+          <div ref={historyBodyRef} className="gita-body scroll" onScroll={onHistoryScroll} style={{ ["--graph-w" as string]: `${band}px` }}>
             {logLoading && commits.length === 0 ? (
               <p className="gita-note">加载提交历史…</p>
             ) : commits.length === 0 ? (
               <p className="gita-empty">{state === "no-repo" ? "该目录尚未初始化 Git 仓库" : "没有符合条件的提交"}</p>
             ) : (
               <>
-                {commits.map((c, i) => {
-                  const open = expanded === c.hash;
-                  return (
-                    <div key={c.hash} className="gita-commit-row" role="button" tabIndex={0}
-                      title="点击展开 / 收起变更文件"
-                      onClick={() => toggleCommitFiles(c.hash)}
-                      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleCommitFiles(c.hash); } }}
-                    >
-                      <span className="gita-graph"><CommitGraph row={graph[i]} width={band} merge={c.parents.length > 1} /></span>
-                      <div className="gita-commit-main">
-                        <div className="gita-commit-subject">
-                          <span className="txt">{c.subject}</span>
-                          <span className="gita-refs">{refBadges(c.refs)}</span>
+                {historyVirtualized ? (
+                  <div
+                    className="gita-virtual-commits"
+                    style={{
+                      paddingTop: historyVirtualWindow.topPad,
+                      paddingBottom: historyVirtualWindow.bottomPad,
+                    }}
+                  >
+                    {commits.slice(historyVirtualWindow.start, historyVirtualWindow.end).map((c, idx) => {
+                      const i = historyVirtualWindow.start + idx;
+                      const open = expanded === c.hash;
+                      return (
+                        <div
+                          key={c.hash}
+                          className="gita-commit-row"
+                          data-expanded={open ? "1" : undefined}
+                          role="button"
+                          tabIndex={0}
+                          title="点击展开 / 收起变更文件"
+                          onClick={() => toggleCommitFiles(c.hash)}
+                          onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleCommitFiles(c.hash); } }}
+                        >
+                          <span className="gita-graph"><CommitGraph row={graph[i]} width={band} merge={c.parents.length > 1} /></span>
+                          <div className="gita-commit-main">
+                            <div className="gita-commit-subject">
+                              <span className="txt">{c.subject}</span>
+                              <span className="gita-refs">{refBadges(c.refs)}</span>
+                            </div>
+                            <div className="gita-commit-meta"><span className="author">{c.authorName}</span></div>
+                          </div>
+                          <div className="gita-commit-side"><span className="gita-commit-date">{stamp(c.date)}</span></div>
+                          {open && <div className="gita-files">{renderCommitFiles(c.hash)}</div>}
                         </div>
-                        <div className="gita-commit-meta"><span className="author">{c.authorName}</span></div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  commits.map((c, i) => {
+                    const open = expanded === c.hash;
+                    return (
+                      <div key={c.hash} className="gita-commit-row" role="button" tabIndex={0}
+                        title="点击展开 / 收起变更文件"
+                        onClick={() => toggleCommitFiles(c.hash)}
+                        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleCommitFiles(c.hash); } }}
+                      >
+                        <span className="gita-graph"><CommitGraph row={graph[i]} width={band} merge={c.parents.length > 1} /></span>
+                        <div className="gita-commit-main">
+                          <div className="gita-commit-subject">
+                            <span className="txt">{c.subject}</span>
+                            <span className="gita-refs">{refBadges(c.refs)}</span>
+                          </div>
+                          <div className="gita-commit-meta"><span className="author">{c.authorName}</span></div>
+                        </div>
+                        <div className="gita-commit-side"><span className="gita-commit-date">{stamp(c.date)}</span></div>
+                        {open && <div className="gita-files">{renderCommitFiles(c.hash)}</div>}
                       </div>
-                      <div className="gita-commit-side"><span className="gita-commit-date">{stamp(c.date)}</span></div>
-                      {open && <div className="gita-files">{renderCommitFiles(c.hash)}</div>}
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
                 {loadingMore && <p className="gita-more">加载更多…</p>}
-                {!hasMore && commits.length > 0 && <p className="gita-more">已加载全部提交</p>}
+                {!hasMore && commits.length > 0 && <p className="gita-more">{commits.length >= COMMIT_MAX ? `已达上限（最多显示 ${COMMIT_MAX} 条提交）` : "已加载全部提交"}</p>}
                 {hasMore && !loadingMore && (
                   <div className="gita-more">
                     <button className="gita-act" onClick={() => void loadMore()}>加载更多</button>

@@ -24,6 +24,7 @@ static JOBS: OnceLock<Mutex<HashMap<String, (String, String, watch::Sender<bool>
     OnceLock::new();
 static SLOTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 static WAITING_SLOTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+static SLOT_WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 fn jobs() -> &'static Mutex<HashMap<String, (String, String, watch::Sender<bool>)>> {
     JOBS.get_or_init(Default::default)
 }
@@ -35,6 +36,9 @@ impl Drop for Slot {
                 *n = n.saturating_sub(1);
             }
         }
+        SLOT_WAKE
+            .get_or_init(tokio::sync::Notify::new)
+            .notify_waiters();
     }
 }
 struct SlotWaiter(String);
@@ -140,6 +144,7 @@ async fn slot(
     abort: &mut watch::Receiver<bool>,
 ) -> Result<Slot, String> {
     let mut waiting = None;
+    let slot_wake = SLOT_WAKE.get_or_init(tokio::sync::Notify::new);
     loop {
         if *abort.borrow() {
             return Err("cancelled：已停止，未启动调用".into());
@@ -147,6 +152,9 @@ async fn slot(
         if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
             return Err("timeout：节点执行截止时间已到，未取得并发槽".into());
         }
+        let notified = slot_wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         let available = with_conn(|conn| {
             let status: String = conn
                 .query_row(
@@ -168,7 +176,11 @@ async fn slot(
             waiting = Some(SlotWaiter::new(&node.id)?);
             with_conn(|conn| update_slot_reason(conn, pid, rid, node))?;
         }
-        tokio::select! {_=tokio::time::sleep(Duration::from_millis(100))=>{},_=abort.changed()=>{}}
+        tokio::select! {
+            _ = &mut notified => {},
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {},
+            _ = abort.changed() => {},
+        }
     }
 }
 pub fn stop(pid: &str, run_id: Option<&str>) {
@@ -272,6 +284,7 @@ pub fn launch(app: &tauri::AppHandle, detail: &RunDetail, node: &NodeRun) {
             "orchestration-changed",
             json!({"projectId":detail.summary.project_id,"runId":detail.summary.id}),
         );
+        super::scheduler::notify();
     });
 }
 
@@ -1176,73 +1189,125 @@ async fn call_frozen_fact_groups(
             return Err(diagnostic.to_owned());
         }
     }
-    for (index, reason) in groups {
+    let batch_width = parallelism.clamp(1, 8);
+    for chunk in groups.chunks(batch_width) {
         scan_authorize(detail, node, *abort.borrow())?;
-        let original = &task.prompts()[index];
-        let prompt = if repair.is_some() {
-            frozen_retry_prompt(original, &reason)
+        let batch_calls = if chunk.len() == 1 {
+            let (index, ref reason) = chunk[0];
+            let original = &task.prompts()[index];
+            let prompt = if repair.is_some() {
+                frozen_retry_prompt(original, reason)
+            } else {
+                original.clone()
+            };
+            let call = call_cli(
+                app,
+                pid,
+                rid,
+                node,
+                &format!("{key_prefix}-{}", index + 1),
+                &config,
+                &prompt,
+                "",
+                true,
+                None,
+                parallelism,
+                Some(deadline),
+                abort.clone(),
+            )
+            .await;
+            vec![(index, call)]
         } else {
-            original.clone()
+            let mut set = tokio::task::JoinSet::new();
+            for &(index, ref reason) in chunk {
+                let original = &task.prompts()[index];
+                let prompt = if repair.is_some() {
+                    frozen_retry_prompt(original, reason)
+                } else {
+                    original.clone()
+                };
+                let app = app.clone();
+                let pid = pid.clone();
+                let rid = rid.clone();
+                let node = node.clone();
+                let key = format!("{key_prefix}-{}", index + 1);
+                let config = config.clone();
+                let abort = abort.clone();
+                set.spawn(async move {
+                    let res = call_cli(
+                        &app,
+                        &pid,
+                        &rid,
+                        &node,
+                        &key,
+                        &config,
+                        &prompt,
+                        "",
+                        true,
+                        None,
+                        parallelism,
+                        Some(deadline),
+                        abort,
+                    )
+                    .await;
+                    (index, res)
+                });
+            }
+            let mut collected = Vec::with_capacity(chunk.len());
+            while let Some(joined) = set.join_next().await {
+                let (index, res) = joined
+                    .map_err(|_| "exec_failed：逆向取证并发任务意外中断".to_string())?;
+                collected.push((index, res));
+            }
+            collected.sort_by_key(|(index, _)| *index);
+            collected
         };
-        let call = call_cli(
-            app,
-            pid,
-            rid,
-            node,
-            &format!("{key_prefix}-{}", index + 1),
-            &config,
-            &prompt,
-            "",
-            true,
-            None,
-            parallelism,
-            Some(deadline),
-            abort.clone(),
-        )
-        .await;
-        match call {
-            Ok(call) => {
-                aggregate.add(&call.usage);
-                claim = call.claim.or(claim);
-                if let Some(error) = call.failure {
-                    if error.starts_with("cancelled") || error.contains("SOURCE_SCOPE_CHANGED") {
+        for (index, call) in batch_calls {
+            match call {
+                Ok(call) => {
+                    aggregate.add(&call.usage);
+                    claim = call.claim.or(claim);
+                    if let Some(error) = call.failure {
+                        if error.starts_with("cancelled") || error.contains("SOURCE_SCOPE_CHANGED")
+                        {
+                            return Err(error);
+                        }
+                        scan_authorize(detail, node, *abort.borrow())?;
+                        if !continue_after_group_failure {
+                            return Err(error);
+                        }
+                        responses[index] = task.unresolved_response(index, &safe_error(&error))?;
+                    } else {
+                        if let Some(context) = checkpoint_context.as_ref() {
+                            scan_authorize(detail, node, *abort.borrow())?;
+                            if task.validate_response(index, &call.text).is_ok() {
+                                with_conn(|conn| {
+                                    persist_fact_group_checkpoint(
+                                        conn,
+                                        detail,
+                                        node,
+                                        task,
+                                        context,
+                                        index,
+                                        &call.text,
+                                        &call.usage,
+                                    )
+                                })?;
+                            }
+                        }
+                        responses[index] = call.text;
+                    }
+                }
+                Err(error) => {
+                    if !continue_after_group_failure
+                        || error.starts_with("cancelled")
+                        || error.contains("SOURCE_SCOPE_CHANGED")
+                    {
                         return Err(error);
                     }
                     scan_authorize(detail, node, *abort.borrow())?;
-                    if !continue_after_group_failure {
-                        return Err(error);
-                    }
                     responses[index] = task.unresolved_response(index, &safe_error(&error))?;
-                } else {
-                    if let Some(context) = checkpoint_context.as_ref() {
-                        scan_authorize(detail, node, *abort.borrow())?;
-                        if task.validate_response(index, &call.text).is_ok() {
-                            with_conn(|conn| {
-                                persist_fact_group_checkpoint(
-                                    conn,
-                                    detail,
-                                    node,
-                                    task,
-                                    context,
-                                    index,
-                                    &call.text,
-                                    &call.usage,
-                                )
-                            })?;
-                        }
-                    }
-                    responses[index] = call.text;
                 }
-            }
-            Err(error) => {
-                if !continue_after_group_failure
-                    || error.starts_with("cancelled")
-                    || error.contains("SOURCE_SCOPE_CHANGED")
-                {
-                    return Err(error);
-                }
-                scan_authorize(detail, node, *abort.borrow())?;
-                responses[index] = task.unresolved_response(index, &safe_error(&error))?;
             }
         }
     }
@@ -3488,7 +3553,14 @@ async fn execute_node(
             // 验收一启动就绑定 roundNo/roundId、快照与候选哈希，技术失败时复用当前轮。
             run::ensure_acceptance_launch(conn, pid, rid, node)?;
         }
-        let snapshots = if official_reverse || detail.definition.uses_project_source() {
+        let has_req_source = !detail.definition.is_reverse()
+            && start_config(&detail.definition)
+                .get("requirementSource")
+                .is_some_and(Value::is_object);
+        let snapshots = if official_reverse
+            || detail.definition.uses_project_source()
+            || has_req_source
+        {
             run::input_snapshots(conn, &current)?
         } else {
             Value::Null
@@ -3570,7 +3642,52 @@ async fn execute_node(
             sources,
         )?
     } else {
-        run::referenced_input(&project_root, rid, sources)?
+        run::referenced_input_enriched(&project_root, None, rid, sources)?
+    };
+    let requirement_context_notice = if !detail.definition.is_reverse()
+        && snapshots
+            .get("__requirementContext")
+            .is_some_and(Value::is_object)
+    {
+        if let Ok(Some(context_rel_path)) =
+            super::actions::materialize_requirement_context_file(&root, rid, &snapshots)
+        {
+            let ctx = &snapshots["__requirementContext"];
+            let doc_lines: Vec<String> = ctx["documents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|doc| {
+                    let path = doc["path"].as_str()?;
+                    let role = doc["role"].as_str().unwrap_or("doc");
+                    let title = doc["title"].as_str().unwrap_or("");
+                    let acs = doc["acceptanceCriteriaIds"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    if !acs.is_empty() {
+                        Some(format!("- [{role}] {path} ({title}) — AC: {acs}"))
+                    } else if !title.is_empty() {
+                        Some(format!("- [{role}] {path} ({title})"))
+                    } else {
+                        Some(format!("- [{role}] {path}"))
+                    }
+                })
+                .collect();
+            Some(format!(
+                "关联需求与设计上下文索引（相对项目工作目录）：{context_rel_path}\n关联 Story/PRD/LLD/UI/DB 清单：\n{}",
+                doc_lines.join("\n")
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
     };
     let mut review_baseline = None;
     let baseline_handoff = if node.node_id == "extract"
@@ -3651,14 +3768,58 @@ async fn execute_node(
     }
     if !partition_review && reverse_v5_fact_task.is_none() && reverse_candidate.is_none() {
         input = configured_node_input(node, &input)?;
+        if let Some(req_notice) = &requirement_context_notice {
+            if review_manifest.is_none() {
+                input = if input.is_empty() {
+                    req_notice.clone()
+                } else {
+                    format!("{input}\n\n{req_notice}")
+                };
+            }
+        }
         if node.kind != "review" {
             let index = if execution_root.is_some() && !frozen_stage {
-                "memory/index.json"
+                "memory/index.json".to_owned()
+            } else if execution_root.is_none() && !detail.definition.is_reverse() {
+                let _ = super::run_memory::ensure(&project_root, rid);
+                format!(".nestcraft/orchestration-runs/{rid}/memory/index.json")
             } else {
-                ""
+                String::new()
             };
             if !index.is_empty() && reverse_v5_fact_task.is_none() && reverse_candidate.is_none() {
                 input = format!("{input}\n\n运行记忆索引（相对本工作区）：{index}");
+            }
+            if execution_root.is_none()
+                && !detail.definition.is_reverse()
+                && review_manifest.is_none()
+            {
+                let rel_dir = std::path::PathBuf::from(".nestcraft/orchestration-runs").join(rid);
+                if let Ok(run_dir) = files::ensure_directory(&project_root, &rel_dir) {
+                    let map_file = run_dir.join("repo-map.md");
+                    let ready = if map_file.is_file() {
+                        true
+                    } else if let Ok(rm) = super::repomap::build_from_root(
+                        &project_root,
+                        &super::repomap::BuildOptions::default(),
+                    ) {
+                        if !rm.files.is_empty() {
+                            let md = super::repomap::render_markdown_map(
+                                &rm,
+                                super::repomap::DEFAULT_MAX_MAP_BYTES,
+                            );
+                            super::run_memory::write_atomic(&map_file, &md).is_ok()
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if ready {
+                        input = format!(
+                            "{input}\n仓库架构符号与跨端 IPC 骨架图（PageRank 核心度排序，可优先阅读以减少全仓盲搜）：.nestcraft/orchestration-runs/{rid}/repo-map.md"
+                        );
+                    }
+                }
             }
         }
     } else if reverse_v5_fact_task.is_some() || reverse_candidate.is_some() {
@@ -3884,7 +4045,12 @@ async fn execute_node(
                 .filter(|task| task.requires_model())
             {
                 node_started_at = with_conn(|conn| {
-                    frozen_fact_node_started(conn, pid, rid, node, *abort.borrow())
+                    let authoritative = run::get(conn, pid, rid)?
+                        .nodes
+                        .into_iter()
+                        .find(|active| active.id == node.id && active.attempt == node.attempt)
+                        .unwrap_or_else(|| node.clone());
+                    frozen_fact_node_started(conn, pid, rid, &authoritative, *abort.borrow())
                 })?;
                 deadline_at = node_started_at.saturating_add((timeout_secs * 1000) as i64);
                 deadline = tokio::time::Instant::now()
@@ -5177,8 +5343,21 @@ fn acp_scope_approval(params: &Value, allowed: &[String]) -> bool {
             || (title != wrapped && native_name != wrapped && native_name != "use_tool") { return false; }
         wrapped
     } else { native_name };
-    allowed.iter().any(|name| effective == name || effective == name.trim_start_matches("mcp__")
-        || effective == name.trim_start_matches("mcp__").replace("__", "_") || effective == name.replace("__", "_"))
+    allowed.iter().any(|name| {
+        if let Some(prefix) = name.strip_suffix('*') {
+            let stripped = prefix.trim_start_matches("mcp__");
+            let underscored = stripped.replace("__", "_");
+            let full_underscored = prefix.replace("__", "_");
+            return effective.starts_with(prefix)
+                || effective.starts_with(stripped)
+                || effective.starts_with(&underscored)
+                || effective.starts_with(&full_underscored);
+        }
+        effective == name
+            || effective == name.trim_start_matches("mcp__")
+            || effective == name.trim_start_matches("mcp__").replace("__", "_")
+            || effective == name.replace("__", "_")
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5203,6 +5382,9 @@ async fn process_acp(
     let scratch = if review_only { Some(Scratch::new("review-acp")?) } else { None };
     let cwd = scratch.as_ref().map(|scratch| scratch.0.clone()).unwrap_or(files::root(root)?);
     let readonly = review_only || config["readOnly"] == true || super::executors::permission(config) == Some("plan");
+    let reverse_source_acp = !review_only
+        && (!cfg_str(config, "reverseContract", "").is_empty()
+            || !cfg_str(config, "reverseOutput", "").is_empty());
     let requires_write_approval = !readonly && !matches!(super::executors::permission(config), Some("agent" | "full"));
     let mut platform_names: Vec<String> = Vec::new();
     let files_gateway = if review_only {
@@ -5277,12 +5459,20 @@ async fn process_acp(
         });
         Some(transport::start_scoped(abort.clone(), deadline, check, dispatch)?)
     };
-    let (servers, patterns) = if let Some(gateway) = review_gateway {
+    let (mut servers, mut patterns) = if let Some(gateway) = review_gateway {
         (vec![acp_mcp_server("nc-review", gateway.url(), gateway.token())?], vec!["mcp__nc-review__*".to_owned()])
     } else if let Some(gateway) = &files_gateway {
         (vec![acp_mcp_server("nc-execution", gateway.url(), gateway.token())?], vec!["mcp__nc-execution__*".to_owned()])
     } else { (vec![], vec![]) };
-    let allowed_tools: Vec<String> = if review_gateway.is_some() {
+    let mut user_mcp_wildcards: Vec<String> = Vec::new();
+    if !review_only && !reverse_source_acp && review_gateway.is_none() {
+        let (extra_servers, extra_patterns, extra_wildcards) =
+            crate::commands::dispatch::prepare_orchestration_acp_user_mcp(app, cli == "grok");
+        servers.extend(extra_servers);
+        patterns.extend(extra_patterns);
+        user_mcp_wildcards = extra_wildcards;
+    }
+    let mut allowed_tools: Vec<String> = if review_gateway.is_some() {
         transport::TOOLS.iter().map(|tool| format!("mcp__nc-review__{tool}")).collect()
     } else if !review_only {
         let mut names: Vec<String> = super::EXECUTION_FILE_TOOLS.iter().map(|tool| format!("mcp__nc-execution__{tool}")).collect();
@@ -5291,6 +5481,9 @@ async fn process_acp(
         }
         names
     } else { vec![] };
+    for wildcard in &user_mcp_wildcards {
+        allowed_tools.push(format!("mcp__{wildcard}"));
+    }
     let api_tools: BTreeSet<String> = allowed_tools.iter().flat_map(|name| [
         name.clone(), name.trim_start_matches("mcp__").replace("__", "_"), name.replace("__", "_"),
         name.trim_start_matches("mcp__").to_owned(),
@@ -5340,7 +5533,15 @@ async fn process_acp(
         crate::commands::dispatch::isolate_grok_for_task(&mut dispatch,&profile.0)?;
         let (upstream, credential) = crate::commands::dispatch::grok_task_endpoint(&dispatch)?;
         let api = crate::commands::dispatch::grok_task_api(&dispatch)?;
-        let policy = super::tool_policy_gateway::start(&upstream, &credential, api, api_tools, deadline, abort.clone())?;
+        let policy = super::tool_policy_gateway::start_with_headers(
+            &upstream,
+            &credential,
+            api,
+            api_tools,
+            dispatch.custom_headers.clone(),
+            deadline,
+            abort.clone(),
+        )?;
         crate::commands::dispatch::bind_grok_task_endpoint(&mut dispatch, policy.base_url(), policy.token())?;
         crate::commands::dispatch::configure_grok_task_mcp(&mut dispatch, &servers)?;
         let mut child = crate::commands::chat::spawn_cli_scoped(cli,model,effort,Some(cwd.to_string_lossy().as_ref()),Some(&dispatch),
@@ -5430,9 +5631,11 @@ async fn process(
             Some(app),
         )?
     } else {
-        crate::commands::dispatch::resolve_orchestration_provider_config(
+        let mut cfg = crate::commands::dispatch::resolve_orchestration_provider_config(
             cli, call_id, &abort, provider, model, effort, &data, app,
-        )?
+        )?;
+        crate::commands::dispatch::attach_orchestration_user_mcp(app, cli, &mut cfg)?;
+        cfg
     };
     let scratch = if review_only {
         let scratch = Scratch::new("review")?;

@@ -119,40 +119,37 @@ fn resolve_project_icon(raw: Option<Option<&str>>) -> Result<Option<Option<Strin
 
 #[tauri::command]
 pub fn list_projects() -> Result<Vec<Project>, String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let mut stmt = conn
-        .prepare("SELECT id, name, type, rootUri, icon, iconColor, createdAt, updatedAt, owner, description, tagsJson FROM project ORDER BY updatedAt DESC")
-        .map_err(|e| e.to_string())?;
-    let mut projects: Vec<Project> = stmt
-        .query_map([], |r| {
-            let tags_json: String = r.get(10)?;
-            Ok(Project {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                kind: r.get(2)?,
-                root_uri: r.get(3)?,
-                icon: r.get(4)?,
-                icon_color: r.get(5)?,
-                created_at: r.get(6)?,
-                updated_at: r.get(7)?,
-                owner: r.get(8)?,
-                description: r.get(9)?,
-                tags: parse_tags(&tags_json),
-                story_total: 0,
-                story_done: 0,
-                running_count: 0,
+    db::with_read_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT id, name, type, rootUri, icon, iconColor, createdAt, updatedAt, owner, description, tagsJson FROM project ORDER BY updatedAt DESC")
+            .map_err(|e| e.to_string())?;
+        let mut projects: Vec<Project> = stmt
+            .query_map([], |r| {
+                let tags_json: String = r.get(10)?;
+                Ok(Project {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
+                    root_uri: r.get(3)?,
+                    icon: r.get(4)?,
+                    icon_color: r.get(5)?,
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                    owner: r.get(8)?,
+                    description: r.get(9)?,
+                    tags: parse_tags(&tags_json),
+                    story_total: 0,
+                    story_done: 0,
+                    running_count: 0,
+                })
             })
-        })
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| r.ok())
-        .collect();
-    // CR-072：派生只读统计——需求故事完成/总数、活跃运行数（表不存在时按 0，不新增存储）。
-    // CR-163：原实现对每个项目各发 2 条 COUNT(*)（共 2N 条 SQL，且逐条重新编译语句）。
-    // 改为两条聚合子查询按 projectId 一次取回；顺带修正完成口径——正式需求表单写入的是
-    // 中文「已完成」，仅匹配 'completed' 会让真实项目的进度恒为 0。
-    attach_project_stats(conn, &mut projects);
-    Ok(projects)
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        // CR-072 / CR-163 / CR-165：在只读连接池上一次性聚合需求完成进度与活跃任务数。
+        attach_project_stats(conn, &mut projects);
+        Ok(projects)
+    })
 }
 
 /// CR-163：一次性装配「需求故事进度 + 活跃运行数」，避免逐项目 N+1 查询。
@@ -520,8 +517,12 @@ pub async fn read_requirements_ipc(project_id: String) -> Result<Vec<Requirement
 
 /// 读取任意文档正文（需求详情/预览）。
 #[tauri::command]
-pub fn read_doc(source_uri: String) -> Result<String, String> {
-    std::fs::read_to_string(&source_uri).map_err(|e| format!("读取失败：{}", e))
+pub async fn read_doc(source_uri: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::read_to_string(&source_uri).map_err(|e| format!("读取失败：{}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 原子写文档：先写临时文件再替换（ADR-001 一致性要求）。

@@ -33,3 +33,9 @@ parent: FEAT-026
 - 用户决定：个人通用(global)／项目隔离(project:<id>)，个人需要进入个人记忆库。不得默认全scope给AI。
 - 实现：分类路由与可信ctx；个人文件和索引镜像；三页签单scope和编辑/删除同步；既有project记录不自动提升个人。
 - UI准入（109适用）：UI-FEAT-026-v2，唯一入口 memory-scopes，设计先于代码；UI-SCROLL-001 v1 700ms沿用列表/画像/textarea。设计与实际组件截图均已查看；整个壳层/真实WebView2像素一致不作通过。
+
+## CR-167 三层抽取门禁与跨层迁移增量（2026-12-18）
+
+- 依据用户明确授权完成 `merge_routed_with_session` 三层分流与防污门禁、`move_item_scope` 跨层晋升/降级及 `delete_by_scope`、`tier_overview`。
+- 验收标准映射：[CR-167](../../PRD/CR-167-AI会话三层记忆架构与知识库去污优化.md) `AC-CR167-02`、`AC-CR167-03`。
+- 验证结果：`cargo check --lib` exit 0，Rust 记忆单测 28/28 通过（含 `three_tier_extraction_gates_personal_and_promotes_session_cleanly`）。详见 [REPORT-CR167](../../Test/REPORT-CR167-AI会话三层记忆架构与界面优化验证.md)。状态：**待验收**。

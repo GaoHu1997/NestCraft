@@ -72,6 +72,13 @@ pub struct HostKeyChallenge {
 }
 
 pub fn migrate(conn: &Connection) -> Result<(), String> {
+    if let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT count(*) FROM sqlite_master WHERE name IN ('ssh_host_trust','ssh_host_key_challenge','ssh_host_key_challenge_target')",
+    ) {
+        if let Ok(3i64) = stmt.query_row([], |r| r.get(0)) {
+            return Ok(());
+        }
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS ssh_host_trust (
             targetKey TEXT PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL,

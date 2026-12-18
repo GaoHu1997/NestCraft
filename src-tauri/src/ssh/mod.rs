@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::MutexGuard as AsyncMutexGuard;
 
@@ -19,11 +20,21 @@ pub mod trust;
 const LOCK_WAIT_MS: u64 = 3_000;
 const CHANNEL_OPEN_MS: u64 = 8_000;
 const CHANNEL_SETUP_MS: u64 = 8_000;
+/// 正式建连（TCP + SSH KEX + 认证）总预算（秒）：防止目标 IP 黑洞无限挂起。
+const CONNECT_TIMEOUT_SECS: u64 = 12;
 /// 终端输入必须最快失败并提示重试，不能等成“按键丢失”。
 const TERM_WRITE_WAIT_MS: u64 = 3_000;
 /// SFTP 单次目录读取／文件读取的上限：超时即丢弃该通道（相当于取消），
 /// 让界面拿到可重试错误而不是无限加载。预算为暂定值，需实测后复核。
 const SFTP_OP_MS: u64 = 30_000;
+/// SFTP 目录列表中对单个软链目标 stat 的超时预算（毫秒）。
+const SFTP_SYMLINK_STAT_MS: u64 = 5_000;
+/// SFTP 文本文件预览流式读取上限（字节）：覆盖前端 100K UTF-16 字符（UTF-8 最多 ~300KB）且防止大文件 OOM。
+const SFTP_READ_MAX_BYTES: usize = 320 * 1024;
+/// SFTP 二进制特征嗅探窗口（前 8KB 含 NUL 字节视为二进制文件）。
+const SFTP_BINARY_SNIFF_BYTES: usize = 8 * 1024;
+/// 单次 exec 命令输出捕获上限（2 MiB），防止 `cat huge.log` 撑爆内存与 SQLite。
+const EXEC_OUTPUT_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub struct SshHandler {
     session_open: Arc<AtomicBool>,
@@ -61,6 +72,7 @@ pub struct SshConnection {
     trust_revision: String,
     session_open: Arc<AtomicBool>,
     revoked: Arc<AtomicBool>,
+    sftp: AsyncMutex<Option<Arc<russh_sftp::client::SftpSession>>>,
 }
 
 impl SshConnection {
@@ -113,9 +125,17 @@ static CONNECTIONS: Mutex<BTreeMap<String, ConnectionSlot>> = Mutex::new(BTreeMa
 /// 终端会话：termId -> Channel（读取任务持有；写入走 handle.data）
 static TERMS: Mutex<BTreeMap<String, TermSession>> = Mutex::new(BTreeMap::new());
 
+/// CR-165：发往终端读取协程的控制消息，由持有 `russh::Channel` 的协程直接发送原生 `window_change` 与 `eof/close`。
+pub enum TermControl {
+    Resize(u32, u32),
+    Close,
+}
+
 pub struct TermSession {
     pub host_id: String,
     pub channel_id: russh::ChannelId,
+    pub conn: Arc<SshConnection>,
+    pub control_tx: tokio::sync::mpsc::UnboundedSender<TermControl>,
     pub closed: bool,
 }
 
@@ -158,8 +178,20 @@ pub async fn connect(
         keepalive_max: 4,
         ..Default::default()
     });
-    let connection =
-        open_connection(config, host, port, username, auth, expected_fingerprint).await?;
+    let connection = match tokio::time::timeout(
+        Duration::from_secs(CONNECT_TIMEOUT_SECS),
+        open_connection(config, host, port, username, auth, expected_fingerprint),
+    )
+    .await
+    {
+        Ok(Ok(conn)) => conn,
+        Ok(Err(err)) => return Err(err),
+        Err(_) => {
+            return Err(format!(
+                "SSH 连接超时（{CONNECT_TIMEOUT_SECS}s）：{host}:{port}"
+            ))
+        }
+    };
     if !connection.is_open() {
         return Err("SSH 连接在认证后已关闭".into());
     }
@@ -221,6 +253,7 @@ async fn open_connection(
         trust_revision: "legacy".into(),
         session_open,
         revoked: Arc::new(AtomicBool::new(false)),
+        sftp: AsyncMutex::new(None),
     })
 }
 
@@ -323,6 +356,11 @@ fn parse_os_name(output: &str) -> String {
 
 /// 一次性连接的断开：锁等待与发送都限时，任何失败都忽略。
 async fn best_effort_disconnect(conn: &SshConnection) {
+    if let Ok(mut sftp_guard) = lock_with_timeout(&conn.sftp, "关闭 SFTP", LOCK_WAIT_MS).await {
+        if let Some(sftp) = sftp_guard.take() {
+            let _ = tokio::time::timeout(Duration::from_millis(LOCK_WAIT_MS), sftp.close()).await;
+        }
+    }
     if let Ok(handle) = lock_conn(conn, "断开连接", LOCK_WAIT_MS).await {
         let _ = tokio::time::timeout(
             Duration::from_millis(LOCK_WAIT_MS),
@@ -333,6 +371,20 @@ async fn best_effort_disconnect(conn: &SshConnection) {
 }
 
 pub async fn disconnect(host_id: &str) {
+    let orphan_terms: Vec<TermSession> = {
+        let mut terms = TERMS.lock().unwrap();
+        let keys: Vec<String> = terms
+            .iter()
+            .filter(|(_, t)| t.host_id == host_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        keys.into_iter()
+            .filter_map(|k| terms.remove(&k))
+            .collect()
+    };
+    for term in orphan_terms {
+        let _ = term.control_tx.send(TermControl::Close);
+    }
     let conn = {
         let mut slots = CONNECTIONS.lock().unwrap();
         let slot = slots.entry(host_id.to_string()).or_default();
@@ -469,7 +521,7 @@ async fn open_channel(conn: &SshConnection, stage: &str) -> Result<ClientChannel
 
 /// 打开交互 shell 终端：返回 termId；输出通过回调推送。
 pub async fn open_terminal(
-    conn: &SshConnection,
+    conn: &Arc<SshConnection>,
     host_id: &str,
     cols: u32,
     rows: u32,
@@ -494,10 +546,13 @@ pub async fn open_terminal(
     .map_err(|e| format!("终端：启动 shell 失败：{e}"))?;
     let channel_id = channel.id();
     let term_id = crate::models::new_id("term");
+    let (control_tx, mut control_rx) = tokio::sync::mpsc::unbounded_channel::<TermControl>();
     TERMS.lock().unwrap().insert(
         term_id.clone(),
         TermSession {
             channel_id,
+            conn: conn.clone(),
+            control_tx,
             closed: false,
             host_id: host_id.to_string(),
         },
@@ -505,57 +560,77 @@ pub async fn open_terminal(
     let tid = term_id.clone();
     tokio::spawn(async move {
         loop {
-            match channel.wait().await {
-                Some(russh::ChannelMsg::Data { ref data }) => {
-                    on_data(decode_bytes(data));
-                }
-                Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
-                    on_data(decode_bytes(data));
-                }
-                Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
-                    on_data(format!("\r\n[进程退出，状态码 {}]\r\n", exit_status));
-                }
-                Some(russh::ChannelMsg::Close) | None => {
-                    if let Some(t) = TERMS.lock().unwrap().get_mut(&tid) {
-                        t.closed = true;
+            tokio::select! {
+                biased;
+                ctrl = control_rx.recv() => {
+                    match ctrl {
+                        Some(TermControl::Resize(c, r)) => {
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(TERM_WRITE_WAIT_MS),
+                                channel.window_change(c, r, 0, 0),
+                            )
+                            .await;
+                        }
+                        Some(TermControl::Close) | None => {
+                            let _ = tokio::time::timeout(Duration::from_millis(1500), channel.eof()).await;
+                            let _ = tokio::time::timeout(Duration::from_millis(1500), channel.close()).await;
+                            break;
+                        }
                     }
-                    on_exit(tid.clone());
-                    break;
                 }
-                _ => {}
+                msg = channel.wait() => {
+                    match msg {
+                        Some(russh::ChannelMsg::Data { ref data }) => {
+                            on_data(decode_bytes(data));
+                        }
+                        Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
+                            on_data(decode_bytes(data));
+                        }
+                        Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
+                            on_data(format!("\r\n[进程退出，状态码 {}]\r\n", exit_status));
+                        }
+                        Some(russh::ChannelMsg::Close) | None => {
+                            if let Some(t) = TERMS.lock().unwrap().get_mut(&tid) {
+                                t.closed = true;
+                            }
+                            on_exit(tid.clone());
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     });
     Ok(term_id)
 }
 
-/// 向终端写入输入。
-pub async fn term_write(
+fn active_term_session(
     host_id: &str,
-    username: &str,
-    host: &str,
-    port: u16,
     term_id: &str,
-    data: &str,
-) -> Result<(), String> {
-    let trusted = trust::required_global(&trust::HostKeyTarget::new(host, port, username)?)?;
-    let conn = get_connection(
-        host_id,
-        username,
-        host,
-        port,
-        &trusted.fingerprint,
-        &trusted.revision,
-    )
-    .ok_or("连接已断开")?;
-    let channel_id = {
-        let terms = TERMS.lock().unwrap();
+) -> Result<(Arc<SshConnection>, russh::ChannelId), String> {
+    let (conn, channel_id) = {
+        let terms = TERMS.lock().map_err(|_| "终端会话表不可用")?;
         let t = terms.get(term_id).ok_or("终端不存在")?;
         if t.closed || t.host_id != host_id {
             return Err("终端已关闭".into());
         }
-        t.channel_id
+        (t.conn.clone(), t.channel_id)
     };
+    conn.ensure_active()?;
+    if !conn.is_open() {
+        return Err("连接已断开".into());
+    }
+    Ok((conn, channel_id))
+}
+
+/// 向终端写入输入。
+pub async fn term_write(
+    host_id: &str,
+    term_id: &str,
+    data: &str,
+) -> Result<(), String> {
+    let (conn, channel_id) = active_term_session(host_id, term_id)?;
     let handle = lock_conn(&conn, "终端输入", TERM_WRITE_WAIT_MS).await?;
     tokio::time::timeout(
         Duration::from_millis(TERM_WRITE_WAIT_MS),
@@ -568,27 +643,32 @@ pub async fn term_write(
 
 pub async fn term_resize(
     host_id: &str,
-    username: &str,
-    host: &str,
-    port: u16,
     term_id: &str,
     cols: u32,
     rows: u32,
 ) -> Result<(), String> {
-    // 通道窗口变更通过 shell 输入 stty 实现（避免与读取任务争锁）
-    term_write(
-        host_id,
-        username,
-        host,
-        port,
-        term_id,
-        &format!("stty cols {} rows {}\n", cols, rows),
-    )
-    .await
+    let (conn, control_tx) = {
+        let terms = TERMS.lock().map_err(|_| "终端会话表不可用")?;
+        let t = terms.get(term_id).ok_or("终端不存在")?;
+        if t.closed || t.host_id != host_id {
+            return Err("终端已关闭".into());
+        }
+        (t.conn.clone(), t.control_tx.clone())
+    };
+    conn.ensure_active()?;
+    if !conn.is_open() {
+        return Err("连接已断开".into());
+    }
+    control_tx
+        .send(TermControl::Resize(cols, rows))
+        .map_err(|_| "终端窗口调整失败：终端通道已关闭".to_string())
 }
 
 pub fn close_terminal(term_id: &str) {
-    TERMS.lock().unwrap().remove(term_id);
+    let removed = TERMS.lock().unwrap().remove(term_id);
+    if let Some(session) = removed {
+        let _ = session.control_tx.send(TermControl::Close);
+    }
 }
 
 /// 执行单条命令并收集输出（每次独立 channel）。
@@ -609,6 +689,7 @@ pub async fn exec_command(
     .map_err(|_| format!("命令执行：提交命令超时（{CHANNEL_SETUP_MS}ms）"))?
     .map_err(|e| format!("命令执行：提交命令失败：{e}"))?;
     let mut out = Vec::new();
+    let mut truncated = false;
     let mut code = None;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
     loop {
@@ -616,9 +697,17 @@ pub async fn exec_command(
         match msg {
             Err(_) => return Err("命令执行超时".into()),
             Ok(None) => break,
-            Ok(Some(russh::ChannelMsg::Data { ref data })) => out.extend_from_slice(data),
-            Ok(Some(russh::ChannelMsg::ExtendedData { ref data, .. })) => {
-                out.extend_from_slice(data)
+            Ok(Some(russh::ChannelMsg::Data { ref data }))
+            | Ok(Some(russh::ChannelMsg::ExtendedData { ref data, .. })) => {
+                if !truncated {
+                    let remaining = EXEC_OUTPUT_MAX_BYTES.saturating_sub(out.len());
+                    if data.len() <= remaining {
+                        out.extend_from_slice(data);
+                    } else {
+                        out.extend_from_slice(&data[..remaining]);
+                        truncated = true;
+                    }
+                }
             }
             Ok(Some(russh::ChannelMsg::ExitStatus { exit_status })) => {
                 code = Some(exit_status as i32)
@@ -628,15 +717,44 @@ pub async fn exec_command(
         }
     }
     let code = code.ok_or("SSH 命令通道已关闭，未收到退出状态")?;
-    Ok((decode_bytes(&out), code))
+    let mut decoded = decode_possibly_truncated_bytes(&out, truncated);
+    if truncated {
+        decoded.push_str("\n...[输出已截断]");
+    }
+    Ok((decoded, code))
 }
 
-/// SFTP 列目录。
-pub async fn sftp_list(
+/// 规范化拼接远端 SFTP 子路径，避免根目录或末尾斜杠产生 `//etc`。
+pub(crate) fn join_remote_path(parent: &str, name: &str) -> String {
+    let trimmed = parent.trim();
+    let base = if trimmed.is_empty() || trimmed == "/" {
+        ""
+    } else {
+        trimmed.trim_end_matches('/')
+    };
+    let child = name.trim_start_matches('/');
+    format!("{base}/{child}")
+}
+
+fn normalize_remote_dir(path: &str) -> &str {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        "/"
+    } else {
+        let stripped = trimmed.trim_end_matches('/');
+        if stripped.is_empty() {
+            "/"
+        } else {
+            stripped
+        }
+    }
+}
+
+async fn open_sftp_session(
     conn: &SshConnection,
-    path: &str,
-) -> Result<Vec<(String, bool, u64)>, String> {
-    let channel = open_channel(conn, "SFTP 目录").await?;
+    stage: &str,
+) -> Result<Arc<russh_sftp::client::SftpSession>, String> {
+    let channel = open_channel(conn, stage).await?;
     tokio::time::timeout(
         Duration::from_millis(CHANNEL_SETUP_MS),
         channel.request_subsystem(true, "sftp"),
@@ -652,53 +770,192 @@ pub async fn sftp_list(
     .await
     .map_err(|_| format!("SFTP：初始化超时（{CHANNEL_SETUP_MS}ms）"))?
     .map_err(|e| format!("SFTP 初始化失败：{}", e))?;
-    let entries = tokio::time::timeout(Duration::from_millis(SFTP_OP_MS), sftp.read_dir(path))
-        .await
-        .map_err(|_| format!("读取目录超时（{}ms），此请求已取消，请重试", SFTP_OP_MS))?
-        .map_err(|e| format!("读取目录失败：{}", e))?;
-    let mut out = Vec::new();
-    for ent in entries {
-        let name = ent.file_name();
-        if name == "." || name == ".." {
-            continue;
-        }
-        let meta = ent.metadata();
-        let is_dir = meta.is_dir();
-        let size = meta.size.unwrap_or(0);
-        out.push((name, is_dir, size));
-    }
-    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    Ok(out)
+    Ok(Arc::new(sftp))
 }
 
-/// SFTP 读文件（UTF-8）。
+/// 获取或建立该连接上长驻复用的 SftpSession，返回 `(session, is_fresh)`。
+async fn get_or_init_sftp(
+    conn: &SshConnection,
+    stage: &str,
+) -> Result<(Arc<russh_sftp::client::SftpSession>, bool), String> {
+    conn.ensure_active()?;
+    if !conn.is_open() {
+        return Err(format!("{stage}：SSH连接已断开或撤销"));
+    }
+    let mut guard = lock_with_timeout(&conn.sftp, stage, CHANNEL_OPEN_MS + CHANNEL_SETUP_MS).await?;
+    conn.ensure_active()?;
+    if !conn.is_open() {
+        *guard = None;
+        return Err(format!("{stage}：SSH连接已断开或撤销"));
+    }
+    if let Some(existing) = guard.as_ref() {
+        return Ok((existing.clone(), false));
+    }
+    let created = open_sftp_session(conn, stage).await?;
+    *guard = Some(created.clone());
+    Ok((created, true))
+}
+
+async fn evict_cached_sftp(
+    conn: &SshConnection,
+    failed: &Arc<russh_sftp::client::SftpSession>,
+) {
+    if let Ok(mut guard) = lock_with_timeout(&conn.sftp, "清理失效 SFTP", LOCK_WAIT_MS).await {
+        if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, failed)) {
+            *guard = None;
+        }
+    }
+}
+
+fn is_sftp_business_status_error(err: &russh_sftp::client::error::Error) -> bool {
+    matches!(err, russh_sftp::client::error::Error::Status(_))
+}
+
+/// SFTP 列目录（长驻复用 SftpSession，失效自动重连一次；识别指向目录的软链）。
+pub async fn sftp_list(
+    conn: &SshConnection,
+    path: &str,
+) -> Result<Vec<(String, bool, u64)>, String> {
+    let dir_path = normalize_remote_dir(path);
+    for attempt in 0..2 {
+        let (sftp, fresh) = get_or_init_sftp(conn, "SFTP 目录").await?;
+        let read_res =
+            tokio::time::timeout(Duration::from_millis(SFTP_OP_MS), sftp.read_dir(dir_path)).await;
+        let entries = match read_res {
+            Ok(Ok(entries)) => entries,
+            Ok(Err(e)) if is_sftp_business_status_error(&e) => {
+                return Err(format!("读取目录失败：{e}"));
+            }
+            Ok(Err(e)) => {
+                evict_cached_sftp(conn, &sftp).await;
+                if !fresh && attempt == 0 && conn.is_open() {
+                    continue;
+                }
+                return Err(format!("读取目录失败：{e}"));
+            }
+            Err(_) => {
+                evict_cached_sftp(conn, &sftp).await;
+                return Err(format!(
+                    "读取目录超时（{}ms），此请求已取消，请重试",
+                    SFTP_OP_MS
+                ));
+            }
+        };
+        let mut out = Vec::new();
+        for ent in entries {
+            let name = ent.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let meta = ent.metadata();
+            let is_dir = if meta.is_dir() {
+                true
+            } else if meta.is_symlink() {
+                let full_child_path = join_remote_path(dir_path, &name);
+                match tokio::time::timeout(
+                    Duration::from_millis(SFTP_SYMLINK_STAT_MS),
+                    sftp.metadata(&full_child_path),
+                )
+                .await
+                {
+                    Ok(Ok(target_meta)) => target_meta.is_dir(),
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            let size = meta.size.unwrap_or(0);
+            out.push((name, is_dir, size));
+        }
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        return Ok(out);
+    }
+    Err("读取目录失败：SFTP 会话不可用".into())
+}
+
+/// SFTP 流式读取文本文件预览（最多拉取 SFTP_READ_MAX_BYTES + 1 字节防大文件 OOM；前 8KB 二进制保护）。
 pub async fn sftp_read(conn: &SshConnection, path: &str) -> Result<String, String> {
-    let channel = open_channel(conn, "SFTP 读取").await?;
-    tokio::time::timeout(
-        Duration::from_millis(CHANNEL_SETUP_MS),
-        channel.request_subsystem(true, "sftp"),
-    )
-    .await
-    .map_err(|_| "SFTP：请求子系统超时".to_string())?
-    .map_err(|e| format!("SFTP子系统请求失败：{e}"))?;
-    let sftp = tokio::time::timeout(
-        Duration::from_millis(CHANNEL_SETUP_MS),
-        russh_sftp::client::SftpSession::new(channel.into_stream()),
-    )
-    .await
-    .map_err(|_| format!("SFTP：初始化超时（{CHANNEL_SETUP_MS}ms）"))?
-    .map_err(|e| format!("SFTP 初始化失败：{}", e))?;
-    let data = tokio::time::timeout(Duration::from_millis(SFTP_OP_MS), sftp.read(path))
-        .await
-        .map_err(|_| format!("读取文件超时（{}ms），此请求已取消，请重试", SFTP_OP_MS))?
-        .map_err(|e| format!("读取失败：{}", e))?;
-    Ok(decode_bytes(&data))
+    for attempt in 0..2 {
+        let (sftp, fresh) = get_or_init_sftp(conn, "SFTP 读取").await?;
+        let open_res =
+            tokio::time::timeout(Duration::from_millis(SFTP_OP_MS), sftp.open(path)).await;
+        let mut file = match open_res {
+            Ok(Ok(f)) => f,
+            Ok(Err(e)) if is_sftp_business_status_error(&e) => {
+                return Err(format!("读取失败：{e}"));
+            }
+            Ok(Err(e)) => {
+                evict_cached_sftp(conn, &sftp).await;
+                if !fresh && attempt == 0 && conn.is_open() {
+                    continue;
+                }
+                return Err(format!("读取失败：{e}"));
+            }
+            Err(_) => {
+                evict_cached_sftp(conn, &sftp).await;
+                return Err(format!(
+                    "读取文件超时（{}ms），此请求已取消，请重试",
+                    SFTP_OP_MS
+                ));
+            }
+        };
+        let mut data = Vec::new();
+        let read_res = tokio::time::timeout(
+            Duration::from_millis(SFTP_OP_MS),
+            (&mut file)
+                .take(SFTP_READ_MAX_BYTES as u64 + 1)
+                .read_to_end(&mut data),
+        )
+        .await;
+        let _ = tokio::time::timeout(Duration::from_millis(LOCK_WAIT_MS), file.close()).await;
+        match read_res {
+            Ok(Ok(_)) => {
+                let sniff_len = data.len().min(SFTP_BINARY_SNIFF_BYTES);
+                if data[..sniff_len].contains(&0) {
+                    return Ok(
+                        "[二进制文件：检测到非文本内容（NUL 字节），不支持文本预览]".to_string(),
+                    );
+                }
+                let truncated = data.len() > SFTP_READ_MAX_BYTES;
+                let slice = if truncated {
+                    &data[..SFTP_READ_MAX_BYTES]
+                } else {
+                    &data[..]
+                };
+                return Ok(decode_possibly_truncated_bytes(slice, truncated));
+            }
+            Ok(Err(e)) => {
+                evict_cached_sftp(conn, &sftp).await;
+                if !fresh && attempt == 0 && conn.is_open() {
+                    continue;
+                }
+                return Err(format!("读取失败：{e}"));
+            }
+            Err(_) => {
+                evict_cached_sftp(conn, &sftp).await;
+                return Err(format!(
+                    "读取文件超时（{}ms），此请求已取消，请重试",
+                    SFTP_OP_MS
+                ));
+            }
+        }
+    }
+    Err("读取失败：SFTP 会话不可用".into())
 }
 
 /// GBK/UTF-8 容错解码（远端 locale 探测简化：优先 UTF-8，失败回退 GBK）。
 pub fn decode_bytes(data: &[u8]) -> String {
+    decode_possibly_truncated_bytes(data, false)
+}
+
+fn decode_possibly_truncated_bytes(data: &[u8], truncated: bool) -> String {
     match std::str::from_utf8(data) {
         Ok(s) => s.to_string(),
+        Err(err) if truncated && err.error_len().is_none() => {
+            std::str::from_utf8(&data[..err.valid_up_to()])
+                .unwrap_or_default()
+                .to_string()
+        }
         Err(_) => {
             let (decoded, _, _) = encoding_rs::GBK.decode(data);
             decoded.to_string()
@@ -928,5 +1185,24 @@ mod timeout_tests {
         tokio::time::timeout(Duration::from_secs(30), run)
             .await
             .expect("测试整体超时");
+    }
+
+    #[test]
+    fn cr165_path_normalization_and_utf8_truncation_preserve_integrity() {
+        assert_eq!(join_remote_path("/", "etc"), "/etc");
+        assert_eq!(join_remote_path("///", "var"), "/var");
+        assert_eq!(join_remote_path("/var/log/", "syslog"), "/var/log/syslog");
+        assert_eq!(join_remote_path("/var/log", "nginx"), "/var/log/nginx");
+        assert_eq!(normalize_remote_dir("/"), "/");
+        assert_eq!(normalize_remote_dir("/etc/"), "/etc");
+
+        // 在 UTF-8 多字节汉字中间截断时，必须安全退回到最后一个完整字符边界，不得误走 GBK 变乱码
+        let text = "服务器日志正常输出";
+        let raw = text.as_bytes();
+        let cut = &raw[..raw.len() - 1];
+        assert_eq!(
+            decode_possibly_truncated_bytes(cut, true),
+            "服务器日志正常输"
+        );
     }
 }

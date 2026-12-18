@@ -1,16 +1,17 @@
 import { CliLogo, Icon } from "@/components/icons";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { renderMarkdown } from "@/components/ui";
 import { useToast } from "@/components/ui";
 import type { ToastKind } from "@/components/ui";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { AttachmentMeta, ChatMessage, ContextRef } from "@/api";
+import * as api from "@/api";
+import type { AttachmentMeta, ChatMessage, ChatTurnCheckpoint, ContextRef } from "@/api";
 import { requestLocate } from "@/modules/locate";
 import { ThinkingIndicator } from "./ThinkingIndicator";
-import { formatDur, knownSubagentCli, presentSubagentIdentity, requestedSubagentCli, subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
+import { formatDur, knownSubagentCli, normalizeSubagentActivity, normalizeSubagentCapabilities, presentSubagentIdentity, requestedSubagentCli, subagentActivitySummary, subagentCapabilitiesSummary, subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
 import { AttachmentImages, ImageGallery, type GalleryItem } from "./AttachmentImages";
 import { decodeImgSrc, imgFallbackPath, resolveImgPath } from "./imageSource";
-import { changedInputPaths, classifyTool, formatMessageDuration, formatWorkDuration, presentAgent, presentToolInput, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
+import { changedInputPaths, classifyTool, formatMessageDuration, formatWorkDuration, presentAgent, presentToolInput, summarizeSingleTool, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
 import { TurnNavigator, type TurnNavItem } from "./TurnNavigator";
 import { presentTerminalError, promoteLastTerminalFailure } from "./chatErrors";
 import { approvalForTurn, approvalKey, approvalReceiptText, isApprovalStatus, readServerApprovalFacts, type ApprovalStatus, type PendingApproval, type ServerApprovalFacts } from "./chatApprovals";
@@ -90,6 +91,10 @@ export interface UiMessage {
   approvalRequest?: PendingApproval;
   approvalDetail?: string;
   approvalFacts?: ServerApprovalFacts;
+  /** CR-166：子智能体实时“他在干嘛”摘要；旧消息缺省。 */
+  activity?: import("./sessionRuntime").SubagentActivity | null;
+  /** CR-166：本代实际传递/连接能力快照；旧消息缺省。 */
+  capabilitiesSnapshot?: import("./sessionRuntime").SubagentCapabilitySnapshot | null;
 }
 
 export interface OfficeFileRef {
@@ -176,16 +181,18 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
     approvalStatus: isApprovalStatus(meta.approvalStatus) ? meta.approvalStatus : undefined,
     approvalDetail: typeof meta.approvalDetail === "string" ? meta.approvalDetail : undefined,
     approvalFacts: meta.approvalSource === "server" ? readServerApprovalFacts({ executed: meta.approvalExecuted, serverStatus: meta.approvalServerStatus, cancelReason: meta.approvalCancelReason }) : undefined,
-    approvalRequest: meta.kind === "grokApproval" && typeof meta.approvalId === "string" && meta.approvalSessionId === m.sessionId
-      && typeof meta.turnId === "string" && typeof meta.toolId === "string" && typeof meta.toolName === "string" && typeof meta.input === "string"
-      ? { requestId: meta.approvalId, sessionId: m.sessionId, turnId: meta.turnId, toolId: meta.toolId, toolName: meta.toolName,
-          inputJson: meta.input, risk: typeof meta.risk === "string" ? meta.risk : "", toolTitle: m.content,
-          agentId: typeof meta.producerId === "string" ? meta.producerId : undefined,
-          generation: typeof meta.generation === "number" ? meta.generation : undefined,
-          agentTask: typeof meta.producerTask === "string" ? meta.producerTask : undefined,
-          expiresAt: typeof meta.expiresAt === "number" ? meta.expiresAt : undefined,
-          source: meta.approvalSource === "server" ? "server" : undefined }
-      : undefined,
+     approvalRequest: meta.kind === "grokApproval" && typeof meta.approvalId === "string" && meta.approvalSessionId === m.sessionId
+       && typeof meta.turnId === "string" && typeof meta.toolId === "string" && typeof meta.toolName === "string" && typeof meta.input === "string"
+       ? { requestId: meta.approvalId, sessionId: m.sessionId, turnId: meta.turnId, toolId: meta.toolId, toolName: meta.toolName,
+           inputJson: meta.input, risk: typeof meta.risk === "string" ? meta.risk : "", toolTitle: m.content,
+           agentId: typeof meta.producerId === "string" ? meta.producerId : undefined,
+           generation: typeof meta.generation === "number" ? meta.generation : undefined,
+           agentTask: typeof meta.producerTask === "string" ? meta.producerTask : undefined,
+           expiresAt: typeof meta.expiresAt === "number" ? meta.expiresAt : undefined,
+           source: meta.approvalSource === "server" ? "server" : undefined }
+       : undefined,
+    activity: native ? normalizeSubagentActivity(meta.activity) : null,
+    capabilitiesSnapshot: native ? normalizeSubagentCapabilities(meta.capabilitiesSnapshot) : null,
   };
 }
 
@@ -208,6 +215,7 @@ function resolveImgSrc(src: string, rootUri?: string): string {
 
 function Md(props: {
   text: string;
+  streaming?: boolean;
   projectId?: string;
   rootUri?: string;
   officeFiles?: OfficeFileRef[];
@@ -216,21 +224,38 @@ function Md(props: {
 }) {
   const [html, setHtml] = useState("");
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const lastRenderAt = useRef(0);
   const toast = useToast();
 
   useEffect(() => {
     let alive = true;
+    let timer: number | null = null;
     if (!props.text) {
       setHtml("");
       return;
     }
-    renderMarkdown(props.text)
-      .then(h => alive && setHtml(h))
-      .catch(() => alive && setHtml(""));
+    const run = () => {
+      lastRenderAt.current = performance.now();
+      renderMarkdown(props.text)
+        .then(h => alive && setHtml(h))
+        .catch(() => alive && setHtml(""));
+    };
+    // CR-165：流式高频增长期间按 85ms 节流合并完整 Markdown + DOMParser 解析；闭合瞬间（!streaming）0ms 立即渲染。
+    if (props.streaming && lastRenderAt.current > 0) {
+      const elapsed = performance.now() - lastRenderAt.current;
+      if (elapsed < 85) {
+        timer = window.setTimeout(run, 85 - elapsed);
+      } else {
+        run();
+      }
+    } else {
+      run();
+    }
     return () => {
       alive = false;
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [props.text]);
+  }, [props.text, props.streaming]);
 
   // 渲染后处理：图片约束/解析 + 文件路径链接化（AC-04~07）
   useEffect(() => {
@@ -459,6 +484,7 @@ interface ToolPair {
 
 type ToolItem = { kind: "tool"; pair: ToolPair; part: "call" | "result" | "both" };
 type Block = UiMessage | ToolItem;
+type MessageRenderOptions = { replyActions?: boolean; onRetry?: () => void; onEdit?: () => void; onRestore?: () => void; liveThinking?: boolean };
 
 function subagentState(status: string): string {
   switch (status) {
@@ -483,11 +509,17 @@ function sameSubagentRun(row: SubagentRow, generation: number, parentToolCallId:
 
 export function hasSubagentRuntime(message: UiMessage, subagents: readonly SubagentRow[], messages?: readonly UiMessage[]): boolean {
   return !!message.producerId && subagents.some(row => {
-    if (!sameSubagentRun(row, message.agentGeneration ?? 1, message.parentToolCallId, message.producerId, message.turnId)) return false;
-    if (row.turnId || !messages) return true;
+    const generation = message.agentGeneration;
+    if (!Number.isSafeInteger(generation) || generation! <= 0 || !message.parentToolCallId) return false;
+    if (!sameSubagentRun(row, generation!, message.parentToolCallId, message.producerId, message.turnId)) return false;
+    if (row.turnId) return !!message.turnId && row.turnId === message.turnId
+      && knownSubagentCli(row.startedCli ?? row.cli) !== null
+      && (!row.hydrated || Array.isArray(row.events) && row.events.length > 0);
+    if (!messages) return true;
     const lastUser = messages.map(candidate => candidate.role).lastIndexOf("user");
-    const current = messages.slice(lastUser + 1);
-    return current.includes(message) && current.filter(candidate => candidate.role === "subagent"
+    const latestTurn = lastUser >= 0 ? messages.slice(lastUser + 1) : messages;
+    if (!latestTurn.includes(message)) return false;
+    return latestTurn.filter(candidate => candidate.role === "subagent"
       && sameSubagentRun(row, candidate.agentGeneration ?? 1, candidate.parentToolCallId, candidate.producerId, candidate.turnId)).length === 1;
   });
 }
@@ -505,6 +537,8 @@ function withSubagentRuntime(row: SubagentRow, message?: UiMessage): UiMessage {
     actualCli: row.startedCli === undefined ? message?.actualCli ?? null : row.startedCli,
     requestedCli: requestedSubagentCli(row),
     agentDuration: row.duration ?? (row.startedAt != null ? formatDur(Math.max(0, (row.endedAt ?? Date.now()) - row.startedAt)) : null), agentTokens: row.tokens, isError: row.status === "失败",
+    activity: row.activity ?? message?.activity ?? null,
+    capabilitiesSnapshot: row.capabilitiesSnapshot ?? message?.capabilitiesSnapshot ?? null,
     createdAt: message?.createdAt ?? row.startedAt,
   });
 }
@@ -526,6 +560,23 @@ export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly Subage
   }
   const ordered = [...unique.values()];
   const lastBoundary = boundary;
+  const indexByMsg = new Map<UiMessage, number>();
+  const toolResultsByToolId = new Map<string, UiMessage[]>();
+  const subagentsByBoundary = new Map<number, UiMessage[]>();
+  ordered.forEach((msg, idx) => {
+    indexByMsg.set(msg, idx);
+    const b = boundaries.get(msg) ?? 0;
+    if (msg.role === "tool_result" && msg.toolId) {
+      const list = toolResultsByToolId.get(msg.toolId);
+      if (list) list.push(msg);
+      else toolResultsByToolId.set(msg.toolId, [msg]);
+    } else if (msg.role === "subagent") {
+      const list = subagentsByBoundary.get(b);
+      if (list) list.push(msg);
+      else subagentsByBoundary.set(b, [msg]);
+    }
+  });
+  const lastBoundarySubagents = subagentsByBoundary.get(lastBoundary) ?? [];
   const sameTurn = (a: UiMessage, b: UiMessage) => boundaries.get(a) === boundaries.get(b)
     && (!a.turnId || !b.turnId || a.turnId === b.turnId);
   const runtimeFor = (message: UiMessage, generation: number, parent: string | null | undefined, agentId: string | null | undefined) => subagents.find(row => {
@@ -533,8 +584,8 @@ export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly Subage
     if (row.turnId) return true;
     // 旧runtime无轮次时仅兼容最新用户轮内唯一调用，不能覆盖历史轮。
     if (boundaries.get(message) !== lastBoundary) return false;
-    const matches = ordered.filter(candidate => boundaries.get(candidate) === lastBoundary && candidate.role === "subagent"
-      && sameSubagentRun(row, candidate.agentGeneration ?? 1, candidate.parentToolCallId, candidate.producerId, candidate.turnId));
+    const matches = lastBoundarySubagents.filter(candidate =>
+      sameSubagentRun(row, candidate.agentGeneration ?? 1, candidate.parentToolCallId, candidate.producerId, candidate.turnId));
     return matches.length <= 1;
   });
   const replacements = new Map<UiMessage, UiMessage>();
@@ -545,8 +596,9 @@ export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly Subage
     const native = call.toolName === "codex_spawn_agent" || call.toolName === "codex_send_input";
     const claude = call.toolName === "Task" || call.toolName === "Agent";
     if (!dispatch && !native && !claude) continue;
-    const result = ordered.find(message => {
-      if (message.role !== "tool_result" || consumed.has(message) || message.toolId !== call.toolId || !sameTurn(call, message)) return false;
+    const resultCandidates = toolResultsByToolId.get(call.toolId) ?? [];
+    const result = resultCandidates.find(message => {
+      if (consumed.has(message) || !sameTurn(call, message)) return false;
       const receipt = parseJson<Record<string, unknown>>(message.content);
       const resultGeneration = message.agentGeneration ?? (typeof receipt?.generation === "number" ? receipt.generation : null);
       return (call.agentGeneration == null || resultGeneration == null || call.agentGeneration === resultGeneration)
@@ -557,7 +609,8 @@ export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly Subage
     const rawAgentId = typeof output.agentId === "string" ? output.agentId : null;
     const agentId = rawAgentId && native && !rawAgentId.startsWith("codex-native:") ? `codex-native:${rawAgentId}` : rawAgentId;
     const generation = call.agentGeneration ?? (typeof output.generation === "number" ? output.generation : null);
-    const candidates = ordered.filter(message => !consumed.has(message) && message.role === "subagent" && sameTurn(call, message)
+    const turnSubagents = subagentsByBoundary.get(boundaries.get(call) ?? 0) ?? [];
+    const candidates = turnSubagents.filter(message => !consumed.has(message) && sameTurn(call, message)
       && (generation == null || (message.agentGeneration ?? 1) === generation)
       && (!agentId || message.producerId === agentId)
       && (message.parentToolCallId ? message.parentToolCallId === call.toolId : !!agentId && message.producerId === agentId));
@@ -579,7 +632,7 @@ export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly Subage
     const actualCli = knownSubagentCli(live?.actualCli) ?? resultCli;
     const requestedCli = native ? "codex" : knownSubagentCli(live?.requestedCli) ?? knownSubagentCli(output.requestedCli)
       ?? knownSubagentCli(input.requestedCli) ?? knownSubagentCli(input.cli);
-    const anchor = liveMessage && ordered.indexOf(liveMessage) < ordered.indexOf(call) ? liveMessage : call;
+    const anchor = liveMessage && (indexByMsg.get(liveMessage) ?? 0) < (indexByMsg.get(call) ?? 0) ? liveMessage : call;
     const card = mkMsg({
       ...live, id: liveMessage?.kind === "nativeSubagent" ? liveMessage.id : anchor.id, role: "subagent", turnId: call.turnId ?? live?.turnId,
       messageSequence: anchor.messageSequence ?? call.messageSequence ?? live?.messageSequence,
@@ -590,6 +643,9 @@ export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly Subage
       sourceLabel: state,
       agentDuration: live?.agentDuration ?? (output.source === "nestcraft_dispatch" && typeof output.durationMs === "number" && Number.isFinite(output.durationMs) && output.durationMs >= 0 ? formatMessageDuration(output.durationMs) : null),
       agentTokens: live?.agentTokens ?? (output.source === "nestcraft_dispatch" && typeof output.tokens === "number" && Number.isFinite(output.tokens) && output.tokens >= 0 ? String(output.tokens) : null),
+      activity: live?.activity ?? normalizeSubagentActivity(output.activity),
+      capabilitiesSnapshot: live?.capabilitiesSnapshot ?? normalizeSubagentCapabilities(output.capabilitiesSnapshot),
+      errorDetail: typeof output.errorDetail === "string" ? output.errorDetail : typeof output.error === "string" ? output.error : null,
       isError: live?.isError || result?.isError || state === "执行失败" || state === "启动失败", createdAt: anchor.createdAt ?? live?.createdAt,
       agentRawInput: call.inputJson, agentRawResult: result?.content ?? null,
     });
@@ -719,8 +775,10 @@ function ProcessIconGlyph({ kind }: { kind: ToolCategory | "thinking" | "agent" 
   return <svg viewBox="0 0 16 16" {...common}><path d="M9.5 2.5a3.4 3.4 0 0 0-4 4.5L2.7 10a1.6 1.6 0 0 0 2.3 2.3L8 9.5a3.4 3.4 0 0 0 4.5-4l-2 2-2-.5-.5-2Z" /></svg>;
 }
 
-function ToolBlock({ pair, part }: ToolItem) {
+function ToolBlock({ pair, part, sessionKey }: ToolItem & { sessionKey?: string }) {
   const item = { pair, part };
+  const [fullOutput, setFullOutput] = useState<string | null>(null);
+  const [loadingFull, setLoadingFull] = useState(false);
   const running = pair.result == null && !!pair.useMsg?.streaming;
   const orphanResult = pair.useMsg == null;
   const orphanUse = pair.result == null && !running;
@@ -731,23 +789,43 @@ function ToolBlock({ pair, part }: ToolItem) {
     ? pair.result?.content.trim().replace(/\s+/g, " ").slice(0, 160) || "工具执行失败，未返回错误详情"
     : "";
   const { inputText, command, parametersText } = presentToolInput(pair.inputJson);
-  const output = part === "call" && pair.result ? null : pair.result?.content ?? pair.useMsg?.toolOutput;
+  const rawOutput = part === "call" && pair.result ? null : pair.result?.content ?? pair.useMsg?.toolOutput;
+  const output = fullOutput ?? rawOutput;
+  const isTruncatedPreview = fullOutput === null && !!rawOutput && rawOutput.includes("[输出较大，已折叠预览") && !!sessionKey && !!pair.resultMsg?.id;
   const exitCode = part === "call" ? null : pair.resultMsg?.exitCode ?? pair.useMsg?.exitCode;
-  const summary = summarizeTools([item]);
+  const display = toolDisplayName(pair.name);
+  const summary = summarizeSingleTool(item, display);
   return (
     <div className="chat-msg">
       <div className={`chat-toolblock ${status}`}>
         <details className="chat-tool-detail">
-          <summary className="chat-tool-summary" aria-label={summary.text}><ProcessIcon kind={summary.category} failed={failed} /><span>{summary.text}</span><Icon className="chat-tool-chevron" name="chevronRight" size={14} /></summary>
+          <summary className="chat-tool-summary" aria-label={summary.text}><ProcessIcon kind={summary.category} failed={failed} /><span>{summary.text}</span><span className={`chat-tool-summary-state st-${status}`}>{statusText}</span><Icon className="chat-tool-chevron" name="chevronRight" size={14} /></summary>
           <div className="chat-toolblock-body">
             <div className="chat-toolblock-head">
-              <span className="chat-tool-name">{toolDisplayName(pair.name) ?? pair.name ?? "工具调用"}{part === "result" && " · 结果"}</span>
+              <span className="chat-tool-name">{display ?? pair.name ?? "工具调用"}{part === "result" && " · 结果"}</span>
               {" · "}<span className={`chat-tool-state st-${status}`}>{statusText}{exitCode != null && ` · 退出码 ${exitCode}`}</span>
             </div>
             {failureSummary && <div className="chat-tool-fail-summary" title={pair.result?.content}>{failureSummary}</div>}
             {command !== null ? <pre className="chat-tool-command">{command || "（命令未记录）"}</pre> : inputText !== null && <pre>{inputText}</pre>}
             {parametersText && parametersText !== "{}" && <pre title="输入参数">{parametersText}</pre>}
             {output != null && <pre className={failed ? "chat-tool-err" : ""}>{output || "（无输出）"}</pre>}
+            {isTruncatedPreview && (
+              <button
+                type="button"
+                className="chat-older-btn"
+                disabled={loadingFull}
+                onClick={() => {
+                  if (!sessionKey || !pair.resultMsg?.id) return;
+                  setLoadingFull(true);
+                  api.chatMessageFullContent(sessionKey, pair.resultMsg.id)
+                    .then(text => setFullOutput(text))
+                    .catch(() => {})
+                    .finally(() => setLoadingFull(false));
+                }}
+              >
+                {loadingFull ? "正在加载完整输出…" : "加载完整输出原文"}
+              </button>
+            )}
             {exitCode != null && <div className="chat-tool-exit">退出码 {exitCode}</div>}
           </div>
         </details>
@@ -776,14 +854,15 @@ function buildTurns(blocks: Block[]): Turn[] {
 
 function toolKey({ pair, part }: ToolItem) { return (part === "result" ? pair.resultMsg?.id : pair.useMsg?.id) ?? pair.toolId; }
 
-function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuration, durationSource, renderMessage }: {
+function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuration, durationSource, subagentView, renderMessage }: {
   blocks: Block[];
   working: boolean;
   visible: boolean;
   startedAt?: number;
   recordedDuration?: number | null;
   durationSource?: string | null;
-  renderMessage: (m: UiMessage) => React.ReactNode;
+  subagentView?: boolean;
+  renderMessage: (m: UiMessage, opts?: MessageRenderOptions) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(working);
   const wasWorking = useRef(working);
@@ -815,25 +894,37 @@ function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuratio
   }, [working, visible, startedAt]);
   const steps: (UiMessage | ToolItem | ToolItem[])[] = [];
   for (const block of blocks) {
-    if ("pair" in block) {
+    if ("pair" in block && !subagentView) {
       const last = steps[steps.length - 1];
       if (Array.isArray(last)) last.push(block);
       else steps.push([block]);
     } else steps.push(block);
   }
   const duration = working ? workDurationMs(startedAt, clock) : recordedDuration ?? null;
-  const label = working ? `工作中${duration !== null ? ` ${formatWorkDuration(duration)}` : ""}`
-    : duration !== null ? `已工作${duration < 1000 ? "" : " "}${formatWorkDuration(duration)}` : "已工作 · 耗时未记录";
+  const label = working ? `${subagentView ? "子智能体执行中" : "工作中"}${duration !== null ? ` ${formatWorkDuration(duration)}` : ""}`
+    : duration !== null ? `${subagentView ? "子智能体已执行" : "已工作"}${duration < 1000 ? "" : " "}${formatWorkDuration(duration)}` : `${subagentView ? "子智能体已执行" : "已工作"} · 耗时未记录`;
   const timingTitle = working ? "本轮运行经过时间" : durationSource === "codex_native_terminal" ? "来自原生轮次完成记录" : duration !== null ? "来自宿主单调计时，结束后保持不变" : "历史没有可核验的整轮运行耗时";
+  const processStats = steps.reduce((counts, step) => {
+    if (Array.isArray(step)) counts.tools += step.length;
+    else if ("pair" in step) counts.tools += 1;
+    else if (step.role === "subagent") counts.agents += 1;
+    else if (step.thinking) counts.thinking += 1;
+    return counts;
+  }, { thinking: 0, tools: 0, agents: 0 });
+  const statsLabel = [processStats.thinking ? `${processStats.thinking} 思考` : "", processStats.tools ? `${processStats.tools} 次工具` : "", processStats.agents ? `${processStats.agents} 个子智能体` : ""].filter(Boolean).join(" · ");
+  const liveThinkingId = working && !subagentView
+    ? [...blocks].reverse().find((block): block is UiMessage => !("pair" in block) && block.role === "assistant" && !!block.thinking?.trim())?.id
+    : undefined;
   return <details className="chat-turn-process" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary title={timingTitle}><span className="chat-process-label">{label}</span><Icon className="chat-process-chevron" name="chevronRight" size={16} /></summary>
+    <summary title={timingTitle}><span className="chat-process-status-dot" data-running={working} aria-hidden /> <span className="chat-process-label">{label}</span>{statsLabel && <span className="chat-process-stats">{statsLabel}</span>}<Icon className="chat-process-chevron" name="chevronRight" size={16} /></summary>
     <div className="chat-turn-process-body">
       {steps.map(step => {
-        if (!Array.isArray(step)) return "pair" in step ? <ToolBlock key={toolKey(step)} {...step} /> : renderMessage(step);
+        if (!Array.isArray(step)) return "pair" in step ? <ToolBlock key={toolKey(step)} {...step} /> : renderMessage(step, { liveThinking: step.id === liveThinkingId });
         if (step.length < 2) return <ToolBlock key={toolKey(step[0])} {...step[0]} />;
         const summary = summarizeTools(step);
+        const state = step.some(item => toolFailed(item)) ? "失败" : step.some(item => !item.pair.result && item.pair.useMsg?.streaming) ? "执行中" : step.every(item => item.pair.result) ? "完成" : "结果未返回";
         return <details className="chat-tool-group" key={toolKey(step[0])}>
-          <summary aria-label={summary.text}><ProcessIcon kind="group" /><span>{summary.text}</span><Icon className="chat-group-chevron" name="chevronRight" size={14} /></summary>
+          <summary aria-label={summary.text}><ProcessIcon kind="group" /><span>{summary.text}</span><span className={`chat-tool-summary-state ${state === "完成" ? "st-ok" : state === "失败" ? "st-fail" : "st-run"}`}>{state}</span><Icon className="chat-group-chevron" name="chevronRight" size={14} /></summary>
           <div className="chat-tool-group-body">{step.map(item => <ToolBlock key={toolKey(item)} {...item} />)}</div>
         </details>;
       })}
@@ -855,6 +946,8 @@ export function MessageList(props: {
   working?: boolean;
   /** 子会话共用完整呈现，但禁用编辑和重试执行动作；复制仍可用。 */
   readOnly?: boolean;
+  /** UI-CR166：子详情逐项呈现工具，不额外套主会话工具组。 */
+  subagentView?: boolean;
   stepsSlot?: React.ReactNode;
   /** CR-062：点开子智能体只读详情。 */
   onOpenAgent?: (agentId: string) => void;
@@ -864,6 +957,13 @@ export function MessageList(props: {
   onRetryTurn?: (errorMsgId: string) => void;
   /** 新增（可选）：在用户消息上渲染「编辑」。 */
   onEditUserMessage?: (msgId: string, text: string) => void;
+  /** CR-171：长会话向上分页加载更早消息。 */
+  hasOlderMessages?: boolean;
+  loadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => void;
+  /** CR-171：回合级代码/对话回退检查点。 */
+  checkpoints?: readonly ChatTurnCheckpoint[];
+  onRestoreTurn?: (userMsg: UiMessage, checkpoint: ChatTurnCheckpoint | null) => void;
   /** CR-116：阅读列左右把手，由 ChatPanel 注入；渲染在消息滚动区外层的定位容器内。 */
   columnHandles?: React.ReactNode;
 }) {
@@ -878,7 +978,11 @@ export function MessageList(props: {
   const activeKeyRef = useRef<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [activeTurnId, setActiveTurnId] = useState<string | undefined>(undefined);
+  const [visibleTurnBudget, setVisibleTurnBudget] = useState(28);
+  const scrollRafRef = useRef<number | null>(null);
   const sessionKey = props.sessionKey ?? props.msgs[0]?.id ?? "chat";
+  useEffect(() => () => { if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current); }, []);
+  useEffect(() => { setVisibleTurnBudget(28); }, [sessionKey]);
 
   const syncScrollState = () => {
     const el = boxRef.current;
@@ -906,7 +1010,12 @@ export function MessageList(props: {
     const el = boxRef.current;
     if (!el) return;
     syncScrollState();
-    syncActiveTurn();
+    if (scrollRafRef.current === null) {
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        syncActiveTurn();
+      });
+    }
     // 记录当前会话的阅读位置；内存保存，不写持久化。
     scrollMemory.current.set(sessionKey, el.scrollTop);
   };
@@ -953,9 +1062,28 @@ export function MessageList(props: {
     [props.msgs, props.subagents, props.subagentRevision, props.sessionKey, props.working],
   );
   const turns = useMemo(() => buildTurns(buildBlocks(orderedMsgs)), [orderedMsgs]);
+  /* CR-171：超长会话按最近窗口渐进挂载 Turn，避免一次性挂载数百轮重型 DOM 拖慢首屏与流式打字。 */
+  const hiddenTurnCount = Math.max(0, turns.length - visibleTurnBudget);
+  const visibleTurns = hiddenTurnCount > 0 ? turns.slice(hiddenTurnCount) : turns;
+  const checkpointByTurnMsg = useMemo(() => {
+    const map = new Map<string, ChatTurnCheckpoint>();
+    for (const cp of props.checkpoints ?? []) {
+      if (cp.turnMessageId && !map.has(cp.turnMessageId)) map.set(cp.turnMessageId, cp);
+    }
+    return map;
+  }, [props.checkpoints]);
   /* CR-096 R2：概览卡片拆「第 N 轮」+ 摘要两行；摘要放宽到 40 字，超出由 CSS 两行省略。 */
   const navItems = useMemo<TurnNavItem[]>(() => turns.map((t, i) => ({ id: t.id, title: `第 ${i + 1} 轮`, summary: (t.user?.content ?? "会话开始").replace(/\s+/g, " ").slice(0, 40), kind: "user" as const })), [turns]);
   const jumpToTurn = (id: string) => {
+    const targetIdx = turns.findIndex(t => t.id === id);
+    if (targetIdx >= 0 && targetIdx < hiddenTurnCount) {
+      setVisibleTurnBudget(turns.length - targetIdx + 4);
+      window.requestAnimationFrame(() => {
+        const el = boxRef.current?.querySelector<HTMLElement>(`.chat-turn[data-turn-id="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id}"]`);
+        el?.scrollIntoView({ block: "start", behavior: "smooth" });
+      });
+      return;
+    }
     const el = boxRef.current?.querySelector<HTMLElement>(`.chat-turn[data-turn-id="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id}"]`);
     el?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
@@ -971,6 +1099,15 @@ export function MessageList(props: {
     }
     return undefined;
   }, [props.msgs]);
+  // 点击正文图片：从该消息 .chat-md 收集全部 Markdown 图片，打开可在其间切换的画廊。
+  const openMarkdownGallery = useCallback((src: string, alt: string, el: HTMLElement) => {
+    const host = el.closest(".chat-md");
+    const imgs = host ? Array.from(host.querySelectorAll<HTMLImageElement>("img")) : [];
+    const items: GalleryItem[] = imgs.map(img => ({ src: img.getAttribute("src") ?? "", name: img.getAttribute("alt") || "图片" }));
+    if (!items.length) items.push({ src, name: alt });
+    const index = Math.max(0, imgs.indexOf(el as HTMLImageElement));
+    setGallery({ items, index, back: el });
+  }, []);
 
   if (props.msgs.length === 0 && !props.stepsSlot && !props.working) {
     return (
@@ -986,21 +1123,42 @@ export function MessageList(props: {
     );
   }
 
-  // 点击正文图片：从该消息 .chat-md 收集全部 Markdown 图片，打开可在其间切换的画廊。
-  const openMarkdownGallery = (src: string, alt: string, el: HTMLElement) => {
-    const host = el.closest(".chat-md");
-    const imgs = host ? Array.from(host.querySelectorAll<HTMLImageElement>("img")) : [];
-    const items: GalleryItem[] = imgs.map(img => ({ src: img.getAttribute("src") ?? "", name: img.getAttribute("alt") || "图片" }));
-    if (!items.length) items.push({ src, name: alt });
-    const index = Math.max(0, imgs.indexOf(el as HTMLImageElement));
-    setGallery({ items, index, back: el });
-  };
-  const renderMessage = (m: UiMessage, opts: { replyActions?: boolean; onRetry?: () => void; onEdit?: () => void } = {}) => <MessageRow key={m.id} m={m} showReplyActions={opts.replyActions} onRetry={opts.onRetry} onEdit={opts.onEdit} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} canLocate={canLocate} onOpenAgent={m.role === "subagent" && hasSubagentRuntime(m, props.subagents ?? [], orderedMsgs) ? props.onOpenAgent : undefined} onImageOpen={openMarkdownGallery} />;
+  const renderMessage = (m: UiMessage, opts: MessageRenderOptions = {}) => <MessageRow key={m.id} m={m} showReplyActions={opts.replyActions} liveThinking={opts.liveThinking} onRetry={opts.onRetry} onEdit={opts.onEdit} onRestore={opts.onRestore} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} canLocate={canLocate} onOpenAgent={m.role === "subagent" && hasSubagentRuntime(m, props.subagents ?? [], orderedMsgs) ? props.onOpenAgent : undefined} onImageOpen={openMarkdownGallery} />;
   return (
     <>
       <div className="chat-msgs-wrap">
         <div className="chat-msgs chat-zcode-messages" ref={boxRef} onScroll={onScroll}>
-          {turns.map((turn, index) => {
+          {(props.hasOlderMessages || hiddenTurnCount > 0) && (
+            <div className="chat-older-bar">
+              <button
+                type="button"
+                className="chat-older-btn"
+                data-testid="chat-load-older-btn"
+                disabled={props.loadingOlderMessages}
+                onClick={() => {
+                  const el = boxRef.current;
+                  const prevHeight = el?.scrollHeight ?? 0;
+                  const prevTop = el?.scrollTop ?? 0;
+                  if (hiddenTurnCount > 0) {
+                    setVisibleTurnBudget(b => b + 24);
+                    window.requestAnimationFrame(() => {
+                      if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+                    });
+                  } else {
+                    props.onLoadOlderMessages?.();
+                  }
+                }}
+              >
+                {props.loadingOlderMessages
+                  ? "正在加载更早对话…"
+                  : hiddenTurnCount > 0
+                    ? `展开更早的 ${Math.min(24, hiddenTurnCount)} 轮记录（共折叠 ${hiddenTurnCount} 轮）`
+                    : "加载更早的对话历史"}
+              </button>
+            </div>
+          )}
+          {visibleTurns.map((turn, visibleIndex) => {
+            const index = hiddenTurnCount + visibleIndex;
             const user = turn.user;
             const working = !!props.working && index === turns.length - 1;
             const hostNotes = turn.reply.filter((b): b is UiMessage => !("pair" in b) && b.kind === "subagentSummary");
@@ -1020,9 +1178,13 @@ export function MessageList(props: {
             const process = rawProcess.filter(b => !isFlowNote(b));
             const hasProcess = turn.user?.workDurationMs != null || process.some(block => "pair" in block || block.thinking || block.role === "subagent" || block.role === "assistant");
             const changedFiles = Array.from(new Set(turn.reply.flatMap(block => "pair" in block && classifyTool(block.pair.name) === "change" ? changedInputPaths(block.pair.inputJson) : [])));
-            return <section className="chat-turn" key={turn.id} data-turn-id={turn.id}>
-              {user && renderMessage(user, { onEdit: !props.readOnly && props.onEditUserMessage ? () => props.onEditUserMessage!(user.id, user.content) : undefined })}
-              {hasProcess || working ? <ExecutionProcess blocks={process} working={working} visible={props.visible !== false} startedAt={turn.user?.workStartedAt ?? turn.user?.createdAt} recordedDuration={turn.user?.workDurationMs} durationSource={turn.user?.workDurationSource} renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} /> : renderMessage(block))}
+            const cp = user ? (checkpointByTurnMsg.get(user.id) ?? null) : null;
+            return <section className="chat-turn" key={turn.id} data-turn-id={turn.id} style={!working && visibleIndex < visibleTurns.length - 4 ? { contentVisibility: "auto", containIntrinsicSize: "0 180px" } : undefined}>
+              {user && renderMessage(user, {
+                onEdit: !props.readOnly && props.onEditUserMessage ? () => props.onEditUserMessage!(user.id, user.content) : undefined,
+                onRestore: !props.readOnly && !props.working && props.onRestoreTurn ? () => props.onRestoreTurn!(user, cp) : undefined,
+              })}
+              {hasProcess || working ? <ExecutionProcess blocks={process} working={working} subagentView={props.subagentView} visible={props.visible !== false} startedAt={turn.user?.workStartedAt ?? turn.user?.createdAt} recordedDuration={turn.user?.workDurationMs} durationSource={turn.user?.workDurationSource} renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} sessionKey={props.sessionKey} /> : renderMessage(block))}
               {flowNotes.map(b => renderMessage(b))}
               {approvals.map(b => <ApprovalReceipt key={b.id} message={b} />)}
               {changedFiles.length > 0 && <details className="chat-turn-files">
@@ -1032,13 +1194,22 @@ export function MessageList(props: {
               {final && renderMessage(final, { replyActions: true })}
               {hostNotes.map(b => renderMessage(b))}
               {terminalError && renderMessage(terminalError)}
+              {working && !props.subagentView && (() => {
+                const runningChild = (props.subagents ?? []).find(row => row.status === "运行中" || row.status === "待确认");
+                const label = runningChild
+                  ? runningChild.status === "待确认"
+                    ? "等待主会话审批或处理失败项…"
+                    : `工作中 · 等待 ${runningChild.startedCli === "codex" ? "Codex" : runningChild.startedCli === "claude" ? "Claude" : runningChild.startedCli === "grok" ? "Grok" : "子智能体"} 子智能体返回最终核查…`
+                  : "工作中…";
+                return <div className="chat-msg assistant chat-working-row">
+                  <div className="chat-working-inline" role="status" aria-live="polite">
+                    <span className="chat-working-spin" aria-hidden="true" />
+                    <span className="chat-working-inline-text">{label}</span>
+                  </div>
+                </div>;
+              })()}
             </section>;
           })}
-          {props.working && (
-            <div className="chat-msg assistant chat-working-row">
-              <ThinkingIndicator since={workingSince} />
-            </div>
-          )}
           {props.stepsSlot}
         </div>
         {showScrollBottom && (
@@ -1047,7 +1218,7 @@ export function MessageList(props: {
             <span>回到底部</span>
           </button>
         )}
-        <TurnNavigator items={navItems} activeId={activeTurnId} onJump={jumpToTurn} />
+        {!props.subagentView && <TurnNavigator items={navItems} activeId={activeTurnId} onJump={jumpToTurn} />}
         {props.columnHandles}
       </div>
       {gallery && gallery.items.length > 0 && (
@@ -1077,6 +1248,21 @@ function messageTime(ts?: number): string {
   return ts != null ? new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : "时间未知";
 }
 
+/** 失败卡只显示后端已脱敏的首行原因，不把旧 output/raw JSON 倒入主过程。 */
+function briefSubagentFailure(detail?: string | null): string {
+  if (!detail?.trim()) return "启动失败 · 原因未上报";
+  const compact = detail.replace(/\s+/g, " ").trim();
+  try {
+    const parsed = JSON.parse(compact) as unknown;
+    if (parsed && typeof parsed === "object") {
+      const row = parsed as Record<string, unknown>;
+      const reason = [row.message, row.reason, row.detail, row.error].find(value => typeof value === "string" && value.trim());
+      return reason ? String(reason).replace(/\s+/g, " ").trim().slice(0, 120) : "启动失败 · 原因未上报";
+    }
+  } catch { /* 后端已脱敏的普通错误文本 */ }
+  return compact.slice(0, 120);
+}
+
 function ApprovalReceipt({ message }: { message: UiMessage }) {
   const title = message.content || toolDisplayName(message.toolName) || "工具审批";
   return <details className="chat-approval-receipt" data-approval-receipt={message.approvalId}>
@@ -1086,8 +1272,9 @@ function ApprovalReceipt({ message }: { message: UiMessage }) {
   </details>;
 }
 
-function MessageRow(props: {
+const MessageRow = memo(function MessageRow(props: {
   m: UiMessage;
+  liveThinking?: boolean;
   projectId?: string;
   rootUri?: string;
   officeFiles?: OfficeFileRef[];
@@ -1099,6 +1286,8 @@ function MessageRow(props: {
   onRetry?: () => void;
   /** 可选：用户消息的「编辑」动作。 */
   onEdit?: () => void;
+  /** CR-171：用户消息的「回退到此轮」动作。 */
+  onRestore?: () => void;
 }) {
   const { m } = props;
   const toast = useToast();
@@ -1141,14 +1330,20 @@ function MessageRow(props: {
                 <Icon name="edit" size={13} />
               </button>
             )}
+            {props.onRestore && (
+              <button type="button" className="chat-msg-action" data-testid="chat-turn-revert" onClick={props.onRestore} title="回退对话或代码到此轮之前" aria-label="回退到此轮">
+                <Icon name="undo" size={13} />
+              </button>
+            )}
           </div>
-          <div className="chat-msg-name chat-msg-time">{messageTime(m.createdAt)}</div>
+          <div className="chat-msg-name chat-msg-time">{m.sourceLabel || messageTime(m.createdAt)}</div>
         </div>
       </div>
     );
   }
   if (m.role === "assistant") {
     const hasThinking = !!m.thinking?.trim();
+    const liveThinking = props.liveThinking ?? Boolean(m.streaming && !m.content);
     const empty = !m.content && !hasThinking;
     return (
       <div className="chat-msg assistant">
@@ -1156,7 +1351,7 @@ function MessageRow(props: {
         <div className="chat-card">
           {hasThinking && (
             <details className="chat-thinking-block">
-              <summary><ProcessIcon kind="thinking" /><span>{m.streaming && !m.content ? "思考中" : "思考"}</span>{m.streaming && hasThinking && <span className="chat-think-live" title={m.thinking ?? undefined}>{summarizeThinking(m.thinking ?? "")}</span>}{m.thinkingMs != null && Number.isFinite(m.thinkingMs) && m.thinkingMs >= 0 && <span className="chat-think-duration">持续了 {formatMessageDuration(m.thinkingMs)}</span>}<Icon className="chat-thinking-chevron" name="chevronRight" size={14} /></summary>
+              <summary><ProcessIcon kind="thinking" /><span>{liveThinking ? "思考中" : "思考"}</span>{liveThinking && hasThinking && <span className="chat-think-live" title={m.thinking ?? undefined}>{summarizeThinking(m.thinking ?? "")}</span>}{m.thinkingMs != null && Number.isFinite(m.thinkingMs) && m.thinkingMs >= 0 && <span className="chat-think-duration">持续 {formatMessageDuration(m.thinkingMs)}</span>}<Icon className="chat-thinking-chevron" name="chevronRight" size={13} /></summary>
               <div className="chat-thinking-content">{m.thinking}</div>
             </details>
           )}
@@ -1171,6 +1366,7 @@ function MessageRow(props: {
           ) : (
             <Md
               text={m.content}
+              streaming={m.streaming}
               projectId={props.projectId}
               rootUri={props.rootUri}
               officeFiles={props.officeFiles}
@@ -1192,43 +1388,52 @@ function MessageRow(props: {
     );
   }
   if (m.role === "subagent") {
-    const hasOutput = !!m.content && m.content !== m.producerTask;
-    const hasFullTask = !!m.fullTask && m.fullTask !== m.producerTask;
     const agent = presentAgent(m.sourceLabel);
     const identity = presentSubagentIdentity(m.actualCli, m.requestedCli);
     const state = m.sourceLabel || agent.status;
-    const tone = m.isError || state.includes("失败") ? "bad" : state === "已完成" || state === "成功" ? "good" : "warning";
+    const tone = m.isError || state.includes("失败") ? "failed" : state === "已完成" || state === "成功" ? "done" : state === "已停止" ? "stopped" : state === "等待审批" || state === "待确认" ? "approval" : "running";
+    const canOpen = !!m.producerId && !!props.onOpenAgent && !["启动失败", "未派发", "派发中", "派发已取消"].includes(state);
+    const activity = subagentActivitySummary({ activity: m.activity, stateLabel: state, status: state, hasRuntime: canOpen });
+    const capabilities = subagentCapabilitiesSummary(m.capabilitiesSnapshot);
+    const snapshot = m.capabilitiesSnapshot;
+    const skillCount = snapshot?.skills?.injected?.length;
+    const inlineCount = snapshot?.skills?.inlined?.length;
+    const mcpCount = snapshot?.mcps?.injected?.length;
+    const capabilityTags = snapshot ? [
+      inlineCount ? `${inlineCount} Skill` : skillCount != null ? `${skillCount} Skill` : null,
+      mcpCount != null ? `${mcpCount} MCP` : null,
+      snapshot.tools?.readonlyPruned && snapshot.tools?.enabledCount != null
+        ? `只读裁剪 ${snapshot.tools.enabledCount} 工具`
+        : snapshot.search?.worktree ? `搜索 Worktree${snapshot.search.extraDirCount ? `+${snapshot.search.extraDirCount}` : ""}`
+        : snapshot.tools?.enabledCount != null ? `${snapshot.tools.readonlyPruned ? "只读裁剪" : "工作台"} ${snapshot.tools.enabledCount} 工具` : null,
+    ].filter((value): value is string => value !== null) : ["能力未上报"];
+    const cliBadge = identity.displayCli === "codex" ? "CX" : identity.displayCli === "claude" ? "CL" : identity.displayCli === "grok" ? "GK" : null;
+    const cliNode = <span className={`chat-subagent-rail-node${identity.displayCli ? "" : " is-unknown"}`} data-display-cli={identity.displayCli ?? undefined} data-actual-cli={identity.actualCli ?? undefined} title={identity.description}>
+      {cliBadge ? <span className={`chat-cli-mark is-${identity.displayCli}`}>{cliBadge}</span> : <ProcessIconGlyph kind="agent" />}
+    </span>;
+    const card = (
+      <>
+        <div className="chat-subagent-card-head">
+          <span className="chat-subagent-cli" title={identity.description}>{identity.displayCli || "CLI"}</span>
+          <span className="chat-subagent-task" title={m.producerTask || "任务名称未提供"}>{m.producerTask || "任务名称未提供"}</span>
+          <span className={`chat-subagent-state tone-${tone}`}>{state === "成功" ? "已完成" : state}</span>
+          {canOpen && <span className="chat-subagent-open-label">详情 <Icon name="chevronRight" size={12} /></span>}
+        </div>
+        <div className="chat-subagent-activity" title={activity}><span className={`chat-subagent-activity-dot ${tone}`} aria-hidden /><span>{activity}</span></div>
+        <div className="chat-subagent-meta">
+          <span className="chat-subagent-capabilities" title={capabilities}>{capabilityTags.map(tag => <span className="chat-subagent-capability-chip" key={tag}>{tag}</span>)}</span>
+          <span className="chat-subagent-metrics">{[m.agentDuration || "耗时未上报", m.agentTokens ? `${m.agentTokens} tok` : "tokens未上报"].join(" · ")}</span>
+        </div>
+        {!canOpen && <div className="chat-subagent-unavailable">{state.includes("失败") ? "记录不可用 · 原地保留脱敏原因" : "记录不可用 · 无可用详情运行态"}</div>}
+        {!canOpen && state.includes("失败") && <div className="chat-subagent-failure-reason">{briefSubagentFailure(m.errorDetail)}</div>}
+      </>
+    );
     return (
-      <div className="chat-msg subagent">
-        <details className="chat-agent-event" data-agent-id={m.producerId ?? undefined} data-agent-generation={m.agentGeneration ?? undefined} data-parent-tool-id={m.parentToolCallId ?? undefined}>
-          <summary className="chat-agent-event-head">
-            <span className={identity.displayCli ? "chat-agent-cli-mark" : "chat-agent-generic-mark"} data-display-cli={identity.displayCli ?? undefined} data-actual-cli={identity.actualCli ?? undefined} title={identity.description}>
-              {identity.displayCli ? <CliLogo id={identity.displayCli} size={16} /> : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-label="执行器未知"><path d="M9 3h6v6H9ZM2 16h6v6H2ZM16 16h6v6h-6ZM12 9v4M5 16v-3h14v3" /></svg>}
-            </span>
-            <span className="chat-agent-kind">子智能体调用</span>
-            <span className="chat-agent-task" title={m.producerTask || "任务名称未提供"}>{m.producerTask || "任务名称未提供"}</span>
-            <span className="chat-agent-state" data-agent-tone={tone}>{state}</span>
-            <Icon className="chat-agent-chevron" name="chevronRight" size={14} />
-          </summary>
-          <div className="chat-agent-details">
-            {hasFullTask && <div className="chat-agent-full-task">{m.fullTask}</div>}
-            <div className="chat-agent-meta">
-              <span>{identity.roleDescription} · {m.agentDuration || "耗时未上报"} · {m.agentTokens ? `${m.agentTokens} tokens` : "tokens 未上报"}</span>
-              {identity.difference && <p className="chat-agent-cli-difference">{identity.difference}</p>}
-            </div>
-            {hasOutput && <div className="chat-agent-output">{m.content}</div>}
-            {m.producerId && props.onOpenAgent && (
-              <button type="button" className="chat-agent-open" title="查看子智能体只读详情" aria-label={`查看子智能体 ${m.producerTask || m.producerId} 的只读详情`} onClick={() => props.onOpenAgent?.(m.producerId!)}>
-                查看对话 <Icon name="chevronRight" size={12} />
-              </button>
-            )}
-            {(m.agentRawInput != null || m.agentRawResult != null) && <details className="chat-agent-raw">
-              <summary>原始调用与结果 <Icon name="chevronRight" size={12} /></summary>
-              {m.agentRawInput != null && <pre aria-label="原始调用参数">{m.agentRawInput}</pre>}
-              {m.agentRawResult != null && <pre aria-label="原始调用结果">{m.agentRawResult}</pre>}
-            </details>}
-          </div>
-        </details>
+      <div className="chat-msg subagent chat-subagent-row">
+        {cliNode}
+        {canOpen
+          ? <button type="button" className={`chat-subagent-link-card is-${tone}`} data-testid="chat-subagent-link-card" data-agent-id={m.producerId ?? undefined} data-agent-generation={m.agentGeneration ?? undefined} data-parent-tool-id={m.parentToolCallId ?? undefined} title="进入子智能体只读详情" aria-label={`查看子智能体 ${m.producerTask || m.producerId} 的只读详情`} onClick={() => props.onOpenAgent?.(m.producerId!)}>{card}</button>
+          : <div className="chat-subagent-link-card is-unavailable" data-testid="chat-subagent-unavailable" data-agent-id={m.producerId ?? undefined}>{card}</div>}
       </div>
     );
   }
@@ -1350,7 +1555,7 @@ function MessageRow(props: {
       <div className="chat-sysline">{m.content}</div>
     </div>
   );
-}
+});
 
 /** 引用 chip：可定位（项目上下文）时点击打开对应内容（AC-09 / CR-043） */
 function RefChip(props: { projectId?: string; rootUri?: string; r: ContextRef; canLocate: boolean; toast: (msg: string, t?: ToastKind) => void }) {

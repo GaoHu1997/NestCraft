@@ -97,7 +97,16 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
     } catch (e) { if (projectRequest.current === seq) { setProject(null); toast(String(e), "err"); } }
     finally { if (projectRequest.current === seq) setLoading(false); }
   }, [props.projectId, toast]);
-  useEffect(() => { void reload(); return () => { projectRequest.current++; }; }, [reload]);
+  /* CR-165：若顶层已透传对应 projectId 的最新快照则首帧直接采用，消除挂载瞬间重复的 list_projects。 */
+  useEffect(() => {
+    if (props.initialProject && props.initialProject.id === props.projectId) {
+      setProject(props.initialProject);
+      setLoading(false);
+      return () => { projectRequest.current++; };
+    }
+    void reload();
+    return () => { projectRequest.current++; };
+  }, [props.initialProject, props.projectId, reload]);
   const changeTab = (next: Tab) => { setTab(next); go({ page: "project", projectId: props.projectId, tab: next }); };
   // CR-052 / UI-TAB-001：项目页签溢出统一走共享「更多」下拉；右侧 AI 入口固定不受收缩影响。
   /* CR-054：代码与办公两类项目都在最前加入「工作台」。

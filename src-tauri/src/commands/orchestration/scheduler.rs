@@ -9,6 +9,12 @@ use std::sync::{
 };
 use tauri::Emitter;
 static STARTED: OnceLock<AtomicBool> = OnceLock::new();
+static WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+pub fn notify() {
+    WAKE.get_or_init(tokio::sync::Notify::new).notify_one();
+}
+
 pub fn set_enabled(
     conn: &Connection,
     pid: &str,
@@ -99,11 +105,15 @@ pub fn start(app: tauri::AppHandle) {
     }
     tauri::async_runtime::spawn(async move {
         let _ = with_conn(recover);
+        let wake = WAKE.get_or_init(tokio::sync::Notify::new);
         let mut first = true;
         loop {
             let _ = tick(&app, first);
             first = false;
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
+                _ = wake.notified() => {},
+            }
         }
     });
 }
@@ -409,6 +419,7 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
         let outcome = match captured {
             Ok(None) => continue,
             Ok(Some((root, snapshots, source_scope, frozen))) => {
+                let snapshots_for_files = snapshots.clone();
                 let result = with_conn(|conn| {
                     let current = flow::get(conn, &pid, &id)?;
                     if !current.summary.enabled
@@ -447,11 +458,21 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
                         checked,
                         frozen.as_ref().map(|value| value.id.as_str()),
                     )?;
-                    Ok(Some(references_frozen))
+                    let created_run_id = scheduled_run_id_for_planned(conn, &pid, &id, planned);
+                    Ok(Some((references_frozen, created_run_id)))
                 });
-                if matches!(result, Ok(Some(true))) {
-                    if let Some(frozen) = frozen {
-                        frozen.retain();
+                if let Ok(Some((retained, ref created_run_id))) = result {
+                    if retained {
+                        if let Some(frozen) = frozen {
+                            frozen.retain();
+                        }
+                    }
+                    if let Some(run_id) = created_run_id {
+                        let _ = super::actions::materialize_requirement_context_file(
+                            &root,
+                            run_id,
+                            &snapshots_for_files,
+                        );
                     }
                 }
                 result.map(|_| ())
@@ -583,6 +604,23 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn scheduled_run_id_for_planned(
+    conn: &Connection,
+    pid: &str,
+    flow_id: &str,
+    planned: i64,
+) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT id FROM orchestration_run WHERE projectId=?1 AND flowId=?2 AND plannedAt=?3 ORDER BY createdAt DESC LIMIT 1",
+        params![pid, flow_id, planned],
+        |row| row.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

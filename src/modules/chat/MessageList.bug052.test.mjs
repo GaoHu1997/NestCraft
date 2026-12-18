@@ -22,7 +22,7 @@ const user = (id = "u1", turnId = "t1") => msg(id, "user", { turnId, content: id
 const call = (id = "call", turnId = "t1", rest = {}) => msg(id, "tool_use", { turnId, toolId: "tool", toolName: "subagent", inputJson: '{"task":"检查","cli":"grok"}', ...rest });
 const result = (id = "result", turnId = "t1", agentId = "agent", rest = {}) => msg(id, "tool_result", { turnId, toolId: "tool", content: JSON.stringify({ source: "nestcraft_dispatch", agentId, generation: 1, status: "done", processStarted: true, actualCli: "grok", output: agentId }), ...rest });
 const child = (id = "live", rest = {}) => msg(id, "subagent", { producerId: "agent", producerTask: "检查", parentToolCallId: "tool", agentGeneration: 1, sourceLabel: "运行中", ...rest });
-const html = msgs => renderToStaticMarkup(React.createElement(MessageList, { msgs }));
+const html = (msgs, options = {}) => renderToStaticMarkup(React.createElement(MessageList, { msgs, ...options }));
 const copyCount = markup => (markup.match(/title="复制这条回复的正文"/g) ?? []).length;
 
 test("BUG052-01：final后补回执，显式final仍在过程折叠外且唯一", () => {
@@ -127,6 +127,14 @@ test("FINAL052：整轮有false语义时未知尾正文不兼容提升，working
   const msgs = [user(), msg("progress", "assistant", { content: "进展", isFinal: false }), msg("tail", "assistant", { content: "未确认正文" })];
   assert.equal(copyCount(html(msgs)), 0);
   assert.equal(copyCount(renderToStaticMarkup(React.createElement(MessageList, { msgs: [user(), msg("f", "assistant", { content: "交付", isFinal: true })], working: true }))), 0);
+});
+
+test("CR166：当前工作轮最后一条 assistant thinking 以思考中和流式摘要呈现且不改原消息", () => {
+  const thought = msg("live-thought", "assistant", { thinking: "正在核对当前工作树与会话搜索授权。", content: "", streaming: false, isFinal: false });
+  const markup = html([user(), thought], { working: true });
+  assert.match(markup, /<span>思考中<\/span><span class="chat-think-live"[^>]*>正在核对当前工作树与会话搜索授权。<\/span>/);
+  assert.equal(thought.streaming, false);
+  assert.equal(thought.thinking, "正在核对当前工作树与会话搜索授权。");
 });
 
 test("BUG052-R01：同toolId逆序结果按代次隔离，显式异轮结果不能配对", () => {

@@ -236,6 +236,151 @@ pub(super) fn append_reverse_baseline(
     Ok(())
 }
 
+fn classify_requirement_doc_role(relative_uri: &str) -> &'static str {
+    let lower = relative_uri.to_ascii_lowercase();
+    if lower.starts_with("docs/plan/story/") {
+        "story"
+    } else if lower.starts_with("docs/plan/feature/") {
+        "feature"
+    } else if lower.starts_with("docs/plan/epic/") {
+        "epic"
+    } else if lower.starts_with("docs/plan/vision") {
+        "vision"
+    } else if lower.starts_with("docs/prd/") {
+        "prd"
+    } else if lower.starts_with("docs/lld/") {
+        "lld"
+    } else if lower.starts_with("docs/ui/") {
+        "ui"
+    } else if lower.starts_with("docs/db/") {
+        "db"
+    } else if lower.starts_with("docs/test/") {
+        "test"
+    } else if lower == "agents.md" {
+        "rules"
+    } else {
+        "reference"
+    }
+}
+
+fn summarize_requirement_doc(root: &std::path::Path, relative_uri: &str) -> Value {
+    let role = classify_requirement_doc_role(relative_uri);
+    let Ok(checked) = files::checked_path(root, relative_uri) else {
+        return json!({"path": relative_uri, "role": role, "readable": false});
+    };
+    let Ok(content) = std::fs::read_to_string(&checked) else {
+        return json!({"path": relative_uri, "role": role, "readable": false});
+    };
+    let title = content
+        .lines()
+        .find_map(|line| {
+            let trimmed = line.trim();
+            trimmed
+                .strip_prefix("# ")
+                .map(|t| t.trim().to_owned())
+                .or_else(|| {
+                    trimmed
+                        .strip_prefix("title:")
+                        .map(|t| t.trim().trim_matches(['"', '\'']).to_owned())
+                })
+        })
+        .unwrap_or_default();
+    let ac_ids: Vec<String> = crate::commands::projects::acceptance_criteria(&content)
+        .into_iter()
+        .map(|ac| ac.id)
+        .take(32)
+        .collect();
+    let headings: Vec<String> = content
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("## ").map(|h| h.trim().to_owned()))
+        .take(12)
+        .collect();
+    json!({
+        "path": relative_uri,
+        "role": role,
+        "readable": true,
+        "title": title,
+        "bytes": content.len(),
+        "lines": content.lines().count(),
+        "acceptanceCriteriaIds": ac_ids,
+        "sections": headings,
+    })
+}
+
+/// Capture requirement & design document index outside the DB lock when a forward
+/// flow carries `start.config["requirementSource"]["sources"]`.
+pub(super) fn append_forward_requirement_context(
+    root: &str,
+    definition: &FlowDefinition,
+    snapshots: &mut Value,
+) -> Result<(), String> {
+    if definition.is_reverse() {
+        return Ok(());
+    }
+    let start = start_config(definition);
+    let Some(req_source) = start.get("requirementSource").filter(|v| v.is_object()) else {
+        return Ok(());
+    };
+    let Some(sources) = req_source.get("sources").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let canonical = files::root(root)?;
+    let mut documents = Vec::with_capacity(sources.len());
+    for item in sources {
+        let Some(relative_uri) = item
+            .get("relativeUri")
+            .or_else(|| item.get("path"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let mut summary = summarize_requirement_doc(&canonical, relative_uri);
+        if let Some(hash) = item.get("hash").and_then(Value::as_str) {
+            summary["expectedHash"] = json!(hash);
+        }
+        documents.push(summary);
+    }
+    if documents.is_empty() {
+        return Ok(());
+    }
+    snapshots["__requirementContext"] = json!({
+        "schemaVersion": 1,
+        "scope": req_source.get("scope").cloned().unwrap_or(Value::Null),
+        "scopeHash": req_source.get("scopeHash").cloned().unwrap_or(Value::Null),
+        "title": req_source.get("title").cloned().unwrap_or(Value::Null),
+        "storyIds": req_source.get("planningStoryIds").or_else(|| req_source.get("storyIds")).cloned().unwrap_or_else(|| json!([])),
+        "eligibleStoryIds": req_source.get("eligibleStoryIds").cloned().unwrap_or_else(|| json!([])),
+        "planningStoryTitles": req_source.get("planningStoryTitles").cloned().unwrap_or_else(|| json!([])),
+        "documents": documents,
+    });
+    Ok(())
+}
+
+pub(super) fn materialize_requirement_context_file(
+    root: &str,
+    run_id: &str,
+    snapshots: &Value,
+) -> Result<Option<String>, String> {
+    let Some(ctx) = snapshots.get("__requirementContext").filter(|v| v.is_object()) else {
+        return Ok(None);
+    };
+    let canonical = files::root(root)?;
+    let rel_dir = std::path::PathBuf::from(".nestcraft/orchestration-runs").join(run_id);
+    let dir = files::ensure_directory(&canonical, &rel_dir)?;
+    let target = dir.join("requirements-context.json");
+    let mut payload = ctx.clone();
+    payload["runId"] = json!(run_id);
+    let pretty = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    super::run_memory::write_atomic(&target, &pretty)?;
+    Ok(Some(format!(
+        ".nestcraft/orchestration-runs/{run_id}/requirements-context.json"
+    )))
+}
+
 /// Check T0 originals again immediately before persisting a manual run.
 /// No DB access here: the caller holds its existing transaction/project checks.
 pub(super) fn verify_reverse_baseline(root: &str, snapshots: &Value) -> Result<(), String> {
@@ -257,6 +402,7 @@ pub(crate) fn capture_inputs(
 ) -> Result<(Value, Option<SourceScope>, Option<scope::FrozenScope>), String> {
     let mut snapshots = files::snapshots(root, definition)?;
     append_reverse_baseline(root, definition, &mut snapshots, None)?;
+    append_forward_requirement_context(root, definition, &mut snapshots)?;
     if !definition.uses_project_source() {
         return Ok((snapshots, None, None));
     }
@@ -315,6 +461,7 @@ pub(super) fn start_current(
         Launch::Draft(root, definition) => {
             let canonical_root = files::root(&root)?.to_string_lossy().into_owned();
             let (snapshots, _, frozen) = capture_inputs(&root, &definition)?;
+            let snapshots_for_files = snapshots.clone();
             let (detail, created) = with_conn(|conn| {
                 commit_start_with_origin(conn, &intent, &root, &canonical_root, snapshots, rerun_of)
             })?;
@@ -322,6 +469,12 @@ pub(super) fn start_current(
                 if let Some(frozen) = frozen {
                     frozen.retain();
                 }
+                let _ = materialize_requirement_context_file(
+                    &root,
+                    &detail.summary.id,
+                    &snapshots_for_files,
+                );
+                scheduler::notify();
             }
             Ok(detail)
         }
@@ -485,13 +638,15 @@ pub(super) fn schedule(
     } else {
         None
     };
-    with_conn(|conn| {
+    let result = with_conn(|conn| {
         commit_schedule(
             conn,
             &intent,
             Some((&root, &canonical_root, source.as_ref())),
         )
-    })
+    })?;
+    scheduler::notify();
+    Ok(result)
 }
 
 fn commit_schedule(

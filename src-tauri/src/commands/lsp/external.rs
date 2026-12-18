@@ -58,15 +58,37 @@ impl ReadonlyAllowlist {
 
 pub fn normalize_uri_key(uri: &str) -> String {
     let trimmed = uri.trim();
-    if cfg!(windows) && trimmed.to_ascii_lowercase().starts_with("file://") {
+    if cfg!(windows) && trimmed.to_ascii_lowercase().starts_with("file:") {
+        if let Some(p) = file_uri_to_path(trimmed) {
+            return path_to_file_uri(&strip_windows_verbatim(&p)).to_ascii_lowercase();
+        }
         trimmed.to_ascii_lowercase()
     } else {
         trimmed.to_string()
     }
 }
 
+/// 剥离 Windows `std::fs::canonicalize` 产生的 `\\?\` / `\\?\UNC\` 前缀，确保前后端路径一致。
+pub fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    if let Some(rest) = raw.strip_prefix("//?/UNC/") {
+        return PathBuf::from(format!(r"\\{}", rest.replace('/', "\\")));
+    }
+    if let Some(rest) = raw.strip_prefix("//?/") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
 pub fn path_to_file_uri(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
+    let clean = strip_windows_verbatim(path);
+    let raw = clean.to_string_lossy().replace('\\', "/");
     let stripped = raw.strip_prefix("//?/").unwrap_or(&raw);
     let encoded = percent_encode_path(stripped);
     if encoded.starts_with('/') {
@@ -77,18 +99,27 @@ pub fn path_to_file_uri(path: &Path) -> String {
 }
 
 pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    // 兼容标准 file:///、file://localhost/ 以及 Java / Eclipse JDT.LS 单斜杠 file:/D:/...
     let rest = uri
-        .strip_prefix("file:///")
-        .or_else(|| uri.strip_prefix("file://"))?;
+        .strip_prefix("file://localhost/")
+        .or_else(|| uri.strip_prefix("file:///"))
+        .or_else(|| uri.strip_prefix("file://"))
+        .or_else(|| uri.strip_prefix("file:/"))?;
     let decoded = percent_decode(rest);
     #[cfg(windows)]
     {
-        // file:///C:/foo -> C:\foo ; file:///c%3A/foo -> c:\foo
+        // file:///C:/foo -> C:\foo ; file:///c%3A/foo -> C:\foo ; file:/d:/foo -> D:\foo
         let s = decoded.trim_start_matches('/');
         if s.len() >= 2 && s.as_bytes()[1] == b':' {
-            return Some(PathBuf::from(s.replace('/', "\\")));
+            let mut chars = s.chars();
+            let drive = chars.next().unwrap().to_ascii_uppercase();
+            let tail: String = chars.collect();
+            return Some(strip_windows_verbatim(Path::new(&format!(
+                "{drive}{}",
+                tail.replace('/', "\\")
+            ))));
         }
-        Some(PathBuf::from(decoded.replace('/', "\\")))
+        Some(strip_windows_verbatim(Path::new(&decoded.replace('/', "\\"))))
     }
     #[cfg(not(windows))]
     {
@@ -196,6 +227,13 @@ pub fn infer_package_label(uri: &str) -> String {
         let up_to_jar = &clean[..jar_idx + 4];
         let jar_name = up_to_jar.rsplit('/').next().unwrap_or(up_to_jar);
         return format!("JAR: {jar_name}");
+    }
+    if clean.starts_with("jdt://contents/java.")
+        || clean.starts_with("jdt://contents/jdk.")
+        || clean.starts_with("jrt:/")
+        || clean.to_ascii_lowercase().contains("/src.zip!/")
+    {
+        return "JDK 标准库".into();
     }
     if let Some(idx) = clean.to_ascii_lowercase().find(".nuget/packages/") {
         let rest = &clean[idx + ".nuget/packages/".len()..];
@@ -336,6 +374,21 @@ mod tests {
             infer_package_label("jdt://contents/spring-web-6.1.3.jar/org/springframework/RestTemplate.class"),
             "JAR: spring-web-6.1.3.jar"
         );
+    }
+
+    #[test]
+    fn parses_eclipse_single_slash_and_encoded_windows_file_uris() {
+        let p1 = file_uri_to_path("file:/d:/maven/repo/MyAnno.java").unwrap();
+        let p2 = file_uri_to_path("file:///d%3A/maven/repo/MyAnno.java").unwrap();
+        #[cfg(windows)]
+        {
+            assert_eq!(p1, PathBuf::from(r"D:\maven\repo\MyAnno.java"));
+            assert_eq!(p2, PathBuf::from(r"D:\maven\repo\MyAnno.java"));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (p1, p2);
+        }
     }
 
     #[test]

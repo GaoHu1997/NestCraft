@@ -226,26 +226,93 @@ pub(crate) fn current(conn: &rusqlite::Connection) -> Result<WeatherResult, Stri
     }
 }
 
+/// CR-165：锁外网络请求实现，避免公网超时期间（最高 20s）长期霸占全局 SQLite Mutex。
+fn fetch_weather_unlocked(force_refresh: bool) -> Result<WeatherResult, String> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let (is_enabled, fresh_cache) = crate::db::with_read_conn(|conn| {
+        let en = enabled(conn)?;
+        if !en {
+            return Ok((false, None));
+        }
+        let cached = if !force_refresh {
+            cached_weather(conn, None).and_then(|mut w| {
+                if now - w.updated_at < 30 * 60 * 1000 {
+                    w.cached = false;
+                    Some(w)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        Ok((true, cached))
+    })?;
+    if !is_enabled {
+        return Ok(WeatherResult::Disabled);
+    }
+    if let Some(cached) = fresh_cache {
+        return Ok(WeatherResult::Ok { weather: cached });
+    }
+    let agent = agent();
+    let (city, lat, lon) = match locate(&agent) {
+        Ok(v) => v,
+        Err(loc_err) => {
+            let fallback =
+                crate::db::with_read_conn(|conn| Ok(cached_weather(conn, Some("定位失败 · 上次位置".into()))))?;
+            return Ok(match fallback {
+                Some(w) => WeatherResult::Ok { weather: w },
+                None => WeatherResult::Unavailable { reason: loc_err },
+            });
+        }
+    };
+    match fetch_open_meteo(&agent, lat, lon) {
+        Ok((temp, low, high, code)) => {
+            let (text, icon) = describe_wmo(code);
+            let weather = WeatherNow {
+                city,
+                temp,
+                low,
+                high,
+                text: text.into(),
+                code: icon.into(),
+                updated_at: now,
+                lat,
+                lon,
+                cached: false,
+                degraded: None,
+            };
+            let raw = serde_json::to_string(&weather).map_err(|e| e.to_string())?;
+            let guard = crate::db::conn()?;
+            if let Some(conn) = guard.as_ref() {
+                let _ = setting_set(conn, CACHE_KEY, &raw);
+            }
+            Ok(WeatherResult::Ok { weather })
+        }
+        Err(fetch_err) => {
+            let fallback =
+                crate::db::with_read_conn(|conn| Ok(cached_weather(conn, Some("更新失败".into()))))?;
+            Ok(match fallback {
+                Some(w) => WeatherResult::Ok { weather: w },
+                None => WeatherResult::Unavailable { reason: fetch_err },
+            })
+        }
+    }
+}
+
 #[tauri::command]
-pub(crate) fn weather_current() -> Result<WeatherResult, String> {
-    let guard = crate::db::conn()?;
-    current(guard.as_ref().ok_or("db not initialized")?)
+pub(crate) async fn weather_current() -> Result<WeatherResult, String> {
+    tauri::async_runtime::spawn_blocking(|| fetch_weather_unlocked(false))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 用户点「重试」：忽略 30 分钟节流重新获取。
 #[tauri::command]
-pub(crate) fn weather_refresh() -> Result<WeatherResult, String> {
-    let guard = crate::db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    if !enabled(conn)? {
-        return Ok(WeatherResult::Disabled);
-    }
-    if let Some(raw) = setting_get(conn, CACHE_KEY)? {
-        let mut stale: Value = serde_json::from_str(&raw).map_err(|_| String::from("缓存无效"))?;
-        stale["updatedAt"] = Value::from(0);
-        setting_set(conn, CACHE_KEY, &stale.to_string())?;
-    }
-    current(conn)
+pub(crate) async fn weather_refresh() -> Result<WeatherResult, String> {
+    tauri::async_runtime::spawn_blocking(|| fetch_weather_unlocked(true))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

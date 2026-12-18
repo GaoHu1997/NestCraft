@@ -4,6 +4,7 @@ pub mod ai_tools;
 pub mod capabilities;
 pub mod chat;
 pub mod chat_binding;
+pub mod chat_checkpoints;
 pub(crate) mod chat_recovery;
 pub(crate) mod chat_worktree;
 pub(crate) mod cli_retry;
@@ -16,6 +17,7 @@ pub mod execution_evidence_host;
 pub mod execution_verification;
 pub(crate) mod executor_capabilities;
 pub(crate) mod external_chat;
+pub mod global_search;
 pub(crate) mod grok;
 pub mod orchestration;
 // CR-099：模拟客户端身份（仅客户端身份头，不触碰凭证）

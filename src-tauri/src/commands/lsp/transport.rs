@@ -1,23 +1,41 @@
 //! CR-160：通用异步 stdio JSON-RPC 2.0 传输层（支持 LSP Content-Length 帧、并发请求关联、超时取消与 $/progress 回调）。
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
 
-pub type ProgressCallback = Arc<dyn Fn(String, Option<u32>) + Send + Sync>;
+pub type ProgressCallback = Arc<dyn Fn(Option<String>, Option<u32>) + Send + Sync>;
+pub type ServiceReadyCallback = Arc<dyn Fn() + Send + Sync>;
 
 pub struct LspTransport {
     next_id: AtomicI64,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, String>>>>>,
     child: Mutex<Option<Child>>,
-    alive: Arc<std::sync::atomic::AtomicBool>,
+    alive: Arc<AtomicBool>,
+    recent_stderr: Arc<std::sync::Mutex<VecDeque<String>>>,
+}
+
+/// 按点分 section（如 `"java"` 或 `"java.configuration.maven"`）在 workspace_settings 中查找配置子树。
+pub fn lookup_settings_section(workspace_settings: &Value, section: Option<&str>) -> Value {
+    let Some(sec) = section.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return workspace_settings.clone();
+    };
+    let mut cur = workspace_settings;
+    for seg in sec.split('.') {
+        if let Some(next) = cur.get(seg) {
+            cur = next;
+        } else {
+            return json!({});
+        }
+    }
+    cur.clone()
 }
 
 impl LspTransport {
@@ -26,14 +44,16 @@ impl LspTransport {
         args: &[String],
         cwd: &std::path::Path,
         extra_env: &[(String, String)],
+        workspace_settings: Value,
         on_progress: Option<ProgressCallback>,
+        on_service_ready: Option<ServiceReadyCallback>,
     ) -> Result<Arc<Self>, String> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
@@ -53,24 +73,65 @@ impl LspTransport {
             .stdout
             .take()
             .ok_or_else(|| "无法打开语言分析进程 stdout".to_string())?;
+        let stderr = child.stderr.take();
 
         let pending: Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, String>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
-        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let alive = Arc::new(AtomicBool::new(true));
         let stdin_arc = Arc::new(Mutex::new(stdin));
+        let recent_stderr: Arc<std::sync::Mutex<VecDeque<String>>> =
+            Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(12)));
+
+        if let Some(err_pipe) = stderr {
+            let stderr_buf = Arc::clone(&recent_stderr);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err_pipe).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let clipped: String = trimmed.chars().take(240).collect();
+                    if let Ok(mut g) = stderr_buf.lock() {
+                        if g.len() >= 12 {
+                            g.pop_front();
+                        }
+                        g.push_back(clipped);
+                    }
+                }
+            });
+        }
 
         let pending_reader = Arc::clone(&pending);
         let alive_reader = Arc::clone(&alive);
         let stdin_responder = Arc::clone(&stdin_arc);
+        let stderr_for_exit = Arc::clone(&recent_stderr);
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             while let Ok(Some(msg)) = read_lsp_message(&mut reader).await {
-                // 服务端发来的反向请求（如 window/workDoneProgress/create、client/registerCapability）
+                // 服务端发来的反向请求（如 workspace/configuration、window/workDoneProgress/create、client/registerCapability）
                 if msg.get("id").is_some() && msg.get("method").is_some() {
+                    let method_name = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                    let result_val = if method_name == "workspace/configuration" {
+                        let items = msg["params"]["items"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        let arr: Vec<Value> = items
+                            .iter()
+                            .map(|item| {
+                                let sec = item.get("section").and_then(|v| v.as_str());
+                                lookup_settings_section(&workspace_settings, sec)
+                            })
+                            .collect();
+                        Value::Array(arr)
+                    } else {
+                        Value::Null
+                    };
                     let resp = json!({
                         "jsonrpc": "2.0",
                         "id": msg["id"],
-                        "result": Value::Null
+                        "result": result_val
                     });
                     let _ = write_lsp_message(&stdin_responder, &resp).await;
                     continue;
@@ -92,9 +153,15 @@ impl LspTransport {
                     continue;
                 }
                 // 进度通知 $/progress
-                if msg.get("method").and_then(|v| v.as_str()) == Some("$/progress") {
+                let notif_method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                if notif_method == "$/progress" {
                     if let Some(cb) = &on_progress {
                         let val = &msg["params"]["value"];
+                        let kind = val.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                        if kind == "end" {
+                            cb(None, None);
+                            continue;
+                        }
                         let title = val
                             .get("title")
                             .or_else(|| val.get("message"))
@@ -106,15 +173,44 @@ impl LspTransport {
                             .and_then(|v| v.as_u64())
                             .map(|p| p.min(100) as u32);
                         if !title.is_empty() || pct.is_some() {
-                            cb(title, pct);
+                            cb(if title.is_empty() { None } else { Some(title) }, pct);
+                        }
+                    }
+                    continue;
+                }
+                // Eclipse JDT.LS 专属生命周期状态通知 language/status
+                if notif_method == "language/status" {
+                    let st_type = msg["params"]["type"].as_str().unwrap_or("");
+                    let st_msg = msg["params"]["message"].as_str().unwrap_or("");
+                    if st_type == "ServiceReady" || (st_type == "ProjectStatus" && st_msg == "OK") {
+                        if let Some(ready_cb) = &on_service_ready {
+                            ready_cb();
+                        }
+                        if let Some(cb) = &on_progress {
+                            cb(None, None);
+                        }
+                    } else if st_type == "Starting" || st_type == "Loading" {
+                        if let Some(cb) = &on_progress {
+                            let text = if st_msg.trim().is_empty() {
+                                "正在静态解析项目与 Maven 依赖索引…".to_string()
+                            } else {
+                                format!("正在索引：{st_msg}")
+                            };
+                            cb(Some(text), None);
                         }
                     }
                 }
             }
             alive_reader.store(false, Ordering::Release);
+            let exit_detail = stderr_for_exit
+                .lock()
+                .ok()
+                .and_then(|g| g.back().cloned())
+                .map(|s| format!("（{s}）"))
+                .unwrap_or_default();
             let mut map = pending_reader.lock().await;
             for (_, tx) in map.drain() {
-                let _ = tx.send(Err("语言分析进程已退出".into()));
+                let _ = tx.send(Err(format!("语言分析进程已退出{exit_detail}")));
             }
         });
 
@@ -124,11 +220,23 @@ impl LspTransport {
             pending,
             child: Mutex::new(Some(child)),
             alive,
+            recent_stderr,
         }))
     }
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    pub fn last_stderr_summary(&self) -> Option<String> {
+        self.recent_stderr.lock().ok().and_then(|g| {
+            if g.is_empty() {
+                None
+            } else {
+                let tail: Vec<&str> = g.iter().rev().take(3).map(|s| s.as_str()).collect();
+                Some(tail.into_iter().rev().collect::<Vec<_>>().join(" | "))
+            }
+        })
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), String> {
@@ -274,5 +382,20 @@ mod tests {
         assert_eq!(parsed["id"], 1);
         assert_eq!(parsed["result"]["ok"], true);
         assert!(read_lsp_message(&mut cursor).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn resolves_workspace_configuration_sections_cleanly() {
+        let ws = json!({
+            "java": {
+                "configuration": { "maven": { "userSettings": "D:/mvn/settings.xml" } }
+            }
+        });
+        assert_eq!(
+            lookup_settings_section(&ws, Some("java.configuration.maven"))["userSettings"],
+            "D:/mvn/settings.xml"
+        );
+        assert_eq!(lookup_settings_section(&ws, Some("unknown.section")), json!({}));
+        assert_eq!(lookup_settings_section(&ws, None), ws);
     }
 }

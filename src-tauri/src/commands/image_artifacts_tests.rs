@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn cr166_cli_parent_normal_end_and_new_turn_cannot_replay_child_lease() {
+    let conn = scope_fixture();
+    let session = format!("cr166-parent-{}",uuid::Uuid::new_v4());
+    conn.execute("INSERT INTO session VALUES(?1,'project',NULL,'full','cli')",[&session]).unwrap();
+    conn.execute("INSERT INTO setting_default VALUES('global','cli.preferences.codex','{\"permission\":\"full\"}')",[]).unwrap();
+    let (running, _parent_signal) = super::super::chat::test_reserve_turn_on(&conn,&session).unwrap();
+    let turn = super::super::chat::browser_turn(&session).unwrap();
+    let parent = super::super::platform_agent::ParentPermissionSnapshot::capture(&conn,&session,Some("full")).unwrap();
+    let token = format!("cr166-cli-{}",uuid::Uuid::new_v4());
+    issue_with_authority_on(&conn,&token,&session,&turn,"child",1,"project",None,"full",crate::models::now_ms(),Some((&parent,Some("codex")))).unwrap();
+    let ctx = context(PathBuf::new(),None);
+    assert!(scope_for(&conn,&ctx,Some(&token),crate::models::now_ms()).is_ok());
+    drop(running);
+    assert!(!live_token(&token),"normal parent end must revoke at host without DB help");
+    assert!(scope_for(&conn,&ctx,Some(&token),crate::models::now_ms()).is_err());
+    let (next,_) = super::super::chat::test_reserve_turn_on(&conn,&session).unwrap();
+    let next_turn = super::super::chat::browser_turn(&session).unwrap();
+    conn.execute("UPDATE generated_image_scope SET turnId=?1",[&next_turn]).unwrap();
+    assert!(scope_for(&conn,&ctx,Some(&token),crate::models::now_ms()).is_err());
+    drop(next);
+}
+
+#[test]
+fn cr166_db_scope_authority_tampering_cannot_erase_parent_revocation() {
+    let conn = scope_fixture();
+    let parent = super::super::platform_agent::ParentPermissionSnapshot::capture(&conn,"parent",Some("full")).unwrap();
+    conn.execute("INSERT INTO setting_default VALUES('global','cli.preferences.codex','{\"permission\":\"full\"}')",[]).unwrap();
+    let token = format!("cr166-immutable-{}",uuid::Uuid::new_v4());
+    issue_with_authority_on(&conn,&token,"parent","turn","child",1,"project",None,"full",crate::models::now_ms(),Some((&parent,Some("codex")))).unwrap();
+    let frozen = host_scopes().lock().unwrap()[&hash(token.as_bytes())].clone();
+    assert_eq!(frozen.parent_permission,parent);
+    assert_eq!(frozen.parent_cli.as_deref(),Some("codex"));
+    let ctx = context(PathBuf::new(),None);
+    assert!(scope_for(&conn,&ctx,Some(&token),crate::models::now_ms()).is_ok());
+    conn.execute("UPDATE session SET permissionMode='platform:readonly' WHERE id='parent'",[]).unwrap();
+    conn.execute("UPDATE generated_image_scope SET permissionSnapshot=?1",[json!({"version":1,"runner":"platform","stored":"platform:readonly","effective":"full","cli":"codex"}).to_string()]).unwrap();
+    assert!(scope_for(&conn,&ctx,Some(&token),crate::models::now_ms()).is_err());
+    conn.execute("UPDATE generated_image_scope SET childPermission='plan',generation=2",[]).unwrap();
+    assert!(scope_for(&conn,&ctx,Some(&token),crate::models::now_ms()).is_err());
+}
+
+#[test]
+fn cr166_child_capabilities_bind_turn_generation_and_live_host_lease() {
+    let conn = scope_fixture();
+    let token = format!("cr166-{}", uuid::Uuid::new_v4());
+    let ctx = context(PathBuf::new(), None);
+    let now = crate::models::now_ms();
+    issue_on(&conn,&token,"parent","turn","child",1,"project",None,"full",now).unwrap();
+    let search = json!({"parentSessionId":"parent","turnId":"turn","projectId":"project","featureId":null,"agentId":"child","generation":1,"permission":"full","roots":[]});
+    let manifest = json!({"searchScope":search,"toolGroups":["files"],"permission":"full"});
+    child_capabilities().lock().unwrap().insert(hash(token.as_bytes()),manifest.clone());
+    assert_eq!(child_capabilities_with_token_on(&conn,&ctx,&token).unwrap(),Some(manifest.clone()));
+    let mut forged = search.clone(); forged["turnId"] = json!("other-turn");
+    assert!(verify_search_scope_with_token_on(&conn,&ctx,&forged,&token).is_err());
+    forged = search.clone(); forged["generation"] = json!(2);
+    assert!(verify_search_scope_with_token_on(&conn,&ctx,&forged,&token).is_err());
+    conn.execute("UPDATE platform_turn_lifecycle SET state='interrupted' WHERE sessionId='parent'",[]).unwrap();
+    assert!(child_capabilities_with_token_on(&conn,&ctx,&token).is_err());
+    child_capabilities().lock().unwrap().remove(&hash(token.as_bytes()));
+}
+
+#[test]
 fn cr141_relative_export_rejects_traversal_device_and_absolute_paths() {
     for value in [
         "../image.png",

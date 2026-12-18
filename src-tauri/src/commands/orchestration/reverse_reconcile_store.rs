@@ -262,9 +262,12 @@ pub(crate) fn automatic_reconcile(
     let mut first_error = None;
     let mut blocked_targets = BTreeMap::<String, Value>::new();
     let mut finished = false;
+    let mut verified_source_hash: Option<String> = None;
 
     for _ in 0..MAX_AUTO_BATCHES {
-        let mut review = load_review(conn, project_id, run_id)?;
+        let mut review =
+            load_review_with_source_cache(conn, project_id, run_id, &mut verified_source_hash)?;
+        resolve_claimed_sibling_false_renames(&mut review);
         let (decisions, unresolved) = automatic_decisions(&review.items, &blocked_targets);
         needs_review = unresolved;
         review.decisions = decisions;
@@ -295,7 +298,17 @@ pub(crate) fn automatic_reconcile(
         let remainder = batch.split_off(count);
         let selected = batch;
         let (plan, plan_hash) = persist_plan(conn, project_id, run_id, &review, selected)?;
-        let receipt = execute_plan(conn, project_id, &plan.plan_id, &plan_hash, false, true)?;
+        let receipt = execute_plan_inner(
+            conn,
+            project_id,
+            &plan.plan_id,
+            &plan_hash,
+            false,
+            true,
+            verified_source_hash
+                .as_deref()
+                .is_some_and(|h| h == plan.source_manifest_hash),
+        )?;
         let receipt_targets = receipt["targets"].as_array().cloned().unwrap_or_default();
         for target in &receipt_targets {
             if target["state"] == "applied" {
@@ -450,6 +463,74 @@ fn persist_plan(
     }
     transaction.commit().map_err(|error| error.to_string())?;
     Ok((plan, plan_hash))
+}
+
+/// CR-173（仅 `reverse@6` 自动对账）：当已匹配父项（Feature/Epic）下的**全部**存量本地子项
+/// 均已在本轮与各自的候选 1:1 精确匹配（`matched`）时，同一父项下标题唯一的新增兄弟候选若因共享领域术语
+/// 被保守标为 `possible_rename` 或 `ambiguous_match`，在确定不存在任何未匹配存量兄弟被改名的前提下，
+/// 安全归位为 `unmatched_candidate`，避免增量演进仓库的新增 Story 被领域共词误拦。
+fn resolve_claimed_sibling_false_renames(review: &mut LoadedReview) {
+    let matched_local_ids: BTreeSet<String> = review
+        .items
+        .iter()
+        .filter(|it| it.comparison.match_state == "matched")
+        .filter_map(|it| it.comparison.local_entity_id.clone())
+        .collect();
+
+    let norm = |s: &str| s.trim().to_lowercase();
+    let title_counts = {
+        let mut counts = BTreeMap::<(Option<String>, String, String), usize>::new();
+        for it in &review.items {
+            let key = (
+                it.comparison.parent_key.clone(),
+                norm(&it.comparison.kind),
+                norm(&it.candidate.title),
+            );
+            *counts.entry(key).or_insert(0) += 1;
+        }
+        counts
+    };
+
+    for idx in 0..review.items.len() {
+        let should_promote = {
+            let comp = &review.items[idx].comparison;
+            if !matches!(comp.match_state.as_str(), "possible_rename" | "ambiguous") {
+                false
+            } else if comp.parent_key.is_some() && comp.parent_entity_id.is_none() {
+                false
+            } else {
+                let kind_norm = norm(&comp.kind);
+                let title_key = (
+                    comp.parent_key.clone(),
+                    kind_norm.clone(),
+                    norm(&review.items[idx].candidate.title),
+                );
+                let unique_sibling_title = title_counts.get(&title_key).copied() == Some(1);
+                let local_siblings: Vec<&engine::LocalRequirement> = review
+                    .local_nodes
+                    .iter()
+                    .filter(|loc| {
+                        norm(&loc.kind) == kind_norm
+                            && loc.parent_id.as_deref() == comp.parent_entity_id.as_deref()
+                    })
+                    .collect();
+                unique_sibling_title
+                    && !local_siblings.is_empty()
+                    && local_siblings
+                        .iter()
+                        .all(|loc| matched_local_ids.contains(&loc.entity_id))
+            }
+        };
+        if should_promote {
+            let item = &mut review.items[idx];
+            item.comparison.match_state = "unmatched_candidate".into();
+            item.comparison.local_entity_id = None;
+            item.comparison.local_source_uri = None;
+            item.comparison.local_document_hash = None;
+            item.comparison.mapping_id = None;
+            item.local = empty_fields();
+        }
+    }
 }
 
 fn automatic_decisions(
@@ -630,6 +711,16 @@ struct ReviewItem {
 }
 
 fn load_review(conn: &Connection, project_id: &str, run_id: &str) -> Result<LoadedReview, String> {
+    let mut no_cache = None;
+    load_review_with_source_cache(conn, project_id, run_id, &mut no_cache)
+}
+
+fn load_review_with_source_cache(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    verified_source_hash: &mut Option<String>,
+) -> Result<LoadedReview, String> {
     store::run_access(conn, project_id, run_id)?;
     let root = std::fs::canonicalize(store::project(conn, project_id, Some("code"))?)
         .map_err(|_| "REVERSE_RECONCILE_PROJECT_UNAVAILABLE")?;
@@ -640,7 +731,10 @@ fn load_review(conn: &Connection, project_id: &str, run_id: &str) -> Result<Load
         .as_str()
         .ok_or("REVERSE_RECONCILE_SOURCE_BASELINE_MISSING")?
         .to_owned();
-    verify_source_current(&root, &source_manifest_hash)?;
+    if verified_source_hash.as_deref() != Some(source_manifest_hash.as_str()) {
+        verify_source_current(&root, &source_manifest_hash)?;
+        *verified_source_hash = Some(source_manifest_hash.clone());
+    }
     let (candidate, candidate_hash) = sealed_candidate(conn, project_id, run_id)?;
     verify_candidate_evidence(&candidate, &snapshots)?;
     let candidates = engine::candidate_requirements(&candidate)?;
@@ -880,13 +974,14 @@ fn current_local(
     }
     let mut source_map = BTreeMap::new();
     for source in &sources.sources {
-        if source.error.is_some() || source.document_hash.is_none() {
+        let hash = if let Some(hash) = &source.document_hash {
+            hash.clone()
+        } else if let Ok(bytes) = std::fs::read(root.join(&source.relative_uri)) {
+            store::hash(&bytes)
+        } else {
             return Err("REVERSE_RECONCILE_LOCAL_UNREADABLE".into());
-        }
-        source_map.insert(
-            source.relative_uri.clone(),
-            source.document_hash.clone().unwrap_or_default(),
-        );
+        };
+        source_map.insert(source.relative_uri.clone(), hash);
     }
     let local = engine::local_requirements(root)?;
     Ok((local, sources.manifest_hash, source_map))
@@ -2325,6 +2420,26 @@ fn execute_plan(
     reconcile: bool,
     automatic: bool,
 ) -> Result<Value, String> {
+    execute_plan_inner(
+        conn,
+        project_id,
+        plan_id,
+        expected_plan_hash,
+        reconcile,
+        automatic,
+        false,
+    )
+}
+
+fn execute_plan_inner(
+    conn: &Connection,
+    project_id: &str,
+    plan_id: &str,
+    expected_plan_hash: &str,
+    reconcile: bool,
+    automatic: bool,
+    source_preverified: bool,
+) -> Result<Value, String> {
     ensure_schema(conn)?;
     let (saved_hash,state,plan_json):(String,String,String)=conn.query_row(
         "SELECT planHash,state,planJson FROM reverse_reconcile_plan WHERE projectId=?1 AND planId=?2",
@@ -2350,7 +2465,9 @@ fn execute_plan(
     let root = std::fs::canonicalize(store::project(conn, project_id, Some("code"))?)
         .map_err(|_| "REVERSE_RECONCILE_PROJECT_UNAVAILABLE")?;
     let candidate_check: Result<(), String> = (|| {
-        verify_source_current(&root, &plan.source_manifest_hash)?;
+        if !source_preverified {
+            verify_source_current(&root, &plan.source_manifest_hash)?;
+        }
         let detail = run::get(conn, project_id, &plan.run_id)?;
         verify_reverse_v5(&detail)?;
         let snapshots = run::input_snapshots(conn, &detail)?;
@@ -2482,7 +2599,9 @@ fn execute_plan(
         }
     };
     let locked_check: Result<(), String> = (|| {
-        verify_source_current(&root, &plan.source_manifest_hash)?;
+        if !source_preverified {
+            verify_source_current(&root, &plan.source_manifest_hash)?;
+        }
         if !automatic {
             verify_local_progress(&root, &plan)?;
         }
@@ -2594,14 +2713,12 @@ fn execute_plan(
         .iter()
         .filter(|target| target.action == "create")
     {
-        let current_check =
-            verify_source_current(&root, &plan.source_manifest_hash).and_then(|_| {
-                if automatic {
-                    Ok(())
-                } else {
-                    verify_local_progress(&root, &plan)
-                }
-            });
+        let current_check = if automatic {
+            Ok(())
+        } else {
+            verify_source_current(&root, &plan.source_manifest_hash)
+                .and_then(|_| verify_local_progress(&root, &plan))
+        };
         if let Err(error) = current_check {
             drop(lease);
             update_plan_state(conn, project_id, plan_id, "conflict")?;

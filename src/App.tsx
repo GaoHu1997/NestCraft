@@ -4,6 +4,9 @@ import { useApp, routeKey } from "@/store/app";
 import type { Route } from "@/store/app";
 import { Modal } from "@/components/ui";
 import { Icon } from "@/components/icons";
+import { CommandPalette, type CommandPaletteCategory } from "@/components/CommandPalette";
+import { ActivityCenter, type ActivityFeedItem } from "@/components/ActivityCenter";
+import { listen } from "@tauri-apps/api/event";
 import { UserAvatar, normalizeAvatarStyle, type AvatarStyleId } from "@/components/icon-tiles";
 import { AvatarHoverEdit } from "@/components/avatar";
 import { usePaneWidth, ResizeHandle, PaneToggle } from "@/components/pane-resize";
@@ -41,16 +44,18 @@ const NAV_ITEMS = [
 ] as const;
 
 export default function App() {
-  const { route, go, openObject, windows, activateWindow, closeWindow, settingsOpen, setSettingsOpen, theme, toggleTheme } = useApp();
+  const { route, go, openObject, windows, activateWindow, closeWindow, discardWindow, settingsOpen, setSettingsOpen, theme, toggleTheme } = useApp();
   const chrome = useWindowChrome();
   const [settingsTab, setSettingsTab] = useState("general");
   const [settingsPlugin, setSettingsPlugin] = useState<import("@/modules/settings/pluginStore").PluginKind | null>(null);
+  const [settingsOpenConfig, setSettingsOpenConfig] = useState(false);
   useEffect(() => {
     const onOpenSettings = (event: Event) => {
-      const detail = (event as CustomEvent<{ tab?: string; plugin?: "onlyoffice" | "model" }>).detail;
+      const detail = (event as CustomEvent<{ tab?: string; plugin?: import("@/modules/settings/pluginStore").PluginKind; openConfig?: boolean }>).detail;
       if (!detail?.tab) return;
       setSettingsTab(detail.tab);
       setSettingsPlugin(detail.plugin ?? null);
+      setSettingsOpenConfig(Boolean(detail.openConfig));
       setSettingsOpen(true);
     };
     window.addEventListener("app:open-settings", onOpenSettings);
@@ -64,8 +69,9 @@ export default function App() {
   const [avatarStyle, setAvatarStyle] = useState<AvatarStyleId>("b");
   const [avatarPhoto, setAvatarPhoto] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [search, setSearch] = useState("");
+  const [searchMode, setSearchMode] = useState<CommandPaletteCategory>("all");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [activityFeed, setActivityFeed] = useState<ActivityFeedItem[]>([]);
   /* CR-059 二期：内置 AI 工具（ssh_exec）的高风险命令跨进程审批。
      工具进程把待批请求写入共享 SQLite，这里轮询并在界面弹出审批卡片。 */
   const [approvals, setApprovals] = useState<api.PendingApproval[]>([]);
@@ -113,14 +119,34 @@ export default function App() {
 
   useEffect(() => {
     refresh();
-    const listener = () => refresh();
-    window.addEventListener("app:settings-changed", listener);
-    window.addEventListener("app:projects-changed", listener);
-    window.addEventListener("app:avatar-changed", listener);
+    const onProjectsChanged = () => { api.listProjects().then(setProjects).catch(() => {}); };
+    const onAvatarChanged = () => {
+      api.getAvatarStyle().then(style => setAvatarStyle(normalizeAvatarStyle(style))).catch(() => {});
+      api.getAvatarImage().then(img => setAvatarPhoto(api.avatarPhotoSrc(img?.path))).catch(() => {});
+    };
+    /* CR-165：精细化过滤 app:settings-changed；如聊天框切换模型（keys: ["chat.lastModel"]）
+       与顶层项目/知识库/主机列表无关，不再无差别重拉全套快照。 */
+    const onSettingsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ keys?: string[]; profile?: { name: string; email: string; role?: string } }>).detail;
+      if (detail?.keys && detail.keys.length > 0) {
+        const touchesUser = detail.keys.some(k => k.startsWith("user."));
+        const touchesStorage = detail.keys.some(k => k.startsWith("storage."));
+        if (touchesStorage) { refresh(); return; }
+        if (touchesUser) {
+          Promise.all([api.getSetting("user.name"), api.getSetting("user.email"), api.getSetting("user.role")])
+            .then(([name, email, role]) => setProfile({ name: name || "未设置", email: email || "", role: role || "个人工作台" })).catch(() => {});
+        }
+        return;
+      }
+      refresh();
+    };
+    window.addEventListener("app:settings-changed", onSettingsChanged);
+    window.addEventListener("app:projects-changed", onProjectsChanged);
+    window.addEventListener("app:avatar-changed", onAvatarChanged);
     return () => {
-      window.removeEventListener("app:settings-changed", listener);
-      window.removeEventListener("app:projects-changed", listener);
-      window.removeEventListener("app:avatar-changed", listener);
+      window.removeEventListener("app:settings-changed", onSettingsChanged);
+      window.removeEventListener("app:projects-changed", onProjectsChanged);
+      window.removeEventListener("app:avatar-changed", onAvatarChanged);
     };
   }, [refresh]);
 
@@ -137,25 +163,105 @@ export default function App() {
       const key = `project:${detail.projectId}`;
       const window = windows.find(window => window.key === key);
       if (window?.route.page === "project" && window.route.tab === "workbench" && routeKey(route) === key) return;
+      const targetTab = detail.kind === "file" ? "code" : "requirements";
       if (window?.route.page === "project") {
         activateWindow(key);
-        go({ ...window.route, tab: detail.kind === "file" ? "code" : "requirements" });
+        go({ ...window.route, tab: targetTab });
+      } else {
+        openObject({ page: "project", projectId: detail.projectId, tab: targetTab });
       }
     } else if (detail.kind === "office-file" && detail.projectId) {
-      activateWindow(`project:${detail.projectId}`);
+      const key = `project:${detail.projectId}`;
+      if (windows.some(w => w.key === key)) activateWindow(key);
+      else openObject({ page: "project", projectId: detail.projectId, tab: "code" });
+    } else if (detail.kind === "knowledge" && detail.libraryId) {
+      openObject({ page: "knowledge-lib", libId: detail.libraryId, noteId: detail.noteId });
     }
-  }), [windows, activateWindow, go, route]);
+  }), [windows, activateWindow, go, openObject, route]);
 
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && key === "k") {
         event.preventDefault();
+        setSearchMode(event.shiftKey ? "command" : "all");
+        setSearchOpen(true);
+      } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === "p") {
+        event.preventDefault();
+        setSearchMode(route.page === "project" ? "file" : "all");
         setSearchOpen(true);
       }
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, []);
+  }, [route.page]);
+
+  /* CR-171：订阅后台语义模型进度、错误及编排状态事件，汇入顶栏活动与通知中心。 */
+  useEffect(() => {
+    if (!window.__TAURI_INTERNALS__) return;
+    let disposed = false;
+    const pushItem = (item: ActivityFeedItem) => {
+      if (disposed) return;
+      setActivityFeed(prev => [item, ...prev.filter(x => x.id !== item.id)].slice(0, 24));
+    };
+    const stops = Promise.all([
+      listen<{ phase?: string; done?: number; total?: number }>("kb-semantic-progress", event => {
+        const { phase = "", done = 0, total = 0 } = event.payload ?? {};
+        if (phase === "done") {
+          pushItem({
+            id: "kb-semantic",
+            kind: "info",
+            icon: "sparkles",
+            title: "本地语义检索模型已就绪",
+            detail: "知识库现已支持本地中文向量语义检索。",
+            timestamp: Date.now(),
+          });
+        } else {
+          const pct = total > 0 ? Math.round((done / total) * 100) : null;
+          pushItem({
+            id: "kb-semantic",
+            kind: "progress",
+            icon: "download",
+            title: "正在准备知识库语义模型",
+            detail: `${phase}${pct !== null ? ` (${pct}%)` : ""}`,
+            progressPct: pct,
+            timestamp: Date.now(),
+          });
+        }
+      }).catch(() => () => {}),
+      listen<{ error?: string }>("kb-semantic-error", event => {
+        pushItem({
+          id: "kb-semantic-err",
+          kind: "warn",
+          icon: "alert",
+          title: "语义模型下载未完成（已回退关键词检索）",
+          detail: String(event.payload?.error ?? "网络不可用"),
+          timestamp: Date.now(),
+        });
+      }).catch(() => () => {}),
+      listen<{ projectId?: string; runId?: string; status?: string }>("orchestration-changed", event => {
+        const { projectId, status } = event.payload ?? {};
+        if (!status || !["succeeded", "failed", "completed"].includes(status)) return;
+        const proj = projects.find(p => p.id === projectId);
+        pushItem({
+          id: `orch:${event.payload?.runId ?? Date.now()}`,
+          kind: status === "failed" ? "err" : "info",
+          icon: "workflow",
+          title: `${proj ? `${proj.name} · ` : ""}编排任务${status === "failed" ? "执行失败" : "执行完成"}`,
+          detail: status === "failed" ? "点击前往项目查看失败节点与诊断信息。" : "自动化编排流程已结束。",
+          timestamp: Date.now(),
+          ...(projectId ? {
+            actionLabel: "查看项目",
+            onAction: () => openObject({ page: "project", projectId, tab: "tasks" }),
+          } : {}),
+        });
+      }).catch(() => () => {}),
+    ]);
+    return () => {
+      disposed = true;
+      void stops.then(fns => fns.forEach(fn => fn()));
+    };
+  }, [openObject, projects]);
 
   /* CR-059 二期：轮询待审批命令。失败静默——审批不是主流程，不打扰用户。
      CR-163：原实现无条件每 3 秒查询一次 SQLite（后端还会顺带做过期清理写操作）。
@@ -272,22 +378,47 @@ export default function App() {
                 {tabServerVisual(window) ?? <Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : "server"} size={window.key === "home" ? 15 : 14} />}
                 <span className="nc-tab-label">{window.key === "home" ? "首页" : windowTitle(window.route)}</span>
               </button>
-              {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭此Tab，保留内存状态" onClick={() => setClosingTab(window.key)}><Icon name="close" size={12} /></button>}
+              {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭" onClick={() => setClosingTab(window.key)}><Icon name="close" size={12} /></button>}
             </div>
           ))}
           <button {...topTabs.moreProps}><Icon name="chevronsDown" size={14} /></button>
         </nav>
         <div className="nc-window-drag" title={chrome.native ? "拖动窗口；双击最大化或还原" : "窗口拖动热区（预览）"} onPointerDown={event => { if (event.button === 0 && event.detail < 2) void chrome.act("drag"); }} onDoubleClick={() => void chrome.act("maximize")} />
         <div className="nc-topbar-actions">
+          <button
+            className="chat-iconbtn"
+            aria-label="全局搜索与命令 (Ctrl+K)"
+            title="全局搜索与命令 (Ctrl+K)"
+            data-testid="topbar-global-search"
+            onClick={() => { setSearchMode("all"); setSearchOpen(true); }}
+          >
+            <Icon name="search" />
+          </button>
           <UpdateBadge />
           <button className="chat-iconbtn" aria-label="切换主题" title="切换主题" onClick={toggleTheme}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
-          <button className="chat-iconbtn" aria-label="通知" title="通知" onClick={() => { if (approvals.length || approvalReceipts.length || approvalLoadState !== "ready") setApprovalQueueOpen(true); else setNotificationsOpen(true); }}><Icon name="bell" /></button>
+          <span className="nc-bell-wrap">
+            <button
+              className="chat-iconbtn"
+              aria-label="通知"
+              title="活动与系统通知"
+              data-testid="topbar-activity-bell"
+              onClick={() => {
+                if (approvals.length > 0) setApprovalQueueOpen(true);
+                else setNotificationsOpen(v => !v);
+              }}
+            >
+              <Icon name="bell" />
+            </button>
+            {(approvals.length > 0 || projects.some(p => p.runningCount > 0) || activityFeed.some(a => a.kind === "progress" || a.kind === "err")) && (
+              <span className={`nc-bell-dot ${approvals.length > 0 ? "urgent" : ""}`} aria-hidden="true" />
+            )}
+          </span>
           {/* CR-070：顶栏右上角头像删除；设置与头像编辑统一走侧栏底部头像入口。 */}
           <span className="nc-window-sep" />
           <div className="nc-window-controls" aria-label={chrome.native ? "窗口控制" : "窗口控制（预览）"}>
             <button className="nc-window-control" aria-label="最小化" title="最小化" onClick={() => void chrome.act("minimize")}><Icon name="minimize" size={14} /></button>
             <button className="nc-window-control" aria-label={chrome.maximized ? "还原" : "最大化"} title={chrome.maximized ? "还原" : "最大化"} onClick={() => void chrome.act("maximize")}><Icon name={chrome.maximized ? "restore" : "maximize"} size={14} /></button>
-            <button className="nc-window-control window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => void chrome.act("close")}><Icon name="close" size={14} /></button>
+            <button className="nc-window-control window-close" aria-label="关闭窗口" title="关闭" onClick={() => void chrome.act("close")}><Icon name="close" size={14} /></button>
           </div>
         </div>
       </header>
@@ -304,7 +435,7 @@ export default function App() {
           ))}
           {/* CR-070：侧栏「当前项目」「快捷入口」分区删除；仅保留工作空间导航与底部头像入口。 */}
           <span className="cr51-avatar-frame nc-side-avatar-frame">
-            <button className="nc-side-user" onClick={() => { setSettingsPlugin(null); setSettingsOpen(true); }} aria-label="设置与账户">
+            <button className="nc-side-user" onClick={() => { setSettingsPlugin(null); setSettingsOpenConfig(false); setSettingsOpen(true); }} aria-label="设置与账户">
               <UserAvatar size={30} photo={avatarPhoto} /><span className="grow"><b>{profile.name}</b><small>{profile.role}</small></span><Icon name="settings" size={15} />
             </button>
             <AvatarHoverEdit style={normalizeAvatarStyle(avatarStyle)} photo={avatarPhoto}
@@ -322,17 +453,40 @@ export default function App() {
         </main>
         {!detail && <div className="pane-controls"><PaneToggle pane={navigation} label="管理导航" /></div>}
       </div>
-      {settingsOpen && <Suspense fallback={null}><SettingsCenter initialTab={settingsTab} initialPlugin={settingsPlugin} onOpenTab={setSettingsTab} onClose={() => { setSettingsPlugin(null); setSettingsOpen(false); }} /></Suspense>}
-      {searchOpen && <Modal title="搜索项目、需求、文档" onClose={() => setSearchOpen(false)} width={620}>
-        <input className="input" autoFocus placeholder="搜索项目名称" value={search} onChange={event => setSearch(event.target.value)} />
-        <div className="nc-search-results">{projects.filter(project => project.name.toLowerCase().includes(search.toLowerCase())).map(project => <button key={project.id} className="nc-list-row" onClick={() => {
-          openObject({ page: "project", projectId: project.id, tab: "workbench" }); setSearchOpen(false);
-        }}>{project.name}<small>{project.kind === "code" ? "编码" : "办公"}</small></button>)}</div>
-      </Modal>}
-      {closingTab && <Modal title="关闭对象 Tab？" width={460} onClose={() => setClosingTab(null)} footer={<><button className="btn" onClick={() => setClosingTab(null)}>取消，保留 Tab</button><button className="btn primary" onClick={() => { closeWindow(closingTab); setClosingTab(null); }}>保留状态并关闭 Tab</button></>}><p>关闭只移除此 Tab，内存中的未保存内容和会话实例保留，重新打开可继续查看；不删除文件，也不停止其他页签的会话。关闭服务器工作台页签会断开该主机的连接（CR-075：进入工作台自动连接、关闭页签自动断开）。内存状态在退出应用后仍会丢失，请先保存重要内容。</p></Modal>}
+      {settingsOpen && <Suspense fallback={null}><SettingsCenter initialTab={settingsTab} initialPlugin={settingsPlugin} initialOpenConfig={settingsOpenConfig} onOpenTab={setSettingsTab} onClose={() => { setSettingsPlugin(null); setSettingsOpenConfig(false); setSettingsOpen(false); }} /></Suspense>}
+      <CommandPalette
+        open={searchOpen}
+        initialMode={searchMode}
+        activeProjectId={route.page === "project" ? route.projectId : null}
+        projects={projects}
+        libraries={libraries}
+        hosts={hosts}
+        theme={theme}
+        onClose={() => setSearchOpen(false)}
+        onGo={go}
+        onOpenObject={openObject}
+        onToggleTheme={toggleTheme}
+        onOpenSettings={tab => {
+          setSettingsTab(tab);
+          setSettingsPlugin(null);
+          setSettingsOpenConfig(false);
+          setSettingsOpen(true);
+        }}
+        onOpenActivity={() => setNotificationsOpen(true)}
+      />
+      {closingTab && <Modal title="关闭对象 Tab？" width={480} onClose={() => setClosingTab(null)} footer={<><button className="btn" onClick={() => setClosingTab(null)}>取消</button><button className="btn" onClick={() => { discardWindow(closingTab); setClosingTab(null); }}>释放内存并关闭</button><button className="btn primary" onClick={() => { closeWindow(closingTab); setClosingTab(null); }}>保留状态并关闭 Tab</button></>}><p>您可以选择「保留状态并关闭 Tab」（后台最多保留最近 3 个热备窗口以便秒切恢复）或「释放内存并关闭」（立即卸载该页面的编辑器与画布实例，适合长期运行省内存；已落盘的文件与对话历史均不会丢失）。关闭服务器工作台页签会断开该主机的连接。</p></Modal>}
       {chrome.closeToken && <Modal title="关闭栖造窗口？" width={460} onClose={() => void chrome.cancelClose()} footer={<><button className="btn" onClick={() => void chrome.cancelClose()}>取消，继续编辑</button><button className="btn danger" onClick={() => void chrome.confirmClose()}>确认退出</button></>}><p>退出会结束当前应用，尚未保存的编辑和内存仿真草稿可能丢失，正在运行的本机会话也会随进程结束。此操作不会删除项目目录。若需要保存，请取消并先保存。</p>{chrome.error && <p role="alert">{chrome.error}</p>}</Modal>}
       {chrome.error && !chrome.closeToken && <div className="nc-window-error" role="status">{chrome.error}<button aria-label="关闭窗口操作提示" onClick={chrome.clearError}><Icon name="close" size={14} /></button></div>}
-      {notificationsOpen && <Modal title="通知" width={460} onClose={() => setNotificationsOpen(false)}><p>目前没有可读取的系统通知。项目的待处理需求在工作台中查看。</p></Modal>}
+      <ActivityCenter
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        pendingApprovalsCount={approvals.length}
+        onOpenApprovals={() => setApprovalQueueOpen(true)}
+        activeProjects={projects}
+        onOpenProject={projectId => openObject({ page: "project", projectId, tab: "workbench" })}
+        items={activityFeed}
+        onClearHistory={() => setActivityFeed(prev => prev.filter(x => x.kind === "progress"))}
+      />
       <OperationApprovals items={approvals} busy={approvalBusy} receipts={approvalReceipts} open={approvalQueueOpen}
         loadState={approvalLoadState} onReload={() => {setApprovalLoadState("loading");setApprovalReload(n=>n+1);}}
         onOpenDeployment={view => {if (!view.jobId || !view.remoteRunId) return;
@@ -394,7 +548,7 @@ function HomeWindow({ page, projects }: { page: HomePage; projects: api.Project[
 }
 
 function ProjectWindow({ projectId, tab, visible, initialProject }: { projectId: string; tab: Extract<Route, { page: "project" }>["tab"]; visible: boolean; initialProject: api.Project | null }) {
-  const { aiVisible, aiWidth, setAiWidth, projectAiOverlay, featureTargets } = useApp();
+  const { aiVisible, projectAiOverlay, featureTargets } = useApp();
   const [project, setProject] = useState<api.Project | null>(initialProject);
   const officeVersion = useOfficeVersion();
   const [chatController, setChatController] = useState<ChatController | null>(null);
@@ -411,8 +565,8 @@ function ProjectWindow({ projectId, tab, visible, initialProject }: { projectId:
     window.addEventListener("resize", rememberSidebarDraft, true);
     return () => window.removeEventListener("resize", rememberSidebarDraft, true);
   }, [rememberSidebarDraft]);
-  const preferencesRef = useRef({ visible: aiVisible, width: aiWidth });
-  if (visible) preferencesRef.current = { visible: aiVisible, width: aiWidth };
+  const preferencesRef = useRef({ visible: aiVisible });
+  if (visible) preferencesRef.current = { visible: aiVisible };
   const preferences = preferencesRef.current;
   const ai = usePaneWidth(`project:${projectId}`, "ai", { default: 468, min: 320, max: 620, side: "right", containerRef: layoutRef, minCenter: 376,
     overlay: projectAiOverlay, overlayInset: projectAiOverlay ? 70 : 16,
@@ -424,10 +578,6 @@ function ProjectWindow({ projectId, tab, visible, initialProject }: { projectId:
     api.listProjects().then(projects => { if (alive) setProject(projects.find(project => project.id === projectId) ?? null); }).catch(() => {});
     return () => { alive = false; };
   }, [projectId, initialProject]);
-  useEffect(() => {
-    if (!visible) return;
-    setAiWidth(ai.preferred);
-  }, [ai.preferred, setAiWidth, visible]);
   const officeFiles = project?.kind === "work" ? officeFileList(project.id) : undefined;
   void officeVersion;
   /* FEAT-021 / CR-074：ProjectWindow持有唯一持久ChatPanel；工作台与侧栏

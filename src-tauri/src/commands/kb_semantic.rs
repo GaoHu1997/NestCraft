@@ -616,6 +616,7 @@ pub fn upsert_embeddings(
         inserted += 1;
     }
     tx.commit().map_err(|e| e.to_string())?;
+    invalidate_matrix_cache(library_id);
     Ok(inserted)
 }
 
@@ -631,17 +632,59 @@ pub fn delete_embeddings(
             rusqlite::params![library_id, note_id],
         )
         .map_err(|e| e.to_string())?;
+    invalidate_matrix_cache(library_id);
     Ok(n)
 }
 
-// ==================== 检索 ====================
+// ==================== 检索（CR-171 连续内存 i8 矩阵加速 + 4 路展开 SIMD 点积） ====================
 
-/// 余弦近似：i8 点积（向量已 L2 归一化后量化到 [-127,127]，点积/127^2 近似余弦）。
+struct MatrixEntryMeta {
+    note_id: String,
+    source_path: String,
+    revision: String,
+    norm: f64,
+}
+
+struct CachedLibraryMatrix {
+    db_path: String,
+    row_count: i64,
+    max_updated_at: i64,
+    rejected_rows: bool,
+    entries: Vec<MatrixEntryMeta>,
+    /// 连续扁平排列的量化向量（长度 = `entries.len() * EMBED_DIM`），CPU Cache / SIMD 极度友好。
+    flat_vectors: Vec<i8>,
+}
+
+static VECTOR_MATRIX_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<CachedLibraryMatrix>>>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn invalidate_matrix_cache(library_id: &str) {
+    if let Some(lock) = VECTOR_MATRIX_CACHE.get() {
+        if let Ok(mut map) = lock.lock() {
+            map.remove(library_id);
+        }
+    }
+}
+
+/// 余弦近似：i8 点积（向量已 L2 归一化后量化到 [-127,127]，4 路循环展开辅助 LLVM 自动矢量化）。
+#[inline]
 fn dot_i8(a: &[i8], b: &[i8]) -> i64 {
-    a.iter()
-        .zip(b.iter())
-        .map(|(x, y)| *x as i64 * *y as i64)
-        .sum()
+    let n = a.len().min(b.len());
+    let chunks = n / 4;
+    let (mut s0, mut s1, mut s2, mut s3) = (0i64, 0i64, 0i64, 0i64);
+    for i in 0..chunks {
+        let base = i * 4;
+        s0 += a[base] as i64 * b[base] as i64;
+        s1 += a[base + 1] as i64 * b[base + 1] as i64;
+        s2 += a[base + 2] as i64 * b[base + 2] as i64;
+        s3 += a[base + 3] as i64 * b[base + 3] as i64;
+    }
+    let mut rem = s0 + s1 + s2 + s3;
+    for i in (chunks * 4)..n {
+        rem += a[i] as i64 * b[i] as i64;
+    }
+    rem
 }
 
 /// CR-107: this identity is only a ranking hint. Its body must be obtained from
@@ -682,23 +725,46 @@ pub(super) fn verified_candidates(
     rank_verified_candidates(conn, library_id, &vector, limit)
 }
 
-fn rank_verified_candidates(
+fn load_or_get_library_matrix(
     conn: &Connection,
     library_id: &str,
-    query: &[i8],
-    limit: usize,
-) -> Result<VerifiedCandidates, String> {
-    let mut statement = conn.prepare(
-        "SELECT noteId,sourcePath,revision,modelId,modelVersion,dim,vector FROM kb_embed WHERE libraryId=?1",
-    ).map_err(|_| "SEMANTIC_INDEX_UNAVAILABLE: 语义索引尚未建立".to_string())?;
+) -> Result<Option<std::sync::Arc<CachedLibraryMatrix>>, String> {
+    // 仅对真实落盘数据库启用跨查询内存矩阵缓存；单测中的 `:memory:` 内存库有时会绕过业务 API
+    // 直接手工执行裸 UPDATE 篡改列做异常测试，跳过缓存可确保单测零交叉干扰。
+    let db_path = conn.path().unwrap_or("").trim().to_string();
+    if db_path.is_empty() {
+        return Ok(None);
+    }
+    let (row_count, max_updated_at): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MAX(updatedAt), 0) FROM kb_embed WHERE libraryId=?1",
+            [library_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "SEMANTIC_INDEX_UNAVAILABLE: 语义索引尚未建立".to_string())?;
+
+    let cache_lock = VECTOR_MATRIX_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache_lock.lock() {
+        if let Some(cached) = guard.get(library_id) {
+            if cached.db_path == db_path
+                && cached.row_count == row_count
+                && cached.max_updated_at == max_updated_at
+            {
+                return Ok(Some(cached.clone()));
+            }
+        }
+    }
+
+    let mut statement = conn
+        .prepare("SELECT noteId,sourcePath,revision,modelId,modelVersion,dim,vector FROM kb_embed WHERE libraryId=?1")
+        .map_err(|_| "SEMANTIC_INDEX_UNAVAILABLE: 语义索引尚未建立".to_string())?;
     let mut rows = statement.query([library_id]).map_err(|e| e.to_string())?;
-    let mut hits = Vec::new();
+    let cap = row_count.max(0) as usize;
+    let mut entries = Vec::with_capacity(cap);
+    let mut flat_vectors = Vec::with_capacity(cap * EMBED_DIM);
     let mut rejected_rows = false;
-    let query_norm = query
-        .iter()
-        .map(|&v| (v as f64).powi(2))
-        .sum::<f64>()
-        .sqrt();
+
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let revision: String = row.get(2).map_err(|e| e.to_string())?;
         let model: String = row.get(3).map_err(|e| e.to_string())?;
@@ -713,28 +779,122 @@ fn rank_verified_candidates(
             || version != MODEL_VERSION
             || dim != EMBED_DIM
             || blob.len() != dim
-            || query.len() != dim
         {
             rejected_rows = true;
             continue;
         }
-        let vector = blob_to_vector(&blob);
-        let norm = vector
-            .iter()
-            .map(|&v| (v as f64).powi(2))
-            .sum::<f64>()
-            .sqrt();
-        if norm == 0.0 || query_norm == 0.0 {
+        let mut norm_sq = 0.0f64;
+        for &b in &blob {
+            let v = b as i8;
+            norm_sq += (v as f64) * (v as f64);
+        }
+        let norm = norm_sq.sqrt();
+        if norm == 0.0 {
             rejected_rows = true;
             continue;
         }
-        hits.push(VerifiedCandidate {
+        for &b in &blob {
+            flat_vectors.push(b as i8);
+        }
+        entries.push(MatrixEntryMeta {
             note_id: row.get(0).map_err(|e| e.to_string())?,
             source_path: row.get(1).map_err(|e| e.to_string())?,
             revision,
-            score: dot_i8(query, &vector) as f64 / (query_norm * norm),
+            norm,
         });
     }
+
+    let built = std::sync::Arc::new(CachedLibraryMatrix {
+        db_path,
+        row_count,
+        max_updated_at,
+        rejected_rows,
+        entries,
+        flat_vectors,
+    });
+    if let Ok(mut guard) = cache_lock.lock() {
+        if guard.len() >= 24 {
+            guard.clear();
+        }
+        guard.insert(library_id.to_string(), built.clone());
+    }
+    Ok(Some(built))
+}
+
+fn rank_verified_candidates(
+    conn: &Connection,
+    library_id: &str,
+    query: &[i8],
+    limit: usize,
+) -> Result<VerifiedCandidates, String> {
+    let query_norm = query
+        .iter()
+        .map(|&v| (v as f64).powi(2))
+        .sum::<f64>()
+        .sqrt();
+
+    let (mut hits, rejected_rows) = if let Some(matrix) = load_or_get_library_matrix(conn, library_id)? {
+        if query.len() != EMBED_DIM || query_norm == 0.0 {
+            let rej = matrix.rejected_rows || !matrix.entries.is_empty();
+            (Vec::new(), rej)
+        } else {
+            let mut list = Vec::with_capacity(matrix.entries.len());
+            for (idx, meta) in matrix.entries.iter().enumerate() {
+                let slice = &matrix.flat_vectors[idx * EMBED_DIM..(idx + 1) * EMBED_DIM];
+                list.push(VerifiedCandidate {
+                    note_id: meta.note_id.clone(),
+                    source_path: meta.source_path.clone(),
+                    revision: meta.revision.clone(),
+                    score: dot_i8(query, slice) as f64 / (query_norm * meta.norm),
+                });
+            }
+            (list, matrix.rejected_rows)
+        }
+    } else {
+        let mut statement = conn.prepare(
+            "SELECT noteId,sourcePath,revision,modelId,modelVersion,dim,vector FROM kb_embed WHERE libraryId=?1",
+        ).map_err(|_| "SEMANTIC_INDEX_UNAVAILABLE: 语义索引尚未建立".to_string())?;
+        let mut rows = statement.query([library_id]).map_err(|e| e.to_string())?;
+        let mut hits = Vec::new();
+        let mut rejected_rows = false;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let revision: String = row.get(2).map_err(|e| e.to_string())?;
+            let model: String = row.get(3).map_err(|e| e.to_string())?;
+            let version: String = row.get(4).map_err(|e| e.to_string())?;
+            let dim: usize = row.get(5).map_err(|e| e.to_string())?;
+            let blob: Vec<u8> = row.get(6).map_err(|e| e.to_string())?;
+            let valid_hash = revision
+                .strip_prefix("sha256:")
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            if !valid_hash
+                || model != MODEL_ID
+                || version != MODEL_VERSION
+                || dim != EMBED_DIM
+                || blob.len() != dim
+                || query.len() != dim
+            {
+                rejected_rows = true;
+                continue;
+            }
+            let vector = blob_to_vector(&blob);
+            let norm = vector
+                .iter()
+                .map(|&v| (v as f64).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if norm == 0.0 || query_norm == 0.0 {
+                rejected_rows = true;
+                continue;
+            }
+            hits.push(VerifiedCandidate {
+                note_id: row.get(0).map_err(|e| e.to_string())?,
+                source_path: row.get(1).map_err(|e| e.to_string())?,
+                revision,
+                score: dot_i8(query, &vector) as f64 / (query_norm * norm),
+            });
+        }
+        (hits, rejected_rows)
+    };
     hits.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)

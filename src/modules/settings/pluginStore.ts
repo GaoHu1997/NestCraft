@@ -28,6 +28,7 @@ export function isLspPluginKind(kind: PluginKind): kind is LspPluginKind {
 export type PluginPhase =
   | 'checking'
   | 'missing'
+  | 'needs_config'
   | 'downloading'
   | 'extracting'
   | 'starting'
@@ -57,6 +58,41 @@ export interface PluginState {
   error?: string;
   phase?: string;
   progress?: PluginProgress | null;
+  configurable?: boolean;
+  requiresConfig?: boolean;
+  configured?: boolean;
+  configValid?: boolean;
+  configSummary?: string;
+}
+
+export interface LspConfigFieldSpec {
+  key: string;
+  label: string;
+  kind: 'directory' | 'file' | 'number' | 'text';
+  required: boolean;
+  placeholder: string;
+  help: string;
+}
+
+export interface LspPluginConfigState {
+  pluginId: string;
+  configurable: boolean;
+  requiresConfig: boolean;
+  configured: boolean;
+  valid: boolean;
+  summary: string;
+  warnings: string[];
+  errors: Record<string, string>;
+  fields: LspConfigFieldSpec[];
+  values: Record<string, string>;
+  resolvedMavenRepo?: string | null;
+  detectedJdkVersion?: string | null;
+}
+
+export interface LspPluginConfigSaveResult {
+  saved: boolean;
+  config: LspPluginConfigState;
+  plugin: PluginState;
 }
 
 export interface PluginEntry {
@@ -70,9 +106,16 @@ export interface PluginEntry {
   envSummary: string;
   error: string;
   progress: PluginProgress;
+  configurable: boolean;
+  requiresConfig: boolean;
+  configured: boolean;
+  configValid: boolean;
+  configSummary: string;
 }
 
 function makeInitial(kind: PluginKind): PluginEntry {
+  const configurableDefault = kind === 'lsp-java' || kind === 'lsp-dotnet' || kind === 'lsp-python' || kind === 'lsp-clangd';
+  const requiresDefault = kind === 'lsp-java';
   return {
     kind,
     phase: 'checking',
@@ -84,6 +127,11 @@ function makeInitial(kind: PluginKind): PluginEntry {
     envSummary: '',
     error: '',
     progress: {},
+    configurable: configurableDefault,
+    requiresConfig: requiresDefault,
+    configured: !requiresDefault,
+    configValid: !requiresDefault,
+    configSummary: '',
   };
 }
 
@@ -129,8 +177,16 @@ export function workingPhase(phase: PluginPhase): boolean {
 }
 
 /** Opens the settings dialog at the plugin page (and optional plugin detail) via App.tsx. */
-export function requestOpenPluginSettings(kind?: PluginKind): void {
-  window.dispatchEvent(new CustomEvent('app:open-settings', { detail: { tab: 'plugins', ...(kind ? { plugin: kind } : {}) } }));
+export function requestOpenPluginSettings(kind?: PluginKind, openConfig = false): void {
+  window.dispatchEvent(
+    new CustomEvent('app:open-settings', {
+      detail: {
+        tab: 'plugins',
+        ...(kind ? { plugin: kind } : {}),
+        ...(openConfig ? { openConfig: true } : {}),
+      },
+    }),
+  );
 }
 
 export function activePluginTaskCount(): number {
@@ -150,6 +206,7 @@ function phaseOf(kind: PluginKind, state: PluginState): PluginPhase {
     }
     return 'missing';
   }
+  if (state.phase === 'needs_config') return 'needs_config';
   if (state.installed) return 'ready';
   if (state.phase === 'downloading' || state.phase === 'extracting' || state.phase === 'error') return state.phase;
   return 'missing';
@@ -170,6 +227,11 @@ function fromState(kind: PluginKind, state: PluginState, previous?: PluginEntry)
     progress: state.progress && typeof state.progress === 'object'
       ? state.progress
       : (phase === 'downloading' || phase === 'extracting' ? (previous?.progress ?? {}) : {}),
+    configurable: typeof state.configurable === 'boolean' ? state.configurable : (previous?.configurable ?? false),
+    requiresConfig: typeof state.requiresConfig === 'boolean' ? state.requiresConfig : (previous?.requiresConfig ?? false),
+    configured: typeof state.configured === 'boolean' ? state.configured : (previous?.configured ?? true),
+    configValid: typeof state.configValid === 'boolean' ? state.configValid : (previous?.configValid ?? true),
+    configSummary: state.configSummary ?? previous?.configSummary ?? '',
   };
 }
 
@@ -345,4 +407,29 @@ export async function revealPlugin(kind: PluginKind): Promise<void> {
   if (kind === 'onlyoffice') return controlOnlyOffice('reveal');
   if (isLspPluginKind(kind)) return revealLspPlugin(kind);
   return revealModelPlugin();
+}
+
+export async function getPluginConfig(kind: LspPluginKind): Promise<LspPluginConfigState> {
+  return invoke<LspPluginConfigState>('lsp_plugin_config_get', { pluginId: kind });
+}
+
+export async function detectPluginConfigDraft(kind: LspPluginKind): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>('lsp_plugin_config_detect', { pluginId: kind });
+}
+
+export async function savePluginConfig(
+  kind: LspPluginKind,
+  values: Record<string, string>,
+): Promise<LspPluginConfigSaveResult> {
+  const res = await invoke<LspPluginConfigSaveResult>('lsp_plugin_config_save', {
+    pluginId: kind,
+    values,
+  });
+  if (res?.plugin) {
+    update(kind, fromState(kind, res.plugin, entries[kind]));
+  }
+  if (res?.saved) {
+    window.dispatchEvent(new CustomEvent('lsp:plugin-config-changed', { detail: { pluginId: kind } }));
+  }
+  return res;
 }

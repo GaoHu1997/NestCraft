@@ -459,8 +459,12 @@ function parseJava(text: string, path: string): ParsedFile {
     // `X.class` 不是声明
     if (before === ".") continue;
 
-    // `@interface Foo` → annotation（TypeKind 有该值），不当作 interface
-    const isAnnotation = before === "@";
+    // `@interface Foo` 或 `@ interface Foo` → annotation（TypeKind 有该值），不当作 interface
+    let lookback = tm.index - 1;
+    while (lookback >= 0 && (clean[lookback] === " " || clean[lookback] === "\t" || clean[lookback] === "\r" || clean[lookback] === "\n")) {
+      lookback--;
+    }
+    const isAnnotation = keyword === "interface" && lookback >= 0 && clean[lookback] === "@";
     const kind: TypeKind = isAnnotation ? "annotation" : (TYPE_KINDS[keyword] ?? "class");
 
     const header = readHeader(clean, tm.index + tm[0].length);
@@ -512,7 +516,8 @@ function parseJava(text: string, path: string): ParsedFile {
     const head = cm[1] ?? "";
     const name = cm[3] ?? "";
     if (!name) continue;
-    if (!/\bstatic\b/.test(head) || !/\bfinal\b/.test(head)) continue;
+    // 工具类静态字段（含 static final 常量及 public/private static 工具单例字段）
+    if (!/\bstatic\b/.test(head)) continue;
 
     const nameStart = nameOffsetInMatch(cm, name, 1);
     if (nameStart < 0) continue;

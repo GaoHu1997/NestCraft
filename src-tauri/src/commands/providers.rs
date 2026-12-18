@@ -129,83 +129,118 @@ pub(crate) fn load_providers_inner(conn: &rusqlite::Connection) -> Result<Vec<Pr
         .filter_map(|r| r.ok())
         .collect();
 
-    for p in providers.iter_mut() {
+    if providers.is_empty() {
+        return Ok(providers);
+    }
+    // CR-165：由 3N+1 次循环 SQL 合并为 4 条批量查询后在内存按 providerId 归组，降低锁占用。
+    let mut keys_by_provider: std::collections::HashMap<String, Vec<ProviderKey>> =
+        std::collections::HashMap::with_capacity(providers.len());
+    {
         let mut ks = conn
-            .prepare("SELECT id, alias, masked, enabled, protocol, modelsJson, scopeSource, probedAt FROM provider_key WHERE providerId=?1 ORDER BY createdAt")
+            .prepare("SELECT providerId, id, alias, masked, enabled, protocol, modelsJson, scopeSource, probedAt FROM provider_key ORDER BY createdAt")
             .map_err(|e| e.to_string())?;
-        p.keys = ks
-            .query_map([&p.id], |r| {
-                let models_json: Option<String> = r.get(5)?;
-                Ok(ProviderKey {
-                    enabled: r.get::<_, i64>(3)? != 0,
-                    id: r.get(0)?,
-                    alias: r.get(1)?,
-                    masked: r.get(2)?,
-                    protocol: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                    models: models_json
-                        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
-                        .unwrap_or_default(),
-                    scope_source: r.get(6)?,
-                    probed_at: r.get(7)?,
-                })
+        let rows = ks
+            .query_map([], |r| {
+                let pid: String = r.get(0)?;
+                let models_json: Option<String> = r.get(6)?;
+                Ok((
+                    pid,
+                    ProviderKey {
+                        enabled: r.get::<_, i64>(4)? != 0,
+                        id: r.get(1)?,
+                        alias: r.get(2)?,
+                        masked: r.get(3)?,
+                        protocol: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                        models: models_json
+                            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+                            .unwrap_or_default(),
+                        scope_source: r.get(7)?,
+                        probed_at: r.get(8)?,
+                    },
+                ))
             })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .map_err(|e| e.to_string())?;
+        for row in rows.flatten() {
+            keys_by_provider.entry(row.0).or_default().push(row.1);
+        }
+    }
 
+    let mut endpoints_by_provider: std::collections::HashMap<String, Vec<ProviderEndpoint>> =
+        std::collections::HashMap::with_capacity(providers.len());
+    {
         let mut es = conn
-            .prepare("SELECT id, protocol, baseUrl, enabled FROM provider_endpoint WHERE providerId=?1 ORDER BY createdAt")
+            .prepare("SELECT providerId, id, protocol, baseUrl, enabled FROM provider_endpoint ORDER BY createdAt")
             .map_err(|e| e.to_string())?;
-        p.endpoints = es
-            .query_map([&p.id], |r| {
-                Ok(ProviderEndpoint {
-                    enabled: r.get::<_, i64>(3)? != 0,
-                    id: r.get(0)?,
-                    protocol: r.get(1)?,
-                    base_url: r.get(2)?,
-                })
+        let rows = es
+            .query_map([], |r| {
+                let pid: String = r.get(0)?;
+                Ok((
+                    pid,
+                    ProviderEndpoint {
+                        enabled: r.get::<_, i64>(4)? != 0,
+                        id: r.get(1)?,
+                        protocol: r.get(2)?,
+                        base_url: r.get(3)?,
+                    },
+                ))
             })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .map_err(|e| e.to_string())?;
+        for row in rows.flatten() {
+            endpoints_by_provider.entry(row.0).or_default().push(row.1);
+        }
+    }
 
+    let mut models_by_provider: std::collections::HashMap<String, Vec<ModelConfig>> =
+        std::collections::HashMap::with_capacity(providers.len());
+    {
         let mut ms = conn
             .prepare(
-                "SELECT id, modelId, displayName, text, vision, imageGen, effortsJson, defaultEffort, contextWindow, maxTokens, sortOrder
-                 FROM model WHERE providerId=?1 ORDER BY sortOrder, createdAt",
+                "SELECT providerId, id, modelId, displayName, text, vision, imageGen, effortsJson, defaultEffort, contextWindow, maxTokens, sortOrder
+                 FROM model ORDER BY sortOrder, createdAt",
             )
             .map_err(|e| e.to_string())?;
-        p.models = ms
-            .query_map([&p.id], |r| {
-                let efforts_json: String = r.get(6)?;
-                Ok(ModelConfig {
-                    context_window: r.get(8)?,
-                    default_effort: r.get(7)?,
-                    display_name: r.get(2)?,
-                    efforts: serde_json::from_str(&efforts_json).unwrap_or_default(),
-                    id: r.get(0)?,
-                    image_gen: r.get::<_, i64>(5)? != 0,
-                    max_tokens: r.get(9)?,
-                    model_id: r.get(1)?,
-                    provider_id: p.id.clone(),
-                    text: r.get::<_, i64>(3)? != 0,
-                    vision: r.get::<_, i64>(4)? != 0,
-                    sort_order: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
-                })
+        let rows = ms
+            .query_map([], |r| {
+                let pid: String = r.get(0)?;
+                let efforts_json: String = r.get(7)?;
+                Ok((
+                    pid.clone(),
+                    ModelConfig {
+                        context_window: r.get(9)?,
+                        default_effort: r.get(8)?,
+                        display_name: r.get(3)?,
+                        efforts: serde_json::from_str(&efforts_json).unwrap_or_default(),
+                        id: r.get(1)?,
+                        image_gen: r.get::<_, i64>(6)? != 0,
+                        max_tokens: r.get(10)?,
+                        model_id: r.get(2)?,
+                        provider_id: pid,
+                        text: r.get::<_, i64>(4)? != 0,
+                        vision: r.get::<_, i64>(5)? != 0,
+                        sort_order: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
+                    },
+                ))
             })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .map_err(|e| e.to_string())?;
+        for row in rows.flatten() {
+            models_by_provider.entry(row.0).or_default().push(row.1);
+        }
+    }
+
+    for p in providers.iter_mut() {
+        p.keys = keys_by_provider.remove(&p.id).unwrap_or_default();
+        p.endpoints = endpoints_by_provider.remove(&p.id).unwrap_or_default();
+        p.models = models_by_provider.remove(&p.id).unwrap_or_default();
     }
     Ok(providers)
 }
 
 #[tauri::command]
-pub fn provider_list(app: tauri::AppHandle) -> Result<Vec<Provider>, String> {
+pub async fn provider_list(app: tauri::AppHandle) -> Result<Vec<Provider>, String> {
     let _ = &app; // 密钥值不出后端；此处仅掩码展示
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    load_providers_inner(conn)
+    tauri::async_runtime::spawn_blocking(|| db::with_read_conn(load_providers_inner))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 供应商草稿（新建/更新）。keys/endpoints/models 为整表替换。
@@ -294,10 +329,11 @@ fn validate_draft(d: &ModelDraft) -> Result<(), String> {
 
 #[tauri::command]
 pub fn provider_save(app: tauri::AppHandle, draft: ProviderDraft) -> Result<String, String> {
-    // 与删除共用 DB 锁；读取失败绝不能视为空密钥表再覆盖。
+    // CR-165：先在 DB 锁外读取密钥文件，避免持锁执行磁盘读；写时仍在事务内安全落盘。
+    // 读取失败绝不能视为空密钥表再覆盖。
+    let mut secrets = secrets_read(&app)?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    let mut secrets = secrets_read(&app)?;
     // BUG-046：并发写冲突（如知识库后台正在发布快照）改回可识别文案，
     // 让前端提示「可直接重试」，而不是让用户以为配置损坏。
     save_provider_inner(conn, draft, &mut secrets, |map| secrets_write(&app, map)).map_err(
@@ -547,6 +583,8 @@ fn save_provider_inner(
 
 #[tauri::command]
 pub fn provider_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    // CR-165：先在 DB 锁外读取密钥文件。
+    let mut secrets = secrets_read(&app)?;
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     // BUG-046：同样先读后写（provider_secret_refs/unreferenced_secrets 在事务内查询），改 IMMEDIATE。
@@ -556,7 +594,6 @@ pub fn provider_delete(app: tauri::AppHandle, id: String) -> Result<(), String> 
     tx.execute("DELETE FROM provider WHERE id=?1", [&id])
         .map_err(|e| e.to_string())?;
     // 先提交 DB，避免失败时删除仍在使用的密钥；只清理目标独占的 secretRef。
-    let mut secrets = secrets_read(&app)?;
     let removable = unreferenced_secrets(&tx, refs)?;
     tx.commit().map_err(|e| e.to_string())?;
     for secret_ref in removable {
@@ -857,11 +894,8 @@ async fn provider_listing_rows(
         (models_url(&base)?, key, protocol, headers)
     };
     tokio::task::spawn_blocking(move || {
-        // 不跟随重定向，防密钥被带往非用户配置的端点。
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(std::time::Duration::from_secs(10))
-            .build();
+        // 不跟随重定向，防密钥被带往非用户配置的端点；复用进程级 Keep-Alive / TLS 连接池。
+        let agent = crate::http_pool::shared_agent(std::time::Duration::from_secs(10));
         let mut request = agent.get(&url).set("Accept", "application/json");
         for (name, value) in headers {
             request = request.set(&name, &value);
@@ -1074,15 +1108,16 @@ fn resolve_efforts(ids: &[String], rows: &[serde_json::Value]) -> Vec<EffortReso
                 .and_then(|r| r.get("display_name").and_then(|v| v.as_str()))
                 .unwrap_or(model_id);
             let signal = row.and_then(reasoning_signal);
-            let (vendor_text, vision, vendor_image) =
+            let (vendor_text, vendor_vision, vendor_image) =
                 row.map(modality_signal).unwrap_or((None, None, None));
+            let library_entry = modality_library_entry(model_id, crate::commands::think_kb::KNOWLEDGE);
             // 当前库只结构化标记独立生图模型。生成器把缺标记写成 false，不能当作负向证据。
-            // 这组独立生图条目不能用于文本会话；图片输入没有结构化信息，仍为未知。
+            // 这组独立生图条目不能用于文本会话；输入图片模态来自知识库 input（CR-168）。
             let image_only = (vendor_text.is_none() || vendor_image.is_none())
-                && modality_library_entry(model_id, crate::commands::think_kb::KNOWLEDGE)
-                    .is_some_and(|e| e.image_gen);
+                && library_entry.is_some_and(|e| e.image_gen);
             let library_text = (image_only && vendor_image != Some(false)).then_some(false);
             let library_image = image_only.then_some(true);
+            let library_vision = library_entry.and_then(|e| e.vision);
             let field_source = |vendor: Option<bool>, library: Option<bool>| {
                 if vendor.is_some() {
                     "vendor"
@@ -1094,10 +1129,11 @@ fn resolve_efforts(ids: &[String], rows: &[serde_json::Value]) -> Vec<EffortReso
             };
             let modality_sources = ModalitySources {
                 text: field_source(vendor_text, library_text),
-                vision: field_source(vision, None),
+                vision: field_source(vendor_vision, library_vision),
                 image_gen: field_source(vendor_image, library_image),
             };
             let text = vendor_text.or(library_text);
+            let vision = vendor_vision.or(library_vision);
             let image_gen = vendor_image.or(library_image);
             let sources = [
                 modality_sources.text,
@@ -1256,6 +1292,7 @@ mod cr108_tests {
             id,
             patterns,
             image_gen,
+            vision: None,
             efforts: &[],
             default_effort: None,
             context_window: None,
@@ -1272,6 +1309,34 @@ mod cr108_tests {
             modality_library_entry("gateway/alias-image-1", &entries).map(|e| e.id),
             Some("image")
         );
+    }
+
+    #[test]
+    fn cr168_vision_comes_from_knowledge_input_modalities() {
+        let hits = resolve_efforts(
+            &[
+                "deepseek-v4.1-flash".into(),
+                "gpt-6.1-sol".into(),
+                "no-such-model-cr168".into(),
+            ],
+            &[],
+        );
+        assert_eq!(hits[0].vision, Some(true), "deepseek v4.1 flash 原生图片输入");
+        assert_eq!(hits[0].modality_sources.vision, "knowledge");
+        assert_eq!(hits[1].vision, Some(true), "gpt-6.1-sol 带图输入");
+        assert_eq!(hits[1].modality_sources.vision, "knowledge");
+        assert_eq!(hits[2].vision, None, "未知条目不猜");
+
+        let vendor = resolve_efforts(
+            &["deepseek-v4.1-flash".into()],
+            &[serde_json::json!({"id":"deepseek-v4.1-flash","vision":false})],
+        );
+        assert_eq!(vendor[0].vision, Some(false), "vendor 显式 false 优先");
+        assert_eq!(vendor[0].modality_sources.vision, "vendor");
+
+        let text_only = resolve_efforts(&["deepseek-v4".into()], &[]);
+        assert_eq!(text_only[0].vision, Some(false));
+        assert_eq!(text_only[0].modality_sources.vision, "knowledge");
     }
 
     #[test]
@@ -1387,10 +1452,7 @@ fn listing_ids(
     headers: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, String> {
     let url = models_url(base_url)?;
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(std::time::Duration::from_secs(10))
-        .build();
+    let agent = crate::http_pool::shared_agent(std::time::Duration::from_secs(10));
     let mut request = agent.get(&url).set("Accept", "application/json");
     for (name, value) in headers {
         request = request.set(name, value);
@@ -1672,10 +1734,7 @@ async fn probe_endpoint(url: &str, key: &str, protocol: &str) -> String {
     let key = key.to_string();
     let protocol = protocol.to_string();
     tokio::task::spawn_blocking(move || {
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(std::time::Duration::from_secs(10))
-            .build();
+        let agent = crate::http_pool::shared_agent(std::time::Duration::from_secs(10));
         let mut req = agent.get(&url).set("User-Agent", "agent-workbench");
         req = if protocol == "anthropic" {
             req.set("x-api-key", &key)

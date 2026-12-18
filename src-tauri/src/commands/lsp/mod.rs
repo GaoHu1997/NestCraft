@@ -3,26 +3,32 @@
 //! - 完整支持 `definition`、`implementation`（含方法级）、`typeDefinition`、`references`、`hover`、
 //!   以及 Java `jdt://` / .NET `csharp-meta://` / 外部依赖包只读打开与链式跳转。
 
+pub mod config;
 pub mod external;
 pub mod installer;
 pub mod registry;
 pub mod transport;
 
+use config::{
+    configs_file_path, detect_draft_candidates, evaluate_plugin_config, inspect_plugin_config,
+    requires_explicit_config, save_stored_config_to, LspPluginConfigState, StoredPluginConfig,
+};
 use external::{
     display_name_for_uri, file_uri_to_path, infer_package_label, is_external_path,
     is_forbidden_sensitive_path, path_to_file_uri, read_archive_entry, read_external_file,
-    ReadonlyAllowlist, ReadonlyDocPayload,
+    strip_windows_verbatim, ReadonlyAllowlist, ReadonlyDocPayload,
 };
 use installer::{
-    inspect_all_states, inspect_plugin_state, install_plugin, lsp_cache_dir, remove_plugin,
-    resolve_launch, reveal_plugin_dir, LspPluginRuntimeState,
+    clear_plugin_caches, inspect_all_states, inspect_plugin_state, install_plugin, lsp_cache_dir,
+    remove_plugin, resolve_launch, reveal_plugin_dir, LspPluginRuntimeState,
 };
-use registry::{initialization_options, language_id_for_path, spec_for_path};
+use registry::{initialization_options, language_id_for_path, spec_for_path, workspace_settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
@@ -79,11 +85,19 @@ pub struct LspStatusInfo {
     pub supported: bool,
     pub plugin_id: Option<String>,
     pub plugin_name: Option<String>,
-    pub status: String, // ready | indexing | starting | uninstalled | degraded | unsupported
+    pub status: String, // ready | needs_config | indexing | starting | uninstalled | degraded | unsupported
     pub progress_message: Option<String>,
     pub progress_percent: Option<u32>,
     pub supports_implementation: bool,
     pub supports_decompile: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspPluginConfigSaveResult {
+    pub saved: bool,
+    pub config: LspPluginConfigState,
+    pub plugin: LspPluginRuntimeState,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -102,6 +116,8 @@ struct ServerInstance {
     caps: ServerCaps,
     opened_versions: Mutex<HashMap<String, i32>>,
     progress: Arc<std::sync::Mutex<(Option<String>, Option<u32>)>>,
+    service_ready: Arc<AtomicBool>,
+    started_at: Instant,
     last_used: Mutex<Instant>,
 }
 
@@ -118,7 +134,8 @@ fn manager() -> &'static LspManager {
 }
 
 fn canonical_root_key(root_uri: &str) -> (PathBuf, String) {
-    let p = std::fs::canonicalize(root_uri).unwrap_or_else(|_| PathBuf::from(root_uri));
+    let raw_p = std::fs::canonicalize(root_uri).unwrap_or_else(|_| PathBuf::from(root_uri));
+    let p = strip_windows_verbatim(&raw_p);
     let raw = p.to_string_lossy().replace('\\', "/");
     let key = if cfg!(windows) {
         raw.to_ascii_lowercase()
@@ -178,16 +195,22 @@ impl LspManager {
 
         let cache = lsp_cache_dir(&short_hash(&root_key), plugin_id)
             .map_err(|e| ("degraded".to_string(), e))?;
-        let launch = resolve_launch(plugin_id, &cache)
-            .map_err(|e| ("uninstalled".to_string(), e))?;
+        let launch = resolve_launch(plugin_id, &cache)?;
+        let ws_settings = workspace_settings(plugin_id, &launch.managed_dir, &launch.settings_ctx);
+        let init_opts = initialization_options(plugin_id, &launch.managed_dir, &launch.settings_ctx);
 
         let progress_state: Arc<std::sync::Mutex<(Option<String>, Option<u32>)>> =
             Arc::new(std::sync::Mutex::new((Some("正在初始化静态分析引擎…".into()), None)));
+        let service_ready = Arc::new(AtomicBool::new(plugin_id != "lsp-java"));
         let prog_cb_state = Arc::clone(&progress_state);
         let cb: transport::ProgressCallback = Arc::new(move |msg, pct| {
             if let Ok(mut g) = prog_cb_state.lock() {
-                *g = (if msg.is_empty() { None } else { Some(msg) }, pct);
+                *g = (msg, pct);
             }
+        });
+        let ready_flag = Arc::clone(&service_ready);
+        let ready_cb: transport::ServiceReadyCallback = Arc::new(move || {
+            ready_flag.store(true, Ordering::Release);
         });
 
         let transport = LspTransport::spawn(
@@ -195,7 +218,9 @@ impl LspManager {
             &launch.args,
             &root_path,
             &launch.extra_env,
+            ws_settings.clone(),
             Some(cb),
+            Some(ready_cb),
         )
         .map_err(|e| ("degraded".to_string(), e))?;
 
@@ -207,8 +232,12 @@ impl LspManager {
                 "uri": root_file_uri,
                 "name": root_path.file_name().and_then(|n| n.to_str()).unwrap_or("workspace")
             }],
-            "initializationOptions": initialization_options(plugin_id, &launch.managed_dir),
+            "initializationOptions": init_opts,
             "capabilities": {
+                "workspace": {
+                    "configuration": true,
+                    "didChangeConfiguration": { "dynamicRegistration": false }
+                },
                 "textDocument": {
                     "synchronization": { "didSave": true, "dynamicRegistration": false },
                     "definition": { "linkSupport": true },
@@ -222,17 +251,34 @@ impl LspManager {
         });
 
         let init_res = transport
-            .request("initialize", init_params, Duration::from_secs(20))
+            .request("initialize", init_params, Duration::from_secs(30))
             .await;
         let init_value = match init_res {
             Ok(v) => v,
             Err(e) => {
+                let stderr_tail = transport
+                    .last_stderr_summary()
+                    .map(|s| format!("（{s}）"))
+                    .unwrap_or_default();
                 transport.shutdown().await;
-                return Err(("degraded".to_string(), format!("LSP 初始化失败：{e}")));
+                return Err((
+                    "degraded".to_string(),
+                    format!("LSP 初始化失败：{e}{stderr_tail}"),
+                ));
             }
         };
         let _ = transport.notify("initialized", json!({})).await;
-        if let Ok(mut g) = progress_state.lock() {
+        let _ = transport
+            .notify(
+                "workspace/didChangeConfiguration",
+                json!({ "settings": ws_settings }),
+            )
+            .await;
+        if plugin_id == "lsp-java" {
+            if let Ok(mut g) = progress_state.lock() {
+                *g = (Some("正在静态解析项目与 Maven 依赖索引…".into()), None);
+            }
+        } else if let Ok(mut g) = progress_state.lock() {
             *g = (None, None);
         }
 
@@ -244,6 +290,8 @@ impl LspManager {
             caps,
             opened_versions: Mutex::new(HashMap::new()),
             progress: progress_state,
+            service_ready,
+            started_at: Instant::now(),
             last_used: Mutex::new(Instant::now()),
         });
         let mut map = self.instances.lock().await;
@@ -352,7 +400,8 @@ fn parse_lsp_locations(
             || uri.starts_with("csharp-meta://")
             || uri.starts_with("csharp:/")
             || uri.starts_with("jar:")
-            || uri.starts_with("zip:");
+            || uri.starts_with("zip:")
+            || uri.starts_with("jrt:");
 
         let (path_str, is_external, is_decompiled, display_path, pkg_label) = if is_virtual {
             allowlist.issue(root_key, uri);
@@ -366,6 +415,7 @@ fn parse_lsp_locations(
                 Some(pkg),
             )
         } else if let Some(p) = file_uri_to_path(uri) {
+            let p = strip_windows_verbatim(&p);
             if is_forbidden_sensitive_path(&p) {
                 continue;
             }
@@ -414,6 +464,31 @@ fn parse_lsp_locations(
     out
 }
 
+/// 当用户点击 Java / Python / TS 注解 `@AnnotationName` 的 `@` 字符本身时，自动将列号推进到紧随其后的标识符首字符。
+fn adjust_position_for_annotation(text: Option<&str>, line: u32, character: u32) -> (u32, u32) {
+    let Some(src) = text else {
+        return (line, character);
+    };
+    let Some(line_str) = src.lines().nth(line as usize) else {
+        return (line, character);
+    };
+    let utf16: Vec<u16> = line_str.encode_utf16().collect();
+    let idx = character as usize;
+    if idx < utf16.len() && utf16[idx] == b'@' as u16 {
+        let mut next = idx + 1;
+        while next < utf16.len() && (utf16[next] == b' ' as u16 || utf16[next] == b'\t' as u16) {
+            next += 1;
+        }
+        if next < utf16.len() {
+            let ch = char::from_u32(utf16[next] as u32).unwrap_or(' ');
+            if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' {
+                return (line, next as u32);
+            }
+        }
+    }
+    (line, character)
+}
+
 /* ---------------- Tauri Commands ---------------- */
 
 #[tauri::command]
@@ -446,6 +521,56 @@ pub fn lsp_plugin_reveal(plugin_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn lsp_plugin_config_get(plugin_id: String) -> Result<LspPluginConfigState, String> {
+    Ok(inspect_plugin_config(&plugin_id))
+}
+
+#[tauri::command]
+pub fn lsp_plugin_config_detect(plugin_id: String) -> Result<HashMap<String, String>, String> {
+    Ok(detect_draft_candidates(&plugin_id))
+}
+
+#[tauri::command]
+pub async fn lsp_plugin_config_save(
+    plugin_id: String,
+    values: HashMap<String, String>,
+) -> Result<LspPluginConfigSaveResult, String> {
+    let mut cleaned = HashMap::new();
+    for (k, v) in values {
+        let t = v.trim().to_string();
+        if !t.is_empty() {
+            cleaned.insert(k, t);
+        }
+    }
+    let candidate = StoredPluginConfig {
+        configured: !cleaned.is_empty() || !requires_explicit_config(&plugin_id),
+        updated_at: 0,
+        values: cleaned.clone(),
+    };
+    let eval = evaluate_plugin_config(&plugin_id, &candidate);
+    if !eval.valid || (eval.requires_config && !eval.configured) {
+        let plugin = inspect_plugin_state(&plugin_id)?;
+        return Ok(LspPluginConfigSaveResult {
+            saved: false,
+            config: eval,
+            plugin,
+        });
+    }
+    let cfg_file = configs_file_path()?;
+    let stored = save_stored_config_to(&cfg_file, &plugin_id, cleaned)?;
+    // 关闭正在运行的旧实例并清理旧工作空间索引缓存，使新 JDK / Maven 仓库配置立即生效
+    manager().shutdown_plugin(&plugin_id).await;
+    clear_plugin_caches(&plugin_id);
+    let fresh_config = evaluate_plugin_config(&plugin_id, &stored);
+    let fresh_plugin = inspect_plugin_state(&plugin_id)?;
+    Ok(LspPluginConfigSaveResult {
+        saved: true,
+        config: fresh_config,
+        plugin: fresh_plugin,
+    })
+}
+
+#[tauri::command]
 pub async fn lsp_status(root_uri: String, path: String) -> Result<LspStatusInfo, String> {
     let Some(spec) = spec_for_path(&path) else {
         return Ok(LspStatusInfo {
@@ -474,7 +599,15 @@ pub async fn lsp_status(root_uri: String, path: String) -> Result<LspStatusInfo,
                 .ok()
                 .map(|g| g.clone())
                 .unwrap_or((None, None));
-            let status = if pct.is_some() || msg.is_some() {
+            // JDT.LS 超过 25s 未发 ServiceReady 也避免永久卡死 indexing 状态展示
+            let timed_out_indexing = inst.started_at.elapsed() > Duration::from_secs(25);
+            if timed_out_indexing && !inst.service_ready.load(Ordering::Acquire) {
+                inst.service_ready.store(true, Ordering::Release);
+                if let Ok(mut g) = inst.progress.lock() {
+                    *g = (None, None);
+                }
+            }
+            let status = if !timed_out_indexing && (pct.is_some() || msg.is_some()) {
                 "indexing"
             } else {
                 "ready"
@@ -484,7 +617,7 @@ pub async fn lsp_status(root_uri: String, path: String) -> Result<LspStatusInfo,
                 plugin_id: Some(spec.id.into()),
                 plugin_name: Some(spec.short_name.into()),
                 status: status.into(),
-                progress_message: msg,
+                progress_message: if status == "indexing" { msg } else { None },
                 progress_percent: pct,
                 supports_implementation: inst.caps.implementation || spec.supports_implementation,
                 supports_decompile: spec.supports_decompile,
@@ -493,19 +626,21 @@ pub async fn lsp_status(root_uri: String, path: String) -> Result<LspStatusInfo,
     }
 
     let plugin_state = inspect_plugin_state(spec.id)?;
-    let status = if plugin_state.installed {
-        "ready"
+    let (status, progress_message) = if plugin_state.phase == "needs_config" {
+        ("needs_config", Some(plugin_state.config_summary))
+    } else if plugin_state.installed {
+        ("ready", None)
     } else if plugin_state.phase == "downloading" || plugin_state.phase == "extracting" {
-        "starting"
+        ("starting", None)
     } else {
-        "uninstalled"
+        ("uninstalled", None)
     };
     Ok(LspStatusInfo {
         supported: true,
         plugin_id: Some(spec.id.into()),
         plugin_name: Some(spec.short_name.into()),
         status: status.into(),
-        progress_message: None,
+        progress_message,
         progress_percent: None,
         supports_implementation: spec.supports_implementation,
         supports_decompile: spec.supports_decompile,
@@ -605,6 +740,7 @@ pub async fn lsp_navigate(
     };
 
     let uri = to_lsp_uri(&doc_path);
+    let (adj_line, adj_char) = adjust_position_for_annotation(text.as_deref(), line, character);
     if let Some(content) = text {
         let _ = lsp_sync_document(root_uri.clone(), doc_path.clone(), content, 1, Some(false)).await;
     }
@@ -615,7 +751,7 @@ pub async fn lsp_navigate(
             None,
             json!({
                 "textDocument": { "uri": uri },
-                "position": { "line": line, "character": character }
+                "position": { "line": adj_line, "character": adj_char }
             }),
         ),
         NavKind::Implementation => (
@@ -623,7 +759,7 @@ pub async fn lsp_navigate(
             Some("direct"),
             json!({
                 "textDocument": { "uri": uri },
-                "position": { "line": line, "character": character }
+                "position": { "line": adj_line, "character": adj_char }
             }),
         ),
         NavKind::TypeDefinition => (
@@ -631,7 +767,7 @@ pub async fn lsp_navigate(
             Some("super"),
             json!({
                 "textDocument": { "uri": uri },
-                "position": { "line": line, "character": character }
+                "position": { "line": adj_line, "character": adj_char }
             }),
         ),
         NavKind::References => (
@@ -639,26 +775,95 @@ pub async fn lsp_navigate(
             Some("reference"),
             json!({
                 "textDocument": { "uri": uri },
-                "position": { "line": line, "character": character },
+                "position": { "line": adj_line, "character": adj_char },
                 "context": { "includeDeclaration": false }
             }),
         ),
     };
 
     let (_, root_key) = canonical_root_key(&root_uri);
-    match inst
+    let first_res = inst
         .transport
-        .request(method, params, Duration::from_secs(8))
-        .await
-    {
+        .request(method, params.clone(), Duration::from_secs(10))
+        .await;
+
+    match first_res {
         Ok(val) => {
-            let targets = parse_lsp_locations(
+            let mut targets = parse_lsp_locations(
                 &val,
                 &inst.root_path,
                 &root_key,
                 &manager().allowlist,
                 relation,
             );
+
+            // 若 JDT.LS 刚启动正在首次导入 Maven 依赖（尚未 ServiceReady）且首次查询为空，有界等待就绪后自动重试一次
+            if targets.is_empty()
+                && !inst.service_ready.load(Ordering::Acquire)
+                && inst.started_at.elapsed() < Duration::from_secs(20)
+            {
+                let wait_deadline = Instant::now() + Duration::from_secs(6);
+                while Instant::now() < wait_deadline {
+                    if inst.service_ready.load(Ordering::Acquire) || !inst.transport.is_alive() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+                if let Ok(retry_val) = inst
+                    .transport
+                    .request(method, params.clone(), Duration::from_secs(10))
+                    .await
+                {
+                    targets = parse_lsp_locations(
+                        &retry_val,
+                        &inst.root_path,
+                        &root_key,
+                        &manager().allowlist,
+                        relation,
+                    );
+                }
+            }
+
+            // Definition 未命中时（例如某些工具变量/注解属性引用），自动尝试一次 typeDefinition 兜底
+            if targets.is_empty()
+                && matches!(kind, NavKind::Definition)
+                && inst.caps.type_definition
+            {
+                if let Ok(td_val) = inst
+                    .transport
+                    .request(
+                        "textDocument/typeDefinition",
+                        json!({
+                            "textDocument": { "uri": uri },
+                            "position": { "line": adj_line, "character": adj_char }
+                        }),
+                        Duration::from_secs(5),
+                    )
+                    .await
+                {
+                    targets = parse_lsp_locations(
+                        &td_val,
+                        &inst.root_path,
+                        &root_key,
+                        &manager().allowlist,
+                        Some("super"),
+                    );
+                }
+            }
+
+            if targets.is_empty()
+                && !inst.service_ready.load(Ordering::Acquire)
+                && inst.started_at.elapsed() < Duration::from_secs(25)
+            {
+                return Ok(LspNavResult {
+                    engine_ready: false,
+                    plugin_id: Some(spec.id.into()),
+                    status: "indexing".into(),
+                    message: Some("Java 语言服务正在后台建立 Maven 依赖与源码索引，请稍候几秒再试".into()),
+                    targets: vec![],
+                });
+            }
+
             Ok(LspNavResult {
                 engine_ready: true,
                 plugin_id: Some(spec.id.into()),
@@ -852,6 +1057,15 @@ pub async fn lsp_shutdown_root(root_uri: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shifts_cursor_from_at_sign_onto_annotation_identifier() {
+        let src = "package demo;\n  @Autowired\n  private PayService svc;\n";
+        // 第 1 行 "  @Autowired" 中 '@' 在列 2，推进后应落到 'A'（列 3）
+        assert_eq!(adjust_position_for_annotation(Some(src), 1, 2), (1, 3));
+        // 本来就在 'A' 或 'u' 上则保持不变
+        assert_eq!(adjust_position_for_annotation(Some(src), 1, 5), (1, 5));
+    }
 
     #[test]
     fn splits_fenced_hover_signature_and_doc() {

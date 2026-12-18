@@ -1165,7 +1165,11 @@ export type ChatEvent = (
   | { type: "approvalSettled"; requestId: string; sessionId?: string; turnId?: string; toolId?: string; agentId?: string | null; generation?: number | null; status: "allowed" | "denied" | "expired" | "cancelled" | "unavailable" | "channel_error" | "ended"; detail?: string; source?: "server" | "platform" | "grok"; serverStatus?: string; executed?: boolean | null; cancelReason?: string | null }
 
   | { type: "usage"; inputTokens: number; outputTokens: number; cacheReadTokens: number }
-  | { type: "subagent"; actualCli?: string | null; requestedCli?: string | null; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null; taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null; generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null; toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null }
+   | { type: "subagent"; actualCli?: string | null; requestedCli?: string | null; id: string; task: string; status: string; cli?: string | null; model?: string | null; durationMs?: number | null; tokens?: number | null; output?: string | null; parentId?: string | null; taskId?: string | null; content?: string | null; kind?: string | null; toolName?: string | null; isError?: boolean | null; taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null; generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null; at?: number | null; toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null;
+      /** CR-166：可选实时活动摘要，旧宿主不提供时由前端回退状态文案。 */
+      activity?: { phase: "launching" | "thinking" | "tool" | "waiting_approval" | "responding" | "done" | "failed" | "stopped"; text: string; toolCount: number; updatedAt: number } | null;
+      /** CR-166：本代实际注入/连接能力快照；未上报保持 null/缺省。 */
+       capabilitiesSnapshot?: { schemaVersion?: number; skills?: { injected?: string[]; inlined?: string[]; resourcesAvailable?: string[]; totalEnabled?: number }; mcps?: { connected?: string[]; selected?: string[]; injected?: string[]; confirmedConnected?: string[]; confirmation?: "pending" | "confirmed" | "unavailable" | "unknown" | string; skipped?: { name: string; reasonCode?: string; reason: string }[] }; tools?: { enabledCount?: number; groups?: string[] | "all"; readonlyPruned?: boolean }; search?: { worktree?: boolean; rootCount?: number; extraDirCount?: number; webSearchEnabled?: boolean; webFetchEnabled?: boolean; webSearchReady?: boolean; webEngines?: string[] } } | null }
   /** CR-102：detail 为内核/平台原始错误全文；delayMs 内核重连未知时为 null。 */
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number | null; reason: string; detail?: string | null }
   | { type: "hostSummary"; content: string; turnId: string }
@@ -2117,3 +2121,141 @@ export interface ApprovalView {
 /** 只读：项目内未过期且未决定的审批请求。 */
 export const approvalPending = (projectId: string) =>
   invoke<ApprovalView[]>("execution_approval_pending", { projectId });
+
+// ---------- CR-171：全局统一混合搜索 & AI 会话分页/检查点/Worktree 合并 ----------
+
+export interface GlobalSearchHit {
+  id: string;
+  category: "project" | "requirement" | "knowledge" | "file" | "server" | "session" | string;
+  title: string;
+  subtitle: string;
+  badge?: string | null;
+  projectId?: string | null;
+  libraryId?: string | null;
+  hostId?: string | null;
+  sessionId?: string | null;
+  entityId?: string | null;
+  path?: string | null;
+  score: number;
+}
+
+export interface GlobalSearchResponse {
+  query: string;
+  hits: GlobalSearchHit[];
+  elapsedMs: number;
+}
+
+export const globalSearch = (args: {
+  query: string;
+  activeProjectId?: string | null;
+  limit?: number;
+}) =>
+  invoke<GlobalSearchResponse>("global_search", {
+    query: args.query,
+    activeProjectId: args.activeProjectId ?? null,
+    limit: args.limit ?? null,
+  });
+
+export interface ChatMessagesPage {
+  items: ChatMessage[];
+  hasMore: boolean;
+  nextBeforeCreatedAt: number | null;
+  nextBeforeRowId: number | null;
+  totalCount: number;
+}
+
+export const chatMessagesPage = (args: {
+  sessionId: string;
+  beforeCreatedAt?: number | null;
+  beforeRowId?: number | null;
+  limit?: number;
+  truncateToolOutputBytes?: number | null;
+}) =>
+  invoke<ChatMessagesPage>("chat_messages_page", {
+    sessionId: args.sessionId,
+    beforeCreatedAt: args.beforeCreatedAt ?? null,
+    beforeRowId: args.beforeRowId ?? null,
+    limit: args.limit ?? null,
+    truncateToolOutputBytes: args.truncateToolOutputBytes ?? null,
+  });
+
+export const chatMessageFullContent = (sessionId: string, messageId: string) =>
+  invoke<string>("chat_message_full_content", { sessionId, messageId });
+
+export interface ChatTurnCheckpoint {
+  id: string;
+  sessionId: string;
+  projectId: string;
+  turnMessageId: string | null;
+  label: string;
+  workspaceRoot: string;
+  treeOid: string;
+  headOid: string | null;
+  branch: string | null;
+  changedCount: number;
+  createdAt: number;
+}
+
+export const chatCheckpointCreate = (args: {
+  sessionId: string;
+  turnMessageId?: string | null;
+  label?: string | null;
+}) =>
+  invoke<ChatTurnCheckpoint | null>("chat_checkpoint_create", {
+    sessionId: args.sessionId,
+    turnMessageId: args.turnMessageId ?? null,
+    label: args.label ?? null,
+  });
+
+export const chatCheckpointList = (sessionId: string) =>
+  invoke<ChatTurnCheckpoint[]>("chat_checkpoint_list", { sessionId });
+
+export interface CheckpointRestoreResult {
+  restoredFiles: boolean;
+  deletedMessages: number;
+  backupCheckpointId?: string | null;
+}
+
+export const chatCheckpointRestore = (args: {
+  sessionId: string;
+  checkpointId: string;
+  restoreFiles: boolean;
+  truncateMessagesFrom?: string | null;
+}) =>
+  invoke<CheckpointRestoreResult>("chat_checkpoint_restore", {
+    sessionId: args.sessionId,
+    checkpointId: args.checkpointId,
+    restoreFiles: args.restoreFiles,
+    truncateMessagesFrom: args.truncateMessagesFrom ?? null,
+  });
+
+export interface WorkspaceChangedFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface WorkspaceChangesSummary {
+  isWorktree: boolean;
+  workspaceRoot: string;
+  sourceRoot: string | null;
+  baseCommit: string | null;
+  files: WorkspaceChangedFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export const chatWorkspaceChanges = (sessionId: string) =>
+  invoke<WorkspaceChangesSummary>("chat_workspace_changes", { sessionId });
+
+export const chatWorkspaceFileDiff = (sessionId: string, path: string) =>
+  invoke<string>("chat_workspace_file_diff", { sessionId, path });
+
+export interface WorktreeApplyResult {
+  appliedFiles: number;
+  message: string;
+}
+
+export const chatWorktreeApplyToSource = (sessionId: string) =>
+  invoke<WorktreeApplyResult>("chat_worktree_apply_to_source", { sessionId });

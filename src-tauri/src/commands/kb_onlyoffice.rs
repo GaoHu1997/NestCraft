@@ -493,6 +493,21 @@ fn port() -> Result<u16, String> {
         .map_err(|e| e.to_string())?
         .port())
 }
+/// CR-165：编辑器静态资源 nginx 前端优先绑定固定本地高端口，使跨会话 Origin 稳定，
+/// 全面激活 WebView2 对几十 MB `sdk-all.js` / `AllFonts.js` 的 HTTP 磁盘缓存与 V8 编译缓存。
+fn preferred_front_port(exclude: u16) -> Result<u16, String> {
+    for candidate in [28761u16, 28762u16] {
+        if candidate == exclude {
+            continue;
+        }
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", candidate)) {
+            if let Ok(addr) = listener.local_addr() {
+                return Ok(addr.port());
+            }
+        }
+    }
+    port()
+}
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .redirects(0)
@@ -529,7 +544,7 @@ fn start_runtime() -> Result<(), String> {
     let _pins = files::SnapshotPins::new(&root)?;
     install_scroll_adapter(&root)?;
     let back = port()?;
-    let front = port()?;
+    let front = preferred_front_port(back)?;
     if back == front {
         return Err("端口分配冲突，请重试".into());
     }
@@ -684,6 +699,36 @@ fn install_scroll_adapter(root: &Path) -> Result<(), String> {
     use sha2::Digest;
     const MARKER: &str = "\n/* NestCraft Office Scroll v1 */\n";
     const SCRIPT: &str = include_str!("kb_office_scroll.js");
+    let adapter_sha = format!("{:x}", Sha256::digest(SCRIPT.as_bytes()));
+    let stamp_path = root.join(".nestcraft-scroll-adapter.json");
+    // CR-165：若版本、脚本哈希以及三个巨大的 sdk-all.js 的大小与修改时间均未变化，
+    // 直接跳过每次启动时对几十 MB JS 内核的双倍整文件读取与 SHA-256 计算。
+    let current_stamps: Option<serde_json::Map<String, serde_json::Value>> = (|| {
+        let mut map = serde_json::Map::new();
+        for kind in ["word", "cell", "slide"] {
+            let path = root.join("sdkjs").join(kind).join("sdk-all.js");
+            let meta = fs::metadata(&path).ok()?;
+            let mtime = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            map.insert(kind.into(), json!([meta.len(), mtime]));
+        }
+        Some(map)
+    })();
+    if let (Some(ref stamps), Ok(raw)) = (&current_stamps, fs::read_to_string(&stamp_path)) {
+        if let Ok(saved) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if saved.get("version").and_then(|v| v.as_str()) == Some("UI-CR112-v3")
+                && saved.get("runtime").and_then(|v| v.as_str()) == Some(VERSION)
+                && saved.get("adapterSha256").and_then(|v| v.as_str()) == Some(adapter_sha.as_str())
+                && saved.get("bundleStamps").and_then(|v| v.as_object()) == Some(stamps)
+            {
+                return Ok(());
+            }
+        }
+    }
     let suffix = format!("{MARKER}{SCRIPT}");
     let mut sources = serde_json::Map::new();
     for kind in ["word", "cell", "slide"] {
@@ -703,9 +748,24 @@ fn install_scroll_adapter(root: &Path) -> Result<(), String> {
                 .map_err(|e| format!("Office滚动适配无法写入{kind}内核：{e}"))?;
         }
     }
-    fs::write(root.join(".nestcraft-scroll-adapter.json"), json!({
+    let updated_stamps = (|| {
+        let mut map = serde_json::Map::new();
+        for kind in ["word", "cell", "slide"] {
+            let path = root.join("sdkjs").join(kind).join("sdk-all.js");
+            let meta = fs::metadata(&path).ok()?;
+            let mtime = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            map.insert(kind.into(), json!([meta.len(), mtime]));
+        }
+        Some(map)
+    })();
+    fs::write(stamp_path, json!({
         "version":"UI-CR112-v3", "runtime":VERSION,
-        "adapterSha256":format!("{:x}",Sha256::digest(SCRIPT.as_bytes())), "vendorSha256":sources
+        "adapterSha256":adapter_sha, "vendorSha256":sources, "bundleStamps":updated_stamps
     }).to_string()).map_err(|e|e.to_string())
 }
 fn scroll_adapter_tag() -> String {

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api";
 import { Icon } from "@/components/icons";
 import { Empty } from "@/components/ui";
 import { dayInfo, isoWeek, pad2, sameDay, termOf, ymd } from "./calendar";
-import { UsageTab } from "./UsageTab";
 import "./overview.css";
+
+const UsageTab = lazy(() => import("./UsageTab").then(m => ({ default: m.UsageTab })));
 
 /* CR-078 / UI-CR078-v8：概览页 = 日程 / 用量 两个 Tab。
    视觉与交互以 UI-CR078-v8 设计稿为准（docs/UI/workbench-v4/cr078.js）；
@@ -78,7 +79,7 @@ export function OverviewHome() {
           <Icon name="tokenUsage" size={16} />用量
         </button>
       </div>
-      {tab === "schedule" ? <ScheduleTab /> : <UsageTab />}
+      {tab === "schedule" ? <ScheduleTab /> : <Suspense fallback={null}><UsageTab /></Suspense>}
     </div>
   );
 }

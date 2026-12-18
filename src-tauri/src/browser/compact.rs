@@ -4,6 +4,13 @@ use std::collections::HashSet;
 const MAX_NODES: usize = 300;
 const MAX_NODE_BYTES: usize = 13 * 1024;
 
+fn compact_whitespace(raw: &str) -> String {
+    if !raw.chars().any(|c| c == '\n' || c == '\r' || c == '\t') && !raw.contains("  ") {
+        return raw.to_string();
+    }
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub(super) fn project(tree: &Value) -> Result<(Vec<Value>, HashSet<i64>, bool), String> {
     let source = tree["nodes"].as_array().ok_or("snapshot_unavailable")?;
     let mut nodes = Vec::new();
@@ -15,33 +22,53 @@ pub(super) fn project(tree: &Value) -> Result<(Vec<Value>, HashSet<i64>, bool), 
             .pointer("/role/value")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let name = node
+        let raw_name = node
             .pointer("/name/value")
             .and_then(Value::as_str)
             .unwrap_or("");
+        let name = compact_whitespace(raw_name);
         let id = node["backendDOMNodeId"].as_i64();
-        if name.is_empty()
-            && !matches!(
-                role,
-                "textbox"
-                    | "searchbox"
-                    | "button"
-                    | "link"
-                    | "checkbox"
-                    | "combobox"
-                    | "radio"
-                    | "switch"
-                    | "tab"
-                    | "menuitem"
-                    | "slider"
-                    | "spinbutton"
-            )
-        {
+        let is_interactive = matches!(
+            role,
+            "textbox"
+                | "searchbox"
+                | "button"
+                | "link"
+                | "checkbox"
+                | "combobox"
+                | "radio"
+                | "switch"
+                | "tab"
+                | "menuitem"
+                | "slider"
+                | "spinbutton"
+        );
+        if name.is_empty() && !is_interactive {
             continue;
         }
         let mut row = json!({"role":role.chars().take(40).collect::<String>(),"name":name.chars().take(120).collect::<String>()});
         if let Some(id) = id {
             row["ref"] = json!(id);
+        }
+        // 非密码输入控件附带紧凑当前值摘要，减少 Agent 盲填与重复确认轮次
+        if matches!(role, "textbox" | "searchbox" | "combobox" | "spinbutton") {
+            let is_password = node["properties"]
+                .as_array()
+                .is_some_and(|props| {
+                    props.iter().any(|p| {
+                        (p["name"] == "protected" && p["value"]["value"] == true)
+                            || (p["name"] == "inputType" && p["value"]["value"] == "password")
+                    })
+                });
+            if !is_password {
+                if let Some(val) = node
+                    .pointer("/value/value")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    row["value"] = json!(compact_whitespace(val).chars().take(64).collect::<String>());
+                }
+            }
         }
         let mut states = Vec::new();
         if let Some(properties) = node["properties"].as_array() {

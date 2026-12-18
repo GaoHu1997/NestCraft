@@ -193,7 +193,7 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
 </head>
 <body>
 <header class="lab">
-  <b>UI-CR160-v1 · 编码区多语言 LSP 语义导航与包内类只读跳转</b>
+  <b>UI-CR160-v2 · 编码区多语言 LSP 语义导航与插件显式配置</b>
   <span class="pill">仅静态阅读 · 不启动运行时</span>
   <select id="sceneSel" aria-label="切换设计场景">
     <option value="ready-method-impl">SC-160-01 Java 就绪 · 方法级实现跳转 + Hover</option>
@@ -202,7 +202,8 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
     <option value="indexing-degraded">SC-160-04 首次索引中 · 语法索引平滑降级</option>
     <option value="plugin-missing">SC-160-05 未安装语言插件 · 引导前往设置安装</option>
     <option value="cache-missing">SC-160-06 纯拷贝源码缺失本地依赖包 · 静态明确提示</option>
-    <option value="settings-plugins">SC-160-07 设置 → 插件 · 6 大代码语言分析插件（含下载中）</option>
+    <option value="settings-plugins">SC-160-07 设置 → 插件 · 6 大代码语言分析插件（含显式参数配置）</option>
+    <option value="needs-config">SC-160-08 Java 已安装待配置 · 不默认 .m2 引导配置 JDK/Maven</option>
   </select>
   <select id="langSel" aria-label="切换示例语言">
     <option value="java">Java</option>
@@ -526,12 +527,12 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
   };
 
   const PLUGINS = [
-    { id: 'lsp-java', cat: 'lsp', name: 'Java 语言分析 (Eclipse JDT.LS)', logo: 'J', color: '#c46a16', ver: '1.43.0', size: '约 58 MB（已复用本机 JDK 21）', phase: 'ready', installed: true, scope: '编码区 · .java / JAR 反编译', desc: '离线静态解析 Maven/Gradle 依赖与本地 ~/.m2 仓库，支持方法级实现跳转与内置 Fernflower .class 自动反编译。', accel: '支持 GitHub 加速（同软件更新）', env: '已自动检测到本机 JDK 21（仅驱动静态分析进程，绝不运行用户项目）' },
+    { id: 'lsp-java', cat: 'lsp', configurable: true, requiresConfig: true, configured: true, jdkHome: 'D:\\Java\\jdk-21.0.4', mavenRepo: 'D:\\my_enterprise_maven\\repo', mavenSettings: 'D:\\apache-maven-3.9.9\\conf\\settings.xml', name: 'Java 语言分析 (Eclipse JDT.LS)', logo: 'J', color: '#c46a16', ver: '1.43.0', size: '约 58 MB（需显式配置 JDK 17+ / Maven 仓库）', phase: 'ready', installed: true, scope: '编码区 · .java / JAR 反编译', desc: '离线静态解析自定义配置的 JDK 17+ 与 Maven 本地仓库 / settings.xml（不默认绑死 ~/.m2），支持注解、工具类、方法级实现跳转与 Fernflower 自动反编译。', accel: '支持 GitHub 加速（同软件更新）', env: '已配置 JDK 21.0.4（含 src.zip） · Maven 仓库：D:\\my_enterprise_maven\\repo' },
     { id: 'lsp-web-ts', cat: 'lsp', name: 'TS / JS / Vue 语言分析 (vtsls + Volar)', logo: 'TS', color: '#3178c6', ver: '0.2.9 + 2.2.0', size: '约 18 MB（复用应用私有 Node 24）', phase: 'ready', installed: true, scope: '编码区 · .ts / .js / .vue / node_modules', desc: '原生解析 tsconfig paths、Monorepo 与 node_modules 类型声明，支持 Vue 模板标签与 script setup 跳转。', accel: '支持 GitHub / npm 镜像加速', env: '直接复用软件内置私有 Node 24，零外部依赖' },
-    { id: 'lsp-python', cat: 'lsp', name: 'Python 语言分析 (basedpyright)', logo: 'Py', color: '#3776ab', ver: '1.23.1', size: '约 12 MB（复用应用私有 Node 24）', phase: 'downloading', installed: false, progress: 64, route: 'GitHub 加速镜像（github-proxy.lixxing.top）', scope: '编码区 · .py / .pyi / site-packages', desc: '纯静态类型与包分析，直接跳转 .venv/site-packages 与内置 typeshed 存根，无需本机安装 Python。', accel: '支持 GitHub 加速（同软件更新）', env: '直接复用软件内置私有 Node 24，不执行任何 Python 代码' },
-    { id: 'lsp-dotnet', cat: 'lsp', name: '.NET / C# 语言分析 (Roslyn 静态)', logo: 'C#', color: '#7e3af2', ver: '4.12.0', size: '约 54 MB（自包含静态分析包）', phase: 'missing', installed: false, scope: '编码区 · .cs / .razor / NuGet 反编译', desc: '静态解析 .sln/.csproj 与本地 NuGet 缓存，精确区分基类与接口，内置反编译只读查看 DLL 元数据。', accel: '支持 GitHub 加速（同软件更新）', env: '自包含静态包或复用本机 .NET SDK，不执行 dotnet run / MSBuild 脚本' },
+    { id: 'lsp-python', cat: 'lsp', configurable: true, name: 'Python 语言分析 (basedpyright)', logo: 'Py', color: '#3776ab', ver: '1.23.1', size: '约 12 MB（复用应用私有 Node 24）', phase: 'downloading', installed: false, progress: 64, route: 'GitHub 加速镜像（github-proxy.lixxing.top）', scope: '编码区 · .py / .pyi / site-packages', desc: '纯静态类型与包分析，支持配置外部虚拟环境 site-packages 与内置 typeshed 存根，无需本机安装 Python。', accel: '支持 GitHub 加速（同软件更新）', env: '直接复用软件内置私有 Node 24，不执行任何 Python 代码' },
+    { id: 'lsp-dotnet', cat: 'lsp', configurable: true, name: '.NET / C# 语言分析 (Roslyn 静态)', logo: 'C#', color: '#7e3af2', ver: '4.12.0', size: '约 54 MB（自包含静态分析包）', phase: 'missing', installed: false, scope: '编码区 · .cs / .razor / NuGet 反编译', desc: '静态解析 .sln/.csproj 与自定义 NuGet 缓存目录，精确区分基类与接口，内置反编译只读查看 DLL 元数据。', accel: '支持 GitHub 加速（同软件更新）', env: '支持自定义 DOTNET_ROOT 与 NUGET_PACKAGES，不执行 dotnet run' },
     { id: 'lsp-web-markup', cat: 'lsp', name: 'HTML / CSS 语言分析', logo: '<>', color: '#e34f26', ver: '4.10.0', size: '约 6 MB（复用应用私有 Node 24）', phase: 'ready', installed: true, scope: '编码区 · .html / .css / .scss / .less', desc: '支持 HTML 资源引用、锚点、CSS 变量与类名选择器的跨文件定义跳转与悬停预览。', accel: '支持 GitHub / npm 镜像加速', env: '直接复用软件内置私有 Node 24' },
-    { id: 'lsp-clangd', cat: 'lsp', name: 'C / C++ 语言分析 (LLVM clangd)', logo: 'C+', color: '#0284c7', ver: '19.1.6', size: '约 35 MB（单文件静态二进制）', phase: 'missing', installed: false, scope: '编码区 · .c / .h / .cpp / .hpp', desc: '单文件原生静态分析器，无需安装 MSVC/GCC 即可跳转头文件、结构体、函数声明与实现。', accel: '支持 GitHub 加速（同软件更新）', env: '原生单文件二进制，不触发 CMake / Make 构建' },
+    { id: 'lsp-clangd', cat: 'lsp', configurable: true, name: 'C / C++ 语言分析 (LLVM clangd)', logo: 'C+', color: '#0284c7', ver: '19.1.6', size: '约 35 MB（单文件静态二进制）', phase: 'missing', installed: false, scope: '编码区 · .c / .h / .cpp / .hpp', desc: '单文件原生静态分析器，支持配置 compile_commands.json 目录与编译器头文件驱动，不触发编译。', accel: '支持 GitHub 加速（同软件更新）', env: '原生单文件二进制，不触发 CMake / Make 构建' },
     { id: 'onlyoffice', cat: 'kb', name: 'ONLYOFFICE Document Server', logo: 'OO', color: '#26a9e0', ver: '10.0.0.169', size: '约 874 MiB', phase: 'ready', installed: true, scope: '全知识库共享 · Office 读写', desc: '既有文档插件（CR-157）：为知识库提供 Word/Excel/PPT 内嵌阅读与编辑。', accel: '支持 GitHub 加速（同软件更新）', env: '本机回环受管进程' },
     { id: 'bge', cat: 'kb', name: 'BGE 中文语义模型', logo: 'BG', color: '#1d4ed8', ver: 'bge-small-zh-v1.5', size: '约 34 MB', phase: 'ready', installed: true, scope: '全知识库共享 · 向量检索', desc: '既有知识插件（CR-157）：本机 ONNX 中文向量召回。', accel: 'HF Mirror 官方镜像源', env: '本地 ONNX Runtime' },
   ];
@@ -770,9 +771,17 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
     if (state.scene === 'cache-missing') {
       bar.innerHTML = `
         <span class="dot degraded"></span>
-        <span class="sb-msg"><strong>${cur.engine} 就绪</strong> · 项目内类精准可跳；未在本机缓存找到外部依赖 <code>spring-web-6.1.3.jar</code>（静态只读不自动拉包）</span>
-        <span class="sb-actions"><button id="sbHelp">查看缓存路径</button></span>`;
-      $('#sbHelp').onclick = () => showToast('当前离线读取 ~/.m2/repository 与 ~/.gradle/caches，绝不自动运行构建命令');
+        <span class="sb-msg"><strong>${cur.engine} 就绪</strong> · 项目内类精准可跳；未在已配置的本地依赖仓库找到 <code>spring-web-6.1.3.jar</code>（静态只读不自动拉包）</span>
+        <span class="sb-actions"><button id="sbHelp">插件配置</button></span>`;
+      $('#sbHelp').onclick = () => openSettings(cur.pluginId);
+      return;
+    }
+    if (state.scene === 'needs-config') {
+      bar.innerHTML = `
+        <span class="dot degraded"></span>
+        <span class="sb-msg"><strong>Java (JDT.LS)</strong> · 待配置：请指定 JDK 17+ 与 Maven 本地仓库 / settings.xml（不使用默认 .m2）</span>
+        <span class="sb-actions"><button class="primary" id="sbCfg">配置插件</button></span>`;
+      $('#sbCfg').onclick = () => openSettings('lsp-java');
       return;
     }
     bar.innerHTML = `
@@ -810,17 +819,22 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
     $('#plugGrid').innerHTML = filtered.map(p => {
       const statusBadge = p.phase === 'ready'
         ? '<span class="badge ok">已就绪</span>'
+        : p.phase === 'needs_config'
+          ? '<span class="badge warn">待配置</span>'
         : p.phase === 'downloading'
           ? `<span class="badge info">下载中 ${p.progress}%</span>`
           : '<span class="badge">未安装</span>';
       const prog = p.phase === 'downloading'
         ? `<div><div class="pbar"><i style="width:${p.progress}%"></i></div><div style="font-size:11px;color:var(--muted);margin-top:3px">${p.route}</div></div>`
         : '';
-      const action = p.installed
-        ? '<button data-detail="1">查看详情</button>'
+      const cfgBtn = p.configurable && p.phase !== 'needs_config' ? '<button data-cfg="1">配置</button>' : '';
+      const action = p.phase === 'needs_config'
+        ? '<button class="primary" data-cfg="1">配置参数</button>'
+        : p.installed
+          ? `${cfgBtn}<button data-detail="1">查看详情</button>`
         : p.phase === 'downloading'
           ? '<button disabled>下载中…</button>'
-          : '<button class="primary" data-install="1">立即安装</button>';
+          : `${cfgBtn}<button class="primary" data-install="1">立即安装</button>`;
       return `
         <article class="pcard ${state.drawerId === p.id ? 'selected' : ''}" data-pid="${p.id}">
           <div class="pcard-head">
@@ -835,8 +849,8 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
           </div>
           ${prog}
           <div class="pcard-foot">
-            <span style="font-size:11px;color:var(--muted)">${p.cat === 'lsp' ? '纯静态分析 · 零代码执行' : '知识库受管插件'}</span>
-            ${action}
+            <span style="font-size:11px;color:var(--muted)">${p.phase === 'needs_config' ? '待配置 JDK 17+ / Maven 仓库' : p.cat === 'lsp' ? (p.configured ? p.env : '纯静态分析 · 零代码执行') : '知识库受管插件'}</span>
+            <span style="display:inline-flex;gap:6px">${action}</span>
           </div>
         </article>`;
     }).join('') || '<div style="color:var(--muted);padding:20px">当前筛选下无匹配插件</div>';
@@ -870,6 +884,22 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             ${selected.installed ? '<button id="dCheck">重新检查</button><button id="dUninstall" style="color:var(--err);border-color:var(--err-line)">卸载插件</button>' : '<button class="primary" id="dInstall">立即安装（GitHub 加速）</button>'}
           </div>
+          ${selected.configurable ? `
+          <div class="dbox" style="border-color:var(--accent-line);background:var(--paper)">
+            <h4 style="display:flex;justify-content:space-between;align-items:center">
+              <span>插件参数配置（不使用隐式默认路径）</span>
+              <span class="badge ${selected.phase === 'needs_config' ? 'warn' : 'ok'}">${selected.phase === 'needs_config' ? '待配置（必填）' : '已配置生效'}</span>
+            </h4>
+            <div style="display:grid;gap:8px;margin-top:8px">
+              <label style="display:grid;gap:3px"><span>JDK 主目录（JDK 17+，必填）</span><input id="cfgJdk" class="mono" value="${selected.jdkHome || ''}" placeholder="例如 D:\\Java\\jdk-21"></label>
+              <label style="display:grid;gap:3px"><span>Maven 本地仓库目录（自定义 jar 缓存，不默认 .m2）</span><input id="cfgRepo" class="mono" value="${selected.mavenRepo || ''}" placeholder="例如 D:\\my_enterprise_maven\\repo"></label>
+              <label style="display:grid;gap:3px"><span>Maven settings.xml 路径（可选）</span><input id="cfgSet" class="mono" value="${selected.mavenSettings || ''}" placeholder="例如 D:\\apache-maven-3.9.9\\conf\\settings.xml"></label>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
+                <button class="primary" id="btnSaveCfg">保存配置</button>
+                <button id="btnDetectCfg">扫描本机候选填入草稿</button>
+              </div>
+            </div>
+          </div>` : ''}
           <div class="dbox">
             <h4>静态只读与运行环境说明</h4>
             <p style="margin:0;color:var(--ink-2)">${selected.env}</p>
@@ -899,6 +929,27 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
       if (dUninstall) dUninstall.onclick = () => { selected.installed = false; selected.phase = 'missing'; renderSettings(); showToast(`已卸载 ${selected.name}（编码区自动降级为语法索引）`); };
       const dCheck = $('#dCheck');
       if (dCheck) dCheck.onclick = () => showToast(`${selected.name} 环境与校验完整正常`);
+      const btnDetectCfg = $('#btnDetectCfg');
+      if (btnDetectCfg) btnDetectCfg.onclick = () => {
+        if ($('#cfgJdk')) $('#cfgJdk').value = 'D:\\Java\\jdk-21.0.4';
+        if ($('#cfgRepo')) $('#cfgRepo').value = 'D:\\my_enterprise_maven\\repo';
+        if ($('#cfgSet')) $('#cfgSet').value = 'D:\\apache-maven-3.9.9\\conf\\settings.xml';
+        showToast('已填入本机候选路径草稿，请核对后点击「保存配置」');
+      };
+      const btnSaveCfg = $('#btnSaveCfg');
+      if (btnSaveCfg) btnSaveCfg.onclick = () => {
+        const j = $('#cfgJdk') ? $('#cfgJdk').value.trim() : '';
+        const r = $('#cfgRepo') ? $('#cfgRepo').value.trim() : '';
+        if (selected.requiresConfig && !j) { showToast('请先填写 JDK 17+ 主目录'); return; }
+        selected.jdkHome = j;
+        selected.mavenRepo = r;
+        selected.configured = true;
+        selected.phase = 'ready';
+        selected.env = `已配置 ${j} · Maven 仓库：${r || '仅项目与 JDK 标准库'}`;
+        if (state.scene === 'needs-config') state.scene = 'ready-method-impl';
+        render();
+        showToast('配置已保存并清理旧索引缓存，新 Maven 仓库立即生效');
+      };
     }
   }
 
@@ -932,6 +983,10 @@ code,pre,.mono{font-family:ui-monospace,"Cascadia Code","JetBrains Mono",Consola
     } else if (scene === 'settings-plugins') {
       state.settingsOpen = true;
       state.drawerId = 'lsp-java';
+    } else if (scene === 'needs-config') {
+      state.lang = 'java';
+      const jp = PLUGINS.find(p => p.id === 'lsp-java');
+      if (jp) { jp.phase = 'needs_config'; jp.configured = false; jp.jdkHome = ''; jp.mavenRepo = ''; jp.mavenSettings = ''; }
     }
     $('#sceneSel').value = scene;
     $('#langSel').value = state.lang;

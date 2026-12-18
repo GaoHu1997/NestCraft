@@ -207,7 +207,10 @@ pub fn schedule_all(reason: &str) {
 }
 
 fn worker() {
-    let mut last_external_scan = Instant::now() - EXTERNAL_SCAN;
+    // CR-165：留出 3 秒首屏渲染静默窗口后再触发首轮外部全量扫描，避免启动第 0 毫秒与首屏 IPC 争抢磁盘与 DB 锁。
+    let mut last_external_scan = (Instant::now() + Duration::from_secs(3))
+        .checked_sub(EXTERNAL_SCAN)
+        .unwrap_or_else(Instant::now);
     loop {
         if let Err(error) = tick(&mut last_external_scan) {
             eprintln!("[CR-126] 自动知识同步轮询失败：{error}");

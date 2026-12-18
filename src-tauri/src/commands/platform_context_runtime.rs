@@ -301,7 +301,7 @@ impl Prepared {
                 text.push_str(&format!("\n- {}：{}", name, brief));
             }
         }
-        text.push_str("\n\n使用指引：个人记忆跨项目通用，项目记忆只属于当前项目。用户要求记住时，通用偏好用 memory_save(scope=personal)，本项目约束用 memory_save(scope=project)；仅工具返回 saved=true 后才能声称已记住，失败须说明。历史用 memory_search、画像用 profile_get 按需读取；不要猜编号或写入未确认事实。");
+        text.push_str("\n\n使用指引：记忆分三层——会话临时便签用 memory_save(scope=session)，当前项目长期规范用 memory_save(scope=project)，跨项目通用个人偏好才用 memory_save(scope=personal，禁止混入临时任务或项目约束)；仅工具返回 saved=true 后才能声称已记住。历史用 memory_search、画像用 profile_get 按需读取，不写入未确认事实。");
         text
     }
 

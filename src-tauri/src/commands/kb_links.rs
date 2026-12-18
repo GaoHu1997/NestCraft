@@ -572,19 +572,55 @@ pub(super) fn apply_move(
     Ok(changed)
 }
 
+fn links_table_ready(conn: &rusqlite::Connection) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_link')",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|v| v != 0)
+    .unwrap_or(false)
+}
+
 #[tauri::command]
-pub fn kb_links_backlinks(library_id: String, note_id: String) -> Result<Vec<Backlink>, String> {
-    let guard = crate::db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    ensure_schema(conn)?;
-    backlinks(conn, &library_id, &note_id)
+pub async fn kb_links_backlinks(library_id: String, note_id: String) -> Result<Vec<Backlink>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(Some(res)) = crate::db::with_read_conn(|conn| {
+            if links_table_ready(conn) {
+                Ok(Some(backlinks(conn, &library_id, &note_id)?))
+            } else {
+                Ok(None)
+            }
+        }) {
+            return Ok(res);
+        }
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        ensure_schema(conn)?;
+        backlinks(conn, &library_id, &note_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub fn kb_links_outgoing(library_id: String, note_id: String) -> Result<Vec<Outgoing>, String> {
-    let guard = crate::db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    ensure_schema(conn)?;
-    outgoing(conn, &library_id, &note_id)
+pub async fn kb_links_outgoing(library_id: String, note_id: String) -> Result<Vec<Outgoing>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(Some(res)) = crate::db::with_read_conn(|conn| {
+            if links_table_ready(conn) {
+                Ok(Some(outgoing(conn, &library_id, &note_id)?))
+            } else {
+                Ok(None)
+            }
+        }) {
+            return Ok(res);
+        }
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        ensure_schema(conn)?;
+        outgoing(conn, &library_id, &note_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub fn kb_links_resolve(

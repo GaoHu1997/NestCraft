@@ -201,13 +201,25 @@ export function TreeRow({
 const ALLOWED_URI_REGEXP =
   /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$)|[a-zA-Z]:(?:%5[Cc]|[\\/]))/i;
 
+type SanitizerLike = { sanitize: (s: string, cfg?: { ALLOWED_URI_REGEXP?: RegExp }) => string };
+let markdownRuntimePromise: Promise<{ marked: typeof import("marked").marked; purify: SanitizerLike }> | null = null;
+
+function loadMarkdownRuntime() {
+  if (!markdownRuntimePromise) {
+    markdownRuntimePromise = Promise.all([import("marked"), import("dompurify")]).then(([{ marked }, DOMPurifyMod]) => {
+      const purify =
+        (DOMPurifyMod as unknown as { default: SanitizerLike }).default ??
+        (DOMPurifyMod as unknown as SanitizerLike);
+      return { marked, purify };
+    });
+  }
+  return markdownRuntimePromise;
+}
+
 /** Markdown -> 安全 HTML（知识库/预览用；marked + DOMPurify，不执行脚本） */
 export async function renderMarkdown(md: string, options: { restrictResources?: boolean } = {}): Promise<string> {
-  const [{ marked }, DOMPurifyMod] = await Promise.all([import("marked"), import("dompurify")]);
+  const { marked, purify } = await loadMarkdownRuntime();
   const raw = await marked.parse(md, { async: true });
-  const purify =
-    (DOMPurifyMod as unknown as { default: { sanitize: (s: string, cfg?: { ALLOWED_URI_REGEXP?: RegExp }) => string } }).default ??
-    (DOMPurifyMod as unknown as { sanitize: (s: string, cfg?: { ALLOWED_URI_REGEXP?: RegExp }) => string });
   const doc = new DOMParser().parseFromString(purify.sanitize(raw, { ALLOWED_URI_REGEXP: ALLOWED_URI_REGEXP }), "text/html");
   const counts = new Map<string, number>();
   doc.querySelectorAll("h1,h2,h3,h4,h5,h6").forEach((heading, index) => {

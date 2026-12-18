@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CliLogo, Icon } from "@/components/icons";
 import { hasSubagentRuntime, mergeSubagentCalls, type UiMessage } from "./MessageList";
-import { presentSubagentIdentity, type SubagentRow } from "./sessionRuntime";
+import { presentSubagentIdentity, subagentActivitySummary, subagentCapabilitiesSummary, type SubagentRow } from "./sessionRuntime";
 import { useChatOverlay } from "./overlay";
 
 const startedStates = new Set(["运行中", "成功", "已完成", "执行失败"]);
@@ -63,6 +63,8 @@ export function AgentStatsMenu({ msgs, agents, onOpen }: { msgs: UiMessage[]; ag
         const tone = row.isError ? "bad" : state === "运行中" || state === "派发中" ? "warn" : state === "成功" || state === "已完成" ? "good" : "";
         const knownNotStarted = notStartedStates.has(state ?? "");
         const runtimeId = hasSubagentRuntime(row, agents, projected) ? row.producerId : null;
+        const activity = subagentActivitySummary({ activity: row.activity, stateLabel: state, status: state, hasRuntime: !!runtimeId });
+        const capabilities = subagentCapabilitiesSummary(row.capabilitiesSnapshot);
         const key = JSON.stringify([row.turnId, row.id]);
         const content = <>
             {identity.displayCli ? <span className="chat-agent-brand-mark" data-display-cli={identity.displayCli}><CliLogo id={identity.displayCli} size={25} /></span> : <Icon name="users" size={25} />}
@@ -71,6 +73,8 @@ export function AgentStatsMenu({ msgs, agents, onOpen }: { msgs: UiMessage[]; ag
               <span className="chat-agent-list-identity" title={identity.description}>
                 {identity.shortDescription} · <span className={`chat-agent-list-state ${tone}`}>{state}</span>
               </span>
+              <span className="chat-agent-list-activity" title={activity}>{activity}</span>
+              <span className="chat-agent-list-capabilities" title={capabilities}>{capabilities}</span>
             </span>
             <span className="chat-agent-usage">
               <span>{row.agentTokens != null ? `${row.agentTokens} tok` : "未上报"}</span>

@@ -25,11 +25,11 @@ a { color: var(--accent); text-decoration: none; }
    活动滑块悬停分别 #86909c / #9aa3ae（--muted）。 */
 * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
 .scrollbar-active { scrollbar-color: var(--muted-2) transparent; }
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: transparent; border: 3px solid transparent; background-clip: content-box; border-radius: 8px; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: transparent; border: 3px solid transparent; background-clip: content-box; border-radius: 8px; }
 .scrollbar-active::-webkit-scrollbar-thumb { background: var(--muted-2); background-clip: content-box; }
 .scrollbar-active::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: content-box; }
-::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 /* ---------- 按钮 ---------- */

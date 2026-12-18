@@ -150,7 +150,7 @@ export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, cont
 
       {/* 中：当前会话。全项目唯一的 ChatPanel 实例。 */}
       <section className="wb-conv" aria-label="当前会话">
-        <button type="button" className="chat-iconbtn wb-open-tools" title={auxVisible ? "关闭侧边栏" : "打开侧边栏"} aria-label={auxVisible ? "关闭侧边栏" : "打开侧边栏"} aria-expanded={auxVisible} aria-controls={`workbench-aux-${project.id}`} onClick={toggleAux}>
+        <button type="button" className="chat-iconbtn wb-open-tools" title={auxVisible ? "关闭" : "打开侧边栏"} aria-label={auxVisible ? "关闭侧边栏" : "打开侧边栏"} aria-expanded={auxVisible} aria-controls={`workbench-aux-${project.id}`} onClick={toggleAux}>
           <Icon name="panelRight" size={16} />
         </button>
         <div ref={chatSlotRef} className="project-chat-slot" data-project-chat-slot="workbench" />
@@ -166,7 +166,7 @@ export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, cont
               <div ref={setBrowserControl} className="browser-control-slot" hidden={!browserSelected}/>
               {!browserSelected&&<span className="spacer" />}
               {browserSelected&&<button className="browser-icon" title={expanded?"还原浏览器":"扩大浏览器"} aria-label={expanded?"还原浏览器":"扩大浏览器"} onClick={()=>{setExpanded(!expanded);browserWidth.setWidth(expanded?720:1000)}}><Icon name={expanded?"restore":"maximize"} size={16}/></button>}
-              <button className={browserSelected?"browser-icon":"chat-iconbtn"} title="关闭辅助栏" aria-label="关闭辅助栏" onClick={closeAux}><Icon name="x" size={14} /></button>
+              <button className={browserSelected?"browser-icon":"chat-iconbtn"} title="关闭" aria-label="关闭辅助栏" onClick={closeAux}><Icon name="x" size={14} /></button>
             </div>
             {aux.requestedByAi && (
               <div className="wb-aux-req" role="status">
@@ -252,4 +252,3 @@ function panelRequestToTarget(req: PanelRequest, project: api.Project): AuxTarge
   if (req.kind === "requirement" && project.kind !== "code") return null;
   return { kind, key: `${kind === "office-file" ? "office" : kind === "requirement" ? "req" : kind}:${req.key}`, title: req.key };
 }
-

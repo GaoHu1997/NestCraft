@@ -4,6 +4,7 @@ import { invoke } from "./index";
 
 export type MemoryKind = "fact" | "preference" | "goal" | "event" | "decision" | "relation";
 export type MemoryStatus = "active" | "superseded" | "deleted";
+export type MemoryTier = "session" | "project" | "personal";
 
 export interface MemoryItem {
   id: string;
@@ -41,11 +42,40 @@ export interface MemoryStats {
   byKind: Record<string, number>;
 }
 
+export interface MemoryTierOverview {
+  globalActive: number;
+  allProjectActive: number;
+  allSessionActive: number;
+  currentProjectActive: number;
+  currentSessionActive: number;
+}
+
+export interface MemoryMoveResult {
+  moved: boolean;
+  fromScope: string;
+  toScope: string;
+  synced: boolean;
+  item: MemoryItem;
+}
+
 export interface MemoryListOptions {
   scope?: string | null;
   kind?: string | null;
   status?: string | null;
   limit?: number;
+}
+
+export function scopeTier(scope: string): MemoryTier {
+  if (scope.startsWith("session:")) return "session";
+  if (scope.startsWith("project:")) return "project";
+  return "personal";
+}
+
+export function scopeTierLabel(scope: string): string {
+  const tier = scopeTier(scope);
+  if (tier === "session") return "会话临时记忆";
+  if (tier === "project") return "项目长期记忆";
+  return "全局个人记忆";
 }
 
 type RawRecord = Record<string, unknown>;
@@ -122,12 +152,63 @@ export const memoryGetItem = async (id: string): Promise<MemoryItem | null> => {
   return item.id ? item : null;
 };
 
+export const memoryCreateItem = async (options: {
+  scope: string;
+  kind: MemoryKind | string;
+  content: string;
+  importance?: number;
+  memKey?: string | null;
+}) =>
+  invoke<unknown>("memory_create_item", {
+    scope: options.scope,
+    kind: options.kind,
+    content: options.content,
+    importance: options.importance ?? 3,
+    memKey: options.memKey ?? null,
+  });
+
 export const memoryUpdateItem = (id: string, content: string, importance?: number | null) =>
   invoke<void>("memory_update_item", { id, content, importance: importance ?? null });
+
+export const memoryMoveItemScope = async (id: string, targetScope: string): Promise<MemoryMoveResult> => {
+  const raw = await invoke<unknown>("memory_move_item_scope", { id, targetScope });
+  const record = asRecord(raw);
+  return {
+    moved: Boolean(record.moved ?? true),
+    fromScope: asText(record.fromScope),
+    toScope: asText(record.toScope, targetScope),
+    synced: Boolean(record.synced),
+    item: normalizeItem(record.item),
+  };
+};
 
 /** hard=false 为软删（status=deleted）；hard=true 物理删除，界面必须二次确认。 */
 export const memoryDeleteItem = (id: string, hard = false) =>
   invoke<void>("memory_delete_item", { id, hard });
+
+export const memoryClearSession = (sessionId: string, hard = false) =>
+  invoke<{ cleared: boolean; scope: string; count: number }>("memory_clear_session", {
+    sessionId,
+    hard,
+  });
+
+export const memoryTierOverview = async (
+  projectId?: string | null,
+  sessionId?: string | null,
+): Promise<MemoryTierOverview> => {
+  const raw = await invoke<unknown>("memory_tier_overview", {
+    projectId: projectId ?? null,
+    sessionId: sessionId ?? null,
+  });
+  const record = asRecord(raw);
+  return {
+    globalActive: asNumber(record.globalActive),
+    allProjectActive: asNumber(record.allProjectActive),
+    allSessionActive: asNumber(record.allSessionActive),
+    currentProjectActive: asNumber(record.currentProjectActive),
+    currentSessionActive: asNumber(record.currentSessionActive),
+  };
+};
 
 export const memoryGetProfile = async (scope: string | null = null): Promise<MemoryProfile> => {
   const raw = await invoke<unknown>("memory_get_profile", { scope });

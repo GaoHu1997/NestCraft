@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useToast } from "@/components/ui";
 import { FlowCanvas, type FlowCanvasHandle, type FlowViewport } from "./FlowCanvas";
 import { NodeSession, useNodeMessages } from "./NodeSession";
@@ -102,16 +103,17 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
     let timer: number | undefined;
     const load = async (quiet = false) => {
       await refresh(quiet);
-      if (live) timer = window.setTimeout(() => void load(true), 1500);
+      if (live) timer = window.setTimeout(() => void load(true), 4000);
     };
     void load();
     return () => { live = false; request.current++; window.clearTimeout(timer); };
   }, [active, refresh]);
 
+  const shouldPollDetail = !currentRun || isActive(currentRun.status) || Boolean(detailError);
+
   useEffect(() => {
-    if (!runId || !active) return;
+    if (!runId || !active) { setRun(null); setDetailError(""); return; }
     let live = true;
-    let timer: number | undefined;
     const load = async () => {
       const sequence = ++detailRequest.current;
       try {
@@ -121,13 +123,51 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, authori
         setRun(value); setDetailError("");
       } catch (cause) {
         if (live && sequence === detailRequest.current) setDetailError(String(cause));
-      } finally {
-        if (live) timer = window.setTimeout(() => void load(), 1500);
       }
     };
     setDetailError(""); void load();
-    return () => { live = false; detailRequest.current++; window.clearTimeout(timer); };
+    return () => { live = false; detailRequest.current++; };
   }, [projectId, flowId, runId, active, detailReload]);
+
+  useEffect(() => {
+    if (!active || !runId || !shouldPollDetail) return;
+    let live = true;
+    const timer = window.setInterval(() => {
+      const sequence = ++detailRequest.current;
+      void api.runGet(projectId, runId).then(value => {
+        if (!live || sequence !== detailRequest.current) return;
+        if (value.id !== runId || value.projectId !== projectId || flowId && value.flowId !== flowId) return;
+        setRun(value); setDetailError("");
+      }).catch(cause => {
+        if (live && sequence === detailRequest.current) setDetailError(String(cause));
+      });
+    }, 4000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [active, projectId, flowId, runId, shouldPollDetail]);
+
+  useEffect(() => {
+    if (!active) return;
+    let closed = false, unlisten: (() => void) | undefined;
+    try {
+      void Promise.resolve(listen<{ projectId?: string; runId?: string }>("orchestration-changed", event => {
+        if (closed) return;
+        const payload = event?.payload;
+        if (payload?.projectId && payload.projectId !== projectId) return;
+        void refresh(true);
+        if (runId && (!payload?.runId || payload.runId === runId)) {
+          const sequence = ++detailRequest.current;
+          void api.runGet(projectId, runId).then(value => {
+            if (closed || sequence !== detailRequest.current) return;
+            if (value.id !== runId || value.projectId !== projectId || flowId && value.flowId !== flowId) return;
+            setRun(value); setDetailError("");
+          }).catch(() => undefined);
+        }
+      })).then(stop => { if (closed) stop(); else unlisten = stop; }).catch(() => undefined);
+    } catch {
+      // 非 Tauri 浏览器预览环境下回退至兜底轮询，不抛异常
+    }
+    return () => { closed = true; unlisten?.(); };
+  }, [active, projectId, flowId, runId, refresh]);
 
   const sessionOpen = !!session;
   useLayoutEffect(() => { callbacks.current.onSessionChange?.(sessionOpen); }, [sessionOpen]);

@@ -5,9 +5,9 @@ use crate::models::{new_id, now_ms, FileNode, HostMetrics, ServerHost, TermEvent
 use crate::ssh;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use tauri::Emitter;
 
 #[path = "server_approvals.rs"]
@@ -32,6 +32,32 @@ fn notify_servers_changed() {
         if let Err(error) = app.emit(SERVER_CHANGE_EVENT, ()) {
             eprintln!("committed server change could not be broadcast: {error}");
         }
+    }
+}
+
+type CpuCounterPair = (u64, u64);
+type CpuSampleSnapshot = (CpuCounterPair, Vec<CpuCounterPair>);
+
+#[derive(Default)]
+struct HostMetricsRuntimeState {
+    prev_cpu: Option<CpuSampleSnapshot>,
+    last_delta_cpu: Option<(f64, Vec<f64>)>,
+    last_notified_ms: i64,
+    last_os: String,
+    last_high_load: bool,
+}
+
+const METRICS_BROADCAST_THROTTLE_MS: i64 = 15_000;
+static LAST_CPU_SAMPLES: OnceLock<Mutex<HashMap<String, HostMetricsRuntimeState>>> =
+    OnceLock::new();
+
+fn metrics_runtime_cache() -> &'static Mutex<HashMap<String, HostMetricsRuntimeState>> {
+    LAST_CPU_SAMPLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn clear_host_metrics_state(host_id: &str) {
+    if let Ok(mut map) = metrics_runtime_cache().lock() {
+        map.remove(host_id);
     }
 }
 
@@ -74,8 +100,7 @@ pub struct HostDraft {
     pub os: Option<String>,
 }
 
-#[tauri::command]
-pub fn server_list(_app: tauri::AppHandle) -> Result<Vec<ServerHost>, String> {
+fn server_list_sync() -> Result<Vec<ServerHost>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let mut stmt = conn
@@ -103,17 +128,35 @@ pub fn server_list(_app: tauri::AppHandle) -> Result<Vec<ServerHost>, String> {
         .filter_map(|r| r.ok())
         .collect();
     drop(stmt);
-    drop(guard);
     for h in out.iter_mut() {
-        h.connected = connected_host(h).is_some();
+        if ssh::is_connected(&h.id) {
+            if let Ok(target) =
+                ssh::trust::HostKeyTarget::new(&h.host, h.port as u16, &h.username)
+            {
+                if let Ok(trusted) = ssh::trust::required(conn, &target) {
+                    h.connected = connected_host_with_trust(h, &trusted).is_some();
+                }
+            }
+        }
     }
     Ok(out)
 }
 
 #[tauri::command]
-pub fn server_save(_app: tauri::AppHandle, draft: HostDraft) -> Result<String, String> {
-    let dir = crate::storage_layout::root().map_err(|e| e.to_string())?;
-    server_save_at(&dir, draft)
+pub async fn server_list(_app: tauri::AppHandle) -> Result<Vec<ServerHost>, String> {
+    tauri::async_runtime::spawn_blocking(server_list_sync)
+        .await
+        .map_err(|e| format!("读取主机列表任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn server_save(_app: tauri::AppHandle, draft: HostDraft) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = crate::storage_layout::root().map_err(|e| e.to_string())?;
+        server_save_at(&dir, draft)
+    })
+    .await
+    .map_err(|e| format!("保存主机任务失败：{e}"))?
 }
 
 /// CR-059：数据目录参数版，供内置 AI 工具 save_server 复用（校验与密钥写入语义完全一致）。
@@ -175,58 +218,71 @@ pub(crate) fn server_save_at(data_dir: &Path, draft: HostDraft) -> Result<String
     {
         return Err("密钥认证必须填写私钥路径；编辑时留空只能保留既有私钥".into());
     }
-    let mut next_secrets = existing_secrets.clone();
-    if let Some(secret) = supplied_secret {
-        next_secrets.insert(id.clone(), secret.clone());
-    }
-    if let Some(path) = supplied_key {
-        next_secrets.insert(format!("{}:keypath", id), path.clone());
-    }
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let transaction = conn
-        .unchecked_transaction()
-        .map_err(|error| error.to_string())?;
-    if draft.id.is_some() {
-        let updated = transaction.execute(
-            "UPDATE server_host SET name=?2, host=?3, port=?4, username=?5, authType=?6, groupTag=?7, os=COALESCE(?8, os) WHERE id=?1",
-            params![id, draft.name.trim(), draft.host.trim(), draft.port, draft.username.trim(), draft.auth_type, draft.group_tag, draft.os],
-        ).map_err(|error| error.to_string())?;
-        if updated == 0 {
-            return Err("主机不存在或已删除".into());
+    // 将 secrets 磁盘文件写入移出 db::conn() 锁外，避免磁盘 I/O 阻塞全局数据库连接锁。
+    let secrets_changed = supplied_secret.is_some() || supplied_key.is_some();
+    if secrets_changed {
+        let mut next_secrets = existing_secrets.clone();
+        if let Some(secret) = supplied_secret {
+            next_secrets.insert(id.clone(), secret.clone());
         }
-    } else {
-        // 新主机：把测试连接得到的系统名一并写入（未提供时为 NULL），避免再次保存才落库。
-        transaction.execute(
-            "INSERT INTO server_host (id, name, host, port, username, authType, secretRef, groupTag, os, createdAt) VALUES (?1,?2,?3,?4,?5,?6,?1,?7,?8,?9)",
-            params![id, draft.name.trim(), draft.host.trim(), draft.port, draft.username.trim(), draft.auth_type, draft.group_tag, draft.os, now_ms()],
-        ).map_err(|error| error.to_string())?;
+        if let Some(path) = supplied_key {
+            next_secrets.insert(format!("{}:keypath", id), path.clone());
+        }
+        secrets_write_at(&secrets_path, &next_secrets)?;
     }
-    secrets_write_at(&secrets_path, &next_secrets)?;
-    if let Err(error) = transaction.commit() {
-        let _ = secrets_write_at(&secrets_path, &existing_secrets);
-        return Err(error.to_string());
+    let db_result: Result<(), String> = (|| {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        let transaction = conn
+            .unchecked_transaction()
+            .map_err(|error| error.to_string())?;
+        if draft.id.is_some() {
+            let updated = transaction.execute(
+                "UPDATE server_host SET name=?2, host=?3, port=?4, username=?5, authType=?6, groupTag=?7, os=COALESCE(?8, os) WHERE id=?1",
+                params![id, draft.name.trim(), draft.host.trim(), draft.port, draft.username.trim(), draft.auth_type, draft.group_tag, draft.os],
+            ).map_err(|error| error.to_string())?;
+            if updated == 0 {
+                return Err("主机不存在或已删除".into());
+            }
+        } else {
+            // 新主机：把测试连接得到的系统名一并写入（未提供时为 NULL），避免再次保存才落库。
+            transaction.execute(
+                "INSERT INTO server_host (id, name, host, port, username, authType, secretRef, groupTag, os, createdAt) VALUES (?1,?2,?3,?4,?5,?6,?1,?7,?8,?9)",
+                params![id, draft.name.trim(), draft.host.trim(), draft.port, draft.username.trim(), draft.auth_type, draft.group_tag, draft.os, now_ms()],
+            ).map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())
+    })();
+    if let Err(error) = db_result {
+        if secrets_changed {
+            let _ = secrets_write_at(&secrets_path, &existing_secrets);
+        }
+        return Err(error);
     }
-    drop(guard);
     notify_servers_changed();
     Ok(id)
 }
 
 #[tauri::command]
-pub fn server_delete(id: String) -> Result<(), String> {
-    if ssh::is_connected(&id) {
-        return Err("主机已连接，请先断开".into());
-    }
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let deleted = conn
-        .execute("DELETE FROM server_host WHERE id=?1", [&id])
-        .map_err(|e| e.to_string())?;
-    drop(guard);
-    if deleted != 0 {
-        notify_servers_changed();
-    }
-    Ok(())
+pub async fn server_delete(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if ssh::is_connected(&id) {
+            return Err("主机已连接，请先断开".into());
+        }
+        let deleted = {
+            let guard = db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            conn.execute("DELETE FROM server_host WHERE id=?1", [&id])
+                .map_err(|e| e.to_string())?
+        };
+        clear_host_metrics_state(&id);
+        if deleted != 0 {
+            notify_servers_changed();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("删除主机任务失败：{e}"))?
 }
 
 #[derive(Clone)]
@@ -286,15 +342,54 @@ fn host_auth_at_dir(data_dir: &Path, host: &ServerHost) -> Result<HostAuth, Stri
     host_auth_from(&legacy, host)
 }
 
-fn find_host(app: &tauri::AppHandle, host_id: &str) -> Result<ServerHost, String> {
-    let hosts = server_list(app.clone())?;
-    hosts
-        .into_iter()
-        .find(|h| h.id == host_id)
-        .ok_or_else(|| "主机不存在".into())
+fn find_host(_app: &tauri::AppHandle, host_id: &str) -> Result<ServerHost, String> {
+    find_host_by_id(host_id)
+}
+
+fn find_host_by_id(host_id: &str) -> Result<ServerHost, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    let mut host = conn
+        .query_row(
+            "SELECT id, name, host, port, username, authType, groupTag, os, lastSeenAt, cpuPct, memPct, diskPct FROM server_host WHERE id=?1",
+            [host_id],
+            |r| {
+                Ok(ServerHost {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    host: r.get(2)?,
+                    port: r.get(3)?,
+                    username: r.get(4)?,
+                    auth_type: r.get(5)?,
+                    group_tag: r.get(6)?,
+                    os: r.get(7)?,
+                    last_seen_at: r.get(8)?,
+                    cpu_pct: r.get(9)?,
+                    mem_pct: r.get(10)?,
+                    disk_pct: r.get(11)?,
+                    connected: false,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "主机不存在".to_string())?;
+    if ssh::is_connected(&host.id) {
+        if let Ok(target) =
+            ssh::trust::HostKeyTarget::new(&host.host, host.port as u16, &host.username)
+        {
+            if let Ok(trusted) = ssh::trust::required(conn, &target) {
+                host.connected = connected_host_with_trust(&host, &trusted).is_some();
+            }
+        }
+    }
+    Ok(host)
 }
 
 fn connected_host(host: &ServerHost) -> Option<std::sync::Arc<ssh::SshConnection>> {
+    if !ssh::is_connected(&host.id) {
+        return None;
+    }
     let target =
         ssh::trust::HostKeyTarget::new(&host.host, host.port as u16, &host.username).ok()?;
     let trusted = ssh::trust::required_global(&target).ok()?;
@@ -356,17 +451,21 @@ pub async fn server_host_key_probe(
 }
 
 #[tauri::command]
-pub fn server_host_key_trust(
+pub async fn server_host_key_trust(
     challenge_id: String,
     fingerprint: String,
 ) -> Result<ssh::trust::TrustRecord, String> {
-    let guard = db::conn()?;
-    ssh::trust::confirm(
-        guard.as_ref().ok_or("db not initialized")?,
-        &challenge_id,
-        &fingerprint,
-        now_ms(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = db::conn()?;
+        ssh::trust::confirm(
+            guard.as_ref().ok_or("db not initialized")?,
+            &challenge_id,
+            &fingerprint,
+            now_ms(),
+        )
+    })
+    .await
+    .map_err(|e| format!("确认主机指纹任务失败：{e}"))?
 }
 
 #[tauri::command]
@@ -403,6 +502,7 @@ pub async fn server_host_key_revoke(
                 == Some(&target)
             {
                 approvals::invalidate_host_pending(conn, &id, "主机身份信任已撤销", now_ms())?;
+                clear_host_metrics_state(&id);
             }
         }
     }
@@ -492,6 +592,38 @@ pub async fn server_test_connection(
         .key_path
         .as_deref()
         .filter(|path| !path.trim().is_empty());
+    let saved_for_auth = if draft.auth_type != "none"
+        && !((draft.auth_type == "key" && supplied_key.is_some())
+            || (draft.auth_type == "password" && supplied_secret.is_some()))
+    {
+        if let Some(id) = draft.id.as_deref().filter(|id| !id.is_empty()) {
+            let saved = find_host(&app, id)?;
+            // 防误发：目标改了却留空凭据时，不能把已保存凭据发往新地址/新用户。
+            if saved.host.trim() != host
+                || saved.port != draft.port
+                || saved.username.trim() != username
+            {
+                return Err(if draft.auth_type == "key" {
+                    "地址或用户名已修改，请重新填写私钥路径"
+                } else {
+                    "地址或用户名已修改，请重新填写密码"
+                }
+                .into());
+            }
+            Some(saved)
+        } else if draft.auth_type == "key" {
+            return Err("请填写私钥路径".into());
+        } else {
+            return Err("请填写密码".into());
+        }
+    } else {
+        None
+    };
+
+    // 在解析本地凭据文件与发起 SSH 连接前先校验主机信任门禁：未信任立即返回 SSH_HOST_UNTRUSTED。
+    let target = ssh::trust::HostKeyTarget::new(&host, draft.port as u16, &username)?;
+    let trusted = ssh::trust::required_global(&target)?;
+
     let auth = if draft.auth_type == "none" {
         HostAuth::None
     } else if draft.auth_type == "key" && supplied_key.is_some() {
@@ -504,30 +636,12 @@ pub async fn server_test_connection(
         HostAuth::Password {
             password: supplied_secret.unwrap_or_default().to_string(),
         }
-    } else if let Some(id) = draft.id.as_deref().filter(|id| !id.is_empty()) {
-        // 表单留空则回落到已保存凭据（只读，不写回）。
-        let saved = find_host(&app, id)?;
-        // 防误发：目标改了却留空凭据时，不能把已保存凭据发往新地址/新用户。
-        if saved.host.trim() != host
-            || saved.port != draft.port
-            || saved.username.trim() != username
-        {
-            return Err(if draft.auth_type == "key" {
-                "地址或用户名已修改，请重新填写私钥路径"
-            } else {
-                "地址或用户名已修改，请重新填写密码"
-            }
-            .into());
-        }
-        host_auth(&saved)?
-    } else if draft.auth_type == "key" {
-        return Err("请填写私钥路径".into());
+    } else if let Some(saved) = saved_for_auth.as_ref() {
+        host_auth(saved)?
     } else {
-        return Err("请填写密码".into());
+        return Err("未提供有效认证凭据".into());
     };
 
-    let target = ssh::trust::HostKeyTarget::new(&host, draft.port as u16, &username)?;
-    let trusted = ssh::trust::required_global(&target)?;
     let (os, latency_ms) = ssh::test_connect(
         &target.host,
         target.port,
@@ -556,6 +670,7 @@ pub async fn server_disconnect(app: tauri::AppHandle, host_id: String) -> Result
             now_ms(),
         )?;
     }
+    clear_host_metrics_state(&host_id);
     ssh::disconnect(&host_id).await;
     Ok(())
 }
@@ -588,46 +703,27 @@ pub async fn server_term_open(
 
 #[tauri::command]
 pub async fn server_term_input(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     host_id: String,
     term_id: String,
     data: String,
 ) -> Result<(), String> {
-    let host = find_host(&app, &host_id)?;
-    ssh::term_write(
-        &host_id,
-        &host.username,
-        &host.host,
-        host.port as u16,
-        &term_id,
-        &data,
-    )
-    .await
+    ssh::term_write(&host_id, &term_id, &data).await
 }
 
 #[tauri::command]
 pub async fn server_term_resize(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     host_id: String,
     term_id: String,
     cols: u32,
     rows: u32,
 ) -> Result<(), String> {
-    let host = find_host(&app, &host_id)?;
-    ssh::term_resize(
-        &host_id,
-        &host.username,
-        &host.host,
-        host.port as u16,
-        &term_id,
-        cols.max(2),
-        rows.max(2),
-    )
-    .await
+    ssh::term_resize(&host_id, &term_id, cols.max(2), rows.max(2)).await
 }
 
 #[tauri::command]
-pub fn server_term_close(term_id: String) -> Result<(), String> {
+pub async fn server_term_close(term_id: String) -> Result<(), String> {
     ssh::close_terminal(&term_id);
     Ok(())
 }
@@ -646,11 +742,7 @@ pub async fn server_tree(
         .map(|(name, is_dir, size)| FileNode {
             is_dir,
             name: name.clone(),
-            path: if path.ends_with('/') {
-                format!("{}{}", path, name)
-            } else {
-                format!("{}/{}", path, name)
-            },
+            path: ssh::join_remote_path(&path, &name),
             size: Some(size),
         })
         .collect())
@@ -778,8 +870,7 @@ pub struct PendingApproval {
 }
 
 /// 主应用轮询：列出仍在有效期内的待审批命令（顺带把过期项标记掉）。
-#[tauri::command]
-pub fn server_pending_approvals() -> Result<Vec<PendingApproval>, String> {
+fn server_pending_approvals_sync() -> Result<Vec<PendingApproval>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let rows = approvals::pending(conn)?;
@@ -845,6 +936,13 @@ pub fn server_pending_approvals() -> Result<Vec<PendingApproval>, String> {
             })
         })
         .collect()
+}
+
+#[tauri::command]
+pub async fn server_pending_approvals() -> Result<Vec<PendingApproval>, String> {
+    tauri::async_runtime::spawn_blocking(server_pending_approvals_sync)
+        .await
+        .map_err(|e| format!("读取待审批队列任务失败：{e}"))?
 }
 
 /// 主应用：用户批准或拒绝某条待审批命令。
@@ -1182,6 +1280,7 @@ fn disconnect_ai_host_blocking(host: &ServerHost) -> Result<serde_json::Value, S
             now_ms(),
         )?;
     }
+    clear_host_metrics_state(&host.id);
     disconnect_host_blocking(host)
 }
 
@@ -1246,29 +1345,162 @@ pub async fn server_exec_approved(
 }
 
 #[tauri::command]
-pub fn server_exec_reject(request_id: String) -> Result<(), String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    approvals::migrate(conn)?;
-    approvals::waiter::require_decision_source(conn, &request_id, None)?;
-    if approvals::cancel(conn, &request_id, "用户取消申请", now_ms())? {
-        Ok(())
-    } else {
-        Err("审批请求不存在、正在执行或已处理".into())
-    }
+pub async fn server_exec_reject(request_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        approvals::migrate(conn)?;
+        approvals::waiter::require_decision_source(conn, &request_id, None)?;
+        if approvals::cancel(conn, &request_id, "用户取消申请", now_ms())? {
+            Ok(())
+        } else {
+            Err("审批请求不存在、正在执行或已处理".into())
+        }
+    })
+    .await
+    .map_err(|e| format!("取消审批请求任务失败：{e}"))?
 }
 
 // ---------- 监控采样（/proc 读取，轮询模式） ----------
+
+fn extract_cpu_section(text: &str, target_header: &str) -> Option<CpuSampleSnapshot> {
+    let mut in_section = false;
+    let mut total_pair: Option<CpuCounterPair> = None;
+    let mut cores: Vec<CpuCounterPair> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        if let Some(name) = line.strip_prefix("@@") {
+            in_section = name == target_header;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let t = line.trim();
+        let mut tokens = t.split_whitespace();
+        let Some(head) = tokens.next() else {
+            continue;
+        };
+        let is_total = head == "cpu";
+        let is_core = head
+            .strip_prefix("cpu")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        if is_total || is_core {
+            let vals: Vec<u64> = tokens.filter_map(|v| v.parse().ok()).collect();
+            if vals.len() < 4 {
+                continue;
+            }
+            let total: u64 = vals.iter().sum();
+            let idle = vals[3] + vals.get(4).copied().unwrap_or(0);
+            if is_total {
+                total_pair = Some((total, idle));
+            } else {
+                cores.push((total, idle));
+            }
+        }
+    }
+    let total_pair = total_pair.or_else(|| {
+        if cores.is_empty() {
+            None
+        } else {
+            let sum_total = cores.iter().map(|c| c.0).sum();
+            let sum_idle = cores.iter().map(|c| c.1).sum();
+            Some((sum_total, sum_idle))
+        }
+    })?;
+    Some((total_pair, cores))
+}
+
+fn counter_delta_pct(prev: CpuCounterPair, curr: CpuCounterPair) -> Option<f64> {
+    if curr.0 <= prev.0 || curr.1 < prev.1 {
+        return None;
+    }
+    let d_total = curr.0 - prev.0;
+    let d_idle = (curr.1 - prev.1).min(d_total);
+    let d_busy = d_total - d_idle;
+    Some(((d_busy as f64 / d_total as f64) * 10000.0).round() / 100.0)
+}
+
+fn compute_cpu_delta(
+    prev: &CpuSampleSnapshot,
+    curr: &CpuSampleSnapshot,
+) -> Option<(f64, Vec<f64>)> {
+    let total_avg = counter_delta_pct(prev.0, curr.0)?;
+    let mut core_usages = Vec::new();
+    if !curr.1.is_empty() && prev.1.len() == curr.1.len() {
+        core_usages.reserve(curr.1.len());
+        for (&p, &c) in prev.1.iter().zip(curr.1.iter()) {
+            if c.0 < p.0 || c.1 < p.1 {
+                return None;
+            }
+            let pct = if c.0 == p.0 {
+                0.0
+            } else {
+                counter_delta_pct(p, c)?
+            };
+            core_usages.push(pct);
+        }
+    }
+    Some((total_avg, core_usages))
+}
 
 #[tauri::command]
 pub async fn server_metrics(app: tauri::AppHandle, host_id: String) -> Result<HostMetrics, String> {
     let host = find_host(&app, &host_id)?;
     let conn = connected_host(&host).ok_or("主机未连接")?;
+    let has_prev_sample = metrics_runtime_cache()
+        .lock()
+        .ok()
+        .is_some_and(|map| map.get(&host_id).is_some_and(|s| s.prev_cpu.is_some()));
     // 用显式分隔标记采集，避免任一文件过长导致后续内容被截断
-    let cmd = "echo '@@STAT'; grep '^cpu' /proc/stat; echo '@@MEM'; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo '@@LOAD'; cat /proc/loadavg; echo '@@UP'; cut -d' ' -f1 /proc/uptime; echo '@@HOST'; cat /proc/sys/kernel/hostname; echo '@@OS'; (cat /etc/os-release 2>/dev/null | grep -E '^PRETTY_NAME=' || uname -s); echo '@@DISK'; df -kP / 2>/dev/null | tail -n 1";
+    let cmd = if has_prev_sample {
+        "echo '@@STAT'; grep '^cpu' /proc/stat; echo '@@MEM'; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo '@@LOAD'; cat /proc/loadavg; echo '@@UP'; cut -d' ' -f1 /proc/uptime; echo '@@HOST'; cat /proc/sys/kernel/hostname; echo '@@OS'; (cat /etc/os-release 2>/dev/null | grep -E '^PRETTY_NAME=' || uname -s); echo '@@DISK'; df -kP / 2>/dev/null | tail -n 1"
+    } else {
+        "echo '@@STAT0'; grep '^cpu' /proc/stat; sleep 0.15 2>/dev/null || true; echo '@@STAT'; grep '^cpu' /proc/stat; echo '@@MEM'; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo '@@LOAD'; cat /proc/loadavg; echo '@@UP'; cut -d' ' -f1 /proc/uptime; echo '@@HOST'; cat /proc/sys/kernel/hostname; echo '@@OS'; (cat /etc/os-release 2>/dev/null | grep -E '^PRETTY_NAME=' || uname -s); echo '@@DISK'; df -kP / 2>/dev/null | tail -n 1"
+    };
     let (out, _) = ssh::exec_command(&conn, cmd, 10).await?;
-    let metrics = parse_metrics(&out)?;
+    let mut metrics = parse_metrics(&out)?;
+    let boot_sample = extract_cpu_section(&out, "STAT0");
+    let curr_sample = extract_cpu_section(&out, "STAT");
+
     // CR-072：采样成功后写回列表缓存（本地记录），供 server_list 直接展示；不改连接/审批语义。
+    let now = now_ms();
+    let mut should_notify = false;
+    if let Ok(mut map) = metrics_runtime_cache().lock() {
+        let state = map.entry(host_id.clone()).or_default();
+        if let Some(curr) = curr_sample {
+            let baseline = state.prev_cpu.as_ref().or(boot_sample.as_ref());
+            if let Some(prev) = baseline {
+                if curr.0.0 > prev.0.0 && curr.0.1 >= prev.0.1 {
+                    if let Some((avg, cores)) = compute_cpu_delta(prev, &curr) {
+                        metrics.cpu_avg = avg;
+                        if !cores.is_empty() {
+                            metrics.cpu_cores = cores.clone();
+                        }
+                        state.last_delta_cpu = Some((metrics.cpu_avg, metrics.cpu_cores.clone()));
+                    }
+                    state.prev_cpu = Some(curr);
+                } else if curr.0.0 == prev.0.0 {
+                    if let Some((avg, ref cores)) = state.last_delta_cpu {
+                        metrics.cpu_avg = avg;
+                        if !cores.is_empty() {
+                            metrics.cpu_cores = cores.clone();
+                        }
+                    }
+                    if state.prev_cpu.is_none() {
+                        state.prev_cpu = Some(curr);
+                    }
+                } else {
+                    // 计数器回退（如远端重启）：以当前样本重置基准
+                    state.prev_cpu = Some(curr);
+                    state.last_delta_cpu = None;
+                }
+            } else {
+                state.prev_cpu = Some(curr);
+            }
+        }
+    }
+
     let mem_pct = if metrics.mem_total_mb > 0 {
         Some(metrics.mem_used_mb as f64 / metrics.mem_total_mb as f64 * 100.0)
     } else {
@@ -1279,14 +1511,39 @@ pub async fn server_metrics(app: tauri::AppHandle, host_id: String) -> Result<Ho
     } else {
         None
     };
-    if let Ok(guard) = db::conn() {
-        if let Some(c) = guard.as_ref() {
-            let _ = c.execute(
-                "UPDATE server_host SET os=?2, lastSeenAt=?3, cpuPct=?4, memPct=?5, diskPct=?6 WHERE id=?1",
-                rusqlite::params![host_id, metrics.os.clone(), now_ms(), metrics.cpu_avg, mem_pct, disk_pct],
-            );
+    let high_load = metrics.cpu_avg.round() >= 85.0
+        || mem_pct.is_some_and(|v| v.round() >= 85.0)
+        || disk_pct.is_some_and(|v| v.round() >= 85.0);
+    if let Ok(mut map) = metrics_runtime_cache().lock() {
+        let state = map.entry(host_id.clone()).or_default();
+        if state.last_notified_ms == 0
+            || state.last_os != metrics.os
+            || state.last_high_load != high_load
+            || now.saturating_sub(state.last_notified_ms) >= METRICS_BROADCAST_THROTTLE_MS
+        {
+            state.last_notified_ms = now;
+            state.last_os = metrics.os.clone();
+            state.last_high_load = high_load;
+            should_notify = true;
         }
     }
+    let os_for_db = metrics.os.clone();
+    let cpu_for_db = metrics.cpu_avg;
+    let host_id_for_db = host_id.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(guard) = db::conn() {
+            if let Some(c) = guard.as_ref() {
+                let _ = c.execute(
+                    "UPDATE server_host SET os=?2, lastSeenAt=?3, cpuPct=?4, memPct=?5, diskPct=?6 WHERE id=?1",
+                    rusqlite::params![host_id_for_db, os_for_db, now, cpu_for_db, mem_pct, disk_pct],
+                );
+            }
+        }
+        if should_notify {
+            notify_servers_changed();
+        }
+    })
+    .await;
     Ok(metrics)
 }
 
@@ -1325,11 +1582,16 @@ fn parse_metrics(text: &str) -> Result<HostMetrics, String> {
         }
         match section {
             "stat" => {
-                if let Some(rest) = t.strip_prefix("cpu") {
-                    let vals: Vec<u64> = rest
-                        .split_whitespace()
-                        .filter_map(|v| v.parse().ok())
-                        .collect();
+                let mut tokens = t.split_whitespace();
+                let Some(head) = tokens.next() else {
+                    continue;
+                };
+                let is_total = head == "cpu";
+                let is_core = head
+                    .strip_prefix("cpu")
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+                if is_total || is_core {
+                    let vals: Vec<u64> = tokens.filter_map(|v| v.parse().ok()).collect();
                     if vals.len() < 4 {
                         continue;
                     }
@@ -1340,7 +1602,7 @@ fn parse_metrics(text: &str) -> Result<HostMetrics, String> {
                     } else {
                         0.0
                     };
-                    if t.starts_with("cpu ") {
+                    if is_total {
                         cpu_total_line = vals;
                     } else {
                         cpu_cores.push((usage * 100.0).round() / 100.0);
@@ -1692,5 +1954,52 @@ mod approval_tests {
         assert_eq!(classify_command_risk("RM -RF /var/data"), "high");
         assert_eq!(classify_command_risk("systemctl status nginx"), "normal");
         assert_eq!(classify_command_risk("truncate table orders"), "high");
+    }
+
+    /// CR-165：保持 parse_metrics 原签名与累计解析兼容，同时验证基于双样本的真实瞬时 CPU 差值计算。
+    #[test]
+    fn cr165_cpu_delta_computes_instant_usage_while_preserving_parse_metrics() {
+        let payload = "\
+@@STAT0
+cpu  1000 0 500 8500 0 0 0 0 0 0
+cpu0 500 0 250 4250 0 0 0 0 0 0
+cpu1 500 0 250 4250 0 0 0 0 0 0
+@@STAT
+cpu  1060 0 520 8620 0 0 0 0 0 0
+cpu0 550 0 260 4290 0 0 0 0 0 0
+cpu1 510 0 260 4330 0 0 0 0 0 0
+@@MEM
+MemTotal:       4194304 kB
+MemAvailable:   2097152 kB
+@@LOAD
+0.35 0.20 0.15 1/200 1234
+@@UP
+3660.0 7000.0
+@@HOST
+srv-01
+@@OS
+PRETTY_NAME=\"Ubuntu 24.04 LTS\"
+@@DISK
+/dev/sda1 104857600 41943040 62914560 40% /
+";
+        let base = parse_metrics(payload).unwrap();
+        assert_eq!(base.hostname, "srv-01");
+        assert_eq!(base.os, "Ubuntu 24.04 LTS");
+        assert_eq!(base.mem_total_mb, 4096);
+        assert_eq!(base.mem_used_mb, 2048);
+        assert_eq!(base.disk_total_mb, 102400);
+        assert_eq!(base.disk_used_mb, 40960);
+
+        let s0 = extract_cpu_section(payload, "STAT0").unwrap();
+        let s1 = extract_cpu_section(payload, "STAT").unwrap();
+        // 总增量 Δtotal = 10200 - 10000 = 200, Δidle = 8620 - 8500 = 120 => Δbusy = 80 => 40.0%
+        // Core0: Δtotal = 5100 - 5000 = 100, Δidle = 4290 - 4250 = 40 => Δbusy = 60 => 60.0%
+        // Core1: Δtotal = 5100 - 5000 = 100, Δidle = 4330 - 4250 = 80 => Δbusy = 20 => 20.0%
+        let (avg, cores) = compute_cpu_delta(&s0, &s1).unwrap();
+        assert_eq!(avg, 40.0);
+        assert_eq!(cores, vec![60.0, 20.0]);
+        // 计数器未推进或回退（重启）时返回 None，不产生 NaN 或错误负值
+        assert!(compute_cpu_delta(&s1, &s1).is_none());
+        assert!(compute_cpu_delta(&s1, &s0).is_none());
     }
 }

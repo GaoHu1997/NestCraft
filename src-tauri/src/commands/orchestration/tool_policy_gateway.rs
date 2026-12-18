@@ -143,6 +143,69 @@ pub(super) fn start(
     deadline: tokio::time::Instant,
     cancel: watch::Receiver<bool>,
 ) -> Result<ToolPolicyGateway, String> {
+    start_with_headers(
+        upstream_base,
+        upstream_token,
+        api,
+        allowed_names,
+        BTreeMap::new(),
+        deadline,
+        cancel,
+    )
+}
+
+fn forbidden_custom_header(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "keep-alive"
+            | "upgrade"
+            | "te"
+            | "trailer"
+            | "authorization"
+            | "x-api-key"
+            | "anthropic-version"
+            | "content-type"
+            | "accept"
+    )
+}
+
+fn sanitize_gateway_headers(raw: BTreeMap<String, String>) -> Vec<(String, String)> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (name, value) in raw {
+        let trimmed_name = name.trim();
+        let trimmed_val = value.trim();
+        if trimmed_name.is_empty()
+            || !trimmed_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            || trimmed_val.contains(['\r', '\n', '\0'])
+            || trimmed_val.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let lower = trimmed_name.to_ascii_lowercase();
+        if forbidden_custom_header(&lower) || !seen.insert(lower) {
+            continue;
+        }
+        out.push((trimmed_name.to_owned(), trimmed_val.to_owned()));
+    }
+    out
+}
+
+pub(super) fn start_with_headers(
+    upstream_base: &str,
+    upstream_token: &str,
+    api: ModelApi,
+    allowed_names: BTreeSet<String>,
+    custom_headers: BTreeMap<String, String>,
+    deadline: tokio::time::Instant,
+    cancel: watch::Receiver<bool>,
+) -> Result<ToolPolicyGateway, String> {
     if upstream_token.is_empty() || upstream_token.contains(['\r', '\n']) {
         return Err("TOOL_POLICY_CONFIG_INVALID".into());
     }
@@ -169,6 +232,7 @@ pub(super) fn start(
     let worker_token = token.clone();
     let worker_base = upstream_base.trim_end_matches('/').to_string();
     let worker_upstream_token = upstream_token.to_string();
+    let worker_headers = Arc::new(sanitize_gateway_headers(custom_headers));
     let allowed = Arc::new(allowed_names);
     let worker_allowed = allowed.clone();
     let worker = thread::Builder::new()
@@ -198,6 +262,7 @@ pub(super) fn start(
                     &worker_token,
                     &worker_base,
                     &worker_upstream_token,
+                    &worker_headers,
                     api,
                     &worker_allowed,
                     deadline,
@@ -432,25 +497,49 @@ fn upstream_url(base: &str, api_path: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+fn qualified_wildcard_prefixes(allowed: &BTreeSet<String>) -> Vec<String> {
+    allowed
+        .iter()
+        .filter_map(|name| {
+            let prefix = name.strip_suffix('*')?;
+            (prefix.starts_with("nc-") && prefix.ends_with("__")).then(|| prefix.to_owned())
+        })
+        .collect()
+}
+
+fn matches_qualified_wildcard(name: &str, allowed: &BTreeSet<String>) -> bool {
+    qualified_wildcard_prefixes(allowed).iter().any(|prefix| {
+        name.strip_prefix(prefix.as_str()).is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+    })
+}
+
 fn request_name_allowed(name: &str, allowed: &BTreeSet<String>) -> bool {
-    allowed.contains(name)
+    allowed.contains(name) || matches_qualified_wildcard(name, allowed)
 }
 
 fn qualified_tool_names(allowed: &BTreeSet<String>) -> Vec<String> {
     allowed
         .iter()
-        .filter(|name| name.starts_with("nc-") && name.contains("__"))
+        .filter(|name| name.starts_with("nc-") && name.contains("__") && !name.ends_with('*'))
         .cloned()
         .collect()
 }
 
 fn wrapper_allowed(name: &str, allowed: &BTreeSet<String>) -> bool {
-    matches!(name, SEARCH_TOOL | USE_TOOL) && !qualified_tool_names(allowed).is_empty()
+    matches!(name, SEARCH_TOOL | USE_TOOL)
+        && (!qualified_tool_names(allowed).is_empty()
+            || !qualified_wildcard_prefixes(allowed).is_empty())
 }
 
 fn wrapper_schema(name: &str, allowed: &BTreeSet<String>) -> Option<Value> {
     let qualified = qualified_tool_names(allowed);
-    if qualified.is_empty() {
+    let wildcards = qualified_wildcard_prefixes(allowed);
+    if qualified.is_empty() && wildcards.is_empty() {
         return None;
     }
     match name {
@@ -466,7 +555,16 @@ fn wrapper_schema(name: &str, allowed: &BTreeSet<String>) -> Option<Value> {
         USE_TOOL => Some(json!({
             "type":"object",
             "properties": {
-                "tool_name": {"type":"string", "enum":qualified},
+                "tool_name": if wildcards.is_empty() {
+                    json!({"type":"string", "enum":qualified})
+                } else {
+                    let mut branches: Vec<String> =
+                        qualified.iter().map(|item| regex::escape(item)).collect();
+                    for prefix in &wildcards {
+                        branches.push(format!("{}[A-Za-z0-9_-]+", regex::escape(prefix)));
+                    }
+                    json!({"type":"string", "pattern": format!("^(?:{})$", branches.join("|"))})
+                },
                 // Arguments belong to the discovered MCP tool's own schema.
                 // The host MCP validates those arguments before any operation.
                 "tool_input": {"type":"object"}
@@ -523,7 +621,7 @@ fn validate_wrapper_arguments(
                 .ok_or("TOOL_POLICY_MALFORMED_CALL")?;
             if !target.starts_with("nc-")
                 || !target.contains("__")
-                || !allowed.contains(target)
+                || !request_name_allowed(target, allowed)
                 || !object.get("tool_input").is_some_and(Value::is_object)
             {
                 return Err("TOOL_POLICY_VIOLATION".into());
@@ -1031,7 +1129,11 @@ fn inspect_sse(bytes: &[u8], api: ModelApi, allowed: &BTreeSet<String>) -> Resul
     if !saw_data || !state.terminal {
         return Err("TOOL_POLICY_INCOMPLETE_STREAM".into());
     }
-    if state.names.iter().any(|name| !allowed.contains(name)) {
+    if state
+        .names
+        .iter()
+        .any(|name| !request_name_allowed(name, allowed))
+    {
         return Err("TOOL_POLICY_VIOLATION".into());
     }
     Ok(())
@@ -1053,18 +1155,20 @@ fn inspect_json_response(
         return Err("TOOL_POLICY_UPSTREAM_ERROR".into());
     }
     for name in response_tool_names(&value, api, allowed)? {
-        if !allowed.contains(&name) {
+        if !request_name_allowed(&name, allowed) {
             return Err("TOOL_POLICY_VIOLATION".into());
         }
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve_one(
     socket: &mut TcpStream,
     local_token: &str,
     upstream_base: &str,
     upstream_token: &str,
+    custom_headers: &[(String, String)],
     api: ModelApi,
     allowed: &BTreeSet<String>,
     deadline: tokio::time::Instant,
@@ -1184,8 +1288,11 @@ fn serve_one(
         .timeout_read(io_timeout)
         .timeout(io_timeout)
         .build();
-    let mut outgoing = agent
-        .post(&url)
+    let mut outgoing = agent.post(&url);
+    for (header_name, header_value) in custom_headers {
+        outgoing = outgoing.set(header_name, header_value);
+    }
+    outgoing = outgoing
         .set("Content-Type", "application/json")
         .set("Accept", "application/json, text/event-stream");
     outgoing = match api {

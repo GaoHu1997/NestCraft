@@ -3,200 +3,360 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>记忆管理 · UI-FEAT-026-v2</title>
+<title>三层记忆治理中心 · UI-FEAT-026-v3 (CR-167)</title>
 <style>
   :root{
-    --bg:#f6f7f9; --panel:#ffffff; --text:#1c2026; --muted:#6b7280; --line:#e5e7eb;
-    --primary:#2f6bff; --primary-soft:#eaf0ff; --warn:#b45309; --danger:#dc2626;
-    --chip:#f1f3f6; --shadow:0 1px 2px rgba(16,24,40,.06);
+    --bg:#f6f7f9; --panel:#ffffff; --panel-alt:#f9fafb; --text:#1c2026; --text-2:#374151; --muted:#6b7280;
+    --line:#e5e7eb; --line-soft:#eef0f3; --primary:#2f6bff; --primary-soft:#eaf0ff;
+    --danger:#dc2626; --danger-soft:#fef2f2; --chip:#f1f3f6; --shadow:0 1px 2px rgba(16,24,40,.06);
+    --tier-session:#d97706; --tier-session-bg:#fffbeb; --tier-session-line:#fde68a;
+    --tier-project:#2563eb; --tier-project-bg:#eff6ff; --tier-project-line:#bfdbfe;
+    --tier-personal:#0d9488; --tier-personal-bg:#f0fdfa; --tier-personal-line:#99f6e4;
     --c-fact:#2563eb; --c-pref:#7c3aed; --c-goal:#059669; --c-event:#d97706; --c-decision:#db2777; --c-relation:#0891b2;
   }
   body.dark{
-    --bg:#16181d; --panel:#1e2127; --text:#e6e8ec; --muted:#9aa2ad; --line:#2c313a;
-    --primary:#6b93ff; --primary-soft:#1d2740; --chip:#252a32; --shadow:none;
+    --bg:#16181d; --panel:#1e2127; --panel-alt:#191c22; --text:#e6e8ec; --text-2:#cbd5e1; --muted:#9aa2ad;
+    --line:#2c313a; --line-soft:#252a32; --primary:#6b93ff; --primary-soft:#1d2740;
+    --danger-soft:#311b1e; --chip:#252a32; --shadow:none;
+    --tier-session:#f59e0b; --tier-session-bg:#2a2113; --tier-session-line:#543d18;
+    --tier-project:#60a5fa; --tier-project-bg:#192438; --tier-project-line:#27406b;
+    --tier-personal:#4fd1c5; --tier-personal-bg:#142a2b; --tier-personal-line:#204d4e;
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%}
   body{background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-  .app{height:100vh;display:flex;flex-direction:column}
-  .topbar{display:flex;align-items:center;gap:10px;padding:12px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
-  .crumb{color:var(--muted);font-size:13px}
-  .crumb b{color:var(--text);font-weight:600}
+  .layout{height:100vh;display:flex;min-width:0}
+  .app{flex:1;min-width:0;height:100vh;display:flex;flex-direction:column}
+  .topbar{display:flex;align-items:center;gap:12px;padding:14px 24px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .title-group{display:flex;flex-direction:column;gap:2px}
+  .crumb{font-size:16px;font-weight:650}
+  .sub{font-size:12px;color:var(--muted)}
   .spacer{flex:1}
-  .btn{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:6px 11px;font-size:13px;cursor:pointer}
+  .btn{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:6px 12px;font-size:13px;font-weight:500;cursor:pointer}
   .btn:hover{border-color:var(--primary);color:var(--primary)}
-  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
-  .tabs{display:flex;gap:4px;padding:0 20px;background:var(--panel);border-bottom:1px solid var(--line)}
-  .tab{padding:11px 14px;font-size:14px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent}
-  .tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
-  .content{flex:1;overflow:hidden;display:flex;flex-direction:column;padding:16px 20px;min-height:0}
+  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+  .btn.danger-outline{border-color:rgba(220,38,38,.35);color:var(--danger);background:var(--danger-soft)}
+
+  .tiers-bar{padding:14px 24px 12px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+  .tier-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .tier-card{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel-alt);color:var(--text);text-align:left;cursor:pointer}
+  .tier-card[data-tier="session"][aria-pressed="true"]{background:var(--tier-session-bg);border-color:var(--tier-session);box-shadow:inset 3px 0 0 var(--tier-session)}
+  .tier-card[data-tier="project"][aria-pressed="true"]{background:var(--tier-project-bg);border-color:var(--tier-project);box-shadow:inset 3px 0 0 var(--tier-project)}
+  .tier-card[data-tier="personal"][aria-pressed="true"]{background:var(--tier-personal-bg);border-color:var(--tier-personal);box-shadow:inset 3px 0 0 var(--tier-personal)}
+  .tier-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .tier-title{font-size:13.5px;font-weight:650}
+  .tier-count{padding:2px 8px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:11.5px;font-weight:650}
+  .tier-desc{font-size:11.5px;line-height:1.45;color:var(--muted)}
+  .pill{display:inline-flex;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600}
+  .pill.ephemeral{background:var(--tier-session-bg);color:var(--tier-session);border:1px solid var(--tier-session-line)}
+  .pill.isolated{background:var(--tier-project-bg);color:var(--tier-project);border:1px solid var(--tier-project-line)}
+  .pill.kb-sync{background:var(--tier-personal-bg);color:var(--tier-personal);border:1px solid var(--tier-personal-line)}
+
+  .target-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border-radius:8px;background:var(--panel-alt);border:1px solid var(--line-soft)}
+  .target-label{font-size:12px;font-weight:600;color:var(--text-2)}
+  .target-rule{font-size:12px;color:var(--muted);flex:1 1 200px}
+
+  .tabs{display:flex;gap:4px;padding:0 24px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .tab{padding:10px 14px;font-size:13.5px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent}
+  .tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:650}
+  .content{flex:1;overflow:hidden;display:flex;flex-direction:column;padding:16px 24px;min-height:0}
   .pane{display:none;flex:1;min-height:0;flex-direction:column}
   .pane.active{display:flex}
   .toolbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
-  .search{flex:1;min-width:160px;display:flex;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:0 10px}
-  .search input{border:0;outline:0;background:transparent;color:var(--text);width:100%;padding:8px 4px;font-size:13px}
-  select{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:7px 10px;font-size:13px}
-  .scroll-area{overflow-y:auto;overflow-x:hidden;flex:1;min-height:0;padding-right:4px;
+  .search{flex:1;min-width:180px;display:flex;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:0 10px}
+  .search input{border:0;outline:0;background:transparent;color:var(--text);width:100%;padding:7px 4px;font-size:13px}
+  select{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:6px 10px;font-size:13px}
+
+  /* UI-SCROLL-001 */
+  .scroll-area{overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;flex:1;min-height:0;padding-right:4px;
     scrollbar-width:thin;scrollbar-color:transparent transparent}
-  .scroll-area.scrolling{scrollbar-color:#b9c0cc transparent}
+  .scroll-area.scrolling{scrollbar-color:#a4abb5 transparent}
+  body.dark .scroll-area.scrolling{scrollbar-color:#7d8794 transparent}
   .scroll-area::-webkit-scrollbar{width:10px;height:10px}
-  .scroll-area::-webkit-scrollbar-thumb{background:transparent;border-radius:8px;border:2px solid transparent;background-clip:padding-box}
-  .scroll-area.scrolling::-webkit-scrollbar-thumb{background:#b9c0cc;background-clip:padding-box}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px;box-shadow:var(--shadow)}
-  .card.head{display:flex;gap:8px;align-items:center;margin-bottom:6px}
-  .badge{font-size:11px;padding:2px 8px;border-radius:20px;background:var(--chip);color:var(--muted);white-space:nowrap}
+  .scroll-area::-webkit-scrollbar-thumb{background:transparent;border-radius:8px;border:3px solid transparent;background-clip:padding-box}
+  .scroll-area.scrolling::-webkit-scrollbar-thumb{background:#a4abb5;background-clip:padding-box}
+  body.dark .scroll-area.scrolling::-webkit-scrollbar-thumb{background:#7d8794;background-clip:padding-box}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-left-width:3px;border-radius:10px;padding:12px 14px 12px 16px;margin-bottom:10px;box-shadow:var(--shadow)}
+  .card[data-tier="session"]{border-left-color:var(--tier-session)}
+  .card[data-tier="project"]{border-left-color:var(--tier-project)}
+  .card[data-tier="personal"]{border-left-color:var(--tier-personal)}
+  .card-head{display:flex;gap:7px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+  .badge{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--chip);color:var(--muted);white-space:nowrap}
+  .badge.tier-session{background:var(--tier-session-bg);color:var(--tier-session);border:1px solid var(--tier-session-line);font-weight:600}
+  .badge.tier-project{background:var(--tier-project-bg);color:var(--tier-project);border:1px solid var(--tier-project-line);font-weight:600}
+  .badge.tier-personal{background:var(--tier-personal-bg);color:var(--tier-personal);border:1px solid var(--tier-personal-line);font-weight:600}
   .badge.fact{color:var(--c-fact)} .badge.preference{color:var(--c-pref)} .badge.goal{color:var(--c-goal)}
   .badge.event{color:var(--c-event)} .badge.decision{color:var(--c-decision)} .badge.relation{color:var(--c-relation)}
   .stars{color:#f59e0b;font-size:12px;letter-spacing:1px}
-  .card .body{font-size:14px;margin:2px 0 8px}
-  .meta{display:flex;gap:14px;color:var(--muted);font-size:12px;flex-wrap:wrap}
-  .row-actions{margin-left:auto;display:flex;gap:6px;opacity:0;transition:.15s}
+  .card .body{font-size:13.5px;margin:4px 0 8px;line-height:1.6}
+  .meta{display:flex;gap:12px;color:var(--muted);font-size:11.5px;flex-wrap:wrap}
+  .key-tag{font-family:Consolas,monospace;font-size:11px;padding:1px 6px;border-radius:4px;background:var(--chip);color:var(--text-2)}
+  .row-actions{margin-left:auto;display:flex;gap:5px;opacity:0;transition:.15s;flex-wrap:wrap}
   .card:hover .row-actions{opacity:1}
-  .mini{border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 6px;border-radius:6px}
-  .mini:hover{background:var(--chip);color:var(--primary)}
-  .mini.danger:hover{color:var(--danger)}
-  .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);gap:8px;min-height:200px}
-  .empty .ic{font-size:36px;opacity:.5}
+  .mini{border:1px solid transparent;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 7px;border-radius:6px}
+  .mini.promote{border-color:var(--line);background:var(--panel-alt);color:var(--text-2)}
+  .mini:hover{background:var(--primary-soft);color:var(--primary);border-color:var(--primary)}
+  .mini.danger:hover{color:var(--danger);border-color:var(--danger);background:var(--danger-soft)}
+  .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);gap:8px;min-height:200px;text-align:center}
   .profile-grid{display:grid;grid-template-columns:180px 1fr;gap:10px 16px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
   .profile-grid .k{color:var(--muted)}
-  .profile-summary{background:var(--primary-soft);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px;white-space:pre-wrap}
+  .profile-summary{background:var(--primary-soft);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px;white-space:pre-wrap}
   .stats-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
   .stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
   .stat .n{font-size:26px;font-weight:700}
   .stat .l{color:var(--muted);font-size:12px;margin-top:2px}
-  textarea{width:100%;min-height:64px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);padding:8px;font:inherit}
   .hint{color:var(--muted);font-size:12px;margin:6px 0 0}
-  @media (max-width:520px){ .content{padding:12px} .topbar{padding:10px 12px} .profile-grid{grid-template-columns:1fr} .row-actions{opacity:1} #scope{width:100%;flex:0 0 100%} }
+
+  /* 右侧会话侧栏内嵌三层记忆快捷浮层演示 */
+  .chat-mock{width:356px;border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;flex:0 0 auto}
+  .chat-mock.hidden{display:none}
+  .chat-head{height:44px;padding:0 10px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600}
+  .chat-pop{margin:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--shadow)}
+  .chat-pop-h{display:flex;justify-content:space-between;padding:8px 10px;border-bottom:1px solid var(--line-soft);font-size:12px}
+  .chat-pop-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:6px 8px;background:var(--panel-alt);border-bottom:1px solid var(--line-soft)}
+  .chat-pop-tab{border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);font-size:11px;height:26px;cursor:pointer}
+  .chat-pop-tab.active{background:var(--panel);border-color:var(--line);color:var(--text);font-weight:650}
+  .chat-pop-list{padding:8px;display:flex;flex-direction:column;gap:6px;max-height:240px}
+  .chat-pop-item{padding:7px 9px;border:1px solid var(--line);border-left:3px solid var(--tier-session);border-radius:7px;background:var(--panel-alt);font-size:12px}
+  @media (max-width:960px){ .tier-grid{grid-template-columns:1fr} .chat-mock{display:none} }
+  @media (max-width:560px){ .content{padding:12px} .topbar,.tiers-bar,.tabs{padding-left:12px;padding-right:12px} .profile-grid{grid-template-columns:1fr} .row-actions{opacity:1} }
 </style>
 </head>
 <body><!-- 本页数据全部为合成演示，不表示用户实际画像或项目事实。 -->
-<div class="app">
-  <header class="topbar">
-    <span class="crumb">知识库 · <b>记忆</b></span>
-    <span class="spacer"></span>
-    <button class="btn" id="toggleEmpty">切换空态</button>
-    <button class="btn" id="toggleTheme">深色</button>
-    <button class="btn primary" id="addBtn">＋ 新增记忆</button>
-  </header>
-  <div class="toolbar" style="padding:12px 20px;margin:0"><select id="scope" aria-label="记忆范围"><option value="global">个人记忆（跨项目通用）</option><option value="project:a">项目 A</option><option value="project:b">项目 B</option></select><span class="hint" id="scopeHint">个人记忆同步到个人记忆知识库，所有项目可按需读取。</span></div><nav class="tabs">
-    <div class="tab active" data-tab="list">记忆</div>
-    <div class="tab" data-tab="profile">画像</div>
-    <div class="tab" data-tab="stats">统计</div>
-  </nav>
-  <main class="content">
-    <!-- 列表 -->
-    <section class="pane active" data-pane="list">
-      <div class="toolbar">
-        <div class="search"><input id="q" placeholder="搜索记忆…" /></div>
-        <select id="kindFilter">
-          <option value="">全部类型</option>
-          <option value="fact">事实</option><option value="preference">偏好</option>
-          <option value="goal">目标</option><option value="event">事件</option>
-          <option value="decision">决策</option><option value="relation">关系</option>
-        </select>
-        <select id="statusFilter"><option value="active">生效中</option><option value="">全部状态</option><option value="superseded">已被取代</option></select>
+<div class="layout">
+  <div class="app">
+    <header class="topbar">
+      <div class="title-group">
+        <span class="crumb">三层记忆治理中心</span>
+        <span class="sub">会话临时便签、项目架构约束与全局个人记忆分层隔离——仅全局个人记忆写入知识库</span>
       </div>
-      <div class="scroll-area" id="listArea"><div id="list"></div></div>
-      <div class="empty" id="listEmpty" style="display:none"><div class="ic">🗂️</div><div>还没有记忆</div><div class="hint">AI 会在会话结束后自动沉淀，你也可以手动新增</div></div>
-    </section>
-    <!-- 画像 -->
-    <section class="pane" data-pane="profile">
-      <div class="scroll-area">
-        <div class="profile-summary" id="profSummary">（画像摘要）</div>
-        <div class="profile-grid" id="profGrid"></div>
-        <p class="hint">画像由记忆自动归纳，也可手动编辑「摘要」。数据仅保存在本地。</p>
+      <span class="spacer"></span>
+      <button class="btn" id="toggleChat">会话浮层预览</button>
+      <button class="btn" id="toggleEmpty">切换空态</button>
+      <button class="btn" id="toggleTheme">深色</button>
+      <button class="btn primary" id="addBtn">＋ 新增记忆</button>
+    </header>
+
+    <section class="tiers-bar">
+      <div class="tier-grid">
+        <button class="tier-card" data-tier="session" aria-pressed="false">
+          <div class="tier-head"><span class="tier-title">会话临时记忆</span><span class="tier-count" id="cntSession">0 条</span></div>
+          <div class="tier-desc">单次对话的工作便签、当前排查假设与临时上下文；值得保留时可一键提炼至项目或个人。</div>
+          <div><span class="pill ephemeral">随会话销毁 · 不进知识库</span></div>
+        </button>
+        <button class="tier-card" data-tier="project" aria-pressed="false">
+          <div class="tier-head"><span class="tier-title">项目长期记忆</span><span class="tier-count" id="cntProject">0 条</span></div>
+          <div class="tier-desc">特定项目的技术栈规范、架构决策、构建测试约定与模块边界；同项目多会话共享。</div>
+          <div><span class="pill isolated">项目级隔离 · 不进个人知识库</span></div>
+        </button>
+        <button class="tier-card" data-tier="personal" aria-pressed="true">
+          <div class="tier-head"><span class="tier-title">全局个人记忆</span><span class="tier-count" id="cntPersonal">0 条</span></div>
+          <div class="tier-desc">跨所有项目通用的个人身份、长期沟通风格与编码习惯；高门槛准入，拒绝临时杂项污染。</div>
+          <div><span class="pill kb-sync">同步个人记忆知识库 Markdown</span></div>
+        </button>
       </div>
+      <div class="target-bar" id="targetBar"></div>
     </section>
-    <!-- 统计 -->
-    <section class="pane" data-pane="stats">
-      <div class="scroll-area"><div class="stats-grid" id="statsGrid"></div></div>
-    </section>
-  </main>
+
+    <nav class="tabs">
+      <div class="tab active" data-tab="list">记忆条目</div>
+      <div class="tab" data-tab="profile">层级画像</div>
+      <div class="tab" data-tab="stats">统计分布</div>
+    </nav>
+    <main class="content">
+      <section class="pane active" data-pane="list">
+        <div class="toolbar">
+          <div class="search"><input id="q" placeholder="搜索记忆正文、去重键或来源…" /></div>
+          <select id="kindFilter">
+            <option value="">全部类型</option>
+            <option value="fact">事实</option><option value="preference">偏好</option>
+            <option value="goal">目标</option><option value="event">事件</option>
+            <option value="decision">决策</option><option value="relation">关系</option>
+          </select>
+          <select id="statusFilter"><option value="active">生效中</option><option value="">全部状态</option><option value="superseded">已被取代</option></select>
+        </div>
+        <div class="scroll-area" id="listArea"><div id="list"></div></div>
+        <div class="empty" id="listEmpty" style="display:none"><div style="font-weight:600;color:var(--text)" id="emptyTitle">暂无记忆</div><div class="hint" id="emptyHint"></div></div>
+      </section>
+      <section class="pane" data-pane="profile">
+        <div class="scroll-area">
+          <div class="profile-summary" id="profSummary"></div>
+          <div class="profile-grid" id="profGrid"></div>
+          <p class="hint" id="profHint"></p>
+        </div>
+      </section>
+      <section class="pane" data-pane="stats">
+        <div class="scroll-area"><div class="stats-grid" id="statsGrid"></div></div>
+      </section>
+    </main>
+  </div>
+
+  <aside class="chat-mock" id="chatMock" aria-label="AI 会话三层记忆浮层演示">
+    <div class="chat-head"><span>AI 会话顶栏 · 记忆浮层</span><span class="spacer"></span><span class="pill ephemeral" id="chatBadge">2 临时</span></div>
+    <div class="chat-pop">
+      <div class="chat-pop-h"><b>三层记忆分流</b><span style="color:var(--muted);font-size:10.5px">仅个人层写入知识库</span></div>
+      <div class="chat-pop-tabs">
+        <button class="chat-pop-tab active" data-ctier="session">本会话</button>
+        <button class="chat-pop-tab" data-ctier="project">本项目</button>
+        <button class="chat-pop-tab" data-ctier="personal">全局个人</button>
+      </div>
+      <div class="scroll-area chat-pop-list" id="chatPopList"></div>
+    </div>
+  </aside>
 </div>
 <script>
   const SEED = [
-    {id:'m1',kind:'preference',content:'偏好用 TypeScript 而非 JavaScript 写前端',importance:4,trust:'own',source:'message',sourceRef:'msg-1024',status:'active',at:'2026-11-24 10:12',memKey:'lang-pref'},
-    {id:'m2',kind:'fact',content:'用户的主力开发机是 Windows，使用便携版应用',importance:3,trust:'own',source:'session',sourceRef:'sess-88',status:'active',at:'2026-11-24 09:40',memKey:'os'},
-    {id:'m3',kind:'goal',content:'正在把 Agent 工作台做成可长期使用的个人助手',importance:5,trust:'own',source:'message',sourceRef:'msg-0981',status:'active',at:'2026-11-23 21:05',memKey:'main-goal'},
-    {id:'m4',kind:'decision',content:'知识库采用 Markdown 本地文件 + FTS5 混合语义检索',importance:4,trust:'own',source:'session',sourceRef:'sess-71',status:'active',at:'2026-11-22 15:30',memKey:'kb-arch'},
-    {id:'m5',kind:'preference',content:'喜欢简洁、信息密度高的界面，不要花哨动画',importance:4,trust:'own',source:'message',sourceRef:'msg-0950',status:'active',at:'2026-11-21 18:20',memKey:'ui-pref'},
-    {id:'m6',kind:'relation',content:'常用协作工具是 Obsidian 与 VS Code',importance:2,trust:'own',source:'message',sourceRef:'msg-0933',status:'active',at:'2026-11-20 11:00',memKey:'tools'},
-    {id:'m7',kind:'fact',content:'（来自网页，低信任）某开源库号称支持记忆',importance:1,trust:'external',source:'doc',sourceRef:'web-12',status:'active',at:'2026-11-19 08:15',memKey:''},
-    {id:'m8',kind:'preference',content:'偏好用 pnpm 管理依赖（曾用 npm，已改）',importance:3,trust:'own',source:'message',sourceRef:'msg-0900',status:'superseded',supersededBy:'m9',at:'2026-11-18 09:00',memKey:'pkg-mgr'},
+    {id:'s1',scope:'session:sess-101',kind:'event',content:'（合成）正在排查登录接口 502 超时，已排除 TLS 证书问题',importance:3,trust:'own',source:'session',sourceRef:'sess-101',status:'active',at:'2026-12-18 09:10',memKey:'debug-502'},
+    {id:'s2',scope:'session:sess-101',kind:'goal',content:'（合成）本轮对话仅验证 memory_move_item_scope 跨层级提炼',importance:3,trust:'own',source:'manual',sourceRef:'sess-101',status:'active',at:'2026-12-18 09:05',memKey:'turn-goal'},
+    {id:'s3',scope:'session:sess-102',kind:'fact',content:'（合成）压测分支临时端口绑定在 18090',importance:2,trust:'own',source:'session',sourceRef:'sess-102',status:'active',at:'2026-12-17 21:30',memKey:'tmp-port'},
+    {id:'pa1',scope:'project:a',kind:'decision',content:'（合成）项目 A 统一使用 rusqlite 单连接事务，禁止把项目记录导出个人库',importance:4,trust:'own',status:'active',source:'session',sourceRef:'sess-88',at:'2026-12-17 16:20',memKey:'db-tx'},
+    {id:'pa2',scope:'project:a',kind:'fact',content:'（合成）所有滚动容器必须遵循 UI-SCROLL-001（700ms 停止后隐藏）',importance:5,trust:'own',status:'active',source:'manual',sourceRef:'',at:'2026-12-17 14:00',memKey:'ui-scroll'},
+    {id:'pb1',scope:'project:b',kind:'decision',content:'（合成）项目 B 部署采用 PostgreSQL 16 + 容器只读根文件系统',importance:4,trust:'own',status:'active',source:'manual',sourceRef:'',at:'2026-12-16 11:00',memKey:'pg16'},
+    {id:'m1',scope:'global',kind:'preference',content:'偏好用 TypeScript 而非 JavaScript 写前端，回复使用简体中文',importance:4,trust:'own',source:'message',sourceRef:'msg-1024',status:'active',at:'2026-12-15 10:12',memKey:'lang-pref'},
+    {id:'m2',scope:'global',kind:'preference',content:'喜欢简洁、高信息密度且边界清晰的工程化界面，不要花哨噪声',importance:5,trust:'own',source:'message',sourceRef:'msg-0950',status:'active',at:'2026-12-14 18:20',memKey:'ui-pref'},
+    {id:'m3',scope:'global',kind:'goal',content:'正在把本地工作台打磨成长期可控、分层记忆清晰的个人研发助手',importance:5,trust:'own',source:'session',sourceRef:'sess-71',status:'active',at:'2026-12-13 21:05',memKey:'main-goal'},
   ];
   const KIND_LABEL={fact:'事实',preference:'偏好',goal:'目标',event:'事件',decision:'决策',relation:'关系'};
-  SEED.forEach(i=>i.scope='global');
-  SEED.push({id:'pa',scope:'project:a',kind:'decision',content:'（合成）项目 A 使用 SQLite',importance:4,trust:'own',status:'active',source:'manual',sourceRef:'',at:'演示',memKey:'db'});
-  SEED.push({id:'pb',scope:'project:b',kind:'decision',content:'（合成）项目 B 使用 PostgreSQL',importance:4,trust:'own',status:'active',source:'manual',sourceRef:'',at:'演示',memKey:'db'});
-  const state={items:SEED.slice(),scope:'global',q:'',kind:'',status:'active',empty:false,pane:'list'};
+  const state={items:SEED.slice(),tier:'personal',projectId:'a',sessionId:'sess-101',chatTier:'session',q:'',kind:'',status:'active',empty:false};
   const $=s=>document.querySelector(s);
+  function currentScope(){
+    if(state.tier==='personal') return 'global';
+    if(state.tier==='project') return 'project:'+state.projectId;
+    return 'session:'+state.sessionId;
+  }
+  function tierOf(scope){ return scope.startsWith('session:')?'session':scope.startsWith('project:')?'project':'personal'; }
+  function tierLabel(scope){ const t=tierOf(scope); return t==='session'?'会话临时记忆':t==='project'?'项目长期记忆':'全局个人记忆'; }
   function stars(n){return '★'.repeat(n)+'☆'.repeat(Math.max(0,5-n));}
+
+  function renderTargetBar(){
+    const bar=$('#targetBar');
+    if(state.tier==='personal'){
+      bar.innerHTML=`<span class="target-label">当前作用域：全局个人记忆（global）</span><span class="target-rule">仅高重要度（≥3 星）且本人确认的通用偏好进入此层，并自动同步生成「个人记忆」知识库 Markdown；误入项可点击「降级归属」移出知识库。</span>`;
+    }else if(state.tier==='project'){
+      bar.innerHTML=`<span class="target-label">目标项目：</span><select id="projSel"><option value="a" ${state.projectId==='a'?'selected':''}>项目 A（研发工作台）</option><option value="b" ${state.projectId==='b'?'selected':''}>项目 B（预约网关）</option></select><span class="target-rule">仅该项目下的 AI 会话可读写，绝不写入个人记忆知识库。</span>`;
+      $('#projSel').onchange=e=>{state.projectId=e.target.value;renderAll();};
+    }else{
+      bar.innerHTML=`<span class="target-label">目标会话：</span><select id="sessSel"><option value="sess-101" ${state.sessionId==='sess-101'?'selected':''}>排查登录 502 与记忆优化 · [项目 A]</option><option value="sess-102" ${state.sessionId==='sess-102'?'selected':''}>压测端口临时验证 · [项目 B]</option></select><span class="target-rule">仅当前会话可见；有长期价值的条目可一键提炼至项目或个人。</span><button class="btn danger-outline" id="clearSessBtn">清空临时记忆</button>`;
+      $('#sessSel').onchange=e=>{state.sessionId=e.target.value;renderAll();};
+      $('#clearSessBtn').onclick=()=>{state.items=state.items.filter(i=>i.scope!=='session:'+state.sessionId);renderAll();};
+    }
+  }
+
+  function renderCounts(){
+    $('#cntSession').textContent=state.items.filter(i=>i.scope.startsWith('session:')&&i.status==='active').length+' 条';
+    $('#cntProject').textContent=state.items.filter(i=>i.scope.startsWith('project:')&&i.status==='active').length+' 条';
+    $('#cntPersonal').textContent=state.items.filter(i=>i.scope==='global'&&i.status==='active').length+' 条';
+    $('#chatBadge').textContent=state.items.filter(i=>i.scope==='session:sess-101'&&i.status==='active').length+' 临时';
+  }
+
   function renderList(){
+    const scope=currentScope();
     const box=$('#list'), empty=$('#listEmpty');
-    let rows=state.items.filter(i=>{
-      if(i.scope!==state.scope)return false;
+    const rows=state.items.filter(i=>{
+      if(i.scope!==scope) return false;
       if(state.status && i.status!==state.status) return false;
       if(state.kind && i.kind!==state.kind) return false;
-      if(state.q && !i.content.includes(state.q)) return false;
+      if(state.q && !i.content.toLowerCase().includes(state.q.toLowerCase()) && !(i.memKey||'').includes(state.q)) return false;
       return true;
     });
-    if(state.empty || rows.length===0){ box.innerHTML=''; empty.style.display='flex'; $('#listArea').style.display='none'; return; }
+    if(state.empty || rows.length===0){
+      box.innerHTML=''; empty.style.display='flex'; $('#listArea').style.display='none';
+      $('#emptyTitle').textContent='暂无'+tierLabel(scope);
+      $('#emptyHint').textContent=state.tier==='session'?'单次调试线索与临时便签保存在此，不污染项目与个人记忆库。':state.tier==='project'?'项目的架构决策与长期规范沉淀在此，不跨项目共享。':'仅跨项目通用的身份与长期偏好进入全局个人记忆库。';
+      return;
+    }
     empty.style.display='none'; $('#listArea').style.display='block';
-    box.innerHTML=rows.map(i=>`
-      <div class="card" data-id="${i.id}">
-        <div class="card head">
+    box.innerHTML=rows.map(i=>{
+      const t=tierOf(i.scope);
+      return `<div class="card" data-tier="${t}" data-id="${i.id}">
+        <div class="card-head">
+          <span class="badge tier-${t}">${tierLabel(i.scope)}</span>
           <span class="badge ${i.kind}">${KIND_LABEL[i.kind]||i.kind}</span>
-          <span class="badge">${i.scope==='global'?'个人记忆':'项目记忆'}</span><span class="stars" title="重要度">${stars(i.importance)}</span>
-          ${i.status==='superseded'?'<span class="badge">已被取代</span>':''}
-          ${i.trust==='external'?'<span class="badge" title="外部来源，低信任">外部</span>':''}
+          <span class="stars">${stars(i.importance)}</span>
+          ${t==='personal'?'<span class="badge">知识库同步</span>':''}
           <span class="row-actions">
+            ${t==='session'?`<button class="mini promote" data-act="to-proj" data-id="${i.id}">↑ 提炼到项目</button>`:''}
+            ${t!=='personal'?`<button class="mini promote" data-act="to-personal" data-id="${i.id}">★ 升为个人</button>`:''}
+            ${t==='personal'?`<button class="mini promote" data-act="demote" data-id="${i.id}">↓ 降级到项目</button>`:''}
             <button class="mini" data-act="edit" data-id="${i.id}">编辑</button>
             <button class="mini danger" data-act="del" data-id="${i.id}">删除</button>
           </span>
         </div>
         <div class="body">${i.content}</div>
-        <div class="meta"><span>来源：${i.source}${i.sourceRef?' · '+i.sourceRef:''}</span><span>${i.at}</span></div>
-      </div>`).join('');
+        <div class="meta">${i.memKey?`<span class="key-tag">${i.memKey}</span>`:''}<span>来源：${i.source}${i.sourceRef?' · '+i.sourceRef:''}</span><span>${i.at}</span></div>
+      </div>`;
+    }).join('');
   }
+
   function renderProfile(){
-    const fields=[['身份','独立开发者 / 产品负责人'],['常用技术栈','TypeScript · Rust · Tauri'],['沟通偏好','简洁直接、先结论'],['当前目标','打磨个人 Agent 工作台'],['工作环境','Windows · 便携版'],['偏好','高信息密度界面 · pnpm']];
-    $('#profSummary').textContent='用户是一位独立开发者，正在打造可长期使用的个人 Agent 工作台。偏简洁高信息密度界面，前端偏好 TypeScript，依赖管理用 pnpm。';
-    if(state.scope!=='global'){ $('#profSummary').textContent='当前项目的约束与决定，不混入个人画像'; fields.splice(0,fields.length,['项目约束',state.items.filter(i=>i.scope===state.scope).map(i=>i.content).join('；')]); }
-    $('#profGrid').innerHTML=fields.map(([k,v])=>`<div class="k">${k}</div><div>${v}</div>`).join('');
+    const scope=currentScope();
+    const active=state.items.filter(i=>i.scope===scope&&i.status==='active');
+    if(state.tier==='personal'){
+      $('#profSummary').textContent='【个人画像】\n偏好使用 TypeScript 与简体中文沟通；倾向高信息密度且层级清晰的界面。';
+      $('#profGrid').innerHTML=`<div class="k">沟通与技术偏好</div><div>TypeScript · 简体中文 · 高信息密度界面</div><div class="k">长期目标</div><div>构建分层可控的本地个人研发助手</div>`;
+      $('#profHint').textContent='全局个人画像同步至个人记忆知识库 Markdown，供新会话一行简版画像按需读取。';
+    }else if(state.tier==='project'){
+      $('#profSummary').textContent='【项目画像】\n'+(active.map(i=>'- '+i.content).join('\n')||'暂无项目画像');
+      $('#profGrid').innerHTML=`<div class="k">项目架构与约束</div><div>${active.map(i=>i.content).join('；')||'—'}</div>`;
+      $('#profHint').textContent='项目画像仅对当前项目会话可见，不导出至个人记忆知识库。';
+    }else{
+      $('#profSummary').textContent='【会话临时摘要】\n'+(active.map(i=>'- '+i.content).join('\n')||'暂无会话临时摘要');
+      $('#profGrid').innerHTML=`<div class="k">本轮工作便签</div><div>${active.map(i=>i.content).join('；')||'—'}</div>`;
+      $('#profHint').textContent='会话临时摘要仅服务于当前对话，会话删除时自动清理。';
+    }
   }
+
   function renderStats(){
-    const items=state.items.filter(i=>i.scope===state.scope);
-    const total=items.length;
+    const scope=currentScope();
+    const items=state.items.filter(i=>i.scope===scope);
     const byKind={}; items.forEach(i=>byKind[i.kind]=(byKind[i.kind]||0)+1);
-    const active=items.filter(i=>i.status==='active').length;
-    const sup=items.filter(i=>i.status==='superseded').length;
-    const cards=[['总记忆数',total],['生效中',active],['已被取代',sup],...Object.entries(byKind).map(([k,v])=>[KIND_LABEL[k]||k,v])];
+    const cards=[['总记忆数',items.length],['生效中',items.filter(i=>i.status==='active').length],['已被取代',items.filter(i=>i.status==='superseded').length],...Object.entries(byKind).map(([k,v])=>[KIND_LABEL[k]||k,v])];
     $('#statsGrid').innerHTML=cards.map(([l,n])=>`<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join('');
   }
-  function renderAll(){renderList();renderProfile();renderStats();}
-  // 页签
+
+  function renderChatPop(){
+    const sc=state.chatTier==='personal'?'global':state.chatTier==='project'?'project:a':'session:sess-101';
+    const rows=state.items.filter(i=>i.scope===sc&&i.status==='active');
+    $('#chatPopList').innerHTML=rows.length?rows.map(i=>`<div class="chat-pop-item" style="border-left-color:var(--tier-${state.chatTier})"><div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);margin-bottom:3px"><span>${KIND_LABEL[i.kind]||i.kind}</span><span>${state.chatTier==='session'?'仅本会话':state.chatTier==='project'?'仅项目 A':'知识库同步'}</span></div><div>${i.content}</div></div>`).join(''):`<div style="padding:18px;text-align:center;color:var(--muted);font-size:12px">当前层级暂无记忆</div>`;
+  }
+
+  function renderAll(){
+    document.querySelectorAll('.tier-card').forEach(btn=>btn.setAttribute('aria-pressed', String(btn.dataset.tier===state.tier)));
+    renderCounts(); renderTargetBar(); renderList(); renderProfile(); renderStats(); renderChatPop();
+  }
+
+  document.querySelectorAll('.tier-card').forEach(btn=>btn.onclick=()=>{ state.tier=btn.dataset.tier; state.empty=false; renderAll(); });
+  document.querySelectorAll('.chat-pop-tab').forEach(btn=>btn.onclick=()=>{
+    document.querySelectorAll('.chat-pop-tab').forEach(x=>x.classList.remove('active'));
+    btn.classList.add('active'); state.chatTier=btn.dataset.ctier; renderChatPop();
+  });
   document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
     document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
     document.querySelectorAll('.pane').forEach(x=>x.classList.remove('active'));
-    t.classList.add('active'); state.pane=t.dataset.tab;
-    document.querySelector(`.pane[data-pane="${t.dataset.tab}"]`).classList.add('active');
+    t.classList.add('active'); document.querySelector(`.pane[data-pane="${t.dataset.tab}"]`).classList.add('active');
   });
-  $('#scope').onchange=e=>{state.scope=e.target.value;state.empty=false;$('#scopeHint').textContent=state.scope==='global'?'个人记忆跨项目通用，并同步到个人记忆知识库。':'项目记忆仅当前项目可用，不进入通用个人知识库。';renderAll();};
-  // 筛选/搜索
   $('#q').oninput=e=>{state.q=e.target.value.trim();renderList();};
   $('#kindFilter').onchange=e=>{state.kind=e.target.value;renderList();};
   $('#statusFilter').onchange=e=>{state.status=e.target.value;renderList();};
-  // 操作
   $('#list').addEventListener('click',e=>{
     const b=e.target.closest('button[data-act]'); if(!b) return;
-    const id=b.dataset.id;
-    if(b.dataset.act==='del'){ if(confirm('删除这条记忆？')){ state.items=state.items.filter(i=>i.id!==id); renderAll(); } }
-    if(b.dataset.act==='edit'){ const it=state.items.find(i=>i.id===id); const v=prompt('编辑记忆内容',it.content); if(v!=null&&v.trim()){it.content=v.trim();renderAll();} }
+    const it=state.items.find(i=>i.id===b.dataset.id); if(!it) return;
+    if(b.dataset.act==='to-proj'){ it.scope='project:'+state.projectId; renderAll(); }
+    if(b.dataset.act==='to-personal'){ it.scope='global'; it.importance=Math.max(3,it.importance); renderAll(); }
+    if(b.dataset.act==='demote'){ it.scope='project:'+state.projectId; renderAll(); }
+    if(b.dataset.act==='del'){ state.items=state.items.filter(i=>i.id!==it.id); renderAll(); }
+    if(b.dataset.act==='edit'){ const v=prompt('编辑记忆内容',it.content); if(v&&v.trim()){it.content=v.trim();renderAll();} }
   });
+  $('#toggleChat').onclick=()=>$('#chatMock').classList.toggle('hidden');
   $('#toggleEmpty').onclick=()=>{state.empty=!state.empty;renderList();};
   $('#toggleTheme').onclick=()=>{document.body.classList.toggle('dark');$('#toggleTheme').textContent=document.body.classList.contains('dark')?'浅色':'深色';};
-  $('#addBtn').onclick=()=>{ const v=prompt('新增一条记忆（偏好/事实/目标…）'); if(v&&v.trim()){ state.items.unshift({id:'n'+Date.now(),scope:state.scope,kind:'fact',content:v.trim(),importance:3,trust:'own',source:'manual',sourceRef:'',status:'active',at:'刚刚',memKey:''}); state.status='active';renderAll(); } };
-  // UI-SCROLL-001：滚动时显示，停止后隐藏
+  $('#addBtn').onclick=()=>{ const v=prompt('在当前层级新增一条记忆：'); if(v&&v.trim()){ state.items.unshift({id:'n'+Date.now(),scope:currentScope(),kind:state.tier==='personal'?'preference':state.tier==='project'?'decision':'event',content:v.trim(),importance:state.tier==='personal'?4:3,trust:'own',source:'manual',sourceRef:'',status:'active',at:'刚刚',memKey:''}); renderAll(); } };
+
+  const params=new URLSearchParams(location.search);
+  if(params.get('theme')==='dark') document.body.classList.add('dark');
+  if(['session','project','personal'].includes(params.get('tier'))) state.tier=params.get('tier');
+
   document.querySelectorAll('.scroll-area').forEach(a=>{
     let t; a.addEventListener('scroll',()=>{ a.classList.add('scrolling'); clearTimeout(t); t=setTimeout(()=>a.classList.remove('scrolling'),700); });
   });

@@ -98,6 +98,170 @@ fn entry_map_domain(path: &str) -> String {
     }
     format!("other/{}", parts[0])
 }
+
+fn domain_priority(domain: &str) -> u8 {
+    if domain.starts_with("backend/commands")
+        || matches!(
+            domain,
+            "backend/lib.rs" | "backend/main.rs" | "backend/db.rs" | "backend/models.rs"
+        )
+    {
+        0
+    } else if domain.starts_with("backend/") {
+        1
+    } else if domain.starts_with("frontend/modules") || domain == "frontend/App.tsx" {
+        2
+    } else if domain.starts_with("frontend/") {
+        3
+    } else if matches!(
+        domain,
+        "other/app"
+            | "other/packages"
+            | "other/server"
+            | "other/pkg"
+            | "other/cmd"
+            | "other/internal"
+            | "other/crates"
+            | "other/lib"
+    ) {
+        4
+    } else if domain == "root" {
+        5
+    } else if domain == "other/scripts" || domain == "other/examples" || domain == "other/tools" {
+        7
+    } else {
+        6
+    }
+}
+
+fn source_file_weight(path: &str) -> u8 {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    if matches!(
+        name,
+        "lib.rs"
+            | "main.rs"
+            | "mod.rs"
+            | "db.rs"
+            | "app.tsx"
+            | "app.jsx"
+            | "app.vue"
+            | "index.tsx"
+            | "index.ts"
+    ) || name.contains("router")
+        || name.contains("route")
+        || name.contains("schema")
+    {
+        return 0;
+    }
+    if lower.starts_with("scripts/")
+        || matches!(
+            ext,
+            "css"
+                | "scss"
+                | "sass"
+                | "html"
+                | "htm"
+                | "xml"
+                | "json"
+                | "jsonc"
+                | "toml"
+                | "yaml"
+                | "yml"
+                | "gradle"
+                | "sh"
+                | "ps1"
+                | "bat"
+                | "cmd"
+        )
+    {
+        return 3;
+    }
+    if (lower.contains("/commands/")
+        || lower.contains("/modules/")
+        || lower.contains("/services/")
+        || lower.contains("/controllers/")
+        || lower.contains("/handlers/")
+        || lower.contains("/pages/")
+        || lower.contains("/views/"))
+        && matches!(
+            ext,
+            "rs" | "ts" | "tsx" | "go" | "py" | "java" | "kt" | "cs" | "vue" | "svelte"
+        )
+    {
+        return 1;
+    }
+    2
+}
+
+const REVERSE_REPOMAP_MAX_FILES: usize = 1600;
+
+fn is_repomap_code_path(path: &str) -> bool {
+    matches!(
+        std::path::Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte"
+            | "py" | "java" | "kt" | "kts" | "cs" | "go" | "sql"
+    )
+}
+
+pub(super) fn build_frozen_repomap(
+    snapshots: &Value,
+    source: &serde_json::Map<String, Value>,
+) -> Option<super::repomap::RepoMap> {
+    if source.len() <= 2 {
+        return None;
+    }
+    let snapshot_id = snapshots["__sourceScope"]["snapshotId"].as_str()?;
+    let is_uuid = uuid::Uuid::parse_str(snapshot_id)
+        .map(|u| u.to_string() == snapshot_id)
+        .unwrap_or(false);
+    // 按业务域优先级与源码权重预排序，避免 >800 文件大仓按字母序截断核心 src/ 与 src-tauri/ 模块
+    let mut candidates: Vec<(&String, &Value)> = source
+        .iter()
+        .filter(|(p, _)| is_repomap_code_path(p))
+        .collect();
+    if candidates.len() <= 2 {
+        candidates = source.iter().collect();
+    }
+    candidates.sort_by(|(lp, _), (rp, _)| {
+        domain_priority(&domain(lp))
+            .cmp(&domain_priority(&domain(rp)))
+            .then_with(|| source_file_weight(lp).cmp(&source_file_weight(rp)))
+            .then_with(|| lp.cmp(rp))
+    });
+    let mut entries = Vec::new();
+    for (path, proof) in candidates.into_iter().take(REVERSE_REPOMAP_MAX_FILES) {
+        if let Some(inline) = proof["content"].as_str() {
+            entries.push((path.clone(), inline.to_owned()));
+            continue;
+        }
+        if !is_uuid {
+            continue;
+        }
+        let Some(size) = proof["size"].as_u64() else {
+            continue;
+        };
+        if size == 0 || size > super::repomap::DEFAULT_MAX_FILE_BYTES {
+            continue;
+        }
+        if let Ok(bytes) = super::scope::read_frozen_source(snapshot_id, path, proof) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                entries.push((path.clone(), text));
+            }
+        }
+    }
+    if entries.len() <= 2 {
+        return None;
+    }
+    let map = super::repomap::build_from_entries(&entries);
+    (!map.edges.is_empty()).then_some(map)
+}
 /// Every frozen path appears exactly once. Window bytes do not set the number
 /// of CLI calls; an oversized file stays whole in its domain and is read in windows.
 pub(super) fn plan(
@@ -153,9 +317,23 @@ pub(super) fn plan_with_strategy(
                     .ok_or_else(|| err("source_size_missing"))?,
             ));
     }
+    let mut ordered_groups = groups.into_iter().collect::<Vec<_>>();
+    ordered_groups.sort_by(|left, right| {
+        domain_priority(&left.0)
+            .cmp(&domain_priority(&right.0))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    let frozen_repomap = build_frozen_repomap(s, source);
     let mut pieces = vec![];
-    for (_, mut rows) in groups {
-        rows.sort();
+    for (_, mut rows) in ordered_groups {
+        rows.sort_by(|left, right| {
+            source_file_weight(&left.0)
+                .cmp(&source_file_weight(&right.0))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        if let Some(repo_map) = &frozen_repomap {
+            rows = super::repomap::order_paths_by_cohesion(rows, repo_map, source_file_weight);
+        }
         let mut paths = vec![];
         let mut size = 0;
         for (path, bytes) in rows {
@@ -190,6 +368,23 @@ pub(super) fn plan_with_strategy(
             p.1 += size;
         } else {
             packed.push((paths, size));
+        }
+    }
+    if let Some(repo_map) = &frozen_repomap {
+        for (paths, _) in &mut packed {
+            if paths.len() > 2 {
+                let rows: Vec<(String, u64)> = paths
+                    .iter()
+                    .map(|p| {
+                        let sz = source.get(p).and_then(|v| v["size"].as_u64()).unwrap_or(0);
+                        (p.clone(), sz)
+                    })
+                    .collect();
+                *paths = super::repomap::order_paths_by_cohesion(rows, repo_map, source_file_weight)
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
+            }
         }
     }
     let batches = packed
@@ -2162,6 +2357,46 @@ mod tests {
             .unwrap_err()
             .contains("late_writer"));
         drop(c);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repomap_cohesion_places_ipc_linked_frontend_and_backend_adjacent_without_dropping_paths() {
+        let root = std::env::temp_dir().join(format!("scan-repomap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("src-tauri/src/commands")).unwrap();
+        std::fs::create_dir_all(root.join("src/api")).unwrap();
+        std::fs::write(
+            root.join("src-tauri/src/commands/alpha.rs"),
+            "#[tauri::command]\npub fn alpha_cmd() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src-tauri/src/commands/middle.rs"),
+            "pub fn unrelated_helper() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/api/zeta.ts"),
+            "export const callAlpha = () => invoke('alpha_cmd');\n",
+        )
+        .unwrap();
+        let inventory =
+            super::super::scope::inventory(root.to_str().unwrap(), "reverse", true).unwrap();
+        let frozen = super::super::scope::freeze(root.to_str().unwrap(), &inventory).unwrap();
+        let mut scope = serde_json::to_value(&inventory).unwrap();
+        scope["snapshotId"] = json!(frozen.id);
+        scope["evidenceFiles"] = frozen.evidence_files.clone();
+        let snapshots = json!({"__sourceScope":scope,"__reverseSources":frozen.evidence_files});
+        let planned = plan("p", "r", "scan", 1, &snapshots, "prompt").unwrap();
+        assert_eq!(planned.batches.len(), 1);
+        let paths = &planned.batches[0].paths;
+        assert_eq!(paths.len(), 3);
+        let pos_alpha = paths
+            .iter()
+            .position(|p| p == "src-tauri/src/commands/alpha.rs")
+            .unwrap();
+        let pos_zeta = paths.iter().position(|p| p == "src/api/zeta.ts").unwrap();
+        assert_eq!(pos_alpha.abs_diff(pos_zeta), 1, "paths: {paths:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

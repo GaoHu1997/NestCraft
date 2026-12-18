@@ -38,3 +38,8 @@ parent: FEAT-026
 AC-STORY-108-04 按用户已授权的 Agent 中断恢复范围执行，见[实现方案](../../LLD/LLD-FEAT-026-个人记忆层实现.md#story-108未完成轮次不进入记忆抽取2026-12-02)。修复范围仅后端抽取入口，复用轮次状态，不修订聊天、既有记忆、UI 或数据库结构。本增量独立验证，早期全库通过不覆盖新源；真实模型抽取端到端和用户验收仍待。
 
 AC-STORY-108-04 本地 Rust 回归通过：已完成／旧轮保留，进行中／中断轮及部分回复在限额前排除，同时间戳与会话隔离通过；记忆与记忆工具权限合计 8/8。见[实测记录](../../Test/REPORT-CR111-正式集成与剩余能力-v3.md#cr111-current-20261202-20-29)。
+
+## CR-167 会话结束抽取三层路由与生命周期清理（2026-12-18）
+
+- `run_extraction_for_session` 改为调用 `merge_routed_with_session(&tx, project_id.as_deref(), Some(session_id), &extracted, Some(session_id))` 并采用新版三层抽取提示词，防止无项目会话或临时排查细节回退污染全局个人记忆知识库；`chat_session_delete` 联动物理清除 `session:<id>` 临时记忆。
+- 详见 [CR-167](../../PRD/CR-167-AI会话三层记忆架构与知识库去污优化.md) 与 [REPORT-CR167](../../Test/REPORT-CR167-AI会话三层记忆架构与界面优化验证.md)。

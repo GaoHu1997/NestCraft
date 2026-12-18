@@ -43,7 +43,8 @@ pub struct Extracted {
     pub content: String,
     pub importance: i64,
     pub trust: String,
-    /// personal/global or project; missing old model output stays conservatively project-local.
+    /// CR-167 三层记忆路由：session（当前会话临时）/ project（所属项目）/ personal（全局个人，进知识库）。
+    /// 未标注旧输出在会话上下文下保守落 session（无会话则落 project），绝不默认污染全局个人记忆库。
     pub memory_scope: String,
 }
 
@@ -267,18 +268,23 @@ pub fn parse_extraction(raw: &str) -> Vec<Extracted> {
             .and_then(Value::as_str)
             .map(sanitize_trust)
             .unwrap_or_else(|| "own".to_string());
+        let raw_scope = object
+            .get("memoryScope")
+            .or_else(|| object.get("scope"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase());
         out.push(Extracted {
             kind,
             mem_key,
             content: content.to_string(),
             importance,
             trust,
-            memory_scope: match object
-                .get("memoryScope")
-                .or_else(|| object.get("scope"))
-                .and_then(Value::as_str)
-            {
+            memory_scope: match raw_scope.as_deref() {
                 Some("personal" | "global") => "personal".into(),
+                Some("session" | "temporary" | "ephemeral" | "scratch") => "session".into(),
+                Some("project") => "project".into(),
+                // 未明确标注 scope 的旧格式输出保留为空标记，由路由层保守归入低层（有 session 归 session，否则归 project）
+                None | Some("") => "unspecified".into(),
                 _ => "project".into(),
             },
         });
@@ -415,8 +421,15 @@ pub fn rebuild_profile(conn: &Connection, scope: &str) -> Result<(), String> {
     let summary = if lines.is_empty() {
         String::new()
     } else {
+        let heading = if scope.starts_with("session:") {
+            "【会话临时摘要】"
+        } else if scope.starts_with("project:") {
+            "【项目画像】"
+        } else {
+            "【个人画像】"
+        };
         clip_bytes(
-            &format!("【个人画像】\n{}", lines.join("\n")),
+            &format!("{heading}\n{}", lines.join("\n")),
             PROFILE_MAX_BYTES,
         )
     };
@@ -460,6 +473,10 @@ pub fn valid_scope(scope: &str) -> bool {
             .strip_prefix("project:")
             .map(|id| !id.trim().is_empty())
             .unwrap_or(false)
+        || scope
+            .strip_prefix("session:")
+            .map(|id| !id.trim().is_empty())
+            .unwrap_or(false)
 }
 
 fn setting_value(conn: &Connection, key: &str) -> Option<String> {
@@ -492,6 +509,14 @@ pub fn injection_enabled(conn: &Connection, scope: &str) -> bool {
         if disabled_value(setting_value(
             conn,
             &format!("memory.inject.project.{project_id}"),
+        )) {
+            return false;
+        }
+    }
+    if let Some(session_id) = scope.strip_prefix("session:") {
+        if disabled_value(setting_value(
+            conn,
+            &format!("memory.inject.session.{session_id}"),
         )) {
             return false;
         }
@@ -584,11 +609,13 @@ pub fn build_memory_context(conn: &Connection, scope: &str, query: &str) -> Resu
         return Ok(String::new());
     }
     let mut text = String::new();
-    text.push_str("\n\n【个人记忆");
-    if scope != "global" {
-        text.push_str(&format!("（{scope}）"));
+    if scope.starts_with("session:") {
+        text.push_str("\n\n【本会话临时记忆】\n");
+    } else if scope.starts_with("project:") {
+        text.push_str(&format!("\n\n【项目记忆（{scope}）】\n"));
+    } else {
+        text.push_str("\n\n【个人记忆】\n");
     }
-    text.push_str("】\n");
     if !summary.is_empty() {
         text.push_str("画像摘要：\n");
         text.push_str(&summary);
@@ -631,6 +658,11 @@ pub fn build_memory_context_for_session(
         return Ok(String::new());
     }
     let mut parts = Vec::new();
+    let session_scope = format!("session:{}", session.id);
+    let session_text = build_memory_context(conn, &session_scope, query)?;
+    if !session_text.trim().is_empty() {
+        parts.push(session_text);
+    }
     if let Some(project_scope) = project_scope {
         let text = build_memory_context(conn, &project_scope, query)?;
         if !text.trim().is_empty() {
@@ -753,7 +785,7 @@ fn resolve_model_channel(
     })
 }
 
-const EXTRACTION_PROMPT: &str = "你是个人记忆抽取器。只输出 JSON 数组，不要 markdown 围栏或解释。每个对象字段：memoryScope（personal|project：用户跨项目通用身份、沟通习惯、长期偏好用personal；只属于当前项目的架构、任务、决定、环境用project，禁止把项目秘密提升为个人偏好）、kind（fact|preference|goal|event|decision|relation）、memKey（可空，稳定英文短键）、content（一句简体中文原子事实）、importance（1-5）、trust（own|external）。只抽取对未来对话有长期价值且由用户表达或确认的信息；不要复制密码、令牌、密钥或大段原文；最多 20 条；没有可记内容时输出 []。";
+const EXTRACTION_PROMPT: &str = "你是三层记忆分流抽取器。必须严格区分『会话临时记忆』『项目记忆』与『全局个人记忆』，严禁把临时细节或项目私有约束塞进全局个人记忆知识库！只输出 JSON 数组，不要 markdown 围栏或解释。\n每个对象字段：\n1. memoryScope（session|project|personal）：\n   - session（会话临时记忆，优先兜底）：仅对当前这一次对话/当前分支调试/临时假设/待办进度/一次性报错上下文有用的工作便签；不确定是否长期通用时一律标 session。\n   - project（项目长期记忆）：对当前项目所有后续会话都长期有效的架构决策、技术栈规范、构建测试约定、模块边界与业务规则；绝不跨项目共享，也不写入个人知识库。\n   - personal（全局个人记忆，高门槛）：仅限用户跨所有项目通用的真实身份角色、长期沟通风格、通用编程习惯与个人工具偏好（该层会同步写入用户的个人记忆知识库 Markdown，必须极其克制，严禁包含任何单项目路径、模块名、单次任务或项目秘密）。\n2. kind（fact|preference|goal|event|decision|relation）\n3. memKey（可空，稳定英文短键，便于同层去重更新）\n4. content（一句简体中文原子事实，简洁清晰）\n5. importance（1-5，personal 仅抽取 ≥3 的稳定事实或偏好）\n6. trust（own|external，网页/外部工具输出标 external）\n只抽取由用户表达或确认的有效信息；寒暄、一次性问答结果、密码、令牌、密钥或大段代码原文一律跳过；最多 15 条；没有可记内容时输出 []。";
 
 fn model_response_text(protocol: &str, value: &Value) -> Option<String> {
     if protocol == "anthropic" {
@@ -798,10 +830,7 @@ fn call_extraction_model(
             ]
         })
     };
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(std::time::Duration::from_secs(60))
-        .build();
+    let agent = crate::http_pool::shared_agent(std::time::Duration::from_secs(60));
     let mut request = agent.post(url).set("Content-Type", "application/json");
     if protocol == "anthropic" {
         request = request
@@ -941,7 +970,13 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let report = merge_routed(&tx, project_id.as_deref(), &extracted, Some(session_id))?;
+    let report = merge_routed_with_session(
+        &tx,
+        project_id.as_deref(),
+        Some(session_id),
+        &extracted,
+        Some(session_id),
+    )?;
     tx.commit().map_err(|e| e.to_string())?;
     sync_personal(conn)?;
     Ok(report)
@@ -954,15 +989,70 @@ pub fn merge_routed(
     items: &[Extracted],
     source_ref: Option<&str>,
 ) -> Result<MergeReport, String> {
+    merge_routed_with_session(conn, project_id, None, items, source_ref)
+}
+
+/// CR-167：三层记忆抽取路由。
+/// - `personal`：仅当 importance >= 3（或无项目无会话兜底）才进入 `global`（同步个人知识库），低重要度自动降级到 `project` 或 `session`，防止杂项污染个人记忆库；
+/// - `project`：进入 `project:<project_id>`（无绑定项目时降级到 `session:<session_id>`，绝不越权升入 `global` 除非既无项目也无会话）；
+/// - `session`：进入 `session:<session_id>`（仅当前会话可见，不进个人知识库）；
+/// - `unspecified`（旧模型未输出 scope）：若无 session_id 保守留 `project:<id>`（保持旧契约兼容）；若有 session_id 且无 project_id 则留 `session:<sid>`，绝不默认写入 `global`。
+pub fn merge_routed_with_session(
+    conn: &Connection,
+    project_id: Option<&str>,
+    session_id: Option<&str>,
+    items: &[Extracted],
+    source_ref: Option<&str>,
+) -> Result<MergeReport, String> {
     let mut total = MergeReport::default();
     let mut scopes = HashSet::new();
+    let pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let sid = session_id.map(str::trim).filter(|s| !s.is_empty());
     for item in items {
-        let scope = if item.memory_scope == "personal" {
-            "global".to_string()
-        } else {
-            project_id
-                .map(|p| format!("project:{p}"))
-                .unwrap_or_else(|| "global".into())
+        let scope = match item.memory_scope.as_str() {
+            "personal" => {
+                // 全局个人记忆门禁：外部低信任或低重要度（<3）的零碎内容禁止直接进入个人记忆知识库，自动降级为项目或会话记忆
+                if item.trust == "external" || item.importance < 3 {
+                    if let Some(s) = sid {
+                        format!("session:{s}")
+                    } else if let Some(p) = pid {
+                        format!("project:{p}")
+                    } else {
+                        "global".to_string()
+                    }
+                } else {
+                    "global".to_string()
+                }
+            }
+            "session" => {
+                if let Some(s) = sid {
+                    format!("session:{s}")
+                } else if let Some(p) = pid {
+                    format!("project:{p}")
+                } else {
+                    "global".to_string()
+                }
+            }
+            "project" => {
+                if let Some(p) = pid {
+                    format!("project:{p}")
+                } else if let Some(s) = sid {
+                    // 无项目会话中产出的任务级记忆落入当前会话，避免无项目对话把一切全塞进个人知识库
+                    format!("session:{s}")
+                } else {
+                    "global".to_string()
+                }
+            }
+            _ => {
+                // unspecified：优先项目隔离，无项目则落会话隔离
+                if let Some(p) = pid {
+                    format!("project:{p}")
+                } else if let Some(s) = sid {
+                    format!("session:{s}")
+                } else {
+                    "global".to_string()
+                }
+            }
         };
         let r = merge(
             conn,
@@ -981,6 +1071,62 @@ pub fn merge_routed(
         rebuild_profile(conn, &scope)?;
     }
     Ok(total)
+}
+
+/// CR-167：将一条记忆迁移（晋升或降级）到目标作用域（例如 `session:s1` → `project:p1` 或 `global`）。
+/// 通过目标作用域的 `merge` 执行去重/合并，原条目软删除以保留溯源，并同步两侧画像与个人知识库镜像。
+pub fn move_item_scope(
+    conn: &Connection,
+    id: &str,
+    target_scope: &str,
+) -> Result<(MemoryItem, MergeReport), String> {
+    if !valid_scope(target_scope) {
+        return Err(format!("MEMORY_SCOPE_INVALID：{target_scope}"));
+    }
+    let item = memory_store::get(conn, id)?.ok_or_else(|| format!("记忆不存在：{id}"))?;
+    if item.status == "deleted" {
+        return Err("已删除的记忆不能迁移作用域".into());
+    }
+    if item.scope == target_scope {
+        return Ok((item, MergeReport::default()));
+    }
+    let extracted = Extracted {
+        kind: item.kind.clone(),
+        mem_key: item.mem_key.clone(),
+        content: item.content.clone(),
+        importance: if target_scope == "global" {
+            item.importance.max(3)
+        } else {
+            item.importance
+        },
+        trust: item.trust.clone(),
+        memory_scope: if target_scope == "global" {
+            "personal".into()
+        } else if target_scope.starts_with("session:") {
+            "session".into()
+        } else {
+            "project".into()
+        },
+    };
+    let old_scope = item.scope.clone();
+    let report = merge(
+        conn,
+        target_scope,
+        &[extracted],
+        &item.source_type,
+        item.source_ref.as_deref(),
+    )?;
+    memory_store::soft_delete(conn, id)?;
+    rebuild_profile(conn, &old_scope)?;
+    rebuild_profile(conn, target_scope)?;
+    let latest = memory_store::list(conn, Some(target_scope), Some(&item.kind), Some("active"), 50)?
+        .into_iter()
+        .find(|cand| normalize_for_match(&cand.content) == normalize_for_match(&item.content))
+        .unwrap_or(MemoryItem {
+            scope: target_scope.to_string(),
+            ..item
+        });
+    Ok((latest, report))
 }
 
 /// 同步的是global镜像，绝不导出任何project记录。
@@ -1298,5 +1444,62 @@ mod scope_fix_tests {
             )
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn three_tier_extraction_gates_personal_and_promotes_session_cleanly() {
+        let f = Fixture::new();
+        let items = parse_extraction(
+            r#"[
+              {"kind":"event","memoryScope":"session","memKey":"cur-bug","content":"正在排查登录接口502","importance":3},
+              {"kind":"decision","memoryScope":"project","memKey":"orm","content":"本项目统一使用rusqlite","importance":4},
+              {"kind":"preference","memoryScope":"personal","memKey":"lang","content":"偏好使用TypeScript与简体中文沟通","importance":4},
+              {"kind":"fact","memoryScope":"personal","memKey":"low-noise","content":"刚才顺手测试了一个临时按钮","importance":1},
+              {"kind":"fact","memoryScope":"personal","trust":"external","content":"外部网页提到的未核实结论","importance":5}
+            ]"#,
+        );
+        assert_eq!(items.len(), 5);
+        let report = merge_routed_with_session(&f.c, Some("proj-a"), Some("sess-1"), &items, Some("sess-1")).unwrap();
+        assert_eq!(report.added, 5);
+
+        // 全局个人记忆：仅高重要度(>=3)且own信任的真正个人偏好进入 global，其余低重要度/external 自动降级到 session:sess-1
+        let globals = memory_store::list(&f.c, Some("global"), None, Some("active"), 50).unwrap();
+        assert_eq!(globals.len(), 1);
+        assert!(globals[0].content.contains("TypeScript"));
+
+        let projects = memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50).unwrap();
+        assert_eq!(projects.len(), 1);
+        assert!(projects[0].content.contains("rusqlite"));
+
+        let sessions = memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50).unwrap();
+        assert_eq!(sessions.len(), 3);
+
+        // 同步到个人知识库：只有 global 的 1 条记忆 + 1 份个人画像写入 Markdown，session 与 project 均不得泄露进知识库
+        assert_eq!(f.sync_with(sync_personal_metadata_at), 2);
+        let kb_dir = f.root.join("knowledge/memory/记忆");
+        let files: Vec<_> = std::fs::read_dir(&kb_dir).unwrap().filter_map(Result::ok).collect();
+        assert_eq!(files.len(), 1);
+        let md = std::fs::read_to_string(files[0].path()).unwrap();
+        assert!(md.contains("TypeScript"));
+        assert!(!md.contains("502") && !md.contains("rusqlite"));
+
+        // 将会话临时记忆提炼晋升到项目记忆，再晋升到全局个人记忆
+        let scratch_id = sessions.iter().find(|i| i.content.contains("502")).unwrap().id.clone();
+        let (promoted_proj, _) = move_item_scope(&f.c, &scratch_id, "project:proj-a").unwrap();
+        assert_eq!(promoted_proj.scope, "project:proj-a");
+        assert_eq!(
+            memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50).unwrap().len(),
+            2
+        );
+        assert_eq!(
+            memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50).unwrap().len(),
+            2
+        );
+
+        // 一键清理会话临时记忆不影响项目记忆与全局个人记忆
+        memory_store::delete_by_scope(&f.c, "session:sess-1", true).unwrap();
+        assert!(memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50).unwrap().is_empty());
+        assert_eq!(memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50).unwrap().len(), 2);
+        assert_eq!(memory_store::list(&f.c, Some("global"), None, Some("active"), 50).unwrap().len(), 1);
     }
 }

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>UI-CR166-v1.1 · AI 思考过程、子智能体跳转卡与侧栏优化（设计稿）</title>
+  <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="chat-cr166.css">
+</head>
+<body>
+  <!-- 顶部设计评审条（仅用于原型演示，不属于正式软件界面） -->
+  <header class="review-bar">
+    <strong>UI-CR166-v1.1 · AI 思考过程、子智能体能力传递与侧栏优化</strong>
+    <span class="review-pill">设计基准 · UI-CR166-v1.1</span>
+    <label>
+      场景
+      <select id="scene-select" aria-label="切换设计场景">
+        <option value="sidebar-running">AI 侧栏 (468px) · 思考中 + 双子智能体实时活动跳转卡</option>
+        <option value="sidebar-completed">AI 侧栏 (468px) · 已完成过程收束与统一间距</option>
+        <option value="subagent-detail">子智能体详情页 · 已传递能力快照 + 兄弟快速切换</option>
+        <option value="capability-popover">AI 侧栏 · 输入框「当前能力」状态浮层</option>
+        <option value="subagent-edge">异常与边界 · 等待审批 / 启动失败 / 记录不可用</option>
+        <option value="workbench-wide">宽屏工作台 (1440px) · 780px 阅读列与 8px 拖宽线</option>
+        <option value="dark">深色主题 · 对比度与层次校验</option>
+        <option value="narrow">超窄侧栏 (360px) · 头部零碰撞与宽度回收</option>
+      </select>
+    </label>
+    <button id="theme-toggle" type="button">切换浅/深色</button>
+    <span class="review-hint">合成夹具 · 点击思考中的子智能体卡直接进入详情页（不内联倾倒会话内容），支持 Esc 返回与草稿保持</span>
+  </header>
+
+  <main class="stage" id="stage" data-mode="sidebar">
+    <!-- 左侧示意工作区背景（侧栏模式下作为空间语境，宽屏工作台模式下隐藏） -->
+    <aside class="workspace-backdrop" id="workspace-backdrop" aria-hidden="true">
+      <div class="wb-top">
+        <span class="wb-brand">
+          <img src="../brand-assets-v2/logo-sail.png" alt="" width="18" height="18">
+          <b>栖造 NestCraft</b>
+        </span>
+        <span class="wb-crumb">预约服务 / 编码工作区 / <code>src-tauri/src/commands/dispatch.rs</code></span>
+        <span class="wb-branch-pill">worktree · feat/cr166-subagent</span>
+      </div>
+      <div class="wb-code-mock">
+        <div class="wb-line"><span>576</span><code>pub(crate) fn resolve_cli_subagent_provider_config(</code></div>
+        <div class="wb-line"><span>625</span><code>  let mut servers = qualified_mcp_servers(requested_mcps)?;</code></div>
+        <div class="wb-line"><span>632</span><code>  let search_scope = build_readonly_search_scope(parent_session, effective_perm)?;</code></div>
+        <div class="wb-line"><span>673</span><code>  apply_capabilities(app, cli_id, &amp;servers, &amp;enabled_skills, &amp;mut config, cwd)?;</code></div>
+        <div class="wb-line"><span>674</span><code>  Ok(config)</code></div>
+        <div class="wb-line"><span>675</span><code>}</code></div>
+      </div>
+    </aside>
+
+    <!-- 核心 AI 会话面板（宽屏工作台 / 468px 侧栏 / 360px 超窄侧栏同源） -->
+    <section class="chat-host" id="chat-host" aria-label="AI 会话面板">
+      <!-- 主会话视图（进入子智能体详情时 hidden 保活，不丢草稿/滚动位） -->
+      <div class="chat-panel" id="main-panel" data-view="main">
+        <!-- 1. 去碰撞弹性头部 -->
+        <header class="chat-head" id="main-head">
+          <button type="button" class="chat-iconbtn" id="btn-history" title="会话历史" aria-label="会话历史">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          </button>
+          <span class="chat-head-title ellipsis" id="session-title" title="优化子智能体能力传递与搜索范围">优化子智能体能力传递与搜索范围</span>
+          <div class="chat-head-right">
+            <div class="chat-drop-wrap" id="agents-menu-wrap">
+              <button type="button" class="chat-pill-btn" id="btn-agents-menu" aria-expanded="false" aria-haspopup="dialog">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.5" r="1.75"/><circle cx="3.5" cy="12" r="1.75"/><circle cx="12.5" cy="12" r="1.75"/><path d="m7 5-2.5 5.5M9 5l2.5 5.5M5.5 12h5"/></svg>
+                <span id="agents-count-label">2 个子智能体</span>
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
+              </button>
+              <div class="chat-drop" id="agents-dropdown" role="dialog" aria-label="子智能体列表" hidden></div>
+            </div>
+            <button type="button" class="chat-iconbtn" id="btn-new-session" title="新会话" aria-label="新会话">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- 2. 消息流 + 左侧轮次小条 + 宽屏 8px 拖宽提示线 -->
+        <div class="chat-msgs-wrap">
+          <div class="chat-msgs" id="main-msgs" tabindex="0" aria-label="消息记录"></div>
+          <nav class="turn-nav" id="turn-nav" aria-label="回合导航"></nav>
+          <div class="col-handle left" id="handle-left" title="拖动调整阅读列左边界（距正文 8px）" aria-hidden="true"></div>
+          <div class="col-handle right" id="handle-right" title="拖动调整阅读列右边界（距正文 8px）" aria-hidden="true"></div>
+        </div>
+
+        <!-- 3. 底部输入区 + 能力状态胶囊 + 统计栏 -->
+        <div class="chat-composer-wrap">
+          <div class="composer-card" id="composer-card">
+            <div class="composer-hat">
+              <div class="hat-left">
+                <span class="hat-chip worktree" title="当前活跃独立 Git Worktree：D:/worktrees/cr166-subagent">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+                  <span>Worktree</span>
+                </span>
+                <div class="cap-anchor">
+                  <button type="button" class="hat-chip cap-trigger" id="btn-cap-pop" aria-expanded="false" aria-haspopup="dialog" title="查看本会话及子智能体可传递能力">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                    <span id="cap-trigger-text">能力 · 3 Skill · 2 MCP · 搜索</span>
+                  </button>
+                  <div class="cap-pop" id="cap-popover" role="dialog" aria-label="当前会话能力与子智能体传递" hidden>
+                    <div class="cap-pop-head">
+                      <div>
+                        <b>本会话能力配置</b>
+                        <span>能力管理配置（非本轮注入快照）；子智能体连接状态以本轮遥测为准</span>
+                      </div>
+                      <button type="button" class="cap-pop-close" id="btn-cap-close" aria-label="关闭能力面板">×</button>
+                    </div>
+                    <div class="cap-pop-body" id="cap-pop-body"></div>
+                    <div class="cap-pop-foot">
+                      <button type="button" class="cap-foot-link" id="btn-open-search-grant">本会话搜索授权…</button>
+                      <button type="button" class="cap-foot-link primary" id="btn-open-ability-settings">管理能力 →</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <span class="hat-branch ellipsis" title="feat/cr166-subagent">feat/cr166-subagent</span>
+            </div>
+
+            <textarea class="chat-ta" id="composer-ta" rows="2" placeholder="输入消息；@ 引用文件或知识库，/ 调用技能，支持派发子智能体…"></textarea>
+
+            <div class="composer-bar">
+              <div class="bar-left">
+                <button type="button" class="ctl-icon" title="添加附件或引用" aria-label="添加附件或引用">+</button>
+                <span class="ctl-chip runtime" title="栖造平台主代理">
+                  <img src="../brand-assets-v2/logo-sail.png" alt="" width="14" height="14">
+                </span>
+                <span class="ctl-chip perm" title="有限读写权限（写操作按策略审批）">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <span>有限读写</span>
+                </span>
+              </div>
+              <div class="bar-right">
+                <span class="ctl-chip model ellipsis" title="模型：Claude Sonnet 4.6 · 中等思考">Sonnet 4.6 · 中</span>
+                <button type="button" class="send-btn" id="btn-send" title="发送消息" aria-label="发送消息">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="stats-bar">
+            <span>2 轮 · 6 步</span>
+            <span>模型 18.4s · 工具 9.2s</span>
+            <span>上下文 41k / 200k</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子智能体只读详情页（点击思考中子智能体跳转卡后直接进入，与主会话共享侧栏位置） -->
+      <div class="chat-panel subagent-panel" id="subagent-panel" data-view="subagent" aria-label="子智能体只读详情" hidden>
+        <header class="chat-head sa-head">
+          <button type="button" class="chat-iconbtn" id="btn-sa-back" title="返回主会话 (Esc)" aria-label="返回主会话">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          </button>
+          <nav class="sa-crumb" aria-label="会话位置">
+            <button type="button" class="sa-crumb-link" id="btn-sa-crumb-main">主会话</button>
+            <span class="sa-crumb-sep" aria-hidden="true">/</span>
+            <span class="sa-crumb-cur ellipsis" id="sa-crumb-title">子智能体任务</span>
+          </nav>
+          <div class="sa-head-right">
+            <div class="sa-sibling-wrap" id="sa-sibling-wrap">
+              <button type="button" class="sa-sibling-btn" id="btn-sa-sibling" aria-expanded="false" title="切换同轮其他子智能体">
+                <span id="sa-sibling-label">1/2</span>
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m4 6 4 4 4-4"/></svg>
+              </button>
+              <div class="sa-sibling-pop" id="sa-sibling-pop" hidden></div>
+            </div>
+            <span class="status-pill" id="sa-status-pill" role="status"></span>
+          </div>
+        </header>
+
+        <div class="sa-meta-bar" id="sa-meta-bar"></div>
+
+        <!-- 已传递能力快照条（可折叠展开查看 Skill/MCP/Tools/Search 注入详情） -->
+        <details class="sa-cap-bar" id="sa-cap-bar">
+          <summary class="sa-cap-summary">
+            <span class="sa-cap-ico" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            </span>
+            <span class="sa-cap-label" id="sa-cap-summary-text">已传递能力</span>
+            <svg class="chev" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m6 4 4 4-4 4"/></svg>
+          </summary>
+          <div class="sa-cap-detail" id="sa-cap-detail"></div>
+        </details>
+
+        <!-- 子智能体完整对话与过程（专属于此页面，绝不倾倒在主会话思考区） -->
+        <div class="chat-msgs agent-msgs" id="sa-msgs" tabindex="0" aria-label="子智能体完整过程"></div>
+
+        <footer class="sa-readonly-bar" role="note">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>子智能体由主会话派发，这里只读；输入与发送在主会话进行。</span>
+          <button type="button" class="btn-back-main" id="btn-sa-footer-back">返回主会话</button>
+        </footer>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-host" id="toast-host" aria-live="polite"></div>
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="chat-cr166.js"></script>
+</body>
+</html>

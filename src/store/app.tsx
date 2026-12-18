@@ -16,6 +16,8 @@ export interface WorkspaceWindow {
   open?: boolean;
   /** CR-156：每次从入口「打开对象」自增；切换窗口页签（activateWindow）不变。 */
   openSeq?: number;
+  /** CR-171：最近活跃时间戳，用于 Active / Warm / Cold 多窗口内存分级淘汰。 */
+  lastActiveAt?: number;
 }
 
 export function routeKey(route: Route): string {
@@ -34,6 +36,8 @@ interface AppState {
   windows: WorkspaceWindow[];
   activateWindow: (key: string) => void;
   closeWindow: (key: string) => void;
+  /** CR-171：显式关闭并卸载对象窗口重型 DOM 实例，立即释放内存。 */
+  discardWindow: (key: string) => void;
   settingsOpen: boolean;
   setSettingsOpen: (value: boolean) => void;
   theme: "light" | "dark";
@@ -111,29 +115,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     api.setThemeCmd(mode).catch(() => {});
   }, []);
 
+  /** CR-171：已关闭（open: false）的后台 Warm 窗口最多保留 3 个内存实例，超出按 LRU 自动转 Cold 卸载防长期运行内存膨胀。 */
+  const trimColdClosedWindows = useCallback((list: WorkspaceWindow[], keepKey?: string): WorkspaceWindow[] => {
+    const closed = list
+      .filter(w => w.key !== "home" && w.open === false && w.key !== keepKey)
+      .sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
+    if (closed.length <= 3) return list;
+    const evict = new Set(closed.slice(3).map(w => w.key));
+    return list.filter(w => !evict.has(w.key));
+  }, []);
+
   const openSeqCounter = useRef(0);
   const go = useCallback((next: Route) => {
     const key = routeKey(next);
+    const now = Date.now();
     setWindows(previous => {
       const existing = previous.find(window => window.key === key);
-      if (!existing) return [...previous, { key, route: next, open: true }];
-      return previous.map(window => window.key === key ? { ...window, route: next, open: true } : window);
+      const updated = !existing
+        ? [...previous, { key, route: next, open: true, lastActiveAt: now }]
+        : previous.map(window => window.key === key ? { ...window, route: next, open: true, lastActiveAt: now } : window);
+      return trimColdClosedWindows(updated, key);
     });
     setActiveKey(key);
-  }, []);
+  }, [trimColdClosedWindows]);
 
   const openObject = useCallback((next: Route) => {
     const key = routeKey(next);
+    const now = Date.now();
     /* CR-156：只有从入口「打开对象」才记一次打开序号；窗口页签切换（activateWindow）不增加。 */
     const openSeq = ++openSeqCounter.current;
     setWindows(previous => {
       const existing = previous.find(window => window.key === key);
-      if (!existing) return [...previous, { key, route: next, open: true, openSeq }];
-      return previous.map(window => window.key === key ? { ...window, open: true, openSeq } : window);
+      const updated = !existing
+        ? [...previous, { key, route: next, open: true, openSeq, lastActiveAt: now }]
+        : previous.map(window => window.key === key ? { ...window, open: true, openSeq, lastActiveAt: now } : window);
+      return trimColdClosedWindows(updated, key);
     });
     setActiveKey(key);
+  }, [trimColdClosedWindows]);
+  const activateWindow = useCallback((key: string) => {
+    const now = Date.now();
+    setWindows(previous => previous.map(w => w.key === key ? { ...w, lastActiveAt: now } : w));
+    setActiveKey(key);
   }, []);
-  const activateWindow = useCallback((key: string) => setActiveKey(key), []);
   const closeWindow = useCallback((key: string) => {
     if (key === "home") return;
     /* CR-075：关闭服务器工作台页签即断开该主机；切换页签不触发，断开失败不影响界面状态。 */
@@ -141,8 +165,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const hostId = key.slice("server:".length);
       if (hostId) void api.serverDisconnect(hostId).catch(() => {});
     }
-    // 关闭可见Tab，保留内存实例；不隐式停止后台或销毁未保存内容。
-    setWindows(previous => previous.map(window => window.key === key ? { ...window, open: false } : window));
+    // 关闭可见Tab，保留最近 Top 3 Warm 实例，超出自动 LRU 回收。
+    setWindows(previous => trimColdClosedWindows(previous.map(window => window.key === key ? { ...window, open: false } : window)));
+    setActiveKey(previous => previous === key ? "home" : previous);
+  }, [trimColdClosedWindows]);
+  const discardWindow = useCallback((key: string) => {
+    if (key === "home") return;
+    if (key.startsWith("server:")) {
+      const hostId = key.slice("server:".length);
+      if (hostId) void api.serverDisconnect(hostId).catch(() => {});
+    }
+    setWindows(previous => previous.filter(window => window.key !== key));
     setActiveKey(previous => previous === key ? "home" : previous);
   }, []);
 
@@ -167,11 +200,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [theme, setThemeMode]);
 
   const value = useMemo(() => ({
-    route, go, openObject, windows, activateWindow, closeWindow, settingsOpen, setSettingsOpen,
+    route, go, openObject, windows, activateWindow, closeWindow, discardWindow, settingsOpen, setSettingsOpen,
     theme, themeMode, setThemeMode, toggleTheme, aiVisible: aiPreference.visible, setAiVisible,
     aiWidth: aiPreference.width, setAiWidth, projectAiOverlay,
     featureTargets, setFeatureTarget,
-  }), [route, go, openObject, windows, activateWindow, closeWindow, settingsOpen, theme, themeMode, setThemeMode, toggleTheme, aiPreference.visible, setAiVisible, aiPreference.width, setAiWidth, projectAiOverlay, featureTargets, setFeatureTarget]);
+  }), [route, go, openObject, windows, activateWindow, closeWindow, discardWindow, settingsOpen, theme, themeMode, setThemeMode, toggleTheme, aiPreference.visible, setAiVisible, aiPreference.width, setAiWidth, projectAiOverlay, featureTargets, setFeatureTarget]);
 
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }

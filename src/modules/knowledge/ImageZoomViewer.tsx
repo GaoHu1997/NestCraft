@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import "./image-zoom.css";
 
-export interface ZoomItem { src: string; name: string; }
+export interface ZoomItem { src: string; name: string; noteId?: string; }
 
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 8;
@@ -114,8 +114,8 @@ export function ImageZoomViewer({ items, index, onIndexChange, onClose, origin, 
       </button>
     </div>
     <div ref={stage} className={`kw-zoom-stage ${dragging ? "dragging" : ""}`} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
-      <img className="kw-zoom-image" src={current.src} alt={current.name} draggable={false}
-        style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})` }} />
+      {current.src ? <img className="kw-zoom-image" src={current.src} alt={current.name} draggable={false}
+        style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})` }} /> : <span role="status">正在读取图片…</span>}
       {count > 1 && <>
         <button type="button" className="kw-zoom-nav prev" aria-label="上一张" onClick={event => { event.stopPropagation(); step(-1); }}>‹</button>
         <button type="button" className="kw-zoom-nav next" aria-label="下一张" onClick={event => { event.stopPropagation(); step(1); }}>›</button>
@@ -124,3 +124,5 @@ export function ImageZoomViewer({ items, index, onIndexChange, onClose, origin, 
     <p className="kw-zoom-foot">滚轮缩放 · 拖拽平移 · ←/→ 切换 · Esc 关闭 · 不修改原文件</p>
   </dialog>, document.body);
 }
+
+export default ImageZoomViewer;

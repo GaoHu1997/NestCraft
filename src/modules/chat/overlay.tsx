@@ -3,9 +3,9 @@ import { createPortal } from "react-dom";
 import type { ReactNode, RefObject } from "react";
 
 /** 一个可见聊天 scope 只有一个浮层；外点只关闭，不阻止原目标的点击。 */
-export type ChatOverlay = "history" | "agents" | "bg" | "runner" | "cli" | "perm" | "model" | "workspace" | "branch" | "directory" | "session" | "tokens" | "context" | "@" | "/" | "+";
-export type ChatConfigOverlay = "runner" | "cli" | "perm" | "model" | "workspace" | "branch" | "directory" | "session" | "tokens" | "context";
-const isConfig = (name: ChatOverlay): name is ChatConfigOverlay => ["runner", "cli", "perm", "model", "workspace", "branch", "directory", "session", "tokens", "context"].includes(name);
+export type ChatOverlay = "history" | "agents" | "bg" | "memory" | "capabilities" | "runner" | "cli" | "perm" | "model" | "workspace" | "branch" | "directory" | "session" | "tokens" | "context" | "@" | "/" | "+";
+export type ChatConfigOverlay = "runner" | "cli" | "perm" | "model" | "workspace" | "branch" | "directory" | "session" | "tokens" | "context" | "capabilities";
+const isConfig = (name: ChatOverlay): name is ChatConfigOverlay => ["runner", "cli", "perm", "model", "workspace", "branch", "directory", "session", "tokens", "context", "capabilities"].includes(name);
 interface OverlayController {
   activeOverlay: ChatOverlay | null;
   scopeRef: RefObject<HTMLDivElement>;
@@ -125,14 +125,14 @@ export function ChatConfigPopup({ name, className, label, children }: {
     let frame = 0;
     const viewport = window.visualViewport;
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
-    const position = () => {
+      const position = () => {
       frame = 0;
       const rect = trigger.getBoundingClientRect();
       const viewportLeft = (viewport?.offsetLeft ?? 0) + 8, topBound = (viewport?.offsetTop ?? 0) + 8;
       const viewportRight = (viewport?.offsetLeft ?? 0) + (viewport?.width ?? window.innerWidth) - 8;
       // UI-CR125-v2：模型弹层portal在body中，cqw无法取得聊天栏宽度。
       // 仅模型横向限制在当前聊天scope与视口的交集内，避免窄栏弹层侵入主内容。
-      const workspacePopup = ["workspace", "branch", "directory", "session", "tokens", "context"].includes(name);
+       const workspacePopup = ["workspace", "branch", "directory", "session", "tokens", "context", "capabilities"].includes(name);
       const modelScope = name === "model" || workspacePopup ? scopeRef.current?.getBoundingClientRect() : null;
       const leftBound = modelScope?.width ? Math.max(viewportLeft, modelScope.left + 8) : viewportLeft;
       const rightBound = modelScope?.width ? Math.min(viewportRight, modelScope.right - 8) : viewportRight;
@@ -144,19 +144,21 @@ export function ChatConfigPopup({ name, className, label, children }: {
       // 临时放宽测量不能清掉长列表当前位置；恢复后再回填各滚动容器。
       const scrollPositions = [popup, ...popup.querySelectorAll<HTMLElement>("*")].filter(node => node.scrollTop || node.scrollLeft).map(node => ({ node, top: node.scrollTop, left: node.scrollLeft }));
       // 每次先恢复视口限制再测量，避免上次被限高的尺寸导致错误翻转。
-      popup.style.maxWidth = `${Math.max(1, rightBound - leftBound)}px`;
+       const composer = name === "capabilities" ? scopeRef.current?.querySelector(".chat-composer")?.getBoundingClientRect() : null;
+       if (composer?.width) popup.style.width = `${Math.min(composer.width, rightBound - leftBound)}px`;
+       popup.style.maxWidth = `${Math.max(1, rightBound - leftBound)}px`;
       popup.style.maxHeight = `${Math.max(1, bottomBound - topBound)}px`;
       const size = popup.getBoundingClientRect();
-      const left = clamp(["model", "branch", "directory", "session", "tokens", "context"].includes(name) ? rect.right - size.width : rect.left, leftBound, rightBound - size.width);
+       const left = clamp(composer?.width ? composer.left : ["model", "branch", "directory", "session", "tokens", "context"].includes(name) ? rect.right - size.width : rect.left, leftBound, rightBound - size.width);
       const editor = name === "model" ? scopeRef.current?.querySelector("textarea.chat-ta")?.getBoundingClientRect() : null;
       // 窄栏的模型弹层几乎占满横向输入区，向上定位时为原编辑器留出点击位置。
       const coversEditor = editor && editor.height > 0
         && left < editor.right && left + size.width > editor.left
         && Math.max(left - editor.left, editor.right - left - size.width) < 36;
-      const upperAnchor = coversEditor ? Math.min(rect.top, editor.top) : rect.top;
-      const above = Math.max(0, upperAnchor - 6 - topBound), below = Math.max(0, bottomBound - rect.bottom - 6);
+       const upperAnchor = composer?.width ? composer.top - 2 : coversEditor ? Math.min(rect.top, editor.top) : rect.top;
+       const above = Math.max(0, upperAnchor - 6 - topBound), below = Math.max(0, bottomBound - rect.bottom - 6);
       const up = size.height <= above || (size.height > below && above >= below);
-      popup.style.maxHeight = `${Math.max(1, up ? above : below)}px`;
+       popup.style.maxHeight = `${Math.max(1, name === "capabilities" ? Math.min(360, up ? above : below) : up ? above : below)}px`;
       const finalSize = popup.getBoundingClientRect();
       popup.style.left = `${left}px`;
       popup.style.top = `${clamp(up ? upperAnchor - 6 - finalSize.height : rect.bottom + 6, topBound, bottomBound - finalSize.height)}px`;

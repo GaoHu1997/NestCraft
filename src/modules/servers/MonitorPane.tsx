@@ -5,7 +5,10 @@ import { errText } from "./HostForm";
 const POLL_MS = 5000;
 const HISTORY_LIMIT = 40;
 function pct(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null; }
-function fmtMb(mb: number): string { return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`; }
+function fmtMb(mb: number): string {
+  if (mb >= 1024 * 1024) return `${(mb / (1024 * 1024)).toFixed(1)} TB`;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
 
 /** UI-CR036-v4：纯监控栏，无 AI 运维或命令执行；隐藏／离线不访问远端。 */
 export function MonitorPane({ hostId, hostName, address, connected = false, visible = true }: { hostId: string; hostName: string; address?: string; connected?: boolean; visible?: boolean }) {
@@ -13,10 +16,24 @@ export function MonitorPane({ hostId, hostName, address, connected = false, visi
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<number[]>([]);
   const [loading, setLoading] = useState(false);
+  const [docVisible, setDocVisible] = useState(() =>
+    typeof document === "undefined" ? true : document.visibilityState !== "hidden"
+  );
   const historyHost = useRef(hostId);
-  const active = connected && visible;
+  const active = connected && visible && docVisible;
   const activeRef = useRef(active);
   activeRef.current = active;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibilityChange = () => {
+      setDocVisible(document.visibilityState !== "hidden");
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -62,12 +79,14 @@ export function MonitorPane({ hostId, hostName, address, connected = false, visi
   const cores = current?.cpuCores ?? [];
   const memKnown = !!current && Number.isFinite(current.memTotalMb) && current.memTotalMb > 0 && Number.isFinite(current.memUsedMb) && current.memUsedMb >= 0 && current.memUsedMb <= current.memTotalMb;
   const memoryPct = memKnown && current ? current.memUsedMb / current.memTotalMb * 100 : null;
+  const diskKnown = !!current && Number.isFinite(current.diskTotalMb) && current.diskTotalMb > 0 && Number.isFinite(current.diskUsedMb) && current.diskUsedMb >= 0 && current.diskUsedMb <= current.diskTotalMb;
+  const diskPct = diskKnown && current ? current.diskUsedMb / current.diskTotalMb * 100 : null;
   const points = history.map((v, i) => `${i * 200 / Math.max(1, history.length - 1)},${40 - v * .4}`).join(" ");
   const unknown = !connected ? "未知（主机未连接）" : error ? "未知（采样失败）" : loading && !metrics ? "等待采样…" : "未知";
 
   return (
     <aside className="wb-monitor" aria-label="实时监控">
-      <div className="mon-head"><b>实时监控</b><span>{!connected ? "未连接" : !visible ? "已暂停" : "每 5 秒刷新"}</span></div>
+      <div className="mon-head"><b>实时监控</b><span>{!connected ? "未连接" : !active ? "已暂停" : "每 5 秒刷新"}</span></div>
       {error && connected && <div className="mon-stale" role="status">采样不可用：{error}；显示未知，等待重试。</div>}
       <section className="mon-host" aria-label="主机信息">
         <div className="row"><b className="grow ellipsis">{hostName}</b><span className={connected ? "tag good" : "tag"}>{connected ? error ? "采样失败" : "已连接" : "未连接"}</span></div>
@@ -87,7 +106,19 @@ export function MonitorPane({ hostId, hostName, address, connected = false, visi
         <div className="row between"><span>内存</span><b>{memKnown && current ? `${fmtMb(current.memUsedMb)} / ${fmtMb(current.memTotalMb)}` : unknown}</b></div>
         {memoryPct !== null && <div className="mon-bar"><i style={{ width: `${memoryPct}%` }} /></div>}
       </section>
-      <section className="mon-block" aria-label="磁盘"><div className="row between"><span>磁盘</span><b>未知</b></div><div className="mon-caption">当前采样接口未提供磁盘容量／用量。</div></section>
+      <section className="mon-block" aria-label="磁盘">
+        {diskKnown && current && diskPct !== null ? (
+          <>
+            <div className="row between"><span>磁盘</span><b>{`${fmtMb(current.diskUsedMb)} / ${fmtMb(current.diskTotalMb)} (${diskPct.toFixed(0)}%)`}</b></div>
+            <div className="mon-bar"><i style={{ width: `${diskPct}%` }} /></div>
+          </>
+        ) : (
+          <>
+            <div className="row between"><span>磁盘</span><b>{loading && !metrics ? "等待采样…" : "未知"}</b></div>
+            <div className="mon-caption">当前采样接口未提供磁盘容量／用量。</div>
+          </>
+        )}
+      </section>
       <section className="mon-block" aria-label="负载"><div className="row between"><span>负载</span><b>未知</b></div><div className="mon-caption">1 / 5 / 15 分钟 · 当前仅有无有效性标记的 load1，不能据默认 0 判断已测负载。</div></section>
     </aside>
   );

@@ -190,16 +190,17 @@ fn validate_diagram(name: &str, content: &str) -> Result<(), String> {
     }
     Ok(())
 }
-// Card authority/projection files are a separate namespace, never originals.
-// Windows resolves this directory case-insensitively; other platforms retain case.
+// Card authority/projection and hidden AI-friendly Markdown translation files
+// are internal derived namespaces, never visible originals in directory, snapshot or graph.
+// Windows resolves these directories case-insensitively; other platforms retain case.
 pub(super) fn is_card_namespace_component(name: &str) -> bool {
     #[cfg(windows)]
     {
-        name.eq_ignore_ascii_case(".cards")
+        name.eq_ignore_ascii_case(".cards") || name.eq_ignore_ascii_case(".ai-md")
     }
     #[cfg(not(windows))]
     {
-        name == ".cards"
+        name == ".cards" || name == ".ai-md"
     }
 }
 pub(super) fn validate_name(name: &str) -> Result<(), String> {

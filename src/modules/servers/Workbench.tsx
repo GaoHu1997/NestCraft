@@ -24,6 +24,10 @@ import { HostKeyTrustDialog } from "./HostKeyTrustDialog";
 const ROOT_PATH = "/";
 const PREVIEW_LIMIT = 100 * 1024; // >100KB 只预览前 100KB 并提示
 
+function isHostKeyTrustError(message: string): boolean {
+  return message.includes("SSH_HOST_UNTRUSTED") || message.includes("SSH_HOST_KEY_CHANGED");
+}
+
 /* ---------------- 文件树 ---------------- */
 
 interface TreeNode {
@@ -353,6 +357,7 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
   visibleRef.current = visible;
   const currentHostId = useRef(hostId);
   currentHostId.current = hostId;
+  const prevHostIdRef = useRef(hostId);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const loadSeq = useRef(0);
@@ -368,11 +373,12 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
   const layoutRef = useRef<HTMLDivElement>(null);
   const files = usePaneWidth(`server:${hostId}`, "files", { default: 248, min: 180, max: 480, side: "left", containerRef: layoutRef, minCenter: 320, disabled: !visible });
   const monitor = usePaneWidth(`server:${hostId}`, "monitor", { default: 300, min: 220, max: 440, side: "right", containerRef: layoutRef, reserve: files.overlay ? 0 : files.width, minCenter: 320, disabled: !visible });
+  const activeHost = host?.id === hostId ? host : null;
 
   const reload = useCallback(async () => {
     if (!visibleRef.current) return;
     const seq = ++loadSeq.current;
-    setLoading(true);
+    setLoading((prev) => prev);
     try {
       const list = await serverList();
       if (seq !== loadSeq.current || !visibleRef.current || !mounted.current || currentHostId.current !== hostId) return;
@@ -390,39 +396,64 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
     connectBusy.current = true;
     const seq = ++connectSeq.current;
     const current = () => mounted.current && currentHostId.current === hostId && seq === connectSeq.current && remoteAllowed();
-    let probingIdentity = true;
     setConnPhase("connecting");
     setConnError(null);
-    setIdentityProbe({ phase: "loading" });
+    setIdentityProbe(null);
     try {
-      const identity = await serverHostKeyProbe({ hostId });
-      if (!current()) return;
-      probingIdentity = false;
-      setIdentityProbe(null);
-      if (identity.status !== "trusted") {
-        setTrustChallenge(identity);
-        setConnPhase("fail");
-        setConnError(identity.status === "changed" ? "主机指纹已变化，连接已阻止" : "请确认主机身份后连接");
-        return;
-      }
       await serverConnect(hostId);
       // 工作台已被关掉：不留常驻连接（关闭页签即断开）。
-      if (!current()) return;
-      // 连接成功后采样一次，列表"上次采样"随之更新；采样失败不影响连接。
-      try {
-        await serverMetrics(hostId);
-      } catch {
-        /* 采样失败忽略 */
-      }
       if (!current()) return;
       await reload();
       if (!current()) return;
       setConnPhase("idle");
+      // 连接成功后后台异步采样一次，列表遥测与系统名随之更新，不阻塞终端进入可交互状态。
+      void serverMetrics(hostId)
+        .then(() => {
+          if (mounted.current && visibleRef.current && currentHostId.current === hostId) {
+            void reload();
+          }
+        })
+        .catch(() => {
+          /* 采样失败忽略 */
+        });
     } catch (e) {
-      if (current()) {
+      if (!current()) return;
+      const message = errText(e);
+      if (isHostKeyTrustError(message)) {
+        setIdentityProbe({ phase: "loading" });
+        try {
+          const identity = await serverHostKeyProbe({ hostId });
+          if (!current()) return;
+          setIdentityProbe(null);
+          if (identity.status !== "trusted") {
+            setTrustChallenge(identity);
+            setConnPhase("fail");
+            setConnError(identity.status === "changed" ? "主机指纹已变化，连接已阻止" : "请确认主机身份后连接");
+            return;
+          }
+          await serverConnect(hostId);
+          if (!current()) return;
+          await reload();
+          if (!current()) return;
+          setConnPhase("idle");
+          void serverMetrics(hostId)
+            .then(() => {
+              if (mounted.current && visibleRef.current && currentHostId.current === hostId) {
+                void reload();
+              }
+            })
+            .catch(() => {});
+        } catch (probeErr) {
+          if (current()) {
+            const probeMessage = errText(probeErr);
+            setConnPhase("fail");
+            setConnError(probeMessage);
+            setIdentityProbe({ phase: "error", message: probeMessage });
+          }
+        }
+      } else {
         setConnPhase("fail");
-        setConnError(errText(e));
-        if (probingIdentity) setIdentityProbe({ phase: "error", message: errText(e) });
+        setConnError(message);
       }
     } finally {
       if (seq === connectSeq.current) connectBusy.current = false;
@@ -438,18 +469,34 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
     setConnError("已取消连接，未发送登录凭据。");
   };
 
+  // 仅当 hostId 切换到另一台主机时才清空旧主机实例，保护同主机切页签时不卸载 TerminalPane。
   useEffect(() => {
-    if (!visible) return;
+    if (prevHostIdRef.current === hostId) return;
+    prevHostIdRef.current = hostId;
     setHost(null);
+    setLoading(true);
     setLoadErr(null);
     setConnPhase("idle");
     setConnError(null);
+    setIdentityProbe(null);
+    setTrustChallenge(null);
+  }, [hostId]);
+
+  useEffect(() => {
+    if (!visible) return;
+    setHost((prev) => (prev && prev.id === hostId ? prev : null));
+    if (!activeHost) setLoading(true);
+    setLoadErr(null);
+    if (!connectBusy.current) {
+      setConnPhase("idle");
+      setConnError(null);
+    }
     void reload();
     return () => {
       loadSeq.current += 1;
       // CR-156：切到其他窗口页签只隐藏本工作台；不断开服务器连接，也不取消进行中的连接。
     };
-  }, [reload, visible]);
+  }, [reload, visible, hostId]);
 
   // CR-156：只有从入口「打开工作台」（openSeq 自增）才允许本轮的自动试连；窗口页签切回不重置。
   useEffect(() => {
@@ -470,10 +517,12 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
 
   // 打开工作台自动连接：只在本次从入口打开且当前确实未连接时发起一次；切换页签回来不自动重连。
   useEffect(() => {
-    if (!remoteAllowed() || !visible || !host || host.id !== hostId || host.connected || autoTried.current) return;
+    if (!remoteAllowed() || !visible || !activeHost || autoTried.current) return;
     autoTried.current = true;
-    void connect();
-  }, [visible, host, hostId, connect, deploymentReadonly, localOnly]);
+    if (!activeHost.connected) {
+      void connect();
+    }
+  }, [visible, activeHost, hostId, connect, deploymentReadonly, localOnly]);
 
   const retry = () => {
     autoTried.current = true;
@@ -490,9 +539,9 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
     );
   }
 
-  if (loading && !host && !loadErr) return <div className="wb-root"><div className="wb-status mon-loading">主机信息加载中…</div></div>;
+  if (loading && !activeHost && !loadErr) return <div className="wb-root"><div className="wb-status mon-loading">主机信息加载中…</div></div>;
 
-  if (!host) {
+  if (!activeHost) {
     return (
       <div className="wb-root">
         <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -510,33 +559,33 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
     );
   }
 
-  const connected = host.connected && remoteAllowed();
+  const connected = activeHost.connected && remoteAllowed();
   const identitySequence = connectSeq.current;
   const connecting = !connected && connPhase === "connecting";
   const failed = !connected && connPhase === "fail";
   const disconnected = !connected && !connecting && !failed;
-  const logo = osLogoSrc(host.os);
-  const address = hostAddress(host);
+  const logo = osLogoSrc(activeHost.os);
+  const address = hostAddress(activeHost);
 
   return (
     <div className="srv-wb">
       <header className="srv-wb-head">
-        <span className={`srv-wb-os${logo ? "" : " unknown"}`} title={osLabel(host.os)}>
-          {logo ? <img src={logo} alt={`${osLabel(host.os)} 标识`} /> : <Icon name="server" size={18} />}
+        <span className={`srv-wb-os${logo ? "" : " unknown"}`} title={osLabel(activeHost.os)}>
+          {logo ? <img src={logo} alt={`${osLabel(activeHost.os)} 标识`} /> : <Icon name="server" size={18} />}
         </span>
-        <b title={host.name}>{host.name}</b>
+        <b title={activeHost.name}>{activeHost.name}</b>
         <span className="mono srv-wb-addr">{address}</span>
         <span className="spacer" />
         <span className={`srv-wb-conn${connected ? " ok" : failed ? " fail" : connecting ? " connecting" : disconnected ? " idle" : ""}`}>
           {connecting && <span className="srv-spin" aria-hidden />}
-          {connected ? `已连接 · ${host.os || "系统未知"}` : failed ? "连接失败" : connecting ? "正在连接" : "未连接"}
+          {connected ? `已连接 · ${activeHost.os || "系统未知"}` : failed ? "连接失败" : connecting ? "正在连接" : "未连接"}
         </span>
       </header>
 
       <nav className="deployment-workbench-tabs" aria-label="服务器工作台视图"><button aria-selected={workspaceView==="terminal"} onClick={()=>setWorkspaceView("terminal")}>终端</button><button aria-selected={workspaceView==="deployment"} onClick={()=>setWorkspaceView("deployment")}>部署</button><button aria-selected={workspaceView==="files"} onClick={()=>setWorkspaceView("files")}>文件</button><button aria-selected={workspaceView==="monitor"} onClick={()=>setWorkspaceView("monitor")}>监控</button></nav>
       <div className="deployment-mounted-view" hidden={workspaceView!=="deployment"}><DeploymentPane hostId={hostId} scope={deploymentScope?.hostId===hostId?deploymentScope:null} selectedPage={selectedTask?.selection.hostId===hostId?selectedTask.page:null} connected={connected} trusted={!!deploymentScope?.bindingId} readonly={localOnly||deploymentReadonly} visible={visible&&workspaceView==="deployment"} scopeSelectionAllowed={!localOnly} canSelectScope={()=>!readonlyEntry.current.blocked&&!deploymentEntry(hostId).blocked} onBinding={acceptBinding}/></div>
       <div className="deployment-mounted-view" hidden={workspaceView!=="files"}><FileTree hostId={hostId} connected={connected} visible={visible&&workspaceView==="files"}/></div>
-      <div className="deployment-mounted-view" hidden={workspaceView!=="monitor"}><MonitorPane hostId={hostId} hostName={host.name} address={`${host.host}:${host.port}`} connected={connected} visible={visible&&workspaceView==="monitor"}/></div>
+      <div className="deployment-mounted-view" hidden={workspaceView!=="monitor"}><MonitorPane hostId={hostId} hostName={activeHost.name} address={`${activeHost.host}:${activeHost.port}`} connected={connected} visible={visible&&workspaceView==="monitor"}/></div>
       <div className="wb-root pane-container" ref={layoutRef} hidden={workspaceView!=="terminal"} style={{ display:workspaceView==="terminal"?undefined:"none", gridTemplateColumns: `${files.overlay ? 0 : files.width}px minmax(0,1fr) ${monitor.overlay ? 0 : monitor.width}px` }}>
         <aside {...files.paneProps} className={`${files.paneProps.className} wb-file-pane`} style={files.style}>
           <FileTree hostId={hostId} connected={connected} visible={visible && workspaceView==="terminal" && files.visible} />
@@ -585,7 +634,7 @@ export function Workbench({ hostId, visible = true, deploymentBinding=null }: { 
         </div>
 
         <aside {...monitor.paneProps} className={`${monitor.paneProps.className} wb-monitor-pane`} style={monitor.style}>
-          <MonitorPane hostId={hostId} hostName={host.name} address={`${host.host}:${host.port}`} connected={connected} visible={visible && workspaceView==="terminal" && monitor.visible} />
+          <MonitorPane hostId={hostId} hostName={activeHost.name} address={`${activeHost.host}:${activeHost.port}`} connected={connected} visible={visible && workspaceView==="terminal" && monitor.visible} />
           <ResizeHandle pane={monitor} label="服务器监控" />
         </aside>
         <div className="pane-controls"><PaneToggle pane={files} label="服务器文件" /><PaneToggle pane={monitor} label="服务器监控" /></div>

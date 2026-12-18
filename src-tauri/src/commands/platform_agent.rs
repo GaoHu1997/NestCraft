@@ -1013,6 +1013,9 @@ pub(crate) fn subagent_tool_def() -> PlatformTool {
                 "taskName": {"type": "string", "maxLength": 80, "description": "具体任务短名称，建议2～40字，如「检查登录回归」；完整任务仍放task中"},
                 "model": {"type": "string", "description": "可选：仅在用户点名模型时指定平台配置中的模型 ID 或供应商ID/模型ID。省略则按该 CLI 的任务模型槽和兜底模型选择，端点与密钥由平台注入。"},
                 "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "用户未明确指定权限或进一步限制时必须省略 permission 键。省略时继承该 CLI 已保存的权限策略，并受本轮父权限上限约束；省略不等于显式 default，禁止用 default、agent 或 full 充当默认值。显式值保留限制含义，不能超过用户已保存授权或父上限；拒绝后不得自行提权重放。grok 只支持 default/agent/full。"}
+                ,"skills": {"type": "array", "maxItems": 24, "items": {"type": "string", "maxLength": 96}, "description": "可选：仅注入已启用的受管 Skill，并在长度上限内内联 SKILL.md；显式指定不存在或停用项会在启动前失败。"}
+                ,"mcpServers": {"type": "array", "maxItems": 24, "items": {"type": "string", "maxLength": 96}, "description": "可选：按服务名裁剪 MCP；省略继承已就绪服务，空数组仅保留 workbench；显式不可用项启动前失败。"}
+                ,"toolGroups": {"type": "array", "maxItems": 11, "items": {"type": "string", "enum": ["core", "knowledge", "files", "project", "memory", "search", "browser", "server", "artifacts", "media", "panel"]}, "description": "可选：按工具域裁剪 workbench；只读子代理仍由运行时策略二次校验。"}
             },
             "required": ["cli", "task"],
             "additionalProperties": false
@@ -4123,6 +4126,8 @@ mod tests {
             output: "测试结果".into(),
             tokens: None,
             duration_ms: Some(3),
+            activity: None,
+            capabilities_snapshot: None,
         }
     }
 

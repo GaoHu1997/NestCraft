@@ -595,17 +595,110 @@ pub fn list(
     limit: usize,
 ) -> Result<Vec<RunSummary>, String> {
     store::project(conn, pid, None)?;
-    let mut q=conn.prepare("SELECT id FROM orchestration_run WHERE projectId=?1 AND (?2 IS NULL OR flowId=?2) AND (?3 IS NULL OR (status=?3 AND (?3<>'succeeded' OR completionLevel='complete')) OR (?3='partial' AND status='succeeded' AND completionLevel='partial')) ORDER BY createdAt DESC LIMIT ?4").map_err(|e|e.to_string())?;
-    let ids = q
-        .query_map(params![pid, flow_id, status, limit.min(100) as i64], |r| {
-            r.get::<_, String>(0)
+    let sql = "
+        SELECT
+            r.id,
+            r.projectId,
+            r.flowId,
+            f.name,
+            r.versionId,
+            v.versionNo,
+            r.trigger,
+            r.status,
+            r.completionLevel,
+            r.plannedAt,
+            r.startedAt,
+            r.endedAt,
+            r.createdAt,
+            r.reason,
+            (
+                SELECT COUNT(*)
+                FROM orchestration_node_run n
+                WHERE n.projectId = r.projectId
+                  AND n.runId = r.id
+                  AND substr(n.nodeId, 1, 16) <> '__r11_partition_'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM orchestration_node_run n2
+                      WHERE n2.projectId = n.projectId
+                        AND n2.runId = n.runId
+                        AND n2.nodeId = n.nodeId
+                        AND (n2.attempt > n.attempt OR (n2.attempt = n.attempt AND n2.rowid > n.rowid))
+                  )
+            ) AS total_nodes,
+            (
+                SELECT COUNT(*)
+                FROM orchestration_node_run n
+                WHERE n.projectId = r.projectId
+                  AND n.runId = r.id
+                  AND substr(n.nodeId, 1, 16) <> '__r11_partition_'
+                  AND n.status IN ('succeeded', 'failed', 'cancelled', 'skipped', 'blocked')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM orchestration_node_run n2
+                      WHERE n2.projectId = n.projectId
+                        AND n2.runId = n.runId
+                        AND n2.nodeId = n.nodeId
+                        AND (n2.attempt > n.attempt OR (n2.attempt = n.attempt AND n2.rowid > n.rowid))
+                  )
+            ) AS completed_nodes,
+            (SELECT SUM(u.inputTokens + u.outputTokens) FROM orchestration_usage u WHERE u.projectId = r.projectId AND u.runId = r.id) AS total_tokens,
+            (SELECT COALESCE(SUM(CASE WHEN u.inputTokens IS NULL OR u.outputTokens IS NULL THEN 1 ELSE 0 END), 0) FROM orchestration_usage u WHERE u.projectId = r.projectId AND u.runId = r.id) AS unknown_tokens,
+            (SELECT SUM(u.cost) FROM orchestration_usage u WHERE u.projectId = r.projectId AND u.runId = r.id) AS total_cost,
+            (SELECT COALESCE(SUM(CASE WHEN u.cost IS NULL THEN 1 ELSE 0 END), 0) FROM orchestration_usage u WHERE u.projectId = r.projectId AND u.runId = r.id) AS unknown_cost
+        FROM orchestration_run r
+        JOIN orchestration_flow f ON f.id = r.flowId AND f.projectId = r.projectId
+        JOIN orchestration_flow_version v ON v.id = r.versionId AND v.projectId = r.projectId
+        WHERE r.projectId = ?1
+          AND (?2 IS NULL OR r.flowId = ?2)
+          AND (
+              ?3 IS NULL
+              OR (r.status = ?3 AND (?3 <> 'succeeded' OR r.completionLevel = 'complete'))
+              OR (?3 = 'partial' AND r.status = 'succeeded' AND r.completionLevel = 'partial')
+          )
+        ORDER BY r.createdAt DESC
+        LIMIT ?4";
+    let mut q = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = q
+        .query_map(params![pid, flow_id, status, limit.min(100) as i64], |row| {
+            let stored_status: String = row.get(7)?;
+            let completion_level: String = row.get(8)?;
+            let display_status = if stored_status == "succeeded" && completion_level == "partial" {
+                "partial".to_owned()
+            } else {
+                stored_status
+            };
+            let tokens: Option<i64> = row.get(16)?;
+            let unknown_tokens: i64 = row.get(17)?;
+            let cost: Option<f64> = row.get(18)?;
+            let unknown_cost: i64 = row.get(19)?;
+            Ok(RunSummary {
+                id: row.get(0)?,
+                project_id: row.get(1)?,
+                flow_id: row.get(2)?,
+                name: row.get(3)?,
+                version_id: row.get(4)?,
+                version_no: row.get(5)?,
+                trigger: row.get(6)?,
+                status: display_status,
+                completion_level,
+                planned_at: row.get(9)?,
+                started_at: row.get(10)?,
+                ended_at: row.get(11)?,
+                created_at: row.get(12)?,
+                reason: row.get(13)?,
+                total: row.get(14)?,
+                completed: row.get(15)?,
+                tokens: if unknown_tokens > 0 {
+                    None
+                } else {
+                    tokens.and_then(|n| u64::try_from(n).ok())
+                },
+                cost: if unknown_cost > 0 { None } else { cost },
+            })
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    ids.iter()
-        .map(|id| get(conn, pid, id).map(|r| r.summary))
-        .collect()
+    Ok(rows)
 }
 pub fn update_node(
     conn: &Connection,
@@ -3482,7 +3575,7 @@ pub(super) fn reverse_review_input(
     Ok((frozen, json!(consumed)))
 }
 
-pub fn referenced_input(
+    pub fn referenced_input(
     root: &std::path::Path,
     run_id: &str,
     inputs: Vec<NodeInput>,
@@ -3495,6 +3588,43 @@ pub(super) fn referenced_input_in(
     destination: Option<&std::path::Path>,
     run_id: &str,
     inputs: Vec<NodeInput>,
+) -> Result<(String, Value), String> {
+    referenced_input_with_options(root, destination, run_id, inputs, false)
+}
+
+pub(super) fn referenced_input_enriched(
+    root: &std::path::Path,
+    destination: Option<&std::path::Path>,
+    run_id: &str,
+    inputs: Vec<NodeInput>,
+) -> Result<(String, Value), String> {
+    referenced_input_with_options(root, destination, run_id, inputs, true)
+}
+
+fn compact_preview(text: &str) -> String {
+    let collapsed = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    for ch in collapsed.chars().take(140) {
+        out.push(ch);
+    }
+    if collapsed.chars().count() > 140 {
+        out.push('…');
+    }
+    out
+}
+
+fn referenced_input_with_options(
+    root: &std::path::Path,
+    destination: Option<&std::path::Path>,
+    run_id: &str,
+    inputs: Vec<NodeInput>,
+    include_metadata: bool,
 ) -> Result<(String, Value), String> {
     let mut references = Vec::with_capacity(inputs.len());
     let mut consumed = Vec::with_capacity(inputs.len());
@@ -3511,7 +3641,16 @@ pub(super) fn referenced_input_in(
         if let Some(destination) = destination {
             files::project_handoff(root, destination, run_id, &handoff, &input.text)?;
         }
-        references.push(json!({"label":input.label,"path":handoff.path}));
+        let mut row = json!({"label":input.label,"path":handoff.path});
+        if include_metadata {
+            row["bytes"] = json!(input.text.len());
+            row["lines"] = json!(input.text.lines().count());
+            let preview = compact_preview(&input.text);
+            if !preview.is_empty() {
+                row["preview"] = json!(preview);
+            }
+        }
+        references.push(row);
         input.record["handoff"] = json!(handoff);
         consumed.push(input.record);
     }

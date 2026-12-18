@@ -38,3 +38,10 @@ parent: FEAT-026
 - 用户决定：个人通用(global)／项目隔离(project:<id>)，个人需要进入个人记忆库。不得默认全scope给AI。
 - 实现：分类路由与可信ctx；个人文件和索引镜像；三页签单scope和编辑/删除同步；既有project记录不自动提升个人。
 - UI准入（109适用）：UI-FEAT-026-v2，唯一入口 memory-scopes，设计先于代码；UI-SCROLL-001 v1 700ms沿用列表/画像/textarea。设计与实际组件截图均已查看；整个壳层/真实WebView2像素一致不作通过。
+
+## CR-167 三层记忆治理中心与会话顶栏浮层增量（2026-12-18）
+
+- 采用设计基线：[UI-FEAT-026-v3](../../UI/文档/UI-FEAT-026-记忆管理界面.md#cr-167--ui-feat-026-v3三层记忆治理中心与会话记忆浮层2026-12-18)（SHA-256 `46D96529C4D0D66117859B890ECA7A08B9397A1EAC8AA229635BDC9C24C4B228`），按用户「授权你先编码在落文档」完成代码与可操作设计原型同步落地。
+- 实现文件：`src/modules/memory/MemoryPane.tsx`、`MemoryList.tsx`、`MemoryProfile.tsx`、`src/theme/memory.css`、`src/modules/chat/SessionMemoryMenu.tsx`、`src/modules/chat/ChatPanel.tsx`、`src/modules/chat/chat-actions.css`。
+- 验收标准映射：[CR-167](../../PRD/CR-167-AI会话三层记忆架构与知识库去污优化.md) `AC-CR167-04` 及 `UI-SCROLL-001`（700ms）。
+- 验证结果：`tsc --noEmit` exit 0、`vite build` exit 0；真实 Tauri 桌面窗口成对截图与动态滚动三帧待桌面验收补齐。状态：**待验收**。

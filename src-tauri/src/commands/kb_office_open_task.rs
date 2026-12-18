@@ -279,14 +279,47 @@ fn digest(file: &mut File) -> Result<String, String> {
     }
 }
 
+static SOURCE_DIGEST_CACHE: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<(String, u64, u128), String>>,
+> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
 pub(super) fn prepare(
     source: &mut File,
     format: &str,
     trace: &str,
 ) -> Result<Arc<Prepared>, String> {
     let started = Instant::now();
-    let sha = digest(source)?;
-    let size = source.metadata().map_err(|e| e.to_string())?.len();
+    let meta = source.metadata().map_err(|e| e.to_string())?;
+    let size = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let entity = files::snapshot_entity_id(source).ok();
+    let sha = if let (Some(ref eid), true) = (&entity, mtime_ns > 0) {
+        let cache_key = (eid.clone(), size, mtime_ns);
+        let cached = SOURCE_DIGEST_CACHE
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&cache_key).cloned());
+        match cached {
+            Some(s) => s,
+            None => {
+                let computed = digest(source)?;
+                if let Ok(mut m) = SOURCE_DIGEST_CACHE.lock() {
+                    if m.len() >= 256 {
+                        m.clear();
+                    }
+                    m.insert(cache_key, computed.clone());
+                }
+                computed
+            }
+        }
+    } else {
+        digest(source)?
+    };
     eprintln!(
         "office_open {trace} source_digest ms={} bytes={size}",
         started.elapsed().as_millis()

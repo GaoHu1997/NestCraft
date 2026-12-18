@@ -46,8 +46,12 @@ for (const raw of entries) {
   const contextWindow = /contextWindow:\s*([\d_]+)/.exec(raw)?.[1]?.replace(/_/g, "");
   const maxTokens = /maxTokens:\s*([\d_]+)/.exec(raw)?.[1]?.replace(/_/g, "");
   const imageGen = /imageGen:\s*true/.test(raw);
+  // CR-168：知识库的 `input: ['text','image']` 是结构化输入模态；只取是否含 image，
+  // 缺 input 的条目保持 None（未知），不能当作“不支持”。
+  const input = /input:\s*\[([^\]]*)\]/.exec(raw)?.[1];
+  const vision = input === undefined ? null : /['"]image['"]/.test(input);
   const note = /note:\s*'([^']*)'/.exec(raw)?.[1] ?? /note:\s*"([^"]*)"/.exec(raw)?.[1];
-  rows.push({ id, patterns, efforts, defaultEffort, contextWindow, maxTokens, imageGen, note });
+  rows.push({ id, patterns, efforts, defaultEffort, contextWindow, maxTokens, imageGen, vision, note });
 }
 
 const lines = rows.map(r => {
@@ -58,14 +62,15 @@ const lines = rows.map(r => {
   const note = r.note ? r.note.slice(0, 120) : undefined;
   const ctx = r.contextWindow ? `Some(${r.contextWindow})` : "None";
   const maxTok = r.maxTokens ? `Some(${r.maxTokens})` : "None";
-  return `    Entry { id: "${esc(r.id)}", patterns: &[${pats}], efforts: &[${eff}], default_effort: ${opt(r.defaultEffort)}, context_window: ${ctx}, max_tokens: ${maxTok}, image_gen: ${r.imageGen}, note: ${opt(note)} },`;
+  const vis = r.vision === null ? "None" : r.vision ? "Some(true)" : "Some(false)";
+  return `    Entry { id: "${esc(r.id)}", patterns: &[${pats}], efforts: &[${eff}], default_effort: ${opt(r.defaultEffort)}, context_window: ${ctx}, max_tokens: ${maxTok}, image_gen: ${r.imageGen}, vision: ${vis}, note: ${opt(note)} },`;
 });
 
 const out = `//! CR-059 B2：内置模型思考等级知识库（${rows.length} 条）。
 //!
 //! 数据来源：MIT 许可的开源实现 dsh-model-think-level v2.6.7 的 \`src/knowledge.ts\`
 //! （Copyright (c) 2026 GaoHu1997，MIT License）。按其许可证要求保留版权与来源声明；
-//! 仅抽取匹配模式、档位→wire 拼写、默认档位、容量与生图标记，不含其插件运行逻辑。
+//! 仅抽取匹配模式、档位→wire 拼写、默认档位、容量、生图标记与输入视觉模态，不含其插件运行逻辑。
 //! 由 \`scripts/gen-think-kb.mjs\` 生成，请勿手改；上游更新后重新生成并复核。
 
 /// 知识库条目：模式按小写宽松匹配（非字母数字折叠为空格、字母数字边界），最长命中优先。
@@ -78,6 +83,8 @@ pub struct Entry {
     pub context_window: Option<i64>,
     pub max_tokens: Option<i64>,
     pub image_gen: bool,
+    /// CR-168：知识库 input 模态是否含 image；None = 条目未声明，不猜。
+    pub vision: Option<bool>,
     pub note: Option<&'static str>,
 }
 

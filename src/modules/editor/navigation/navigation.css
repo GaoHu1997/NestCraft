@@ -287,7 +287,8 @@ html[data-theme="dark"] .cda-tab-ro-badge {
 }
 .cda-lsp-dot.ready { background: #16a34a; }
 .cda-lsp-dot.indexing { background: var(--accent); }
-.cda-lsp-dot.degraded { background: #d97706; }
+.cda-lsp-dot.degraded,
+.cda-lsp-dot.needs-config { background: #d97706; }
 .cda-lsp-status-actions {
   margin-left: auto;
   display: inline-flex;

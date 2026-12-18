@@ -8,7 +8,7 @@ import './document-preview.css';
 import { DocumentOpenWait } from './DocumentOpenWait';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
-const RANGE_SIZE = 64 * 1024;
+const RANGE_SIZE = 256 * 1024;
 const MAX_PDF_BYTES = 512 * 1024 * 1024;
 export interface PreviewOutlineEntry { id: string; title: string; depth: number; page: number; fraction: number; }
 export type PreviewOutlineStatus = 'loading' | 'ready' | 'empty' | 'error';
@@ -56,13 +56,19 @@ async function readPdfOutline(pdf: PDFDocumentProxy, cancelled: () => boolean): 
   visit(raw ?? [], 0, 'outline-');
   if (pending.length > 1200) throw new Error('PDF outline exceeds the safe limit');
 
-  for (const item of pending) {
+  // CR-165：按 16 路并发分批解析 PDF 书签页码，替代最高 1200 次串行 getDestination/getPageIndex 等待。
+  const BATCH = 16;
+  for (let offset = 0; offset < pending.length; offset += BATCH) {
     if (cancelled()) return [];
-    let title = item.title;
-    const target = await destination(pdf, item.dest);
-    if (!target) continue;
-    if (!title) continue;
-    outline.push({ id: item.id, title, depth: item.depth, ...target });
+    const slice = pending.slice(offset, offset + BATCH);
+    const resolved = await Promise.all(slice.map(async item => {
+      if (!item.title) return null;
+      const target = await destination(pdf, item.dest);
+      return target ? { id: item.id, title: item.title, depth: item.depth, ...target } : null;
+    }));
+    for (const entry of resolved) {
+      if (entry) outline.push(entry);
+    }
   }
   return outline;
 }

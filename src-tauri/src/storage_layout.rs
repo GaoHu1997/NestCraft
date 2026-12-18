@@ -96,9 +96,72 @@ where
         }
     }
     if let Some(legacy) = legacy() {
-        deferred.extend(migrate_on_startup(&legacy, root));
+        if legacy.as_path() != root {
+            if let Some(fingerprint) = legacy_source_fingerprint(&legacy, root) {
+                if !legacy_migration_already_done(root, &fingerprint) {
+                    let legacy_pending = migrate_on_startup(&legacy, root);
+                    if legacy_pending.is_empty() {
+                        record_legacy_migration_done(root, &fingerprint);
+                    }
+                    deferred.extend(legacy_pending);
+                }
+            }
+        }
     }
     deferred
+}
+
+/// CR-165：计算旧应用数据目录的轻量顶层时间戳指纹（仅 `stat` 根目录与 17 个分类目录，不递归子树）。
+/// 若目录不存在或与 `root` 相同则返回 `None`，绝不在目标 `root` 留下额外文件。
+fn legacy_source_fingerprint(legacy: &Path, root: &Path) -> Option<String> {
+    let canon_legacy = legacy.canonicalize().ok()?;
+    let canon_root = root.canonicalize().ok()?;
+    if canon_legacy == canon_root {
+        return None;
+    }
+    let stamp_of = |p: &Path| -> u64 {
+        fs::symlink_metadata(p)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    };
+    let mut acc = format!("v1|{}|root={}", canon_legacy.display(), stamp_of(&canon_legacy));
+    for &cat in CATEGORIES {
+        let sub = canon_legacy.join(cat);
+        let st = stamp_of(&sub);
+        if st > 0 {
+            acc.push_str(&format!("|{cat}={st}"));
+        }
+    }
+    Some(acc)
+}
+
+fn legacy_migration_marker_path(root: &Path) -> PathBuf {
+    root.join("logs").join(".legacy-migrated-v1")
+}
+
+fn legacy_migration_already_done(root: &Path, fingerprint: &str) -> bool {
+    fs::read_to_string(legacy_migration_marker_path(root))
+        .map(|saved| saved.lines().any(|line| line == fingerprint))
+        .unwrap_or(false)
+}
+
+fn record_legacy_migration_done(root: &Path, fingerprint: &str) {
+    let marker = legacy_migration_marker_path(root);
+    if let Some(parent) = marker.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut existing = fs::read_to_string(&marker).unwrap_or_default();
+    if !existing.lines().any(|line| line == fingerprint) {
+        if !existing.is_empty() && !existing.ends_with('\n') {
+            existing.push('\n');
+        }
+        existing.push_str(fingerprint);
+        existing.push('\n');
+        let _ = fs::write(&marker, existing);
+    }
 }
 
 /// 本次进程实际使用的数据根：启动时确定一次，运行期间切换位置只在下次启动生效，

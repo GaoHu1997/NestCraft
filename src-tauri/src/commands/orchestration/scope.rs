@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const MAX_FILES: usize = 3000;
+const MAX_SCAN_CANDIDATES: usize = 50_000;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const HASH_CHUNK: usize = 64 * 1024;
 
@@ -18,6 +19,7 @@ const COMMON_EXCLUDED: &[&str] = &[
     "target",
     "dist",
     "dist-release",
+    "managed-runner-release",
     "build",
     "coverage",
     ".cache",
@@ -221,6 +223,35 @@ fn modified_ms(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+fn source_dir_priority(relative: &str) -> u8 {
+    let lower = relative.to_ascii_lowercase();
+    if lower.starts_with("src/")
+        || lower.starts_with("src-tauri/src/")
+        || lower.starts_with("app/")
+        || lower.starts_with("packages/")
+        || lower.starts_with("server/")
+        || lower.starts_with("pkg/")
+        || lower.starts_with("cmd/")
+        || lower.starts_with("internal/")
+        || lower.starts_with("crates/")
+        || lower.starts_with("lib/")
+    {
+        0
+    } else if lower.starts_with("scripts/")
+        || lower.starts_with("examples/")
+        || lower.starts_with("example/")
+        || lower.starts_with("tools/")
+        || lower.starts_with("bench/")
+        || lower.starts_with("benches/")
+        || lower.starts_with("test/")
+        || lower.starts_with("tests/")
+    {
+        2
+    } else {
+        1
+    }
+}
+
 fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|_| "permission_denied：源码文件不可读取")?;
     let mut hasher = Sha256::new();
@@ -268,6 +299,7 @@ pub fn inventory(
     let mut sensitive_dirs = Vec::new();
     let mut total_bytes = 0u64;
     let mut truncated = false;
+    let mut candidates: Vec<(String, PathBuf, std::fs::Metadata)> = Vec::new();
     for entry in walkdir::WalkDir::new(&root)
         .max_depth(24)
         .follow_links(false)
@@ -330,12 +362,24 @@ pub fn inventory(
                 continue;
             }
         };
+        if candidates.len() >= MAX_SCAN_CANDIDATES {
+            truncated = true;
+            break;
+        }
+        candidates.push((relative, entry.path().to_path_buf(), meta));
+    }
+    candidates.sort_by(|left, right| {
+        source_dir_priority(&left.0)
+            .cmp(&source_dir_priority(&right.0))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    for (relative, entry_path, meta) in candidates {
         if rows.len() >= MAX_FILES || total_bytes.saturating_add(meta.len()) > MAX_BYTES {
             truncated = true;
             break;
         }
         let content_hash = if hash_content {
-            match sha256_file(entry.path()) {
+            match sha256_file(&entry_path) {
                 Ok(value) => Some(value),
                 Err(error) if error == "binary" => continue,
                 Err(error) => return Err(error),

@@ -18,7 +18,7 @@ export interface PresentationTool {
   };
 }
 
-const EXPLORE = new Set(["read", "readfile", "readtextfile", "fileread", "grep", "glob", "search", "websearch", "webfetch", "fetch", "listdir", "listdirectory", "listfiles"]);
+const EXPLORE = new Set(["read", "readfile", "readtextfile", "fileread", "fsread", "grep", "fsgrep", "glob", "fsglob", "search", "websearch", "webfetch", "fetch", "listdir", "fslistdir", "listdirectory", "listfiles", "listcapabilities", "readskill", "knowledgesearch", "knowledgeread", "knowledgereadmany", "knowledgelist", "getcontext", "listprojects", "listkbs", "listservers", "getrequirements", "readrequirementdoc", "discovertools", "memorysearch"]);
 const RUN = new Set(["bash", "shell", "command", "commandexecution", "executecommand", "execcommand", "runshellcommand", "shellcommand", "pwsh", "powershell"]);
 const CHANGE = new Set(["write", "writefile", "filewrite", "edit", "editfile", "fileedit", "applypatch", "patch"]);
 
@@ -84,6 +84,43 @@ export function changedInputPaths(raw: string | null): string[] {
   return [...paths];
 }
 
+/** 紧凑单工具摘要：优先展示具体工具名 + 结构化输入目标（绝不猜正文 prose）。 */
+export function summarizeSingleTool(item: PresentationTool, displayName?: string | null): { text: string; category: ToolCategory; failed: boolean } {
+  const rawName = item.pair.name?.trim() || "";
+  const category = classifyTool(rawName || null);
+  const failed = toolFailed(item);
+  if (!rawName) return { text: item.part === "result" ? "来源调用未记录" : "工具记录 1 项", category, failed };
+  const label = rawName.includes(".") && !rawName.startsWith("mcp__") ? rawName : (displayName || rawName);
+  let detail = "";
+  if (item.pair.inputJson) {
+    try {
+      const parsed: unknown = JSON.parse(item.pair.inputJson);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        const str = (k: string) => typeof obj[k] === "string" && String(obj[k]).trim() ? String(obj[k]).trim() : "";
+        const pattern = str("pattern") || str("query") || str("q");
+        const path = str("path") || str("file_path") || str("filePath") || (Array.isArray(obj.paths) && typeof obj.paths[0] === "string" ? String(obj.paths[0]).trim() : "");
+        const command = str("command") || str("cmd");
+        const skill = str("name");
+        if (pattern) {
+          detail = `检索 ${pattern.slice(0, 42)}`;
+        } else if (path) {
+          const shortPath = normalizeMessagePath(path).split("/").slice(-2).join("/");
+          const offset = typeof obj.offset === "number" ? obj.offset : null;
+          const limit = typeof obj.limit === "number" ? obj.limit : null;
+          const range = offset != null && limit != null ? `:${offset}-${offset + limit - 1}` : offset != null ? `:${offset}` : "";
+          detail = `读取 ${shortPath}${range}`;
+        } else if (command) {
+          detail = command.replace(/\s+/g, " ").slice(0, 44);
+        } else if (skill) {
+          detail = skill.slice(0, 36);
+        }
+      }
+    } catch { /* 非 JSON 输入不拼摘要 */ }
+  }
+  return { text: detail ? `${label} · ${detail}` : label, category, failed };
+}
+
 export function summarizeTools(items: readonly PresentationTool[]): { text: string; category: ToolCategory; failed: boolean } {
   const calls = new Map<string, PresentationTool>();
   const results = new Set<string>();
@@ -133,9 +170,14 @@ export function formatWorkDuration(ms: number): string {
 }
 
 export function formatMessageDuration(ms: number): string {
+  if (ms >= 0 && ms < 60_000) {
+    const sec = Math.max(0, ms / 1000);
+    const rounded = sec >= 10 || Math.abs(sec - Math.round(sec)) < 0.05 ? String(Math.round(sec)) : sec.toFixed(1);
+    return `${rounded}s`;
+  }
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
-  return `${hours ? `${hours} 小时 ` : ""}${hours || minutes ? `${minutes} 分 ` : ""}${seconds % 60} 秒`;
+  return `${hours ? `${hours}h` : ""}${hours || minutes ? `${minutes}m` : ""}${seconds % 60}s`;
 }
 
 export function presentAgent(sourceLabel?: string | null): { type: "Explore" | "子智能体"; status: string } {

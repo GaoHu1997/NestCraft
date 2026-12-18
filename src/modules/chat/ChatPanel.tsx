@@ -8,6 +8,7 @@ import { SessionSearchGrant } from "./SessionSearchGrant";
 import { MessageList, fromChatMessage, mkMsg } from "./MessageList";
 import { dropLiveStats, liveStatsFor } from "./liveStats";
 import { AgentStatsMenu } from "./AgentStatsMenu";
+import { SessionMemoryMenu } from "./SessionMemoryMenu";
 import type { OfficeFileRef, UiMessage } from "./MessageList";
 import { Composer, migrateComposerDraft, clearComposerDraft, restoreComposerDraft } from "./Composer";
 import { acceptSendDraftAttempt, bindSendDraftAttempt, composerDraftRevision, createSendDraftAttempt, hasComposerDraftExtras, restoreComposerDraftIfUnchanged, shouldRestoreSendDraft } from "./sendDraftState";
@@ -27,7 +28,7 @@ import { GoalBar, TodoPanel } from "./ChatDock";
 import { emptyPlan, projectPlan } from "./sessionPlan";
 import { ChatOverlayProvider, useChatOverlay } from "./overlay";
 import { ReadingColumnHandles, useReadingColumn } from "./reading-column";
-import { addUsage, finishOnce, getRuntime, hydrateUsage, isCurrentTurn, liveTps, markFirstDelta, markStreamStart, noteLiveDelta, noteLiveToolArgs, outputTps, recordToolResult, recordToolUse, rebuildStepsFromPairs, clearEndedBackground, dropRuntime, setStatus, setGoal, updateGoalState, upsertSubagent, hydrateSubagent, hasBlockingChildren, settleSubagents, tickLiveRate, retainSubagentMessages, toolDisplayName } from "./sessionRuntime";
+import { addUsage, finishOnce, getRuntime, hydrateUsage, isCurrentTurn, liveTps, markFirstDelta, markStreamStart, noteLiveDelta, noteLiveToolArgs, outputTps, recordToolResult, recordToolUse, rebuildStepsFromPairs, clearEndedBackground, dropRuntime, setStatus, setGoal, updateGoalState, upsertSubagent, hydrateSubagent, hasBlockingChildren, settleSubagents, tickLiveRate, retainSubagentMessages, toolDisplayName, normalizeSubagentActivity, normalizeSubagentCapabilities } from "./sessionRuntime";
 import type { SubagentEvent } from "./sessionRuntime";
 import { formatElapsed } from "./ThinkingIndicator";
 import { officeFileContentText } from "@/modules/office/office-model";
@@ -38,6 +39,19 @@ import type { ChatActionStatus } from "@/api/chat-actions";
 import { mergeMissingTerminalFailures, turnFailureMessageId } from "./chatErrors";
 import { ComposerApproval } from "./ComposerApproval";
 import { approvalForTurn, approvalKey, approvalMessageId, readServerApprovalFacts, type PendingApproval } from "./chatApprovals";
+import { WorkspaceChangesBar } from "./WorkspaceChangesBar";
+import {
+  INJECT_AI_CONTEXT_EVENT,
+  loadChatMessagesInitial,
+  loadChatMessagesOlder,
+  resolveVisionEnabled,
+  safeCreateCheckpoint,
+  safeListCheckpoints,
+  safeWorkspaceChanges,
+  type ChatTurnCheckpoint,
+  type InjectAiContextDetail,
+  type WorkspaceChangesSummary,
+} from "./chat-checkpoints";
 import "./chat.css";
 import "./chat-actions.css";
 // CR-100 / UI-CR100-v1：窄侧栏容器适配，必须在所有会话样式之后加载。
@@ -140,7 +154,7 @@ function hydrateNativeSubagent(sid: string, row: api.ChatMessage) {
       cli: meta.cli, actualCli: meta.actualCli, requestedCli: meta.requestedCli,
       turnId: meta.turnId, generation: meta.generation, parentToolCallId: meta.parentToolCallId,
       originTurnId: meta.originTurnId, originToolCallId: meta.originToolCallId, messageSequence: meta.messageSequence,
-      durationMs: meta.durationMs, tokens: meta.tokens }, events);
+      durationMs: meta.durationMs, tokens: meta.tokens, activity: normalizeSubagentActivity(meta.activity), capabilitiesSnapshot: normalizeSubagentCapabilities(meta.capabilitiesSnapshot) }, events);
   } catch { /* 无效旧元数据不改变真实live。 */ }
 }
 
@@ -171,11 +185,28 @@ function CliRunWatch({ turn, visible, onInspect }: { turn: Turn; visible: boolea
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
     if (!visible) return;
+    let interval: number | null = null;
+    let wakeup: number | null = null;
     const tick = () => setClock(Date.now());
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [visible]);
+    const now = Date.now();
+    const waitQuiet = 5 * 60 * 1000 - (now - turn.lastActivityAt);
+    const waitRun = 30 * 60 * 1000 - (now - turn.startedAt);
+    const delay = Math.min(waitQuiet, waitRun);
+    // CR-165：未达 5 分钟静默 / 30 分钟运行阈值前不开启每秒 setInterval 空转重绘，精准睡到阈值再唤醒。
+    if (delay <= 0) {
+      tick();
+      interval = window.setInterval(tick, 1000);
+    } else {
+      wakeup = window.setTimeout(() => {
+        tick();
+        interval = window.setInterval(tick, 1000);
+      }, delay + 20);
+    }
+    return () => {
+      if (wakeup !== null) window.clearTimeout(wakeup);
+      if (interval !== null) window.clearInterval(interval);
+    };
+  }, [visible, turn.lastActivityAt, turn.startedAt]);
   const idleMs = clock - turn.lastActivityAt;
   const runMs = clock - turn.startedAt;
   const quiet = idleMs >= 5 * 60 * 1000;
@@ -209,6 +240,7 @@ export function ChatPanel(props: ChatPanelProps) {
           parentId={agentView.parentId}
           agentId={agentView.agentId}
           onBack={() => setAgentView(null)}
+          onSwitchAgent={agentId => setAgentView(current => current ? { ...current, agentId } : current)}
           visible={props.visible !== false}
           width={width}
           height={props.height}
@@ -308,6 +340,12 @@ function Panel(props: PanelProps) {
   const gitWorkspaceKey = gitWorkspacePath ? `${worktreeKey}:${gitWorkspacePath}` : null;
   const visibleWorkspaceGit = workspaceGit?.key === gitWorkspaceKey ? workspaceGit : null;
   const [msgs, setMsgs] = useState<UiMessage[]>([]);
+  const rawMessageCache = useRef(new Map<string, api.ChatMessage[]>());
+  const [olderCursors, setOlderCursors] = useState<Record<string, { beforeCreatedAt: number; beforeRowId: number } | null>>({});
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [checkpoints, setCheckpoints] = useState<ChatTurnCheckpoint[]>([]);
+  const [wsChanges, setWsChanges] = useState<WorkspaceChangesSummary | null>(null);
+  const [restoreDialog, setRestoreDialog] = useState<{ userMsg: UiMessage; checkpoint: ChatTurnCheckpoint | null; restoreFiles: boolean; busy: boolean } | null>(null);
   const [statsSnapshot, setStatsSnapshot] = useState<PersistentSessionStats | null>(null);
   /** CR-101：生成中驱动统计条的实时流速刷新（节流 ≤4 次/秒），不写库、不改其它状态。 */
   const [liveTick, setLiveTick] = useState(0);
@@ -621,8 +659,16 @@ function Panel(props: PanelProps) {
       && (automaticIntent === undefined || fence.autoSelects(intent, currentIdRef.current, !!createPromise.current));
     const gen = getRuntime(meta.id).generation;
     try {
-      const ms = await api.chatMessages(meta.id);
+      const page = await loadChatMessagesInitial(meta.id, 100, 65536);
       if (!accepts()) return;
+      const ms = page.items;
+      rawMessageCache.current.set(meta.id, ms);
+      setOlderCursors(prev => ({
+        ...prev,
+        [meta.id]: page.hasMore && page.nextBeforeCreatedAt != null && page.nextBeforeRowId != null
+          ? { beforeCreatedAt: page.nextBeforeCreatedAt, beforeRowId: page.nextBeforeRowId }
+          : null,
+      }));
       void saveDraftNow(targetScope);
       const selectedMeta = fence.fromTitleRead(meta, readRevision);
       setCurrent(selectedMeta, drafts.get(`${targetScope}:${meta.id}`) ?? meta.draft ?? "");
@@ -630,6 +676,13 @@ function Panel(props: PanelProps) {
       if (local && (!local.finished || local.unsaved)) setMsgs(local.msgs);
       else if (getRuntime(meta.id).generation !== gen) setMsgs(messageCache.current.get(meta.id) ?? []);
       else setMsgs(syncMessages(meta.id, ms));
+      if (props.projectId && !props.office) {
+        void safeListCheckpoints(meta.id).then(list => { if (viewing(meta.id, targetScope)) setCheckpoints(list); });
+        void safeWorkspaceChanges(meta.id).then(ch => { if (viewing(meta.id, targetScope)) setWsChanges(ch); });
+      } else {
+        setCheckpoints([]);
+        setWsChanges(null);
+      }
       const active = await api.chatStatus(meta.id);
       if (!viewing(meta.id, targetScope) || token !== loadSerial.current) return;
       if (active) setRunningIds(prev => prev.includes(meta.id) ? prev : [...prev, meta.id]);
@@ -1268,10 +1321,22 @@ function Panel(props: PanelProps) {
         publish(turn);
       }
       if (!error && !stopped) {
-        const ms = await api.chatMessages(turn.sid);
+        const page = await loadChatMessagesInitial(turn.sid, 100, 65536);
         if (getRuntime(turn.sid).generation !== turn.generation) return;
+        const ms = page.items;
+        rawMessageCache.current.set(turn.sid, ms);
+        setOlderCursors(prev => ({
+          ...prev,
+          [turn.sid]: page.hasMore && page.nextBeforeCreatedAt != null && page.nextBeforeRowId != null
+            ? { beforeCreatedAt: page.nextBeforeCreatedAt, beforeRowId: page.nextBeforeRowId }
+            : null,
+        }));
         const ui = syncMessages(turn.sid, ms);
         if (viewing(turn.sid, turn.request.scope)) setMsgs(ui);
+      }
+      if (props.projectId && !props.office && viewing(turn.sid, turn.request.scope)) {
+        void safeListCheckpoints(turn.sid).then(list => { if (viewing(turn.sid, turn.request.scope)) setCheckpoints(list); });
+        void safeWorkspaceChanges(turn.sid).then(ch => { if (viewing(turn.sid, turn.request.scope)) setWsChanges(ch); });
       }
       const { meta: snapshot, readRevision } = await readSessionSnapshot(turn.sid);
       updateSessionRow(selectionFence.current.fromTitleRead(snapshot, readRevision), turn.request.scope);
@@ -1325,6 +1390,13 @@ function Panel(props: PanelProps) {
     turns.current.set(request.sid, turn);
     const titleVersion = manualTitleVersions.current.get(request.sid);
     const uid = `user-${request.sid}-${generation}`;
+    if (props.projectId && !props.office) {
+      void safeCreateCheckpoint(request.sid, uid, request.text.trim().slice(0, 48) || "对话回合前快照").then(cp => {
+        if (cp && viewing(request.sid, request.scope)) {
+          setCheckpoints(prev => [cp, ...prev.filter(x => x.id !== cp.id)]);
+        }
+      });
+    }
     turn.msgs.push(mkMsg({ id: uid, role: "user", content: request.text, refs: request.refs, attachments: request.atts, createdAt: Date.now() }));
     publish(turn); setRunningIds(prev => prev.includes(request.sid) ? prev : [...prev, request.sid]); bumpRt();
     const onEvent = (ev: ChatEvent) => {
@@ -1464,11 +1536,12 @@ function Panel(props: PanelProps) {
           const existing = turn.msgs.find(m => m.id === cardId);
           // 在记录所属代次冻结宿主确认的身份，历史卡与当前运行态均可独立读取。
           const card = { content: row.output || row.title, sourceLabel: row.stateLabel ?? row.status, producerTask: row.title, producerId: row.id,
-            cli: row.cli, requestedCli: row.requestedCli, actualCli: row.startedCli,
-            fullTask: row.fullTask, parentToolCallId: row.parentToolCallId,
-            turnId: row.turnId ?? ev.turnId ?? turn.hostTurnId, messageSequence: row.messageSequence ?? ev.messageSequence,
-            originTurnId: row.originTurnId ?? ev.originTurnId, originToolCallId: row.originToolCallId ?? ev.originToolCallId, agentGeneration: row.generation, agentDuration: row.duration, agentTokens: row.tokens,
-            isError: row.status === "失败" };
+             cli: row.cli, requestedCli: row.requestedCli, actualCli: row.startedCli,
+             fullTask: row.fullTask, parentToolCallId: row.parentToolCallId,
+             turnId: row.turnId ?? ev.turnId ?? turn.hostTurnId, messageSequence: row.messageSequence ?? ev.messageSequence,
+             originTurnId: row.originTurnId ?? ev.originTurnId, originToolCallId: row.originToolCallId ?? ev.originToolCallId, agentGeneration: row.generation, agentDuration: row.duration, agentTokens: row.tokens,
+             activity: row.activity, capabilitiesSnapshot: row.capabilitiesSnapshot,
+             isError: row.status === "失败" };
           if (existing) {
             Object.assign(existing, card);
           } else {
@@ -2046,12 +2119,133 @@ function Panel(props: PanelProps) {
       ? `${actionStatus.quota.used} / ${actionStatus.quota.limit} ${actionStatus.quota.label}`
       : actionStatus.quota.detail ?? actionStatus.quota.label)
     : "";
-  // 消息级交互回调：MessageList 按契约读取这三个可选 prop；此处仅提供，未在本文件改动其实现。
+  /* CR-171：跨模块一键投喂上下文（编码区 Ctrl+L 选区 / 需求页引用 / 服务器终端报错日志）。 */
+  useEffect(() => {
+    const onInject = (event: Event) => {
+      const detail = (event as CustomEvent<InjectAiContextDetail>).detail;
+      if (!detail) return;
+      if (detail.projectId && detail.projectId !== props.projectId) return;
+      if (detail.serverId && detail.serverId !== props.serverId) return;
+      if (!detail.projectId && !detail.serverId && (props.projectId || props.serverId)) return;
+      const draftKey = `${scope}:${curRef.current?.id ?? "new"}`;
+      if (detail.ref) {
+        restoreComposerDraft(draftKey, [detail.ref], []);
+      }
+      if (detail.appendText) {
+        const nextText = draftRef.current
+          ? `${draftRef.current.replace(/\s+$/, "")}\n${detail.appendText.replace(/^\n+/, "")}`
+          : detail.appendText.replace(/^\n+/, "");
+        onDraftChange(nextText);
+      }
+      if (detail.focus !== false) {
+        window.requestAnimationFrame(() => {
+          const ta = overlay.scopeRef.current?.querySelector<HTMLTextAreaElement>("textarea.chat-ta");
+          if (ta) {
+            ta.focus({ preventScroll: true });
+            const len = ta.value.length;
+            ta.setSelectionRange(len, len);
+          }
+        });
+      }
+    };
+    window.addEventListener(INJECT_AI_CONTEXT_EVENT, onInject);
+    return () => window.removeEventListener(INJECT_AI_CONTEXT_EVENT, onInject);
+  });
+
+  const loadOlderMessages = async () => {
+    const sid = cur?.id;
+    if (!sid || loadingOlder) return;
+    const cursor = olderCursors[sid];
+    if (!cursor) return;
+    setLoadingOlder(true);
+    try {
+      const page = await loadChatMessagesOlder(sid, cursor.beforeCreatedAt, cursor.beforeRowId, 80, 65536);
+      if (!viewing(sid, scope)) return;
+      const existing = rawMessageCache.current.get(sid) ?? [];
+      const seen = new Set(existing.map(m => m.id));
+      const merged = [...page.items.filter(m => !seen.has(m.id)), ...existing];
+      rawMessageCache.current.set(sid, merged);
+      setOlderCursors(prev => ({
+        ...prev,
+        [sid]: page.hasMore && page.nextBeforeCreatedAt != null && page.nextBeforeRowId != null
+          ? { beforeCreatedAt: page.nextBeforeCreatedAt, beforeRowId: page.nextBeforeRowId }
+          : null,
+      }));
+      setMsgs(syncMessages(sid, merged));
+    } catch (e) {
+      toast(sendFailureText(e), "warn");
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const confirmRestoreTurn = async () => {
+    if (!restoreDialog || !cur || restoreDialog.busy) return;
+    const { userMsg, checkpoint, restoreFiles } = restoreDialog;
+    setRestoreDialog(prev => prev ? { ...prev, busy: true } : null);
+    try {
+      const fallbackCp = checkpoint ?? checkpoints.find(cp => cp.createdAt <= (userMsg.createdAt ?? Infinity)) ?? checkpoints[0] ?? null;
+      if (restoreFiles && !fallbackCp) {
+        toast("未找到可用的 Git 代码检查点，请改选「仅回退对话」", "warn");
+        setRestoreDialog(prev => prev ? { ...prev, busy: false } : null);
+        return;
+      }
+      const res = await api.chatCheckpointRestore({
+        sessionId: cur.id,
+        checkpointId: fallbackCp?.id ?? "",
+        restoreFiles: Boolean(restoreFiles && fallbackCp),
+        truncateMessagesFrom: userMsg.id,
+      });
+      setRestoreDialog(null);
+      onDraftChange(userMsg.content);
+      if (userMsg.refs?.length) {
+        restoreComposerDraft(`${scope}:${cur.id}`, userMsg.refs, []);
+      }
+      const page = await loadChatMessagesInitial(cur.id, 100, 65536);
+      rawMessageCache.current.set(cur.id, page.items);
+      setMsgs(syncMessages(cur.id, page.items));
+      const { meta: refreshed, readRevision } = await readSessionSnapshot(cur.id);
+      updateSessionRow(selectionFence.current.fromTitleRead(refreshed, readRevision), scope);
+      if (props.projectId && !props.office) {
+        void safeListCheckpoints(cur.id).then(setCheckpoints);
+        void safeWorkspaceChanges(cur.id).then(setWsChanges);
+      }
+      toast(
+        res.restoredFiles
+          ? `已回退到此轮之前并恢复代码文件（原发言已放回输入框，已自动保存回退前备份快照）`
+          : `已回退对话记录（已移除 ${res.deletedMessages} 条后续消息，原发言已放回输入框）`,
+        "info",
+      );
+    } catch (e) {
+      toast(sendFailureText(e), "err");
+      setRestoreDialog(prev => prev ? { ...prev, busy: false } : null);
+    }
+  };
+
+  const activeModelObj = useMemo(
+    () => compatibleModels(models, currentCliId, currentRunner, { providerId: displayedProvider, modelId: displayedModel })
+      .find(m => m.providerId === displayedProvider && m.modelId === displayedModel) ?? null,
+    [models, currentCliId, currentRunner, displayedProvider, displayedModel],
+  );
+  const dynamicVisionEnabled = useMemo(
+    () => resolveVisionEnabled(currentRunner, currentCliId, activeModelObj),
+    [currentRunner, currentCliId, activeModelObj],
+  );
+
+  // 消息级交互回调：MessageList 按契约读取可选 prop。
   const messageActions = {
     sessionKey: cur?.id ?? undefined,
     readOnly: retiredSession,
     onRetryTurn: (msgId: string) => { void retryTurn(msgId); },
     onEditUserMessage: (msgId: string, text: string) => { onEditUserMessage(msgId, text); },
+    hasOlderMessages: Boolean(cur?.id && olderCursors[cur.id]),
+    loadingOlderMessages: loadingOlder,
+    onLoadOlderMessages: () => { void loadOlderMessages(); },
+    checkpoints,
+    onRestoreTurn: props.projectId && !props.office ? (userMsg: UiMessage, cp: ChatTurnCheckpoint | null) => {
+      const matched = cp ?? checkpoints.find(item => item.createdAt <= (userMsg.createdAt ?? Infinity)) ?? null;
+      setRestoreDialog({ userMsg, checkpoint: matched, restoreFiles: Boolean(matched), busy: false });
+    } : undefined,
   };
   const waitingElsewhere = [...turns.current.values()].filter(turn => turn.sid !== cur?.id && turn.request.scope === scope && !turn.finished)
     .flatMap(turn => turn.msgs.flatMap(row => row.approvalStatus === "pending" && row.approvalRequest ? [row.approvalRequest] : []));
@@ -2069,11 +2263,13 @@ function Panel(props: PanelProps) {
   return <div ref={overlay.scopeRef} className={`chat-panel ${props.className ?? ""}`} hidden={props.visible === false} aria-label="AI 会话" data-ai-scope={scope} style={{ height: props.height ?? "100%", ...(props.width ? { width: Math.min(620, Math.max(320, props.width)) } : {}), ...readingColumn.style }}>
     <div className="chat-head">
       {props.variant !== "workbench" && <button className={`chat-iconbtn ${overlay.activeOverlay === "history" ? "active" : ""}`} data-chat-overlay-trigger="history" title="会话历史" aria-label="会话历史" aria-expanded={overlay.activeOverlay === "history"} onClick={e => { if (overlay.activeOverlay !== "history") void loadSessionPage("", "first"); overlay.toggle("history", e.currentTarget); }}><HistoryIcon /></button>}
+      <span className="chat-head-title ellipsis" title={cur?.title || "新会话"}>{cur?.title || "新会话"}</span>
+      <span className="spacer" />
       <AgentStatsMenu msgs={msgs} agents={agentRows} onOpen={id => { if (cur) props.onOpenAgent?.(cur.id, id); }} />
       {bgCount > 0 && <div className="chat-drop-wrap"><button className="chat-count-btn" data-chat-overlay-trigger="bg" aria-expanded={overlay.activeOverlay === "bg"} onClick={e => overlay.toggle("bg", e.currentTarget)}><Icon name="terminal" size={14} />{bgCount} 后台任务 <Icon name="chevronDown" size={12} /></button>
         {overlay.activeOverlay === "bg" && cur && <div className="chat-drop chat-drop-bg" data-chat-overlay="bg" role="dialog" aria-label="后台任务"><div className="chat-drop-h"><b>后台任务</b><span className="chat-drop-cap">仅本会话</span></div><div className="chat-drop-list">{[true, false].map(active => { const rows = bgRows.filter(b => (b.state === "运行中") === active); return <div className="chat-bg-group" key={String(active)}><div className="chat-bg-group-h"><span>{active ? "进行中" : "已结束"} {rows.length}</span>{!active && <button className="chat-bg-clear" disabled={!rows.length} onClick={() => { clearEndedBackground(cur.id); setBgOpenId(null); if (!getRuntime(cur.id).background.length) overlay.close(false); bumpRt(); }}>清空已结束</button>}</div>{!rows.length && <div className="chat-bg-empty">暂无记录</div>}{rows.map(b => <div className="chat-bg-row" key={b.id}><button className="chat-bg-head" aria-expanded={bgOpenId === b.id} onClick={() => setBgOpenId(prev => prev === b.id ? null : b.id)}><span className={`chat-bg-dot ${b.state === "运行中" ? "run" : b.state === "完成" ? "ok" : "fail"}`} /><span className="chat-bg-main"><b>{b.cmd}</b><span>{b.state} · 退出码 {b.exit} · {b.duration}</span></span><Icon name="chevronDown" size={12} /></button>{bgOpenId === b.id && <div className="chat-bg-detail"><span className="chat-bg-jobid">jobId {b.id}</span><pre>{b.output || "暂无输出"}</pre></div>}</div>)}</div>; })}</div><div className="chat-drop-f">{curRt?.recordsDemo ? "合成演示 · " : ""}只清展示，不终止任务</div></div>}
       </div>}
-      <span className="spacer" />{cur?.sessionRole === "executor" && cur.featureId && <span className="chat-scope-tag" title={`执行特性：${cur.featureTitle ?? cur.featureId}；本会话仅实现该Feature`} aria-label={`执行特性：${cur.featureTitle ?? cur.featureId}，单特性执行会话`}>FEAT · <b>{cur.featureId}</b></span>}{props.variant !== "workbench" && newButton}
+      {cur?.sessionRole === "executor" && cur.featureId && <span className="chat-scope-tag" title={`执行特性：${cur.featureTitle ?? cur.featureId}；本会话仅实现该Feature`} aria-label={`执行特性：${cur.featureTitle ?? cur.featureId}，单特性执行会话`}>FEAT · <b>{cur.featureId}</b></span>}<SessionMemoryMenu sessionId={cur?.id ?? null} projectId={props.projectId} messageCount={msgs.length} />{props.variant !== "workbench" && newButton}
     </div>
     <div className="chat-fade" />
     {/* 后端只读运行态横幅：仅在有真实数据时显示，空则不渲染。 */}
@@ -2133,6 +2329,17 @@ function Panel(props: PanelProps) {
         onSendNow={index => { void sendQueuedNow(index); }}
         onTogglePause={toggleQueuePause}
       />}
+      {cur && props.projectId && !props.office && (
+        <WorkspaceChangesBar
+          sessionId={cur.id}
+          projectId={props.projectId}
+          rootUri={props.rootUri}
+          summary={wsChanges}
+          onRefresh={() => {
+            if (cur) void safeWorkspaceChanges(cur.id).then(setWsChanges);
+          }}
+        />
+      )}
       {editingMsg && <div className="chat-edit-banner" role="status">
         <span>正在编辑用户消息；发送后将以编辑后的文本作为新回合提交，原历史保留。</span>
         <button type="button" onClick={cancelEditUserMessage}>取消编辑</button>
@@ -2141,7 +2348,7 @@ function Panel(props: PanelProps) {
         pendingDecision={!!approvalBusy[approvalKey(currentApproval)]} error={approvalErrors[approvalKey(currentApproval)]}
         onDecide={decision => void decideApproval(currentApproval, decision)} onStop={() => void stopSend()} />}
       <div className="chat-composer-input" hidden={!!currentApproval}>
-        <Composer scopeKey={`${scope}:${cur?.id ?? "new"}`} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running} disabled={composerLocked} suspended={!!currentApproval} editingMessage={!!editingMsg} runner={currentRunner} hat={{ gitStatus: visibleWorkspaceGit?.status, branches: visibleWorkspaceGit?.branches ?? [], worktree: worktreeStatus, creating: running && worktreeStatus?.state === "planned", creationFailed: worktreeCreationFailed, locked: executionLocked || cfgBusy, onWorktreeChange: changeWorktree, onCopyWorktree: copyWorktree }} cliId={currentCliId} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await startSend(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={currentCliId} providerId={displayedProvider} modelId={displayedModel} effort={displayedEffort} cliCandidates={cliCands} models={models} permissionId={currentPermission} locked={executionLocked || cfgBusy || retiredSession} onChange={applyCfg} runner={currentRunner} onRuntimeChange={target => { void switchRuntime(target); }} platformPermission={platformPermission} onPlatformPermissionChange={permissionId => { void applyCfg({ permissionId }); }} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
+        <Composer visionEnabled={dynamicVisionEnabled} scopeKey={`${scope}:${cur?.id ?? "new"}`} sessionId={cur?.id ?? null} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running} disabled={composerLocked} suspended={!!currentApproval} editingMessage={!!editingMsg} runner={currentRunner} hat={{ gitStatus: visibleWorkspaceGit?.status, branches: visibleWorkspaceGit?.branches ?? [], worktree: worktreeStatus, creating: running && worktreeStatus?.state === "planned", creationFailed: worktreeCreationFailed, locked: executionLocked || cfgBusy, onWorktreeChange: changeWorktree, onCopyWorktree: copyWorktree }} capabilityStatus={{ worktreeLabel: worktreeStatus?.state === "ready" ? "独立工作树" : worktreeStatus?.state === "planned" ? "待创建工作树" : props.rootUri ? "项目目录" : null }} cliId={currentCliId} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onOpenCapabilitySettings={() => window.dispatchEvent(new CustomEvent("app:open-settings", { detail: { tab: "abilities" } }))} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await startSend(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={currentCliId} providerId={displayedProvider} modelId={displayedModel} effort={displayedEffort} cliCandidates={cliCands} models={models} permissionId={currentPermission} locked={executionLocked || cfgBusy || retiredSession} onChange={applyCfg} runner={currentRunner} onRuntimeChange={target => { void switchRuntime(target); }} platformPermission={platformPermission} onPlatformPermissionChange={permissionId => { void applyCfg({ permissionId }); }} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
       </div>
 
       {goalDraft !== null && <Modal title="创建目标" onClose={() => setGoalDraft(null)} footer={<>
@@ -2162,6 +2369,54 @@ function Panel(props: PanelProps) {
       {searchGrantOpen && cur && <Modal title="搜索授权（本会话）" onClose={() => setSearchGrantOpen(false)}>
         <SessionSearchGrant sessionId={cur.id} />
       </Modal>}
+      {restoreDialog && (
+        <Modal
+          title="回退到此轮之前"
+          width={500}
+          onClose={() => { if (!restoreDialog.busy) setRestoreDialog(null); }}
+          footer={
+            <>
+              <button type="button" className="btn" disabled={restoreDialog.busy} onClick={() => setRestoreDialog(null)}>取消</button>
+              <button type="button" className="btn primary" disabled={restoreDialog.busy} onClick={() => void confirmRestoreTurn()}>
+                {restoreDialog.busy ? "正在回退…" : "确认回退"}
+              </button>
+            </>
+          }
+        >
+          <div className="chat-restore-options">
+            <p style={{ margin: "0 0 4px", fontSize: 12.5, color: "var(--ink-2)" }}>
+              回退后，该轮及之后的对话将被清理，该轮用户指令会自动放回输入框供您重新编辑发送：
+            </p>
+            <button
+              type="button"
+              className={`chat-restore-choice ${!restoreDialog.restoreFiles ? "selected" : ""}`}
+              onClick={() => setRestoreDialog(prev => prev ? { ...prev, restoreFiles: false } : null)}
+            >
+              <Icon name="message" size={16} />
+              <div>
+                <b>仅回退对话上下文</b>
+                <small>只截断该轮及之后的聊天记录，完整保留工作目录中现有的代码文件修改。</small>
+              </div>
+            </button>
+            <button
+              type="button"
+              className={`chat-restore-choice ${restoreDialog.restoreFiles ? "selected" : ""}`}
+              disabled={!restoreDialog.checkpoint && checkpoints.length === 0}
+              onClick={() => setRestoreDialog(prev => prev ? { ...prev, restoreFiles: true } : null)}
+            >
+              <Icon name="undo" size={16} />
+              <div>
+                <b>同时回退对话与工作区代码文件</b>
+                <small>
+                  {restoreDialog.checkpoint || checkpoints.length > 0
+                    ? "将工作区代码文件恢复到该轮发送前的 Git 快照（执行前会自动创建一份保护备份快照）。"
+                    : "当前会话暂无可用的 Git 代码检查点，仅支持回退对话。"}
+                </small>
+              </div>
+            </button>
+          </div>
+        </Modal>
+      )}
       <StatsBar data={statsData} />
       {!currentApproval && worktreeCreationFailed && <div className="chat-workspace-feedback" role="alert">
         Worktree 创建失败，草稿已保留。可重试，或切回本地。

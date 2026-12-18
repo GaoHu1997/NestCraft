@@ -4,7 +4,11 @@
 //! - Node 类插件直接复用软件内置私有 Node 24（若本机已安装 Node 也可兜底）
 //! - 严格只做静态分析，不启动或编译用户项目。
 
-use super::registry::{spec_by_id, LspPluginSpec, LSP_PLUGINS};
+use super::config::{
+    evaluate_plugin_config, inspect_plugin_config, load_stored_config, normalize_clean_path_str,
+    prepare_effective_maven_settings, probe_java_binary_version, resolve_jdk_paths,
+};
+use super::registry::{spec_by_id, LspLaunchSettingsContext, LspPluginSpec, LSP_PLUGINS};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,12 +33,17 @@ pub struct LspPluginRuntimeState {
     pub id: String,
     pub installed: bool,
     pub managed: bool,
-    pub phase: String, // ready | missing | downloading | extracting | error
+    pub phase: String, // ready | needs_config | missing | downloading | extracting | error
     pub version: String,
     pub dir: String,
     pub env_summary: String,
     pub error: String,
     pub progress: Option<LspInstallProgress>,
+    pub configurable: bool,
+    pub requires_config: bool,
+    pub configured: bool,
+    pub config_valid: bool,
+    pub config_summary: String,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +52,7 @@ pub struct ResolvedLaunch {
     pub args: Vec<String>,
     pub extra_env: Vec<(String, String)>,
     pub managed_dir: PathBuf,
+    pub settings_ctx: LspLaunchSettingsContext,
 }
 
 #[derive(Default)]
@@ -75,6 +85,23 @@ pub fn lsp_cache_dir(root_hash: &str, plugin_id: &str) -> Result<PathBuf, String
         .join(plugin_id);
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建 LSP 私有缓存目录失败：{e}"))?;
     Ok(dir)
+}
+
+/// 配置变更或卸载插件时清理该插件的旧工作空间索引缓存（例如 JDT.LS `-data` 中的旧 Maven classpath）。
+pub fn clear_plugin_caches(plugin_id: &str) {
+    let Ok(root) = crate::storage_layout::root() else {
+        return;
+    };
+    let cache_root = root.join("cache").join("lsp");
+    let Ok(entries) = std::fs::read_dir(&cache_root) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let target = ent.path().join(plugin_id);
+        if target.is_dir() {
+            let _ = std::fs::remove_dir_all(&target);
+        }
+    }
 }
 
 /// 探测应用私有 Node 或本机 Node/npm，供 TS/Vue/Python/HTML 插件零负担复用。
@@ -165,14 +192,88 @@ fn find_first_matching_file(dir: &Path, predicate: &dyn Fn(&str) -> bool) -> Opt
     None
 }
 
-/// 解析某个语言插件当前可用的启动命令（受管优先，本机 PATH 可复用探测）。
-pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<ResolvedLaunch, String> {
-    let dir = plugin_dir(plugin_id)?;
+/// 判断插件安装包本体是否已经落盘就绪（与用户是否已完成参数配置解耦）。
+pub fn is_plugin_binary_installed(plugin_id: &str, dir: &Path) -> (bool, bool) {
     match plugin_id {
         "lsp-java" => {
-            let java = detect_java_binary(&dir).ok_or_else(|| {
-                "未检测到 JDK 17+ 或受管 JRE，请在「设置 → 插件」完成 Java 语言分析插件安装".to_string()
-            })?;
+            let managed_jar = find_first_matching_file(&dir.join("plugins"), &|name| {
+                name.starts_with("org.eclipse.equinox.launcher_") && name.ends_with(".jar")
+            });
+            if managed_jar.is_some() {
+                return (true, true);
+            }
+            if find_on_path(if cfg!(windows) { "jdtls.bat" } else { "jdtls" }).is_some() {
+                return (true, false);
+            }
+            (false, true)
+        }
+        "lsp-dotnet" => {
+            let exe = if cfg!(windows) { "csharp-ls.exe" } else { "csharp-ls" };
+            if dir.join("bin").join(exe).is_file() {
+                (true, true)
+            } else if find_on_path(exe).is_some() {
+                (true, false)
+            } else {
+                (false, true)
+            }
+        }
+        "lsp-web-ts" => {
+            if dir
+                .join("node_modules/@vtsls/language-server/bin/vtsls.js")
+                .is_file()
+            {
+                (true, true)
+            } else if find_on_path(if cfg!(windows) { "vtsls.cmd" } else { "vtsls" }).is_some() {
+                (true, false)
+            } else {
+                (false, true)
+            }
+        }
+        "lsp-python" => {
+            if dir
+                .join("node_modules/basedpyright/langserver.index.js")
+                .is_file()
+            {
+                (true, true)
+            } else if find_on_path(if cfg!(windows) {
+                "basedpyright-langserver.exe"
+            } else {
+                "basedpyright-langserver"
+            })
+            .is_some()
+            {
+                (true, false)
+            } else {
+                (false, true)
+            }
+        }
+        "lsp-web-markup" => (
+            dir.join("node_modules/vscode-langservers-extracted/bin/vscode-html-language-server")
+                .is_file(),
+            true,
+        ),
+        "lsp-clangd" => {
+            let exe = if cfg!(windows) { "clangd.exe" } else { "clangd" };
+            if find_clangd_in(dir).is_some() {
+                (true, true)
+            } else if find_on_path(exe).is_some() {
+                (true, false)
+            } else {
+                (false, true)
+            }
+        }
+        _ => (false, true),
+    }
+}
+
+/// 解析某个语言插件当前可用的启动命令（受管优先，本机 PATH 可复用探测）。
+pub fn resolve_launch(
+    plugin_id: &str,
+    workspace_cache: &Path,
+) -> Result<ResolvedLaunch, (String, String)> {
+    let dir = plugin_dir(plugin_id).map_err(|e| ("uninstalled".to_string(), e))?;
+    match plugin_id {
+        "lsp-java" => {
             let launcher = find_first_matching_file(&dir.join("plugins"), &|name| {
                 name.starts_with("org.eclipse.equinox.launcher_") && name.ends_with(".jar")
             })
@@ -180,8 +281,78 @@ pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<Resolve
                 find_on_path(if cfg!(windows) { "jdtls.bat" } else { "jdtls" })
             });
             let Some(launcher_path) = launcher else {
-                return Err("Java 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into());
+                return Err((
+                    "uninstalled".into(),
+                    "Java 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into(),
+                ));
             };
+
+            // CR-170：严格使用用户显式保存的 JDK 17+ 与 Maven 路径配置，绝不暗中回退默认 ~/.m2
+            let stored = load_stored_config("lsp-java");
+            let cfg_eval = evaluate_plugin_config("lsp-java", &stored);
+            if !cfg_eval.configured || !cfg_eval.valid {
+                let detail = if !cfg_eval.configured {
+                    "Java 语言插件尚未配置 JDK 17+ 与 Maven 仓库路径（不使用默认 .m2），请点击「配置」完成设置".to_string()
+                } else {
+                    let first_err = cfg_eval
+                        .errors
+                        .values()
+                        .next()
+                        .cloned()
+                        .unwrap_or_else(|| cfg_eval.summary.clone());
+                    format!("Java 语言插件配置无效：{first_err}")
+                };
+                return Err(("needs_config".into(), detail));
+            }
+
+            let jdk_raw = stored
+                .values
+                .get("jdkHome")
+                .cloned()
+                .unwrap_or_default();
+            let (jdk_home, java) = resolve_jdk_paths(&jdk_raw).ok_or_else(|| {
+                (
+                    "needs_config".to_string(),
+                    "配置的 JDK 目录无效，请在「设置 → 插件 → Java → 配置」重新指定 JDK 17+ 主目录".to_string(),
+                )
+            })?;
+            let jdk_major = probe_java_binary_version(&java)
+                .ok()
+                .map(|(m, _)| m)
+                .unwrap_or(21);
+
+            let (effective_user_settings, global_settings, resolved_repo) =
+                prepare_effective_maven_settings(&stored.values, workspace_cache)
+                    .map_err(|e| ("degraded".to_string(), e))?;
+
+            let gradle_user_home = stored
+                .values
+                .get("gradleUserHome")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+
+            let heap_mb = stored
+                .values
+                .get("jvmMaxHeapMb")
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .filter(|m| (512..=8192).contains(m))
+                .unwrap_or(1536);
+
+            let mut extra_env = vec![("JAVA_HOME".into(), normalize_clean_path_str(&jdk_home))];
+            if let Some(ref gh) = gradle_user_home {
+                extra_env.push(("GRADLE_USER_HOME".into(), normalize_clean_path_str(gh)));
+            }
+
+            let settings_ctx = LspLaunchSettingsContext {
+                jdk_home: Some(jdk_home),
+                jdk_major: Some(jdk_major),
+                maven_user_settings: effective_user_settings,
+                maven_global_settings: global_settings,
+                gradle_user_home,
+                ..Default::default()
+            };
+
             if launcher_path.extension().and_then(|e| e.to_str()) == Some("jar") {
                 let config_dir = dir.join(if cfg!(windows) {
                     "config_win"
@@ -190,39 +361,59 @@ pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<Resolve
                 } else {
                     "config_linux"
                 });
-                let args = vec![
+                let mut args = vec![
                     "-Declipse.application=org.eclipse.jdt.ls.core.id1".into(),
                     "-Dosgi.bundles.defaultStartLevel=4".into(),
                     "-Declipse.product=org.eclipse.jdt.ls.core.product".into(),
                     "-Dlog.level=ERROR".into(),
-                    "-Xmx1G".into(),
+                    "-Dfile.encoding=UTF-8".into(),
+                    format!("-Xmx{heap_mb}M"),
+                ];
+                if let Some(ref repo) = resolved_repo {
+                    args.push(format!(
+                        "-Dmaven.repo.local={}",
+                        normalize_clean_path_str(repo)
+                    ));
+                }
+                args.extend([
                     "--add-modules=ALL-SYSTEM".into(),
                     "--add-opens".into(),
                     "java.base/java.util=ALL-UNNAMED".into(),
                     "--add-opens".into(),
                     "java.base/java.lang=ALL-UNNAMED".into(),
+                    "--add-opens".into(),
+                    "java.base/java.nio=ALL-UNNAMED".into(),
                     "-jar".into(),
                     launcher_path.to_string_lossy().into_owned(),
                     "-configuration".into(),
                     config_dir.to_string_lossy().into_owned(),
                     "-data".into(),
                     workspace_cache.to_string_lossy().into_owned(),
-                ];
+                ]);
                 return Ok(ResolvedLaunch {
                     program: java.to_string_lossy().into_owned(),
                     args,
-                    extra_env: vec![],
+                    extra_env,
                     managed_dir: dir,
+                    settings_ctx,
                 });
+            }
+            let mut args = vec![
+                "-data".into(),
+                workspace_cache.to_string_lossy().into_owned(),
+            ];
+            if let Some(ref repo) = resolved_repo {
+                args.push(format!(
+                    "--jvm-arg=-Dmaven.repo.local={}",
+                    normalize_clean_path_str(repo)
+                ));
             }
             Ok(ResolvedLaunch {
                 program: launcher_path.to_string_lossy().into_owned(),
-                args: vec![
-                    "-data".into(),
-                    workspace_cache.to_string_lossy().into_owned(),
-                ],
-                extra_env: vec![],
+                args,
+                extra_env,
                 managed_dir: dir,
+                settings_ctx,
             })
         }
         "lsp-dotnet" => {
@@ -233,18 +424,34 @@ pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<Resolve
             } else if let Some(sys) = find_on_path(exe_name) {
                 sys
             } else {
-                return Err(".NET / C# 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into());
+                return Err((
+                    "uninstalled".into(),
+                    ".NET / C# 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into(),
+                ));
             };
+            let stored = load_stored_config("lsp-dotnet");
+            let cfg_eval = evaluate_plugin_config("lsp-dotnet", &stored);
+            if !cfg_eval.valid {
+                return Err(("needs_config".into(), cfg_eval.summary));
+            }
+            let mut extra_env = vec![("DOTNET_CLI_TELEMETRY_OPTOUT".into(), "1".into())];
+            if let Some(dr) = stored.values.get("dotnetRoot").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                extra_env.push(("DOTNET_ROOT".into(), dr.to_string()));
+            }
+            if let Some(np) = stored.values.get("nugetPackagesDir").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                extra_env.push(("NUGET_PACKAGES".into(), np.to_string()));
+            }
             Ok(ResolvedLaunch {
                 program: bin.to_string_lossy().into_owned(),
                 args: vec![],
-                extra_env: vec![("DOTNET_CLI_TELEMETRY_OPTOUT".into(), "1".into())],
+                extra_env,
                 managed_dir: dir,
+                settings_ctx: LspLaunchSettingsContext::default(),
             })
         }
         "lsp-web-ts" => {
             let node = detect_node_binary()
-                .ok_or_else(|| "未找到应用私有 Node 运行时，无法启动 TS/JS/Vue 静态分析".to_string())?;
+                .ok_or_else(|| ("degraded".to_string(), "未找到应用私有 Node 运行时，无法启动 TS/JS/Vue 静态分析".to_string()))?;
             let entry = dir.join("node_modules/@vtsls/language-server/bin/vtsls.js");
             if entry.is_file() {
                 return Ok(ResolvedLaunch {
@@ -252,6 +459,7 @@ pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<Resolve
                     args: vec![entry.to_string_lossy().into_owned(), "--stdio".into()],
                     extra_env: vec![],
                     managed_dir: dir,
+                    settings_ctx: LspLaunchSettingsContext::default(),
                 });
             }
             if let Some(sys) = find_on_path(if cfg!(windows) { "vtsls.cmd" } else { "vtsls" }) {
@@ -260,13 +468,40 @@ pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<Resolve
                     args: vec!["--stdio".into()],
                     extra_env: vec![],
                     managed_dir: dir,
+                    settings_ctx: LspLaunchSettingsContext::default(),
                 });
             }
-            Err("TS / JS / Vue 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into())
+            Err((
+                "uninstalled".into(),
+                "TS / JS / Vue 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into(),
+            ))
         }
         "lsp-python" => {
             let node = detect_node_binary()
-                .ok_or_else(|| "未找到应用私有 Node 运行时，无法启动 Python 静态分析".to_string())?;
+                .ok_or_else(|| ("degraded".to_string(), "未找到应用私有 Node 运行时，无法启动 Python 静态分析".to_string()))?;
+            let stored = load_stored_config("lsp-python");
+            let cfg_eval = evaluate_plugin_config("lsp-python", &stored);
+            if !cfg_eval.valid {
+                return Err(("needs_config".into(), cfg_eval.summary));
+            }
+            let settings_ctx = LspLaunchSettingsContext {
+                python_path: stored
+                    .values
+                    .get("pythonPath")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                python_extra_paths: stored
+                    .values
+                    .get("extraPaths")
+                    .map(|s| {
+                        s.split([';', '\n'])
+                            .map(|item| item.trim().to_string())
+                            .filter(|item| !item.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
             let entry = dir.join("node_modules/basedpyright/langserver.index.js");
             if entry.is_file() {
                 return Ok(ResolvedLaunch {
@@ -274,6 +509,7 @@ pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<Resolve
                     args: vec![entry.to_string_lossy().into_owned(), "--stdio".into()],
                     extra_env: vec![],
                     managed_dir: dir,
+                    settings_ctx,
                 });
             }
             if let Some(sys) = find_on_path(if cfg!(windows) {
@@ -286,13 +522,17 @@ pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<Resolve
                     args: vec!["--stdio".into()],
                     extra_env: vec![],
                     managed_dir: dir,
+                    settings_ctx,
                 });
             }
-            Err("Python 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into())
+            Err((
+                "uninstalled".into(),
+                "Python 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into(),
+            ))
         }
         "lsp-web-markup" => {
             let node = detect_node_binary()
-                .ok_or_else(|| "未找到应用私有 Node 运行时，无法启动 HTML/CSS 静态分析".to_string())?;
+                .ok_or_else(|| ("degraded".to_string(), "未找到应用私有 Node 运行时，无法启动 HTML/CSS 静态分析".to_string()))?;
             let entry = dir
                 .join("node_modules/vscode-langservers-extracted/bin/vscode-html-language-server");
             if entry.is_file() {
@@ -301,28 +541,58 @@ pub fn resolve_launch(plugin_id: &str, workspace_cache: &Path) -> Result<Resolve
                     args: vec![entry.to_string_lossy().into_owned(), "--stdio".into()],
                     extra_env: vec![],
                     managed_dir: dir,
+                    settings_ctx: LspLaunchSettingsContext::default(),
                 });
             }
-            Err("HTML / CSS 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into())
+            Err((
+                "uninstalled".into(),
+                "HTML / CSS 语言分析插件尚未安装，请在「设置 → 插件」一键安装".into(),
+            ))
         }
         "lsp-clangd" => {
             let exe_name = if cfg!(windows) { "clangd.exe" } else { "clangd" };
             let managed_bin = find_clangd_in(&dir);
             let bin = managed_bin.or_else(|| find_on_path(exe_name)).ok_or_else(|| {
-                "C / C++ 语言分析插件 (clangd) 尚未安装，请在「设置 → 插件」一键安装".to_string()
+                (
+                    "uninstalled".to_string(),
+                    "C / C++ 语言分析插件 (clangd) 尚未安装，请在「设置 → 插件」一键安装".to_string(),
+                )
             })?;
+            let stored = load_stored_config("lsp-clangd");
+            let cfg_eval = evaluate_plugin_config("lsp-clangd", &stored);
+            if !cfg_eval.valid {
+                return Err(("needs_config".into(), cfg_eval.summary));
+            }
+            let mut args = vec![
+                "--background-index".into(),
+                "--header-insertion=never".into(),
+                "--clang-tidy=false".into(),
+            ];
+            if let Some(cd) = stored
+                .values
+                .get("compileCommandsDir")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                args.push(format!("--compile-commands-dir={cd}"));
+            }
+            if let Some(qd) = stored
+                .values
+                .get("queryDriver")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                args.push(format!("--query-driver={qd}"));
+            }
             Ok(ResolvedLaunch {
                 program: bin.to_string_lossy().into_owned(),
-                args: vec![
-                    "--background-index".into(),
-                    "--header-insertion=never".into(),
-                    "--clang-tidy=false".into(),
-                ],
+                args,
                 extra_env: vec![],
                 managed_dir: dir,
+                settings_ctx: LspLaunchSettingsContext::default(),
             })
         }
-        _ => Err(format!("不支持的语言插件：{plugin_id}")),
+        _ => Err(("unsupported".into(), format!("不支持的语言插件：{plugin_id}"))),
     }
 }
 
@@ -343,15 +613,13 @@ fn find_clangd_in(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn env_summary_for(spec: &LspPluginSpec, dir: &Path) -> String {
+fn env_summary_for(spec: &LspPluginSpec, _dir: &Path, cfg_summary: &str) -> String {
     match spec.id {
-        "lsp-java" => match detect_java_binary(dir) {
-            Some(p) if p.starts_with(dir) => "使用插件受管精简 JRE（纯静态分析，绝不运行用户项目）".into(),
-            Some(p) => format!("已检测到本机 Java（{}），仅用于驱动静态分析引擎", p.display()),
-            None => "未检测到本机 JDK，安装时可按需补齐受管精简 JRE".into(),
-        },
+        "lsp-java" => cfg_summary.to_string(),
         "lsp-dotnet" => {
-            if find_on_path(if cfg!(windows) { "dotnet.exe" } else { "dotnet" }).is_some() {
+            if !cfg_summary.is_empty() && !cfg_summary.starts_with("可选") {
+                cfg_summary.to_string()
+            } else if find_on_path(if cfg!(windows) { "dotnet.exe" } else { "dotnet" }).is_some() {
                 "已检测到本机 .NET CLI，仅作静态元数据与反编译读取".into()
             } else {
                 "支持受管 csharp-ls 静态分析，不执行 dotnet run".into()
@@ -369,13 +637,11 @@ fn env_summary_for(spec: &LspPluginSpec, dir: &Path) -> String {
 pub fn inspect_plugin_state(plugin_id: &str) -> Result<LspPluginRuntimeState, String> {
     let spec = spec_by_id(plugin_id).ok_or_else(|| format!("未知语言分析插件：{plugin_id}"))?;
     let dir = plugin_dir(plugin_id)?;
-    let dummy_cache = dir.join(".probe");
-    let resolved = resolve_launch(plugin_id, &dummy_cache);
-    let installed = resolved.is_ok();
-    let managed = resolved
-        .as_ref()
-        .map(|r| Path::new(&r.program).starts_with(&dir) || dir.join("node_modules").exists() || dir.join("plugins").exists())
-        .unwrap_or(true);
+    let (installed, managed) = is_plugin_binary_installed(plugin_id, &dir);
+    let cfg = inspect_plugin_config(plugin_id);
+    let needs_cfg = installed
+        && ((cfg.requires_config && !cfg.configured)
+            || (cfg.configurable && cfg.configured && !cfg.valid));
 
     let (active_phase, progress, err) = tracker()
         .lock()
@@ -385,6 +651,8 @@ pub fn inspect_plugin_state(plugin_id: &str) -> Result<LspPluginRuntimeState, St
 
     let phase = if !active_phase.is_empty() {
         active_phase
+    } else if needs_cfg {
+        "needs_config".into()
     } else if installed {
         "ready".into()
     } else {
@@ -398,9 +666,14 @@ pub fn inspect_plugin_state(plugin_id: &str) -> Result<LspPluginRuntimeState, St
         phase,
         version: spec.version.to_string(),
         dir: dir.to_string_lossy().to_string(),
-        env_summary: env_summary_for(spec, &dir),
+        env_summary: env_summary_for(spec, &dir, &cfg.summary),
         error: err,
         progress,
+        configurable: cfg.configurable,
+        requires_config: cfg.requires_config,
+        configured: cfg.configured,
+        config_valid: cfg.valid,
+        config_summary: cfg.summary,
     })
 }
 
@@ -731,6 +1004,7 @@ fn extract_zip_safely(zip_path: &Path, dest: &Path) -> Result<(), String> {
 pub async fn remove_plugin(plugin_id: String) -> Result<(), String> {
     let dir = plugin_dir(&plugin_id)?;
     let root = lsp_plugins_root()?;
+    clear_plugin_caches(&plugin_id);
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         if !dir.exists() {
             return Ok(());

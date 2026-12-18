@@ -2,7 +2,18 @@
 //! 强约束：纯静态分析、绝不自动执行用户项目构建脚本或启动用户项目运行时。
 
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default)]
+pub struct LspLaunchSettingsContext {
+    pub jdk_home: Option<PathBuf>,
+    pub jdk_major: Option<u32>,
+    pub maven_user_settings: Option<PathBuf>,
+    pub maven_global_settings: Option<PathBuf>,
+    pub gradle_user_home: Option<PathBuf>,
+    pub python_path: Option<String>,
+    pub python_extra_paths: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,30 +179,88 @@ pub fn language_id_for_path(path_or_uri: &str) -> &'static str {
 }
 
 /// 静态只读初始化选项：强制禁止自动构建脚本执行，仅读取离线依赖缓存与元数据。
-pub fn initialization_options(plugin_id: &str, managed_dir: &Path) -> serde_json::Value {
+pub fn workspace_settings(
+    plugin_id: &str,
+    managed_dir: &Path,
+    ctx: &LspLaunchSettingsContext,
+) -> serde_json::Value {
     match plugin_id {
-        "lsp-java" => serde_json::json!({
-            "bundles": [],
-            "settings": {
-                "java": {
-                    "autobuild": { "enabled": false },
-                    "import": {
-                        "gradle": {
-                            "enabled": true,
-                            "offline": { "enabled": true },
-                            "wrapper": { "enabled": false }
-                        },
-                        "maven": {
-                            "enabled": true,
-                            "offline": { "enabled": true }
-                        }
-                    },
-                    "maven": { "downloadSources": false },
-                    "contentProvider": { "preferred": "fernflower" },
-                    "eclipse": { "downloadSources": false }
-                }
+        "lsp-java" => {
+            let user_settings = ctx
+                .maven_user_settings
+                .as_ref()
+                .map(|p| super::external::strip_windows_verbatim(p).to_string_lossy().to_string());
+            let global_settings = ctx
+                .maven_global_settings
+                .as_ref()
+                .map(|p| super::external::strip_windows_verbatim(p).to_string_lossy().to_string());
+            let gradle_home = ctx
+                .gradle_user_home
+                .as_ref()
+                .map(|p| super::external::strip_windows_verbatim(p).to_string_lossy().to_string());
+
+            let mut maven_cfg = serde_json::Map::new();
+            if let Some(us) = user_settings {
+                maven_cfg.insert("userSettings".into(), serde_json::Value::String(us));
             }
-        }),
+            if let Some(gs) = global_settings {
+                maven_cfg.insert("globalSettings".into(), serde_json::Value::String(gs));
+            }
+
+            let mut config_obj = serde_json::Map::new();
+            config_obj.insert("maven".into(), serde_json::Value::Object(maven_cfg));
+            if let Some(ref jh) = ctx.jdk_home {
+                let clean_jh = super::external::strip_windows_verbatim(jh)
+                    .to_string_lossy()
+                    .to_string();
+                let se_ver = match ctx.jdk_major.unwrap_or(21) {
+                    m if m >= 21 => "JavaSE-21".to_string(),
+                    17..=20 => format!("JavaSE-{}", ctx.jdk_major.unwrap_or(17)),
+                    _ => "JavaSE-17".to_string(),
+                };
+                config_obj.insert(
+                    "runtimes".into(),
+                    serde_json::json!([{
+                        "name": se_ver,
+                        "path": clean_jh,
+                        "default": true
+                    }]),
+                );
+            }
+
+            let mut gradle_obj = serde_json::json!({
+                "enabled": gradle_home.is_some(),
+                "offline": { "enabled": true },
+                "wrapper": { "enabled": false }
+            });
+            if let Some(gh) = gradle_home {
+                gradle_obj["user"] = serde_json::json!({ "home": gh });
+            }
+
+            let mut java_obj = serde_json::json!({
+                // JDT 内部内存静态 AST / Classpath 索引模型必须开启以解析跨模块与本地仓库 JAR 注解/工具类；
+                // 下方强制 maven/gradle 全离线且禁用 wrapper，绝不调用外部构建脚本或运行任何用户代码。
+                "autobuild": { "enabled": true },
+                "import": {
+                    "gradle": gradle_obj,
+                    "maven": {
+                        "enabled": true,
+                        "offline": { "enabled": true }
+                    }
+                },
+                "configuration": serde_json::Value::Object(config_obj),
+                "maven": { "downloadSources": false },
+                "contentProvider": { "preferred": "fernflower" },
+                "eclipse": { "downloadSources": false }
+            });
+            if let Some(ref jh) = ctx.jdk_home {
+                let clean_jh = super::external::strip_windows_verbatim(jh)
+                    .to_string_lossy()
+                    .to_string();
+                java_obj["jdt"] = serde_json::json!({ "ls": { "java": { "home": clean_jh } } });
+            }
+            serde_json::json!({ "java": java_obj })
+        }
         "lsp-web-ts" => {
             let vue_plugin_dir = managed_dir.join("node_modules/@vue/language-server");
             let mut global_plugins = Vec::new();
@@ -214,21 +283,48 @@ pub fn initialization_options(plugin_id: &str, managed_dir: &Path) -> serde_json
                 }
             })
         }
-        "lsp-python" => serde_json::json!({
-            "basedpyright": {
-                "analysis": {
-                    "autoSearchPaths": true,
-                    "useLibraryCodeForTypes": true,
-                    "diagnosticMode": "openFilesOnly"
-                }
+        "lsp-python" => {
+            let mut analysis = serde_json::json!({
+                "autoSearchPaths": true,
+                "useLibraryCodeForTypes": true,
+                "diagnosticMode": "openFilesOnly"
+            });
+            if !ctx.python_extra_paths.is_empty() {
+                analysis["extraPaths"] = serde_json::json!(ctx.python_extra_paths);
             }
-        }),
+            let mut root = serde_json::json!({
+                "basedpyright": { "analysis": analysis }
+            });
+            if let Some(ref pp) = ctx.python_path {
+                root["python"] = serde_json::json!({ "pythonPath": pp });
+            }
+            root
+        }
         "lsp-dotnet" => serde_json::json!({
             "csharp": {
                 "metadata": { "decompile": true }
             }
         }),
         _ => serde_json::json!({}),
+    }
+}
+
+pub fn initialization_options(
+    plugin_id: &str,
+    managed_dir: &Path,
+    ctx: &LspLaunchSettingsContext,
+) -> serde_json::Value {
+    let ws = workspace_settings(plugin_id, managed_dir, ctx);
+    match plugin_id {
+        "lsp-java" => serde_json::json!({
+            "bundles": [],
+            "settings": ws,
+            "extendedClientCapabilities": {
+                "classFileContentsSupport": true,
+                "progressReportProvider": true
+            }
+        }),
+        _ => ws,
     }
 }
 
@@ -254,11 +350,27 @@ mod tests {
     }
 
     #[test]
-    fn java_init_options_disable_autobuild_and_online_fetch() {
-        let opts = initialization_options("lsp-java", Path::new("."));
-        assert_eq!(opts["settings"]["java"]["autobuild"]["enabled"], false);
+    fn java_init_options_inject_custom_maven_and_keep_strict_offline() {
+        let ctx = LspLaunchSettingsContext {
+            jdk_home: Some(PathBuf::from("D:/Java/jdk-21")),
+            jdk_major: Some(21),
+            maven_user_settings: Some(PathBuf::from("D:/maven/nestcraft-maven-settings.xml")),
+            maven_global_settings: Some(PathBuf::from("D:/apache-maven/conf/settings.xml")),
+            gradle_user_home: None,
+            ..Default::default()
+        };
+        let opts = initialization_options("lsp-java", Path::new("."), &ctx);
+        assert_eq!(opts["settings"]["java"]["autobuild"]["enabled"], true);
         assert_eq!(opts["settings"]["java"]["import"]["maven"]["offline"]["enabled"], true);
         assert_eq!(opts["settings"]["java"]["import"]["gradle"]["wrapper"]["enabled"], false);
         assert_eq!(opts["settings"]["java"]["maven"]["downloadSources"], false);
+        assert_eq!(
+            opts["settings"]["java"]["configuration"]["maven"]["userSettings"],
+            "D:/maven/nestcraft-maven-settings.xml"
+        );
+        assert_eq!(
+            opts["settings"]["java"]["configuration"]["runtimes"][0]["name"],
+            "JavaSE-21"
+        );
     }
 }

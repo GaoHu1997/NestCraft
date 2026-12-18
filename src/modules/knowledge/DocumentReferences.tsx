@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import type { Nodes } from 'mdast';
-import { kbFileInfo, kbReadFile } from '@/api';
+import { kbReadFile } from '@/api';
 import { kbLinksBacklinks, type Backlink } from '@/api/knowledge-links';
 import { errorText } from './knowledgeWorkspace';
 
@@ -69,9 +69,10 @@ export function DocumentReferences({ libraryId, noteId, visible, revision, onOpe
   useEffect(() => {
     if (!visible) return;
     let alive = true;
+    let enrichTimer: number | null = null;
     setResult(null);
     kbLinksBacklinks(libraryId, noteId)
-      .then(async rows => {
+      .then(rows => {
         if (!alive) return;
         setResult({ identity, rows });
         const sources = new Map<string, { row: Backlink; index: number }[]>();
@@ -81,26 +82,31 @@ export function DocumentReferences({ libraryId, noteId, visible, revision, onOpe
           if (group) group.push({ row, index });
           else if (sources.size < SOURCE_COUNT) sources.set(row.sourceNoteId, [{ row, index }]);
         });
-        const sections: Record<number, string> = {};
-        for (const [sourceId, group] of sources) {
-          if (!alive) return;
-          try {
-            const path = group[0].row.sourcePath;
-            const meta = await kbFileInfo(libraryId, sourceId);
+        if (sources.size === 0) return;
+        // CR-165：延迟 300ms 低优补全反向引用所在章节标题，并直接单次调 kbReadFile（砍掉一半冗余 kbFileInfo），
+        // 避免刚点开 Markdown 时立即占满前台 I/O 信号量阻塞图片或快速切页。
+        enrichTimer = window.setTimeout(() => {
+          void (async () => {
+            const sections: Record<number, string> = {};
+            for (const [sourceId, group] of sources) {
+              if (!alive) return;
+              try {
+                const path = group[0].row.sourcePath;
+                const file = await kbReadFile(libraryId, sourceId);
+                if (!alive) return;
+                if (file.info.noteId !== sourceId || file.info.relativeUri !== path || file.info.kind !== 'markdown' || file.info.sizeBytes > SOURCE_BYTES || typeof file.text !== 'string') continue;
+                sourceLocations(file.text, group.map(item => item.row)).forEach((section, index) => {
+                  if (section) sections[group[index].index] = section;
+                });
+              } catch { /* The source path is still usable when optional enrichment fails. */ }
+            }
             if (!alive) return;
-            if (meta.relativeUri !== path || meta.kind !== 'markdown' || meta.sizeBytes > SOURCE_BYTES) continue;
-            const file = await kbReadFile(libraryId, sourceId);
-            if (!alive) return;
-            if (file.info.noteId !== sourceId || file.info.relativeUri !== path || file.info.sizeBytes > SOURCE_BYTES || typeof file.text !== 'string') continue;
-            sourceLocations(file.text, group.map(item => item.row)).forEach((section, index) => {
-              if (section) sections[group[index].index] = section;
-            });
-          } catch { /* The source path is still usable when optional enrichment fails. */ }
-        }
-        if (alive) setResult({ identity, rows, sections });
+            if (Object.keys(sections).length > 0) setResult({ identity, rows, sections });
+          })();
+        }, 300);
       })
       .catch(error => { if (alive) setResult({ identity, rows: [], error: errorText(error) }); });
-    return () => { alive = false; };
+    return () => { alive = false; if (enrichTimer !== null) window.clearTimeout(enrichTimer); };
   }, [libraryId, noteId, identity, visible, attempt]);
   const current = result?.identity === identity ? result : null;
   return <section className="kw-references-card" aria-label="引用本文" aria-busy={!current}>

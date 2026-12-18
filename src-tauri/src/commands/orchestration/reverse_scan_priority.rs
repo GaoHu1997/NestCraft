@@ -165,7 +165,7 @@ pub(super) fn prioritize(
     let start = start_config(&detail.definition);
     if !detail.definition.is_reverse()
         || start["templateRef"] != "reverse"
-        || start["templateVersion"] != 5
+        || !matches!(start["templateVersion"].as_u64(), Some(5..=99))
         || start["reverseTransport"] != "frozen-facts-v1"
         || start["reverseMode"] != "augment-existing"
         || snapshots["__reverseMode"] != "augment-existing"
@@ -400,5 +400,64 @@ mod tests {
         .unwrap();
         std::fs::write(root.join(&receipt.path), "modified").unwrap();
         assert_eq!(ordered(), initial);
+    }
+
+    #[test]
+    fn reverse_v6_inherits_cross_run_unresolved_priority() {
+        let project = Project::new();
+        let root = &project.0;
+        let previous = snapshots(root, "old");
+        let current = snapshots(root, "new");
+        let mut v6_detail = detail("augment-existing");
+        v6_detail.definition.nodes[0].config["templateVersion"] = json!(6);
+        let mut rows = Vec::new();
+        for (path, offset) in [
+            ("a.rs", 4),
+            ("b.rs", 2),
+            ("e.rs", 0),
+            ("c.rs", 0),
+            ("d.rs", 4),
+        ] {
+            let mut row =
+                json!({"path":path,"status":"unresolved","reason":"待查","evidenceRefs":[]});
+            if offset != 0 {
+                let mut receipt = json!({"path":path,"sourceHash":previous["__reverseSources"][path]["hash"],
+                    "snapshotId":"old","manifestHash":store::hash("old"),"domainId":"b01","byteOffset":offset});
+                receipt["receiptId"] = json!(store::hash(receipt.to_string()));
+                row["windowProgress"] = receipt;
+                if offset == 4 {
+                    row["status"] = json!("checked");
+                }
+            }
+            rows.push(row);
+        }
+        let output = json!({"kind":"surface_inventory","schemaVersion":1,"snapshotId":"old",
+            "manifestHash":store::hash("old"),"checkedPaths":rows,"surfaces":[],
+            "evidenceRefs":[],"unknowns":["待查"],"omissions":[]})
+        .to_string();
+        let receipt = files::handoff(root, "previous-v6", &output).unwrap();
+        let artifact =
+            json!({"port":"surface_inventory:v1","handoff":receipt,"scanBatch":{"sealed":["b01"]}});
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("
+            CREATE TABLE project(id TEXT, type TEXT, rootUri TEXT);
+            CREATE TABLE orchestration_authorization(projectId TEXT, rootUri TEXT, updatedAt INTEGER, enabled INTEGER);
+            CREATE TABLE orchestration_version_access(projectId TEXT, versionId TEXT, rootUri TEXT);
+            CREATE TABLE orchestration_flow_version(id TEXT, projectId TEXT, flowId TEXT, definitionHash TEXT, definitionJson TEXT);
+            CREATE TABLE orchestration_run(id TEXT, projectId TEXT, flowId TEXT, versionId TEXT, createdAt INTEGER, inputSnapshotsJson TEXT);
+            CREATE TABLE orchestration_node_run(projectId TEXT, runId TEXT, nodeId TEXT, status TEXT, attempt INTEGER, endedAt INTEGER, outputText TEXT, artifactJson TEXT);
+            INSERT INTO orchestration_flow_version VALUES('old-version','project','flow','same','{}'), ('current-version','project','flow','same','{}');
+            INSERT INTO orchestration_run VALUES('current','project','flow','current-version',200,'{}');
+        ").unwrap();
+        conn.execute("INSERT INTO project VALUES('project','code',?1)", [root.to_str().unwrap()]).unwrap();
+        conn.execute("INSERT INTO orchestration_authorization VALUES('project',?1,1,1)", [root.to_str().unwrap()]).unwrap();
+        conn.execute("INSERT INTO orchestration_run VALUES('previous-v6','project','flow','old-version',100,?1)", [previous.to_string()]).unwrap();
+        conn.execute("INSERT INTO orchestration_node_run VALUES('project','previous-v6','scan','succeeded',1,120,?1,?2)", params![output,artifact.to_string()]).unwrap();
+        let mut ordered = plan(&current);
+        prioritize(&conn, &v6_detail, &current, &mut ordered).unwrap();
+        assert_eq!(
+            ordered.batches[0].paths,
+            ["d.rs", "f.rs", "e.rs", "c.rs", "b.rs", "a.rs"]
+        );
     }
 }

@@ -205,6 +205,7 @@ impl russh_sftp::server::Handler for Sftp {
         StatusCode::OpUnsupported
     }
     async fn close(&mut self, id: u32, _handle: String) -> Result<Status, StatusCode> {
+        self.read_dirs.remove(&_handle);
         Ok(status(id))
     }
     async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, StatusCode> {

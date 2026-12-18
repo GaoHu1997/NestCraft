@@ -128,8 +128,15 @@ export function ThinkingIndicator(props: { since?: number; label?: string }) {
     const cy = px / 2;
     const start = performance.now();
     let raf = 0;
+    let active = true;
 
     const draw = (time: number) => {
+      raf = 0;
+      if (!active) return;
+      // CR-165：窗口隐藏或侧栏收起隐藏时暂停 60fps 粒子动画，避免后台空耗 CPU/GPU。
+      if (document.visibilityState === "hidden" || (!reduceMotion && canvas.offsetParent === null)) {
+        return;
+      }
       const u = reduceMotion ? 0 : ((time - start) % CYCLE) / CYCLE;
       const s = reduceMotion ? 0 : scatterAt(u);
       const rot = reduceMotion ? 0 : Math.PI * 2 * 1.25 * Math.pow(u, 0.92);
@@ -149,8 +156,24 @@ export function ThinkingIndicator(props: { since?: number; label?: string }) {
       ctx.globalAlpha = 1;
       if (!reduceMotion) raf = requestAnimationFrame(draw);
     };
+    const resume = () => {
+      if (active && !raf && document.visibilityState !== "hidden") {
+        raf = requestAnimationFrame(draw);
+      }
+    };
     raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    document.addEventListener("visibilitychange", resume);
+    const visTimer = !reduceMotion ? window.setInterval(() => {
+      if (!raf && document.visibilityState !== "hidden" && canvas.offsetParent !== null) {
+        raf = requestAnimationFrame(draw);
+      }
+    }, 600) : null;
+    return () => {
+      active = false;
+      if (raf) cancelAnimationFrame(raf);
+      document.removeEventListener("visibilitychange", resume);
+      if (visTimer !== null) window.clearInterval(visTimer);
+    };
   }, [particles, px]);
 
   return (

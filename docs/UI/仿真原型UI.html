@@ -79,6 +79,17 @@
     resources['model-routing-cr161'] = 'model-routing-cr161/index.html';
     // CR-164：设置→能力管理（Skill / MCP / Tools / 搜索）统一布局重设计。
     resources['abilities-cr164'] = 'abilities-cr164/index.html';
+    // CR-166：AI 思考过程、子智能体实时活动跳转卡与侧栏优化。
+    resources['chat-thinking-cr166'] = 'chat-thinking-subagent-cr166/index.html';
+    // CR-168：设置中心跨页统一骨架与模型检测页重构。
+    resources['settings-cr168'] = 'settings-cr168/index.html';
+    // CR-169：知识库知识图谱全自动零按钮界面与自动关系连线。
+    resources['knowledge-graph-cr169'] = 'knowledge-graph-cr169/index.html';
+    // CR-173：全项目性能架构、全局统一命令面板(Ctrl+K)、AI会话检查点/变更审阅、编码区一键投喂与活动通知中心。
+    resources['global-ux-cr173'] = 'global-ux-cr171/index.html';
+    resources['global-ux-cr171'] = 'global-ux-cr171/index.html';
+    // CR-172：知识库 Markdown 流程图、数学公式与常见扩展语法解析补齐。
+    resources['knowledge-markdown-cr172'] = 'knowledge-markdown-cr172/index.html';
     // CR-143：现行任务入口统一使用通用编排，旧资源保留作历史证据。
     for (const name of ['orchestration', 'task-navigation', 'orchestration-cr136', 'reverse-template-cr136', 'orchestration-cr143', 'task-workflow-cr133']) {
       resources[name] = 'orchestration-cr143/index.html';
@@ -113,9 +124,15 @@
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
-    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141' || scene === 'settings-plugins' || scene === 'editor-lsp' || scene === 'model-routing-cr161' || scene === 'abilities-cr164') {
+    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141' || scene === 'settings-plugins' || scene === 'editor-lsp' || scene === 'model-routing-cr161' || scene === 'abilities-cr164' || scene === 'chat-thinking-cr166' || scene === 'settings-cr168' || scene === 'knowledge-graph-cr169' || scene === 'knowledge-markdown-cr172' || scene === 'global-ux-cr173' || scene === 'global-ux-cr171') {
       const query = new URLSearchParams(location.search);
-      for (const key of scene === 'chat-feedback-cr141' ? ['scene', 'theme', 'case'] : scene === 'editor-lsp' ? ['scene', 'theme', 'narrow'] : ['scene', 'theme']) {
+      for (const key of scene === 'chat-feedback-cr141' ? ['scene', 'theme', 'case'] : scene === 'editor-lsp' ? ['scene', 'theme', 'narrow'] : scene === 'knowledge-graph-cr169' ? ['scene', 'theme', 'holdSync'] : ['scene', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'memory-scopes') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['tier', 'theme']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }

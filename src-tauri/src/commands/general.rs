@@ -15,17 +15,17 @@ pub fn app_data_dir(_app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 pub fn get_setting(key: String) -> Result<Option<String>, String> {
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let mut stmt = conn
-        .prepare("SELECT value FROM setting_default WHERE scope='global' AND key=?1")
-        .map_err(|e| e.to_string())?;
-    let mut rows = stmt.query([&key]).map_err(|e| e.to_string())?;
-    if let Ok(Some(row)) = rows.next() {
-        Ok(row.get::<_, Option<String>>(0).map_err(|e| e.to_string())?)
-    } else {
-        Ok(None)
-    }
+    db::with_read_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT value FROM setting_default WHERE scope='global' AND key=?1")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([&key]).map_err(|e| e.to_string())?;
+        if let Ok(Some(row)) = rows.next() {
+            Ok(row.get::<_, Option<String>>(0).map_err(|e| e.to_string())?)
+        } else {
+            Ok(None)
+        }
+    })
 }
 
 pub const STORAGE_DATA_KEY: &str = "storage.dataDir";

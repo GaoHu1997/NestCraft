@@ -22,8 +22,10 @@ import { basicSetup } from "codemirror";
 import { oneDark } from "@codemirror/theme-one-dark";
 import * as api from "@/api";
 import { directoryPage } from "@/api/editor-performance";
+import { Icon } from "@/components/icons";
 import { Confirm, Empty, renderMarkdown, useToast } from "@/components/ui";
 import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth, type PaneWidthController } from "@/components/pane-resize";
+import { useApp } from "@/store/app";
 import { FileTree } from "./FileTree";
 import { EditorTabs, baseName, type TabCloseAction } from "./EditorTabs";
 import { GotoPopup } from "./navigation/GotoPopup";
@@ -48,7 +50,7 @@ import { loadDocument, DocumentSaveSession } from "./document-session";
 import { lineEndings, preserveLineEndings } from "./line-endings";
 import { WindowPreview } from "./WindowPreview";
 import { DirectoryTreeSession } from "./directory-session";
-import { languageFor } from "./syntax";
+import { languageFor, loadLanguageFor, syntaxIdFor } from "./syntax";
 import "./CodeArea.css";
 
 const DEFAULT_FONT_SIZE = 13;
@@ -154,6 +156,35 @@ function emptyTab(path: string): Tab {
   return { path, saved: Text.empty, dirty: false, binary: false, state: null, scroll: 0, scrollLeft: 0, readScroll: 0, mode: "editing", tracker: null, queue: null, savedState: null, saving: false, saveError: null, hash: "", encoding: "utf-8", lineEnding: "\n", mixedLineEndings: false, preview: false, isPreview: false, windowOnly: false, sizeBytes: 0, suspended: false, notify: () => {} };
 }
 
+function normalizeLocalTabKey(pathOrUri: string): string {
+  if (isVirtualOrExternalUri(pathOrUri)) return pathOrUri;
+  return pathOrUri.replace(/\\/g, "/").replace(/^\/\/?\?\//, "").toLowerCase();
+}
+
+function sameTabPath(a: string, b: string): boolean {
+  return a === b || normalizeLocalTabKey(a) === normalizeLocalTabKey(b);
+}
+
+function toRelativeEditorPath(rootUri: string, filePath: string): string {
+  const normFile = filePath.replace(/\\/g, "/").replace(/^\/\/?\?\//, "").replace(/^\/+/, "");
+  const normRoot = rootUri.replace(/^file:\/\//i, "").replace(/\\/g, "/").replace(/^\/\/?\?\//, "").replace(/\/+$/, "").replace(/^\/+/, "");
+  if (normRoot && normFile.toLowerCase().startsWith(normRoot.toLowerCase() + "/")) {
+    return normFile.slice(normRoot.length + 1);
+  }
+  return filePath.replace(/\\/g, "/").replace(/^\.?\//, "");
+}
+
+function readSelectionLineSpan(state: EditorState): { startLine: number; endLine: number } | null {
+  const { from, to } = state.selection.main;
+  if (from >= to) return null;
+  const startLine = state.doc.lineAt(from).number;
+  const endLineInfo = state.doc.lineAt(to);
+  const endLine = endLineInfo.from === to ? Math.max(startLine, endLineInfo.number - 1) : endLineInfo.number;
+  return { startLine, endLine };
+}
+
+const CONFIGURABLE_LSP_IDS = new Set(["lsp-java", "lsp-dotnet", "lsp-python", "lsp-clangd"]);
+
 function MarkdownReading({ tab, source }: { tab: Tab; source: string }) {
   const readerRef = useRef<HTMLElement | null>(null);
   const [result, setResult] = useState<{ source: string; html: string; error?: string } | null>(null);
@@ -192,6 +223,7 @@ function MarkdownReading({ tab, source }: { tab: Tab; source: string }) {
 
 export function CodeArea({ rootUri, projectId, className, hideTree = false, visible = true, leftPane }: { rootUri: string; projectId?: string; className?: string; hideTree?: boolean; visible?: boolean; leftPane?: PaneWidthController }) {
   const toast = useToast();
+  const appCtx = useApp();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const treeId = useId();
   const ownTreePane = usePaneWidth(`code:${projectId ?? rootUri}:${rootUri}`, "files", {
@@ -226,6 +258,8 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   const [lspInfo, setLspInfo] = useState<LspStatusInfo | null>(null);
   const lspSyncTimerRef = useRef<number | null>(null);
   const [editorMenu, setEditorMenu] = useState<{ x: number; y: number; offset: number } | null>(null);
+  const [selectionSpan, setSelectionSpan] = useState<{ startLine: number; endLine: number } | null>(null);
+  const sendToAiRef = useRef<() => boolean>(() => false);
   const [singleClickOpen, setSingleClickOpen] = useState<boolean>(() => {
     try { return localStorage.getItem("cda.singleClickOpen") === "1"; } catch { return false; }
   });
@@ -282,15 +316,27 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     (u: ViewUpdate) => {
       const path = activeRef.current;
       const tab = path ? tabsRef.current.find(t => t.path === path) : null;
-      if (!tab || tab.binary || tab.windowOnly || tab.suspended || tab.readonlyExternal) return;
+      if (!tab || tab.binary || tab.windowOnly || tab.suspended) return;
+      if (u.selectionSet || u.docChanged) {
+        const nextSpan = readSelectionLineSpan(u.state);
+        setSelectionSpan(prev =>
+          prev?.startLine === nextSpan?.startLine && prev?.endLine === nextSpan?.endLine ? prev : nextSpan
+        );
+      }
+      if (tab.readonlyExternal) {
+        tab.state = u.state;
+        return;
+      }
       tab.state = u.state;
       if (!u.docChanged) return;
       if (lspSyncTimerRef.current != null) window.clearTimeout(lspSyncTimerRef.current);
       const snapRoot = rootUriRef.current;
       const snapPath = tab.path;
-      const snapText = u.state.doc.toString();
+      // CR-165：持有不可变 CodeMirror Text 引用（O(1)），仅在 250ms 防抖到期时执行一次 doc.toString()，
+      // 消除编辑数千行大文件时每次敲键都同步拼接整份字符串引起的卡顿与 GC 抖动。
+      const snapDoc = u.state.doc;
       lspSyncTimerRef.current = window.setTimeout(() => {
-        void lspSyncDocument(snapRoot, snapPath, snapText, false);
+        void lspSyncDocument(snapRoot, snapPath, snapDoc.toString(), false);
       }, 250);
       tab.tracker?.update(u.state.doc);
       window.clearTimeout(tab.autoSaveTimer);
@@ -338,10 +384,77 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     []
   );
 
+  const sendActiveToAi = useCallback((): boolean => {
+    const path = activeRef.current;
+    const tab = path ? tabsRef.current.find(t => t.path === path) : null;
+    if (!tab || tab.binary) return false;
+    const rawRelPath = tab.readonlyExternal
+      ? (tab.displayPath || tab.displayName || tab.path)
+      : toRelativeEditorPath(rootUriRef.current, tab.path);
+    const relPath = rawRelPath.replace(/\\/g, "/");
+    const state = viewRef.current?.state ?? tab.state;
+    const canReadEditorSelection = tab.mode === "editing" && !tab.windowOnly && !tab.suspended && state != null;
+    const span = canReadEditorSelection && state ? readSelectionLineSpan(state) : null;
+    if (appCtx && !appCtx.aiVisible) {
+      appCtx.setAiVisible(true);
+    }
+    if (span && state) {
+      const { from, to } = state.selection.main;
+      const selectedText = state.doc.sliceString(from, Math.min(to, from + 6000));
+      const { startLine, endLine } = span;
+      window.dispatchEvent(new CustomEvent("app:inject-ai-context", {
+        detail: {
+          projectId,
+          ref: {
+            kind: "file",
+            objectId: relPath,
+            display: startLine === endLine ? `${baseName(relPath)}:${startLine}` : `${baseName(relPath)}:${startLine}-${endLine}`,
+          },
+          appendText: selectedText ? `\n\`\`\`${extOf(relPath)}\n// ${relPath}:${startLine}-${endLine}\n${selectedText}\n\`\`\`\n` : undefined,
+          focus: true,
+        },
+      }));
+    } else {
+      window.dispatchEvent(new CustomEvent("app:inject-ai-context", {
+        detail: {
+          projectId,
+          ref: {
+            kind: "file",
+            objectId: relPath,
+            display: baseName(relPath),
+          },
+          appendText: undefined,
+          focus: true,
+        },
+      }));
+    }
+    return true;
+  }, [appCtx, projectId]);
+  sendToAiRef.current = sendActiveToAi;
+
+  // Reading / WindowPreview mode has no focused CodeMirror; keep Ctrl+L / Cmd+L available whenever an active text file is open.
+  useEffect(() => {
+    const onSendKey = (event: KeyboardEvent) => {
+      if (!visibleRef.current || event.defaultPrevented) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "l") return;
+      if (document.querySelector("dialog[open],[role='dialog']")) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input,textarea,[role='textbox']") && !target.closest(".cm-content")) return;
+      if (sendToAiRef.current()) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", onSendKey);
+    return () => window.removeEventListener("keydown", onSendKey);
+  }, []);
+
   const extensions = useMemo<Extension[]>(
     () => [
       basicSetup,
-      Prec.highest(keymap.of([{ key: "Mod-s", run: () => { if (!visibleRef.current) return false; void saveActive(); return true; } }])),
+      Prec.highest(keymap.of([
+        { key: "Mod-s", run: () => { if (!visibleRef.current) return false; void saveActive(); return true; } },
+        { key: "Mod-l", run: () => { if (!visibleRef.current) return false; return sendToAiRef.current(); } },
+      ])),
       EditorView.updateListener.of(onUpdate),
       EditorView.domEventHandlers({ blur: () => { const tab = tabsRef.current.find(t => t.path === activeRef.current); if (tab) saveTab(tab); return false; } }),
       lineHighlightField,
@@ -354,18 +467,28 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     [saveActive, saveTab, onUpdate, langComp, themeComp, fontComp, navExt, gutterExt]
   );
 
-  /** 对当前视图重配语言 / 主题 / 字号（切页签或主题字号变化后调用）。 */
+  /** 对当前视图重配语言 / 主题 / 字号（切页签或主题字号变化后调用；未缓存语言异步按需加载并无感热更新）。 */
   const applyCompartments = useCallback(
     (view: EditorView, path: string | null) => {
       const tab = path ? tabsRef.current.find(t => t.path === path) : null;
       const syntaxPath = tab?.displayName && tab.readonlyExternal ? tab.displayName.replace(/\.class$/i, ".java") : path;
+      const syncLang = syntaxPath ? languageFor(syntaxPath) : [];
       view.dispatch({
         effects: [
-          langComp.reconfigure(syntaxPath ? languageFor(syntaxPath) : []),
+          langComp.reconfigure(syncLang),
           themeComp.reconfigure(themeRef.current === "dark" ? oneDark : []),
           fontComp.reconfigure(fontTheme(fontRef.current)),
         ],
       });
+      if (syntaxPath && syntaxIdFor(syntaxPath) !== "plain" && Array.isArray(syncLang) && syncLang.length === 0) {
+        const targetPath = path;
+        void loadLanguageFor(syntaxPath).then(ext => {
+          if (Array.isArray(ext) && ext.length === 0) return;
+          if (viewRef.current === view && activeRef.current === targetPath) {
+            view.dispatch({ effects: langComp.reconfigure(ext) });
+          }
+        });
+      }
     },
     [langComp, themeComp, fontComp]
   );
@@ -464,7 +587,9 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       const tab = path ? tabsRef.current.find(t => t.path === path) : null;
       if (view) {
         if (tab && !tab.binary && !tab.windowOnly) {
-          view.setState(tab.state ?? EditorState.create({ doc: tab.saved, extensions }));
+          const nextState = tab.state ?? EditorState.create({ doc: tab.saved, extensions });
+          view.setState(nextState);
+          setSelectionSpan(readSelectionLineSpan(nextState));
           applyCompartments(view, path);
           const top = tab.scroll;
           const left = tab.scrollLeft;
@@ -478,6 +603,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
         } else {
           // 无页签或二进制页签：编辑器清空并隐藏
           view.setState(EditorState.create({ doc: "", extensions }));
+          setSelectionSpan(null);
           applyCompartments(view, path);
         }
       }
@@ -489,8 +615,8 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   const openFile = useCallback(async (path: string, opts?: { preview?: boolean }) => {
     const seq = ++fileRequestRef.current;
     const root = rootUriRef.current;
-    const existing = tabsRef.current.find(t => t.path === path);
-    if (existing && !existing.suspended) { existing.isPreview = !!opts?.preview; activate(path); return; }
+    const existing = tabsRef.current.find(t => sameTabPath(t.path, path));
+    if (existing && !existing.suspended) { existing.isPreview = !!opts?.preview; activate(existing.path); return; }
     if (opts?.preview) {
       // 预览页签只占一个槽位：先移除旧的无脏预览页签（CR-090 SC-090-05）。
       const oldIdx = tabsRef.current.findIndex(t => t.isPreview && !t.dirty);
@@ -741,6 +867,12 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
 
   // CR-160：切换活动文件时刷新当前语言的 LSP 静态分析引擎状态（用于底部状态条）。
   const activePathForStatus = activeRef.current;
+  const [lspConfigTick, setLspConfigTick] = useState(0);
+  useEffect(() => {
+    const onCfgChanged = () => setLspConfigTick(n => n + 1);
+    window.addEventListener("lsp:plugin-config-changed", onCfgChanged);
+    return () => window.removeEventListener("lsp:plugin-config-changed", onCfgChanged);
+  }, []);
   useEffect(() => {
     if (!rootUri || !activePathForStatus) {
       setLspInfo(null);
@@ -751,7 +883,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       if (alive) setLspInfo(info);
     });
     return () => { alive = false; };
-  }, [rootUri, activePathForStatus]);
+  }, [rootUri, activePathForStatus, lspConfigTick]);
 
   // CR-094：Ctrl+Alt+B 跳实现、Ctrl+U 跳父类型（IntelliJ 键位）。
   // 允许 CodeMirror 的 contenteditable 接收，但排除真实输入框与已打开的弹窗。
@@ -840,12 +972,13 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
         return;
       }
       await openFile(path); // 读取失败已在 openFile 内提示，且不改变当前已打开文件
-      if (line == null || activeRef.current !== path) return;
-      if (tabsRef.current.find(t => t.path === path)?.windowOnly) { toast("大文件行索引尚未建立，暂不能按行跳转；已打开真实原件窗口，不使用隐藏编辑器的行号", "warn"); return; }
+      const activeCur = activeRef.current;
+      if (line == null || !activeCur || !sameTabPath(activeCur, path)) return;
+      if (tabsRef.current.find(t => sameTabPath(t.path, path))?.windowOnly) { toast("大文件行索引尚未建立，暂不能按行跳转；已打开真实原件窗口，不使用隐藏编辑器的行号", "warn"); return; }
       changeMode("editing");
       requestAnimationFrame(() => {
         const view = viewRef.current;
-        if (!view || activeRef.current !== path) return;
+        if (!view || !activeRef.current || !sameTabPath(activeRef.current, path)) return;
         const total = view.state.doc.lines;
         const ln = Math.min(Math.max(1, line), total);
         if (line > total) toast(`目标行超出文件范围（共 ${total} 行），已定位到末行`, "warn");
@@ -960,6 +1093,27 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
           onDiscard={setDiscardTarget}
           onShowTree={!hideTree && !treePane.visible ? () => treePane.setVisible(true) : undefined}
         />
+          {activeTab && !activeTab.binary && (
+            <button
+              type="button"
+              className={`cda-send-ai-btn${selectionSpan && showEditor ? " has-selection" : ""}`}
+              data-testid="editor-send-to-ai"
+              title={
+                selectionSpan && showEditor
+                  ? `将选中代码（第 ${selectionSpan.startLine}${selectionSpan.endLine > selectionSpan.startLine ? `-${selectionSpan.endLine}` : ""} 行）发送到 AI (Ctrl+L)`
+                  : `将当前文件 ${baseName(activeTab.displayName || activeTab.path)} 发送到 AI (Ctrl+L)`
+              }
+              onClick={() => { sendToAiRef.current(); }}
+            >
+              <Icon name="sparkles" size={13} />
+              <span>
+                {selectionSpan && showEditor
+                  ? `发送到 AI · L${selectionSpan.startLine}${selectionSpan.endLine > selectionSpan.startLine ? `-${selectionSpan.endLine}` : ""}`
+                  : "发送到 AI"}
+              </span>
+              <kbd className="cda-send-ai-kbd">Ctrl+L</kbd>
+            </button>
+          )}
           {!hideTree && !treePane.visible && <PaneToggle pane={treePane} label="文件树" controls={treeId} className="btn sm cda-tree-toggle" />}
         </div>
         {isMarkdown && <div className="cda-mode-bar"><span>Markdown</span><span className="spacer" /><div className="segment cda-mode" role="group" aria-label="Markdown模式">
@@ -1005,10 +1159,12 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
         )}
         {showEditor && active && !activeTab?.readonlyExternal && (lspInfo?.supported || languageInfoFor(active)) && (
           <div className="cda-nav-precision" role="status">
-            <span className={`cda-lsp-dot ${lspInfo?.status === "ready" ? "ready" : lspInfo?.status === "indexing" || lspInfo?.status === "starting" ? "indexing" : lspInfo?.status === "degraded" ? "degraded" : ""}`} />
+            <span className={`cda-lsp-dot ${lspInfo?.status === "ready" ? "ready" : lspInfo?.status === "indexing" || lspInfo?.status === "starting" ? "indexing" : lspInfo?.status === "needs_config" ? "needs-config" : lspInfo?.status === "degraded" ? "degraded" : ""}`} />
             <span>
               {lspInfo?.supported && lspInfo.status === "ready"
                 ? `${lspInfo.pluginName} · 静态只读 LSP 就绪（支持包内类与方法级实现，不启动运行时）`
+                : lspInfo?.supported && lspInfo.status === "needs_config"
+                  ? `${lspInfo.pluginName} · ${lspInfo.progressMessage || "待配置环境与本地仓库路径（不使用默认 .m2）"}`
                 : lspInfo?.supported && (lspInfo.status === "indexing" || lspInfo.status === "starting")
                   ? `${lspInfo.pluginName} · ${lspInfo.progressMessage || "正在静态索引依赖…"}${lspInfo.progressPercent != null ? ` (${lspInfo.progressPercent}%)` : ""}（当前由语法索引兜底）`
                   : languageInfoFor(active)
@@ -1016,6 +1172,22 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
                     : `${lspInfo?.pluginName ?? "当前语言"} · 未安装静态分析插件`}
             </span>
             <span className="cda-lsp-status-actions">
+              {lspInfo?.supported && lspInfo.status === "needs_config" && lspInfo.pluginId && (
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  data-open-lsp-config={lspInfo.pluginId}
+                  onClick={() => requestOpenPluginSettings(lspInfo.pluginId as PluginKind, true)}
+                >配置插件</button>
+              )}
+              {lspInfo?.supported && (lspInfo.status === "ready" || lspInfo.status === "degraded" || lspInfo.status === "indexing") && lspInfo.pluginId && CONFIGURABLE_LSP_IDS.has(lspInfo.pluginId) && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  data-open-lsp-config={lspInfo.pluginId}
+                  onClick={() => requestOpenPluginSettings(lspInfo.pluginId as PluginKind, true)}
+                >插件配置</button>
+              )}
               {lspInfo?.supported && lspInfo.status === "uninstalled" && lspInfo.pluginId && (
                 <button
                   type="button"

@@ -385,7 +385,7 @@ pub(super) fn write_source_index(root: &Path, snapshots: &Value) -> Result<Strin
 
 pub(super) const SOURCE_NAVIGATION_FILE: &str = ".nestcraft-source-navigation.json";
 const NAVIGATION_LIMIT: usize = 1024 * 1024;
-const NAVIGATION_ANCHORS_PER_PATH: usize = 8;
+const NAVIGATION_ANCHORS_PER_PATH: usize = 24;
 const NAVIGATION_QUOTE_BYTES: usize = 256;
 
 /// Static candidate locations only. Always read the immutable host snapshot,
@@ -461,8 +461,25 @@ pub(super) fn write_source_navigation(root: &Path, snapshots: &Value) -> Result<
     if used > NAVIGATION_LIMIT {
         return Err("config_missing：完整导航路径元信息超过1MiB，不截断清单".into());
     }
-    let matcher=regex::Regex::new(r"\bpub(?:\([^)]*\))?\s+(?:async\s+)?fn\s+|\bexport\s+|tauri::command|\binvoke\s*(?:<[^>]*>)?\s*\(|\broute\s*\(|\b(?:path|route)\s*[:=]|\bonClick\b")
-        .map_err(|e|e.to_string())?;
+    let matcher = regex::Regex::new(
+        r"(?x)
+        \bpub(?:\([^)]*\))?\s+(?:async\s+)?fn\s+
+        |\bexport\s+
+        |tauri::(?:command|generate_handler\s*!)
+        |\binvoke\s*(?:<[^>]*>)?\s*\(
+        |(?i:\bCREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+)
+        |<Route\b
+        |\bcreateBrowserRouter\s*\(
+        |@(?:app|router|bp|blueprint)\.(?:get|post|put|delete|patch|route)\s*\(
+        |@(?:GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping)\b
+        |\bRouter::new\s*\(
+        |\.(?:route|route_service|HandleFunc|GET|POST|PUT|DELETE|PATCH)\s*\(
+        |\broute\s*\(
+        |\b(?:path|route)\s*[:=]
+        |\bonClick\b
+        ",
+    )
+    .map_err(|e| e.to_string())?;
     for (i, path) in paths.iter().enumerate() {
         let proof = &ledger[*path];
         let bytes = super::scope::read_frozen_source(snapshot_id, path, proof)?;
@@ -863,7 +880,8 @@ mod tests {
     }
     #[test]
     fn navigation_bounds_utf8_quotes_and_marks_omitted_anchors() {
-        let text = format!("{}\n", format!("export const x = '{}';", "界".repeat(300))).repeat(20);
+        let text = format!("{}\n", format!("export const x = '{}';", "界".repeat(300)))
+            .repeat(NAVIGATION_ANCHORS_PER_PATH + 8);
         let (root, _frozen, s) = navigation_fixture(&[("src/long.ts", text.clone())]);
         let dest = root.join("scratch");
         std::fs::create_dir(&dest).unwrap();
@@ -925,7 +943,8 @@ mod tests {
     }
     #[test]
     fn navigation_total_budget_keeps_complete_path_list() {
-        let text = format!("export const x = '{}';\n", "界".repeat(100)).repeat(12);
+        let text = format!("export const x = '{}';\n", "界".repeat(100))
+            .repeat(NAVIGATION_ANCHORS_PER_PATH + 4);
         let contents = (0..400)
             .map(|i| (format!("src/f{i:03}.ts"), text.clone()))
             .collect::<Vec<_>>();
@@ -953,6 +972,30 @@ mod tests {
             if row["anchors"].as_array().unwrap().len() < NAVIGATION_ANCHORS_PER_PATH {
                 assert_eq!(row["truncated"], true);
             }
+        }
+        remove_navigation(&dest);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn navigation_extracts_ipc_routes_sql_tables_and_http_decorators() {
+        let rust_src = "tauri::generate_handler![cmd_one, cmd_two]\nlet app = Router::new().route(\"/api/items\", get(list));\nCREATE TABLE IF NOT EXISTS task_item (id TEXT PRIMARY KEY);\n";
+        let web_src = "const router = createBrowserRouter([{ path: '/home' }]);\nconst view = <Route path=\"/detail\" />;\n";
+        let api_src = "@app.post(\"/v1/orders\")\ndef create_order(): pass\n@GetMapping(\"/v1/orders\")\n";
+        let (root, _frozen, s) = navigation_fixture(&[
+            ("src-tauri/src/lib.rs", rust_src.into()),
+            ("src/router.tsx", web_src.into()),
+            ("server/orders.py", api_src.into()),
+        ]);
+        let dest = root.join("scratch");
+        std::fs::create_dir(&dest).unwrap();
+        write_source_navigation(&dest, &s).unwrap();
+        let v: Value =
+            serde_json::from_slice(&std::fs::read(dest.join(SOURCE_NAVIGATION_FILE)).unwrap())
+                .unwrap();
+        let files = v["files"].as_array().unwrap();
+        assert_eq!(files.len(), 3);
+        for row in files {
+            assert!(!row["anchors"].as_array().unwrap().is_empty(), "{row}");
         }
         remove_navigation(&dest);
         std::fs::remove_dir_all(root).unwrap();

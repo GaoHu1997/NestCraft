@@ -213,6 +213,67 @@ pub fn soft_delete(conn: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// CR-167：按作用域批量清除记忆（如会话删除联动清理 `session:<id>`，或用户清空当前会话临时记忆）。
+pub fn delete_by_scope(conn: &Connection, scope: &str, hard: bool) -> Result<usize, String> {
+    if hard {
+        let removed = conn
+            .execute("DELETE FROM memory_item WHERE scope=?1", [scope])
+            .map_err(|e| e.to_string())?;
+        let _ = conn.execute("DELETE FROM memory_profile WHERE scope=?1", [scope]);
+        Ok(removed)
+    } else {
+        conn.execute(
+            "UPDATE memory_item SET status='deleted', updatedAt=?2 WHERE scope=?1 AND status!='deleted'",
+            params![scope, crate::models::now_ms()],
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// CR-167：按作用域前缀汇总统计（用于顶层三层记忆概览：global / project:* / session:*）。
+pub fn tier_overview(conn: &Connection, project_id: Option<&str>, session_id: Option<&str>) -> Result<Value, String> {
+    let active_in = |sql: &str, arg: Option<&str>| -> Result<i64, String> {
+        if let Some(a) = arg {
+            conn.query_row(sql, [a], |r| r.get(0)).map_err(|e| e.to_string())
+        } else {
+            conn.query_row(sql, [], |r| r.get(0)).map_err(|e| e.to_string())
+        }
+    };
+    let global_active = active_in(
+        "SELECT COUNT(*) FROM memory_item WHERE scope='global' AND status='active'",
+        None,
+    )?;
+    let all_project_active = active_in(
+        "SELECT COUNT(*) FROM memory_item WHERE scope LIKE 'project:%' AND status='active'",
+        None,
+    )?;
+    let all_session_active = active_in(
+        "SELECT COUNT(*) FROM memory_item WHERE scope LIKE 'session:%' AND status='active'",
+        None,
+    )?;
+    let current_project_active = match project_id {
+        Some(pid) if !pid.trim().is_empty() => active_in(
+            "SELECT COUNT(*) FROM memory_item WHERE scope=?1 AND status='active'",
+            Some(&format!("project:{pid}")),
+        )?,
+        _ => 0,
+    };
+    let current_session_active = match session_id {
+        Some(sid) if !sid.trim().is_empty() => active_in(
+            "SELECT COUNT(*) FROM memory_item WHERE scope=?1 AND status='active'",
+            Some(&format!("session:{sid}")),
+        )?,
+        _ => 0,
+    };
+    Ok(json!({
+        "globalActive": global_active,
+        "allProjectActive": all_project_active,
+        "allSessionActive": all_session_active,
+        "currentProjectActive": current_project_active,
+        "currentSessionActive": current_session_active,
+    }))
+}
+
 pub fn hard_delete(conn: &Connection, id: &str) -> Result<(), String> {
     let changed = conn
         .execute("DELETE FROM memory_item WHERE id=?1", [id])

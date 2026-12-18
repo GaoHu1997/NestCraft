@@ -167,10 +167,11 @@ export const OnlyOfficeDocument=forwardRef<OnlyOfficeHandle,Props>(function Only
   }}));
 
   useEffect(()=>{
-    if (!visible || !serviceReady || stopAutoOpen.current || requestedMode.current===editing) return;
+    const canAutoStart = serviceReady || (state?.installed === true && !serviceFailed && !cancelled);
+    if (!visible || !canAutoStart || stopAutoOpen.current || requestedMode.current===editing) return;
     if (pendingId.current) invalidateOpen();
     if (!switching.current && !closing.current) void open();
-  },[visible,serviceReady,editing,busy]);
+  },[visible,serviceReady,state?.installed,serviceFailed,cancelled,editing,busy]);
 
   const cancel=()=>{
     invalidateOpen();

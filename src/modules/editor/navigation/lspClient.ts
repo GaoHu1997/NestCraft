@@ -28,7 +28,7 @@ export interface LspLocationTarget {
 export interface LspNavResult {
   engineReady: boolean;
   pluginId: string | null;
-  status: "ready" | "indexing" | "uninstalled" | "degraded" | "unsupported";
+  status: "ready" | "needs_config" | "indexing" | "uninstalled" | "degraded" | "unsupported";
   message: string | null;
   targets: LspLocationTarget[];
 }
@@ -43,7 +43,7 @@ export interface LspStatusInfo {
   supported: boolean;
   pluginId: string | null;
   pluginName: string | null;
-  status: "ready" | "indexing" | "starting" | "uninstalled" | "degraded" | "unsupported";
+  status: "ready" | "needs_config" | "indexing" | "starting" | "uninstalled" | "degraded" | "unsupported";
   progressMessage: string | null;
   progressPercent: number | null;
   supportsImplementation: boolean;
@@ -69,12 +69,23 @@ export function hasLspBackend(): boolean {
 }
 
 export function isVirtualOrExternalUri(pathOrUri: string): boolean {
-  return /^(jdt|csharp-meta|csharp|jar|zip|file):/i.test(pathOrUri);
+  return /^(jdt|csharp-meta|csharp|jar|zip|jrt|file):/i.test(pathOrUri);
+}
+
+/** 当光标落在 `@Annotation` 的 `@` 字符上时，自动推进到紧随其后的注解类型标识符首字符。 */
+export function adjustNavOffsetForAnnotation(text: string, offset: number): number {
+  let pos = Math.max(0, Math.min(offset, text.length));
+  if (pos < text.length && text[pos] === "@") {
+    let next = pos + 1;
+    while (next < text.length && (text[next] === " " || text[next] === "\t")) next++;
+    if (next < text.length && /[A-Za-z_$]/.test(text[next]!)) return next;
+  }
+  return pos;
 }
 
 /** 0-based UTF-16 行列（LSP 标准坐标）。 */
 export function lspPositionOfOffset(text: string, offset: number): { line: number; character: number } {
-  const limit = Math.max(0, Math.min(offset, text.length));
+  const limit = adjustNavOffsetForAnnotation(text, offset);
   let line = 0;
   let lineStart = 0;
   for (let i = 0; i < limit; i++) {

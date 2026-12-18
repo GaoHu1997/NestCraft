@@ -1,0 +1,2163 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI-CR172-v1 · 知识库 Markdown 流程图、数学公式与扩展语法完整解析</title>
+<style>
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+  --math-font: "Cambria Math", "Latin Modern Math", "STIX Two Math", "Times New Roman", Georgia, serif;
+  --bg: #f4f6f9;
+  --paper: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f5f7fa;
+  --surface-3: #ebeef4;
+  --ink: #1d222b;
+  --ink-2: #475263;
+  --muted: #768091;
+  --muted-2: #a4abb5;
+  --line: #e2e7ef;
+  --line-soft: #edf0f5;
+  --line-strong: #cbd3e0;
+  --primary: #2563eb;
+  --primary-strong: #1d4ed8;
+  --primary-soft: #eaf1ff;
+  --primary-line: #bfd4fe;
+  --teal: #0b7d70;
+  --teal-soft: #e6f6f3;
+  --teal-line: #a7e3d9;
+  --violet: #6d55d8;
+  --violet-soft: #f1eeff;
+  --violet-line: #d2c8ff;
+  --warning: #b76a00;
+  --warning-soft: #fff6e5;
+  --warning-line: #f6d598;
+  --success: #168a4d;
+  --success-soft: #e8f8ef;
+  --success-line: #a9e5c3;
+  --danger: #d93b3b;
+  --danger-soft: #ffefef;
+  --danger-line: #f8bcbc;
+  --mark-bg: rgba(250, 204, 21, 0.34);
+  --mark-ink: #1d222b;
+  --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  /* 代码语法高亮（浅色） */
+  --syn-kw: #7c3aed;
+  --syn-ty: #0369a1;
+  --syn-fn: #1d4ed8;
+  --syn-str: #15803d;
+  --syn-num: #b45309;
+  --syn-ann: #0d9488;
+  --syn-cmt: #8590a2;
+  /* Mermaid 图表令牌（浅色） */
+  --mmd-node-bg: #f0f5ff;
+  --mmd-node-stroke: #3b82f6;
+  --mmd-node-alt-bg: #ecfdf5;
+  --mmd-node-alt-stroke: #10b981;
+  --mmd-node-warn-bg: #fffbeb;
+  --mmd-node-warn-stroke: #f59e0b;
+  --mmd-cluster-bg: #f8fafc;
+  --mmd-cluster-stroke: #cbd5e1;
+  --mmd-edge: #475569;
+  --mmd-label-bg: #ffffff;
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  --bg: #13161b;
+  --paper: #191d24;
+  --surface: #191d24;
+  --surface-2: #20252e;
+  --surface-3: #29303c;
+  --ink: #e8ecf3;
+  --ink-2: #bdc5d3;
+  --muted: #8b95a5;
+  --muted-2: #7d8794;
+  --line: #2b323e;
+  --line-soft: #232933;
+  --line-strong: #3b4454;
+  --primary: #5e90ff;
+  --primary-strong: #82aaff;
+  --primary-soft: #1d2a46;
+  --primary-line: #314b7e;
+  --teal: #4fd1c5;
+  --teal-soft: #162e2d;
+  --teal-line: #265652;
+  --violet: #b4a3ff;
+  --violet-soft: #262142;
+  --violet-line: #453a78;
+  --warning: #eab053;
+  --warning-soft: #2d2314;
+  --warning-line: #5e451d;
+  --success: #4ccb83;
+  --success-soft: #162c21;
+  --success-line: #27573c;
+  --danger: #f5736e;
+  --danger-soft: #311a1c;
+  --danger-line: #642c30;
+  --mark-bg: rgba(234, 179, 8, 0.28);
+  --mark-ink: #fef08a;
+  --shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.42);
+  /* 代码语法高亮（深色） */
+  --syn-kw: #c4b5fd;
+  --syn-ty: #7dd3fc;
+  --syn-fn: #93c5fd;
+  --syn-str: #86efac;
+  --syn-num: #fcd34d;
+  --syn-ann: #5eead4;
+  --syn-cmt: #788497;
+  /* Mermaid 图表令牌（深色） */
+  --mmd-node-bg: #1e293b;
+  --mmd-node-stroke: #60a5fa;
+  --mmd-node-alt-bg: #142f28;
+  --mmd-node-alt-stroke: #34d399;
+  --mmd-node-warn-bg: #312514;
+  --mmd-node-warn-stroke: #fbbf24;
+  --mmd-cluster-bg: #161b23;
+  --mmd-cluster-stroke: #334155;
+  --mmd-edge: #94a3b8;
+  --mmd-label-bg: #191d24;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  /* UI-SCROLL-001（UI-CR049-v1）：初始与纯悬停透明隐藏，实际滚动时仅活动目标显示 --muted-2 细滑块 */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.scrollbar-active {
+  scrollbar-color: var(--muted-2) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: transparent;
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 8px;
+}
+.scrollbar-active::-webkit-scrollbar-thumb {
+  background: var(--muted-2);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+.scrollbar-active::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+html, body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--font);
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+button, select, input {
+  font: inherit;
+  color: inherit;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* 顶部原型演示状态栏（仅原型审阅用，非正式软件控件） */
+.demo-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 12px;
+  background: #fff5d6;
+  color: #6b4c00;
+  border-bottom: 1px solid #eadca8;
+  font-size: 11.5px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+html[data-theme="dark"] .demo-bar {
+  background: #251f12;
+  color: #eab053;
+  border-bottom-color: #46381c;
+}
+.demo-bar b { font-weight: 650; }
+.demo-chip {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid rgba(135, 102, 20, 0.3);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.66);
+  color: inherit;
+  cursor: pointer;
+  font-size: 11.5px;
+}
+html[data-theme="dark"] .demo-chip {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(234, 176, 83, 0.32);
+}
+.demo-chip[aria-pressed="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+.demo-spacer { flex: 1 1 auto; }
+
+/* 知识库三栏阅读器正式外壳（继承 UI-CR111-v2 + UI-CR157-v1） */
+.kb-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 46px 244px minmax(0, 1fr) 224px;
+  background: var(--paper);
+  position: relative;
+}
+.kb-shell.hide-tree { grid-template-columns: 46px minmax(0, 1fr) 224px; }
+.kb-shell.hide-toc { grid-template-columns: 46px 244px minmax(0, 1fr); }
+.kb-shell.hide-tree.hide-toc { grid-template-columns: 46px minmax(0, 1fr); }
+
+/* 1. 最左 46px 活动栏（目录 / 管理，无插件项） */
+.kw-activity-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 4px;
+  gap: 6px;
+  background: var(--surface-2);
+  border-right: 1px solid var(--line);
+}
+.kw-rail-btn {
+  width: 38px;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.kw-rail-btn:hover { color: var(--ink); background: var(--surface-3); }
+.kw-rail-btn[aria-selected="true"] {
+  color: var(--primary);
+  background: var(--primary-soft);
+  font-weight: 600;
+}
+
+/* 2. 左侧知识库文件树 */
+.kw-tree {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--paper);
+  border-right: 1px solid var(--line);
+}
+.kw-tree[hidden] { display: none; }
+.kw-tree-top {
+  height: 44px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kw-space-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.icon-btn:hover { background: var(--surface-3); color: var(--ink); }
+
+.kw-search-box {
+  padding: 8px 10px;
+}
+.kw-search-box input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12px;
+  outline: none;
+}
+.kw-tree-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 12px;
+}
+.kw-tree-group {
+  padding: 6px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.kw-tree-item {
+  width: 100%;
+  min-height: 31px;
+  padding: 5px 10px 5px 18px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.kw-tree-item:hover { background: var(--surface-2); color: var(--ink); }
+.kw-tree-item.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+.kw-file-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.kw-tree-item.active .kw-file-badge {
+  background: var(--primary);
+  color: #fff;
+}
+.kw-tree-foot {
+  padding: 8px 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.kw-tree-foot button {
+  width: 100%;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+.kw-tree-foot button:hover { background: var(--surface-2); color: var(--ink); }
+
+/* 3. 中间正文阅读与编辑主工作区 */
+.kw-center {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--paper);
+}
+.kw-doc-head {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--paper);
+}
+.kb-head-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.spacer { flex: 1 1 auto; }
+.kb-doc-status {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.kb-doc-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.kb-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+}
+.kb-mode-tabs button {
+  min-width: 42px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.kb-mode-tabs button:hover:not([aria-selected="true"]) { color: var(--ink); }
+.kb-mode-tabs button[aria-selected="true"] {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* 阅读/原文辅助切换条 */
+.kb-reading-subbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 18px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.kb-subbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-xs {
+  height: 23px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-xs:hover { border-color: var(--line-strong); color: var(--ink); }
+.btn-xs[aria-pressed="true"] {
+  background: var(--primary-soft);
+  border-color: var(--primary-line);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* 正文滚动主容器 */
+.kb-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--paper);
+}
+
+.kw-markdown {
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 32px 44px 72px;
+  font-size: 14.5px;
+  line-height: 1.85;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* ===== 语法 1：YAML Frontmatter 属性胶囊栏（不产生 H2，不进 TOC） ===== */
+.kb-frontmatter {
+  margin: 0 0 22px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.kb-fm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.kb-fm-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.kb-fm-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.kb-fm-toggle:hover { background: var(--primary-soft); }
+.kb-fm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 18px;
+}
+.kb-fm-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.kb-fm-row.full { grid-column: 1 / -1; }
+.kb-fm-row.extra[hidden] { display: none; }
+.kb-fm-key {
+  flex: 0 0 64px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.kb-fm-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.kb-fm-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--teal-soft);
+  border: 1px solid var(--teal-line);
+  color: var(--teal);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+/* 标准章节排版 */
+.kw-markdown h1 {
+  font-size: 26px;
+  line-height: 1.4;
+  font-weight: 680;
+  margin: 0 0 16px;
+  scroll-margin-top: 20px;
+}
+.kw-markdown h2 {
+  font-size: 19px;
+  line-height: 1.45;
+  font-weight: 650;
+  margin: 28px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line-soft);
+  scroll-margin-top: 20px;
+}
+.kw-markdown h3 {
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 640;
+  margin: 20px 0 8px;
+  scroll-margin-top: 20px;
+}
+.kw-markdown p { margin: 10px 0; }
+.kw-markdown code.inline-code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  padding: 1.5px 6px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+/* ===== 语法 2：Mermaid 图表卡片（图形/源码切换 + 灯箱缩放 + 局部错误降级） ===== */
+.kb-md-diagram-card {
+  margin: 16px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.kb-diagram-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-soft);
+}
+.kb-diagram-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.kb-diagram-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--primary);
+}
+.kb-diagram-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.kb-seg-mini {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+}
+.kb-seg-mini button {
+  height: 21px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.kb-seg-mini button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+}
+.kb-diagram-stage {
+  padding: 18px 16px;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+  background: var(--surface);
+}
+.kb-diagram-stage[hidden],
+.kb-diagram-raw[hidden] { display: none; }
+.kb-diagram-stage svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  font-family: var(--font);
+}
+.kb-diagram-raw {
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  overflow-x: auto;
+  white-space: pre;
+  color: var(--ink-2);
+}
+
+/* 单图局部语法错误降级卡 */
+.kb-md-diagram-card.is-error {
+  border-color: var(--warning-line);
+}
+.kb-diagram-error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 14px;
+  background: var(--warning-soft);
+  border-bottom: 1px solid var(--warning-line);
+  color: var(--warning);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.kb-diagram-error-banner strong { font-weight: 650; }
+
+/* ===== 语法 3：LaTeX 数学公式（离线排版、上下标防斜体错乱、宽公式按需横滚、单公式局部降级） ===== */
+.kb-math-inline {
+  font-family: var(--math-font);
+  font-size: 1.06em;
+  padding: 0 2px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.kb-math-inline i { font-style: italic; }
+.kb-math-inline sub, .kb-math-block sub { font-size: 0.72em; vertical-align: -0.22em; }
+.kb-math-inline sup, .kb-math-block sup { font-size: 0.72em; vertical-align: 0.44em; }
+
+.kb-math-block {
+  margin: 16px 0;
+  padding: 16px 20px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  overflow-x: auto;
+  text-align: center;
+  font-family: var(--math-font);
+  font-size: 17px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+.kb-math-expr {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.kb-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 3px;
+  line-height: 1.22;
+}
+.kb-frac-num {
+  padding: 0 5px 2px;
+  border-bottom: 1.2px solid currentColor;
+  font-size: 0.9em;
+}
+.kb-frac-den {
+  padding: 2px 5px 0;
+  font-size: 0.9em;
+}
+.kb-bigop {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  line-height: 1.05;
+  margin: 0 3px;
+}
+.kb-bigop-lim { font-size: 0.62em; }
+.kb-bigop-sym { font-size: 1.45em; line-height: 0.95; }
+
+.kb-math-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--warning-soft);
+  border: 1px dashed var(--warning-line);
+  color: var(--warning);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* ===== 语法 4：Callout / GitHub Alerts 语义提示块与折叠卡 ===== */
+.kb-callout {
+  margin: 14px 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  border-left: 3.5px solid var(--primary);
+  background: var(--primary-soft);
+  padding: 10px 14px;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.kb-callout[data-callout="tip"] {
+  border-color: var(--teal-line);
+  border-left-color: var(--teal);
+  background: var(--teal-soft);
+}
+.kb-callout[data-callout="warning"] {
+  border-color: var(--warning-line);
+  border-left-color: var(--warning);
+  background: var(--warning-soft);
+}
+.kb-callout[data-callout="important"] {
+  border-color: var(--violet-line);
+  border-left-color: var(--violet);
+  background: var(--violet-soft);
+}
+.kb-callout[data-callout="danger"] {
+  border-color: var(--danger-line);
+  border-left-color: var(--danger);
+  background: var(--danger-soft);
+}
+.kb-callout-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 650;
+  color: var(--ink);
+  list-style: none;
+}
+.kb-callout-title::-webkit-details-marker { display: none; }
+details.kb-callout > summary.kb-callout-title { cursor: pointer; user-select: none; }
+.kb-callout-icon {
+  font-size: 13px;
+  color: var(--primary);
+  flex: 0 0 auto;
+}
+.kb-callout[data-callout="tip"] .kb-callout-icon { color: var(--teal); }
+.kb-callout[data-callout="warning"] .kb-callout-icon { color: var(--warning); }
+.kb-callout[data-callout="important"] .kb-callout-icon { color: var(--violet); }
+.kb-callout[data-callout="danger"] .kb-callout-icon { color: var(--danger); }
+.kb-callout-chevron {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  transition: transform 0.14s ease;
+}
+details.kb-callout[open] .kb-callout-chevron { transform: rotate(90deg); }
+.kb-callout-body {
+  margin-top: 6px;
+  color: var(--ink-2);
+}
+.kb-callout-body p { margin: 4px 0; }
+
+/* ===== 语法 5：Obsidian 内嵌图片 ![[...]]、双链 [[...]]、本页自锚点 [[#...]]、高亮 ==...== ===== */
+.kb-md-embed-figure {
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: inline-flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 100%;
+}
+.kb-embed-canvas {
+  cursor: zoom-in;
+  border-radius: 6px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface);
+  overflow: hidden;
+  max-width: 100%;
+}
+.kb-embed-canvas svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.kb-embed-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+a.kw-link {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  font-weight: 550;
+}
+a.kw-link.kw-link-self {
+  color: var(--teal);
+  background: var(--teal-soft);
+  padding: 1px 6px;
+  border-radius: 4px;
+  text-decoration: none;
+  font-size: 0.94em;
+}
+a.kw-link.kw-link-self:hover { text-decoration: underline; }
+a.kw-link[data-state="unresolved"] {
+  color: var(--danger);
+  text-decoration-style: dashed;
+}
+
+mark.kb-md-mark {
+  background: var(--mark-bg);
+  color: var(--mark-ink);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+/* 只读任务列表 */
+.kb-task-list {
+  list-style: none;
+  padding-left: 4px;
+  margin: 10px 0;
+}
+.kb-task-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 5px 0;
+}
+.kb-task-list input[type="checkbox"] {
+  accent-color: var(--primary);
+  transform: translateY(2px);
+}
+
+/* ===== 语法 6：围栏代码块离线语法高亮与复制 ===== */
+.kb-code-block {
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.kb-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface-3);
+  font-size: 11.5px;
+}
+.kb-code-lang {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.kb-code-block pre {
+  margin: 0;
+  padding: 13px 16px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.72;
+  white-space: pre;
+  color: var(--ink);
+}
+.tok-kw { color: var(--syn-kw); font-weight: 600; }
+.tok-ty { color: var(--syn-ty); }
+.tok-fn { color: var(--syn-fn); }
+.tok-str { color: var(--syn-str); }
+.tok-num { color: var(--syn-num); }
+.tok-ann { color: var(--syn-ann); }
+.tok-cmt { color: var(--syn-cmt); font-style: italic; }
+
+/* ===== 语法 7：GFM 脚注（Footnotes） ===== */
+sup.kb-fn-ref a {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--primary);
+  text-decoration: none;
+  padding: 0 2px;
+  font-weight: 600;
+}
+sup.kb-fn-ref a:hover { text-decoration: underline; }
+
+.kb-footnotes {
+  margin-top: 32px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.65;
+}
+.kb-footnotes-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+.kb-footnotes ol {
+  margin: 0;
+  padding-left: 20px;
+}
+.kb-footnotes li {
+  margin: 4px 0;
+  scroll-margin-top: 24px;
+}
+.kb-fn-backref {
+  color: var(--primary);
+  text-decoration: none;
+  margin-left: 6px;
+  font-size: 12px;
+}
+
+.kw-jump-highlight {
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+  border-radius: 4px;
+  transition: outline-color 0.3s ease;
+}
+
+/* 文末独立只读「引用本文」反向链接卡（继承 CR-111） */
+.kw-references-card {
+  max-width: 840px;
+  margin: 0 auto 48px;
+  padding: 16px 20px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.kw-references-card h2 {
+  font-size: 14px;
+  font-weight: 650;
+  margin: 0 0 4px;
+}
+.kw-references-card > p {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0 0 10px;
+}
+.kw-ref-item {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+}
+.kw-ref-item:hover { border-color: var(--line-strong); }
+.kw-ref-item b { font-size: 12.5px; color: var(--ink); }
+.kw-ref-item small { font-size: 11.5px; color: var(--muted); }
+
+/* 原文源码视图与编辑模式保护块演示视图 */
+.kb-raw-source {
+  max-width: 840px;
+  margin: 20px auto 48px;
+  padding: 20px 24px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.kb-editor-mock {
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 0 0 64px;
+}
+.kb-format-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 7px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.kb-format-bar button, .kb-format-bar select {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.kb-format-bar button:hover { background: var(--surface-3); }
+.kb-editor-paper {
+  padding: 28px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.kb-protected-pill {
+  padding: 12px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.kb-protected-pill small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--teal);
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.kb-protected-pill pre {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  color: var(--ink-2);
+}
+.kb-editable-para {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--primary-line);
+  background: var(--surface);
+  line-height: 1.8;
+  outline: none;
+}
+
+/* 4. 右侧「本页目录（TOC）」侧栏（纯净章节，零 Frontmatter 污染） */
+.kw-toc {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--paper);
+  border-left: 1px solid var(--line);
+}
+.kw-toc[hidden] { display: none; }
+.kw-sidebar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 10px 24px;
+}
+.kb-toc-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kb-toc-btn {
+  width: 100%;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: left;
+  padding: 5px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  cursor: pointer;
+}
+.kb-toc-btn:hover { background: var(--surface-2); color: var(--ink); }
+.kb-toc-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+.kb-toc-btn[data-level="2"] { padding-left: 8px; font-weight: 550; }
+.kb-toc-btn[data-level="3"] { padding-left: 20px; }
+
+/* 图表 / 内嵌图矢量缩放灯箱弹窗 */
+.kb-zoom-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.kb-zoom-backdrop[hidden] { display: none; }
+.kb-zoom-modal {
+  width: min(1040px, 100%);
+  max-height: calc(100vh - 40px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.kb-zoom-head {
+  height: 44px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kb-zoom-title {
+  font-size: 13px;
+  font-weight: 650;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-zoom-body {
+  flex: 1 1 auto;
+  min-height: 300px;
+  overflow: auto;
+  padding: 28px 32px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: var(--paper);
+}
+.kb-zoom-canvas {
+  display: flex;
+  justify-content: center;
+  transition: width 0.14s ease;
+}
+.kb-zoom-canvas svg {
+  display: block;
+  max-width: none;
+  height: auto;
+}
+
+/* 响应式窄屏适配（≤980px 收起右目录为浮层，≤760px 收起左树与缩减纸张边距，严防 390px 横溢） */
+@media (max-width: 980px) {
+  .kb-shell,
+  .kb-shell.hide-tree {
+    grid-template-columns: 46px 220px minmax(0, 1fr);
+  }
+  .kb-shell.hide-tree {
+    grid-template-columns: 46px minmax(0, 1fr);
+  }
+  .kw-toc {
+    position: absolute;
+    top: 44px;
+    right: 0;
+    bottom: 0;
+    width: 224px;
+    z-index: 25;
+    box-shadow: var(--shadow-pop);
+  }
+}
+
+@media (max-width: 760px) {
+  .kb-shell,
+  .kb-shell.hide-toc,
+  .kb-shell.hide-tree,
+  .kb-shell.hide-tree.hide-toc {
+    grid-template-columns: 42px minmax(0, 1fr);
+  }
+  .kw-activity-rail { padding: 8px 2px; }
+  .kw-rail-btn { width: 36px; height: 42px; font-size: 10px; }
+  .kw-tree {
+    position: absolute;
+    top: 0;
+    left: 42px;
+    bottom: 0;
+    width: min(244px, calc(100vw - 56px));
+    z-index: 26;
+    box-shadow: var(--shadow-pop);
+  }
+  .kw-markdown {
+    padding: 20px 14px 56px;
+    font-size: 14px;
+  }
+  .kb-fm-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kb-reading-subbar {
+    padding: 6px 10px;
+    flex-wrap: wrap;
+  }
+  .kb-diagram-toolbar {
+    padding: 6px 10px;
+    flex-wrap: wrap;
+  }
+  .kb-editor-paper {
+    padding: 18px 14px;
+  }
+  .kw-references-card {
+    padding: 14px;
+  }
+}
+</style>
+</head>
+<body>
+
+<!-- 顶部原型场景切换条（仅用于设计审阅与自动化场景切换） -->
+<div class="demo-bar" role="region" aria-label="原型评审场景切换">
+  <b>UI-CR172-v1 原型</b>
+  <button type="button" class="demo-chip" data-scene-btn="ready" aria-pressed="true">1. 全语法正常解析（流程图+公式+6项补漏）</button>
+  <button type="button" class="demo-chip" data-scene-btn="diagram-zoom" aria-pressed="false">2. 流程图放大灯箱</button>
+  <button type="button" class="demo-chip" data-scene-btn="syntax-error" aria-pressed="false">3. 单图/单公式错误局部降级</button>
+  <button type="button" class="demo-chip" data-scene-btn="edit-protect" aria-pressed="false">4. 编辑态无损保护</button>
+  <span class="demo-spacer"></span>
+  <button type="button" class="demo-chip" id="theme-toggle" aria-pressed="false">深色主题</button>
+</div>
+
+<!-- 知识库工作区正式壳 -->
+<div class="kb-shell" id="kb-shell" data-design-version="UI-CR172-v1">
+  <!-- 最左 46px 活动栏 -->
+  <nav class="kw-activity-rail" role="tablist" aria-label="知识库工作区">
+    <button type="button" class="kw-rail-btn" role="tab" aria-selected="true" title="目录">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h6l2 2h10v12H3z"/><path d="M3 6V4h6l2 2"/></svg>
+      <span>目录</span>
+    </button>
+    <button type="button" class="kw-rail-btn" role="tab" aria-selected="false" title="管理">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4m0 13.6v2.4M2.8 12h2.4m13.6 0h2.4M5.5 5.5l1.7 1.7m9.6 9.6 1.7 1.7m0-13-1.7 1.7m-9.6 9.6-1.7 1.7"/></svg>
+      <span>管理</span>
+    </button>
+  </nav>
+
+  <!-- 左侧空间文件树 -->
+  <aside class="kw-tree" id="kw-tree" aria-label="知识文件树">
+    <div class="kw-tree-top">
+      <select class="kw-space-select" aria-label="选择知识库空间">
+        <option>架构与算法知识库</option>
+        <option>产品研发规范库</option>
+      </select>
+      <button type="button" class="icon-btn" id="tree-close" title="关闭" aria-label="关闭知识文件树">✕</button>
+    </div>
+    <div class="kw-search-box">
+      <input type="search" placeholder="搜索已索引文件或正文" aria-label="搜索已索引文件或正文">
+    </div>
+    <div class="kw-tree-body" id="tree-scroll">
+      <div class="kw-tree-group">▾ 核心架构设计</div>
+      <button type="button" class="kw-tree-item active">
+        <span class="kw-file-badge">MD</span>
+        <span>混合检索与评分架构.md</span>
+      </button>
+      <button type="button" class="kw-tree-item">
+        <span class="kw-file-badge">MD</span>
+        <span>向量索引规范.md</span>
+      </button>
+      <button type="button" class="kw-tree-item">
+        <span class="kw-file-badge">PNG</span>
+        <span>检索流水线拓扑.png</span>
+      </button>
+      <button type="button" class="kw-tree-item">
+        <span class="kw-file-badge">FLOW</span>
+        <span>发布审批流.flow.json</span>
+      </button>
+      <div class="kw-tree-group">▾ 算法推导笔记</div>
+      <button type="button" class="kw-tree-item">
+        <span class="kw-file-badge">MD</span>
+        <span>RRF融合与衰减证明.md</span>
+      </button>
+      <button type="button" class="kw-tree-item">
+        <span class="kw-file-badge">PDF</span>
+        <span>BM25参数基准报告.pdf</span>
+      </button>
+    </div>
+    <div class="kw-tree-foot">
+      <button type="button">🗑 回收站</button>
+    </div>
+  </aside>
+
+  <!-- 中间文档主区域 -->
+  <div class="kw-center">
+    <header class="kw-doc-head">
+      <button type="button" class="icon-btn" id="tree-toggle" title="切换知识文件树" aria-label="切换知识文件树">◫</button>
+      <span class="kb-head-name" title="核心架构设计/混合检索与评分架构.md">混合检索与评分架构.md</span>
+      <span class="spacer"></span>
+      <span class="kb-doc-status" role="status" id="doc-status">已自动保存</span>
+      <div class="kb-mode-tabs" role="tablist" aria-label="文档模式">
+        <button type="button" role="tab" id="tab-mode-read" aria-selected="true">阅读</button>
+        <button type="button" role="tab" id="tab-mode-edit" aria-selected="false">编辑</button>
+      </div>
+      <button type="button" class="icon-btn" id="toc-toggle" title="本页目录" aria-label="本页目录">◧</button>
+    </header>
+
+    <!-- 阅读态视图切换辅助条（阅读排版 vs 完整原文） -->
+    <div class="kb-reading-subbar" id="reading-subbar">
+      <div class="kb-subbar-group" role="group" aria-label="正文阅读方式">
+        <button type="button" class="btn-xs" id="btn-view-rendered" aria-pressed="true">排版阅读</button>
+        <button type="button" class="btn-xs" id="btn-view-source" aria-pressed="false">查看原文</button>
+      </div>
+      <span id="coverage-label">离线完整解析 · 2 幅 Mermaid 图 · 5 处公式 · 6 个真实章节</span>
+    </div>
+
+    <!-- 正文主滚动区（UI-SCROLL-001） -->
+    <main class="kb-main" id="kb-main-scroll" data-scroll-zone="main">
+      <!-- A. 排版阅读正文 -->
+      <article class="kw-markdown" id="rendered-article">
+        <!-- 1. YAML Frontmatter 文档属性胶囊栏（不再变 H2 标题，也不进右侧 TOC） -->
+        <section class="kb-frontmatter" id="kb-frontmatter" data-md-frontmatter="1" aria-label="文档元数据属性">
+          <div class="kb-fm-head">
+            <span class="kb-fm-label">◇ 文档属性 · YAML Frontmatter</span>
+            <button type="button" class="kb-fm-toggle" id="fm-toggle" aria-expanded="false">展开全部 (6)</button>
+          </div>
+          <div class="kb-fm-grid">
+            <div class="kb-fm-row full">
+              <span class="kb-fm-key">tags</span>
+              <span class="kb-fm-val">
+                <span class="kb-fm-tag">#混合检索</span>
+                <span class="kb-fm-tag">#Mermaid流程图</span>
+                <span class="kb-fm-tag">#LaTeX公式</span>
+                <span class="kb-fm-tag">#离线架构</span>
+              </span>
+            </div>
+            <div class="kb-fm-row">
+              <span class="kb-fm-key">doc_id</span>
+              <span class="kb-fm-val">ARCH-KB-042</span>
+            </div>
+            <div class="kb-fm-row">
+              <span class="kb-fm-key">updated</span>
+              <span class="kb-fm-val">2026-12-18</span>
+            </div>
+            <div class="kb-fm-row">
+              <span class="kb-fm-key">status</span>
+              <span class="kb-fm-val">已评审基线</span>
+            </div>
+            <div class="kb-fm-row extra" hidden>
+              <span class="kb-fm-key">owner</span>
+              <span class="kb-fm-val">知识引擎组</span>
+            </div>
+            <div class="kb-fm-row extra" hidden>
+              <span class="kb-fm-key">aliases</span>
+              <span class="kb-fm-val">Hybrid-RAG, RRF评分</span>
+            </div>
+          </div>
+        </section>
+
+        <h1 id="h-1">混合检索与多路重排评分架构</h1>
+        <p>
+          本文定义本地知识库从查询改写、关键词 FTS5 与语义向量双路召回到 <mark class="kb-md-mark">倒数秩融合（RRF）</mark> 的离线链路<sup class="kb-fn-ref" id="kb-fnref-1"><a href="#kb-fn-1">[1]</a></sup>。详细评分推导可直达本页锚点 <a href="#h-3" class="kw-link kw-link-self" data-self-anchor="h-3"># §3 评分公式</a>，底层存储参见 <a class="kw-link" data-state="resolved" title="核心架构设计/向量索引规范.md">向量索引规范</a>。
+        </p>
+
+        <!-- 4. Callout / GitHub Alerts 语义提示卡 -->
+        <div class="kb-callout" data-callout="tip" role="note">
+          <div class="kb-callout-title">
+            <span class="kb-callout-icon">✦</span>
+            <span>离线零外链约束</span>
+          </div>
+          <div class="kb-callout-body">
+            <p>全部流程图（Mermaid SVG）与数学公式（KaTeX 离线字体）均在本地沙箱完成渲染，严格禁用远程脚本与外链请求。</p>
+          </div>
+        </div>
+
+        <h2 id="h-2">1. 检索执行主流程图（Mermaid Flowchart）</h2>
+        <p>当知识库收到授权检索请求时，按如下双通道流水线并发执行并在网关完成授权复检：</p>
+
+        <!-- 2A. Mermaid 流程图卡片（正常态 / 错误降级态可切） -->
+        <figure class="kb-md-diagram-card" id="diagram-card-flow" data-diagram-id="flow">
+          <div class="kb-diagram-toolbar">
+            <span class="kb-diagram-badge"><span class="kb-diagram-dot"></span>流程图 · Mermaid (flowchart LR)</span>
+            <div class="kb-diagram-actions">
+              <div class="kb-seg-mini" role="tablist" aria-label="流程图视图切换">
+                <button type="button" role="tab" data-diagram-view="graph" data-target="flow" aria-selected="true">图形</button>
+                <button type="button" role="tab" data-diagram-view="code" data-target="flow" aria-selected="false">源码</button>
+              </div>
+              <button type="button" class="btn-xs" data-zoom-diagram="flow">放大</button>
+              <button type="button" class="btn-xs" data-copy-diagram="flow">复制</button>
+            </div>
+          </div>
+
+          <!-- 错误降级横幅（仅在 scene=syntax-error 时展示） -->
+          <div class="kb-diagram-error-banner" id="flow-error-banner" hidden role="alert">
+            <span>⚠</span>
+            <div>
+              <strong>流程图语法未闭合（第 4 行）</strong>：<code>C{本地语义模型就绪? --&gt;|是| D[BGE 向量检索]</code> 缺少闭合花括号 <code>}</code>。已就地保留原始代码供核对，本篇其余图表、公式与正文不受影响。
+            </div>
+          </div>
+
+          <div class="kb-diagram-stage" id="flow-stage" data-scroll-zone="diagram">
+            <svg id="svg-flow" viewBox="0 0 760 210" width="736" height="204" role="img" aria-label="混合检索双路召回与授权过滤流程图">
+              <defs>
+                <marker id="mmd-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--mmd-edge)"/>
+                </marker>
+              </defs>
+              <!-- 子图背景 -->
+              <rect x="208" y="14" width="332" height="182" rx="10" fill="var(--mmd-cluster-bg)" stroke="var(--mmd-cluster-stroke)" stroke-dasharray="4 3"/>
+              <text x="222" y="34" font-size="11" font-weight="600" fill="var(--muted)">双路离线召回引擎 (≤ 30ms)</text>
+
+              <!-- 节点 A：查询入口 -->
+              <rect x="16" y="83" width="118" height="44" rx="8" fill="var(--mmd-node-bg)" stroke="var(--mmd-node-stroke)" stroke-width="1.5"/>
+              <text x="75" y="102" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--ink)">查询请求 Q</text>
+              <text x="75" y="118" text-anchor="middle" font-size="10.5" fill="var(--muted)">校验项目 Grant</text>
+
+              <!-- 节点 B：FTS5 关键词 -->
+              <rect x="228" y="48" width="132" height="44" rx="8" fill="var(--mmd-node-bg)" stroke="var(--mmd-node-stroke)" stroke-width="1.5"/>
+              <text x="294" y="68" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">FTS5 关键词通道</text>
+              <text x="294" y="83" text-anchor="middle" font-size="10.5" fill="var(--muted)">BM25 精确分词</text>
+
+              <!-- 节点 C：BGE 语义向量 -->
+              <rect x="228" y="128" width="132" height="44" rx="8" fill="var(--mmd-node-alt-bg)" stroke="var(--mmd-node-alt-stroke)" stroke-width="1.5"/>
+              <text x="294" y="148" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">BGE 语义通道</text>
+              <text x="294" y="163" text-anchor="middle" font-size="10.5" fill="var(--muted)">Int8 余弦近邻</text>
+
+              <!-- 节点 D：RRF 融合菱形 -->
+              <polygon points="458,64 522,105 458,146 394,105" fill="var(--mmd-node-warn-bg)" stroke="var(--mmd-node-warn-stroke)" stroke-width="1.5"/>
+              <text x="458" y="102" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">RRF 融合</text>
+              <text x="458" y="117" text-anchor="middle" font-size="10" fill="var(--muted)">k = 60</text>
+
+              <!-- 节点 E：溯源切片输出 -->
+              <rect x="588" y="83" width="154" height="44" rx="22" fill="var(--mmd-node-alt-bg)" stroke="var(--mmd-node-alt-stroke)" stroke-width="1.5"/>
+              <text x="665" y="102" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--ink)">返回受限溯源片段</text>
+              <text x="665" y="118" text-anchor="middle" font-size="10.5" fill="var(--muted)">附原文档行号/页码</text>
+
+              <!-- 连线 -->
+              <path d="M 134 98 C 172 98, 184 70, 224 70" fill="none" stroke="var(--mmd-edge)" stroke-width="1.5" marker-end="url(#mmd-arrow)"/>
+              <path d="M 134 112 C 172 112, 184 150, 224 150" fill="none" stroke="var(--mmd-edge)" stroke-width="1.5" marker-end="url(#mmd-arrow)"/>
+              <path d="M 360 70 L 414 91" fill="none" stroke="var(--mmd-edge)" stroke-width="1.5" marker-end="url(#mmd-arrow)"/>
+              <path d="M 360 150 L 414 119" fill="none" stroke="var(--mmd-edge)" stroke-width="1.5" marker-end="url(#mmd-arrow)"/>
+              <path d="M 522 105 L 584 105" fill="none" stroke="var(--mmd-edge)" stroke-width="1.5" marker-end="url(#mmd-arrow)"/>
+              <rect x="531" y="93" width="44" height="18" rx="4" fill="var(--mmd-label-bg)"/>
+              <text x="553" y="105" text-anchor="middle" font-size="10.5" fill="var(--ink-2)">Top-K</text>
+            </svg>
+          </div>
+          <pre class="kb-diagram-raw" id="flow-raw" hidden>flowchart LR
+  A[查询请求 Q · 校验项目 Grant] --&gt; B[FTS5 关键词通道 · BM25]
+  A --&gt; C[BGE 语义通道 · Int8 余弦]
+  B --&gt; D{RRF 融合 k=60}
+  C --&gt; D
+  D --&gt;|Top-K| E([返回受限溯源片段])</pre>
+        </figure>
+
+        <h2 id="h-2b">2. 跨模块交互时序图（Mermaid Sequence）</h2>
+        <p>除流程图外，知识库架构文档常用的 <code>sequenceDiagram</code>、<code>stateDiagram-v2</code> 与 <code>erDiagram</code> 同样离线解析为矢量图：</p>
+
+        <!-- 2B. Mermaid 时序图卡片（即使上方流程图在错误场景降级，本图依然 100% 正常渲染，验证局部隔离） -->
+        <figure class="kb-md-diagram-card" id="diagram-card-seq" data-diagram-id="seq">
+          <div class="kb-diagram-toolbar">
+            <span class="kb-diagram-badge"><span class="kb-diagram-dot"></span>时序图 · Mermaid (sequenceDiagram)</span>
+            <div class="kb-diagram-actions">
+              <div class="kb-seg-mini" role="tablist" aria-label="时序图视图切换">
+                <button type="button" role="tab" data-diagram-view="graph" data-target="seq" aria-selected="true">图形</button>
+                <button type="button" role="tab" data-diagram-view="code" data-target="seq" aria-selected="false">源码</button>
+              </div>
+              <button type="button" class="btn-xs" data-zoom-diagram="seq">放大</button>
+              <button type="button" class="btn-xs" data-copy-diagram="seq">复制</button>
+            </div>
+          </div>
+          <div class="kb-diagram-stage" id="seq-stage">
+            <svg id="svg-seq" viewBox="0 0 680 184" width="660" height="178" role="img" aria-label="Worker与主线程安全渲染时序图">
+              <!-- 参与者顶框 -->
+              <rect x="36" y="12" width="124" height="32" rx="6" fill="var(--mmd-node-bg)" stroke="var(--mmd-node-stroke)" stroke-width="1.4"/>
+              <text x="98" y="32" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">MarkdownContent</text>
+
+              <rect x="278" y="12" width="124" height="32" rx="6" fill="var(--mmd-node-bg)" stroke="var(--mmd-node-stroke)" stroke-width="1.4"/>
+              <text x="340" y="32" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">markdown.worker</text>
+
+              <rect x="520" y="12" width="124" height="32" rx="6" fill="var(--mmd-node-alt-bg)" stroke="var(--mmd-node-alt-stroke)" stroke-width="1.4"/>
+              <text x="582" y="32" text-anchor="middle" font-size="12" font-weight="600" fill="var(--ink)">离线沙箱渲染器</text>
+
+              <!-- 生命线 -->
+              <line x1="98" y1="44" x2="98" y2="170" stroke="var(--mmd-cluster-stroke)" stroke-dasharray="4 3"/>
+              <line x1="340" y1="44" x2="340" y2="170" stroke="var(--mmd-cluster-stroke)" stroke-dasharray="4 3"/>
+              <line x1="582" y1="44" x2="582" y2="170" stroke="var(--mmd-cluster-stroke)" stroke-dasharray="4 3"/>
+
+              <!-- 消息箭头 -->
+              <line x1="98" y1="70" x2="334" y2="70" stroke="var(--mmd-edge)" stroke-width="1.4" marker-end="url(#mmd-arrow)"/>
+              <text x="216" y="64" text-anchor="middle" font-size="11" fill="var(--ink-2)">1. start(source) 前置提取公式/图表槽</text>
+
+              <line x1="340" y1="104" x2="104" y2="104" stroke="var(--mmd-edge)" stroke-width="1.4" stroke-dasharray="4 2" marker-end="url(#mmd-arrow)"/>
+              <text x="216" y="98" text-anchor="middle" font-size="11" fill="var(--ink-2)">2. chunk(HTML 帧) + ACK 背压流控</text>
+
+              <line x1="98" y1="138" x2="576" y2="138" stroke="var(--mmd-edge)" stroke-width="1.4" marker-end="url(#mmd-arrow)"/>
+              <text x="340" y="132" text-anchor="middle" font-size="11" fill="var(--ink-2)">3. DOMPurify 净化后按需懒加载 KaTeX / Mermaid SVG</text>
+            </svg>
+          </div>
+          <pre class="kb-diagram-raw" id="seq-raw" hidden>sequenceDiagram
+  participant UI as MarkdownContent
+  participant W as markdown.worker
+  participant S as 离线沙箱渲染器
+  UI-&gt;&gt;W: 1. start(source) 前置提取公式/图表槽
+  W--&gt;&gt;UI: 2. chunk(HTML 帧) + ACK 背压流控
+  UI-&gt;&gt;S: 3. DOMPurify 净化后按需懒加载 KaTeX / Mermaid SVG</pre>
+        </figure>
+
+        <h2 id="h-3">3. 检索评分数学模型（LaTeX 行内与块级公式）</h2>
+        <p>
+          对于候选文档切片 <span class="kb-math-inline" data-tex="d \in D"><i>d</i> ∈ <i>D</i></span>，设其在关键词通道与语义通道的排序名次分别为
+          <span class="kb-math-inline" data-tex="r_{\text{fts}}(d)"><i>r</i><sub>fts</sub>(<i>d</i>)</span> 与
+          <span class="kb-math-inline" data-tex="r_{\text{sem}}(d)"><i>r</i><sub>sem</sub>(<i>d</i>)</span>（注意下标 <code>_</code> 不再被误拆成斜体！），
+          且时间衰减系数满足 <span class="kb-math-inline" data-tex="\lambda_1 + \lambda_2 = 1"><i>λ</i><sub>1</sub> + <i>λ</i><sub>2</sub> = 1</span>。
+          同时，普通商务预算文本如 <span data-currency-literal="true">$100 ~ $200 / 月</span> 以及代码变量 <code class="inline-code">$WORKSPACE_ROOT</code> 严格保持原文字面量，绝不误判为数学公式：
+        </p>
+
+        <!-- 3A. 标准块级公式 -->
+        <div class="kb-math-block" id="math-block-rrf" data-math-display="true" aria-label="倒数秩融合评分块级公式">
+          <span class="kb-math-expr">
+            <span>Score<sub>RRF</sub>(<i>q</i>, <i>d</i>) =</span>
+            <span class="kb-bigop">
+              <span class="kb-bigop-lim"><i>M</i></span>
+              <span class="kb-bigop-sym">∑</span>
+              <span class="kb-bigop-lim"><i>m</i>=1</span>
+            </span>
+            <span class="kb-frac">
+              <span class="kb-frac-num"><i>w<sub>m</sub></i> · exp(−<i>α</i> · Δ<i>t<sub>d</sub></i>)</span>
+              <span class="kb-frac-den"><i>k</i> + <i>r<sub>m</sub></i>(<i>q</i>, <i>d</i>)</span>
+            </span>
+            <span>+ <i>γ</i> ·</span>
+            <span class="kb-frac">
+              <span class="kb-frac-num"><b>u</b><sub><i>q</i></sub> · <b>v</b><sub><i>d</i></sub></span>
+              <span class="kb-frac-den">‖<b>u</b><sub><i>q</i></sub>‖<sub>2</sub> ‖<b>v</b><sub><i>d</i></sub>‖<sub>2</sub></span>
+            </span>
+          </span>
+        </div>
+
+        <!-- 3B. 超宽块级公式（用于验证块内按需横向滚动 UI-SCROLL-001 嵌套隔离） -->
+        <div class="kb-math-block" id="math-block-wide" data-math-display="true" data-scroll-zone="math" aria-label="超宽BM25加权展开公式">
+          <span class="kb-math-expr">
+            <span>BM25<sub>ext</sub>(<i>Q</i>, <i>D</i>) =</span>
+            <span class="kb-bigop"><span class="kb-bigop-lim"><i>n</i></span><span class="kb-bigop-sym">∑</span><span class="kb-bigop-lim"><i>i</i>=1</span></span>
+            <span>IDF(<i>q<sub>i</sub></i>) ·</span>
+            <span class="kb-frac">
+              <span class="kb-frac-num"><i>f</i>(<i>q<sub>i</sub></i>, <i>D</i>) · (<i>k</i><sub>1</sub> + 1)</span>
+              <span class="kb-frac-den"><i>f</i>(<i>q<sub>i</sub></i>, <i>D</i>) + <i>k</i><sub>1</sub> · (1 − <i>b</i> + <i>b</i> · |<i>D</i>| / avgdl)</span>
+            </span>
+            <span>+ <i>β</i><sub>title</sub> · 𝕀(<i>q<sub>i</sub></i> ∈ Title<sub><i>D</i></sub>) + <i>β</i><sub>hub</sub> · log(1 + deg<sub>in</sub>(<i>D</i>)) + <i>ε</i><sub>norm</sub>(<i>θ</i><sub>1</sub>, <i>θ</i><sub>2</sub>, <i>θ</i><sub>3</sub>)</span>
+          </span>
+        </div>
+
+        <!-- 3C. 单公式错误局部降级演示（仅在 scene=syntax-error 时出现） -->
+        <p id="math-error-demo" hidden>
+          局部容错验证：当某行存在未闭合花括号公式时，仅原位提示
+          <span class="kb-math-error" role="status" title="KaTeX parse error: Expected '}', got 'EOF' at position 14">⚠ 公式未闭合：\frac{\alpha_1 + \beta_2</span>
+          ，同一段落后续正常公式 <span class="kb-math-inline"><i>E</i> = <i>mc</i><sup>2</sup></span> 依然准确渲染。
+        </p>
+
+        <!-- 4B. 可折叠 Callout（[!WARNING]- 前缀与折叠符已被解析为折叠卡片与箭头，不再裸露原标记） -->
+        <details class="kb-callout" data-callout="warning" id="callout-foldable">
+          <summary class="kb-callout-title">
+            <span class="kb-callout-icon">▲</span>
+            <span>折叠注意事项：超限宏展开与货币符号边界</span>
+            <span class="kb-callout-chevron">▸</span>
+          </summary>
+          <div class="kb-callout-body">
+            <p>1. KaTeX 启用 <code>trust: false</code> 与 <code>maxExpand: 1000</code>，阻断递归宏耗尽内存与 <code>\href{javascript:...}</code> 伪协议。</p>
+            <p>2. 单美元符要求紧邻非空白字符且闭合符右侧不接数字，避免财务文档中的美金报价被误解析。</p>
+          </div>
+        </details>
+
+        <h2 id="h-4">4. 内嵌库内图片与待办状态（Obsidian Embed &amp; Tasks）</h2>
+        <p>通过 <code>![[检索流水线拓扑.png|560]]</code> 语法可直接从当前知识库安全载入光栅图像（不再裸露感叹号链接），点击图片可放大查看：</p>
+
+        <figure class="kb-md-embed-figure" id="embed-figure-sample">
+          <div class="kb-embed-canvas" id="embed-image-trigger" role="button" tabindex="0" aria-label="点击放大查看检索流水线拓扑.png">
+            <svg viewBox="0 0 540 124" width="520" height="120" role="img" aria-label="检索流水线拓扑示意图">
+              <rect width="540" height="124" fill="var(--surface)"/>
+              <rect x="18" y="26" width="136" height="72" rx="8" fill="var(--primary-soft)" stroke="var(--primary-line)"/>
+              <text x="86" y="58" text-anchor="middle" font-size="12" font-weight="600" fill="var(--primary)">原文档快照层</text>
+              <text x="86" y="77" text-anchor="middle" font-size="10.5" fill="var(--muted)">MD / PDF / Office</text>
+
+              <rect x="202" y="26" width="136" height="72" rx="8" fill="var(--teal-soft)" stroke="var(--teal-line)"/>
+              <text x="270" y="58" text-anchor="middle" font-size="12" font-weight="600" fill="var(--teal)">SQLite WAL 索引</text>
+              <text x="270" y="77" text-anchor="middle" font-size="10.5" fill="var(--muted)">FTS5 + 向量切片</text>
+
+              <rect x="386" y="26" width="136" height="72" rx="8" fill="var(--violet-soft)" stroke="var(--violet-line)"/>
+              <text x="454" y="58" text-anchor="middle" font-size="12" font-weight="600" fill="var(--violet)">项目授权网关</text>
+              <text x="454" y="77" text-anchor="middle" font-size="10.5" fill="var(--muted)">Read Grant 复检</text>
+
+              <path d="M 154 62 L 198 62" stroke="var(--mmd-edge)" stroke-width="1.6" marker-end="url(#mmd-arrow)"/>
+              <path d="M 338 62 L 382 62" stroke="var(--mmd-edge)" stroke-width="1.6" marker-end="url(#mmd-arrow)"/>
+            </svg>
+          </div>
+          <figcaption class="kb-embed-caption">
+            <span>检索流水线拓扑.png（来自库内受检附件 · 560px）</span>
+            <span>点击图片缩放</span>
+          </figcaption>
+        </figure>
+
+        <h3 id="h-4-1">4.1 解析能力检查清单</h3>
+        <ul class="kb-task-list">
+          <li><input type="checkbox" checked disabled aria-label="已完成任务"> <span>Mermaid 流程图 / 时序图 / 状态图本地 SVG 渲染与主题跟随</span></li>
+          <li><input type="checkbox" checked disabled aria-label="已完成任务"> <span>LaTeX 行内与块级公式前置词法提取（修复下标 <code>_</code> 斜体破坏）</span></li>
+          <li><input type="checkbox" disabled aria-label="待验收任务"> <span>正式编码授权后接入工作台生产构建与回归套件<sup class="kb-fn-ref" id="kb-fnref-2"><a href="#kb-fn-2">[2]</a></sup></span></li>
+        </ul>
+
+        <h2 id="h-5">5. 离线语法着色代码块（Code Highlight &amp; Copy）</h2>
+        <p>围栏代码块复用工作台已有语言词法器实现着色，并提供右上角语言标识与一键复制：</p>
+
+        <div class="kb-code-block" data-code-lang="rust">
+          <div class="kb-code-head">
+            <span class="kb-code-lang">rust</span>
+            <button type="button" class="btn-xs kb-code-copy" id="btn-copy-rust">复制</button>
+          </div>
+          <pre id="code-rust-sample"><span class="tok-cmt">/// 计算双路召回的倒数秩融合（RRF）得分</span>
+<span class="tok-ann">#[inline]</span>
+<span class="tok-kw">pub fn</span> <span class="tok-fn">rrf_score</span>(ranks: &amp;[(<span class="tok-ty">f32</span>, <span class="tok-ty">usize</span>)], k: <span class="tok-ty">f32</span>) -&gt; <span class="tok-ty">f32</span> {
+    ranks.iter().map(|(weight, rank)| weight / (k + *rank <span class="tok-kw">as</span> <span class="tok-ty">f32</span>)).sum::&lt;<span class="tok-ty">f32</span>&gt;()
+        + <span class="tok-num">1e-6</span>
+}</pre>
+        </div>
+
+        <!-- 6. GFM 脚注汇总区 -->
+        <section class="kb-footnotes" aria-label="文档脚注">
+          <div class="kb-footnotes-title">脚注 (Footnotes)</div>
+          <ol>
+            <li id="kb-fn-1">
+              Cormack et al., <i>Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods</i>, SIGIR (`k = 60` 为稳健默认常数)。
+              <a href="#kb-fnref-1" class="kb-fn-backref" aria-label="返回正文引用处 1">↩</a>
+            </li>
+            <li id="kb-fn-2">
+              阅读模式下任务复选框设为只读 `disabled`，避免产生“看似可勾但未写盘”的错觉；切换顶部「编辑」即可直接点击勾选并自动保存。
+              <a href="#kb-fnref-2" class="kb-fn-backref" aria-label="返回正文引用处 2">↩</a>
+            </li>
+          </ol>
+        </section>
+      </article>
+
+      <!-- B. 完整原文视图（点击「查看原文」时展示） -->
+      <pre class="kb-raw-source" id="raw-source-view" hidden>---
+tags: [混合检索, Mermaid流程图, LaTeX公式, 离线架构]
+doc_id: ARCH-KB-042
+updated: 2026-12-18
+status: 已评审基线
+---
+
+# 混合检索与多路重排评分架构
+
+本文定义本地知识库从查询改写到 ==倒数秩融合（RRF）== 的离线链路[^1]，参见 [[#3. 检索评分数学模型|§3 评分公式]] 与 [[向量索引规范]]。
+
+&gt; [!TIP] 离线零外链约束
+&gt; 全部流程图（Mermaid SVG）与数学公式（KaTeX）均在本地沙箱完成渲染。
+
+## 1. 检索执行主流程图（Mermaid Flowchart）
+```mermaid
+flowchart LR
+  A[查询请求 Q] --&gt; B[FTS5 关键词通道]
+  A --&gt; C[BGE 语义通道]
+  B --&gt; D{RRF 融合 k=60}
+  C --&gt; D --&gt;|Top-K| E([返回受限溯源片段])
+```
+
+## 3. 检索评分数学模型
+$$
+\text{Score}_{\text{RRF}}(q, d) = \sum_{m=1}^{M} \frac{w_m \cdot e^{-\alpha \Delta t_d}}{k + r_m(q, d)} + \gamma \cdot \frac{\mathbf{u}_q \cdot \mathbf{v}_d}{\|\mathbf{u}_q\|_2 \|\mathbf{v}_d\|_2}
+$$
+
+![[检索流水线拓扑.png|560]]
+
+[^1]: Cormack et al., Reciprocal Rank Fusion (`k = 60`).</pre>
+
+      <!-- C. 编辑模式无损保护演示（scene=edit-protect 或点击顶部「编辑」） -->
+      <section class="kb-editor-mock" id="editor-mock-view" hidden aria-label="排版编辑模式">
+        <div class="kb-format-bar" role="toolbar" aria-label="正文格式工具栏">
+          <select aria-label="段落格式"><option>正文</option><option>标题 1</option><option>标题 2</option></select>
+          <button type="button"><b>B</b></button>
+          <button type="button"><i>I</i></button>
+          <button type="button"><s>S</s></button>
+          <button type="button">☷ 列表</button>
+          <button type="button">&lt;/&gt; 代码块</button>
+          <span class="spacer"></span>
+          <span style="font-size:11.5px;color:var(--muted)">切回「阅读」即时重绘流程图与公式</span>
+        </div>
+        <div class="kb-editor-paper">
+          <div class="kb-protected-pill">
+            <small>🔒 YAML Frontmatter · 受保护语法块（原字节无损保留）</small>
+            <pre>---
+tags: [混合检索, Mermaid流程图, LaTeX公式, 离线架构]
+doc_id: ARCH-KB-042
+updated: 2026-12-18
+---</pre>
+          </div>
+          <div class="kb-editable-para" contenteditable="true" spellcheck="false">
+            可直接编辑普通段落正文：修改此处文字并自动保存时，下方的 Mermaid 流程图围栏与 LaTeX 数学公式源码片段将逐字节保持原样，不会被编辑器误改或丢失。
+          </div>
+          <div class="kb-protected-pill">
+            <small>◇ 代码围栏（```mermaid）· 可直接编辑图源码，切回阅读态渲染为矢量图</small>
+            <pre>```mermaid
+flowchart LR
+  A[查询请求 Q] --&gt; B[FTS5 关键词通道]
+  A --&gt; C[BGE 语义通道]
+  B --&gt; D{RRF 融合 k=60}
+  C --&gt; D --&gt;|Top-K| E([返回受限溯源片段])
+```</pre>
+          </div>
+          <div class="kb-protected-pill">
+            <small>🔒 LaTeX 块级公式（$$...$$）· 受保护语法块（原字节无损保留）</small>
+            <pre>$$
+\text{Score}_{\text{RRF}}(q, d) = \sum_{m=1}^{M} \frac{w_m \cdot e^{-\alpha \Delta t_d}}{k + r_m(q, d)}
+$$</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 文末只读「引用本文」反向链接卡（继承 CR-111） -->
+      <section class="kw-references-card" id="references-card" aria-label="引用本文">
+        <h2>引用本文</h2>
+        <p>哪些文档引用了这篇内容</p>
+        <button type="button" class="kw-ref-item">
+          <b>RRF融合与衰减证明.md</b>
+          <small>算法推导笔记/RRF融合与衰减证明.md › 2. 工程落地参数 › 详见 [[混合检索与评分架构#3. 检索评分数学模型]]</small>
+        </button>
+      </section>
+    </main>
+  </div>
+
+  <!-- 4. 右侧「本页目录（TOC）」栏（仅真实章节，无 Frontmatter 误入） -->
+  <aside class="kw-toc" id="kw-toc" aria-label="本页目录">
+    <div class="kw-sidebar-scroll" id="toc-scroll" data-scroll-zone="toc">
+      <ul class="kb-toc-tree" id="toc-list">
+        <li><button type="button" class="kb-toc-btn active" data-level="1" data-jump="h-1">混合检索与多路重排评分架构</button></li>
+        <li><button type="button" class="kb-toc-btn" data-level="2" data-jump="h-2">1. 检索执行主流程图（Mermaid Flowchart）</button></li>
+        <li><button type="button" class="kb-toc-btn" data-level="2" data-jump="h-2b">2. 跨模块交互时序图（Mermaid Sequence）</button></li>
+        <li><button type="button" class="kb-toc-btn" data-level="2" data-jump="h-3">3. 检索评分数学模型（LaTeX 行内与块级公式）</button></li>
+        <li><button type="button" class="kb-toc-btn" data-level="2" data-jump="h-4">4. 内嵌库内图片与待办状态（Obsidian Embed &amp; Tasks）</button></li>
+        <li><button type="button" class="kb-toc-btn" data-level="3" data-jump="h-4-1">4.1 解析能力检查清单</button></li>
+        <li><button type="button" class="kb-toc-btn" data-level="2" data-jump="h-5">5. 离线语法着色代码块（Code Highlight &amp; Copy）</button></li>
+      </ul>
+    </div>
+  </aside>
+</div>
+
+<!-- 矢量流程图 / 内嵌图片缩放灯箱 -->
+<div class="kb-zoom-backdrop" id="zoom-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="zoom-title">
+  <div class="kb-zoom-modal">
+    <div class="kb-zoom-head">
+      <span class="kb-zoom-title" id="zoom-title">流程图 · 混合检索双路召回与授权过滤</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn-xs" data-zoom-scale="0.75">75%</button>
+      <button type="button" class="btn-xs" data-zoom-scale="1" aria-pressed="true">100%</button>
+      <button type="button" class="btn-xs" data-zoom-scale="1.35">135%</button>
+      <button type="button" class="icon-btn" id="zoom-close" title="关闭" aria-label="关闭">✕</button>
+    </div>
+    <div class="kb-zoom-body" id="zoom-body">
+      <div class="kb-zoom-canvas" id="zoom-canvas"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const shell = document.getElementById('kb-shell');
+  const tree = document.getElementById('kw-tree');
+  const toc = document.getElementById('kw-toc');
+  const themeBtn = document.getElementById('theme-toggle');
+
+  // 1. UI-SCROLL-001（UI-CR049-v1）：仅在实际 scroll 事件发生时向目标滚动容器本身添加 .scrollbar-active，
+  //    连续滚动重置计时，停止 700ms 后自动移除；悬停/聚焦不唤醒，嵌套子容器滚动不唤醒父容器。
+  const scrollTimers = new WeakMap();
+  document.addEventListener('scroll', (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    target.classList.add('scrollbar-active');
+    const prev = scrollTimers.get(target);
+    if (prev) clearTimeout(prev);
+    scrollTimers.set(target, setTimeout(() => {
+      target.classList.remove('scrollbar-active');
+      scrollTimers.delete(target);
+    }, 700));
+  }, { capture: true, passive: true });
+
+  // 2. 窄屏初始面板策略：≤760px 默认收起左右抽屉以优先展示完整正文；宽屏默认展开
+  function syncResponsivePanes() {
+    if (window.innerWidth <= 760) {
+      tree.hidden = true;
+      toc.hidden = true;
+      shell.classList.add('hide-tree', 'hide-toc');
+    } else if (window.innerWidth <= 980) {
+      tree.hidden = false;
+      toc.hidden = true;
+      shell.classList.remove('hide-tree');
+      shell.classList.add('hide-toc');
+    } else {
+      tree.hidden = false;
+      toc.hidden = false;
+      shell.classList.remove('hide-tree', 'hide-toc');
+    }
+  }
+  syncResponsivePanes();
+  window.addEventListener('resize', syncResponsivePanes);
+
+  document.getElementById('tree-toggle').addEventListener('click', () => {
+    tree.hidden = !tree.hidden;
+    shell.classList.toggle('hide-tree', tree.hidden);
+  });
+  document.getElementById('tree-close').addEventListener('click', () => {
+    tree.hidden = true;
+    shell.classList.add('hide-tree');
+  });
+  document.getElementById('toc-toggle').addEventListener('click', () => {
+    toc.hidden = !toc.hidden;
+    shell.classList.toggle('hide-toc', toc.hidden);
+  });
+
+  // 3. YAML Frontmatter 展开/收起
+  const fmToggle = document.getElementById('fm-toggle');
+  fmToggle.addEventListener('click', () => {
+    const expanded = fmToggle.getAttribute('aria-expanded') === 'true';
+    const next = !expanded;
+    fmToggle.setAttribute('aria-expanded', String(next));
+    fmToggle.textContent = next ? '收起属性' : '展开全部 (6)';
+    document.querySelectorAll('.kb-fm-row.extra').forEach((row) => { row.hidden = !next; });
+  });
+
+  // 4. Mermaid 图形 / 源码切换、复制与放大灯箱
+  function setDiagramView(id, mode) {
+    const card = document.getElementById('diagram-card-' + id);
+    const stage = document.getElementById(id + '-stage');
+    const raw = document.getElementById(id + '-raw');
+    if (!card || !stage || !raw) return;
+    const isErr = card.classList.contains('is-error');
+    card.querySelectorAll('[data-diagram-view]').forEach((btn) => {
+      btn.setAttribute('aria-selected', String(btn.dataset.diagramView === mode));
+    });
+    if (isErr) {
+      stage.hidden = true;
+      raw.hidden = false;
+    } else {
+      stage.hidden = mode !== 'graph';
+      raw.hidden = mode === 'graph';
+    }
+  }
+
+  document.querySelectorAll('[data-diagram-view]').forEach((btn) => {
+    btn.addEventListener('click', () => setDiagramView(btn.dataset.target, btn.dataset.diagramView));
+  });
+
+  function flashCopy(btn, text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    const orig = btn.textContent;
+    btn.textContent = '已复制';
+    setTimeout(() => { btn.textContent = orig; }, 1400);
+  }
+
+  document.querySelectorAll('[data-copy-diagram]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const raw = document.getElementById(btn.dataset.copyDiagram + '-raw');
+      flashCopy(btn, raw ? raw.textContent : '');
+    });
+  });
+
+  document.getElementById('btn-copy-rust').addEventListener('click', (e) => {
+    const code = document.getElementById('code-rust-sample');
+    flashCopy(e.currentTarget, code ? code.textContent : '');
+  });
+
+  // 灯箱放大查看
+  const zoomBackdrop = document.getElementById('zoom-backdrop');
+  const zoomCanvas = document.getElementById('zoom-canvas');
+  const zoomTitle = document.getElementById('zoom-title');
+
+  function setZoomScale(scale) {
+    zoomCanvas.dataset.scale = String(scale);
+    const svg = zoomCanvas.querySelector('svg');
+    if (svg) {
+      const baseW = Number(svg.dataset.baseWidth || svg.getAttribute('width') || 720);
+      const baseH = Number(svg.dataset.baseHeight || svg.getAttribute('height') || 200);
+      svg.dataset.baseWidth = String(baseW);
+      svg.dataset.baseHeight = String(baseH);
+      svg.setAttribute('width', String(Math.round(baseW * scale)));
+      svg.setAttribute('height', String(Math.round(baseH * scale)));
+    }
+    document.querySelectorAll('[data-zoom-scale]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.zoomScale === String(scale)));
+    });
+  }
+
+  function openZoom(title, svgElement) {
+    if (!svgElement) return;
+    zoomTitle.textContent = title;
+    zoomCanvas.innerHTML = '';
+    const clone = svgElement.cloneNode(true);
+    zoomCanvas.appendChild(clone);
+    setZoomScale(1);
+    zoomBackdrop.hidden = false;
+  }
+
+  document.querySelectorAll('[data-zoom-diagram]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.zoomDiagram;
+      const svg = document.getElementById('svg-' + id);
+      openZoom(id === 'flow' ? '流程图 · 混合检索双路召回与授权过滤' : '时序图 · Worker与主线程安全渲染时序', svg);
+    });
+  });
+
+  document.getElementById('embed-image-trigger').addEventListener('click', () => {
+    const svg = document.querySelector('#embed-image-trigger svg');
+    openZoom('内嵌图片 · 检索流水线拓扑.png', svg);
+  });
+
+  document.querySelectorAll('[data-zoom-scale]').forEach((btn) => {
+    btn.addEventListener('click', () => setZoomScale(Number(btn.dataset.zoomScale)));
+  });
+
+  document.getElementById('zoom-close').addEventListener('click', () => { zoomBackdrop.hidden = true; });
+  zoomBackdrop.addEventListener('click', (e) => {
+    if (e.target === zoomBackdrop) zoomBackdrop.hidden = true;
+  });
+
+  // 5. 页内锚点跳转（TOC、[[#本页标题]] 自锚点、GFM 脚注双向跳转）
+  function jumpToId(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'instant', block: 'start' });
+    el.classList.add('kw-jump-highlight');
+    setTimeout(() => el.classList.remove('kw-jump-highlight'), 1100);
+  }
+
+  document.querySelectorAll('[data-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.kb-toc-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      jumpToId(btn.dataset.jump);
+      if (window.innerWidth <= 980) {
+        toc.hidden = true;
+        shell.classList.add('hide-toc');
+      }
+    });
+  });
+
+  document.getElementById('rendered-article').addEventListener('click', (e) => {
+    const anchor = e.target.closest('a[href^="#"]');
+    if (!anchor) return;
+    e.preventDefault();
+    const id = anchor.getAttribute('href').slice(1);
+    jumpToId(id);
+  });
+
+  // 6. 阅读 / 编辑模式 & 排版 / 原文视图切换
+  const tabRead = document.getElementById('tab-mode-read');
+  const tabEdit = document.getElementById('tab-mode-edit');
+  const subbar = document.getElementById('reading-subbar');
+  const renderedArticle = document.getElementById('rendered-article');
+  const rawSourceView = document.getElementById('raw-source-view');
+  const editorMockView = document.getElementById('editor-mock-view');
+  const referencesCard = document.getElementById('references-card');
+  const btnRendered = document.getElementById('btn-view-rendered');
+  const btnSource = document.getElementById('btn-view-source');
+
+  function setDocMode(mode) {
+    const isEdit = mode === 'edit';
+    tabRead.setAttribute('aria-selected', String(!isEdit));
+    tabEdit.setAttribute('aria-selected', String(isEdit));
+    subbar.hidden = isEdit;
+    editorMockView.hidden = !isEdit;
+    referencesCard.hidden = isEdit;
+    if (isEdit) {
+      renderedArticle.hidden = true;
+      rawSourceView.hidden = true;
+    } else {
+      const showRaw = btnSource.getAttribute('aria-pressed') === 'true';
+      renderedArticle.hidden = showRaw;
+      rawSourceView.hidden = !showRaw;
+    }
+  }
+
+  tabRead.addEventListener('click', () => setDocMode('read'));
+  tabEdit.addEventListener('click', () => setDocMode('edit'));
+
+  btnRendered.addEventListener('click', () => {
+    btnRendered.setAttribute('aria-pressed', 'true');
+    btnSource.setAttribute('aria-pressed', 'false');
+    renderedArticle.hidden = false;
+    rawSourceView.hidden = true;
+  });
+  btnSource.addEventListener('click', () => {
+    btnRendered.setAttribute('aria-pressed', 'false');
+    btnSource.setAttribute('aria-pressed', 'true');
+    renderedArticle.hidden = true;
+    rawSourceView.hidden = false;
+  });
+
+  // 7. 场景控制（ready / diagram-zoom / syntax-error / edit-protect）与主题控制
+  function applyTheme(theme) {
+    const dark = theme === 'dark';
+    html.dataset.theme = dark ? 'dark' : 'light';
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.textContent = dark ? '浅色主题' : '深色主题';
+  }
+
+  themeBtn.addEventListener('click', () => {
+    applyTheme(html.dataset.theme === 'dark' ? 'light' : 'dark');
+  });
+
+  function applyScene(scene) {
+    document.querySelectorAll('[data-scene-btn]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.sceneBtn === scene));
+    });
+
+    // 重置基础状态
+    zoomBackdrop.hidden = true;
+    const flowCard = document.getElementById('diagram-card-flow');
+    const flowErr = document.getElementById('flow-error-banner');
+    const mathErrDemo = document.getElementById('math-error-demo');
+    flowCard.classList.remove('is-error');
+    flowErr.hidden = true;
+    mathErrDemo.hidden = true;
+    btnRendered.setAttribute('aria-pressed', 'true');
+    btnSource.setAttribute('aria-pressed', 'false');
+    setDiagramView('flow', 'graph');
+    setDiagramView('seq', 'graph');
+    setDocMode('read');
+
+    if (scene === 'diagram-zoom') {
+      openZoom('流程图 · 混合检索双路召回与授权过滤', document.getElementById('svg-flow'));
+    } else if (scene === 'syntax-error') {
+      flowCard.classList.add('is-error');
+      flowErr.hidden = false;
+      mathErrDemo.hidden = false;
+      document.getElementById('flow-stage').hidden = true;
+      document.getElementById('flow-raw').hidden = false;
+    } else if (scene === 'edit-protect') {
+      setDocMode('edit');
+    }
+  }
+
+  document.querySelectorAll('[data-scene-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => applyScene(btn.dataset.sceneBtn));
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !zoomBackdrop.hidden) {
+      zoomBackdrop.hidden = true;
+    }
+  });
+
+  // 解析 URL 参数初始化
+  const params = new URLSearchParams(location.search);
+  if (params.get('theme') === 'dark' || params.get('theme') === 'light') {
+    applyTheme(params.get('theme'));
+  }
+  const initScene = params.get('scene');
+  if (['ready', 'diagram-zoom', 'syntax-error', 'edit-protect'].includes(initScene)) {
+    applyScene(initScene);
+  }
+})();
+</script>
+</body>
+</html>

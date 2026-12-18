@@ -275,10 +275,7 @@ fn send_probe_response(
         body["stream"] = json!(true);
     }
     let payload = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(timeout)
-        .build();
+    let agent = crate::http_pool::shared_agent(timeout);
     let request = apply_auth(
         agent
             .post(&target.url)
@@ -353,10 +350,7 @@ fn send_stream(
     }
     let body = target.limits.apply(body, target.api)?;
     let payload = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(timeout)
-        .build();
+    let agent = crate::http_pool::shared_agent(timeout);
     let request = apply_auth(
         agent
             .post(&target.url)

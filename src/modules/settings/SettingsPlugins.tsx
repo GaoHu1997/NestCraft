@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { invoke } from '@/api';
 import { Icon } from '@/components/icons';
 import {
-  activePluginTaskCount, controlOnlyOffice, ensurePluginListeners, getPluginsSnapshot,
-  installPlugin, isLspPluginKind, refreshAllPlugins, refreshPlugin, removePlugin, revealPlugin, subscribePlugins,
-  workingPhase, type PluginEntry, type PluginKind,
+  activePluginTaskCount, controlOnlyOffice, detectPluginConfigDraft, ensurePluginListeners,
+  getPluginConfig, getPluginsSnapshot, installPlugin, isLspPluginKind, refreshAllPlugins,
+  refreshPlugin, removePlugin, revealPlugin, savePluginConfig, subscribePlugins, workingPhase,
+  type LspPluginConfigState, type LspPluginKind, type PluginEntry, type PluginKind,
 } from './pluginStore';
 import './plugins-cr157.css';
 
@@ -129,18 +131,18 @@ const PLUGIN_META: Record<PluginKind, PluginMeta> = {
     name: 'Java 语言分析 (Eclipse JDT.LS)',
     shortName: 'Java (JDT.LS)',
     subtitle: '编码区静态分析 · .java / JAR 源码与反编译',
-    description: '离线静态解析 Maven / Gradle 本地依赖缓存（~/.m2、~/.gradle），支持方法级实现跳转与内置 Fernflower .class 自动反编译只读查看；绝不编译运行用户项目。',
+    description: '离线静态解析自定义配置的 JDK 17+ 与 Maven 本地仓库 / settings.xml（不默认绑死 ~/.m2），支持注解、工具类、方法级实现跳转与 Fernflower .class 自动反编译只读查看；绝不编译运行用户项目。',
     scope: '全编码项目共享',
     category: '代码语言分析',
     versionLabel: '1.43.0',
     sizeShort: '约 58 MB',
-    sizeDetail: 'Eclipse JDT.LS 约 58 MB，优先复用本机 JDK 17+ 仅驱动静态分析进程',
+    sizeDetail: 'Eclipse JDT.LS 约 58 MB，需在插件「配置」中指定 JDK 17+ 与自定义 Maven 仓库路径',
     license: 'Eclipse Public License 2.0 (EPL-2.0)',
     githubAccel: true,
     sourceTag: '支持 GitHub 加速（同软件更新）',
     capabilities: [
-      '项目内类、接口、方法精准定义与方法级实现跳转（Ctrl+左键 / Ctrl+Alt+左键）',
-      '跳入本地 Maven / Gradle JAR 包内类，支持 -sources.jar 与自动反编译只读页签',
+      '项目内类、注解（@Annotation）、工具类与方法级实现精准跳转（Ctrl+左键 / Ctrl+Alt+左键）',
+      '支持显式配置非默认 Maven 本地仓库与 settings.xml，跳入第三方 JAR 源码与自动反编译只读页签',
       '严格禁用自动构建与联网拉包，绝不启动或运行用户 Java 项目',
     ],
     routes: [
@@ -312,6 +314,7 @@ const ORDER: PluginKind[] = [
 const PHASE_LABEL: Record<string, string> = {
   checking: '检测中',
   missing: '未安装',
+  needs_config: '待配置',
   downloading: '下载中',
   extracting: '解包中',
   starting: '启动中',
@@ -322,7 +325,7 @@ const PHASE_LABEL: Record<string, string> = {
 };
 
 function isInstalledPlugin(entry: PluginEntry): boolean {
-  return entry.installed || entry.phase === 'ready' || entry.phase === 'stopped' || entry.phase === 'starting' || entry.phase === 'uninstalling';
+  return entry.installed || entry.phase === 'ready' || entry.phase === 'needs_config' || entry.phase === 'stopped' || entry.phase === 'starting' || entry.phase === 'uninstalling';
 }
 
 function phaseText(kind: PluginKind, entry: PluginEntry): string {
@@ -351,20 +354,28 @@ function shortUrl(url?: string): string {
 
 export interface SettingsPluginsProps {
   initialKind?: PluginKind | null;
+  initialOpenConfig?: boolean;
   onConsumeInitialKind?: () => void;
 }
 
-export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: SettingsPluginsProps = {}) {
+export function SettingsPlugins({ initialKind = null, initialOpenConfig = false, onConsumeInitialKind }: SettingsPluginsProps = {}) {
   const [snapshot, setSnapshot] = useState(() => getPluginsSnapshot());
   const [tab, setTab] = useState<PluginTab>('all');
   const [category, setCategory] = useState<PluginCategoryFilter>('all');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<PluginKind | null>(initialKind);
+  const [focusConfigSeq, setFocusConfigSeq] = useState(initialOpenConfig ? 1 : 0);
   const [confirmRemove, setConfirmRemove] = useState<PluginKind | null>(null);
   const [notice, setNotice] = useState<Partial<Record<PluginKind, string>>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [revealError, setRevealError] = useState<Partial<Record<PluginKind, string>>>({});
+  const [cfgState, setCfgState] = useState<LspPluginConfigState | null>(null);
+  const [cfgDraft, setCfgDraft] = useState<Record<string, string>>({});
+  const [cfgErrors, setCfgErrors] = useState<Record<string, string>>({});
+  const [cfgBusy, setCfgBusy] = useState(false);
+  const [cfgBanner, setCfgBanner] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
+  const configSectionRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -384,9 +395,10 @@ export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: Se
       setTab('all');
       setCategory('all');
       setQuery('');
+      if (initialOpenConfig) setFocusConfigSeq(n => n + 1);
       onConsumeInitialKind?.();
     }
-  }, [initialKind, onConsumeInitialKind]);
+  }, [initialKind, initialOpenConfig, onConsumeInitialKind]);
 
   useEffect(() => {
     const closeDrawer = () => { setSelected(null); setConfirmRemove(null); };
@@ -395,8 +407,45 @@ export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: Se
   }, []);
 
   useEffect(() => {
-    if (selected) drawerRef.current?.querySelector<HTMLElement>('.plug-drawer-scroll')?.scrollTo({ top: 0 });
+    if (!selected) {
+      setCfgState(null);
+      setCfgDraft({});
+      setCfgErrors({});
+      setCfgBanner(null);
+      return;
+    }
+    if (focusConfigSeq === 0) {
+      drawerRef.current?.querySelector<HTMLElement>('.plug-drawer-scroll')?.scrollTo({ top: 0 });
+    }
+    if (!isLspPluginKind(selected)) {
+      setCfgState(null);
+      return;
+    }
+    let alive = true;
+    const lspKind: LspPluginKind = selected;
+    setCfgBanner(null);
+    setCfgErrors({});
+    void getPluginConfig(lspKind)
+      .then(st => {
+        if (!alive) return;
+        setCfgState(st);
+        setCfgDraft(st.values ?? {});
+        setCfgErrors(st.errors ?? {});
+      })
+      .catch(() => {
+        if (alive) setCfgState(null);
+      });
+    return () => { alive = false; };
   }, [selected]);
+
+  useEffect(() => {
+    if (!focusConfigSeq || !selected || !cfgState?.configurable) return;
+    const timer = window.setTimeout(() => {
+      configSectionRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' });
+      configSectionRef.current?.querySelector<HTMLInputElement>('input.plug-cfg-input')?.focus({ preventScroll: true });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [focusConfigSeq, selected, cfgState?.pluginId]);
 
   const list = useMemo(() => ORDER.map(kind => ({ kind, meta: PLUGIN_META[kind], entry: snapshot[kind] })), [snapshot]);
   const categoryScoped = useMemo(
@@ -425,6 +474,12 @@ export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: Se
   async function runAction(kind: PluginKind, action: string) {
     const meta = PLUGIN_META[kind];
     if (action === 'detail') { setSelected(kind); setConfirmRemove(null); return; }
+    if (action === 'config') {
+      setSelected(kind);
+      setConfirmRemove(null);
+      setFocusConfigSeq(n => n + 1);
+      return;
+    }
     if (action === 'install') {
       setNotice(prev => ({ ...prev, [kind]: '' }));
       await installPlugin(kind);
@@ -470,6 +525,13 @@ export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: Se
     if (busy) {
       return <button className="btn sm" type="button" disabled>{phaseText(kind, entry)}…</button>;
     }
+    if (entry.phase === 'needs_config') {
+      return (
+        <button className="btn sm primary" type="button" data-config-plugin={kind} onClick={() => void runAction(kind, 'config')}>
+          配置参数
+        </button>
+      );
+    }
     if (isInstalledPlugin(entry)) {
       if (kind === 'onlyoffice') {
         const stopped = entry.phase === 'stopped';
@@ -478,6 +540,75 @@ export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: Se
       return <button className="btn sm" type="button" onClick={() => void runAction(kind, 'recheck')}>重新检查</button>;
     }
     return <button className="btn sm primary" type="button" onClick={() => void runAction(kind, 'install')}>{entry.phase === 'error' ? '重试下载' : '立即安装'}</button>;
+  }
+
+  async function handleDetectConfigDraft() {
+    if (!selected || !isLspPluginKind(selected) || cfgBusy) return;
+    setCfgBusy(true);
+    setCfgBanner(null);
+    try {
+      const detected = await detectPluginConfigDraft(selected);
+      const keys = Object.keys(detected || {});
+      if (keys.length === 0) {
+        setCfgBanner({ tone: 'warn', text: '未在本机环境变量或常见安装位置探测到候选路径，请手动填写或点击「选择目录/文件」。' });
+      } else {
+        setCfgDraft(prev => ({ ...prev, ...detected }));
+        setCfgBanner({ tone: 'warn', text: '已将探测到的本机候选路径填入表单草稿（尚未生效）；请核对或改为您的自定义目录后点击「保存配置」。' });
+      }
+    } catch (e) {
+      setCfgBanner({ tone: 'err', text: `探测候选路径失败：${String(e)}` });
+    } finally {
+      setCfgBusy(false);
+    }
+  }
+
+  async function handlePickFieldPath(fieldKey: string, fieldKind: 'directory' | 'file') {
+    try {
+      if (fieldKind === 'directory') {
+        const chosen = await invoke<string | null>('pick_project_directory');
+        if (chosen) {
+          setCfgDraft(prev => ({ ...prev, [fieldKey]: chosen }));
+          setCfgErrors(prev => { const next = { ...prev }; delete next[fieldKey]; return next; });
+        }
+      } else {
+        const files = await invoke<string[]>('pick_local_files');
+        if (Array.isArray(files) && files[0]) {
+          setCfgDraft(prev => ({ ...prev, [fieldKey]: files[0]! }));
+          setCfgErrors(prev => { const next = { ...prev }; delete next[fieldKey]; return next; });
+        }
+      }
+    } catch (e) {
+      setCfgBanner({ tone: 'err', text: `打开系统选择器失败：${String(e)}` });
+    }
+  }
+
+  async function handleSavePluginConfig() {
+    if (!selected || !isLspPluginKind(selected) || cfgBusy) return;
+    setCfgBusy(true);
+    setCfgBanner(null);
+    try {
+      const res = await savePluginConfig(selected, cfgDraft);
+      setCfgState(res.config);
+      setCfgErrors(res.config.errors ?? {});
+      if (!res.saved) {
+        setCfgBanner({
+          tone: 'err',
+          text: res.config.requiresConfig && !res.config.configured
+            ? '请先填写必填配置项后再保存（不使用隐式默认路径）。'
+            : '部分路径或版本未通过校验，请按下方红色提示修正后重新保存。',
+        });
+        return;
+      }
+      setCfgDraft(res.config.values ?? {});
+      setCfgBanner({
+        tone: 'ok',
+        text: '配置已保存并即时生效（已自动清理旧索引缓存，下次在编码区跳转将按新配置解析依赖）。',
+      });
+    } catch (e) {
+      setCfgBanner({ tone: 'err', text: `保存配置失败：${String(e)}` });
+    } finally {
+      setCfgBusy(false);
+    }
   }
 
   const selectedMeta = selected ? PLUGIN_META[selected] : null;
@@ -578,11 +709,20 @@ export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: Se
                   <div className="plug-card-foot">
                     <span className="plug-foot-meta">
                       {meta.group === 'lsp'
-                        ? (installed ? '静态分析已就绪 · 零代码执行' : '按需安装 · 编码区支持包内类跳转')
+                        ? (entry.phase === 'needs_config'
+                            ? (entry.configSummary || '待配置工具链 / 仓库路径（不使用默认 .m2）')
+                            : installed
+                              ? (entry.configurable && entry.configured && entry.configSummary ? entry.configSummary : '静态分析已就绪 · 零代码执行')
+                              : '按需安装 · 编码区支持包内类跳转')
                         : (installed ? '本机受管组件 · 全部知识库可用' : '按需安装 · 一次安装全库共享')}
                     </span>
                     <div className="plug-foot-actions">
                       <button className="btn sm ghost" type="button" onClick={() => void runAction(kind, 'detail')}>详情</button>
+                      {entry.configurable && entry.phase !== 'needs_config' && (
+                        <button className="btn sm" type="button" data-config-plugin={kind} onClick={() => void runAction(kind, 'config')}>
+                          配置
+                        </button>
+                      )}
                       {cardPrimary(kind, entry)}
                     </div>
                   </div>
@@ -615,6 +755,11 @@ export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: Se
               <div className="plug-detail-actions">
                 {isInstalledPlugin(selectedEntry) ? (
                   <>
+                    {selectedEntry.configurable && (
+                      <button className={`btn ${selectedEntry.phase === 'needs_config' ? 'primary' : ''}`} type="button" onClick={() => setFocusConfigSeq(n => n + 1)}>
+                        配置参数
+                      </button>
+                    )}
                     {selectedMeta.hasServiceControl && (
                       <button className="btn" type="button" disabled={workingPhase(selectedEntry.phase)} onClick={() => void runAction(selected, selectedEntry.phase === 'stopped' ? 'start' : 'stop')}>
                         {selectedEntry.phase === 'stopped' ? '启动文档服务' : '停止文档服务'}
@@ -677,6 +822,132 @@ export function SettingsPlugins({ initialKind = null, onConsumeInitialKind }: Se
               })()}
 
               {selectedEntry.phase === 'error' && selectedEntry.error && <div className="plug-card-error" role="alert">{selectedEntry.error}</div>}
+
+              {selectedMeta.group === 'lsp' && cfgState?.configurable && (
+                <section className="plug-section plug-config-box" ref={configSectionRef} data-cr170="plugin-config-panel">
+                  <div className="plug-cfg-head">
+                    <h4>
+                      <span>插件参数配置</span>
+                      <span
+                        className="plug-badge"
+                        data-state={!cfgState.valid && cfgState.configured ? 'error' : cfgState.configured ? 'ready' : cfgState.requiresConfig ? 'needs_config' : 'missing'}
+                      >
+                        {!cfgState.valid && cfgState.configured
+                          ? '配置待修正'
+                          : cfgState.configured
+                            ? '已配置生效'
+                            : cfgState.requiresConfig
+                              ? '待配置（必填）'
+                              : '可选配置'}
+                      </span>
+                    </h4>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={cfgBusy}
+                      onClick={() => void handleDetectConfigDraft()}
+                      title="扫描本机环境变量或常见安装路径填入输入框草稿，需核对并点击保存后才会生效"
+                    >
+                      扫描本机候选填入草稿
+                    </button>
+                  </div>
+                  <div className="plug-section-lead">
+                    {cfgState.requiresConfig
+                      ? '为防止使用默认目录（如 ~/.m2 或低版本默认 JDK）导致找不到注解与工具类定义，请显式指定您的本机路径并保存。'
+                      : '当您的工具链或依赖包缓存不在标准目录时，可在此显式指定路径；留空仅对项目内文件做基础静态分析。'}
+                  </div>
+
+                  {(cfgState.detectedJdkVersion || cfgState.resolvedMavenRepo) && (
+                    <div className="plug-cfg-resolved" role="status">
+                      {cfgState.detectedJdkVersion && <span><b>已校验 JDK：</b>{cfgState.detectedJdkVersion}</span>}
+                      {cfgState.resolvedMavenRepo && <span><b>生效 Maven 仓库：</b><code>{cfgState.resolvedMavenRepo}</code></span>}
+                    </div>
+                  )}
+
+                  {cfgBanner && (
+                    <div className={`plug-cfg-banner is-${cfgBanner.tone}`} role="status">
+                      {cfgBanner.text}
+                    </div>
+                  )}
+
+                  <div className="plug-cfg-fields">
+                    {cfgState.fields.map(field => {
+                      const val = cfgDraft[field.key] ?? '';
+                      const fieldErr = cfgErrors[field.key];
+                      return (
+                        <div key={field.key} className={`plug-cfg-field ${fieldErr ? 'has-error' : ''}`}>
+                          <label className="plug-cfg-label" htmlFor={`plug-cfg-${field.key}`}>
+                            <span>{field.label}</span>
+                            {field.required && <span className="plug-cfg-req">必填</span>}
+                          </label>
+                          <div className="plug-cfg-input-row">
+                            <input
+                              id={`plug-cfg-${field.key}`}
+                              data-cfg-key={field.key}
+                              className="plug-cfg-input"
+                              type="text"
+                              inputMode={field.kind === 'number' ? 'numeric' : 'text'}
+                              placeholder={field.placeholder}
+                              value={val}
+                              onChange={event => {
+                                const nextVal = event.target.value;
+                                setCfgDraft(prev => ({ ...prev, [field.key]: nextVal }));
+                                if (fieldErr) {
+                                  setCfgErrors(prev => { const next = { ...prev }; delete next[field.key]; return next; });
+                                }
+                              }}
+                            />
+                            {(field.kind === 'directory' || field.kind === 'file') && (
+                              <button
+                                type="button"
+                                className="btn sm"
+                                onClick={() => void handlePickFieldPath(field.key, field.kind === 'directory' ? 'directory' : 'file')}
+                              >
+                                {field.kind === 'directory' ? '选择目录' : '选择文件'}
+                              </button>
+                            )}
+                          </div>
+                          {fieldErr && <div className="plug-cfg-err" role="alert">{fieldErr}</div>}
+                          <div className="plug-cfg-help">{field.help}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {cfgState.warnings.length > 0 && (
+                    <div className="plug-cfg-warn-list">
+                      {cfgState.warnings.map(w => (
+                        <div key={w} className="plug-cfg-banner is-warn">{w}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="plug-cfg-actions">
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      data-save-plugin-config={selected}
+                      disabled={cfgBusy}
+                      onClick={() => void handleSavePluginConfig()}
+                    >
+                      {cfgBusy ? '正在校验并保存…' : '保存配置'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={cfgBusy}
+                      onClick={() => {
+                        setCfgDraft({});
+                        setCfgErrors({});
+                        setCfgBanner({ tone: 'warn', text: '已清空当前输入框草稿；点击「保存配置」才会提交更改。' });
+                      }}
+                    >
+                      清空输入框
+                    </button>
+                  </div>
+                </section>
+              )}
+
               {selectedMeta.group === 'lsp' && selectedEntry.envSummary && (
                 <section className="plug-section">
                   <h4>静态只读与环境检测</h4>

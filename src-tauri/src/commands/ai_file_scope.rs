@@ -24,6 +24,8 @@ pub(crate) struct AccessPolicy {
     data_root: PathBuf,
     worktree_mirror: Option<(PathBuf, PathBuf)>,
     libraries: Vec<LibraryScope>,
+    /// 子代次搜索范围中由父会话授权的额外目录。
+    extra_roots: Vec<PathBuf>,
 }
 
 /// Canonical paths use a common prefix form; Windows comparisons are component-wise
@@ -139,8 +141,21 @@ impl AccessPolicy {
         let project_root = super::project_root_uri(conn, project)?
             .to_string_lossy()
             .to_string();
+        let child_scope = crate::commands::search_tools::trusted_search_scope_on(conn, ctx)?;
+        let parent_session = child_scope.as_ref().and_then(|(scope, _)| scope["parentSessionId"].as_str());
+        let extra_roots = child_scope
+            .as_ref()
+            .and_then(|(scope, _)| scope["extraDirs"].as_array())
+            .map(|dirs| {
+                dirs.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(|path| fs::canonicalize(path).ok())
+                    .filter(|path| path.is_dir())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let worktree_mirror =
-            crate::commands::chat_worktree::active(conn, project, ctx.session_id.as_deref())?
+            crate::commands::chat_worktree::active(conn, project, parent_session.or(ctx.session_id.as_deref()))?
                 .map(|binding| (binding.cwd().to_path_buf(), binding.source().to_path_buf()));
         let data_root = fs::canonicalize(&ctx.data_dir)
             .map_err(|_| "PRIVATE_DATA_SCOPE_UNVERIFIABLE: 应用私密数据目录无法核验")?;
@@ -184,6 +199,7 @@ impl AccessPolicy {
             data_root,
             worktree_mirror,
             libraries,
+            extra_roots,
         })
     }
 
@@ -219,6 +235,9 @@ impl AccessPolicy {
                 .ok()
                 .map(|relative| source.join(relative))
         });
+        if source_equivalent.as_ref().is_some_and(|source| within(source,&self.data_root)) {
+            return Err("PRIVATE_DATA_DENIED: 禁止读取应用私密配置的 Worktree 镜像".into());
+        }
         let matches_root = |root: &Path| {
             within(canonical, root)
                 || source_equivalent
@@ -237,6 +256,9 @@ impl AccessPolicy {
             } else if library.canonical_root.is_none() && matches_root(&library.lexical_root) {
                 return Err("KNOWLEDGE_SCOPE_UNVERIFIABLE: 知识库范围无法核验".into());
             }
+        }
+        if self.extra_roots.iter().any(|root| within(canonical, root)) {
+            return Ok(());
         }
         Ok(())
     }
@@ -354,7 +376,7 @@ impl PathProof {
     }
 }
 
-fn reject_hardlinks(file: &File) -> Result<(), String> {
+pub(crate) fn reject_hardlinks(file: &File) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
@@ -489,6 +511,28 @@ mod tests {
             .policy()
             .open(&f.root, Path::new("library/private.md"))
             .is_err());
+    }
+
+    #[test]
+    fn cr166_worktree_mirrors_cannot_read_private_or_ungranted_knowledge_files() {
+        let fixture = Fixture::new();
+        let worktree = fixture.root.join("worktree");
+        for (path,text) in [("data/secrets/private.txt","private mirror"),("library/private.md","knowledge mirror"),("plain/public.txt","public mirror")] {
+            fs::create_dir_all(worktree.join(path).parent().unwrap()).unwrap();
+            fs::write(worktree.join(path),text).unwrap();
+        }
+        let mut policy = fixture.policy();
+        policy.worktree_mirror = Some((fs::canonicalize(&worktree).unwrap(),fs::canonicalize(&fixture.root).unwrap()));
+        let error = policy.open(&worktree,Path::new("data/secrets/private.txt")).err().unwrap();
+        assert!(error.starts_with("PRIVATE_DATA_DENIED"));
+        assert!(policy.open(&worktree,Path::new("library/private.md")).is_err());
+        assert_eq!(policy.open(&worktree,Path::new("plain/public.txt")).unwrap().bytes(1024).unwrap(),b"public mirror");
+        assert!(!policy.visible_entry(&worktree.join("data/secrets/private.txt")));
+        fixture.conn.execute("INSERT INTO project_library_grant VALUES('p','k',1)",[]).unwrap();
+        let mut readable = fixture.policy();
+        readable.worktree_mirror = Some((fs::canonicalize(&worktree).unwrap(),fs::canonicalize(&fixture.root).unwrap()));
+        assert_eq!(readable.open(&worktree,Path::new("library/private.md")).unwrap().bytes(1024).unwrap(),b"knowledge mirror");
+        assert!(readable.open(&worktree,Path::new("data/secrets/private.txt")).is_err());
     }
 
     #[test]

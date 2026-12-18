@@ -43,7 +43,7 @@ impl Permission {
 
 /// Host-only turn authority. Keep the stored value for revocation checks and
 /// the admitted effective mode for execution; a legacy NULL is not that mode.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ParentPermissionSnapshot {
     pub(crate) runner: String,
     pub(crate) stored_permission: Option<String>,

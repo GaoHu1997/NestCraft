@@ -1,35 +1,72 @@
-// CR-137 / FEAT-045：知识卡片星链。卡片是唯一图节点；实体只作卡片标签。
-// 数据来自 kb_cards_graph（卡片文件为权威，SQLite 为投影）。
+// CR-169 / UI-CR169-v1（继承 FEAT-045 / UI-CR137-v3 微星节点）：
+// 全自动零运维按钮知识图谱 + 多格式原件只读溯源 + 四维确定性关系星链与一度邻域聚焦高亮。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  kbCardCreate, kbCardDelete, kbCardPromoteEntities, kbCardRestore, kbCardRecycleList, kbCardReviewQueue, kbCardSetStatus, kbCardsGraph, kbCardHubMembers, kbCardHubSet,
-  kbCardsExtractModel, kbCardsFaces, kbCardsQuality, kbCardsSearch, kbCardsAutoRun, kbCardRecheck,
-  type CardFaces, type CardQuality, type CardSearchResult,
-  type AutoRunSummary, type CardInput, type CardLink, type CardType, type KnowledgeCard,
+  kbCardsGraph,
+  kbCardsAutoRun,
+  kbCardRecheck,
+  cardGraphCache,
+  clearCardGraphCache,
+  prefetchCardGraph,
+  type AutoRunSummary,
+  type CardAnchor,
+  type CardGraphCacheEntry,
+  type CardLink,
+  type CardType,
+  type KnowledgeCard,
 } from '../../api/knowledge-cards';
 import './card-graph.css';
 
-const TYPE_META: Record<CardType, { label: string; color: string }> = {
-  claim: { label: '主张', color: 'var(--primary)' },
-  method: { label: '方法', color: 'var(--violet)' },
-  case: { label: '案例', color: 'var(--teal)' },
-  data: { label: '数据', color: 'var(--warning)' },
-  concept: { label: '概念', color: 'var(--success)' },
-  question: { label: '问题', color: 'var(--danger)' },
+export { cardGraphCache, clearCardGraphCache, prefetchCardGraph, type CardGraphCacheEntry };
+
+const TYPE_META: Record<CardType, { label: string; color: string; token: string }> = {
+  claim: { label: '主张', color: 'var(--primary)', token: '--primary' },
+  method: { label: '方法', color: 'var(--violet)', token: '--violet' },
+  case: { label: '案例', color: 'var(--teal)', token: '--teal' },
+  data: { label: '数据', color: 'var(--warning)', token: '--warning' },
+  concept: { label: '概念', color: 'var(--success)', token: '--success' },
+  question: { label: '问题', color: 'var(--danger)', token: '--danger' },
 };
+
 const TYPE_ORDER: CardType[] = ['claim', 'method', 'case', 'data', 'concept', 'question'];
+
 const PREDICATE_LABEL: Record<string, string> = {
-  supports: '支持', contradicts: '矛盾', qualifies: '限定适用', rebuts: '反驳',
-  exemplifies: '例证', counterexample: '反例', uses_method: '使用方法', applied_to: '应用于',
-  measured_by: '以…度量', provides_data_for: '提供数据', part_of: '属于', prerequisite: '前置依赖',
-  step_of: '步骤', defines: '定义', specializes: '特化', generalizes: '泛化',
-  contrasts_with: '对比', supersedes: '取代', derived_from: '派生自', merged_from: '合并自',
+  supports: '支持',
+  contradicts: '矛盾',
+  qualifies: '限定边界',
+  rebuts: '反驳',
+  exemplifies: '例证',
+  counterexample: '反例',
+  uses_method: '使用方法',
+  applied_to: '应用于',
+  measured_by: '以…度量',
+  provides_data_for: '数据支撑',
+  part_of: '属于',
+  prerequisite: '前置依赖',
+  step_of: '步骤',
+  defines: '定义',
+  specializes: '特化',
+  generalizes: '泛化',
+  contrasts_with: '跨篇印证',
+  supersedes: '取代',
+  derived_from: '显式引用',
+  merged_from: '合并自',
 };
-const INVERSE: Record<string, string> = {
-  uses_method: '被使用', provides_data_for: '被引为数据', supports: '被支持',
-  qualifies: '被限定', exemplifies: '被例证', derived_from: '派生出了',
-  specializes: '被特化', prerequisite: '前置依赖',
+
+const INVERSE_LABEL: Record<string, string> = {
+  uses_method: '被应用于',
+  provides_data_for: '引用数据',
+  supports: '获支撑于',
+  qualifies: '受限定于',
+  exemplifies: '有例证',
+  derived_from: '被引用自',
+  specializes: '被特化',
+  prerequisite: '前置依赖',
+  contrasts_with: '跨篇关联',
+  contradicts: '与…矛盾',
+  rebuts: '被反驳于',
 };
+
 const lastRechecks = new Map<string, { revision: string; at: number }>();
 const isDenied = (error: unknown) => String(error).includes('KB_ACCESS_DENIED');
 
@@ -44,121 +81,256 @@ export interface CardGraphProps {
 
 type Point3 = [number, number, number];
 
-function hash(text: string) {
+function hashText(text: string): number {
   let value = 2166136261;
   for (const ch of text) value = Math.imul(value ^ ch.charCodeAt(0), 16777619);
   return value >>> 0;
 }
 
-function layout(cards: KnowledgeCard[]) {
-  const hubs = cards.filter(card => card.cardType === 'method' || card.cardType === 'concept');
-  const hubIds = new Set(hubs.map(card => card.cardId));
-  const hubPosition = new Map<string, Point3>();
-  hubs.forEach((hub, index) => {
-    if (index === 0) hubPosition.set(hub.cardId, [0, 18, 0]);
-    else {
-      const angle = -2.4 + (index - 1) * (Math.PI * 2 / Math.max(1, hubs.length - 1));
-      hubPosition.set(hub.cardId, [Math.cos(angle) * 138, Math.sin(angle) * 74 + 8, Math.sin(angle) * 92]);
+function inferSourceFormat(relativeUri: string): string {
+  const lower = relativeUri.trim().toLowerCase();
+  if (lower.endsWith('.mind.json')) return 'MIND';
+  if (lower.endsWith('.flow.json')) return 'FLOW';
+  const ext = lower.split('.').pop() ?? '';
+  return (ext || 'MD').toUpperCase();
+}
+
+function formatAnchorLocator(anchor: CardAnchor): string | null {
+  if (anchor.locatorJson) {
+    try {
+      const loc = JSON.parse(anchor.locatorJson) as Record<string, unknown>;
+      const fmt = String(loc.format ?? '').toLowerCase();
+      if (fmt === 'xlsx' || fmt === 'xls') {
+        const sheet = loc.sheet ? `工作表「${String(loc.sheet)}」` : '工作表';
+        return loc.rows ? `${sheet} · 第 ${String(loc.rows)} 行` : sheet;
+      }
+      if (fmt === 'csv') {
+        return loc.rows ? `数据表 · 第 ${String(loc.rows)} 行` : '数据表结构化提取';
+      }
+      if (fmt === 'pptx') {
+        const slide = loc.slide ? `第 ${String(loc.slide)} 页幻灯片` : '幻灯片';
+        return loc.title ? `${slide} · ${String(loc.title)}` : slide;
+      }
+      if (fmt === 'docx') {
+        const sec = loc.section ? `章节「${String(loc.section)}」` : '正文';
+        if (loc.tableOrdinal) return `${sec} · 表格 ${String(loc.tableOrdinal)}`;
+        return loc.paragraphRange ? `${sec} · 段落 ${String(loc.paragraphRange)}` : sec;
+      }
+      if (fmt === 'pdf') {
+        return loc.page ? `第 ${String(loc.page)} 页` : 'PDF 页面定位';
+      }
+      if (fmt === 'image') {
+        const dims = loc.width && loc.height ? `（${String(loc.width)}×${String(loc.height)}）` : '';
+        return `图像离线文字识别${dims}`;
+      }
+      if (fmt === 'svg') return '矢量架构图文字提取';
+      if (fmt === 'flow') return '流程图节点与流转步骤';
+      if (fmt === 'mind') return '脑图层级大纲';
+    } catch {
+      // ignore malformed locatorJson
+    }
+  }
+  return null;
+}
+
+/**
+ * CR-169：关系拓扑驱动的三维连通簇布局。
+ * 按实际连线邻接关系选出枢纽与高连接度中心锚点分布于黄金螺旋球壳，直接相连节点围绕锚点成簇，避免长距离乱线。
+ */
+export function computeGraphLayout(cards: KnowledgeCard[], links: CardLink[]) {
+  const hubIds = new Set(
+    cards.filter(card => card.cardType === 'method' || card.cardType === 'concept').map(card => card.cardId),
+  );
+  const adj = new Map<string, string[]>();
+  for (const card of cards) adj.set(card.cardId, []);
+  for (const link of links) {
+    const a = adj.get(link.fromCardId);
+    const b = adj.get(link.toCardId);
+    if (a && b) {
+      a.push(link.toCardId);
+      b.push(link.fromCardId);
+    }
+  }
+
+  // 选出核心簇中心：优先有连线的枢纽节点，若库内暂无 method/concept 则选度数最高的核心节点
+  const centers = cards
+    .filter(c => hubIds.has(c.cardId))
+    .sort((a, b) => (adj.get(b.cardId)?.length ?? 0) - (adj.get(a.cardId)?.length ?? 0));
+
+  if (centers.length === 0 && cards.length > 0) {
+    const byDegree = [...cards].sort(
+      (a, b) => (adj.get(b.cardId)?.length ?? 0) - (adj.get(a.cardId)?.length ?? 0),
+    );
+    centers.push(...byDegree.slice(0, Math.min(4, Math.max(1, Math.ceil(cards.length / 6)))));
+  }
+
+  const centerIds = centers.map(c => c.cardId);
+  const centerPos = new Map<string, Point3>();
+  const golden = Math.PI * (3 - Math.sqrt(5));
+
+  centers.forEach((center, idx) => {
+    if (idx === 0) {
+      centerPos.set(center.cardId, [-6, 14, 0]);
+    } else {
+      const count = Math.max(1, centers.length - 1);
+      const t = (idx - 0.5) / count;
+      const y = (1 - 2 * t) * 86 + 8;
+      const planar = Math.sqrt(Math.max(0.22, 1 - (1 - 2 * t) * (1 - 2 * t)));
+      const angle = -2.2 + (idx - 1) * ((Math.PI * 2) / count);
+      const radius = 142;
+      centerPos.set(center.cardId, [
+        Math.cos(angle) * radius * planar,
+        y,
+        Math.sin(angle) * 102 * planar,
+      ]);
     }
   });
+
   const positions = new Map<string, Point3>();
+  for (const [id, pos] of centerPos.entries()) positions.set(id, pos);
+
+  const buckets = new Map<string, KnowledgeCard[]>(centerIds.map(id => [id, []]));
+  const isolated: KnowledgeCard[] = [];
+
   for (const card of cards) {
-    const fixed = hubPosition.get(card.cardId);
-    if (fixed) { positions.set(card.cardId, fixed); continue; }
-    const owner = card.hubIds.find(id => hubIds.has(id)) ?? hubs[0]?.cardId;
-    const base = owner ? hubPosition.get(owner) ?? [0, 0, 0] : [0, 0, 0];
-    const seed = hash(card.cardId);
-    const angle = (seed % 6283) / 1000;
-    const radius = 58 + (seed % 37);
-    positions.set(card.cardId, [
-      base[0] + Math.cos(angle) * radius,
-      base[1] + Math.sin(angle * 1.7) * radius * 0.72,
-      base[2] + Math.sin(angle) * radius,
-    ]);
+    if (positions.has(card.cardId)) continue;
+    const neighbors = adj.get(card.cardId) ?? [];
+    let owner =
+      neighbors.find(n => centerPos.has(n)) ??
+      card.hubIds.find(id => centerPos.has(id));
+    if (!owner) {
+      for (const n of neighbors) {
+        const hop2 = (adj.get(n) ?? []).find(m => centerPos.has(m));
+        if (hop2) {
+          owner = hop2;
+          break;
+        }
+      }
+    }
+    if (owner && buckets.has(owner)) {
+      buckets.get(owner)!.push(card);
+    } else if (neighbors.length > 0 && centerIds[0]) {
+      buckets.get(centerIds[0])!.push(card);
+    } else {
+      isolated.push(card);
+    }
   }
+
+  for (const [cid, list] of buckets.entries()) {
+    const base = centerPos.get(cid) ?? [0, 0, 0];
+    const seedBase = (hashText(cid) % 1000) / 1000;
+    list.forEach((card, i) => {
+      const t = (i + 0.5) / Math.max(1, list.length);
+      const y = 1 - 2 * t;
+      const rPlanar = Math.sqrt(Math.max(0.1, 1 - y * y));
+      const theta = golden * (i + 1) + seedBase * Math.PI * 2;
+      const dist = 64 + ((hashText(card.cardId) + i * 13) % 3) * 18;
+      positions.set(card.cardId, [
+        base[0] + Math.cos(theta) * rPlanar * dist,
+        base[1] + y * dist * 0.78,
+        base[2] + Math.sin(theta) * rPlanar * dist,
+      ]);
+    });
+  }
+
+  // 无任何连线的孤立点分布在柔和外轨道，不挤占核心关系网
+  isolated.forEach((card, i) => {
+    const t = (i + 0.5) / Math.max(1, isolated.length);
+    const angle = golden * i + (hashText(card.cardId) % 628) / 100;
+    const radius = 195 + (i % 2) * 22;
+    positions.set(card.cardId, [
+      Math.cos(angle) * radius,
+      (1 - 2 * t) * 96,
+      Math.sin(angle) * (radius * 0.7),
+    ]);
+  });
+
   return { positions, hubIds };
 }
 
-export function CardGraph({ libraryId, visible = true, revision, noteId, notePath, onOpen }: CardGraphProps) {
-  const [graph, setGraph] = useState<{ cards: KnowledgeCard[]; links: CardLink[] } | null>(null);
-  const [pending, setPending] = useState(true);
+export function CardGraph({ libraryId, visible = true, revision, onOpen }: CardGraphProps) {
+  const initialCached = cardGraphCache.get(libraryId);
+  const [graph, setGraph] = useState<{ cards: KnowledgeCard[]; links: CardLink[] } | null>(() =>
+    initialCached ? { cards: initialCached.cards, links: initialCached.links } : null,
+  );
+  const [pending, setPending] = useState(() => !initialCached);
   const [error, setError] = useState<{ kind: 'error' | 'denied'; message: string } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
-  const [queueOpen, setQueueOpen] = useState(false);
-  const [queue, setQueue] = useState<KnowledgeCard[]>([]);
-  const [members, setMembers] = useState<{ hub: KnowledgeCard; items: KnowledgeCard[] } | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [quality, setQuality] = useState<CardQuality | null>(null);
-  const [faces, setFaces] = useState<CardFaces | null>(null);
-  const [searchText, setSearchText] = useState('');
-  const [searchResult, setSearchResult] = useState<CardSearchResult | null>(null);
-  const [notice, setNotice] = useState('');
-  const [recycle, setRecycle] = useState<KnowledgeCard[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState('');
-  const [refresh, setRefresh] = useState(0);
-  const [entityFilter, setEntityFilter] = useState<string | null>(null);
-  const [view, setView] = useState({ yaw: -0.42, pitch: 0.24, dist: 430 });
-  // CR-142 第 2 条：打开视图后自动增量整理与锚点复核。
-  const [autoState, setAutoState] = useState<{ phase: 'running'|'cancelling'|'done'|'cancelled'|'failed'; done: number; total: number; created: number; failed: number; remaining: number; error: string } | null>(null);
-  const [autoSeconds, setAutoSeconds] = useState(0);
-  const [autoRequest, setAutoRequest] = useState(0);
-  const autoTask = useRef<{ library: string; runId: string; controller: AbortController } | null>(null);
+  const [view, setView] = useState({ yaw: -0.44, pitch: 0.21, dist: 495 });
+  // 右上角静默同步胶囊：仅实际处理增量文档期间显示，完成后自动收起，零按钮
+  const [syncPill, setSyncPill] = useState<{ done: number; total: number } | null>(null);
+
+  const currentLibraryRef = useRef(libraryId);
   const scrollTimers = useRef(new Map<HTMLElement, ReturnType<typeof setTimeout>>());
   const scrollPositions = useRef(new WeakMap<HTMLElement, [number, number]>());
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const sheetRef = useRef<HTMLElement>(null);
+  const sheetBodyRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
   const dragRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
+  useEffect(() => {
+    if (currentLibraryRef.current === libraryId) return;
+    currentLibraryRef.current = libraryId;
+    const cached = cardGraphCache.get(libraryId);
+    setGraph(cached ? { cards: cached.cards, links: cached.links } : null);
+    setPending(!cached);
+    setError(null);
+    setSelected(null);
+    setHovered(null);
+    setSyncPill(null);
+  }, [libraryId]);
+
   const load = useCallback(async (alive: () => boolean) => {
-    setPending(true);
+    if (!cardGraphCache.has(libraryId)) setPending(true);
     try {
       const data = await kbCardsGraph(libraryId);
       if (!alive()) return false;
+      const prior = cardGraphCache.get(libraryId);
+      cardGraphCache.set(libraryId, {
+        cards: data.cards,
+        links: data.links,
+        queue: prior?.queue ?? [],
+        revision: revision ?? prior?.revision,
+        autoCompletedRevision: prior?.autoCompletedRevision,
+        fetchedAt: Date.now(),
+      });
       setGraph({ cards: data.cards, links: data.links });
-      void kbCardReviewQueue(libraryId).then(data => { if (alive()) setQueue(data); }).catch(() => { if (alive()) setQueue([]); });
       setError(null);
       setSelected(current => (current && data.cards.some(card => card.cardId === current) ? current : null));
       return true;
     } catch (reason) {
       if (!alive()) return false;
-      if (isDenied(reason)) { setGraph(null); setSelected(null); }
+      if (isDenied(reason)) {
+        clearCardGraphCache(libraryId);
+        lastRechecks.delete(libraryId);
+        setGraph(null);
+        setSelected(null);
+      }
       setError({ kind: isDenied(reason) ? 'denied' : 'error', message: String(reason) });
       return false;
     } finally {
       if (alive()) setPending(false);
     }
-  }, [libraryId]);
+  }, [libraryId, revision]);
 
-  useEffect(() => {
-    if (!visible || refresh === 0) return;
-    let alive = true;
-    void load(() => alive);
-    return () => { alive = false; };
-  }, [refresh, load, visible]);
-
-  useEffect(() => {
-    if (autoState?.phase !== 'running' && autoState?.phase !== 'cancelling') return;
-    const started = performance.now();
-    setAutoSeconds(0);
-    const timer = setInterval(() => setAutoSeconds(Math.floor((performance.now() - started) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, [autoState?.phase === 'running' || autoState?.phase === 'cancelling']);
-
-  // One opening/manual request is exactly one bounded backend round. File
-  // fingerprints decide incrementality; UI lifecycle never marks a document done.
+  // CR-169：全自动静默增量同步 + 50+ 篇大库后台空闲自动续跑 + 右上角静默胶囊完即自动淡出
   useEffect(() => {
     if (!visible) return;
     let alive = true;
     const controller = new AbortController();
-    const runId = crypto.randomUUID();
-    setAutoState(null);
-    setQuality(null); setQueue([]); setSelected(null); setNotice('');
+    let hidePillTimer: ReturnType<typeof setTimeout> | undefined;
+
     void (async () => {
-      if (!await load(() => alive) || !alive) return;
+      if (!(await load(() => alive)) || !alive) return;
+      const cachedEntry = cardGraphCache.get(libraryId);
+      if (revision !== undefined && cachedEntry?.autoCompletedRevision === revision) {
+        return;
+      }
+
       try {
         const key = String(revision ?? '');
         const last = lastRechecks.get(libraryId);
@@ -170,199 +342,488 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
             if (check.relocated || check.stale) await load(() => alive);
           } catch (reason) {
             if (isDenied(reason)) throw reason;
-            // The existing graph remains usable; extraction has independent
-            // authorization and per-document failure accounting.
           }
         }
         if (!alive) return;
-        autoTask.current = { library: libraryId, runId, controller };
-        setAutoState({ phase: 'running', done: 0, total: 0, created: 0, failed: 0, remaining: 0, error: '' });
-        const apply = (result: AutoRunSummary) => {
+
+        let cumulativeDone = 0;
+        let expectedTotal = 0;
+        let roundGuard = 0;
+
+        while (alive && !controller.signal.aborted && roundGuard < 40) {
+          roundGuard += 1;
+          const runId = crypto.randomUUID();
+          let roundAttempted = 0;
+
+          const onProgress = (progress: AutoRunSummary) => {
+            if (!alive) return;
+            const pendingThisRound = Math.max(0, progress.documentsTotal - progress.documentsSkipped);
+            if (expectedTotal === 0 && pendingThisRound > 0) {
+              expectedTotal = cumulativeDone + pendingThisRound;
+            }
+            if (pendingThisRound > 0) {
+              setSyncPill({
+                done: Math.min(expectedTotal || pendingThisRound, cumulativeDone + progress.documentsAttempted),
+                total: expectedTotal || pendingThisRound,
+              });
+            }
+            if (progress.documentsDone > 0 && progress.documentsDone !== roundAttempted) {
+              roundAttempted = progress.documentsDone;
+              void load(() => alive);
+            }
+          };
+
+          const result = await kbCardsAutoRun(libraryId, runId, onProgress, undefined, controller.signal);
           if (!alive) return;
-          setAutoState(current => ({ phase: current?.phase === 'cancelling' ? 'cancelling' : 'running', done: result.documentsAttempted, total: result.documentsTotal - result.documentsSkipped, created: result.created, failed: result.failed.length, remaining: result.documentsRemaining, error: '' }));
-          if (result.documentsDone) void load(() => alive);
-        };
-        const result = await kbCardsAutoRun(libraryId, runId, apply, undefined, controller.signal);
-        if (!alive) return;
-        if (autoTask.current?.runId === runId) autoTask.current = null;
-        setAutoState({ phase: result.cancelled ? 'cancelled' : 'done', done: result.documentsAttempted, total: result.documentsTotal - result.documentsSkipped, created: result.created, failed: result.failed.length, remaining: result.documentsRemaining, error: '' });
-        await load(() => alive);
+
+          const pendingThisRound = Math.max(0, result.documentsTotal - result.documentsSkipped);
+          if (expectedTotal === 0 && pendingThisRound > 0) {
+            expectedTotal = cumulativeDone + pendingThisRound;
+          }
+          cumulativeDone += result.documentsAttempted;
+
+          if (result.documentsAttempted > 0 || result.created > 0) {
+            await load(() => alive);
+          }
+          if (!alive) return;
+
+          if (result.cancelled || result.documentsRemaining === 0 || result.documentsAttempted === 0) {
+            const latestCache = cardGraphCache.get(libraryId);
+            if (latestCache) {
+              latestCache.autoCompletedRevision =
+                !result.cancelled && result.documentsRemaining === 0 && result.failed.length === 0 && revision !== undefined
+                  ? revision
+                  : undefined;
+            }
+            if (expectedTotal > 0) {
+              setSyncPill({ done: expectedTotal, total: expectedTotal });
+              hidePillTimer = setTimeout(() => {
+                if (alive) setSyncPill(null);
+              }, 450);
+            } else {
+              setSyncPill(null);
+            }
+            break;
+          }
+
+          // 仍有剩余未同步文档（>50 篇大库）：空闲微延迟后自动接续下一批，无需人工按钮
+          await new Promise<void>(resolve => {
+            const t = setTimeout(resolve, 140);
+            controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+          });
+        }
       } catch (reason) {
         if (!alive) return;
-        if (isDenied(reason)) { setGraph(null); setSelected(null); setError({ kind: 'denied', message: String(reason) }); setAutoState(null); }
-        else setAutoState(current => ({ phase: String(reason).includes('KB_CARD_CANCELLED') ? 'cancelled' : 'failed', done: current?.done ?? 0, total: current?.total ?? 0, created: current?.created ?? 0, failed: current?.failed ?? 0, remaining: current?.remaining ?? 0, error: String(reason) }));
-      } finally {
-        if (autoTask.current?.runId === runId) autoTask.current = null;
+        setSyncPill(null);
+        if (isDenied(reason)) {
+          clearCardGraphCache(libraryId);
+          lastRechecks.delete(libraryId);
+          setGraph(null);
+          setSelected(null);
+          setError({ kind: 'denied', message: String(reason) });
+        }
       }
     })();
-    return () => { alive = false; controller.abort(); };
-  }, [visible, libraryId, revision, autoRequest, load]);
 
-  useEffect(() => () => { for (const timer of scrollTimers.current.values()) clearTimeout(timer); scrollTimers.current.clear(); }, []);
-  const cancelAuto = () => {
-    const task = autoTask.current;
-    if (!task) return;
-    setAutoState(current => current ? { ...current, phase: 'cancelling' } : current);
-    task.controller.abort();
-  };
-  const runAuto = () => { if (!autoTask.current) setAutoRequest(value => value + 1); };
+    return () => {
+      alive = false;
+      clearTimeout(hidePillTimer);
+      controller.abort();
+    };
+  }, [visible, libraryId, revision, load]);
+
+  useEffect(() => () => {
+    for (const timer of scrollTimers.current.values()) clearTimeout(timer);
+    scrollTimers.current.clear();
+  }, []);
+
+  // UI-SCROLL-001（UI-CR049-v1，700ms）：仅实际滚动位置变化时激活 .scrolling，停止 700ms 隐藏，悬停不唤醒
   const onScroll = (event: React.UIEvent<HTMLElement>) => {
     const target = event.target;
-    if (!(target instanceof HTMLElement) || !target.matches('.cg-body,.cg-panel-body,.cg-dialog-body')) return;
+    if (!(target instanceof HTMLElement) || !target.matches('.cg-body')) return;
     const previous = scrollPositions.current.get(target) ?? [0, 0];
     if (previous[0] === target.scrollTop && previous[1] === target.scrollLeft) return;
     scrollPositions.current.set(target, [target.scrollTop, target.scrollLeft]);
     target.classList.add('scrolling');
     clearTimeout(scrollTimers.current.get(target));
-    scrollTimers.current.set(target, setTimeout(() => { target.classList.remove('scrolling'); scrollTimers.current.delete(target); }, 700));
+    scrollTimers.current.set(
+      target,
+      setTimeout(() => {
+        target.classList.remove('scrolling');
+        scrollTimers.current.delete(target);
+      }, 700),
+    );
   };
 
-  const active = useMemo(() => {
-    const cards = graph?.cards ?? [];
-    if (!entityFilter) return cards;
-    const hit = new Set(cards.filter(card => card.entities.some(name => name === entityFilter)).map(card => card.cardId));
-    for (const card of cards) {
-      if (card.hubIds.some(id => hit.has(id))) hit.add(card.cardId);
-      if ((card.cardType === 'method' || card.cardType === 'concept') && cards.some(item => hit.has(item.cardId) && item.hubIds.includes(card.cardId))) hit.add(card.cardId);
-    }
-    return cards.filter(card => hit.has(card.cardId));
-  }, [graph, entityFilter]);
-
-  const { positions, hubIds } = useMemo(() => layout(active), [active]);
-  const selectedCard = active.find(card => card.cardId === selected) ?? queue.find(card => card.cardId === selected) ?? null;
-  const relations = useMemo(() => {
-    if (!selectedCard || !graph) return [];
-    return graph.links.filter(link => link.fromCardId === selectedCard.cardId || link.toCardId === selectedCard.cardId);
-  }, [graph, selectedCard]);
-
   useEffect(() => {
+    if (!selected || !sheetBodyRef.current) return;
+    const body = sheetBodyRef.current;
+    scrollPositions.current.set(body, [0, 0]);
+    body.scrollTop = 0;
+    body.classList.remove('scrolling');
+  }, [selected]);
+
+  const active = useMemo(() => graph?.cards ?? [], [graph]);
+  const links = useMemo(() => graph?.links ?? [], [graph]);
+  const { positions, hubIds } = useMemo(() => computeGraphLayout(active, links), [active, links]);
+  const activeById = useMemo(() => new Map(active.map(card => [card.cardId, card])), [active]);
+  const selectedCard = selected ? (activeById.get(selected) ?? null) : null;
+  const relations = useMemo(() => {
+    if (!selectedCard) return [];
+    return links.filter(link => link.fromCardId === selectedCard.cardId || link.toCardId === selectedCard.cardId);
+  }, [links, selectedCard]);
+
+  // 三维微星与关系连线渲染（含悬停/选中一度邻域高亮与零碰撞谓词微标）
+  useEffect(() => {
+    if (!visible) return;
     const element = canvas.current;
     const container = host.current;
     if (!element || !container) return;
+
     const draw = () => {
       const box = container.getBoundingClientRect();
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const width = Math.max(1, box.width), height = Math.max(1, box.height);
+      const width = Math.max(1, box.width);
+      const height = Math.max(1, box.height);
       element.width = Math.round(width * dpr);
       element.height = Math.round(height * dpr);
       const ctx = element.getContext('2d');
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
+
+      if (error || active.length === 0) {
+        element.dataset.renderedNodes = '0';
+        element.dataset.renderedEdges = '0';
+        element.dataset.highlightedEdges = '0';
+        return;
+      }
+
+      const styles = getComputedStyle(container);
+      const inkColor = styles.getPropertyValue('--ink').trim() || '#1d222b';
+      const surfaceColor = styles.getPropertyValue('--surface').trim() || '#ffffff';
+      const dangerColor = styles.getPropertyValue('--danger').trim() || '#d93b3b';
+      const edgeNormal = styles.getPropertyValue('--cg-edge-normal').trim() || 'rgba(75, 85, 101, 0.34)';
+      const edgeArrow = styles.getPropertyValue('--cg-edge-arrow').trim() || 'rgba(75, 85, 101, 0.56)';
+      const edgeDim = styles.getPropertyValue('--cg-edge-dim').trim() || 'rgba(75, 85, 101, 0.09)';
+
+      const colorByType: Record<CardType, string> = {
+        claim: styles.getPropertyValue('--primary').trim() || '#2563eb',
+        method: styles.getPropertyValue('--violet').trim() || '#6d55d8',
+        case: styles.getPropertyValue('--teal').trim() || '#0d9488',
+        data: styles.getPropertyValue('--warning').trim() || '#b76a00',
+        concept: styles.getPropertyValue('--success').trim() || '#169354',
+        question: styles.getPropertyValue('--danger').trim() || '#d93b3b',
+      };
+
       const points = new Map<string, { x: number; y: number; scale: number; depth: number }>();
-      const cosY = Math.cos(view.yaw), sinY = Math.sin(view.yaw), cosP = Math.cos(view.pitch), sinP = Math.sin(view.pitch);
+      const cosY = Math.cos(view.yaw);
+      const sinY = Math.sin(view.yaw);
+      const cosP = Math.cos(view.pitch);
+      const sinP = Math.sin(view.pitch);
       const project = (point: Point3) => {
-        let x = point[0] * cosY - point[2] * sinY;
+        const x = point[0] * cosY - point[2] * sinY;
         let z = point[0] * sinY + point[2] * cosY;
-        let y = point[1] * cosP - z * sinP;
+        const y = point[1] * cosP - z * sinP;
         z = point[1] * sinP + z * cosP;
         const depth = view.dist + z;
-        const factor = (Math.min(width, height) * 1.16) / Math.max(60, depth);
+        const factor = (Math.min(width, height) * 1.18) / Math.max(70, depth);
         return { x: width / 2 + x * factor, y: height / 2 - y * factor, scale: factor, depth };
       };
+
       for (const card of active) {
         const point = positions.get(card.cardId);
         if (point) points.set(card.cardId, project(point));
       }
-      // UI-CR137-v3 微星：普通卡直径 4px、枢纽 7px；景深只在 88%～112% 内变化，不随相机缩放膨胀。
+
+      const focusId = hovered ?? selected;
+      const focusNeighbors = new Set<string>();
+      const focusEdgeIds = new Set<string>();
+      if (focusId) {
+        focusNeighbors.add(focusId);
+        for (const link of links) {
+          if (link.fromCardId === focusId || link.toCardId === focusId) {
+            focusEdgeIds.add(link.linkId);
+            focusNeighbors.add(link.fromCardId);
+            focusNeighbors.add(link.toCardId);
+          }
+        }
+      }
+
+      // UI-CR137-v3 微星直径：普通卡 4px（半径 2px）、枢纽 7px（半径 3.5px），景深 88%～112%
       const nodeRadius = (card: KnowledgeCard) => {
         const point = points.get(card.cardId);
         const base = hubIds.has(card.cardId) ? 3.5 : 2;
-        return base * Math.max(0.88, Math.min(1.12, view.dist / Math.max(60, point?.depth ?? view.dist)));
+        return base * Math.max(0.88, Math.min(1.12, view.dist / Math.max(70, point?.depth ?? view.dist)));
       };
-      // edges
-      for (const link of graph?.links ?? []) {
-        const a = points.get(link.fromCardId), b = points.get(link.toCardId);
+
+      // 1. 绘制所有生效关系连线
+      let drawnEdges = 0;
+      let highlightedEdges = 0;
+      const focusedEdgeLabels: {
+        ax: number;
+        ay: number;
+        bx: number;
+        by: number;
+        predicate: string;
+        isConflict: boolean;
+      }[] = [];
+
+      for (const link of links) {
+        const a = points.get(link.fromCardId);
+        const b = points.get(link.toCardId);
         if (!a || !b) continue;
-        ctx.strokeStyle = link.predicate === 'contradicts' ? 'rgba(217,59,59,.72)' : 'rgba(134,144,156,.5)';
-        ctx.lineWidth = link.predicate === 'contradicts' ? 1.4 : 1;
-        ctx.setLineDash(link.predicate === 'contradicts' ? [5, 4] : []);
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-        ctx.setLineDash([]);
-        const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2, angle = Math.atan2(b.y - a.y, b.x - a.x), size = 3.4;
-        ctx.fillStyle = link.predicate === 'contradicts' ? 'rgba(217,59,59,.85)' : 'rgba(134,144,156,.75)';
+        drawnEdges += 1;
+
+        const isConflict = link.predicate === 'contradicts' || link.predicate === 'rebuts';
+        const isFocused = focusEdgeIds.has(link.linkId);
+        if (isFocused) highlightedEdges += 1;
+
+        ctx.save();
+        if (focusId && !isFocused) {
+          ctx.strokeStyle = edgeDim;
+          ctx.lineWidth = 0.85;
+        } else if (isFocused) {
+          const fromCard = activeById.get(link.fromCardId);
+          const focusColor = isConflict
+            ? dangerColor
+            : (fromCard ? colorByType[fromCard.cardType] : colorByType.claim);
+          ctx.strokeStyle = focusColor;
+          ctx.globalAlpha = 0.88;
+          ctx.lineWidth = isConflict ? 1.85 : 1.65;
+        } else {
+          ctx.strokeStyle = isConflict ? dangerColor : edgeNormal;
+          if (isConflict) ctx.globalAlpha = 0.72;
+          ctx.lineWidth = isConflict ? 1.35 : 1.05;
+        }
+
+        if (isConflict) ctx.setLineDash([5, 4]);
         ctx.beginPath();
-        ctx.moveTo(midX + Math.cos(angle) * size, midY + Math.sin(angle) * size);
-        ctx.lineTo(midX + Math.cos(angle + 2.5) * size * 0.85, midY + Math.sin(angle + 2.5) * size * 0.85);
-        ctx.lineTo(midX + Math.cos(angle - 2.5) * size * 0.85, midY + Math.sin(angle - 2.5) * size * 0.85);
-        ctx.closePath(); ctx.fill();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (!focusId || isFocused) {
+          const t = isFocused ? 0.56 : 0.5;
+          const midX = a.x + (b.x - a.x) * t;
+          const midY = a.y + (b.y - a.y) * t;
+          const angle = Math.atan2(b.y - a.y, b.x - a.x);
+          const size = isFocused ? 4.2 : 3.2;
+          ctx.fillStyle = isConflict ? dangerColor : (isFocused ? String(ctx.strokeStyle) : edgeArrow);
+          ctx.beginPath();
+          ctx.moveTo(midX + Math.cos(angle) * size, midY + Math.sin(angle) * size);
+          ctx.lineTo(midX + Math.cos(angle + 2.45) * size * 0.85, midY + Math.sin(angle + 2.45) * size * 0.85);
+          ctx.lineTo(midX + Math.cos(angle - 2.45) * size * 0.85, midY + Math.sin(angle - 2.45) * size * 0.85);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        if (isFocused && width >= 480 && Math.hypot(b.x - a.x, b.y - a.y) >= 68) {
+          focusedEdgeLabels.push({
+            ax: a.x,
+            ay: a.y,
+            bx: b.x,
+            by: b.y,
+            predicate: link.predicate,
+            isConflict,
+          });
+        }
+        ctx.restore();
       }
-      // nodes
-      const ordered = [...points.entries()].sort((left, right) => left[1].depth - right[1].depth);
+
+      // 2. 按景深绘制单色实心微星节点与悬停/选中外环
+      const ordered = [...points.entries()].sort((left, right) => right[1].depth - left[1].depth);
       for (const [cardId, point] of ordered) {
-        const card = active.find(item => item.cardId === cardId);
+        const card = activeById.get(cardId);
         if (!card) continue;
-        const token = TYPE_META[card.cardType]?.color ?? 'var(--primary)';
-        const color = getComputedStyle(container).getPropertyValue(token.slice(4, -1)).trim() || '#1f5ee6';
+        const color = colorByType[card.cardType] ?? colorByType.claim;
         const radius = nodeRadius(card);
-        ctx.fillStyle = color; ctx.beginPath(); ctx.arc(point.x, point.y, radius, 0, Math.PI * 2); ctx.fill();
+        const dimmed = Boolean(focusId && !focusNeighbors.has(cardId));
+
+        ctx.save();
+        ctx.globalAlpha = dimmed ? 0.26 : 1;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+
         const ring = cardId === selected ? 1.05 : cardId === hovered ? 0.85 : 0;
-        if (ring) { ctx.strokeStyle = color; ctx.lineWidth = ring; ctx.beginPath(); ctx.arc(point.x, point.y, radius + 3, 0, Math.PI * 2); ctx.stroke(); }
+        if (ring > 0) {
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = ring;
+          ctx.beginPath();
+          ctx.arc(point.x, point.y, radius + 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
       }
-      // labels
+
+      // 3. 防碰撞节点标签（自动避让已打开的右侧详情浮层与四周边距）
+      const sheetOccupiedRight = selectedCard && width > 640 ? Math.min(336, width * 0.45) : 0;
+      const safeRight = width - sheetOccupiedRight - 10;
       const orderedLabels = [...points.entries()]
-        .map(([cardId, point]) => ({ card: active.find(item => item.cardId === cardId)!, point }))
+        .map(([cardId, point]) => ({ card: activeById.get(cardId)!, point }))
         .filter(item => item.card)
-        .sort((left, right) => Number(hubIds.has(right.card.cardId)) - Number(hubIds.has(left.card.cardId)) || nodeRadius(right.card) - nodeRadius(left.card));
-      const limit = width < 560 ? 5 : width < 900 ? 9 : 12;
+        .sort((left, right) => {
+          const leftPriority =
+            (left.card.cardId === focusId ? 4 : focusNeighbors.has(left.card.cardId) ? 2 : 0) +
+            (hubIds.has(left.card.cardId) ? 1 : 0);
+          const rightPriority =
+            (right.card.cardId === focusId ? 4 : focusNeighbors.has(right.card.cardId) ? 2 : 0) +
+            (hubIds.has(right.card.cardId) ? 1 : 0);
+          return rightPriority - leftPriority || left.point.depth - right.point.depth;
+        });
+
+      const limit = width < 560 ? 5 : width < 960 ? 9 : 13;
       const placed: { x: number; y: number; w: number }[] = [];
-      ctx.font = '650 11px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.font = '600 11px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
       ctx.textAlign = 'center';
+
       for (const item of orderedLabels) {
         if (placed.length >= limit) break;
+        if (focusId && !focusNeighbors.has(item.card.cardId) && placed.length >= 4) continue;
         const label = item.card.title.length > 14 ? `${item.card.title.slice(0, 14)}…` : item.card.title;
-        const widthText = Math.min(150, label.length * 11.5 + 8);
-        const y = item.point.y + nodeRadius(item.card) + 15;
-        if (placed.some(other => Math.abs(other.y - y) < 21 && Math.abs(other.x - item.point.x) < (other.w + widthText) / 2 + 8)) continue;
+        const widthText = Math.min(168, label.length * 11.4 + 10);
+        const y = item.point.y + nodeRadius(item.card) + 14;
+        if (
+          item.point.x - widthText / 2 < 12 ||
+          item.point.x + widthText / 2 > safeRight ||
+          y < 44 ||
+          y > height - 16
+        ) {
+          continue;
+        }
+        if (
+          placed.some(
+            other => Math.abs(other.y - y) < 20 && Math.abs(other.x - item.point.x) < (other.w + widthText) / 2 + 8,
+          )
+        ) {
+          continue;
+        }
         placed.push({ x: item.point.x, y, w: widthText });
-        ctx.fillStyle = getComputedStyle(container).getPropertyValue('--ink').trim() || '#1a1f27';
+
+        ctx.save();
+        ctx.globalAlpha = focusId && !focusNeighbors.has(item.card.cardId) ? 0.35 : 0.94;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = surfaceColor;
+        ctx.strokeText(label, item.point.x, y);
+        ctx.fillStyle = inkColor;
         ctx.fillText(label, item.point.x, y);
+        ctx.restore();
       }
+
+      // 4. 在避开全部节点圆点与节点标签的前提下，为聚焦连线绘制零碰撞谓词微标
+      const nodeObstacles = [...points.values()].map(p => ({ x: p.x, y: p.y + 4, w: 22 }));
+      let drawnEdgeLabels = 0;
+      for (const item of focusedEdgeLabels) {
+        if (drawnEdgeLabels >= 6) break;
+        const text = PREDICATE_LABEL[item.predicate] ?? item.predicate;
+        const tw = text.length * 10.5 + 10;
+        const lx = (item.ax + item.bx) * 0.5;
+        const ly = (item.ay + item.by) * 0.5 - 6;
+        if (lx - tw / 2 < 12 || lx + tw / 2 > safeRight || ly < 42 || ly > height - 16) continue;
+        const collidesLabel = placed.some(p => Math.abs(p.y - ly) < 18 && Math.abs(p.x - lx) < (p.w + tw) / 2 + 6);
+        const collidesNode = nodeObstacles.some(n => Math.abs(n.y - ly) < 14 && Math.abs(n.x - lx) < (n.w + tw) / 2 + 2);
+        if (collidesLabel || collidesNode) continue;
+        placed.push({ x: lx, y: ly, w: tw });
+        drawnEdgeLabels += 1;
+
+        ctx.save();
+        ctx.font = '600 10px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.globalAlpha = 0.92;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = surfaceColor;
+        ctx.strokeText(text, lx, ly);
+        ctx.fillStyle = item.isConflict ? dangerColor : inkColor;
+        ctx.fillText(text, lx, ly);
+        ctx.restore();
+      }
+
+      element.dataset.renderedNodes = String(active.length);
+      element.dataset.renderedEdges = String(drawnEdges);
+      element.dataset.highlightedEdges = String(highlightedEdges);
     };
+
     draw();
     const observer = new ResizeObserver(draw);
     observer.observe(container);
     const themeObserver = new MutationObserver(draw);
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
-    return () => { observer.disconnect(); themeObserver.disconnect(); };
-  }, [active, positions, graph, selected, hovered, view, hubIds, entityFilter]);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class', 'style'],
+    });
+    return () => {
+      observer.disconnect();
+      themeObserver.disconnect();
+    };
+  }, [visible, active, activeById, links, positions, selected, selectedCard, hovered, view, hubIds, error]);
 
+  // 指针交互（独立命中半径：鼠标 11px / 触控 22px；拖拽旋转；滚轮缩放）
   useEffect(() => {
+    if (!visible) return;
     const element = canvas.current;
     if (!element) return;
+
     const pick = (event: PointerEvent) => {
       const box = element.getBoundingClientRect();
-      const x = event.clientX - box.left, y = event.clientY - box.top;
+      const x = event.clientX - box.left;
+      const y = event.clientY - box.top;
       const current = viewRef.current;
-      const cosY = Math.cos(current.yaw), sinY = Math.sin(current.yaw), cosP = Math.cos(current.pitch), sinP = Math.sin(current.pitch);
-      let best: string | null = null, bestDistance = Infinity;
+      const cosY = Math.cos(current.yaw);
+      const sinY = Math.sin(current.yaw);
+      const cosP = Math.cos(current.pitch);
+      const sinP = Math.sin(current.pitch);
+      let best: string | null = null;
+      let bestDistance = Infinity;
       const reach = event.pointerType === 'touch' ? 22 : 11;
+
       for (const card of active) {
         const point = positions.get(card.cardId);
         if (!point) continue;
-        let px = point[0] * cosY - point[2] * sinY;
+        const px = point[0] * cosY - point[2] * sinY;
         let pz = point[0] * sinY + point[2] * cosY;
-        let py = point[1] * cosP - pz * sinP;
+        const py = point[1] * cosP - pz * sinP;
         pz = point[1] * sinP + pz * cosP;
         const depth = current.dist + pz;
-        const factor = (Math.min(box.width, box.height) * 1.16) / Math.max(60, depth);
-        const sx = box.width / 2 + px * factor, sy = box.height / 2 - py * factor;
+        const factor = (Math.min(box.width, box.height) * 1.18) / Math.max(70, depth);
+        const sx = box.width / 2 + px * factor;
+        const sy = box.height / 2 - py * factor;
         const distance = Math.hypot(sx - x, sy - y);
-        if (distance < reach && distance < bestDistance) { best = card.cardId; bestDistance = distance; }
+        if (distance <= reach && distance < bestDistance) {
+          best = card.cardId;
+          bestDistance = distance;
+        }
       }
       return best;
     };
-    const down = (event: PointerEvent) => { dragRef.current = { x: event.clientX, y: event.clientY, yaw: viewRef.current.yaw, pitch: viewRef.current.pitch }; element.setPointerCapture(event.pointerId); setHovered(null); element.style.cursor = 'grabbing'; };
+
+    const down = (event: PointerEvent) => {
+      dragRef.current = { x: event.clientX, y: event.clientY, yaw: viewRef.current.yaw, pitch: viewRef.current.pitch };
+      element.setPointerCapture(event.pointerId);
+      setHovered(null);
+      element.style.cursor = 'grabbing';
+    };
+
     const move = (event: PointerEvent) => {
       const dragging = dragRef.current;
       if (dragging) {
-        setView(current => ({ ...current, yaw: dragging.yaw + (event.clientX - dragging.x) * 0.0075, pitch: Math.max(-1.2, Math.min(1.2, dragging.pitch + (event.clientY - dragging.y) * 0.006)) }));
+        if (Math.hypot(event.clientX - dragging.x, event.clientY - dragging.y) > 3) {
+          setView(current => ({
+            ...current,
+            yaw: dragging.yaw + (event.clientX - dragging.x) * 0.0072,
+            pitch: Math.max(-1.18, Math.min(1.18, dragging.pitch + (event.clientY - dragging.y) * 0.0058)),
+          }));
+        }
         return;
       }
       const hit = pick(event);
-      setHovered(current => current === hit ? current : hit);
+      setHovered(current => (current === hit ? current : hit));
       element.style.cursor = hit ? 'pointer' : 'grab';
     };
+
     const up = (event: PointerEvent) => {
       const dragging = dragRef.current;
       dragRef.current = null;
@@ -371,9 +832,25 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
       if (Math.hypot(event.clientX - dragging.x, event.clientY - dragging.y) > 3) return;
       setSelected(pick(event));
     };
-    const cancel = () => { dragRef.current = null; setHovered(null); element.style.cursor = 'grab'; };
-    const leave = () => { if (!dragRef.current) { setHovered(null); element.style.cursor = 'grab'; } };
-    const wheel = (event: WheelEvent) => { event.preventDefault(); setView(current => ({ ...current, dist: Math.max(240, Math.min(1100, current.dist + event.deltaY * 0.55)) })); };
+
+    const cancel = () => {
+      dragRef.current = null;
+      setHovered(null);
+      element.style.cursor = 'grab';
+    };
+
+    const leave = () => {
+      if (!dragRef.current) {
+        setHovered(null);
+        element.style.cursor = 'grab';
+      }
+    };
+
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setView(current => ({ ...current, dist: Math.max(230, Math.min(980, current.dist + event.deltaY * 0.52)) }));
+    };
+
     element.addEventListener('pointerdown', down);
     element.addEventListener('pointermove', move);
     element.addEventListener('pointerup', up);
@@ -388,191 +865,215 @@ export function CardGraph({ libraryId, visible = true, revision, noteId, notePat
       element.removeEventListener('pointerleave', leave);
       element.removeEventListener('wheel', wheel);
     };
-  }, [active, positions]);
+  }, [visible, active, positions]);
 
-  const openQueue = async () => {
-    setQueueOpen(true);
-    try { setQueue(await kbCardReviewQueue(libraryId)); } catch { setQueue([]); }
-  };
+  useEffect(() => {
+    if (!visible || !selected) return;
+    const onDocKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelected(null);
+    };
+    document.addEventListener('keydown', onDocKey);
+    return () => document.removeEventListener('keydown', onDocKey);
+  }, [visible, selected]);
 
-  const openMembers = async (hub: KnowledgeCard) => {
-    try { setMembers({ hub, items: await kbCardHubMembers(libraryId, hub.cardId) }); } catch { setMembers({ hub, items: [] }); }
-  };
+  if (!visible && !graph && !error) return null;
 
-  const runModelExtract = async () => {
-    setBusy(true); setNotice('');
-    try {
-      const summary = await kbCardsExtractModel(libraryId, noteId ?? null);
-      setNotice(`模型生成 ${summary.created} 张候选卡${summary.skipped ? `，跳过 ${summary.skipped} 张` : ''}`);
-      setRefresh(value => value + 1);
-    } catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
-    finally { setBusy(false); }
-  };
-  const runSearch = async () => {
-    if (!searchText.trim()) { setSearchResult(null); return; }
-    try { setSearchResult(await kbCardsSearch(libraryId, searchText.trim())); } catch { setSearchResult({ query: searchText, hubs: [], cards: [], fallback: true }); }
-  };
-  const openRecycle = async () => {
-    try { setRecycle(await kbCardRecycleList(libraryId)); } catch { setRecycle([]); }
-  };
-  const promoteEntities = async () => {
-    setBusy(true); setNotice('');
-    try { const summary = await kbCardPromoteEntities(libraryId); setNotice(`已生成 ${summary.created} 张概念卡候选`); setRefresh(value => value + 1); }
-    catch (reason) { setNotice(String(reason).replace(/^[A-Z_]+:\s*/, '')); }
-    finally { setBusy(false); }
-  };
-  const openFaces = async () => {
-    try { setFaces(await kbCardsFaces(libraryId)); } catch { setFaces(null); }
-  };
-  const openQuality = async () => {
-    try { setQuality(await kbCardsQuality(libraryId)); } catch { setQuality(null); }
-  };
+  const stateTitle =
+    pending && !graph
+      ? '正在读取知识图谱…'
+      : error
+        ? error.kind === 'denied'
+          ? '当前无权查看该知识库的知识图谱'
+          : '暂时无法读取知识图谱数据'
+        : null;
 
-  const submit = async (input: CardInput) => {
-    setBusy(true); setFormError('');
-    try {
-      await kbCardCreate(libraryId, input);
-      setCreating(false);
-      setRefresh(value => value + 1);
-    } catch (reason) {
-      setFormError(String(reason).replace(/^[A-Z_]+:\s*/, ''));
-    } finally { setBusy(false); }
-  };
+  return (
+    <section
+      className="card-graph"
+      ref={host}
+      hidden={!visible}
+      aria-label="知识图谱"
+      data-design-version="UI-CR169-v1"
+      onScrollCapture={onScroll}
+    >
+      <canvas
+        ref={canvas}
+        tabIndex={0}
+        aria-label="三维知识图谱：拖动旋转，滚轮缩放，点击节点查看关联与原文证据"
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            setSelected(null);
+            return;
+          }
+          if ((event.key === 'Enter' || event.key.startsWith('Arrow')) && active.length > 0) {
+            event.preventDefault();
+            const index = active.findIndex(card => card.cardId === selected);
+            const direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+            setSelected(active[(index + direction + active.length) % active.length]?.cardId ?? null);
+          }
+        }}
+      />
 
-  if (!visible) return null;
-  const title = pending && !graph ? '正在读取卡片…' : error ? (error.kind === 'denied' ? '当前无权查看这个知识库的卡片。' : '暂时无法读取卡片图。') : null;
-  return <section className="card-graph" ref={host} aria-label="知识卡片图" onScrollCapture={onScroll}>
-    <canvas ref={canvas} tabIndex={0} aria-label="知识卡片星链：拖动旋转，滚轮缩放，点击卡片查看详情" onKeyDown={event => {
-      if (event.key === 'Escape') { setSelected(null); return; }
-      if (event.key === 'Enter' || event.key.startsWith('Arrow')) { event.preventDefault(); const index = active.findIndex(card => card.cardId === selected); const direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1; setSelected(active[(index + direction + active.length) % active.length]?.cardId ?? null); }
-    }} />
-    {error?.kind !== 'denied' && <div className="cg-top">
-      <div className="cg-title">知识卡片图<span>实体已并入卡片</span></div>
-      <div className="cg-legend" role="group" aria-label="按类型筛选">{TYPE_ORDER.map(type => <span key={type}><i style={{ background: TYPE_META[type].color }} />{TYPE_META[type].label}</span>)}</div>
-      <input className="cg-search" value={searchText} placeholder="搜卡片或方法…" onChange={event => setSearchText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void runSearch(); }} aria-label="检索卡片" />
-      <button type="button" className="btn sm cg-review" onClick={runAuto} disabled={busy || autoState?.phase === 'running' || autoState?.phase === 'cancelling'}>自动整理</button>
-      <button type="button" className="btn sm cg-review" onClick={() => void runModelExtract()} disabled={busy}>模型抽取</button>
-      <button type="button" className="btn sm cg-review" onClick={() => void openFaces()}>面</button>
-      <button type="button" className="btn sm cg-review" onClick={() => void openQuality()}>质量</button>
-      <button type="button" className="btn sm cg-review" onClick={() => void openQueue()}>待审阅<b>{queue.length || ''}</b></button>
-      <button type="button" className="btn sm cg-review" onClick={() => void openRecycle()}>回收站</button>
-    </div>}
-    {notice && !autoState && <div className="cg-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
-    {autoState && (autoState.phase === 'running' || autoState.phase === 'cancelling') && <div className="cg-notice" data-kind="auto" role="status">
-      <span className="cg-spin" aria-hidden="true" />
-      <span>正在自动整理卡片 · <b>{autoState.done}/{autoState.total || '…'}</b> 篇</span>
-      <span className="cg-elapsed" aria-hidden="true">{`已等待 ${autoSeconds} 秒`}</span>
-      <span className="spacer" />
-      <button type="button" className="btn sm" onClick={cancelAuto} disabled={autoState.phase === 'cancelling'}>{autoState.phase === 'cancelling' ? '正在取消…' : '取消整理'}</button>
-    </div>}
-    {autoState && autoState.phase !== 'running' && autoState.phase !== 'cancelling' && <div className="cg-notice" data-kind="auto" role="status">
-      {autoState.phase === 'cancelled'
-        ? <span>已取消整理，已生成的 {autoState.created} 张卡片保留</span>
-        : autoState.phase === 'failed'
-          ? <span>本轮 {autoState.failed || 1} 篇文档整理失败：{autoState.error.replace(/^[A-Z_]+:\s*/, '')}</span>
-          : <span>{autoState.remaining > 0 ? `已整理 ${autoState.done} 篇，剩余 ${autoState.remaining} 篇将在下次继续` : autoState.done > 0 ? `已自动整理 ${autoState.done} 篇，生成 ${autoState.created} 张卡片` : '卡片已是最新'}{autoState.failed ? `；本轮 ${autoState.failed} 篇文档整理失败` : ''}</span>}
-      <span className="spacer" />
-      {(autoState.phase === 'cancelled' || autoState.remaining > 0) && <button type="button" className="btn sm" onClick={runAuto}>继续整理</button>}
-      {autoState.failed > 0 && <button type="button" className="btn sm" onClick={() => void openQuality()}>在质量看板查看</button>}
-      <button type="button" className="btn sm" onClick={() => setAutoState(null)}>关闭</button>
-    </div>}
-    {searchResult && <aside className="cg-panel" aria-label="卡片检索结果">
-      <header><h2>检索 · {searchResult.query}</h2><button type="button" className="btn sm" aria-label="关闭检索结果" onClick={() => setSearchResult(null)}>×</button></header>
-      <div className="cg-panel-body">
-        {searchResult.fallback && <p className="caption">未命中枢纽卡，已回退到卡片/切片检索。</p>}
-        {searchResult.cards.length ? <ul>{searchResult.cards.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setSearchResult(null); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.status}{searchResult.hubs.some(hub => hub.cardId === card.cardId) ? ' · 枢纽' : ''}</small></button></li>)}</ul> : <p className="caption">没有命中的卡片。</p>}
-      </div>
-    </aside>}
-    {entityFilter && <div className="cg-filter"><span>只看提到「{entityFilter}」的卡片</span><button type="button" aria-label="清除实体筛选" onClick={() => setEntityFilter(null)}>×</button></div>}
-    {title && <div className="cg-state" role={error ? 'alert' : 'status'}><p>{title}</p>{error?.kind === 'error' && <button type="button" className="btn sm" onClick={() => setRefresh(value => value + 1)}>重试</button>}</div>}
-    {!pending && !error && !active.length && <div className="cg-state" role="status"><p>还没有卡片。</p><p className="caption">打开视图会自动整理，无需手动抽取。</p></div>}
-    {error?.kind !== 'denied' && <button type="button" className="btn sm cg-create" disabled={!noteId} title={noteId ? '用当前文档新建卡片' : '先在左侧目录选择一篇文档'} onClick={() => setCreating(true)}>新建卡片</button>}
-    {selectedCard && <aside className="cg-sheet" aria-label="卡片详情">
-      <header><h2>{selectedCard.title}</h2><button type="button" className="btn sm" aria-label="关闭卡片详情" onClick={() => setSelected(null)}>×</button></header>
-      <div className="cg-body">
-        <p className="cg-meta">{TYPE_META[selectedCard.cardType].label}卡 · {({ active: '生效', stale: '证据已过期', proposed: '待接受', draft: '草稿', superseded: '已被取代', retracted: '已撤回' })[selectedCard.status]}{selectedCard.hubIds.length ? ' · 枢纽成员' : ''}</p>
-        {selectedCard.status === 'stale' && <p><span className="cg-stale">⚠ 证据已过期</span></p>}
-        {selectedCard.qualifier && <p className="cg-qualifier">成立条件 <b>{selectedCard.qualifier}</b></p>}
-        <p>{selectedCard.body}</p>
-        {!!selectedCard.entities.length && <div className="cg-entities"><span>提到的实体</span>{selectedCard.entities.map(name => <button type="button" key={name} aria-pressed={entityFilter === name} onClick={() => setEntityFilter(entityFilter === name ? null : name)}>{name}</button>)}</div>}
-        {!!relations.length && <><h3>关系</h3><ul className="cg-links">{relations.map(link => {
-          const outgoing = link.fromCardId === selectedCard.cardId;
-          const other = active.find(card => card.cardId === (outgoing ? link.toCardId : link.fromCardId));
-          const label = outgoing ? PREDICATE_LABEL[link.predicate] ?? link.predicate : INVERSE[link.predicate] ?? PREDICATE_LABEL[link.predicate] ?? link.predicate;
-          return <li key={link.linkId}><button type="button" onClick={() => setSelected(other?.cardId ?? null)}>{outgoing ? '→' : '←'} {label} {other?.title ?? '（目标已不存在）'}<small>{link.rationale}</small></button></li>;
-        })}</ul></>}
-        {!!selectedCard.anchors.length && <><h3>证据</h3>{selectedCard.anchors.map(anchor => <div key={anchor.anchorId} className="cg-anchor"><p>{anchor.relativeUri}</p><blockquote>{anchor.quote}</blockquote>{onOpen && <button type="button" className="btn sm" onClick={() => onOpen(anchor.noteId, anchor.relativeUri)}>打开原文位置</button>}</div>)}</>}
-        <div className="cg-actions">
-          {selectedCard.status === 'proposed' && <><button type="button" className="btn sm primary" disabled={busy} onClick={() => { setBusy(true); void kbCardSetStatus(libraryId, selectedCard.cardId, 'active').then(() => setRefresh(value => value + 1)).finally(() => setBusy(false)); }}>接受卡片</button><button type="button" className="btn sm" disabled={busy} onClick={() => { setBusy(true); void kbCardSetStatus(libraryId, selectedCard.cardId, 'retracted').then(() => setRefresh(value => value + 1)).finally(() => setBusy(false)); }}>拒绝</button></>}
-          {hubIds.has(selectedCard.cardId) && <button type="button" className="btn sm" onClick={() => void openMembers(selectedCard)}>管理枢纽成员</button>}
-          <button type="button" className="btn sm" onClick={() => { if (window.confirm('删除这张卡片？会进入卡片回收站，可恢复。')) { void kbCardDelete(libraryId, selectedCard.cardId).then(() => { setSelected(null); setRefresh(value => value + 1); }); } }}>删除卡片</button>
+      {/* 左上角纯只读视觉图例（无按钮、无输入框、pointer-events: none） */}
+      {!error && (
+        <div className="cg-legend-readonly" aria-hidden="true">
+          {TYPE_ORDER.map(type => (
+            <span className="cg-legend-item" key={type}>
+              <i className="cg-legend-dot" style={{ background: TYPE_META[type].color }} />
+              {TYPE_META[type].label}
+            </span>
+          ))}
+          <span className="cg-legend-sep" />
+          <span className="cg-legend-item cg-legend-edge-wrap">
+            <span className="cg-legend-line" />
+            关联
+          </span>
+          <span className="cg-legend-item cg-legend-edge-wrap">
+            <span className="cg-legend-line dashed" />
+            矛盾
+          </span>
         </div>
-      </div>
-    </aside>}
-    {queueOpen && <aside className="cg-panel" aria-label="待审阅卡片">
-      <header><h2>待审阅卡片 {queue.length ? `· ${queue.length}` : ''}</h2><button type="button" className="btn sm" aria-label="关闭待审阅" onClick={() => setQueueOpen(false)}>×</button></header>
-      <div className="cg-panel-body">{queue.length ? <ul>{queue.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setQueueOpen(false); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.relativeUri}</small></button><button type="button" className="btn sm" onClick={() => { void kbCardSetStatus(libraryId, card.cardId, 'active').then(() => { setQueue(items => items.filter(item => item.cardId !== card.cardId)); setRefresh(value => value + 1); }); }}>接受</button></li>)}</ul> : <p className="caption">没有待审阅的候选卡。</p>}</div>
-    </aside>}
-    {recycle && <aside className="cg-panel" aria-label="卡片回收站">
-      <header><h2>卡片回收站</h2><button type="button" className="btn sm" aria-label="关闭卡片回收站" onClick={() => setRecycle(null)}>×</button></header>
-      <div className="cg-panel-body">{recycle.length ? <ul>{recycle.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setRecycle(null); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · 已删除</small></button><button type="button" className="btn sm" onClick={() => { void kbCardRestore(libraryId, card.cardId).then(() => { setRecycle(items => items ? items.filter(item => item.cardId !== card.cardId) : items); setRefresh(value => value + 1); }); }}>恢复</button></li>)}</ul> : <p className="caption">回收站是空的。</p>}</div>
-    </aside>}
-    {faces && <aside className="cg-panel" aria-label="枢纽面视图">
-      <header><h2>面 · 枢纽视图</h2><button type="button" className="btn sm" aria-label="关闭面视图" onClick={() => setFaces(null)}>×</button></header>
-      <div className="cg-panel-body">
-        {faces.hubs.length ? <ul>{faces.hubs.map(hub => <li key={hub.hubId}><button type="button" onClick={() => { setSelected(hub.hubId); setFaces(null); }}>{hub.title}<small>{TYPE_META[hub.cardType].label}枢纽 · {hub.memberCount} 张成员卡{hub.predicates.length ? ' · ' + hub.predicates.map(([name, count]) => `${PREDICATE_LABEL[name] ?? name} ${count}`).join(' / ') : ''}</small></button></li>)}</ul> : <p className="caption">还没有方法卡或概念卡作为枢纽。</p>}
-        <p className="caption">未归入任何枢纽的卡片：{faces.uncategorized} 张。</p>
-      </div>
-    </aside>}
-    {quality && <aside className="cg-panel" aria-label="卡片质量">
-      <header><h2>卡片质量</h2><button type="button" className="btn sm" aria-label="关闭质量面板" onClick={() => setQuality(null)}>×</button></header>
-      <div className="cg-panel-body">
-        <ul className="cg-stats">
-          <li><b>{quality.total}</b><span>卡片总数</span></li>
-          <li><b>{quality.active}</b><span>生效</span></li>
-          <li><b>{quality.proposed}</b><span>待审阅</span></li>
-          <li><b>{quality.stale}</b><span>证据过期</span></li>
-          <li><b>{quality.orphan}</b><span>孤儿卡</span></li>
-          <li><b>{Math.round(quality.anchorCurrentRate * 100)}%</b><span>锚点命中</span></li>
-          <li><b>{Math.round(quality.hubCoverage * 100)}%</b><span>枢纽覆盖</span></li>
-          <li><b>{quality.duplicateAssertions}</b><span>重复断言</span></li>
-          <li><b>{quality.autoFailed ?? 0}</b><span>整理失败</span></li>
-        </ul>
-        {!!quality.autoFailures?.length && <ul>{quality.autoFailures.map(failure => <li key={failure.noteId}><span>{failure.relativeUri}<small>{failure.reason}</small></span></li>)}</ul>}
-        <p className="caption">数值来自实时查询；锚点命中为逐字复核。</p>
-        <button type="button" className="btn sm" disabled={busy} onClick={() => void promoteEntities()}>提升高频实体为概念卡</button>
-      </div>
-    </aside>}
-    {members && <aside className="cg-panel" aria-label="枢纽成员">
-      <header><h2>枢纽成员 · {members.hub.title}</h2><button type="button" className="btn sm" aria-label="关闭枢纽成员" onClick={() => setMembers(null)}>×</button></header>
-      <div className="cg-panel-body">{members.items.length ? <ul>{members.items.map(card => <li key={card.cardId}><button type="button" onClick={() => { setSelected(card.cardId); setMembers(null); }}>{card.title}<small>{TYPE_META[card.cardType].label}卡 · {card.relativeUri}</small></button><button type="button" className="btn sm" onClick={() => { void kbCardHubSet(libraryId, members.hub.cardId, card.cardId, false).then(() => setMembers(current => current ? { ...current, items: current.items.filter(item => item.cardId !== card.cardId) } : current)).then(() => setRefresh(value => value + 1)); }}>移除</button></li>)}</ul> : <p className="caption">枢纽下还没有成员卡。</p>}</div>
-    </aside>}
-    {creating && <CreateDialog noteId={noteId} notePath={notePath} busy={busy} error={formError} onClose={() => setCreating(false)} onSubmit={submit} />}
-  </section>;
+      )}
+
+      {/* 右上角静默自动同步胶囊（仅增量同步进行中出现，无按钮，完成后自动淡出） */}
+      {!error && syncPill && syncPill.total > 0 && (
+        <div className="cg-sync-pill" role="status">
+          <i className="cg-sync-dot" aria-hidden="true" />
+          <span>{`正在自动更新图谱 · ${syncPill.done}/${syncPill.total}`}</span>
+        </div>
+      )}
+
+      {stateTitle && (
+        <div className="cg-state" role={error ? 'alert' : 'status'}>
+          <p>{stateTitle}</p>
+          {error?.kind === 'error' && <p className="caption">后台将在知识库状态恢复后自动重新同步。</p>}
+        </div>
+      )}
+
+      {!pending && !error && active.length === 0 && (
+        <div className="cg-state" role="status">
+          <p>知识库暂无可展示的知识节点</p>
+          <p className="caption">将 Markdown、图片、Word、Excel、PPT 或 PDF 放入知识库目录后，节点与关系连线将自动生成。</p>
+        </div>
+      )}
+
+      {/* 右侧只读原文档溯源浮层（无任何审批/删卡/成员管理运维按钮） */}
+      {!error && selectedCard && (
+        <aside className="cg-sheet" ref={sheetRef} aria-label="节点详情">
+          <header className="cg-sheet-head">
+            <h2>{selectedCard.title}</h2>
+            <button
+              type="button"
+              className="cg-close"
+              title="关闭"
+              aria-label="关闭"
+              onClick={() => setSelected(null)}
+            >
+              ×
+            </button>
+          </header>
+          <div className="cg-body" ref={sheetBodyRef}>
+            <div className="cg-badges">
+              <span className="cg-badge">
+                <i style={{ background: TYPE_META[selectedCard.cardType].color }} />
+                {TYPE_META[selectedCard.cardType].label}
+                {hubIds.has(selectedCard.cardId) ? ' · 枢纽' : ''}
+              </span>
+              <span className={`cg-badge${selectedCard.status === 'stale' ? ' stale' : ''}`}>
+                {selectedCard.status === 'stale' ? '原文已变更 · 待复核' : '自动同步'}
+              </span>
+            </div>
+
+            {selectedCard.qualifier && (
+              <div className="cg-qualifier">
+                成立条件：<b>{selectedCard.qualifier}</b>
+              </div>
+            )}
+
+            <p className="cg-summary">{selectedCard.body}</p>
+
+            {selectedCard.entities.length > 0 && (
+              <div className="cg-entities">
+                {selectedCard.entities.map(name => (
+                  <span className="cg-entity-tag" key={name}>
+                    {name}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {relations.length > 0 && (
+              <>
+                <div className="cg-sec-title">
+                  <span>{`关联节点（${relations.length} 条自动连线）`}</span>
+                </div>
+                <div className="cg-rel-list">
+                  {relations.map(link => {
+                    const outgoing = link.fromCardId === selectedCard.cardId;
+                    const other = activeById.get(outgoing ? link.toCardId : link.fromCardId);
+                    if (!other) return null;
+                    const label = outgoing
+                      ? (PREDICATE_LABEL[link.predicate] ?? link.predicate)
+                      : (INVERSE_LABEL[link.predicate] ?? PREDICATE_LABEL[link.predicate] ?? link.predicate);
+                    const isConflict = link.predicate === 'contradicts' || link.predicate === 'rebuts';
+                    return (
+                      <button
+                        type="button"
+                        className="cg-rel-item"
+                        key={link.linkId}
+                        onClick={() => setSelected(other.cardId)}
+                      >
+                        <span className="cg-rel-top">
+                          <span className={`cg-rel-pred${isConflict ? ' conflict' : ''}`}>
+                            {outgoing ? '→' : '←'} {label}
+                          </span>
+                          <span className="cg-rel-target">{other.title}</span>
+                        </span>
+                        {link.rationale && <span className="cg-rel-why">{link.rationale}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {selectedCard.anchors.length > 0 && (
+              <>
+                <div className="cg-sec-title">
+                  <span>原文证据</span>
+                </div>
+                {selectedCard.anchors.map(anchor => {
+                  const fmt = inferSourceFormat(anchor.relativeUri);
+                  const locText = formatAnchorLocator(anchor);
+                  return (
+                    <button
+                      type="button"
+                      className="cg-anchor-card"
+                      key={anchor.anchorId}
+                      disabled={!onOpen}
+                      onClick={() => onOpen?.(anchor.noteId, anchor.relativeUri)}
+                    >
+                      <span className="cg-anchor-head">
+                        <span className="cg-anchor-src">
+                          <span className="cg-fmt-tag" data-fmt={fmt}>
+                            {fmt}
+                          </span>
+                          <span>{anchor.relativeUri}</span>
+                        </span>
+                        {onOpen && <span className="cg-anchor-jump">定位原文 ↗</span>}
+                      </span>
+                      {locText && <span className="cg-anchor-loc">{locText}</span>}
+                      <blockquote>{anchor.quote}</blockquote>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        </aside>
+      )}
+    </section>
+  );
 }
 
-function CreateDialog({ noteId, notePath, busy, error, onClose, onSubmit }: { noteId?: string | null; notePath?: string | null; busy: boolean; error: string; onClose: () => void; onSubmit: (input: CardInput) => void }) {
-  const [cardType, setCardType] = useState<CardType>('claim');
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [qualifier, setQualifier] = useState('');
-  const [quote, setQuote] = useState('');
-  const [entities, setEntities] = useState('');
-  const disabled = busy || !title.trim() || !body.trim();
-  return <div className="cg-dialog" role="dialog" aria-modal="true" aria-label="新建卡片">
-    <div className="cg-dialog-card">
-      <header><h2>新建卡片</h2><button type="button" className="btn sm" aria-label="关闭" onClick={onClose}>×</button></header>
-      <div className="cg-dialog-body">
-        <label>类型<select value={cardType} onChange={event => setCardType(event.target.value as CardType)}>{TYPE_ORDER.map(type => <option key={type} value={type}>{TYPE_META[type].label}</option>)}</select></label>
-        <label>断言标题<input value={title} maxLength={60} onChange={event => setTitle(event.target.value)} placeholder="一句话断言，不是关于 X 的笔记" /></label>
-        <label>正文<textarea value={body} rows={4} onChange={event => setBody(event.target.value)} placeholder="主张 + 条件 + 必要背景" /></label>
-        <label>成立条件<input value={qualifier} onChange={event => setQualifier(event.target.value)} placeholder="可空" /></label>
-        <label>证据原文（必须在当前文档中逐字存在）<textarea value={quote} rows={2} onChange={event => setQuote(event.target.value)} /></label>
-        <label>提到的实体（逗号分隔）<input value={entities} onChange={event => setEntities(event.target.value)} /></label>
-        <p className="caption">来源：{notePath || '未选择文档'}</p>
-        {error && <p className="cg-form-error" role="alert">{error}</p>}
-      </div>
-      <footer><button type="button" className="btn" onClick={onClose}>取消</button><button type="button" className="btn primary" disabled={disabled} onClick={() => onSubmit({ cardType, title, body, qualifier, noteId: noteId ?? undefined, relativeUri: notePath ?? '', quote, entities: entities.split(/[,，]/).map(value => value.trim()).filter(Boolean) })}>保存卡片</button></footer>
-    </div>
-  </div>;
-}
+export default CardGraph;

@@ -473,8 +473,96 @@ struct ScanResponse {
     schema_version: u32,
     read_windows: Vec<usize>,
     surfaces: Vec<Surface>,
+    #[serde(default)]
     unknowns: Vec<String>,
+    #[serde(default)]
     omissions: Vec<String>,
+}
+
+/// 从模型输出中提取唯一合法 JSON 对象切片：
+/// 1) 兼容顶层纯 JSON 与纯 ```json ... ``` 围栏；
+/// 2) 兼容模型在单个 ```json ... ``` 代码块前后附带的简短解释文字；
+/// 3) 兼容无围栏但在唯一顶层 `{ ... }` JSON 对象前后附带简短说明的情况（若存在多个并列顶层 JSON 对象则拒绝猜测）。
+pub(super) fn strip_markdown_json_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return trimmed;
+    }
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        if let Some(without_close) = rest.strip_suffix("```") {
+            if let Some((_, body)) = without_close.split_once('\n') {
+                let candidate = body.trim();
+                if candidate.starts_with('{') || candidate.starts_with('[') {
+                    return candidate;
+                }
+            }
+        }
+    }
+    // 查找内嵌的 ```...``` 代码围栏（当且仅当围栏内是合法 JSON 对象且无第二个 JSON 围栏）
+    let mut fence_candidates: Vec<&str> = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(open_rel) = trimmed[search_from..].find("```") {
+        let after_open = search_from + open_rel + 3;
+        let Some(close_rel) = trimmed[after_open..].find("```") else {
+            break;
+        };
+        let block = &trimmed[after_open..after_open + close_rel];
+        if let Some((_, body)) = block.split_once('\n') {
+            let cand = body.trim();
+            if cand.starts_with('{') && serde_json::from_str::<Value>(cand).is_ok() {
+                fence_candidates.push(cand);
+            }
+        }
+        search_from = after_open + close_rel + 3;
+    }
+    if fence_candidates.len() == 1 {
+        return fence_candidates[0];
+    }
+
+    // 若本身并非以 `{` 开头或尾部带有说明，扫描平衡括号提取唯一顶层 JSON 对象
+    let bytes = trimmed.as_bytes();
+    let mut objects: Vec<&str> = Vec::new();
+    let mut depth = 0usize;
+    let mut start_idx: Option<usize> = None;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' if depth > 0 => in_string = true,
+            b'{' => {
+                if depth == 0 {
+                    start_idx = Some(idx);
+                }
+                depth += 1;
+            }
+            b'}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(s) = start_idx.take() {
+                        let slice = &trimmed[s..=idx];
+                        if serde_json::from_str::<Value>(slice).is_ok() {
+                            objects.push(slice);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth == 0 && objects.len() == 1 {
+        return objects[0];
+    }
+    trimmed
 }
 
 #[derive(Deserialize)]
@@ -716,6 +804,11 @@ impl ScanTask {
         !self.windows.is_empty()
     }
 
+    #[cfg(test)]
+    pub(super) fn windows(&self) -> &[Window] {
+        &self.windows
+    }
+
     fn response(&self, response: &str) -> Result<ScanResponse, String> {
         if !self.requires_model() {
             if !response.trim().is_empty() {
@@ -733,8 +826,9 @@ impl ScanTask {
         if response.len() > 8 * 1024 * 1024 {
             return Err(err("response_too_large"));
         }
+        let cleaned = strip_markdown_json_fence(response);
         let result: ScanResponse =
-            serde_json::from_str(response).map_err(|_| err("invalid_scan_response"))?;
+            serde_json::from_str(cleaned).map_err(|_| err("invalid_scan_response"))?;
         if result.kind != "frozen_scan" || result.schema_version != 1 {
             return Err(err("invalid_scan_envelope"));
         }
@@ -1334,5 +1428,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("SOURCE_SCOPE_CHANGED"));
+    }
+
+    #[test]
+    fn scan_response_strips_markdown_code_fences_and_defaults_optional_arrays() {
+        let sources = [("src/a.rs", "fn submit() {\n    run();\n}\n")];
+        let (batch, snapshots) = fixture(&sources);
+        let scan = task(&batch, &snapshots, None, &sources).unwrap();
+        let fenced = "```json\n{\"kind\":\"frozen_scan\",\"schemaVersion\":1,\"readWindows\":[1],\"surfaces\":[{\"facet\":\"service\",\"title\":\"执行任务\",\"description\":\"用户触发执行\",\"evidence\":[{\"window\":1,\"startLine\":2,\"endLine\":2}]}]}\n```\n";
+        let page = scan.inventory_page(fenced).unwrap();
+        assert_eq!(page["surfaces"].as_array().unwrap().len(), 1);
+        assert_eq!(page["checkedPaths"][0]["status"], "checked");
     }
 }

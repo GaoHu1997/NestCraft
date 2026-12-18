@@ -15,6 +15,7 @@ pub mod cr151_model_relay;
 #[doc(hidden)]
 pub mod cr151_native_validation;
 pub mod db;
+pub mod http_pool;
 /* CR-163：临时 IPC 验证模块里硬编码了开发机路径（`D:\devlop\NestCraft_portable\data`），
    且原本无条件编进 Release 二进制。改为只在 debug 构建可用，避免发布产物带后门与冗余代码。 */
 #[cfg(debug_assertions)]
@@ -105,7 +106,11 @@ pub fn run() {
             }
             // CR-046：清理上次更新留下的旧版程序与未完成下载；保留已就绪的暂存包。
             // cleanup 也会解析系统 app_data_dir 并清理旧更新目录，smoke 必须跳过。
-            if !smoke { updater::cleanup(app.handle()); }
+            // CR-165：移入后台线程执行，避免启动同步段在 Win32 主线程遍历安装目录做文件删除。
+            if !smoke {
+                let cleanup_handle = app.handle().clone();
+                std::thread::spawn(move || updater::cleanup(&cleanup_handle));
+            }
             commands::sdk::seed_sdk_rows_pub()?;
             // CR-057：首次启动自动安装内置示例（编码 / 办公项目 + 知识库）。
             // 幂等且不覆盖：已安装则跳过；失败只记日志不阻塞启动，下次启动重试。
@@ -113,16 +118,21 @@ pub fn run() {
             // CR-089：模型缺失则首次启动联网下载（不打进安装包），完成后再建索引。
             // CR-097：模型统一落在数据根 `<data>/semantic-model`，旧应用数据目录启动时幂等补齐。
             if !smoke {
-                if let Ok(model_dir) = crate::storage_layout::category("semantic-model") {
-                    for note in commands::knowledge::semantic::migrate_legacy_root(&model_dir) {
-                        eprintln!("[CR-097] 语义模型迁移：{note}");
-                    }
-                    commands::knowledge::semantic::set_model_root(model_dir);
+                let model_dir_opt = crate::storage_layout::category("semantic-model").ok();
+                if let Some(ref model_dir) = model_dir_opt {
+                    commands::knowledge::semantic::set_model_root(model_dir.clone());
                 }
                 let semantic_handle = app.handle().clone();
                 let memory_root = dir.clone();
                 std::thread::spawn(move || {
                     use tauri::Emitter;
+                    // CR-165：将最高 41MB 旧目录语义模型复制移入后台线程，并让出首屏渲染静默窗口。
+                    if let Some(ref model_dir) = model_dir_opt {
+                        for note in commands::knowledge::semantic::migrate_legacy_root(model_dir) {
+                            eprintln!("[CR-097] 语义模型迁移：{note}");
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
                     // Metadata first, no ONNX inside the shared business DB lock.
                     if let Ok(guard) = db::conn() { if let Some(conn) = guard.as_ref() {
                         if let Err(error) = commands::memory::sync_personal_metadata_at(conn, &memory_root) {
@@ -603,8 +613,12 @@ pub fn run() {
             // CR-092 FEAT-026：个人记忆命令（UI 记忆管理界面）
             commands::memory_tools::memory_list_items,
             commands::memory_tools::memory_get_item,
+            commands::memory_tools::memory_create_item,
             commands::memory_tools::memory_update_item,
+            commands::memory_tools::memory_move_item_scope,
             commands::memory_tools::memory_delete_item,
+            commands::memory_tools::memory_clear_session,
+            commands::memory_tools::memory_tier_overview,
             commands::memory_tools::memory_get_profile,
             commands::memory_tools::memory_update_profile,
             commands::memory_tools::memory_stats,
@@ -820,12 +834,25 @@ pub fn run() {
             commands::lsp::lsp_plugin_install,
             commands::lsp::lsp_plugin_remove,
             commands::lsp::lsp_plugin_reveal,
+            commands::lsp::lsp_plugin_config_get,
+            commands::lsp::lsp_plugin_config_detect,
+            commands::lsp::lsp_plugin_config_save,
             commands::lsp::lsp_status,
             commands::lsp::lsp_sync_document,
             commands::lsp::lsp_navigate,
             commands::lsp::lsp_hover,
             commands::lsp::lsp_read_readonly_doc,
             commands::lsp::lsp_shutdown_root,
+            // CR-171：全局统一混合秒搜与 AI 长会话分页 / Git 检查点 / Worktree 三方合并
+            commands::global_search::global_search,
+            commands::chat_checkpoints::chat_messages_page,
+            commands::chat_checkpoints::chat_message_full_content,
+            commands::chat_checkpoints::chat_checkpoint_create,
+            commands::chat_checkpoints::chat_checkpoint_list,
+            commands::chat_checkpoints::chat_checkpoint_restore,
+            commands::chat_checkpoints::chat_workspace_changes,
+            commands::chat_checkpoints::chat_workspace_file_diff,
+            commands::chat_checkpoints::chat_worktree_apply_to_source,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

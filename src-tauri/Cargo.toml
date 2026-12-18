@@ -1,7 +1,7 @@
 [package]
 name = "agent-workbench"
 default-run = "agent-workbench"
-version = "0.0.13"
+version = "0.0.14"
 description = "个人 Agent 工作台"
 authors = ["Agent Workbench"]
 edition = "2021"
@@ -72,7 +72,18 @@ knowledge_xlsx = { path = "src/commands/knowledge/native_office/xlsx" }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_Storage_FileSystem",
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
+] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security"] }
 
 [dev-dependencies]

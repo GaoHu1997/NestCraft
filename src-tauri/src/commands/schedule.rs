@@ -265,8 +265,7 @@ pub(crate) fn delete_todo(conn: &Connection, id: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn schedule_event_list(from: String, to: String) -> Result<Vec<ScheduleEvent>, String> {
-    let guard = crate::db::conn()?;
-    list_events(guard.as_ref().ok_or("db not initialized")?, &from, &to)
+    crate::db::with_read_conn(|conn| list_events(conn, &from, &to))
 }
 
 #[tauri::command]
@@ -283,8 +282,7 @@ pub(crate) fn schedule_event_delete(id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn schedule_todo_list(date: String) -> Result<Vec<ScheduleTodo>, String> {
-    let guard = crate::db::conn()?;
-    list_todos(guard.as_ref().ok_or("db not initialized")?, &date)
+    crate::db::with_read_conn(|conn| list_todos(conn, &date))
 }
 
 #[tauri::command]

@@ -51,7 +51,13 @@ pub(crate) fn ensure_under(root: &Path, target: &Path) -> Result<PathBuf, String
 
 /// 列出目录的一层内容（懒加载树）。
 #[tauri::command]
-pub fn fs_list_dir(root_uri: String, rel_path: String) -> Result<Vec<FileNode>, String> {
+pub async fn fs_list_dir(root_uri: String, rel_path: String) -> Result<Vec<FileNode>, String> {
+    tauri::async_runtime::spawn_blocking(move || fs_list_dir_sync(&root_uri, &rel_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn fs_list_dir_sync(root_uri: &str, rel_path: &str) -> Result<Vec<FileNode>, String> {
     let root = Path::new(&root_uri);
     let target = if rel_path.is_empty() {
         root.to_path_buf()
@@ -103,7 +109,13 @@ pub async fn fs_list_tree(
 }
 
 #[tauri::command]
-pub fn fs_read_file(root_uri: String, path: String) -> Result<String, String> {
+pub async fn fs_read_file(root_uri: String, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || fs_read_file_sync(&root_uri, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn fs_read_file_sync(root_uri: &str, path: &str) -> Result<String, String> {
     let p = ensure_under(Path::new(&root_uri), Path::new(&path))?;
     let meta = std::fs::metadata(&p).map_err(|e| format!("读取失败：{}", e))?;
     if meta.len() > 1024 * 1024 {
@@ -120,7 +132,13 @@ pub fn fs_read_file(root_uri: String, path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn fs_write_file(root_uri: String, path: String, content: String) -> Result<(), String> {
+pub async fn fs_write_file(root_uri: String, path: String, content: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || fs_write_file_sync(&root_uri, &path, &content))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn fs_write_file_sync(root_uri: &str, path: &str, content: &str) -> Result<(), String> {
     if content.len() > 1024 * 1024 {
         return Err("LEGACY_FILE_TOO_LARGE: 请使用分块保存接口".into());
     }
@@ -143,7 +161,13 @@ pub fn fs_write_file(root_uri: String, path: String, content: String) -> Result<
 
 /// 删除文件（仅限 rootUri 之内；需求文档删除用）。
 #[tauri::command]
-pub fn fs_delete_file(root_uri: String, path: String) -> Result<(), String> {
+pub async fn fs_delete_file(root_uri: String, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || fs_delete_file_sync(&root_uri, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn fs_delete_file_sync(root_uri: &str, path: &str) -> Result<(), String> {
     let p = ensure_under(Path::new(&root_uri), Path::new(&path))?;
     if !p.is_file() {
         return Err("目标不是文件".into());
@@ -161,7 +185,17 @@ pub struct SearchHit {
 
 /// 简单文本搜索（逐行 LIKE），限制返回条数避免大仓库卡顿。
 #[tauri::command]
-pub fn fs_search(
+pub async fn fs_search(
+    root_uri: String,
+    query: String,
+    limit: Option<i64>,
+) -> Result<Vec<SearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || fs_search_sync(root_uri, query, limit))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn fs_search_sync(
     root_uri: String,
     query: String,
     limit: Option<i64>,

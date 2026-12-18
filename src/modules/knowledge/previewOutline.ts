@@ -1,5 +1,10 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { KnowledgeFileInfo } from '@/api';
 import type { PreviewNavigation as PdfNavigation } from './PagedDocumentPreview';
+
+export function isPagedDocument(info: KnowledgeFileInfo | undefined): boolean {
+  return !!info && /\.pdf$/i.test(info.relativeUri);
+}
 
 /** Only local page/coordinates survive parsing; PDF actions and zoom never reach UI. */
 export interface OutlineDestination { page: number; left?: number; top?: number; }
