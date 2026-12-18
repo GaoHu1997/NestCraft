@@ -2908,7 +2908,10 @@ fn bug017_disabled_catalog_and_prompt_restore_together() {
 #[test]
 fn bug017_image_disabled_after_request_is_rejected_in_both_protocols() {
     for protocol in ["openai", "anthropic"] {
-        let (c, s) = fixture(0, 65536);
+        // CR-166/CR-167 扩写 workbench 工具描述后，89 个工具的 wire schema 已达约 56 KiB；
+        // 该用例只验证「停用图片生成后两种协议都不再宣告该工具」，与预算无关，
+        // 因此使用能容纳完整工具目录的真实窗口值，避免夹具把工具 schema 体积误判为回归。
+        let (c, s) = fixture(0, 131_072);
         c.execute_batch("CREATE TABLE image_gen_config(id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1);
             INSERT INTO image_gen_config(id,enabled) VALUES('default',1);").unwrap();
         let mut p = context_runtime::Prepared::load(&c, s, "q".into()).unwrap();

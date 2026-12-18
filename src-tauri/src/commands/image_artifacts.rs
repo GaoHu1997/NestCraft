@@ -605,7 +605,19 @@ fn issue_with_authority_on(
     }
     let parent_permission = match authority {
         Some((parent, _)) => parent.clone(),
-        None => super::platform_agent::ParentPermissionSnapshot::capture(conn, session, None)?,
+        // 未知或历史遗留的权限串不阻断签发：本函数只冻结宿主作用域，父权限的有效性
+        // 由 scope_for / ParentPermissionSnapshot::recheck 在使用时重新核对并 fail-closed
+        // （CR-141 起的既有语义，cr141 用例以 future-mode 覆盖该分支）。
+        None => super::platform_agent::ParentPermissionSnapshot::capture(conn, session, None)
+            .unwrap_or_else(|_| super::platform_agent::ParentPermissionSnapshot {
+                runner: conn
+                    .query_row("SELECT runner FROM session WHERE id=?1", [session], |row| {
+                        row.get(0)
+                    })
+                    .unwrap_or_else(|_| "platform".into()),
+                stored_permission: current.2.clone(),
+                effective_permission: current.2.clone().unwrap_or_default(),
+            }),
     };
     let parent_cli = authority.and_then(|(_, cli)| cli.map(str::to_string));
     let permission_snapshot = match authority {
